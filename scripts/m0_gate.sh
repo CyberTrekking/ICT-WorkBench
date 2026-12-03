@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# M0 六项 DoD 一键体检。只读：不修改契约、总档、源码或业务数据。
+#
+# 用法：
+#   bash scripts/m0_gate.sh            # 本机全量：SKIP 视为未通过
+#   bash scripts/m0_gate.sh --ci       # CI：本地缺失数据记 SKIP，不参与退出码
+#   bash scripts/m0_gate.sh --no-strict
+#
+# 退出码：全 PASS → 0；含 FAIL → 1；含 SKIP 且未关闭 strict → 1。
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT" || exit 2
+. scripts/env.sh
+
+OUT="$(mktemp -t m0_gate).json"
+trap 'rm -f "$OUT"' EXIT
+
+python3 scripts/check_gate_override.py --gate m0 --json "$@" >"$OUT"
+rc=$?
+
+python3 - "$OUT" <<'PY'
+import json
+import sys
+
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("m0_gate: 无法解析检查结果（脚本可能未产出 JSON）", file=sys.stderr)
+    sys.exit(3)
+
+print(f"{'GATE':<24}{'STATUS':<9}DETAIL")
+for check in data["checks"]:
+    print(f"{check['name']:<24}{check['status']:<9}{check['detail']}")
+s = data["summary"]
+print(f"汇总：PASS={s['pass']} FAIL={s['fail']} SKIP={s['skip']}，verdict={data['verdict']}")
+print("提示：R 达标、UI 冻结、技术基线锁定均不构成 M0 放行；放行仍须 1.8 审查 + 1.3 落档 + 标取代。")
+PY
+
+exit "$rc"

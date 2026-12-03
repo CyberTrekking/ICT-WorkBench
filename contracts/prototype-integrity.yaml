@@ -1,0 +1,10 @@
+contract_id: prototype-integrity
+schema_version: 1
+decision_ref: [D-005, D-209, R-19]
+status: active
+prototype:
+  path: prototype/index.html
+  sha256: 9bbbaa3006b79cc217ebdbcaffc694d83af6256b3ae9f4abd3991a6276e3199a
+  bytes: 202184
+  lines: 2907
+note: "事实层基线；M5 UI 对拍时若哈希变化必须走 R-19 流程并在此登记新基线"
