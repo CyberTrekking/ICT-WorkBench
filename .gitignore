@@ -1,0 +1,27 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# WorkBuddy 工作区记忆（非项目资产）
+.workbuddy/
+
+# Rust / Cargo
+target/
+Cargo.lock
+
+# Node / 前端
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Tauri
+src-tauri/target/
+
+# 本地环境 / 密钥
+.env
+.env.local
+*.pem
+*.key
