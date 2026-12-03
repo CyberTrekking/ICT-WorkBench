@@ -401,6 +401,18 @@ def load_admission(path: Path) -> dict:
     }
 
 
+# 上联对端类型：机型能力 → 能接受的需求类型。
+#   fixed_bidi  = 内置固定波长 BIDI（YS / 光纤收发器），只能点对点对波长
+#   pon_or_p2p  = 可分光可普通（MODEL-0163 / 光 AP），两头都能接
+#   pon_only    = 只能接 OLT/分光器（当前无机型用到，留位）
+# demand 侧取值：pon(P2MP 接 OLT) / ethernet|p2p|bidi(P2P 点对点)。
+_PEER_OK: dict[str, set[str]] = {
+    "fixed_bidi": {"ethernet", "p2p", "bidi"},
+    "pon_or_p2p": {"pon", "ethernet", "p2p", "bidi"},
+    "pon_only": {"pon"},
+}
+
+
 def check_admission(plan: list[tuple[str, int]], adm: dict,
                     demand: dict | None) -> list[V]:
     """LOAD_TYPE_UNSUPPORTED / UPLINK_SCENARIO_UNMET：这台机器在这个场景下该不该出现。
@@ -413,6 +425,7 @@ def check_admission(plan: list[tuple[str, int]], adm: dict,
     load_types = {str(x).strip().lower() for x in (demand.get("load_type") or []) if str(x).strip()}
     load_types.discard("any")
     uplink = str(demand.get("uplink_media") or "").strip().lower()
+    peer_need = str(demand.get("uplink_peer_type") or "").strip().lower()
     copper_need = demand.get("copper_ports")
 
     bad: list[V] = []
@@ -442,6 +455,16 @@ def check_admission(plan: list[tuple[str, int]], adm: dict,
         if isinstance(copper_need, int) and isinstance(cap_copper, int) and copper_need > cap_copper:
             bad.append(V("UPLINK_SCENARIO_UNMET", sku,
                          f"需求 {copper_need} 个电口超出该机型承载 {cap_copper} 口（选错档位）"))
+
+        # 上联对端类型：fixed_bidi 的机器接不了 PON，pon_or_p2p 两头都能接。
+        # demand 未声明 peer 时一律不判（与 uplink_media 同口径：缺槽位不默认淘汰也不默认放行）。
+        cap_peer = str(admit.get("uplink_peer_type") or "").strip().lower()
+        if peer_need and peer_need != "any" and cap_peer:
+            ok_peers = _PEER_OK.get(cap_peer)
+            if ok_peers is not None and peer_need not in ok_peers:
+                bad.append(V("UPLINK_SCENARIO_UNMET", sku,
+                             f"需求上联对端为 {peer_need}，但该机型上联为 {cap_peer}"
+                             f"（固定波长 BIDI 口接不了 PON 侧，见 device-admission.yaml）"))
     return bad
 
 
@@ -938,7 +961,26 @@ def self_test() -> int:
     ok = len(v) == 1 and v[0].code == "OPTICAL_PEER_UNVERIFIED" and "报价单线索" in v[0].detail
     print(f"  {'PASS' if ok else 'FAIL'}  P37 对端只有报价单波长（E1s）→ 仍报 flag，不升 E1 放行")
     fails += 0 if ok else 1
-    print(f"self-test: {37 - fails}/37 passed")
+    # P38~P41 上联对端类型（uplink_peer_type）：混合型判定的鉴别力
+    # 这四条要同时成立才说明「pon_or_p2p 真的生效且没变成一刀切」：
+    #   fixed_bidi 拦 PON、放以太；pon_or_p2p 两头都放。
+    # 这四条**不用上面的内联 ADM**，改用真实契约文件：要验的是「yaml 里字段真写了 + 代码真读了」，
+    # 拿手搓字典测只能证明逻辑本身，证明不了契约落盘。
+    REAL_ADM = load_admission(Path(__file__).resolve().parent.parent / "contracts" / "device-admission.yaml")
+    v = check_admission([("MODEL-0629", 1)], REAL_ADM, {"uplink_peer_type": "pon"})
+    ok = len(v) == 1 and v[0].code == "UPLINK_SCENARIO_UNMET"
+    print(f"  {'PASS' if ok else 'FAIL'}  P38 固定 BIDI 机型接 PON 侧 → UPLINK_SCENARIO_UNMET（波长段对不上）")
+    fails += 0 if ok else 1
+    ok = check_admission([("MODEL-0629", 1)], REAL_ADM, {"uplink_peer_type": "ethernet"}) == []
+    print(f"  {'PASS' if ok else 'FAIL'}  P39 固定 BIDI 机型接以太点对点 → 不报（本来就能接）")
+    fails += 0 if ok else 1
+    ok = check_admission([("MODEL-0421", 1)], REAL_ADM, {"uplink_peer_type": "pon"}) == []
+    print(f"  {'PASS' if ok else 'FAIL'}  P40 混合型接 PON 侧 → 不报（普通端口模式=支持 不排除分光用法）")
+    fails += 0 if ok else 1
+    ok = check_admission([("MODEL-0421", 1)], REAL_ADM, {"uplink_peer_type": "ethernet"}) == []
+    print(f"  {'PASS' if ok else 'FAIL'}  P41 混合型接以太点对点 → 不报（判成「只能接 OLT」就是这里红）")
+    fails += 0 if ok else 1
+    print(f"self-test: {41 - fails}/41 passed")
     return 0 if fails == 0 else 1
 
 

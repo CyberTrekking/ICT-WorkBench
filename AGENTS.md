@@ -3732,6 +3732,73 @@ approved ≠ closed           —— 过复核才算闭合；在此之前不得�
 
 这和 7.24（`模块插槽` 是板卡槽不是 SFP 笼）、L.31.4.3（`模块插槽=不支持` 的 18 台反例）是同一类错误：**字段名像什么，不等于它是什么**。
 
+#### L.31.4.7 第 21 轮（2026-12-03 · 动作 3-2-1）：波长查不到、全光独享成立、peer 真正接进判定
+
+用户点名 `3-2-1`，按序执行：③ BOSA 波长 → ② APF 全光独享 → ① port_mode 接入判定。
+
+**③ MODEL-0163 的 BOSA 波长：官方全渠道不公开**
+
+四条路走完，**拿不到原文**：
+
+| 渠道 | 结果 |
+|---|---|
+| 参数表 API（176 字段） | 无「波长 / 光功率 / 发送 / 接收 / BOSA」任何字段（`普通端口模式` 除外） |
+| 中文彩页 PDF（1908 tokens 全文） | 只有「BOSA 发送功率 0~3dB / 接收灵敏度 -8~-28dB」，**无波长** |
+| 英文站 Key Specifications | 只有端口数 / 尺寸 / 容量 / 防雷 / 重量 / 质保 / 认证 |
+| ONU 侧模块 4 个候选 | `OS-MODEL-0109` / `OS-2.5G-SFP-10KM-SM1310` / `MODEL-0247.5G-SFP-10KM-SM1490` / `OS-10G-SFP-10KM-SM1270` **全部 MODEL_NOT_FOUND** |
+
+唯一有数据的同方案模块：`MODEL-0250` → 发射 1490 / 接收 1310。
+
+**推断（E2，非原文）**：PON 单纤双向按 ITU-T G.984 / G.987，OLT 发 1490 收 1310，则 ONU 侧发 1310 收 1490。MODEL-0163 作 ONU，BOSA 应为 **TX1310 / RX1490**。
+
+**配单含义（这条最有用）**：MODEL-0163 走「普通端口模式」时，对端需 **TX1490/RX1310** 模块（如 `MODEL-0250`）。**与 MODEL-0652 的 TX1310/RX1550 不是同一波段（1490 vs 1550），不能互配。**
+
+**② APF 4 台「全光独享」：成立，但证据是参数级 + 方案级，不是彩页原文**
+
+| 证据 | 级别 | 内容 |
+|---|---|---|
+| `千兆SC光口类型` = **分光/全光切换口** | 机型级（参数表） | 字段值本身写的就是「切换」 |
+| `ONU光模块信息上报` = 支持，上报含「工作模式」 | 机型级 | 政府采购公告引用官方技术参数：上报距离/温度/电压/电流/光强/**工作模式** |
+| 英文站 e-Lighten 总览 | 方案级 | 「support both passive all-optical LAN (P2MP) and conventional Ethernet network (P2P) modes simultaneously within one system」 |
+
+**反证逻辑**：只有一种模式就不需要上报「工作模式」——字段存在本身说明有多态。
+
+APF1250 彩页 PDF 只写「支持无源分光网络」，**没写全光独享**。所以只能说「参数表字段 + 方案级文档 + 可上报工作模式」三重印证，**不能说彩页原文证明**。
+
+**① `port_mode` 接进判定：让 `pon_or_p2p` 真生效**
+
+改动三处：
+
+1. **16 条 rules 补齐 `uplink_peer_type`**：MODEL-0652 / MODEL-0658 / FC11G-3A / FC11G-3B / FC14G-3B → `fixed_bidi`（5 条）；MODEL-0163 ×6 / APF ×4 → `pon_or_p2p`（10 条）；MODEL-0651 无光口不设。
+   **顺带修一个错**：FC 三条上一轮被批量替换成 `pon_or_p2p`，那是错的——FC 是光纤收发器，固定波长不能切。已改回 `fixed_bidi`。
+2. **`check_property.py` 加 `_PEER_OK` 常量表 + `check_admission` 第四段判定**：
+   - `fixed_bidi` 接受 `{ethernet, p2p, bidi}`
+   - `pon_or_p2p` 接受 `{pon, ethernet, p2p, bidi}`
+   - `pon_only` 接受 `{pon}`（当前无机型用，留位）
+   - **demand 未声明 `uplink_peer_type` 时一律不判**（与 `uplink_media` 同口径：缺槽位不默认淘汰、也不默认放行）
+3. **新增 P38~P41，37 → 41**：P38 固定 BIDI 接 PON → 拦；P39 固定 BIDI 接以太 → 放；P40 混合型接 PON → 放；P41 混合型接以太 → 放。
+
+**顺带补了一个更靠前的洞**：`demand-schema.yaml` 原本**只登记 `copper_ports` / `fiber_ports` / `form` / `poe`**，`uplink_media` / `uplink_peer_type` / `load_type` 一个都没有。这意味着判定代码能跑，但**结构化抽取永远不会产出这三个字段**，判定永远走「未声明不判」分支——等于永不拦截也永不放行。已补三个准入槽位（`decision_ref` 加 D-234）。
+
+**踩的坑：自测用内联假字典，测不出契约有没有落盘**
+
+P38 第一版直接 FAIL。原因：`self_test` 里的 `ADM` 是**手搓内联字典**，只含 `uplink_media` / `max_copper`，**没有 `uplink_peer_type`**——代码逻辑是对的，测的是假数据。
+
+改用 `load_admission(真实 yaml)` 后立刻红转绿。**教训：自测分两层——构造边界用内联字典（可控）；验契约落盘必须用真文件。混用会把「逻辑对但字段没写」这种半成品测成通过。**
+
+**本轮状态**
+
+- `check_property` **41/41**；`check_consistency` 74/74；`check_gate_override` 27/27
+- `m0_gate.sh` PASS=9 FAIL=1 BLOCKED（唯一 FAIL 仍是第 11 轮 `release_trace`，与本轮无关）
+- 契约 17 份可解析
+- **未提交**（R-31）
+
+**仍挂着**
+
+- MODEL-0163 波长是 **E2 推断**，升 E1 须找到官方光模块规格书或 BOSA 器件型号
+- APF「全光独享」缺彩页原文
+- `uplink_peer_type` 的 `pon` / `ethernet` 抽取规则还没写进 model-contract，当前只能人工或规则显式给值
+
 ### L.31.5 动作 4（V11-3 收尾）
 
 - **档名 `verified` → `source_asserted`**（`check_consistency.py:compat_coverage`）。T12 建议 `structure_verified`，此处取更准的名字并写明理由：E1 支撑的既不是「结构验过」（那是 `direction_twin` 的活），也不是「双源已验」（E0 才要求 ≥2 独立来源），而是「厂商在某一处写了这两个东西能配」——**单源声称**。`source_asserted` 说的是出处性质，不暗示验证强度。自测 T70 同步，74/74 仍绿。

@@ -12,7 +12,7 @@
 # ---------------------------------------------------------------------------
 contract_id: demand-schema
 version: 1
-decision_ref: [D-019, D-223, D-225]
+decision_ref: [D-019, D-223, D-225, D-234]
 
 slots:
   copper_ports:
@@ -41,6 +41,39 @@ slots:
     class: hard
     product_field: "PoE 供电接口数 > 0"
     unknown_policy: exclude      # 取不到 PoE 字段就淘汰，不猜
+  # ---- 准入类槽位（D-234 第四类约束的输入）----
+  # 这几项不是「性能参数」，而是**场景声明**：同一台机器在 A 场景能装、B 场景装不起来。
+  # 为什么不并进上面的端口槽位：端口够不够是数量问题，上联对不对是拓扑问题，两类不能混判。
+  uplink_media:
+    label: 上联介质
+    type: enum
+    values: [any, fiber, copper]
+    class: hard
+    compare: "∈"
+    why_hard: "只有固定光口的机型接不了电口上行，现场拉不出光纤就是装不起来"
+    note: "空/any = 未声明，不判；产品侧字段 admission.uplink_media"
+    product_field: "admission.uplink_media"
+  uplink_peer_type:
+    label: 上联对端类型
+    type: enum
+    values: [any, pon, ethernet, p2p, bidi]
+    class: hard
+    compare: "∈"
+    why_hard: |
+      PON 侧（OLT / 分光器，单纤双向 1490/1310）与以太点对点侧（普通光口 / BIDI 模块）
+      波长段不同。内置固定波长 BIDI 口的机型（YS 系列、光纤收发器）接不了 PON 侧；
+      可分光可普通的机型（MODEL-0163、光 AP）两头都能接。
+    note: "空/any = 未声明，不判；产品侧字段 admission.uplink_peer_type"
+    product_field: "admission.uplink_peer_type"
+  load_type:
+    label: 下联负载类型
+    type: list
+    item_values: [ap, camera, phone, pc, other]
+    class: hard
+    compare: "⊆"
+    why_hard: "百兆 PoE 机只能带摄像头带不了 AP；需求侧声明了负载类型就必须比对"
+    note: "空 = 未声明，不判；产品侧字段 forbid.load_type / admission.load_type"
+    product_field: "forbid.load_type / admission.load_type"
   brand_pref:
     label: 品牌偏好
     type: string

@@ -258,6 +258,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 4
+      uplink_peer_type: fixed_bidi
     reason: |
       上联只有这一只内置 SC 单模光口，没有电口上行。现场不铺光纤就接不上核心，
       不能当常规 PoE 接入交换机用；且内置模块不可拆换，对端型号受波长约束（见 optical_peer）。
@@ -334,6 +335,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 8
+      uplink_peer_type: fixed_bidi
     reason: 同 MODEL-0653，电口 8 个、PoE 预算 80W。
     evidence:
       grade: E1
@@ -414,7 +416,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 4
-      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+      uplink_peer_type: pon_or_p2p   # enforced：demand.uplink_peer_type 声明时判定，未声明不判
     reason: |
       上联只有 1 个 SC 固化口（内置 BOSA），下联 4 个千兆电口全是终端口，没有 RJ45 上行。
       **但这台不是「只能接 OLT」的专用件**：官网字段 `普通端口模式 = 支持`（全库仅 MODEL-0163 这 6 台有此字段，
@@ -473,7 +475,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 4
-      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+      uplink_peer_type: pon_or_p2p   # enforced：demand.uplink_peer_type 声明时判定，未声明不判
     reason: |
       上联只有 1 个 SC 分光口（官网字段：上联分光口数量=1 / 上联分光接口类型=SC），
       下联 4 个千兆电口全是终端口，没有电口上行。这台的对端是 OLT 或分光器，
@@ -531,7 +533,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 8
-      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+      uplink_peer_type: pon_or_p2p   # enforced：demand.uplink_peer_type 声明时判定，未声明不判
     reason: |
       上联只有 1 个 SC 固化口（内置 BOSA），下联 8 个千兆电口全是终端口，没有 RJ45 上行。
       **但这台不是「只能接 OLT」的专用件**：官网字段 `普通端口模式 = 支持`（全库仅 MODEL-0163 这 6 台有此字段，
@@ -590,7 +592,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 8
-      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+      uplink_peer_type: pon_or_p2p   # enforced：demand.uplink_peer_type 声明时判定，未声明不判
     reason: |
       上联只有 1 个 SC 分光口（官网字段：上联分光口数量=1 / 上联分光接口类型=SC），
       下联 8 个千兆电口全是终端口，没有电口上行。这台的对端是 OLT 或分光器，
@@ -648,7 +650,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 16
-      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+      uplink_peer_type: pon_or_p2p   # enforced：demand.uplink_peer_type 声明时判定，未声明不判
     reason: |
       上联只有 1 个 SC 固化口（内置 BOSA），下联 16 个千兆电口全是终端口，没有 RJ45 上行。
       **但这台不是「只能接 OLT」的专用件**：官网字段 `普通端口模式 = 支持`（全库仅 MODEL-0163 这 6 台有此字段，
@@ -707,7 +709,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 16
-      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+      uplink_peer_type: pon_or_p2p   # enforced：demand.uplink_peer_type 声明时判定，未声明不判
     reason: |
       上联只有 1 个 SC 分光口（官网字段：上联分光口数量=1 / 上联分光接口类型=SC），
       下联 16 个千兆电口全是终端口，没有电口上行。这台的对端是 OLT 或分光器，
@@ -765,7 +767,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 3
-      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+      uplink_peer_type: pon_or_p2p   # enforced：demand.uplink_peer_type 声明时判定，未声明不判
     reason: |
       无线 AP（面板AP），上联是 1 个 SC 分光口（千兆SC上联分光口=1），不是网线口。
       它属于 PON / 全光网络里的末端 AP（ONU），要挂在 OLT 或分光器下面；
@@ -821,7 +823,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 1
-      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+      uplink_peer_type: pon_or_p2p   # enforced：demand.uplink_peer_type 声明时判定，未声明不判
     reason: |
       无线 AP（面板AP），上联是 1 个 SC 分光口（千兆SC上联分光口=1），不是网线口。
       它属于 PON / 全光网络里的末端 AP（ONU），要挂在 OLT 或分光器下面；
@@ -877,7 +879,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 4
-      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+      uplink_peer_type: pon_or_p2p   # enforced：demand.uplink_peer_type 声明时判定，未声明不判
     reason: |
       无线 AP（面板AP），上联是 1 个 SC 分光口（2.5G SC上联分光口=1），不是网线口。
       它属于 PON / 全光网络里的末端 AP（ONU），要挂在 OLT 或分光器下面；
@@ -933,7 +935,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 4
-      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+      uplink_peer_type: pon_or_p2p   # enforced：demand.uplink_peer_type 声明时判定，未声明不判
     reason: |
       无线 AP（放装AP），上联是 1 个 SC 分光口（2.5G SC上联分光口=1），不是网线口。
       它属于 PON / 全光网络里的末端 AP（ONU），要挂在 OLT 或分光器下面；
@@ -988,7 +990,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 1
-      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+      uplink_peer_type: fixed_bidi   # enforced：demand.uplink_peer_type 声明时判定，未声明不判
     reason: |
       非网管型光纤收发器（不是交换机）。1 个千兆 SC 单纤口 + 1 个电口，
       电口只用于把铜缆侧设备接进光纤，没有交换管理能力。
@@ -1042,7 +1044,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 1
-      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+      uplink_peer_type: fixed_bidi   # enforced：demand.uplink_peer_type 声明时判定，未声明不判
     reason: |
       非网管型光纤收发器（不是交换机）。1 个千兆 SC 单纤口 + 1 个电口，
       电口只用于把铜缆侧设备接进光纤，没有交换管理能力。
@@ -1096,7 +1098,7 @@ rules:
     admission:
       uplink_media: [fiber]
       max_copper: 4
-      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+      uplink_peer_type: fixed_bidi   # enforced：demand.uplink_peer_type 声明时判定，未声明不判
     reason: |
       非网管型光纤收发器（不是交换机）。1 个千兆 SC 单纤口 + 4 个电口，
       电口只用于把铜缆侧设备接进光纤，没有交换管理能力。
