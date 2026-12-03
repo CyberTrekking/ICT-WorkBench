@@ -14,7 +14,10 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import csv
+import json
+import re
 import sys
 from pathlib import Path
 
@@ -413,6 +416,92 @@ _PEER_OK: dict[str, set[str]] = {
 }
 
 
+# 电口上联路径判别式（V14-1）
+# ----------------------------
+# 背景：`admission.uplink_media` 是**手写声明**，手写会错——APF2261 就写成了 fiber-only，
+# 而 dump 里明明有 `默认LAN/WAN切换口数量 = 1` 与 `光口自动WAN = 支持`，报价单也写明
+# 「支持网线上联带PoE供电功能的交换机」。这条 P1 的根因就是「只信声明、不看字段事实」。
+#
+# 判据（任一成立即存在电口上联路径）：
+#   ① 任一「LAN/WAN 切换口数量」类字段 ≥ 1
+#   ② 「光口自动WAN」= 支持
+#   ③ 「LAN/WAN切换」= 支持 且 有电口
+#
+# 三种写法必须都收：APF 用 `默认LAN/WAN切换口数量`，EG 网关用 `LAN/WAN切换口数量` + `LAN/WAN切换`。
+# 只认第一种就会漏掉 EG 三台（EG105GW-E / EG105GW-X / EG205GW）——那是假阴性，不是没问题。
+_COPPER_UPLINK_COUNT_FIELDS = ["默认LAN/WAN切换口数量", "LAN/WAN切换口数量"]
+_COPPER_UPLINK_FLAG_FIELDS = ["LAN/WAN切换"]
+_AUTO_WAN_FIELDS = ["光口自动WAN"]
+_COPPER_PORT_FIELDS = ["千兆电口", "百兆电口", "2.5G电口", "万兆电口", "千兆PoE电口（受电）"]
+
+
+def _as_int(v) -> int:
+    m = re.match(r"^\s*(\d+)\s*$", str(v or ""))
+    return int(m.group(1)) if m else 0
+
+
+def has_copper_uplink(kv: dict) -> tuple[bool, str]:
+    """从官网字段判断是否存在电口上联路径。返回 (结论, 依据) 便于写进报错信息。"""
+    for k in _COPPER_UPLINK_COUNT_FIELDS:
+        if _as_int(kv.get(k)) >= 1:
+            return True, f"{k}={kv[k]}"
+    for k in _AUTO_WAN_FIELDS:
+        if str(kv.get(k) or "").strip() == "支持":
+            return True, f"{k}=支持"
+    ports = sum(_as_int(kv.get(k)) for k in _COPPER_PORT_FIELDS)
+    for k in _COPPER_UPLINK_FLAG_FIELDS:
+        if str(kv.get(k) or "").strip() == "支持" and ports >= 1:
+            return True, f"{k}=支持 且整机有 {ports} 个电口"
+    return False, ""
+
+
+def _dump_kv(model: str) -> dict:
+    """从 `.local/spec-dump` 取某型号的字段表（自测用，命中第一个包含该型号串的文件）。"""
+    d = Path(__file__).resolve().parent.parent / ".local" / "spec-dump"
+    for f in sorted(d.glob("*.json")):
+        try:
+            items = (json.load(open(f)).get("data") or {}).get("specItems") or []
+        except Exception:
+            continue
+        if not items or model not in (items[0].get("productModel") or ""):
+            continue
+        kv: dict[str, str] = {}
+        for x in items:
+            t = (x.get("title") or "").strip()
+            v = (x.get("val") or "").strip()
+            if t:
+                kv.setdefault(t, v)
+        return kv
+    return {}
+
+
+def check_admission_declaration_consistency(adm: dict) -> list[V]:
+    """契约自洽：`capability.copper_uplink` 与 `admission.uplink_media` 必须同口径。
+
+    这条防的是「两个字段各说一套」：APF2261 曾同时写 `copper_uplink: 0` 与
+    `uplink_media: [fiber]`，两处一起错、单看哪一处都发现不了。有了这条断言，
+    以后只要有人只改一处，自测立刻红。
+    """
+    bad: list[V] = []
+    for key, rule in (adm.get("rules") or {}).items():
+        cap = rule.get("capability", {}) or {}
+        admit_sect = rule.get("admission", {}) or {}
+        media = admit_sect.get("uplink_media")
+        if media is None:
+            continue
+        declared = "copper" in {str(x).strip().lower() for x in media}
+        physical = int(cap.get("copper_uplink") or 0) >= 1
+        if declared != physical:
+            bad.append(V(
+                "UPLINK_DECLARATION_MISMATCH",
+                rule.get("sku") or key,
+                f"uplink_media {'含' if declared else '不含'} copper，但 capability.copper_uplink="
+                f"{cap.get('copper_uplink')}（{'有' if physical else '无'}电口上联路径）。"
+                f"两处必须同口径：以 dump 实测的 copper_uplink 为准",
+            ))
+    return bad
+
+
 def check_admission(plan: list[tuple[str, int]], adm: dict,
                     demand: dict | None) -> list[V]:
     """LOAD_TYPE_UNSUPPORTED / UPLINK_SCENARIO_UNMET：这台机器在这个场景下该不该出现。
@@ -446,7 +535,17 @@ def check_admission(plan: list[tuple[str, int]], adm: dict,
 
         admit = rule.get("admission", {}) or {}
         allow_media = {str(x).strip().lower() for x in (admit.get("uplink_media") or [])}
-        if uplink and allow_media and uplink not in allow_media:
+        # 电口上联以**物理口径**为准：`uplink_media` 是手写声明，手写会错（APF2261 的 P1
+        # 就是只信声明造成的）。`capability.copper_uplink >= 1` 说明 dump 里确实有电口上行路径，
+        # 即使 uplink_media 漏写了 copper 也不该拦——拦了就是对着一台能接的机器报「接不起来」。
+        if uplink == "copper":
+            cap0 = rule.get("capability", {}) or {}
+            if (allow_media and "copper" not in allow_media
+                    and int(cap0.get("copper_uplink") or 0) < 1):
+                bad.append(V("UPLINK_SCENARIO_UNMET", sku,
+                             f"需求上联介质为 copper，但该机型上联仅 {sorted(allow_media)}"
+                             f"（capability.copper_uplink=0，无电口上行，现场接不起来）"))
+        elif uplink and allow_media and uplink not in allow_media:
             bad.append(V("UPLINK_SCENARIO_UNMET", sku,
                          f"需求上联介质为 {uplink}，但该机型上联仅 {sorted(allow_media)}"
                          f"（固化单模光口，无电口上行，现场接不起来）"))
@@ -992,7 +1091,36 @@ def self_test() -> int:
     ok = len(v) == 1 and v[0].code == "UPLINK_SCENARIO_UNMET"
     print(f"  {'PASS' if ok else 'FAIL'}  P43 APF1261 接电口上联 → UPLINK_SCENARIO_UNMET（fiber-only，电口全是下联）")
     fails += 0 if ok else 1
-    print(f"self-test: {43 - fails}/43 passed")
+    # P44~P47 电口上联判别式落地（V14-1）：从「文档里的一句话」变成「能改坏即红的检查」
+    #   P44 声明漏写不误拦（物理口径优先）
+    #   P45 别名覆盖（EG 网关用另一套字段名）
+    #   P46 真实契约 0 条不一致
+    #   P47 只改一处就红（防止「两个字段各说一套」）
+    adm_decl_missing = copy.deepcopy(REAL_ADM)
+    for r in adm_decl_missing["rules"].values():
+        if (r.get("sku") or "") == "MODEL-0280(MG)":
+            r["admission"]["uplink_media"] = ["fiber"]
+    v = check_admission([("MODEL-0280(MG)", 1)], adm_decl_missing, {"uplink_media": "copper"})
+    ok = v == []
+    print(f"  {'PASS' if ok else 'FAIL'}  P44 声明漏写 copper 但 copper_uplink=1 → 不误拦（物理口径优先）")
+    fails += 0 if ok else 1
+    eg_kv = _dump_kv("MODEL-0312")
+    hit_eg, why_eg = has_copper_uplink(eg_kv)
+    ok = bool(eg_kv) and hit_eg and "LAN/WAN切换口数量" in why_eg
+    print(f"  {'PASS' if ok else 'FAIL'}  P45 EG 网关用 LAN/WAN切换口数量 → 别名覆盖（只认『默认』前缀会漏）")
+    fails += 0 if ok else 1
+    ok = check_admission_declaration_consistency(REAL_ADM) == []
+    print(f"  {'PASS' if ok else 'FAIL'}  P46 真实契约 uplink_media 与 copper_uplink 同口径 → 0 条不一致")
+    fails += 0 if ok else 1
+    adm_half = copy.deepcopy(REAL_ADM)
+    for r in adm_half["rules"].values():
+        if (r.get("sku") or "") == "MODEL-0280(MG)":
+            r["capability"]["copper_uplink"] = 0
+    bad_half = check_admission_declaration_consistency(adm_half)
+    ok = any(x.code == "UPLINK_DECLARATION_MISMATCH" for x in bad_half)
+    print(f"  {'PASS' if ok else 'FAIL'}  P47 只改 copper_uplink 不改 uplink_media → UPLINK_DECLARATION_MISMATCH（改坏即红）")
+    fails += 0 if ok else 1
+    print(f"self-test: {47 - fails}/47 passed")
     return 0 if fails == 0 else 1
 
 

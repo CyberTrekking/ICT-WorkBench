@@ -3956,6 +3956,44 @@ P38 第一版直接 FAIL。原因：`self_test` 里的 `ADM` 是**手搓内联�
 
 **数量口径**：那 1 个电口当 WAN 用时就不能再当 LAN，所以「纯光上联」与「纯电上联」可用下联电口数为 1 / 0。`max_copper: 1` 按物理口径给，**不按两种组网拆成两条规则**（拆了会让同一台机器在规则表里出现两次）。
 
+#### L.31.4.11 电口上联判别式代码化：从「文档里一句话」变成「改坏即红」
+
+**V14-1 指出的三个缺口**：判别式只写在 L.31.4.10 的散文与 `caveat` 里，`check_admission` 没有消费它；EG 网关用的是另一套字段名（`LAN/WAN切换口数量` / `LAN/WAN切换`），`默认LAN/WAN切换口数量` 覆盖不到；没有字段级自测，改坏那两个字段不会有任何检查报错。
+
+**EG 三台的实测**（`/tmp/refetch.py` 同款 dump）：
+
+| 型号 | 千兆电口 | LAN/WAN切换口数量 | LAN/WAN切换 | 光口自动WAN |
+|---|---|---|---|---|
+| EG105GW-E | 5 | **3** | 支持 | 不支持 |
+| EG105GW-X | 5 | **3** | 支持 | 不支持 |
+| EG205GW | 4（+1 个 2.5G） | **3** | 支持 | 不支持 |
+
+三台都没有 `默认LAN/WAN切换口数量` 这个字段。只认带「默认」前缀的写法 → 三台全部假阴性。
+
+**实现（`scripts/check_property.py`）**：
+
+| 符号 | 作用 |
+|---|---|
+| `has_copper_uplink(kv)` | 判别式本体。三条任一成立即 True：① 任一「LAN/WAN 切换口数量」类字段 ≥ 1；② `光口自动WAN = 支持`；③ `LAN/WAN切换 = 支持` 且整机有电口。返回 `(结论, 依据)`，依据直接进报错文案 |
+| `_COPPER_UPLINK_COUNT_FIELDS` | `["默认LAN/WAN切换口数量", "LAN/WAN切换口数量"]` —— 两种写法都收 |
+| `check_admission_declaration_consistency(adm)` | **契约级**断言：`"copper" in uplink_media` 与 `copper_uplink >= 1` 必须同真同假。只改一处立刻报 `UPLINK_DECLARATION_MISMATCH` |
+| `check_admission` 的 copper 分支 | 改为**物理口径优先**：`copper_uplink >= 1` 就不拦 copper 需求，即使 `uplink_media` 漏写了 copper |
+
+**为什么判定要物理优先而不是声明优先**：`uplink_media` 是手写的，手写会错——APF2261 的 P1 就是这么来的。声明漏写时如果照声明拦，就是对着「一台能接的机器」报「现场接不起来」，方向反了。声明与物理不一致的账，交给 `check_admission_declaration_consistency` 单独算，**判定与记账分开**。
+
+**自测 43 → 47**：
+
+| 用例 | 验什么 |
+|---|---|
+| P44 | 把 APF2261 的 `uplink_media` 改回 `[fiber]`、`copper_uplink` 仍 1 → **不误拦**（物理口径优先生效） |
+| P45 | `has_copper_uplink(EG105GW-E)` → True 且依据含 `LAN/WAN切换口数量`（别名覆盖） |
+| P46 | 真实契约跑一致性 → **0 条**（当前规则表自洽） |
+| P47 | 只把 `copper_uplink` 改 0、不动 `uplink_media` → 报 `UPLINK_DECLARATION_MISMATCH`（改坏即红） |
+
+**新错误码**：`UPLINK_DECLARATION_MISMATCH`（severity `block`，`enforced_by` 标为**契约级**而非方案级）——错误码 45 → **46**（block 34 / flag 12）。
+
+**仍未做**：判别式没有对全库 537 台跑一遍找「物理有电口上联但规则表未收录」的机型。EG 三台就是这一类（规则表里没有它们），**当前不影响门禁是运气不是设计**。要不要把「有电口上联却不在规则表」的机型批量捞出来，另议。
+
 ### L.31.5 动作 4（V11-3 收尾）
 
 - **档名 `verified` → `source_asserted`**（`check_consistency.py:compat_coverage`）。T12 建议 `structure_verified`，此处取更准的名字并写明理由：E1 支撑的既不是「结构验过」（那是 `direction_twin` 的活），也不是「双源已验」（E0 才要求 ≥2 独立来源），而是「厂商在某一处写了这两个东西能配」——**单源声称**。`source_asserted` 说的是出处性质，不暗示验证强度。自测 T70 同步，74/74 仍绿。

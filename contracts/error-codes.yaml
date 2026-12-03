@@ -373,6 +373,20 @@ gate_codes:
       blocking: true
       enforced_by: ["check_property.py:check_admission（方案级）"]
       pending_impl: false
+    - code: UPLINK_DECLARATION_MISMATCH
+      name: 上联介质声明与物理能力自相矛盾
+      semantics: |
+        `capability.copper_uplink`（dump 实测：有几个电口能当上行）与
+        `admission.uplink_media`（手写声明：上联支持哪些介质）必须同口径。
+        一个说「有电口上行」、另一个说「只能光纤」，两处一起错时单看哪一处都发现不了——
+        APF2261 就曾同时写 `copper_uplink: 0` 与 `uplink_media: [fiber]`，
+        而官网上明明有 `默认LAN/WAN切换口数量 = 1` 与 `光口自动WAN = 支持`。
+        判据：`"copper" in uplink_media` 与 `copper_uplink >= 1` 必须同真同假。
+        这一条是**契约级**检查（不是方案级）：跑一次就能发现规则表里自相矛盾的条目。
+      severity: block
+      blocking: true
+      enforced_by: ["check_property.py:check_admission_declaration_consistency（契约级）"]
+      pending_impl: false
     - code: OPTICAL_PEER_DIRECTION_MISMATCH
       name: 单纤 BIDI 两端收发同向
       semantics: |
