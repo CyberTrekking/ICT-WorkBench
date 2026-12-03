@@ -1800,7 +1800,7 @@ Q14 其余 F 编号（F-01/02/06/08~12/17~24）仍「待裁定」；本轮只处
 3. 组合型判据的机检基线：`python3 .local/analyze_margin.py` → 命中 68 条（7006×52 / 7006M×15 / 7003×1）；`python3 .local/compare_sources.py` → `取严 8 组`、`手册口径 4 组 = 手册明写 4 组 → True`。
 4. 新失败码见 `contracts/error-codes.yaml` 的 `gate_codes` 组（**26 个**，四个分组：`compound_assembly` / `power_gate` / `redundancy` / `property_checks`；原文误记「28 个」，第 7 轮按实数改 25，第 8 轮补 `MISSING_REQUIRED_CHILD` 后为 26）。每个码必带 `severity ∈ {block, flag}` 与 `blocking: bool` 且二者一致：**block 21 个**（可阻断交付）/ **flag 5 个**（`PSU_MARGIN_THIN` / `SOURCE_CONFLICT` / `RULE_OVERRIDE` / `REDUNDANCY_UNSPECIFIED` / `REDUNDANCY_CLAIM_STUCK`，只标记不阻断）。`enforced_by` 暂为空数组 + `pending_impl: true`，核心实现后填写。
 5. 取代关系机检：`python3 scripts/check_gate_override.py --gate m0` 的 `supersessions` 行须 PASS（10 条登记 / 6 条机检 / 4 条文本登记且已标 `why_unchecked`）；`error_code_semantics` 行须 PASS（26 码分级一致、无 `3W` 残留）。两条任一 FAIL 即视为取代关系或码语义未落档。
-6. 组合依赖图机检（第 8 轮新增）：`composition_contract` 行须 PASS——关系 7 类且方向已声明、`MISSING_REQUIRED_CHILD` 为 block/blocking、DDL 的 relation CHECK ⊆ 契约枚举、`scripts/check_consistency.py --self-test` 12/12。任一条 FAIL 即视为组合依赖图不可用。该检查已做过三次破坏性反证（删契约 / 降级错误码 / DDL 加幽灵关系）均正确 FAIL。
+6. 组合依赖图机检（第 8 轮新增，第 9 轮收紧）：`composition_contract` 行须 PASS——关系 7 类且方向已声明、`MISSING_REQUIRED_CHILD` 与 `ORPHAN_COMPONENT` 两个方向都登记为 block/blocking、`orphan_assertion` 有 `severity_by_grade` 且 `must_not` ≥ 3 条、DDL 的 relation CHECK ⊆ 契约枚举、`scripts/check_consistency.py --self-test` ≥ 21 项且全过（按报告条目数核对，不只看退出码，见 L.10.5）。任一条 FAIL 即视为组合依赖图不可用。该检查已做过三次破坏性反证（删契约 / 降级错误码 / DDL 加幽灵关系）均正确 FAIL。
 
 ## L.6 未落地项（诚实清单，不得当作已完成）
 
@@ -1817,7 +1817,7 @@ Q14 其余 F 编号（F-01/02/06/08~12/17~24）仍「待裁定」；本轮只处
 | 另六款机箱的第二源 | 按 B 口径**不需要**（官网单源）；若日后转 A 口径须补挖六本手册 |
 | 新 SKU 补抓路径 | **未建**：报价单换版后新增型号如何入队、失败如何退避、`spec_job` 如何续跑，只在 `3.7` 有原则，无脚本。解除判据：`python3 scripts/spec_job.py --plan <新报价单>` 能产出 `spec_job_item` 清单且 `--resume` 可续 |
 | `POWER_UNKNOWN` 覆盖率与缺口队列 | **已定案（2026-12-03 第 7 轮）**：19 个电源 SKU 全部定去向（10 板位适配 / 3 无板位适配 / 4 PoE 注入适配器 / 2 主机不在报价单），`coverage.unresolved_sku = 0`，台账 13 行、`.local/psu-disposition.csv` 19 行，详见 **L.8**。缺口队列本身仍未建（`spec_job` 侧无脚本），但「分母说不清」这个卡点已解除 |
-| **MODEL-0223 两型号的 `requires` 电源边** | **已建（2026-12-03 第 8 轮）**：`.local/composition-edges.csv` 14 条边覆盖 11 台整机，含两条 MODEL-0223→电源边（`required=1`，证据为退市公告原文）；`contracts/composition-graph.yaml` 冻结关系方向与 any-of 组语义；`core/schema/composition.sql` 建 `composition_edge` 表；`scripts/check_consistency.py` 判 `MISSING_REQUIRED_CHILD`（自测 12/12）；错误码已补。实测：只配 MODEL-0223 无电源 → exit 1 拦截；配上电源 → exit 0；只配 Z5100-S 不误拦。解除判据两条均满足（见 **L.9**）。**剩余缺口**：边数据在 `.local/` 未入库，生产实现仍在 `core/consistency`（空占位） |
+| **MODEL-0223 两型号的 `requires` 电源边** | **已建（2026-12-03 第 8 轮）**：`.local/composition-edges.csv` 14 条边覆盖 11 台整机，含两条 MODEL-0223→电源边（`required=1`，证据为退市公告原文）；`contracts/composition-graph.yaml` 冻结关系方向与 any-of 组语义；`core/schema/composition.sql` 建 `composition_edge` 表；`scripts/check_consistency.py` 判 `MISSING_REQUIRED_CHILD`（自测当时 12/12，第 9 轮扩到 21/21 并增判 `ORPHAN_COMPONENT`，见 L.10）；错误码已补。实测：只配 MODEL-0223 无电源 → exit 1 拦截；配上电源 → exit 0；只配 Z5100-S 不误拦。解除判据两条均满足（见 **L.9**）。**剩余缺口**：边数据在 `.local/` 未入库，生产实现仍在 `core/consistency`（空占位） |
 | 7003 板位数 = 3 的凭证 | **凭证已存在但未引用页码**：依据是《MODEL-0538 系列硬件安装手册 v2.1》3.2.7 的四种重载组合（3 板）+ 用户 2026-12-03 当场确认「三个业务槽含 1 个主控槽」+ 配置枚举 max 3 板三方一致。解除判据：`chassis_spec` 表 `slot_count` 列附 `evidence_ref`（手册页码 + 用户确认日期） |
 | E1 证据台账字段 | **已建（2026-12-03；第 7 轮扩至 13 行）**：`.local/psu-rating-ledger.csv` 13 行（10 板位 + 3 无板位），字段含 `grade` / `blocking_allowed` / `source_url` / `source_ref`（截图带 sha256）/ `verified` / `verification_rule`；`evidence.jsonl` 的 `MODEL-0569` 行已改 `verified=true` / `grade=E1` / `value=180`。**未入库**（仍是 `.local/`），解除判据：同结构进 `core/db` 的 `evidence` 表并有迁移脚本 |
 | 证据等级的权力差（E1 可拦 / E1-s 只标） | **已写口径、待审（D-229）**：`contracts/power-gate.yaml` 的 `evidence_isolation` 标 `pending_review`。解除判据：T12 出 ALLOW 后 `status: active`，且 `check_gate_override.py` 有断言——E1-s 行不得产生阻断码 |
@@ -1961,5 +1961,61 @@ L.8.2 查出：MODEL-0223 两型号出厂不含电源模块、官方退市公告
 
 - 边数据只在 `.local/`，未进 `core/db`；换报价单后新机型的边谁补、怎么校验，没有流程脚本
 - 生产实现在 `core/consistency`，仍是空占位；`check_consistency.py` 是契约断言，不是生产实现（D-101）
-- **孤儿子件**（只有光模块、没有交换机）不判，需新增 `ORPHAN_COMPONENT` 码
+- ~~**孤儿子件**（只有光模块、没有交换机）不判，需新增 `ORPHAN_COMPONENT` 码~~ → **已建，见 L.10**
 - `EMPTY_CHASSIS` / `SLOT1_EMPTY` / `SLOT_OVERFLOW` 三个组合码仍无断言，只在本轮这张表里有了 `MISSING_REQUIRED_CHILD` 一个
+
+---
+
+## L.10 孤儿子件判定落地（`ORPHAN_COMPONENT`，2026-12-03 第 9 轮）
+
+### L.10.1 本轮补的是「反方向」
+
+上一轮只判「整机在、必配子件组不够」（`MISSING_REQUIRED_CHILD`）。反方向——**子件在、整机不在**——一直没有码，也没有边：方案里只有一张扩展卡、只有一只电源，照样 exit 0。本轮补齐，两个码共用一张边表、共用一套方向定义。
+
+判定不写第二份逻辑，直接按 `contracts/composition-graph.yaml` 的 `orphan_assertion.algorithm` 实现：
+
+1. 按 `direction` 定角色：`parent_is_whole` → part 是 child；`parent_is_part` → part 是 parent；
+2. part 在方案里，但它的**全部候选整机一个都不在** → 报一条；
+3. 同一 part 只报一条（列全部候选整机），不逐条刷；
+4. part 不在方案里 → 不判。
+
+**不看 `required`**：`required` 只对「整机→子件」有意义，拿去过滤反方向会把 `fits_chassis`（`required=0`）全部滤掉，等于不判。自测 T20 专门守这条。
+
+### L.10.2 关键口径：能不能拦，由边的证据等级定，不由码定
+
+沿用 D-229 那条线的原则（**等级决定能不能拦**）：边证据全 `E1` → `block`；含 `E2 / E1s / E3` → 只出 `flag`。
+
+这条不是为了好看。板卡→机箱的适配，官网机箱参数只给槽位数（「2 个业务接口板插槽」），**不列具体板卡型号**；官网板卡参数里也没有「适用机型」字段（31 份 dump 实测 0 命中）。唯一直接线索是报价单简述「MODEL-0533配套业务线卡」——按 D-010 那是**线索级（E2）**。拿线索去拦出单，等于用未验证证据淘汰方案，撞 R-11。
+
+### L.10.3 意外收获：官网「模块功耗」行自带 `适配产品`
+
+原以为只能停在 E2，实测发现**官网参数表里板卡/引擎的「模块功耗」行带一个 `适配产品` 字段**，直接写机箱型号（`MODEL-0132` → `MODEL-0539、MODEL-0540`；`MODEL-0138` → `MODEL-0540`）。这是官网直取，**E1**。
+
+于是边表从 14 条涨到 **63 条**（`requires` 14 / `fits_chassis` 47 / `engine_for` 2），证据分布 **E1 59 / E2 4**。板卡适配覆盖率 **33/36**，唯一缺 E1 的是 3 张防火墙扩展卡（`MODEL-0554` / `MODEL-0555` / `MODEL-0603`），它们只有简述「可对 Z5100、Z5100-S 扩展」，所以那 4 条边只能是 E2 → 只 flag。
+
+### L.10.4 实测七例（含两例必须不误拦）
+
+| 输入 | 期望 | 实得 |
+|---|---|---|
+| 只 `MODEL-0125`（板卡无主机） | 拦 | `block ORPHAN_COMPONENT`，exit 1 |
+| `MODEL-0125` + `MODEL-0226` + `MODEL-0258` | 过 | exit 0 |
+| 只 `MODEL-0570`（电源无主机） | 拦 | `block`，候选整机 `[MODEL-0229, MODEL-0232]`，exit 1 |
+| `Z5100-S` + `MODEL-0555` | 过 | exit 0 |
+| 只 `MODEL-0555` | 只标记 | `flag`，exit 0（E2 边） |
+| 只 `MODEL-0230`（缺引擎+电源） | 拦两条 | `engine` 组 + `g1` 组各一条 block |
+| 历史方案 A~G 七份 | 与上轮一致 | A / C / F 拦（缺电源），B / D / E / G 过 |
+
+`engine_for` 是 `required=1`：`MODEL-0230` / `MODEL-0181` 这类有主控引擎槽的机箱，只写机箱不写引擎现在会被拦——这是本轮顺带补上的第二个洞（上一轮只有板卡边时不存在这条判断）。
+
+### L.10.5 自测从 12 项扩到 21 项
+
+新增 T13~T20 全是反方向用例（E2→flag、全 E1→block、两候选整机其一在、同 part 多候选只报一条、`required=false` 仍判孤儿），另加两条常量守护：不参与关系没混进 `APPLIES_TO`（T12）、**脚本内置方向表与契约逐条一致**（T21，防脚本和契约各写一份悄悄漂移）。
+
+门禁侧同步收紧（`check_gate_override.py` 的 `composition_contract`）：两个断言段的 `code` 都必须已在 `error-codes.yaml` 登记且为 `block/blocking`；`orphan_assertion` 必须有 `severity_by_grade` 且 `must_not` ≥ 3 条；自测**按报告条目数核对**并要求 ≥ 21 项（不是只看退出码，用例被删也要红）。
+
+### L.10.6 仍未落地（不当作已完成）
+
+- 边数据仍在 `.local/`（63 条），未进 `core/db`；`config-catalog.csv` 那 43 组装配关系还没反向校对过边表有无漏项
+- 生产实现在 `core/consistency` 仍是空占位；`check_consistency.py` 是契约断言（D-101）
+- 3 张防火墙扩展卡的适配停在 E2，要升级必须找 Z5100 系列手册的插卡表
+- **`release_trace` 出现假绿**：第 7 轮复审 V7-8 实测——`check_gate_override.py` L99-100 的匹配是「行含 `ALLOW` + `轮` + `6 轮` + 不含 `ESCALATE`」，把审查记录里「第 6 轮未出 ALLOW」这种**否定句**判成了已出具。当前 `m0_gate.sh` 因此报 `READY_FOR_REVIEW`，而第 7 轮真实结论是 **ESCALATE**。此条已登记为待修，**修复前不得据 `release_trace PASS` 主张留痕齐备、不得主张 M0 可放行**

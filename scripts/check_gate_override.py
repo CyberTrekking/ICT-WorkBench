@@ -203,11 +203,25 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
         for v in codes.values():
             if isinstance(v, list):
                 flat.extend([c for c in v if isinstance(c, dict)])
-        hit = [c for c in flat if c.get("code") == "MISSING_REQUIRED_CHILD"]
-        if not hit:
-            bad.append("error-codes 缺 MISSING_REQUIRED_CHILD")
-        elif hit[0].get("severity") != "block" or hit[0].get("blocking") is not True:
-            bad.append("MISSING_REQUIRED_CHILD 不是 block/blocking")
+        # 两个方向的断言码都必须已登记、都是 block/blocking（方向对称，别只判一半）
+        for cpath_key, sec in (("assertion", data.get("assertion") or {}),
+                               ("orphan_assertion", data.get("orphan_assertion") or {})):
+            want = sec.get("code")
+            if not want:
+                bad.append(f"契约缺 {cpath_key}.code")
+                continue
+            hit = [c for c in flat if c.get("code") == want]
+            if not hit:
+                bad.append(f"error-codes 缺 {want}")
+            elif hit[0].get("severity") != "block" or hit[0].get("blocking") is not True:
+                bad.append(f"{want} 不是 block/blocking")
+
+        # 孤儿判定必须写清「等级决定能否阻断」，否则会被实现成一律 block（撞 R-11）
+        oa = data.get("orphan_assertion") or {}
+        if not oa.get("severity_by_grade"):
+            bad.append("orphan_assertion 缺 severity_by_grade")
+        if len(oa.get("must_not") or []) < 3:
+            bad.append("orphan_assertion 的 must_not 少于 3 条")
 
     # DDL 的关系 CHECK 必须 ⊆ 契约枚举（防止 DDL 先行加关系、契约没跟）
     ddl = root / "core" / "schema" / "composition.sql"
@@ -224,20 +238,31 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
             if extra:
                 bad.append(f"DDL 含契约未声明的关系 {sorted(extra)}")
 
-    # 断言脚本自测：12 项（含「不该报却乱报」反向用例）
+    # 断言脚本自测：现 21 项（正反两个方向 + 常量守护 + 脚本/契约方向表一致性）
+    MIN_SELFTEST = 21
+    selftest_detail = "未跑"
     script = root / "scripts" / "check_consistency.py"
     if not script.is_file():
         bad.append("缺 scripts/check_consistency.py")
     else:
         r = subprocess.run([sys.executable, str(script), "--self-test"],
                            capture_output=True, text=True, check=False)
-        if r.returncode != 0:
-            bad.append(f"check_consistency --self-test 失败：{r.stdout.strip().splitlines()[-1:] or r.stderr.strip()[:80]}")
+        m = re.search(r"self-test:\s*(\d+)/(\d+) passed", r.stdout)
+        if r.returncode != 0 or not m or m.group(1) != m.group(2):
+            tail = (r.stdout.strip().splitlines() or [r.stderr.strip()[:80]])[-1]
+            bad.append(f"check_consistency --self-test 失败：{tail}")
+        else:
+            passed = int(m.group(1))
+            # 用例被人删掉也要红，不是「少测了但都过」就算过
+            if passed < MIN_SELFTEST:
+                bad.append(f"self-test 只剩 {passed} 项，少于基线 {MIN_SELFTEST}")
+            selftest_detail = f"{passed} 项通过"
 
     if bad:
         return _check("composition_contract", FAIL, "；".join(bad[:4]))
     return _check("composition_contract", PASS,
-                  f"关系 {len(rels)} 类（方向已声明）；MISSING_REQUIRED_CHILD=block；DDL 与契约一致；断言自测通过")
+                  f"关系 {len(rels)} 类（方向已声明）；MISSING_REQUIRED_CHILD+ORPHAN_COMPONENT=block；"
+                  f"DDL 与契约一致；断言自测 {selftest_detail}")
 
 
 def _check_error_code_semantics(root: Path) -> Dict[str, str]:

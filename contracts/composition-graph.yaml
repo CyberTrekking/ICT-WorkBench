@@ -99,13 +99,46 @@ assertion:
     但还没选电源的中间态都会被判错。必配性必须由 requires 显式声明。
 
 # ---------------------------------------------------------------------------
+# 四之二、判定：ORPHAN_COMPONENT（方向相反的另一半）
+# ---------------------------------------------------------------------------
+orphan_assertion:
+  code: ORPHAN_COMPONENT
+  severity: block            # 码级；单条违反的可阻断性见 severity_by_grade
+  blocking: true
+  applies_to_all_directions: true
+  algorithm: |
+    输入 = 方案 lines [(sku, qty)]，边表 edges（**不考虑 required 字段**，
+    因为 required 只对 parent_is_whole 有意义，对方向判定无关）。
+    1. 对每条边，按 direction 定角色：
+         parent_is_whole → part = child_sku, whole = parent_sku
+         parent_is_part  → part = parent_sku, whole = child_sku
+    2. 若方案含 part（qty ≥ 1）但**不含该 part 的任何一个 whole** → 输出违反。
+       「任何一个」= 该 part 的全部边里，只要有任一 whole 在方案中即不报。
+    3. 同一 part 只报一条，列出它全部候选 whole。
+    4. part 不在方案中 → 不判。
+  severity_by_grade: |
+    单条违反的可阻断性由支撑边的证据等级决定（与 D-229 同一原则：等级决定能不能拦）：
+      - 边证据全为 E1 → severity = block（可阻断交付）
+      - 任一边为 E2 / E1s / E3 → severity = flag（只标记，不阻断）
+    为什么不一刀切 block：板卡→机箱这类边当前只能拿到报价单简述（E2，D-010 明定
+    简述只算线索），用线索去阻断出单等于用未验证证据淘汰方案，撞 R-11。
+  must_not:
+    - "不得用 required 字段过滤候选边（required 与方向无关）"
+    - "不得因 part 有多个候选 whole 就逐条各报一次"
+    - "不得把 E2 边产生的违反当成 block"
+
+# ---------------------------------------------------------------------------
 # 五、已知缺口（诚实清单）
 # ---------------------------------------------------------------------------
 open_items:
   - item: "孤儿子件判定（direction=parent_is_part 反向）"
-    status: 未建
-    code_needed: ORPHAN_COMPONENT
-    note: "目前只判「整机缺子件」，不判「子件无整机」。后者会在只有光模块、没有交换机时漏过。"
+    status: 已建（2026-12-03 第 9 轮）
+    code: ORPHAN_COMPONENT
+    note: |
+      已实现，方向对称（part 有、其全部候选 whole 都不在 → 报）。
+      但「边的证据等级」决定能否阻断：板卡→机箱的边目前只有报价单简述（E2），
+      所以这类违反只能 flag。要变成 block 须补机箱手册的适配板卡表（E1），
+      待补手册清单见 AGENTS L.10.5。
   - item: "relation 枚举与 AGENTS 3.6.3 的偏差"
     status: 已登记
     note: |
