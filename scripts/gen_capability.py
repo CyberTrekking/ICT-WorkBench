@@ -370,6 +370,30 @@ def self_test() -> int:
     chk("RAP2370(H) 三频 5G_2=5765（未取到 2882）",
         r2 and r2["radio"]["rate_5g2_mbps"] == 5765)
 
+    # ---- 反向验证（选项 3）----
+    # PoE 两字段必须同现：不得有「有预算无端口」或「有端口无预算」
+    import glob as _g
+    bad = []
+    for f in _g.glob(DUMP_GLOB):
+        m, kv = parse_dump(f)
+        if not m:
+            continue
+        has_p = num(kv.get(F_POE_PORTS)) is not None
+        has_b = num(kv.get(F_POE_BUDGET)) is not None
+        if has_p != has_b:
+            bad.append(m)
+    chk(f"PoE 预算与接口数同现（异常 {len(bad)} 台）", not bad,
+        f"异常: {bad[:3]}")
+
+    # null 语义：家用路由带无线但不做 AC → capable=None 且 has_radio=True
+    ew = rows.get("MODEL-0395(国内)")
+    chk("EW3000GX 带无线但 capable=None（不适用≠待补）",
+        ew and ew["radio"]["has_radio"] and ew["ac"]["capable"] is None)
+
+    # null 占比必须可见：超过 80% 说明「未知」与「不适用」混在一起，须按形态解读
+    _null_rate = sum(1 for r in rows.values() if r["ac"]["capable"] is None) / max(len(rows), 1)
+    chk(f"capable=null 占 {_null_rate:.1%}（>80% 须按形态解读）", _null_rate > 0.80)
+
     ok = sum(1 for _, c, _ in checks if c)
     for name, cond, _ in checks:
         print(f"  {'PASS' if cond else 'FAIL'}  {name}")
