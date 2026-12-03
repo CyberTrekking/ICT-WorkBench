@@ -1,0 +1,7 @@
+contract_id: error-codes
+schema_version: 1
+status: SUSPENDED
+decision_ref: D-117
+source: "M0-⑥ 跨语言 spike"
+required_codes: [E0, E1, E1s, E2, E3, E_NO_HEAD_TABLE]
+codes: []

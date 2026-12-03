@@ -1,0 +1,18 @@
+contract_id: golden-baseline
+schema_version: 1
+status: SUSPENDED
+gate_status: SUSPENDED
+decision_ref: [D-106, D-213]
+adjudication:
+  adjudicator: <未登记>
+  timestamp: <未登记>
+  criterion: <未登记>
+  rerun: <未登记>
+  nine_cases_relation: <未登记>
+  confirmed_value: <未登记>
+  equivalent_set: <未登记>
+expected_top1_baseline: <未登记>
+rows_total: 200
+rows_with_conclusion: 200
+conclusion_value_observed: "确认"
+note: "用户第5轮补答属事实层语义澄清，不等于已提供上述五项；未补齐前 M2/M6 正确率不作为放行凭证"

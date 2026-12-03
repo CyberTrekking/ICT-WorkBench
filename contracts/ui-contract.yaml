@@ -1,0 +1,21 @@
+contract_id: ui-contract
+schema_version: 1
+status: SUSPENDED
+decision_ref: D-209
+source:
+  prototype: prototype/index.html
+  prototype_sha256: 9bbbaa3006b79cc217ebdbcaffc694d83af6256b3ae9f4abd3991a6276e3199a
+  function_list_ref: "AGENTS.md 3.5 L210-L226"
+  read_only: true
+items:
+  - id: <待抽>
+    page: <待抽>
+    feature: <待抽>
+    source_line: <待抽>
+    semantic_map: <未登记>
+    classification: <未登记>
+    deprecated_note: <未登记>
+    parity: <未登记>
+freeze:
+  frozen: false
+  gate: D-209

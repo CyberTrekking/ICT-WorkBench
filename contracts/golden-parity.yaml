@@ -1,0 +1,14 @@
+contract_id: golden-parity
+schema_version: 1
+status: SUSPENDED
+gate_status: SUSPENDED
+decision_ref: D-207
+scope: "仅模型版本升级与可选适配器启用时对拍"
+expected_top1_baseline: <未登记>
+adjudication:
+  adjudicator: <未登记>
+  criterion: <未登记>
+  equivalent_set: <未登记>
+  nine_cases_relation: <未登记>
+  rows_total: 200
+  rerun: <未登记>

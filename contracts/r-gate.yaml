@@ -1,0 +1,12 @@
+contract_id: r-gate
+schema_version: 1
+status: SUSPENDED
+gate_status: SUSPENDED
+decision_ref: D-213
+formula: <未登记>
+threshold_percent: <未登记>
+source_url_required: true
+verified_only: true
+role_filter: finished
+strict_url: <未登记>
+note: "非 M0/M5 交付门禁，仅 D-213 口径冻结的对齐目标（L955）"

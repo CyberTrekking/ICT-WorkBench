@@ -1,0 +1,34 @@
+contract_id: tech-baseline
+schema_version: 1
+decision_ref: D-208
+status: pending_official_review
+measured_local:
+  captured_at: "2026-12-03"
+  macOS: "27.3 (26C5056a)"
+  Xcode: "27.2 (27B52)"
+  Swift: "6.4.2"
+  node: "v22.22.2"
+  npm: "10.9.7"
+  pnpm: "12.15.0"
+  python3: "3.13.12"
+  git: "2.56.1"
+  rustc: "1.100.1"
+  cargo: "1.100.1"
+  rustup: "1.29.3"
+  uniffi_bindgen: "0.33.0"
+  tauri_cli: "2.13.0"
+  note: "事实层实测，non-binding；不构成版本锁定"
+toolchain:
+  svelte: { locked_version: <未登记>, candidate_evidence: ["5.60.0 (npm latest)"] }
+  vite:   { locked_version: <未登记>, candidate_evidence: ["8.4.1 (npm latest)"] }
+  uniffi: { locked_version: <未登记>, candidate_evidence: ["0.33.0"] }
+  tauri:
+    locked_version: <未登记>
+    status: pending_official_review
+    candidate_evidence:
+      local_cli: "2.13.0"
+      npm_latest: "2.13.0"
+      doc_series: "2.12.x"
+      old_lockpoint: "2.12.7"
+forbidden: [alpha, beta, preview, "Tauri 3", "TypeScript 7.1", "Svelte 6"]
+region_availability: <未登记>
