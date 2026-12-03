@@ -1311,3 +1311,47 @@ grep -c 'https://search.ruijie.com.cn/spec' "$D/AGENTS.md"   # 不得因本轮�
 **附录 C 续节声明**：本续节为附录 C 的 append-only 续节，物理位置在文末、按附录归属识别，不按行号区间识别；机检以附录 C 为准。
 
 **开工结论声明**：附录 D.4「暂不能开工（M0）」未被本次落档翻转；**M0 仍不能开工**。
+
+---
+
+## 附录 F · measure_r.py 实测落地（事实层，2026-12-03）
+
+**定位**：append-only 续节，物理位置在文末、按附录归属识别。写入前后三处冻结锚点必须不变：F-rows `L849-872` = `76eb88df5423de67e05d13f2d6b68e8772918affa53f3ad4e898b9c00ee2c800`；附录 D `L911-986` = `b75a3c3bc7431f2a8641504a1b56f5ff1d90f1f68a018b776b75165c28a7ebf7`；原型 `prototype/index.html` = `9bbbaa3006b79cc217ebdbcaffc694d83af6256b3ae9f4abd3991a6276e3199a`。
+
+### F.1 事实层登记（按 1.3 / 1.8 `L72`）
+
+| 项 | 实测结果 |
+|---|---|
+| 新增文件 | `scripts/measure_r.py`（纯 Python 标准库，无第三方依赖） |
+| 品牌字面扫描 | `grep -niE 'ruijie\|锐捷\|h3c\|huawei\|Cisco\|华为\|新华三' scripts/measure_r.py` = 0 命中（R-03） |
+| 内置自测 | `python3 scripts/measure_r.py --self-test` → `SELF_TEST_PASS: 11/11`，EXIT=0（含 F1 互斥型号反例、F3a/F3b 证据反例、F4 列定位反例） |
+| 验收命令 | `python3 scripts/measure_r.py --strict-url --verified-only --role=finished` → EXIT=0，打印 `R（正式口径）: 0.00%`、`判定: NO_QUALIFIED_ROWS` 与全部分项计数 |
+| 口径版本 | `D-213@2026-12-03`；分母 `role=finished` = 0（角色契约 `rows: []`，脚本不推断 finished） |
+| 覆盖表分项 | 537 型号；官网参数状态 `已采集 319 / 未采集 218`；备注 `无来源URL/未验证 317 / 授权许可 128 / 配件组合包线缆 73 / 实体设备需补采 17 / 有来源URL 2`；含 URL 字面单元格 = 0 |
+| 证据清单 | 未提供（`SPEC_EVIDENCE_JSONL` 为空），按空清单处理；`evidence_rows=0`、`verified=true 行=0`、`含 source_url 行=0`、`manual_entry=true 行=0` |
+| 双轨统计 | 补录成品型号数 = 0；D-105 隔离生效，补录永不进 R；`--include-manual` 只产出对照字段 `r_reference_include_manual_percent`，状态强制 `NON_OFFICIAL_INCLUDE_MANUAL`，绝不写正式 R |
+| 非零 R 反例 | 注入两条伪造证据（1 合格 / 1 无 URL）→ `R=50.0%`、`qualified=['M1']`，证明脚本不是恒报 0 |
+| 列映射反例 | 伪造表头（`型号X`/`状态Y`）→ 明确 `ValueError: 表头映射失败（R-05，禁止按列序号回退）`，不模糊回退 |
+| 跨目录运行 | 在 `/tmp` 下用绝对路径调用，EXIT=0，`.env.local` 定位正常 |
+| JSON 输出 | `--json` 块可被 `json.loads` 解析，字段含 `criterion_version / coverage_total / qualified_models / r_percent / status_code` |
+
+### F.2 边界声明（不得越权解释）
+
+1. 本轮只**造出测量工具并如实报数**，未修改 D-213 口径、未降低 `R ≥ 80%` 硬门槛（L663/L684/L686）。
+2. `R=0.00%` 是 0 合格行条件下的**保守报数**；分母 `role=finished` 当前为 0（`ROLE_NOT_ANNOTATED`），**不构成「已测得真实分母」**。
+3. D.5 第 2 行（造出验收脚本并跑通一次）**实测满足**；第 5 行（把「来源网址」列真正填上）**仍为 0，未解除**。
+4. 覆盖表备注「有来源URL」的 2 行**没有 URL 字面值**，`--strict-url` 下不合格；脚本不把备注文本当作来源 URL（R-13）。
+4a. 未提供证据清单时 `R=0.00%` 表示**无证据输入**，不等于「覆盖表实测为零」；脚本以 `NO_EVIDENCE_INPUT` flag 明示（T-R1 F2，已部分消化）。
+4b. 脚本口径版本戳 `D-213@2026-12-03` 是脚本自述，**不代表 `contracts/r-gate.yaml` 已冻结**：该契约仍 `status/gate_status=SUSPENDED`、`formula/threshold_percent/strict_url=<未登记>`（T-R1 F5，P2 已知限制留痕，未修）。
+5. 本轮**未**做角色标注、未生成 `reports/m0-feasibility.md`、未做跨语言 spike、未冻结技术基线、未改 UI 契约；M0 DoD ③④⑤⑥ 与其余卡点**一项未减**。
+6. **开工结论未翻转**：附录 D.4「暂不能开工（M0）」仍有效；R≥80% 当前不可满足，按 1.6 用户拍板如实报数，M0 不放行。
+
+### F.3 第三方审查留痕（1.8 / R-30）
+
+**T-R1（第 1 轮，盲审只读，目标函数＝证伪）**：分项计数经 openpyxl 独立复核逐项为真；D-213 / R-13 / R-05 / R-03 / T5-02 零合格行契约 / 无越权开工结论 / 零第三方依赖 / 不写业务数据全部 PASS。**唯一阻断项 F1〔P1〕**：`--include-manual` 让补录行越过截断进入 `qualified` 并渲染为「R（正式口径）」，`status=MEASURED`、flags 为空；self-test case 4 用同一 model 导致 set 去重后断言恒真、无法证伪。另有 F2〔P2〕证据缺失未区分、F3〔P2〕self-test 缺「已采集/有来源URL≠证据」直接反例、F4〔P2〕XlsxReader 不按 cell `r` 属性定位列、F5〔P2〕版本戳未与 `r-gate.yaml` 对齐。**Verdict＝ESCALATE**（无 P0/P1 方可 ALLOW）。
+
+**主理人按 F1 规格修订**：补录行无条件进 `manual_track` 后 `continue`，永不进入 `qualified`；`--include-manual` 仅产出独立对照字段 `R（含补录对照，非正式口径/D-105 禁用）`，并强制 `status_code=NON_OFFICIAL_INCLUDE_MANUAL` + 同名 flag；help 文本同步；self-test 增加互斥 model E 反例与 F3a/F3b/F4 三例（8→11 例）。同时消化 F2（新增 `NO_EVIDENCE_INPUT` flag 与提示，保留 `NO_QUALIFIED_ROWS` 以符合 T5-02 契约）与 F4（按 `r` 属性定位列）。
+
+**T-R2（第 2 轮复验，独立新上下文、只读、证伪）**：11/11 PASS；T-R1 的 F1 反例实测翻转为 `qualified_models=0 / r_percent=0.0 / status=NON_OFFICIAL_INCLUDE_MANUAL`，渲染中「R（正式口径）: 100.00%」为 `False`；验收命令 EXIT=0、R=0.00%、NO_QUALIFIED_ROWS、分项计数齐全；静态检查确认 help 不再声称「正式 R 永不启用」、manual 分支无条件 `continue`。**Verdict＝ALLOW，唯一阻断项解除，无新增阻断项。**
+
+**最强反对意见**：F5 未修，版本戳自述可能制造「契约已冻结」错觉。回应：F.2-4b 已明示契约仍 SUSPENDED / `<未登记>`，不声称已冻结，故按 T-R1 定级为 P2 已知限制留痕，不阻断落档。
