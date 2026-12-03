@@ -417,14 +417,19 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
 
         # 端到端：CSV → 契约 → 判定 整条链。用匿名样例，干净克隆也能跑（V7-13 第 4 条）
         fx = root / "fixtures" / "composition"
+        # solution_psu_only 是唯一对「方向」敏感的样例（V8-11）：方向一翻，
+        # 它从 block 1 变 block 0（电源不再被视为缺父整机）。其余四例翻方向后
+        # 退出码不变——它们只测「红不红」，不测「为什么红」。
+        fixture_cases = (("solution_ok.csv", 0),
+                         ("solution_missing_psu.csv", 1),
+                         ("solution_orphan.csv", 1),
+                         ("solution_mixed.csv", 1),
+                         ("solution_psu_only.csv", 1))
         fx_n = 0
         if not (fx / "edges.csv").is_file():
             bad.append("缺 fixtures/composition/edges.csv（端到端样例）")
         else:
-            for sol, want in (("solution_ok.csv", 0),
-                              ("solution_missing_psu.csv", 1),
-                              ("solution_orphan.csv", 1),
-                              ("solution_mixed.csv", 1)):
+            for sol, want in fixture_cases:
                 sp = fx / sol
                 if not sp.is_file():
                     bad.append(f"缺 fixtures/composition/{sol}")
@@ -475,7 +480,7 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
                   f"关系 {len(rels)} 类（方向与契约/DDL 两处互校）；"
                   f"MISSING_REQUIRED_CHILD+ORPHAN_COMPONENT=block；DDL 双向一致；"
                   f"edge_fields 对齐；混型已接线；3.6.3 已标 D-231；"
-                  f"断言自测 {selftest_detail}；样例 {fx_n}/4；{real_detail}")
+                  f"断言自测 {selftest_detail}；样例 {fx_n}/{len(fixture_cases)}；{real_detail}")
 
 
 def _check_error_code_semantics(root: Path) -> Dict[str, str]:

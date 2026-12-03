@@ -14,3 +14,16 @@
 | `solution_mixed.csv` | 1 | `PSU_MIXED_MODEL`（同组混入 300W 与 460W） |
 
 `solution_ok.csv` 里 `WB-PSU-300` 写 2 只，是刻意验证「同型号双电源不算混型」。
+
+## 方向敏感样例（V8-11）
+
+`solution_psu_only.csv`（方案里只有一只电源、没有任何机箱）是**唯一**对组合图「方向」敏感的样例：
+
+| 方向设定 | 判定 | 退出码 |
+|---|---|---|
+| 正确（`requires` = `parent_is_whole`） | `ORPHAN_COMPONENT`：电源在，候选整机全不在方案里 | 1 |
+| 被标反（`requires` = `parent_is_part`） | 电源不再被当成「缺父整机」，无违反 | 0 |
+
+其余四例在方向翻转后退出码**逐一不变**（实测：0 / 1 / 1 / 1），因为它们的红是被别的码顶上的
+——例如 `solution_missing_psu` 的红不只来自 `MISSING_REQUIRED_CHILD`。所以四个旧样例只覆盖
+「红不红」，不覆盖「为什么红」；这一例补的是后者。
