@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = [
+  "core",
+  "core/schema",
+  "core/db",
+  "core/evidence",
+  "core/normalize",
+  "core/registry",
+  "core/ingest",
+  "core/match",
+  "core/scoring",
+  "core/aggregation_check",
+  "core/consistency",
+  "core/tier",
+  "core/delivery",
+  "core/audit",
+  "core/egress",
+  "core/model/minimal",
+  "core/spec_job",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
