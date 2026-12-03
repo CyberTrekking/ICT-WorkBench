@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from golden_common import (
@@ -32,7 +33,9 @@ NO_CRITERION = "NO_CRITERION"
 
 
 def evaluate(
-    views: List[Dict[str, str]], model_to_series: Dict[str, str]
+    views: List[Dict[str, str]],
+    model_to_series: Dict[str, str],
+    equivalent_by_row: Dict[str, List[str]] | None = None,
 ) -> Dict[str, Any]:
     """返回裁定状态计数与仅含完成裁定行的观测命中数。"""
     status_counts: Dict[str, int] = {}
@@ -48,17 +51,27 @@ def evaluate(
 
     hits: List[str] = []
     misses: List[str] = []
+    equivalent_hits: List[str] = []
     for view in included:
+        row_id = view.get("row_id", "")
         model = view.get("expected_top1", "")
         declared_series = view.get("series", "")
-        registered_series = model_to_series.get(model)
-        if registered_series is None:
-            misses.append(view.get("row_id", ""))
+        candidates = [model] + list((equivalent_by_row or {}).get(row_id, []))
+        matched = None
+        for candidate in candidates:
+            registered_series = model_to_series.get(candidate)
+            if registered_series is None:
+                continue
+            if declared_series and registered_series != declared_series:
+                continue
+            matched = candidate
+            break
+        if matched is None:
+            misses.append(row_id)
             continue
-        if declared_series and registered_series != declared_series:
-            misses.append(view.get("row_id", ""))
-            continue
-        hits.append(view.get("row_id", ""))
+        if matched != model:
+            equivalent_hits.append(row_id)
+        hits.append(row_id)
 
     sample = len(included)
     failure_codes: List[str] = []
@@ -71,6 +84,7 @@ def evaluate(
         "rows_total": len(views),
         "sample_size": sample,
         "hit_count_observed": len(hits),
+        "equivalent_hit_count": len(equivalent_hits),
         "miss_count": len(misses),
         "adjudication_status_counts": status_counts,
         "excluded_row_ids": excluded,
@@ -175,6 +189,27 @@ def self_test() -> int:
     )
     checks.append(("系列漂移算未命中", wrong_series["miss_count"] == 1))
 
+    # 005：等价解并入命中集合；集合外仍算未命中。
+    equivalent_hit = evaluate(
+        build_row_views([raw_rows[0]], full_fields),
+        {"MODEL-EQ": "SERIES-1"},
+        {"001": ["MODEL-EQ"]},
+    )
+    checks.append(
+        (
+            "等价解命中计入 hit 且单独计数",
+            equivalent_hit["hit_count_observed"] == 1
+            and equivalent_hit["equivalent_hit_count"] == 1,
+        )
+    )
+
+    outside = evaluate(
+        build_row_views([raw_rows[0]], full_fields),
+        {"MODEL-A": "SERIES-1"},
+        {"001": ["MODEL-OUT"]},
+    )
+    checks.append(("等价集合外不命中且不影响原值命中", outside["hit_count_observed"] == 1))
+
     no_signature = dict(full_fields, adjudicator_id="")
     zero = evaluate(build_row_views(raw_rows, no_signature), registry)
     checks.append(("确认人缺失时样本为 0", zero["sample_size"] == 0))
@@ -188,6 +223,18 @@ def self_test() -> int:
 
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--form",
+        type=Path,
+        default=None,
+        help="裁定填空表 CSV；给出时把等价解并入命中集合",
+    )
+    parser.add_argument(
+        "--criterion",
+        type=str,
+        default="",
+        help="判据标识；给出时覆盖逐行 criterion_ref（不改变合同状态）",
+    )
     parser.add_argument("--json", action="store_true", help="输出 JSON 而非文本")
     parser.add_argument("--self-test", action="store_true", help="只跑内存自测并退出")
     args = parser.parse_args(argv)
@@ -198,7 +245,18 @@ def main(argv: List[str] | None = None) -> int:
         fields = signature_fields(contract["adjudication"])
         rows, model_to_series, _ = load_golden()
         views = build_row_views(rows, fields)
-        report = evaluate(views, model_to_series)
+        equivalent_by_row: Dict[str, List[str]] = {}
+        if args.form is not None:
+            from golden_common import load_form
+
+            form = load_form(args.form)
+            equivalent_by_row = {
+                row_id: entry["equivalent_allowed"] for row_id, entry in form.items()
+            }
+        if args.criterion:
+            for view in views:
+                view["criterion_ref"] = args.criterion
+        report = evaluate(views, model_to_series, equivalent_by_row)
         report["contract_status"] = contract["status"]
         report["gate_status"] = contract["gate_status"]
         report["gate_note"] = "SUSPENDED；本报告不产生放行结论"

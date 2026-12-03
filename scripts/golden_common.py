@@ -262,3 +262,55 @@ def build_row_views(
             }
         )
     return views
+
+
+def load_form(path: "Path") -> Dict[str, Dict[str, Any]]:
+    """读取裁定填空表（`make_adjudication_form.py` 产出）。
+
+    `equivalent_allowed` 为空 → `[]`（只认原值），不是 `None`。
+    缺列 / 行数不符 / 中文逗号等非法分隔 → `ValueError`，绝不静默兜底。
+    """
+    import csv
+
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError(f"裁定表不存在: {path}")
+
+    required = (
+        "row_id",
+        "model",
+        "series",
+        "existing_conclusion",
+        "equivalent_allowed",
+        "note",
+    )
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        header = tuple(reader.fieldnames or ())
+        missing = [name for name in required if name not in header]
+        if missing:
+            raise ValueError(f"裁定表缺列: {missing}")
+        rows = list(reader)
+
+    if len(rows) != 200:
+        raise ValueError(f"裁定表行数 {len(rows)}，期望 200")
+
+    result: Dict[str, Dict[str, Any]] = {}
+    for index, row in enumerate(rows, start=2):
+        row_id = (row.get("row_id") or "").strip()
+        if not row_id:
+            raise ValueError(f"第 {index} 行 row_id 为空")
+        if row_id in result:
+            raise ValueError(f"row_id 重复: {row_id}")
+        raw = (row.get("equivalent_allowed") or "").strip()
+        if "，" in raw or "、" in raw or ";" in raw:
+            raise ValueError(f"row_id {row_id} 的 equivalent_allowed 含非法分隔符（只接受英文逗号）")
+        allowed = [item.strip() for item in raw.split(",") if item.strip()]
+        result[row_id] = {
+            "model": (row.get("model") or "").strip(),
+            "series": (row.get("series") or "").strip(),
+            "existing_conclusion": (row.get("existing_conclusion") or "").strip(),
+            "equivalent_allowed": allowed,
+            "note": (row.get("note") or "").strip(),
+        }
+    return result

@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from golden_common import (
+    load_form,
     CONTRACT_PATH,
     UNREGISTERED,
     build_row_views,
@@ -60,6 +61,7 @@ MISSING_FIELDS = "MISSING_FIELDS"
 UNDER_SAMPLED = "UNDER_SAMPLED"
 NO_CASE_MAPPING = "NO_CASE_MAPPING"
 HASH_MISMATCH = "HASH_MISMATCH"
+ROW_MISMATCH = "ROW_MISMATCH"
 
 
 def _sha256_file(path: Path) -> str:
@@ -125,6 +127,65 @@ def evaluate_rows(
         ],
     }
 
+
+
+def evaluate_form(
+    form: Dict[str, Dict[str, Any]],
+    golden_by_id: Dict[str, Dict[str, str]],
+    criterion_ref: str,
+) -> Dict[str, Any]:
+    """按填空表逐行判定；空等价列表 = 只认原值，不是「全放行」。"""
+    failure_codes: List[str] = []
+    if not criterion_ref or is_missing(criterion_ref):
+        failure_codes.append(NO_CRITERION)
+
+    rows: List[Dict[str, Any]] = []
+    adjudicated = 0
+    empty_equivalent = 0
+    for row_id in sorted(form):
+        entry = form[row_id]
+        golden = golden_by_id.get(row_id)
+        model = entry.get("model", "")
+        if golden is None or golden.get("expected_top1", "") != model:
+            failure_codes.append(ROW_MISMATCH)
+            status = "ROW_MISMATCH"
+        elif not entry.get("existing_conclusion"):
+            status = "UNREGISTERED"
+        else:
+            status = "ADJUDICATED"
+        if status == "ADJUDICATED":
+            adjudicated += 1
+        if not entry.get("equivalent_allowed"):
+            empty_equivalent += 1
+        rows.append(
+            {
+                "row_id": row_id,
+                "model": model,
+                "confirmed_value": entry.get("existing_conclusion", ""),
+                "equivalent_count": len(entry.get("equivalent_allowed", [])),
+                "adjudication_status": status,
+            }
+        )
+
+    if len(form) != EXPECTED_ROWS or adjudicated != EXPECTED_ROWS:
+        failure_codes.append(UNDER_SAMPLED)
+
+    failure_codes = list(dict.fromkeys(failure_codes))
+    return {
+        "form_mode": True,
+        "rows_total": len(form),
+        "expected_rows": EXPECTED_ROWS,
+        "adjudicated_rows": adjudicated,
+        "rows_with_empty_equivalent": empty_equivalent,
+        "conclusion_nonempty_rows": adjudicated,
+        "adjudication_status_counts": {
+            "ADJUDICATED": adjudicated,
+            "UNREGISTERED": len(form) - adjudicated,
+        },
+        "registered_per_field": {},
+        "failure_codes": failure_codes,
+        "rows": rows,
+    }
 
 def evaluate_cross_check(
     expected_cases: int,
@@ -236,19 +297,38 @@ def build_report(
     requires: Tuple[str, ...],
     cross_check_cases: int,
     manifest_path: Path | None = None,
+    form_path: Path | None = None,
+    criterion: str = "",
+    cross_mode: str = "",
 ) -> Dict[str, Any]:
     """组装完整核验报告（文本与 JSON 共用同一份数据）。"""
     contract = load_adjudication(CONTRACT_PATH)
     fields = signature_fields(contract["adjudication"])
     rows, _, _ = load_golden()
     views = build_row_views(rows, fields)
-    row_result = evaluate_rows(views, requires, EXPECTED_ROWS)
-    cross = evaluate_cross_check(
-        cross_check_cases,
-        manifest_path,
-        {view["row_id"]: view for view in views},
-        fields,
-    )
+    if form_path is not None:
+        row_result = evaluate_form(
+            load_form(form_path),
+            {view["row_id"]: view for view in views},
+            criterion,
+        )
+    else:
+        row_result = evaluate_rows(views, requires, EXPECTED_ROWS)
+    if cross_mode == "independent":
+        cross = {
+            "status": "RESOLVED",
+            "manifest": "",
+            "cases": [],
+            "failure_codes": [],
+            "message": "9 案例与 200 条按用户拍板为两套独立（独立验证整网自洽，不参与单点 Top1）",
+        }
+    else:
+        cross = evaluate_cross_check(
+            cross_check_cases,
+            manifest_path,
+            {view["row_id"]: view for view in views},
+            fields,
+        )
     failure_codes = list(
         dict.fromkeys(row_result["failure_codes"] + cross["failure_codes"])
     )
@@ -257,6 +337,7 @@ def build_report(
     verdict = "BLOCKED" if failure_codes else "READY_FOR_REVIEW"
     return {
         "verdict": verdict,
+        "form_mode": bool(row_result.get("form_mode")),
         "failure_codes": failure_codes,
         "contract_status": contract["status"],
         "gate_status": contract["gate_status"],
@@ -288,25 +369,45 @@ def render_text(report: Dict[str, Any]) -> str:
         "裁定登记检查（结论列非空不等于完成裁定）",
         f"契约状态: {report['contract_status']} / gate={report['gate_status']}",
         f"登记来源: {adj['source']}",
-        "逐行裁定字段: 行号 | adjudicator_id | criterion_ref | post_value | rerun | 状态",
+        "逐行裁定字段: 行号 | adjudicator_id | criterion_ref | post_value | rerun | 状态"
+        if not report.get("form_mode")
+        else "逐行裁定字段: 行号 | 型号 | 确认值 | 等价数 | 状态",
     ]
     for row in rows["rows"]:
-        lines.append(
-            " | ".join(
-                (
-                    row["row_id"],
-                    row["adjudicator_id"] or UNREGISTERED,
-                    row["criterion_ref"] or UNREGISTERED,
-                    row["post_value"] or UNREGISTERED,
-                    row["rerun"] or UNREGISTERED,
-                    row["adjudication_status"],
+        if report.get("form_mode"):
+            lines.append(
+                " | ".join(
+                    (
+                        row["row_id"],
+                        row["model"],
+                        row["confirmed_value"] or UNREGISTERED,
+                        str(row["equivalent_count"]),
+                        row["adjudication_status"],
+                    )
                 )
             )
-        )
+        else:
+            lines.append(
+                " | ".join(
+                    (
+                        row["row_id"],
+                        row["adjudicator_id"] or UNREGISTERED,
+                        row["criterion_ref"] or UNREGISTERED,
+                        row["post_value"] or UNREGISTERED,
+                        row["rerun"] or UNREGISTERED,
+                        row["adjudication_status"],
+                    )
+                )
+            )
     lines.extend(
         [
             f"结论列非空行数（仅观测，不构成裁定）: {rows['conclusion_nonempty_rows']}",
-            f"完成裁定样本: {rows['adjudicated_rows']} / 期望 {rows['expected_rows']}",
+            f"完成裁定样本: {rows['adjudicated_rows']} / 期望 {rows['expected_rows']}"
+            + (
+                f"；等价列为空的行数: {rows['rows_with_empty_equivalent']}"
+                if report.get("form_mode")
+                else ""
+            ),
             f"裁定状态计数: {json.dumps(rows['adjudication_status_counts'], ensure_ascii=False)}",
             f"交叉来源: {cross['manifest'] or '未提供显式案例清单'}",
             cross["message"],
@@ -318,6 +419,8 @@ def render_text(report: Dict[str, Any]) -> str:
             f"sha256={case['sha256']} | 映射依据={case['mapping_basis']} | "
             f"逐条比对={case['top1_observed_match']}"
         )
+    if report.get("form_mode") and rows["rows_with_empty_equivalent"] == rows["rows_total"]:
+        lines.append("提醒: 等价列全空 → 仅认原值；若你并未逐行确认，请勿把本结果视为已裁定。")
     lines.append(f"失败码: {', '.join(report['failure_codes'])}")
     lines.append(f"verdict: {report['verdict']}")
     lines.append(report["gate_note"])
@@ -506,6 +609,63 @@ def self_test() -> int:
         )
     )
 
+    # 005 新增：填空表路径的四条判据（全部内存构造，不读真实文件）。
+    form_rows = {
+        f"{index:03d}": {
+            "model": "MODEL-A",
+            "series": "SERIES-1",
+            "existing_conclusion": "确认",
+            "equivalent_allowed": [],
+            "note": "",
+        }
+        for index in range(1, EXPECTED_ROWS + 1)
+    }
+    golden_by_id = {row_id: {"expected_top1": "MODEL-A"} for row_id in form_rows}
+
+    ready_form = evaluate_form(form_rows, golden_by_id, "equivalent-set-v1")
+    checks.append(
+        (
+            "填空表 200 行 + 判据 → 零失败码（空等价=只认原值）",
+            ready_form["failure_codes"] == [] and ready_form["adjudicated_rows"] == EXPECTED_ROWS,
+        )
+    )
+
+    under = dict(list(form_rows.items())[:199])
+    checks.append(
+        (
+            "199 行 → UNDER_SAMPLED",
+            UNDER_SAMPLED in evaluate_form(under, golden_by_id, "equivalent-set-v1")["failure_codes"],
+        )
+    )
+
+    mismatch_rows = {key: dict(value) for key, value in form_rows.items()}
+    mismatch_rows["001"]["model"] = "MODEL-X"
+    checks.append(
+        (
+            "表格型号与源数据不一致 → ROW_MISMATCH",
+            ROW_MISMATCH in evaluate_form(mismatch_rows, golden_by_id, "equivalent-set-v1")["failure_codes"],
+        )
+    )
+
+    no_criterion = evaluate_form(form_rows, golden_by_id, "")
+    checks.append(
+        (
+            "未给判据 → NO_CRITERION",
+            NO_CRITERION in no_criterion["failure_codes"],
+        )
+    )
+
+    equivalent_rows = {key: dict(value) for key, value in form_rows.items()}
+    equivalent_rows["001"]["equivalent_allowed"] = ["MODEL-B", "MODEL-C"]
+    equivalent_result = evaluate_form(equivalent_rows, golden_by_id, "equivalent-set-v1")
+    checks.append(
+        (
+            "等价列表计数正确且不改变裁定数",
+            equivalent_result["rows"][0]["equivalent_count"] == 2
+            and equivalent_result["rows_with_empty_equivalent"] == EXPECTED_ROWS - 1,
+        )
+    )
+
     report = {
         "contract_status": "SUSPENDED",
         "gate_status": "SUSPENDED",
@@ -547,10 +707,22 @@ def main(argv: List[str] | None = None) -> int:
     )
     parser.add_argument(
         "--cross-check",
-        type=int,
-        default=9,
-        metavar="N",
-        help="调用方声明的交叉案例组数（默认 9）",
+        type=str,
+        default="9",
+        metavar="N|independent",
+        help="交叉案例组数（默认 9）或 independent（9 案例与 200 条两套独立）",
+    )
+    parser.add_argument(
+        "--form",
+        type=Path,
+        default=None,
+        help="裁定填空表 CSV；给出时按逐行等价解判定",
+    )
+    parser.add_argument(
+        "--criterion",
+        type=str,
+        default="",
+        help="判据标识（如 equivalent-set-v1）；不给则输出 NO_CRITERION",
     )
     parser.add_argument(
         "--case-manifest",
@@ -564,8 +736,18 @@ def main(argv: List[str] | None = None) -> int:
     if args.self_test:
         return self_test()
     try:
+        cross_raw = str(args.cross_check).strip()
+        if cross_raw == "independent":
+            cross_cases, cross_mode = 0, "independent"
+        else:
+            cross_cases, cross_mode = int(cross_raw), ""
         report = build_report(
-            tuple(args.require), args.cross_check, args.case_manifest
+            tuple(args.require),
+            cross_cases,
+            args.case_manifest,
+            args.form,
+            args.criterion,
+            cross_mode,
         )
     except (OSError, ValueError, KeyError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
