@@ -26,9 +26,10 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import pathlib
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Set
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -204,6 +205,18 @@ def _check_supersessions(root: Path) -> Dict[str, str]:
     )
 
 
+def _sql_comment_relations(sql: str, tag: str) -> Set[str]:
+    """从 DDL 注释里抠出某个方向声明的关系名，例如 `parent_is_whole：…（requires / engine_for / power_for）`。
+
+    这是方向表的**第二处**声明。契约 `direction_semantics` 与它互校，
+    改一处忘另一处要红——单一来源的「规则表」可以整张写错而自洽。
+    """
+    m = re.search(tag + r"[^\n]*?（([^）]*)）", sql)
+    if not m:
+        return set()
+    return set(re.findall(r"[a-z_]+", m.group(1)))
+
+
 def _check_composition_contract(root: Path) -> Dict[str, str]:
     """组合依赖图契约：关系方向枚举齐、必配码存在、断言脚本自测通过、DDL 与契约不冲突。
 
@@ -229,6 +242,27 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
     for name, r in rels.items():
         if r.get("direction") not in ("parent_is_whole", "parent_is_part"):
             bad.append(f"{name} 未声明 direction")
+
+    # 方向-关系种类配对（V7-13 第 1 条）：只查 direction ∈ 枚举时，把 requires 标成
+    # parent_is_part 也能过。规则的载体是契约自己的 direction_semantics，且要与 DDL
+    # 注释里的第二处声明互校——只改一处会被抓出来。
+    sem = data.get("direction_semantics") or {}
+    whole_list = set(sem.get("parent_is_whole") or [])
+    part_list = set(sem.get("parent_is_part") or [])
+    if not whole_list or not part_list:
+        bad.append("契约缺 direction_semantics（方向-关系配对的规则来源）")
+    else:
+        dup = sorted(whole_list & part_list)
+        if dup:
+            bad.append(f"direction_semantics 两个方向重复列了 {dup}")
+        for name in sorted(set(rels) - (whole_list | part_list)):
+            # 漏列 = 不检查，等于留一个可以随便改的方向
+            bad.append(f"direction_semantics 漏列关系 {name}")
+        for name, r in rels.items():
+            want = ("parent_is_whole" if name in whole_list
+                    else "parent_is_part" if name in part_list else None)
+            if want and r.get("direction") != want:
+                bad.append(f"{name} direction={r.get('direction')} 与 direction_semantics 的 {want} 不符")
 
     # 断言码必须已在错误码表里，且是 block
     ec = root / "contracts" / "error-codes.yaml"
@@ -293,13 +327,14 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
         if len(oa.get("must_not") or []) < 3:
             bad.append("orphan_assertion 的 must_not 少于 3 条")
 
-    # DDL 的关系 CHECK 必须 ⊆ 契约枚举（防止 DDL 先行加关系、契约没跟）
+    # DDL 的关系 CHECK 必须与契约枚举**双向**一致
     ddl = root / "core" / "schema" / "composition.sql"
     if not ddl.is_file():
         bad.append("缺 core/schema/composition.sql")
     else:
+        ddl_sql = ddl.read_text(encoding="utf-8")
         m = re.search(r"relation\s+TEXT\s+NOT\s+NULL\s+CHECK\s*\(relation\s+IN\s*\((.*?)\)\)",
-                      ddl.read_text(encoding="utf-8"), re.S)
+                      ddl_sql, re.S)
         if not m:
             bad.append("DDL 未找到 relation CHECK")
         else:
@@ -307,6 +342,40 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
             extra = in_ddl - set(rels)
             if extra:
                 bad.append(f"DDL 含契约未声明的关系 {sorted(extra)}")
+            # V7-13 第 2 条：反向也要查。此前只查 DDL→契约，DDL 少列一个关系仍报
+            # 「DDL 与契约一致」——实测从 CHECK 删掉 optional，门禁照样 PASS。
+            absent = sorted(set(rels) - in_ddl)
+            if absent:
+                bad.append(f"DDL 的 relation CHECK 漏列契约关系 {absent}")
+
+            # DDL 注释是方向表的第二处声明，与契约 direction_semantics 互校
+            if whole_list and part_list:
+                c_whole = _sql_comment_relations(ddl_sql, "parent_is_whole")
+                c_part = _sql_comment_relations(ddl_sql, "parent_is_part")
+                if not c_whole or not c_part:
+                    bad.append("DDL 注释未写全两处方向声明（失去第二处互校点）")
+                else:
+                    if c_whole != whole_list:
+                        bad.append(f"DDL 注释的 parent_is_whole={sorted(c_whole)} "
+                                   f"与契约 {sorted(whole_list)} 不符")
+                    if c_part != part_list:
+                        bad.append(f"DDL 注释的 parent_is_part={sorted(c_part)} "
+                                   f"与契约 {sorted(part_list)} 不符")
+
+            # edge_fields 与 DDL 列对齐（V7-13）：契约加了字段而 DDL 没列 = 写不进去
+            fields = set(data.get("edge_fields") or {})
+            cols = set(re.findall(r"^ {4}([a-z_]+)\s+(?:TEXT|INTEGER)\b", ddl_sql, re.M))
+            if not fields:
+                bad.append("契约缺 edge_fields")
+            elif not cols:
+                bad.append("DDL 未解析出列定义")
+            else:
+                if fields - cols:
+                    bad.append(f"edge_fields 有 DDL 未定义的列 {sorted(fields - cols)}")
+                surrogate = {"edge_id", "created_at"}
+                orphan_cols = sorted((cols - fields) - surrogate)
+                if orphan_cols:
+                    bad.append(f"DDL 有契约未声明的列 {orphan_cols}")
 
     # 断言脚本自测：现 21 项（正反两个方向 + 常量守护 + 脚本/契约方向表一致性）
     MIN_SELFTEST = 29
@@ -328,11 +397,85 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
                 bad.append(f"self-test 只剩 {passed} 项，少于基线 {MIN_SELFTEST}")
             selftest_detail = f"{passed} 项通过"
 
+        # 光有「N 项全过」还不够：一个恒 return 0 的自测也是 N 项全过。
+        # 拿一份故意改坏的契约副本再跑一次，**期望它红**，才有区分力（V7-13 第 3 条）。
+        with tempfile.TemporaryDirectory() as td:
+            broken = Path(td) / "composition-graph.yaml"
+            broken.write_text(cpath.read_text(encoding="utf-8").replace(
+                "  - name: requires\n    direction: parent_is_whole",
+                "  - name: requires\n    direction: parent_is_part", 1), encoding="utf-8")
+            if broken.read_text(encoding="utf-8") == cpath.read_text(encoding="utf-8"):
+                bad.append("无法构造改坏的契约副本（自测区分力未验证）")
+            else:
+                rb = subprocess.run([sys.executable, str(script), "--self-test",
+                                     "--contract", str(broken)],
+                                    capture_output=True, text=True, check=False)
+                if rb.returncode == 0:
+                    bad.append("改坏契约后 self-test 仍退出 0：自测没有区分力")
+                else:
+                    selftest_detail += "；改坏契约即红"
+
+        # 端到端：CSV → 契约 → 判定 整条链。用匿名样例，干净克隆也能跑（V7-13 第 4 条）
+        fx = root / "fixtures" / "composition"
+        fx_n = 0
+        if not (fx / "edges.csv").is_file():
+            bad.append("缺 fixtures/composition/edges.csv（端到端样例）")
+        else:
+            for sol, want in (("solution_ok.csv", 0),
+                              ("solution_missing_psu.csv", 1),
+                              ("solution_orphan.csv", 1),
+                              ("solution_mixed.csv", 1)):
+                sp = fx / sol
+                if not sp.is_file():
+                    bad.append(f"缺 fixtures/composition/{sol}")
+                    continue
+                rf = subprocess.run([sys.executable, str(script), "--edges",
+                                     str(fx / "edges.csv"), "--solution", str(sp)],
+                                    capture_output=True, text=True, check=False)
+                if rf.returncode != want:
+                    bad.append(f"{sol} 期望 exit {want} 实得 {rf.returncode}")
+                else:
+                    fx_n += 1
+
+    # 真实边表（业务数据，不入库 R-18）：在就跑，跑了才敢说这条断言对真数据成立；
+    # 不在不算失败，但详情行必须写出来，不许让「跳过了」看起来像「查过了」。
+    real_detail = "真实边表不在（只跑了匿名样例）"
+    real = root / ".local" / "composition-edges.csv"
+    ledger = root / ".local" / "psu-rating-ledger.csv"
+    disp = root / ".local" / "psu-disposition.csv"
+    if real.is_file():
+        cmd = [sys.executable, str(root / "scripts" / "check_consistency.py"),
+               "--edges", str(real)]
+        if ledger.is_file() and disp.is_file():
+            cmd += ["--audit-ledger", str(ledger), "--disposition", str(disp)]
+        rr = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if rr.returncode != 0:
+            tail = (rr.stdout.strip().splitlines() or [rr.stderr.strip()[:80]])[-1]
+            bad.append(f"真实边表自洽校验失败：{tail}")
+        else:
+            real_detail = "真实边表已跑（exit 0）"
+
+    # 3.6.3 单读必须查得到 engine_for 的授权出处（V7-12）：只在附录登记时，
+    # 从 3.6.3 起读的实现者会照六关系实现，然后被契约和错误码判错。
+    agents = root / "AGENTS.md"
+    if agents.is_file():
+        m363 = re.search(r"#### 3\.6\.3(.*?)#### 3\.6\.4",
+                         agents.read_text(encoding="utf-8"), re.S)
+        seg = m363.group(1) if m363 else ""
+        if not seg:
+            bad.append("AGENTS 找不到 3.6.3 段")
+        elif "engine_for" not in seg:
+            bad.append("AGENTS 3.6.3 未标注 engine_for（D-231 已扩展枚举）")
+        elif "D-231" not in seg:
+            bad.append("AGENTS 3.6.3 提了 engine_for 但没标决策号 D-231")
+
     if bad:
         return _check("composition_contract", FAIL, "；".join(bad[:4]))
     return _check("composition_contract", PASS,
-                  f"关系 {len(rels)} 类（方向已声明）；MISSING_REQUIRED_CHILD+ORPHAN_COMPONENT=block；"
-                  f"DDL 与契约一致；混型已接线；断言自测 {selftest_detail}")
+                  f"关系 {len(rels)} 类（方向与契约/DDL 两处互校）；"
+                  f"MISSING_REQUIRED_CHILD+ORPHAN_COMPONENT=block；DDL 双向一致；"
+                  f"edge_fields 对齐；混型已接线；3.6.3 已标 D-231；"
+                  f"断言自测 {selftest_detail}；样例 {fx_n}/4；{real_detail}")
 
 
 def _check_error_code_semantics(root: Path) -> Dict[str, str]:

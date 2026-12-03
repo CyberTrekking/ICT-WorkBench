@@ -304,7 +304,12 @@ def _mk(parent, child, relation="requires", req_group="", qty_min=1, required=Tr
             "required": required, "evidence_ref": "selftest", "evidence_grade": grade}
 
 
-def self_test() -> int:
+def self_test(contract_path: Path | None = None) -> int:
+    """contract_path 可指向一份**故意改坏**的契约副本，用来证明本自测真的会红。
+
+    V7-13 第 3 条：门禁只看退出码时，一个恒 return 0 的自测也会 PASS。
+    门禁现在反过来用：拿改坏的契约跑本自测，**期望它红**；红了才说明它有余量。
+    """
     cases = []   # (名称, 判定函数, 边, 方案, 期望条数, 期望 severity 或 None)
 
     e = [_mk("CH-A", "PSU-150")]
@@ -435,7 +440,8 @@ def self_test() -> int:
 
     # 常量守护 2：内置方向表必须与契约一致（防止脚本与契约各写一份、悄悄漂移）
     try:
-        contract = load_yaml(REPO / "contracts" / "composition-graph.yaml")
+        contract = load_yaml(contract_path
+                             or (REPO / "contracts" / "composition-graph.yaml"))
         drift = []
         for r in contract.get("relations", []):
             n, d = r.get("name"), r.get("direction")
@@ -470,7 +476,7 @@ def main() -> int:
     a = ap.parse_args()
 
     if a.self_test:
-        return self_test()
+        return self_test(Path(a.contract) if a.contract else None)
 
     if not a.edges:
         print("缺 --edges（或 --self-test）", file=sys.stderr)

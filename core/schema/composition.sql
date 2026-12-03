@@ -1,9 +1,11 @@
 -- 组合依赖图边表（D-021 / D-022 / D-112；契约见 contracts/composition-graph.yaml）
 -- 只存形状与约束，不含任何真实型号；边数据由导入流程写入，属业务数据（D-115 / R-18）。
 --
--- 方向约定（必须与契约 relations.direction 一致，否则边会建反）：
---   parent_is_whole：parent 是整机，child 是子件（requires / engine_for / power_for）
+-- 方向约定（必须与契约 relations.direction 和 direction_semantics 一致，否则边会建反）：
+--   parent_is_whole：parent 是整机，child 是子件（requires / engine_for / power_for / optional）
 --   parent_is_part ：parent 是子件，child 是整机（fits_chassis / optical_module_for / license_for）
+-- 上面两行是方向表的第二处声明，m0 门禁会把它与契约 direction_semantics 互校；
+-- 增删关系时两处都要改，只改一处即 FAIL。
 
 CREATE TABLE IF NOT EXISTS composition_edge (
     edge_id        TEXT    PRIMARY KEY,

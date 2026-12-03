@@ -248,7 +248,7 @@ graph TB
 **实测驱动**：537 个型号中，官网参数总表备注为「授权/许可类」**128** 个、「配件/组合包/线缆」**73** 个，合计 **201（37.4%）不是成品设备**。不先做角色分类就全量召回，必然把光模块、License 当整机推荐出去。
 
 - 每个 SKU 必有 `role ∈ {finished, accessory, license, subassembly, bundle, cable, unknown}`；`unknown` 默认**不参与推荐**并进人工队列。
-- 依赖图关系：`requires`（必要子件）、`fits_chassis`（板卡/引擎/电源 → 对应型号主机箱）、`optical_module_for`（光模块 → 带光口交换机）、`license_for`（授权 → 设备主机 / AP / AC）、`power_for`（电源 → 整机）、`optional`。
+- 依赖图关系：`requires`（必要子件）、`fits_chassis`（板卡/引擎/电源 → 对应型号主机箱）、`optical_module_for`（光模块 → 带光口交换机）、`license_for`（授权 → 设备主机 / AP / AC）、`power_for`（电源 → 整机）、`optional`；**另 `engine_for`（机箱 → 引擎卡，`parent_is_whole`）由 D-231 扩展入枚举——本节六关系原文保留（1.4），实现以 D-231 + `contracts/composition-graph.yaml` 的七关系为准（T12 V7-12：只在附录登记不算闭环，本节须能单读到授权出处）**。
 - **成品判定**：`role=finished` 且基础必填（型号 / 价格 / 唯一标识 / 关键参数）齐全；组合型整机 = 主机箱 + 引擎 + 板卡 + 电源全部配齐后**聚合为单行**交付，子件价格不逐项可见，但**子件参数内部可见且必须参与校验**（D-112）。
 
 #### 3.6.4 关键表（SQLite，两版共用 schema）
@@ -1957,6 +1957,8 @@ L.8.2 查出：MODEL-0223 两型号出厂不含电源模块、官方退市公告
 
 判定：以 `engine_for` 为准（它被错误码引用，且引擎确实是独立子件类型），3.6.3 的枚举视为**不完整**，此处登记，不回改 3.6.3 原文（1.4：保留演进轨迹）。契约的 `open_items` 已同步记录这条偏差。
 
+**后续（2026-12-03）**：T12 V7-12 判「只在附录登记不闭环」——从 3.6.3 单读查不到授权出处。已补 D-231 显式扩展枚举 + 3.6.3 行内标注，见 **L.15.1**。本节原文保留不删。
+
 ### L.9.6 仍未落地（不当作已完成）
 
 - 边数据只在 `.local/`，未进 `core/db`；换报价单后新机型的边谁补、怎么校验，没有流程脚本
@@ -2157,3 +2159,76 @@ R-11 与 D-229 管的是两个阶段的两个问题：
 若把 R-11 的「过滤」解释成**包括交付门**，那 D-229 与 R-11 就正面冲突，必须二选一（改 R-11 开例外 / E1 只出 flag）。我认为前者不成立，理由是作用域不同；但这属于**条款解释**，不是我单方说了算的事。
 
 处理：`evidence_isolation` 仍 `pending_review`，`scope_clarification` 写进 `contracts/power-gate.yaml`，待 T12 第 8 轮独立裁决。裁决前不得拿它当放行依据。R-11 正文未改，只在行内加了指向本节的适用边界注（1.4：不改原文、标出处）。
+
+---
+
+## L.15 V7-12 / V7-13 落地（2026-12-03）
+
+> 起点 `2c5fe84`。只动四处：`contracts/composition-graph.yaml`、`core/schema/composition.sql`（仅注释）、两个脚本、新增 `fixtures/composition/`；另在 3.6.3 行内加标注、在 L.9.5 末尾加指向。未改 `prototype/index.html`（R-19），未动 `.local/` 任何数据。
+
+### L.15.0 先纠一条：V7-13 四条里有一条已经不成立
+
+逐条实测，不是读代码推断：
+
+| T12 条目 | 实测 | 证据 |
+|---|---|---|
+| ① 方向语义不查，`requires` 标成 `parent_is_part` 仍 PASS | **不成立** | 翻转 `requires` 方向 → `check_consistency --self-test` 28/29（T21 红）→ 门禁 `composition_contract` FAIL |
+| ② DDL 反向缺失不查 | **成立，且比 T12 说的更糟** | 从 DDL CHECK 删掉 `optional` → 门禁 **PASS**，detail 还写「DDL 与契约一致」 |
+| ③ 自测只看退出码 | **部分不成立** | 已有 `MIN_SELFTEST = 29` + 条目数正则，删用例会红 |
+| ④ 真实边数据不进 CI | **成立** | 无 fixture，`.local` 数据不被加载 |
+
+第 ① 条为什么不成立：`check_consistency.py` 的 T21 常量守护把脚本内置 `DEFAULT_DIRECTION` 与契约逐条比——两份方向表写着同一件事，翻一处即漂移。T12 读的是 `check_gate_override.py` 的 `_check_composition_contract`（那里确实只看 `direction ∈ 枚举`），漏看了脚本侧这条守护。
+
+但 **②③④ 是真洞**，尤其 ②：detail 文字是写死的「DDL 与契约一致」，代码实际只查了一个方向。文字比断言强，与 V7-8 同源。
+
+### L.15.1 V7-12：D-231 显式扩展 3.6.3 的关系枚举
+
+| 编号 | 决策 | 来源 | 状态 |
+|---|---|---|---|
+| D-231 | **组合依赖图关系枚举 = 七类**：在 3.6.3 原六类（`requires / fits_chassis / optical_module_for / license_for / power_for / optional`）之外显式加入 **`engine_for`**，属性为 `direction=parent_is_whole`、`required_check=true`、`mix_policy=forbid`，错误码 `MISSING_ENGINE` / `ENGINE_MIXED_MODEL`。3.6.3 原文六关系**不删**（1.4），行内标注被本条扩展；实现以本条 + `contracts/composition-graph.yaml` 为准 | T12 V7-12 处置建议（第 7 轮，有留痕）+ 审查后推论 | **pending_review**（第 8 轮已提请复审） |
+
+**为什么不直接把 3.6.3 改成七类**：3.6.3 是正文，改它就是改写权威条款。而原文并没有写错——它当时确实只定义了六类，`engine_for` 是从错误码侧长出来的。1.4 要保留演进轨迹，所以做法是「原文不动 + 行内标出处 + 决策号承载扩展」。
+
+**为什么必须有个决策号**：四条独立事实都引用 `engine_for`（`error-codes.yaml` 的 `MISSING_ENGINE` 语义、本档 L1762、契约七关系、真实边表 2 条边），但没有任何一条决策授权它存在。一个没有授权的关系名，实现方「顺手规范成 `requires`」时不会有人反对——然后混型码 `ENGINE_MIXED_MODEL` 静默失效。
+
+**门禁断言**：解析本档 3.6.3 段（`#### 3.6.3` 到 `#### 3.6.4`），要求段内同时出现 `engine_for` 与 `D-231`。删标注、或只提关系不提决策号，都 FAIL。这条针对的正是 T12 原话「从 3.6.3 单读的实现者会漏掉」。
+
+### L.15.2 V7-13 逐条处置
+
+**① 方向-关系配对**：契约新增 `direction_semantics` 块，显式声明哪些关系是 `parent_is_whole`、哪些是 `parent_is_part`，并要求两张表**刚好覆盖** `relations` 全部条目——漏列即 FAIL，因为漏列等于该关系不检查方向。与 **DDL 头注释里的同一张表互校**：改契约忘改注释、或反过来，都红。
+
+为什么不从数据推导：方向取决于「谁是整机」，而整机 / 子件身份来自 `role` 分类，不在边的字段里，本契约内无法自证，只能显式声明 + 双处互校。
+
+**② DDL 双向**：补 `set(relations) - in_ddl` 反向检查；PASS 文案从「DDL 与契约一致」改成「DDL 双向一致」，让文字与断言强度对齐。
+
+**③ 自测的区分力**：门禁除核对条目数外，还拿一份**故意翻转 `requires` 方向**的契约副本跑一遍 `--self-test`，**期望非零退出**。为此 `check_consistency.self_test()` 加了可选 `contract_path` 参数。一个恒 `return 0` 的自测过不了这一关——这是对「只看退出码」的真反证，比再加几条用例有效。
+
+**④ 端到端进 CI**：新增 `fixtures/composition/`（6 条匿名边 + 4 个方案，型号全为 `WB-` 占位符，不涉任何厂商，R-03 / D-114）。门禁逐例核对退出码：
+
+| 样例 | 期望 | 命中 |
+|---|---|---|
+| `solution_ok.csv` | 0 | 无违反（含同型双电源 2 只） |
+| `solution_missing_psu.csv` | 1 | `MISSING_REQUIRED_CHILD` |
+| `solution_orphan.csv` | 1 | `ORPHAN_COMPONENT` |
+| `solution_mixed.csv` | 1 | `PSU_MIXED_MODEL` |
+
+**另补 `edge_fields` ↔ DDL 列对齐**：契约字段必须都在 DDL 里有列（否则写不进去）；DDL 也不能多出契约未声明的列（`edge_id` / `created_at` 两个代理列除外）。
+
+**真实边表**：`.local/composition-edges.csv` 存在时门禁真跑一遍（带台账与去向表）并要求 exit 0；不在不算失败，但 detail 必须写「真实边表不在（只跑了匿名样例）」。不允许把「跳过了」显示成「查过了」。
+
+### L.15.3 破坏性反证（五条，全部实测）
+
+| # | 动作 | 期望 | 实得 |
+|---|---|---|---|
+| 1 | 翻转 `requires` 的 `direction` | FAIL | FAIL（self-test 28/29，门禁红） |
+| 2 | 从 DDL CHECK 删 `optional` | FAIL | FAIL（「DDL 的 relation CHECK 漏列契约关系 ['optional']」） |
+| 3 | 从 DDL 注释删 `optional` | FAIL | FAIL（注释与 `direction_semantics` 不符） |
+| 4 | 删 `fixtures/composition/edges.csv` | FAIL | FAIL（缺端到端样例） |
+| 5 | 把 `solution_ok` 改坏（混入一只异型电源） | FAIL | FAIL（期望 exit 0 实得 1） |
+
+### L.15.4 仍未闭合（不当作已完成）
+
+- **D-231 待审**：`pending_review`。在其转 active 前，不得用它作「3.6.3 与契约已一致」的放行依据；门禁对「3.6.3 是否标了授权」的断言可用，因为那是可追溯性，不是语义裁定。
+- **边数据完整性仍手动**：CI 能证明「判定链通」，不能证明「真实边表一条不缺」。手动步骤：`python3 scripts/check_consistency.py --edges .local/composition-edges.csv --audit-ledger .local/psu-rating-ledger.csv --disposition .local/psu-disposition.csv`，期望 exit 0。
+- **V7-14 未处理**（Z5100-S `required=0` 单源，待补手册标配条目页码）。
+- **V7-6 未处理**（`supersessions.yaml` S-02 出处）。

@@ -1,0 +1,7 @@
+parent_sku,child_sku,relation,req_group,qty_min,qty_max,required,evidence_ref,evidence_grade,note
+WB-CHASSIS-A,WB-PSU-300,requires,g1,1,,1,fixture: 匿名样例（非真实型号）,E1,两档电源任选其一
+WB-CHASSIS-A,WB-PSU-460,requires,g1,1,,1,fixture: 匿名样例（非真实型号）,E1,两档电源任选其一
+WB-CHASSIS-A,WB-ENG-E1,engine_for,,1,,1,fixture: 匿名样例（非真实型号）,E1,引擎必配
+WB-CHASSIS-B,WB-PSU-300,requires,g1,1,,1,fixture: 匿名样例（非真实型号）,E1,单电源槽
+WB-BOARD-X,WB-CHASSIS-A,fits_chassis,,1,,0,fixture: 匿名样例（非真实型号）,E1,板卡非必配
+WB-BOARD-Y,WB-CHASSIS-B,fits_chassis,,1,,0,fixture: 匿名样例（非真实型号）,E1,板卡非必配

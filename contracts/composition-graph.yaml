@@ -1,7 +1,7 @@
 contract_id: composition-graph
 schema_version: 1
 status: active
-decision_ref: [D-021, D-022, D-023, D-112, D-228]
+decision_ref: [D-021, D-022, D-023, D-112, D-228, D-231]
 source: "AGENTS.md 3.6.3（角色分类与组合依赖图）；error-codes.yaml 的 compound_assembly 组"
 landed: "2026-12-03 用户点名「2」：补 requires 电源边 + 自洽校验器返 MISSING_REQUIRED_CHILD"
 note: |
@@ -54,6 +54,17 @@ direction_rule: |
   只有 direction=parent_is_whole 且 required_check=true 的关系参与 MISSING_REQUIRED_CHILD 判定。
   direction=parent_is_part 的关系不参与该判定，归 ORPHAN_COMPONENT（两个方向都不看 required，
   见 orphan_assertion）。
+
+direction_semantics:
+  # 方向-关系种类的配对表。上面每条 relations[*].direction 必须与这里一致（V7-13 第 1 条）。
+  # 为什么要单独一块：只校验「direction 取值 ∈ 枚举」时，把 requires 标成 parent_is_part
+  # 也能通过——方向错了，边就建反了。这块是配对规则的显式载体，与
+  # core/schema/composition.sql 头注释里的同一张表互校：改一处忘另一处要红。
+  # 为什么不从数据推导：方向取决于「谁是整机」，而整机/子件身份来自 role 分类，
+  # 不在本条边的字段里，无法在本契约内自证，只能显式声明。
+  parent_is_whole: [requires, engine_for, power_for, optional]
+  parent_is_part: [fits_chassis, optical_module_for, license_for]
+  completeness: "两张表必须刚好覆盖 relations 全部条目，漏列 = 该关系不检查方向"
 
 # ---------------------------------------------------------------------------
 # 二、边的字段（对应 core/schema/composition.sql 的 composition_edge 表）
@@ -173,15 +184,23 @@ open_items:
       所以这类违反只能 flag。要变成 block 须补机箱手册的适配板卡表（E1），
       待补手册清单见 AGENTS L.10.5。
   - item: "relation 枚举与 AGENTS 3.6.3 的偏差"
-    status: 已登记
+    status: 已由 D-231 处置（待审，见 AGENTS L.15.1）
     note: |
-      3.6.3 列的是 requires / fits_chassis / optical_module_for / license_for / power_for / optional；
-      error-codes.yaml 的 MISSING_ENGINE 引用了 engine_for，而 3.6.3 未列。
-      本契约以 engine_for 为准（它被错误码引用、且在实数据里真实存在），
-      3.6.3 的枚举视为不完整，须在附录登记（见 AGENTS L.9）。
+      3.6.3 原文列六关系，无 engine_for；error-codes.yaml 的 MISSING_ENGINE 引用了它。
+      T12 V7-12 判「只在附录 L.9.5 登记」不闭环（从 3.6.3 单读查不到授权）。
+      处置：D-231 显式扩展枚举含 engine_for（parent_is_whole，required_check=true，mix_policy=forbid），
+      3.6.3 行内标注该扩展、原文六关系不删；m0 门禁断言 3.6.3 段内同时出现
+      engine_for 与 D-231，删标注即 FAIL。D-231 状态 pending_review。
   - item: "边数据的完整性断言"
-    status: 已建但不入库
+    status: 已建但不入库（端到端已进 CI，完整性仍手动）
     note: |
-      「每台有电源槽的机型都必须有 requires 电源边」这条断言需要真实数据，
-      数据在 .local/，CI 跑不到。当前做法：CI 只跑合成数据的 self-test，
-      真实数据的完整性由 .local/check 手动跑并留痕。
+      两层，别混：
+      ① **判定链**已进 CI（V7-13 第 4 条）：fixtures/composition/ 有四例匿名样例，
+         solution_ok 期望 exit 0，缺电源 / 孤儿子件 / 混型三例期望 exit 1，
+         m0 门禁逐例核对退出码。干净克隆没有业务数据也能跑通
+         「CSV → 契约 → 判定」整条链。
+      ② **真实数据的完整性**（每台有电源槽的机型都有 requires 边）需要业务数据，
+         数据在 .local/ 按 R-18 不入库，CI 断言不到。门禁在 .local/composition-edges.csv
+         存在时会真跑一遍真实边表并核对 exit 0，详情行会写「真实边表已跑 / 不在」，
+         不允许把「跳过了」显示成「查过了」。完整性口径仍是手动步骤，
+         解除判据见 AGENTS L.15.2。
