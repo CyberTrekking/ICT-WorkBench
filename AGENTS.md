@@ -2924,3 +2924,91 @@ check_property --self-test → 23/23
 - **意图分类是规则版**：M3 模型版须与本表对拍，差异进人工队列。
 - **生产实现仍空**：`check_property.py` 是 M0 夹具，判定须落 `core/consistency`（R-01/R-02）。
 - **D-229 / D-230 / D-231 / D-233 仍 `pending_review`**。
+
+---
+
+## 附录 L.26 · 第 14 轮（2026-12-03，用户点名 `3-1`）
+
+> 本轮两件事：把「四类无数据关系」这件事做完并说清哪一类**根本不该有**，
+> 然后请 T12 开第 10 轮复审（`release_trace` 唯一出口）。
+
+### L.26.1 动作 3：四类关系，三类能建、一类不该建
+
+**先纠一个我自己的框架错误**：把「power_for 缺边」当成「机箱缺电源边」。实查后发现机箱 → 电源**早已被 14 条 `requires` 覆盖**，且用的是 `PAF` 而不是机箱页「电源输入」里写的 `PA`。
+
+| 机箱 | 「电源输入」字段 | 「电源输出」字段 | 报价单配套描述 | 实际建的边 |
+|---|---|---|---|---|
+| MODEL-0222 | MODEL-0254 | MODEL-0254 | — | MODEL-0254 ✓ |
+| MODEL-0229 | MODEL-0264、MODEL-0268 | MODEL-0263**F**、MODEL-0267**F** | MODEL-0264 | -FS ✓ |
+| MODEL-0178 | MODEL-0254 | **PAF**150I-FS | PAF150I-FS | PAF ✓ |
+| MODEL-0180 | MODEL-0264、MODEL-0268 | **PAF**300-FS、PAF460-FS | PAF ✓ | PAF ✓ |
+| MODEL-0181 | MODEL-0269 | **PAF**600-FS | PAF ✓ | PAF ✓ |
+
+同一机型页面内两处字段分叉：**输入列 `PA`、输出列 `PAF`，NBF 系只能装 `PAF`**。若照「电源输入」建边，会给 NBF 强塞一只装不进去的电源。上一轮已按「电源输出」建对了，本轮把这个判断写进契约而不是留在脑子里。
+
+**所以 power_for 的正当用例不是机箱**，而是「可装但不必配」：PoE 注入器 → AP。官网参数页写得很直白：
+
+- `MODEL-0580`「最大PoE供电功率 = 60W【适配于 MODEL-0587(E)、MODEL-0592(E)、MODEL-0592(CD)】」→ RAP2261(E) 不在报价单，建 2 条
+- `MODEL-0581`「60W【适配于 MODEL-0590(H)】」→ 1 条
+
+三条边都是 E1、官网直写、`required=0`（AP 也可由 PoE 交换机供电，所以是「可装不必配」，不是「必配」）。
+
+**license_for 7 条 / optional 35 条**：出处是报价单描述的显式适用清单（「支持型号：…」「可适配：…」「适用于…」），等级 **E1s**——R-11 下只 flag 不阻断。授权绑网关、硬盘绑网关、上盖绑 AP。
+
+### L.26.2 五个抽取陷阱（第一版全踩了一遍）
+
+不是理论清单，是这轮实际报错/报错的顺序：
+
+1. **part_kind 由子件角色定，不由抽取顺序定**。第一版跑了「license 一遍、optional 一遍」，同一个上盖同时被标成 `license` 和 `other` → `validate_edges` 直接判 part_kind 矛盾。等价于「一个盖子既是授权又是选配」。
+2. **parent_side 必须对齐契约 direction**。`license_for` 是 `parent_is_part`（parent=授权、child=主机），我建成了 parent=主机 → 方向孪生会判反。`optional` 才是 `parent_is_whole`。
+3. **最长匹配优先**。`MODEL-0296(E) V2` 必须整串吃掉。按子串命中的话，V2 的上盖会被安到非 V2 机型上，而两边都在报价单里，**行数一样、看不出来**。
+4. **边界命中**。`MODEL-0565` 不能命中 `MODEL-0566` 内部——那是两只不同电源，装不到同一台机箱里。
+5. **已被更强关系覆盖的不再抽**。板卡已有 `fits_chassis`、电源已有 `requires`，再抽一条 `optional` 是**语义降级**：把必配件写成可缺件，方案里就会漏配。
+
+### L.26.3 修检查器：整机 ≠ 组合型机箱（V14-1）
+
+合入 45 条边后 `real_edge_integrity` 立刻 FAIL，报 `MODEL-0295(E) 薄款 没有任何 part_kind=psu 的 requires 边`。
+
+**这不是数据错，是检查器口径错**：`chassis_coverage` 把「出现在边表里的整机」一律当组合型机箱，于是要求给 AP 补一条电源边。AP 没有电源模块——照它补，就是给检查器造一条假数据。
+
+改判据：只对**模块化机箱**查（`chassis-summary` 登记的 ∪ 被 `fits_chassis`/`engine_for` 指向的整机）。加两条鉴别力自测 T48/T49：AP 型整机不在 modular 里 → 豁免；同一批数据被列进 modular → **照报**。后者是关键——豁免若不能被证伪，就等于关掉了这条检查。
+
+自测 68 → **70**，`MIN_SELFTEST` 同步抬到 70（不抬就是「改完就降基线」）。
+
+### L.26.4 `optical_module_for`：机型级边是 0，而且是**不该建**
+
+20 个光模块，官网对每一个只说封装/速率/波长/距离；对交换机只说「有几个 SFP+ 口」。**没有任何一处写「这个模块配那台机型」**。硬建 266 × 20 条边全是推断，一条出处都没有，直接撞 R-13。
+
+模块与机型的对应是**端口类型匹配**（封装 + 速率 + 介质），在装配时算，不落边表。已建 `.local/optical-modules.csv`（20 条属性）+ `scripts/build_optical_modules.py`。口径变更属推论层，须过 1.8 审查，当前 `pending_review`。
+
+**顺带抓到一个会真出事的 bug**：速率判定只认 `10G` 字符串，`SFP+MM850` / `SFP+SM1310`（描述写「万兆」）被降成 **1G**——万兆口插千兆模块，过配看不出来、欠配也看不出来。现同时认「万兆/千兆」+ `SFP+` 封装 + 型号名 `GE` 段，脚本内断言「SFP+ 封装不得判 1G」。
+
+### L.26.5 两条**故意不建**的边
+
+- **工业电源 `MODEL-0544*` → MODEL-0244**：整机描述写「支持三冗余电源」，但这不等于「出厂不含电源」。两种读法对配单影响相反——当必配会在标配机型上多报一只电源，当选配会在裸机上漏配。先查退市公告/手册。
+- **HDD 对 `N7508E` / `N7820- E`**：报价单原文写 `MODEL-0472`（缺横杠）、`MODEL-0475 E`（多空格）。严格边界匹配因此**正确地没有**建边。替厂商改型号去凑匹配，比少两条边危险得多。
+
+### L.26.6 本轮实测
+
+```
+bash scripts/m0_gate.sh → PASS=9 FAIL=1 SKIP=0 REFERENCE=2，verdict=BLOCKED
+  composition_contract   PASS（自测 70 项；样例 5/5）
+  real_edge_integrity    PASS（边 106；候选整机 29；方向孪生违反 0；
+                                无孪生数据：optical_module_for（没验，不是通过）；
+                                等级裂口 0；出处不可解析 64）
+  release_trace          FAIL（第 9 轮 ESCALATE）
+python3 scripts/check_gate_override.py --gate m2_property → PASS=4 FAIL=1
+  property_hard_filter / self_consistent / role_zero / no_expansion 全 PASS
+自测：check_consistency 70/70 · check_property 23/23 · check_gate_override 27/27
+```
+
+边表 61 → **106**（fits_chassis 45 / requires 14 / engine_for 2 / optional 35 / license_for 7 / power_for 3）。
+
+**一个必须说的退步**：出处不可解析（E1 边）61 → **64**——新增的 3 条 power_for 也是散文出处（「官网参数页 X『最大PoE供电功率』= …」），没有 URL。R-13 的洞没有因为这一轮变好，反而多 3 条。这条要在复审里主动说明。
+
+### L.26.7 仍挂着
+
+- **`release_trace` FAIL**：第 9 轮 ESCALATE，已请 T12 开第 10 轮。
+- **`optical_module_for` 方向未验**：机型级不可建，需先裁口径（`pending_review`）。
+- **工业电源必配性、`optical_module_for` 口径变更、`D-229/230/231/233`** 四项仍待审。
+- **生产实现仍空**：判定在 `scripts/` 夹具层，`core/consistency` 是占位（R-01/R-02）。

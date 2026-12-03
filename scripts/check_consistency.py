@@ -612,7 +612,8 @@ def audit_ledger(edges: list[dict], ledger_path: Path,
 def enumerate_chassis(edges: list[dict], directions: dict[str, str] | None = None,
                       chassis_summary: Path | None = None,
                       mix_policy: dict[str, str] | None = None,
-                      mix_codes: dict[str, str] | None = None) -> list[dict]:
+                      mix_codes: dict[str, str] | None = None,
+                      modular: set[str] | None = None) -> list[dict]:
     """对真实边表做三条完整性断言（契约 edge_integrity.chassis_coverage / composability）。
 
     1. 电源边覆盖：每个候选整机都必须有 ≥1 条 part_kind=psu 的 requires 边。
@@ -623,6 +624,11 @@ def enumerate_chassis(edges: list[dict], directions: dict[str, str] | None = Non
        机箱漏登记电源边——少了边的机箱判定链一样跑得通，只是判得错，只能显式查。
        已知残留洞（见契约 open_items）：把「漏登」写成 required=0 可以在本断言下混过去。
        机检分不出「标配」与「漏登」，两者在表里长得一样。
+       **2026-12-03 修（V14-1）**：这条断言先前对「边表里出现的所有整机」一视同仁，
+       于是 AP / 网关也被要求有电源 requires 边——它们根本没有电源模块。
+       现在传入 `modular` 时只对**模块化机箱**查（有 fits_chassis/engine_for 入边，
+       或在 chassis-summary 登记）；不传则保持旧行为（自测用）。
+       「整机」不等于「组合型机箱」，这个等号写错会要求给 AP 造一条假电源边。
     2. 机箱登记覆盖：chassis-summary 里登记的机箱必须出现在边表里
        （全 0 条边的机箱在 1 里查不出来，它根本不在整机集合内）。
     3. 最小完整配置可构造：每台整机都要能拼出一套无 block 违反的配置。
@@ -649,7 +655,8 @@ def enumerate_chassis(edges: list[dict], directions: dict[str, str] | None = Non
     for chassis in sorted(wholes):
         rows = wholes[chassis]
         has_psu = any(e["part_kind"] == "psu" and e["relation"] == "requires" for e in rows)
-        if not has_psu:
+        need_psu = modular is None or chassis in modular
+        if need_psu and not has_psu:
             out.append({"rule": "chassis_coverage", "chassis": chassis,
                         "code": "EDGE_TABLE_INVALID",
                         "detail": "没有任何 part_kind=psu 的 requires 边（额定值无从查得）"})
@@ -878,6 +885,19 @@ def self_test(contract_path: Path | None = None) -> int:
             for g in got:
                 print(f"         → {g}")
     cases += [("", True)] * len(enum_cases)
+
+    # V14-1：电源覆盖只对模块化机箱查。AP 型整机（只有 optional 入边）不得被要求有电源边，
+    # 但同一批数据一旦把它列进 modular，就必须照报——否则豁免会变成「永远不报」的挡箭牌。
+    ap_like = [_mk("AP-1", "COVER-1", relation="optional", required=False, part_kind="other")]
+    for name, mod, want in [("T48 AP 型整机不在 modular → 电源覆盖豁免", {"CH-A"}, 0),
+                            ("T49 同一数据被列进 modular → 照报", {"CH-A", "AP-1"}, 1)]:
+        got = enumerate_chassis(ap_like, mix_policy=MIX2, mix_codes={}, modular=mod)
+        hit = [g for g in got if g["rule"] == "chassis_coverage" and g["chassis"] == "AP-1"]
+        ok = len(hit) == want
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}：期望 {want} 条，实得 {len(hit)} 条")
+        if not ok:
+            failed += 1
+    cases += [("", True), ("", True)]
 
     # chassis-summary 登记了、边表里一条边都没有的机箱必须报（0 条边查不出别的）
     with tempfile.TemporaryDirectory() as td:
@@ -1180,9 +1200,21 @@ def main() -> int:
     mix_codes = (contract.get("mixed_model_assertion") or {}).get("codes") or {}
 
     if a.enumerate_chassis:
+        # V14-1：只对模块化机箱查电源覆盖。判据 = chassis-summary 登记的 ∪ 被 fits_chassis /
+        # engine_for 指向的整机。用「出现在边表里」当判据等于把 AP / 网关当机箱。
+        modular: set[str] = set()
+        if a.chassis_summary and Path(a.chassis_summary).is_file():
+            with open(a.chassis_summary, encoding="utf-8-sig", newline="") as fh:
+                for r in csv.DictReader(fh):
+                    n = (r.get("机箱") or r.get("chassis") or "").strip()
+                    if n:
+                        modular.add(n)
+        for e in edges:
+            if e["relation"] in ("fits_chassis", "engine_for") and dirs.get(e["relation"]) == "parent_is_whole":
+                modular.add(e["parent_sku"])
         gaps = enumerate_chassis(edges, dirs,
                                  Path(a.chassis_summary) if a.chassis_summary else None,
-                                 mix_policy, mix_codes)
+                                 mix_policy, mix_codes, modular=modular)
         wholes = {e["parent_sku"] if dirs.get(e["relation"]) == "parent_is_whole"
                   else e["child_sku"] for e in edges if dirs.get(e["relation"])}
         print(f"边 {len(edges)} 条；候选整机 {len(wholes)} 台")

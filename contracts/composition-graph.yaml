@@ -303,10 +303,11 @@ direction_twin:
     然后去改方向表——改错地方，还把一条只该 flag 的库外记录升级成 block。
     错归因比漏报更难查，所以宁可不合并。
   current_data:
-    total_edges: 61
+    total_edges: 106
     direction_broken: 0
     whole_out_of_quote: 0
-    no_twin_data: [power_for, optical_module_for, license_for, optional]
+    no_twin_data: [optical_module_for]
+    by_relation: {fits_chassis: 45, requires: 14, engine_for: 2, optional: 35, license_for: 7, power_for: 3}
     note: |
       第 11 轮：库外整机 3 条边（MODEL-0617 MODEL-0089 非 S 版 → 2 块板卡 + 1 只电源）已移入
       .local/edges-out-of-quote.csv 留档，不再参与判定。理由：报价单只有 -S 版，
@@ -319,14 +320,82 @@ direction_twin:
     expected: "库外 3 条移出前：违反 3→48；移出后：违反 0→48，且出现 DIRECTION_TWIN_BROKEN"
     why: "这就是孪生对方向敏感的证明；不敏感的检查不算检查"
   residual: |
-    ① 4 类关系无真实边，方向**没验**（不是通过）——机检输出里显式打「没验，不是通过」，
-       不许把空集读成 PASS。
+    ① 第 14 轮起只剩 `optical_module_for` 无真实边，方向**没验**（不是通过）——
+       机检输出里显式打「没验，不是通过」，不许把空集读成 PASS。
+       另外 3 类已于第 14 轮建边（power_for 3 / license_for 7 / optional 35），口径见下文
+       `edge_sourcing`。`optical_module_for` 的机型级边**不可建**，理由见 open_items。
     ② 角色表本身是人工分类产物，不是官网硬事实；它错了孪生会跟着错。
        缓解：角色表变更须过 build_catalog 重跑 + 本孪生不回退。
+
+# 四之三、三类关系的抽取口径（V14，2026-12-03 第 14 轮）
+# ---------------------------------------------------------------------------
+edge_sourcing:
+  status: enforced
+  authority: scripts/build_edge_candidates.py
+  covered: [power_for, license_for, optional]
+  built: {power_for: 3, license_for: 7, optional: 35}
+  rule: |
+    只在**显式适用文本**里建边：官网参数页写「适配于 …」，或报价单描述写
+    「适用于 / 支持型号 / 可适配 / 搭载 / 配套」。其余一律不建。
+  traps:
+    - name: 最长匹配优先
+      why: |
+        `MODEL-0296(E) V2` 必须整串吃掉。若按子串命中，V2 的配件会被安到非 V2 机型上，
+        而且这种错在条数上看不出来——两边都在报价单里，行数一样。
+    - name: 边界命中
+      why: |
+        命中点前不能是字母数字或 `-`，后不能是字母数字或 `(`。
+        否则 `MODEL-0565` 会命中 `MODEL-0566` 内部，把 150W 电源安到只能装 -FS 的机箱上。
+    - name: part_kind 由子件角色定
+      why: |
+        同一子件在两类里各出现一次 → part_kind 矛盾，validate_edges 直接红。
+        第一版就是这么错的：配件同时被标成 license 和 other，等于「一个盖子既是授权又是选配」。
+    - name: parent_side 必须对齐契约 direction
+      why: |
+        license_for 是 parent_is_part（parent=授权，child=主机），optional 是 parent_is_whole
+        （parent=整机，child=配件）。第一版把 license_for 建成了 parent=主机，方向孪生会判反。
+    - name: 已被更强关系覆盖的不再抽
+      why: |
+        板卡已有 fits_chassis、电源已有 requires。再抽一条 optional 是**语义降级**——
+        把必配件写成可缺件，方案里就会漏配。
+  forbid:
+    - inference_from_capability   # 「模块能插 SFP 口」推「适配该机型」
+    - series_name_expansion       # 「适用于 NBR 睿系列」拆成该系列全部型号
+    - fixing_vendor_typo          # 描述写 N7508E / N7820- E（缺字/多空格）不改写去凑匹配
+  evidence_grade:
+    official_spec_page: E1
+    quote_description: E1s
+    why: |
+      报价单文本不是官网，只能 E1s（R-11：无淘汰权，只 flag）。
+      它足以支撑「这条边存在于数据里」，不足以支撑「据此阻断出单」。
 
 # 五、已知缺口（诚实清单）
 # ---------------------------------------------------------------------------
 open_items:
+  - item: "optical_module_for 机型级边为何是 0 条"
+    status: 已裁定（2026-12-03 第 14 轮）——不是缺数据，是**口径不该是机型级**
+    note: |
+      官网对光模块只描述封装/速率/波长/距离，对交换机只描述「有几个 SFP+ 口」，
+      没有任何一处写「这个模块配那台机型」。硬建 266×20 条边全是推断，撞 R-13。
+      模块与机型的对应是**端口类型匹配**（封装 + 速率 + 介质），在装配时算，不落边表。
+      已建 `.local/optical-modules.csv`（20 条属性）+ `scripts/build_optical_modules.py`。
+      口径变更属推论层，须过 1.8 审查后才可写成现行条款（当前 pending_review）。
+  - item: "光模块速率判定必须认中文"
+    status: 已修（第 14 轮，且已加断言）
+    note: |
+      首版只认 `10G` 字符串，`SFP+MM850` / `SFP+SM1310`（描述写「万兆」）被降成 1G，
+      等于万兆口配千兆模块——过配与欠配都看不出来。现同时认「万兆/千兆」+ `SFP+` 封装 +
+      型号名 `GE` 段，脚本内断言「SFP+ 封装不得判 1G」。
+  - item: "工业电源（MODEL-0242*）与 NIS 整机的必配性未取证"
+    status: 未建边（故意）
+    note: |
+      整机描述写「支持三冗余电源」，但这不等于「出厂不含电源」。两种读法对配单影响相反：
+      当成必配会在标配机型上多报一台电源，当成选配会在裸机上漏配。宁可不建，先查退市公告/手册。
+  - item: "HDD 描述里的型号笔误未强配"
+    status: 已登记，不修
+    note: |
+      `MODEL-0447 V2` 原文写 `MODEL-0472`（缺横杠）、`MODEL-0475 E`（多空格）。
+      严格边界匹配因此**正确地没有**为这两台建边。替厂商改型号去凑匹配，比少两条边危险得多。
   - item: "孤儿子件判定（direction=parent_is_part 反向）"
     status: 已建（2026-12-03 第 9 轮）；同日 V8-7② 按 part_kind 分型
     code: [ORPHAN_PSU, ORPHAN_BOARD, ORPHAN_ENGINE, ORPHAN_COMPONENT]
