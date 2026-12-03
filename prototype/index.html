@@ -1,0 +1,2908 @@
+<!DOCTYPE html>
+<html data-page-node-id="LZBhWsZ6LgiB19j5dTlqJr" lang="zh-CN"><head data-page-node-id="4Q1ISzePmGrrhxQKw0XXjm">
+<meta data-page-node-id="v38ffjtOH89AulBCBNus8U" charset="UTF-8">
+<meta data-page-node-id="SAtcwwssRFRPBLpCdHGH00" name="viewport" content="width=device-width, initial-scale=1.0">
+<title data-page-node-id="lVQaAnBAU5RiRNq3p6yxFb" data-pnid-children="iDoidhxZU9qourK6UFekuu">ICT WorkBench — 界面演示原型（版本 B / Web 视觉近似）</title>
+<style data-page-node-id="r6THhY2WuXIDtX66vkjqBk" data-pnid-children="WrIBO87TAeTxLuHGLEhYoO">
+/* ============================================================
+   ICT WorkBench — 设计系统 v2（前端设计专家重做）
+   设计原则：分层清晰 / 层次克制 / 数字优先 / 玻璃仅用于导航与控件层
+   数据层保持不透明（8.2.2）；Web 视觉近似（ADR-040）；品牌中性（ADR-021）
+   ============================================================ */
+:root{
+  /* 中性色阶（冷灰，比上一版更细腻的层次） */
+  --bg:#e9edf3;
+  --bg-2:#f3f5f9;
+  --surface:#ffffff;
+  --surface-2:#f7f9fc;
+  --surface-3:#f1f4f9;
+  --ink:#111827;         /* 标题 / 主文字 */
+  --ink-2:#4b5563;       /* 正文次级 */
+  --ink-3:#8b95a7;       /* 辅助 / meta */
+  --ink-4:#b6bfcd;       /* 极弱 */
+  --line:#e3e8f0;
+  --line-strong:#cdd5e2;
+
+  /* 主色（更沉稳的蓝，统一交互语义） */
+  --accent:#2f6bdf;
+  --accent-hover:#245bc4;
+  --accent-tint:#eaf1ff;
+  --accent-ink:#1f4fb0;
+  --accent-border:#bcd2f7;
+
+  /* 语义色（成功 / 警示 / 危险 / 中性） */
+  --ok:#12855f;      --ok-bg:#e9f8f1;   --ok-border:#b7e4d0;
+  --warn:#b97614;    --warn-bg:#fff6e8; --warn-border:#f3d9a8;
+  --danger:#c0392b;  --danger-bg:#fdecea;--danger-border:#f3c4bd;
+  --info:#2f6bdf;    --info-bg:#eaf1ff;
+
+  /* 证据等级语义色（E0/E1-s/E1/E2/E3）——全站统一 */
+  --e0:#12855f;      --e0-bg:#e9f8f1;   --e0-bd:#b7e4d0;
+  --e1s:#b97614;     --e1s-bg:#fff6e8;  --e1s-bd:#f3d9a8;
+  --e1:#2f6bdf;      --e1-bg:#eaf1ff;   --e1-bd:#bcd2f7;
+  --e2:#c0392b;      --e2-bg:#fdecea;   --e2-bd:#f3c4bd;
+  --e3:#6b7280;      --e3-bg:#eef1f5;   --e3-bd:#d6dce6;
+
+  /* 通道语义色 */
+  --ch-ready:#12855f; --ch-down:#2f6bdf; --ch-l0:#b97614;
+  --ch-cloud:#7b5cd6; --ch-off:#6b7280; --ch-human:#c0392b;
+
+  /* 导航几何（ADR-044：左侧圆角矩形侧栏） */
+  --sidebar-inset:12px;
+  --sidebar-w:184px;
+  --gutter:220px;
+  --radius-xl:16px;
+  --radius-lg:14px;
+  --radius-md:10px;
+  --radius-sm:7px;
+  /* 间距节奏（4px 基准） */
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:22px; --sp-6:30px;
+  /* 阴影层级 */
+  --sh-1:0 1px 2px rgba(17,24,39,.04), 0 1px 3px rgba(17,24,39,.03);
+  --sh-2:0 2px 8px rgba(17,24,39,.06), 0 1px 2px rgba(17,24,39,.04);
+  --sh-3:0 8px 28px rgba(17,24,39,.12), 0 2px 8px rgba(17,24,39,.06);
+  --sh-glass:0 8px 30px rgba(17,24,39,.12), inset 0 1px 0 rgba(255,255,255,.9);
+}
+
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;height:100%;overflow:hidden}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Helvetica Neue",Arial,sans-serif;
+  background:var(--bg);
+  color:var(--ink);
+  font-size:13px;
+  line-height:1.55;
+  -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+}
+button{font-family:inherit;cursor:pointer}
+button,input,textarea{color:inherit}
+
+/* ============================================================
+   A. 左侧导航侧栏（ADR-044，1:1 参照用户截图）
+   ============================================================ */
+.sidebar{
+  position:fixed;
+  left:var(--sidebar-inset);top:var(--sidebar-inset);bottom:var(--sidebar-inset);
+  width:var(--sidebar-w);
+  border-radius:16px;
+  backdrop-filter:blur(24px) saturate(180%);
+  -webkit-backdrop-filter:blur(24px) saturate(180%);
+  background:rgba(255,255,255,.9);
+  border:1px solid rgba(255,255,255,.9);
+  box-shadow:var(--sh-glass);
+  z-index:100;
+  display:flex;flex-direction:column;overflow:hidden;
+}
+.sidebar-brand{
+  padding:18px 10px 16px 18px;
+  border-bottom:1px solid var(--line);
+  font-size:15px;font-weight:700;letter-spacing:-.01em;color:var(--ink);
+  white-space:nowrap;
+  display:flex;align-items:center;gap:9px;
+  position:relative;
+}
+.brand-mini{display:none}
+.sidebar-nav{display:flex;flex-direction:column;gap:3px;padding:12px 10px;flex:1 1 auto;min-height:0}
+.island-item{
+  width:100%;flex:0 0 auto;
+  display:flex;flex-direction:row;align-items:center;gap:11px;
+  padding:10px 12px;border-radius:9px;
+  color:var(--ink-2);background:transparent;border:none;text-decoration:none;
+  font-size:13px;text-align:left;
+  transition:background .18s ease,color .18s ease;
+  position:relative;
+}
+.island-item:hover{color:var(--accent-ink);background:rgba(47,107,223,.06)}
+.island-item:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.island-item[aria-current="page"]{
+  color:var(--accent-ink);
+  background:var(--accent-tint);
+  font-weight:650;
+}
+.island-item[aria-current="page"]::before{
+  content:"";position:absolute;left:0;top:9px;bottom:9px;width:3px;
+  background:var(--accent);border-radius:0 3px 3px 0;
+}
+.island-item[aria-current="page"] .island-ico svg{stroke-width:2.1}
+.island-ico{width:18px;height:18px;display:block;flex:0 0 auto;color:var(--ink-3)}
+.island-ico svg{width:18px;height:18px;display:block}
+.island-item[aria-current="page"] .island-ico{color:var(--accent)}
+.island-label{font-size:13px;line-height:1.2;letter-spacing:.005em;white-space:nowrap}
+.sidebar-spacer{flex:1 1 auto;min-height:20px}
+.sidebar-status{
+  border-top:1px solid var(--line);
+  padding:13px 16px 14px;
+  display:flex;flex-direction:column;gap:3px;
+  background:linear-gradient(180deg,rgba(246,248,252,0),rgba(246,248,252,.7));
+}
+.sidebar-status .st-line{
+  display:flex;align-items:center;justify-content:space-between;gap:6px;
+  font-size:11px;color:var(--ink-2);white-space:nowrap;
+}
+.sidebar-status .st-line b{font-size:12px;color:var(--ink);font-weight:650}
+.sidebar-status .st-caret{color:var(--ink-3);font-size:14px;line-height:1}
+.sidebar-status .st-sub{font-size:10.5px;color:var(--ink-3);white-space:nowrap}
+.sidebar-status .st-ver{font-size:10px;color:var(--ink-4);margin-top:3px;letter-spacing:.02em}
+.st-model-ico{display:none;width:18px;height:18px;align-items:center;justify-content:center;color:var(--ink-3)}
+.st-model-ico svg{width:18px;height:18px;display:block}
+.st-model-quick{display:none}
+/* ============================================================
+   ADR-045 导航交互规范：滑动指示器 / 手风琴 / 折叠 / 悬浮二级 / 可调宽
+   ============================================================ */
+.sidebar{transition:width .26s cubic-bezier(.2,.7,.3,1)}
+.sidebar-nav{position:relative}
+.nav-indicator{
+  position:absolute;left:10px;right:10px;top:0;height:40px;
+  background:var(--accent-tint);border:1px solid var(--accent-border);border-radius:9px;
+  transform:translateY(0);opacity:0;pointer-events:none;z-index:0;
+  transition:transform .28s cubic-bezier(.2,.7,.3,1),height .28s cubic-bezier(.2,.7,.3,1),opacity .18s ease;
+}
+.island-item{position:relative;z-index:1}
+.island-item[aria-current="page"]{background:transparent}
+.island-item[aria-current="page"]::before{display:none}
+.nav-caret{margin-left:auto;font-size:12px;color:var(--ink-3);transition:transform .22s ease}
+.nav-group.open .nav-caret{transform:rotate(180deg)}
+.nav-submenu{max-height:0;overflow:hidden;transition:max-height .28s cubic-bezier(.2,.7,.3,1)}
+.nav-group.open .nav-submenu{max-height:300px}
+.subnav-item{
+  display:block;width:100%;border:0;background:transparent;text-align:left;
+  padding:7px 12px 7px 41px;font-size:11.5px;color:var(--ink-3);
+  border-radius:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  transition:color .16s ease,background .16s ease;
+}
+.subnav-item:hover{color:var(--accent-ink);background:rgba(47,107,223,.06)}
+.subnav-item.is-active{color:var(--accent-ink);font-weight:600;background:rgba(47,107,223,.08)}
+.subnav-item:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+/* 侧栏折叠按钮：苹果 SF Symbols sidebar 图标 + 半透明控件底（纯视觉，不改交互） */
+.sidebar-toggle{
+  margin-left:auto;width:28px;height:28px;flex:0 0 auto;
+  display:inline-flex;align-items:center;justify-content:center;
+  border:1px solid transparent;border-radius:7px;
+  background:rgba(120,120,128,.10);color:var(--ink-2);
+  transition:background .18s ease,color .18s ease;
+}
+.sidebar-toggle .sb-ico{width:17px;height:17px;display:block}
+.sidebar-toggle .sb-ico.collapsed{display:none}
+body.sidebar-collapsed .sidebar-toggle .sb-ico.expanded{display:none}
+body.sidebar-collapsed .sidebar-toggle .sb-ico.collapsed{display:block}
+.sidebar-toggle:hover{background:rgba(120,120,128,.18);color:var(--ink)}
+.sidebar-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.brand-full{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.sidebar-resizer{position:absolute;right:0;top:0;bottom:0;width:6px;cursor:col-resize;z-index:3}
+.sidebar-resizer:hover,.sidebar-resizer.is-dragging{background:var(--accent-border)}
+body.is-resizing .sidebar,body.is-resizing .content{transition:none}
+.content{transition:left .26s cubic-bezier(.2,.7,.3,1)}
+
+/* 折叠态：图标 + 折叠按钮，几何仍以 64px / gutter 100px 为基线 */
+body.sidebar-collapsed{--sidebar-w:64px;--gutter:100px}
+body.sidebar-collapsed .brand-full,
+body.sidebar-collapsed .brand-mini,
+body.sidebar-collapsed .island-label,
+body.sidebar-collapsed .nav-caret,
+body.sidebar-collapsed .sidebar-status .st-line b,
+body.sidebar-collapsed .sidebar-status .st-sub,
+body.sidebar-collapsed .sidebar-status .st-ver{display:none}
+body.sidebar-collapsed .sidebar-brand{justify-content:center;padding:14px 8px}
+body.sidebar-collapsed .sidebar-toggle{margin-left:0}
+body.sidebar-collapsed .sidebar-nav{padding:10px 6px}
+body.sidebar-collapsed .island-item{justify-content:center;padding:11px 0}
+body.sidebar-collapsed .nav-indicator{left:6px;right:6px}
+body.sidebar-collapsed .nav-submenu{max-height:0 !important}
+/* 折叠态底部：版权/本地优先隐藏；模型快速选择胶囊居中，设置入口回归主序列并居中（与一级菜单一致） */
+body.sidebar-collapsed .sidebar-status{padding:10px 6px 12px;text-align:center;align-items:center;gap:8px}
+body.sidebar-collapsed .sidebar-status .st-line{display:none}
+body.sidebar-collapsed .sidebar-status .st-sub,
+body.sidebar-collapsed .sidebar-status .st-ver{display:none}
+/* 折叠态模型快速选择：仅图标胶囊，居中 */
+body.sidebar-collapsed .st-model-quick{
+  display:flex;align-items:center;justify-content:center;
+  width:40px;height:34px;padding:0;margin:0 auto;
+  border:1px solid var(--accent-border);border-radius:9px;
+  background:var(--accent-tint);color:var(--accent-ink);cursor:pointer;
+}
+body.sidebar-collapsed .st-model-quick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+body.sidebar-collapsed .st-model-quick .st-model-ico{display:inline-flex}
+body.sidebar-collapsed .st-model-quick .st-model-ico svg{width:18px;height:18px}
+/* 折叠态设置入口：脱离右下角绝对定位，回归主序列居中，尺寸对齐一级菜单 */
+body.sidebar-collapsed .sidebar-status > .island-item[data-page="settings"]{
+  position:static;right:auto;bottom:auto;width:100%;height:auto;
+  padding:11px 0;margin:0;border-color:transparent;background:transparent;
+  border-radius:9px;
+}
+body.sidebar-collapsed .sidebar-status > .island-item[data-page="settings"]:hover{background:rgba(47,107,223,.06)}
+body.sidebar-collapsed .sidebar-status > .island-item[data-page="settings"][aria-current="page"]{background:var(--accent-tint)}
+body.sidebar-collapsed .sidebar-status > .island-item[data-page="settings"] .island-ico,
+body.sidebar-collapsed .sidebar-status > .island-item[data-page="settings"] .island-ico svg{width:18px;height:18px}
+body.sidebar-collapsed .sidebar-resizer{display:none}
+
+/* 折叠态悬浮二级导航（实色近似，不占玻璃预算） */
+.nav-flyout{
+  position:fixed;z-index:200;min-width:180px;padding:8px;
+  background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--radius-md);box-shadow:var(--sh-3);
+  animation:flyIn .16s ease;
+}
+.nav-flyout[hidden]{display:none}
+@keyframes flyIn{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
+.nav-flyout .flyout-title{font-size:11px;font-weight:600;color:var(--ink-3);padding:4px 10px 6px}
+.nav-flyout .flyout-item{
+  display:block;width:100%;border:0;background:transparent;text-align:left;
+  padding:7px 10px;border-radius:7px;font-size:12px;color:var(--ink-2);white-space:nowrap;
+}
+.nav-flyout .flyout-item:hover{background:var(--accent-tint);color:var(--accent-ink)}
+.nav-flyout .flyout-item.is-active{color:var(--accent-ink);font-weight:600;background:var(--accent-tint)}
+/* 设置入口 + 悬停文字气泡（2026-11-29 用户裁决；2026-11-30 折叠态居中取代见折叠态规则块） */
+/* 展开态：状态区右下角图标（脱离导航序列，不参与滑动指示器）；折叠态：回归主序列居中 */
+.sidebar-status{position:relative;padding-right:52px}
+.sidebar-status > .island-item[data-page="settings"]{
+  position:absolute;right:10px;bottom:10px;width:32px;height:32px;
+  padding:0;justify-content:center;margin:0;border-radius:8px;
+  border:1px solid transparent;
+}
+.sidebar-status > .island-item[data-page="settings"]:hover{background:var(--accent-tint);border-color:var(--accent-border)}
+.sidebar-status > .island-item[data-page="settings"][aria-current="page"]{
+  background:var(--accent-tint);border-color:var(--accent-border);
+}
+.sidebar-status > .island-item[data-page="settings"] .island-ico,
+.sidebar-status > .island-item[data-page="settings"] .island-ico svg{width:17px;height:17px}
+/* 旧「折叠态右下角 28×28」规则已被上方折叠态居中规则取代（D-M5-014，保留演进轨迹） */
+.nav-tip{
+  position:fixed;z-index:210;padding:5px 9px;border-radius:7px;
+  background:var(--surface);border:1px solid var(--line);box-shadow:var(--sh-2);
+  font-size:11px;color:var(--ink);white-space:nowrap;pointer-events:none;
+  animation:flyIn .16s ease;
+}
+.nav-tip[hidden]{display:none}
+body.reduce-motion .nav-tip{animation:none !important}
+body.reduce-motion .sidebar,body.reduce-motion .content,body.reduce-motion .nav-indicator,
+body.reduce-motion .nav-submenu,body.reduce-motion .nav-caret,body.reduce-motion .nav-flyout{
+  transition:none !important;animation:none !important;
+}
+
+/* 窄窗：侧栏收为图标态 */
+@media (max-width:1180px){
+  :root{ --sidebar-w:64px; --gutter:100px; }
+  .brand-full{display:none}
+  .brand-mini{display:inline}
+  .sidebar-brand{justify-content:center;padding:14px 8px;text-align:center;font-size:12px}
+  .sidebar-nav{padding:10px 6px}
+  .island-item{justify-content:center;padding:11px 0}
+  .island-item[aria-current="page"]::before{top:7px;bottom:7px}
+  .island-label{display:none}
+  /* 窄屏图标态：与折叠态同构——版权/本地优先隐藏，模型通道胶囊居中，设置入口居中 */
+  .sidebar-status{padding:10px 6px 12px;text-align:center;align-items:center;gap:8px;padding-right:6px}
+  .sidebar-status .st-line,
+  .sidebar-status .st-sub,
+  .sidebar-status .st-ver{display:none}
+  .st-model-quick{display:flex;align-items:center;justify-content:center;width:40px;height:34px;padding:0;margin:0 auto;border:1px solid var(--accent-border);border-radius:9px;background:var(--accent-tint);color:var(--accent-ink);cursor:pointer}
+  .st-model-quick .st-model-ico{display:inline-flex}
+  .st-model-quick .st-model-ico svg{width:18px;height:18px}
+  .sidebar-status > .island-item[data-page="settings"]{position:static;right:auto;bottom:auto;width:100%;height:auto;padding:11px 0;margin:0;border-color:transparent;background:transparent;border-radius:9px}
+  .sidebar-status > .island-item[data-page="settings"][aria-current="page"]{background:var(--accent-tint)}
+  .sidebar-status > .island-item[data-page="settings"] .island-ico,
+  .sidebar-status > .island-item[data-page="settings"] .island-ico svg{width:18px;height:18px}
+}
+
+/* ============================================================
+   内容区 / 顶栏
+   ============================================================ */
+.content{position:fixed;top:var(--sidebar-inset);bottom:var(--sidebar-inset);left:var(--gutter);right:0;overflow-y:auto;overflow-x:hidden;padding:0 26px 60px;min-height:0}
+
+.page{display:none;animation:fade .28s cubic-bezier(.2,.7,.3,1)}
+.page.active{display:block}
+@keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+/* 面板 */
+.panel{
+  background:transparent;
+  border:1px solid transparent;
+  border-radius:var(--radius-lg);
+  padding:var(--sp-5);
+  margin-bottom:var(--sp-4);
+  box-shadow:none;
+}
+.panel h2{
+  font-size:15px;margin:0 0 16px;font-weight:700;letter-spacing:-.015em;
+  display:flex;align-items:center;gap:9px;
+}
+.panel h2::before{content:"";width:3px;height:15px;border-radius:2px;background:var(--accent)}
+.panel h3{font-size:13px;margin:var(--sp-5) 0 var(--sp-2);font-weight:650}
+.sub{color:var(--ink-3);font-size:12px;margin:0 0 var(--sp-3)}
+.note{
+  font-size:11.5px;color:var(--ink-2);line-height:1.6;
+  background:transparent;border:0;border-left:2px solid var(--accent);
+  border-radius:0;padding:2px 0 2px 11px;margin:var(--sp-3) 0;
+}
+.note.warn{border-left-color:var(--warn)}
+.note strong{color:var(--ink);font-weight:650}
+
+/* 出方案页：流程条直接起于内容区顶部（与侧栏 top:12px 持平） */
+#page-plans > .panel{padding-top:0;border-top:0}
+
+/* 进度语义条：液态玻璃（Web 视觉近似 / ADR-040）+ 滚动冻结置顶 */
+.flow-strip{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  position:sticky;top:0;z-index:40;
+  background:rgba(255,255,255,.72);
+  backdrop-filter:blur(20px) saturate(180%);
+  -webkit-backdrop-filter:blur(20px) saturate(180%);
+  border:1px solid rgba(255,255,255,.8);
+  border-radius:var(--radius-lg);padding:9px 13px;margin:0 0 var(--sp-4);
+  box-shadow:0 6px 20px rgba(17,24,39,.10), 0 1px 2px rgba(17,24,39,.05);
+  font-size:12px;color:var(--ink-2);
+}
+.fs-node{display:inline-flex;align-items:center;gap:7px}
+.fs-node b{color:var(--ink);font-weight:650}
+.fs-node.done::before{
+  content:"✓";display:inline-flex;align-items:center;justify-content:center;
+  width:17px;height:17px;border-radius:50%;background:var(--ok-bg);color:var(--ok);
+  font-size:11px;font-weight:700;border:1px solid var(--ok-border);
+}
+.fs-node.active::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px var(--accent-tint)}
+.fs-arrow{color:var(--ink-4)}
+.fs-spacer{flex:1}
+.fs-note{font-size:11px}
+/* 流程状态文本：按状态分色（完成=成功绿 / 待办=警示橙） */
+.fs-note .fs-done{color:var(--ok);font-weight:600}
+.fs-note .fs-todo{color:var(--warn);font-weight:600}
+.fs-note .fs-sep{color:var(--ink-4);margin:0 2px}
+/* 需求画像 */
+.profile-card{border:1px solid transparent;border-radius:var(--radius-md);padding:13px;margin-top:var(--sp-3);background:transparent}
+.profile-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.profile-grid{position:relative}
+.profile-grid>div{border:0;border-top:1px solid var(--line);border-radius:0;padding:9px 11px;display:flex;flex-direction:column;gap:3px;background:transparent}
+.profile-grid span{font-size:10px;color:var(--ink-3);letter-spacing:.02em}
+.profile-grid b{font-size:12px;color:var(--ink);font-weight:600}
+.profile-card .note{margin-bottom:0}
+.profile-card>.note{border-left:0;padding-left:0;margin-left:-14px}
+.composer>.profile-grid{margin-top:11px}
+/* 信息完备度进度条（右栏横幅下方） */
+.readiness-track{height:5px;border-radius:999px;background:var(--surface-3);margin:11px 0;overflow:hidden}
+.readiness-track i{display:block;height:100%;width:46%;border-radius:999px;background:var(--warn);transition:width .35s ease}
+.readiness-track.is-ready i{background:var(--ok)}
+.complete-panel{border:0;border-left:2px solid var(--accent);background:transparent;border-radius:0;padding:4px 0 4px 12px;margin-top:12px}
+.complete-panel[hidden]{display:none}
+.complete-panel h5{margin:0 0 11px;font-size:12px;color:var(--accent-ink);font-weight:650;display:flex;align-items:center;gap:7px}
+.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.form-grid label{display:flex;flex-direction:column;gap:5px;font-size:11px;color:var(--ink-2);font-weight:600}
+.form-grid input,.form-grid select{
+  font:inherit;font-size:12px;color:var(--ink);background:var(--surface);
+  border:1px solid var(--line-strong);border-radius:var(--radius-sm);
+  padding:7px 9px;outline:none;transition:border-color .16s ease,box-shadow .16s ease;
+}
+.form-grid input:focus,.form-grid select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-tint)}
+.form-note{font-size:10.5px;color:var(--ink-3);line-height:1.6;margin:10px 0 0}
+.btn.sm{padding:6px 12px;font-size:11.5px}
+@media (max-width:1180px){.form-grid{grid-template-columns:1fr}}
+/* 配单区前置条件横幅 */
+.gate-banner{display:flex;align-items:flex-start;gap:9px;border:0;background:transparent;border-radius:0;padding:2px 0 2px 11px;font-size:11.5px;color:var(--ink-2);line-height:1.6;margin-bottom:12px}
+.gate-banner b{color:var(--ink)}
+.gate-banner .gate-text{flex:1 1 auto}
+#gate-banner #btn-refine{margin-left:auto;flex:0 0 auto;align-self:center}
+#readiness-track{margin:0 0 12px}
+/* 区块状态标记 */
+.h-flag{font-size:10px;font-weight:650;border-radius:999px;padding:2px 8px;margin-left:7px;vertical-align:middle;border:1px solid transparent}
+.warn-flag{color:var(--warn);background:var(--warn-bg);border-color:var(--warn-border)}
+.ok-flag{color:var(--ok);background:var(--ok-bg);border-color:var(--ok-border)}
+/* 合计 / 完成提示 */
+.totals{display:flex;justify-content:flex-end;gap:20px;padding:11px 0;font-size:12px;color:var(--ink-2)}
+.totals b{color:var(--ink);margin-left:5px;font-weight:650}
+.done-banner{
+  display:flex;align-items:center;gap:9px;font-size:11.5px;color:var(--ok);
+  background:var(--ok-bg);border:1px solid var(--ok-border);
+  border-radius:var(--radius-md);padding:9px 13px;margin-bottom:var(--sp-3);
+}
+.done-dot{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;background:var(--ok);color:#fff;font-size:11px;font-weight:700;flex:0 0 auto}
+
+/* 前台人工区：需求接入（左）与配单核对（右）并排 */
+.human-zone{display:grid;grid-template-columns:minmax(340px,0.85fr) minmax(0,1.5fr);gap:var(--sp-4);align-items:start}
+.human-zone>.work-block{min-width:0}
+.human-zone>.intake-block{max-width:none}
+@media (max-width:1000px){.human-zone{grid-template-columns:1fr}}
+.human-zone table th{white-space:nowrap}
+.human-zone table td{white-space:normal}
+.human-zone table td.wrap,.human-zone table th.wrap{min-width:140px;overflow-wrap:anywhere}
+.human-zone table td.mono,.human-zone table th.mono{white-space:nowrap}
+/* 名称/规格类普通列允许换行，避免撑宽挤占其它列 */
+.human-zone table th:not(.wrap){white-space:nowrap}
+
+/* 产品库：左侧子库导航 + 右侧数据表 */
+.library-zone{display:block}
+.lib-nav{position:sticky;top:16px}
+.lib-nav .tabs{flex-direction:column;margin-bottom:0;gap:4px}
+.lib-nav .tab{width:100%;text-align:left;font-size:12px;padding:9px 12px;border-radius:var(--radius-sm)}
+.lib-content{min-width:0}
+.lib-content .tab-pane h3{margin-top:0}
+/* 产品库子库操作栏：导入 / 新增 / 归档（纯演示控件；实色不叠加玻璃层，守 8.2.2 分层契约） */
+.lib-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 10px}
+.lib-tools .mini-btn{cursor:pointer}
+.pq-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 12px}
+.pq-heading{min-width:0}
+.pq-title{font-size:15px;font-weight:500;line-height:1.3}
+.pq-meta{font-size:12px;color:var(--ink-3);margin-top:3px}
+.pq-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.pq-btn{display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;font-size:12px;line-height:1.4;cursor:pointer;white-space:nowrap;transition:all .18s ease}
+.pq-btn svg{width:14px;height:14px;flex:0 0 auto}
+.pq-btn.ghost{border:1px solid var(--accent-border);background:var(--accent-tint);color:var(--accent-ink)}
+.pq-btn.ghost:hover{background:var(--accent-tint);border-color:var(--accent)}
+.pq-btn.primary{border:1px solid var(--accent);background:var(--accent);color:#fff}
+.pq-btn.primary:hover{filter:brightness(.95)}
+.pq-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.pq-hint{flex:1 0 100%;font-size:12px;color:var(--ink-3);min-height:0}
+.pq-input{flex:1 1 260px;min-width:200px;padding:6px 10px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--ink);font-size:12px;line-height:1.4}
+.pq-input::placeholder{color:var(--ink-3)}
+.pq-input:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
+/* 规则与案例：规则铁律 / 案例经验 分层切换（实色控件，不叠加玻璃层） */
+.rc-tier{display:flex;align-items:center;gap:6px;margin:0 0 10px}
+.rc-tier-btn{padding:4px 12px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink-3);font-size:12px;cursor:pointer;transition:all .18s ease}
+.rc-tier-btn:hover{border-color:var(--accent-border);color:var(--accent-ink)}
+.rc-tier-btn.active{border-color:var(--accent-border);background:var(--accent-tint);color:var(--accent-ink);font-weight:500}
+.rc-tier-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.rc-view[hidden]{display:none!important}
+/* 价格来源选择（演示）：点击表头切换原表价格列，选择本地保存 */
+.price-pick{display:inline-flex;align-items:center;gap:3px;border:0;background:none;padding:0;margin:0;font:inherit;color:var(--ink);cursor:pointer;border-radius:4px}
+.price-pick:hover{color:var(--accent-ink)}
+.price-pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.price-pick .pp-caret{width:9px;height:9px;opacity:.55;transition:transform .15s ease}
+.price-pick[aria-expanded="true"] .pp-caret{transform:rotate(180deg)}
+.price-menu{position:fixed;z-index:80;min-width:172px;padding:5px;background:var(--surface);border:1px solid var(--line-strong);border-radius:9px;box-shadow:0 10px 30px rgba(16,24,40,.14);display:none}
+.price-menu.open{display:block}
+.price-menu button{display:flex;flex-direction:column;align-items:flex-start;width:100%;text-align:left;border:0;background:none;padding:6px 9px;border-radius:6px;font-size:12px;color:var(--ink);cursor:pointer;line-height:1.35}
+.price-menu button:hover{background:var(--surface-3)}
+.price-menu button[aria-checked="true"]{background:var(--accent-tint);color:var(--accent-ink)}
+.price-menu .pm-sub{font-size:10px;color:var(--ink-3)}
+.price-menu button[aria-checked="true"] .pm-sub{color:var(--accent-ink);opacity:.8}
+td.price-cell{cursor:pointer}
+td.price-cell:hover{background:var(--accent-tint)}
+td.price-cell.is-picked{color:var(--accent-ink);font-weight:600}
+.price-saved{display:inline-block;margin-left:5px;font-size:10px;color:#1a8a5a;font-weight:500;white-space:nowrap}
+/* 表头筛选（演示）：漏斗按钮 + 搜索/多选面板，仅做客户端行显隐，玻璃预算不变 */
+th .ft-btn{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;margin-left:3px;vertical-align:middle;border:0;background:none;padding:0;color:var(--ink-4);cursor:pointer;border-radius:4px}
+th .ft-btn:hover{color:var(--accent-ink);background:var(--accent-tint)}
+th .ft-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+th .ft-btn svg{width:11px;height:11px}
+th .ft-btn.is-active{color:var(--accent);background:var(--accent-tint)}
+.ft-panel{position:fixed;z-index:85;width:224px;padding:9px;background:var(--surface);border:1px solid var(--line-strong);border-radius:10px;box-shadow:0 12px 32px rgba(16,24,40,.16);display:none}
+.ft-panel.open{display:block}
+.ft-head{font-size:12px;font-weight:600;color:var(--ink);margin-bottom:7px;display:flex;justify-content:space-between;align-items:center;gap:6px}
+.ft-head .ft-count{font-weight:400;font-size:11px;color:var(--ink-3);white-space:nowrap}
+.ft-search{width:100%;box-sizing:border-box;padding:6px 8px;font-size:12px;border:1px solid var(--line-strong);border-radius:7px;background:var(--surface-2);color:var(--ink);outline:none}
+.ft-search:focus{border-color:var(--accent)}
+.ft-list{margin:7px 0;max-height:196px;overflow-y:auto;border:1px solid var(--line);border-radius:7px}
+.ft-item{display:flex;align-items:center;gap:7px;padding:5px 8px;font-size:12px;color:var(--ink-2);cursor:pointer}
+.ft-item:hover{background:var(--surface-3)}
+.ft-item input{accent-color:var(--accent);cursor:pointer;margin:0}
+.ft-empty{padding:10px;font-size:11px;color:var(--ink-3);text-align:center}
+.ft-actions{display:flex;gap:6px;align-items:center}
+.ft-actions button{border:1px solid var(--line-strong);background:var(--surface);color:var(--ink-2);border-radius:7px;padding:4px 8px;font-size:11px;cursor:pointer}
+.ft-actions button:hover{border-color:var(--accent);color:var(--accent-ink)}
+.ft-actions .ft-apply{margin-left:auto;border-color:var(--accent);background:var(--accent);color:#fff}
+.ft-actions .ft-apply:hover{filter:brightness(.95);color:#fff}
+.ft-bar{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--accent-ink);margin:0 0 8px}
+.ft-bar[hidden]{display:none}
+.ft-clear{border:1px solid var(--accent-border);background:var(--accent-tint);color:var(--accent-ink);border-radius:7px;padding:3px 9px;font-size:11px;cursor:pointer}
+tr.ft-hidden{display:none}
+.agg-detail{margin-top:6px}
+.agg-detail summary{cursor:pointer;color:var(--accent-ink);font-size:12px}
+.agg-detail[open] summary{margin-bottom:6px}
+.agg-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px}
+.agg-grid>div{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-3)}
+.agg-grid span{flex:0 0 auto;white-space:nowrap}
+.agg-grid input{min-width:0;width:100%;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:inherit;font-size:12px}
+.agg-note{margin:6px 0 0;font-size:12px;color:var(--ink-3)}
+.lib-tool-hint{font-size:11px;color:var(--ink-3);line-height:1.55;flex:1 1 100%;margin-top:2px}
+.lib-tool-hint:empty{display:none}
+/* 设置页：D-M5-029 单列按行（原两栏分组被取代，保留节点 ID 与演进轨迹） */
+.settings-zone{display:flex;flex-direction:column;gap:var(--sp-5);min-width:0}
+.set-col{display:contents}
+.set-col .setting-block{margin-bottom:0}
+/* D-M5-029 统一行式：左标签 / 中控件 / 右说明或状态 */
+.set-line{display:grid;grid-template-columns:120px minmax(0,1fr) auto;align-items:center;gap:10px;min-height:34px;padding:7px 0;border-bottom:1px solid var(--line)}
+.set-line:last-child{border-bottom:0}
+.set-line-label{font-size:11px;font-weight:600;color:var(--ink-2)}
+.set-line-ctrl{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.set-line-note{font-size:11px;color:var(--ink-3);text-align:right;line-height:1.5}
+.set-line-note.is-left{text-align:left}
+/* D-M5-037：41px = 模型卡 12px 内边距 + 1px 边框 + 220px 名称列 + 10px 列间距 − 通道行 120px 标签列 − 10px 行间距 − 64px 通道胶囊 − 8px 控件间距；使说明左边界与下方 .mm-desc 对齐 */
+.set-line-ctrl .set-line-note{flex:1 1 auto;min-width:0;margin-left:41px}
+.channel-mode{display:flex;align-items:center;gap:8px;justify-self:end;white-space:nowrap}
+.set-line .mm-field{margin:0}
+/* D-M5-034：主模块内子区标题 + 切换阈值 / 连续失败 / 超时策略同一行 */
+.sub-head{font-size:11px;font-weight:650;color:var(--ink-2);padding:8px 0 5px;border-bottom:1px solid var(--line);margin-bottom:2px}
+.param-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.param-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;font-size:11px;color:var(--ink-3)}
+.param-label{font-weight:600;color:var(--ink-2);white-space:nowrap}
+.param-group code{font-size:10px;color:var(--ink-3);white-space:nowrap}
+.param-group input[type=number]{flex:0 0 58px;width:58px;min-width:0;font:inherit;font-size:11px;padding:4px 6px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2);color:var(--ink)}
+.param-note{font-size:10px;color:var(--ink-4)}
+.set-line-ctrl > input[type=text],.set-line-ctrl > input[type=password],.set-line-ctrl > select{width:100%;min-width:0;font:inherit;font-size:11px;padding:5px 8px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2);color:var(--ink)}
+.lib-content table th,.lib-content table td,
+.set-col table th,.set-col table td{white-space:normal;overflow-wrap:anywhere}
+.lib-content table td.mono,.lib-content table th.mono,
+.set-col table td.mono,.set-col table th.mono{white-space:nowrap}
+.lib-content table td.wrap,.lib-content table th.wrap{min-width:130px}
+/* 参数集合：D-M5-010 的 td.spec-cell 绝对定位浮层方案已被 D-M5-016 取代（演进轨迹留注释）。
+   D-M5-016：删除「参数集合」列，悬停行任意位置时在行下方展开一个子行展示参数集合。 */
+tr.spec-row{cursor:help}
+tr.spec-detail{display:none}
+tr.spec-row:hover + tr.spec-detail,
+tr.spec-detail:hover,
+tr.spec-row:focus-within + tr.spec-detail{display:table-row}
+tr.spec-detail > td{
+  padding:8px 12px;background:var(--surface-2);
+  border-top:1px dashed var(--line-strong);border-bottom:1px solid var(--line);
+  font-size:12px;line-height:1.6;color:var(--ink-2);white-space:normal;overflow-wrap:anywhere
+}
+.spec-detail-tags{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:4px}
+.spec-detail-tag{display:inline-flex;align-items:center;padding:1px 7px;border-radius:5px;background:rgba(120,120,128,.14);color:var(--ink-3);font-size:11px;line-height:1.6}
+.spec-detail-tag.is-main{background:rgba(47,107,223,.10);color:var(--accent-ink)}
+.spec-detail-value{color:var(--ink-2)}
+/* D-M5-048：双击主表行打开型号参数详情弹窗（静态演示；复用实色弹窗样式，不占玻璃预算）。
+   参数明细与现有 spec-detail 子行同源解析，不臆造真实型号 / 参数值。 */
+tr.spec-row[data-detail]{cursor:pointer}
+.spec-modal-meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px;margin-bottom:12px;font-size:12px}
+.spec-modal-meta > div{display:flex;gap:6px;min-width:0}
+.spec-modal-meta b{color:var(--ink-4);font-weight:500;flex:0 0 72px}
+.spec-modal-meta span{color:var(--ink-2);overflow-wrap:anywhere}
+.spec-param-table{width:100%;border-collapse:collapse;font-size:12px}
+.spec-param-table th,.spec-param-table td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.spec-param-table thead th{color:var(--ink-3);font-weight:600;background:var(--surface-2)}
+.spec-param-table td.k{color:var(--ink-3);width:38%}
+.spec-param-table td.v{color:var(--ink)}
+.spec-param-table td.s{color:var(--ink-4);font-size:11px;white-space:nowrap}
+/* D-M5-049：标题栏「官网补参」入口 + 单型号补参面板（静态演示：不接真实官网、不写业务数据） */
+.mm-modal-head h3{min-width:0;overflow-wrap:anywhere}
+.spec-repair-btn{margin-left:auto;flex:0 0 auto}
+.spec-repair-panel{margin:0 0 12px;padding:10px 12px;border:1px solid var(--accent-border);background:var(--accent-tint);border-radius:var(--radius-sm)}
+.spec-repair-panel[hidden]{display:none}
+.spec-repair-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.spec-repair-head b{font-size:12px;color:var(--accent-ink);font-weight:650}
+.spec-repair-badge{margin-left:auto;flex:0 0 auto;font-size:11px;padding:1px 7px;border-radius:999px;background:rgba(120,120,128,.14);color:var(--ink-3)}
+.spec-repair-badge.is-needed{background:rgba(255,149,0,.16);color:#9a5b00}
+.spec-repair-note{font-size:11px;color:var(--ink-3);line-height:1.6;margin-bottom:8px}
+.spec-repair-missing{font-size:11px;color:var(--ink-2);line-height:1.7;margin-bottom:8px}
+.spec-repair-missing b{font-weight:600;color:var(--ink)}
+.spec-repair-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}
+.spec-repair-chip{display:inline-flex;padding:1px 7px;border-radius:5px;border:1px dashed var(--line-strong);background:var(--surface);font-size:11px;color:var(--ink-3)}
+.spec-repair-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.spec-repair-feedback{font-size:11px;color:var(--ink-3);line-height:1.6;overflow-wrap:anywhere}
+.spec-repair-feedback:empty{display:none}
+/* D-M5-050：产品库型号星标 = 热卖标记（静态演示；仅 UI 状态，不进 Score，仅同分决胜 / 不改权重） */
+.spec-star-cell{text-align:center;width:58px;white-space:nowrap}
+.spec-star-btn{border:0;background:transparent;color:var(--ink-4);font-size:16px;line-height:1;padding:3px 6px;border-radius:6px;cursor:pointer}
+.spec-star-btn:hover{background:var(--surface-3);color:#d98a00}
+.spec-star-btn.is-starred{color:#d98a00}
+.spec-star-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (max-width:1180px){
+  .library-zone{grid-template-columns:1fr}
+  .lib-nav{position:static}
+  .lib-nav .tabs{flex-direction:row;flex-wrap:wrap}
+  .lib-nav .tab{width:auto;text-align:center}
+  /* D-M5-029：设置页已改单列按行，原两栏回落规则失效（演进轨迹保留）。 */
+}
+
+/* 工作区块 */
+.work-block{
+  border:1px solid transparent;border-radius:var(--radius-md);
+  background:transparent;padding:17px;
+  box-shadow:none;
+}
+.work-block h3{
+  margin:0 0 14px;font-size:13.5px;font-weight:650;letter-spacing:-.005em;
+  padding-bottom:11px;border-bottom:1px solid var(--line);
+}
+/* 数据表格：一律不透明，不施加玻璃材质（8.2.2） */
+.table-wrap{overflow-x:auto;border:1px solid transparent;border-radius:var(--radius-md);background:transparent}
+table{border-collapse:collapse;width:100%;font-size:12px;background:transparent}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top;white-space:nowrap;line-height:1.5}
+th{background:var(--surface-3);color:var(--ink-2);font-weight:650;font-size:11px;letter-spacing:.02em;border-bottom:1px solid var(--line-strong)}
+tbody tr:last-child td{border-bottom:none}
+tbody tr:hover td{background:var(--surface-2)}
+td.wrap,th.wrap{white-space:normal;min-width:180px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;letter-spacing:-.01em}
+.muted{color:var(--ink-3)}
+
+/* 徽标 */
+.badge{display:inline-block;font-size:10.5px;border-radius:999px;padding:3px 9px;font-weight:650;border:1px solid transparent;white-space:nowrap;line-height:1.4}
+.badge.e0{color:var(--e0);background:var(--e0-bg);border-color:var(--e0-bd)}
+.badge.e1s{color:var(--e1s);background:var(--e1s-bg);border-color:var(--e1s-bd)}
+.badge.e1{color:var(--e1);background:var(--e1-bg);border-color:var(--e1-bd)}
+.badge.e2{color:var(--e2);background:var(--e2-bg);border-color:var(--e2-bd)}
+.badge.e3{color:var(--e3);background:var(--e3-bg);border-color:var(--e3-bd)}
+.src{display:inline-block;font-size:10.5px;color:var(--ink-2);background:var(--surface-3);border:1px solid var(--line);border-radius:6px;padding:2px 7px;font-weight:500;text-align:center}
+
+/* 接入：统一多模态输入框 */
+.composer{
+  position:relative;background:transparent;border:1px solid var(--line);
+  border-radius:var(--radius-md);padding:15px 16px;min-height:150px;
+  transition:border-color .18s ease,background .18s ease,box-shadow .18s ease;
+}
+.composer:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-tint)}
+.composer.dragover{border-color:var(--accent);background:var(--accent-tint);box-shadow:0 0 0 3px var(--accent-tint)}
+.composer-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.composer-hint{font-size:11px;color:var(--ink-3);display:flex;align-items:center;gap:7px}
+.composer-hint svg{width:15px;height:15px;flex:0 0 auto;color:var(--ink-4)}
+.composer-actions{display:flex;gap:6px;align-items:center}
+.mini-btn{
+  font-size:11px;border:1px solid var(--line-strong);background:var(--surface);
+  color:var(--ink-2);border-radius:var(--radius-sm);padding:5px 10px;font-weight:500;
+  transition:all .16s ease;
+}
+.mini-btn:hover{border-color:var(--accent-border);color:var(--accent-ink);background:var(--accent-tint)}
+/* 人工核对清单：紧凑两行式 —— 每行仅「身份行 + 摘要行」，长列表不冗长 */
+.recon-table{table-layout:fixed}
+.recon-table thead th{
+  background:none;border:none;border-bottom:1px solid var(--line-strong);
+  padding:6px 8px;font-size:11px;color:var(--ink-3);font-weight:600;
+}
+.recon-table thead th:nth-child(2){width:112px;text-align:right}
+.recon-table thead th:nth-child(3){width:104px;text-align:center}
+.recon-table tbody td{border:none;border-bottom:1px solid var(--line);padding:9px 8px;vertical-align:middle}
+.recon-table tbody tr:last-child td{border-bottom:none}
+.recon-table tbody tr:hover td{background:transparent}
+/* 人工修正 → 案例经验（D-M5-017）：行下扩展面板，实色不叠加玻璃 */
+tr.amend-row{display:none}
+tr.amend-row.open{display:table-row}
+tr.amend-row > td{padding:10px 12px;background:var(--surface-2);border-bottom:1px solid var(--line)}
+.amend-panel{display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--ink-2)}
+.amend-check{display:inline-flex;align-items:center;gap:6px;cursor:pointer;width:max-content}
+.amend-check input{accent-color:var(--accent)}
+.amend-detail{display:none;flex-direction:column;gap:6px}
+.amend-detail.show{display:flex}
+.amend-reason{width:100%;box-sizing:border-box;min-height:44px;resize:vertical;padding:6px 8px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface);color:inherit;font:inherit;font-size:12px;line-height:1.5}
+.amend-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.amend-hint{color:var(--ink-3);line-height:1.5}
+.amend-hint.ok{color:var(--ok)}
+.amend-hint.err{color:var(--warn)}
+/* 行 1：身份行（层 · 型号 · 徽标），单行 */
+.cl-line1{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.cl-layer{font-size:10px;color:var(--warn);font-weight:600;flex:0 0 auto;letter-spacing:.02em;white-space:nowrap}
+.cl-layer.is-confirmed{color:var(--ok)}
+.cl-layer .layer-sep{color:var(--ink-4);margin:0 3px}
+.cl-line1 .editable{
+  font-size:13px;font-weight:700;letter-spacing:-.01em;color:var(--ink);
+  cursor:text;border-bottom:1px dashed transparent;line-height:1.3;
+}
+.cl-line1 .editable::after{content:"✎";font-size:9px;color:var(--ink-4);margin-left:4px}
+.cl-line1 .editable:hover{border-bottom-color:var(--accent);color:var(--accent-ink)}
+.cl-line1 .editable input{
+  font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  width:100%;min-width:92px;max-width:168px;border:1px solid var(--accent);
+  border-radius:var(--radius-sm);padding:2px 6px;background:var(--surface);
+  color:var(--ink);outline:none;box-shadow:0 0 0 3px var(--accent-tint);
+}
+.cl-line1 .badge{flex:0 0 auto}
+/* 行 2：摘要行（规格 · 差异说明 · 来源 · 置信度），默认单行省略，悬停展开全文 */
+.cl-line2{margin-top:4px;min-width:0}
+.cl-detail{
+  display:block;font-size:10.5px;color:var(--ink-3);line-height:1.45;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.cl-detail:hover{white-space:normal;overflow:visible;color:var(--ink-2)}
+.cl-detail .dot{color:var(--ink-4);margin:0 4px}
+.cl-detail strong{color:var(--warn);font-weight:600}
+.cl-detail .src{white-space:nowrap}
+/* 中：数量 / 单价，同一行 */
+.recon-table td.cl-qty{text-align:right;white-space:nowrap}
+.cl-count{font-size:13px;color:var(--ink);font-weight:600}
+.cl-price{font-size:10.5px;color:var(--ink-3);margin-left:7px}
+/* 右：操作 */
+.recon-table td.cl-ops{text-align:center;white-space:nowrap}
+.cl-btns{display:inline-flex;gap:6px;align-items:center}
+.icon-btn{
+  width:27px;height:27px;border:1px solid var(--line);border-radius:var(--radius-sm);
+  background:var(--surface);color:var(--accent);display:inline-flex;
+  align-items:center;justify-content:center;cursor:pointer;transition:all .16s ease;
+}
+.icon-btn:hover{border-color:var(--accent-border);background:var(--accent-tint)}
+.icon-btn.is-done{color:var(--ok);border-color:var(--ok-border);background:var(--ok-bg)}
+.icon-btn.is-done:hover{background:var(--ok-bg);border-color:var(--ok)}
+.row-state{display:block;font-size:10px;margin-top:3px;white-space:nowrap;color:var(--warn);font-weight:600}
+.row-state.is-confirmed{color:var(--ok)}
+.row-state.is-edited{color:var(--warn)}
+/* 合计：右对齐，加粗单价 / 灰色成本（参考截图） */
+.cl-totals{display:flex;justify-content:flex-end;gap:26px;padding:12px 8px 3px;border-top:1px solid var(--line-strong);font-size:11.5px;color:var(--ink-3)}
+.cl-totals b{font-size:15px;color:var(--ink);margin-left:7px;font-weight:700;letter-spacing:-.01em}
+.composer textarea{
+  width:100%;min-height:72px;resize:vertical;border:1px solid var(--line);
+  border-radius:var(--radius-sm);padding:10px 12px;background:var(--surface-3);
+  font:inherit;font-size:12px;line-height:1.7;color:var(--ink);outline:none;
+  transition:border-color .16s ease,background .16s ease;
+}
+.composer textarea:focus{border-color:var(--accent-border);background:var(--surface)}
+.composer textarea::placeholder{color:var(--ink-4)}
+.attachments{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;min-height:22px}
+.attachment{
+  display:inline-flex;align-items:center;gap:6px;font-size:11px;
+  background:var(--accent-tint);color:var(--accent-ink);
+  border:1px solid var(--accent-border);border-radius:999px;padding:3px 10px;font-weight:500;
+}
+.attachment .kind{font-size:10px;opacity:.7}
+.attachment button{
+  border:none;background:transparent;color:inherit;cursor:pointer;
+  font-size:13px;line-height:1;padding:0 0 0 2px;opacity:.6;
+}
+.attachment button:hover{opacity:1}
+.composer-foot{font-size:11px;color:var(--ink-3);margin-top:9px}
+
+/* 匹配：九步 + 打分 */
+.flow-list{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:var(--sp-2) 0 var(--sp-4)}
+@media (max-width:1180px){.flow-list{grid-template-columns:1fr 1fr}}
+.flow-item{background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:9px 11px;font-size:11.5px;color:var(--ink-2)}
+.flow-item b{color:var(--accent-ink);margin-right:5px;font-weight:700}
+.score-grid{display:grid;grid-template-columns:1.1fr 1fr;gap:var(--sp-4)}
+@media (max-width:1180px){.score-grid{grid-template-columns:1fr}}
+.formula{background:#151c2b;color:#dbe4f5;border-radius:var(--radius-md);padding:15px 17px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.9;overflow-x:auto;border:1px solid #263049}
+.formula .cm{color:#7f8ca6}
+.formula .hl{color:#7fc4ff}
+.score-row{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--line);font-size:12px}
+.score-row:last-child{border-bottom:none}
+.score-row.total{font-weight:700;color:var(--accent-ink);font-size:14px;border-top:2px solid var(--line-strong)}
+
+/* 按钮 */
+.btn-row{display:flex;gap:10px;flex-wrap:wrap;margin-top:var(--sp-4)}
+.btn{
+  background:var(--surface);border:1px solid var(--line-strong);color:var(--ink-2);
+  border-radius:var(--radius-sm);padding:8px 16px;font-size:12px;font-weight:600;
+  transition:all .16s ease;box-shadow:var(--sh-1);
+}
+.btn:hover{border-color:var(--accent-border);color:var(--accent-ink);background:var(--accent-tint)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;box-shadow:0 2px 6px rgba(47,107,223,.28)}
+.btn.primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+
+/* 三档价位方案选择（交付形态演示；ADR-032：仅状态切换 + 演示报价引用，不实现业务规则 / 不算分 / 不写业务数据） */
+.tier-picker{margin:8px 0 10px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--surface)}
+.tier-picker-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.tier-picker-label{font-size:11px;font-weight:650;color:var(--ink-2)}
+.tier-picker-seg{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.tier-opt{position:relative;cursor:pointer}
+.tier-opt input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:1}
+.tier-opt-body{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border:1px solid var(--line-strong);border-radius:var(--radius-sm);background:var(--surface);transition:all .16s}
+.tier-opt:hover .tier-opt-body{border-color:var(--accent-border);background:var(--accent-tint)}
+.tier-opt input:checked + .tier-opt-body{border-color:var(--accent);background:var(--accent-tint);box-shadow:inset 0 0 0 1px var(--accent)}
+.tier-opt input:focus-visible + .tier-opt-body{outline:2px solid var(--accent);outline-offset:2px}
+.tier-opt-name{font-size:11.5px;font-weight:650;color:var(--ink)}
+.tier-opt-name em{font-style:normal;font-size:9px;color:#fff;background:var(--accent);border-radius:999px;padding:1px 5px;margin-left:4px;vertical-align:1px}
+.tier-opt-price{font-size:10.5px;color:var(--accent-ink);font-weight:600}
+.tier-demo-flag{display:inline-block;font-size:9.5px;font-weight:700;color:var(--e1s,#b26a00);background:var(--e1s-bg,#fff4e0);border:1px solid var(--e1s-bd,#f0d6a0);border-radius:999px;padding:1px 7px;margin-left:6px;vertical-align:1px}
+@media(max-width:720px){.tier-picker-seg{grid-template-columns:1fr}}
+
+/* 产品库 Tab（控件层，实色近似，不叠加 backdrop-filter 守住 ≤8 玻璃预算） */
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:var(--sp-4)}
+.tab{
+  border:1px solid var(--line);background:var(--surface);
+  border-radius:999px;padding:7px 14px;font-size:12px;color:var(--ink-2);transition:all .18s ease;font-weight:500;
+}
+.tab:hover{border-color:var(--accent-border);color:var(--accent-ink);background:var(--accent-tint)}
+.tab[aria-selected="true"]{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;box-shadow:0 1px 3px rgba(47,107,223,.25)}
+.tab-pane{display:none}
+.tab-pane.active{display:block}
+
+/* 设置 */
+.setting-block{margin-bottom:var(--sp-5)}
+.setting-block h3{margin-top:0}
+.kv{font-size:12px;color:var(--ink-2);margin:5px 0;line-height:1.7}
+.kv b{color:var(--ink);font-weight:650}
+.kv code{font-family:ui-monospace,Menlo,Consolas,monospace;background:var(--surface-3);border:1px solid var(--line);padding:1px 5px;border-radius:4px;font-size:11px;color:var(--accent-ink)}
+/* D-M5-021：状态显示胶囊区块及其 .state-grid / .state-pill / .mm-state-hint 样式已删除（仅指示、无实际功能）；解耦保留 setState() 更新「当前推理通道」徽标的能力 */
+/* 本机模型管理：交互控件（纯演示，不改业务规则） */
+.mm-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.mm-label{font-size:11px;font-weight:650;color:var(--ink-2)}
+.mm-channel{font-size:12px;font-weight:650;color:var(--accent-ink);background:var(--accent-tint);border:1px solid var(--accent-border);border-radius:999px;padding:3px 10px}
+.mm-channel-note{font-size:11px;color:var(--ink-3)}
+/* D-M5-033：撤销 D-M5-030 的三列网格，恢复 D-M5-029 的 flex 行式（名称 | 操作 | 说明），
+   两个降级开关同构；字段 / 按钮 / 说明 DOM 与绑定不变 */
+.mm-models{display:flex;flex-direction:column;gap:8px;margin-bottom:6px}
+.mm-card{display:flex;align-items:center;gap:10px;flex-wrap:wrap;border:1px solid var(--line);border-radius:var(--radius-md);padding:9px 12px;background:var(--surface-2)}
+.mm-card-top{display:flex;align-items:center;gap:8px;flex:0 0 220px;flex-wrap:wrap}
+.mm-name{font-size:12px;font-weight:650;color:var(--ink)}
+.mm-tag{font-size:10px;color:var(--ink-3);border:1px solid var(--line);border-radius:4px;padding:1px 6px}
+.mm-state{font-size:10px;font-weight:600;color:var(--ink-3);background:var(--surface-3);border-radius:999px;padding:2px 8px}
+.mm-state.is-ready{color:var(--ok);background:var(--ok-bg)}
+.mm-desc{font-size:11px;color:var(--ink-3);flex:1 1 180px;line-height:1.5}
+.mm-actions{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+.mm-btn{font:inherit;font-size:11px;padding:5px 10px;border-radius:var(--radius-sm);border:1px solid var(--line);background:var(--surface-2);color:var(--ink-2);cursor:pointer}
+.mm-btn:hover{border-color:var(--accent);color:var(--accent-ink)}
+.mm-btn.is-primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.mm-progress{display:flex;align-items:center;gap:8px;flex:1 1 100%;margin-top:2px;font-size:11px;color:var(--ink-2)}
+.mm-progress[hidden]{display:none}
+.mm-bar{flex:1;height:5px;border-radius:999px;background:var(--surface-3);overflow:hidden}
+.mm-bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:999px;transition:width .18s linear}
+.mm-link{border:0;background:none;color:var(--accent-ink);font:inherit;font-size:11px;cursor:pointer;padding:0}
+.mm-block{border-top:1px solid var(--line);padding-top:9px;margin-top:9px}
+.mm-block .mm-label{display:block;margin-bottom:7px}
+.mm-checks{display:flex;flex-wrap:wrap;gap:6px 12px;margin-bottom:8px}
+.mm-check{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--ink-2);cursor:pointer}
+.mm-check input{accent-color:var(--accent);margin:0}
+.mm-policy{margin-top:6px}
+.mm-field{display:flex;align-items:center;gap:8px;margin:6px 0;font-size:11px;color:var(--ink-3)}
+.mm-field label{flex:0 0 auto;color:var(--ink-2)}
+.mm-field input{flex:1;min-width:0;font:inherit;font-size:11px;padding:5px 8px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2);color:var(--ink)}
+.mm-field input:focus{outline:2px solid var(--accent-tint);border-color:var(--accent)}
+.mm-field code{font-family:ui-monospace,Menlo,Consolas,monospace;color:var(--accent-ink);background:var(--surface-3);padding:2px 6px;border-radius:4px;font-size:11px;white-space:nowrap}
+.mm-field input[type=number]{flex:0 0 72px}
+.mm-unit{color:var(--ink-4)}
+.mm-hint{font-size:11px;color:var(--ink-3);line-height:1.6;margin-top:6px}
+/* D-M5-022：L1 下载 / 导入配置弹窗（实色层，不占玻璃预算） */
+.mm-modal-backdrop{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(15,23,42,.32)}
+.mm-modal-backdrop[hidden]{display:none!important}
+.mm-modal{width:min(560px,100%);max-height:min(76vh,720px);overflow:auto;background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--radius-lg);box-shadow:0 24px 64px rgba(16,24,40,.22)}
+.mm-modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px 10px;border-bottom:1px solid var(--line)}
+.mm-modal-head h3{font-size:13px;font-weight:650;color:var(--ink)}
+.mm-modal-close{width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:6px;background:transparent;color:var(--ink-3);font-size:18px;line-height:1;cursor:pointer}
+.mm-modal-close:hover{background:var(--surface-3);color:var(--ink)}
+.mm-modal-body{padding:12px 16px}
+.mm-modal-body .mm-block:first-child{border-top:0;margin-top:0;padding-top:0}
+.mm-modal-foot{display:flex;justify-content:flex-end;gap:8px;padding:10px 16px 14px;border-top:1px solid var(--line)}
+.mm-modal-foot .mm-btn[hidden]{display:none}
+.mm-btn:disabled{opacity:.45;cursor:not-allowed}
+.mm-btn:disabled:hover{border-color:var(--line);color:var(--ink-2)}
+.mm-import-selected{margin-top:8px;padding:7px 9px;border:1px solid var(--ok-border);border-radius:var(--radius-sm);background:var(--ok-bg);font-size:11px;color:var(--ok);line-height:1.5}
+.mm-import-selected[hidden]{display:none}
+.mm-import-selected b{font-weight:650;word-break:break-all}
+.mm-import-success{color:var(--ok)!important}
+/* 云兜底：可配置项控件 + 规则折叠（纯演示） */
+/* D-M5-029：云兜底配置改单列按行（原主备 2 列分栏被取代，供应商绑定与字段语义不变） */
+.cloud-mode{font-size:12px;font-weight:650;color:var(--ink)}
+/* D-M5-038：云模式状态文字及 .cloud-mode-note 样式已删除（仅指示、无功能）；云开关与禁用联动保留 */
+.cloud-config{display:flex;flex-direction:column;gap:0;margin-bottom:6px;min-width:0}
+.cloud-config .mm-field{display:grid;grid-template-columns:120px minmax(0,1fr);align-items:center;gap:10px;margin:0;padding:6px 0;border-bottom:1px solid var(--line)}
+.cloud-config .mm-field label{white-space:nowrap}
+.cloud-config .mm-field input,.cloud-config .mm-field select{width:100%;min-width:0}
+.cloud-config input[type=number]{max-width:96px}
+/* D-M5-031：供应商下拉与其 API Key 输入合并为同一行；标签只保留「API Key」，字段 id / 绑定不变 */
+.cloud-vendor-group{display:grid;grid-template-columns:120px minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)}
+.cloud-vendor-group .mm-field{display:contents}
+.cloud-vendor-group .mm-field input[type=password]{width:100%;min-width:0}
+.mm-field select{flex:1;min-width:0;font:inherit;font-size:11px;padding:5px 8px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2);color:var(--ink)}
+.mm-field select:focus{outline:2px solid var(--accent-tint);border-color:var(--accent)}
+.mm-field .mm-unit{margin-left:-4px}
+.cloud-demo-note{font-size:10px;color:var(--ink-4)}
+.cloud-block{border-top:1px solid var(--line);padding-top:6px;margin-top:8px}
+/* D-M5-029：块标题行与统一行式同网格 */
+.cloud-block-head{display:grid;grid-template-columns:120px minmax(0,1fr) auto;align-items:center;gap:10px;min-height:34px;padding:7px 0;margin-bottom:6px;border-bottom:1px solid var(--line)}
+.cloud-block-head .mm-btn{padding:3px 9px}
+.cloud-block-head > :last-child{grid-column:3;justify-self:end}
+.cloud-hint{font-size:11px;color:var(--ink-3);line-height:1.6;margin-top:6px}
+.cloud-details{border-top:1px solid var(--line);margin-top:10px;padding-top:8px}
+.cloud-details summary{font-size:11px;color:var(--accent-ink);cursor:pointer;list-style:none;user-select:none}
+.cloud-details summary::-webkit-details-marker{display:none}
+.cloud-details summary::before{content:'▸ ';font-size:10px}
+.cloud-details[open] summary::before{content:'▾ '}
+.cloud-details .kv{font-size:11px;line-height:1.7}
+/* D-M5-029：设置页改单列按行，原 1180px 两栏回落规则失效（演进轨迹保留）。 */
+.sys-baseline{font-size:10px;color:var(--ink-4)}
+.sys-config{grid-template-columns:1fr;gap:2px;margin-top:10px}
+.sys-field label{flex:0 0 84px}
+.sys-field input{flex:1;min-width:0}
+.cloud-details + .cloud-hint{margin-top:6px}
+/* D-M5-033：降级开关与 L0 / L1 模型卡原样式同构（flex：标签 | 控件 | 说明） */
+.toggle-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:34px;padding:7px 0;border-bottom:1px solid var(--line)}
+.toggle-row:last-child{border-bottom:none}
+.toggle-row .t-label{font-size:11px;font-weight:600;color:var(--ink-2);flex:0 0 120px}
+.toggle-row .switch{margin-left:auto}
+.toggle-row .set-line-note{font-size:11px;color:var(--ink-3);flex:1 1 180px;line-height:1.5;text-align:left}
+.switch{position:relative;width:38px;height:21px;flex:0 0 auto}
+.switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:2}
+.switch .track{position:absolute;inset:0;background:var(--line-strong);border-radius:999px;transition:background .2s}
+.switch .track::after{content:"";position:absolute;top:3px;left:3px;width:15px;height:15px;background:#fff;border-radius:50%;transition:transform .2s;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+.switch input:checked + .track{background:var(--accent)}
+.switch input:checked + .track::after{transform:translateX(17px)}
+/* D-M5-047 外观分段选择：跟随系统 / 浅色 / 深色（默认浅色，静态演示） */
+.appearance-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:34px;padding:7px 0;border-bottom:1px solid var(--line)}
+.appearance-row .t-label{font-size:11px;font-weight:600;color:var(--ink-2);flex:0 0 120px}
+.appearance-seg{display:inline-flex;align-items:center;gap:2px;margin-left:auto;padding:2px;border-radius:9px;background:var(--surface-3);border:1px solid var(--line)}
+.appearance-seg label{position:relative;cursor:pointer}
+.appearance-seg input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:1}
+.appearance-seg span{display:inline-block;font-size:11px;font-weight:600;color:var(--ink-2);padding:4px 10px;border-radius:7px;transition:background .18s,color .18s}
+.appearance-seg input:checked + span{background:var(--accent);color:#fff}
+.appearance-seg input:focus-visible + span{outline:2px solid var(--accent);outline-offset:2px}
+.weight-input{width:54px;padding:5px 6px;border:1px solid var(--line-strong);border-radius:5px;font-size:12px;text-align:center;background:var(--surface)}
+.changed-flag{font-size:10px;color:var(--e1s);background:var(--e1s-bg);border:1px solid var(--e1s-bd);border-radius:999px;padding:1px 6px;margin-left:5px;display:none;font-weight:600}
+.changed-flag.show{display:inline-block}
+
+/* 无障碍降级 */
+body.reduce-transparency .sidebar,
+body.reduce-transparency .topbar{background:#ffffff;backdrop-filter:none;-webkit-backdrop-filter:none;border-color:var(--line-strong)}
+body.reduce-transparency .flow-strip{background:#ffffff;backdrop-filter:none;-webkit-backdrop-filter:none;border-color:var(--line-strong);box-shadow:none}
+body.reduce-motion *,
+body.reduce-motion *::before,
+body.reduce-motion *::after{transition:none !important;animation:none !important;scroll-behavior:auto !important}
+
+/* 页脚声明 */
+.footnote{
+  margin-top:var(--sp-5);padding-top:var(--sp-4);border-top:1px solid var(--line);
+  color:var(--ink-3);font-size:11px;line-height:1.85;
+}
+.footnote b{color:var(--ink-2);font-weight:600}
+
+</style>
+</head>
+<body data-page-node-id="OVscnkiKyLcdDvgr7PNRvQ">
+
+<!-- ============ A. 左侧导航侧栏（ADR-044 几何 + ADR-045 交互规范） ============ -->
+<nav data-page-node-id="BTDFX74Ur88pFypgp4OOps" class="sidebar" role="navigation" aria-label="一级导航">
+  <div data-page-node-id="bqA1nfCdvWBf4TVKOptAkO" class="sidebar-brand">
+    <span data-page-node-id="KRs217ACL1hPjYcdQk1R1c" class="brand-full">ICT WorkBench</span>
+    <span data-page-node-id="a9JGU5JwELznwM7Uc3AFnc" class="brand-mini">ICT</span>
+    <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-label="折叠侧边栏" aria-expanded="true" title="折叠侧边栏">
+      <svg class="sb-ico expanded" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+        <rect x="2.5" y="3.5" width="15" height="13" rx="3.2"></rect>
+        <path d="M7.6 3.5v13"></path>
+        <path d="M4.7 7.2h1.5M4.7 10h1.5M4.7 12.8h1.5" stroke-linecap="round"></path>
+      </svg>
+      <svg class="sb-ico collapsed" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+        <rect x="2.5" y="3.5" width="15" height="13" rx="3.2"></rect>
+        <path d="M12.4 3.5v13"></path>
+        <path d="M14 7.2h1.5M14 10h1.5M14 12.8h1.5" stroke-linecap="round"></path>
+      </svg>
+    </button>
+  </div>
+  <div data-page-node-id="cakMDaOUN1frEGTNvnW1HA" class="sidebar-nav" id="sidebar-nav">
+    <span class="nav-indicator" id="nav-indicator" aria-hidden="true"></span>
+    <button data-page-node-id="gVIofinsvntblfZjsdgzsW" class="island-item" type="button" data-page="plans" aria-label="出方案" aria-current="page" title="出方案">
+      <span data-page-node-id="SCRC2HJSxs1x1SdIW2bPJp" class="island-ico" aria-hidden="true"><svg data-page-node-id="w6nLlsHfcVtKsvmuWrCqfR" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path data-page-node-id="jVrIVXV7z4wfkCKpAB5LXr" d="m12 3 9 5-9 5-9-5 9-5Z"></path><path data-page-node-id="DQ7SbX5jlsxLLYQOxohzKF" d="m3 12 9 5 9-5"></path><path data-page-node-id="SQKt1qan6DyxLCJU6O4Dzy" d="m3 16 9 5 9-5"></path></svg></span>
+      <span data-page-node-id="XqBhRaqb4PCsexjWmZTFRx" class="island-label">出方案</span>
+    </button>
+    <div class="nav-group" id="nav-group-library" data-group="library">
+      <button data-page-node-id="RibyBllrcEsHT41VrQhA9Y" class="island-item" type="button" data-page="library" aria-label="产品库" aria-expanded="false" aria-controls="library-submenu" aria-haspopup="menu" title="产品库">
+        <span data-page-node-id="qna9LebidBhfBa4cKlAaoJ" class="island-ico" aria-hidden="true"><svg data-page-node-id="tY3JmbXAaYAw9R9gJjzNPw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path data-page-node-id="yGYH7w4BNo71zXLOtTTEBr" d="M4 5.5A2.5 2.5 0 0 1 6.5 3H11v16H6.5A2.5 2.5 0 0 0 4 21V5.5Z"></path><path data-page-node-id="6nCoLPUwLCYWMtU6kA6pWe" d="M20 5.5A2.5 2.5 0 0 0 17.5 3H13v16h4.5a2.5 2.5 0 0 1 2.5 2V5.5Z"></path></svg></span>
+        <span data-page-node-id="Cbn7I9FmCSqo2caRdaGA1A" class="island-label">产品库</span>
+        <span class="nav-caret" aria-hidden="true">⌄</span>
+      </button>
+      <div class="nav-submenu" id="library-submenu" role="group" aria-label="产品库子库">
+        <button class="subnav-item is-active" type="button" data-subtab="1">型号规格与报价</button>
+        <button class="subnav-item" type="button" data-subtab="2">替代兼容图谱</button>
+        <button class="subnav-item" type="button" data-subtab="3">规则与案例</button>
+      </div>
+    </div>
+  </div>
+  <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" title="拖拽调整宽度，双击复位"></div>
+  <div data-page-node-id="Fyw7pHSXH7tGE29ZFfYm6X" class="sidebar-status" aria-label="模型状态（静态演示）">
+    <div data-page-node-id="RwQGG6LQtNGRi8ZFL3pAsD" class="st-line"><b data-page-node-id="HDfYLSMJ1k3due8aDKQhLB" id="st-model-current">模型：本机 L0</b><span data-page-node-id="JbZRkBtAnxraFUUBqyYqhf" class="st-caret" aria-hidden="true">⌄</span></div>
+    <div data-page-node-id="WQTGHGBfbNBdLTtRRFQqwO" class="st-sub">本机优先 · 云兜底</div>
+    <div data-page-node-id="sI0ZlWhlyKjg4EpxaSTztl" class="st-ver">© 姜同学 · v2.9</div>
+    <button class="st-model-quick" id="st-model-quick" type="button" aria-label="模型快速选择：本机 L0，点击切换" title="模型快速选择（演示）">
+      <span class="st-model-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="3"></rect><path d="M9 9h6v6H9z"></path><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"></path></svg></span>
+    </button>
+    <button data-page-node-id="udyc3EItouRyLIE55KjFR0" class="island-item" type="button" data-page="settings" aria-label="设置" data-tip="设置">
+      <span data-page-node-id="pRABgAE8tZk9VTXiM1raJY" class="island-ico" aria-hidden="true"><svg data-page-node-id="XgfBfLVi3dks7ELwEeryo4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle data-page-node-id="XglB9R8t1ooP3hzZA6iJ20" cx="12" cy="12" r="3"></circle><path data-page-node-id="IiulzmvaLgHTGQnxVUakHs" d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33 1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82 1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path></svg></span>
+    </button>
+  </div>
+</nav>
+<div class="nav-tip" id="nav-tip" role="tooltip" hidden>设置</div>
+<div class="nav-flyout" id="nav-flyout" role="menu" aria-label="产品库子库" hidden>
+  <div class="flyout-title">产品库</div>
+  <button class="flyout-item is-active" role="menuitem" type="button" data-subtab="1">型号规格与报价</button>
+  <button class="flyout-item" role="menuitem" type="button" data-subtab="2">替代兼容图谱</button>
+  <button class="flyout-item" role="menuitem" type="button" data-subtab="3">规则与案例</button>
+</div>
+</nav>
+
+<main data-page-node-id="ByZljnnriqYgZRM3wj5dwo" class="content">
+
+  <!-- ==================== 页面 1：出方案 ==================== -->
+  <section data-page-node-id="yNBQOj3ygckekZ88aw9HkL" class="page active" id="page-plans" aria-label="出方案">
+    <div data-page-node-id="bdl2BrWYpFUcvYlThI4KxN" class="panel" style="border-color:transparent;background-color:transparent">
+      <div data-page-node-id="3wb56nh1w9bBaXPgrFhM9k" class="flow-strip" aria-label="处理进度">
+        <span data-page-node-id="MhAx5eNOxEt61sOaoNIRpG" class="fs-node done"><b data-page-node-id="b3D3Q9Qbe22Tbzs5ycrTbN">需求</b> 已生成</span>
+        <span data-page-node-id="gOvbwnn1FEnB8HSWuMPVYx" class="fs-arrow">›</span>
+        <span data-page-node-id="Mw4DshZ2qEwQIOFnMWdNXS" class="fs-node active"><b data-page-node-id="wz80PACWEAWAVFFViZw5bk">清单</b> 2 行可核对</span>
+        <span data-page-node-id="YtRghQVXmCODNoQMZcXNKS" class="fs-spacer"></span>
+        <span data-page-node-id="N99ZPPj1ETDb3pZApnnMSg" class="fs-note"><span data-page-node-id="UTed5AHy7a6Qy1Tek1ClbJ" class="fs-done">✓ 解析完成，已自动生成清单并定位到清单核对（静态演示）</span><span data-page-node-id="kl8luGNS8I2hnDhAZ7noak" class="fs-sep">；</span><span data-page-node-id="gNAIL9faT4fSFOSXffp74p" class="fs-todo">待人工核对</span></span>
+        <button data-page-node-id="3qwBD4YtELvj2ydi7xN5SG" class="mini-btn" type="button" aria-disabled="true">导出 Excel</button>
+      </div>
+      <h2 data-page-node-id="hK2rz0VlulBsJTRG5dewq2">配单流程</h2>
+
+      <!-- 前台唯一界面：必须人工参与 / 查看的环节整合于此 -->
+      <div data-page-node-id="jDSouPTHbBPF8iou6bFlGw" class="human-zone">
+
+        <!-- 人工环节 1：需求接入 -->
+        <section data-page-node-id="VHieFZtAEsO59sbwA5T4hO" class="work-block intake-block" style="background-color:transparent;border-color:transparent">
+          <h3 data-page-node-id="LJJbXWngV5PxpXefr3bvFr">需求接入</h3>
+          <div data-page-node-id="orEgXdN4F3JIVNMWlK67dC" class="composer" id="composer">
+            <div data-page-node-id="zxtlKGR62ryrhVho1HTMTk" class="composer-head">
+              <div data-page-node-id="6MsuTKOR6XB8zSPgu7Dne8" class="composer-hint">
+                <svg data-page-node-id="X51Q21AKp4jaBIqCRaIyRe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path data-page-node-id="SdrEA5yP6KgjDf2Dwe3u0c" d="M12 16V4M7 9l5-5 5 5"></path><path data-page-node-id="hdQbPaRs9zTA1baor52XFL" d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"></path></svg>
+                粘贴或拖拽文本 / 图片 / 文件
+              </div>
+              <div data-page-node-id="YE2c1qOWrKaVtMZbhLMwEW" class="composer-actions">
+                <button data-page-node-id="pvCzzf7q1AIMHMTH185c0p" class="mini-btn" type="button" id="composer-pick">选择文件</button>
+                <input data-page-node-id="1y4PNgPUAKF3MseY8ydzIY" type="file" id="composer-file" multiple="" hidden="" aria-label="选择图片或文件">
+              </div>
+            </div>
+            <textarea data-page-node-id="nTVhKz1ZTA6vsrdv6t9cCo" data-pnid-children="UQ1GkF3945iPKWPo92aE2l" id="composer-text" aria-label="需求文本" placeholder="在此粘贴需求文本，例如：24 口千兆接入交换机，需 PoE 供电，端口数不少于 24，带机量约 30……">项目：演示场景
+需求：24 口千兆接入交换机，需 PoE 供电，端口数不少于 24，带机量约 30……</textarea>
+            <div data-page-node-id="IlECTSlXfXUd2XSJDwhIay" class="profile-grid">
+              <div data-page-node-id="0uCAltmZdytUNkPwhPt0Gb"><span data-page-node-id="ldkpRTRuRN4GlYPjDViGEc">意图</span><b data-page-node-id="CMfEuYiFT51C8WAhQ2yCxA" id="pf-intent">完整网络方案</b></div>
+              <div data-page-node-id="vPXZOc0wDglulL7dVixux8"><span data-page-node-id="BG4GHrzLHOnLuoKhZOfZFB">品牌偏好</span><b data-page-node-id="aRQHxOx5VeZxX4s2JWATOi" id="pf-brand">未判定</b></div>
+              <div data-page-node-id="RFpPMErftpgE4r1sVYEnRi"><span data-page-node-id="lmUNGt8Rnpr8jacIL6tN1E">附件</span><b data-page-node-id="qBdYYNmpeQMvCBgQMbZuxV">演示需求.png</b></div>
+              <div data-page-node-id="uhqwDqbrzVaktaPBb65fSJ"><span data-page-node-id="O4dGCqkMUKYMEDoQrdoGZG">结构化槽位</span><b data-page-node-id="8nADA6wZSk4wFVIJvF7S2k" id="pf-slots">2 项 · 已生成</b></div>
+            </div>
+            <div data-page-node-id="qEP1haV2hMBj6py5TCDtwm" class="attachments" id="composer-attach" aria-label="已添加的附件"></div>
+            <div data-page-node-id="qn04kPId8tqWsmAimqPVv6" class="gate-banner" id="gate-banner">
+              <span data-page-node-id="3zmqvJ5kiWHs06EMDlFxN6" class="gate-text" id="gate-banner-text"><b data-page-node-id="twfDmQcaVl1mH7JIqRXIZQ">配单前置条件未满足</b>：需求画像完备度偏低，清单为演示预览；请先完善需求补足基本信息。</span>
+              <button data-page-node-id="sU3rXzHJkbWCOYHXpACKGh" class="btn primary sm" type="button" id="btn-refine" aria-expanded="false" aria-controls="refine-panel">完善需求</button>
+            </div>
+            <div data-page-node-id="GNm89HeKpQVL6NnaJtLoKs" class="readiness-track" id="readiness-track"><i data-page-node-id="jALFtNu2TDtAUwWrLPTco3" id="readiness-fill"></i></div>
+            <p data-page-node-id="b75bFnWiBRl73xy6Pio0PC" class="kv"><strong data-page-node-id="wuC6477kzmua8H5JvdmURF">确认</strong>后状态更新，未确认项导出保留待复核；确认与修改均须审计留痕。</p>
+          </div>
+          <div data-page-node-id="CCCwuIOCTo6vtjiQUYEtVB" class="profile-card" style="border-color:transparent;background-color:transparent">
+            <div data-page-node-id="aOBSzm7w6vTFuglawX9WSV" class="complete-panel" id="refine-panel" hidden="">
+              <h5 data-page-node-id="AfEfxFhpuKGirHmHAlUG6D">完善需求 · 补足基本信息</h5>
+              <div data-page-node-id="xkGkca2rNR0YgjvAf4H6GH" class="form-grid">
+                <label data-page-node-id="6EhoEswsXDJwCmwHe7bE72">终端规模<input data-page-node-id="bEKWjjlHb1IBGWyHTJFtqT" type="text" id="rf-scale" placeholder="如：约 200 终端" aria-label="终端规模"></label>
+                <label data-page-node-id="d2RFH18BD04M607RRmhyJD">覆盖面积<input data-page-node-id="IxmjFLo9VBwclDVu0BB9Dx" type="text" id="rf-area" placeholder="如：约 1500 平方米" aria-label="覆盖面积"></label>
+                <label data-page-node-id="reSoNgtaVDqzVFPKsUcdt0">无线层级<select data-page-node-id="LkAZZFBwsYdM4utLlCBVGz" id="rf-tier" aria-label="无线层级"><option data-page-node-id="vyNbRxkTauH02RpJ0P3z7m" value="">请选择</option><option data-page-node-id="xIb5dKGwRxs3xPVZzHXdfD">单层</option><option data-page-node-id="S65IaqGSViFrplgo9MDdcC">多层（含汇聚）</option></select></label>
+                <label data-page-node-id="plRlCFuwGeREjqwSeQEpKi">品牌偏好<select data-page-node-id="FsbNkSbmvl3WbZkUM0bWM8" id="rf-brand" aria-label="品牌偏好"><option data-page-node-id="EcF3Pl2RpF837C5vN9kyhF" value="">不限定（品牌中性）</option><option data-page-node-id="jV0z9bamrDiPaHBxQ2e5Az">中性方案推荐</option></select></label>
+              </div>
+              <p data-page-node-id="hHVmqsii0IvwaoZSEfFuOW" class="form-note">补齐基本信息后重新评估完备度。</p>
+              <div data-page-node-id="S6VjNQwEUYQvQTjRkuG0rc" class="btn-row">
+                <button data-page-node-id="ZRoDs3B0jkrE1eoqXGCv0u" class="btn primary sm" type="button" id="btn-refine-save">保存并重新评估</button>
+                <button data-page-node-id="Z90GInHf5KKiB1krr99Gcb" class="btn sm" type="button" id="btn-refine-cancel">取消</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 人工环节 2+3 合并：待确认事项 + 配单结果，统一人工核对界面 -->
+        <section data-page-node-id="tcxfakWUTWGVmdIAxZB7vq" class="work-block" style="border-color:transparent;background-color:transparent">
+          <h3 data-page-node-id="p3RFone00KsudEE0liFmT1">配单结果与待确认事项 <span data-page-node-id="dDZ3cABI7Qaaf5yoOQLFjW" class="h-flag ok-flag">人工核对 · 可导出</span></h3>
+          <!-- 三档价位方案选择（D-M2-037）：交付形态演示，客户按预算自选；仅状态切换 + 演示报价引用，不算分 / 不判证据 / 不写业务数据（ADR-032） -->
+          <div class="tier-picker" id="tier-picker" role="group" aria-label="三档价位方案选择（演示占位；选档不记为正确、不参与打分与评测、不构成 M2 放行凭证）">
+            <div class="tier-picker-head">
+              <span class="tier-picker-label">方案档位<span class="tier-demo-flag">演示占位 · 引擎未实现</span></span>
+            </div>
+            <div class="tier-picker-seg" role="radiogroup" aria-label="价位方案">
+              <label class="tier-opt"><input type="radio" name="tier-plan" value="economy" aria-label="经济方案"><span class="tier-opt-body"><span class="tier-opt-name">经济方案</span><span class="tier-opt-price">¥ 占位 · 演示值</span></span></label>
+              <label class="tier-opt"><input type="radio" name="tier-plan" value="balanced" aria-label="均衡方案" checked><span class="tier-opt-body"><span class="tier-opt-name">均衡方案<em>当前</em></span><span class="tier-opt-price">¥ 占位 · 演示值</span></span></label>
+              <label class="tier-opt"><input type="radio" name="tier-plan" value="performance" aria-label="性能方案"><span class="tier-opt-body"><span class="tier-opt-name">性能方案</span><span class="tier-opt-price">¥ 占位 · 演示值</span></span></label>
+            </div>
+          </div>
+          <div data-page-node-id="wzYLwm9wH5nwGDlWftcEnN" class="table-wrap">
+            <table data-page-node-id="kB4XQhaJ0IeIIDc1xcQZWD" class="recon-table">
+              <thead data-page-node-id="KCSkBP6XTPB4optvh10wRj"><tr data-page-node-id="0aqxb1kNdbOYEgLylWI7dX">
+                <th data-page-node-id="0UNtpsmNMPvtgopGZSMhOO">层 / 型号</th><th data-page-node-id="Q59eyQBSKZt7vcMwpZaVnq">数量 / 单价</th><th data-page-node-id="LBVoXx66MGR69WLIXf6mJG">操作</th>
+              </tr></thead>
+              <tbody data-page-node-id="wehmr1oQBZKAEIOdTppz2v">
+                <tr data-page-node-id="7b3BO4tLBQgUVDrrivUf73" data-kind="pending">
+                  <td data-page-node-id="fwEqjcMArC1phHFkI1L74i">
+                    <div data-page-node-id="MsuubdsxJx5I5JDPPUUJ48" class="cl-line1"><span data-page-node-id="pqHQ3Di7uXkzXC0PYQGilb" class="cl-layer">存疑<span data-page-node-id="iSjuOQDjNK6AIKev3Iwvv0" class="layer-sep">·</span>单源显式</span><span data-page-node-id="rsBj40UJlvCl3bXKJxcjed" class="mono editable" data-field="poe_power" title="点击修改可改写槽位值">poe_power</span></div>
+                    <div data-page-node-id="vQBjAWF8EoCOGbiscDs4o7" class="cl-line2"><span data-page-node-id="vBL7nObGu8dzviTMhxGMtA" class="cl-detail">30W(PSE)<span data-page-node-id="YrY7yBG8iaRxZWBhKbxrWt" class="dot">·</span>单显式来源且值合法；无淘汰权，交付时<strong data-page-node-id="8YTHqazucSleTGh29bNWOb">无条件强制人工确认</strong>，确认后升 E0（仅本次会话）。<span data-page-node-id="vKBwQKSXvbLV1pMHQO2wHl" class="dot">·</span><span data-page-node-id="xGTJo6hzDGDoca3qB6zFhV" class="src">规则</span><span data-page-node-id="WH1ZjIdq6e4Sbz1wXjhXK4" class="dot">·</span>置信度 —</span></div>
+                  </td>
+                  <td data-page-node-id="nnFlFGc7WvjfUmCtcN5L0H" class="cl-qty"><span data-page-node-id="J7T5HFUZroe5hAn53dOGcA" class="cl-count">—</span><span data-page-node-id="ZaXesJWdT1XLMlFsT3og1s" class="cl-price">—</span></td>
+                  <td data-page-node-id="ZrL6BMORm8zSnDWfMzobHb" class="cl-ops">
+                    <span data-page-node-id="RA1l3aNdvKgFIz3t0PWy4b" class="cl-btns">
+                      <button data-page-node-id="4kLIgoGO3BUHA4YlWruq8e" class="icon-btn act-edit" type="button" aria-label="修改槽位值" title="修改">✎</button>
+                      <button data-page-node-id="PFPTx6T9T95Z5C7CKHLIUf" class="icon-btn act-confirm" type="button" aria-label="确认" title="确认">✓</button>
+                    </span>
+                    <span data-page-node-id="w20hwTW0qi2IctuWXUhxcK" class="row-state">待确认</span>
+                  </td>
+                </tr>
+                <tr data-page-node-id="XlDXATs7TCaitCvAePmIbF" data-kind="pending">
+                  <td data-page-node-id="86rMd1AjDOlwn9kDRQtTMD">
+                    <div data-page-node-id="V8h9UcHvNM3V8CEHHTOT8q" class="cl-line1"><span data-page-node-id="8YoQ6cPdkwlAyIiWhPaml7" class="cl-layer">存疑<span data-page-node-id="AGEFWbmHCzI686BU05ehkN" class="layer-sep">·</span>冲突</span><span data-page-node-id="0iBIvnONBwUXBFDE5xax6S" class="mono editable" data-field="ac_capacity" title="点击修改可改写槽位值">ac_capacity</span></div>
+                    <div data-page-node-id="hICGJ5zokh0uRAXSwRGyU0" class="cl-line2"><span data-page-node-id="YDinrbLiVGAgZE4v0aYbCq" class="cl-detail">30 / 50<span data-page-node-id="BTvUhPHhJpUmmGXsBKZX4w" class="dot">·</span>同槽位 ≥2 不同值；不裁决不阻断，召回取并集，剔除该槽位过配 / 欠配，交付并列展示要求确认。<span data-page-node-id="Ss8yTzyCsLJHE3evm0mCWJ" class="dot">·</span><span data-page-node-id="OZywCVCmdc1jrba21czT4J" class="src">案例</span><span data-page-node-id="DM6GQOmeyoQjRZtzdTLDUv" class="dot">·</span>置信度 —</span></div>
+                  </td>
+                  <td data-page-node-id="kam9x4BpBeZ72dfahFtMJh" class="cl-qty"><span data-page-node-id="ZHOYAUe0qJ1iu88hD1AFDB" class="cl-count">—</span><span data-page-node-id="eMFKJGjSqCGfPX6E9GEU3x" class="cl-price">—</span></td>
+                  <td data-page-node-id="30Wrz069JItDwHqUooyuCD" class="cl-ops">
+                    <span data-page-node-id="6QYnF3ilSnd7uStAHrK5oG" class="cl-btns">
+                      <button data-page-node-id="OBkZGUOd4XDh82TSigKNic" class="icon-btn act-edit" type="button" aria-label="修改槽位值" title="修改">✎</button>
+                      <button data-page-node-id="9KPTGbMGcnIlS1JnB3sZOc" class="icon-btn act-confirm" type="button" aria-label="确认" title="确认">✓</button>
+                    </span>
+                    <span data-page-node-id="hOLnAHygIOAA5Dmu211KsC" class="row-state">待确认</span>
+                  </td>
+                </tr>
+                <tr data-page-node-id="63l9UEZAxPvXU9hHM8eYE1" data-kind="pending">
+                  <td data-page-node-id="T0hlMU7xw2DpgaY2tta2Hk">
+                    <div data-page-node-id="Uwa7zj9gb8C8221PCwRkHF" class="cl-line1"><span data-page-node-id="0MT9WEJR3IZdDEdwbOObPc" class="cl-layer">缺口<span data-page-node-id="EqWcHyecEHjf9V97oVsM6T" class="layer-sep">·</span>补充</span><span data-page-node-id="2iYwOhi9ERawIU9q6c8X0B" class="mono editable" data-field="power_mode" title="点击修改可改写槽位值">供电方式</span></div>
+                    <div data-page-node-id="AXfdqCnvTy4NJBBfFdncq0" class="cl-line2"><span data-page-node-id="tddPAiQOP89qDW6gwU0VLe" class="cl-detail">PoE 供电<span data-page-node-id="7neZkbtIDAootNstix4yVK" class="dot">·</span>超容差 0.3 × demand，补 PoE 电源模块占位方案，待人工确认是否纳入。<span data-page-node-id="uCiEGIB0JyJ1VpS9JVS1Af" class="dot">·</span><span data-page-node-id="U2zsM5MlGDyHAaEmJ0x1qr" class="src">规则</span><span data-page-node-id="vLUg4ykMKAtdgrju7Sqv6p" class="dot">·</span>置信度 —</span></div>
+                  </td>
+                  <td data-page-node-id="2sNdRqHw7AlkJyNOJLrOgh" class="cl-qty"><span data-page-node-id="PiqC69kDiSKVANZD07h1Tz" class="cl-count">—</span><span data-page-node-id="e6lKiTNkyDv4AWyVaMU6HS" class="cl-price">—</span></td>
+                  <td data-page-node-id="doMEAEjhXdL0bAXLAcurwq" class="cl-ops">
+                    <span data-page-node-id="MHThXGFN01MCcV5kHqK4o6" class="cl-btns">
+                      <button data-page-node-id="HZ20wQtG2CDgGTDw4ytbZi" class="icon-btn act-edit" type="button" aria-label="修改槽位值" title="修改">✎</button>
+                      <button data-page-node-id="1qW4oEyIZgJRZG2ojL25SF" class="icon-btn act-confirm" type="button" aria-label="确认" title="确认">✓</button>
+                    </span>
+                    <span data-page-node-id="agjq3lpPRpqfZYrL0fd4nN" class="row-state">待确认</span>
+                  </td>
+                </tr>
+                <tr data-page-node-id="ftIjKCSdWC1VuE7twWAhr6" data-kind="model">
+                  <td data-page-node-id="nB6ssaYzv2XsJBj3eiGN9K">
+                    <div data-page-node-id="Civ69FwCh7Im3pJ5Nvkdls" class="cl-line1"><span data-page-node-id="xTyGs2SgX1XZmyHhmkb3H5" class="cl-layer is-confirmed">接入<span data-page-node-id="nxCWZRY30PWfDFrIPKQldo" class="layer-sep">·</span>交换</span><span data-page-node-id="jXEkG6URE800G4TXn3jeZe" class="mono editable" data-field="SW-XXXX-24P" title="点击修改可直接改写型号">SW-XXXX-24P</span></div>
+                    <div data-page-node-id="ti3VG4esDCJK5hhS732bsO" class="cl-line2"><span data-page-node-id="zFXp2ACWWWqFXN7zOl9JeA" class="cl-detail">24 口千兆 PoE 接入交换机<span data-page-node-id="Hr2VA2Hc0jB6oMNxtlhPDo" class="dot">·</span>端口数满足 E0；PoE 为 E1-s 已人工确认<span data-page-node-id="DSZBz45MrN2YPkatexLZPM" class="dot">·</span><span data-page-node-id="HR7wnWCkZsmcZtsvkQAiqO" class="src">规则</span><span data-page-node-id="dHtEZXk19QFYxvFeinytE1" class="dot">·</span>置信度 0.92</span></div>
+                  </td>
+                  <td data-page-node-id="DNDAK6vsBCYI7eG3cu8VWZ" class="cl-qty"><span data-page-node-id="X2FFRB1UM4G2o1sqEa5OUI" class="cl-count">×2</span><span data-page-node-id="ZJeB4QPjKFzVhCzp4Uu0an" class="cl-price">¥ 占位</span></td>
+                  <td data-page-node-id="yun86hPOeFIy1xQPalOomz" class="cl-ops">
+                    <span data-page-node-id="tBGOIhFmQCyZE7PIxHEBWk" class="cl-btns">
+                      <button data-page-node-id="GwjLJ6fxmrO1WY5mkGUPHF" class="icon-btn act-edit" type="button" aria-label="修改型号" title="修改">✎</button>
+                      <button data-page-node-id="JgxpVBp7oyHRp1AzlMBHUh" class="icon-btn act-confirm is-done" type="button" aria-label="已确认" title="已确认">✓</button>
+                    </span>
+                    <span data-page-node-id="I4KdWpRxbxwyBIAeYDmQoA" class="row-state is-confirmed">已确认</span>
+                  </td>
+                </tr>
+                <tr data-page-node-id="lkRRNDkbXEXv7GtPSNulGG" data-kind="model">
+                  <td data-page-node-id="9DfQu9F09SWUtLJLuOZn7h">
+                    <div data-page-node-id="qQOdtbjNnMjruGRADVn9GR" class="cl-line1"><span data-page-node-id="NSLErcp3e5gjowAnBRhg54" class="cl-layer">出口<span data-page-node-id="LmwFhdxDpmwaOpVes685hp" class="layer-sep">·</span>控制</span><span data-page-node-id="JxTSXaF1yhpwVxS8VwTJGx" class="mono editable" data-field="AC-XXXX-30" title="点击修改可直接改写型号">AC-XXXX-30</span></div>
+                    <div data-page-node-id="QC4XW13SmxPotBw5EaFbAk" class="cl-line2"><span data-page-node-id="or3iCukXL8DSOReJ2okswd" class="cl-detail">无线控制器（带机 30）<span data-page-node-id="5Wu4w1f3oUQGBrIevOuFTs" class="dot">·</span>带机量 E2 并列展示，待确认<span data-page-node-id="P785L64QLtlaAivy1V1QDJ" class="dot">·</span><span data-page-node-id="TyjZchlwJafu6bNHqGDqDx" class="src">案例</span><span data-page-node-id="57AMLSd3GGQHmpVyk6rqQZ" class="dot">·</span>置信度 0.78</span></div>
+                  </td>
+                  <td data-page-node-id="VK8efmaablmIba61sHBnAU" class="cl-qty"><span data-page-node-id="Su82UsDpVMzq5EkgYenRGM" class="cl-count">×1</span><span data-page-node-id="WgA3oFExPgwWnsvCzcab0N" class="cl-price">¥ 占位</span></td>
+                  <td data-page-node-id="CAFfT4Wbu2DiTbkwvmDLwW" class="cl-ops">
+                    <span data-page-node-id="yXdwOpWnznuMKFdbTlD3Ap" class="cl-btns">
+                      <button data-page-node-id="la8a4rasaR7I0iOVQyGBlN" class="icon-btn act-edit" type="button" aria-label="修改型号" title="修改">✎</button>
+                      <button data-page-node-id="8TAOvgymUQAmTlrkloGIlm" class="icon-btn act-confirm" type="button" aria-label="确认" title="确认">✓</button>
+                    </span>
+                    <span data-page-node-id="WCItxr6sJ8laUSjG8Om0G6" class="row-state">待确认</span>
+                  </td>
+                </tr>
+                <tr data-page-node-id="GE3cMBIb1D4PEHuNMOYwGz" data-kind="model" data-agg="1">
+                  <td data-page-node-id="LTbS5Qlq7v80PewnM9XWBq">
+                    <div data-page-node-id="ZyGLcmq9GnBF5glZH62Dku" class="cl-line1"><span data-page-node-id="kfOkBt56C4pIxABkCyymrq" class="cl-layer">组合<span data-page-node-id="HDfFfRtPa8n0tzhPTbtHoN" class="layer-sep">·</span>聚合</span><span data-page-node-id="nUwkTunAdWeh7WFfhdAdBT" class="mono editable" data-field="CMB-XXXX-A" title="点击修改可直接改写型号">CMB-XXXX-A</span></div>
+                    <div data-page-node-id="krHkVFmDQjl9kSd6qRYiAa" class="cl-line2"><span data-page-node-id="QKr02Yc8THPGb1AMnmQIzs" class="cl-detail">组合产品（聚合单行）<span data-page-node-id="QkpsJOCDTQzBQNf2eJjCYh" class="dot">·</span>1 机箱 + 1 引擎 + N 板卡 + M 电源；子件不单独显示价格<span data-page-node-id="YJpDIG5NSm6KMbnP4GsWKl" class="dot">·</span><span data-page-node-id="GWAFAHfPr1LQ5FKbWkyqn1" class="src">图谱</span><span data-page-node-id="0rkl204QKAnxFP0r4rDGXm" class="dot">·</span>置信度 0.88</span></div>
+                    <details class="agg-detail" data-agg-detail>
+                      <summary>展开子件组合 · 人工修正（演示）</summary>
+                      <div class="agg-grid">
+                        <div><span>机箱</span><input type="text" value="CHS-XXXX-A ×1" aria-label="机箱型号与数量"></div>
+                        <div><span>引擎</span><input type="text" value="ENG-XXXX-B ×1" aria-label="引擎型号与数量"></div>
+                        <div><span>板卡</span><input type="text" value="LC-XXXX-48T ×4" aria-label="板卡型号与数量"></div>
+                        <div><span>电源</span><input type="text" value="PSU-XXXX-2 ×2" aria-label="电源型号与数量"></div>
+                      </div>
+                      <p class="agg-note">子件组合由系统按需求与规则生成，仅在拿不准时人工在此修正；子件价格不逐项显示，修改须审计留痕。（演示数据）</p>
+                    </details>
+                  </td>
+                  <td data-page-node-id="WhGvqsKRfUM7GYi3ZB9Xqa" class="cl-qty"><span data-page-node-id="rUwUGV09zHWQUEd4cyKZqe" class="cl-count">×1</span><span data-page-node-id="wVhbg7cPIxieOpg6bhokBY" class="cl-price">¥ 占位</span></td>
+                  <td data-page-node-id="QE7o40perw9ax4erC6zkfR" class="cl-ops">
+                    <span data-page-node-id="rrXvsJcIhdq0v516iHzeq5" class="cl-btns">
+                      <button data-page-node-id="FSgVubz9qnwksz5zQeyCXD" class="icon-btn act-edit" type="button" aria-label="修改型号" title="修改">✎</button>
+                      <button data-page-node-id="4ovde9JYrpWWh8gwcgHqnA" class="icon-btn act-confirm" type="button" aria-label="确认" title="确认">✓</button>
+                    </span>
+                    <span data-page-node-id="rmgbo7GsltxbTqJZRHfEgn" class="row-state">待确认</span>
+                  </td>
+                </tr>
+                <tr data-page-node-id="NfegpGUBqK8cpUTjBfqSKz" data-kind="model">
+                  <td data-page-node-id="ussc1vOHlQjPGRdXFudTyZ">
+                    <div data-page-node-id="KhIDDiw9PyqbK5oeG9mvkt" class="cl-line1"><span data-page-node-id="SWO3uQCF4RQpfvaviHcErn" class="cl-layer">对标<span data-page-node-id="iUgX3ScNuq9GBaCsOFA8NF" class="layer-sep">·</span>外部</span><span data-page-node-id="KQHw7QP5BqXtx33ozc6lxh" class="mono editable" data-field="SW-XXXX-08P" title="点击修改可直接改写型号">SW-XXXX-08P</span></div>
+                    <div data-page-node-id="80j2PjrW50KBavlieEEHPG" class="cl-line2"><span data-page-node-id="hX4eAEPqoFXedWl3WXkdIz" class="cl-detail">8 口千兆交换机<span data-page-node-id="zYbAH9PXBGYMNbgsRJ0EL7" class="dot">·</span>出机审计码：AUDIT-PLACEHOLDER<span data-page-node-id="MepCGAazj4WWg6HrrqTJX3" class="dot">·</span><span data-page-node-id="YdcWR7CGdHFxGQwnrtlVSf" class="src">云模型</span><span data-page-node-id="4ZnDzoIfp4EBWulEfg6ZvU" class="dot">·</span>置信度 0.81</span></div>
+                  </td>
+                  <td data-page-node-id="GKYuUKcU5ffOHbCNbt0tis" class="cl-qty"><span data-page-node-id="3QrTua5Y5DDSfQ6HTmYCig" class="cl-count">×1</span><span data-page-node-id="j8uUgS7NRuf7LsuwFaPBU3" class="cl-price">¥ 占位</span></td>
+                  <td data-page-node-id="BRM2hrNMzTg28OouNJNMUV" class="cl-ops">
+                    <span data-page-node-id="4vCwFEv0jC6Ch9zCegYwnp" class="cl-btns">
+                      <button data-page-node-id="qVEQFoeJrdC37G5suhOpNp" class="icon-btn act-edit" type="button" aria-label="修改型号" title="修改">✎</button>
+                      <button data-page-node-id="7TDn6RD1hDpgKxBir8BCft" class="icon-btn act-confirm" type="button" aria-label="确认" title="确认">✓</button>
+                    </span>
+                    <span data-page-node-id="oPaJ2MAARMbuAq4FupZYXK" class="row-state">待确认</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <div data-page-node-id="HDZZgQPoT4NMT8hY0fmvMC" class="cl-totals"><span data-page-node-id="iTJviKVgtxMEakw5ysCe6B">合计单价 <b data-page-node-id="ysx2fjwHnG9AJ7leoKQgu6">演示值</b></span><span data-page-node-id="iTIVARB9U4pmyJrCzZmnHA">合计成本 <b data-page-node-id="VWAtdMs9fJudD5crAUUO3E">演示值</b></span></div>
+          </div>
+        </section>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ==================== 页面 2：产品库 ==================== -->
+  <section data-page-node-id="9C3kKXis2A3AOi8JqhOhDZ" class="page" id="page-library" aria-label="产品库">
+    <div data-page-node-id="VXPFLvBfFEHtuhZtoD1d1g" class="panel">
+      <h2 data-page-node-id="zYVdpHpn3cdp6304EpBY7m">产品库</h2>
+      <div data-page-node-id="VhXRmUN6GJMvHDQH5EIG27" class="library-zone">
+        <div data-page-node-id="OTDWsJhSkZBAwPwU4iua9X" class="lib-content">
+      <!-- 1 型号规格与报价（5.1 + 5.2 前端合并呈现，底层分库） -->
+      <div data-page-node-id="o4OnDb6ncpNMJAoHSKgIv1" class="tab-pane active" data-pane="1">
+        <div class="lib-tools pq-header" data-lib="报价单与型号" role="group" aria-label="报价单与型号操作（演示）">
+          <div class="pq-heading">
+            <div class="pq-title">型号规格与报价</div>
+            <div class="pq-meta">版本 2 · 设备 360 · 可报价 537 · 停产 0</div>
+          </div>
+          <div class="pq-actions">
+            <button type="button" class="pq-btn ghost" data-lib-action="repair" aria-label="一键补参，53 个型号未完成">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.9h.01" stroke-linecap="round"/></svg>
+              一键补参（53）
+            </button>
+            <button type="button" class="pq-btn primary" data-lib-action="import">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 11V2.6M4.8 5.8 8 2.6l3.2 3.2"/><path d="M2.6 10.4v2.2a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-2.2"/></svg>
+              导入报价单
+            </button>
+          </div>
+          <span class="lib-tool-hint pq-hint" data-lib-hint aria-live="polite"></span>
+        </div>
+        <div class="ft-bar" data-ft-bar hidden>
+          <span data-ft-status></span>
+          <button type="button" class="ft-clear" data-ft-clear>清除筛选</button>
+        </div>
+        <div data-page-node-id="FyVVosLQACXek5yRCkgC0P" class="table-wrap">
+          <table data-page-node-id="OpU2EfkHmGEm5P5lut7Lah">
+            <thead>
+              <tr>
+                <th>型号（主键）<button type="button" class="ft-btn" data-ft-col="0" aria-haspopup="dialog" aria-expanded="false" title="按型号筛选（可搜索、多选）"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M1.5 2.2h9L7 6.3v3.1L5 10.6V6.3L1.5 2.2z" stroke-linejoin="round"/></svg></button></th>
+                <th>名称 / 规格描述</th>
+                <th data-price-slot="unit"><button type="button" class="price-pick" data-price-pick="unit" aria-haspopup="menu" aria-expanded="false" title="点击选择显示的原表价格列"><span class="pp-label">单价（用户参考价）</span><svg class="pp-caret" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 4l3 3 3-3" stroke-linecap="round" stroke-linejoin="round"/></svg></button></th>
+                <th data-price-slot="cost"><button type="button" class="price-pick" data-price-pick="cost" aria-haspopup="menu" aria-expanded="false" title="点击选择显示的原表价格列"><span class="pp-label">成本价（工程商参考价）</span><svg class="pp-caret" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 4l3 3 3-3" stroke-linecap="round" stroke-linejoin="round"/></svg></button></th>
+                <th>上传时间</th>
+                <th>校验状态</th>
+                <th>人工补录标记</th>
+                <th title="星标 = 热卖标记（演示：仅产品库标记，不进 Score，仅同分决胜）">热卖</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="spec-row">
+                <td class="mono">SW-XXXX-24P</td>
+                <td>24 口千兆 PoE 接入交换机（报价单原文）</td>
+                <td class="mono price-cell" data-price-cell="unit">¥ 占位</td>
+                <td class="mono price-cell" data-price-cell="cost">¥ 占位</td>
+                <td class="mono">2026-11-29</td>
+                <td>完整性校验通过</td>
+                <td>否</td>
+                <td class="spec-star-cell"><button type="button" class="spec-star-btn" data-star-model="SW-XXXX-24P" aria-pressed="false" aria-label="加入热卖标记：SW-XXXX-24P" title="加入 / 取消星标（热卖标记；演示，不进 Score，仅同分决胜）">☆</button></td>
+              </tr>
+              <tr class="spec-detail"><td colspan="8">
+                <div class="spec-detail-tags"><span class="spec-detail-tag is-main">参数集合</span><span class="spec-detail-tag">来自参数规格 5.2</span></div>
+                <div class="spec-detail-value">端口 24 / 速率 1G / PoE 30W / VLAN / 光口 / 电口 / 安装形态 / 供电方式 / 质保</div>
+              </td></tr>
+              <tr class="spec-row">
+                <td class="mono">AC-XXXX-30</td>
+                <td>无线控制器（报价单原文）</td>
+                <td class="mono price-cell" data-price-cell="unit">¥ 占位</td>
+                <td class="mono price-cell" data-price-cell="cost">¥ 占位</td>
+                <td class="mono">2026-11-20</td>
+                <td>待校验</td>
+                <td>是（官网缺失留痕）</td>
+                <td class="spec-star-cell"><button type="button" class="spec-star-btn" data-star-model="AC-XXXX-30" aria-pressed="false" aria-label="加入热卖标记：AC-XXXX-30" title="加入 / 取消星标（热卖标记；演示，不进 Score，仅同分决胜）">☆</button></td>
+              </tr>
+              <tr class="spec-detail"><td colspan="8">
+                <div class="spec-detail-tags"><span class="spec-detail-tag is-main">参数集合</span><span class="spec-detail-tag">来自参数规格 5.2</span></div>
+                <div class="spec-detail-value">带机量 30 / 端口 — / 速率 1G / 供电方式 / 质保</div>
+              </td></tr>
+            </tbody>
+          </table>
+        </div>
+        <!-- D-M5-026：原表格下方价格/参数口径说明块（div.note）已删除，前端不再展示；规则仍见 AGENTS.md 5.2 / 5.3，.note 样式其他页面继续保留。 -->
+      </div>
+
+      <!-- 3 替代兼容图谱（D-M5-025：表头前端显示「原型号 / 替代型号」、删除版本列；5.3 数据字段与 Excel 模板不变） -->
+      <div data-page-node-id="GuNMOsbRIW1ZJV5qUpCo5M" class="tab-pane" data-pane="2">
+        <div class="lib-tools pq-header" data-lib="替代兼容图谱" role="group" aria-label="替代兼容图谱操作（演示）">
+          <div class="pq-heading">
+            <div class="pq-title">替代兼容图谱</div>
+            <div class="pq-meta">节点 3 · 关系边 3 · 外部对标为弱信号（不升级硬规则）</div>
+          </div>
+          <div class="pq-actions">
+            <button type="button" class="pq-btn ghost" data-lib-action="template" title="下载与数据库字段一一对应的 Excel 模板">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 1.8h5L12 4.3v9.1a.8.8 0 0 1-.8.8H4.5a.8.8 0 0 1-.8-.8V2.6a.8.8 0 0 1 .8-.8z"/><path d="M9 1.9v2.6h2.8"/><path d="M6.1 8.2h3.6M6.1 10.6h3.6M7.9 6.2v5.8"/></svg>
+              下载 Excel 模板
+            </button>
+            <button type="button" class="pq-btn ghost" data-lib-action="add">新增</button>
+            <button type="button" class="pq-btn ghost" data-lib-action="archive">归档</button>
+            <button type="button" class="pq-btn primary" data-lib-action="import">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 11V2.6M4.8 5.8 8 2.6l3.2 3.2"/><path d="M2.6 10.4v2.2a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-2.2"/></svg>
+              导入 Excel
+            </button>
+          </div>
+          <span class="lib-tool-hint pq-hint" data-lib-hint aria-live="polite"></span>
+        </div>
+        <div data-page-node-id="gOZEwOscwqjrAsqaFPcWrC" class="table-wrap">
+          <table data-page-node-id="jNGnrLtVxy901z7GEVwmNm">
+            <thead data-page-node-id="WSki5XuEn58gbsvrD7zzaK"><tr data-page-node-id="TKyhZ6xW3tfkHrAi0vvdAE"><th data-page-node-id="iviCFKARUNFEVt9oW6yvQA">原型号</th><th data-page-node-id="83MRHcfqeL2ouA3ZiKvFWS">替代型号</th><th data-page-node-id="z6eOwJely0vIHhQvGnwjjo">关系类型</th><th data-page-node-id="DR4lsSJFCd8aCrw8tAbijl" class="wrap">差异说明</th><th data-page-node-id="8i6tK6jFVLjpuQnTKzYNH2">置信度</th><th data-page-node-id="B31F60KHpZdUL9Nm7rsiyT">来源</th></tr></thead>
+            <tbody data-page-node-id="o9GkGskHhhME4U0SQHaLoL">
+              <tr data-page-node-id="J1nonBbYZnTwKNoXU99seb"><td data-page-node-id="jqffH1GNjiqcVM4UlSTaO1" class="mono">SW-XXXX-24P</td><td data-page-node-id="UHatzrRSKQefYGbH9QMm5o" class="mono">SW-YYYY-24P</td><td data-page-node-id="T8yjedhjHT988MkyfYxFzC">同规格替代</td><td data-page-node-id="KVfFSIVtQrWgFa5oCPpevI" class="wrap">端口数一致，PoE 预算不同</td><td data-page-node-id="Iz6nq55DlOfzUBiyxVBqWR" class="mono">0.90</td><td data-page-node-id="OXKtrafuErkCYnlenqE16d">本机维护</td></tr>
+              <tr data-page-node-id="UxMHxy03o6SnVCNzF3ny0P"><td data-page-node-id="tBaerjck6LPTXjuC8OnUhm" class="mono">SW-XXXX-24P</td><td data-page-node-id="NTck493YRprROOtA2pRsXk" class="mono">EXT-XXXX-24</td><td data-page-node-id="SQqDCGZ8N1WkQHy0zZR4Yv">外部对标</td><td data-page-node-id="zAi5hqCpGbrXG8oEOcbG6K" class="wrap">外部型号对标占位</td><td data-page-node-id="O3S0btODFhkoH2vk9K3NoF" class="mono">0.82</td><td data-page-node-id="dBlfqFKHmGnff6I5ZrCWh8">外部检索</td></tr>
+              <tr data-page-node-id="YDcOjbwyG9UbyoAoqZ4jtv"><td data-page-node-id="zHx5idXG8dkGtK7GRUDgkQ" class="mono">SW-OLD-XXXX</td><td data-page-node-id="dMtxzF1pRvYlMGJIjYA93O" class="mono">SW-XXXX-24P</td><td data-page-node-id="zzUVIA5UShg6CxN8teJ6vI">官方停产替代</td><td data-page-node-id="whQWDOqAVT6cLL2U1EivVP" class="wrap">停产替代关系，可上传 / 本地维护 / 可更新</td><td data-page-node-id="GndDwrZYPD5e0TYPemaHbb" class="mono">0.95</td><td data-page-node-id="yiQ6zwVjN0VdrSsfOy0DKt">官方</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <!-- D-M5-028：原表格下方「节点 / 边」说明段落（p.kv）已删除，前端不再展示；图谱节点 / 边语义仍见 AGENTS.md 5.3，.kv 样式与其他页面说明段落保留。 -->
+      </div>
+
+      <!-- 3 规则与案例（5.4 规则 + 5.5 案例前端合并呈现，底层仍分库） -->
+      <div data-page-node-id="4nDATntPGkIEZuqhyU0w4o" class="tab-pane" data-pane="3">
+        <div class="lib-tools pq-header" data-lib="规则与案例" role="group" aria-label="规则与案例操作（演示）">
+          <div class="pq-heading">
+            <div class="pq-title">规则与案例</div>
+            <div class="pq-meta">规则铁律 3 · 案例经验 3 · 案例经验允许适当误差，永不覆盖铁律</div>
+          </div>
+          <div class="pq-actions">
+            <input type="text" class="pq-input" data-rule-input aria-label="输入自然语言规则" placeholder="输入自然语言规则，如：端口数必须不少于 24 口">
+            <button type="button" class="pq-btn ghost" data-lib-action="import">导入</button>
+            <button type="button" class="pq-btn ghost" data-lib-action="archive">归档</button>
+            <button type="button" class="pq-btn primary" data-lib-action="parse">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.6 3.2v9.6L13 8 5.6 3.2z"/><path d="M2.6 4.2v7.6"/></svg>
+              解析并验证
+            </button>
+          </div>
+          <span class="lib-tool-hint pq-hint" data-lib-hint aria-live="polite"></span>
+        </div>
+        <div class="rc-tier" role="tablist" aria-label="规则类型">
+          <button type="button" class="rc-tier-btn active" role="tab" aria-selected="true" data-rc-tier="case">案例经验（默认）</button>
+          <button type="button" class="rc-tier-btn" role="tab" aria-selected="false" data-rc-tier="iron">规则铁律</button>
+        </div>
+        <div class="rc-view" data-rc-view="case">
+          <div data-page-node-id="nfl8qOkYiz2MZBQl7tFJH0" class="table-wrap">
+            <table data-page-node-id="Xg2H558oYlGHep0MeecJzO">
+              <thead data-page-node-id="idyEgcFCl63fwJECtJxFoF"><tr data-page-node-id="Xvm76oTfwwGfwEH1fX0kyA"><th data-page-node-id="oJQGMTVZCqFlAAAE25jcsT">案例 ID</th><th data-page-node-id="8cEFrAgD28es1Q6mSvapPg">场景 / 参数</th><th data-page-node-id="UNfTir1x9uzMqJMAdQN5hv">人工配单结果</th><th data-page-node-id="cHKleDWVUAWtoHsKOgQi9P">通道</th><th data-page-node-id="KEURjFie2JxgKEWfXo86YO">客观校验结果</th><th data-page-node-id="s8xBzSCwso9irj4hHHJJYx">使用级别</th><th data-page-node-id="WAyhbuvC7XFxi7L4ag9AOi">置信度 / 来源</th><th data-page-node-id="oWHATJMo45XdfHYGCgGPS6">采纳反馈</th></tr></thead>
+              <tbody data-page-node-id="bU8kF2W14LkkrrRB9H3BD4">
+                <tr data-page-node-id="cjTbRCNpxNshDqf1czmO1u"><td data-page-node-id="sCCWEQG0nVQ3riO7LDIATh" class="mono">C-0001</td><td data-page-node-id="nKj4ASV00U7LsTzeqWwG1b">24 口 PoE 接入</td><td data-page-node-id="NM95X53q8jcqcfC0HJThZb" class="mono">SW-XXXX-24P</td><td data-page-node-id="nAL0GW5n3RFAQLwiEYKrzU"><span data-page-node-id="kA3dXGlZEzj4sB7LG6FFlx" class="src">A 客观校验</span></td><td data-page-node-id="cVEZ5asm1jn14hQTTGDRpi">通过</td><td data-page-node-id="WofqY5O9rtMZ2uuDHAOmqC">次级决胜偏好</td><td data-page-node-id="Otob0r5dCNcfqP6qK1PGDA" class="mono">0.94 / 客观反馈</td><td data-page-node-id="CwG9jBF68No2lrFp3qjI6o">已采纳</td></tr>
+                <tr data-page-node-id="GQJoYJMn9iFsnYxHHCu6zk"><td data-page-node-id="NFZVEqCJi2RHOFsQD1yxvF" class="mono">C-0002</td><td data-page-node-id="phS57W0qFq9bshpdhu9iiF">带机 30 无线</td><td data-page-node-id="DXh3WmSV3oq92cclnD8W2i" class="mono">AC-XXXX-30</td><td data-page-node-id="kUiiwborCw3E7jzIEJsSf5"><span data-page-node-id="1LxEN4XeM7mzqIoO5XBrSo" class="src">B 弱信号</span></td><td data-page-node-id="2UGZ6DLlFEzdyEdAs6Cs0P">—</td><td data-page-node-id="ColDDFdzolL0V1AEzl2Rx3">次级决胜偏好（永不升级硬规则）</td><td data-page-node-id="5liBGFbCHDMtOw6CivtMbZ" class="mono">0.70 / 弱信号</td><td data-page-node-id="xJLkofhpNSBwB6BPxT5PV3">部分采纳</td></tr>
+                <tr data-page-node-id="NvpHyml5cIdoLbVYlmFclo"><td data-page-node-id="AbH5DItCxd6tFECfHDN1H8" class="mono">C-0003</td><td data-page-node-id="sB9mkCwFrI1pZjo4YOhtx8">历史配单</td><td data-page-node-id="ombKPnsUMw3UeCihLZEP6K" class="mono">占位</td><td data-page-node-id="zV1O34YC8mbiel2Etr4IMC"><span data-page-node-id="zoFP4UIPWBhMdyEgSghnkN" class="src">C 仅留痕</span></td><td data-page-node-id="gRaDmvFRl04TgkNEjPEZJr">—</td><td data-page-node-id="EfUiZiAyCPiIQKP2jvy4N1">仅审计（不参与选型）</td><td data-page-node-id="f1DfU60yarJ3gBi2YROyRo" class="mono">— / 原始记录</td><td data-page-node-id="ZYAAnh1UQt48IinjBg9D7l">—</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <!-- D-M5-036：原「案例经验（原案例库并入，默认视图）」口径说明块已删除，前端不展示；规则仍以 5.4 / 5.5 正文为准 -->
+        </div>
+        <div class="rc-view" data-rc-view="iron" hidden>
+          <div data-page-node-id="t1ZW87BKRmXYNLD4xqvzK1" class="table-wrap">
+            <table data-page-node-id="EqVCuquuaKumufxonDczFB">
+              <thead data-page-node-id="5f6yx0AU3AKZwYhOsAPQrW"><tr data-page-node-id="ewILdtKlsJ6Ba5HcjXIpIq"><th data-page-node-id="WrI5MwBnVPUhCOW0k1n52B">规则 ID</th><th data-page-node-id="dsvl1rpIsBrIHOtW8lWwjc" class="wrap">自然语言原文</th><th data-page-node-id="3Uhr7ziE2gkHCQg4I9c5PX" class="wrap">DSL（结构化可执行规范）</th><th data-page-node-id="qNsunAEvrL6u6QWkxSvGhc">语义保真分数</th><th data-page-node-id="bjcVC2AhbO9RUZ4Po5WKtn">版本 / 生效状态</th></tr></thead>
+              <tbody data-page-node-id="DjAsFcF9IWkhpigCAskdVr">
+                <tr data-page-node-id="z6WvSJkFPwypf2nFAEkvey"><td data-page-node-id="0ckpMEazvWMvyWxQDI0J49" class="mono">R-0001</td><td data-page-node-id="IAV0sK22jEPWFt4GLErY6O" class="wrap">端口数必须不少于 24 口</td><td data-page-node-id="oFL8PzSJe6FNdVKcm3Wymc" class="mono wrap">port_count &gt;= 24 (must)</td><td data-page-node-id="MFReCTBtNDL2nnSuiNHcG8" class="mono">0.96</td><td data-page-node-id="QncXfxabSriuOn011bXYPN">v2.9.3 / 生效</td></tr>
+                <tr data-page-node-id="I6MqoZZnbEFGfjoTS4jleU"><td data-page-node-id="PYkLbK5l6fFOVla2T1n6U9" class="mono">R-0002</td><td data-page-node-id="IPeALvjhe2Ec5CWE497HSD" class="wrap">建议优先选择带 PoE 的型号（建议）</td><td data-page-node-id="KRgjpovYVuDvmqiDGYdQxH" class="mono wrap">poe = prefer (suggest)</td><td data-page-node-id="rKXWakzBu2YrVBzceyKYzC" class="mono">0.93</td><td data-page-node-id="rk5S8NjXh3pRwXD67qAq2r">v2.9.3 / 生效</td></tr>
+                <tr data-page-node-id="8FCB06N2HbGbtYKta5x728"><td data-page-node-id="JKAXaT0o0ZfQQzL6TaHrcN" class="mono">R-0003</td><td data-page-node-id="V19eLfJcONncfeQAk2LYgI" class="wrap">禁止越级使用 2.5G 端口</td><td data-page-node-id="pWAGOh7yCpkLBfdQCGZrgM" class="mono wrap">speed &lt;= 1G (forbid_upgrade)</td><td data-page-node-id="E2w6tG48NSjCl0BicyqTaC" class="mono">0.88</td><td data-page-node-id="3AWm5Vw9YBuJRbkoHJYXpW">v2.9.1 / 转人工复核</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <!-- D-M5-027：原表格下方「规则铁律」说明块已删除，前端不再展示；硬约束 / 语义保真 / DSL 规则仍见 AGENTS.md 对应正文，.note 样式与其他页面 note 区块保留。 -->
+        </div>
+      </div>
+
+        </div>
+      </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 页面 3：设置 ==================== -->
+  <section data-page-node-id="5eAiLGO8K72jtxYfYsEDdX" class="page" id="page-settings" aria-label="设置">
+    <div data-page-node-id="fYOyD1zdBj45wtAVtFtgup" class="panel">
+      <h2 data-page-node-id="3w5i6JEBGimXC1LGPY5SQ9">设置</h2>
+      <div data-page-node-id="0cTihBkUKDwa5AGLSLcP0o" class="settings-zone">
+        <div data-page-node-id="NxupCqXVxnXR2sB0CxvLV4" class="set-col">
+      <!-- D-M5-034：本机模型管理 + 云兜底接口与出机白名单合并为一个主模块，原两块保留为子区标题 -->
+      <div data-page-node-id="zW471es5Icn0BqI1yasaL4" class="setting-block main-module">
+        <h3 data-page-node-id="p5kL7Ci2jQ7bvgfpHiHKVP">本机模型与云兜底</h3>
+        <div class="sub-head">本机模型管理</div>
+
+        <!-- D-M5-037：云模式配置与通道说明互换位置；说明置于中间列、与下方模型卡说明同列对齐 -->
+        <div class="set-line">
+          <span class="set-line-label">当前推理通道</span>
+          <div class="set-line-ctrl">
+            <span class="mm-channel" id="mm-channel">本机 L0</span>
+            <span class="set-line-note is-left" id="mm-channel-note">L1 未就绪用 L0 · 两级不可用转云兜底</span>
+          </div>
+          <div class="channel-mode">
+            <span class="cloud-mode">本机主 + 云备</span>
+            <label class="switch"><input type="checkbox" id="cloud-enabled" checked aria-label="启用云兜底"><span class="track"></span></label>
+          </div>
+        </div>
+
+        <!-- 模型卡：下载 / 导入 / 卸载 / 设当前 -->
+        <div class="mm-models">
+          <div class="mm-card">
+            <div class="mm-card-top">
+              <span class="mm-name">L0 最小模型</span>
+              <span class="mm-tag">随包内置</span>
+              <span class="mm-state is-ready" id="mm-l0-state">就绪</span>
+            </div>
+            <div class="mm-desc">保离线开箱即用 · 常见槽位与明确参数表述</div>
+            <div class="mm-actions">
+              <button type="button" class="mm-btn" data-channel="l0">设为当前</button>
+            </div>
+          </div>
+          <div class="mm-card">
+            <div class="mm-card-top">
+              <span class="mm-name">L1 完整模型</span>
+              <span class="mm-tag">1.5B–3B 量化</span>
+              <span class="mm-state" id="mm-l1-state">未下载</span>
+            </div>
+            <div class="mm-desc">无头表格 + 非标自然语言（能力门槛通过）</div>
+            <div class="mm-actions">
+              <button type="button" class="mm-btn is-primary" id="mm-download" aria-haspopup="dialog" aria-expanded="false">下载</button>
+              <button type="button" class="mm-btn" id="mm-import" aria-haspopup="dialog" aria-expanded="false">导入</button>
+              <button type="button" class="mm-btn" id="mm-uninstall">卸载</button>
+              <button type="button" class="mm-btn" id="mm-l1-current" data-channel="l1" disabled title="L1 就绪后可用">设为当前</button>
+            </div>
+            <div class="mm-progress" id="mm-progress" hidden>
+              <div class="mm-bar"><i id="mm-bar-fill"></i></div>
+              <span id="mm-progress-text">下载中 0%</span>
+              <button type="button" class="mm-link" id="mm-cancel">取消</button>
+            </div>
+            <input type="file" id="mm-file" accept=".gguf" hidden aria-label="选择模型文件">
+          </div>
+        </div>
+
+        <!-- D-M5-022：下载信任链与手动导入配置已分别收进 L1「下载」「导入」按钮弹窗，字段 id / 值 / 语义不变 -->
+
+        <!-- D-M5-034：切换阈值 / 连续失败 / 超时策略合并为同一行，字段 id / 联动逻辑不变 -->
+        <div class="param-row" data-page-node-id="fxfRRexgL64VLS6y2fEurk">
+          <div class="param-group">
+            <span class="param-label">切换阈值</span>
+            <code id="mm-threshold-text">θ = 解析置信 &lt; 0.8</code>
+            <input type="number" id="mm-threshold" value="0.8" min="0.5" max="0.99" step="0.05" aria-label="切换阈值 θ">
+            <span class="mm-unit">当前值</span>
+          </div>
+          <div class="param-group">
+            <label for="cloud-failover" class="param-label">连续失败</label>
+            <input type="number" id="cloud-failover" value="3" min="1" max="10" aria-label="连续失败次数阈值">
+            <span class="mm-unit">次切备</span>
+          </div>
+          <div class="param-group">
+            <span class="param-label">超时策略</span>
+            <label class="mm-check"><input type="checkbox" id="cloud-backoff" checked> 分级超时 + 指数退避</label>
+            <span class="param-note">演示值 · 改值须走 2.7 + ADR</span>
+          </div>
+        </div>
+
+        <div class="sub-head" data-page-node-id="LTQHg1BEZyzL8c9uaKUjl4"><span data-page-node-id="8M4fEYzNx8HxIAb0c1OsoR">云兜底接口与出机白名单</span></div>
+
+        <!-- D-M5-035：原「通道模式」行已并入上方「当前推理通道」行；供应商与白名单配置原位保留 -->
+        <div class="cloud-config">
+          <div class="cloud-vendor-group">
+            <div class="mm-field">
+              <label for="cloud-primary">主供应商</label>
+              <select id="cloud-primary" aria-label="主供应商">
+                <option value="deepseek" selected>DeepSeek</option>
+                <option value="tongyi">通义</option>
+              </select>
+            </div>
+            <div class="mm-field">
+              <label for="cloud-key-primary" id="cloud-key-primary-label">API Key</label>
+              <input type="password" id="cloud-key-primary" placeholder="本地加密存储" aria-label="主供应商 API Key">
+            </div>
+          </div>
+          <div class="cloud-vendor-group">
+            <div class="mm-field">
+              <label for="cloud-backup">备供应商</label>
+              <select id="cloud-backup" aria-label="备供应商">
+                <option value="tongyi" selected>通义</option>
+                <option value="deepseek">DeepSeek</option>
+              </select>
+            </div>
+            <div class="mm-field">
+              <label for="cloud-key-backup" id="cloud-key-backup-label">API Key</label>
+              <input type="password" id="cloud-key-backup" placeholder="本地加密存储" aria-label="备供应商 API Key">
+            </div>
+          </div>
+        </div>
+        <div class="cloud-hint" id="cloud-key-hint">API Key 与供应商一一对应，本地加密存储，禁止硬编码或提交仓库（演示，不实际保存）。</div>
+
+        <!-- 出机白名单：核心安全规则，常驻展示 -->
+        <div class="cloud-block">
+          <div class="cloud-block-head">
+            <span class="mm-label">出机白名单</span>
+            <button type="button" class="mm-btn" id="cloud-edit-whitelist">编辑白名单</button>
+          </div>
+          <div class="table-wrap" style="margin:8px 0">
+            <table data-page-node-id="xdQNHDnMuXmJVJfvOh90bm">
+              <thead data-page-node-id="EyUxfb3tMM7wdg6bykUKUl"><tr data-page-node-id="bJPVyFBlD0EMZRwPPzcZ02"><th data-page-node-id="DKrEAArILSfB8k6ZR3NxXb">出机白名单</th><th data-page-node-id="RY5IkBK2mGAzoPrSyDeK4R">内容</th></tr></thead>
+              <tbody data-page-node-id="znnUhKzBwzwrpcH1b5NwGN">
+                <tr data-page-node-id="VfHOIabcMSqC09l83TZPMn"><td data-page-node-id="7rNmHPHDc7kHWFUi3MRP9P">✅ 允许发往云</td><td data-page-node-id="LPItU0wBvWf8E8BZWrpMnp">归一化后的槽位名 + 归一化值；机型 / 参数约束集</td></tr>
+                <tr data-page-node-id="pgBIkwQHTyjR6BsvDhk7hv"><td data-page-node-id="2RZNryX4FL8ng4X0G4GEGj">⛔ 禁止出机</td><td data-page-node-id="1YmTBQ5y1SXqBu93BZKPnm">OCR 全文、原图、<code data-page-node-id="Kac4V8l0Goopj6dESaxM8V" data-pnid-children="mM8Yt9lY7rWY4HF2FDvQuJ">file_id</code>、客户标识、报价价格、未归一化原文</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="cloud-hint" id="cloud-edit-hint">白名单变更须经用户确认后生效；切换记录出机字段清单、目的供应商、触发原因码并写入审计日志。</div>
+        </div>
+
+        <!-- 纯说明 / 技术细节：默认收起，需要时展开 -->
+        <details class="cloud-details">
+          <summary>运行规则与技术细节</summary>
+          <p class="kv">推理接口 <code data-page-node-id="jZOhKwX5AyCLdigbJyHwVG">infer(task, schema, context) → structured_output</code>；请求缓存 <code data-page-node-id="Os6CwjFl47YVE7JhrnrmF7">hash(输入+Schema版本)</code>。</p>
+          <p class="kv"><b data-page-node-id="MdF5Jxwb5wNRqf8AptFpK6">三种触发条件：</b>① 本机推理硬失败（不可用 / 加载失败 / 超时 / 崩溃）；② 本机输出置信低于 θ；③ 人工审核明确提出重算。</p>
+          <p class="kv">LLM API Key 用户在设置中填写，本地加密存储，禁止硬编码或提交仓库；密钥与供应商一一对应，主备各填各的。</p>
+          <p class="kv">白名单与脱敏规则经用户确认后生效；每次切换记录出机字段清单、目的供应商、触发原因码，写入审计日志。云兜底可用性目标 <b data-page-node-id="sCnDUXtVwZcsSIXZZkjCrW">≥ 99.9%</b>；国内适配走国产模型与国内可达源。</p>
+        </details>
+      </div>
+
+      <!-- 官网数据源（D-M5-018：由右栏「系统配置」移入，字段 id / 值 / 语义不变；D-M5-032 随云兜底模块上移调整顺序） -->
+      <div class="setting-block">
+        <h3>官网数据源</h3>
+        <div class="set-line">
+          <label for="sys-brand-domains" class="set-line-label">品牌官网域名</label>
+          <div class="set-line-ctrl"><input type="text" id="sys-brand-domains" value="&lt;domain&gt;, &lt;domain2&gt;" aria-label="品牌官网域名清单"></div>
+        </div>
+      </div>
+
+      <!-- 降级演示开关（DoD 3 / 8.2.5） -->
+      <div data-page-node-id="8rbykhBIBL4PunKwYo2DEv" class="setting-block">
+        <h3 data-page-node-id="s3jsh9yLgG0hCbptSbsCIA">显示与动效降级</h3>
+        <div class="appearance-row">
+          <div class="t-label">外观</div>
+          <div class="appearance-seg" role="radiogroup" aria-label="外观">
+            <label><input type="radio" name="appearance" value="system" aria-label="跟随系统"><span>跟随系统</span></label>
+            <label><input type="radio" name="appearance" value="light" aria-label="浅色" checked><span>浅色</span></label>
+            <label><input type="radio" name="appearance" value="dark" aria-label="深色"><span>深色</span></label>
+          </div>
+        </div>
+        <div data-page-node-id="sBn7ZY72BaW1sl8vnDM7W6" class="toggle-row">
+          <div data-page-node-id="zG9ZFRho0WS2mPqvwcBmg8" class="t-label">减少透明度</div>
+          <span data-page-node-id="4TdtKGuqSU2zV3tfvs5ZaO" class="set-line-note">侧栏与控件层改为不透明底色，信息不丢失</span>
+          <label data-page-node-id="DxDLlJpSigXAweGQTZxTsC" class="switch"><input data-page-node-id="0Gy6XXCtCNaKMjEV6HDPaE" type="checkbox" id="toggle-transparency" aria-label="减少透明度"><span data-page-node-id="g4ncoUNkoRxpWTEC1qpG4N" class="track"></span></label>
+        </div>
+        <div data-page-node-id="B68Io99ktnDE6dZGlahD3u" class="toggle-row">
+          <div data-page-node-id="TBVHxqma9DvUS1dwR82sDB" class="t-label">减少动态效果</div>
+          <span data-page-node-id="Urr4hdCv1OGnwZp28Lf53W" class="set-line-note">禁用页面切换位移与融合动画，信息不丢失</span>
+          <label data-page-node-id="jjPISCpEukEPe7DEUOpyqM" class="switch"><input data-page-node-id="mxuYEeYexe1BwkCRBJ27HZ" type="checkbox" id="toggle-motion" aria-label="减少动态效果"><span data-page-node-id="R4IFmRmcXtXyw0kcYBvMFv" class="track"></span></label>
+        </div>
+      </div>
+
+      <!-- 系统配置 -->
+      <div data-page-node-id="rmOTlYzdtqTrmagFLT8e1D" class="setting-block">
+        <h3 data-page-node-id="5ei2FRD5bbbps8bCdR1ur5">系统配置</h3>
+
+        <!-- 权重与容差：表格即控件 -->
+        <div class="cloud-block-head">
+          <span class="mm-label">权重与容差</span>
+          <span class="sys-baseline">默认基线 · 可改 · 留痕</span>
+        </div>
+        <div data-page-node-id="PyxmVxEa8Bf2ZBJWJNOwXl" class="table-wrap" style="margin:8px 0">
+          <table data-page-node-id="4c2rkvJZiyWgbqLAnCHEFy">
+            <thead data-page-node-id="gFsUrOXgXSP4AxwnDaw2Ym"><tr data-page-node-id="5oJJ3nzFycpEsdGJzXAXyB"><th data-page-node-id="W29HPhtsFbFToTztBqKS3R">权重项</th><th data-page-node-id="z7vRROaluheZiDf4yHgxZO">默认值</th><th data-page-node-id="ZQmX5HP0jmDgtqgWyany8p">可改</th><th data-page-node-id="wHxWaRGZGDPRGICcW3eygR">状态</th></tr></thead>
+            <tbody data-page-node-id="DpAXm3vTrNPn4OitvdTjSP">
+              <tr data-page-node-id="wI7PZInVC0Rbk6fDZfFvKr"><td data-page-node-id="sXWvUuwZ0HulraidWcJHvo" title="coverage：需求覆盖度 = 满足的期望项 / 期望项总数 ∈ [0,1]">需求覆盖度</td><td data-page-node-id="pzZyIzKMIrFejyOCFjuxLp">20</td><td data-page-node-id="klTGOv2HbHr9hTqvDn3dJD"><input data-page-node-id="3XmHNNlZwjdqhThHULI8Jo" class="weight-input" type="text" value="20" data-w="20" aria-label="需求覆盖度 权重（coverage）"></td><td data-page-node-id="nHI0mS6MgUaTu3sLfdh00L"><span data-page-node-id="fkLvy0IlbVqKACVhLvm5ZQ" class="changed-flag" data-flag="">已修改·留痕</span></td></tr>
+              <tr data-page-node-id="774X0yn4HeUjDt4MNeOHn9"><td data-page-node-id="f0j9LwdTmoSXMtoswH6vn0" title="over_penalty：超配惩罚 = Σ(over_i × severity_i)，仅 E0 槽位">超配扣分</td><td data-page-node-id="CdTe8OMUUP8iWd6UmsD4U9">30</td><td data-page-node-id="aCWY45WKo6FQic9rbXTXXO"><input data-page-node-id="qeSe9uXYs47A9j6Rl0dC0W" class="weight-input" type="text" value="30" data-w="30" aria-label="超配扣分 权重（over_penalty）"></td><td data-page-node-id="4GrVzZ6MfEeCNdvn7BywpI"><span data-page-node-id="Tw10dOWJG1GxiMjFdlm6mz" class="changed-flag" data-flag="">已修改·留痕</span></td></tr>
+              <tr data-page-node-id="bya8qL57t9EqF426LnnV9y"><td data-page-node-id="JDF6Uf1CF3OpbKDHjOTYbf" title="alt_cost：替代差异：同规格 0 / 近似 0.5 / 需说明 1">替代差异</td><td data-page-node-id="LIFAcVoQ2iycX9aDEFLPUN">15</td><td data-page-node-id="ex8DkWcyxeOIFxBIbwMvYP"><input data-page-node-id="FGUsbb8b2H9wcYW1bXRCSM" class="weight-input" type="text" value="15" data-w="15" aria-label="替代差异 权重（alt_cost）"></td><td data-page-node-id="oTJKihBzCR2ysweGNYJ2er"><span data-page-node-id="kze2MGp8LeLgXwUMeEUEPq" class="changed-flag" data-flag="">已修改·留痕</span></td></tr>
+              <tr data-page-node-id="CwN4h1VX1pBCOJAEzmKlAw"><td data-page-node-id="Bdk9nDZU0H0HpQATXVzKDY" title="price_norm：价格归一 = 候选价 / 候选集最高价 ∈ (0,1]，越高扣分越多">价格水平</td><td data-page-node-id="iFvUjwwof9JAsn9llR5K9n">10</td><td data-page-node-id="pU9JrI2ZEPEk8UsLQOfbt5"><input data-page-node-id="rNev0ABwN4uMmdVBc2WCU5" class="weight-input" type="text" value="10" data-w="10" aria-label="价格水平 权重（price_norm）"></td><td data-page-node-id="NdQIhKEZyWMoNNoQFuwJFG"><span data-page-node-id="mD0GS15dpWB5KMb7DGPeC8" class="changed-flag" data-flag="">已修改·留痕</span></td></tr>
+              <tr data-page-node-id="fSrxrThCgpLJu6zPT2nb9Z"><td data-page-node-id="EWB6GmqpKYhquXo0AgFSkO" title="evidence：来源置信度 ∈ [0,1]">来源可信度</td><td data-page-node-id="8MJFTqrFHAm8HWFhXDCqVv">5</td><td data-page-node-id="zyzB4iV7QjCTNHfiTmSrkH"><input data-page-node-id="e0Fh3NExzjdDeysDkaErEe" class="weight-input" type="text" value="5" data-w="5" aria-label="来源可信度 权重（evidence）"></td><td data-page-node-id="9I7k2omgKcWyqJz0e1WL6D"><span data-page-node-id="GP5go32FlfZnfA3m6MGaLA" class="changed-flag" data-flag="">已修改·留痕</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 纯说明：默认折叠 -->
+        <details class="cloud-details">
+          <summary>配置规则与说明</summary>
+          <p class="kv"><b>权重与容差：</b>默认权重 <code data-page-node-id="KHyqBVBxzN77nA4tHg1PIo">20 / 30 / 15 / 10 / 5</code>，弱匹配 <code data-page-node-id="0A3so2EmCQJDafmbKY72Tv">+3</code>，容差表可配置，<b data-page-node-id="chnSU5e7J41RHIrfjjoHbn">改值留痕</b>；默认值即基线，不因"待业务确认"阻塞开发。</p>
+          <p class="kv">字段对照：需求覆盖度 = <code>coverage</code>、超配扣分 = <code>over_penalty</code>、替代差异 = <code>alt_cost</code>、价格水平 = <code>price_norm</code>、来源可信度 = <code>evidence</code>；字段名与打分公式逐字一致。</p>
+          <p class="kv">其它：模型缓存目录配置；降级态显示开关（本机 L1 / 本机 L0 / 云兜底 / 离线 / 转人工）；品牌官网域名清单配置见左栏「官网数据源」；任一硬指标数值调整须走 <b data-page-node-id="3dFoaWkiNMcj0qQjeCMH7N">2.7 + ADR</b>，禁止代码中静默改值。</p>
+        </details>
+      </div>
+
+        </div>
+      </div>
+      <div data-page-node-id="HMfftppiyojYHRwvES7U19" class="footnote">
+        <b data-page-node-id="RIUdH44bsSS3y8ogQIJnGQ">材质说明：</b>本页面为版本 B（Tauri + Svelte WebView）界面的 <b data-page-node-id="QohcU0V21b7j4E6GnkAhFB">Web 视觉近似，非原生 Liquid Glass 材质</b>；原生材质仅在版本 A（macOS 原生 SwiftUI）使用。<br data-page-node-id="KNPvQCHF8ra8GLanEmTNNu">
+        <b data-page-node-id="DENTfGm9DCNlwCEh1JIeAB">品牌中性声明：</b>本原型为界面演示，界面中无任何真实品牌字样；型号均为占位符，所有"计算 / 匹配 / 推理"结果为写死的静态演示数据，不代表真实业务逻辑。
+      </div>
+    </div>
+  </section>
+    
+  
+</main>
+
+<!-- D-M5-022：L1 下载 / 导入配置弹窗（由设置页左栏常驻区块收进对应功能按钮） -->
+<div class="mm-modal-backdrop" id="mm-modal" hidden>
+  <div class="mm-modal" role="dialog" aria-modal="true" aria-labelledby="mm-modal-title">
+    <div class="mm-modal-head">
+      <h3 id="mm-modal-title"></h3>
+      <button type="button" class="mm-modal-close" id="mm-modal-close" aria-label="关闭弹窗">×</button>
+    </div>
+    <div class="mm-modal-body">
+      <!-- 红框原区块：下载信任链 + 下载源 -->
+      <section id="mm-download-panel" hidden>
+        <div class="mm-block">
+          <span class="mm-label">下载信任链</span>
+          <div class="mm-checks">
+            <label class="mm-check"><input type="checkbox" checked disabled> HTTPS</label>
+            <label class="mm-check"><input type="checkbox" checked disabled> 开发者签名</label>
+            <label class="mm-check"><input type="checkbox" checked disabled> 固定哈希</label>
+            <label class="mm-check"><input type="checkbox" checked disabled> 下载源白名单</label>
+          </div>
+          <div class="mm-field">
+            <label for="mm-source">下载源</label>
+            <input type="text" id="mm-source" value="https://models.&lt;domain&gt;/v1/" aria-label="下载源地址">
+          </div>
+          <div class="mm-policy">
+            <label class="mm-check"><input type="checkbox" id="mm-strict" checked> 严格校验：校验失败禁止加载、回落 L0、写审计日志并提示用户（禁止宽松放行）</label>
+          </div>
+        </div>
+      </section>
+      <!-- 蓝框原区块：手动导入 + 缓存目录（D-M5-023 两步式：选文件 → 验证并启用） -->
+      <section id="mm-import-panel" hidden>
+        <div class="mm-block">
+          <span class="mm-label">手动导入（离线兜底）</span>
+          <div class="mm-field">
+            <label for="mm-cache">缓存目录</label>
+            <input type="text" id="mm-cache" value="./models/cache" aria-label="模型缓存目录">
+          </div>
+          <div class="mm-import-selected" id="mm-import-selected" hidden>已选择：<b id="mm-import-filename"></b></div>
+          <div class="mm-hint" id="mm-import-hint" aria-live="polite">须来自受控渠道并通过能力门槛验证；离线无法验证时 L0 为唯一本机通道，缓存可卸载并回落 L0。</div>
+        </div>
+      </section>
+    </div>
+    <div class="mm-modal-foot">
+      <button type="button" class="mm-btn" id="mm-modal-cancel">取消</button>
+      <button type="button" class="mm-btn is-primary" id="mm-download-start" hidden>开始下载</button>
+      <button type="button" class="mm-btn is-primary" id="mm-import-pick" hidden>① 选择模型文件</button>
+      <button type="button" class="mm-btn is-primary" id="mm-import-verify" hidden disabled>② 验证并启用</button>
+    </div>
+  </div>
+</div>
+
+<!-- D-M5-048：双击「型号规格与报价」主表行打开型号参数详情弹窗（静态演示；复用实色弹窗样式，不占玻璃预算）。
+     参数明细由 JS 从该行 spec-detail 子行同源解析，不新增真实型号 / 参数值，不改字段 / 阈值 / core。 -->
+<div class="mm-modal-backdrop" id="spec-modal" hidden>
+  <div class="mm-modal" role="dialog" aria-modal="true" aria-labelledby="spec-modal-title">
+    <div class="mm-modal-head">
+      <h3 id="spec-modal-title">型号参数详情</h3>
+      <!-- D-M5-049：单型号「官网补参」入口，仅对当前弹窗型号生效；静态演示，不接真实官网 -->
+      <button type="button" class="mm-btn spec-repair-btn" id="spec-modal-repair" aria-expanded="false" aria-controls="spec-repair-panel">官网补参</button>
+      <button type="button" class="mm-modal-close" id="spec-modal-close" aria-label="关闭弹窗">×</button>
+    </div>
+    <div class="mm-modal-body">
+      <div class="spec-modal-meta" id="spec-modal-meta"></div>
+      <!-- D-M5-049：单型号补参面板，参数项从该行 spec-detail 同源解析；不写数据、不判证据等级 -->
+      <div class="spec-repair-panel" id="spec-repair-panel" hidden>
+        <div class="spec-repair-head">
+          <b>官网补参 · 仅针对当前型号</b>
+          <span class="spec-repair-badge" id="spec-repair-badge">—</span>
+        </div>
+        <div class="spec-repair-note" id="spec-repair-note"></div>
+        <div class="spec-repair-missing" id="spec-repair-missing"></div>
+        <div class="spec-repair-actions">
+          <button type="button" class="mm-btn is-primary" id="spec-repair-start">从官网抓取并补参（演示）</button>
+          <span class="spec-repair-feedback" id="spec-repair-feedback" role="status" aria-live="polite"></span>
+        </div>
+      </div>
+      <table class="spec-param-table" aria-label="该型号全部参数">
+        <thead><tr><th>参数</th><th>参数值</th><th>来源 / 校验</th></tr></thead>
+        <tbody id="spec-modal-params"></tbody>
+      </table>
+    </div>
+    <div class="mm-modal-foot">
+      <span class="mm-policy" style="margin-right:auto">参数来自参数规格（5.2），仅供演示核对，不参与配单判定。</span>
+      <button type="button" class="mm-btn" id="spec-modal-close-btn">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script data-page-node-id="270yxE9EplUFJfAKWl5G0P" data-pnid-children="hNDqj8XYYGrCJSB6uMsqn8">
+(function(){
+  "use strict";
+  /* ---------- 页面切换 + ADR-045 导航交互（滑动指示器 / 手风琴 / 折叠 / 悬浮二级 / 可调宽） ---------- */
+  var islandItems = Array.prototype.slice.call(document.querySelectorAll('.island-item'));
+  var pages = Array.prototype.slice.call(document.querySelectorAll('.page'));
+  var order = ['plans','library','settings'];
+  var navEl = document.getElementById('sidebar-nav');
+  var indicator = document.getElementById('nav-indicator');
+  var toggleBtn = document.getElementById('sidebar-toggle');
+  var flyout = document.getElementById('nav-flyout');
+  var resizer = document.getElementById('sidebar-resizer');
+  var libraryItem = document.querySelector('.island-item[data-page="library"]');
+  var settingsItem = document.querySelector('.island-item[data-page="settings"]');
+  var navTip = document.getElementById('nav-tip');
+  var navGroup = document.getElementById('nav-group-library');
+  var subBtns = Array.prototype.slice.call(document.querySelectorAll('.subnav-item, .flyout-item'));
+  var tabPanes = Array.prototype.slice.call(document.querySelectorAll('.tab-pane'));
+  var expandedWidth = 184, expandedGutter = 220;
+  var currentPage = 'plans';
+
+  function isCollapsed(){ return document.body.classList.contains('sidebar-collapsed'); }
+  function applyWidth(w, g){
+    document.body.style.setProperty('--sidebar-w', w + 'px');
+    document.body.style.setProperty('--gutter', g + 'px');
+  }
+  function moveIndicator(name){
+    var target = null;
+    islandItems.forEach(function(it){ if(it.getAttribute('data-page') === name) target = it; });
+    if(!target || !indicator || !navEl) return;
+    if(name === 'settings'){ indicator.style.opacity = '0'; return; }
+    var y = 0, el = target;
+    while(el && el !== navEl){ y += el.offsetTop; el = el.offsetParent; }
+    indicator.style.transform = 'translateY(' + y + 'px)';
+    indicator.style.height = target.offsetHeight + 'px';
+    indicator.style.opacity = '1';
+  }
+  function activateTab(n){
+    subBtns.forEach(function(b){ b.classList.toggle('is-active', b.getAttribute('data-subtab') === n); });
+    tabPanes.forEach(function(p){ p.classList.toggle('active', p.getAttribute('data-pane') === n); });
+  }
+  function setFlyout(open, anchor){
+    if(!flyout) return;
+    if(open && anchor){
+      var r = anchor.getBoundingClientRect();
+      flyout.style.top = Math.max(8, r.top) + 'px';
+      flyout.style.left = (r.right + 8) + 'px';
+    }
+    flyout.hidden = !open;
+  }
+  function showPage(name, opts){
+    if(order.indexOf(name) < 0) return;
+    opts = opts || {};
+    currentPage = name;
+    pages.forEach(function(p){ p.classList.toggle('active', p.id === 'page-' + name); });
+    islandItems.forEach(function(it){
+      var on = it.getAttribute('data-page') === name;
+      if(on) it.setAttribute('aria-current','page'); else it.removeAttribute('aria-current');
+    });
+    requestAnimationFrame(function(){ moveIndicator(name); });
+    if(name === 'library'){
+      if(isCollapsed()){
+        navGroup && navGroup.classList.remove('open');
+        libraryItem && libraryItem.setAttribute('aria-expanded','false');
+        setFlyout(!!opts.openFlyout, libraryItem);
+      } else if(opts.openAccordion){
+        navGroup && navGroup.classList.add('open');
+        libraryItem && libraryItem.setAttribute('aria-expanded','true');
+      }
+    } else {
+      setFlyout(false);
+      navGroup && navGroup.classList.remove('open');
+      libraryItem && libraryItem.setAttribute('aria-expanded','false');
+    }
+  }
+  function setCollapsed(on){
+    document.body.classList.toggle('sidebar-collapsed', on);
+    applyWidth(on ? 64 : expandedWidth, on ? 100 : expandedGutter);
+    if(on){
+      showNavTip(false);
+      setFlyout(false);
+      navGroup && navGroup.classList.remove('open');
+      libraryItem && libraryItem.setAttribute('aria-expanded','false');
+    }
+    if(toggleBtn){
+      toggleBtn.setAttribute('aria-expanded', on ? 'false' : 'true');
+      toggleBtn.setAttribute('aria-label', on ? '展开侧边栏' : '折叠侧边栏');
+      toggleBtn.title = on ? '展开侧边栏' : '折叠侧边栏';
+      /* 图标由 body.sidebar-collapsed 类切换 .sb-ico.expanded/.collapsed，勿再改 textContent 覆盖 SVG */
+    }
+    requestAnimationFrame(function(){ moveIndicator(currentPage); });
+    window.setTimeout(function(){ moveIndicator(currentPage); }, 280);
+  }
+
+  islandItems.forEach(function(it){
+    it.addEventListener('click', function(){
+      var name = it.getAttribute('data-page');
+      if(name === 'library'){
+        if(isCollapsed()){
+          showPage('library', {openFlyout: !!flyout && flyout.hidden});
+        } else {
+          var open = !navGroup.classList.contains('open');
+          navGroup.classList.toggle('open', open);
+          it.setAttribute('aria-expanded', open ? 'true' : 'false');
+          showPage('library');
+        }
+      } else {
+        showPage(name);
+      }
+    });
+  });
+  subBtns.forEach(function(b){
+    b.addEventListener('click', function(){
+      activateTab(b.getAttribute('data-subtab'));
+      showPage('library');
+      setFlyout(false);
+    });
+  });
+  /* 设置入口悬停文字气泡：鼠标 / 键盘焦点均可触发 */
+  function showNavTip(on){
+    if(!navTip || !settingsItem) return;
+    if(on){
+      var r = settingsItem.getBoundingClientRect();
+      navTip.style.top = Math.max(8, r.top + (r.height - 26) / 2) + 'px';
+      navTip.style.left = (r.right + 8) + 'px';
+    }
+    navTip.hidden = !on;
+  }
+  if(settingsItem){
+    settingsItem.addEventListener('mouseenter', function(){ showNavTip(true); });
+    settingsItem.addEventListener('mouseleave', function(){ showNavTip(false); });
+    settingsItem.addEventListener('focus', function(){ showNavTip(true); });
+    settingsItem.addEventListener('blur', function(){ showNavTip(false); });
+    settingsItem.addEventListener('click', function(){ setFlyout(false); });
+  }
+
+  if(toggleBtn) toggleBtn.addEventListener('click', function(){ setCollapsed(!isCollapsed()); });
+
+  /* 折叠态：点击外部或 Esc 关闭悬浮二级导航 */
+  document.addEventListener('click', function(e){
+    if(!flyout || flyout.hidden) return;
+    if(flyout.contains(e.target) || (libraryItem && libraryItem.contains(e.target))) return;
+    setFlyout(false);
+  });
+  document.addEventListener('keydown', function(e){
+    if(e.key === 'Escape' && flyout && !flyout.hidden){ setFlyout(false); return; }
+    if((e.metaKey || e.ctrlKey) && /^[123]$/.test(e.key)){
+      e.preventDefault();
+      showPage(order[parseInt(e.key,10) - 1], {openAccordion:true});
+    }
+  });
+  window.addEventListener('resize', function(){
+    showNavTip(false);
+    if(flyout && !flyout.hidden) setFlyout(false);
+    moveIndicator(currentPage);
+  });
+
+  /* 侧栏拖拽调宽：168–300px，gutter 联动；双击复位 184/220 */
+  if(resizer){
+    resizer.addEventListener('mousedown', function(e){
+      if(isCollapsed()) return;
+      e.preventDefault();
+      resizer.classList.add('is-dragging');
+      showNavTip(false);
+      document.body.classList.add('is-resizing');
+      var onMove = function(ev){
+        var w = Math.max(168, Math.min(300, Math.round(ev.clientX - 12)));
+        expandedWidth = w; expandedGutter = w + 36;
+        applyWidth(w, expandedGutter);
+      };
+      var onUp = function(){
+        resizer.classList.remove('is-dragging');
+        document.body.classList.remove('is-resizing');
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        moveIndicator(currentPage);
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+    resizer.addEventListener('dblclick', function(){
+      if(isCollapsed()) return;
+      expandedWidth = 184; expandedGutter = 220;
+      applyWidth(184, 220);
+      moveIndicator(currentPage);
+    });
+  }
+
+  activateTab('1');
+  if(window.innerWidth > 1180) applyWidth(184, 220);
+  requestAnimationFrame(function(){ moveIndicator('plans'); });
+
+  /* ---------- 完善需求：信息完备度演示评估（静态，不产生 DemandItem） ---------- */
+  var refineBtn = document.getElementById('btn-refine');
+  var refinePanel = document.getElementById('refine-panel');
+  var refineCancel = document.getElementById('btn-refine-cancel');
+  var refineSave = document.getElementById('btn-refine-save');
+  var rFill = document.getElementById('readiness-fill');
+  var rTrack = document.getElementById('readiness-track');
+  var gateBanner = document.getElementById('gate-banner');
+  var pfBrand = document.getElementById('pf-brand');
+  var pfSlots = document.getElementById('pf-slots');
+
+  function toggleRefine(open){
+    if(!refinePanel || !refineBtn) return;
+    refinePanel.hidden = !open;
+    refineBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    refineBtn.textContent = open ? '收起完善需求' : '完善需求';
+    if(open){ var f = document.getElementById('rf-scale'); if(f) f.focus(); }
+  }
+  if(refineBtn) refineBtn.addEventListener('click', function(){ toggleRefine(refinePanel.hidden); });
+  if(refineCancel) refineCancel.addEventListener('click', function(){ toggleRefine(false); });
+
+  if(refineSave) refineSave.addEventListener('click', function(){
+    var scale = (document.getElementById('rf-scale').value || '').trim();
+    var area  = (document.getElementById('rf-area').value || '').trim();
+    var tier  = document.getElementById('rf-tier').value;
+    var brand = document.getElementById('rf-brand').value;
+    var filled = (scale ? 1 : 0) + (area ? 1 : 0) + (tier ? 1 : 0);
+    /* 演示完备度：基准 46，每补一项 +18，品牌偏好 +4（品牌中性，仅演示） */
+    var score = Math.min(100, 46 + filled * 18 + (brand ? 4 : 0));
+    if(rFill) rFill.style.width = score + '%';
+    var ready = filled >= 2 && !!tier;
+    if(rTrack) rTrack.classList.toggle('is-ready', ready);
+    if(gateBanner){
+      gateBanner.classList.toggle('is-ready', ready);
+      document.getElementById('gate-banner-text').innerHTML = ready
+        ? '<b>配单前置条件已满足</b>：需求画像完备度达标，可核对型号并导出。'
+        : '<b>配单前置条件未满足</b>：需求画像完备度偏低，清单为演示预览；请先完善需求补足基本信息。';
+    }
+    if(pfBrand && brand) pfBrand.textContent = brand;
+    if(pfSlots) pfSlots.textContent = (2 + filled) + ' 项 · 已补全';
+    toggleRefine(false);
+  });
+
+  /* ---------- 人工核对：确认按钮 + 直接改型号入口 ---------- */
+  /* D-M5-017：人工修正可选加入案例经验——复用规则页自然语言解析/验证范式（纯演示，不写真实数据） */
+  function verifyCaseAmendment(reason){
+    var t = String(reason || '').trim();
+    if(!t) return { ok:false, msg:'请先填写修正理由（自然语言）。' };
+    var hard = /必须|禁止|不得|不少于|至少|不能|务必/.test(t);
+    if(hard) return { ok:false, msg:'检测到「必须 / 禁止」类硬约束模态词 → 不作为案例经验入库（案例永不升级为规则铁律）；请改为「建议 / 优先」等柔性表述，或走规则铁律流程。' };
+    var conflict = null;
+    if(/24/.test(t) && /端口|口/.test(t)) conflict = 'R-0001（端口数必须不少于 24 口）';
+    else if(/2\.5G/i.test(t)) conflict = 'R-0003（禁止越级使用 2.5G 端口）';
+    else if(/PoE/i.test(t) && /必须|只能|一定/.test(t)) conflict = 'R-0002（建议优先选择带 PoE 的型号）';
+    if(conflict) return { ok:false, msg:'解析成功，但与现有规则铁律 ' + conflict + ' 冲突 → 未入库，请修改表述或转人工复核。' };
+    var soft = /建议|优先|尽量|推荐|考虑|倾向|可选用/.test(t);
+    if(!soft && t.length < 8) return { ok:false, msg:'理由过短或缺少可复用语义（建议 / 优先等），未入库。' };
+    return { ok:true, msg:'解析成功 → DSL preference (suggest)；模态词一致、与规则铁律无冲突 → 已加入案例经验库（演示，不写真实数据）。真实入库仍须回译相似度 ≥ 0.9、DSL 版本化留痕；永不覆盖规则铁律。' };
+  }
+  function appendCase(scene, revised){
+    var tbody = document.querySelector('.rc-view[data-rc-view="case"] tbody');
+    if(!tbody) return false;
+    var n = tbody.querySelectorAll('tr').length + 1;
+    var tr = document.createElement('tr');
+    [ 'C-' + ('000' + n).slice(-4), scene, revised, '人工修正（演示）', '待校验',
+      '次级决胜偏好（永不升级硬规则）', '— / 人工修正', '待客观校验' ].forEach(function(v, i){
+      var td = document.createElement('td');
+      if(i === 0 || i === 2) td.className = 'mono';
+      td.textContent = v;
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+    var meta = document.querySelector('.tab-pane[data-pane="3"] .pq-meta');
+    if(meta) meta.textContent = '规则铁律 3 · 案例经验 ' + n + ' · 案例经验允许适当误差，永不覆盖铁律';
+    return true;
+  }
+  var reconRows = Array.prototype.slice.call(document.querySelectorAll('.recon-table tbody tr'));
+  reconRows.forEach(function(row){
+    var stateEl = row.querySelector('.row-state');
+    var layerEl = row.querySelector('.cl-layer');
+    var confirmBtn = row.querySelector('.act-confirm');
+    var editBtn = row.querySelector('.act-edit');
+    var cell = row.querySelector('.editable');
+
+    function renderConfirmed(){
+      if(stateEl){ stateEl.textContent = '已确认'; stateEl.classList.remove('is-edited'); stateEl.classList.add('is-confirmed'); }
+      if(layerEl){ layerEl.classList.add('is-confirmed'); }
+      if(confirmBtn){ confirmBtn.classList.add('is-done'); confirmBtn.setAttribute('aria-label','已确认'); confirmBtn.setAttribute('title','已确认'); }
+    }
+    function renderPending(edited){
+      if(stateEl){
+        stateEl.textContent = edited ? '待确认（已改写）' : '待确认';
+        stateEl.classList.toggle('is-edited', !!edited);
+        stateEl.classList.remove('is-confirmed');
+      }
+      if(layerEl){ layerEl.classList.remove('is-confirmed'); }
+      if(confirmBtn){ confirmBtn.classList.remove('is-done'); confirmBtn.setAttribute('aria-label','确认'); confirmBtn.setAttribute('title','确认'); }
+    }
+
+    if(confirmBtn){
+      confirmBtn.addEventListener('click', function(){ renderConfirmed(); });
+    }
+    if(editBtn && cell){
+      editBtn.addEventListener('click', function(){
+        var aggDetail = row.querySelector('[data-agg-detail]');
+        if(aggDetail) aggDetail.open = true;
+        /* D-M5-017：编辑态下方展开「加入案例经验」选项（按需创建，实色不占玻璃预算） */
+        var pr = row.nextElementSibling;
+        var panelRow = (pr && pr.classList.contains('amend-row')) ? pr : null;
+        if(!panelRow){
+          panelRow = document.createElement('tr');
+          panelRow.className = 'amend-row';
+          var ptd = document.createElement('td');
+          ptd.colSpan = 3;
+          ptd.innerHTML = '<div class="amend-panel">' +
+            '<label class="amend-check"><input type="checkbox" class="amend-case"> 加入案例经验（可选）</label>' +
+            '<div class="amend-detail">' +
+              '<label>修正理由（自然语言）<textarea class="amend-reason" rows="2" aria-label="人工修正理由" placeholder="如：建议优先选用带 PoE 的型号，因本项目终端需供电"></textarea></label>' +
+              '<div class="amend-actions">' +
+                '<button type="button" class="mini-btn amend-verify">解析并验证</button>' +
+                '<span class="amend-hint" data-amend-hint aria-live="polite"></span>' +
+              '</div>' +
+            '</div>' +
+          '</div>';
+          panelRow.appendChild(ptd);
+          row.parentNode.insertBefore(panelRow, row.nextSibling);
+          var cb = panelRow.querySelector('.amend-case');
+          var detail = panelRow.querySelector('.amend-detail');
+          var hint = panelRow.querySelector('[data-amend-hint]');
+          cb.addEventListener('change', function(){
+            detail.classList.toggle('show', cb.checked);
+            hint.textContent = '';
+            hint.className = 'amend-hint';
+            if(!cb.checked){ var ta = panelRow.querySelector('.amend-reason'); if(ta) ta.value = ''; }
+          });
+          panelRow.querySelector('.amend-verify').addEventListener('click', function(){
+            var ta = panelRow.querySelector('.amend-reason');
+            var res = verifyCaseAmendment(ta ? ta.value : '');
+            hint.textContent = res.msg;
+            hint.className = 'amend-hint ' + (res.ok ? 'ok' : 'err');
+            if(res.ok){
+              var layerEl2 = row.querySelector('.cl-layer');
+              var inputEl = cell.querySelector('input');
+              var revised = inputEl ? inputEl.value.trim() : cell.textContent.trim();
+              appendCase((layerEl2 ? layerEl2.textContent.trim() : '人工修正') + ' · 人工修正', revised || '—');
+            }
+          });
+        }
+        panelRow.classList.add('open');
+        if(cell.querySelector('input')) return;
+        var original = cell.textContent.trim();
+        var input = document.createElement('input');
+        input.type = 'text';
+        input.value = original;
+        input.setAttribute('aria-label', '人工改写型号或槽位值');
+        cell.textContent = '';
+        cell.appendChild(input);
+        input.focus();
+        input.select();
+        function commit(save){
+          var val = input.value.trim();
+          cell.textContent = save && val ? val : original;
+          renderPending(save && val && val !== original);
+        }
+        input.addEventListener('keydown', function(e){
+          if(e.key === 'Enter'){ e.preventDefault(); commit(true); }
+          else if(e.key === 'Escape'){ e.preventDefault(); commit(false); }
+        });
+        input.addEventListener('blur', function(){ if(cell.contains(input)) commit(true); });
+      });
+    }
+  });
+
+  /* ---------- 三档价位方案切换（D-M2-037）：仅状态/文案切换，ADR-032 不实现业务规则 ---------- */
+  (function(){
+    var seg = document.querySelector('.tier-picker-seg');
+    if(!seg) return;
+    var radios = seg.querySelectorAll('input[name="tier-plan"]');
+    Array.prototype.forEach.call(radios, function(r){
+      r.addEventListener('change', function(){
+        if(!r.checked) return;
+        Array.prototype.forEach.call(radios, function(other){
+          var em = other.parentNode.querySelector('.tier-opt-name em');
+          if(!em && other.checked){ em = document.createElement('em'); other.parentNode.querySelector('.tier-opt-name').appendChild(em); }
+          if(em){ em.textContent = other.checked ? '当前' : ''; if(other.checked){ em.style.display=''; } else { em.style.display='none'; } }
+        });
+      });
+    });
+  })();
+
+  /* ---------- 七步链路已整合：前台单一人工界面（后台自动记录前端不展示） ---------- */
+
+  /* ---------- 降级开关（8.2.5 DoD 3，仅视觉演示） ---------- */
+  var tTrans = document.getElementById('toggle-transparency');
+  var tMotion = document.getElementById('toggle-motion');
+  tTrans.addEventListener('change', function(){ document.body.classList.toggle('reduce-transparency', tTrans.checked); });
+  tMotion.addEventListener('change', function(){ document.body.classList.toggle('reduce-motion', tMotion.checked); });
+
+  /* ---------- 统一多模态输入框：粘贴 / 拖拽 / 选择文件（仅登记附件名，不解析内容，ADR-032） ---------- */
+  var composer = document.getElementById('composer');
+  var cText = document.getElementById('composer-text');
+  var cFile = document.getElementById('composer-file');
+  var cAttach = document.getElementById('composer-attach');
+  function addAttach(name, kind){
+    if(!name) return;
+    var el = document.createElement('span');
+    el.className = 'attachment';
+    var label = document.createElement('span');
+    label.textContent = name;
+    var k = document.createElement('span');
+    k.className = 'kind';
+    k.textContent = kind || '附件';
+    var x = document.createElement('button');
+    x.type = 'button';
+    x.textContent = '×';
+    x.setAttribute('aria-label', '移除 ' + name);
+    x.addEventListener('click', function(){ el.remove(); });
+    el.appendChild(label); el.appendChild(k); el.appendChild(x);
+    cAttach.appendChild(el);
+  }
+  function collect(files){
+    Array.prototype.forEach.call(files || [], function(f){
+      var ext = (f.name.split('.').pop() || '').toLowerCase();
+      var kind = /^(png|jpg|jpeg|gif|webp|bmp)$/.test(ext) ? '图片'
+               : ext === 'pdf' ? 'PDF'
+               : /^(xls|xlsx|csv)$/.test(ext) ? '表格' : '文件';
+      addAttach(f.name, kind);
+    });
+  }
+  if(composer){
+    composer.addEventListener('dragover', function(e){ e.preventDefault(); composer.classList.add('dragover'); });
+    composer.addEventListener('dragleave', function(e){ if(!composer.contains(e.relatedTarget)) composer.classList.remove('dragover'); });
+    composer.addEventListener('drop', function(e){
+      e.preventDefault(); composer.classList.remove('dragover');
+      if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) collect(e.dataTransfer.files);
+    });
+    cText.addEventListener('paste', function(e){
+      var items = (e.clipboardData && e.clipboardData.items) || [];
+      var files = [];
+      Array.prototype.forEach.call(items, function(it){ if(it.kind === 'file'){ var f = it.getAsFile(); if(f) files.push(f); } });
+      if(files.length) collect(files);
+    });
+    document.getElementById('composer-pick').addEventListener('click', function(){ cFile.click(); });
+    cFile.addEventListener('change', function(){ collect(cFile.files); cFile.value = ''; });
+  }
+
+  /* ---------- 本机模型管理：交互控件（纯 UI 演示，不执行下载/导入，ADR-032） ---------- */
+  (function(){
+    var channelEl = document.getElementById('mm-channel');
+    var stModelCurrent = document.getElementById('st-model-current');
+    var stModelQuick = document.getElementById('st-model-quick');
+    var l1State = document.getElementById('mm-l1-state');
+    var l1CurrentBtn = document.getElementById('mm-l1-current');
+    var progress = document.getElementById('mm-progress');
+    var barFill = document.getElementById('mm-bar-fill');
+    var progressText = document.getElementById('mm-progress-text');
+    var threshold = document.getElementById('mm-threshold');
+    var thresholdText = document.getElementById('mm-threshold-text');
+    var importHint = document.getElementById('mm-import-hint');
+    var fileInput = document.getElementById('mm-file');
+    var dlBtn = document.getElementById('mm-download');
+    var importBtn = document.getElementById('mm-import');
+    var modal = document.getElementById('mm-modal');
+    var modalTitle = document.getElementById('mm-modal-title');
+    var modalClose = document.getElementById('mm-modal-close');
+    var modalCancel = document.getElementById('mm-modal-cancel');
+    var downloadPanel = document.getElementById('mm-download-panel');
+    var importPanel = document.getElementById('mm-import-panel');
+    var downloadStart = document.getElementById('mm-download-start');
+    var importPick = document.getElementById('mm-import-pick');
+    var importVerify = document.getElementById('mm-import-verify');
+    var importSelected = document.getElementById('mm-import-selected');
+    var importFileName = document.getElementById('mm-import-filename');
+    var sourceInput = document.getElementById('mm-source');
+    var cacheInput = document.getElementById('mm-cache');
+    var timer = null;
+    var verifyTimer = null;
+    var selectedModelFile = null;
+    var importVerified = false;
+    var activeModal = null;
+    var lastTrigger = null;
+
+    // D-M5-021：状态显示胶囊区块已删；setState 保留更新「当前推理通道」徽标。
+    // D-M5-024：同步侧栏底部模型标签 / 折叠态快速选择胶囊的无障碍文案（仍为演示，不提供真实切换）。
+    var channelMap = {L1Ready:'本机 L1', L1Downloading:'本机 L0（后台下载 L1）', L0Only:'本机 L0', Cloud:'云兜底', Offline:'离线', Human:'转人工'};
+    function setState(name){
+      var label = channelMap[name] || name;
+      if(channelEl) channelEl.textContent = label;
+      if(stModelCurrent) stModelCurrent.textContent = '模型：' + label;
+      if(stModelQuick){
+        stModelQuick.setAttribute('aria-label', '模型快速选择：' + label + '，点击切换');
+        stModelQuick.title = '模型快速选择（演示）：' + label;
+      }
+    }
+
+    function stopTimer(){ if(timer){ clearInterval(timer); timer = null; } }
+    function setL1(text, ready){
+      if(l1State){ l1State.textContent = text; l1State.className = 'mm-state' + (ready ? ' is-ready' : ''); }
+      // D-M5-024：L1「设为当前」只在就绪态启用；下载中 / 部分下载 / 未验证 / 未下载一律禁用。
+      if(l1CurrentBtn) l1CurrentBtn.disabled = !ready;
+    }
+
+    // D-M5-023：两步式导入——先选 .gguf 文件，再验证并启用；验证前不得成为默认通道。
+    function setImportHint(text, success){
+      if(!importHint) return;
+      importHint.textContent = text;
+      importHint.classList.toggle('mm-import-success', !!success);
+    }
+    function renderImportState(){
+      var hasFile = !!selectedModelFile;
+      if(importSelected) importSelected.hidden = !hasFile;
+      if(importFileName && hasFile) importFileName.textContent = selectedModelFile.name;
+      if(importPick){
+        importPick.disabled = !!verifyTimer;
+        importPick.textContent = hasFile ? '① 重新选择文件' : '① 选择模型文件';
+      }
+      if(importVerify){
+        importVerify.textContent = importVerified ? '② 重新验证' : '② 验证并启用';
+        importVerify.disabled = !hasFile || !!verifyTimer;
+      }
+    }
+
+    // D-M5-022：下载信任链与手动导入配置由左栏常驻改为对应按钮弹窗。
+    function openModal(kind, trigger){
+      if(!modal) return;
+      lastTrigger = trigger || null;
+      activeModal = kind;
+      if(modalTitle) modalTitle.textContent = kind === 'download' ? '下载 L1 完整模型' : '手动导入 L1 完整模型（离线兜底）';
+      if(downloadPanel) downloadPanel.hidden = kind !== 'download';
+      if(importPanel) importPanel.hidden = kind !== 'import';
+      if(downloadStart) downloadStart.hidden = kind !== 'download';
+      if(importPick) importPick.hidden = kind !== 'import';
+      if(importVerify) importVerify.hidden = kind !== 'import';
+      renderImportState();
+      if(modalCancel) modalCancel.textContent = kind === 'download' ? '取消' : '关闭';
+      if(dlBtn) dlBtn.setAttribute('aria-expanded', kind === 'download' ? 'true' : 'false');
+      if(importBtn) importBtn.setAttribute('aria-expanded', kind === 'import' ? 'true' : 'false');
+      modal.hidden = false;
+      var focusTarget = kind === 'download' ? sourceInput : cacheInput;
+      if(focusTarget) setTimeout(function(){ focusTarget.focus(); }, 0);
+    }
+    function closeModal(){
+      if(!modal || modal.hidden) return;
+      if(activeModal === 'import' && verifyTimer){
+        clearTimeout(verifyTimer);
+        verifyTimer = null;
+        setImportHint('验证已取消，可点击「验证并启用」重新验证。', false);
+        renderImportState();
+      }
+      modal.hidden = true;
+      activeModal = null;
+      if(dlBtn) dlBtn.setAttribute('aria-expanded', 'false');
+      if(importBtn) importBtn.setAttribute('aria-expanded', 'false');
+      if(lastTrigger && typeof lastTrigger.focus === 'function') lastTrigger.focus();
+    }
+    function startDownload(){
+      if(timer) return;
+      if(progress) progress.hidden = false;
+      var pct = 0;
+      setL1('下载中', false);
+      setState('L1Downloading');
+      timer = setInterval(function(){
+        pct += 20;
+        if(barFill) barFill.style.width = pct + '%';
+        if(progressText) progressText.textContent = '下载中 ' + pct + '% · 校验中';
+        if(pct >= 100){
+          stopTimer();
+          if(progress) progress.hidden = true;
+          setL1('就绪', true);
+          setState('L1Ready');
+        }
+      }, 420);
+    }
+
+    if(dlBtn) dlBtn.addEventListener('click', function(){
+      if(timer) return;
+      openModal('download', dlBtn);
+    });
+    if(downloadStart) downloadStart.addEventListener('click', function(){
+      closeModal();
+      startDownload();
+    });
+    var cancelBtn = document.getElementById('mm-cancel');
+    if(cancelBtn) cancelBtn.addEventListener('click', function(){
+      stopTimer();
+      if(progress) progress.hidden = true;
+      if(barFill) barFill.style.width = '0%';
+      setL1('部分下载', false);
+      setState('L0Only');
+    });
+    if(importBtn) importBtn.addEventListener('click', function(){ openModal('import', importBtn); });
+    if(importPick) importPick.addEventListener('click', function(){ if(fileInput && !verifyTimer) fileInput.click(); });
+    if(fileInput) fileInput.addEventListener('change', function(){
+      var f = fileInput.files && fileInput.files[0];
+      fileInput.value = '';
+      if(!f) return;
+      if(!/\.gguf$/i.test(f.name)){
+        selectedModelFile = null;
+        importVerified = false;
+        setImportHint('仅支持 .gguf 模型文件；请选择受控渠道发布的 L1 权重。', false);
+        renderImportState();
+        return;
+      }
+      selectedModelFile = f;
+      importVerified = false;
+      setImportHint('已选择 ' + f.name + '：点击「验证并启用」模拟能力门槛验证（演示，不解析内容）。', true);
+      setL1('未验证', false);
+      renderImportState();
+    });
+    if(importVerify) importVerify.addEventListener('click', function(){
+      if(!selectedModelFile || verifyTimer) return;
+      importVerified = false;
+      setImportHint('验证中：检查来源与 E0–E3 能力门槛（演示，不解析内容）……', false);
+      verifyTimer = setTimeout(function(){
+        verifyTimer = null;
+        importVerified = true;
+        setImportHint('验证通过：已作为默认本机通道（演示，未解析文件内容）。', true);
+        setL1('就绪', true);
+        setState('L1Ready');
+        renderImportState();
+      }, 800);
+      renderImportState();
+    });
+    var uninstallBtn = document.getElementById('mm-uninstall');
+    if(uninstallBtn) uninstallBtn.addEventListener('click', function(){
+      stopTimer();
+      if(verifyTimer){ clearTimeout(verifyTimer); verifyTimer = null; }
+      if(progress) progress.hidden = true;
+      if(barFill) barFill.style.width = '0%';
+      setL1('未下载', false);
+      setState('L0Only');
+      selectedModelFile = null;
+      importVerified = false;
+      setImportHint('已卸载：缓存可配置、可卸载；卸载后回落 L0（演示）。', false);
+      renderImportState();
+    });
+    if(modalClose) modalClose.addEventListener('click', closeModal);
+    if(modalCancel) modalCancel.addEventListener('click', closeModal);
+    if(modal) modal.addEventListener('click', function(e){ if(e.target === modal) closeModal(); });
+    document.addEventListener('keydown', function(e){ if(e.key === 'Escape' && activeModal) closeModal(); });
+    document.querySelectorAll('.mm-btn[data-channel]').forEach(function(b){
+      b.addEventListener('click', function(){ setState(b.getAttribute('data-channel') === 'l0' ? 'L0Only' : 'L1Ready'); });
+    });
+    if(threshold) threshold.addEventListener('input', function(){
+      if(thresholdText) thresholdText.textContent = 'θ = 解析置信 < ' + (threshold.value || '0.8');
+    });
+  })();
+
+  /* ---------- 云兜底接口：配置控件（纯 UI 演示，不发起推理，ADR-032） ---------- */
+  (function(){
+    var enabled = document.getElementById('cloud-enabled');
+    // D-M5-038：云模式状态文字已删除，renderEnabled 仅保留控件禁用联动。
+    var primary = document.getElementById('cloud-primary');
+    var backup = document.getElementById('cloud-backup');
+    var failover = document.getElementById('cloud-failover');
+    var hint = document.getElementById('cloud-edit-hint');
+    var kp = document.getElementById('cloud-key-primary');
+    var kb = document.getElementById('cloud-key-backup');
+    var keyHint = document.getElementById('cloud-key-hint');
+    var keyStore = {deepseek:'', tongyi:''};
+    function renderEnabled(){
+      var on = !!(enabled && enabled.checked);
+      if(primary) primary.disabled = !on;
+      if(backup) backup.disabled = !on;
+      if(failover) failover.disabled = !on;
+      if(kp) kp.disabled = !on;
+      if(kb) kb.disabled = !on;
+    }
+    if(enabled) enabled.addEventListener('change', renderEnabled);
+    function sameVendor(){
+      if(!primary || !backup || primary.value !== backup.value) return;
+      if(hint) hint.textContent = '主备供应商相同，切换不生效；请选不同供应商（演示）。';
+    }
+    /* 密钥按供应商存储：输入框随下拉联动，标签只显示「API Key」（D-M5-031），主备切换/对调不错配 */
+    function syncKeys(){
+      if(!primary || !backup || !kp || !kb) return;
+      kp.value = keyStore[primary.value] || '';
+      kb.value = keyStore[backup.value] || '';
+    }
+    function bindKey(input, selectEl){
+      if(!input || !selectEl) return;
+      input.addEventListener('input', function(){
+        keyStore[selectEl.value] = input.value;
+        if(primary && backup && primary.value === backup.value){
+          if(input === kp && kb) kb.value = input.value;
+          if(input === kb && kp) kp.value = input.value;
+        }
+      });
+    }
+    bindKey(kp, primary);
+    bindKey(kb, backup);
+    function onVendorChange(){
+      syncKeys();
+      if(keyHint) keyHint.textContent = '密钥随供应商绑定，切换主备后自动对应；本地加密存储（演示，不实际保存）。';
+      sameVendor();
+    }
+    if(primary) primary.addEventListener('change', onVendorChange);
+    if(backup) backup.addEventListener('change', onVendorChange);
+    var editBtn = document.getElementById('cloud-edit-whitelist');
+    if(editBtn && hint) editBtn.addEventListener('click', function(){
+      hint.textContent = '白名单编辑入口：变更须经用户确认后生效，切换写入审计日志（演示，不改字段规则）。';
+    });
+    renderEnabled();
+  })();
+
+  /* ---------- 产品库子库操作栏：纯 UI 演示，不产生真实数据、不写业务规则（ADR-032 / 8.1 知识维护分离） ---------- */
+  (function(){
+    var NOTES = {
+      '报价单与型号': {
+        import: '导入后系统自动补参并记录结果；若因程序崩溃或人工关闭中断，下次进入本页可点「一键补参」续跑；不写入真实数据。',
+        repair: '当前 53 个型号未完成补参；点击续跑补参，结果自动记录，按钮数字随未完成数量刷新；不写入真实数据。'
+      },
+      '替代兼容图谱': {
+        template: '模板已生成（CSV，Excel 可直接打开）：起点型号 / 终点型号 / 关系类型 / 差异说明 / 置信度 / 来源 / 版本，与数据库字段一一对应；导入须按此格式。',
+        import: '按模板列导入替代关系（演示）：官方停产替代支持上传、本地维护、可更新；须带差异说明与置信度；外部对标为弱信号，不升级硬规则；不写入真实数据。',
+        add: '新增关系边（演示）：本地/外部/停产节点 + 关系类型 + 差异说明 + 来源版本；不写入真实数据。',
+        archive: '归档关系（演示）：外部对标为弱信号，不可升级硬规则；归档仅留痕，不改动真实数据。'
+      },
+      '规则与案例': {
+        import: '导入（演示）：规则铁律须回译相似度 ≥ 0.9 且模态词一致；案例经验按 A 客观校验 / B 弱信号 / C 仅审计三通道分流，永不覆盖铁律；不写入真实数据。',
+        archive: '归档（演示）：归档版本不可再参与解析，可回溯；案例仅留痕，不改动真实数据。'
+      }
+    };
+    var LABEL = {
+      '报价单与型号': { import: '导入报价单', repair: '一键补参' },
+      '替代兼容图谱': { template: '下载 Excel 模板', import: '导入 Excel', add: '新增', archive: '归档' },
+      '规则与案例': { import: '导入', archive: '归档', parse: '解析并验证' }
+    };
+    function setHint(hint, lib, act){
+      if(!hint) return;
+      var label = ((LABEL[lib] || {})[act]) || act;
+      var note = ((NOTES[lib] || {})[act]) || '该操作在真实版本由 core 数据底座执行。';
+      hint.textContent = '【演示·' + label + '】' + note;
+    }
+    /* 替代兼容图谱：下载 Excel 导入模板（CSV，Excel 可直接打开；列与 5.3 数据库字段一一对应） */
+    function downloadTemplate(){
+      var rows = [
+        ['起点型号', '终点型号', '关系类型', '差异说明', '置信度', '来源', '版本'],
+        ['SW-XXXX-24P', 'SW-YYYY-24P', '同规格替代', '端口数一致，PoE 预算不同', '0.90', '本机维护', 'v2.9.3'],
+        ['SW-OLD-XXXX', 'SW-XXXX-24P', '官方停产替代', '停产替代关系，可上传/本地维护/可更新', '0.95', '官方', 'v2.9.1']
+      ];
+      var csv = '\ufeff' + rows.map(function(r){
+        return r.map(function(c){ return '"' + String(c).replace(/"/g, '""') + '"'; }).join(',');
+      }).join('\r\n');
+      try{
+        var blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url; a.download = '替代兼容图谱导入模板.csv';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+      }catch(e){}
+    }
+    /* 规则与案例：自然语言 → 模态词判定 → 冲突检查 → 分层入库（纯演示，不执行自然语言、不写真实数据） */
+    function verifyRule(text){
+      var t = String(text || '').trim();
+      if(!t) return '请先输入自然语言规则。';
+      var hard = /必须|禁止|不得|不少于|至少|不能/.test(t);
+      var soft = /建议|优先|尽量|推荐/.test(t);
+      if(!hard && !soft) return '无法形成有效配单规则：缺少模态词（必须 / 禁止 / 建议 等），未入库。';
+      var conflict = null;
+      if(/24/.test(t) && /端口|口/.test(t) && /必须|不少于|至少/.test(t)) conflict = 'R-0001（端口数必须不少于 24 口）';
+      else if(/2\.5G/i.test(t) && /禁止|不得/.test(t)) conflict = 'R-0003（禁止越级使用 2.5G 端口）';
+      else if(/PoE/i.test(t) && /建议|优先/.test(t)) conflict = 'R-0002（建议优先选择带 PoE 的型号）';
+      if(conflict) return '解析成功，但与现有规则铁律 ' + conflict + ' 冲突 → 未入库，请修改表述或转人工复核。';
+      var tier = hard ? '规则铁律' : '案例经验';
+      var dsl = hard ? 'constraint (must)' : 'preference (suggest)';
+      return '解析成功 → DSL ' + dsl + '；模态词一致，与现有规则无冲突 → 直接入库为' + tier + '（演示，不写真实数据）。真实入库仍须回译相似度 ≥ 0.9、DSL 版本化留痕；案例经验允许适当误差但永不覆盖铁律。';
+    }
+    document.querySelectorAll('.lib-tools').forEach(function(bar){
+      bar.addEventListener('click', function(e){
+        var btn = e.target.closest('button[data-lib-action]');
+        if(!btn) return;
+        var lib = bar.getAttribute('data-lib');
+        var act = btn.getAttribute('data-lib-action');
+        var hint = bar.querySelector('[data-lib-hint]');
+        if(act === 'template'){ downloadTemplate(); setHint(hint, lib, act); return; }
+        if(act === 'parse'){
+          var input = bar.querySelector('[data-rule-input]');
+          if(hint) hint.textContent = '【演示·解析并验证】' + verifyRule(input ? input.value : '');
+          return;
+        }
+        setHint(hint, lib, act);
+      });
+    });
+    /* 规则与案例：规则铁律 / 案例经验 分层切换（默认案例经验） */
+    var tierBtns = Array.prototype.slice.call(document.querySelectorAll('.rc-tier-btn'));
+    var rcViews = Array.prototype.slice.call(document.querySelectorAll('.rc-view'));
+    tierBtns.forEach(function(b){
+      b.addEventListener('click', function(){
+        var tier = b.getAttribute('data-rc-tier');
+        tierBtns.forEach(function(x){
+          var on = x === b;
+          x.classList.toggle('active', on);
+          x.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        rcViews.forEach(function(v){ v.hidden = v.getAttribute('data-rc-view') !== tier; });
+        var hint = document.querySelector('[data-lib="规则与案例"] [data-lib-hint]');
+        if(hint) hint.textContent = tier === 'iron'
+          ? '【规则铁律】硬约束来自规则库与参数库；禁止直接执行自然语言。'
+          : '【案例经验】默认视图；允许适当误差，仅作次级决胜 / 审计，永不覆盖铁律。';
+      });
+    });
+  })();
+
+  /* ---------- 权重改值留痕（视觉提示，非业务计算） ---------- */
+  document.querySelectorAll('.weight-input').forEach(function(inp){
+    inp.addEventListener('input', function(){
+      var flag = inp.parentElement.parentElement.querySelector('[data-flag]');
+      if(flag) flag.classList.toggle('show', inp.value !== inp.getAttribute('data-w'));
+    });
+  });
+
+  /* ---------- 价格来源选择（演示）：点击表头/单元格切换原表价格列，选择本地保存 ---------- */
+  (function(){
+    // 原报价单真实存在的价格列 + 工程商参考价别名（成本价口径，D-M5-010）
+    var SOURCES = [
+      { id:'user',   label:'用户参考价',       sub:'报价单原始列',           head:'单价' },
+      { id:'core',   label:'核心分销渠道参考价', sub:'报价单原始列',           head:'单价' },
+      { id:'normal', label:'普通渠道参考价',   sub:'报价单原始列',           head:'单价' },
+      { id:'engineer',label:'工程商参考价',    sub:'成本价口径（= 普通渠道参考价）', head:'成本价' }
+    ];
+    var DEFAULTS = { unit:'user', cost:'engineer' };
+    var LS_KEY = 'ictwb-price-source-v1';
+    var current = { unit:DEFAULTS.unit, cost:DEFAULTS.cost };
+    try {
+      var saved = JSON.parse(localStorage.getItem(LS_KEY) || 'null');
+      if(saved && saved.unit && saved.cost && SOURCES.some(function(s){return s.id===saved.unit;}) && SOURCES.some(function(s){return s.id===saved.cost;})) current = saved;
+    } catch(e){}
+
+    var menu = document.createElement('div');
+    menu.className = 'price-menu';
+    menu.setAttribute('role','menu');
+    document.body.appendChild(menu);
+    var activeSlot = null;
+
+    function byId(id){ for(var i=0;i<SOURCES.length;i++) if(SOURCES[i].id===id) return SOURCES[i]; return SOURCES[0]; }
+    function headText(id, slot){
+      var s = byId(id);
+      return (slot==='cost' ? '成本价' : s.head) + '（' + s.label + '）';
+    }
+    function apply(){
+      ['unit','cost'].forEach(function(slot){
+        var label = document.querySelector('[data-price-slot="'+slot+'"] .pp-label');
+        if(label) label.textContent = headText(current[slot], slot);
+        document.querySelectorAll('[data-price-cell="'+slot+'"]').forEach(function(cell){
+          cell.classList.add('is-picked');
+          cell.setAttribute('title','来源：' + byId(current[slot]).label + '（演示）');
+        });
+      });
+    }
+    function closeMenu(){
+      menu.classList.remove('open');
+      document.querySelectorAll('.price-pick[aria-expanded="true"]').forEach(function(b){ b.setAttribute('aria-expanded','false'); });
+      activeSlot = null;
+    }
+    function openMenu(slot, anchor){
+      activeSlot = slot;
+      menu.innerHTML = '';
+      SOURCES.forEach(function(s){
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.setAttribute('role','menuitemradio');
+        b.setAttribute('aria-checked', current[slot]===s.id ? 'true' : 'false');
+        b.innerHTML = '<span>' + s.label + '</span><span class="pm-sub">' + s.sub + '</span>';
+        b.addEventListener('click', function(){
+          current[slot] = s.id;
+          try{ localStorage.setItem(LS_KEY, JSON.stringify(current)); }catch(e){}
+          apply();
+          var hint = document.querySelector('[data-page="library"] [data-lib-hint]');
+          if(hint) hint.textContent = '【演示】' + (slot==='cost'?'成本价':'单价') + '显示列已切换为「' + s.label + '」，选择已保存到本机（不写入真实数据）。';
+          closeMenu();
+        });
+        menu.appendChild(b);
+      });
+      document.querySelectorAll('.price-pick').forEach(function(x){ x.setAttribute('aria-expanded','false'); });
+      if(anchor) anchor.setAttribute('aria-expanded','true');
+      var r = anchor.getBoundingClientRect();
+      menu.style.top = (r.bottom + 4) + 'px';
+      menu.style.left = Math.min(r.left, window.innerWidth - 190) + 'px';
+      menu.classList.add('open');
+    }
+    document.querySelectorAll('[data-price-pick]').forEach(function(btn){
+      btn.addEventListener('click', function(e){
+        e.stopPropagation();
+        var slot = btn.getAttribute('data-price-pick');
+        if(activeSlot===slot && menu.classList.contains('open')) closeMenu();
+        else openMenu(slot, btn);
+      });
+    });
+    document.querySelectorAll('[data-price-cell]').forEach(function(cell){
+      cell.addEventListener('click', function(e){
+        e.stopPropagation();
+        var slot = cell.getAttribute('data-price-cell');
+        var anchor = document.querySelector('[data-price-pick="'+slot+'"]');
+        openMenu(slot, anchor);
+      });
+    });
+    document.addEventListener('click', function(){ if(menu.classList.contains('open')) closeMenu(); });
+    document.addEventListener('keydown', function(e){ if(e.key==='Escape' && menu.classList.contains('open')) closeMenu(); });
+    window.addEventListener('resize', function(){ if(menu.classList.contains('open')) closeMenu(); });
+    apply();
+  })();
+
+  /* ---------- 型号列筛选（演示）：可搜索、多选，客户端行显隐，不写真实数据 ---------- */
+  (function(){
+    var table = document.querySelector('table[data-page-node-id="OpU2EfkHmGEm5P5lut7Lah"]');
+    if(!table) return;
+    var tbody = table.querySelector('tbody');
+    var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr.spec-row'));
+    var bar = document.querySelector('[data-ft-bar]');
+    var status = document.querySelector('[data-ft-status]');
+    var clearBtn = document.querySelector('[data-ft-clear]');
+    var btn = document.querySelector('[data-ft-btn], [data-ft-col]');
+    if(!rows.length || !btn) return;
+    var col = parseInt(btn.getAttribute('data-ft-col'), 10);
+    var selected = null; // null = 全选（未筛选）
+    var count = null; // 筛选计数元素（openPanel 内赋值，render 的 change 回调共享）
+
+    var panel = document.createElement('div');
+    panel.className = 'ft-panel';
+    panel.setAttribute('role','dialog');
+    panel.setAttribute('aria-label','型号筛选');
+    document.body.appendChild(panel);
+
+    function modelOf(row){
+      var td = row.children[col];
+      return td ? td.textContent.trim() : '';
+    }
+    function allModels(){
+      var out = [];
+      rows.forEach(function(r){ var m = modelOf(r); if(m && out.indexOf(m)<0) out.push(m); });
+      return out;
+    }
+    function closePanel(){
+      panel.classList.remove('open');
+      btn.setAttribute('aria-expanded','false');
+    }
+    function applyFilter(){
+      var visible = 0;
+      rows.forEach(function(r){
+        var show = !selected || selected.indexOf(modelOf(r)) >= 0;
+        r.classList.toggle('ft-hidden', !show);
+        var detail = r.nextElementSibling;
+        if(detail && detail.classList.contains('spec-detail')) detail.classList.toggle('ft-hidden', !show);
+        if(show) visible++;
+      });
+      if(selected){
+        bar.hidden = false;
+        status.textContent = '已筛选 ' + selected.length + ' / ' + allModels().length + ' 个型号，显示 ' + visible + ' 行';
+        btn.classList.add('is-active');
+      }else{
+        bar.hidden = true;
+        btn.classList.remove('is-active');
+      }
+    }
+    function render(list, query){
+      list.innerHTML = '';
+      var models = allModels();
+      var q = (query || '').trim().toLowerCase();
+      var matched = models.filter(function(m){ return m.toLowerCase().indexOf(q) >= 0; });
+      if(!matched.length){
+        var empty = document.createElement('div');
+        empty.className = 'ft-empty';
+        empty.textContent = '无匹配型号';
+        list.appendChild(empty);
+        return;
+      }
+      matched.forEach(function(m){
+        var label = document.createElement('label');
+        label.className = 'ft-item';
+        var cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = m;
+        cb.checked = !selected || selected.indexOf(m) >= 0;
+        cb.addEventListener('change', function(){
+          var cur = [];
+          list.querySelectorAll('input[type=checkbox]').forEach(function(x){ if(x.checked) cur.push(x.value); });
+          // 合并搜索隐藏的已选项
+          models.forEach(function(mm){ if(mm.toLowerCase().indexOf(q)<0 && selected && selected.indexOf(mm)>=0 && cur.indexOf(mm)<0) cur.push(mm); });
+          selected = (cur.length === models.length) ? null : cur;
+          count.textContent = (selected ? selected.length : models.length) + ' / ' + models.length;
+        });
+        var name = document.createElement('span');
+        name.textContent = m;
+        label.appendChild(cb);
+        label.appendChild(name);
+        list.appendChild(label);
+      });
+    }
+    function openPanel(){
+      var models = allModels();
+      panel.innerHTML = '';
+      var head = document.createElement('div');
+      head.className = 'ft-head';
+      var title = document.createElement('span');
+      title.textContent = '按型号筛选';
+      count = document.createElement('span');
+      count.className = 'ft-count';
+      count.textContent = (selected ? selected.length : models.length) + ' / ' + models.length;
+      head.appendChild(title); head.appendChild(count);
+      var search = document.createElement('input');
+      search.type = 'text';
+      search.className = 'ft-search';
+      search.placeholder = '搜索型号…';
+      search.setAttribute('aria-label','搜索型号');
+      var list = document.createElement('div');
+      list.className = 'ft-list';
+      var actions = document.createElement('div');
+      actions.className = 'ft-actions';
+      var all = document.createElement('button'); all.type='button'; all.textContent='全选';
+      var none = document.createElement('button'); none.type='button'; none.textContent='清空';
+      var apply = document.createElement('button'); apply.type='button'; apply.className='ft-apply'; apply.textContent='应用';
+      search.addEventListener('input', function(){ render(list, search.value); count.textContent = (selected ? selected.length : models.length) + ' / ' + models.length; });
+      all.addEventListener('click', function(){ selected = null; render(list, search.value); count.textContent = models.length + ' / ' + models.length; });
+      none.addEventListener('click', function(){ selected = []; render(list, search.value); count.textContent = '0 / ' + models.length; });
+      apply.addEventListener('click', function(){ applyFilter(); closePanel(); });
+      actions.appendChild(all); actions.appendChild(none); actions.appendChild(apply);
+      panel.appendChild(head); panel.appendChild(search); panel.appendChild(list); panel.appendChild(actions);
+      render(list, '');
+      var r = btn.getBoundingClientRect();
+      panel.style.top = (r.bottom + 4) + 'px';
+      panel.style.left = Math.min(r.left, window.innerWidth - 240) + 'px';
+      panel.classList.add('open');
+      btn.setAttribute('aria-expanded','true');
+      setTimeout(function(){ search.focus(); }, 0);
+    }
+    btn.addEventListener('click', function(e){ e.stopPropagation(); if(panel.classList.contains('open')) closePanel(); else openPanel(); });
+    if(clearBtn) clearBtn.addEventListener('click', function(){ selected = null; applyFilter(); });
+    document.addEventListener('click', function(e){ if(panel.classList.contains('open') && !panel.contains(e.target) && e.target !== btn) closePanel(); });
+    document.addEventListener('keydown', function(e){ if(e.key==='Escape' && panel.classList.contains('open')) closePanel(); });
+    window.addEventListener('resize', function(){ if(panel.classList.contains('open')) closePanel(); });
+  })();
+
+  /* ---------- D-M5-048：双击型号规格与报价主表行 → 打开该型号全部参数详情弹窗（静态演示，ADR-032） ----------
+     参数明细从该行 spec-detail 子行文本同源解析（不新增真实型号 / 参数值 / 价格）；
+     来源 / 校验按该行「人工补录标记」列推导为展示文案（不写业务数据、不改证据等级判定）。
+     与 L1 下载 / 导入弹窗（#mm-modal）互不冲突：各自独立显隐、独立 Esc / 遮罩关闭。 */
+  (function(){
+    var table = document.querySelector('table[data-page-node-id="OpU2EfkHmGEm5P5lut7Lah"]');
+    var modal = document.getElementById('spec-modal');
+    if(!table || !modal) return;
+    var titleEl = document.getElementById('spec-modal-title');
+    var metaEl = document.getElementById('spec-modal-meta');
+    var paramsEl = document.getElementById('spec-modal-params');
+    var closeX = document.getElementById('spec-modal-close');
+    var closeBtn = document.getElementById('spec-modal-close-btn');
+    /* D-M5-049：单型号官网补参入口与面板（纯演示） */
+    var repairBtn = document.getElementById('spec-modal-repair');
+    var repairPanel = document.getElementById('spec-repair-panel');
+    var repairBadge = document.getElementById('spec-repair-badge');
+    var repairNote = document.getElementById('spec-repair-note');
+    var repairMissing = document.getElementById('spec-repair-missing');
+    var repairStart = document.getElementById('spec-repair-start');
+    var repairFeedback = document.getElementById('spec-repair-feedback');
+    var rows = Array.prototype.slice.call(table.querySelectorAll('tr.spec-row'));
+    var lastTrigger = null;
+    var openedAt = 0; // 打开保护窗口：吞掉双击补发的第二次 click，避免刚打开即被遮罩关闭
+
+    function cellText(row, idx){ var td = row.children[idx]; return td ? td.textContent.trim() : ''; }
+
+    // 从子行参数集合文本解析为「参数 / 值」对：以 ' / ' 分隔，'名 值' 以首个空格切分。
+    function parseParams(row){
+      var detail = row.nextElementSibling;
+      if(!detail || !detail.classList.contains('spec-detail')) return [];
+      var vEl = detail.querySelector('.spec-detail-value');
+      var raw = vEl ? vEl.textContent.trim() : '';
+      return raw.split(/\s*\/\s*/).filter(function(s){ return s.trim(); }).map(function(s){
+        var t = s.trim();
+        var m = t.match(/^(.+?)\s+(.+)$/);
+        return m ? {key:m[1].trim(), value:m[2].trim()} : {key:t, value:'—'};
+      });
+    }
+
+    // 来源 / 校验：取该行「人工补录标记」列（第 6 列）推导展示文案，不判证据等级、不写 E0/E1-s。
+    function sourceOf(row){
+      var mark = cellText(row, 6);
+      if(mark.indexOf('是') === 0) return '参数规格 5.2 · ' + mark;
+      return '参数规格 5.2 · 完整性校验通过';
+    }
+
+    /* D-M5-049：按当前型号刷新补参面板——状态取自该行校验/补录标记，待补项取自同源参数解析（值为 — 的项）。
+       仅展示与演示反馈：不接官网、不写业务数据、不判证据等级、不改主表状态。 */
+    function resetRepair(){
+      if(repairPanel) repairPanel.hidden = true;
+      if(repairBtn) repairBtn.setAttribute('aria-expanded', 'false');
+      if(repairFeedback) repairFeedback.textContent = '';
+      if(repairStart) repairStart.removeAttribute('data-model');
+    }
+    function refreshRepair(row, model){
+      resetRepair();
+      if(!repairPanel) return;
+      var status = cellText(row, 5);
+      var mark = cellText(row, 6);
+      var missing = parseParams(row).filter(function(p){ return !p.value || p.value === '—'; }).map(function(p){ return p.key; });
+      var needy = status.indexOf('待校验') >= 0 || mark.indexOf('官网缺失') >= 0 || missing.length > 0;
+      if(repairBadge){
+        repairBadge.textContent = missing.length ? ('待补 ' + missing.length + ' 项') : (needy ? '待校验' : '参数完整');
+        repairBadge.className = 'spec-repair-badge' + (needy ? ' is-needed' : '');
+      }
+      if(repairNote) repairNote.textContent = needy
+        ? '该型号存在官网未提供的参数项，可单独发起补参：从对应官网规格页抓取后留痕、交人工核对；不写入真实数据、不参与配单判定。'
+        : '该型号参数已通过完整性校验；如官网规格更新，仍可单独发起一次核对补参（演示，不写入真实数据）。';
+      if(repairMissing){
+        repairMissing.innerHTML = '';
+        var label = document.createElement('b');
+        label.textContent = '待补参数（' + missing.length + ' 项）：';
+        repairMissing.appendChild(label);
+        var chips = document.createElement('div');
+        chips.className = 'spec-repair-chips';
+        if(missing.length){
+          missing.forEach(function(k){
+            var chip = document.createElement('span');
+            chip.className = 'spec-repair-chip'; chip.textContent = k; chips.appendChild(chip);
+          });
+        }else{
+          var none = document.createElement('span');
+          none.className = 'spec-repair-chip'; none.textContent = '当前参数项均有值'; chips.appendChild(none);
+        }
+        repairMissing.appendChild(chips);
+      }
+      if(repairStart) repairStart.setAttribute('data-model', model);
+    }
+
+    function openModal(row){
+      lastTrigger = row;
+      var model = cellText(row, 0);
+      var name = cellText(row, 1);
+      if(titleEl) titleEl.textContent = model + ' · 型号参数详情';
+      if(metaEl){
+        metaEl.innerHTML = '';
+        var meta = [
+          ['型号主键', model],
+          ['名称 / 规格描述', name],
+          ['校验状态', cellText(row, 5)],
+          ['人工补录标记', cellText(row, 6)]
+        ];
+        meta.forEach(function(pair){
+          var d = document.createElement('div');
+          var b = document.createElement('b'); b.textContent = pair[0];
+          var s = document.createElement('span'); s.textContent = pair[1] || '—';
+          d.appendChild(b); d.appendChild(s); metaEl.appendChild(d);
+        });
+      }
+      if(paramsEl){
+        paramsEl.innerHTML = '';
+        var src = sourceOf(row);
+        parseParams(row).forEach(function(p){
+          var tr = document.createElement('tr');
+          [p.key, p.value, src].forEach(function(v, i){
+            var td = document.createElement('td');
+            td.className = i === 0 ? 'k' : (i === 1 ? 'v' : 's');
+            td.textContent = v;
+            tr.appendChild(td);
+          });
+          paramsEl.appendChild(tr);
+        });
+      }
+      refreshRepair(row, model);
+      modal.hidden = false;
+      openedAt = Date.now();
+      if(closeBtn) setTimeout(function(){ closeBtn.focus(); }, 0);
+    }
+    function closeModal(){
+      if(modal.hidden) return;
+      modal.hidden = true;
+      resetRepair();
+      if(lastTrigger && typeof lastTrigger.focus === 'function') lastTrigger.focus();
+      lastTrigger = null;
+    }
+    rows.forEach(function(row){
+      row.setAttribute('tabindex', '0');
+      row.setAttribute('data-detail', '');
+      row.setAttribute('aria-label', cellText(row, 0) + '，双击查看该型号全部参数');
+      row.addEventListener('keydown', function(e){ if(e.key === 'Enter'){ e.preventDefault(); openModal(row); } });
+    });
+    // 捕获阶段委托到 tbody：行内有价格下拉按钮等交互元素，冒泡可能被其截断；
+    // 捕获阶段确保双击落在行内任意子元素（含价格按钮）都能打开弹窗，不影响这些按钮的单击功能。
+    var tbody = table.querySelector('tbody');
+    if(tbody) tbody.addEventListener('dblclick', function(e){
+      var row = e.target.closest ? e.target.closest('tr.spec-row') : null;
+      if(row && rows.indexOf(row) >= 0) openModal(row);
+    }, true);
+    if(closeX) closeX.addEventListener('click', closeModal);
+    if(closeBtn) closeBtn.addEventListener('click', closeModal);
+    /* D-M5-049：展开/收起单型号补参面板；补参动作只给演示反馈，不改数据 */
+    if(repairBtn) repairBtn.addEventListener('click', function(){
+      if(!repairPanel) return;
+      var opening = repairPanel.hidden;
+      repairPanel.hidden = !opening;
+      repairBtn.setAttribute('aria-expanded', String(opening));
+      if(opening){
+        if(repairFeedback) repairFeedback.textContent = '';
+        if(repairStart) setTimeout(function(){ repairStart.focus(); }, 0);
+      }
+    });
+    if(repairStart) repairStart.addEventListener('click', function(){
+      if(!repairFeedback) return;
+      var model = repairStart.getAttribute('data-model') || '当前型号';
+      var badge = repairBadge ? repairBadge.textContent : '';
+      repairFeedback.textContent = '【演示·官网补参】已为 ' + model + ' 生成单独补参任务（' + badge + '）；真实版本由 core 数据底座抓取并留痕，不写入真实数据、不参与配单判定。';
+    });
+    if(modal) modal.addEventListener('click', function(e){
+      // 双击补发的 click 会在打开后极短时间内到达，保护窗口内不响应遮罩关闭。
+      if(e.target === modal && Date.now() - openedAt > 350) closeModal();
+    });
+    document.addEventListener('keydown', function(e){ if(e.key === 'Escape' && !modal.hidden) closeModal(); });
+  })();
+
+  /* ---------- D-M5-050：产品库型号星标 = 热卖标记（静态演示，ADR-032） ----------
+     仅切 UI 状态与提示；不写业务数据、不调用 core（ADR-032）。
+     ADR-047 已在 core 落地「同分星标优先」：星标不进 4.5 Score、不改权重 / 阈值，仅 Score 完全相等时决胜；
+     golden 集就绪前该规则未获真实验证，不得宣称 M2 DoD 1 通过。 */
+  (function(){
+    var table = document.querySelector('table[data-page-node-id="OpU2EfkHmGEm5P5lut7Lah"]');
+    if(!table) return;
+    var hint = document.querySelector('[data-lib-hint]');
+    var btns = Array.prototype.slice.call(table.querySelectorAll('.spec-star-btn'));
+    var starred = Object.create(null); // 仅内存状态，刷新即失效；不写 localStorage / 不入库
+    btns.forEach(function(btn){
+      btn.addEventListener('click', function(e){
+        if(e.stopPropagation) e.stopPropagation();
+        var model = btn.getAttribute('data-star-model') || '该型号';
+        var on = !btn.classList.contains('is-starred');
+        btn.classList.toggle('is-starred', on);
+        btn.textContent = on ? '★' : '☆';
+        btn.setAttribute('aria-pressed', String(on));
+        btn.setAttribute('aria-label', (on ? '取消热卖标记：' : '加入热卖标记：') + model);
+        if(on) starred[model] = true; else delete starred[model];
+        if(hint) hint.textContent = '【演示·热卖标记】' + model + (on ? ' 已加星' : ' 已取消星标')
+          + '；星标不进 Score，仅在 Score 完全相等时决胜（ADR-047）；原型不接 core，golden 集就绪前不得宣称门禁通过。';
+      });
+    });
+  })();
+})();
+</script>
+
+
+</body></html>
