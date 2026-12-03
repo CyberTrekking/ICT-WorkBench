@@ -87,8 +87,24 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
     return checks
 
 
+# 当前要求出具 ALLOW 的审查轮次。每完成一轮复审，由主理人显式 +1；
+# 不留「自动取记录里最大轮次」的口子，否则旧 ALLOW 会一直顶新轮次。
+REQUIRED_REVIEW_ROUND = 7
+
+# 留痕只认这一行机器格式，写在审查记录里，由审查方自己写：
+#   REVIEW-TRACE round=7 verdict=ALLOW
+#   REVIEW-TRACE round=7 verdict=ESCALATE
+# 为什么不再匹配散文（V7-8 / 2026-12-03 修）：
+#   旧实现是「行含 ALLOW + 含轮 + 匹配 6 轮 + 不含 ESCALATE」。第 7 轮记录里
+#   「第 6 轮未出 ALLOW」这句否认同时满足四个条件，被读成「已出具 ALLOW」，
+#   m0 因此报了假 READY，而真实结论是 ESCALATE。散文里凡是提到规则、引用判据、
+#   自我否定、引用别人结论的地方，都能把否定句喂成正向证据——不是补几个否定词就
+#   能穷举的。机器行没有自然语言，就不可能被自然语言骗。
+_TRACE_RE = re.compile(r"^\s*REVIEW-TRACE\s+round=(\d+)\s+verdict=(ALLOW|ESCALATE)\s*$")
+
+
 def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, str]:
-    """1.8 审查留痕：第 6 轮未出具 ALLOW 即 FAIL。"""
+    """1.8 审查留痕：必须有 REQUIRED_REVIEW_ROUND 轮次的 REVIEW-TRACE 机读行且 verdict=ALLOW。"""
     review = review or (root / ".local" / "009-review.md")
     if not review.is_file():
         return _check("release_trace", FAIL, f"缺审查记录 {review}")
@@ -96,10 +112,27 @@ def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, st
         text = review.read_text(encoding="utf-8", errors="ignore")
     except OSError as exc:
         return _check("release_trace", FAIL, f"审查记录不可读：{exc}")
+
+    found: Dict[int, str] = {}
     for line in text.splitlines():
-        if "ALLOW" in line and "轮" in line and "ESCALATE" not in line and re.search(r"(第\s*)?6\s*轮", line):
-            return _check("release_trace", PASS, "第 6 轮审查已出具 ALLOW")
-    return _check("release_trace", FAIL, "第 6 轮审查未出具 ALLOW（1.8：无留痕不得放行）")
+        m = _TRACE_RE.match(line)
+        if m:
+            found[int(m.group(1))] = m.group(2)      # 同轮次重复写以最后一行为准
+
+    if REQUIRED_REVIEW_ROUND not in found:
+        if not found:
+            return _check("release_trace", FAIL,
+                          f"无 REVIEW-TRACE 机读行（第 {REQUIRED_REVIEW_ROUND} 轮未出具 ALLOW；"
+                          f"1.8：无留痕不得放行）")
+        rounds = "、".join(f"第 {r} 轮={v}" for r, v in sorted(found.items()))
+        return _check("release_trace", FAIL,
+                      f"留痕轮次不符：当前要求第 {REQUIRED_REVIEW_ROUND} 轮，记录内为 {rounds}")
+
+    verdict = found[REQUIRED_REVIEW_ROUND]
+    if verdict != "ALLOW":
+        return _check("release_trace", FAIL,
+                      f"第 {REQUIRED_REVIEW_ROUND} 轮结论为 {verdict}（1.8：非 ALLOW 不得放行）")
+    return _check("release_trace", PASS, f"第 {REQUIRED_REVIEW_ROUND} 轮审查已出具 ALLOW（REVIEW-TRACE 机读行）")
 
 
 def _yaml_to_obj(path: Path) -> Any:
@@ -649,7 +682,7 @@ def _self_test() -> int:
         cases.append(("四项全 0 但缺审查留痕 → BLOCKED", p_ok["verdict"] == EXPECT_BLOCKED))
 
         allow = holder / "review.md"
-        allow.write_text("第 6 轮：ALLOW  可落档\n", encoding="utf-8")
+        allow.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ALLOW\n", encoding="utf-8")
         p_ready = evaluate_m2_property(holder, runner=ok, review=allow)
         cases.append(("四项全 0 + 审查 ALLOW → READY", p_ready["verdict"] == EXPECT_READY))
 
@@ -661,11 +694,41 @@ def _self_test() -> int:
         cases.append(("运行器缺失 → BLOCKED", p_missing["verdict"] == EXPECT_BLOCKED))
 
         escalate = holder / "esc.md"
-        escalate.write_text("第 6 轮：ESCALATE（不许落档）\n", encoding="utf-8")
+        escalate.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ESCALATE\n",
+                            encoding="utf-8")
         cases.append(
-            ("第 6 轮 ESCALATE → release_trace FAIL",
+            (f"第 {REQUIRED_REVIEW_ROUND} 轮 verdict=ESCALATE → release_trace FAIL",
              _check_release_trace(holder, escalate)["status"] == FAIL)
         )
+
+        # ---- V7-8 回归：否定句 / 散文 / 旧轮次 都不得被当成已出具 ALLOW
+        neg = holder / "neg.md"
+        neg.write_text("| 2 | 门禁 | 唯一 FAIL = release_trace（第 6 轮未出 ALLOW，1.8 无留痕不得放行） |\n",
+                       encoding="utf-8")
+        cases.append(("否定句「第 6 轮未出 ALLOW」→ FAIL（V7-8 回归）",
+                      _check_release_trace(holder, neg)["status"] == FAIL))
+
+        prose = holder / "prose.md"
+        prose.write_text(f"第 {REQUIRED_REVIEW_ROUND} 轮复审结论：ALLOW\n", encoding="utf-8")
+        cases.append(("散文「第 7 轮结论：ALLOW」→ FAIL（只认机读行）",
+                      _check_release_trace(holder, prose)["status"] == FAIL))
+
+        stale = holder / "stale.md"
+        stale.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND - 1} verdict=ALLOW\n",
+                         encoding="utf-8")
+        cases.append((f"旧轮次（第 {REQUIRED_REVIEW_ROUND - 1} 轮）ALLOW 不顶第 {REQUIRED_REVIEW_ROUND} 轮 → FAIL",
+                      _check_release_trace(holder, stale)["status"] == FAIL))
+
+        empty = holder / "empty.md"
+        empty.write_text("", encoding="utf-8")
+        cases.append(("空记录 → FAIL", _check_release_trace(holder, empty)["status"] == FAIL))
+
+        both = holder / "both.md"
+        both.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ESCALATE\n"
+                        f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ALLOW\n",
+                        encoding="utf-8")
+        cases.append(("同轮次重复写以最后一行为准（ESCALATE→ALLOW）→ PASS",
+                      _check_release_trace(holder, both)["status"] == PASS))
 
     cases.append(("--expect ACTIVE 遇 BLOCKED → exit 1", _exit_code(p_todo, "ACTIVE", True) == 1))
     cases.append(("--expect SUSPENDED 遇 BLOCKED → exit 0", _exit_code(p_todo, "SUSPENDED", True) == 0))
@@ -702,10 +765,17 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--strict", dest="strict", action="store_true", default=True)
     parser.add_argument("--no-strict", dest="strict", action="store_false")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--release-trace", type=Path, metavar="PATH",
+                        help="只判这一份审查记录的留痕（1.8 / V7-8 判据用）")
     args = parser.parse_args(argv)
 
     if args.self_test:
         return _self_test()
+    if args.release_trace is not None:
+        # 单点判留痕：给审查方一条可直接引用的判据命令（V7-8 判据原文就是这条）
+        one = _verdict("release_trace", [_check_release_trace(Path.cwd(), args.release_trace)])
+        print(render_text(one))
+        return 0 if one["verdict"] in (EXPECT_READY,) else 1
     if not args.gate:
         parser.print_usage(sys.stderr)
         return 2
