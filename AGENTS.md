@@ -3012,3 +3012,107 @@ python3 scripts/check_gate_override.py --gate m2_property → PASS=4 FAIL=1
 - **`optical_module_for` 方向未验**：机型级不可建，需先裁口径（`pending_review`）。
 - **工业电源必配性、`optical_module_for` 口径变更、`D-229/230/231/233`** 四项仍待审。
 - **生产实现仍空**：判定在 `scripts/` 夹具层，`core/consistency` 是占位（R-01/R-02）。
+
+---
+
+## 附录 L.27 · 第 15 轮（2026-12-03，`2-3-4`）：E1 边补出处、工业电源必配性、光模块端口匹配
+
+本轮三件事的共同点：**都是把上一轮「说清楚但没做到」的部分真的做到**，而三件里有两件推翻了我自己上一轮的判断。
+
+### L.27.1 动作 2：64 条 E1 边的出处从散文补成可复现 URL（64 → 0）
+
+新增 `scripts/backfill_edge_evidence.py`：对每条 E1 边，按关系回填「依据参数 + 参数 API URL」，写入 `evidence.jsonl`（按 `(model, param)` 去重）+ 回写边表 `evidence_ref` 为「原散文｜URL」。原则是**只回填当场验到 HTTP 200 的**，不写「看起来像 URL」的东西。
+
+参数 API：
+```
+https://BRAND.com/anno/api/spec/specTable?productModel=<带 MODEL- 前缀>&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+```
+
+**踩的坑（三个，前两个花了整轮）**：
+
+1. **必须带 `MODEL-` 前缀**。不带前缀不是「同一页面的简写」，是**另一个残缺页面**：`MODEL-0124` 返回 0 项，`MODEL-0412` 返回 34 项含 `适配产品=MODEL-0537`。少了 `software` 参数同样返回 0 项。
+2. **同一 `title` 在参数树里出现多次，首值可能是「不支持」**。所以不能 `items[title]` 取一个值，要保留全部取值再挑能支撑该边的那条。
+3. **`side` 必须照着契约 `direction` 填**。第一版把 `fits_chassis` 写成 `("child", "适配产品")`，而 `fits_chassis` 是 **`parent_is_part`**——parent 才是板卡、child 是机箱。于是拿**机箱页**的「适配产品 = 不支持」去比板卡，45 条全报「未提及本整机」。症状很好认：缓存里只有 9 个机箱（不是 33 块板卡）。改 `("parent", ...)` 后一次通过 62/64。
+
+剩 2 条 `MODEL-0555` / `MODEL-0554` 的参数库 `data` 是**空字符串**（页面根本不存在），改走安装手册兜底：手册表1-11 / 表1-12「适用机型」逐字列 `MODEL-0617 MODEL-0090`，写进 `MANUAL_REFS`，`verification_rule` 标注 `manual-fallback`。
+
+顺带补了检查器自己的漏：`EDGE_BASIS_PARAM` 缺 `power_for` 映射，导致那 3 条边**永远**报不可解析——检查器自己制造的红。补映射后 5 → 0。
+
+**结果**：`detect_unresolved_evidence` 64 → **0**。这是第 10 轮复审的 V10-2 判据（「未解析计数必须 = 0」），本轮闭合。
+
+### L.27.2 动作 3：工业电源必配性——我上一轮的「故意不建」被官网原文推翻
+
+第 14 轮的判断是：「支持三冗余电源 ≠ 出厂不含电源，两种读法影响相反，宁可不建」。**这个谨慎是多余的**：4 台 `MODEL-0548*` 的参数页「电源与功耗 / 电源输入」**逐字**写：
+
+> 无配套电源，需自行购买符合下列电压电流要求的适配器/电源模块：● 额定输出电压：10V~57V DC ● 额定输出电流：1.3A
+
+PoE 版给 46~57V DC / 2.2A（4 口）、4.4A（8 口）。必配性不是推断，是 E1 原文。
+
+但**三层证据强度必须分开**，不许合成一句「官网证实 MODEL-0244 必配 MODEL-0243」：
+
+| 层 | 内容 | 出处 | 等级 | 权力 |
+|---|---|---|---|---|
+| 必配性 | 整机不含电源，必须外接 | 官网参数页逐字 | E1 | block |
+| 规格区间 | 10~57V/1.3A、46~57V/2.2A·4.4A | 同上 | E1 | 判电源够不够 |
+| 型号指名 | 哪个 PA 配哪台 | **报价单描述**「推荐适配…适用于…」 | E1s | 只 flag |
+
+落地：
+- `.local/psu-builtin.csv` 4 行（`builtin_psu=false` + 输入规格 + 官网原文 + URL）
+- 边表 +6 条 `requires`（`part_kind=psu`，`req_group=ext-psu`，`qty_min=1`、`qty_max=3`，等级 **E1s**）
+- 新码 `EXTERNAL_PSU_REQUIRED`（**block**，第 39 码）：方案含 `builtin_psu=false` 的整机却未带**该机型自己的候选电源** → 拦。判「自己的候选」而不是「方案里有个电源」，否则给 A 机型配 B 的电源也能过。
+- `audit_psu_builtin` 做台账↔边表闭环（台账说 false 但边表无候选 → 报），进 `--catalog` 即跑，当前 0 违反。
+
+数值上三档电源与规格是吻合的（120W↔54V×2.2A≈119W，240W↔54V×4.4A≈238W），但**吻合是推断，不是出处**——所以这只能写在 note 里，不能拿来把 E1s 升 E1。
+
+### L.27.3 动作 4：光模块端口类型匹配——只判「太快」，不判「太慢」
+
+先把「端口速率」这件事摸清：官网有 `千兆SFP光口 / 万兆SFP+光口 / 25G SFP光口 …`。但 `MODEL-0120` 型号名 24 个 SFP，参数页写「千兆SFP光口 = 不支持」，而「总光口数 = 26」把 24 个光电复用口算了进去。**所以某档写「不支持」不代表没有该速率的物理口**（第 12 轮「按类型求和不可靠」的同一个根因）。
+
+因此只做**单向上界**：
+- 模块速率 > 方案内**已证**最高档位 → `OPTICAL_RATE_OVER`（block）
+- 方案里没有任何已证机型 → `OPTICAL_RATE_UNKNOWN`（flag），**不判放行**
+- 模块比上界慢（降速、复用口兼容）→ **不判**。判它就是拿一个已被证伪的字段下结论。
+
+数据：`scripts/build_port_profile.py` → `.local/port-profile.csv`（30 台，29 台有上界；2 台复用口缺口正是 MS 系列）。8 台模块化机箱不进表——它们一律写「根据实际业务卡类型和数量确定个数」，速率上界由装配的板卡提供。
+
+真数据鉴别力：`MODEL-0413`（8×千兆 SFP，上界 1G）+ `SFP+MM850`（10G）→ `OPTICAL_RATE_OVER`；换 1G 模块 → PASS。
+
+**V10-3 自我证伪**：逐条 probe 20 个模块的参数页——13 个有页但「适配/适用/兼容/机型/配套」字段一个都没有，7 个连页都没有（`data=""`）。所以「模块↔机型无出处」不再是「未取证否定」，但**手册还没逐份查**，不能写成「全官网无出处」。
+
+### L.27.4 本轮实测
+
+```
+bash scripts/m0_gate.sh → PASS=9 FAIL=1 SKIP=0 REFERENCE=2，verdict=BLOCKED
+  contracts_parse        PASS（16 份契约）
+  error_code_semantics   PASS（41 码：block 30 / flag 11）
+  composition_contract   PASS（自测 70 项；样例 5/5）
+  real_edge_integrity    PASS（边 112；候选整机 33；方向孪生违反 0；
+                               等级裂口 0；出处不可解析 0  ← 由 64 收敛）
+  release_trace          FAIL（第 10 轮 ESCALATE）
+python3 scripts/check_gate_override.py --gate m2_property → PASS=4 FAIL=1（仅 release_trace）
+自测：check_consistency 70/70 · check_property 29/29 · check_gate_override 27/27
+```
+
+边表 106 → **112**（fits_chassis 45 / requires 20 / engine_for 2 / optional 35 / license_for 7 / power_for 3）。`REQUIRED_REVIEW_ROUND` 9 → 10（T12 第 10 轮已落盘，常量按流程推进）。
+
+### L.27.5 T12 第 10 轮结论与闭合情况
+
+第 10 轮 verdict = **ESCALATE**，两个 P2：
+
+| 编号 | 内容 | 本轮状态 |
+|---|---|---|
+| V10-2 | E1 边出处不可解析 61→64，R-13 洞未收敛 | **已闭合**：64 → 0，62 条参数 API + 2 条手册兜底 |
+| V10-5 | MODEL-0244 必配性未取证、未出边 | **已闭合（超出判据）**：不止出 flag，拿到 E1 原文并出了 6 条边 + block 闸门 |
+| V10-1 | E1s 边「方向孪生违反 0」只验结构角色，未验兼容真实性 | **未动**，仍挂 P2 |
+| V10-3 | 模块产品页未 probe | **一半**：参数页已 probe；手册未查 |
+| V10-4 | modular 豁免缺反向断言（漏登机箱会静默豁免） | **未动** |
+
+V10-1 的判断我认同：结构孪生只回答「方向有没有反」，不回答「这块卡真能装进这台机箱」。42 条 E1s 边的兼容真实性仍是单源，方向对不等于适配对。
+
+### L.27.6 仍挂着
+
+- **`release_trace` FAIL**：第 10 轮 ESCALATE。要转 ALLOW，下一轮须先清 V10-1（P2）。
+- **V10-4 反向断言**：边表候选整机若未入 `chassis-summary` 且无 `fits_chassis`/`engine_for` 入边，必须报「未确认为模块化机箱」，不能静默豁免。
+- **模块手册未查**（V10-3 另一半）。
+- **光口速率覆盖率窄**：上界 ≤1G 的机型只有 1 台，`OPTICAL_RATE_OVER` 在多数方案上不亮。补覆盖靠抓全板卡速率档位，不放宽判据。
+- **生产实现仍空**：判定在 `scripts/`，`core/consistency` 是占位（R-01/R-02）。

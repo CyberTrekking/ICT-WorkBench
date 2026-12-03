@@ -336,6 +336,9 @@ EDGE_BASIS_PARAM = {
     "fits_chassis": "适配产品",
     "engine_for": "适配产品",
     "requires": "电源额定功率",
+    # V15：power_for 的依据是注入器页面的「最大PoE供电功率＝60W【适配于 …】」。
+    # 漏映射的后果不是「少查一项」，是这 3 条边永远报不可解析——检查器自己制造的红。
+    "power_for": "最大PoE供电功率",
 }
 
 

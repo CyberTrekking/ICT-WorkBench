@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""从官网参数页抽「已证的光口速率上界」，产出 .local/port-profile.csv。
+
+为什么只抽「上界」不建完整速率剖面：
+  MODEL-0120 型号名有 24 个 SFP，官网却写「千兆SFP光口=不支持」，
+  而「总光口数=26」把 24 个光电复用口算进去了（第 12 轮已证「按类型求和不可靠」）。
+  也就是说：某个速率档位写「不支持」**不代表**这机器没有该速率的物理口。
+  因此这里只回答一个能站住的问题：「这台机器上，官方**逐字写明**了多少个某速率的光口」，
+  取其中最高的一档作上界。低于上界的模块能不能插（降速、复用口兼容）——不判，不猜。
+
+用法：python3 scripts/build_port_profile.py [--out .local/port-profile.csv]
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import re
+from pathlib import Path
+
+RATE_FIELDS = {
+    "百兆SC光口": 0.1, "千兆SC光口": 1, "千兆SFP光口": 1,
+    "2.5G SFP光口": 2.5, "2.5G SC光口": 2.5,
+    "万兆SFP+光口": 10, "25G SFP光口": 25, "40G SFP光口": 40, "100G SFP光口": 100,
+}
+
+
+def _num(v: str) -> int:
+    s = (v or "").strip()
+    if not s or "不支持" in s:
+        return 0
+    m = re.search(r"\d+", s)
+    return int(m.group()) if m else 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--spec-dump", default=".local/spec-dump")
+    ap.add_argument("--out", default=".local/port-profile.csv")
+    a = ap.parse_args()
+    rows = []
+    for f in sorted(Path(a.spec_dump).glob("*.json")):
+        try:
+            items = json.load(open(f))["data"]["specItems"]
+        except Exception:
+            continue
+        vals = {}
+        for it in items:
+            t = str(it.get("title") or "").strip()
+            if t in RATE_FIELDS or t == "总光口数":
+                vals.setdefault(t, str(it.get("val") or ""))
+        total = _num(vals.get("总光口数", ""))
+        per = {t: _num(v) for t, v in vals.items() if t in RATE_FIELDS}
+        proved = [g for t, g in RATE_FIELDS.items() if per.get(t, 0) > 0]
+        if total == 0 and not proved:
+            continue
+        model = f.stem
+        rows.append({
+            "model": model,
+            "fiber_total": total,
+            "sum_by_type": sum(per.values()),
+            "max_rate_g": max(proved) if proved else "",
+            **{f"n_{t}": per.get(t, 0) for t in RATE_FIELDS},
+            "source": "https://BRAND.com/anno/api/spec/specTable?productModel="
+                      f"{model if model.startswith('MODEL-') else 'MODEL-' + model}&software=%E4%B8%8D%E6%B6%89%E5%8F%8A",
+        })
+    with open(a.out, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+    gap = [r["model"] for r in rows if r["fiber_total"] and r["sum_by_type"] < r["fiber_total"]]
+    print(f"port-profile {len(rows)} 台；有速率上界 {sum(1 for r in rows if r['max_rate_g'])} 台；"
+          f"总光口数 > 各类型之和（复用口）{len(gap)} 台")
+    for m in gap[:5]:
+        print("   复用口未计入类型分布：", m)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -303,11 +303,14 @@ direction_twin:
     然后去改方向表——改错地方，还把一条只该 flag 的库外记录升级成 block。
     错归因比漏报更难查，所以宁可不合并。
   current_data:
-    total_edges: 106
+    total_edges: 112
     direction_broken: 0
     whole_out_of_quote: 0
     no_twin_data: [optical_module_for]
-    by_relation: {fits_chassis: 45, requires: 14, engine_for: 2, optional: 35, license_for: 7, power_for: 3}
+    by_relation: {fits_chassis: 45, requires: 20, engine_for: 2, optional: 35, license_for: 7, power_for: 3}
+    # 第 15 轮：requires 14→20 是新增 6 条「工业机型 → 外部电源」（MODEL-0548 × 3 种电源）。
+    # 这 6 条是 E1s（型号指名来自报价单「适用于」清单），只 flag；阻断权在
+    # .local/psu-builtin.csv 的 E1 台账 + EXTERNAL_PSU_REQUIRED。
     note: |
       第 11 轮：库外整机 3 条边（MODEL-0617 MODEL-0089 非 S 版 → 2 块板卡 + 1 只电源）已移入
       .local/edges-out-of-quote.csv 留档，不再参与判定。理由：报价单只有 -S 版，
@@ -329,6 +332,29 @@ direction_twin:
 
 # 四之三、三类关系的抽取口径（V14，2026-12-03 第 14 轮）
 # ---------------------------------------------------------------------------
+port_rate_matching:
+  status: implemented（2026-12-03 第 15 轮）
+  code: [OPTICAL_RATE_OVER, OPTICAL_RATE_UNKNOWN]
+  implemented_by: ["scripts/build_port_profile.py", "check_property.py:check_optical_rate"]
+  data: .local/port-profile.csv（30 台，其中 29 台有已证速率上界）
+  rule: |
+    只判「模块会不会太快」：模块速率 > 方案内**已证**最高光口速率档位 → OPTICAL_RATE_OVER（block）。
+    方案内取 max，因为模块只要插进那块最快的板就是合法的，按最慢的板判会冤枉它。
+    方案里一台已证机型都没有 → OPTICAL_RATE_UNKNOWN（flag），不判放行。
+  why_upper_bound_only: |
+    官网对光电复用口的档位不可靠：`MODEL-0120` 型号名有 24 个 SFP，
+    参数页却写「千兆SFP光口 = 不支持」，而「总光口数 = 26」把 24 个复用口算了进去
+    （第 12 轮已证「按端口类型求和不可靠」）。也就是说**某档写「不支持」不代表没有该速率的物理口**。
+    所以「模块比上界慢能不能插」（降速、复用口兼容）一律不判——判了就是拿一个已被证伪的字段下结论。
+  chassis_note: |
+    8 台模块化机箱的光口数一律写「根据实际业务卡类型和数量确定个数」（结构性事实，非数据缺失），
+    所以机箱不进 port-profile；机箱方案的速率上界由**装配的板卡**提供。唯一例外 MODEL-0537
+    网页写明万兆 SFP+ = 8，已在 chassis_fixed_ports 固化。
+  known_gap: |
+    上界 ≤1G 的机型只有 1 台（MODEL-0413，8×千兆 SFP），所以当前真数据里
+    能触发 OPTICAL_RATE_OVER 的组合很窄；这不影响判据正确性，但意味着这条闸门在多数方案上
+    不会亮——覆盖率要靠后续把更多板卡的速率档位抓全，而不是放宽判据。
+
 edge_sourcing:
   status: enforced
   authority: scripts/build_edge_candidates.py
@@ -380,6 +406,10 @@ open_items:
       模块与机型的对应是**端口类型匹配**（封装 + 速率 + 介质），在装配时算，不落边表。
       已建 `.local/optical-modules.csv`（20 条属性）+ `scripts/build_optical_modules.py`。
       口径变更属推论层，须过 1.8 审查后才可写成现行条款（当前 pending_review）。
+      **第 15 轮补 probe（回应 T12 V10-3）**：逐条查 20 个模块的参数页——
+      13 个有页但「适配/适用/兼容/机型/配套」字段一个都没有；7 个连参数页都没有（`data=""`）。
+      所以「模块↔机型无出处」已从「未取证否定」变为「参数页已 probe、无适配字段」。
+      **仍未做**：手册逐份核查（V10-3 的另一半），故不得写成「全官网无出处」。
   - item: "光模块速率判定必须认中文"
     status: 已修（第 14 轮，且已加断言）
     note: |
@@ -387,10 +417,17 @@ open_items:
       等于万兆口配千兆模块——过配与欠配都看不出来。现同时认「万兆/千兆」+ `SFP+` 封装 +
       型号名 `GE` 段，脚本内断言「SFP+ 封装不得判 1G」。
   - item: "工业电源（MODEL-0242*）与 NIS 整机的必配性未取证"
-    status: 未建边（故意）
+    status: 已取证并出边（2026-12-03 第 15 轮）——原「未建边（故意）」判断被事实推翻
     note: |
-      整机描述写「支持三冗余电源」，但这不等于「出厂不含电源」。两种读法对配单影响相反：
-      当成必配会在标配机型上多报一台电源，当成选配会在裸机上漏配。宁可不建，先查退市公告/手册。
+      第 14 轮的谨慎是「'支持三冗余电源' ≠ 出厂不含电源」。第 15 轮实查官网参数页，
+      4 台 `MODEL-0548*` 的「电源与功耗 / 电源输入」**逐字**写：「无配套电源，需自行购买符合
+      下列电压电流要求的适配器/电源模块」，并给出额定输出区间（10~57V DC/1.3A；
+      PoE 版 46~57V DC/2.2A、4.4A）。所以必配性不是推断，是官网 E1 原文。
+      **型号指名**则只来自报价单描述（整机侧「需配电源 MODEL-0547」、
+      电源侧「推荐适配…适用于 MODEL-0549…」），按 D-010 属线索级 → 这 6 条边判 E1s 只 flag。
+      阻断权单独落在 `.local/psu-builtin.csv`（E1）+ `EXTERNAL_PSU_REQUIRED`（block）：
+      等级决定能不能拦，台账决定算不算数（D-229）。
+      三层证据强度不同，不许合成一句「官网证实 MODEL-0244 必配 MODEL-0243」。
   - item: "HDD 描述里的型号笔误未强配"
     status: 已登记，不修
     note: |

@@ -93,7 +93,7 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 
 # 当前要求出具 ALLOW 的审查轮次。每完成一轮复审，由主理人显式 +1；
 # 不留「自动取记录里最大轮次」的口子，否则旧 ALLOW 会一直顶新轮次。
-REQUIRED_REVIEW_ROUND = 9
+REQUIRED_REVIEW_ROUND = 10
 
 # 留痕只认这一行机器格式，写在审查记录里，由审查方自己写：
 #   REVIEW-TRACE round=9 verdict=ALLOW reviewer=T12

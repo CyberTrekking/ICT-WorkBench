@@ -137,6 +137,27 @@ gate_codes:
       blocking: true
       enforced_by: ["check_property.py:check_rating_conflict（--catalog 即跑）"]
       pending_impl: false
+    - code: OPTICAL_RATE_OVER
+      name: 光模块速率高于方案已证的最高光口速率
+      semantics: "光模块速率 > 方案里各板卡/整机**官方逐字写明**的最高光口速率档位。这是单向上界：只判「模块太快」，不判「模块太慢」。理由是官网对复用口不可靠——MODEL-0120 有 24 个 SFP，官网却写「千兆SFP光口=不支持」，「总光口数=26」把复用口算在内（第 12 轮已证按类型求和不可靠）。某档写「不支持」不代表没有该速率的物理口，所以「模块比上界慢能不能插」不猜，也不报通过"
+      severity: block
+      blocking: true
+      enforced_by: ["check_property.py:check_optical_rate（方案级）"]
+      pending_impl: false
+    - code: OPTICAL_RATE_UNKNOWN
+      name: 方案有光模块但拿不到任何已证速率上界
+      semantics: "方案里出现光模块，但装配的板卡/整机在 port-profile 里没有任何「官方逐字写明」的光口速率档位（例如只写了「根据实际业务卡类型和数量确定个数」的机箱，且没装带光口的板卡）。此时速率无法判定，报 flag 而不是静默放行——与 POWER_UNKNOWN 同理，取不到值不等于值满足"
+      severity: flag
+      blocking: false
+      enforced_by: ["check_property.py:check_optical_rate（方案级）"]
+      pending_impl: false
+    - code: EXTERNAL_PSU_REQUIRED
+      name: 方案缺外部电源（该机型官网明写不含内置电源）
+      semantics: "官网参数页「电源与功耗 / 电源输入」逐字写「无配套电源，需自行购买…」的机型（当前 4 台 MODEL-0548），方案里必须带一台该机型候选电源。判据分两层且**证据来源不同**：① 必配性 = 官网 E1 原文 → 本码 block；② 具体电源型号的指名来自报价单「适用于」清单，只能判 E1s → 由 MISSING_REQUIRED_CHILD 出 flag。两层分开是为了不把线索级的型号指名包装成可阻断的证据（R-13 / D-229）。若该机型在边表里没有任何候选电源，同样报本码并注明「边表无候选」——那说明建模漏了，不是不用配"
+      severity: block
+      blocking: true
+      enforced_by: ["check_property.py:check_external_psu（方案级）", "check_property.py:audit_psu_builtin（台账↔边表闭环，--catalog 即跑）"]
+      pending_impl: false
     - code: SLOT_MODEL_UNKNOWN
       name: 机箱未登记槽位模型
       semantics: "板位总数 / 引擎槽 / 电源槽只能来自 contracts/slot-model.yaml 的人工登记（官网口径不一，无法推断）。查不到该机箱时不得默认任何槽位数、不得放过——必须报未登记。把「查不到」当「没有限制」是本项目重复踩过的坑（7.19 同型）"

@@ -271,6 +271,115 @@ def check_no_expansion(intent: str, plan: list[dict]) -> list[V]:
     return bad
 
 
+def load_optical_modules(path: Path) -> dict[str, dict]:
+    """光模块速率/系列表（.local/optical-modules.csv，由 build_optical_modules.py 生成）。"""
+    out: dict[str, dict] = {}
+    if not Path(path).is_file():
+        return out
+    for r in csv.DictReader(open(path, encoding="utf-8")):
+        rate = (r.get("rate") or "").strip().upper().rstrip("G")
+        try:
+            g = float(rate)
+        except ValueError:
+            continue
+        out[_norm_model(r["model"].strip())] = {"rate_g": g,
+                                                "series": (r.get("series") or "").strip()}
+    return out
+
+
+def load_port_profile(path: Path) -> dict[str, float]:
+    """已证最高光口速率（.local/port-profile.csv，只收官方逐字写明档位的机型）。"""
+    out: dict[str, float] = {}
+    if not Path(path).is_file():
+        return out
+    for r in csv.DictReader(open(path, encoding="utf-8")):
+        v = (r.get("max_rate_g") or "").strip()
+        if v:
+            out[_norm_model(r["model"].strip())] = float(v)
+    return out
+
+
+def check_optical_rate(plan: list[tuple[str, int]], modules: dict[str, dict],
+                       profile: dict[str, float]) -> list[V]:
+    """OPTICAL_RATE_OVER / OPTICAL_RATE_UNKNOWN：只判「模块会不会太快」。
+
+    单向上界，理由见 error-codes.yaml 同码说明：官网对光电复用口的档位不可靠，
+    某档写「不支持」不代表没有该速率的物理口，所以「模块比上界慢」一律不判。
+    上界取**方案内所有已证机型**的最大值——方案里同时有 1G 板和 10G 板时取 10G，
+    因为模块只要插进那块 10G 板就是合法的，不能按最慢的板冤枉它。
+    """
+    mods = [(s, q) for s, q in plan if q > 0 and _norm_model(s) in modules]
+    if not mods:
+        return []
+    top = max((profile[_norm_model(s)] for s, _ in plan
+               if _norm_model(s) in profile), default=0.0)
+    if top <= 0:
+        return [V("OPTICAL_RATE_UNKNOWN", mods[0][0],
+                  f"方案含 {len(mods)} 种光模块，但所装配机型没有任何已证光口速率档位")]
+    bad: list[V] = []
+    for sku, _q in mods:
+        g = modules[_norm_model(sku)]["rate_g"]
+        if g > top:
+            bad.append(V("OPTICAL_RATE_OVER", sku,
+                         f"模块 {g:g}G 高于方案已证最高光口速率 {top:g}G"))
+    return bad
+
+
+def load_psu_builtin(path: Path) -> dict[str, dict]:
+    """官网「无配套电源 / 无内置电源」台账。builtin_psu=false 的行才有阻断力。"""
+    out: dict[str, dict] = {}
+    if not Path(path).is_file():
+        return out
+    for r in csv.DictReader(open(path, encoding="utf-8")):
+        out[_norm_model(r["sku"].strip())] = {
+            "builtin_psu": (r.get("builtin_psu") or "").strip().lower(),
+            "spec": (r.get("psu_input_spec") or "").strip(),
+            "url": (r.get("source_url") or "").strip(),
+        }
+    return out
+
+
+def check_external_psu(plan: list[tuple[str, int]], builtin: dict[str, dict],
+                       psu_for: dict[str, set[str]]) -> list[V]:
+    """EXTERNAL_PSU_REQUIRED：官网明写「无内置电源」的整机，方案必须带它的候选电源。
+
+    与 MISSING_REQUIRED_CHILD 的分工是刻意的：那条走边的等级（E1s ⇒ flag），
+    这条走台账的 E1 事实（⇒ block）。等级决定「能不能拦」，台账决定「算不算数」（D-229）。
+    判的是「该机型自己的候选电源」，不是「方案里随便有个电源」——否则给 A 机型配 B 的
+    电源也能过，等于把判据换成了「方案里有个 psu 字样的 SKU」。
+    """
+    bad: list[V] = []
+    present = {sku for sku, q in plan if q > 0}
+    for sku, qty in plan:
+        if qty <= 0:
+            continue
+        rec = builtin.get(_norm_model(sku))
+        if not rec or rec["builtin_psu"] != "false":
+            continue
+        cands = psu_for.get(_norm_model(sku)) or set()
+        if not cands:
+            bad.append(V("EXTERNAL_PSU_REQUIRED", sku,
+                         "官网写明无内置电源，但边表里没有任何候选电源（建模缺失，不是不用配）"))
+        elif not (cands & present):
+            bad.append(V("EXTERNAL_PSU_REQUIRED", sku,
+                         f"官网写明无内置电源（输入规格 {rec['spec']}），方案未带候选电源 {sorted(cands)}"))
+    return bad
+
+
+def audit_psu_builtin(builtin: dict[str, dict], psu_for: dict[str, set[str]]) -> list[V]:
+    """台账 ↔ 边表闭环：台账说「无内置电源」的机型，边表必须有候选电源。
+
+    这一条不看方案，只看两张表对不对得上，所以能进 M0 门禁；它抓的是「加了机型忘了建边」。
+    """
+    bad: list[V] = []
+    for sku, rec in sorted(builtin.items()):
+        if rec["builtin_psu"] != "false":
+            continue
+        if not (psu_for.get(sku) or set()):
+            bad.append(V("EXTERNAL_PSU_REQUIRED", sku, "台账标 false 但边表无候选电源"))
+    return bad
+
+
 def check_plan_ports(plan: list[tuple[str, int]], chassis: str, demand: dict,
                      ports: dict[str, dict], fixed: dict[str, dict],
                      slots: dict[str, dict]) -> list[V]:
@@ -425,8 +534,12 @@ def audit_catalog(catalog: Path, slot_model: Path, edges: Path, roles_csv: Path,
             # 所以这里只验整机行本身是不是 finished。
             bad += [v for v in check_role_zero(lines[:1], roles) if v.code in ("BARE_CHILD", "BUNDLE_LEAK")]
     bad += stale
+    # 必配性闭环：台账说「无内置电源」的机型，边表必须有候选电源（不看方案，能进 M0）
+    builtin = load_psu_builtin(Path(".local/psu-builtin.csv"))
+    bad += audit_psu_builtin(builtin, psu_set)
     stats = {"rows": rows, "psu_sets": len(psu_set), "engine_sets": len(engine_set),
-             "roles": len(roles), "ledger": len(ledger), "stale": len(stale)}
+             "roles": len(roles), "ledger": len(ledger), "stale": len(stale),
+             "builtin": len(builtin)}
     return bad, stats
 
 
@@ -562,7 +675,40 @@ def self_test() -> int:
           and check_no_expansion("full_network", [{"sku": "AC", "role": "ac"}]) == [])
     print(f"  {'PASS' if ok else 'FAIL'}  P23 exact 加 AC 拦住 / network 放行（差分可观测）")
     fails += 0 if ok else 1
-    print(f"self-test: {23 - fails}/23 passed")
+    # T24~T26 外部电源必配（台账 E1 → block；与 E1s 边的 flag 分权）
+    BUILTIN = {"MODEL-0234": {"builtin_psu": "false", "spec": "46~57V DC/2.2A", "url": "u"},
+               "SW-A": {"builtin_psu": "true", "spec": "", "url": "u"}}
+    PSUFOR = {"MODEL-0234": {"PA-120", "PA-240"}, "SW-A": set()}
+    v = check_external_psu([("MODEL-0234", 1)], BUILTIN, PSUFOR)
+    ok = len(v) == 1 and v[0].code == "EXTERNAL_PSU_REQUIRED"
+    print(f"  {'PASS' if ok else 'FAIL'}  P24 无内置电源机型裸配 → EXTERNAL_PSU_REQUIRED")
+    fails += 0 if ok else 1
+    ok = check_external_psu([("MODEL-0234", 1), ("PA-120", 1)], BUILTIN, PSUFOR) == []
+    print(f"  {'PASS' if ok else 'FAIL'}  P25 带上候选电源 → 放行")
+    fails += 0 if ok else 1
+    # 鉴别力：配了**别的**电源、以及本就含电源的机型，两种都不许被这条误伤/漏放
+    ok = (len(check_external_psu([("MODEL-0234", 1), ("PA-999", 1)], BUILTIN, PSUFOR)) == 1
+          and check_external_psu([("SW-A", 1)], BUILTIN, PSUFOR) == []
+          and len(audit_psu_builtin(BUILTIN, {"SW-A": set()})) == 1)
+    print(f"  {'PASS' if ok else 'FAIL'}  P26 配错电源仍拦 / 含电源机型不误伤 / 台账有边表无 → 报")
+    fails += 0 if ok else 1
+    # T27~T29 光模块速率单向判定（只判太快；拿不到上界不判放行）
+    OPT = {"MOD-10G": {"rate_g": 10.0, "series": "general"},
+           "MOD-1G": {"rate_g": 1.0, "series": "general"}}
+    PROF = {"BRD-1G": 1.0, "BRD-10G": 10.0}
+    v = check_optical_rate([("BRD-1G", 1), ("MOD-10G", 2)], OPT, PROF)
+    ok = len(v) == 1 and v[0].code == "OPTICAL_RATE_OVER"
+    print(f"  {'PASS' if ok else 'FAIL'}  P27 10G 模块配 1G 板 → OPTICAL_RATE_OVER")
+    fails += 0 if ok else 1
+    ok = (check_optical_rate([("BRD-10G", 1), ("MOD-1G", 2)], OPT, PROF) == []
+          and check_optical_rate([("BRD-1G", 1), ("BRD-10G", 1), ("MOD-10G", 2)], OPT, PROF) == [])
+    print(f"  {'PASS' if ok else 'FAIL'}  P28 模块比上界慢 → 不判 / 上界取方案内最大值 → 不误伤")
+    fails += 0 if ok else 1
+    v = check_optical_rate([("CH-X", 1), ("MOD-10G", 2)], OPT, PROF)
+    ok = len(v) == 1 and v[0].code == "OPTICAL_RATE_UNKNOWN"
+    print(f"  {'PASS' if ok else 'FAIL'}  P29 无已证速率上界 → OPTICAL_RATE_UNKNOWN（不是放行）")
+    fails += 0 if ok else 1
+    print(f"self-test: {29 - fails}/29 passed")
     return 0 if fails == 0 else 1
 
 
@@ -583,7 +729,8 @@ def main() -> int:
     bad, stats = audit_catalog(Path(a.catalog), Path(a.slot_model),
                                Path(a.edges), Path(a.roles), ledger)
     print(f"枚举目录 {stats['rows']} 行；电源适配集 {stats['psu_sets']} 台；"
-          f"引擎适配集 {stats['engine_sets']} 台；角色 {stats['roles']} 条")
+          f"引擎适配集 {stats['engine_sets']} 台；角色 {stats['roles']} 条；"
+          f"无内置电源台账 {stats['builtin']} 台")
     if bad:
         print(f"  ② 自洽 / ③ 零整机：违反 {len(bad)} 条")
         for v in bad[:20]:
@@ -592,9 +739,9 @@ def main() -> int:
             print(f"    ...（另有 {len(bad) - 20} 条）")
     else:
         print("  ② 自洽 / ③ 零整机：违反 0 条")
-    # ① / ④ 缺前置，不得因「没做」而报通过
-    print("  ① 硬约束过滤：BLOCKED（依赖需求结构化槽位，未建）")
-    print("  ④ exact_match 零整网展开：BLOCKED（依赖意图判定，未建）")
+    # ① / ④ 不在这条入口判：它们要需求文本 / 方案，给不出就明说「不判」，不写 PASS。
+    # （原本文案写「未建」已过期——第 12 / 13 轮已实现，见 --hard-filter 与自测 P20-P23。）
+    print("  ① 硬约束过滤 / ④ 零整网展开：本入口不判（由 hard_filter / detect_intent 入口单独跑）")
     if bad:
         return 1
     return 3
