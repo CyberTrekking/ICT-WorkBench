@@ -242,18 +242,11 @@ def load_coverage(path: Path, sheet_name: str) -> tuple[list[dict[str, Any]], st
     return records, sheet_name
 
 
-def load_roles(path: Path) -> dict[str, str]:
-    """读取 contracts/sku-roles.yaml 的 rows；未标注返回空字典。
-
-    只解析 `rows:` 段落下的 `- model: X` / `model: X` / `role: Y` 三种简单行；
-    不引入 YAML 依赖，遇到复杂结构不猜测。
-    """
-    if not path.exists():
-        return {}
+def _parse_role_rows(text: str) -> dict[str, str]:
     roles: dict[str, str] = {}
     current: str | None = None
     in_rows = False
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    for raw in text.splitlines():
         if re.match(r"^rows:\s*(?:\[\])?\s*$", raw):
             in_rows = True
             continue
@@ -270,6 +263,27 @@ def load_roles(path: Path) -> dict[str, str]:
         elif m_role and current:
             roles[current] = m_role.group(1).strip()
     return {k: v for k, v in roles.items() if k}
+
+
+def load_roles(path: Path) -> dict[str, str]:
+    """读取角色契约的 rows；未标注返回空字典。
+
+    契约只留规则，型号级角色属业务数据（R-18 不入库），放在 `rows_file`。
+    只解析 `rows:` 段落下的 `- model: X` / `model: X` / `role: Y` 三种简单行；
+    不引入 YAML 依赖，遇到复杂结构不猜测。
+    """
+    if not path.exists():
+        return {}
+    text = path.read_text(encoding="utf-8")
+    roles = _parse_role_rows(text)
+    if roles:
+        return roles
+    m = re.search(r"^rows_file:\s*(\S+)\s*$", text, re.M)
+    if m:
+        alt = (path.parent.parent / m.group(1)).resolve()
+        if alt.is_file():
+            return _parse_role_rows(alt.read_text(encoding="utf-8"))
+    return {}
 
 
 def load_evidence(path: Path | None) -> list[dict[str, Any]]:

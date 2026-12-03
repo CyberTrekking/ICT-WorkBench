@@ -299,10 +299,24 @@ def main() -> int:
         if len(raw_values) > 1:
             flags.append("MULTIPLE_MATCHES_FIRST_USED")
 
+        # 原字段定位（审计用）：param 是**请求名**，可能命中分组名（spec1）、
+        # 实际取值挂在 title 下。只记 param 会让「电源 = 固化电源供电」无法一步对位
+        # ——页面里那台机的值是写在「受电类型」上的（D 口径的前提）。
+        hit = next((it for it in matched if str(it.get("val", "")).strip()), {})
+        source_title = str(hit.get("title") or "").strip()
+        source_group = " / ".join(
+            str(hit.get(k) or "").strip() for k in ("spec1", "spec2", "spec3", "spec4")
+            if str(hit.get(k) or "").strip()
+        )
+        exact_hit = any(source_title == args.param for _ in (0,))
+
         result.update({
             "status": "OK",
             "value_raw": value_raw,
             "value_clean": value_clean,
+            "source_title": source_title,
+            "source_group": source_group,
+            "match_mode": "exact" if exact_hit else "substring",
             "source_url": url,
             "http_status": status,
             "repeatable": repeatable,

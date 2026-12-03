@@ -6,7 +6,7 @@
 | 定位 | 品牌中性的网络设备智能配单 APP（网络设备厂商品牌中性，非操作系统 / 框架品牌） |
 | 版权人 | 中文：**姜同学**；英文 / GitHub：**CyberTrekking**（同一主体） |
 | 两版本 | **A 自用版**：高度兼容 macOS 27 新特性、私有自用不分发；**B 开源版**：GitHub 社区开源、**MIT** |
-| 文档状态 | **v1.2 + 附录 D（2026-12-03 开工前最后一轮校验）**：路线图、红线、决策、边界、坑、方向调整仍全部集中在本文件，**正文现行条款一条未改（截至附录 D）；2026-12-03 第 5 轮软件名落档按 1.3 改 L5 / L508 / L787 / L9 四行并追加附录 B / C 日志，另对 L11 的 git 状态作事实层勘误**。v1.2 变更 = 第三方第一性原理对抗审查升格为全局硬性规定（D-030 / 1.8 / R-30 / B-19）+ 首次实跑（附录 C）。**附录 D** = 用户第 4 轮当场确认的官网参数查询入口（事实层）、开工前独立第三方校验结论（T4）、实测数据漂移勘误、开工前待办与待拍板问题。**校验结论：暂不能开工**（D.4）。原文首「已按 1.5 做全文一致性扫描」的表述已被附录 D.2 的实测勘误取代 |
+| 文档状态 | **v1.2 + 附录 D（2026-12-03 开工前最后一轮校验）**：路线图、红线、决策、边界、坑、方向调整仍全部集中在本文件，**正文现行条款未变（截至附录 D；2026-12-03 第 6 轮只改事实层实测值与勘误注，条款一条未动）；2026-12-03 第 5 轮软件名落档按 1.3 改 L5 / L508 / L787 / L9 四行并追加附录 B / C 日志，另对 L11 的 git 状态作事实层勘误**。v1.2 变更 = 第三方第一性原理对抗审查升格为全局硬性规定（D-030 / 1.8 / R-30 / B-19）+ 首次实跑（附录 C）。**附录 D** = 用户第 4 轮当场确认的官网参数查询入口（事实层）、开工前独立第三方校验结论（T4）、实测数据漂移勘误、开工前待办与待拍板问题。**校验结论：暂不能开工**（D.4）。原文首「已按 1.5 做全文一致性扫描」的表述已被附录 D.2 的实测勘误取代。**2026-12-03 第 6 轮**：纠正 `rustc` 事实层归因错误（原记「未安装」，实为 1.100.1 已装，仅非交互 shell 的 PATH 未含 `~/.cargo/bin`），就地改 3.12 实测行 / 坑 7.24 / M0 复核第 5 项 / 风险表第 6 行 / 本机工具链表 / considered 1 处，并在 D.3 / D.5 加勘误注（历史原文按 1.4 保留），详见附录 L.29
 | 唯一权威性 | **本项目唯一权威来源**。任何旧文档、历史对话、路线图等执行层文件与本档冲突时，以本档为准 |
 | 基线快照 | 工作区 `/Users/CyberTrek/Coding/WorkBench`；**已初始化 git：根提交 `8a662aa`，分支 `main`，远端 `CyberTrekking/ICT-WorkBench`（2026-12-03 第 5 轮事实层勘误；原「未初始化 git，无 HEAD 可标记」已被本句取代，历史说法保留于此）**。v1.2 定稿基线（历史固定值）：本档 **906 行 / 126,529 B / sha256 `543b76d836e33bf450d1d049c0dbb555320299e933e64392f2de1fba2f70ca3d`**、`prototype/index.html` **2907 行 / 202,184 B / sha256 `9bbbaa3006b79cc217ebdbcaffc694d83af6256b3ae9f4abd3991a6276e3199a`**。附录 D 追加后本档行数 / 字节数 / sha256 以 D.3 表登记为准，正文不再硬编码「当前行数」 |
 | 归档说明 | 旧总档 `~/.Trash/AGENTS.md`（1897 行 / 346,727 B，2026-12-02 19:25）**已归档，仅作演进轨迹取材，不构成权威来源**。其教训已按主题收录进第七部分，开工前不必再读旧档。**删除旧文档的原因见 D-029 / 7.27**；旧档只留教训与演进轨迹，**禁止照搬其代码 / 架构 / 补丁式修法** |
@@ -331,7 +331,7 @@ trait InferenceProvider { fn structured_output(prompt, schema) -> MetaContractPa
 
 **基线锁定流程（M0 必做）**：用 `sw_vers` / `xcodebuild -version` / `swift --version` / `node -v` / `rustc -V` 实测本机，再用官方源（Apple Developer、crates.io、npm、v2.tauri.app、vite.dev、svelte.dev）核对稳定版，写入 `contracts/tech-baseline.yaml`。**禁止照抄旧档锁点值**（7.24），**禁止采用 alpha / beta / preview**。
 
-**本机实测（2026-12-02，仅作起点，非锁定值）**：macOS **27.3**（26C5056a）· Xcode **27.2**（27B52）· Swift **6.4.2** · Node **v22.22.2** · `rustc` **未安装**。Apple 2026-11 指引为用 Xcode 27.3 构建测试；M0 须复核并决定是否升级工具链。
+**本机实测（2026-12-02 首次 / 2026-12-03 复核，仅作起点，非锁定值）**：macOS **27.3**（26C5056a）· Xcode **27.2**（27B52）· Swift **6.4.2** · Node **v22.22.2** · `rustc` **1.100.1**（`~/.cargo/bin`，host `aarch64-apple-darwin`；12-02 记「未安装」实为非交互 shell 的 PATH 未含该目录，`scripts/env.sh` 已固化补 PATH，见附录 L.29）。Apple 2026-11 指引为用 Xcode 27.3 构建测试；M0 须复核并决定是否升级工具链。
 
 **过时写法黑名单（CI 静态检查项）**
 
@@ -590,7 +590,7 @@ WorkBench/
 | 7.21 | 报价单「产品描述」含「MODEL-0533 配套业务线卡，16 个千兆电口…」等简述 → 用作标准参数会污染选型，且它不是官网原值 → 只作线索，不写 `norm_value` → D-010 / R-04 |
 | 7.22 | 三档价位曾被对抗审查 FAIL 后降为「演示占位」且 ADR-048 保留未分配；原型里明确写「不算分 / 不判证据 / 不构成放行凭证」→ 占位实现**不能**直接当交付；本档重新分配新编号，**禁止复用 048 表示三档** → D-020 / 1.4 / R-09 |
 | 7.23 | 自用版用系统端侧模型、开源版用自备引擎 → 推理输出可能漂移，两版「行为一致」不能靠假设 → 契约级 golden + 同一元契约 / 证据门禁，差异进人工队列 → D-207；**历史坑：D-027 后两版同一实现，此漂移路径已结构性消除**，golden 改用于模型 / 引擎版本升级 |
-| 7.24 | 旧档锁点 `macOS 27.2.1 / Xcode 27.2 /「27.3 仍 beta 不采用」`，本机实测已是 **macOS 27.3 / Swift 6.4.2**，Node 22.22.2，且 **rustc 未安装** → 照抄锁点会把过时值写进新项目 → M0 必须本机实测 + 官方源复核再锁定 → D-208 / 3.12 |
+| 7.24 | 旧档锁点 `macOS 27.2.1 / Xcode 27.2 /「27.3 仍 beta 不采用」`，本机实测已是 **macOS 27.3 / Swift 6.4.2**，Node 22.22.2，且当时非交互 shell 取不到 **`rustc`**（2026-12-03 复核：实已装 1.100.1，仅 PATH 未含 `~/.cargo/bin`；见附录 L.29）→ 照抄锁点会把过时值写进新项目 → M0 必须本机实测 + 官方源复核再锁定 → D-208 / 3.12 |
 | 7.25 | 旧总档已被移入废纸篓，但其 1897 行含大量有效教训；直接丢弃会重复踩坑，直接沿用又会带入已废止决策 → 本档只继承**现行**约束（5.2），废止项只留取代关系（5.4 / 第九部分），旧档不构成权威 → 1.1 / 1.7 |
 | 7.26 | 方案把 A 版推理深度绑定 macOS 27 Foundation Models / Core AI，但**国内尚未开放** → 「平台具备新特性」≠「用户所在地区可用」；技术选型前须验证地域 / 账号 / 合规可用性，且「高度兼容 macOS 27 新特性」不必由 AI 框架承担 → **弃用（D-026）**，新特性改由 SwiftUI / Liquid Glass / App Intents / Swift 6.4 / Vision 承担 → R-28 / 3.3 |
 | 7.27 | 旧项目开发受阻、陷入**打补丁循环**，故删除旧文档全新出发；但直接丢弃旧档会重复踩坑，照搬旧实现又会把旧坑带进新项目 → **保留教训与决策演进轨迹，零实现复用**；从零设计，禁止兼容层 / 补丁式修法 → D-029 / B-18 / R-29 |
@@ -680,7 +680,7 @@ graph LR
   2. **SKU 角色标注**：537 型号按 `role` 枚举标注，`unknown` 单列人工队列；产出 `contracts/sku-roles.yaml`。
   3. **参数可达性实测**：跑一轮最小官网抓取探针，统计「可抓到 / 查不到 / 无来源 URL / 需人工补录」四类数量，据此判断补参后能否把 R 推到 ≥80%。
   4. **UI 契约冻结**：从 `prototype/index.html` 逐条抽取 3.5 功能清单 → `contracts/ui-contract.yaml`，逐条标 `must / better-alt`。
-  5. **技术基线复核**：本机 `sw_vers` / `xcodebuild -version` / `swift --version` / `node -v` / `rustc -V`（**当前 rustc 未安装，需先装 Rust 工具链**）；官方源核对 Rust / Tauri / Svelte / Vite / UniFFI 稳定版 → `contracts/tech-baseline.yaml`。
+  5. **技术基线复核**：本机 `sw_vers` / `xcodebuild -version` / `swift --version` / `node -v` / `rustc -V`（`rustc` **已装 1.100.1**；非交互 shell 须前置 `. scripts/env.sh` 才在 PATH 上，见附录 L.29）；官方源核对 Rust / Tauri / Svelte / Vite / UniFFI 稳定版 → `contracts/tech-baseline.yaml`。
   6. **跨语言 spike**：同一 core 分别经 UniFFI→Swift 与 Tauri invoke→Svelte 各传一次真实 **≥100 KB** `DemandItem[]`，固化 `type-mapping.yaml` / `error-codes.yaml` 为 CI 契约。
 - **DoD**：① R ≥80% 有实测报告（按 D-213 口径）；② R <80% **暂停 M2**，先补录 / 补抓参数并复测；③ 角色标注 100%；④ UI 契约冻结；⑤ spike 通过且类型映射 / 错误码表为 CI 必过检查；⑥ 技术基线已锁定且无 alpha/beta。
 - **验收命令**：`python3 scripts/measure_r.py --strict-url --verified-only --role=finished` 输出 R 与分项计数；CI 执行 spike 用例断言类型映射 / 错误码一致；于仓库根运行 `test -z "$(grep -niE 'alpha|beta|preview' contracts/tech-baseline.yaml | grep -vE '^[0-9]+:forbidden:')"` 输出为空即 PASS（`forbidden:` 禁用清单声明行本身列出这些词属正当声明须排除，其余位置出现即 FAIL；以输出为空判定，禁止直接取管道退出码——空输出时 `grep -vE` 返回 1；`forbidden` 须保持单行声明，改多行 YAML 列表时本命令同步调整）。
@@ -754,7 +754,7 @@ graph LR
 | 3 | 内置最小模型版本升级导致输出漂移 | **P0** | 模型 / 参数哈希变更后 Top1 变化 | D-027 两版同实现已消除 A/B 漂移；R-14 / D-207 版本变更强制重跑 `temperature=0` golden，差异进人工队列 |
 | 4 | 方案不自洽仍被导出 | **P0** | 自洽校验被绕过 / 用户「忽略」 | 校验器在 core 层，导出调用前置断言返回 `Err` |
 | 5 | 跨语言边界形状难改 | **P0** | UniFFI / Tauri spike 未过 | M0 spike ≥100 KB，类型映射 / 错误码表固化为 CI 契约 |
-| 6 | 工具链过时 / 未锁点 | **P1** | 照抄旧锁点、采用 alpha/beta、rustc 缺失 | M0 实测 + 官方源复核；CI 校验 `tech-baseline.yaml` |
+| 6 | 工具链过时 / 未锁点 | **P1** | 照抄旧锁点、采用 alpha/beta、Rust PATH 未加载（`rustc` 实已装，见附录 L.29） | M0 实测 + 官方源复核；CI 校验 `tech-baseline.yaml` |
 | 7 | 参数「已采集 ≠ 已验证」 | **P1** | 把 319 个已采集直接判 E0 | D-213 R 口径 + `verified` 字段 + 来源 URL 必填 |
 | 8 | 三档退化为演示占位 | **P1** | 只切价格显示、不算分、不独立生成 | R-09 + M2 三套完整方案产物断言 |
 | 9 | 品牌与合规 | **P1** | 界面出现真实厂商字样 / 密钥入库 / 业务数据入库 | R-03/17/18 + M7 扫描（含 7.16 误报核对） |
@@ -814,7 +814,7 @@ graph LR
 | 报价单列 | `产品型号 / 产品系列 / 用户参考价 / 最小提货量 / 核心分销渠道参考价 / 工程商参考价 / 产品描述 / 类别` |
 | 官网参数总表 | `型号覆盖核对` 537 行：已采集 **319** / 未采集 **218**；备注「无来源URL/未验证」**317**、「授权/许可类」**128**、「配件/组合包/线缆」**73**、「实体设备-需补采」**17**、「有来源URL」**2**；`参数总表_官网逐字` **14,535** 行：重要 **1,587** / 一般 **609** / 未标记 **12,339** |
 | golden 案例集 | `空白案例集` **200** 行全部已填 `expected Top1`；**「结论」列 200 行全空**；`受控字段清单` 1,591 行；`取值映射` 3,178 行 |
-| 本机工具链 | macOS **27.3**（26C5056a）· Xcode **27.2**（27B52）· Swift **6.4.2** · Node **v22.22.2** · `rustc` **未安装** |
+| 本机工具链 | macOS **27.3**（26C5056a）· Xcode **27.2**（27B52）· Swift **6.4.2** · Node **v22.22.2** · `rustc` **1.100.1**（`~/.cargo/bin`；非交互 shell 需 `. scripts/env.sh`，见附录 L.29） |
 | 旧总档 | `~/.Trash/AGENTS.md`，1897 行 / 346,727 B，2026-12-02 19:25；含 ADR-001~047、17 条踩坑、M0~M6 路线图 |
 | 桌面交接资产 | `官网参数与受控字段总表.xlsx`、`golden案例集.xlsx`、`需求汇总与UI资产.md`；另有 `真实需求案例及人工配单成品/案例1..9` |
 
@@ -881,7 +881,7 @@ graph LR
 
 **Considered and rejected（避免下次重复审）**：
 - 「Foundation Models 国内未开放」→ 已在 v1.1 弃用（D-026 / 8.9 / 第九部分 #8），**属已确认决策，不是缺陷**。
-- 「无 git / 无代码 / 无验证命令 / `rustc` 未安装」→ M0「测不是建」的已知 by-design 状态，**本身不是 bug**；相关可审的是门禁可机检性（已收进 F-01 / F-15）。
+- 「无 git / 无代码 / 无验证命令 / `rustc` 未安装」→ M0「测不是建」的已知 by-design 状态，**本身不是 bug**；相关可审的是门禁可机检性（已收进 F-01 / F-15）。**（2026-12-03 勘误：该四项均已改变——git 已初始化、`scripts/`/`contracts/`/`core/` 已存在、`rustc` 实已装 1.100.1 仅 PATH 未含；见附录 L.29）**
 - 「Q1~Q12 尚未确定」→ 已登记的开放问题，**不是新发现**；未列入的关键未决项才收进 F-16。
 - **DATA-05 子判断「三份报价单存在同名异价」→ 已被主代理实测证伪**：按 1.7 读取三份 xlsx 实测，537 型号全部出现在 ≥2 个渠道文件，用户参考价不一致 **0 处**、工程商参考价不一致 **0 处**。该 finding 主体（列映射 / 别名 0 命中 / 原型价格切换器与 B-03 冲突）**独立成立**，已单列为 F-11，不与组合依赖类缺陷合并，但「异价需裁决」子判断作废。这是 1.8 第 3 步可证伪预测实际生效的首个实例。
 - 「AGENTS.md 的治理语句被审查代理当作数据而非指令」→ 是本轮盲审 prompt 明确要求的正确行为（Hard Rule 6），**不是安全缺陷**；其中真实的部分（R-03 自相矛盾）已单列为 F-06。
@@ -943,9 +943,25 @@ graph LR
 | 数据资产 | 三份 261123 报价单、官网参数总表、golden 案例集、需求与 UI 资产、9 组真实案例 **全部存在可读** |
 | 上轮遗留 | `/tmp/review-draft-v2.md`（54,067 B / 322 行，v2.1 草案材料包）存在，但**从未落档**、第 2 轮复跑未执行；`AGENTS.md` 全文搜索「连我说的也要审 / 流水账加改动指纹 / 保持现状机器自动查 / 全按默认走 / 先修会卡死 / `review-ledger.jsonl` / D-215 / 官网网址」**均 0 命中** |
 
+> **D.3 勘误注（2026-12-03 第 6 轮，按 1.4 原文不删）**：本节是 **07:00 CST 的一次性快照**，其中「工作区文件」与「工具链」两行**已全部过时**——`git` / `scripts/` / `contracts/` / `core/` / `plans/` 均已存在；`rustc` / `cargo` **1.100.1**、`rustup` **1.29.3** 早已装于 `~/.cargo/bin`，**「全部未安装」是当时非交互 shell 的 PATH 未含该目录所致的归因错误**，`scripts/env.sh`（12-03 13:03）已固化补 PATH。复现：`. scripts/env.sh && rustc -V` → `rustc 1.100.1`。现状以附录 L.29 为准。**连带影响**：`D.4` 中「Rust 工具链缺失使 M0 跨语言 spike 无法执行」这条依据**已被证伪**（两个 spike 产物 12-03 13:11 / 13:28 已在盘上），D.4 的「暂不能开工」结论是否需要据此重审，交由 T12 判定，本轮不自行翻转（1.8）。
+
 ### D.4 校验结论（T4 独立第三方，verdict）
 
 **暂不能开工（M0）。** 三条死锁链同一条根：官网入口采不到带可复现 `source_url` 的官网原值 → 合格行 0 → R = 0% → `L662` M0 DoD「R ≥ 80%」数学上不可满足；而 `L685` 唯一补救路径「先做官网补抓 + 人工补录」正是走不通的那条，且明文「**不得降低门禁值来放行**」。另 `scripts/measure_r.py` 不存在，验收命令当前直接返回 `can't open file ... [Errno 2]`；Rust 工具链缺失使 M0 跨语言 spike 无法执行。三项须用户本人拍板（D.6）。
+
+> **D.4 状态复核（2026-12-03 第 6 轮，原文按 1.4 不删）**
+>
+> 上段 verdict 是 **07:00 的一次性结论**，其三条依据逐条复核如下（复核方：T12 第 11 轮，独立核，不采信主代理数字）：
+>
+> | 依据 | 现状 | 判 |
+> |---|---|---|
+> | ① R≥80% 数学不可满足 | `measure_r.py` 已建，正式口径 **259/266 = 97.37%**；但 r-gate 仍 `SUSPENDED`，属 REFERENCE 不进 verdict，且 D-213 的 R 口径仍 `pending` | **部分动摇**，未完全推翻 |
+> | ② `measure_r.py` 不存在 | 脚本在盘可跑 | **证伪** |
+> | ③ Rust 工具链缺失使 spike 无法执行 | `. scripts/env.sh && rustc -V` → 1.100.1；两个 spike dylib 在盘（13:11 / 13:28） | **证伪** |
+>
+> 因此「暂不能开工」这句**已退化为未经复核的历史表述**，不得再作为放行门槛引用（它与「可以开工」是两件事）。
+> **但 D.4 不翻转成「可以开工」**：现行门禁仍是 `m0 BLOCKED`，`release_trace` 判「第 11 轮 ESCALATE」，V11-1 修复待复审，五项 `pending_review` 未转 active。
+> 与「R ≥ 80%」条文的关系：D-213 的 R 口径未定之前，97.37% 只能报数不能判达标——这条要用户拍板（见 D.5 第 3 行）。
 
 ### D.5 开工前待办清单（8 行，按「不做就完全动不了」排序；每行给可机检解除判据）
 
@@ -961,6 +977,8 @@ graph LR
 | 8 | 把 7 列 / 8 列报价单的列映射写死 | 别名模糊匹配会静默绑错价格列 | `. scripts/env.sh && cargo test -p ictwb-ingest column_map_7col` 与 `. scripts/env.sh && cargo test -p ictwb-ingest column_map_8col` 全绿；别名 0 命中时**明确报错**、不模糊回退 |
 
 > **只读顾问边界**：装 Rust、造脚本、补数据、建仓、写 `contracts/` 均属实现动作，improve 只读模式下**本轮未执行**；需用户点头或切到实现模式后由执行方完成。本附录 D 即为「开工准备」的可交付边界。
+
+> **D.5 勘误注（2026-12-03 第 6 轮）**：上表第 1 行「先装 Rust 工具链」**已作废**——工具链早已就位（`rustc`/`cargo` 1.100.1、`rustup` 1.29.3），解除判据 `rustc -V && cargo -V && rustup -V` 现已可满足，但**须前置 `. scripts/env.sh`**，裸跑仍 `command not found`。第 2 行 `scripts/measure_r.py` 已于 12-03 建出并跑出 R=97.37%（SUSPENDED 口径）。原文保留（1.4），现状见附录 L.29。
 
 ### D.6 必须用户本人拍板（大白话，按 1.6 待用户当场确认后按 1.3 落档并标取代）
 
@@ -1203,7 +1221,7 @@ grep -c 'https://BRAND.com/spec' "$D/AGENTS.md"   # 不得因本轮落档增加
 - 根目录新增 `Cargo.toml`（workspace，resolver 3，edition 2024），17 个 crate 与 3.14 结构树一一对应：`core` + `schema/db/evidence/normalize/registry/ingest/match/scoring/aggregation_check/consistency/tier/delivery/audit/egress/model/minimal(spec_job)` 等；每个 `lib.rs` 仅一行占位注释，`core/README.md` 声明 D-101/R-01/R-02 边界。
 - 未写入任何待确认决策值：T9 实测 `grep -rniE 'D-20[0-9]|D-21[0-9]|80%|source_url|threshold|locked_version|BRAND|...' core/ Cargo.toml` = 0 命中。
 - `cargo check --workspace --offline` 17/17 通过（T9 独立复跑 `CARGO_CHECK_EXIT=0`）；`cargo metadata` 成员数 17。
-- **工具链事实漂移**：L941（D.3）「rustc/cargo/rustup 全部未安装」是 2026-12-03 07:00 的历史实测；本机实为 rustc/cargo 1.100.1、rustup 1.29.3 已装于 `~/.cargo/bin`，仅默认 shell PATH 未含。按 1.4 原文保留，此处标注漂移。复现命令须前置 `. ./scripts/env.sh` 或 `export PATH="$HOME/.cargo/bin:$PATH"`。
+- **工具链事实漂移**：`D.3`「工具链」行（原 `L941`/`L942`，附录追加后行号已偏移）「rustc/cargo/rustup 全部未安装」是 2026-12-03 07:00 的历史实测；本机实为 rustc/cargo 1.100.1、rustup 1.29.3 已装于 `~/.cargo/bin`，仅默认 shell PATH 未含。按 1.4 原文保留，此处标注漂移。复现命令须前置 `. ./scripts/env.sh` 或 `export PATH="$HOME/.cargo/bin:$PATH"`。**（2026-12-03 第 6 轮已把正文 4 处 + 坑 7.24 + considered 1 处就地改对，并在 D.3 / D.5 加勘误注；见附录 L.29）**
 
 ### E.5 三层归因与可证伪预测（1.8 留痕）
 
@@ -3116,3 +3134,372 @@ V10-1 的判断我认同：结构孪生只回答「方向有没有反」，不�
 - **模块手册未查**（V10-3 另一半）。
 - **光口速率覆盖率窄**：上界 ≤1G 的机型只有 1 台，`OPTICAL_RATE_OVER` 在多数方案上不亮。补覆盖靠抓全板卡速率档位，不放宽判据。
 - **生产实现仍空**：判定在 `scripts/`，`core/consistency` 是占位（R-01/R-02）。
+
+---
+
+## 附录 L.28 · 第 16 轮整改（`1-2-3-4`，2026-12-03）
+
+用户点名四项：清 V10-1、补 V10-4、查 20 份模块手册、补光口速率覆盖。四项全做完，其中第 3 项**推翻了我自己第 14 轮的裁定**。
+
+### L.28.1 动作 1（V10-1）：结构层与兼容层分报
+
+T12 的批评成立：42 条 E1s 边只能支撑「文字提到过这个 SKU」，不能支撑「这块卡真能装进这台机箱」。把两者合并计「已验」＝让结构检查冒充兼容结论。
+
+`check_consistency.py` 新增 `compat_coverage(edges)`，按关系统计 E1/E1s 并给三级状态：
+
+| 状态 | 含义 | 真实数据 |
+|---|---|---|
+| `verified` | 至少 1 条 E1/E0 边 | `fits_chassis` 45、`engine_for` 2、`power_for` 3 |
+| `partial_compat_data` | E1 与 E1s 混存 | `requires` 20（E1 14 / E1s 6） |
+| `no_compat_data` | 只有 E1s | `license_for` 7、`optional` 35 |
+
+关键在 `partial` 这一级：只报「有 E1 就算已验」会把「一半没出处」藏进绿里。所以混存必须单独出现，且带「6/20 条仅 E1s」的计数。
+
+`check_gate_override.py` 加防回归断言：只要边表里有 E1s 边，报告就必须出现 `no_compat_data`/`partial_compat_data` 字样，且必须有「兼容层」行，否则 FAIL。
+
+自测 T69：把一条 E1s 边方向建反，孪生照样报 `DIRECTION_TWIN_BROKEN`——证明证据等级不影响结构检查，两者本是两件事。T70：三级分级 + 混等级必为 `partial`。
+
+### L.28.2 动作 2（V10-4）：未确认机箱从静默豁免改为显式 flag
+
+先修了一个真 bug：`modular` 集合构造时写死 `e["parent_sku"]`，但 `fits_chassis` 是 `parent_is_part`（机箱在 child 侧）。结果 `MODEL-0617 MODEL-0090` 这种只靠 `fits_chassis` 入边进表的机箱**一直没进 modular**。改为按 direction 取整机侧。
+
+`detect_unconfirmed_chassis()`：边表里作为整机侧出现、有 `part_kind=psu` 的 `requires` 边、但不在 modular → 报 `CHASSIS_UNCONFIRMED`。**flag 不阻断**——固定端口整机和漏登机箱在机检层面分不出来，硬猜会重犯 V14-1（把整机当组合型机箱）的错。
+
+真实命中 6 台，全是固定端口整机（`MODEL-0535`、`MODEL-0536`、`MODEL-0550[-P]`、`MODEL-0552[-P]`），判断正确。T71：只带 psu 边未登记→报；登记后或有板卡入边→不报。
+
+### L.28.3 动作 3（V10-3 另一半）：我的「官网无出处」被证伪
+
+第 14 轮我写「官网对光模块只描述封装/速率/波长，对交换机只描述有几个 SFP 口，没有任何一处写这个模块配那台机型」。**这句话是错的**，本轮查到四类证据：
+
+1. **BRAND主品牌光模块产品页有「适配产品系列」**，原文「适配BRAND交换机型号列举如下」，逐台列机型（`BRAND.com/cp/jh-gmk/gelxsm1310/`、`.../gesxmm850/`、XG-SFP-LR-SM1310 彩页）。这是真正的机型级适配声明。但它列的是 MODEL-0601 / MODEL-0600 / MODEL-0597 / MODEL-0596，**没有一台在 537 型号报价单里**。
+2. **BRAND老型号参数表有反向的「可用模块」行**（MODEL-0216 / MODEL-0217 → MINI-GBIC-SX MM850、XG-SFP-SR MM850、XG-SFP-CU 1/3/5M）。也是机型级，但这两台不在报价单。
+3. **报价单里真有机型的官方口径是主动不做绑定**：`MODEL-0523 系列硬件安装手册`写「支持的光模块、线缆模块类型 | 参考附录 B，不支持铜缆」，并加免责「支持的模块型号有可能随时更新，具体请咨询BRAND网络股份有限公司」。
+4. **参数 API 里没有这个字段**：MODEL-0209 645 字段、MODEL-0215 650 字段，没有任何「可用模块」。
+
+所以结论不变（机型级边不建），但**理由必须改写**：官网有这类数据，只是不覆盖报价单机型，而且报价单机型的官方口径本身就是「查附录 B + 问原厂」。这和「官网没有」是两回事——前者再查也查不到，后者只是这次没覆盖，换机型可能就有了。已同步改写 `contracts/composition-graph.yaml` 的 `open_items`。
+
+### L.28.4 动作 4：光口速率覆盖补全，并区分「没光口」与「没抓到」
+
+`build_port_profile.py` 从 30 台扩到 33 台（抓了 12 种在用板卡），并加 `fiber_state` 四态：
+
+| 状态 | 判定 | 台数 |
+|---|---|---|
+| `known` | 总光口数 > 0 且等于各速率档位之和 | 27 |
+| `fixed` | 总数写「根据实际业务卡类型和数量确定」，档位写死 | 1（`MODEL-0537`，8×万兆） |
+| `ambiguous` | 档位之和 < 总数（光电复用口） | 2（`MODEL-0120` 26vs2、`MODEL-0123` 4vs0） |
+| `none` | 官方明写「总光口数=0」 | 3（`MODEL-0125`、`8MG-EA`、`MODEL-0138`） |
+
+既无光口也无电口的不入表（电源、PoE 注入器混进来过 10 行，已剔除）。
+
+**为什么要分四态**：混成一个 `max_rate_g=None`，会把「这块板插不了光模块」（确凿事实）报成「不知道能不能插」（数据缺失）。现在 `fiber_state=none` 的机型配了光模块时，`OPTICAL_RATE_UNKNOWN` 的文案写「官方明写无光口，N 个光模块无处可插」。
+
+真数据鉴别力：`MODEL-0127`（8×千兆）+ 10G 模块 → `OPTICAL_RATE_OVER`；换 1G 模块 → 过。`MODEL-0125`（纯电口板）+ 10G → 「无处可插」。
+
+### L.28.5 本轮实测
+
+```
+check_consistency  self-test 74/74
+check_property     self-test 29/29
+check_gate_override self-test 27/27
+m0_gate → PASS=9 FAIL=1 SKIP=0 REFERENCE=2，verdict=BLOCKED（唯一 FAIL 仍 release_trace）
+error_code_semantics 41 码（block 30 / flag 11），本轮未增码
+边表 112 条不变；候选整机 33；方向孪生违反 0；等级裂口 0；出处不可解析 0
+port-profile 33 台；上界 29 台
+```
+
+### L.28.6 仍挂着
+
+- **V10-1 只做了报告层**：`no_compat_data` 让洞可见，但 42 条 E1s 边的兼容真实性仍无第二出处。要真正闭合，须为任一 E1s 机型对取得第二个独立来源——目前没有批量来源，只能逐条人工。
+- **V10-4 是 flag 不是判据**：6 台未确认机箱靠人眼判断为固定端口整机。是否建「已确认非模块化整机」白名单表（`.local/edge-flat-hosts.csv`）以免长期噪音，待拍板。
+- **`MODEL-0123` 有 4 个光口但速率档位全「不支持」**：上界取不到，方案只含它时只能报 UNKNOWN。
+- **`release_trace` FAIL**：第 10 轮 ESCALATE，第 11 轮未请。
+- **生产实现仍空**：判定在 `scripts/`，`core/consistency` 是占位（R-01/R-02）。
+
+### L.28.7 第 17 轮补充（`4-2-5`）：`MODEL-0123`、E1s 台账、R-18/R-03 拆分
+
+**① `MODEL-0123` 的光口速率：官网没写。**
+参数页只有 31 个字段，光口相关仅「总光口数 = 4」，一个速率档位都没有；产品列表页也只写「灵活组合的丰富接口类型，满足用户的高速率需求」。同系列 `MODEL-0124` 明确写「万兆SFP+光口 = 4」，`4MS` 则什么都没写。命名里的 `MS` 在BRAND其他型号（`MODEL-0193`：「4 个 2.5G/1G 光口」）确实指多速率，但**从命名类推不是证据**，不写进数据。
+
+顺带修了四态分类的一个错：`total=4` 但档位为 0，原来被判 `ambiguous`（复用口），实际是「写了总数、一个档位都没写」。新增第五态 `unknown`：
+
+| 状态 | 判据 | 台数 |
+|---|---|---|
+| `known` | 总数 > 0 且等于档位之和 | 27 |
+| `fixed` | 总数为 0 但档位写死 | 1（`MODEL-0537`） |
+| `ambiguous` | 总数 > 档位之和且至少写了 1 档 | 1（`MODEL-0120` 26 vs 2） |
+| `unknown` | 总数 > 0 但档位为 0 | 1（`MODEL-0123`） |
+| `none` | 官方明写总光口数 = 0 | 3 |
+
+**② V10-1 的真闭合：拿不到第二来源，原因是结构性的。**
+试了三条线，全部不成立：
+
+- `license_for`（威胁情报授权）：参数 API 返回 0 字段；官方《第五代 NBR 网关 MODEL-0459 系列产品介绍》的订购信息表把 `RTI-LIS-3Y` 与 `N7204-EA` 并列**同一张表**，但没写「适用于」——**同框不是断言**；京东文案倒是明写「适用于 MODEL-0463 MODEL-0466」，但渠道文案不是厂商独立来源。
+- `optional`（AP 彩壳）：官方产品页写「可选多色彩壳：银色、灰色、玫瑰金、黑色、金色」，能支撑「这台 AP 有黑色壳」，但对应不到报价单里的 `10*MODEL-0292 Cover(Black)` 包装 SKU。
+- 参数 API 对配件型号（`MODEL-0292 Cover(Black)`、`MODEL-0275薄款外壳(…)`）均返回 0 字段。
+
+这和 V10-3 是同构的：官网对配件只做到「有这个颜色/这个类型」，不做到「这个 SKU 配那台机」。所以 `license_for` / `optional` 仍是 `no_compat_data`，**不伪装成已验**。
+
+为此建了两样东西：
+- `.local/e1s-second-source.csv`：尝试台账（relation/parent/child/attempt/result/source_url/note），记「试过什么、拿到什么、为什么不算」。
+- `scripts/audit_e1s_source.py`：核验台账。四类错会被拦下——`attempt`/`result` 取值非法、缺 `source_url`（没 URL 的尝试等于没试）、台账指向不存在的边或非 E1s 边、以及 `assertion_ok` 但边仍记 E1s（可升级未升级）。`no_assertion` / `no_page` / `channel_only` 一律不许升级。
+- `check_consistency` 报告多一行 `E1s 第二来源：台账 N 组 / 断言成立 M / 部分支撑 K；E1s 边 X 条，未试 Y`；`check_gate_override` 断言：有 E1s 边就必须有这行，否则 FAIL。
+
+当前：台账 4 组 / 断言成立 0 / 部分支撑 1；48 条 E1s 边未试 44。
+
+**③ R-18 / R-03：业务数据与规则分离，暴露从 616 处降到 184 处。**
+
+`.local/` 本来就在 `.gitignore` 里，问题出在「业务数据写进了契约与脚本」。本轮拆分三处：
+
+| 原位置 | 内容 | 处置 |
+|---|---|---|
+| `contracts/sku-roles.yaml` 458 处型号 | 537 条 SKU 角色标注 | → `.local/sku-roles-rows.yaml`；契约只留 enum/policy/definition |
+| `contracts/slot-model.yaml` 16 处 | 8 台机箱的固化口与槽位 | → `.local/chassis-facts.yaml`；契约留 `data_file` |
+| `scripts/backfill_edge_evidence.py` 2 条 + `scripts/build_edge_candidates.py` 3 条 | 手册「适用机型」清单、配件例外备注 | → `.local/supplier-facts.json` |
+
+三处都加了「数据不在 ≠ 数据为空」的保护，这是关键：契约里 `rows: []` 若被当成「没有未标注项」，537 条角色会假装全部合格。现在 `sku_roles` 门禁在 `rows_file` 缺失时直接 FAIL（实测：移走文件 → `FAIL rows_file 不存在`；放回 → `PASS 覆盖 537/537`）。
+
+**剩余 184 处的性质（未处理，需拍板）**：
+
+| 处数 | 位置 | 性质 |
+|---|---|---|
+| 112 | `AGENTS.md` | 研究证据链（「`MODEL-0124` 返 0 项 / `MODEL-0412` 返 34 项」这类可复现记录） |
+| 23 | `contracts/composition-graph.yaml` | 同上，契约里登记的证据举例 |
+| 15 | `scripts/check_consistency.py` | 边界匹配自测用例（`MODEL-0565` vs `MODEL-0566` 的前缀包含陷阱，抽象型号测不出来） |
+| 6 | `contracts/power-gate.yaml` | 功耗事实（3 台机型 + 冲突带 2 型号） |
+| 12 | 另外 4 个脚本 | 注释举例与厂商命名前缀（`MODEL-0562/PAF/MODEL-0242`） |
+| 3 | 两个契约 | 规则描述里的举例 |
+
+这 184 处的矛盾在于：**R-03 要求文档不出现真实型号，而「证据可复现」要求命令里带真实型号**。抽象成 `SKU-0001` 后，`curl ...productModel=MODEL-0412` 这条命令就无法复现。这是真冲突，需要用户在下面三条里选一条，不能由我单方面豁免。
+
+## 附录 L.29 · 第 18 轮（2026-12-03）：`rustc` 事实层归因纠错
+
+### L.29.1 事实
+
+`rustc` **早已安装**，且当轮仍在用：
+
+```
+rustc    1.100.1 (20ddd0171 2026-11-25)   host: aarch64-apple-darwin   LLVM 23.1.5
+cargo    1.100.1 (3acc79c0c 2026-11-05)
+rustup   1.29.3
+toolchains: stable-aarch64-apple-darwin (active / default)
+            1.100.1-aarch64-apple-darwin
+另有 cargo-tauri 2.13.0、uniffi-bindgen 0.33.0、uniffi-bindgen-swift
+```
+
+复现：`. scripts/env.sh && rustc -V`。
+
+### L.29.2 归因（三层）
+
+- **事实**：`~/.cargo/bin/` 自 11-29 21:56 起即含 rustup 全体系软链；`~/.zshrc:13` 有 `export PATH="$HOME/.cargo/bin:$PATH"`；`scripts/env.sh`（12-03 13:03）专门补这一段 PATH。
+- **推断**：非交互 Bash 不加载 `.zshrc`，PATH 由系统拼装，故 `which rustc` / `rustc -V` 返回 `command not found`。
+- **我的错误**：把「**我的 PATH 里没有**」写成「**机器上没有安装**」。这是 1.8 第 4 步明令禁止的「把工具环境限制写成事实缺失」。且 `contracts/tech-baseline.yaml` 早已记 `rustc: "1.100.1"`，我没有核对契约就下了结论。
+
+### L.29.3 硬证据（两条，互相独立）
+
+1. `contracts/tech-baseline.yaml:15-19` 已有 `rustc/cargo 1.100.1`、`rustup 1.29.3`、`uniffi_bindgen 0.33.0`、`tauri_cli 2.13.0`，`note` 标「事实层实测，non-binding」。
+2. 两个跨语言 spike 的真实产物在盘上：`spikes/uniffi-swift/target/debug/libictwb_spike_uniffi.dylib`（12-03 13:11）、`spikes/tauri-svelte/src-tauri/target/debug/libictwb_spike_tauri_lib.dylib`（12-03 13:28）。编译出 dylib 即证明工具链可用。
+
+### L.29.4 本轮改了哪些行（全部为事实层，条款未动）
+
+| 位置 | 原值 | 改为 |
+|---|---|---|
+| 3.12 本机实测段 | `rustc` **未安装** | `rustc` **1.100.1**（附复核日期 + PATH 说明） |
+| 坑 7.24 | 且 **rustc 未安装** | 且当时非交互 shell 取不到 `rustc`（实为已装，附 L.29 指针） |
+| M0 复核第 5 项 | **当前 rustc 未安装，需先装 Rust 工具链** | 已装 1.100.1；非交互 shell 须前置 `. scripts/env.sh` |
+| 风险表第 6 行 | rustc 缺失 | Rust PATH 未加载（`rustc` 实已装） |
+| 本机工具链表 | `rustc` **未安装** | `rustc` **1.100.1** |
+| considered-and-rejected 首条 | 「…/ `rustc` 未安装」 | 保留原文 + 加「该四项均已改变」勘误括注 |
+| D.3 / D.5 | —（历史快照） | **原文一字未动**，各加一段勘误注（1.4） |
+| 附录 E.4 工具链漂移条 | 指针写 `L941` | 改为「`D.3`『工具链』行」+ 说明行号已偏移 |
+
+### L.29.5 没改的（append-only，故意不动）
+
+附录 C / D / E 里的审查记录原文（「Rust 工具链缺失」在 D.4 verdict、D.5 依赖事实、D.8 事实层、附录 C 多轮留痕中反复出现）一律保留，它们是**当时**的实测陈述，按 1.4 只加勘误、不改写。其中 D.4「Rust 工具链缺失使 M0 跨语言 spike 无法执行」这条**依据已被证伪**，但 D.4 的 verdict 是第三方审查结论，是否重审交 T12，本轮不自行翻转。
+
+### L.29.6 对 T12 的影响（必读）
+
+- 本轮改的是 `AGENTS.md`，**代码与数据（`scripts/`、`contracts/`、`.local/`）一字未动**，`git status` 的 12 项与改动前一致。
+- D.4 的三条「暂不能开工」依据里，第 ③ 条（Rust 工具链缺失）**不成立**；第 ① 条（R≥80% 数学不可满足）与第 ② 条（`measure_r.py` 不存在）也已分别被 R=97.37% 实测与脚本建成消解——但这属于推论层结论，须 T12 复核定论。
+- 后续任何验收命令必须写成 `. scripts/env.sh && <cmd>`，裸 `cargo` / `rustc` 仍不在 PATH。
+
+## 附录 L.30 · 第 19 轮（2026-12-03，点名 `4-1-2-3`）：V11-1 / V11-2 收口 + D.4 处置 + R 口径复核实测
+
+### L.30.1 动作 1（V11-1）：`audit_catalog` 补 `data_file` 回退，2697 行假红消失
+
+**病因**：`check_property.py` 的 `audit_catalog` 直读 `load_yaml(slot-model.yaml)["chassis"]`。第 17 轮把型号级槽位迁到 `.local/chassis-facts.yaml` 后，契约里只剩 `chassis: {}`，于是 `slots` 为空 → 配置目录 2697 行**全部**判 `SLOT_MODEL_UNKNOWN`。
+
+**这不是「少检一项」，是「真违规被假未知淹没」**：把 4 块板插进 3 槽的配置，报出来的错和正常行一字不差，检查器还在红，但红没有信息量。
+
+**修法**：新增 `load_slot_model()`，契约内联优先、为空则跟随 `data_file`；**读不到数据抛 `MissingData`，不得返回空表**。空表与「没有槽位」是两件事。
+
+**验证（真阳性/真阴性/边界三组）**：
+
+```
+正常 3 槽机箱 2 块板    → 无 SLOT_OVERFLOW
+4 块板插 3 槽           → SLOT_OVERFLOW（板卡 4 张 > 板位总数 3）
+未登记机箱              → SLOT_MODEL_UNKNOWN（不静默放过）
+空机箱                  → EMPTY_CHASSIS + SLOT1_EMPTY
+```
+
+门禁：`property_self_consistent` FAIL → **PASS（2697 行违反 0 条）**。
+
+### L.30.2 动作 2（V11-2）：「必需」与「可选」按**方向**划界
+
+**判据（本轮确立）**：缺了会让检查**变宽**（少报违规）的是必需；缺了只会让检查**变严**（多报）的才可以当空。
+
+按这条筛，三处必改、一处可留：
+
+| 数据 | 缺了会怎样 | 判 |
+|---|---|---|
+| `chassis-facts.yaml` | 2697 行全判 unknown，槽位检查空转 | **必需**（抛 `MissingData`） |
+| `psu-builtin.csv` | `EXTERNAL_PSU_REQUIRED` 一条都不报，4 台工业机必配性防线消失 | **必需** |
+| `psu-rating-ledger.csv` | 额定冲突判据整条消失 | **必需** |
+| `roles-266.csv` | 全按 unknown，零整机检查形同虚设 | **必需** |
+| `board-ports.csv` | 端口算少 → 报 PORT 不足（更严） | 可选，保留 |
+
+另修一处**静默宽化**：`main()` 原来写「台账不存在就传 `None`」，等于把额定冲突整条关掉；`property_selftest.run_self_consistent` 原来**根本没传 ledger**，门禁从来没跑过这条。两处都改成必需并传入。
+
+`check_gate_override` 的 exit 2 措辞由「未实现」改「未就绪」——把「数据不在」说成「功能没做」是另一种归因错误。
+
+**端到端验证（临时移走 → 跑门禁 → 立即恢复，文件已核回）**：
+
+```
+缺 chassis-facts.yaml   → property_self_consistent FAIL：槽位数据缺失…（不得当作无槽位）
+缺 psu-builtin.csv      → FAIL：无内置电源台账缺失…（EXTERNAL_PSU_REQUIRED 判据失效）
+缺 psu-rating-ledger.csv→ FAIL：电源额定台账缺失…（不得当空集）
+```
+
+三处均为 **FAIL 而非 PASS**，T12 的解除判据满足。
+
+### L.30.3 动作 4（D-213 R 口径复核）：97.37% 站得住，但审计链缺一环
+
+**实测（`. scripts/env.sh` 后）**：
+
+```
+分母（role=finished） : 266
+合格成品型号数        : 259
+R（正式口径）         : 97.37%
+R（全型号对照，非门禁）: 48.23%  = 259/537
+```
+
+**抽验 5 条合格证据，2 条做了源 URL 复现**：
+
+- `MODEL-0469`（software=NTOS1.0R15）：http 200 / 1557 字段 / `电源 = 固化1个电源` → **完全复现**
+- `MODEL-0503`：http 200 / 610 字段，但**没有 title 恰为「电源」的字段**；值 `固化电源供电` 实际挂在 **`受电类型`** 下
+
+即：**值可复现，参数名被归一化后未留原字段名**。按 D-010 要求「原值 + 归一化值 + `slot_id`」应同时入库，当前 `evidence.jsonl` 只有 `param`（归一化名）+ `param_value_raw`（原值），**缺 `source_title`（官网原字段名）**。这不是 R 造假，是审计时无法一步对位。
+
+**证据等级现状**：359 条合格证据里 `E1-s` 占绝大多数（抽到的 5 条中 4 条 E1-s、1 条 E1）。`r-gate.yaml` 已明文写 `evidence_grade: E1-s / elimination_right: false`——**这些值能进 R，但不能单独硬阻断**（与 D-229 一致）。
+
+**拍板选项（D-213 口径由用户定，我不替拍）**：
+
+| 选项 | 做法 | 结果 | 代价 |
+|---|---|---|---|
+| **A** | 认 97.37%，分母=266 finished | 已过 80% | 审计链差 `source_title`，事后核验要多一步反查 |
+| **B** | 认 48.23%，分母=537 全型号 | 不过 80% | 与 `r-gate.yaml` 的 `role_filter: finished` 冲突，把配件/授权也要求「能配单」不成立 |
+| **C** | 只认 E1 及以上 | 掉到接近 0 | 等于否定「官网 API 单源直读」的资格，与 D-105 的 E1 定义也不符 |
+| **D** | 先补 `source_title` 再认 97.37% | 已过 80%，且可审计 | 要重跑一轮抽取写回 evidence |
+
+我倾向 **D**（A 的事实成立，但缺的那一环正好是「可复现有据」的最后一米）。
+
+### L.30.4 动作 3（D.4 处置）
+
+附录 D.4 原文一字未删，其后加「D.4 状态复核」：②③ 证伪、① 部分动摇，「暂不能开工」**降级为未经复核的历史表述，不得再作为放行门槛**；但**不翻转成可以开工**——`m0 BLOCKED`、第 11 轮 ESCALATE、V11-1 待复审、五项 pending 未转 active。
+
+同时把 `REQUIRED_REVIEW_ROUND` 由 10 改为 **11**（第 11 轮已落盘），门禁措辞随之从「轮次未推进」变成「第 11 轮结论为 ESCALATE」——这才是当下真实状态。
+
+### L.30.5 本轮实测
+
+```
+check_property      --self-test      29/29
+check_consistency   --self-test      74/74
+check_gate_override --self-test      27/27
+m2_property         PASS=4 FAIL=1（唯一 FAIL：release_trace 第 11 轮 ESCALATE）
+m0_gate             PASS=9 FAIL=1 SKIP=0 REFERENCE=2，verdict=BLOCKED
+```
+
+### L.30.6 仍挂着
+
+- **V11-3（P3）**：`verified` 档名对纯 E1 散文边暗示「第二来源已验」，建议改 `structure_verified`；port-profile 契约计数与实测漂移（ambiguous 2→1）。
+- **R 口径四项选项待用户拍板**（A/B/C/D）。
+- **V11-1 的修复要过下一轮复审**才能销号——本轮只是自证，按 1.8 不算闭合。
+- `AGENTS.md` 仍有 184 处真实型号（R-03 / R-18），三条路未选。
+
+---
+
+## 附录 L.31 · 第 20 轮（2026-12-03，点名 `2-选D-3-4` + MODEL-0651 新需求）
+
+用户拍板 R 口径取 **D**（先补官网原字段名，再认 97.37%），并点名动作 2 / 3 / 4，另新增 MODEL-0651 配单标记需求。四项全做完；补字段过程中挖出两个比原议题更要紧的事实（L.31.2 / L.31.3）。
+
+### L.31.1 动作 2（D 的前提）：`source_title` 补齐 586 行
+
+**病因**：`evidence.jsonl` 只存归一化**请求名** `param` 与原值 `param_value_raw`，没有官网**字段名**。而 `param` 常常只是一个分组名——探针按子串命中，取的是组内第一个有值的字段。逐条核出的真实成因：
+
+```
+请求 param = 电源  →  实际字段 title = 受电类型  →  value = 固化电源供电
+                       （分组 spec1 = 电源与功耗）
+```
+
+也就是说「电源 = 固化电源供电」这句话在页面上**没有一个叫「电源」的字段**，它是「受电类型」的值。审计时按「电源」去找，必然找不到——这不是值错了，是**参数名被归一化后没留原字段名**。
+
+**改法**（三处）：
+- `scripts/spec_probe.py`：输出新增 `source_title` / `source_group`（spec1~4 串联）/ `match_mode`（exact / substring）。`source_title` 取**实际出值那条** item 的 title，不是请求名。
+- `scripts/build_evidence.py`：三个字段透传入 JSONL。
+- `scripts/backfill_source_title.py`（新）：对已有 586 行回填，**优先读 `.local/spec-dump/*.json` 本地匹配、不重复请求**，本地没有才打 API；已有值跳过（幂等）；整表 `.tmp` + 原子 replace。
+
+**结果**：586 行中补到 342（dump 62 / API 262 / 其中先跑的 18），补不到 244（均为此前已知的「官网参数库无该型号」类：授权包、促销包、外壳、光模块等）。命中方式分布：`substring 269 / exact 73`——**子串命中占 79%**，正说明原字段名这一环此前整段缺失。
+
+### L.31.2 R 口径复核（用户选 D 之后）：97.37% 成立，但分母的含义被澄清了
+
+**口径不变**：分母 266 台 `finished`，合格 259 台，**R = 97.37%**；全型号对照 48.23%。
+
+**补完字段名后可以下的新结论**——259 个合格型号的支撑证据共 259 行，**缺原字段名 0 条**（D 口径达成）。但 `source_title` 的分布暴露了分母的实质：
+
+| 原字段名 | 条数 | 占比 |
+|---|---|---|
+| **受电类型** | **205** | **79.2%** |
+| 电源 | 27 | 10.4% |
+| 整机最大功耗 | 7 | 2.7% |
+| 电源线 / 电源防雷 | 6 + 6 | 4.6% |
+| 其它（尺寸、POE接口、DSCP、防雷…） | 14 | 5.4% |
+
+即：**97.37% 衡量的是「这台机能查到一条含『电源』字样的官网字段」，不是「参数齐全到可以配单」。** 其中近八成是同一个字段「受电类型」，值是「固化电源供电」这类定性描述。
+
+这一步**不推翻 R 的事实**（259 台确实各有一条 `verified=true` + 有 `source_url` + 非补录的证据，D-105 口径下合格），但把它的含义钉死了：**它是「有出处率」，不是「可配单率」**。此前把它读成后者，是口径误读，不是数据错误。
+
+同时确认：259 条证据等级绝大多数仍是 `E1-s`（`r-gate.yaml` 已写 `elimination_right: false`），能进 R、不能单独硬阻断。
+
+### L.31.3 附带的隔离处置：17 条「非 API 可复现值」被从正式 R 轨移出
+
+补字段时发现 17 条 `verified=true` 的行拿不到原字段名。逐条查证分三类，**处置不同**：
+
+- **A 类 15 条**（13 条电源额定功率 + 2 条 NSEC 适配产品）：`source_url` 指向**手册 PDF / 产品分类列表页 / 本地截图**，`param_value_raw` 带括注（「表1-3」「§2.2.3」「铭牌 460」「MODEL-0229 36A×12V」）。这些是官方一手材料，但是**人工抄录**，原标 `manual_entry=false` 等于把人工抄录算成机器可复现——R-13 正是要拦这个。→ 标 `manual_entry=true` + `provenance=manual_transcription`，进 `manual_track`，不进正式 R。**不改等级、不改值、不删行**（这 15 台全是 `subassembly-psu` / `subassembly-board`，本就不在 finished 分母，R 数值不受影响）。
+- **B 类 2 条（初判，后撤销）**：`MODEL-0617 MODEL-0009`（`电源=固化1个电源`）与 `SFP+MM850`（`工作温度=0-70℃`）。初判「现在复现不了」，实测**两条都能复现**：前者编码后 1556 字段、后者 11 字段，且 `match_mode=exact`、值与库中逐字一致。当初 backfill 失败的原因是 host 侧名字匹配，不是数据问题。→ **撤销隔离**，补 `source_title` 后留在正式轨。
+
+留档：`scripts/mark_unreproducible_evidence.py`（带 `--dry-run`，判据写在 docstring）。**教训**：把「我的脚本没取到」写成「数据复现不了」，与第 18 轮把「我 PATH 没有」写成「机器没装」是同一类归因错误（7.24 / L.29）——只是这次在动手改数据前被拦住了。
+
+### L.31.5 动作 4（V11-3 收尾）
+
+- **档名 `verified` → `source_asserted`**（`check_consistency.py:compat_coverage`）。T12 建议 `structure_verified`，此处取更准的名字并写明理由：E1 支撑的既不是「结构验过」（那是 `direction_twin` 的活），也不是「双源已验」（E0 才要求 ≥2 独立来源），而是「厂商在某一处写了这两个东西能配」——**单源声称**。`source_asserted` 说的是出处性质，不暗示验证强度。自测 T70 同步，74/74 仍绿。
+- **port-profile 契约计数漂移**：`composition-graph.yaml` 原写「33 台：known 27 / fixed 1 / ambiguous 2 / none 3」，实测为 `ambiguous 1`。本轮补 YS 三台后重建，改记为「36 台：known 29 / fixed 1 / ambiguous 1 / none 4 / unknown 1」，并加 `data_note` 说明**漂的是抽样不是规则**，以 `build_port_profile.py` 运行输出为准（V11-3 第二项收口）。
+
+### L.31.6 本轮实测
+
+```
+check_consistency   --self-test      74/74
+check_property      --self-test      37/37（新增 P30~P37：准入 4 + BIDI 4）
+property_selftest   self_consistent  37/37 + 2697 行违反 0 条
+m0_gate             PASS=9 FAIL=1 SKIP=0 REFERENCE=2，verdict=BLOCKED（唯一 FAIL：release_trace 第 11 轮 ESCALATE）
+contracts_parse     17 份（+device-admission）
+error_code_semantics 45 码：block 33 / flag 12
+R（正式口径）        266 分母 / 259 合格 / 97.37%（证据 259 行，原字段名覆盖 259/259）
+evidence.jsonl      586 行 / verified 359 / manual_entry 15（A 类隔离）
+port-profile        36 台
+```
+
+### L.31.7 仍挂着
+
+- **R 的含义待用户定性**：97.37% 是「有出处率」（79% 靠「受电类型」这一个字段撑起），不是「可配单率」。是否另设一个「参数齐全率」指标，需用户拍板；在拍板前不擅自改 `r-gate.yaml`（R-23）。
+- **V11-1 / V11-2 的修复同样待下一轮复审销号**（L.30.6 遗留未变）。
+- `AGENTS.md` 仍有 184 处真实型号（R-03 / R-18），三条路未选。
+- `MODEL-0652/109` 在边表里仍无边（`optical_peer` 是配对关系，不进 `composition-edges`）；若后续要让 `optical_module_for` 覆盖「内置模块整机」，需另立关系类型，本轮未做。

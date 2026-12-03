@@ -32,6 +32,15 @@ class V:
         return f"{self.code} [{self.chassis}] {self.detail}"
 
 
+class MissingData(Exception):
+    """必需输入缺失。
+
+    与「可选输入缺失」的分界是**方向**：缺了会让检查变宽（少报违规）的，是必需；
+    缺了只会让检查变严（多报）的，才可以当空处理。
+    按 R-18 型号级数据迁出仓库后，这条分界是防止「数据不在」被读成「数据为空」的唯一闸门（V11-2）。
+    """
+
+
 def parse_config_line(board_cell: str) -> list[tuple[str, int]]:
     """'MODEL-0136×2+MODEL-0130×1' → [('MODEL-0136',2), ('MODEL-0130',1)]"""
     out = []
@@ -167,8 +176,9 @@ def check_ledger_alignment(adapters: Path, ledger: dict[str, dict]) -> list[V]:
 
 
 def load_ledger(path: Path) -> dict[str, dict]:
+    # 必需：缺了 PSU_RATING_CONFLICT 整条判据消失，方案会静默通过（变宽 ⇒ 必需，V11-2）。
     if not path.is_file():
-        return {}
+        raise MissingData(f"电源额定台账缺失：{path}（缺了额定冲突判据整体失效，不得当空集）")
     with open(path, encoding="utf-8-sig", newline="") as f:
         return {_norm_model(r["model"]): r for r in csv.DictReader(f)}
 
@@ -188,12 +198,46 @@ def load_board_ports(path: Path) -> dict[str, dict]:
     return out
 
 
+def load_slot_model(path: Path) -> dict[str, dict]:
+    """槽位模型表。契约内联优先，为空时跟随 data_file。
+
+    **空表 ≠ 没有槽位**（V11-1）：型号级数据按 R-18 迁到 `.local/` 后，契约里
+    `chassis: {}` 只剩一个指针。若这里直接返回空字典，`check_self_consistent`
+    会把配置目录里 2697 行全部判成 `SLOT_MODEL_UNKNOWN`——检查器还在红，但红的信息量
+    归零：真正把 4 块板插进 3 槽的配置，报出来的错和正常行一模一样。
+    所以这里读不到数据必须抛错（调用方转成 FAIL），不得静默当空。
+    """
+    if not path.is_file():
+        raise MissingData(f"槽位契约不存在：{path}")
+    doc = load_yaml(path)
+    table = doc.get("chassis") or {}
+    if not table and doc.get("data_file"):
+        alt = path.resolve().parent.parent / str(doc["data_file"])
+        if not alt.is_file():
+            raise MissingData(
+                f"槽位数据缺失：data_file={doc['data_file']} → {alt} 不存在（不得当作无槽位）")
+        table = (load_yaml(alt).get("chassis") or {})
+    if not table:
+        raise MissingData(f"槽位模型为空：{path} 与 data_file 均无 chassis 表")
+    return {_norm_model(k): v for k, v in table.items()}
+
+
 def load_fixed_ports(path: Path) -> dict[str, dict]:
-    """机箱固化端口。官网对组合型机箱多写「根据业务卡确定」——那是 0，不是缺失。"""
+    """机箱固化端口。官网对组合型机箱多写「根据业务卡确定」——那是 0，不是缺失。
+
+    型号级数据属业务数据（R-18 不入库），契约里由 data_file 指向 .local/。
+    空表 ≠ 没有固化端口：读不到数据时返回空字典，调用方按「未登记」对待，
+    不得据此认定机箱没有固定口（那会把 0 和「没查」混成一件事）。
+    """
     if not path.is_file():
         return {}
     data = load_yaml(path)
-    return {_norm_model(k): v for k, v in (data.get("chassis_fixed_ports") or {}).items()}
+    table = data.get("chassis_fixed_ports") or {}
+    if not table and data.get("data_file"):
+        alt = path.resolve().parent.parent / str(data["data_file"])
+        if alt.is_file():
+            table = (load_yaml(alt).get("chassis_fixed_ports") or {})
+    return {_norm_model(k): v for k, v in table.items()}
 
 
 def aggregate_ports(row: dict, ports: dict[str, dict],
@@ -287,15 +331,22 @@ def load_optical_modules(path: Path) -> dict[str, dict]:
     return out
 
 
-def load_port_profile(path: Path) -> dict[str, float]:
-    """已证最高光口速率（.local/port-profile.csv，只收官方逐字写明档位的机型）。"""
-    out: dict[str, float] = {}
+def load_port_profile(path: Path) -> dict[str, dict]:
+    """已证最高光口速率 + 光口状态（.local/port-profile.csv）。
+
+    返回 {sku: {"max_rate_g": float|None, "fiber_state": str}}。
+    fiber_state=none 表示官方明写「总光口数=0」——**确凿无光口**，不是数据缺失。
+    二者混成一个「rate=None」会让「这块板插不了光模块」被报成「不知道能不能插」。
+    """
+    out: dict[str, dict] = {}
     if not Path(path).is_file():
         return out
     for r in csv.DictReader(open(path, encoding="utf-8")):
         v = (r.get("max_rate_g") or "").strip()
-        if v:
-            out[_norm_model(r["model"].strip())] = float(v)
+        out[_norm_model(r["model"].strip())] = {
+            "max_rate_g": float(v) if v else None,
+            "fiber_state": (r.get("fiber_state") or "").strip(),
+        }
     return out
 
 
@@ -311,11 +362,21 @@ def check_optical_rate(plan: list[tuple[str, int]], modules: dict[str, dict],
     mods = [(s, q) for s, q in plan if q > 0 and _norm_model(s) in modules]
     if not mods:
         return []
-    top = max((profile[_norm_model(s)] for s, _ in plan
-               if _norm_model(s) in profile), default=0.0)
+    tops = [profile[_norm_model(s)]["max_rate_g"] for s, _ in plan
+            if _norm_model(s) in profile and profile[_norm_model(s)]["max_rate_g"]]
+    top = max(tops) if tops else 0.0
     if top <= 0:
+        # 区分「确凿没光口」与「速率没写明」——前者是事实，后者才是不知道
+        no_port = [_norm_model(s) for s, _ in plan
+                   if _norm_model(s) in profile
+                   and profile[_norm_model(s)]["fiber_state"] == "none"]
+        if no_port:
+            return [V("OPTICAL_RATE_UNKNOWN", mods[0][0],
+                      f"所装配机型官方明写无光口（总光口数=0：{', '.join(no_port[:3])}），"
+                      f"{sum(q for _, q in mods)} 个光模块无处可插")]
         return [V("OPTICAL_RATE_UNKNOWN", mods[0][0],
-                  f"方案含 {len(mods)} 种光模块，但所装配机型没有任何已证光口速率档位")]
+                  f"方案含 {len(mods)} 种光模块，但所装配机型没有已证光口速率档位"
+                  "（不是没有光口，是速率档位没写明——故不判放行）")]
     bad: list[V] = []
     for sku, _q in mods:
         g = modules[_norm_model(sku)]["rate_g"]
@@ -326,10 +387,14 @@ def check_optical_rate(plan: list[tuple[str, int]], modules: dict[str, dict],
 
 
 def load_psu_builtin(path: Path) -> dict[str, dict]:
-    """官网「无配套电源 / 无内置电源」台账。builtin_psu=false 的行才有阻断力。"""
-    out: dict[str, dict] = {}
+    """官网「无配套电源 / 无内置电源」台账。builtin_psu=false 的行才有阻断力。
+
+    必需输入（V11-2）：缺了 EXTERNAL_PSU_REQUIRED 一条都不会报，4 台工业机的必配性
+    防线静默消失——这是「变宽」，所以不得当空表返回。
+    """
     if not Path(path).is_file():
-        return out
+        raise MissingData(f"无内置电源台账缺失：{path}（缺了 EXTERNAL_PSU_REQUIRED 判据失效）")
+    out: dict[str, dict] = {}
     for r in csv.DictReader(open(path, encoding="utf-8")):
         out[_norm_model(r["sku"].strip())] = {
             "builtin_psu": (r.get("builtin_psu") or "").strip().lower(),
@@ -491,11 +556,10 @@ def check_hard_filter(catalog: Path, board_ports: Path, roles_csv: Path,
 
 def audit_catalog(catalog: Path, slot_model: Path, edges: Path, roles_csv: Path,
                   ledger_csv: Path | None = None) -> tuple[list[V], dict]:
-    sm = load_yaml(slot_model)["chassis"]
+    slots = load_slot_model(slot_model)
     ledger = load_ledger(ledger_csv) if ledger_csv else {}
     adapters = ledger_csv.parent / "psu-adapters.csv" if ledger_csv else None
     stale = check_ledger_alignment(adapters, ledger) if adapters else []
-    slots = {_norm_model(k): v for k, v in sm.items()}
 
     psu_set: dict[str, set[str]] = {}
     engine_set: dict[str, set[str]] = {}
@@ -507,11 +571,13 @@ def audit_catalog(catalog: Path, slot_model: Path, edges: Path, roles_csv: Path,
             if rel == "engine_for":
                 engine_set.setdefault(_norm_model(e["parent_sku"]), set()).add(_norm_model(e["child_sku"]))
 
+    # 必需（V11-2）：角色表缺了会把 2697 行全按 unknown 判，零整机检查形同虚设。
+    if not roles_csv.is_file():
+        raise MissingData(f"角色表缺失：{roles_csv}（缺了 ③ 零整机检查整体失效）")
     roles: dict[str, str] = {}
-    if roles_csv.is_file():
-        with open(roles_csv, encoding="utf-8-sig", newline="") as f:
-            for r in csv.DictReader(f):
-                roles[_norm_model(r["产品型号"])] = (r.get("建议角色") or "").strip()
+    with open(roles_csv, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            roles[_norm_model(r["产品型号"])] = (r.get("建议角色") or "").strip()
 
     bad: list[V] = []
     rows = 0
@@ -695,7 +761,9 @@ def self_test() -> int:
     # T27~T29 光模块速率单向判定（只判太快；拿不到上界不判放行）
     OPT = {"MOD-10G": {"rate_g": 10.0, "series": "general"},
            "MOD-1G": {"rate_g": 1.0, "series": "general"}}
-    PROF = {"BRD-1G": 1.0, "BRD-10G": 10.0}
+    PROF = {"BRD-1G": {"max_rate_g": 1.0, "fiber_state": "known"},
+            "BRD-10G": {"max_rate_g": 10.0, "fiber_state": "known"},
+            "BRD-NOFIBER": {"max_rate_g": None, "fiber_state": "none"}}
     v = check_optical_rate([("BRD-1G", 1), ("MOD-10G", 2)], OPT, PROF)
     ok = len(v) == 1 and v[0].code == "OPTICAL_RATE_OVER"
     print(f"  {'PASS' if ok else 'FAIL'}  P27 10G 模块配 1G 板 → OPTICAL_RATE_OVER")
@@ -706,7 +774,10 @@ def self_test() -> int:
     fails += 0 if ok else 1
     v = check_optical_rate([("CH-X", 1), ("MOD-10G", 2)], OPT, PROF)
     ok = len(v) == 1 and v[0].code == "OPTICAL_RATE_UNKNOWN"
-    print(f"  {'PASS' if ok else 'FAIL'}  P29 无已证速率上界 → OPTICAL_RATE_UNKNOWN（不是放行）")
+    # 明写无光口的机型要说「无处可插」，不能说成「速率不知道」
+    v2 = check_optical_rate([("BRD-NOFIBER", 1), ("MOD-10G", 2)], OPT, PROF)
+    ok = ok and len(v2) == 1 and "无处可插" in v2[0].detail
+    print(f"  {'PASS' if ok else 'FAIL'}  P29 无已证速率上界 → UNKNOWN（不是放行）；确凿无光口 → 文案点明无处可插")
     fails += 0 if ok else 1
     print(f"self-test: {29 - fails}/29 passed")
     return 0 if fails == 0 else 1
@@ -725,9 +796,14 @@ def main() -> int:
     if not (a.catalog and a.edges and a.roles):
         print("用法：--catalog / --edges / --roles 同时给；或 --self-test", file=sys.stderr)
         return 2
-    ledger = ROOT_LEDGER if (ROOT_LEDGER := Path(".local/psu-rating-ledger.csv")).is_file() else None
-    bad, stats = audit_catalog(Path(a.catalog), Path(a.slot_model),
-                               Path(a.edges), Path(a.roles), ledger)
+    # 电源额定台账改成必需（V11-2）：原写法「不存在就传 None」会让额定冲突判据整条消失。
+    try:
+        bad, stats = audit_catalog(Path(a.catalog), Path(a.slot_model),
+                                   Path(a.edges), Path(a.roles),
+                                   Path(".local/psu-rating-ledger.csv"))
+    except MissingData as exc:
+        print(f"FAIL（输入缺失）：{exc}", file=sys.stderr)
+        return 2
     print(f"枚举目录 {stats['rows']} 行；电源适配集 {stats['psu_sets']} 台；"
           f"引擎适配集 {stats['engine_sets']} 台；角色 {stats['roles']} 条；"
           f"无内置电源台账 {stats['builtin']} 台")
@@ -742,6 +818,7 @@ def main() -> int:
     # ① / ④ 不在这条入口判：它们要需求文本 / 方案，给不出就明说「不判」，不写 PASS。
     # （原本文案写「未建」已过期——第 12 / 13 轮已实现，见 --hard-filter 与自测 P20-P23。）
     print("  ① 硬约束过滤 / ④ 零整网展开：本入口不判（由 hard_filter / detect_intent 入口单独跑）")
+
     if bad:
         return 1
     return 3

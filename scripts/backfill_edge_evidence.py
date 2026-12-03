@@ -20,6 +20,26 @@
 """
 from __future__ import annotations
 
+def _supplier_facts(key: str) -> dict:
+    """供应商侧的型号级事实（手册适用清单、配件例外），属业务数据，按 R-18 不入库。
+
+    .local/ 已 gitignore；文件缺失时返回空表并打印——不静默当成「没有这条事实」，
+    但也不阻断：这条线只影响回填与出边，不影响放行判定。
+    """
+    import json as _json
+    from pathlib import Path as _Path
+    p = _Path(__file__).resolve().parent.parent / ".local" / "supplier-facts.json"
+    if not p.is_file():
+        print(f"[supplier-facts] 缺 {p}，{key} 按空表处理（业务数据不在库内）", file=__import__("sys").stderr)
+        return {}
+    try:
+        return _json.loads(p.read_text(encoding="utf-8")).get(key) or {}
+    except Exception as exc:
+        print(f"[supplier-facts] 解析失败（{exc}），{key} 按空表处理", file=__import__("sys").stderr)
+        return {}
+
+
+
 import csv
 import json
 import re
@@ -127,25 +147,8 @@ def mentions(value: str, model: str) -> bool:
 
 
 # 参数库里 `data` 为空串的型号（页面根本不存在），回退到安装手册的「适用机型」行。
-# 只收**手册里逐字写明适用机型**的，不收「同系列推测」的。
-MANUAL_REFS = {
-    "MODEL-0555": {
-        "param": "适配产品",
-        "value": "适用机型 MODEL-0617 MODEL-0089、MODEL-0617 MODEL-0090、MODEL-0617 MODEL-0102、MODEL-0617 MODEL-0103",
-        "url": ("https://BRAND.com/uploadfile/article/202310257074033-"
-                "MODEL-0617%20MODEL_0090%E4%BA%91%E7%AE%A1%E9%98%B2%E7%81%AB%E5%A2%99%20"
-                "%E7%A1%AC%E4%BB%B6%E5%AE%89%E8%A3%85%E6%89%8B%E5%86%8C(v1.4).pdf"),
-        "ref": "表1-11 MODEL-0555 技术规格参数「适用机型」",
-    },
-    "MODEL-0554": {
-        "param": "适配产品",
-        "value": "适用机型 MODEL-0617 MODEL-0089、MODEL-0617 MODEL-0090、MODEL-0617 MODEL-0102、MODEL-0617 MODEL-0103",
-        "url": ("https://BRAND.com/uploadfile/article/202310257074033-"
-                "MODEL-0617%20MODEL_0090%E4%BA%91%E7%AE%A1%E9%98%B2%E7%81%AB%E5%A2%99%20"
-                "%E7%A1%AC%E4%BB%B6%E5%AE%89%E8%A3%85%E6%89%8B%E5%86%8C(v1.4).pdf"),
-        "ref": "表1-12 MODEL-0554 技术规格参数「适用机型」",
-    },
-}
+# 只收**手册里逐字写明适用机型**的，不收「同系列推测」的。数据在 .local/supplier-facts.json。
+MANUAL_REFS = _supplier_facts("manual_refs")
 
 
 def load_ledger() -> dict[str, dict]:

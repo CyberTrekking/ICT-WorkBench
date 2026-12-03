@@ -528,6 +528,48 @@ def check_direction_twin(edges: list[dict], dirs: dict[str, str],
     return bad, no_data
 
 
+def compat_coverage(edges: list[dict]) -> dict[str, dict]:
+    """把「结构验过」与「兼容已验」分成两层。
+
+    V10-1（T12 第 10 轮）指出的措辞问题：E1s 边的含义只是「报价单描述把这两个东西写在
+    一起」，它支撑**结构角色**（谁父谁子、part_kind 是否匹配），**不支撑兼容**
+    （这块卡真能插进这台机箱）。把两者合并报成「方向孪生违反 0」，读的人会当成
+    「配件适配 0 错误」——两张不同的成绩单。
+    所以关系级状态分三档：
+      source_asserted 有 ≥1 条 E1/E0 边（出处是官网「适配产品」这类**厂商自述**）
+      no_compat_data  只有 E1s / 其它（结构可验，兼容无出处）
+      no_data         没有边
+
+    V11-3 收尾：原档名 `verified` 已改 `source_asserted`。T12 第 11 轮指出 `verified`
+    对纯 E1 散文边会读成「第二来源也验过了」，建议改 `structure_verified`；但 E1 支撑的
+    既不是「结构验过」（那是 direction_twin 的活），也不是「双源已验」（E0 才要求 ≥2 独立来源），
+    而是「厂商在某一处写了这两个东西能配」——单源声称。所以取 `source_asserted`：
+    它说的是**出处性质**，不暗示验证强度（D-105：单源一律不判 E0）。
+    """
+    out: dict[str, dict] = {}
+    for e in edges:
+        r = e["relation"]
+        d = out.setdefault(r, {"total": 0, "E1": 0, "E1s": 0, "other": 0})
+        d["total"] += 1
+        g = (e.get("evidence_grade") or "").strip()
+        if g in ("E0", "E1"):
+            d["E1"] += 1
+        elif g == "E1s":
+            d["E1s"] += 1
+        else:
+            d["other"] += 1
+    for d in out.values():
+        if d["E1"] and (d["E1s"] or d["other"]):
+            d["compat_data"] = "partial_compat_data"   # 一半有出处、一半没有，不能只报 source_asserted
+        elif d["E1"]:
+            d["compat_data"] = "source_asserted"
+        elif d["total"]:
+            d["compat_data"] = "no_compat_data"
+        else:
+            d["compat_data"] = "no_data"
+    return out
+
+
 def audit_ledger(edges: list[dict], ledger_path: Path,
                  disposition_path: Path | None = None) -> list[dict]:
     """每个「可阻断的机箱电源」都必须在边表里有 requires 边。
@@ -611,6 +653,40 @@ def audit_ledger(edges: list[dict], ledger_path: Path,
 
 
 # ---------------------------------------------------------------- 真实边表完整性
+
+def detect_unconfirmed_chassis(edges: list[dict], directions: dict[str, str],
+                              modular: set[str] | None) -> list[dict]:
+    """V10-4：把「没被确认为模块化机箱、却带着电源子件」的整机报出来。
+
+    洞在哪：`enumerate_chassis` 的 modular 豁免让非机箱整机不被要求造电源边。
+    但如果一台**真机箱**漏登记 summary、又没有 fits_chassis/engine_for 入边，
+    它就会掉进豁免里——电源覆盖、槽位、可构造性三项全部不查，而输出上跟
+    「查过了没事」长得一模一样。这是 V14-1 修完以后剩下的反向缺口。
+
+    判据取「有 part_kind=psu 的 requires 边」：固定端口整机（MODEL-0244、MODEL-0223）
+    也长这样，机检分不出来，所以只 **flag 不 block**、要求人工核销，
+    而不是硬猜成机箱去要求板卡边（那正是 V14-1 犯过的错）。
+    """
+    if modular is None:
+        return []
+    wholes: dict[str, list[dict]] = {}
+    for e in edges:
+        d = directions.get(e["relation"])
+        if not d:
+            continue
+        w = e["parent_sku"] if d == "parent_is_whole" else e["child_sku"]
+        wholes.setdefault(w, []).append(e)
+    out: list[dict] = []
+    for w, rows in sorted(wholes.items()):
+        if w in modular:
+            continue
+        if not any(e["part_kind"] == "psu" and e["relation"] == "requires" for e in rows):
+            continue
+        out.append({"code": "CHASSIS_UNCONFIRMED", "chassis": w,
+                    "detail": "无板卡/引擎入边且未登记 summary：未确认为模块化机箱，"
+                              "电源覆盖与槽位未查（flag，需人工核销）"})
+    return out
+
 
 def enumerate_chassis(edges: list[dict], directions: dict[str, str] | None = None,
                       chassis_summary: Path | None = None,
@@ -1070,6 +1146,7 @@ def self_test(contract_path: Path | None = None) -> int:
             failed += 1
         cases.append(("", True))
 
+
     # ---- V9-3 方向行为孪生：整机侧须是角色表 finished，翻转方向必须红
     ROLES = {"CH-A": "finished", "BOARD-1": "subassembly-board", "PSU-1": "subassembly-psu"}
     DIRS = {"fits_chassis": "parent_is_part", "requires": "parent_is_whole",
@@ -1091,6 +1168,10 @@ def self_test(contract_path: Path | None = None) -> int:
     got, _ = check_direction_twin(twin_ok, flipped, ROLES)
     ok = any(g["code"] == "DIRECTION_TWIN_BROKEN" for g in got)
     print(f"  {'PASS' if ok else 'FAIL'}  T65 fits_chassis 方向翻反 → 必须报（实得 {len(got)} 条）")
+    if not ok:
+        failed += 1
+    cases.append(("", True))
+
     if not ok:
         failed += 1
     cases.append(("", True))
@@ -1147,6 +1228,53 @@ def self_test(contract_path: Path | None = None) -> int:
         failed += 1
         print(f"         → {drift}")
 
+    total = len(cases) + 2
+    # ---- V10-1 结构层 vs 兼容层必须分开
+    # 关键：E1s 边不许因为「等级低」被结构检查跳过。建反方向仍须报。
+    e1s_reversed = [dict(_mk("CH-A", "BOARD-1", relation="fits_chassis", part_kind="board"),
+                         evidence_grade="E1s")]
+    got_r, _ = check_direction_twin(e1s_reversed, DIRS, ROLES)
+    ok = any(g["code"] == "DIRECTION_TWIN_BROKEN" for g in got_r)
+    print(f"  {'PASS' if ok else 'FAIL'}  T69 E1s 边方向建反 → 照样报（等级不影响结构检查）")
+    if not ok:
+        failed += 1
+    cases.append(("", True))
+
+    cov = compat_coverage([
+        dict(_mk("BOARD-1", "CH-A", relation="fits_chassis", part_kind="board"), evidence_grade="E1"),
+        dict(_mk("LIC-1", "CH-A", relation="license_for", part_kind="license"), evidence_grade="E1s"),
+        dict(_mk("CH-A", "PSU-1", part_kind="psu"), evidence_grade="E1s"),
+    ])
+    cov_mixed = compat_coverage([
+        dict(_mk("BOARD-1", "CH-A", relation="fits_chassis", part_kind="board"), evidence_grade="E1"),
+        dict(_mk("BOARD-2", "CH-A", relation="fits_chassis", part_kind="board"), evidence_grade="E1s"),
+    ])
+    ok = (cov["fits_chassis"]["compat_data"] == "source_asserted"
+          and cov["license_for"]["compat_data"] == "no_compat_data"
+          and cov["requires"]["compat_data"] == "no_compat_data"
+          and cov["requires"]["E1s"] == 1 and cov["requires"]["E1"] == 0
+          # 混等级不许只报 source_asserted —— 那会把「一半没出处」藏进绿里
+          and cov_mixed["fits_chassis"]["compat_data"] == "partial_compat_data"
+          and cov_mixed["fits_chassis"]["E1s"] == 1)
+    print(f"  {'PASS' if ok else 'FAIL'}  T70 兼容层三级：source_asserted / partial / no_compat_data")
+    if not ok:
+        failed += 1
+    cases.append(("", True))
+
+    # ---- V10-4 未确认机箱不得被静默豁免
+    fake_ch = [_mk("FAKE-CH", "PSU-1", part_kind="psu")]
+    u1 = detect_unconfirmed_chassis(fake_ch, DIRS, {"OTHER-CH"})
+    u2 = detect_unconfirmed_chassis(fake_ch, DIRS, {"OTHER-CH", "FAKE-CH"})
+    with_board = [dict(_mk("BOARD-1", "CH-B", relation="fits_chassis", part_kind="board"))]
+    u3 = detect_unconfirmed_chassis(with_board, DIRS, {"CH-B"})
+    ok = (len(u1) == 1 and u1[0]["code"] == "CHASSIS_UNCONFIRMED"
+          and u2 == [] and u3 == [])
+    print(f"  {'PASS' if ok else 'FAIL'}  T71 只带 psu 边且未登记 → 报；登记后 / 有板卡入边 → 不报")
+    if not ok:
+        failed += 1
+    cases.append(("", True))
+
+    # 末尾新增的断言也在 cases 里，必须在打印前重算，否则总数不跟着长（本次就踩了）
     total = len(cases) + 2
     print(f"self-test: {total - failed}/{total} passed")
     return 0 if failed == 0 else 1
@@ -1213,14 +1341,25 @@ def main() -> int:
                     if n:
                         modular.add(n)
         for e in edges:
-            if e["relation"] in ("fits_chassis", "engine_for") and dirs.get(e["relation"]) == "parent_is_whole":
-                modular.add(e["parent_sku"])
+            rel = e["relation"]
+            d = dirs.get(rel)
+            if rel in ("fits_chassis", "engine_for") and d:
+                # 按 direction 取「整机侧」，不能硬编码 parent_sku：
+                # fits_chassis 是 parent_is_part（机箱在 child），engine_for 是 parent_is_whole。
+                # 写死 parent_sku 的后果是 fits_chassis 的机箱永远进不了 modular，
+                # 于是它们的电源覆盖被当成「非机箱」豁免掉（Z5100-S 就是这样漏的）。
+                modular.add(e["parent_sku"] if d == "parent_is_whole" else e["child_sku"])
         gaps = enumerate_chassis(edges, dirs,
                                  Path(a.chassis_summary) if a.chassis_summary else None,
                                  mix_policy, mix_codes, modular=modular)
         wholes = {e["parent_sku"] if dirs.get(e["relation"]) == "parent_is_whole"
                   else e["child_sku"] for e in edges if dirs.get(e["relation"])}
         print(f"边 {len(edges)} 条；候选整机 {len(wholes)} 台")
+        unconf = detect_unconfirmed_chassis(edges, dirs, modular)
+        for u in unconf:
+            print(f"  {u['code']} {u['chassis']}：{u['detail']}")
+        if unconf:
+            print(f"  未确认为模块化机箱：{len(unconf)} 台（flag 不阻断，但缺口必须可见）")
         for g in gaps:
             print(f"  {g['code']} [{g['rule']}] {g['chassis']}：{g['detail']}")
         print(f"  汇总：完整性缺陷 {len(gaps)} 处（0 才可用）")
@@ -1235,6 +1374,29 @@ def main() -> int:
                 print(f"    {b['code']} [{b['relation']}] {b['detail']}")
             if twin_nodata:
                 print(f"  无孪生数据的关系：{', '.join(n['relation'] for n in twin_nodata)}（没验，不是通过）")
+            # V10-1：结构层与兼容层分报，禁止合并成一句「已验」
+            cov = compat_coverage(edges)
+            for r in sorted(cov):
+                d = cov[r]
+                print(f"  兼容层 [{r}] 边 {d['total']}（E1 {d['E1']} / E1s {d['E1s']}）→ {d['compat_data']}")
+            nd = [r for r in sorted(cov) if cov[r]["compat_data"] == "no_compat_data"]
+            pd = [r for r in sorted(cov) if cov[r]["compat_data"] == "partial_compat_data"]
+            if nd:
+                print(f"  no_compat_data 关系：{', '.join(nd)}（结构验过，兼容未验——不得当作适配已验）")
+            if pd:
+                print("  partial_compat_data 关系：" + "，".join(
+                    f"{r}（{cov[r]['E1s']}/{cov[r]['total']} 条仅 E1s）" for r in pd))
+            # E1s 要升 E1 得有第二个独立来源的**断言**；试过什么、拿到什么必须可查，
+            # 否则「已验」这两个字没有任何依据（V10-1）。
+            try:
+                from audit_e1s_source import audit as _audit_src
+                _r = _audit_src(Path(".local/e1s-second-source.csv"), Path(a.edges))
+                print(f"  E1s 第二来源：台账 {_r['tried']} 组 / 断言成立 {_r['assertion_ok']} / "
+                      f"部分支撑 {_r['partial']}；E1s 边 {_r['e1s_total']} 条，未试 {_r['untried']}")
+                for _x in _r["bad"] + [str(k) for k in _r["orphan"] + _r["not_e1s"] + _r["stale"]]:
+                    print(f"    台账问题：{_x}")
+            except Exception as _e:                      # 台账缺失不阻断，但要说出来
+                print(f"  E1s 第二来源：台账未读（{type(_e).__name__}）——V10-1 无依据可查")
         broken = [b for b in twin_bad if b["code"] == "DIRECTION_TWIN_BROKEN"]
         if broken:
             return 2

@@ -104,15 +104,30 @@ def run_hard_filter() -> int:
 def run_self_consistent() -> int:
     import check_property as cp
 
-    if cp.self_test() != 0:
-        return 1
     catalog = ROOT / ".local" / "config-catalog.csv"
     edges = ROOT / ".local" / "composition-edges.csv"
     roles = ROOT / ".local" / "roles-266.csv"
+    ledger = ROOT / ".local" / "psu-rating-ledger.csv"
     if not (catalog.is_file() and edges.is_file() and roles.is_file()):
         print("真实枚举目录缺失，仅断言通过（.local 不入库，R-18）")
         return 2
-    bad, stats = cp.audit_catalog(catalog, ROOT / "contracts" / "slot-model.yaml", edges, roles)
+    # 先探必需输入，再跑断言：否则缺失报错会被自测输出淹掉，门禁只看到 P01 那一行。
+    try:
+        cp.load_slot_model(ROOT / "contracts" / "slot-model.yaml")
+        cp.load_ledger(ledger)
+        cp.load_psu_builtin(ROOT / ".local" / "psu-builtin.csv")
+    except cp.MissingData as exc:
+        print(f"必需数据缺失（不是通过）：{exc}")
+        return 2
+    if cp.self_test() != 0:
+        return 1
+    try:
+        # ledger 必须传：不传等于把额定冲突判据整条关掉（V11-2 的静默宽化）。
+        bad, stats = cp.audit_catalog(catalog, ROOT / "contracts" / "slot-model.yaml",
+                                      edges, roles, ledger)
+    except cp.MissingData as exc:
+        print(f"必需数据缺失（不是通过）：{exc}")
+        return 2
     print(f"{stats['rows']} 行枚举目录违反 {len(bad)} 条（槽位/引擎/电源五条）")
     for v in bad[:10]:
         print(f"  {v!r}")

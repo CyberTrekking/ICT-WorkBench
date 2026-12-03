@@ -19,6 +19,26 @@
 """
 from __future__ import annotations
 
+def _supplier_facts(key: str) -> dict:
+    """供应商侧的型号级事实（手册适用清单、配件例外），属业务数据，按 R-18 不入库。
+
+    .local/ 已 gitignore；文件缺失时返回空表并打印——不静默当成「没有这条事实」，
+    但也不阻断：这条线只影响回填与出边，不影响放行判定。
+    """
+    import json as _json
+    from pathlib import Path as _Path
+    p = _Path(__file__).resolve().parent.parent / ".local" / "supplier-facts.json"
+    if not p.is_file():
+        print(f"[supplier-facts] 缺 {p}，{key} 按空表处理（业务数据不在库内）", file=__import__("sys").stderr)
+        return {}
+    try:
+        return _json.loads(p.read_text(encoding="utf-8")).get(key) or {}
+    except Exception as exc:
+        print(f"[supplier-facts] 解析失败（{exc}），{key} 按空表处理", file=__import__("sys").stderr)
+        return {}
+
+
+
 import csv
 import json
 import re
@@ -42,12 +62,8 @@ ROLE_ROUTE = {
     "accessory": ("optional", "other", "whole"),
 }
 
-# 已知「看起来是配件、实际必配」的例外：宁可不出边，也不出一张错边。
-EXCLUDE_SUPPLIER = {
-    "MODEL-0547": "工业整机无内置电源，必配性未取证（「支持三冗余电源」不等于标配）",
-    "MODEL-0545": "同上",
-    "MODEL-0546": "同上",
-}
+# 已知「看起来是配件、实际必配」的例外：宁可不出边，也不出一张错边。数据在 .local/supplier-facts.json。
+EXCLUDE_SUPPLIER = _supplier_facts("exclude_supplier")
 
 
 def longest_first(text: str, models: list[str]) -> list[str]:

@@ -87,13 +87,15 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
         elif proc.returncode == 1:
             checks.append(_check(pid, FAIL, f"断言失败：{head}"))
         else:
-            checks.append(_check(pid, FAIL, f"未实现（exit {proc.returncode}）：{head}"))
+            # exit 2 既可能是「没实现」，也可能是「必需输入缺失」——两种都不算通过，
+            # 但措辞不能混（V11-2：把「数据不在」说成「功能没做」是另一种归因错误）。
+            checks.append(_check(pid, FAIL, f"未就绪（exit {proc.returncode}）：{head}"))
     return checks
 
 
 # 当前要求出具 ALLOW 的审查轮次。每完成一轮复审，由主理人显式 +1；
 # 不留「自动取记录里最大轮次」的口子，否则旧 ALLOW 会一直顶新轮次。
-REQUIRED_REVIEW_ROUND = 10
+REQUIRED_REVIEW_ROUND = 11   # 第 11 轮已落盘（ESCALATE）；下一轮完成后显式 +1
 
 # 留痕只认这一行机器格式，写在审查记录里，由审查方自己写：
 #   REVIEW-TRACE round=9 verdict=ALLOW reviewer=T12
@@ -450,7 +452,7 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
                     bad.append(f"DDL 有契约未声明的列 {orphan_cols}")
 
     # 断言脚本自测：现 47 项（正反两方向 + 混型 + 孤儿分型 + 边表结构 + 全机箱可构造 + 常量守护）
-    MIN_SELFTEST = 70
+    MIN_SELFTEST = 74
     selftest_detail = "未跑"
     script = root / "scripts" / "check_consistency.py"
     if not script.is_file():
@@ -610,8 +612,33 @@ def _check_real_edge_integrity(root: Path) -> Dict[str, str]:
         detail.append(n[0] if n else "边表已跑")
         # V9-3：方向孪生结果必须出现在详情里（未绑角色表时等于没验）
         for ln in rr.stdout.splitlines():
-            if "方向孪生" in ln or "无孪生数据" in ln:
+            if "方向孪生" in ln or "无孪生数据" in ln or "未确认为模块化机箱" in ln:
                 detail.append(ln.strip())
+        # V10-1：结构层与兼容层必须分报。E1s 边只证明「描述里写在一起」，不证明「能插进去」。
+        # 断言的是「报告结构」而不是「结论对错」：只要有边就必须有兼容层行，
+        # 只要有 E1s 边就必须出现 no/partial_compat_data 字样——否则就是又合并成一句「已验」了。
+        cov_lines = [ln.strip() for ln in rr.stdout.splitlines() if "兼容层" in ln]
+        detail.extend(cov_lines)
+        grade_cnt = {"E1s": 0, "E1": 0}
+        if real.is_file():
+            with open(real, encoding="utf-8-sig", newline="") as f:
+                for e in csv.DictReader(f):
+                    g = (e.get("evidence_grade") or "").strip()
+                    if g in grade_cnt:
+                        grade_cnt[g] += 1
+        # V10-1 第二半：要升 E1 得有第二个独立来源的断言，实验台账必须在报告里可见。
+        src_lines = [ln.strip() for ln in rr.stdout.splitlines() if "E1s 第二来源" in ln]
+        detail.extend(src_lines)
+        if grade_cnt["E1s"] and not src_lines:
+            bad.append("边表有 E1s 边，但报告里没有「E1s 第二来源」台账——"
+                       "试过什么、拿到什么无从查证，不得声称兼容已验")
+        if not cov_lines:
+            bad.append("兼容层报告缺失：结构孪生与兼容证据被合并成一句「已验」")
+        elif grade_cnt["E1s"] and not any(
+                ("no_compat_data" in ln or "partial_compat_data" in ln)
+                for ln in rr.stdout.splitlines()):
+            bad.append(f"边表有 {grade_cnt['E1s']} 条 E1s 边，但报告里没有任何 "
+                       "no_compat_data / partial_compat_data 标记")
 
     # ② 判定链在真实数据上真跑一遍（含台账审计：可阻断电源必须有 requires 边）
     cmd2 = [sys.executable, str(script), "--edges", str(real)]
@@ -762,12 +789,27 @@ def _check_roles(root: Path) -> Dict[str, str]:
     text = path.read_text(encoding="utf-8")
     models = re.findall(r"^  - model:\s*(\S.*)$", text, re.M)
     roles = re.findall(r"^    role:\s*(\S+)\s*$", text, re.M)
+    src = "契约内联"
     if not models:
-        return _check("sku_roles", FAIL, "未解析到 rows[].model")
+        # 契约只留规则；型号级角色是业务数据（R-18 不入库）。数据不在 ≠ 数据为空：
+        # 缺文件必须 FAIL，否则「0 条角色」会被读成「全部已合格」。
+        m = re.search(r"^rows_file:\s*(\S+)\s*$", text, re.M)
+        if not m:
+            return _check("sku_roles", FAIL, "未解析到 rows[].model，且契约未声明 rows_file")
+        alt = (root / m.group(1))
+        if not alt.is_file():
+            return _check("sku_roles", FAIL,
+                          f"rows_file 不存在：{m.group(1)}（业务数据不在库内，须由用户侧提供）")
+        data = alt.read_text(encoding="utf-8")
+        models = re.findall(r"^\s*- model:\s*(\S.*)$", data, re.M)
+        roles = re.findall(r"^\s+role:\s*(\S+)\s*$", data, re.M)
+        src = m.group(1)
+        if not models:
+            return _check("sku_roles", FAIL, f"rows_file 里未解析到 model：{src}")
     if len(models) != len(roles):
         return _check("sku_roles", FAIL, f"model={len(models)} 与 role={len(roles)} 数量不等")
     unknown = sum(1 for r in roles if r == "unknown")
-    detail = f"覆盖 {len(models)}/{len(models)}；unknown={unknown}（{unknown} 单列人工队列）"
+    detail = f"覆盖 {len(models)}/{len(models)}；unknown={unknown}（{unknown} 单列人工队列）；数据源 {src}"
     return _check("sku_roles", PASS, detail)
 
 

@@ -336,11 +336,25 @@ port_rate_matching:
   status: implemented（2026-12-03 第 15 轮）
   code: [OPTICAL_RATE_OVER, OPTICAL_RATE_UNKNOWN]
   implemented_by: ["scripts/build_port_profile.py", "check_property.py:check_optical_rate"]
-  data: .local/port-profile.csv（30 台，其中 29 台有已证速率上界）
+  data: .local/port-profile.csv（36 台：known 29 / fixed 1 / ambiguous 1 / none 4 / unknown 1，其中 31 台有已证速率上界）
+  data_note: |
+    计数随 spec-dump 抽样增长而变，契约里写死的数字会漂。第 19 轮实测 33 台时记的是
+    「ambiguous 2」，第 20 轮补进 YS 三台后重建，实测为 ambiguous 1——漂的是抽样不是规则。
+    以 scripts/build_port_profile.py 的运行输出为准，本节数字仅作当时快照（V11-3 收尾项）。
   rule: |
     只判「模块会不会太快」：模块速率 > 方案内**已证**最高光口速率档位 → OPTICAL_RATE_OVER（block）。
     方案内取 max，因为模块只要插进那块最快的板就是合法的，按最慢的板判会冤枉它。
     方案里一台已证机型都没有 → OPTICAL_RATE_UNKNOWN（flag），不判放行。
+  fiber_state: |
+    第 16 轮给每台机型打 `fiber_state`，因为「没有光口」和「没抓到光口」是两件事，
+    混成一个 `max_rate_g=None` 会把「这块板插不了光模块」报成「不知道能不能插」：
+      known     总光口数 > 0 且等于各速率档位之和——档位分布已证
+      fixed     总数写「根据实际业务卡类型和数量确定」，但档位写死（MODEL-0537：8×万兆）
+      ambiguous 档位之和 < 总数——有光电复用口，分布不全，上界仍取已证最高档
+      none      官方明写「总光口数=0」——**确凿无光口**（MODEL-0125 / 8MG-EA / MODEL-0138，及 MODEL-0651 这类纯电口 PoE 机）
+    既无光口也无电口的一律不入表（电源、PoE 注入器等跟接口无关的件）。
+    `fiber_state=none` 的机型配了光模块时，OPTICAL_RATE_UNKNOWN 的文案写「无处可插」，
+    不写「速率不知道」——否则等于把确凿事实降级成不确定。
   why_upper_bound_only: |
     官网对光电复用口的档位不可靠：`MODEL-0120` 型号名有 24 个 SFP，
     参数页却写「千兆SFP光口 = 不支持」，而「总光口数 = 26」把 24 个复用口算了进去
@@ -409,7 +423,23 @@ open_items:
       **第 15 轮补 probe（回应 T12 V10-3）**：逐条查 20 个模块的参数页——
       13 个有页但「适配/适用/兼容/机型/配套」字段一个都没有；7 个连参数页都没有（`data=""`）。
       所以「模块↔机型无出处」已从「未取证否定」变为「参数页已 probe、无适配字段」。
-      **仍未做**：手册逐份核查（V10-3 的另一半），故不得写成「全官网无出处」。
+      **第 16 轮补 probe（V10-3 的另一半：手册/产品页）→ 原「官网无出处」结论被证伪**：
+      官网**确实有**机型级适配信息，只是分两种形态、都不覆盖报价单机型。
+        ① BRAND主品牌光模块产品页有「适配产品系列 … 适配BRAND交换机型号列举如下」，
+           逐台列机型（`BRAND.com/cp/jh-gmk/gelxsm1310/`、`.../gesxmm850/`、
+           `XG-SFP-LR-SM1310` 彩页）。但列的是 MODEL-0601 / MODEL-0600 / MODEL-0597 / MODEL-0596，
+           **没有一台在 537 型号报价单里**。
+        ② BRAND老型号的参数表有反向的「可用模块」行（MODEL-0216 / MODEL-0217 →
+           MINI-GBIC-SX MM850 / XG-SFP-SR MM850 / XG-SFP-CU*），是机型级，
+           但这两台不在报价单。
+        ③ 报价单里真有机型的官方口径是**主动不做绑定**：`MODEL-0523 系列硬件安装手册`
+           写「支持的光模块、线缆模块类型 | 参考附录 B，不支持铜缆」，并加免责
+           「支持的模块型号有可能随时更新，具体请咨询BRAND网络股份有限公司」。
+        ④ 参数 API（`specTable`，MODEL-0209 645 字段 / MODEL-0215 650 字段）
+           里**没有「可用模块」字段**，故也无批量结构化来源。
+      因此结论维持「机型级边不建」，但理由必须改写为：**官网有这类数据，但不覆盖报价单机型，
+      且报价单机型的官方口径就是「查附录 B + 问原厂」**——不是「官网没有」。
+      这个区别重要：前者说明再查也查不到，后者只是这次没覆盖，将来换机型可能就有了。
   - item: "光模块速率判定必须认中文"
     status: 已修（第 14 轮，且已加断言）
     note: |

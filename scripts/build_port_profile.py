@@ -47,19 +47,33 @@ def main() -> int:
         vals = {}
         for it in items:
             t = str(it.get("title") or "").strip()
-            if t in RATE_FIELDS or t == "总光口数":
+            if t in RATE_FIELDS or t in ("总光口数", "总电口数"):
                 vals.setdefault(t, str(it.get("val") or ""))
         total = _num(vals.get("总光口数", ""))
         per = {t: _num(v) for t, v in vals.items() if t in RATE_FIELDS}
         proved = [g for t, g in RATE_FIELDS.items() if per.get(t, 0) > 0]
+        # 「没有光口」和「没抓到」必须分开：前者是事实（纯电口板），后者是缺口。
+        # 混成一个 0 会让下游把「确实没光口」当成「数据缺失」再报一次 UNKNOWN。
+        copper = _num(vals.get("总电口数", ""))
         if total == 0 and not proved:
-            continue
+            if not copper:
+                continue             # 电源 / 注入器：跟接口无关，不该进这张表
+            state = "none"           # 纯电口板：官方明写总光口数为 0
+        elif total and sum(per.values()) >= total:
+            state = "known"
+        elif not total and proved:
+            state = "fixed"          # 机箱固化口：总数写「根据业务卡…」，档位写死（如 6206 的 8×万兆）
+        elif total and not per:
+            state = "unknown"        # 写了总数却一个速率档位都没有（MODEL-0123：总光口数=4，仅此一项）
+        else:
+            state = "ambiguous"      # 有复用口：档位分布不全，但上界仍是已证最高档
         model = f.stem
         rows.append({
             "model": model,
             "fiber_total": total,
             "sum_by_type": sum(per.values()),
             "max_rate_g": max(proved) if proved else "",
+            "fiber_state": state,
             **{f"n_{t}": per.get(t, 0) for t in RATE_FIELDS},
             "source": "https://BRAND.com/anno/api/spec/specTable?productModel="
                       f"{model if model.startswith('MODEL-') else 'MODEL-' + model}&software=%E4%B8%8D%E6%B6%89%E5%8F%8A",
@@ -68,11 +82,14 @@ def main() -> int:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         w.writeheader()
         w.writerows(rows)
-    gap = [r["model"] for r in rows if r["fiber_total"] and r["sum_by_type"] < r["fiber_total"]]
+    gap = [r["model"] for r in rows
+           if r["fiber_state"] == "ambiguous" and r["sum_by_type"] > 0]
+    by_state = {k: sum(1 for r in rows if r["fiber_state"] == k)
+                for k in ("known", "fixed", "ambiguous", "unknown", "none")}
     print(f"port-profile {len(rows)} 台；有速率上界 {sum(1 for r in rows if r['max_rate_g'])} 台；"
-          f"总光口数 > 各类型之和（复用口）{len(gap)} 台")
-    for m in gap[:5]:
-        print("   复用口未计入类型分布：", m)
+          f"光口状态 known {by_state['known']} / fixed {by_state['fixed']} / "
+          f"ambiguous {by_state['ambiguous']} / unknown {by_state['unknown']} / none {by_state['none']}")
+    print(f"  按类型之和 < 总光口数（复用口）{len(gap)} 台：{gap}")
     return 0
 
 
