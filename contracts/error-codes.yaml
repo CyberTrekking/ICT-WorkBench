@@ -1,7 +1,44 @@
 contract_id: error-codes
 schema_version: 1
-status: SUSPENDED
+status: active
 decision_ref: D-117
-source: "M0-⑥ 跨语言 spike"
+source: "M0-⑥ 跨语言 spike 错误码契约；语义以 D-105 / R-11 / 3.6.1 为准"
 required_codes: [E0, E1, E1s, E2, E3, E_NO_HEAD_TABLE]
-codes: []
+codes:
+  - code: E0
+    name: 双独立来源已验证
+    semantics: "≥2 个独立来源可复现官网原值，才允许判 E0 并取得淘汰权；单源显式文本一律不得判 E0"
+    rust_variant: E0
+    swift_case: e0
+    typescript_value: E0
+  - code: E1
+    name: 单源显式值
+    semantics: "单一来源的显式参数值；不得当 E0，不用于过滤 / 召回 / over_penalty（R-11）"
+    rust_variant: E1
+    swift_case: e1
+    typescript_value: E1
+  - code: E1s
+    name: 人工补录隔离
+    semantics: "E1-s：官网查不到时的人工补录；同源同上游永久判 E1-s，固定无淘汰权，不计入 R 正式统计"
+    rust_variant: E1S
+    swift_case: e1s
+    typescript_value: E1s
+  - code: E2
+    name: 弱信号 / 不可验证
+    semantics: "弱信号或暂不可验证的参数；仅作展示与审计，不作过滤 / 召回 / over_penalty（R-11）"
+    rust_variant: E2
+    swift_case: e2
+    typescript_value: E2
+  - code: E3
+    name: 元契约锚点缺失
+    semantics: "归属槽位 ID 或归一化目标空间版本缺失即 E3；缺证据时不得静默出方案，须转人工补填"
+    rust_variant: E3
+    swift_case: e3
+    typescript_value: E3
+  - code: E_NO_HEAD_TABLE
+    name: 无头表格 / 表头无法映射
+    semantics: "报价单导入未识别到有效表头，或 core/ingest map_columns 返回 UnknownColumn / UnsupportedLayout；禁止按列序号猜测列义"
+    rust_variant: ENoHeadTable
+    swift_case: eNoHeadTable
+    typescript_value: E_NO_HEAD_TABLE
+note: "status=active 仅表示错误码契约冻结；E0/E1/E1s/E2/E3 的判定逻辑只在 Rust core 实现一次，两端不得重写（D-101 / R-01 / R-02）"

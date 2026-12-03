@@ -1576,3 +1576,46 @@ grep -c 'https://search.ruijie.com.cn/spec' "$D/AGENTS.md"   # 不得因本轮�
 **非阻断观察（不构成 P0/P1/P2，按 1.4 / P2 先例留痕不修）**：
 - G.5、G.6 原文保留「R=81.44% 为唯一权威值」属旧值复活面，依赖附录 G 置顶勘误与 H.4 作废声明覆盖；1.4 要求旧轨迹原文保留，不删改。
 - `scripts/classify_role.py` 的 `ROLE_LABELS` 未登记聚合角色 `subassembly` 的显示标签，`--aggregate` 输出该行标签为空；role 值本身正确、不影响数据/契约/R，属纯显示瑕疵，不在审查 ALLOW 后追加改动以免使结论作废。
+
+---
+
+## 附录 I · 2026-12-03 M0 开工卡点逐项清理（增量开发，append-only）
+
+**定位**：文末 append-only 事实层记录，正文与三锚点一字不改。本续节登记本轮对 D.5 其余卡点与 M0 DoD ④⑤⑥ 的逐项清理结果，不宣称任何里程碑放行。
+
+### I.1 用户拍板（事实层，弹窗，2026-12-03）
+| 拍板项 | 用户选项 | 效力 |
+|---|---|---|
+| 200 条「确认」裁定口径 | 「算数但补签字」→ 经前置证伪 ESCALATE 后终拍「先登记两项」 | 只登记确认人 + 时间戳；判据/确认后值/是否重跑/9 案例交叉仍须用户本人提供，执行方不得代拟（D-106 / `L1053`） |
+| DoD④ UI 契约 | 「现在冻结」 | 从唯一原型抽取功能项冻结，冻结后变更走流程 |
+| DoD⑥ 技术基线 | 「按本地实测锁」 | 用本机实测版本锁定，排除 forbidden 项 |
+
+### I.2 六项清理结果（成功标准 → 实测）
+| 卡点 | 交付物 | 实测结果 |
+|---|---|---|
+| D.5#8 列映射 | `core/ingest/src/lib.rs` `map_columns` | `cargo test -p ictwb-ingest` **6/6 绿**（`column_map_7col`/`_8col`/`alias_zero_miss_errors` 等）；0 命中/多命中/未知列一律 `UnknownColumn`，无模糊回退。验收命令勘误：包名 `ictwb-ingest`，非 `core` |
+| DoD④ UI 契约冻结 | `contracts/ui-contract.yaml` | 37 条 items（8 字段齐全、source_line 落 1..2907 且抽查 9/10 精确命中）；`freeze.frozen=true`、`status=active`、D-209；原型 sha256 未变 |
+| DoD⑥ 技术基线锁定 | `contracts/tech-baseline.yaml` | svelte 5.60.0 / vite 8.4.1 / uniffi 0.33.0 / tauri 2.13.0，`status=locked`、`region_availability=user-configured`；四值与 forbidden（alpha/beta/preview/Tauri 3/TS 7.1/Svelte 6）零交集 |
+| DoD⑤ spike 契约 | `contracts/type-mapping.yaml`、`error-codes.yaml`、`reports/m0-feasibility.md` | 类型映射 4 组、SkuRole TS 7 值与 `sku-roles.yaml` role_enum 逐一相等；6 错误码齐全且顺序一致；**跨语言端到端（UniFFI→Swift / Swift-Xcode / Tauri-Svelte / ≥100KB 往返）明确标注「未实测/待 M5」**，契约 active 只表契约冻结 |
+| D.5#7 过时数字 | `reports/m0-stale-numbers-audit.md` | 独立 grep 计数与报告一致：`结论列全空`=6、`结论列 200 行全空`=1、`已被 D-E1 取代`=2；D-E1 明列 6 处全部覆盖 |
+| D.5#6 200 条裁定 | `scripts/{golden_common,check_golden_adjudication,eval_top1}.py`、`contracts/golden-baseline.yaml`、`reports/m0-golden-adjudication.md` | 见 I.3，**卡点未解除** |
+
+### I.3 D.5#6 裁定口径限缩落档（本次核心）
+- **实际登记**：`golden-baseline.yaml` 的 `adjudication` 仅 `adjudicator=user-self@2026-12-03`、`timestamp="2026-12-03"` 两字段；`criterion`/`rerun`/`nine_cases_relation`/`confirmed_value`/`equivalent_set` 全部 `<未登记>`；`status`/`gate_status` 保持 SUSPENDED；note 逐字「仅补两要素…卡点未解除，M2 不放行」。
+- **脚本行为**：`check_golden_adjudication.py` 主判据实跑 200 行 `UNREGISTERED`、失败码 `UNDER_SAMPLED, NO_CRITERION, MISSING_FIELDS, NO_CASE_MAPPING`、`verdict=BLOCKED`、exit 1；`eval_top1.py` 先过 `adjudication_status` 断言、结论列非空**不算**已裁定。二者 `--self-test` 分别 10/10、6/6。
+- **可证伪判据修复**：`verdict` 由硬编码 `BLOCKED` 改为 `BLOCKED if failure_codes else READY_FOR_REVIEW`，`NO_CRITERION` 改条件追加；内存反例证实七要素齐全 + 零失败码时可达 `READY_FOR_REVIEW`（仅机检就绪，非放行，放行仍须 1.8 + 1.3 + 标取代）。消除「永久不可解除的恒假判据」（1.8 第 4 步 / `L66`）。
+- **禁止结论（均未写）**：Q17-B 已生效 / D-E1 处置栏已翻转 / F-13、F-21 已解除 / M2 可放行 / 可以开工 / L664 已取代。
+- **仍未登记（须用户本人）**：判据/正确答案集合、确认后值、是否重跑、9 案例交叉映射、等价解集合。`check_gate_override.py` 仍 MISSING，`L1053` 机检闭环未完成。
+
+### I.4 第三方审查留痕（1.8 / R-30）
+- **q17-precheck（前置证伪，盲审）**：初判 **ESCALATE**——「算数但补签字」仅覆盖 D-106 四要素 2 项，判据脚本 MISSING、9/9 不可诚实达成、F-13/F-21 未解除、T5-06/T5-10 只能部分降级不能取代。P0-A「只登记两字段」被采纳为落档口径，P0-B 禁写结论、P0-C 保持 SUSPENDED 全部执行。两轮复验：P1 修复（恒假判据）经端到端反例证实充分，治理 verdict 维持 ESCALATE（卡点未解除）。
+- **software-qa-engineer（独立 QA，新上下文、证伪）**：任务 #2~#6 全 **PASS**——列映射 6/6 且自构 0/2 命中反例真报错；UI 契约 37 条抽查 9/10 精确命中；技术基线四值锁定无禁用项；spike 契约齐全且诚实标注未实测；第 7 行核对与独立 grep 一致；9 契约全部可解析、R-03 实质 0 泄漏。
+- **final-reviewer（收尾总审，盲审）**：Verdict＝**ALLOW，无 P0/P1**——六项落盘与三项拍板边界一致、P1 修复属实、三锚点全等、R-03 硬口径 0 命中、越界结论 0 命中、无事实漂移。允许落档提交。
+- **最强反对意见**：裁定脚本改为可达 `READY_FOR_REVIEW` 是否等于变相放行？回应：当前契约两字段登记、失败码非空、实跑仍 `BLOCKED`；`READY_FOR_REVIEW` 只修「恒假判据」这一可证伪性缺陷，且脚本明写「非放行、须 1.8+1.3」，不构成放行。
+
+### I.5 事实层勘误（按 1.4，原文保留不删）
+F-13 行（当前 `L861`，位于冻结锚点 `L849-872` 内）：其「200 条 golden 结论列全空」事实前提已被 D-E1 取代，但**等价解集合未定义**缺口仍成立（F-13 未解除）。该行原文不改，以本条标注。另 `L1019` 为附录元陈述引用「结论列全空 5 行…」，非现行结论，若 CI 按逐行标注严格机检须同批补注。
+
+### I.6 开工结论声明与可证伪预测
+**附录 D.4「暂不能开工（M0）」未被本续节翻转；M0 仍不能开工。** 本轮清理的是 6 项卡点的工程交付与事实层登记，D.5#6（200 条裁定）因判据/确认后值/是否重跑/9 案例交叉未登记仍挂起，DoD⑤ 跨语言端到端未实测，F-13/F-21/F-04 仍待裁定（Q14），`check_gate_override.py` 仍缺。R=97.37% 达标不构成放行。
+**可证伪预测**：三锚点哈希不变；`golden-baseline.yaml` 两字段登记 + 五项 `<未登记>` + 双 SUSPENDED；主判据实跑 `verdict=BLOCKED`/exit 1；`git diff -- AGENTS.md` 除本续节外为空；原型 sha256 不变；全文无「可以开工/Q17-B 已生效/F-13 已解除/M2 可放行」。任一不符即推翻本续节。

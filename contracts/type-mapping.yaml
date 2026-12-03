@@ -1,8 +1,37 @@
 contract_id: type-mapping
 schema_version: 1
-status: SUSPENDED
+status: active
 decision_ref: D-117
-source: "M0-⑥ 跨语言 spike（spikes/uniffi-swift, tauri-svelte）"
+source: "M0-⑥ 跨语言 spike 契约（绑定生成目录待 M5 落位，见 reports/m0-feasibility.md）"
 spike_required: true
 gate: "M0 DoD⑤"
-mappings: []
+mappings:
+  - type: DemandItem
+    rust: "struct DemandItem { id: String, text: String, slots: Vec<Slot>, attachments: Vec<Attachment> }"
+    swift: "struct DemandItem: Identifiable, Sendable { let id: String; let text: String; let slots: [Slot]; let attachments: [Attachment] }"
+    typescript: "interface DemandItem { id: string; text: string; slots: Slot[]; attachments: Attachment[] }"
+    serialization: "UniFFI: Vec<DemandItem> 按值跨边界；Tauri invoke: JSON array"
+    invariant: "≥100 KB 载荷逐字段往返一致；id / text / slots / attachments 不得丢失或改写"
+    status: contract_only_unverified
+  - type: SkuRole
+    rust: "enum SkuRole { Finished, Accessory, License, Subassembly, Bundle, Cable, Unknown }"
+    swift: "enum SkuRole: String, CaseIterable, Sendable { case finished, accessory, license, subassembly, bundle, cable, unknown }"
+    typescript: "type SkuRole = 'finished' | 'accessory' | 'license' | 'subassembly' | 'bundle' | 'cable' | 'unknown'"
+    serialization: "字符串枚举，Rust 大驼峰 ↔ Swift/TS 小驼峰字面，禁用数值序号"
+    invariant: "与 contracts/sku-roles.yaml::role_enum 七个取值一一对应；未知值落 unknown 队列，不得静默当 finished"
+    status: contract_only_unverified
+  - type: ErrorCode
+    rust: "enum ErrorCode { E0, E1, E1S, E2, E3, ENoHeadTable }"
+    swift: "enum ErrorCode: String, Error, Sendable { case e0, e1, e1s, e2, e3, eNoHeadTable }"
+    typescript: "type ErrorCode = 'E0' | 'E1' | 'E1s' | 'E2' | 'E3' | 'E_NO_HEAD_TABLE'"
+    serialization: "统一字符串码，不使用各语言枚举序号；错误详情放 message 字段，不编码进码值"
+    invariant: "与 contracts/error-codes.yaml::required_codes 一一对应；E1s 固定 E1-s 语义，无淘汰权"
+    status: contract_only_unverified
+  - type: EvidenceGrade
+    rust: "enum EvidenceGrade { E0, E1, E1S, E2, E3 }"
+    swift: "enum EvidenceGrade: String, Sendable { case e0, e1, e1s, e2, e3 }"
+    typescript: "type EvidenceGrade = 'E0' | 'E1' | 'E1s' | 'E2' | 'E3'"
+    serialization: "字符串字面量；与 ErrorCode 共享取值但语义不同（等级 vs 失败码）"
+    invariant: "单源显式值只能 E1-s；E0 需 ≥2 独立来源（D-105 / R-11）"
+    status: contract_only_unverified
+note: "status=active 仅表示跨语言类型契约冻结；两端真实构建与 ≥100 KB 往返未实测，不得写成 spike 通过（见 reports/m0-feasibility.md）"
