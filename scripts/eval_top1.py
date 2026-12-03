@@ -28,10 +28,18 @@ from golden_common import (
     signature_fields,
 )
 
+def _sha256(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 UNDER_SAMPLED = "UNDER_SAMPLED"
 NO_CRITERION = "NO_CRITERION"
 ROOT = Path(__file__).resolve().parent.parent
 EXPECTED_ROWS = 200
+# 命中率门槛：用户 2026-12-03 拍板 ≥95%（190/200），对齐既有「正确率 ≥95%」口径。
+HIT_RATE_THRESHOLD = 0.95
 
 
 def evaluate(
@@ -243,6 +251,40 @@ def self_test() -> int:
         )
     )
 
+    # T12 第 3 轮 M2：全错预测不得开门；门槛 95% 边界；手抄件（缺来源列）必须被拒。
+    full_form = {
+        f"{i:03d}": {"model": f"M{i}", "equivalent_allowed": []} for i in range(1, EXPECTED_ROWS + 1)
+    }
+    all_wrong = evaluate_predictions(
+        full_form, {rid: "NOPE" for rid in full_form}, None, {"build_id": "b1"}
+    )
+    checks.append(
+        (
+            "200 行全错：complete=True 但 gate_open=False",
+            all_wrong["adjudication_complete"] is True and all_wrong["gate_open"] is False,
+        )
+    )
+    mostly_right = dict({rid: f"M{int(rid)}" for rid in full_form})
+    mostly_right["200"] = "NOPE"
+    borderline = evaluate_predictions(full_form, mostly_right, None, {"build_id": "b1"})
+    checks.append(
+        (
+            "199/200 命中率达门槛但未满分即开门（0.995≥0.95）",
+            borderline["hit_rate"] == 0.995 and borderline["gate_open"] is True,
+        )
+    )
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        bare = Path(temp_dir) / "bare.csv"
+        bare.write_text("row_id,model\n001,M1\n", encoding="utf-8")
+        try:
+            load_predictions(bare)
+            rejected = False
+        except ValueError:
+            rejected = True
+    checks.append(("缺来源列的预测文件被拒", rejected))
+
     failures = [name for name, ok in checks if not ok]
     print(f"self-test: {len(checks) - len(failures)}/{len(checks)} passed")
     for name in failures:
@@ -250,23 +292,44 @@ def self_test() -> int:
     return 0 if not failures else 1
 
 
-def load_predictions(path: Path) -> Dict[str, str]:
-    """读引擎预测 CSV（列：row_id,model）。缺列直接报错，不做猜测。"""
+PROVENANCE_COLUMNS = ("build_id", "run_at", "weights_version")
+
+
+def load_predictions(path: Path) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """读引擎预测 CSV，并校验来源痕迹。
+
+    必需的列：row_id, model, build_id, run_at, weights_version。
+    理由（T12 第 3 轮 M2）：只比「有没有预测」时，把裁定表答案手抄一份就能全绿。
+    来源列不能证明引擎真的跑过，但能把「无 build、无时间戳、无权重版本」的手抄件挡在门外，
+    并让每次观测可追溯到具体构建。所有行必须来自同一个 build_id。
+    """
     import csv
 
     with path.open(encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
-        if not reader.fieldnames or "row_id" not in reader.fieldnames or "model" not in reader.fieldnames:
-            raise ValueError("预测文件必须含 row_id 与 model 两列")
+        fields = reader.fieldnames or []
+        required = ("row_id", "model") + PROVENANCE_COLUMNS
+        missing = [name for name in required if name not in fields]
+        if missing:
+            need_text = " / ".join(required)
+            raise ValueError(f"预测文件缺列：{', '.join(missing)}（需要 {need_text}）")
         out: Dict[str, str] = {}
+        meta: Dict[str, str] = {}
         for row in reader:
             row_id = (row.get("row_id") or "").strip()
             if not row_id:
                 continue
             if row_id in out:
                 raise ValueError(f"预测文件 row_id 重复：{row_id}")
+            for name in PROVENANCE_COLUMNS:
+                value = (row.get(name) or "").strip()
+                if not value:
+                    raise ValueError(f"预测文件 {row_id} 行缺 {name}，不接受无来源的预测")
+                if name in meta and meta[name] != value:
+                    raise ValueError(f"预测文件 {name} 不一致：{meta[name]} vs {value}")
+                meta[name] = value
             out[row_id] = (row.get("model") or "").strip()
-    return out
+    return out, meta
 
 
 def hit_plus_miss_ok(rows_total: int, hits: List[str], misses: List[Dict[str, str]]) -> bool:
@@ -277,6 +340,7 @@ def evaluate_predictions(
     form: Dict[str, Dict[str, Any]],
     predictions: Dict[str, str],
     miss_queue: Path | None = None,
+    provenance: Dict[str, str] | None = None,
 ) -> Dict[str, Any]:
     """裁定完成层：以引擎预测为输入，做集合归属比对。
 
@@ -306,8 +370,10 @@ def evaluate_predictions(
             writer.writerows(misses)
     rows_total = len(form)
     missing_pred = sum(1 for m in misses if m["reason"] == "MISSING_PREDICTION")
-    # 裁定完成 = 200 行都有预测且逐行都做了归属比对；缺预测不算完成。
+    # 「比对完成」只说明每行都有引擎预测且都比过，不说明答对（T12 M2）。
     complete = rows_total == EXPECTED_ROWS and hit_plus_miss_ok(rows_total, hits, misses) and missing_pred == 0
+    hit_rate = (len(hits) / rows_total) if rows_total else 0.0
+    meets_threshold = hit_rate >= HIT_RATE_THRESHOLD
     verdict = "OBSERVED" if rows_total == EXPECTED_ROWS else UNDER_SAMPLED
     return {
         "verdict": verdict,
@@ -318,6 +384,11 @@ def evaluate_predictions(
         "miss_queue": str(miss_queue) if miss_queue else "",
         "missing_prediction": missing_pred,
         "adjudication_complete": complete,
+        "hit_rate": round(hit_rate, 4),
+        "hit_rate_threshold": HIT_RATE_THRESHOLD,
+        "meets_threshold": meets_threshold,
+        "gate_open": complete and meets_threshold,
+        "provenance": provenance or {},
     }
 
 
@@ -360,10 +431,14 @@ def main(argv: List[str] | None = None) -> int:
             from golden_common import load_form
 
             form = load_form(args.form)
-            predictions = load_predictions(args.predictions)
+            predictions, provenance = load_predictions(args.predictions)
             report = evaluate_predictions(
-                form, predictions, args.miss_queue or (ROOT / ".local" / "miss-queue.csv")
+                form,
+                predictions,
+                args.miss_queue or (ROOT / ".local" / "miss-queue.csv"),
+                provenance,
             )
+            report["predictions_sha256"] = _sha256(args.predictions)
         except (OSError, ValueError, KeyError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 3
@@ -371,10 +446,16 @@ def main(argv: List[str] | None = None) -> int:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
             print(f"裁定完成层：rows_total={report['rows_total']} hit={report['hit_count']} "
-                  f"miss={report['miss_count']} verdict={report['verdict']}")
-            print(f"adjudication_complete: {str(report['adjudication_complete']).lower()}")
-            print("说明：本层只报观测值，不产生放行结论。")
-        return 0 if report["verdict"] == "OBSERVED" else 1
+                  f"miss={report['miss_count']} hit_rate={report['hit_rate']:.4f} verdict={report['verdict']}")
+            print(f"adjudication_complete: {str(report['adjudication_complete']).lower()}"
+                  "（只表每行都比过，不等于答对）")
+            print(f"meets_threshold: {str(report['meets_threshold']).lower()}"
+                  f"（门槛 {report['hit_rate_threshold']:.2f}）")
+            print(f"gate_open: {str(report['gate_open']).lower()}")
+            print(f"provenance: {json.dumps(report['provenance'], ensure_ascii=False)}")
+            print(f"predictions_sha256: {report['predictions_sha256']}")
+            print("说明：本层给出观测值与门槛判定；放行仍须 1.8 审查留痕。")
+        return 0 if report["gate_open"] else 1
     try:
         contract = load_adjudication(CONTRACT_PATH)
         fields = signature_fields(contract["adjudication"])
