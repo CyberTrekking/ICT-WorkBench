@@ -24,13 +24,17 @@ entries:
       - {file: scripts/eval_top1.py, pattern: "gate_removed_by", min: 1}
 
   - id: S-02
-    target: "D-118 的「Top1 错误 ≤2% + 正确率 ≥95%」作为验收标准"
+    target: "D-118 的「Top1 错误 ≤2%」作为验收标准（命中率侧）"
     status: superseded
     superseded_by: D-222
     registered_in: "AGENTS.md 附录 L.3 #2 / L.4 #18"
     machine_checked: true
     checks:
       - {file: scripts/eval_top1.py, pattern: '"meets_threshold":', expect: 0}
+    note: |
+      原 target 写「Top1 错误 ≤2% + 正确率 ≥95%」，把两件事捆在一个 superseded_by 下。
+      2026-12-03（T12 V7-6）拆开：本条只留 Top1 侧——它与 D-217 的 ≥0.95 命中率同族，
+      都被 D-222 取消（相似 ≠ 正确）。「正确率」侧另立 S-11，废因不同。
 
   - id: S-03
     target: "3.10 供电表的「× 冗余系数（默认 1.2，可配）」"
@@ -101,3 +105,20 @@ entries:
     checks:
       - {file: scripts/check_gate_override.py, pattern: "def evaluate_m2\\(", expect: 0}
       - {file: scripts/check_gate_override.py, pattern: "def evaluate_m2_property", expect: 1}
+
+  - id: S-11
+    target: "D-118 的「配单正确率 ≥95%」作为验收标准"
+    status: superseded
+    superseded_by: "D-223（指标类门禁 → 四项性质检查）"
+    registered_in: "AGENTS.md 附录 L.3 #2 / #5 / L.4 #18"
+    machine_checked: false
+    why_unchecked: |
+      作废依据不是代码里的某一行字，而是「该指标当前不可计算」这一事实判断；
+      机检无法证明一个指标不可计算，只能由 F-13 + D-219 事实登记缺口的证据链支撑。
+    note: |
+      归因更正（T12 V7-6，2026-12-03）。此前 S-02 把本条一并归到 D-222 名下，是错的。
+      D-222 取消的是**命中率**（与历史人工选择相同，190/200），理由是「相似不等于正确」。
+      **配单正确率**衡量方案对错，需要 ground truth；它作废的原因是 200 条 golden 的
+      结论列无法提供可计算的对错（F-13），加 D-219 五项事实未登记，M2 门禁按第 5 轮
+      隔离声明置 SUSPENDED，最终由 D-223 用四项性质检查取代整类指标门禁。
+      两条指标被废的理由不同，不能共用一个 superseded_by——这正是 V7-6 指出的缺陷。

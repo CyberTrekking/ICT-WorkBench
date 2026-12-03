@@ -90,11 +90,11 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 
 # 当前要求出具 ALLOW 的审查轮次。每完成一轮复审，由主理人显式 +1；
 # 不留「自动取记录里最大轮次」的口子，否则旧 ALLOW 会一直顶新轮次。
-REQUIRED_REVIEW_ROUND = 7
+REQUIRED_REVIEW_ROUND = 8
 
 # 留痕只认这一行机器格式，写在审查记录里，由审查方自己写：
-#   REVIEW-TRACE round=7 verdict=ALLOW
-#   REVIEW-TRACE round=7 verdict=ESCALATE
+#   REVIEW-TRACE round=8 verdict=ALLOW
+#   REVIEW-TRACE round=8 verdict=ESCALATE
 # 为什么不再匹配散文（V7-8 / 2026-12-03 修）：
 #   旧实现是「行含 ALLOW + 含轮 + 匹配 6 轮 + 不含 ESCALATE」。第 7 轮记录里
 #   「第 6 轮未出 ALLOW」这句否认同时满足四个条件，被读成「已出具 ALLOW」，
