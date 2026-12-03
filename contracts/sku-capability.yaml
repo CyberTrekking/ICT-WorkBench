@@ -1,0 +1,225 @@
+contract_id: sku-capability
+schema_version: 1
+decision_ref: D-235
+status: pending
+introduced_at: 2026-12-04
+
+# ============================================================================
+# 目的：三层正交
+#   - 角色（sku-roles.yaml）     回答「能不能单独卖」
+#   - 准入（device-admission）    回答「什么场景不能进」
+#   - 本契约                      回答「这台设备本身具备哪些能力」
+# 一台 role=finished 的设备可以有任意能力组合；
+# 一台能力齐全的设备仍可能被 admission 挡在某个场景外；
+# 能力不参与硬约束裁决，只参与候选召回的供给判定。
+# ============================================================================
+purpose:
+  answers: 设备自身具备哪些能力
+  orthogonal_to: [sku-roles.yaml, device-admission.yaml]
+  not_used_for: [硬约束裁决, over_penalty, 档位判定]
+
+# 2026-12-04 四轮追问暴露同一缺口：官网 dump 里无线、AC、PoE、SD-WAN 四类字段全都有，
+# 但契约里一个字段都没有。后果是配单同时出现过配与漏配：
+#   - 需求「小场景无线覆盖」只搜 AP，漏掉自带无线的网关（一台顶网关+AC+AP）
+#   - 需求「8 个 AP」配了独立 AC，而网关本身能管 32~500 个
+#   - 需求「6 个 AP」配了 PoE 交换机，而网关本身 8 个 PoE 口够用
+# 不是抓取问题，是 schema 少一层。
+why_needed: 四类能力字段官网齐全但契约零登记，导致配单双向出错（过配与漏配同时存在）
+
+# ============================================================================
+# 一、五态原则（本契约最重要的规矩）
+# 每个能力字段必须落在下列五态之一，不得压缩。
+# 禁止用 0、空字符串、缺字段表示 false。
+#
+# 理由（第一性原理）：false 是「官网说没有」，null 是「我们没看到」。
+# 两者对配单的含义完全相反——前者可据此淘汰，后者只能转人工。
+# 把后者写成前者等于凭空淘汰机型。沿用 V13-2 的 unknown 第五态。
+#
+# 实测教训（2026-12-04 当场发生一次）：PoE 字段名先猜成 "PoE端口数" /
+# "PoE供电端口"，跑出「18 台全空」，实际字段叫 "PoE供电接口数"。
+# 若当时按 false 落库，会把 9 台 PoE 网关判成不支持供电。
+# ============================================================================
+state_policy:
+  states:
+    true_state:    { means: 官网明确具备,           write: true }
+    false_state:   { means: 官网明确不具备,         write: false, trigger: 值为 不支持 / 无 / — / - }
+    null_state:    { means: 官网无此字段或模板缺项, write: null,  queue: 人工补全 }
+    unknown_state: { means: 字段在但取值无法归一,   write: null,  queue: 人工补全 }
+    absent_row:    { means: 该型号未被 dump 覆盖,   write: 整行不写, queue: 补全队列 }
+  forbid:
+    - 用 0 表示 false
+    - 用空字符串表示 false
+    - 缺字段默认写 false
+
+# ============================================================================
+# 二、四组能力
+# ============================================================================
+
+# ---- 2.1 radio：自带无线覆盖 -------------------------------------------
+# 边界：has_radio=true 只说明这台机器能发 Wi-Fi，不说明覆盖形态等同吸顶 AP。
+# 带机量、覆盖半径、安装方式与 AP 不同，不得与 AP 直接等价互换。
+radio:
+  has_radio:
+    type: bool
+    from: 整机最大无线速率
+    rule: 有值且非「不支持」→ true；值为「不支持」→ false；无此字段 → null
+  max_rate_mbps:   { type: "int|null", from: "整机最大无线速率（别名：无线速率）", rule: 抽数字 }
+  rate_2g_mbps:    { type: "int|null", from: "2.4 GHz无线速率",   rule: 抽数字 }
+  rate_5g_mbps:    { type: "int|null", from: "5 GHz_1无线速率",   rule: 抽数字 }
+  rate_5g2_mbps:   { type: "int|null", from: "5 GHz_2无线速率",   note: 三频 AP 的第二 5G 频段，单独立字段不与 5G_1 相加 }
+  antenna:         { type: "str|null", from: 天线,                rule: 原样保留 }
+  alias_note: |
+    实测全库「无线+速率」类字段仅 5 个名称：
+      整机最大无线速率(50) / 2.4 GHz无线速率(49) / 5 GHz_1无线速率(48)
+      / 5 GHz_2无线速率(30) / 无线速率(1)
+    最后一个仅个别机型使用，且值为「2.4 GHz: 300 Mbps + 整机最大无线传输速率：300 Mbps」
+    的混合文本，须按「标签: 数值」分段解析，不能整串取首数字。
+
+# ---- 2.2 ac：无线控制器能力 --------------------------------------------
+# 硬规矩 A：多口径全部保留，不取 max、不取 min、不合并。
+#   同一台设备路由模式与 AC 模式上限可差近十倍（实测一台 32 vs 300）。
+#   需求「管 150 个 AP」时按路由模式算不够、按 AC 模式算够，结论完全相反。
+#   取 max 系统性高估，取 min 系统性低估，两者都不成立。
+#   配单侧按实际部署模式取对应口径；部署模式未知时转人工，不得默认取任一个。
+# 硬规矩 B：capable=true 不等于各口径有值。官网可能只给定性「支持」不给数字，
+#   此时只能判「具备 AC 能力」，不能算「能管多少台」。
+ac:
+  capable:
+    type: "bool|null"
+    from: 任一 AP 管理口径有值
+    tri_state: |
+      true  = 任一管理口径取出数值
+      false = 官网明确写着「不支持」
+      null  = 官网无 AP 管理字段，或有字段但解析不出（进 unresolved）
+      三者不可压缩：null 不等于「不具备」，只是「没看到」。
+  max_aps:
+    routed:             { type: "int|null", from: "最大可管理AP数(路由模式)" }
+    ac_mode:            { type: "int|null", from: "最大可管理AP数(AC模式)" }
+    ap_mode:            { type: "int|null", from: "最大可管理AP数(AP模式)", note: 若官网有此口径则存 }
+    repeater_mode:      { type: "int|null", from: "最大可管理AP数(有线中继模式)", note: 部分机型以此口径替代 ac_mode }
+    wall_only:          { type: "int|null", from: "最大可管理AP数量", note: NBR 系列「仅管理墙面AP」 }
+    normal_only:        { type: "int|null", from: "最大可管理AP数量", note: NBR 系列「仅管理普通AP」 }
+    mixed_formula:      { type: "str|null", from: "最大可管理AP数量", note: NBR 混合场景约束式，原文保留 }
+    license_expandable: { type: "bool|null", from: "最大可管理AP数量", note: NBR「不支持License扩容」→ false }
+  ap_mesh:              { type: "bool|null", from: AP Mesh管理 }
+  ap_manage_by_wired:   { type: "bool|null", from: AP有线口管理 }
+  unresolved:
+    type: "list[str]"
+    means: 字段存在但语义未定或解析失败，原文登记供人工判定
+    note: |
+      实测两类：
+        - 框式设备「最大支持的AP数量」+「每个AP包含最大的AP成员口数量」，
+          可能指板卡或成员口，非 AC 管理上限，不得据此判 capable
+        - 「最大可管理AP数量」值无法解析成三模式的结构
+  rules:
+    - 多口径不合并、不取极值
+    - capable 与 max_aps 分离判定
+    - 字段名有两套：EG 类用「最大可管理AP数(模式)」，NBR 类用「最大可管理AP数量」+ 多行复合值
+    - NBR 的复合值含三种模式与一条约束式，必须分行解析，不能整串取首数字
+
+# ---- 2.3 poe_out：对外 PoE 供电 ----------------------------------------
+# 边界（必须显式区分方向）：
+#   本组描述「这台机器能给别的设备供多少电」。
+#   反方向的「这台机器自己被谁供电」由 power-gate.yaml 的 powered_by /
+#   power_input 表达（值 fixed_psu / poe_powered）。两者方向相反，不得混用。
+# device-admission.yaml 已有的 poe_ports / poe_budget_w / poe_per_port_w
+#   与本组语义相同（均为对外供电口），本契约为其权威定义来源；
+#   admission 保留字段名不改，新增机型应引用本契约取值，避免两处各写一份。
+# 硬规矩 C：PoE 口数不等于电口数。实测一台 5 电口机型只有 4 个 PoE 口，
+#   差额是 WAN 口。不得拿「千兆电口」充当 ports。
+poe_out:
+  ports:        { type: "int|null", from: PoE供电接口数,           note: 不是电口数 }
+  budget_w:     { type: "int|null", from: 整机最大PoE输出功率 }
+  per_port_w:   { type: "int|null", from: 单口最大PoE输出功率 }
+  standard:     { type: "str|null", from: PoE供电标准 }
+  direction: out
+  counterpart: { contract: contracts/power-gate.yaml, field: power_input, direction: in }
+
+# ---- 2.4 sdwan：SD-WAN 组网 --------------------------------------------
+# 硬规矩 D：性能与容量不互为推导。实测两台同为 750Mbps 的机型，
+#   隧道数分别为 96 与 384、分支数 32 与 128，容量差 4 倍。
+#   只看吞吐选型会选错，四个值必须分别存、分别比。
+# 硬规矩 E：版本前提独立成字段。官网存在 "80Mbps（ReyeeOS 2.382及后续软件版本）"
+#   这类混合值：数字进 throughput_mbps，括号内条件进 version_condition，
+#   两者同时保留。版本条件不得丢弃——老固件下该能力可能不成立。
+# 边界：多 WAN 选路不等于 SD-WAN。
+#   多链路负载均衡 / 运营商地址库选路 / URL选路 / 基于应用选择链路 /
+#   无感知切换链路 等约 40 个字段属于出口链路调度，不构成本组 supported。
+#   存在「不支持 SD-WAN 但多 WAN 选路齐全」的机型（实测 5 台）。
+#   混算会得出「全系支持 SD-WAN」的错误结论。
+sdwan:
+  supported:          { type: bool,       from: SD-WAN }
+  throughput_mbps:    { type: "int|null", from: SD-WAN性能,             note: 剥离版本条件后取数 }
+  tunnels:            { type: "int|null", from: SD-WAN支持组网隧道数 }
+  branches:           { type: "int|null", from: SD-WAN最大组网分支数 }
+  camera_endpoints:   { type: "int|null", from: SD-WAN最大摄像头带机数 }
+  version_condition:  { type: "str|null", from: SD-WAN性能,             note: 括号内版本字样移入此处 }
+  rules:
+    - 吞吐与容量分别存、分别比，不互相推导
+    - 版本条件独立字段，不塞进数值
+
+# ============================================================================
+# 三、归一化规则
+# 原始值不得丢弃：每条归一化结果须可回溯到 spec-dump 的 title + val 原文，
+# 与 D-010 的 param_value_raw / norm_value 双存原则一致。
+# ============================================================================
+normalization:
+  strip_after_newline:
+    rule: 取首行，其后说明文字丢弃；raw_value 保留
+    example: "200\\n说明：此为SD-WAN下… → 200"
+  extract_number:
+    rule: 抽首个数字，单位丢弃
+    example: "≤54W → 54 ; 1775Mbps → 1775"
+  extract_version_condition:
+    rule: 括号内含版本字样 → 移入 version_condition
+    example: "80Mbps（ReyeeOS 2.382…） → 80 + 条件"
+  split_multi_metric:
+    rule: "同一值内按「标签: 数值」分段解析，不得整串取首数字"
+    example: "2.4 GHz: 300 Mbps / 整机最大无线传输速率：300 Mbps → 2G 300 + max 300"
+  split_multi_line_block:
+    rule: 同一值内多行代表多口径，逐行按标签解析
+    example: "仅管理墙面AP：32 / 仅管理普通AP：16 / 同时管理…≤16 / 不支持License扩容"
+  poison_number_guard:
+    rule: 说明文字内的数字不得参与取值（如「国家代码 CN 时最大 2882Mbps」不得污染 5765）
+    enforced_by: 先取首行再抽数字，顺序不可颠倒
+  neg_words:
+    rule: 不支持 / 无 / — / - → false
+    example: "PoE供电管理=不支持 → false"
+  field_absent:
+    rule: 字段不存在 → null，不写 false
+    example: "无 SD-WAN 字段 → null"
+  raw_retention: 每条结果须可回溯 title + val 原文
+
+# ============================================================================
+# 四、与既有契约的关系
+# ============================================================================
+relations:
+  role_contract: contracts/sku-roles.yaml
+  role_relation: 正交，能力不改变角色判定
+  admission_contract: contracts/device-admission.yaml
+  admission_relation: 正交，能力齐全仍可能被场景准入挡下
+  power_contract: contracts/power-gate.yaml
+  power_relation: 方向相反，本契约=对外供电，power-gate=自身受电
+  demand_contract: contracts/demand-schema.yaml
+  demand_relation: |
+    需求侧「无线覆盖」「需要 AC」「需要 PoE 供电」「需要分支组网」四类槽位
+    应能命中本契约对应能力。缺此层时这四类需求只能按角色枚举硬找，必然漏配。
+
+# ============================================================================
+# 五、不做什么（防止能力膨胀）
+# ============================================================================
+not_in_scope:
+  - 不登记覆盖面积、覆盖半径、穿墙能力：官网无结构化字段，只有营销话术，写进来即能力幻觉（7.6）
+  - 不登记「能否替代某型号」：那是 substitution_graph 的职责
+  - 不由能力反推价格或档位：三档由 tiers.yaml 决定
+  - 不把能力写进 over_penalty 或硬约束打分
+
+# ============================================================================
+# 六、数据落位
+# 契约本体只放 schema 与口径规则，具体型号取值全部落在 rows_file，
+# 与 sku-roles.yaml 的 rows_file 模式一致。业务数据不进仓库（R-18）。
+# ============================================================================
+rows_file: .local/sku-capability-rows.yaml
+rows: []
+generator: scripts/gen_capability.py
+generator_rule: 只从 .local/spec-dump 抽取，不联网、不落业务数据进仓库
