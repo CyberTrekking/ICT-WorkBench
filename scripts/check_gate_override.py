@@ -119,6 +119,14 @@ def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, st
         if m:
             found[int(m.group(1))] = m.group(2)      # 同轮次重复写以最后一行为准
 
+    # 轮次推进规则（2026-12-03）：REQUIRED_REVIEW_ROUND 是人工常量，忘 +1 就会一直判旧轮。
+    # 记录里若已出现更高轮次，说明常量落后了，直接 FAIL，不允许「旧轮次一直顶」。
+    ahead = max(found) if found else 0
+    if ahead > REQUIRED_REVIEW_ROUND:
+        return _check("release_trace", FAIL,
+                      f"记录里已有第 {ahead} 轮，REQUIRED_REVIEW_ROUND 仍是 {REQUIRED_REVIEW_ROUND}"
+                      f"（轮次未推进：新一轮结束后必须把常量 +1）")
+
     if REQUIRED_REVIEW_ROUND not in found:
         if not found:
             return _check("release_trace", FAIL,
@@ -249,6 +257,35 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
             elif hit[0].get("severity") != "block" or hit[0].get("blocking") is not True:
                 bad.append(f"{want} 不是 block/blocking")
 
+        # required_check 必须与 assertion.applies_to_relations 对齐（V7-11：
+        # power_for 曾写 required_check: true，与自己的 desc 打架）
+        applies = set((data.get("assertion") or {}).get("applies_to_relations") or [])
+        for name, r in rels.items():
+            if r.get("required_check") is True and name not in applies:
+                bad.append(f"{name} required_check=true 但不在 applies_to_relations")
+            if r.get("required_check") is False and name in applies:
+                bad.append(f"{name} required_check=false 却在 applies_to_relations")
+
+        # 混型策略：每条关系必须有 mix_policy；forbid 的关系必须有对应错误码且已接线（V7-10）
+        mix = data.get("mixed_model_assertion") or {}
+        mix_codes = mix.get("codes") or {}
+        forbid = [n for n, r in rels.items() if r.get("mix_policy") == "forbid"]
+        for name, r in rels.items():
+            if r.get("mix_policy") not in ("forbid", "allow"):
+                bad.append(f"{name} 的 mix_policy 非法：{r.get('mix_policy')}")
+        for name in forbid:
+            want = mix_codes.get(name)
+            if not want:
+                bad.append(f"{name} mix_policy=forbid 但契约没给码")
+                continue
+            hit = [c for c in flat if c.get("code") == want]
+            if not hit:
+                bad.append(f"error-codes 缺 {want}")
+            else:
+                eb = hit[0].get("enforced_by") or []
+                if "scripts/check_consistency.py" not in eb:
+                    bad.append(f"{want} 未接线（enforced_by={eb}）")
+
         # 孤儿判定必须写清「等级决定能否阻断」，否则会被实现成一律 block（撞 R-11）
         oa = data.get("orphan_assertion") or {}
         if not oa.get("severity_by_grade"):
@@ -272,7 +309,7 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
                 bad.append(f"DDL 含契约未声明的关系 {sorted(extra)}")
 
     # 断言脚本自测：现 21 项（正反两个方向 + 常量守护 + 脚本/契约方向表一致性）
-    MIN_SELFTEST = 21
+    MIN_SELFTEST = 29
     selftest_detail = "未跑"
     script = root / "scripts" / "check_consistency.py"
     if not script.is_file():
@@ -295,7 +332,7 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
         return _check("composition_contract", FAIL, "；".join(bad[:4]))
     return _check("composition_contract", PASS,
                   f"关系 {len(rels)} 类（方向已声明）；MISSING_REQUIRED_CHILD+ORPHAN_COMPONENT=block；"
-                  f"DDL 与契约一致；断言自测 {selftest_detail}")
+                  f"DDL 与契约一致；混型已接线；断言自测 {selftest_detail}")
 
 
 def _check_error_code_semantics(root: Path) -> Dict[str, str]:
@@ -722,6 +759,12 @@ def _self_test() -> int:
         empty = holder / "empty.md"
         empty.write_text("", encoding="utf-8")
         cases.append(("空记录 → FAIL", _check_release_trace(holder, empty)["status"] == FAIL))
+
+        ahead = holder / "ahead.md"
+        ahead.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND + 1} verdict=ESCALATE\n",
+                         encoding="utf-8")
+        cases.append((f"记录已有第 {REQUIRED_REVIEW_ROUND + 1} 轮但常量未推进 → FAIL",
+                      _check_release_trace(holder, ahead)["status"] == FAIL))
 
         both = holder / "both.md"
         both.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ESCALATE\n"

@@ -86,7 +86,7 @@ gate_codes:
       semantics: "同一机箱配 ≥2 张引擎卡时必须同型号"
       severity: block
       blocking: true
-      enforced_by: []          # core 未实现；实现后填 checker 名
+      enforced_by: [scripts/check_consistency.py]   # 契约断言层已接线（V7-10）；core 生产实现仍空
       pending_impl: true
     - code: PSU_NOT_IN_SET
       name: 电源不适配
@@ -100,7 +100,7 @@ gate_codes:
       semantics: "同一机箱多只电源必须同型号（厂商手册「必须为相同型号的电源模块」）"
       severity: block
       blocking: true
-      enforced_by: []          # core 未实现；实现后填 checker 名
+      enforced_by: [scripts/check_consistency.py]   # 契约断言层已接线（V7-10）；core 生产实现仍空
       pending_impl: true
     - code: PSU_OVERFLOW
       name: 电源不足

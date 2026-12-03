@@ -26,9 +26,11 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -149,6 +151,48 @@ def check_missing_required_child(edges: list[dict], solution: dict[str, int]) ->
     return violations
 
 
+# ---------------------------------------------------------------- 组内混型
+
+def check_mixed_model(edges: list[dict], solution: dict[str, int],
+                      mix_policy: dict[str, str], codes: dict[str, str]) -> list[dict]:
+    """同一 (parent, relation, req_group) 组内出现 ≥2 个不同型号 → 混型。
+
+    V7-10：any-of 只管「够不够」，不管「型号一致」。7003 配 300W+460W 时 qty 满足
+    1，any-of 判过，真机上两只不同额定电源并联是不允许的。
+    """
+    groups: dict[tuple, dict] = {}
+    for e in edges:
+        if mix_policy.get(e["relation"]) != "forbid":
+            continue
+        if not e["req_group"]:          # 空组没有 any-of 语义，也就没有「组内」可言
+            continue
+        key = (e["parent_sku"], e["relation"], e["req_group"])
+        g = groups.setdefault(key, {"parent": e["parent_sku"], "relation": e["relation"],
+                                    "group": e["req_group"] or e["child_sku"],
+                                    "members": [], "grades": []})
+        if e["child_sku"] not in g["members"]:
+            g["members"].append(e["child_sku"])
+        g["grades"].append(e["evidence_grade"])
+
+    violations = []
+    for key in sorted(groups):
+        g = groups[key]
+        if solution.get(g["parent"], 0) < 1:
+            continue
+        present = [m for m in g["members"] if solution.get(m, 0) >= 1]
+        if len(present) < 2:
+            continue
+        violations.append({
+            "code": codes.get(g["relation"], "PSU_MIXED_MODEL"),
+            "severity": severity_of(g["grades"]),
+            "parent": g["parent"],
+            "relation": g["relation"],
+            "group": g["group"],
+            "models": sorted(present),
+        })
+    return violations
+
+
 # ---------------------------------------------------------------- 反方向
 
 def check_orphan_component(edges: list[dict], solution: dict[str, int],
@@ -194,21 +238,62 @@ def check_orphan_component(edges: list[dict], solution: dict[str, int],
 
 # ---------------------------------------------------------------- 真实数据审计
 
-def audit_ledger(edges: list[dict], ledger_path: Path) -> list[dict]:
-    """每个「可阻断的机箱电源」都必须在边表里有 requires 边。"""
+def audit_ledger(edges: list[dict], ledger_path: Path,
+                 disposition_path: Path | None = None) -> list[dict]:
+    """每个「可阻断的机箱电源」都必须在边表里有 requires 边。
+
+    V7-9：台账（psu-rating-ledger.csv）只记额定值与等级，**没有 host_model 列**；
+    旧实现读这一列得到空列表，missing 恒空 → 审计永远「无违反」。父子对实际记在
+    psu-disposition.csv。找不到映射的行不许静默跳过，要报 LEDGER_HOST_UNMAPPED。
+    """
     have = {(e["parent_sku"], e["child_sku"]) for e in edges if e["relation"] == "requires"}
-    missing = []
+
+    hosts_by_model: dict[str, list[str]] = {}
+    known_models: set[str] = set()
+    if disposition_path and disposition_path.is_file():
+        with open(disposition_path, encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                model = (r.get("model") or "").strip()
+                host = (r.get("host_model") or "").strip()
+                cls = (r.get("class") or "").strip()
+                in_quote = str(r.get("host_in_quote", "")).strip().lower()
+                if not model:
+                    continue
+                known_models.add(model)
+                # 只对「机箱电源」且机箱在报价单内的型号要求 requires 边
+                if host and cls.startswith("chassis_psu") and in_quote in ("yes", "1", "true"):
+                    # 一个电源可适配多台机箱，去向表用 ; 分隔（MODEL-0264 适配 7003 / 8003）
+                    for h in re.split(r"[;；,、]", host):
+                        h = h.strip()
+                        if not h:
+                            continue
+                        hosts_by_model.setdefault(model, [])
+                        if h not in hosts_by_model[model]:
+                            hosts_by_model[model].append(h)
+
+    gaps = []
     with open(ledger_path, encoding="utf-8-sig", newline="") as f:
         for r in csv.DictReader(f):
             if str(r.get("blocking_allowed", "")).strip().lower() not in ("1", "true", "yes"):
                 continue
             child = (r.get("model") or "").strip()
-            hosts = [h.strip() for h in (r.get("host_model") or "").split(";") if h.strip()]
+            # 兼容：台账若自行补了 host_model 列，优先用它
+            hosts = [h.strip() for h in (r.get("host_model") or "").replace("；", ";").split(";") if h.strip()]
+            if not hosts:
+                hosts = hosts_by_model.get(child, [])
+            if not hosts:
+                # 台账里有、去向表里也有这个型号，但它的机箱都不在报价单内（如 MODEL-0270）→
+                # 本来就不该有边，不算缺口；只有「去向表里根本没这个型号」才是缺口。
+                if child in known_models:
+                    continue
+                gaps.append({"host": "", "psu": child, "code": "LEDGER_HOST_UNMAPPED",
+                             "note": "台账标了可阻断，但去向表里没这个型号，机箱映射不明"})
+                continue
             for h in hosts:
                 if (h, child) not in have:
-                    missing.append({"host": h, "psu": child,
-                                    "code": "MISSING_COMPOSITION_EDGE"})
-    return missing
+                    gaps.append({"host": h, "psu": child,
+                                 "code": "MISSING_COMPOSITION_EDGE"})
+    return gaps
 
 
 # ---------------------------------------------------------------- self-test
@@ -280,6 +365,68 @@ def self_test() -> int:
             for v in got:
                 print(f"         → {v}")
 
+    # ---- 组内混型（V7-10）
+    MIX = {"requires": "forbid", "engine_for": "forbid", "fits_chassis": "allow"}
+    CODES = {"requires": "PSU_MIXED_MODEL", "engine_for": "ENGINE_MIXED_MODEL"}
+    m1 = [_mk("CH-A", "PSU-300", req_group="g1"), _mk("CH-A", "PSU-460", req_group="g1")]
+    cases2 = [
+        ("T22 组内两只不同型号 → 混型", m1, {"CH-A": 1, "PSU-300": 1, "PSU-460": 1}, 1, "PSU_MIXED_MODEL"),
+        ("T23 组内同型号×2（同型冗余）→ 不报", m1, {"CH-A": 1, "PSU-300": 2}, 0, None),
+        ("T24 fits_chassis 混不同板卡 → 不报", [_mk("B1", "CH-A", relation="fits_chassis"),
+                                                 _mk("B2", "CH-A", relation="fits_chassis")],
+         {"CH-A": 1, "B1": 1, "B2": 1}, 0, None),
+        ("T25 混型但 parent 不在方案 → 不报", m1, {"PSU-300": 1, "PSU-460": 1}, 0, None),
+        ("T26 engine_for 混型 → ENGINE_MIXED_MODEL",
+         [_mk("CH-A", "ENG-1", relation="engine_for", req_group="engine"),
+          _mk("CH-A", "ENG-2", relation="engine_for", req_group="engine")],
+         {"CH-A": 1, "ENG-1": 1, "ENG-2": 1}, 1, "ENGINE_MIXED_MODEL"),
+    ]
+    for name, edges, sol, expect_n, expect_code in cases2:
+        got = check_mixed_model(edges, sol, MIX, CODES)
+        ok = len(got) == expect_n and (not got or got[0]["code"] == expect_code)
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}：期望 {expect_n} 条/{expect_code}，实得 {len(got)} 条/"
+              f"{got[0]['code'] if got else '-'}")
+        if not ok:
+            failed += 1
+            for v in got:
+                print(f"         → {v}")
+    cases += [("", True)] * len(cases2)   # 已自行计分，只为对齐总数
+
+    # ---- 台账审计（V7-9）：父子对取自去向表，不得恒空
+    with tempfile.TemporaryDirectory() as td:
+        tdp = Path(td)
+        led = tdp / "ledger.csv"
+        led.write_text("model,rating_w,grade,blocking_allowed\n"
+                       "PSU-ONLY-LEDGER,300,E1,True\n", encoding="utf-8")
+        disp = tdp / "disp.csv"
+        disp.write_text("model,class,host_model,host_in_quote\n"
+                        "PSU-ONLY-LEDGER,chassis_psu_board,CH-Z,yes\n"
+                       "PSU-OUT-OF-QUOTE,chassis_psu_out_of_quote,CH-OUT,no\n"
+                        "PSU-NO-HOST,chassis_psu_board,,no\n", encoding="utf-8")
+        gaps = audit_ledger([], led, disp)
+        ok = any(g["code"] == "MISSING_COMPOSITION_EDGE" and g["host"] == "CH-Z" for g in gaps)
+        print(f"  {'PASS' if ok else 'FAIL'}  T27 可阻断电源缺边 → 必须报 MISSING_COMPOSITION_EDGE，实得 {gaps}")
+        if not ok:
+            failed += 1
+        cases += [("", True)]
+
+        led2 = tdp / "ledger2.csv"
+        led2.write_text("model,rating_w,grade,blocking_allowed\n"
+                        "PSU-ABSENT-FRMODEL_0248,300,E1,True\n", encoding="utf-8")
+        gaps2 = audit_ledger([], led2, disp)
+        ok2 = any(g["code"] == "LEDGER_HOST_UNMAPPED" for g in gaps2)
+        print(f"  {'PASS' if ok2 else 'FAIL'}  T28 台账标可阻断但找不到机箱 → LEDGER_HOST_UNMAPPED，实得 {gaps2}")
+        if not ok2:
+            failed += 1
+        cases += [("", True)]
+
+        # 边表齐备时必须为空（不得乱报）
+        ok3 = audit_ledger([_mk("CH-Z", "PSU-ONLY-LEDGER")], led, disp) == []
+        print(f"  {'PASS' if ok3 else 'FAIL'}  T29 边表齐备 → 审计空")
+        if not ok3:
+            failed += 1
+        cases += [("", True)]
+
     # 常量守护 1：不参与关系不得混入 APPLIES_TO
     guard1 = not any(r in APPLIES_TO for r in MUST_NOT_APPLY)
     print(f"  {'PASS' if guard1 else 'FAIL'}  T12 不参与关系未混入 APPLIES_TO")
@@ -315,6 +462,7 @@ def main() -> int:
     ap.add_argument("--edges")
     ap.add_argument("--solution")
     ap.add_argument("--audit-ledger")
+    ap.add_argument("--disposition", help="电源去向表（V7-9：机箱映射从这里取，台账里没有）")
     ap.add_argument("--contract", default=str(REPO / "contracts" / "composition-graph.yaml"))
     ap.add_argument("--fail-on-flag", action="store_true",
                     help="把 flag 级违反也算失败（默认只有 block 级算失败）")
@@ -345,13 +493,20 @@ def main() -> int:
     dirs = direction_map(contract)
     report: dict = {"edges": len(edges), "violations": [], "edge_gaps": []}
 
+    mix_policy = {r["name"]: r.get("mix_policy", "allow")
+                  for r in contract.get("relations", []) if r.get("name")}
+    mix_codes = (contract.get("mixed_model_assertion") or {}).get("codes") or {}
+
     if a.solution:
         sol = read_solution(Path(a.solution))
         report["violations"] = (check_missing_required_child(edges, sol)
-                                + check_orphan_component(edges, sol, dirs))
+                                + check_orphan_component(edges, sol, dirs)
+                                + check_mixed_model(edges, sol, mix_policy, mix_codes))
 
     if a.audit_ledger:
-        report["edge_gaps"] = audit_ledger(edges, Path(a.audit_ledger))
+        report["edge_gaps"] = audit_ledger(
+            edges, Path(a.audit_ledger),
+            Path(a.disposition) if a.disposition else None)
 
     blocks = [v for v in report["violations"] if v["severity"] == "block"]
     flags = [v for v in report["violations"] if v["severity"] == "flag"]
@@ -364,6 +519,8 @@ def main() -> int:
         for v in report["violations"]:
             if v["code"] == "MISSING_REQUIRED_CHILD":
                 print(f"  [{v['severity']}] {v['code']} {v['parent']} 组={v['group']} 需 {v['need']} 实得 {v['have']}")
+            elif v["code"] in ("PSU_MIXED_MODEL", "ENGINE_MIXED_MODEL"):
+                print(f"  [{v['severity']}] {v['code']} {v['parent']} 组={v['group']} 混入 {v['models']}")
             else:
                 print(f"  [{v['severity']}] {v['code']} {v['part']} 候选整机={v['candidate_wholes']}")
         for g in report["edge_gaps"]:

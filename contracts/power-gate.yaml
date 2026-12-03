@@ -140,7 +140,7 @@ evidence_isolation:                      # V5-1：E1 与 E1-s 在闸门里的权
     source_examples: ["BRAND.com 参数接口", "官网规格参数页（含截图存证）"]
     may_block: true                      # 可产生 PSU_OVERFLOW / PSU_NO_REDUNDANCY 等阻断码
     may_recall: false                    # R-11：仍不得用于过滤 / 召回 / over_penalty
-    basis: "D-105：单源不得判 E0；E1 是单源显式值，有淘汰权但不得用于召回"
+    basis: "R-07 / D-023：方案必须能实际搭建——阻断依据是自洽要求，不是证据等级。D-105 只规定『单源不得判 E0』，从未授予 E1 淘汰权，旧表述援引失真（V7-1，2026-12-03 更正）"
   e1s_manual:
     may_block: false                     # 人工补录永不得阻断交付
     must_flag: true                      # 只能产生标记码
@@ -149,6 +149,24 @@ evidence_isolation:                      # V5-1：E1 与 E1-s 在闸门里的权
     may_block: true
     code: POWER_UNKNOWN
     note: "取不到值等同 FAIL，不得记 SKIP / REFERENCE / 参考值"
+  scope_clarification:                   # D-230：与 R-11 的关系（不是豁免，是划界）
+    question: "R-11 写『E1/E2 不用于过滤 / 召回 / over_penalty』，而本段让 E1 产生 block，是否冲突？"
+    answer: |
+      不冲突：两条管的是不同阶段、不同问题。
+      - R-11 管**选型裁量**：这个型号「够不够用」，是判断，错判的代价是选错货 → 要求高证据。
+      - 本段管**交付前自洽**：这套方案「搭不搭得起来」，是事实核验，判据是 R-07 / D-023
+        （不缺子件、不缺端口、功率够）。官网写 180W，机器就是 180W，单源直取足以支撑
+        「这个方案不能用」这一结论。
+    rule: |
+      证据等级约束的是**裁量**，不是**核验**。自洽校验的阻断权来自 R-07，不来自证据等级；
+      E1 之所以能阻断，是因为它承载的是实物属性事实，不是因为它的等级高。
+    guard: |
+      反向约束仍然硬：E1 **不得**用于候选过滤 / 召回 / over_penalty（R-11 原样有效）；
+      E1-s 仍然只 flag、永不 block（D-229 原样有效）；取不到值仍然 POWER_UNKNOWN = FAIL。
+    still_open: |
+      唯一未闭合的分歧：若把 R-11 的「过滤」解释为"包括交付门"，则本条与 R-11 正面冲突，
+      必须二选一（修订 R-11 开例外，或 E1 只出 flag）。本条主张前者不成立，理由如上，
+      待 T12 第 8 轮独立裁决。裁决前 status 保持 pending_review。
   ledger: ".local/psu-rating-ledger.csv"
   coverage:
     # 2026-12-03 第 7 轮：19 个电源 SKU 全部定去向，unresolved 归零。
