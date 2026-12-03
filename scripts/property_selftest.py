@@ -17,7 +17,7 @@
   3 = 参数错误
 
 四项现状：
-  ① property_hard_filter   → 2（缺需求结构化槽位）
+  ① property_hard_filter   → 0（hard 槽位端口过滤 + 4 例已知答案 + 收紧敏感断言）
   ② property_self_consistent → 0（槽位/引擎/电源五条 + 13 项正反断言 + 2697 行真实目录）
   ③ property_role_zero     → 0（537 条角色语料双向断言）
   ④ property_no_expansion  → 2（缺意图判定）
@@ -41,10 +41,26 @@ CHECKS: dict[str, str] = {
 }
 
 UNIMPLEMENTED = {
-    "property_hard_filter": "缺前置：需求结构化槽位（contracts/slot-registry.yaml 的 slots 为空、需求解析未建），"
-                            "没有需求输入就无法定义「过滤掉谁」",
     "property_no_expansion": "缺前置：意图判定（D-025 / D-201），没有意图就没有「该不该展开」的判据",
 }
+
+
+def run_hard_filter() -> int:
+    import check_property as cp
+
+    problems, info = cp.check_hard_filter(
+        ROOT / ".local" / "config-catalog.csv",
+        ROOT / ".local" / "board-ports.csv",
+        ROOT / ".local" / "roles-266.csv")
+    if not info:
+        print("端口表或枚举目录缺失，无法跑 ①（不是通过）")
+        return 2
+    for k, v in info.items():
+        print(f"  {k}: {v}")
+    for p in problems:
+        print(f"  FAIL {p}")
+    print(f"已知答案 {len(cp.HARD_FILTER_CASES)} 例 + 收紧敏感断言，问题 {len(problems)} 条")
+    return 0 if not problems else 1
 
 
 def run_self_consistent() -> int:
@@ -96,6 +112,8 @@ def run_one(check_id: str) -> int:
         print(f"NOT_IMPLEMENTED: {check_id}")
         print(f"  {UNIMPLEMENTED[check_id]}")
         return 2
+    if check_id == "property_hard_filter":
+        return run_hard_filter()
     if check_id == "property_self_consistent":
         return run_self_consistent()
     if check_id == "property_role_zero":

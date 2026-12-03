@@ -1,0 +1,68 @@
+# 需求结构化槽位（D-223 ① 的输入契约）
+# ---------------------------------------------------------------------------
+# 为什么要有这张表：① 硬约束过滤此前一直 BLOCKED，理由是「没有需求输入」。
+#   没有槽位定义，「过滤掉谁」就没有判据，只能拿假需求刷通过——那是把没做写成做了。
+#
+# 设计原则：
+#   1. 只收**能机检**的槽位。每一项都必须能落到产品库里的一个可比数值，否则不进硬约束。
+#   2. hard / soft 分开：hard 不满足即淘汰（D-019 不允许以「注明」代替淘汰）；
+#      soft 允许偏离但必须注明。
+#   3. 槽位为空 ≠ 不限。空槽位表示「需求未提出该约束」，不参与过滤；
+#      它与「提了但取不到值」是两件事，后者必须拦（见 unknown_policy）。
+# ---------------------------------------------------------------------------
+contract_id: demand-schema
+version: 1
+decision_ref: [D-019, D-223, D-225]
+
+slots:
+  copper_ports:
+    label: 需要的电口数量
+    type: int
+    class: hard
+    compare: "≥"
+    product_field: "Σ(板卡总电口数 × 数量) + 机箱固化电口"
+    why_hard: "端口不够就是不够，不能靠注明偏离交付"
+  fiber_ports:
+    label: 需要的光口数量
+    type: int
+    class: hard
+    compare: "≥"
+    product_field: "Σ(板卡总光口数 × 数量) + 机箱固化光口"
+  form:
+    label: 形态要求
+    type: enum
+    values: [any, fixed, modular]
+    class: hard
+    compare: "∈"
+    why_hard: "客户要一体机时给组合式，现场装不出来"
+  poe:
+    label: 是否需要 PoE 供电口
+    type: bool
+    class: hard
+    product_field: "PoE 供电接口数 > 0"
+    unknown_policy: exclude      # 取不到 PoE 字段就淘汰，不猜
+  brand_pref:
+    label: 品牌偏好
+    type: string
+    class: soft
+    note: "本项目品牌中性（D-114），仅作候选排序输入，不作过滤"
+  budget_tier:
+    label: 价位档
+    type: enum
+    values: [economy, balanced, performance]
+    class: soft
+    note: "只影响目标函数预设（D-020），不改硬约束集合"
+
+# 组合型聚合口径：与 D-223 ② 一致——端口 = Σ板卡 + 机箱固化，性能取机箱。
+aggregation:
+  ports: "Σ(板卡端口 × 数量) + 机箱固化端口"
+  performance: "取机箱（板卡不提供转发能力）"
+  caveat: |
+    机箱固化端口目前**未登记**（chassis-summary 无该列），所以机箱侧按 0 计入。
+    这会让聚合端口**偏低**，即过滤偏保守（可能漏掉本可满足的配置），
+    不会放过不满足的配置——对 ① 的断言方向是安全的，但覆盖面偏窄，属已知短板。
+
+# 取不到值时的处置（这是 ① 与 ② 的分界）
+unknown_policy:
+  rule: "槽位已提出、但产品侧取不到可比数值 → 淘汰并报 PORT_UNKNOWN / 不计入候选"
+  forbid: "不得把缺失当作 0 参与比较；不得把缺失当作通过"

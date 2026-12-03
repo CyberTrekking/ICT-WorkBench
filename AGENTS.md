@@ -2759,3 +2759,90 @@ python3 scripts/check_gate_override.py --gate m2_property → PASS=2 FAIL=3 BLOC
 - **`psu-adapters.csv` 里 MODEL-0258 标 `E1-s`、台账标 `E1`**：旧产物 stale，未处理。
 - **`PORT_MISMATCH` 未接线**：需板卡端口表，本轮未建。
 - **生产实现仍空**：`check_property.py` 是 M0 验证夹具，判定须落 `core/consistency`（R-01/R-02）。
+
+---
+
+## 附录 L.24 · 第 12 轮（2026-12-03，用户点名 `2-4-5-1`）
+
+> 继续上周点名制。本轮四项全部落地，且 **`m2_property` 由 PASS=2 推到 PASS=3，① 硬约束过滤首次真跑**。M0 仍 BLOCKED（差 `release_trace` + ④）。
+
+### L.24.1 动作 2：板卡端口表（`PORT_MISMATCH` 的前置）
+
+官网参数里存在显式字段「总电口数 / 总光口数」，直接可用，不必从型号名推（D-010 禁止把简述当参数）。
+
+**先用实测否掉一条看似可行的做法**：把各端口类型字段（千兆电口 / 万兆光口 / 复用电口…）相加。结果 5 例自相矛盾 —— `MODEL-0120` 按类型求和只得 2 个光口、而官方「总光口数」=26；`MODEL-0157` 按类型求和 24 电口、总电口数=8。原因是「千兆光电复用口」被重复计入、且部分类型字段标「不支持」却在总数里存在。
+
+**结论：只认官方总数，不求和。** 无总数则记 `PARTIAL`，不猜。落地 `.local/board-ports.csv`：49 行，`DONE` 32 / `PARTIAL` 17（机箱、电源、引擎、PoE 注入器本就没有端口口径）。在用 33 块板卡全部 `DONE`。
+
+`PORT_MISMATCH` 本身仍**未接线** —— 它需要「需求端口数」与「机箱固化端口」，后者未登记（见 L.24.4 的已知短板）。
+
+### L.24.2 动作 4：MODEL-0265 的 432 vs 460 —— 不二选一，设冲突带
+
+手册 §2.2.2 原文：`最大输出功率 | 100-240V~功率：460W`；机箱页 `36A×12V=432W`。两值差 28W。
+
+**先量影响再决定**，结果是这条冲突**当前零影响**：
+
+| 机箱 | 满配负载 | 是否可能进 (432,460] |
+|---|---|---|
+| MODEL-0229 | 最高 320W | 不可能 |
+| MODEL-0180 | 最高 341W | 不可能 |
+| MODEL-0230 | 370~700W（80 例在带内） | 电源是 600W 级，不进冲突带 |
+| MODEL-0181 | 454~742W（7 例在带内） | 同上 |
+
+所以不动阻断阈值。规则改为：**带内不判定**，出 `PSU_RATING_CONFLICT` = block（与 `POWER_UNKNOWN` 同类：拿不到可信值就不放行）；带外沿用 432。已写进 `contracts/power-gate.yaml` 的 `rating_conflict`，台账加 `conflict_band` 字段，自测 P14/P15 正反各一例。
+
+> 为什么不「取更严」：本项目已明确拒绝「对称取更严」通则；且此处两值是不同物料描述（额定输出 vs 直流侧电流换算），不是同一量纲的两个候选，差 28W 不能靠偏好消解。
+
+### L.24.3 动作 5：3 条库外边收口
+
+`MODEL-0617 MODEL-0089`（非 S 版）不在报价单（只有 `-S`），但其 3 条边（2 板卡 + 1 电源）一直在表里，让「候选整机」多出一台买不到的机型。
+
+处置：**移出而非删除** —— 按「整机侧型号是否在角色表」机检筛出 3 条，写入 `.local/edges-out-of-quote.csv` 留档，主表 64→61 条，方向孪生违反 3→**0**。
+
+**连带修了一处台账口径**：`psu-disposition.csv` 里 `MODEL-0558` 的 `host_model` 同时列 Z5100 与 Z5100-S 并标 `host_in_quote=yes`，行级标志盖住了「其中一台不在报价单」的事实 —— 移边后立刻报 `MISSING_COMPOSITION_EDGE`，正是它暴露的。已拆分为仅 `-S` 版并留勘误说明。**这是改口径，不是加例外。**
+
+### L.24.4 动作 1：需求结构化槽位 + ① 首次真跑
+
+新建 `contracts/demand-schema.yaml`（7 个槽位，hard/soft 分开，含 `unknown_policy`）与 `check_property.py` 的 `hard_filter`。
+
+**断言两条**（缺一条就等于没测）：
+1. 每个解都真的满足硬约束 —— 不信任过滤函数自己的判断，逐条用端口表重算。
+2. **收紧 1 个电口必须减少解** —— 防「永远返回同一批」的恒真实现。
+
+已知答案 4 例（答案由官网端口表独立算出，不由过滤逻辑反推）：
+
+| 例 | 需求 | 期望 | 实得 |
+|---|---|---|---|
+| F1 | 24 电 / 2 光 | 有解 | 2318 |
+| F2 | 48 电 / 18 光 | 有解 | 1871 |
+| F3 | 5000 电 | **必须为空** | 0 |
+| F4 | 0 电 / 400 光 | **必须为空** | 0 |
+| 收紧 | 24→25 电 | 解必须变少 | 2318 → 1994 |
+
+问题 0 条。`--gate m2_property`：PASS=2 → **PASS=3 / FAIL=2**，唯一 FAIL 是 ④（缺意图判定）+ `release_trace`。
+
+**已知短板（必须写明，别当已解决）**：机箱固化端口未登记，聚合时按 0 计 → 聚合端口偏低 → **过滤偏保守**（可能漏掉本可满足的配置），但不会放过不满足的配置。方向安全、覆盖面窄。
+
+### L.24.5 本轮实测
+
+```
+bash scripts/m0_gate.sh → PASS=9 FAIL=1 SKIP=0 REFERENCE=2，verdict=BLOCKED
+  real_edge_integrity PASS（边 61；候选整机 11；方向孪生违反 0；无孪生数据 4 类；
+                             判定链 + 台账审计 exit 0；等级裂口 0；出处不可解析 61）
+  error_code_semantics PASS（37 码：block 28 / flag 9）
+  contracts_parse      PASS（15 份契约）
+python3 scripts/check_consistency.py --self-test   → 68/68
+python3 scripts/check_gate_override.py --self-test → 27/27
+python3 scripts/check_property.py --self-test      → 15/15
+python3 scripts/check_gate_override.py --gate m2_property → PASS=3 FAIL=2 BLOCKED
+```
+
+### L.24.6 仍挂着（本轮结束）
+
+- **④ `property_no_expansion`**：缺意图判定（D-025/D-201），`m2_property` 最后一块。
+- **`PORT_MISMATCH` 未接线**：缺机箱固化端口登记（`chassis-summary` 无该列）。
+- **机箱固化端口缺失**：所有组合型端口聚合都少算机箱侧。
+- **power_for / optical_module_for / license_for / optional 四类关系仍无真实边**：方向没验。
+- **`psu-adapters.csv` 里 MODEL-0258 标 `E1-s`、台账标 `E1`**：stale 未处理。
+- **生产实现仍空**：`check_property.py` 是 M0 夹具，判定须落 `core/consistency`。
+- **D-229 / D-230 / D-231 / D-233 仍 `pending_review`**。

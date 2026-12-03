@@ -116,6 +116,20 @@ gate_codes:
       blocking: true
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+    - code: PORT_UNKNOWN
+      name: 板卡端口数取不到
+      semantics: "该板卡在官网参数查询里没有「总电口数/总光口数」可用值，端口无法参与聚合。处置是**淘汰该配置**（不是按 0 计入）：按 0 计会把缺口算成「刚好够」或「不够」，两种都可能误导。当前 33 块在用板卡全部可取值，命中 0 例，属预留"
+      severity: flag
+      blocking: false
+      enforced_by: ["check_property.py:hard_filter（未知端口板卡计入 unknown_ports 并跳过）"]
+      pending_impl: false
+    - code: PSU_RATING_CONFLICT
+      name: 电源额定功率处于两官方源冲突带
+      semantics: "同一电源的额定功率在两份官方材料上不一致（铭牌/规格表 460W vs 机箱页 36A×12V=432W，差 28W）。落在 (432,460] 区间的负载，无论取哪个值都可能判错——取大会漏拦不可上电的配置，取小会误拦可上电的。规则：该区间内**不判定、直接 FAIL**（与 POWER_UNKNOWN 同类：取不到可信值即不放行），不许按任一方静默放行。当前数据 0 例命中，冲突对该机型无实际影响"
+      severity: block
+      blocking: true
+      enforced_by: ["check_property.py:check_rating_conflict（--catalog 即跑）"]
+      pending_impl: false
     - code: SLOT_MODEL_UNKNOWN
       name: 机箱未登记槽位模型
       semantics: "板位总数 / 引擎槽 / 电源槽只能来自 contracts/slot-model.yaml 的人工登记（官网口径不一，无法推断）。查不到该机箱时不得默认任何槽位数、不得放过——必须报未登记。把「查不到」当「没有限制」是本项目重复踩过的坑（7.19 同型）"

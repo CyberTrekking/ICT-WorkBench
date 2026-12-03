@@ -303,14 +303,20 @@ direction_twin:
     然后去改方向表——改错地方，还把一条只该 flag 的库外记录升级成 block。
     错归因比漏报更难查，所以宁可不合并。
   current_data:
-    total_edges: 64
+    total_edges: 61
     direction_broken: 0
-    whole_out_of_quote: 3
-    out_of_quote_models: [MODEL-0617 MODEL-0089]
+    whole_out_of_quote: 0
     no_twin_data: [power_for, optical_module_for, license_for, optional]
+    note: |
+      第 11 轮：库外整机 3 条边（MODEL-0617 MODEL-0089 非 S 版 → 2 块板卡 + 1 只电源）已移入
+      .local/edges-out-of-quote.csv 留档，不再参与判定。理由：报价单只有 -S 版，
+      非 S 版按 D-102 属单外产品，边留在表里会让「候选整机」多出一台买不到的机型。
+      连同 .local/psu-disposition.csv 里 MODEL-0558 的 host_model（原同时列两台并标
+      host_in_quote=yes）一并拆分为仅 -S 版——**改的是台账口径，不是加例外**。
+      移出后 64→61 条，方向孪生违反由 3 降为 0。
   flip_test:
     what: "把 fits_chassis 方向翻成 parent_is_whole，看孪生是否变红"
-    expected: "违反由 3 条（全 OUT_OF_QUOTE）升至 48 条，并出现 DIRECTION_TWIN_BROKEN"
+    expected: "库外 3 条移出前：违反 3→48；移出后：违反 0→48，且出现 DIRECTION_TWIN_BROKEN"
     why: "这就是孪生对方向敏感的证明；不敏感的检查不算检查"
   residual: |
     ① 4 类关系无真实边，方向**没验**（不是通过）——机检输出里显式打「没验，不是通过」，

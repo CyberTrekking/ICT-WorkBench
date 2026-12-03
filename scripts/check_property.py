@@ -120,9 +120,140 @@ def check_role_zero(lines: list[tuple[str, str]], roles: dict[str, str],
     return bad
 
 
-def audit_catalog(catalog: Path, slot_model: Path, edges: Path, roles_csv: Path
-                  ) -> tuple[list[V], dict]:
+def check_rating_conflict(row: dict, ledger: dict[str, dict]) -> list[V]:
+    """电源额定功率落在两源冲突带 (432,460] 内 → 不判定，直接 FAIL。
+
+    为什么不是 flag：冲突带里两个官方值都可能错，取大漏拦、取小误拦。
+    与 POWER_UNKNOWN 同类——**拿不到可信值就不放行**，不是「标注一下继续走」。
+    """
+    bad: list[V] = []
+    model = (row.get("电源") or "").strip()
+    if not model:
+        return bad
+    rec = ledger.get(_norm_model(model))
+    if not rec or not rec.get("conflict_band"):
+        return bad
+    lo, hi = (float(x) for x in rec["conflict_band"].strip("()[]").split(","))
+    load = float(row.get("负载W") or 0)
+    n = int(row.get("电源数") or 1) or 1
+    per_psu = load / n            # 单只电源需承担的负载
+    if lo < per_psu <= hi:
+        bad.append(V("PSU_RATING_CONFLICT", row["机箱"],
+                     f"{model} 单只承担 {per_psu:.1f}W，落在冲突带 {rec['conflict_band']}（432 vs 460 两源），不判定"))
+    return bad
+
+
+def load_ledger(path: Path) -> dict[str, dict]:
+    if not path.is_file():
+        return {}
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        return {_norm_model(r["model"]): r for r in csv.DictReader(f)}
+
+
+# ---------------------------------------------------------------------------
+# ① 硬约束过滤（D-223 ①）
+# ---------------------------------------------------------------------------
+def load_board_ports(path: Path) -> dict[str, dict]:
+    if not path.is_file():
+        return {}
+    out = {}
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            if r.get("status") == "DONE":
+                out[_norm_model(r["board"])] = {"copper": int(r["copper"]),
+                                                "fiber": int(r["fiber"])}
+    return out
+
+
+def aggregate_ports(row: dict, ports: dict[str, dict]
+                    ) -> tuple[int, int, list[str]]:
+    """返回 (电口, 光口, 取不到端口数据的板卡)。机箱固化端口未登记，按 0 计（偏保守）。"""
+    copper = fiber = 0
+    unknown: list[str] = []
+    for name, qty in parse_config_line(row.get("板卡", "")):
+        rec = ports.get(_norm_model(name))
+        if rec is None:
+            unknown.append(name)
+            continue
+        copper += rec["copper"] * qty
+        fiber += rec["fiber"] * qty
+    return copper, fiber, unknown
+
+
+def hard_filter(demand: dict, catalog_rows: list[dict], ports: dict[str, dict],
+                roles: dict[str, str]) -> tuple[list[dict], dict]:
+    """按 hard 槽位过滤候选配置。返回 (候选, 统计)。"""
+    need_c = demand.get("copper_ports") or 0
+    need_f = demand.get("fiber_ports") or 0
+    stats = {"seen": 0, "unknown_ports": 0, "rejected_ports": 0, "rejected_role": 0}
+    out: list[dict] = []
+    for row in catalog_rows:
+        stats["seen"] += 1
+        if roles.get(_norm_model(row["机箱"])) != "finished":
+            stats["rejected_role"] += 1
+            continue
+        c, f, unknown = aggregate_ports(row, ports)
+        if unknown:
+            stats["unknown_ports"] += 1
+            continue
+        if c < need_c or f < need_f:
+            stats["rejected_ports"] += 1
+            continue
+        out.append(row)
+    return out, stats
+
+
+# 已知答案的需求集：答案由官网板卡端口表独立算出，不由过滤逻辑反推。
+HARD_FILTER_CASES = [
+    {"id": "F1", "demand": {"copper_ports": 24, "fiber_ports": 2},
+     "expect_nonempty": True, "why": "24 电 + 2 光：单板 24GT2XS 一类即可满足"},
+    {"id": "F2", "demand": {"copper_ports": 48, "fiber_ports": 18},
+     "expect_nonempty": True, "why": "需多板叠加，验聚合口径不是只看单板"},
+    {"id": "F3", "demand": {"copper_ports": 5000, "fiber_ports": 0},
+     "expect_nonempty": False, "why": "远超产品库上限 → 必须返回空，不许凑一个出来"},
+    {"id": "F4", "demand": {"copper_ports": 0, "fiber_ports": 400},
+     "expect_nonempty": False, "why": "纯光口极端需求 → 同样必须为空"},
+]
+
+
+def check_hard_filter(catalog: Path, board_ports: Path, roles_csv: Path) -> tuple[list[str], dict]:
+    """① 的两条断言：① 输出全部满足硬约束；② 收紧约束后原候选必须被淘汰。"""
+    ports = load_board_ports(board_ports)
+    if not ports:
+        return ["端口表缺失，无法过滤（不是通过）"], {}
+    rows = list(csv.DictReader(open(catalog, encoding="utf-8-sig")))
+    roles = {_norm_model(r["产品型号"]): (r.get("建议角色") or "").strip()
+             for r in csv.DictReader(open(roles_csv, encoding="utf-8-sig"))}
+    problems: list[str] = []
+    info: dict = {}
+    for case in HARD_FILTER_CASES:
+        picked, st = hard_filter(case["demand"], rows, ports, roles)
+        info[case["id"]] = {"n": len(picked), "stats": st}
+        if case["expect_nonempty"] and not picked:
+            problems.append(f"{case['id']} 期望有解却为空（过滤过严或端口表缺口）")
+        if not case["expect_nonempty"] and picked:
+            problems.append(f"{case['id']} 期望为空却有 {len(picked)} 解（过滤失效）")
+        # 断言 1：每个解都必须真的满足硬约束（不信任过滤函数自己的判断）
+        need_c = case["demand"].get("copper_ports", 0)
+        need_f = case["demand"].get("fiber_ports", 0)
+        for r in picked:
+            c, f, unknown = aggregate_ports(r, ports)
+            if unknown or c < need_c or f < need_f:
+                problems.append(f"{case['id']} 放行了不满足的配置：{r['机箱']} {c}/{f}")
+                break
+    # 断言 2：收紧 1 个电口后，原解必须减少（证明过滤对约束敏感，不是恒真）
+    base, _ = hard_filter({"copper_ports": 24, "fiber_ports": 2}, rows, ports, roles)
+    tight, _ = hard_filter({"copper_ports": 25, "fiber_ports": 2}, rows, ports, roles)
+    info["tighten"] = {"base": len(base), "tight": len(tight)}
+    if not (len(tight) < len(base)):
+        problems.append(f"收紧电口 24→25 未减少解（{len(base)}→{len(tight)}），过滤对约束不敏感")
+    return problems, info
+
+
+def audit_catalog(catalog: Path, slot_model: Path, edges: Path, roles_csv: Path,
+                  ledger_csv: Path | None = None) -> tuple[list[V], dict]:
     sm = load_yaml(slot_model)["chassis"]
+    ledger = load_ledger(ledger_csv) if ledger_csv else {}
     slots = {_norm_model(k): v for k, v in sm.items()}
 
     psu_set: dict[str, set[str]] = {}
@@ -149,6 +280,7 @@ def audit_catalog(catalog: Path, slot_model: Path, edges: Path, roles_csv: Path
             ch = _norm_model(row["机箱"])
             bad += check_self_consistent(row, slots, psu_set.get(ch, set()),
                                          engine_set.get(ch, set()))
+            bad += check_rating_conflict(row, ledger)
             # ③ 用同一行展开后的子件当交付行，验「零整机」
             lines = [(ch, roles.get(ch, "unknown"))]
             for name, _q in parse_config_line(row.get("板卡", "")):
@@ -161,7 +293,7 @@ def audit_catalog(catalog: Path, slot_model: Path, edges: Path, roles_csv: Path
             # 所以这里只验整机行本身是不是 finished。
             bad += [v for v in check_role_zero(lines[:1], roles) if v.code in ("BARE_CHILD", "BUNDLE_LEAK")]
     stats = {"rows": rows, "psu_sets": len(psu_set), "engine_sets": len(engine_set),
-             "roles": len(roles)}
+             "roles": len(roles), "ledger": len(ledger)}
     return bad, stats
 
 
@@ -244,7 +376,18 @@ def self_test() -> int:
     ok = any(v.code == "CHILD_INVISIBLE" for v in check_role_zero([("CH-A", "finished")], {}, expanded=False))
     print(f"  {'PASS' if ok else 'FAIL'}  P13 子件未展开可见 → CHILD_INVISIBLE")
     fails += 0 if ok else 1
-    print(f"self-test: {13 - fails}/13 passed")
+    # T14 冲突带：460 类电源单只承担 440W → 必报（不判定）
+    led = {"PSU-460": {"conflict_band": "(432,460]"}}
+    got = check_rating_conflict({"机箱": "CH-A", "电源": "PSU-460", "电源数": "1", "负载W": "440"}, led)
+    ok = len(got) == 1 and got[0].code == "PSU_RATING_CONFLICT"
+    print(f"  {'PASS' if ok else 'FAIL'}  P14 单只 440W 落在 (432,460] → PSU_RATING_CONFLICT")
+    fails += 0 if ok else 1
+    # T15 冲突带外不报（320W 挡得住，432W 挡不住，只在带内拦）
+    ok = (check_rating_conflict({"机箱": "CH-A", "电源": "PSU-460", "电源数": "1", "负载W": "320"}, led) == []
+          and check_rating_conflict({"机箱": "CH-A", "电源": "PSU-460", "电源数": "1", "负载W": "500"}, led) == [])
+    print(f"  {'PASS' if ok else 'FAIL'}  P15 带外（320 / 500W）不报，只拦带内")
+    fails += 0 if ok else 1
+    print(f"self-test: {15 - fails}/15 passed")
     return 0 if fails == 0 else 1
 
 
@@ -261,8 +404,9 @@ def main() -> int:
     if not (a.catalog and a.edges and a.roles):
         print("用法：--catalog / --edges / --roles 同时给；或 --self-test", file=sys.stderr)
         return 2
+    ledger = ROOT_LEDGER if (ROOT_LEDGER := Path(".local/psu-rating-ledger.csv")).is_file() else None
     bad, stats = audit_catalog(Path(a.catalog), Path(a.slot_model),
-                               Path(a.edges), Path(a.roles))
+                               Path(a.edges), Path(a.roles), ledger)
     print(f"枚举目录 {stats['rows']} 行；电源适配集 {stats['psu_sets']} 台；"
           f"引擎适配集 {stats['engine_sets']} 台；角色 {stats['roles']} 条")
     if bad:
