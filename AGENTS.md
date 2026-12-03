@@ -2846,3 +2846,81 @@ python3 scripts/check_gate_override.py --gate m2_property → PASS=3 FAIL=2 BLOC
 - **`psu-adapters.csv` 里 MODEL-0258 标 `E1-s`、台账标 `E1`**：stale 未处理。
 - **生产实现仍空**：`check_property.py` 是 M0 夹具，判定须落 `core/consistency`。
 - **D-229 / D-230 / D-231 / D-233 仍 `pending_review`**。
+
+---
+
+## 附录 L.25 · 第 13 轮（2026-12-03，用户点名 `1-4-2`）
+
+> **`--gate m2_property` 首次 4/4 全 PASS**（PASS=4 FAIL=1，唯一 FAIL 是 `release_trace`）。
+> M0 仍 BLOCKED —— **四绿不等于放行**，1.8 审查没给 ALLOW 就一步不放。
+
+### L.25.1 动作 1：机箱固化端口 + `PORT_MISMATCH`
+
+**先纠我上一轮的措辞**：L.24.4 说「机箱固化端口未登记 → 过滤偏保守」，实查官网后发现不是「未登记」，而是**结构事实**：组合型机箱的端口字段多写「根据实际业务卡类型和数量确定个数」——端口全由板卡决定，机箱本就没有固定业务口。
+
+| 机箱 | 固化电口 | 固化光口 | 依据 |
+|---|---|---|---|
+| MODEL-0226 | 0 | **8** | 官网「万兆SFP+光口 = 8」，且 6 个业务板插槽 |
+| 其余 7 台 | 0 | 0 | 官网口字段 = 根据实际业务卡类型和数量确定个数 |
+
+所以固化端口只有两种取值：0，或网页给出的确定数。**不按型号名推、不把「不确定」写成缺失。**
+
+新增 `check_plan_ports()`：装配后判 ① 电口/光口是否够（含固化）② 光模块数 ≤ 光口数 ③ 板卡数 ≤ 板位。它与 `hard_filter`（选型前筛候选）分工明确：**过滤漏一个还能被这里拦住，反过来不行** —— 过滤阶段没有方案，判不了方案。
+
+实测：F1（24 电/2 光）候选 2318 → **2325**（多出的 7 例正是 MODEL-0226 靠 8 个固化光口够格）。
+
+> 自测 P18 首轮 FAIL，是**我的断言算错了**：固化 8 + 板卡 2 = 10，9 个光模块本来就够，11 才越界。断言写错和代码写错长得一样，只有算术能分开。
+
+### L.25.2 动作 4：适配表与台账口径统一（并加机检）
+
+`psu-adapters.csv` 里 MODEL-0258 标 `E1-s`、来源写「型号名+报价单描述+英文站」——那是**还没有截图证据时**的旧口径；台账已是 `E1 / direct`，来源是 `official_spec_page_screenshot` 带 sha256 的截图。
+
+处置不是手改这一行，而是**以台账为准整表对齐**（台账是唯一口径源，适配表是派生视图）：11 行里 1 处变更，就是这个 `E1-s → E1`。
+
+再加机检 `LEDGER_STALE`：派生表与台账的等级/额定值不一致就报。验过鉴别力 —— 把该行改回 `E1-s` 立刻报出。**一次改对不够，得让它在变旧时会叫。**
+
+### L.25.3 动作 2：④ 意图判定与零整网展开
+
+新建 `contracts/intent.yaml`。④ 其实含两个独立判据，此前一直混作一件：
+
+1. **分类**：这段需求是 `exact_match` 还是 `full_network` —— 判错则整条输出走错分支；
+2. **校验**：给定意图 + 输出方案，展开是否越界。
+
+**分类用显式规则**（词表 + 型号字面量 + `\d+口` + 「一台」）：可列举、可回归、判错能定位到词。模型版留给 M3，届时同表对拍。
+
+冲突与真空都要有兜底，且**不许静默**：
+- exact 与 network 信号同时命中 → 判 `full_network` **并标「需人工确认」**（多给设备可删，多给拓扑会让客户以为要买一套，取可回退的一侧）；
+- 无任何信号 → 同样判 `full_network` + 标注，**不得默认按精确选型**（那会漏设备）。
+
+**校验按角色不按行数**：行数法拦不住「把 1 台交换机换成 1 台带 AC 功能的网关」——行数没变，设备性质已经扩张。
+
+已知答案 4 例全中（`48 口`→exact、`MODEL-0537 一台`→exact、`整栋楼 200 终端无缝漫游`→network、`园区+核心汇聚`→network），越界差分成立（同一份含 AC 的方案：exact 拦 1 条 / network 放行 0 条 / 纯交换机不误拦）。
+
+### L.25.4 本轮实测
+
+```
+python3 scripts/check_gate_override.py --gate m2_property
+  property_hard_filter      PASS  已知答案 4 例 + 收紧敏感断言，问题 0 条
+  property_self_consistent  PASS  2697 行枚举目录违反 0 条
+  property_role_zero        PASS  角色 537 条，双向断言 0 违规
+  property_no_expansion     PASS  已知答案 4 例 + 越界差分，问题 0 条
+  release_trace             FAIL  第 9 轮 ESCALATE
+  汇总：PASS=4 FAIL=1 BLOCKED
+
+bash scripts/m0_gate.sh → PASS=9 FAIL=1 SKIP=0 REFERENCE=2，verdict=BLOCKED
+  real_edge_integrity PASS（边 61；方向孪生违反 0；等级裂口 0；出处不可解析 61）
+  error_code_semantics PASS（38 码：block 28 / flag 10）
+  contracts_parse      PASS（16 份契约）
+check_property --self-test → 23/23
+```
+
+**四绿的正确读法**：四项性质检查是「判据存在且有鉴别力」的最低证明，不等于「配单结果对」。放行仍卡在 1.8 审查 —— 这是设计如此，不是流程拖延。
+
+### L.25.5 仍挂着（本轮结束）
+
+- **`release_trace` FAIL**：第 9 轮 ESCALATE，须审查方出新结论才能动。
+- **power_for / optical_module_for / license_for / optional 四类关系仍无真实边**：方向没验。
+- **`PORT_MISMATCH` 只在夹具与枚举目录上跑**，未接进真实方案流水线（流水线本身未建）。
+- **意图分类是规则版**：M3 模型版须与本表对拍，差异进人工队列。
+- **生产实现仍空**：`check_property.py` 是 M0 夹具，判定须落 `core/consistency`（R-01/R-02）。
+- **D-229 / D-230 / D-231 / D-233 仍 `pending_review`**。

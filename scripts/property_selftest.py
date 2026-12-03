@@ -20,7 +20,7 @@
   ① property_hard_filter   → 0（hard 槽位端口过滤 + 4 例已知答案 + 收紧敏感断言）
   ② property_self_consistent → 0（槽位/引擎/电源五条 + 13 项正反断言 + 2697 行真实目录）
   ③ property_role_zero     → 0（537 条角色语料双向断言）
-  ④ property_no_expansion  → 2（缺意图判定）
+  ④ property_no_expansion  → 0（规则意图判定 + 越界差分断言）
 """
 
 from __future__ import annotations
@@ -40,9 +40,46 @@ CHECKS: dict[str, str] = {
     "property_no_expansion": "exact_match 零整网展开；与 full_network 的差分可观测",
 }
 
-UNIMPLEMENTED = {
-    "property_no_expansion": "缺前置：意图判定（D-025 / D-201），没有意图就没有「该不该展开」的判据",
-}
+UNIMPLEMENTED: dict[str, str] = {}
+
+
+# ④ 的已知答案集：文本 → 期望意图；以及 exact 下的越界/不越界方案
+NO_EXPANSION_CASES = [
+    ("要一台 48 口的千兆交换机", "exact_match"),
+    ("要 MODEL-0537 一台", "exact_match"),
+    ("整栋办公楼 200 个终端，无线要无缝漫游", "full_network"),
+    ("帮我配一个园区网络，要有核心和汇聚", "full_network"),
+]
+
+
+def run_no_expansion() -> int:
+    import csv as _csv
+
+    import check_property as cp
+
+    roles_csv = ROOT / ".local" / "roles-266.csv"
+    models = set()
+    if roles_csv.is_file():
+        models = {r["产品型号"] for r in _csv.DictReader(open(roles_csv, encoding="utf-8-sig"))}
+    problems = []
+    for text, expect in NO_EXPANSION_CASES:
+        got, hits = cp.detect_intent(text, models)
+        print(f"  {text[:18]:20s} → {got} {'✓' if got == expect else '✗ 期望 ' + expect} {hits}")
+        if got != expect:
+            problems.append(f"意图判错：{text} 期望 {expect} 实得 {got}")
+    # 越界差分：同一份方案在 exact 下必须被拦、在 network 下必须放行
+    plan = [{"sku": "SW", "role": "switch"}, {"sku": "AC", "role": "ac"}]
+    blocked = cp.check_no_expansion("exact_match", plan)
+    allowed = cp.check_no_expansion("full_network", plan)
+    if len(blocked) != 1 or allowed:
+        problems.append(f"越界差分不成立：exact 拦 {len(blocked)} 条 / network 拦 {len(allowed)} 条")
+    clean = cp.check_no_expansion("exact_match", [{"sku": "SW", "role": "switch"}])
+    if clean:
+        problems.append("exact 下纯交换机被误拦（过严）")
+    print(f"已知答案 {len(NO_EXPANSION_CASES)} 例 + 越界差分，问题 {len(problems)} 条")
+    for p in problems:
+        print(f"  FAIL {p}")
+    return 0 if not problems else 1
 
 
 def run_hard_filter() -> int:
@@ -51,7 +88,8 @@ def run_hard_filter() -> int:
     problems, info = cp.check_hard_filter(
         ROOT / ".local" / "config-catalog.csv",
         ROOT / ".local" / "board-ports.csv",
-        ROOT / ".local" / "roles-266.csv")
+        ROOT / ".local" / "roles-266.csv",
+        ROOT / "contracts" / "slot-model.yaml")
     if not info:
         print("端口表或枚举目录缺失，无法跑 ①（不是通过）")
         return 2
@@ -114,6 +152,8 @@ def run_one(check_id: str) -> int:
         return 2
     if check_id == "property_hard_filter":
         return run_hard_filter()
+    if check_id == "property_no_expansion":
+        return run_no_expansion()
     if check_id == "property_self_consistent":
         return run_self_consistent()
     if check_id == "property_role_zero":

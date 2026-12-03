@@ -143,6 +143,29 @@ def check_rating_conflict(row: dict, ledger: dict[str, dict]) -> list[V]:
     return bad
 
 
+def check_ledger_alignment(adapters: Path, ledger: dict[str, dict]) -> list[V]:
+    """适配表（派生视图）与额定台账（唯一口径）必须一致。
+
+    为什么要机检：这两份文件描述同一批电源，手改任一边就会分叉，
+    而分叉后两份都像「有依据」。第 11 轮就出现过适配表 E1-s / 台账 E1 并存。
+    """
+    if not adapters.is_file() or not ledger:
+        return []
+    bad: list[V] = []
+    with open(adapters, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            rec = ledger.get(_norm_model(r["电源型号"]))
+            if not rec:
+                continue
+            if str(r.get("证据等级", "")).strip() != str(rec.get("grade", "")).strip():
+                bad.append(V("LEDGER_STALE", r["机箱"],
+                             f"{r['电源型号']} 适配表等级 {r.get('证据等级')} ≠ 台账 {rec.get('grade')}"))
+            if str(r.get("额定W", "")).strip() != str(rec.get("rating_w", "")).strip():
+                bad.append(V("LEDGER_STALE", r["机箱"],
+                             f"{r['电源型号']} 适配表额定 {r.get('额定W')}W ≠ 台账 {rec.get('rating_w')}W"))
+    return bad
+
+
 def load_ledger(path: Path) -> dict[str, dict]:
     if not path.is_file():
         return {}
@@ -165,11 +188,24 @@ def load_board_ports(path: Path) -> dict[str, dict]:
     return out
 
 
-def aggregate_ports(row: dict, ports: dict[str, dict]
+def load_fixed_ports(path: Path) -> dict[str, dict]:
+    """机箱固化端口。官网对组合型机箱多写「根据业务卡确定」——那是 0，不是缺失。"""
+    if not path.is_file():
+        return {}
+    data = load_yaml(path)
+    return {_norm_model(k): v for k, v in (data.get("chassis_fixed_ports") or {}).items()}
+
+
+def aggregate_ports(row: dict, ports: dict[str, dict],
+                    fixed: dict[str, dict] | None = None
                     ) -> tuple[int, int, list[str]]:
-    """返回 (电口, 光口, 取不到端口数据的板卡)。机箱固化端口未登记，按 0 计（偏保守）。"""
+    """返回 (电口, 光口, 取不到端口数据的板卡)。含机箱固化端口。"""
     copper = fiber = 0
     unknown: list[str] = []
+    fx = (fixed or {}).get(_norm_model(row["机箱"]))
+    if fx:
+        copper += int(fx.get("copper") or 0)
+        fiber += int(fx.get("fiber") or 0)
     for name, qty in parse_config_line(row.get("板卡", "")):
         rec = ports.get(_norm_model(name))
         if rec is None:
@@ -180,8 +216,100 @@ def aggregate_ports(row: dict, ports: dict[str, dict]
     return copper, fiber, unknown
 
 
+# ---------------------------------------------------------------------------
+# ④ exact_match 零整网展开（D-223 ④）
+# ---------------------------------------------------------------------------
+EXACT_WORDS = ["整网", "全场景", "全场", "大楼", "楼层", "园区", "办公区", "宿舍",
+               "教室", "车间", "覆盖", "漫游", "无缝", "无线覆盖", "面积",
+               "网关", "核心", "汇聚", "接入", "AC", "三层架构", "双机", "冗余"]
+EXPANSION_ROLES = {"gateway", "core_switch", "aggregation_switch", "ap", "ac", "firewall"}
+
+
+def detect_intent(text: str, known_models: set[str]) -> tuple[str, list[str]]:
+    """返回 (intent, 命中的信号)。规则显式，判错能定位到词。"""
+    hits: list[str] = []
+    exact = network = 0
+    for w in EXACT_WORDS:
+        if w in text:
+            hits.append(f"net:{w}")
+            network += 1
+    for m in known_models:
+        if m and len(m) >= 5 and m.lower() in text.lower():
+            hits.append(f"exact:model:{m}")
+            exact += 1
+            break
+    import re
+    if re.search(r"\d+\s*(口|端口)", text):
+        hits.append("exact:ports")
+        exact += 1
+    if re.search(r"(一台|1台|单台)", text):
+        hits.append("exact:qty")
+        exact += 1
+    if exact and network:
+        return "full_network", hits + ["TIE→需人工确认"]
+    if exact:
+        return "exact_match", hits
+    if network:
+        return "full_network", hits
+    return "full_network", ["无信号→需人工确认"]
+
+
+def check_no_expansion(intent: str, plan: list[dict]) -> list[V]:
+    """exact_match 下输出不得出现未要求的设备角色。
+
+    plan 每行 {sku, role}；role 属于拓扑角色时才判。
+    为什么按角色而不按行数：行数法拦不住「换成带 AC 功能的网关」这种行数不变、性质已扩张的情况。
+    """
+    bad: list[V] = []
+    if intent != "exact_match":
+        return bad
+    for line in plan:
+        role = (line.get("role") or "").strip()
+        if role in EXPANSION_ROLES:
+            bad.append(V("NETWORK_EXPANSION_ON_EXACT", line.get("sku", "-"),
+                         f"exact_match 输出里出现整网角色 {role}"))
+    return bad
+
+
+def check_plan_ports(plan: list[tuple[str, int]], chassis: str, demand: dict,
+                     ports: dict[str, dict], fixed: dict[str, dict],
+                     slots: dict[str, dict]) -> list[V]:
+    """PORT_MISMATCH：装配好的方案端口是否够、板卡是否超位、光模块是否超光口。
+
+    这是**选型之后**的判定，与 hard_filter（选型之前筛候选）分开：
+    过滤漏一个还能被这里拦住，但反过来不行——过滤阶段没有方案，判不了。
+    """
+    bad: list[V] = []
+    s = slots.get(_norm_model(chassis))
+    fx = fixed.get(_norm_model(chassis)) or {"copper": 0, "fiber": 0}
+    copper, fiber = int(fx.get("copper") or 0), int(fx.get("fiber") or 0)
+    n_boards = 0
+    n_modules = 0
+    for sku, qty in plan:
+        rec = ports.get(_norm_model(sku))
+        if rec is None:
+            continue
+        n_boards += qty
+        copper += rec["copper"] * qty
+        fiber += rec["fiber"] * qty
+    need_c, need_f = demand.get("copper_ports") or 0, demand.get("fiber_ports") or 0
+    if copper < need_c:
+        bad.append(V("PORT_MISMATCH", chassis, f"电口 {copper} < 需求 {need_c}"))
+    if fiber < need_f:
+        bad.append(V("PORT_MISMATCH", chassis, f"光口 {fiber} < 需求 {need_f}"))
+    need_mod = demand.get("optical_modules") or 0
+    if need_mod > fiber:
+        bad.append(V("PORT_MISMATCH", chassis,
+                     f"光模块 {need_mod} > 光口 {fiber}（光模块数不得超过可用光口）"))
+    if s and n_boards > s["board_positions"]:
+        bad.append(V("PORT_MISMATCH", chassis,
+                     f"板卡 {n_boards} 张 > 板位 {s['board_positions']}"))
+    return bad
+
+
 def hard_filter(demand: dict, catalog_rows: list[dict], ports: dict[str, dict],
-                roles: dict[str, str]) -> tuple[list[dict], dict]:
+                roles: dict[str, str], fixed: dict[str, dict] | None = None
+                ) -> tuple[list[dict], dict]:
     """按 hard 槽位过滤候选配置。返回 (候选, 统计)。"""
     need_c = demand.get("copper_ports") or 0
     need_f = demand.get("fiber_ports") or 0
@@ -192,7 +320,7 @@ def hard_filter(demand: dict, catalog_rows: list[dict], ports: dict[str, dict],
         if roles.get(_norm_model(row["机箱"])) != "finished":
             stats["rejected_role"] += 1
             continue
-        c, f, unknown = aggregate_ports(row, ports)
+        c, f, unknown = aggregate_ports(row, ports, fixed)
         if unknown:
             stats["unknown_ports"] += 1
             continue
@@ -216,9 +344,11 @@ HARD_FILTER_CASES = [
 ]
 
 
-def check_hard_filter(catalog: Path, board_ports: Path, roles_csv: Path) -> tuple[list[str], dict]:
+def check_hard_filter(catalog: Path, board_ports: Path, roles_csv: Path,
+                      slot_model: Path | None = None) -> tuple[list[str], dict]:
     """① 的两条断言：① 输出全部满足硬约束；② 收紧约束后原候选必须被淘汰。"""
     ports = load_board_ports(board_ports)
+    fixed = load_fixed_ports(slot_model) if slot_model else {}
     if not ports:
         return ["端口表缺失，无法过滤（不是通过）"], {}
     rows = list(csv.DictReader(open(catalog, encoding="utf-8-sig")))
@@ -227,7 +357,7 @@ def check_hard_filter(catalog: Path, board_ports: Path, roles_csv: Path) -> tupl
     problems: list[str] = []
     info: dict = {}
     for case in HARD_FILTER_CASES:
-        picked, st = hard_filter(case["demand"], rows, ports, roles)
+        picked, st = hard_filter(case["demand"], rows, ports, roles, fixed)
         info[case["id"]] = {"n": len(picked), "stats": st}
         if case["expect_nonempty"] and not picked:
             problems.append(f"{case['id']} 期望有解却为空（过滤过严或端口表缺口）")
@@ -237,13 +367,13 @@ def check_hard_filter(catalog: Path, board_ports: Path, roles_csv: Path) -> tupl
         need_c = case["demand"].get("copper_ports", 0)
         need_f = case["demand"].get("fiber_ports", 0)
         for r in picked:
-            c, f, unknown = aggregate_ports(r, ports)
+            c, f, unknown = aggregate_ports(r, ports, fixed)
             if unknown or c < need_c or f < need_f:
                 problems.append(f"{case['id']} 放行了不满足的配置：{r['机箱']} {c}/{f}")
                 break
     # 断言 2：收紧 1 个电口后，原解必须减少（证明过滤对约束敏感，不是恒真）
-    base, _ = hard_filter({"copper_ports": 24, "fiber_ports": 2}, rows, ports, roles)
-    tight, _ = hard_filter({"copper_ports": 25, "fiber_ports": 2}, rows, ports, roles)
+    base, _ = hard_filter({"copper_ports": 24, "fiber_ports": 2}, rows, ports, roles, fixed)
+    tight, _ = hard_filter({"copper_ports": 25, "fiber_ports": 2}, rows, ports, roles, fixed)
     info["tighten"] = {"base": len(base), "tight": len(tight)}
     if not (len(tight) < len(base)):
         problems.append(f"收紧电口 24→25 未减少解（{len(base)}→{len(tight)}），过滤对约束不敏感")
@@ -254,6 +384,8 @@ def audit_catalog(catalog: Path, slot_model: Path, edges: Path, roles_csv: Path,
                   ledger_csv: Path | None = None) -> tuple[list[V], dict]:
     sm = load_yaml(slot_model)["chassis"]
     ledger = load_ledger(ledger_csv) if ledger_csv else {}
+    adapters = ledger_csv.parent / "psu-adapters.csv" if ledger_csv else None
+    stale = check_ledger_alignment(adapters, ledger) if adapters else []
     slots = {_norm_model(k): v for k, v in sm.items()}
 
     psu_set: dict[str, set[str]] = {}
@@ -292,8 +424,9 @@ def audit_catalog(catalog: Path, slot_model: Path, edges: Path, roles_csv: Path,
             # 只有「独立交付行」才受 ③ 约束；组合内子件本就允许存在。
             # 所以这里只验整机行本身是不是 finished。
             bad += [v for v in check_role_zero(lines[:1], roles) if v.code in ("BARE_CHILD", "BUNDLE_LEAK")]
+    bad += stale
     stats = {"rows": rows, "psu_sets": len(psu_set), "engine_sets": len(engine_set),
-             "roles": len(roles), "ledger": len(ledger)}
+             "roles": len(roles), "ledger": len(ledger), "stale": len(stale)}
     return bad, stats
 
 
@@ -387,7 +520,49 @@ def self_test() -> int:
           and check_rating_conflict({"机箱": "CH-A", "电源": "PSU-460", "电源数": "1", "负载W": "500"}, led) == [])
     print(f"  {'PASS' if ok else 'FAIL'}  P15 带外（320 / 500W）不报，只拦带内")
     fails += 0 if ok else 1
-    print(f"self-test: {15 - fails}/15 passed")
+    # T16~T19 PORT_MISMATCH（选型后判定）
+    PORTS = {"B24": {"copper": 24, "fiber": 2}, "B48": {"copper": 48, "fiber": 2}}
+    FX = {"CH-A": {"copper": 0, "fiber": 8}}
+    SL = {"CH-A": {"business_slots": 3, "engine_slots": 0, "board_positions": 3,
+                   "psu_slots": 2, "mainboard_in_slot1": True}}
+    ok = check_plan_ports([("B24", 1)], "CH-A", {"copper_ports": 24, "fiber_ports": 8},
+                          PORTS, FX, SL) == []
+    print(f"  {'PASS' if ok else 'FAIL'}  P16 端口刚好够（含机箱固化 8 光口）→ 不报")
+    fails += 0 if ok else 1
+    ok = any(v.code == "PORT_MISMATCH" and "电口" in v.detail
+             for v in check_plan_ports([("B24", 1)], "CH-A", {"copper_ports": 25}, PORTS, FX, SL))
+    print(f"  {'PASS' if ok else 'FAIL'}  P17 电口差 1 → PORT_MISMATCH")
+    fails += 0 if ok else 1
+    ok = any("光模块" in v.detail for v in check_plan_ports(
+        [("B24", 1)], "CH-A", {"optical_modules": 11}, PORTS, FX, SL))
+    print(f"  {'PASS' if ok else 'FAIL'}  P18 光模块 11 > 光口 10（固化 8 + 板卡 2）→ PORT_MISMATCH")
+    fails += 0 if ok else 1
+    ok = any("板位" in v.detail for v in check_plan_ports(
+        [("B24", 4)], "CH-A", {}, PORTS, FX, SL))
+    print(f"  {'PASS' if ok else 'FAIL'}  P19 4 张板 / 3 位 → PORT_MISMATCH")
+    fails += 0 if ok else 1
+    # T20~T23 ④ 意图判定与零整网展开
+    MODELS = {"MODEL-0537", "MODEL-0411"}
+    ok = detect_intent("要一台 48 口的千兆交换机", MODELS)[0] == "exact_match"
+    print(f"  {'PASS' if ok else 'FAIL'}  P20 参数型单机需求 → exact_match")
+    fails += 0 if ok else 1
+    ok = detect_intent("整栋楼 200 个终端，要无缝漫游，核心汇聚都要", MODELS)[0] == "full_network"
+    print(f"  {'PASS' if ok else 'FAIL'}  P21 场景规模描述 → full_network")
+    ok2 = detect_intent("整栋楼 200 个终端", MODELS)[0] == "full_network"
+    ok = ok and ok2
+    fails += 0 if ok else 1
+    # 冲突必须判 network 并标注，不许静默按 exact
+    it, hits = detect_intent("要一台 48 口交换机，整栋楼覆盖", MODELS)
+    ok = it == "full_network" and any("TIE" in h for h in hits)
+    print(f"  {'PASS' if ok else 'FAIL'}  P22 exact/network 信号冲突 → full_network + 标注人工确认")
+    fails += 0 if ok else 1
+    ok = (check_no_expansion("exact_match", [{"sku": "SW", "role": "switch"}]) == []
+          and len(check_no_expansion("exact_match", [{"sku": "SW", "role": "switch"},
+                                                     {"sku": "AC", "role": "ac"}])) == 1
+          and check_no_expansion("full_network", [{"sku": "AC", "role": "ac"}]) == [])
+    print(f"  {'PASS' if ok else 'FAIL'}  P23 exact 加 AC 拦住 / network 放行（差分可观测）")
+    fails += 0 if ok else 1
+    print(f"self-test: {23 - fails}/23 passed")
     return 0 if fails == 0 else 1
 
 

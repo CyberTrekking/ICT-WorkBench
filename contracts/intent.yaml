@@ -1,0 +1,59 @@
+# 意图判定（D-025 / D-201 的可机检载体，D-223 ④ 的前置）
+# ---------------------------------------------------------------------------
+# ④ 要验的是「exact_match 意图下，输出不得出现需求未要求的设备角色」。
+# 它其实包含两个独立判据，必须分开：
+#   ① 分类：这段话到底是 exact_match 还是 full_network —— 判错则整条输出走错分支；
+#   ② 校验：给定意图 + 输出方案，展开是否越界。
+# 两个都机检，且都必须有「反例」（该判 exact 的判成 network 也要能报）。
+#
+# 为什么用规则而不是模型：首版内置最小模型的目标是「需求 → 槽位」，不是意图兜底；
+# 规则判据可显式列举、可回归、出错能定位到词。模型版留给 M3，届时同表对拍。
+# ---------------------------------------------------------------------------
+contract_id: intent
+version: 1
+decision_ref: [D-025, D-201, D-223]
+
+intents:
+  exact_match:
+    label: 精确选型
+    rule: "给出具体型号 / 明确参数指标 / 明确数量与形态，且没有场景规模描述"
+    output_contract: "只做单点选型或对标替代；不生成整网方案，不补无关设备，不引入拓扑层级"
+  full_network:
+    label: 整网方案
+    rule: "以场景 / 规模 / 覆盖 / 终端数描述为主，需要多类设备协同"
+    output_contract: "完整配单，须过自洽校验器与整网完整性"
+
+# 判定信号（可机检的显式词表）。顺序有意义：先判 exact 的强信号，再判 network 的强信号。
+signals:
+  exact_strong:
+    - pattern: "型号字面量"        # 文本里出现产品库里存在的型号（以产品库为准，不写死）
+      weight: strong
+    - pattern: "\\d+\\s*(口|个口|端口)"
+      weight: strong
+      note: "「48 口的交换机」这类参数型需求"
+    - pattern: "(一台|1台|单台)"
+      weight: strong
+  network_strong:
+    - pattern: "(整网|全场景|全场|大楼|楼层|园区|办公区|宿舍|教室|车间)"
+      weight: strong
+    - pattern: "(覆盖|漫游|无缝|无线覆盖|面积)"
+      weight: strong
+    - pattern: "(\\d+\\s*(个|台)?\\s*(终端|用户|人|点位|AP))"
+      weight: strong
+    - pattern: "(网关|核心|汇聚|接入|AC|三层架构|双机|冗余)"
+      weight: strong
+      note: "出现拓扑角色词，几乎必然是整网语境"
+
+# 冲突与不确定时的处置
+tie_break:
+  rule: "exact 强信号与 network 强信号同时命中 → 判 full_network 并标注「需人工确认意图」"
+  why: "整网方案多给了设备可删减，精确选型多给了拓扑会让客户以为要买一套；两害相权取可回退的一侧，但必须标注而不是静默"
+  unknown: "无任何信号 → 判 full_network + 标注需人工确认；不得默认按精确选型（会漏设备）"
+
+# ④ 的校验口径
+no_expansion_check:
+  given: "intent + 输出方案的行（每行一个设备角色）"
+  rule: "intent=exact_match 时，输出行的角色集合必须 ⊆ 需求显式要求或由所选型号自身承担的角色集合"
+  forbidden_roles_on_exact: [gateway, core_switch, aggregation_switch, ap, ac, firewall]
+  on_violation: NETWORK_EXPANSION_ON_EXACT
+  why_not_just_count: "只比行数会漏：把 1 台交换机换成「1 台交换机 + 1 台 AC」行数变了能拦住，但换成「1 台带 AC 功能的网关」行数没变、设备性质却已经扩张"

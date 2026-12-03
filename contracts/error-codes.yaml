@@ -116,6 +116,13 @@ gate_codes:
       blocking: true
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+    - code: LEDGER_STALE
+      name: 派生表与台账口径不一致
+      semantics: "同一电源在适配表与额定台账上的等级 / 额定值不一致。台账是唯一口径源，适配表是派生视图；派生视图一旦手改就会分叉，而分叉的两份都会被人当依据。处置：报出差异，以台账为准重新生成，禁止两边各改一半"
+      severity: flag
+      blocking: false
+      enforced_by: ["check_property.py:check_ledger_alignment（--catalog 即跑）"]
+      pending_impl: false
     - code: PORT_UNKNOWN
       name: 板卡端口数取不到
       semantics: "该板卡在官网参数查询里没有「总电口数/总光口数」可用值，端口无法参与聚合。处置是**淘汰该配置**（不是按 0 计入）：按 0 计会把缺口算成「刚好够」或「不够」，两种都可能误导。当前 33 块在用板卡全部可取值，命中 0 例，属预留"
