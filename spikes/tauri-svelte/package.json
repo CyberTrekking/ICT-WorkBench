@@ -1,0 +1,22 @@
+{
+  "name": "ictwb-spike-tauri",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "@tauri-apps/cli": "2.13.0",
+    "svelte": "5.60.0",
+    "typescript": "5.9.3",
+    "vite": "8.4.1",
+    "vitest": "3.2.4"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}
