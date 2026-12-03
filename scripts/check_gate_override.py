@@ -228,6 +228,33 @@ def _check_contracts_parse(root: Path) -> Dict[str, str]:
     return _check("contracts_parse", PASS, f"{len(files)} 份契约可解析")
 
 
+
+def _check_golden_adjudication(root: Path) -> Dict[str, str]:
+    """D.5#6 200 条裁定：AGENTS.md 附录 I.2 六项清理项之一，不是 DoD①~⑥。
+    不纳入会导致「六项全绿 → READY」的假绿，故单列一行。
+    """
+    script = root / "scripts" / "check_golden_adjudication.py"
+    if not script.is_file():
+        return _check("golden_adjudication", FAIL, "check_golden_adjudication.py 缺失")
+    proc = subprocess.run(
+        [sys.executable, str(script)],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+    )
+    output = (proc.stdout or "") + (proc.stderr or "")
+    if "READY_FOR_REVIEW" in output and "verdict: READY_FOR_REVIEW" in output:
+        return _check("golden_adjudication", PASS, "200 条裁定字段齐全（机检就绪，非放行）")
+    codes = ""
+    match = re.search(r"失败码:\s*(.+)", output)
+    if match:
+        codes = match.group(1).strip()
+    return _check(
+        "golden_adjudication",
+        FAIL,
+        f"verdict=BLOCKED；失败码: {codes or '未解析'}",
+    )
+
 def evaluate_m0(root: Path) -> Dict[str, Any]:
     checks = [
         _check_r(root),
@@ -236,6 +263,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_tech(root),
         _check_spikes(root),
         _check_contracts_parse(root),
+        _check_golden_adjudication(root),
     ]
     return _verdict("m0", checks)
 
