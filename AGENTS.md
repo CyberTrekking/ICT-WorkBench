@@ -2424,3 +2424,53 @@ FAIL  T18 part 不在方案：期望 0 条/None，实得 1 条/block
 - V8-7① 的**作者独立性**没解决：T17/T18 与方向表在同一个脚本、同一个作者手里。真正要堵的是「写结论的人能不能改判据」，那属于 V8-9（`REVIEW-TRACE` 归属校验），不是方向表的事。
 - 本次结论**不自称已解除 V8-7①**：我只证伪了「gate 会 PASS」这一具体预测，第 9 轮要不要解除由审查方判。
 - fixture 方向敏感性（V8-11）未做。
+
+---
+
+## L.20 V8-3 / V8-4 / V8-6 清理 + V8-11 方向敏感样例 + V8-9 归属校验
+
+> 起点 `22d1297`。`contracts/` 未改；脚本改 `scripts/check_gate_override.py` 一处（`release_trace`）；`AGENTS.md` 加本节。`.local/` 台账列有调整（业务数据，不入库 R-18）。
+
+### L.20.1 V8-3 / V8-4 / V8-6
+
+| 项 | 原状 | 处置 | 实测 |
+|---|---|---|---|
+| V8-3 | `plans/009` L132 段仍写「台账 10 行」「9 个去向未定」「`psu-unresolved.csv` 现行」 | 在该段后加**勘误块**（原文不删，1.4）：台账 **13 行**；`psu-disposition.csv` **19 行全部已定**（board 10 / noboard 3 / out_of_quote 2 / poe_adapter 2 / poe_injector 2），未决 **0**；`psu-unresolved.csv` 标**历史快照** | 三处与 `contracts/power-gate.yaml` 的 `supersedes` 一致 |
+| V8-4 | 台账 `blocking_allowed` / `verified` 混用 `True` 与 `true`；11 行 `source_url` 是电源分类列表页 | 布尔**全部归一为小写 `true`**；新增 `url_kind` 列（按 URL 判定：`category_list_page` **11** / `per_model_manual` **2**） | 审计 `--audit-ledger` 仍 `exit 0`，block 0 / flag 0 |
+| V8-6 | 3.6.3 缺 `engine_for` 授权出处 | **`842ca97` 已改**（3.6.3 正文含 `engine_for` + `D-231`），本轮只复核 | 门禁 `3.6.3 已标 D-231` 通过 |
+
+**V8-4 要先说清一点**：布尔混用**不是正确性 bug**。`check_consistency.audit_ledger` 读的是 `str(...).strip().lower()`，`True` 与 `true` 等价。T12 的措辞是「入 core/db 前布尔归一」——归一该做，但别把它当缺陷记功。
+
+### L.20.2 V8-11：补了一个「只对方向敏感」的样例
+
+新增 `fixtures/composition/solution_psu_only.csv`（方案里只有一只 `WB-PSU-300`，没有任何机箱）：
+
+| 方向 | 判定 | 退出码 |
+|---|---|---|
+| 正确（`requires` = `parent_is_whole`） | `ORPHAN_COMPONENT`：电源在，候选整机全不在方案里 | **1** |
+| 四处一致标反 | 电源不再算「缺父整机」，无违反 | **0** |
+
+这是 `fixtures/composition/` 里**唯一**对方向敏感的样例——旧四例翻方向后退出码逐一不变（0/1/1/1，L.19 实测）。门禁样例表从 4 例增至 **5 例**，计数文案从写死的 `/4` 改成 `len(fixture_cases)`，避免下次加样例又出现「5/4」。
+
+### L.20.3 V8-9：`REVIEW-TRACE` 加归属，同轮矛盾改判 FAIL
+
+新格式（`reviewer=` 必填）：
+
+```
+REVIEW-TRACE round=9 verdict=ALLOW|ESCALATE reviewer=T12
+```
+
+三条改动：
+
+1. **归属必填**：`reviewer` 缺失或 ≠ `EXPECTED_REVIEWER`（`T12`）即 FAIL。**诚实边界写进代码注释**：这不是密码学签名，主理人仍能照着抄一行；它挡的是「顺手代写 / 抄错轮次 / 换审查方还沿用旧标识」，挡不住蓄意伪造。真正的隔离在 1.8 流程层，机检只能把「谁写的」变成必填项，不能证明「谁有资格写」。
+2. **同轮矛盾即 FAIL**：ALLOW 与 ESCALATE 并存不再「后写覆盖先写」。旧行为等于允许事后补一行把 ESCALATE 盖掉；旧自测「同轮重复以最后一行为准 → PASS」断言的正是这个洞，已改判为 FAIL。
+3. **拒绝把散文拉回判据**：T12 的 V8-9 第三项要求「机读行与本节散文结论交叉核对」，**不采纳**。理由是 V7-8 的教训——散文里任何一句引用规则、自我否定、转述别人结论都能被喂成正向证据；把散文变回判据等于把那个洞重新打开。这条是**部分拒绝**，故意留下供第 9 轮反驳。
+4. 附带：区分「没有机读行」与「有机读行但格式不符」两种 FAIL 文案。格式升级期间若不区分，会被误读成记录丢失。
+
+自测 `22 → 25`（新增：缺 reviewer / reviewer 不符 / 齐全通过；改判：同轮矛盾 FAIL）。
+
+### L.20.4 现状与未闭合
+
+- `release_trace` 现在的 FAIL 原因是「机读行存在但格式不符」——第 8 轮那行是旧格式。**这与「第 8 轮结论 ESCALATE」是两个不同原因**，不得混说。
+- 第 9 轮进行中，我已把新格式发给 T12，并告知「若认为评审期间改判据使本轮无法出具，可判 ESCALATE」。
+- V8-9 的属性「挡不住蓄意伪造」是**已知缺口**，不是待办——除非引入外部签名，否则在单机单仓库里无解；记在这里是为了不让它被当成「已解决」。

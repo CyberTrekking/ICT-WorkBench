@@ -29,7 +29,7 @@ import sys
 import tempfile
 import pathlib
 from pathlib import Path
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Set, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -93,15 +93,26 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 REQUIRED_REVIEW_ROUND = 8
 
 # 留痕只认这一行机器格式，写在审查记录里，由审查方自己写：
-#   REVIEW-TRACE round=8 verdict=ALLOW
-#   REVIEW-TRACE round=8 verdict=ESCALATE
+#   REVIEW-TRACE round=9 verdict=ALLOW reviewer=T12
+#   REVIEW-TRACE round=9 verdict=ESCALATE reviewer=T12
+# V8-9（2026-12-03）加两个字段与一条冲突规则：
+#   ① reviewer= 必填，且必须等于 EXPECTED_REVIEWER——缺字段或值不符即 FAIL。
+#      诚实边界：这不是密码学签名，主理人仍能照着写一行。它挡的是「顺手代写 / 抄错轮次 /
+#      换了审查方还沿用旧标识」，挡不住蓄意伪造。真正的隔离在 1.8 的流程层（人不能自审自证），
+#      机检只能把「谁写的」变成必填项，不能证明「谁真的有资格写」。
+#   ② 同一轮次出现互相矛盾的 verdict（ALLOW 与 ESCALATE 并存）即 FAIL，不再「后写覆盖先写」。
+#      旧行为是 last-wins，等于允许事后补一行 ALLOW 把 ESCALATE 盖掉。
+#   ③ 不做「机读行与散文结论交叉核对」：散文里任何一句引用规则、自我否定、转述别人结论都能被
+#      喂成正向证据（V7-8 的教训），把散文拉回判据等于把那个洞重新打开。
 # 为什么不再匹配散文（V7-8 / 2026-12-03 修）：
 #   旧实现是「行含 ALLOW + 含轮 + 匹配 6 轮 + 不含 ESCALATE」。第 7 轮记录里
 #   「第 6 轮未出 ALLOW」这句否认同时满足四个条件，被读成「已出具 ALLOW」，
 #   m0 因此报了假 READY，而真实结论是 ESCALATE。散文里凡是提到规则、引用判据、
 #   自我否定、引用别人结论的地方，都能把否定句喂成正向证据——不是补几个否定词就
 #   能穷举的。机器行没有自然语言，就不可能被自然语言骗。
-_TRACE_RE = re.compile(r"^\s*REVIEW-TRACE\s+round=(\d+)\s+verdict=(ALLOW|ESCALATE)\s*$")
+EXPECTED_REVIEWER = "T12"
+_TRACE_RE = re.compile(
+    r"^\s*REVIEW-TRACE\s+round=(\d+)\s+verdict=(ALLOW|ESCALATE)\s+reviewer=(\S+)\s*$")
 
 
 def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, str]:
@@ -114,11 +125,19 @@ def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, st
     except OSError as exc:
         return _check("release_trace", FAIL, f"审查记录不可读：{exc}")
 
-    found: Dict[int, str] = {}
+    found: Dict[int, List[Tuple[str, str]]] = {}
     for line in text.splitlines():
         m = _TRACE_RE.match(line)
         if m:
-            found[int(m.group(1))] = m.group(2)      # 同轮次重复写以最后一行为准
+            found.setdefault(int(m.group(1)), []).append((m.group(2), m.group(3)))
+
+    # ② 同轮次互相矛盾即 FAIL（V8-9）：旧行为 last-wins 等于允许事后补一行 ALLOW 覆盖 ESCALATE。
+    for rnd, seen in found.items():
+        verdicts = {v for v, _ in seen}
+        if len(verdicts) > 1:
+            return _check("release_trace", FAIL,
+                          f"第 {rnd} 轮出现互相矛盾的机读行：{sorted(verdicts)}"
+                          f"（同轮只能有一个结论；不得靠后写的行覆盖前一行）")
 
     # 轮次推进规则（2026-12-03）：REQUIRED_REVIEW_ROUND 是人工常量，忘 +1 就会一直判旧轮。
     # 记录里若已出现更高轮次，说明常量落后了，直接 FAIL，不允许「旧轮次一直顶」。
@@ -130,18 +149,32 @@ def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, st
 
     if REQUIRED_REVIEW_ROUND not in found:
         if not found:
+            # 分清「没有这行」和「有这行但格式不符」——否则格式升级会被误读成「记录丢了」。
+            if "REVIEW-TRACE" in text:
+                return _check("release_trace", FAIL,
+                              "机读行存在但格式不符：需 "
+                              "`REVIEW-TRACE round=N verdict=ALLOW|ESCALATE reviewer=<审查方>`"
+                              "（V8-9：reviewer 必填）")
             return _check("release_trace", FAIL,
                           f"无 REVIEW-TRACE 机读行（第 {REQUIRED_REVIEW_ROUND} 轮未出具 ALLOW；"
                           f"1.8：无留痕不得放行）")
-        rounds = "、".join(f"第 {r} 轮={v}" for r, v in sorted(found.items()))
+        rounds = "、".join(f"第 {r} 轮={seen[-1][0]}" for r, seen in sorted(found.items()))
         return _check("release_trace", FAIL,
                       f"留痕轮次不符：当前要求第 {REQUIRED_REVIEW_ROUND} 轮，记录内为 {rounds}")
 
-    verdict = found[REQUIRED_REVIEW_ROUND]
+    verdict, reviewer = found[REQUIRED_REVIEW_ROUND][-1]
+
+    # ① 归属校验（V8-9）：reviewer 必填且必须等于 EXPECTED_REVIEWER。
+    if reviewer != EXPECTED_REVIEWER:
+        return _check("release_trace", FAIL,
+                      f"第 {REQUIRED_REVIEW_ROUND} 轮机读行的 reviewer={reviewer}，"
+                      f"要求 {EXPECTED_REVIEWER}（1.8 盲审隔离：留痕必须归属独立审查方）")
+
     if verdict != "ALLOW":
         return _check("release_trace", FAIL,
                       f"第 {REQUIRED_REVIEW_ROUND} 轮结论为 {verdict}（1.8：非 ALLOW 不得放行）")
-    return _check("release_trace", PASS, f"第 {REQUIRED_REVIEW_ROUND} 轮审查已出具 ALLOW（REVIEW-TRACE 机读行）")
+    return _check("release_trace", PASS,
+                  f"第 {REQUIRED_REVIEW_ROUND} 轮审查已出具 ALLOW（reviewer={reviewer}）")
 
 
 def _yaml_to_obj(path: Path) -> Any:
@@ -867,7 +900,7 @@ def _self_test() -> int:
         cases.append(("四项全 0 但缺审查留痕 → BLOCKED", p_ok["verdict"] == EXPECT_BLOCKED))
 
         allow = holder / "review.md"
-        allow.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ALLOW\n", encoding="utf-8")
+        allow.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ALLOW reviewer={EXPECTED_REVIEWER}\n", encoding="utf-8")
         p_ready = evaluate_m2_property(holder, runner=ok, review=allow)
         cases.append(("四项全 0 + 审查 ALLOW → READY", p_ready["verdict"] == EXPECT_READY))
 
@@ -879,8 +912,7 @@ def _self_test() -> int:
         cases.append(("运行器缺失 → BLOCKED", p_missing["verdict"] == EXPECT_BLOCKED))
 
         escalate = holder / "esc.md"
-        escalate.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ESCALATE\n",
-                            encoding="utf-8")
+        escalate.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ESCALATE reviewer={EXPECTED_REVIEWER}\n", encoding="utf-8")
         cases.append(
             (f"第 {REQUIRED_REVIEW_ROUND} 轮 verdict=ESCALATE → release_trace FAIL",
              _check_release_trace(holder, escalate)["status"] == FAIL)
@@ -899,8 +931,7 @@ def _self_test() -> int:
                       _check_release_trace(holder, prose)["status"] == FAIL))
 
         stale = holder / "stale.md"
-        stale.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND - 1} verdict=ALLOW\n",
-                         encoding="utf-8")
+        stale.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND - 1} verdict=ALLOW reviewer={EXPECTED_REVIEWER}\n", encoding="utf-8")
         cases.append((f"旧轮次（第 {REQUIRED_REVIEW_ROUND - 1} 轮）ALLOW 不顶第 {REQUIRED_REVIEW_ROUND} 轮 → FAIL",
                       _check_release_trace(holder, stale)["status"] == FAIL))
 
@@ -909,17 +940,36 @@ def _self_test() -> int:
         cases.append(("空记录 → FAIL", _check_release_trace(holder, empty)["status"] == FAIL))
 
         ahead = holder / "ahead.md"
-        ahead.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND + 1} verdict=ESCALATE\n",
-                         encoding="utf-8")
+        ahead.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND + 1} verdict=ESCALATE reviewer={EXPECTED_REVIEWER}\n", encoding="utf-8")
         cases.append((f"记录已有第 {REQUIRED_REVIEW_ROUND + 1} 轮但常量未推进 → FAIL",
                       _check_release_trace(holder, ahead)["status"] == FAIL))
 
+        # V8-9 改判：同轮矛盾不再 last-wins，必须 FAIL（旧用例断言的正是那个洞）
         both = holder / "both.md"
-        both.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ESCALATE\n"
-                        f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ALLOW\n",
+        both.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ESCALATE reviewer={EXPECTED_REVIEWER}\n"
+                        f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ALLOW reviewer={EXPECTED_REVIEWER}\n",
                         encoding="utf-8")
-        cases.append(("同轮次重复写以最后一行为准（ESCALATE→ALLOW）→ PASS",
-                      _check_release_trace(holder, both)["status"] == PASS))
+        cases.append(("同轮出现 ALLOW 与 ESCALATE 并存 → FAIL（V8-9：不再后写覆盖）",
+                      _check_release_trace(holder, both)["status"] == FAIL))
+
+        no_reviewer = holder / "no_reviewer.md"
+        no_reviewer.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ALLOW\n",
+                               encoding="utf-8")
+        cases.append(("机读行缺 reviewer= → FAIL（V8-9 归属必填）",
+                      _check_release_trace(holder, no_reviewer)["status"] == FAIL))
+
+        wrong_reviewer = holder / "wrong_reviewer.md"
+        wrong_reviewer.write_text(
+            f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ALLOW reviewer=main_agent\n",
+            encoding="utf-8")
+        cases.append(("reviewer 不是 EXPECTED_REVIEWER → FAIL（V8-9 归属不符）",
+                      _check_release_trace(holder, wrong_reviewer)["status"] == FAIL))
+
+        good = holder / "good.md"
+        good.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ALLOW "
+                        f"reviewer={EXPECTED_REVIEWER}\n", encoding="utf-8")
+        cases.append(("round+verdict+reviewer 齐全 → PASS",
+                      _check_release_trace(holder, good)["status"] == PASS))
 
     cases.append(("--expect ACTIVE 遇 BLOCKED → exit 1", _exit_code(p_todo, "ACTIVE", True) == 1))
     cases.append(("--expect SUSPENDED 遇 BLOCKED → exit 0", _exit_code(p_todo, "SUSPENDED", True) == 0))
