@@ -27,6 +27,9 @@ src-tauri/target/
 *.pem
 *.key
 
+# 方案与条款稿（用户 2026-12-03 确认：计划不入库）
+plans/
+
 # Python（探针 / 校验脚本）
 __pycache__/
 *.pyc

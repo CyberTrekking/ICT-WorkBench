@@ -42,3 +42,192 @@ codes:
     swift_case: eNoHeadTable
     typescript_value: E_NO_HEAD_TABLE
 note: "status=active 仅表示错误码契约冻结；E0/E1/E1s/E2/E3 的判定逻辑只在 Rust core 实现一次，两端不得重写（D-101 / R-01 / R-02）"
+
+# ---------------------------------------------------------------------------
+# 组合型 / 性质检查失败码（D-223 / D-227 / D-228）
+# status=active：已随 AGENTS.md 附录 L 落档（2026-12-03）。契约冻结语义，实现仍待建；
+# 四项性质检查零实现前 M2 保持 BLOCKED，不得以「码已存在」当作门禁已实现。
+# ---------------------------------------------------------------------------
+gate_codes:
+  status: active
+  decision_ref: [D-223, D-227, D-228]
+  landed: "AGENTS.md 附录 L（2026-12-03 用户指令落档）"
+  compound_assembly:
+    - code: EMPTY_CHASSIS
+      name: 空机箱
+      semantics: "有机箱无任何业务板即空机箱；空机箱不得单独报价或推荐"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: SLOT1_EMPTY
+      name: 一号槽空
+      semantics: "MODEL-0229 / MODEL-0232 / MODEL-0180 的一号槽必须配一张业务板（该板同时充任主控），空即拦截；不得以「缺引擎」为由另行要求引擎 SKU"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: MISSING_ENGINE
+      name: 缺引擎
+      semantics: "引擎槽数 > 0 的机箱未配引擎卡；型号与数量由 composition_edge(relation='engine_for') 查得，条款不写死型号"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: ENGINE_NOT_ADAPTED
+      name: 引擎不适配
+      semantics: "所配引擎不在该机箱的 engine_for 适配集内"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: ENGINE_MIXED_MODEL
+      name: 引擎混型
+      semantics: "同一机箱配 ≥2 张引擎卡时必须同型号"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: PSU_NOT_IN_SET
+      name: 电源不适配
+      semantics: "电源型号不在机箱官网「匹配型号」适配集内（D-228 三条）"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: PSU_MIXED_MODEL
+      name: 电源混型
+      semantics: "同一机箱多只电源必须同型号（厂商手册「必须为相同型号的电源模块」）"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: PSU_OVERFLOW
+      name: 电源不足
+      semantics: "适配电源中不存在满足 Σ额定 ≥ L 的组合；不放行"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: SLOT_OVERFLOW
+      name: 板位超限
+      semantics: "板卡占用 > 板位总数；板位总数以 plans/009 §②-附 逐机箱登记表为唯一来源，不得把业务槽再叠加主控槽"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: PORT_MISMATCH
+      name: 端口不匹配
+      semantics: "聚合端口 = Σ板卡端口 + 机箱固化端口，仍不满足需求端口形态/数量"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: TIER_IDENTICAL
+      name: 三档同单
+      semantics: "三档给出完全相同的 config / SKU 组合；同一清单换价格属 R-09 禁止项（D-219 原口径）"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: NOT_SELF_CONSISTENT
+      name: 组合不自洽（汇总）
+      semantics: "上述任一子判据失败时的汇总码；子码必须同时输出，不得只抛汇总码"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+  power_gate:
+    - code: POWER_UNKNOWN
+      name: 功耗值缺失
+      semantics: "机箱/板卡/引擎功耗或电源额定任一取不到；等同 FAIL，不放行，不得记 SKIP / REFERENCE / 参考值"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: PSU_NO_REDUNDANCY
+      name: 冗余不满足
+      semantics: "redundancy_required=true 时 Σ额定 − 单只额定最大值 < L；仅在该字段为 true 时判"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: PSU_MARGIN_THIN
+      name: 电源裕量过薄
+      semantics: "算术触发跳档但超出量 ≤ min(1% × 次小电源额定, 10W)，不降档、只追加人工复核标记；1% 带宽未实测（仅 1 例：302W 组真机 300W 可满足，偏差 ≥2W），校验见 plans/013 §6.3；永不自动降档（D-228 五条）"
+      severity: flag
+      blocking: false
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: DECISION_LOG_INCOMPLETE
+      name: 供电判定留痕不全
+      semantics: "decision_log 六字段（chassis / load_w / arithmetic_psu / rule_psu / final_psu / basis）缺一即判"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: SOURCE_CONFLICT
+      name: 两个官方源冲突
+      semantics: "官网参数查询值与厂商手册值不一致；官网为唯一闸门源（用户裁定 B），手册降为交叉参考。规则要求更小时仍按算术，记本码并留痕；不得静默择一"
+      severity: flag
+      blocking: false
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: RULE_OVERRIDE
+      name: 规则单向收紧
+      semantics: "厂商规则要求的电源大于算术结果时改采规则；规则只允许把电源配大，不允许配小"
+      severity: flag
+      blocking: false
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+  redundancy:
+    - code: REDUNDANCY_UNSPECIFIED
+      name: 冗余需求未指定
+      semantics: "redundancy_required=unspecified 且该机箱存在单只电源即满足负载的配置；交付物必须标注「本方案未评估电源冗余」，不得写「支持冗余」"
+      severity: flag
+      blocking: false
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: REDUNDANCY_CLAIM_STUCK
+      name: 冗余自述无法撤回
+      semantics: "claimed_by=user_confirmed 的冗余声明在客户否决后仍留在交付物内"
+      severity: flag
+      blocking: false
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+  property_checks:
+    - code: HARD_CONSTRAINT_MISS
+      name: 硬约束不满足
+      semantics: "D-223①；整机按自身参数，config 按聚合参数"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: BARE_CHILD
+      name: 子件单列
+      semantics: "交付行出现 role ∈ {subassembly, accessory, license, bundle} 的独立行（D-223③）"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: BUNDLE_LEAK
+      name: 套包泄漏
+      semantics: "以套包整体作为推荐单元或计价单元；套包内主机箱须单独计入"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: CHILD_INVISIBLE
+      name: 子件不可见
+      semantics: "config 内部子件在展开视图不可见（D-112 要求参数内部可见且参与校验）"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+    - code: NETWORK_EXPANSION_ON_EXACT
+      name: 精确意图误展开
+      semantics: "exact_match 输出出现需求未要求的设备角色（D-025 / R-08）"
+      severity: block
+      blocking: true
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true

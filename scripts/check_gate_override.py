@@ -7,8 +7,8 @@
 - 本脚本只读，不写契约、不写总档、不改任何业务数据。
 
 用法：
-  python3 scripts/check_gate_override.py --gate m2_accuracy --expect ACTIVE
-  python3 scripts/check_gate_override.py --gate m2_accuracy --expect SUSPENDED
+  python3 scripts/check_gate_override.py --gate m2_property --expect ACTIVE
+  python3 scripts/check_gate_override.py --gate m2_property --expect SUSPENDED
   python3 scripts/check_gate_override.py --gate m0 [--json] [--ci] [--strict]
   python3 scripts/check_gate_override.py --self-test
 
@@ -33,8 +33,6 @@ from typing import Any, Dict, List
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from golden_common import is_missing, load_adjudication  # noqa: E402
-
 PASS = "PASS"
 FAIL = "FAIL"
 SKIP = "SKIP"
@@ -42,14 +40,16 @@ SKIP = "SKIP"
 # 用于 r-gate 这类「用户已拍板仅作参考」的指标（D-220）。SKIP 仍不等于通过。
 REFERENCE = "REFERENCE"
 
-REQUIRED_ADJ = (
-    "adjudicator",
-    "timestamp",
-    "criterion",
-    "rerun",
-    "nine_cases_relation",
-    "confirmed_value",
+# D-223 四项性质检查；判定逻辑在 Rust core，本脚本只消费运行器的退出码。
+PROPERTY_IDS = (
+    "property_hard_filter",
+    "property_self_consistent",
+    "property_role_zero",
+    "property_no_expansion",
 )
+
+# 1.8：放行必须有独立审查留痕。无留痕即 FAIL，不给「默认通过」的余地。
+ROUND6_ALLOW_MARK = "第 6 轮：ALLOW"
 
 EXPECT_READY = "READY_FOR_REVIEW"
 EXPECT_BLOCKED = "BLOCKED"
@@ -59,41 +59,162 @@ def _check(name: str, status: str, detail: str) -> Dict[str, str]:
     return {"name": name, "status": status, "detail": detail}
 
 
-def evaluate_m2(
-    adjudication: Dict[str, Any],
-    status: str,
-    gate_status: str,
-    eval_source: str,
-) -> Dict[str, Any]:
-    """m2_accuracy 判据：四项全 PASS 才算 READY_FOR_REVIEW。"""
+def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[str, str]]:
+    """消费 property_selftest.py 的退出码：0=PASS，1=断言失败，2/其他=未实现。
+
+    SKIP 不存在于本门禁：跑不起来就是 FAIL。理由同 D-219 原判——
+    「自测通过」不得替代「性质检查已实现」，而「跑不了」两者都不是。
+    """
+    runner = runner or (root / "scripts" / "property_selftest.py")
+    if not runner.is_file():
+        return [_check(pid, FAIL, "property_selftest.py 缺失") for pid in PROPERTY_IDS]
     checks: List[Dict[str, str]] = []
-
-    missing = [k for k in REQUIRED_ADJ if is_missing(adjudication.get(k, ""))]
-    if missing:
-        detail = ", ".join(f"{k}={adjudication.get(k, '') or '<空>'}" for k in missing)
-        checks.append(_check("adjudication_fields", FAIL, f"missing: {detail}"))
-    else:
-        checks.append(_check("adjudication_fields", PASS, "六项均已登记"))
-
-    if str(status).strip().upper() == "ACTIVE" and str(gate_status).strip().upper() == "ACTIVE":
-        checks.append(_check("contract_status", PASS, f"status={status}, gate_status={gate_status}"))
-    else:
-        checks.append(
-            _check("contract_status", FAIL, f"status={status or '<空>'}, gate_status={gate_status or '<空>'}")
+    for pid in PROPERTY_IDS:
+        proc = subprocess.run(
+            [sys.executable, str(runner), "--check", pid],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
         )
+        tail = ((proc.stdout or "") + (proc.stderr or "")).strip().splitlines()
+        head = tail[0] if tail else "<无输出>"
+        if proc.returncode == 0:
+            checks.append(_check(pid, PASS, "断言通过"))
+        elif proc.returncode == 1:
+            checks.append(_check(pid, FAIL, f"断言失败：{head}"))
+        else:
+            checks.append(_check(pid, FAIL, f"未实现（exit {proc.returncode}）：{head}"))
+    return checks
 
-    if "adjudication_status" in eval_source:
-        checks.append(_check("eval_assertion", PASS, "eval_top1.py 含 adjudication_status 断言"))
-    else:
-        checks.append(_check("eval_assertion", FAIL, "eval_top1.py 未找到 adjudication_status 断言"))
 
-    relation = str(adjudication.get("nine_cases_relation", "")).strip()
-    if is_missing(relation) or relation.lower() in {"false", "none", "n/a", "no"}:
-        checks.append(_check("nine_cases_relation", FAIL, f"nine_cases_relation={relation or '<空>'}"))
-    else:
-        checks.append(_check("nine_cases_relation", PASS, relation))
+def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, str]:
+    """1.8 审查留痕：第 6 轮未出具 ALLOW 即 FAIL。"""
+    review = review or (root / ".local" / "009-review.md")
+    if not review.is_file():
+        return _check("release_trace", FAIL, f"缺审查记录 {review}")
+    try:
+        text = review.read_text(encoding="utf-8", errors="ignore")
+    except OSError as exc:
+        return _check("release_trace", FAIL, f"审查记录不可读：{exc}")
+    for line in text.splitlines():
+        if "ALLOW" in line and "轮" in line and "ESCALATE" not in line and re.search(r"(第\s*)?6\s*轮", line):
+            return _check("release_trace", PASS, "第 6 轮审查已出具 ALLOW")
+    return _check("release_trace", FAIL, "第 6 轮审查未出具 ALLOW（1.8：无留痕不得放行）")
 
-    return _verdict("m2_accuracy", checks)
+
+def _yaml_to_obj(path: Path) -> Any:
+    """用 ruby 的 YAML 解析（本机无 PyYAML）。失败即抛 RuntimeError。"""
+    proc = subprocess.run(
+        ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.dump(YAML.load_file(ARGV[0]))", str(path)],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or "ruby 解析失败").strip().splitlines()[-1])
+    return json.loads(proc.stdout)
+
+
+def _check_supersessions(root: Path) -> Dict[str, str]:
+    """取代登记表：必须可解析、字段齐、机检项逐条通过。"""
+    path = root / "contracts" / "supersessions.yaml"
+    if not path.is_file():
+        return _check("supersessions", FAIL, "缺 contracts/supersessions.yaml")
+    try:
+        data = _yaml_to_obj(path)
+    except Exception as exc:  # noqa: BLE001
+        return _check("supersessions", FAIL, f"不可解析：{exc}")
+    entries = data.get("entries") or []
+    if not entries:
+        return _check("supersessions", FAIL, "entries 为空")
+    allowed = {"superseded", "refined", "retained"}
+    bad: List[str] = []
+    checked = 0
+    for e in entries:
+        eid = e.get("id", "?")
+        for field in ("id", "target", "status", "registered_in"):
+            if not e.get(field):
+                bad.append(f"{eid} 缺 {field}")
+        if e.get("status") not in allowed:
+            bad.append(f"{eid} status={e.get('status')} 不合法")
+        if e.get("status") == "superseded" and not e.get("superseded_by"):
+            bad.append(f"{eid} superseded 但无 superseded_by")
+        if not e.get("machine_checked"):
+            if not e.get("why_unchecked"):
+                bad.append(f"{eid} 未机检且未写 why_unchecked")
+            continue
+        for c in e.get("checks") or []:
+            f = root / c["file"]
+            if not f.is_file():
+                bad.append(f"{eid} 检查文件不存在 {c['file']}")
+                continue
+            n = len(re.findall(c["pattern"], f.read_text(encoding="utf-8", errors="ignore")))
+            if "min" in c:
+                if n < c["min"]:
+                    bad.append(f"{eid} {c['file']} 中 /{c['pattern']}/ = {n}，要求 ≥ {c['min']}")
+            elif n != c["expect"]:
+                bad.append(f"{eid} {c['file']} 中 /{c['pattern']}/ = {n}，期望 {c['expect']}")
+        checked += 1
+    if bad:
+        return _check("supersessions", FAIL, "；".join(bad[:4]))
+    return _check(
+        "supersessions",
+        PASS,
+        f"{len(entries)} 条登记，{checked} 条机检通过，{len(entries) - checked} 条为文本登记（已标 why_unchecked）",
+    )
+
+
+def _check_error_code_semantics(root: Path) -> Dict[str, str]:
+    """每个供电/组合码必须有 severity 与 blocking，且二者一致。"""
+    path = root / "contracts" / "error-codes.yaml"
+    if not path.is_file():
+        return _check("error_code_semantics", FAIL, "缺 contracts/error-codes.yaml")
+    try:
+        data = _yaml_to_obj(path)
+    except Exception as exc:  # noqa: BLE001
+        return _check("error_code_semantics", FAIL, f"不可解析：{exc}")
+    gc = data.get("gate_codes") or {}
+    groups = {k: v for k, v in gc.items() if isinstance(v, list) and v and isinstance(v[0], dict)}
+    if not groups:
+        return _check("error_code_semantics", FAIL, "gate_codes 无分组")
+    codes: List[Dict[str, Any]] = []
+    for name, lst in groups.items():
+        for c in lst:
+            c = dict(c)
+            c["_group"] = name
+            codes.append(c)
+    bad: List[str] = []
+    for c in codes:
+        cid = c.get("code", "?")
+        sev, blk = c.get("severity"), c.get("blocking")
+        if sev not in ("block", "flag"):
+            bad.append(f"{cid} severity={sev}")
+            continue
+        if not isinstance(blk, bool):
+            bad.append(f"{cid} blocking={blk}")
+            continue
+        if (sev == "block") != blk:
+            bad.append(f"{cid} severity/blocking 不一致")
+        if "3W" in str(c.get("semantics", "")):
+            bad.append(f"{cid} 残留旧值 3W")
+    if bad:
+        return _check("error_code_semantics", FAIL, "；".join(bad[:4]))
+    nblock = sum(1 for c in codes if c.get("severity") == "block")
+    return _check(
+        "error_code_semantics",
+        PASS,
+        f"{len(codes)} 码：block {nblock} / flag {len(codes) - nblock}；分级与语义一致",
+    )
+
+
+def evaluate_m2_property(
+    root: Path,
+    runner: Path | None = None,
+    review: Path | None = None,
+) -> Dict[str, Any]:
+    """D-223 四项性质检查；取代 D-222 之前的 m2_accuracy。"""
+    checks = _check_property_items(root, runner)
+    checks.append(_check_release_trace(root, review))
+    return _verdict("m2_property", checks)
 
 
 def _verdict(gate: str, checks: List[Dict[str, str]]) -> Dict[str, Any]:
@@ -262,7 +383,7 @@ def _check_golden_adjudication(root: Path) -> Dict[str, str]:
     """
     script = root / "scripts" / "check_golden_adjudication.py"
     if not script.is_file():
-        return _check("golden_adjudication", FAIL, "check_golden_adjudication.py 缺失")
+        return _check("golden_drift", REFERENCE, "D-222 漂移诊断：check_golden_adjudication.py 缺失（不参与放行）")
     proc = subprocess.run(
         [sys.executable, str(script)],
         cwd=str(root),
@@ -289,13 +410,13 @@ def _check_golden_adjudication(root: Path) -> Dict[str, str]:
             capture_output=True,
             text=True,
         )
-        if "gate_open: true" in proc2.stdout:
-            return _check("golden_adjudication", PASS, "机检就绪 + 引擎预测达门槛（非放行）")
-        rate = re.search(r"hit_rate=([0-9.]+)", proc2.stdout)
+        rate = re.search(r"hit_rate_diagnostic=([0-9.]+)", proc2.stdout)
+        diff = re.search(r"difference_count=(\d+)", proc2.stdout)
         return _check(
-            "golden_adjudication",
-            FAIL,
-            f"engine gate closed；hit_rate={rate.group(1) if rate else 'NA'}",
+            "golden_drift",
+            REFERENCE,
+            f"D-222 漂移诊断：hit_rate_diagnostic={rate.group(1) if rate else 'NA'}"
+            f" difference_count={diff.group(1) if diff else 'NA'}（不参与放行）",
         )
     if ready:
         # D-217：READY_FOR_REVIEW 只代表表填全，裁定完成层尚无引擎预测 → 不得记 PASS。
@@ -305,18 +426,20 @@ def _check_golden_adjudication(root: Path) -> Dict[str, str]:
         if not predictions.is_file():
             missing.append("缺 .local/predictions.csv（引擎尚未产出预测）")
         return _check(
-            "golden_adjudication",
-            FAIL,
-            "机检就绪但裁定完成层未完成：" + "；".join(missing),
+            "golden_drift",
+            REFERENCE,
+            "D-222 漂移诊断：机检就绪但无引擎预测，暂无差异清单；"
+            + "；".join(missing)
+            + "（不参与放行）",
         )
     codes = ""
     match = re.search(r"失败码:\s*(.+)", output)
     if match:
         codes = match.group(1).strip()
     return _check(
-        "golden_adjudication",
-        FAIL,
-        f"verdict=BLOCKED；失败码: {codes or '未解析'}",
+        "golden_drift",
+        REFERENCE,
+        f"D-222 漂移诊断：verdict=BLOCKED；失败码: {codes or '未解析'}（不参与放行）",
     )
 
 def evaluate_m0(root: Path) -> Dict[str, Any]:
@@ -328,6 +451,9 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_spikes(root),
         _check_contracts_parse(root),
         _check_golden_adjudication(root),
+        _check_supersessions(root),
+        _check_error_code_semantics(root),
+        _check_release_trace(root),
     ]
     return _verdict("m0", checks)
 
@@ -336,9 +462,9 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
 
 
 def render_text(result: Dict[str, Any]) -> str:
-    lines = [f"{'GATE':<24}{'STATUS':<9}DETAIL"]
+    lines = [f"{'GATE':<26}{'STATUS':<10}DETAIL"]
     for check in result["checks"]:
-        lines.append(f"{check['name']:<24}{check['status']:<9}{check['detail']}")
+        lines.append(f"{check['name']:<26}{check['status']:<10}{check['detail']}")
     s = result["summary"]
     lines.append(
         f"汇总：PASS={s['pass']} FAIL={s['fail']} SKIP={s['skip']} "
@@ -402,35 +528,45 @@ def _self_test() -> int:
         )
     )
 
-    full = {k: "x" for k in REQUIRED_ADJ}
-    full["nine_cases_relation"] = "independent-set"
+    # D-223：本脚本只消费运行器退出码，不测 core 的判定内容
+    import tempfile
 
-    r1 = evaluate_m2(full, "SUSPENDED", "SUSPENDED", "adjudication_status")
-    cases.append(("六项齐全但 status=SUSPENDED → BLOCKED", r1["verdict"] == EXPECT_BLOCKED))
+    def _write_runner(path: Path, body: str) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+        return path
 
-    r2 = evaluate_m2(full, "ACTIVE", "ACTIVE", "assert adjudication_status")
-    cases.append(("六项齐全 + ACTIVE + 断言存在 → READY", r2["verdict"] == EXPECT_READY))
+    with tempfile.TemporaryDirectory() as td:
+        holder = Path(td)
+        ok = _write_runner(holder / "r_ok.py", "import sys\nsys.exit(0)\n")
+        assert_fail = _write_runner(holder / "r_fail.py", "import sys\nsys.exit(1)\n")
+        todo = _write_runner(holder / "r_todo.py", "import sys\nsys.exit(2)\n")
 
-    cases.append(("--expect ACTIVE 遇 BLOCKED → exit 1", _exit_code(r1, "ACTIVE", True) == 1))
-    cases.append(("--expect SUSPENDED 遇 BLOCKED → exit 0", _exit_code(r1, "SUSPENDED", True) == 0))
-    cases.append(("--expect ACTIVE 遇 READY → exit 0", _exit_code(r2, "ACTIVE", True) == 0))
+        p_ok = evaluate_m2_property(holder, runner=ok, review=holder / "none.md")
+        cases.append(("四项全 0 但缺审查留痕 → BLOCKED", p_ok["verdict"] == EXPECT_BLOCKED))
 
-    rel_false = dict(full)
-    rel_false["nine_cases_relation"] = "false"
-    r3 = evaluate_m2(rel_false, "ACTIVE", "ACTIVE", "adjudication_status")
-    cases.append(("nine_cases_relation=false → BLOCKED", r3["verdict"] == EXPECT_BLOCKED))
+        allow = holder / "review.md"
+        allow.write_text("第 6 轮：ALLOW  可落档\n", encoding="utf-8")
+        p_ready = evaluate_m2_property(holder, runner=ok, review=allow)
+        cases.append(("四项全 0 + 审查 ALLOW → READY", p_ready["verdict"] == EXPECT_READY))
 
-    missing = dict(full)
-    missing["criterion"] = "<未登记>"
-    r4 = evaluate_m2(missing, "ACTIVE", "ACTIVE", "adjudication_status")
-    detail = " ".join(c["detail"] for c in r4["checks"])
-    cases.append(
-        ("缺 criterion → BLOCKED 且 detail 指出 criterion",
-         r4["verdict"] == EXPECT_BLOCKED and "criterion" in detail)
-    )
+        p_todo = evaluate_m2_property(holder, runner=todo, review=allow)
+        cases.append(("exit 2 未实现 → BLOCKED（不得当通过）", p_todo["verdict"] == EXPECT_BLOCKED))
+        p_fail = evaluate_m2_property(holder, runner=assert_fail, review=allow)
+        cases.append(("exit 1 断言失败 → BLOCKED", p_fail["verdict"] == EXPECT_BLOCKED))
+        p_missing = evaluate_m2_property(holder, runner=holder / "nope.py", review=allow)
+        cases.append(("运行器缺失 → BLOCKED", p_missing["verdict"] == EXPECT_BLOCKED))
 
-    no_assert = evaluate_m2(full, "ACTIVE", "ACTIVE", "print('no assertion')")
-    cases.append(("eval_top1 缺断言 → BLOCKED", no_assert["verdict"] == EXPECT_BLOCKED))
+        escalate = holder / "esc.md"
+        escalate.write_text("第 6 轮：ESCALATE（不许落档）\n", encoding="utf-8")
+        cases.append(
+            ("第 6 轮 ESCALATE → release_trace FAIL",
+             _check_release_trace(holder, escalate)["status"] == FAIL)
+        )
+
+    cases.append(("--expect ACTIVE 遇 BLOCKED → exit 1", _exit_code(p_todo, "ACTIVE", True) == 1))
+    cases.append(("--expect SUSPENDED 遇 BLOCKED → exit 0", _exit_code(p_todo, "SUSPENDED", True) == 0))
+    cases.append(("--expect ACTIVE 遇 READY → exit 0", _exit_code(p_ready, "ACTIVE", True) == 0))
 
     skip_result = {
         "gate": "x",
@@ -455,9 +591,8 @@ def _self_test() -> int:
 
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="门禁机检（只读）")
-    parser.add_argument("--gate", choices=("m2_accuracy", "m0"))
+    parser.add_argument("--gate", choices=("m2_property", "m0", "m2_accuracy"))
     parser.add_argument("--expect", choices=("ACTIVE", "SUSPENDED"))
-    parser.add_argument("--contract", type=Path, default=None, help="测试用：替换 golden-baseline 路径")
     parser.add_argument("--root", type=Path, default=ROOT, help="测试用：仓库根")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--ci", action="store_true", help="本地数据缺失记 SKIP 且不参与退出码")
@@ -471,26 +606,18 @@ def main(argv: List[str] | None = None) -> int:
     if not args.gate:
         parser.print_usage(sys.stderr)
         return 2
-    if args.gate == "m2_accuracy" and not args.expect:
-        print("--gate m2_accuracy 需要 --expect ACTIVE|SUSPENDED", file=sys.stderr)
+    if args.gate == "m2_accuracy":
+        print(
+            "ERROR: --gate m2_accuracy 已被 D-222 移除。\n"
+            "  命中率不是门禁，是漂移诊断；放行判定改用 --gate m2_property（D-223 四项性质检查）。\n"
+            "  历史记录里残留的 m2_accuracy 命令不再有效，这是有意为之。",
+            file=sys.stderr,
+        )
         return 2
 
     root = args.root.resolve()
-    if args.gate == "m2_accuracy":
-        contract = args.contract or (root / "contracts" / "golden-baseline.yaml")
-        try:
-            data = load_adjudication(contract)
-        except Exception as exc:  # noqa: BLE001
-            print(f"无法解析契约 {contract}: {exc}", file=sys.stderr)
-            return 2
-        eval_path = root / "scripts" / "eval_top1.py"
-        eval_source = eval_path.read_text(encoding="utf-8") if eval_path.is_file() else ""
-        result = evaluate_m2(
-            data["adjudication"],
-            str(data["status"]),
-            str(data["gate_status"]),
-            eval_source,
-        )
+    if args.gate == "m2_property":
+        result = evaluate_m2_property(root)
     else:
         result = evaluate_m0(root)
 

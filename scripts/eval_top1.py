@@ -39,7 +39,8 @@ NO_CRITERION = "NO_CRITERION"
 ROOT = Path(__file__).resolve().parent.parent
 EXPECTED_ROWS = 200
 # 命中率门槛：用户 2026-12-03 拍板 ≥95%（190/200），对齐既有「正确率 ≥95%」口径。
-HIT_RATE_THRESHOLD = 0.95
+# D-222：命中率门槛已移除。hit_rate 只作诊断观测，不参与任何放行判定。
+# 不得重新引入门槛常量——引入即违反 D-222，且 check_gate_override 的 m2_property 会因此失去意义。
 
 
 def evaluate(
@@ -251,7 +252,7 @@ def self_test() -> int:
         )
     )
 
-    # T12 第 3 轮 M2：全错预测不得开门；门槛 95% 边界；手抄件（缺来源列）必须被拒。
+    # D-222：命中率不再开门，报告必须不含任何门禁字段；手抄件（缺来源列）仍必须被拒。
     full_form = {
         f"{i:03d}": {"model": f"M{i}", "equivalent_allowed": []} for i in range(1, EXPECTED_ROWS + 1)
     }
@@ -260,8 +261,11 @@ def self_test() -> int:
     )
     checks.append(
         (
-            "200 行全错：complete=True 但 gate_open=False",
-            all_wrong["adjudication_complete"] is True and all_wrong["gate_open"] is False,
+            "200 行全错：complete=True 但报告不含 gate_open（D-222）",
+            all_wrong["adjudication_complete"] is True
+            and "gate_open" not in all_wrong
+            and all_wrong["gate"] == "none"
+            and all_wrong["hit_rate_diagnostic"] == 0.0,
         )
     )
     mostly_right = dict({rid: f"M{int(rid)}" for rid in full_form})
@@ -269,8 +273,11 @@ def self_test() -> int:
     borderline = evaluate_predictions(full_form, mostly_right, None, {"build_id": "b1"})
     checks.append(
         (
-            "199/200 命中率达门槛但未满分即开门（0.995≥0.95）",
-            borderline["hit_rate"] == 0.995 and borderline["gate_open"] is True,
+            "199/200 只改诊断值，不影响任何判定（hit_rate_diagnostic=0.995 且无 gate_open）",
+            borderline["hit_rate_diagnostic"] == 0.995
+            and "gate_open" not in borderline
+            and "meets_threshold" not in borderline
+            and borderline["difference_count"] == 1,
         )
     )
     import tempfile
@@ -373,7 +380,6 @@ def evaluate_predictions(
     # 「比对完成」只说明每行都有引擎预测且都比过，不说明答对（T12 M2）。
     complete = rows_total == EXPECTED_ROWS and hit_plus_miss_ok(rows_total, hits, misses) and missing_pred == 0
     hit_rate = (len(hits) / rows_total) if rows_total else 0.0
-    meets_threshold = hit_rate >= HIT_RATE_THRESHOLD
     verdict = "OBSERVED" if rows_total == EXPECTED_ROWS else UNDER_SAMPLED
     return {
         "verdict": verdict,
@@ -384,10 +390,11 @@ def evaluate_predictions(
         "miss_queue": str(miss_queue) if miss_queue else "",
         "missing_prediction": missing_pred,
         "adjudication_complete": complete,
-        "hit_rate": round(hit_rate, 4),
-        "hit_rate_threshold": HIT_RATE_THRESHOLD,
-        "meets_threshold": meets_threshold,
-        "gate_open": complete and meets_threshold,
+        # 诊断观测值：可读、可比较、可画趋势，但不得据此开门（D-222）。
+        "hit_rate_diagnostic": round(hit_rate, 4),
+        "difference_count": len(misses),
+        "gate": "none",
+        "gate_removed_by": "D-222",
         "provenance": provenance or {},
     }
 
@@ -445,17 +452,18 @@ def main(argv: List[str] | None = None) -> int:
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
-            print(f"裁定完成层：rows_total={report['rows_total']} hit={report['hit_count']} "
-                  f"miss={report['miss_count']} hit_rate={report['hit_rate']:.4f} verdict={report['verdict']}")
+            print(f"漂移诊断：rows_total={report['rows_total']} hit={report['hit_count']} "
+                  f"miss={report['miss_count']} hit_rate_diagnostic={report['hit_rate_diagnostic']:.4f} "
+                  f"verdict={report['verdict']}")
             print(f"adjudication_complete: {str(report['adjudication_complete']).lower()}"
                   "（只表每行都比过，不等于答对）")
-            print(f"meets_threshold: {str(report['meets_threshold']).lower()}"
-                  f"（门槛 {report['hit_rate_threshold']:.2f}）")
-            print(f"gate_open: {str(report['gate_open']).lower()}")
+            print(f"difference_count: {report['difference_count']}"
+                  f"（差异清单：{report['miss_queue'] or '<未落盘>'}）")
+            print(f"gate: {report['gate']}（命中率门槛已由 {report['gate_removed_by']} 移除）")
             print(f"provenance: {json.dumps(report['provenance'], ensure_ascii=False)}")
             print(f"predictions_sha256: {report['predictions_sha256']}")
-            print("说明：本层给出观测值与门槛判定；放行仍须 1.8 审查留痕。")
-        return 0 if report["gate_open"] else 1
+            print("说明：本脚本只产出版本漂移诊断，不构成放行判定；放行由 D-223 四项性质检查承担。")
+        return 0
     try:
         contract = load_adjudication(CONTRACT_PATH)
         fields = signature_fields(contract["adjudication"])

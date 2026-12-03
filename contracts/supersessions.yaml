@@ -1,0 +1,103 @@
+contract_id: supersessions
+schema_version: 1
+status: active
+decision_ref: D-030
+purpose: >
+  让「已作废 / 已取代」可机检。1.4 规定旧字面不删、只标取代；但只写在散文里
+  的取代关系无法被脚本判断，也无法阻止有人照着旧字面重新实现。本表把每一条
+  取代关系登记成结构化记录，并尽可能附一条可执行判据。
+
+reading_rule: >
+  status=superseded 的对象**不得**作为实现依据；status=refined 表示概念保留、
+  规格细化，原条目仍是原则来源；status=retained 表示未被取代，只是常被误读。
+
+entries:
+  - id: S-01
+    target: "D-217 的命中率门槛 ≥0.95（190/200）与 gate_open"
+    status: superseded
+    superseded_by: D-222
+    registered_in: "AGENTS.md 附录 L.3 #1 / L.4 #17"
+    machine_checked: true
+    checks:
+      - {file: scripts/eval_top1.py, pattern: "HIT_RATE_THRESHOLD", expect: 0}
+      - {file: scripts/eval_top1.py, pattern: '"gate_open":', expect: 0}
+      - {file: scripts/eval_top1.py, pattern: "gate_removed_by", min: 1}
+
+  - id: S-02
+    target: "D-118 的「Top1 错误 ≤2% + 正确率 ≥95%」作为验收标准"
+    status: superseded
+    superseded_by: D-222
+    registered_in: "AGENTS.md 附录 L.3 #2 / L.4 #18"
+    machine_checked: true
+    checks:
+      - {file: scripts/eval_top1.py, pattern: '"meets_threshold":', expect: 0}
+
+  - id: S-03
+    target: "3.10 供电表的「× 冗余系数（默认 1.2，可配）」"
+    status: superseded
+    superseded_by: D-228
+    registered_in: "AGENTS.md 附录 L.3 #9 / L.4 #19"
+    machine_checked: false
+    why_unchecked: "该字面仍在正文（append-only），机检只能证明它还在，不能证明它失效"
+
+  - id: S-04
+    target: "R-07 的供电口径表述"
+    status: refined
+    superseded_by: D-228 二条
+    registered_in: "AGENTS.md 附录 L.3 #10 / L.4 #20"
+    machine_checked: false
+    why_unchecked: "R-07 本身仍现行，只把「功率不满足」收敛为 Σ额定 ≥ L"
+
+  - id: S-05
+    target: "plans/011 的「手册规则漏第 5 组、规则不完备」"
+    status: superseded
+    superseded_by: "事实勘误（非决策）"
+    registered_in: "AGENTS.md 附录 L.4 #21"
+    machine_checked: true
+    checks:
+      - {file: plans/011-rule-gap.md, pattern: "已被证伪", expect: 1}
+
+  - id: S-06
+    target: "D-228 一条原「规则与算术对称取更严」"
+    status: superseded
+    superseded_by: D-228 一条（v5）
+    registered_in: "AGENTS.md 附录 L.4 #22"
+    machine_checked: false
+    why_unchecked: "同一决策号的两版措辞，正文只保留 v5"
+
+  - id: S-07
+    target: "PSU_MARGIN_THIN 旧语义「超出量 ≤ 3W」"
+    status: superseded
+    superseded_by: "D-228 五条（min(1%,10W)）"
+    registered_in: "contracts/error-codes.yaml gate_codes"
+    machine_checked: true
+    checks:
+      - {file: contracts/error-codes.yaml, pattern: "超出量 ≤ 3W", expect: 0}
+
+  - id: S-08
+    target: "「四项性质检查 = D-219 四项功能检查」被当成取代关系"
+    status: refined
+    superseded_by: "D-223（落地规格，非取代）"
+    registered_in: "AGENTS.md 附录 L.4 #23"
+    machine_checked: false
+    why_unchecked: "概念关系，无字面可检；登记目的是防止被误读成取代"
+
+  - id: S-09
+    target: "D-217 溯源三列 build_id / run_at / weights_version"
+    status: retained
+    superseded_by: null
+    registered_in: "AGENTS.md 附录 L.4 #24"
+    machine_checked: true
+    checks:
+      - {file: scripts/eval_top1.py, pattern: "provenance", min: 1}
+    note: "门槛作废但溯源保留：版本变更时判断 golden 是否可比（D-116 / R-14）"
+
+  - id: S-10
+    target: "m2_accuracy 门禁名"
+    status: superseded
+    superseded_by: m2_property（D-223）
+    registered_in: "AGENTS.md 附录 L.5 #1"
+    machine_checked: true
+    checks:
+      - {file: scripts/check_gate_override.py, pattern: "def evaluate_m2\\(", expect: 0}
+      - {file: scripts/check_gate_override.py, pattern: "def evaluate_m2_property", expect: 1}

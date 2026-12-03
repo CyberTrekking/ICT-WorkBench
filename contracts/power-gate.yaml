@@ -1,0 +1,178 @@
+contract_id: power-gate
+schema_version: 1
+status: active
+decision_ref: [D-227, D-228]
+supersedes: "D-228 一条原「规则与算术对称取更严」（见 AGENTS.md 附录 L.4 #22）"
+source: "AGENTS.md 附录 L；条款全文 plans/009-property-checks-spec.md v5；实测 plans/013"
+note: "本契约只冻结判定口径，不实现算法；实现在 core/ 内一次，两端不得重写（D-101 / R-01 / R-02）"
+
+# ---------------------------------------------------------------------------
+# 一、取数源（用户 2026-12-03 裁定 = B）
+# ---------------------------------------------------------------------------
+sources:
+  gate_source: official_spec_query          # 官网参数查询接口，唯一闸门源
+  cross_reference:
+    source: vendor_manual_power_table       # 厂商硬件安装手册 3.2.7 模块功耗表
+    participates_in_gate: false
+    on_conflict: SOURCE_CONFLICT            # 必须留痕，禁止静默择一
+    known_conflicts:
+      - module: MODEL-0135
+        official: 90
+        manual: 97                          # 唯一「官网低于手册」的模块，且最重
+      - module: MODEL-0133
+        official: 70
+        manual: 58
+      - module: MODEL-0131
+        official: 80
+        manual: 75
+      - module: MODEL-0134
+        official: 60
+        manual: 54
+      - module: MODEL-0132
+        official: 50
+        manual: 41
+      - module: MODEL-0136
+        official: 44
+        manual: 40
+  forbidden_sources:
+    - "参数总表_官网逐字（无型号列、值按字符串排序，只能做覆盖度统计）"
+  missing_value_policy: POWER_UNKNOWN       # 等同 FAIL，不得记 SKIP / REFERENCE / 参考值
+  nameplate_vs_output: take_smaller         # 铭牌功率与输出能力两个官方数取更小者
+
+# ---------------------------------------------------------------------------
+# 二、判定式与固定顺序（D-228 四条）
+# ---------------------------------------------------------------------------
+formula:
+  load: "L = 机箱整机最大功耗 + Σ(板卡模块功耗 × 数量) + Σ(引擎模块功耗 × 数量)"
+  requirement: "Σ额定 ≥ L"                  # 默认不要求冗余（D-228 二条）
+  redundancy_coefficient: null              # 「× 1.2」已作废，不得引入默认值
+
+order:                                      # 不得跳步、不得换序
+  - step: 1
+    action: 取数
+    on_fail: POWER_UNKNOWN
+  - step: 2
+    action: 算术
+    detail: "适配电源按 Σ额定 升序，取第一个满足 Σ额定 ≥ L 的组合"
+    on_fail: PSU_OVERFLOW
+  - step: 3
+    action: 规则
+    detail: "厂商规则仅作交叉校验，输出 rule_psu 或 NOT_COVERED"
+  - step: 4
+    action: 定选型
+    detail: "final = 算术结论；规则要求更大电源时改采规则（RULE_OVERRIDE）；规则要求更小时不采（SOURCE_CONFLICT）"
+    direction: single_way_tighten           # 规则只能让我们多配，不能少配
+  - step: 5
+    action: 留痕
+    on_fail: DECISION_LOG_INCOMPLETE
+  - step: 6
+    action: 容差
+    detail: "只加标记，不改变第 4 步结论"
+
+decision_log:
+  required: [chassis, load_w, arithmetic_psu, rule_psu, final_psu, basis]
+  basis_enum: [both_agree, rule_only, arithmetic_only, thinner_wins]
+  optional: [source_conflict, review_flag]
+  missing_any: DECISION_LOG_INCOMPLETE
+
+# ---------------------------------------------------------------------------
+# 三、容差带（D-228 五条）——只是人工判断窗口
+# ---------------------------------------------------------------------------
+tolerance_band:
+  formula: "min(1% × 次小电源额定, 10W)"
+  action: flag_only                         # 永不自动降档
+  flag: PSU_MARGIN_THIN
+  review_queue: true
+  blocks_delivery: false
+  jump_kind_wording:
+    tier: "已按官网满载上限选大电源；是否接受小一档请确认"
+    count: "单只电源额定低于满载上限 1% 以内；若接受单电源运行，实际负载须低于其额定，请确认"
+  falsification: "实测任一配置真实满载功耗与官网分项之和相差 > min(1%×额定, 10W) 时，本带宽作废，重定值走 D-117"
+  observed:
+    total_configs: 2697
+    hits: 68
+    ratio: 0.0252
+    by_chassis: {MODEL-0230: 52, MODEL-0181: 15, MODEL-0229: 1}
+    confirmed_cases:                        # 实机验证过的降档
+      - chassis: MODEL-0229
+        combo: "1xMODEL_0130 + 1xMODEL_0131 + 1xMODEL_0135"
+        computed_w: 302
+        smaller_psu: MODEL-0570
+        smaller_psu_rating: 300
+        verdict: smaller_psu_ok             # 真机 300W 可满足（用户实测 2026-12-03）
+        min_error_w: 2                      # 官网值至少高估 2W（0.67%）
+        still_flags: true                   # 默认仍选大电源，仅缩短人工确认路径
+      - note: "单点实测不构成 1% 的上界；偏差最大值仍未知，见 plans/013 6.2"
+
+# ---------------------------------------------------------------------------
+# 四、冗余（D-228 二条）——只认结构化字段
+# ---------------------------------------------------------------------------
+redundancy:
+  default: not_required                     # 满配不要求冗余
+  fields:
+    required_enum: [true, false, unspecified]
+    mode_enum: [1+1, N+1, none]
+    basis: "需求原文逐字片段 + 起止偏移；定位失败即降 unspecified"
+  keyword_inference: forbidden              # 禁止「双电源/冗余/1+1」词表推断
+  judge:
+    true: "Σ额定 ≥ L 且 Σ额定 − 单只额定最大值 ≥ L；不满足 PSU_NO_REDUNDANCY"
+    false: "仅 Σ额定 ≥ L"
+    unspecified: "仅 Σ额定 ≥ L；须标 REDUNDANCY_UNSPECIFIED，交付物不得出现「支持冗余」"
+  claim:
+    fields: [claimed_by, basis, revocable]
+    claimed_by_enum: [user_confirmed, engine_inferred]
+    delivery_wording:
+      user_confirmed: 允许出现「冗余」
+      engine_inferred: 只允许写「Σ额定 ≥ 负载」
+    stuck: REDUNDANCY_CLAIM_STUCK
+  surplus_psu_exempt_from_over_penalty: true # 冗余导致的多余电源不计过配
+
+# ---------------------------------------------------------------------------
+# 五、结构性事实索引（实测，非条款）
+# ---------------------------------------------------------------------------
+chassis_facts_ref: "plans/009 v5 §②-附（板位总数唯一来源）"
+config_catalog: ".local/config-catalog.csv"   # 2697 条，0 条电源不足
+
+evidence_isolation:                      # V5-1：E1 与 E1-s 在闸门里的权力差
+  status: pending_review                 # 推论层；1.8 审查出具 ALLOW 前不得作为放行依据
+  decision_ref: D-229
+  e1_official_direct:
+    source_examples: ["BRAND.com 参数接口", "官网规格参数页（含截图存证）"]
+    may_block: true                      # 可产生 PSU_OVERFLOW / PSU_NO_REDUNDANCY 等阻断码
+    may_recall: false                    # R-11：仍不得用于过滤 / 召回 / over_penalty
+    basis: "D-105：单源不得判 E0；E1 是单源显式值，有淘汰权但不得用于召回"
+  e1s_manual:
+    may_block: false                     # 人工补录永不得阻断交付
+    must_flag: true                      # 只能产生标记码
+    basis: "D-105 / R-11：E1-s 无淘汰权"
+  unknown:
+    may_block: true
+    code: POWER_UNKNOWN
+    note: "取不到值等同 FAIL，不得记 SKIP / REFERENCE / 参考值"
+  ledger: ".local/psu-rating-ledger.csv"
+  coverage:
+    # 2026-12-03 第 7 轮：19 个电源 SKU 全部定去向，unresolved 归零。
+    # 分母分两组统计，不是「19 个 SKU」也不是笼统的「10 个型号」。
+    denominator_rule: "分母 = 报价单内『需另选电源模块』机型的适配电源型号数；按有/无业务板位分两组"
+    groups:
+      board_chassis:                     # 有业务板位，进配置枚举（当前 2697 条）
+        chassis: 8
+        adapter_models: 10
+        ledger_rows: 10
+        status: complete
+      noboard_chassis:                   # 无业务板位、固定端口，每台只有 1 种配置
+        chassis: 3                       # MODEL-0225 / MODEL-0224 / Z5100-S
+        adapter_models: 3                # MODEL-0256 150 / MODEL-0253 150 / NSEC-MODEL-0270 70
+        ledger_rows: 3
+        status: complete
+        load_check:
+          - {model: "MODEL-0536",     max_load_w: 80,  min_psu_w: 150, verdict: "单电源即无溢出"}
+          - {model: "MODEL-0535",   max_load_w: 85,  min_psu_w: 150, verdict: "单电源即无溢出；彩页另记 70W，取严 85W"}
+          - {model: "MODEL-0617 MODEL-0090",       max_load_w: 60,  min_psu_w: 70,  verdict: "单电源即无溢出，余量 10W"}
+        note: "这三台的闸门风险不在『功率溢出』而在『出厂不含电源』——前两台出厂无电源模块、必须另购；Z5100-S 标配 1 个。"
+    excluded:
+      poe_injector_adapter: 4            # E-120(GE) / E-130(GE) / POE-50-60W-MG / POE-50-60W-XG，给 AP/摄像头供电，非机箱电源
+      host_not_in_quote: 2               # MODEL-0270(主机 MODEL-0221 不在报价单) / MODEL-0255(商用线，归属为假设)
+    unresolved_sku: 0
+    disposition_file: ".local/psu-disposition.csv"
+    supersedes: ".local/psu-unresolved.csv（已定案，保留为历史快照）"
