@@ -2474,3 +2474,100 @@ REVIEW-TRACE round=9 verdict=ALLOW|ESCALATE reviewer=T12
 - `release_trace` 现在的 FAIL 原因是「机读行存在但格式不符」——第 8 轮那行是旧格式。**这与「第 8 轮结论 ESCALATE」是两个不同原因**，不得混说。
 - 第 9 轮进行中，我已把新格式发给 T12，并告知「若认为评审期间改判据使本轮无法出具，可判 ESCALATE」。
 - V8-9 的属性「挡不住蓄意伪造」是**已知缺口**，不是待办——除非引入外部签名，否则在单机单仓库里无解；记在这里是为了不让它被当成「已解决」。
+
+---
+
+## L.21 V8-7 剩余两项落地：孤儿码分型 + 真实边完整性进 CI（2026-12-03 第 10 轮，动作 `3`）
+
+第 9 轮判 ESCALATE（V9-1 P1 未闭环），同时把 V8-7 的两项残留分别记为 V9-3 / V9-4 的缘起。本轮只做这两项。
+
+### L.21.1 孤儿码分型（`ORPHAN_COMPONENT` 一码盖三类 → 按 `part_kind` 出码）
+
+**问题**：电源孤儿、板卡孤儿、引擎孤儿共用 `ORPHAN_COMPONENT` 一个码。三类缺件的处置完全不同——电源缺失是 R-07 直接拦的缺陷，板卡缺失常常只是中间态 / 备份方案残留——但排障与下游提示都只能看到「有孤儿」。
+
+**做法**：边表新增**显式字段** `part_kind ∈ {psu, board, engine, module, license, other}`，孤儿码按它分型：
+
+| `part_kind` | 码 |
+|---|---|
+| `psu` | `ORPHAN_PSU` |
+| `board` | `ORPHAN_BOARD` |
+| `engine` | `ORPHAN_ENGINE` |
+| `module` / `license` / `other` | `ORPHAN_COMPONENT`（兜底） |
+
+**为什么不从 `relation` 反推**：`requires` 是通用关系，电源 / 板卡 / 引擎都走它（当前真实 15 条 `requires` 全是电源，那是数据现状，不是关系语义）；给 `fits_chassis` 之类补隐式默认，会在加进第一条异类边时静默错标——错的还是排障最依赖的那一列。所以 `part_kind` 是必填列，缺列即 `read_edges` 直接报错（退出码 2），不静默按 `other` 兜底。
+
+**落地**：
+
+- `contracts/composition-graph.yaml`：`edge_fields.part_kind`（枚举 + 必填）、`orphan_assertion.code_by_part_kind`（映射）、`orphan_assertion.part_kind_rule`（规则）、`must_not` 增三条（不得一律报同一码 / 不得缺列静默兜底 / 不得从 relation 反推）。
+- `contracts/error-codes.yaml`：新增 `ORPHAN_PSU` / `ORPHAN_BOARD` / `ORPHAN_ENGINE`；`ORPHAN_COMPONENT` **收窄为兜底码**（明写「电源 / 板卡 / 引擎不报此码」）。码总数 27 → 30（block 22 → 25 / flag 5）。
+- `core/schema/composition.sql`：`part_kind` 列 + CHECK 枚举。**门禁当场抓到漏改**：`composition_contract` 报「edge_fields 有 DDL 未定义的列 `['part_kind']`」——这就是 `edge_fields` 与 DDL 双向互校该有的作用。
+- `scripts/check_consistency.py`：`PART_KINDS` / `PART_KIND_CODES` / `_part_kind_code()`；一个 part 的支撑边种类矛盾时退兜底码（矛盾本身由结构校验报）。
+- 数据：`.local/composition-edges.csv` 64 条补列（board 47 / psu 15 / engine 2），`fixtures/composition/edges.csv` 6 条补列（psu 3 / board 2 / engine 1）。备份 `/tmp/edges-before-v87.csv`、`/tmp/fix-edges-before-v87.csv`。
+
+### L.21.2 真实边完整性进 CI（独立门禁项 `real_edge_integrity`）
+
+**问题**：真实边校验挤在 `composition_contract` 的详情行里，数据缺失时只剩一句「真实边表不在（只跑了匿名样例）」而门禁照样 **PASS**——「跳过了」看起来像「查过了」。
+
+**做法**：拆成独立门禁项，三档语义写死：
+
+| 情形 | 状态 | 后果 |
+|---|---|---|
+| `.local/composition-edges.csv` 不在 | **SKIP** | 本机 strict 下退出码 1；CI（`--ci`）才算中性 |
+| 在、但不合格 | FAIL | 列前 3 条缺陷 |
+| 在、合格 | PASS | 详情含边数 / 整机数与判定链结果 |
+
+跑的内容（`check_consistency.py --enumerate-chassis`）：
+
+1. **电源边覆盖**：每台整机 ≥1 条 `part_kind=psu` 的 `requires` 边，**`required` 不限**。
+2. **机箱登记覆盖**：`chassis-summary.csv` 里登记的机箱必须出现在边表里（0 条边的机箱在第 1 条里查不出来——它根本不在整机集合内）。
+3. **最小完整配置可构造**：每台整机都要能拼出一套无 block 违反的配置（每个必配组选一个成员 + `qty_min`）。比「边表不报错」强：一条错的 `qty_min`、一个漏登记的必配组，会让某台机箱永远配不齐，而单看边表毫无异常。
+
+**实测发现（真实数据当场推翻了第一版判据）**：第一版把第 1 条写成「≥1 条 **必配** 电源边」，真实跑到 `MODEL-0617 MODEL-0089` / `Z5100-S` 上直接红——这两台的电源是**标配**（手册「标配1个」），`required=0` 是对的。按原判据会把「标配」误判成「漏登」。改成 `required` 不限后 12/12 整机全过（0 缺陷）。
+
+**残留洞（写进契约 `chassis_coverage.known_hole`，不掩盖）**：把「漏登」写成 `required=0`，可以在这条断言下混过去——机检分不出「标配」与「漏登」，两者在表里长得一样。闭环需要「标配电源清单」（机型 → 出厂是否含电源 + 额定），该清单未建。
+
+**边表结构校验**（`validate_edges`，契约 `edge_integrity.rules` 八条）：relation 已声明 / `part_kind` 合法 / `evidence_grade` 合法 / 无重复边 / `qty` 区间合理 / 同组 `qty_min` 一致 / 同一 part 种类自洽 / `E1` 必有 `evidence_ref`。缺陷非空即 `EDGE_TABLE_INVALID`，**退出码 2 而不是 1**——这是「喂进去的数据错了」，不是「方案不自洽」，两者不能混成同一个结论。
+
+### L.21.3 顺带收掉 V9-4（样例期望码登记）
+
+第 9 轮 V9-4 指出：五例 fixture 门禁只比对退出码，回归把判定码换掉、退出码不变时照样 PASS。做完 L.21.1 后这个洞更明显——分型刚加，若没人钉住「哪一例该出哪个码」，分型退化成兜底码不会有人发现。
+
+处置：门禁 `fixture_cases` 从 `(样例, 退出码)` 改为 `(样例, 退出码, 期望码)`，跑 `--json` 解析 `violations[].code` 断言该码出现；`solution_ok` 额外断言 `violations` 为空。
+
+| 样例 | 退出码 | 期望码 |
+|---|---|---|
+| `solution_ok.csv` | 0 | 无违反 |
+| `solution_missing_psu.csv` | 1 | `MISSING_REQUIRED_CHILD` |
+| `solution_orphan.csv` | 1 | `ORPHAN_BOARD` |
+| `solution_mixed.csv` | 1 | `PSU_MIXED_MODEL` |
+| `solution_psu_only.csv` | 1 | `ORPHAN_PSU` |
+
+**这条只解 V9-4 的「红因归属可机检」一半**；V9-4 的另一半（方向敏感性只覆盖一例）不在本轮范围。
+
+### L.21.4 验收实测
+
+```
+bash scripts/m0_gate.sh
+  → PASS=9 FAIL=1 SKIP=0 REFERENCE=2，verdict=BLOCKED
+  → composition_contract PASS（自测 47 项；样例 5/5；分型已接线）
+  → real_edge_integrity PASS（边 64 条；候选整机 12 台；判定链 + 台账审计 exit 0）
+  → release_trace FAIL：第 9 轮结论为 ESCALATE
+
+python3 scripts/check_consistency.py --self-test        → 47/47（29 → 47）
+python3 scripts/check_gate_override.py --self-test      → 27/27（25 → 27）
+```
+
+**新增自测**：T30~T34 分型出码 5 项、T35~T43 结构校验 9 项、T44~T47 全机箱可构造 4 项、门禁侧 2 项（数据不在 → SKIP / 无电源边 → FAIL）。
+
+### L.21.5 常量推进
+
+`REQUIRED_REVIEW_ROUND` **8 → 9**（第 9 轮记录已写入 `.local/009-review.md` L1210，机读行 `round=9 verdict=ESCALATE reviewer=T12`）。`release_trace` 的 FAIL 原因随之从「轮次未推进」变成真话「第 9 轮结论为 ESCALATE」。`MIN_SELFTEST` 29 → 47（用例被删也要红，不是「少测了但都过」就算过）。
+
+### L.21.6 本轮暴露的、仍挂着的
+
+- **V9-1（P1）**：四项性质检查仍零实现，`--gate m2_property` BLOCKED。本轮未动。
+- **V9-2（P2）**：派生值（机箱页 12V×电流反推，台账 9 行）与直读铭牌同享 `E1` + block 权；T12 判「路径 A 方向接受、落地范围过宽」，`evidence_isolation` 不得转 active。
+- **V9-3（P2）**：行为断言的作者独立性无第二来源（T17/T18 与方向表同一作者可一并改反）。
+- **V9-5（P2）**：`适配产品` 子串匹配前缀碰撞；板卡 `E1-s` 与边表 `E1` 等级口径未统一。
+- **V9-6（P2）**：留痕归属无签名，可被蓄意伪造；单机单仓库内无解。
+- **`part_kind` 的隐式默认缺口**：`read_edges` 缺列直接报错，但第三方若整列填 `other` 仍可绕过分型。机检只能拦「缺列」，拦不住「填错」。

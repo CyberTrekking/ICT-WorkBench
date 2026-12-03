@@ -73,6 +73,11 @@ edge_fields:
   parent_sku: {type: text, required: true}
   child_sku: {type: text, required: true}
   relation: {type: enum, values_from: relations, required: true}
+  # 子件种类。为什么要一条独立字段、而不是从 relation 推：
+  # requires 是通用关系，电源 / 板卡 / 引擎都走它（当前真实边 15 条 requires 全是电源，
+  # 但那是数据现状，不是关系语义）；fits_chassis 等虽然事实上各自只对应一种子件，
+  # 也不拿它当隐式默认——隐式默认会在加进第一条异类边时静默错标，正是 V8-7 的形态。
+  part_kind: {type: enum, values: [psu, board, engine, module, license, other], required: true}
   req_group: {type: text, required: false}
   qty_min: {type: int, min: 0, default: 1}
   qty_max: {type: int, required: false}
@@ -146,10 +151,28 @@ mixed_model_assertion:
 # 四之二、判定：ORPHAN_COMPONENT（方向相反的另一半）
 # ---------------------------------------------------------------------------
 orphan_assertion:
-  code: ORPHAN_COMPONENT
+  code: ORPHAN_COMPONENT    # 兜底码；按 part_kind 分型的码见 code_by_part_kind
   severity: block            # 码级；单条违反的可阻断性见 severity_by_grade
   blocking: true
   applies_to_all_directions: true
+  # V8-7②：分型出码。一个码盖住电源 / 板卡 / 引擎三类缺件时，排障与下游提示
+  # 都只能看到「有孤儿」，看不出缺的是哪一类——电源孤儿与板卡孤儿的处置完全不同
+  # （电源缺失是 R-07 直接拦的缺陷；板卡缺失常常只是中间态 / 备份方案残留）。
+  # 分型依据只认 part_kind 字段，不从 relation 反推（见 part_kind_rule）。
+  code_by_part_kind:
+    psu: ORPHAN_PSU
+    board: ORPHAN_BOARD
+    engine: ORPHAN_ENGINE
+    module: ORPHAN_COMPONENT
+    license: ORPHAN_COMPONENT
+    other: ORPHAN_COMPONENT
+  part_kind_rule: |
+    part_kind 取自支撑边自身的 part_kind 字段。不设「relation → kind」的隐式默认：
+    requires 是通用关系，电源 / 板卡 / 引擎都会走它，relation 分不出种类；
+    若给 fits_chassis 之类补隐式默认，加进第一条异类边时就会静默错标，
+    错的还是排障最依赖的那一列。
+    一个 part 的全部支撑边 part_kind 必须一致；不一致按 other 出兜底码，
+    同时由 edge_integrity 结构校验判为数据缺陷（不得只挑其中一种）。
   algorithm: |
     输入 = 方案 lines [(sku, qty)]，边表 edges（**不考虑 required 字段**，
     因为 required 只对 parent_is_whole 有意义，对方向判定无关）。
@@ -158,7 +181,7 @@ orphan_assertion:
          parent_is_part  → part = parent_sku, whole = child_sku
     2. 若方案含 part（qty ≥ 1）但**不含该 part 的任何一个 whole** → 输出违反。
        「任何一个」= 该 part 的全部边里，只要有任一 whole 在方案中即不报。
-    3. 同一 part 只报一条，列出它全部候选 whole。
+    3. 同一 part 只报一条，列出它全部候选 whole；码按 part_kind 分型（见 code_by_part_kind）。
     4. part 不在方案中 → 不判。
   severity_by_grade: |
     单条违反的可阻断性由支撑边的证据等级决定（与 D-229 同一原则：等级决定能不能拦）：
@@ -170,14 +193,67 @@ orphan_assertion:
     - "不得用 required 字段过滤候选边（required 与方向无关）"
     - "不得因 part 有多个候选 whole 就逐条各报一次"
     - "不得把 E2 边产生的违反当成 block"
+    - "不得把电源 / 板卡 / 引擎孤儿一律报成同一个兜底码（V8-7② 的分型要求）"
+    - "不得在 part_kind 缺失或非法时静默按 other 兜底出码（须先报数据缺陷）"
+    - "不得从 relation 反推 part_kind 作为隐式默认"
+
+# ---------------------------------------------------------------------------
+# 四之三、边表自身的结构校验（V8-7②：真实边完整性进 CI 的入口）
+# ---------------------------------------------------------------------------
+# 为什么单独一块：判定逻辑正确，喂进去的边表是错的，结论一样不能用。
+# 此前的真实边校验混在 composition_contract 的详情行里，缺数据时只剩一句
+# 「真实边表不在」而门禁仍 PASS——「跳过了」看起来像「查过了」。
+# 现在拆成独立门禁项 real_edge_integrity：命中即 FAIL，数据不在即 SKIP
+# （SKIP ≠ PASS，本机 strict 下 SKIP 使退出码为 1）。
+edge_integrity:
+  code_on_violation: EDGE_TABLE_INVALID    # 数据缺陷，不是方案判定码；退出码 2 而非 1
+  rules:
+    - name: relation_declared
+      check: "每条边的 relation ∈ relations[*].name"
+    - name: part_kind_declared
+      check: "每条边的 part_kind ∈ edge_fields.part_kind.values，且列必须存在"
+      why: "缺列时不得默认 other：那会把「漏写一列」伪装成「种类不明」"
+    - name: evidence_grade_declared
+      check: "每条边的 evidence_grade ∈ [E1, E1s, E2, E3]"
+    - name: no_duplicate_edge
+      check: "(parent_sku, child_sku, relation) 不得重复"
+      why: "重复边会让 qty_min 取最大值、evidence 各自累计，判定结果依赖行序"
+    - name: qty_range_sane
+      check: "qty_min ≥ 0；给 qty_max 时必须 ≥ qty_min"
+    - name: group_qty_consistent
+      check: "同一 (parent, relation, req_group) 组内 qty_min 必须一致"
+      why: "组内 need 取最大值本身是契约算法，qty_min 互相矛盾说明边本身建错了"
+    - name: part_kind_consistent
+      check: "同一 part 的全部支撑边 part_kind 必须一致"
+    - name: evidence_ref_present
+      check: "evidence_grade=E1 时 evidence_ref 不得为空"
+      why: "E1 是「单源显式值」，没有出处就不成立（R-13：已采集 ≠ 已验证）"
+  chassis_coverage:
+    source: ".local/chassis-summary.csv"
+    rule: "每个已登记机箱（以及边表里出现的每个候选整机）都必须在边表里至少有一条 part_kind=psu 的 requires 边；required 不限"
+    why: |
+      B 类缺陷（出厂不含电源的机型）的根因就是「机箱漏登记电源边」。
+      只断言「边表判定链能跑通」抓不到它——少了边的机箱一样跑得通，只是判得错。
+      required 不限的原因：标配电源的机型（Z5100-S 手册「标配1个」）本来就是
+      required=0，出厂带一只、方案不必另配，但这条边仍必须存在——否则额定值无从查得
+      （供电闸门只能报 POWER_UNKNOWN），且「出厂到底带不带电源」在数据里没有落脚点。
+    known_hole: |
+      把「漏登」写成 required=0，可以在本断言下混过去：机检分不出「标配」与「漏登」，
+      两者在表里长得一样。闭环需要「标配电源清单」（机型 → 出厂是否含电源，含额定），
+      该清单未建，见 open_items。
+  composability:
+    rule: "每个候选整机（边表中出现的 parent_is_whole 侧）都必须能构造出一套无 block 违反的最小完整配置"
+    why: |
+      「边表能表达完整配置」比「边表不报错」强：一条错误的 qty_min 或一个漏登记的
+      必配组，会让某台机箱在真实数据下永远配不齐，而单看边表本身毫无异常。
 
 # ---------------------------------------------------------------------------
 # 五、已知缺口（诚实清单）
 # ---------------------------------------------------------------------------
 open_items:
   - item: "孤儿子件判定（direction=parent_is_part 反向）"
-    status: 已建（2026-12-03 第 9 轮）
-    code: ORPHAN_COMPONENT
+    status: 已建（2026-12-03 第 9 轮）；同日 V8-7② 按 part_kind 分型
+    code: [ORPHAN_PSU, ORPHAN_BOARD, ORPHAN_ENGINE, ORPHAN_COMPONENT]
     note: |
       已实现，方向对称（part 有、其全部候选 whole 都不在 → 报）。
       但「边的证据等级」决定能否阻断：板卡→机箱的边目前只有报价单简述（E2），
@@ -192,15 +268,19 @@ open_items:
       3.6.3 行内标注该扩展、原文六关系不删；m0 门禁断言 3.6.3 段内同时出现
       engine_for 与 D-231，删标注即 FAIL。D-231 状态 pending_review。
   - item: "边数据的完整性断言"
-    status: 已建但不入库（端到端已进 CI，完整性仍手动）
+    status: 已建（V8-7②：独立门禁项 real_edge_integrity，2026-12-03 第 10 轮）
     note: |
-      两层，别混：
-      ① **判定链**已进 CI（V7-13 第 4 条）：fixtures/composition/ 有四例匿名样例，
-         solution_ok 期望 exit 0，缺电源 / 孤儿子件 / 混型三例期望 exit 1，
-         m0 门禁逐例核对退出码。干净克隆没有业务数据也能跑通
-         「CSV → 契约 → 判定」整条链。
-      ② **真实数据的完整性**（每台有电源槽的机型都有 requires 边）需要业务数据，
-         数据在 .local/ 按 R-18 不入库，CI 断言不到。门禁在 .local/composition-edges.csv
-         存在时会真跑一遍真实边表并核对 exit 0，详情行会写「真实边表已跑 / 不在」，
-         不允许把「跳过了」显示成「查过了」。完整性口径仍是手动步骤，
-         解除判据见 AGENTS L.15.2。
+      三层，别混：
+      ① **判定链**进 CI（V7-13 第 4 条）：fixtures/composition/ 五例匿名样例，
+         solution_ok 期望 exit 0，缺电源 / 孤儿子件 / 混型 / 只有电源四例期望 exit 1，
+         m0 门禁逐例核对退出码。干净克隆没有业务数据也能跑通「CSV → 契约 → 判定」。
+      ② **边表结构**进 CI：validate_edges 按 edge_integrity.rules 八条查（relation / part_kind /
+         evidence_grade 枚举、重复边、qty 区间、同组 qty_min、part_kind 自洽、E1 必有出处），
+         缺陷非空即 EDGE_TABLE_INVALID 退出码 2——不算「方案不自洽」，因为根本不是方案的错。
+      ③ **真实数据完整性**进 CI：独立的 m0 门禁项 real_edge_integrity。
+         数据在 .local/ 按 R-18 不入库，所以口径是「在就跑、不在就 SKIP」，
+         **SKIP 不等于 PASS**（本机 strict 下 SKIP 使退出码为 1，CI 模式才算中性）。
+         跑的内容是电源边覆盖 + 机箱登记覆盖 + 每台整机最小完整配置可构造。
+    残留: |
+      见 chassis_coverage.known_hole：把漏登写成 required=0 可以混过去，闭环需标配电源清单。
+

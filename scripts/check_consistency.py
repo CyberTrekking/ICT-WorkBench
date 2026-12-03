@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """组合依赖图的可执行断言（契约 contracts/composition-graph.yaml）。
 
-判两个码，方向对称：
+判三个码族，方向对称：
   MISSING_REQUIRED_CHILD —— 整机在方案里、必配子件组却没凑够（正方向）
-  ORPHAN_COMPONENT       —— 子件在方案里、它的候选整机一个都不在（反方向）
+  ORPHAN_PSU / ORPHAN_BOARD / ORPHAN_ENGINE / ORPHAN_COMPONENT
+                         —— 子件在方案里、它的候选整机一个都不在（反方向，按 part_kind 分型）
+  PSU_MIXED_MODEL / ENGINE_MIXED_MODEL —— 同组内混不同型号
 
 一个关键区别：**能不能拦由证据等级定，不是由码定**（与 D-229 同一原则）。
   - 边证据全为 E1 → severity=block
@@ -19,8 +21,10 @@
   python3 scripts/check_consistency.py --self-test
   python3 scripts/check_consistency.py --edges <csv> --solution <csv>
   python3 scripts/check_consistency.py --edges <csv> --audit-ledger <ledger.csv>
+  python3 scripts/check_consistency.py --edges <csv> --enumerate-chassis [--chassis-summary <csv>]
 
-退出码：0 = 无 block 级违反 / 自测通过；1 = 有 block 级违反（或 --fail-on-flag 时有 flag）；2 = 契约或数据不可用。
+退出码：0 = 无 block 级违反 / 自测通过；1 = 有 block 级违反（或 --fail-on-flag 时有 flag）；
+        2 = 契约或数据不可用（含边表结构非法 EDGE_TABLE_INVALID）。
 """
 from __future__ import annotations
 
@@ -51,10 +55,25 @@ DEFAULT_DIRECTION = {
     "license_for": "parent_is_part",
 }
 
-EDGE_FIELDS = ("parent_sku", "child_sku", "relation", "req_group",
+EDGE_FIELDS = ("parent_sku", "child_sku", "relation", "part_kind", "req_group",
                "qty_min", "qty_max", "required", "evidence_ref", "evidence_grade")
 
 E1_ONLY = {"E1"}
+
+GRADES = ("E1", "E1s", "E2", "E3")
+
+# 子件种类（V8-7②：孤儿码按它分型）。必须是显式边字段，不从 relation 反推：
+# requires 是通用关系，电源 / 板卡 / 引擎都走它（当前真实 15 条 requires 全是电源，
+# 那是数据现状，不是关系语义）；给其它关系补隐式默认，会在加进第一条异类边时静默错标。
+PART_KINDS = ("psu", "board", "engine", "module", "license", "other")
+PART_KIND_CODES = {
+    "psu": "ORPHAN_PSU",
+    "board": "ORPHAN_BOARD",
+    "engine": "ORPHAN_ENGINE",
+    "module": "ORPHAN_COMPONENT",
+    "license": "ORPHAN_COMPONENT",
+    "other": "ORPHAN_COMPONENT",
+}
 
 
 def load_yaml(path: Path) -> dict:
@@ -83,11 +102,12 @@ def read_edges(path: Path) -> list[dict]:
         for i, r in enumerate(csv.DictReader(f), start=2):
             miss = [k for k in EDGE_FIELDS if k not in r]
             if miss:
-                raise ValueError(f"{path}:{i} 缺列 {miss}")
+                raise ValueError(f"{path}:{i} 缺列 {miss}（part_kind 须显式声明，不做隐式兜底）")
             rows.append({
                 "parent_sku": r["parent_sku"].strip(),
                 "child_sku": r["child_sku"].strip(),
                 "relation": r["relation"].strip(),
+                "part_kind": (r["part_kind"] or "").strip().lower(),
                 "req_group": (r["req_group"] or "").strip(),
                 "qty_min": int(r["qty_min"] or 1),
                 "qty_max": int(r["qty_max"]) if (r["qty_max"] or "").strip() else None,
@@ -112,6 +132,72 @@ def read_solution(path: Path) -> dict[str, int]:
 def severity_of(grades) -> str:
     """全 E1 → block；否则 flag。等级决定能不能拦。"""
     return "block" if set(grades) <= E1_ONLY else "flag"
+
+
+# ---------------------------------------------------------------- 边表结构校验
+
+def validate_edges(edges: list[dict], declared: set[str],
+                   directions: dict[str, str] | None = None) -> list[str]:
+    """边表自身的结构校验（契约 edge_integrity.rules）。
+
+    返回人类可读的缺陷清单；空列表才表示边表可用。
+    为什么单列一层：判定逻辑对、喂进去的边是错的，结论一样不能用——而这层缺陷
+    不会让任何一条方案判定变红（少一条边，方案照样"通过"），只能显式查。
+    """
+    dirs = directions or DEFAULT_DIRECTION
+    bad: list[str] = []
+    seen: dict[tuple, int] = {}
+    group_need: dict[tuple, int] = {}
+
+    for idx, e in enumerate(edges, start=2):
+        where = f"第 {idx} 行 {e['parent_sku']}--{e['relation']}--{e['child_sku']}"
+        if e["relation"] not in declared:
+            bad.append(f"{where}: relation 未在契约声明")
+        if e["part_kind"] not in PART_KINDS:
+            bad.append(f"{where}: part_kind={e['part_kind']!r} 不在枚举 {list(PART_KINDS)}")
+        if e["evidence_grade"] not in GRADES:
+            bad.append(f"{where}: evidence_grade={e['evidence_grade']!r} 非法")
+        if e["evidence_grade"] == "E1" and not e["evidence_ref"].strip():
+            bad.append(f"{where}: E1 但 evidence_ref 为空（无出处的 E1 不成立，R-13）")
+
+        key = (e["parent_sku"], e["child_sku"], e["relation"])
+        if key in seen:
+            bad.append(f"{where}: 与第 {seen[key]} 行重复（同 (parent, child, relation)）")
+        else:
+            seen[key] = idx
+
+        if e["qty_min"] < 0:
+            bad.append(f"{where}: qty_min={e['qty_min']} < 0")
+        if e["qty_max"] is not None and e["qty_max"] < e["qty_min"]:
+            bad.append(f"{where}: qty_max={e['qty_max']} < qty_min={e['qty_min']}")
+
+        if e["req_group"]:
+            gk = (e["parent_sku"], e["relation"], e["req_group"])
+            if gk in group_need and group_need[gk] != e["qty_min"]:
+                bad.append(f"{where}: 同组 qty_min 不一致（已见 {group_need[gk]}，本行 {e['qty_min']}）")
+            group_need.setdefault(gk, e["qty_min"])
+
+    # 同一 part 的 part_kind 必须一致——不一致说明边建错了，不是"种类不明"
+    kinds_by_part: dict[str, dict[str, list[str]]] = {}
+    for e in edges:
+        d = dirs.get(e["relation"])
+        if d is None:
+            continue
+        part = e["child_sku"] if d == "parent_is_whole" else e["parent_sku"]
+        kinds_by_part.setdefault(part, {}).setdefault(e["part_kind"], []).append(e["relation"])
+    for part in sorted(kinds_by_part):
+        ks = kinds_by_part[part]
+        if len(ks) > 1:
+            detail = {k: sorted(set(v)) for k, v in ks.items()}
+            bad.append(f"{part}: 支撑边 part_kind 互相矛盾 {detail}")
+    return bad
+
+
+def _part_kind_code(kinds: set[str]) -> str:
+    """一个 part 的码：种类唯一则按它分型；矛盾时退兜底码（缺陷已由 validate_edges 报）。"""
+    if len(kinds) == 1:
+        return PART_KIND_CODES.get(next(iter(kinds)), "ORPHAN_COMPONENT")
+    return "ORPHAN_COMPONENT"
 
 
 # ---------------------------------------------------------------- 正方向
@@ -212,10 +298,12 @@ def check_orphan_component(edges: list[dict], solution: dict[str, int],
             part, whole = e["child_sku"], e["parent_sku"]
         else:
             part, whole = e["parent_sku"], e["child_sku"]
-        g = parts.setdefault(part, {"candidates": [], "grades": [], "relations": []})
+        g = parts.setdefault(part, {"candidates": [], "grades": [], "relations": [],
+                                    "kinds": set()})
         if whole not in g["candidates"]:
             g["candidates"].append(whole)
         g["grades"].append(e["evidence_grade"])
+        g["kinds"].add(e["part_kind"])
         if e["relation"] not in g["relations"]:
             g["relations"].append(e["relation"])
 
@@ -227,9 +315,10 @@ def check_orphan_component(edges: list[dict], solution: dict[str, int],
         if any(solution.get(w, 0) >= 1 for w in g["candidates"]):
             continue
         violations.append({
-            "code": "ORPHAN_COMPONENT",
+            "code": _part_kind_code(g["kinds"]),
             "severity": severity_of(g["grades"]),
             "part": part,
+            "part_kind": sorted(g["kinds"]),
             "candidate_wholes": g["candidates"],
             "relations": g["relations"],
         })
@@ -296,10 +385,96 @@ def audit_ledger(edges: list[dict], ledger_path: Path,
     return gaps
 
 
+# ---------------------------------------------------------------- 真实边表完整性
+
+def enumerate_chassis(edges: list[dict], directions: dict[str, str] | None = None,
+                      chassis_summary: Path | None = None,
+                      mix_policy: dict[str, str] | None = None,
+                      mix_codes: dict[str, str] | None = None) -> list[dict]:
+    """对真实边表做三条完整性断言（契约 edge_integrity.chassis_coverage / composability）。
+
+    1. 电源边覆盖：每个候选整机都必须有 ≥1 条 part_kind=psu 的 requires 边。
+       **required 不限**——标配电源的机型（如 Z5100-S 手册「标配1个」）本来就是
+       required=0：它出厂带一只，方案不必另配，但这条边仍必须存在，否则
+       ①额定值无从查得（供电闸门只能报 POWER_UNKNOWN）②「出厂到底带不带电源」
+       这件事在数据里没有任何落脚点。B 类缺陷（出厂不含电源的机型）的根因是
+       机箱漏登记电源边——少了边的机箱判定链一样跑得通，只是判得错，只能显式查。
+       已知残留洞（见契约 open_items）：把「漏登」写成 required=0 可以在本断言下混过去。
+       机检分不出「标配」与「漏登」，两者在表里长得一样。
+    2. 机箱登记覆盖：chassis-summary 里登记的机箱必须出现在边表里
+       （全 0 条边的机箱在 1 里查不出来，它根本不在整机集合内）。
+    3. 最小完整配置可构造：每台整机都要能拼出一套无 block 违反的配置。
+       比"边表不报错"强：一条错的 qty_min、一个漏登记的必配组，会让某台机箱
+       在真实数据下永远配不齐，而单看边表毫无异常。
+
+    局限（诚实写法）：只展开一层，不递归构造"子件本身还是整机"的嵌套。
+    当前真实边表没有这种嵌套；出现时本断言会给出不可构造，不会静默放过。
+    """
+    dirs = directions or DEFAULT_DIRECTION
+    mix = mix_policy or {}
+    mcodes = mix_codes or {}
+
+    wholes: dict[str, list[dict]] = {}
+    for e in edges:
+        d = dirs.get(e["relation"])
+        if d is None:
+            continue
+        whole = e["parent_sku"] if d == "parent_is_whole" else e["child_sku"]
+        wholes.setdefault(whole, []).append(e)
+
+    out: list[dict] = []
+
+    for chassis in sorted(wholes):
+        rows = wholes[chassis]
+        has_psu = any(e["part_kind"] == "psu" and e["relation"] == "requires" for e in rows)
+        if not has_psu:
+            out.append({"rule": "chassis_coverage", "chassis": chassis,
+                        "code": "EDGE_TABLE_INVALID",
+                        "detail": "没有任何 part_kind=psu 的 requires 边（额定值无从查得）"})
+
+        groups: dict[tuple, dict] = {}
+        for e in rows:
+            if e["relation"] not in APPLIES_TO or not e["required"]:
+                continue
+            gk = (e["relation"], e["req_group"] or e["child_sku"])
+            g = groups.setdefault(gk, {"need": 0, "members": []})
+            g["need"] = max(g["need"], e["qty_min"])
+            if e["child_sku"] not in g["members"]:
+                g["members"].append(e["child_sku"])
+        sol: dict[str, int] = {chassis: 1}
+        for gk in sorted(groups):
+            g = groups[gk]
+            if not g["members"]:
+                continue
+            sol[g["members"][0]] = sol.get(g["members"][0], 0) + g["need"]
+
+        blocks = [v for v in (check_missing_required_child(edges, sol)
+                              + check_orphan_component(edges, sol, dirs)
+                              + check_mixed_model(edges, sol, mix, mcodes))
+                  if v["severity"] == "block"]
+        if blocks:
+            b = blocks[0]
+            out.append({"rule": "composability", "chassis": chassis,
+                        "code": "EDGE_TABLE_INVALID",
+                        "detail": f"最小完整配置仍 block：{b['code']} {b.get('part') or b.get('parent')}"})
+
+    if chassis_summary and chassis_summary.is_file():
+        with open(chassis_summary, encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                name = (r.get("机箱") or r.get("chassis") or "").strip()
+                if name and name not in wholes:
+                    out.append({"rule": "chassis_coverage", "chassis": name,
+                                "code": "EDGE_TABLE_INVALID",
+                                "detail": "已登记机箱在边表里一条边都没有"})
+    return out
+
+
 # ---------------------------------------------------------------- self-test
 
-def _mk(parent, child, relation="requires", req_group="", qty_min=1, required=True, grade="E1"):
+def _mk(parent, child, relation="requires", req_group="", qty_min=1, required=True, grade="E1",
+        part_kind="psu"):
     return {"parent_sku": parent, "child_sku": child, "relation": relation,
+            "part_kind": part_kind,
             "req_group": req_group, "qty_min": qty_min, "qty_max": None,
             "required": required, "evidence_ref": "selftest", "evidence_grade": grade}
 
@@ -327,23 +502,23 @@ def self_test(contract_path: Path | None = None) -> int:
     cases.append(("T6 any-of 只给一只", "missing", e6, {"CH-A": 1, "PSU-300": 1}, 0, None))
     cases.append(("T7 any-of 全缺", "missing", e6, {"CH-A": 1}, 1, "block"))
 
-    e8 = [_mk("CH-A", "ENG", relation="engine_for", qty_min=2)]
+    e8 = [_mk("CH-A", "ENG", relation="engine_for", qty_min=2, part_kind="engine")]
     cases.append(("T8 数量不足", "missing", e8, {"CH-A": 1, "ENG": 1}, 1, "block"))
 
     e9 = [_mk("CH-A", "PSU-150"), _mk("CH-B", "PSU-180")]
     cases.append(("T9 多父件全报", "missing", e9, {"CH-A": 1, "CH-B": 1}, 2, "block"))
 
-    e10 = [_mk("BOARD-01", "CH-A", relation="fits_chassis")]
+    e10 = [_mk("BOARD-01", "CH-A", relation="fits_chassis", part_kind="board")]
     cases.append(("T10 反向关系不进正方向", "missing", e10, {"CH-A": 1}, 0, None))
     cases.append(("T11 空方案", "missing", e, {}, 0, None))
 
     # ---- ORPHAN_COMPONENT 反方向
-    o1 = [_mk("BOARD-01", "CH-A", relation="fits_chassis", grade="E2")]
+    o1 = [_mk("BOARD-01", "CH-A", relation="fits_chassis", grade="E2", part_kind="board")]
     cases.append(("T13 板卡在、机箱不在（E2→flag）", "orphan", o1, {"BOARD-01": 1}, 1, "flag"))
     cases.append(("T14 板卡与机箱都在", "orphan", o1, {"BOARD-01": 1, "CH-A": 1}, 0, None))
 
-    o2 = [_mk("BOARD-01", "CH-A", relation="fits_chassis", grade="E2"),
-          _mk("BOARD-01", "CH-B", relation="fits_chassis", grade="E2")]
+    o2 = [_mk("BOARD-01", "CH-A", relation="fits_chassis", grade="E2", part_kind="board"),
+          _mk("BOARD-01", "CH-B", relation="fits_chassis", grade="E2", part_kind="board")]
     cases.append(("T15 两个候选整机其一在", "orphan", o2, {"BOARD-01": 1, "CH-B": 1}, 0, None))
     cases.append(("T16 同一 part 多候选只报一条", "orphan", o2, {"BOARD-01": 1}, 1, "flag"))
 
@@ -351,13 +526,12 @@ def self_test(contract_path: Path | None = None) -> int:
     cases.append(("T17 电源单独出现（E1→block）", "orphan", o3, {"PSU-150": 1}, 1, "block"))
     cases.append(("T18 part 不在方案", "orphan", o3, {"CH-A": 1}, 0, None))
 
-    o4 = [_mk("BOARD-01", "CH-A", relation="fits_chassis", grade="E1")]
+    o4 = [_mk("BOARD-01", "CH-A", relation="fits_chassis", grade="E1", part_kind="board")]
     cases.append(("T19 全 E1 边→block", "orphan", o4, {"BOARD-01": 1}, 1, "block"))
 
     # required=false 不得让 orphan 失效（T20）
-    o5 = [_mk("BOARD-01", "CH-A", relation="fits_chassis", required=False, grade="E2")]
+    o5 = [_mk("BOARD-01", "CH-A", relation="fits_chassis", required=False, grade="E2", part_kind="board")]
     cases.append(("T20 required=false 仍判孤儿", "orphan", o5, {"BOARD-01": 1}, 1, "flag"))
-
     failed = 0
     for name, kind, edges, sol, expect_n, expect_sev in cases:
         got = (check_missing_required_child(edges, sol) if kind == "missing"
@@ -377,13 +551,13 @@ def self_test(contract_path: Path | None = None) -> int:
     cases2 = [
         ("T22 组内两只不同型号 → 混型", m1, {"CH-A": 1, "PSU-300": 1, "PSU-460": 1}, 1, "PSU_MIXED_MODEL"),
         ("T23 组内同型号×2（同型冗余）→ 不报", m1, {"CH-A": 1, "PSU-300": 2}, 0, None),
-        ("T24 fits_chassis 混不同板卡 → 不报", [_mk("B1", "CH-A", relation="fits_chassis"),
-                                                 _mk("B2", "CH-A", relation="fits_chassis")],
+        ("T24 fits_chassis 混不同板卡 → 不报", [_mk("B1", "CH-A", relation="fits_chassis", part_kind="board"),
+                                                 _mk("B2", "CH-A", relation="fits_chassis", part_kind="board")],
          {"CH-A": 1, "B1": 1, "B2": 1}, 0, None),
         ("T25 混型但 parent 不在方案 → 不报", m1, {"PSU-300": 1, "PSU-460": 1}, 0, None),
         ("T26 engine_for 混型 → ENGINE_MIXED_MODEL",
-         [_mk("CH-A", "ENG-1", relation="engine_for", req_group="engine"),
-          _mk("CH-A", "ENG-2", relation="engine_for", req_group="engine")],
+         [_mk("CH-A", "ENG-1", relation="engine_for", req_group="engine", part_kind="engine"),
+          _mk("CH-A", "ENG-2", relation="engine_for", req_group="engine", part_kind="engine")],
          {"CH-A": 1, "ENG-1": 1, "ENG-2": 1}, 1, "ENGINE_MIXED_MODEL"),
     ]
     for name, edges, sol, expect_n, expect_code in cases2:
@@ -396,6 +570,103 @@ def self_test(contract_path: Path | None = None) -> int:
             for v in got:
                 print(f"         → {v}")
     cases += [("", True)] * len(cases2)   # 已自行计分，只为对齐总数
+
+    # ---- 孤儿分型（V8-7②）：码必须随 part_kind 变，不得一律兜底
+    kind_cases = [
+        ("T30 psu 孤儿 → ORPHAN_PSU",
+         [_mk("CH-A", "PSU-150", part_kind="psu")], {"PSU-150": 1}, "ORPHAN_PSU"),
+        ("T31 board 孤儿 → ORPHAN_BOARD",
+         [_mk("BOARD-01", "CH-A", relation="fits_chassis", part_kind="board")],
+         {"BOARD-01": 1}, "ORPHAN_BOARD"),
+        ("T32 engine 孤儿 → ORPHAN_ENGINE",
+         [_mk("CH-A", "ENG-1", relation="engine_for", part_kind="engine")],
+         {"ENG-1": 1}, "ORPHAN_ENGINE"),
+        ("T33 module 孤儿 → 兜底 ORPHAN_COMPONENT",
+         [_mk("SFP-1", "SW-A", relation="optical_module_for", part_kind="module")],
+         {"SFP-1": 1}, "ORPHAN_COMPONENT"),
+        ("T34 part_kind 自相矛盾 → 兜底码（缺陷另由结构校验报）",
+         [_mk("CH-A", "X-1", part_kind="psu"), _mk("CH-B", "X-1", part_kind="board")],
+         {"X-1": 1}, "ORPHAN_COMPONENT"),
+    ]
+    for name, edges, sol, code in kind_cases:
+        got = check_orphan_component(edges, sol)
+        ok = len(got) == 1 and got[0]["code"] == code
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}：期望 1 条/{code}，实得 {len(got)} 条/"
+              f"{got[0]['code'] if got else '-'}")
+        if not ok:
+            failed += 1
+    cases += [("", True)] * len(kind_cases)
+
+    # ---- 边表结构校验（V8-7②）：这层缺陷不会让任何方案判定变红，只能显式查
+    DECL = {"requires", "engine_for", "power_for", "fits_chassis",
+            "optical_module_for", "license_for", "optional"}
+    struct_cases = [
+        ("T35 合法边表 → 无缺陷", [_mk("CH-A", "PSU-150")], 0),
+        ("T36 relation 未声明", [dict(_mk("CH-A", "P-1"), relation="requires_x")], 1),
+        ("T37 part_kind 非法", [dict(_mk("CH-A", "P-1"), part_kind="cpu")], 1),
+        ("T38 evidence_grade 非法", [dict(_mk("CH-A", "P-1"), evidence_grade="E9")], 1),
+        ("T39 同 (parent,child,relation) 重复",
+         [_mk("CH-A", "PSU-150"), _mk("CH-A", "PSU-150")], 1),
+        ("T40 qty_max < qty_min",
+         [dict(_mk("CH-A", "P-1", qty_min=2), qty_max=1)], 1),
+        ("T41 同组 qty_min 互相矛盾",
+         [_mk("CH-A", "P-1", req_group="g1", qty_min=1),
+          _mk("CH-A", "P-2", req_group="g1", qty_min=2)], 1),
+        ("T42 同一 part 的 part_kind 矛盾",
+         [_mk("CH-A", "X-1", part_kind="psu"), _mk("CH-B", "X-1", part_kind="board")], 1),
+        ("T43 E1 但 evidence_ref 为空",
+         [dict(_mk("CH-A", "P-1"), evidence_ref="  ")], 1),
+    ]
+    for name, edges, want_n in struct_cases:
+        got = validate_edges(edges, DECL)
+        ok = len(got) == want_n
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}：期望 {want_n} 条缺陷，实得 {len(got)} 条")
+        if not ok:
+            failed += 1
+            for g in got:
+                print(f"         → {g}")
+    cases += [("", True)] * len(struct_cases)
+
+    # ---- 全机箱可构造性（V8-7②：真实边完整性入口）
+    MIX2 = {"requires": "forbid", "engine_for": "forbid", "fits_chassis": "allow"}
+    enum_ok = [_mk("CH-A", "PSU-300", req_group="g1"),
+               _mk("CH-A", "PSU-460", req_group="g1"),
+               _mk("CH-A", "ENG-1", relation="engine_for", part_kind="engine"),
+               _mk("BOARD-1", "CH-A", relation="fits_chassis", required=False, part_kind="board")]
+    enum_cases = [
+        ("T44 两档电源 + 引擎的机箱 → 可构造", enum_ok, 0, None, None),
+        ("T45 缺 part_kind=psu 的 requires 边 → 报",
+         [e for e in enum_ok if e["part_kind"] != "psu"], 1, "chassis_coverage", "CH-A"),
+        # 嵌套边会让 ENG-1 也变成一个「有必配子件的整机」，所以这条既报 CH-A 配不齐、
+        # 又报 ENG-1 自己配不齐——正是「只展开一层」的已知局限在数据里现形。宁可报不可漏。
+        ("T46 嵌套必配未展开 → 报不可构造（宁可报不可漏）",
+         enum_ok + [_mk("ENG-1", "PSU-9")], None, "composability", "CH-A"),
+    ]
+    for name, edges, want_n, want_rule, want_chassis in enum_cases:
+        got = enumerate_chassis(edges, mix_policy=MIX2, mix_codes={})
+        if want_n is None:
+            ok = bool(got) and any(g["rule"] == want_rule and g["chassis"] == want_chassis
+                                   for g in got)
+        else:
+            ok = len(got) == want_n and (not got or got[0]["rule"] == want_rule)
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}：期望 {want_n if want_n is not None else '>=1'} 条/"
+              f"{want_rule}，实得 {len(got)} 条/{got[0]['rule'] if got else '-'}")
+        if not ok:
+            failed += 1
+            for g in got:
+                print(f"         → {g}")
+    cases += [("", True)] * len(enum_cases)
+
+    # chassis-summary 登记了、边表里一条边都没有的机箱必须报（0 条边查不出别的）
+    with tempfile.TemporaryDirectory() as td:
+        csp = Path(td) / "chassis.csv"
+        csp.write_text("机箱,整机最大功耗W\nCH-A,40\nCH-GHOST,55\n", encoding="utf-8")
+        got = enumerate_chassis(enum_ok, mix_policy=MIX2, mix_codes={}, chassis_summary=csp)
+        ok = any(g["chassis"] == "CH-GHOST" and g["rule"] == "chassis_coverage" for g in got)
+        print(f"  {'PASS' if ok else 'FAIL'}  T47 已登记机箱不在边表 → 报，实得 {got}")
+        if not ok:
+            failed += 1
+        cases += [("", True)]
 
     # ---- 台账审计（V7-9）：父子对取自去向表，不得恒空
     with tempfile.TemporaryDirectory() as td:
@@ -469,6 +740,9 @@ def main() -> int:
     ap.add_argument("--solution")
     ap.add_argument("--audit-ledger")
     ap.add_argument("--disposition", help="电源去向表（V7-9：机箱映射从这里取，台账里没有）")
+    ap.add_argument("--enumerate-chassis", action="store_true",
+                    help="真实边表完整性：电源边覆盖 + 机箱登记覆盖 + 最小完整配置可构造")
+    ap.add_argument("--chassis-summary", help="机箱基线表（--enumerate-chassis 用）")
     ap.add_argument("--contract", default=str(REPO / "contracts" / "composition-graph.yaml"))
     ap.add_argument("--fail-on-flag", action="store_true",
                     help="把 flag 级违反也算失败（默认只有 block 级算失败）")
@@ -490,18 +764,33 @@ def main() -> int:
         return 2
 
     declared = {r["name"] for r in contract.get("relations", [])}
-    used = {e["relation"] for e in edges}
-    undeclared = sorted(used - declared)
-    if undeclared:
-        print(f"边里出现契约未声明的关系：{undeclared}", file=sys.stderr)
-        return 2
-
     dirs = direction_map(contract)
-    report: dict = {"edges": len(edges), "violations": [], "edge_gaps": []}
+    # 边表结构校验（契约 edge_integrity）：缺陷清单非空即不可用，退出码 2 而不是 1——
+    # 这是「喂进去的数据本身错了」，不是「方案不自洽」，两者不能混成同一个结论。
+    defect = validate_edges(edges, declared, dirs)
+    if defect:
+        print(f"EDGE_TABLE_INVALID：边表存在 {len(defect)} 处结构缺陷", file=sys.stderr)
+        for d in defect:
+            print(f"  - {d}", file=sys.stderr)
+        return 2
 
     mix_policy = {r["name"]: r.get("mix_policy", "allow")
                   for r in contract.get("relations", []) if r.get("name")}
     mix_codes = (contract.get("mixed_model_assertion") or {}).get("codes") or {}
+
+    if a.enumerate_chassis:
+        gaps = enumerate_chassis(edges, dirs,
+                                 Path(a.chassis_summary) if a.chassis_summary else None,
+                                 mix_policy, mix_codes)
+        wholes = {e["parent_sku"] if dirs.get(e["relation"]) == "parent_is_whole"
+                  else e["child_sku"] for e in edges if dirs.get(e["relation"])}
+        print(f"边 {len(edges)} 条；候选整机 {len(wholes)} 台")
+        for g in gaps:
+            print(f"  {g['code']} [{g['rule']}] {g['chassis']}：{g['detail']}")
+        print(f"  汇总：完整性缺陷 {len(gaps)} 处（0 才可用）")
+        return 0 if not gaps else 2
+
+    report: dict = {"edges": len(edges), "violations": [], "edge_gaps": []}
 
     if a.solution:
         sol = read_solution(Path(a.solution))

@@ -138,14 +138,38 @@ gate_codes:
       enforced_by: [scripts/check_consistency.py]   # 契约断言层已可跑；core 生产实现仍空
       pending_impl: true
       note: "2026-12-03 新增。此前只有 MISSING_ENGINE（引擎专用）与 PSU_NOT_IN_SET（电源不适配），「一只电源都没配」无码可判，导致出厂不含电源的机型可被误判自洽（撞 R-07 / D-022）"
-    - code: ORPHAN_COMPONENT
-      name: 孤儿子件
-      semantics: "子件（板卡 / 电源 / 引擎 / 光模块 / 授权）在方案中，但它的候选整机一个都不在方案中；方向与 MISSING_REQUIRED_CHILD 相反，判定见 contracts/composition-graph.yaml 的 orphan_assertion 段。不看 required 字段"
+    - code: ORPHAN_PSU
+      name: 孤立电源
+      semantics: "part_kind=psu 的子件在方案中，但它的候选整机一个都不在方案中（缺父整机）；方向与 MISSING_REQUIRED_CHILD 相反，判定见 contracts/composition-graph.yaml 的 orphan_assertion 段。不看 required 字段"
       severity: block
       blocking: true
       enforced_by: [scripts/check_consistency.py]   # 契约断言层已可跑；core 生产实现仍空
       pending_impl: true
-      note: "2026-12-03 新增。单条违反的可阻断性由支撑边证据等级决定：全 E1 → block；含 E2/E1s/E3 → flag（与 D-229 同一原则）。当前 63 条边里 59 条 E1、4 条 E2（3 张防火墙扩展卡的适配只有报价单简述）"
+      note: "2026-12-03 V8-7② 分型拆出。为什么电源要单列：电源孤儿几乎总是真缺陷（R-07 交付前必须有电源），与板卡孤儿（常是中间态 / 备份方案残留）的处置不同。可阻断性仍由支撑边证据等级决定（全 E1→block，含 E2/E1s/E3→flag，D-229 原则）"
+    - code: ORPHAN_BOARD
+      name: 孤立板卡
+      semantics: "part_kind=board 的子件在方案中，但它的候选整机一个都不在方案中（无主机箱可插）"
+      severity: block
+      blocking: true
+      enforced_by: [scripts/check_consistency.py]
+      pending_impl: true
+      note: "2026-12-03 V8-7② 分型拆出。板卡→机箱的适配边当前多为 E2（报价单简述，D-010 只算线索），故实际多为 flag，不当 block 用（撞 R-11）"
+    - code: ORPHAN_ENGINE
+      name: 孤立引擎
+      semantics: "part_kind=engine 的子件在方案中，但它的候选机箱一个都不在方案中"
+      severity: block
+      blocking: true
+      enforced_by: [scripts/check_consistency.py]
+      pending_impl: true
+      note: "2026-12-03 V8-7② 分型拆出。引擎孤儿的对称缺陷是同机箱缺引擎（MISSING_ENGINE），两者不可合并：一个是多给了、一个是少给了"
+    - code: ORPHAN_COMPONENT
+      name: 孤儿子件（兜底）
+      semantics: "part_kind ∈ {module, license, other} 的子件在方案中，但它的候选整机一个都不在方案中；方向与 MISSING_REQUIRED_CHILD 相反，判定见 contracts/composition-graph.yaml 的 orphan_assertion 段。不看 required 字段。**电源 / 板卡 / 引擎不报此码**，分别报 ORPHAN_PSU / ORPHAN_BOARD / ORPHAN_ENGINE"
+      severity: block
+      blocking: true
+      enforced_by: [scripts/check_consistency.py]   # 契约断言层已可跑；core 生产实现仍空
+      pending_impl: true
+      note: "2026-12-03 新增；同日 V8-7② 由「唯一孤儿码」收窄为兜底码。单条违反的可阻断性由支撑边证据等级决定：全 E1 → block；含 E2/E1s/E3 → flag（与 D-229 同一原则）"
     - code: NOT_SELF_CONSISTENT
       name: 组合不自洽（汇总）
       semantics: "上述任一子判据失败时的汇总码；子码必须同时输出，不得只抛汇总码"

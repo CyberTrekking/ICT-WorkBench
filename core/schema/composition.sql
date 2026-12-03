@@ -14,6 +14,10 @@ CREATE TABLE IF NOT EXISTS composition_edge (
     relation       TEXT    NOT NULL CHECK (relation IN (
                        'requires', 'engine_for', 'power_for',
                        'fits_chassis', 'optical_module_for', 'license_for', 'optional')),
+    -- 子件种类：孤儿码按它分型（ORPHAN_PSU / ORPHAN_BOARD / ORPHAN_ENGINE / 兜底）。
+    -- 必须显式写入，不从 relation 反推：requires 是通用关系，电源 / 板卡 / 引擎都走它。
+    part_kind      TEXT    NOT NULL CHECK (part_kind IN (
+                       'psu', 'board', 'engine', 'module', 'license', 'other')),
     -- any-of 组：同一 (parent_sku, relation, req_group) 为一组，组内任选
     req_group      TEXT,
     qty_min        INTEGER NOT NULL DEFAULT 1 CHECK (qty_min >= 0),

@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import re
 import subprocess
@@ -90,7 +91,7 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 
 # 当前要求出具 ALLOW 的审查轮次。每完成一轮复审，由主理人显式 +1；
 # 不留「自动取记录里最大轮次」的口子，否则旧 ALLOW 会一直顶新轮次。
-REQUIRED_REVIEW_ROUND = 8
+REQUIRED_REVIEW_ROUND = 9
 
 # 留痕只认这一行机器格式，写在审查记录里，由审查方自己写：
 #   REVIEW-TRACE round=9 verdict=ALLOW reviewer=T12
@@ -360,6 +361,42 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
         if len(oa.get("must_not") or []) < 3:
             bad.append("orphan_assertion 的 must_not 少于 3 条")
 
+        # V8-7② 分型必须机检：一个码盖住电源 / 板卡 / 引擎三类缺件，排障看不出缺哪一类
+        kinds_field = (data.get("edge_fields") or {}).get("part_kind") or {}
+        kvals = kinds_field.get("values") or []
+        if not kvals:
+            bad.append("edge_fields 缺 part_kind 枚举（孤儿无法分型）")
+        cbk = oa.get("code_by_part_kind") or {}
+        if not cbk:
+            bad.append("orphan_assertion 缺 code_by_part_kind（不得一律报同一码）")
+        else:
+            for k in kvals:
+                if k not in cbk:
+                    bad.append(f"code_by_part_kind 漏列 part_kind {k}")
+            for k in sorted(cbk):
+                want = cbk[k]
+                hit2 = [c for c in flat if c.get("code") == want]
+                if not hit2:
+                    bad.append(f"error-codes 缺 {want}（part_kind={k}）")
+                elif hit2[0].get("severity") != "block" or hit2[0].get("blocking") is not True:
+                    bad.append(f"{want} 不是 block/blocking")
+            # 电源 / 板卡 / 引擎必须各有独立码，否则「分型」等于没做
+            for kind in ("psu", "board", "engine"):
+                if cbk.get(kind) is None or cbk.get(kind) == cbk.get("other"):
+                    bad.append(f"part_kind={kind} 与兜底码相同，分型无效")
+
+        # V8-7② 真实边完整性：结构规则与两条覆盖断言必须都在契约里
+        ei = data.get("edge_integrity") or {}
+        rules = {r.get("name") for r in (ei.get("rules") or []) if isinstance(r, dict)}
+        need_rules = {"relation_declared", "part_kind_declared", "evidence_grade_declared",
+                      "no_duplicate_edge", "qty_range_sane", "group_qty_consistent",
+                      "part_kind_consistent", "evidence_ref_present"}
+        miss_r = sorted(need_rules - rules)
+        if miss_r:
+            bad.append(f"edge_integrity 缺规则 {miss_r}")
+        if not ei.get("chassis_coverage") or not ei.get("composability"):
+            bad.append("edge_integrity 缺 chassis_coverage / composability 断言")
+
     # DDL 的关系 CHECK 必须与契约枚举**双向**一致
     ddl = root / "core" / "schema" / "composition.sql"
     if not ddl.is_file():
@@ -410,8 +447,8 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
                 if orphan_cols:
                     bad.append(f"DDL 有契约未声明的列 {orphan_cols}")
 
-    # 断言脚本自测：现 21 项（正反两个方向 + 常量守护 + 脚本/契约方向表一致性）
-    MIN_SELFTEST = 29
+    # 断言脚本自测：现 47 项（正反两方向 + 混型 + 孤儿分型 + 边表结构 + 全机箱可构造 + 常量守护）
+    MIN_SELFTEST = 47
     selftest_detail = "未跑"
     script = root / "scripts" / "check_consistency.py"
     if not script.is_file():
@@ -453,45 +490,61 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
         # solution_psu_only 是唯一对「方向」敏感的样例（V8-11）：方向一翻，
         # 它从 block 1 变 block 0（电源不再被视为缺父整机）。其余四例翻方向后
         # 退出码不变——它们只测「红不红」，不测「为什么红」。
-        fixture_cases = (("solution_ok.csv", 0),
-                         ("solution_missing_psu.csv", 1),
-                         ("solution_orphan.csv", 1),
-                         ("solution_mixed.csv", 1),
-                         ("solution_psu_only.csv", 1))
+        # (样例, 期望退出码, 期望命中的码)。第三项是 V9-4：只对退出码只能证明「红了」，
+        # 证明不了「为什么红」——回归把判定码换掉、退出码不变时门禁照样 PASS。
+        fixture_cases = (("solution_ok.csv", 0, None),
+                         ("solution_missing_psu.csv", 1, "MISSING_REQUIRED_CHILD"),
+                         ("solution_orphan.csv", 1, "ORPHAN_BOARD"),
+                         ("solution_mixed.csv", 1, "PSU_MIXED_MODEL"),
+                         ("solution_psu_only.csv", 1, "ORPHAN_PSU"))
         fx_n = 0
         if not (fx / "edges.csv").is_file():
             bad.append("缺 fixtures/composition/edges.csv（端到端样例）")
         else:
-            for sol, want in fixture_cases:
+            # 样例边表必须有 part_kind 列且取值合法：缺列时脚本会直接报错（不隐式兜底），
+            # 但门禁要提前把「样例本身不合契约」说清楚，而不是只看到 exit 2。
+            with open(fx / "edges.csv", encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+            cols = set(rows[0].keys()) if rows else set()
+            if "part_kind" not in cols:
+                bad.append("fixtures/composition/edges.csv 缺 part_kind 列")
+            else:
+                legal = set(kvals or [])
+                junk = sorted({(r.get("part_kind") or "").strip() for r in rows} - legal)
+                if junk:
+                    bad.append(f"样例边 part_kind 非法 {junk}")
+            for sol, want_rc, want_code in fixture_cases:
                 sp = fx / sol
                 if not sp.is_file():
                     bad.append(f"缺 fixtures/composition/{sol}")
                     continue
-                rf = subprocess.run([sys.executable, str(script), "--edges",
-                                     str(fx / "edges.csv"), "--solution", str(sp)],
+                rj = subprocess.run([sys.executable, str(script), "--edges",
+                                     str(fx / "edges.csv"), "--solution", str(sp), "--json"],
                                     capture_output=True, text=True, check=False)
-                if rf.returncode != want:
-                    bad.append(f"{sol} 期望 exit {want} 实得 {rf.returncode}")
+                if rj.returncode != want_rc:
+                    bad.append(f"{sol} 期望 exit {want_rc} 实得 {rj.returncode}")
+                    continue
+                if want_code is None:
+                    if json.loads(rj.stdout)["violations"]:
+                        bad.append(f"{sol} 期望无违反，实得 "
+                                   f"{[v.get('code') for v in json.loads(rj.stdout)['violations']]}")
+                        continue
+                    fx_n += 1
+                    continue
+                try:
+                    codes_got = [v.get("code") for v in json.loads(rj.stdout)["violations"]]
+                except Exception:  # noqa: BLE001
+                    bad.append(f"{sol} --json 不可解析，无法验证命中码")
+                    continue
+                if want_code not in codes_got:
+                    bad.append(f"{sol} 期望命中 {want_code}，实得 {codes_got}")
                 else:
                     fx_n += 1
 
-    # 真实边表（业务数据，不入库 R-18）：在就跑，跑了才敢说这条断言对真数据成立；
-    # 不在不算失败，但详情行必须写出来，不许让「跳过了」看起来像「查过了」。
-    real_detail = "真实边表不在（只跑了匿名样例）"
-    real = root / ".local" / "composition-edges.csv"
-    ledger = root / ".local" / "psu-rating-ledger.csv"
-    disp = root / ".local" / "psu-disposition.csv"
-    if real.is_file():
-        cmd = [sys.executable, str(root / "scripts" / "check_consistency.py"),
-               "--edges", str(real)]
-        if ledger.is_file() and disp.is_file():
-            cmd += ["--audit-ledger", str(ledger), "--disposition", str(disp)]
-        rr = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        if rr.returncode != 0:
-            tail = (rr.stdout.strip().splitlines() or [rr.stderr.strip()[:80]])[-1]
-            bad.append(f"真实边表自洽校验失败：{tail}")
-        else:
-            real_detail = "真实边表已跑（exit 0）"
+    # 真实边表**不在这里跑**（V8-7②）：数据在不在决定的是 SKIP 还是真跑，
+    # 塞进本项详情行会让「跳过了」看起来像「查过了」，门禁项照样 PASS。
+    # 现在归独立的 real_edge_integrity 项。这里只留一句指路，不占判定。
+    real_detail = "真实边完整性见 real_edge_integrity 项"
 
     # 3.6.3 单读必须查得到 engine_for 的授权出处（V7-12）：只在附录登记时，
     # 从 3.6.3 起读的实现者会照六关系实现，然后被契约和错误码判错。
@@ -511,9 +564,60 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
         return _check("composition_contract", FAIL, "；".join(bad[:4]))
     return _check("composition_contract", PASS,
                   f"关系 {len(rels)} 类（方向与契约/DDL 两处互校）；"
-                  f"MISSING_REQUIRED_CHILD+ORPHAN_COMPONENT=block；DDL 双向一致；"
+                  f"MISSING_REQUIRED_CHILD+ORPHAN(psu/board/engine 分型)=block；DDL 双向一致；"
                   f"edge_fields 对齐；混型已接线；3.6.3 已标 D-231；"
                   f"断言自测 {selftest_detail}；样例 {fx_n}/{len(fixture_cases)}；{real_detail}")
+
+
+def _check_real_edge_integrity(root: Path) -> Dict[str, str]:
+    """真实边表完整性（V8-7②）：数据不在 = SKIP，**不是** PASS。
+
+    为什么必须单独一项：此前真实边校验挤在 composition_contract 的详情行里，
+    数据缺失时只剩一句「真实边表不在（只跑了匿名样例）」而门禁照样 PASS——
+    「跳过了」看起来像「查过了」。拆开后：命中即 FAIL，缺失即 SKIP。
+    本机 strict 下 SKIP 使退出码为 1；CI 模式（--ci）才算中性。
+    """
+    real = root / ".local" / "composition-edges.csv"
+    if not real.is_file():
+        return _check("real_edge_integrity", SKIP,
+                      "业务数据不在（R-18 不入库）：未跑真实边完整性；SKIP ≠ PASS")
+    script = root / "scripts" / "check_consistency.py"
+    ledger = root / ".local" / "psu-rating-ledger.csv"
+    disp = root / ".local" / "psu-disposition.csv"
+    summary = root / ".local" / "chassis-summary.csv"
+
+    bad: List[str] = []
+    detail: List[str] = []
+
+    # ① 电源边覆盖 + 机箱登记覆盖 + 每台整机最小完整配置可构造
+    cmd = [sys.executable, str(script), "--edges", str(real), "--enumerate-chassis"]
+    if summary.is_file():
+        cmd += ["--chassis-summary", str(summary)]
+    rr = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if rr.returncode == 2:
+        head = [ln for ln in rr.stdout.splitlines() if "EDGE_TABLE_INVALID" in ln][:3]
+        bad.append("真实边完整性不合格：" + ("；".join(head) or rr.stdout.strip()[:120]))
+    elif rr.returncode != 0:
+        tail = (rr.stderr.strip() or rr.stdout.strip()).splitlines()
+        bad.append(f"真实边完整性不可判定（exit {rr.returncode}）：{tail[-1][:120] if tail else ''}")
+    else:
+        n = [ln for ln in rr.stdout.splitlines() if ln.startswith("边 ")]
+        detail.append(n[0] if n else "边表已跑")
+
+    # ② 判定链在真实数据上真跑一遍（含台账审计：可阻断电源必须有 requires 边）
+    cmd2 = [sys.executable, str(script), "--edges", str(real)]
+    if ledger.is_file() and disp.is_file():
+        cmd2 += ["--audit-ledger", str(ledger), "--disposition", str(disp)]
+    rr2 = subprocess.run(cmd2, capture_output=True, text=True, check=False)
+    if rr2.returncode != 0:
+        tail = (rr2.stdout.strip().splitlines() or [rr2.stderr.strip()[:80]])[-1]
+        bad.append(f"真实边表判定链不通：{tail}")
+    else:
+        detail.append("判定链 + 台账审计 exit 0")
+
+    if bad:
+        return _check("real_edge_integrity", FAIL, "；".join(bad)[:400])
+    return _check("real_edge_integrity", PASS, "；".join(detail))
 
 
 def _check_error_code_semantics(root: Path) -> Dict[str, str]:
@@ -807,6 +911,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_supersessions(root),
         _check_error_code_semantics(root),
         _check_composition_contract(root),
+        _check_real_edge_integrity(root),
         _check_release_trace(root),
     ]
     return _verdict("m0", checks)
@@ -873,6 +978,20 @@ def _self_test() -> int:
     cases.append(("桩 R=50.00% 仍判 REFERENCE（数值不参与判定）", low_r["status"] == REFERENCE))
     cases.append(("输出不可解析判 FAIL（不是 REFERENCE）", bad_r["status"] == FAIL))
     cases.append(("measure_r 缺失判 SKIP（不是 REFERENCE）", missing_r["status"] == SKIP))
+
+    # V8-7②：真实边完整性必须是「不在就 SKIP、不合格就 FAIL」，不能是「不在也 PASS」
+    with tempfile.TemporaryDirectory() as td:
+        holder = Path(td)
+        re_skip = _check_real_edge_integrity(holder)
+        (holder / ".local").mkdir()
+        (holder / ".local" / "composition-edges.csv").write_text(
+            "parent_sku,child_sku,relation,part_kind,req_group,qty_min,qty_max,"
+            "required,evidence_ref,evidence_grade,note\n"
+            "WB-BOARD-1,WB-CHASSIS-A,fits_chassis,board,,1,,0,selftest,E1,\n",
+            encoding="utf-8")
+        re_fail = _check_real_edge_integrity(holder)
+    cases.append(("真实边表不在 → SKIP（不得记 PASS）", re_skip["status"] == SKIP))
+    cases.append(("真实边表某机箱无电源边 → FAIL", re_fail["status"] == FAIL))
 
     only_ref = _verdict("unit", [_check("a", REFERENCE, "x")])
     cases.append(
