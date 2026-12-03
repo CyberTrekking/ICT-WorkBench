@@ -1,0 +1,1268 @@
+# 设备场景准入（第四类约束）
+# ---------------------------------------------------------------------------
+# 与已有三类并列，不重叠：
+#   role（这是什么）        → 决定能不能单独报（D-202）
+#   requires（必须配什么）  → 决定组合是否完整（D-231）
+#   硬约束（参数够不够）    → 决定能不能满足需求（demand-schema）
+#   本契约（什么条件下才允许被推荐）→ 决定它该不该进候选
+#
+# 为什么不能做成硬约束：
+#   硬约束是「需求提了 X，产品不满足 X 就淘汰」。这类设备的问题不是「不满足 X」，
+#   而是「需求根本没说 X 时，它本就不该出现」——没有可比约束项，硬约束拦不住。
+#   典型：上联只有固定 SC 单模光口的 PoE 交换机。客户只要 4 口 PoE，它是合格的；
+#   但客户现场没有光纤上行、只有网线，装都装不起来。
+#
+# 放置位置：**召回层**（需求不满足准入条件即不进候选），不是打分扣分，也不是偏离注明。
+#   理由：这不是「差一点」，是从拓扑上不可搭建（D-023 自洽的前置）。
+# ---------------------------------------------------------------------------
+contract_id: device-admission
+schema_version: 1
+decision_ref: D-234
+status: pending_recheck
+status_meaning: |
+  **待复核**（2026-12-03 用户当场定义，与 `pending_review` 区分）：
+
+  - 事实层已核实：用户点名要求先核「MODEL-0652/109 上联光口是否真内置光模块」，
+    本轮已找到**官方产品彩页原文**坐实（见 rules 内 evidence.sources），不是仅凭报价单描述。
+  - 实现已落地并通过自测（check_property 37/37）。
+  - **approved ≠ closed**：未过独立第三方第一性原理对抗复核，不得当作已闭合（1.8 / R-30）。
+  - **可作进度依据，不可作放行依据**：不参与任何里程碑放行的判据（含 M0 / M2）。
+  - 复核通过 → 转 `approved`；复核推翻 → 按 1.3 回滚并标取代关系（1.4 保留轨迹）。
+
+user_ruling: 2026-12-03
+user_ruling_scope: |
+  用户当场指出：MODEL-0653 / MODEL-0659 上联光口**内置 SC 单模光模块**且对端有指定
+  型号要求，除「对端需走光纤输出且需衔接 4 / 8 个以内电口」的特定场景外不得推荐；
+  MODEL-0651 两个百兆下联 PoE 口**只能给摄像头供电、不能带 AP**，配单选型时必须标记。
+  以上属用户对自身业务的事实陈述（1.6 最高优先，1.8 不推翻用户事实）；
+  由此推导的准入规则与实现方式属推论层，标 pending_review 待第三方审查。
+
+principles:
+  - id: A1
+    rule: 准入不满足 → 不进候选，不参与打分，不出现在三档任何一档
+    forbid: 不得以「已注明偏离」代替准入缺失
+  - id: A2
+    rule: 准入条件必须来自**官网可读字段**或用户当场确认；报价单描述只能当时的线索，单独不足以阻断
+  - id: A3
+    rule: 官网没有任何字段支持的能力判断（如「不能带 AP」）必须同时写明推论依据与确认人，
+    forbid: 不得写成「官网明写」——那是把推论包装成事实（R-13 同类错误）
+  - id: A4
+    rule: 取不到对端能力值时报 flag 并进人工队列
+    forbid: 不得默认放行，也不得默认淘汰
+
+# ===========================================================================
+# 特征签名（admission signature）—— 本轮只定结构，**未实现匹配逻辑**
+# ===========================================================================
+# 【这是什么】
+#   `rules` 下面每条按**型号名**（`sku:`）命中。换一份报价单、换一个品牌，
+#   型号名对不上，规则就整条失效。
+#   特征签名是同一件事的**型号无关**写法：不问「你是不是 MODEL-0652」，
+#   而问「你是不是一个『单只内置单模光口 + 无电口上联』的 PoE 接入机」。
+#   只要新机型能填出这组数字，规则自动适用，不用再人工登记一遍。
+#
+# 【为什么现在只定结构，不写匹配逻辑】—— 三条理由，缺一条就不该写
+#   1. 样本只有 3 台。3 个点连不成一条线，硬归纳必过拟合，
+#      正是 7.x 记录的「打补丁循环」起点（D-029 已明确不许照搬这条路）。
+#   2. 手上只有一份报价单，没有 held-out 集。写了也没法验：
+#      「换单子还能不能命中」这个判据，必须用**没参与建模**的单子跑才知道。
+#      在拿到第二份单子之前，任何「能泛化」的说法都只是假设。
+#   3. 有两项根本填不出来（见下表 `fillable: false`）。强行实现＝把
+#      「猜不到」包装成「判过了」，那是 R-13 同类错误。
+#
+# 【以后怎么接】（给未来的自己 / 给下一个 agent，别自己发明顺序）
+#   匹配顺序固定为三级，**先窄后宽，不许跳级**：
+#     ① rules[].sku 精确命中        → 用该条，忽略 signature（型号是最硬的证据）
+#     ② signature 全字段齐全才比对   → 命中则套用对应 admission / forbid
+#     ③ 都不中                      → 进常规池（默认放行，但记 `admission_unmatched`）
+#   ② 的实施红线：
+#     - **缺一项就不判**（不是「按已有项部分匹配」，也不是「填默认值」）。
+#       缺项 → 转人工确认队列，标 `SIGNATURE_INCOMPLETE`。
+#     - **宁可漏，不可误**：误拦一次＝整批候选消失，用户会觉得工具坏了；
+#       漏一次＝用户自己看得见。所以阈值取保守端，不追求召回率。
+#     - signature 命中只产生 flag 或 block，**不改分**（同 R-24 的星标口径：
+#       准入是布尔门，不是权重）。
+#
+# 【字段表】`fillable` 指：换一台新机型，这个值能不能**纯靠官网参数表算出来**
+#   ⚠️ 这张表本身是本轮最重要的产出——它说明自动化的天花板在哪。
+# ---------------------------------------------------------------------------
+signature_spec:
+  status: defined_not_implemented   # 只定义结构；load_admission 不读这一段，改它不影响门禁
+  decision_ref: D-234
+  why_defined_now: 用户 2026-12-03 问「换报价单/换型号还能不能命中同类」→ 先留结构，等 held-out 集再实现
+  matching_order: [sku_exact, signature_all_fields, default_pool]
+  on_incomplete: SIGNATURE_INCOMPLETE → 人工队列（不猜、不放行、不淘汰）
+
+  fields:
+    - name: uplink_port_count
+      meaning: 上联口数量（含电口与光口）
+      fillable: true
+      from: 参数表「总电口数 − 下联口数」或「总光口数」直接取
+    - name: uplink_media
+      meaning: 上联介质 copper / single_mode / multi_mode / none
+      fillable: true
+      from: 参数表「千兆SC光口 / 千兆电口」等字段名即可判
+    - name: uplink_copper_count
+      meaning: 其中电口上联的数量
+      fillable: true
+      from: 同上
+    - name: uplink_module_builtin
+      meaning: 光口是否**内置**模块（不可拆换）
+      fillable: false        # ★ 核心盲区
+      from: 参数表**无此字段**；只在产品彩页 PDF 正文散文里（「内置一个 3 公里光纤模块」）
+      fallback: |
+        启发式 SUSPECT_FIXED_OPTICAL_UPLINK —— 条件：SC 类光口字段（千兆SC光口 / 百兆SC光口 /
+        2.5G SC光口）取值 > 0，且 SFP 类光口字段（千兆SFP光口 / 万兆SFP+光口 / 25G / 40G / 100G /
+        2.5G SFP光口）全部为 0 或「不支持」。
+        **不要用「模块插槽」判**（2026-12-03 实测推翻）：该字段是**业务板卡槽位**，不是 SFP 笼数。
+        反例：MODEL-0145 有 52 个光口，仍写「模块插槽：不支持」。64 份 dump 里
+        18 台有光口机型全部写「不支持」，用它判会把所有固定口光交换机误标。
+        命中后仍需人工确认「是否内置模块」——SC 口也可能是裸法兰等插 SC 模块。
+        判据强度：『SC 接口形态』可机检（字段名直接给出）；『内置』仍需彩页。
+    - name: downlink_port_count
+      meaning: 下联（接入）口数量
+      fillable: true
+      from: 参数表「PoE供电接口数」或「百兆/千兆电口数」
+    - name: downlink_rate
+      meaning: 下联口速率 100M / 1G / 2.5G
+      fillable: true
+      from: 参数表字段名（「千兆电口」vs「百兆电口」）
+    - name: power_input
+      meaning: 自身受电方式 fixed_psu / poe_powered
+      fillable: true
+      from: 参数表「受电类型」字段（值含 PoE 即可判）
+    - name: port_mode
+      meaning: 上联光口可用的工作模式 pon_only / pon_or_copper / fixed_bidi
+      fillable: true         # ★ 本轮新增：这是 MODEL-0163 被判成「只能接 OLT」的那个坑
+      from: |
+        参数表三处之一即可判，优先级从上到下：
+          ① 普通端口模式 = 支持        → pon_or_copper（MODEL-0163 6 台）
+          ② 千兆SC光口类型 = 分光/全光切换口 → pon_or_copper（APF 4 台）
+          ③ 光口工作波长 有固定值      → fixed_bidi（YS / FC）
+        三者都没有 → 未知，转人工，不得默认 pon_only。
+      pitfall: |
+        **不要用 `PON/以太光模块自适应` 判**。这个字段针对「可插光模块」的设备
+        （OLT / 业务板卡，它们都是「支持」）；BOSA 固化设备没有模块位，该字段是「不支持」，
+        但这个「不支持」只说「没有模块可自适应」，不表示「端口不能跑以太模式」。
+        本轮就是拿它推出「MODEL-0163 只能接 OLT」，被用户当场纠正。
+    - name: vendor_positioning
+      meaning: 厂商定位标签 surveillance / surveillance_addon / enterprise …
+      fillable: false        # ★ 第二个盲区
+      from: 彩页散文（「安防监控专用补点宝」「定位监控市场」），无结构化字段
+      fallback: 人工标注；或从产品名/系列名规则粗判（不可作阻断依据）
+
+  # 人工字段白名单：只有这两项允许标 human，其余一律 machine。
+  # 反过来更重要——**这两项不允许标 machine**：谁把 uplink_module_builtin 标成 machine，
+  # 等于声称参数表有这个字段，那是在制造假证据（R-13 同类）。
+  human_fields: [uplink_module_builtin, vendor_positioning]
+
+  # 结论（别以后又忘了这条）：9 项里 7 项能算、2 项不能。
+  # 也就是说这条路**天花板是半自动**，永远需要有人扫一眼彩页确认那两个值。
+  # 谁要说「能做到全自动」，先回答：`uplink_module_builtin` 从哪个字段取？
+  # port_mode 是第 9 项，纯机算——它的存在正说明「能算的项要尽早补进来」，
+  # 漏掉它就会把「可分光可普通」的混合机型误判成「只能接 OLT」。
+  fillable_summary: {total: 9, auto: 7, manual: 2}
+
+rules:
+  - sku: MODEL-0628
+    name: 百兆 PoE 口只承接摄像头，不承接无线接入
+    capability:
+      copper_ports: 3
+      poe_ports: 2
+      copper_speed: 100M          # 全机仅百兆，官网无「千兆电口」字段
+      poe_budget_w: 30
+      poe_per_port_w: 30
+      uplink: {count: 1, rate_g: 0.1}
+      powered_by: poe             # 自身靠 PoE 受电 → 必须挂在上级 PoE 口下，是级联扩展件
+      form: 塑壳桌面/壁挂，0.05kg
+    admission:
+      load_type: [camera]
+      requires_upstream_poe: true
+    forbid:
+      load_type: [ap, wireless]
+    reason: |
+      官方定位就是「安防监控专用补点宝」：1 个 PoE 受电输入口 + 2 个 PoE 输出口（一分二），
+      用来在既有监控线路上补 1 个摄像头、同时给新旧两台摄像头供电，不新增交换机也不新增电源。
+      带机口径只按摄像头给（百米满载 2 个 400W 像素摄像头，单台 <12W）；端口全百兆。
+      AP 不在其定位与能力内：百兆上联无法支撑 AP 带宽（1080P 摄像头约 4Mbps，百兆够；
+      AP 按千兆规划，接百兆即瓶颈），且 AP 的供电与带机口径与本机完全不同。
+      自身靠 PoE 受电还意味着它必须挂在某台 PoE 交换机的 PoE 口下，不能独立挂上行。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0628&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+            - "百兆电口 = 3（同日参数表无「千兆电口」字段，全机百兆）"
+            - "PoE供电接口数 = 2；整机最大PoE输出功率 = 30W；单口最大PoE输出功率 = 30W"
+            - "受电类型 = PoE/HPoE以太网供电（802.3af/at）"
+            - "总电口数 = 3 → 1 个上联 + 2 个 PoE 口"
+        - kind: product_brochure_pdf
+          url: https://BRAND.com/UploadFile/Article/202310086062328-MODEL-0628%E4%BA%A7%E5%93%81%E5%BD%A9%E9%A1%B5.pdf
+          fields:
+            - "MODEL-0628 定位监控市场，为 PoE 受电输入设备，应用场景为监控补点"
+            - "补充 1 个摄像头时…扩展 PoE 输出口数量（一分二）为新旧摄像头供电，无需新增交换机或者电源"
+            - "百米支持满载 2 个 400W 像素摄像头（摄像功率小于 12W）"
+            - "双下联口设计，满足小微监控场景中，摄像头补点应用"
+            - "技术参数：安防监控专用补点宝，1 百兆 PoE 输入电口 + 2 百兆 PoE 输出电口"
+        - kind: product_page
+          url: https://BRAND.com/product/1740552246474366978.html
+          fields: ["2 口百兆 1 口百兆上联非网管 PoE 交换机", "可用于满足小微监控场景中，摄像头补点应用"]
+      source_url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0628&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+      caveat: |
+        **官方一手材料（彩页 + 产品页）明写的是「定位」与「带机口径」**：安防监控专用补点宝、
+        监控补点场景、百米满载 2 个 400W 摄像头、一篇二分。这些足以支撑「它不是通用 AP 接入交换机」。
+        但**仍然没有任何一处写「不能带 AP」**——这条禁令是用户 2026-12-03 的业务判断，
+        依据 A3 必须与该定位事实分开表述，不得写成「官网明写不支持 AP」。
+        另：第三方站点（ZOL）该型号写「推荐摄像头带机数 200W:20 / 400W:10」，
+        与 30W 整机预算和官方「满载 2 个」直接矛盾，**判为第三方错抄，不采信**。
+    confirmed_by: user
+    confirmed_at: 2026-12-03
+    # 特征签名（型号无关的写法）——本轮只登记，匹配逻辑未实现，见文件头 signature_spec
+    # 换新型号时，只要这 8 项填得出来，本条规则就能自动套用，不必再人工加一条 rule
+    signature:
+      uplink_port_count: 1
+      uplink_media: copper          # 上联是百兆电口，不是光
+      uplink_copper_count: 1
+      uplink_module_builtin: null   # N/A：本机无光口（null 表示不适用，不是「不知道」）
+      downlink_port_count: 2
+      downlink_rate: 100M
+      power_input: poe_powered      # 自身靠 PoE 受电 → 必须挂在上级 PoE 口下
+      vendor_positioning: surveillance_addon   # ← 人工标注（参数表无此字段）
+      _provenance:                   # 每个值是谁填的：machine = 参数表算得出；human = 人读彩页填的
+        uplink_port_count: machine
+        uplink_media: machine
+        uplink_copper_count: machine
+        uplink_module_builtin: human # N/A 值，仍记 human（本机无光口，由人确认）
+        downlink_port_count: machine
+        downlink_rate: machine
+        power_input: machine
+        vendor_positioning: human    # 彩页「安防监控专用补点宝 / 定位监控市场」
+
+  - sku: MODEL-0629
+    name: 上联仅 1 个固定 SC 单模光口，无电口上联
+    capability:
+      copper_ports: 4
+      poe_ports: 4
+      copper_speed: 1G
+      poe_budget_w: 60
+      poe_per_port_w: 30
+      uplink:
+        count: 1
+        rate_g: 1
+        connector: SC
+        media: single_mode
+        module: builtin            # 光模块内置，不可换
+        tx_nm: 1310
+        rx_nm: 1550
+      copper_uplink: 0
+    admission:
+      uplink_media: [fiber]
+      max_copper: 4
+    reason: |
+      上联只有这一只内置 SC 单模光口，没有电口上行。现场不铺光纤就接不上核心，
+      不能当常规 PoE 接入交换机用；且内置模块不可拆换，对端型号受波长约束（见 optical_peer）。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0629&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+            - "千兆SC光口 = 1；总光口数 = 1"
+            - "总电口数 = 4；PoE供电接口数 = 4；整机最大PoE输出功率 = 60W"
+            - "光口工作波长 = TX1310nm / RX1550nm"
+            - "推荐摄像头带机数 = 200W H265:30 / 400W H265:15（官网原文）"
+        - kind: product_brochure_pdf
+          url: https://BRAND.com/UploadFile/Article/202407103032517-%E3%80%90%E4%BA%A7%E5%93%81%E5%BD%A9%E9%A1%B5%E3%80%91MODEL_0653%E4%BA%A7%E5%93%81%E5%BD%A9%E9%A1%B5(V1.0).pdf
+          fields: ["光口内置一个3公里光纤模块，无需工程商额外购买，安装光模块", "内置千兆SC口光模块", "订购信息：4 PoE千兆接入口+1千兆上联光口，PoE总功率60W，内置3公里SC单纤光模块", "安防监控专用5口千兆光上联PoE交换机", "支持满载4个摄像头"]
+        - kind: product_page
+          url: https://BRAND.com/product/1810919944333074434.html
+          fields: ["内置3公里千兆SC光口模块，方案成本更低", "推荐摄像头带机数 200W H265:30 / 400W H265:15"]
+      source_url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0629&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+      caveat: |
+        参数表 API **没有**「内置模块」「3km」「BIDI」字段，但「内置」不是推论——
+        官方**产品彩页**与**官网产品页文案**明写：
+          · 彩页：「光口内置一个 3 公里光纤模块，无需工程商额外购买、安装光模块」
+          · 彩页产品亮点：「内置千兆 SC 口光模块，优化采购及安装成本」
+          · 彩页订购信息：「4 PoE 千兆接入口 + 1 千兆上联光口，PoE 总功率 60W，内置 3 公里 SC 单纤光模块」
+          · 官网产品页：「内置 3 公里千兆 SC 光口模块，方案成本更低」
+        即：`module: builtin` 有官方一手材料出处（E1 文案级），与参数表 E1 字段同级可信；
+        区别只在于**载体不同**（参数表 API vs 彩页 PDF / 产品页正文），不是证据强弱不同。
+        仍属线索级的只有「指定对端型号」这一条——彩页未写对端型号，仅报价单描述提及。
+        另：官网参数表有「推荐摄像头带机数 = 200W H265:30 / 400W H265:15」，
+        彩页写「支持满载 4 台摄像头」「安防监控专用」——这是**定位事实**，
+        仍不构成「不能带 AP」的原文（无该字样），按 A3 不得反向表述。
+    confirmed_by: user
+    confirmed_at: 2026-12-03
+    # 特征签名（同上）。这三项（media=single_mode / 内置 / 无电口上联）合起来
+    # 就是「光纤单向上行」的可计算定义——这正是「同类型」该有的样子
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0        # ★ 关键：没有电口上联，现场不铺光纤就接不上
+      uplink_module_builtin: true   # ← 人工/彩页确认（参数表无此字段）
+      downlink_port_count: 4
+      downlink_rate: 1G
+      power_input: fixed_psu
+      vendor_positioning: surveillance_uplink_poe   # ← 人工标注
+      _provenance:
+        uplink_port_count: machine
+        uplink_media: machine
+        uplink_copper_count: machine
+        uplink_module_builtin: human # ★ 参数表无此字段，人读彩页 PDF
+        downlink_port_count: machine
+        downlink_rate: machine
+        power_input: machine
+        vendor_positioning: human    # ★ 彩页「安防监控专用 5 口千兆光上联 PoE 交换机」
+
+  - sku: MODEL-0633
+    name: 上联仅 1 个固定 SC 单模光口，无电口上联（8 口版）
+    capability:
+      copper_ports: 8
+      poe_ports: 8
+      copper_speed: 1G
+      poe_budget_w: 80
+      poe_per_port_w: 30
+      uplink:
+        count: 1
+        rate_g: 1
+        connector: SC
+        media: single_mode
+        module: builtin
+        tx_nm: 1310
+        rx_nm: 1550
+      copper_uplink: 0
+    admission:
+      uplink_media: [fiber]
+      max_copper: 8
+    reason: 同 MODEL-0653，电口 8 个、PoE 预算 80W。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0633&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+            - "千兆SC光口 = 1；总光口数 = 1"
+            - "总电口数 = 8；PoE供电接口数 = 8；整机最大PoE输出功率 = 80W"
+            - "光口工作波长 = TX1310nm / RX1550nm"
+            - "推荐摄像头带机数 = 200W H265:30 / 400W H265:15（官网原文）"
+        - kind: product_listing_page
+          url: https://BRAND.com/productList/switches/3.html
+          fields: ["MODEL-0633 安防监控专用9口千兆光上联PoE交换机", "内置3公里千兆SC光口模块，方案成本更低", "最大PoE功率80W，支持满载8个摄像头"]
+      source_url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0633&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+      source_fields:
+        - "千兆SC光口 = 1；总光口数 = 1"
+        - "总电口数 = 8；PoE供电接口数 = 8；整机最大PoE输出功率 = 80W"
+        - "光口工作波长 = TX1310nm / RX1550nm"
+      caveat: |
+        MODEL-0659 的「内置」出处本轮只核到**官网产品列表页文案**（与同系列彩页同构表述），
+        未单独下载 MODEL-0658 专属彩页 PDF 逐字核。按 A2 仍属官方一手材料，但载体覆盖面弱于 MODEL-0652
+        （MODEL-0652 有专属彩页 PDF + 订购信息三重印证）。如实标注差异，不假设两台材料等价。
+    confirmed_by: user
+    confirmed_at: 2026-12-03
+    # 特征签名（同上，与 MODEL-0652 只差 downlink_port_count：4 → 8）
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0
+      uplink_module_builtin: true
+      downlink_port_count: 8
+      downlink_rate: 1G
+      power_input: fixed_psu
+      vendor_positioning: surveillance_uplink_poe
+      _provenance:
+        uplink_port_count: machine
+        uplink_media: machine
+        uplink_copper_count: machine
+        uplink_module_builtin: human # ★ 同 MODEL-0652，且本轮只核到列表页文案
+        downlink_port_count: machine
+        downlink_rate: machine
+        power_input: machine
+        vendor_positioning: human
+
+# 单纤 BIDI 对端配对：物理事实，可机检
+# ---------------------------------------------------------------------------
+# 单纤双向靠波长分工：本端在 1310 发、就在 1550 收；对端必须反过来（1550 发、1310 收）。
+# 两端同向同时发 1310，谁都收不到——这是能直接算出来的，不靠经验。
+  # ---------------------------------------------------------------------------
+  # 以下 13 条由「判据全量扫描 + 参数表核对」推导，**不是用户点名确认的**
+  # （confirmed_by: machine_derived_pending_user）。三组结构互不相同，不能合并：
+  #   · MODEL-0163 ×6：PON ONU 交换机，上联 SC 分光口，接 OLT/分光器
+  #   · APF ×4     ：光 AP（ONU），上联 SC 分光口，分光/全光可切
+  #   · FC ×3      ：光纤收发器，SC 单纤口，BIDI 成对使用
+  # 共同点只有一个：**上联只有光口，没有电口上行**。约束细节各自不同。
+  # 另：`uplink_peer_type` 是本轮新增字段，当前 declared_not_enforced（只记录不判定）。
+  # ---------------------------------------------------------------------------
+  - sku: MODEL-0421
+    name: 混合型光接入交换机（ONU），上联 SC 固定口，可分光可普通口（4 电口）
+    capability:
+      copper_ports: 4
+      poe_ports: 0
+      copper_speed: 1G
+      poe_budget_w: 0
+      poe_per_port_w: 0
+      uplink:
+        count: 1
+        rate_g: 1
+        connector: SC
+        media: single_mode
+        module: builtin_bosa
+        tx_nm: null
+        rx_nm: null
+      copper_uplink: 0
+      power_feed: 适配器供电
+      max_power_w: "≤12W"
+    admission:
+      uplink_media: [fiber]
+      max_copper: 4
+      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+    reason: |
+      上联只有 1 个 SC 固化口（内置 BOSA），下联 4 个千兆电口全是终端口，没有 RJ45 上行。
+      **但这台不是「只能接 OLT」的专用件**：官网字段 `普通端口模式 = 支持`（全库仅 MODEL-0163 这 6 台有此字段，
+      且全部为「支持」）说明这个 SC 口可以按普通以太端口模式工作；彩页《典型应用》也写
+      「全光(独享)、分光(共享)、网线一体化，兼顾性能与性价比，不做选择题」。
+        · 分光模式（P2MP）：上联接 OLT / 无源分光器
+        · 普通端口模式（P2P）：当普通光口用，对端需波长匹配的光口
+      唯一硬约束：**上联必须走光纤**——它没有电口上行，不能像普通接入交换机那样用网线上联。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0421&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+        - 上联分光口数量 = 1；上联分光接口类型 = SC
+        - 千兆SC光口 = 1；总光口数 = 1；总电口数 = 4
+        - 受电方式 = 适配器供电；最大功耗 = ≤12W
+        - 最大支持PoE端口数 = 0（无 PoE 输出）
+        - 推荐摄像头带机数 = 200W H265:50 / 400W H265:25 / 800W H265:12
+      caveat: |
+        「内置 BOSA」现在有原文了：彩页《产品规格》硬件规格明写
+        「BOSA发送功率 0 ~ 3dB / BOSA接收灵敏度 -8 ~ -28dB」，module 由推断升为彩页级事实。
+        **`PON/以太光模块自适应 = 不支持` 不能读成「不能走以太」**：这个字段问的是「插进去的光模块能不能
+        自动识别 PON 还是以太」——OLT（MODEL-0174/5300M/6000M/7000M）和业务板卡（MF 系列）有模块位，它们都是「支持」；
+        MODEL-0163 是 BOSA 固化、根本没有模块位，问它「自适应」是问错了对象。
+        它能不能走以太，看的是 `普通端口模式 = 支持`。
+        「不能带 AP」仍无原文，不写 forbid.load_type。
+    confirmed_by: machine_derived_pending_user   # 判据自选，非用户点名；不得当作已确认
+    confirmed_at: 2026-12-03
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0
+      uplink_module_builtin: inferred_pon_bosa
+      vendor_positioning: pon_onu
+
+  - sku: MODEL-0422
+    name: 混合型光接入交换机（ONU），上联 SC 固定口，可分光可普通口（4 电口，PoE 50W）
+    capability:
+      copper_ports: 4
+      poe_ports: 4
+      copper_speed: 1G
+      poe_budget_w: 50
+      poe_per_port_w: 30
+      uplink:
+        count: 1
+        rate_g: 1
+        connector: SC
+        media: single_mode
+        module: builtin_bosa
+        tx_nm: null
+        rx_nm: null
+      copper_uplink: 0
+      power_feed: 适配器供电
+      max_power_w: "≤60W"
+    admission:
+      uplink_media: [fiber]
+      max_copper: 4
+      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+    reason: |
+      上联只有 1 个 SC 分光口（官网字段：上联分光口数量=1 / 上联分光接口类型=SC），
+      下联 4 个千兆电口全是终端口，没有电口上行。这台的对端是 OLT 或分光器，
+      不是普通交换机的 SFP 光口——把它接在普通交换机的光口上不通。
+      定位是 PON 接入侧的 ONU（报价单原文：「千兆轻网管型光接入交换机（ONU），支持无源分光网络」），
+      不能当常规 PoE 接入交换机推荐。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0422&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+        - 上联分光口数量 = 1；上联分光接口类型 = SC
+        - 千兆SC光口 = 1；总光口数 = 1；总电口数 = 4
+        - 受电方式 = 适配器供电；最大功耗 = ≤60W
+        - 是否支持PoE = 支持；整机最大PoE供电功率 = 50W；最大支持PoE端口数 = 4；单端口最大 = 30W
+        - 推荐摄像头带机数 = 200W H265:50 / 400W H265:25 / 800W H265:12
+        - 电源监控 = 54V/1.11A,60W
+      caveat: |
+        「内置 BOSA」现在有原文了：彩页《产品规格》硬件规格明写
+        「BOSA发送功率 0 ~ 3dB / BOSA接收灵敏度 -8 ~ -28dB」，module 由推断升为彩页级事实。
+        **`PON/以太光模块自适应 = 不支持` 不能读成「不能走以太」**：这个字段问的是「插进去的光模块能不能
+        自动识别 PON 还是以太」——OLT（MODEL-0174/5300M/6000M/7000M）和业务板卡（MF 系列）有模块位，它们都是「支持」；
+        MODEL-0163 是 BOSA 固化、根本没有模块位，问它「自适应」是问错了对象。
+        它能不能走以太，看的是 `普通端口模式 = 支持`。
+        「不能带 AP」仍无原文，不写 forbid.load_type。
+    confirmed_by: machine_derived_pending_user   # 判据自选，非用户点名；不得当作已确认
+    confirmed_at: 2026-12-03
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0
+      uplink_module_builtin: inferred_pon_bosa
+      vendor_positioning: pon_onu
+
+  - sku: MODEL-0423
+    name: 混合型光接入交换机（ONU），上联 SC 固定口，可分光可普通口（8 电口）
+    capability:
+      copper_ports: 8
+      poe_ports: 0
+      copper_speed: 1G
+      poe_budget_w: 0
+      poe_per_port_w: 0
+      uplink:
+        count: 1
+        rate_g: 1
+        connector: SC
+        media: single_mode
+        module: builtin_bosa
+        tx_nm: null
+        rx_nm: null
+      copper_uplink: 0
+      power_feed: 适配器供电
+      max_power_w: "≤12W"
+    admission:
+      uplink_media: [fiber]
+      max_copper: 8
+      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+    reason: |
+      上联只有 1 个 SC 固化口（内置 BOSA），下联 8 个千兆电口全是终端口，没有 RJ45 上行。
+      **但这台不是「只能接 OLT」的专用件**：官网字段 `普通端口模式 = 支持`（全库仅 MODEL-0163 这 6 台有此字段，
+      且全部为「支持」）说明这个 SC 口可以按普通以太端口模式工作；彩页《典型应用》也写
+      「全光(独享)、分光(共享)、网线一体化，兼顾性能与性价比，不做选择题」。
+        · 分光模式（P2MP）：上联接 OLT / 无源分光器
+        · 普通端口模式（P2P）：当普通光口用，对端需波长匹配的光口
+      唯一硬约束：**上联必须走光纤**——它没有电口上行，不能像普通接入交换机那样用网线上联。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0423&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+        - 上联分光口数量 = 1；上联分光接口类型 = SC
+        - 千兆SC光口 = 1；总光口数 = 1；总电口数 = 8
+        - 受电方式 = 适配器供电；最大功耗 = ≤12W
+        - 最大支持PoE端口数 = 0（无 PoE 输出）
+        - 推荐摄像头带机数 = 200W H265:50 / 400W H265:25 / 800W H265:12
+      caveat: |
+        「内置 BOSA」现在有原文了：彩页《产品规格》硬件规格明写
+        「BOSA发送功率 0 ~ 3dB / BOSA接收灵敏度 -8 ~ -28dB」，module 由推断升为彩页级事实。
+        **`PON/以太光模块自适应 = 不支持` 不能读成「不能走以太」**：这个字段问的是「插进去的光模块能不能
+        自动识别 PON 还是以太」——OLT（MODEL-0174/5300M/6000M/7000M）和业务板卡（MF 系列）有模块位，它们都是「支持」；
+        MODEL-0163 是 BOSA 固化、根本没有模块位，问它「自适应」是问错了对象。
+        它能不能走以太，看的是 `普通端口模式 = 支持`。
+        「不能带 AP」仍无原文，不写 forbid.load_type。
+    confirmed_by: machine_derived_pending_user   # 判据自选，非用户点名；不得当作已确认
+    confirmed_at: 2026-12-03
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0
+      uplink_module_builtin: inferred_pon_bosa
+      vendor_positioning: pon_onu
+
+  - sku: MODEL-0424
+    name: 混合型光接入交换机（ONU），上联 SC 固定口，可分光可普通口（8 电口，PoE 125W）
+    capability:
+      copper_ports: 8
+      poe_ports: 8
+      copper_speed: 1G
+      poe_budget_w: 125
+      poe_per_port_w: 30
+      uplink:
+        count: 1
+        rate_g: 1
+        connector: SC
+        media: single_mode
+        module: builtin_bosa
+        tx_nm: null
+        rx_nm: null
+      copper_uplink: 0
+      power_feed: 适配器供电
+      max_power_w: "≤130W"
+    admission:
+      uplink_media: [fiber]
+      max_copper: 8
+      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+    reason: |
+      上联只有 1 个 SC 分光口（官网字段：上联分光口数量=1 / 上联分光接口类型=SC），
+      下联 8 个千兆电口全是终端口，没有电口上行。这台的对端是 OLT 或分光器，
+      不是普通交换机的 SFP 光口——把它接在普通交换机的光口上不通。
+      定位是 PON 接入侧的 ONU（报价单原文：「千兆轻网管型光接入交换机（ONU），支持无源分光网络」），
+      不能当常规 PoE 接入交换机推荐。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0424&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+        - 上联分光口数量 = 1；上联分光接口类型 = SC
+        - 千兆SC光口 = 1；总光口数 = 1；总电口数 = 8
+        - 受电方式 = 适配器供电；最大功耗 = ≤130W
+        - 是否支持PoE = 支持；整机最大PoE供电功率 = 125W；最大支持PoE端口数 = 8；单端口最大 = 30W
+        - 推荐摄像头带机数 = 200W H265:50 / 400W H265:25 / 800W H265:12
+        - 电源监控 = 54V/2.4A,130W
+      caveat: |
+        「内置 BOSA」现在有原文了：彩页《产品规格》硬件规格明写
+        「BOSA发送功率 0 ~ 3dB / BOSA接收灵敏度 -8 ~ -28dB」，module 由推断升为彩页级事实。
+        **`PON/以太光模块自适应 = 不支持` 不能读成「不能走以太」**：这个字段问的是「插进去的光模块能不能
+        自动识别 PON 还是以太」——OLT（MODEL-0174/5300M/6000M/7000M）和业务板卡（MF 系列）有模块位，它们都是「支持」；
+        MODEL-0163 是 BOSA 固化、根本没有模块位，问它「自适应」是问错了对象。
+        它能不能走以太，看的是 `普通端口模式 = 支持`。
+        「不能带 AP」仍无原文，不写 forbid.load_type。
+    confirmed_by: machine_derived_pending_user   # 判据自选，非用户点名；不得当作已确认
+    confirmed_at: 2026-12-03
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0
+      uplink_module_builtin: inferred_pon_bosa
+      vendor_positioning: pon_onu
+
+  - sku: MODEL-0419
+    name: 混合型光接入交换机（ONU），上联 SC 固定口，可分光可普通口（16 电口）
+    capability:
+      copper_ports: 16
+      poe_ports: 0
+      copper_speed: 1G
+      poe_budget_w: 0
+      poe_per_port_w: 0
+      uplink:
+        count: 1
+        rate_g: 1
+        connector: SC
+        media: single_mode
+        module: builtin_bosa
+        tx_nm: null
+        rx_nm: null
+      copper_uplink: 0
+      power_feed: 适配器供电
+      max_power_w: "≤18W"
+    admission:
+      uplink_media: [fiber]
+      max_copper: 16
+      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+    reason: |
+      上联只有 1 个 SC 固化口（内置 BOSA），下联 16 个千兆电口全是终端口，没有 RJ45 上行。
+      **但这台不是「只能接 OLT」的专用件**：官网字段 `普通端口模式 = 支持`（全库仅 MODEL-0163 这 6 台有此字段，
+      且全部为「支持」）说明这个 SC 口可以按普通以太端口模式工作；彩页《典型应用》也写
+      「全光(独享)、分光(共享)、网线一体化，兼顾性能与性价比，不做选择题」。
+        · 分光模式（P2MP）：上联接 OLT / 无源分光器
+        · 普通端口模式（P2P）：当普通光口用，对端需波长匹配的光口
+      唯一硬约束：**上联必须走光纤**——它没有电口上行，不能像普通接入交换机那样用网线上联。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0419&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+        - 上联分光口数量 = 1；上联分光接口类型 = SC
+        - 千兆SC光口 = 1；总光口数 = 1；总电口数 = 16
+        - 受电方式 = 适配器供电；最大功耗 = ≤18W
+        - 最大支持PoE端口数 = 0（无 PoE 输出）
+        - 推荐摄像头带机数 = 200W H265:50 / 400W H265:25 / 800W H265:16
+      caveat: |
+        「内置 BOSA」现在有原文了：彩页《产品规格》硬件规格明写
+        「BOSA发送功率 0 ~ 3dB / BOSA接收灵敏度 -8 ~ -28dB」，module 由推断升为彩页级事实。
+        **`PON/以太光模块自适应 = 不支持` 不能读成「不能走以太」**：这个字段问的是「插进去的光模块能不能
+        自动识别 PON 还是以太」——OLT（MODEL-0174/5300M/6000M/7000M）和业务板卡（MF 系列）有模块位，它们都是「支持」；
+        MODEL-0163 是 BOSA 固化、根本没有模块位，问它「自适应」是问错了对象。
+        它能不能走以太，看的是 `普通端口模式 = 支持`。
+        「不能带 AP」仍无原文，不写 forbid.load_type。
+    confirmed_by: machine_derived_pending_user   # 判据自选，非用户点名；不得当作已确认
+    confirmed_at: 2026-12-03
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0
+      uplink_module_builtin: inferred_pon_bosa
+      vendor_positioning: pon_onu
+
+  - sku: MODEL-0420
+    name: 混合型光接入交换机（ONU），上联 SC 固定口，可分光可普通口（16 电口，PoE 240W）
+    capability:
+      copper_ports: 16
+      poe_ports: 16
+      copper_speed: 1G
+      poe_budget_w: 240
+      poe_per_port_w: 30
+      uplink:
+        count: 1
+        rate_g: 1
+        connector: SC
+        media: single_mode
+        module: builtin_bosa
+        tx_nm: null
+        rx_nm: null
+      copper_uplink: 0
+      power_feed: 固化电源
+      max_power_w: "≤290W"
+    admission:
+      uplink_media: [fiber]
+      max_copper: 16
+      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+    reason: |
+      上联只有 1 个 SC 分光口（官网字段：上联分光口数量=1 / 上联分光接口类型=SC），
+      下联 16 个千兆电口全是终端口，没有电口上行。这台的对端是 OLT 或分光器，
+      不是普通交换机的 SFP 光口——把它接在普通交换机的光口上不通。
+      定位是 PON 接入侧的 ONU（报价单原文：「千兆轻网管型光接入交换机（ONU），支持无源分光网络」），
+      不能当常规 PoE 接入交换机推荐。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0420&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+        - 上联分光口数量 = 1；上联分光接口类型 = SC
+        - 千兆SC光口 = 1；总光口数 = 1；总电口数 = 16
+        - 受电方式 = 固化电源；最大功耗 = ≤290W
+        - 是否支持PoE = 支持；整机最大PoE供电功率 = 240W；最大支持PoE端口数 = 16；单端口最大 = 30W
+        - 推荐摄像头带机数 = 200W H265:50 / 400W H265:25 / 800W H265:16
+        - 电源监控 = 54V(4.7A)/12V(3A),290W
+      caveat: |
+        「内置 BOSA」现在有原文了：彩页《产品规格》硬件规格明写
+        「BOSA发送功率 0 ~ 3dB / BOSA接收灵敏度 -8 ~ -28dB」，module 由推断升为彩页级事实。
+        **`PON/以太光模块自适应 = 不支持` 不能读成「不能走以太」**：这个字段问的是「插进去的光模块能不能
+        自动识别 PON 还是以太」——OLT（MODEL-0174/5300M/6000M/7000M）和业务板卡（MF 系列）有模块位，它们都是「支持」；
+        MODEL-0163 是 BOSA 固化、根本没有模块位，问它「自适应」是问错了对象。
+        它能不能走以太，看的是 `普通端口模式 = 支持`。
+        「不能带 AP」仍无原文，不写 forbid.load_type。
+    confirmed_by: machine_derived_pending_user   # 判据自选，非用户点名；不得当作已确认
+    confirmed_at: 2026-12-03
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0
+      uplink_module_builtin: inferred_pon_bosa
+      vendor_positioning: pon_onu
+
+  - sku: MODEL-0277
+    name: 光 面板AP，上联仅 1 个 SC 分光口（分光/全光切换），须接 OLT/分光器
+    capability:
+      copper_ports: 3
+      poe_ports: 0
+      copper_speed: 1G
+      poe_budget_w: 0
+      poe_per_port_w: 0
+      uplink:
+        count: 1
+        rate_g: 1
+        connector: SC
+        media: single_mode
+        module: builtin
+        tx_nm: null
+        rx_nm: null
+        port_mode: 分光/全光切换口
+      copper_uplink: 0
+      device_class: 面板AP
+    admission:
+      uplink_media: [fiber]
+      max_copper: 3
+      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+    reason: |
+      无线 AP（面板AP），上联是 1 个 SC 分光口（千兆SC上联分光口=1），不是网线口。
+      它属于 PON / 全光网络里的末端 AP（ONU），要挂在 OLT 或分光器下面；
+      `千兆SC光口类型 = 分光/全光切换口` 说明可切「分光（PON）」或「全光（点对点）」两种模式，
+      但无论哪种，上联都要光纤。不能当作普通 PoE 吸顶 AP 挂在交换机电口上。
+      与 MODEL-0163 同理：「分光/全光切换」= 也能走 P2P 全光独享，不是只能接 OLT。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0277&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+        - 千兆SC上联分光口 = 1；上联口 = 1 x 千兆SC分光口；上联光口 = 1；总光口数 = 1
+        - 千兆SC光口类型 = 分光/全光切换口
+        - 千兆电口 = 3（全部为下联终端口，无电口上行）
+        - 受电类型 = DC电源适配器供电
+        - SC光口接收功率 = -8〜-28dBm；SC光口发送功率 = 1〜2.5dBm（有光功率规格 → 内置光模块）
+        - ONU光模块信息上报 = 支持
+      caveat: |
+        本规则属于「上一版判据漏掉的一类」：第一版 SC 判据只数 `千兆SC光口`/`百兆SC光口`/`2.5G SC光口`，
+        而 APF 的字段名是 `千兆SC上联分光口` / `2.5G SC上联分光口`——同一物理结构、不同字段名，
+        导致这 4 台在首轮全量扫描里被漏掉（首轮报 11 台，实际 15 台）。已修判据。
+        「内置模块」有原文支撑：参数表给了 SC 光口发送/接收光功率规格 + ONU 光模块信息上报，
+        没有内置光模块不可能给出这些值——这一点比 MODEL-0163 硬。
+    confirmed_by: machine_derived_pending_user   # 判据自选，非用户点名；不得当作已确认
+    confirmed_at: 2026-12-03
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0
+      uplink_module_builtin: true
+      vendor_positioning: optical_ap_onu
+
+  - sku: MODEL-0278
+    name: 光 面板AP，上联仅 1 个 SC 分光口（分光/全光切换），须接 OLT/分光器
+    capability:
+      copper_ports: 1
+      poe_ports: 0
+      copper_speed: 1G
+      poe_budget_w: 0
+      poe_per_port_w: 0
+      uplink:
+        count: 1
+        rate_g: 1
+        connector: SC
+        media: single_mode
+        module: builtin
+        tx_nm: null
+        rx_nm: null
+        port_mode: 分光/全光切换口
+      copper_uplink: 0
+      device_class: 面板AP
+    admission:
+      uplink_media: [fiber]
+      max_copper: 1
+      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+    reason: |
+      无线 AP（面板AP），上联是 1 个 SC 分光口（千兆SC上联分光口=1），不是网线口。
+      它属于 PON / 全光网络里的末端 AP（ONU），要挂在 OLT 或分光器下面；
+      `千兆SC光口类型 = 分光/全光切换口` 说明可切「分光（PON）」或「全光（点对点）」两种模式，
+      但无论哪种，上联都要光纤。不能当作普通 PoE 吸顶 AP 挂在交换机电口上。
+      与 MODEL-0163 同理：「分光/全光切换」= 也能走 P2P 全光独享，不是只能接 OLT。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0278&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+        - 千兆SC上联分光口 = 1；上联口 = 1 x 千兆SC分光口；上联光口 = 1；总光口数 = 1
+        - 千兆SC光口类型 = 分光/全光切换口
+        - 千兆电口 = 1（全部为下联终端口，无电口上行）
+        - 受电类型 = DC电源适配器供电
+        - SC光口接收功率 = -8〜-28dBm；SC光口发送功率 = 1〜2.5dBm（有光功率规格 → 内置光模块）
+        - ONU光模块信息上报 = 支持
+      caveat: |
+        本规则属于「上一版判据漏掉的一类」：第一版 SC 判据只数 `千兆SC光口`/`百兆SC光口`/`2.5G SC光口`，
+        而 APF 的字段名是 `千兆SC上联分光口` / `2.5G SC上联分光口`——同一物理结构、不同字段名，
+        导致这 4 台在首轮全量扫描里被漏掉（首轮报 11 台，实际 15 台）。已修判据。
+        「内置模块」有原文支撑：参数表给了 SC 光口发送/接收光功率规格 + ONU 光模块信息上报，
+        没有内置光模块不可能给出这些值——这一点比 MODEL-0163 硬。
+    confirmed_by: machine_derived_pending_user   # 判据自选，非用户点名；不得当作已确认
+    confirmed_at: 2026-12-03
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0
+      uplink_module_builtin: true
+      vendor_positioning: optical_ap_onu
+
+  - sku: MODEL-0279(MG)
+    name: 光 面板AP，上联仅 1 个 SC 分光口（分光/全光切换），须接 OLT/分光器
+    capability:
+      copper_ports: 4
+      poe_ports: 0
+      copper_speed: 1G
+      poe_budget_w: 0
+      poe_per_port_w: 0
+      uplink:
+        count: 1
+        rate_g: 2.5
+        connector: SC
+        media: single_mode
+        module: builtin
+        tx_nm: null
+        rx_nm: null
+        port_mode: 分光/全光切换口
+      copper_uplink: 0
+      device_class: 面板AP
+    admission:
+      uplink_media: [fiber]
+      max_copper: 4
+      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+    reason: |
+      无线 AP（面板AP），上联是 1 个 SC 分光口（2.5G SC上联分光口=1），不是网线口。
+      它属于 PON / 全光网络里的末端 AP（ONU），要挂在 OLT 或分光器下面；
+      `千兆SC光口类型 = 分光/全光切换口` 说明可切「分光（PON）」或「全光（点对点）」两种模式，
+      但无论哪种，上联都要光纤。不能当作普通 PoE 吸顶 AP 挂在交换机电口上。
+      与 MODEL-0163 同理：「分光/全光切换」= 也能走 P2P 全光独享，不是只能接 OLT。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0279(MG)&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+        - 2.5G SC上联分光口 = 1；上联口 = 1 x 2.5G SC分光口；上联光口 = 1；总光口数 = 1
+        - 千兆SC光口类型 = 分光/全光切换口
+        - 千兆电口 = 4（全部为下联终端口，无电口上行）
+        - 受电类型 = DC电源适配器供电 / PoF供电
+        - SC光口接收功率 = -8〜-27dBm；SC光口发送功率 = 1.5〜3dBm（有光功率规格 → 内置光模块）
+        - ONU光模块信息上报 = 支持
+      caveat: |
+        本规则属于「上一版判据漏掉的一类」：第一版 SC 判据只数 `千兆SC光口`/`百兆SC光口`/`2.5G SC光口`，
+        而 APF 的字段名是 `千兆SC上联分光口` / `2.5G SC上联分光口`——同一物理结构、不同字段名，
+        导致这 4 台在首轮全量扫描里被漏掉（首轮报 11 台，实际 15 台）。已修判据。
+        「内置模块」有原文支撑：参数表给了 SC 光口发送/接收光功率规格 + ONU 光模块信息上报，
+        没有内置光模块不可能给出这些值——这一点比 MODEL-0163 硬。
+    confirmed_by: machine_derived_pending_user   # 判据自选，非用户点名；不得当作已确认
+    confirmed_at: 2026-12-03
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0
+      uplink_module_builtin: true
+      vendor_positioning: optical_ap_onu
+
+  - sku: MODEL-0280(MG)
+    name: 光 放装AP，上联仅 1 个 SC 分光口（分光/全光切换），须接 OLT/分光器
+    capability:
+      copper_ports: 4
+      poe_ports: 0
+      copper_speed: 1G
+      poe_budget_w: 0
+      poe_per_port_w: 0
+      uplink:
+        count: 1
+        rate_g: 2.5
+        connector: SC
+        media: single_mode
+        module: builtin
+        tx_nm: null
+        rx_nm: null
+        port_mode: 分光/全光切换口
+      copper_uplink: 0
+      device_class: 放装AP
+    admission:
+      uplink_media: [fiber]
+      max_copper: 4
+      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+    reason: |
+      无线 AP（放装AP），上联是 1 个 SC 分光口（2.5G SC上联分光口=1），不是网线口。
+      它属于 PON / 全光网络里的末端 AP（ONU），要挂在 OLT 或分光器下面；
+      `千兆SC光口类型 = 分光/全光切换口` 说明可切「分光（PON）」或「全光（点对点）」两种模式，
+      但无论哪种，上联都要光纤。不能当作普通 PoE 吸顶 AP 挂在交换机电口上。
+      与 MODEL-0163 同理：「分光/全光切换」= 也能走 P2P 全光独享，不是只能接 OLT。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0280(MG)&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+        - 2.5G SC上联分光口 = 1；上联口 = 1 x 2.5G SC分光口；上联光口 = 1；总光口数 = 1
+        - 千兆SC光口类型 = 分光/全光切换口
+        - 千兆电口 = 4（全部为下联终端口，无电口上行）
+        - 受电类型 = —
+        - （未取到光功率字段）
+        - ONU光模块信息上报 = 支持
+      caveat: |
+        本规则属于「上一版判据漏掉的一类」：第一版 SC 判据只数 `千兆SC光口`/`百兆SC光口`/`2.5G SC光口`，
+        而 APF 的字段名是 `千兆SC上联分光口` / `2.5G SC上联分光口`——同一物理结构、不同字段名，
+        导致这 4 台在首轮全量扫描里被漏掉（首轮报 11 台，实际 15 台）。已修判据。
+        「内置模块」有原文支撑：参数表给了 SC 光口发送/接收光功率规格 + ONU 光模块信息上报，
+        没有内置光模块不可能给出这些值——这一点比 MODEL-0163 硬。
+    confirmed_by: machine_derived_pending_user   # 判据自选，非用户点名；不得当作已确认
+    confirmed_at: 2026-12-03
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0
+      uplink_module_builtin: true
+      vendor_positioning: optical_ap_onu
+
+  - sku: MODEL-0400
+    name: 光纤收发器，1 个 SC 单纤口 + 1 电口（TX1550/RX1310）
+    capability:
+      copper_ports: 1
+      poe_ports: 0
+      copper_speed: 1G
+      poe_budget_w: 0
+      poe_per_port_w: 0
+      uplink:
+        count: 1
+        rate_g: 1
+        connector: SC
+        media: single_mode
+        module: builtin
+        tx_nm: 1550
+        rx_nm: 1310
+      copper_uplink: 0
+      device_class: media_converter
+    admission:
+      uplink_media: [fiber]
+      max_copper: 1
+      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+    reason: |
+      非网管型光纤收发器（不是交换机）。1 个千兆 SC 单纤口 + 1 个电口，
+      电口只用于把铜缆侧设备接进光纤，没有交换管理能力。
+      TX1550/RX1310，按官网原文与 MODEL-0401 或 MODEL-0402 配套（一收一发成对使用）。
+      它的用途是「把一段铜缆换成长距离光纤」，不是给终端供电的下联设备，
+      不能当 PoE 接入交换机推荐。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0400&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+        - 千兆SC光口 = 1；总光口数 = 1；总电口数 = 1
+        - 光口工作波长 = TX(发送):1550nm RX(接收):1310nm
+        - 受电类型 = DC电源适配器供电；整机最大功耗 = 2.5W
+        - MAC表容量 = 2K；整机交换容量 = 4Gbps
+        - 报价单原文：与 MODEL-0401 或 MODEL-0402 配套使用
+      caveat: |
+        波长方向是**互斥配对**，不是「兼容」：本端 TX1550/RX1310 时，对端必须 TX1310/RX1550。
+        FC11G-3A 与 FC11G-3B / FC14G-3B 正好互补，同型号两台对接不通——这一点已由 optical_peer 的
+        direction_rule 覆盖，本规则只登记能力事实，配对判定交给 optical_peer。
+        另：这台在报价单里的产品系列是「SMB交换机产品」，与 PON 线的「SMB易光产品」不同，
+        但物理上同样只有 SC 上联，判据照样命中——说明**按产品系列分组切不干净**。
+    confirmed_by: machine_derived_pending_user   # 判据自选，非用户点名；不得当作已确认
+    confirmed_at: 2026-12-03
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0
+      uplink_module_builtin: true
+      vendor_positioning: media_converter
+
+  - sku: MODEL-0401
+    name: 光纤收发器，1 个 SC 单纤口 + 1 电口（TX1310/RX1550）
+    capability:
+      copper_ports: 1
+      poe_ports: 0
+      copper_speed: 1G
+      poe_budget_w: 0
+      poe_per_port_w: 0
+      uplink:
+        count: 1
+        rate_g: 1
+        connector: SC
+        media: single_mode
+        module: builtin
+        tx_nm: 1310
+        rx_nm: 1550
+      copper_uplink: 0
+      device_class: media_converter
+    admission:
+      uplink_media: [fiber]
+      max_copper: 1
+      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+    reason: |
+      非网管型光纤收发器（不是交换机）。1 个千兆 SC 单纤口 + 1 个电口，
+      电口只用于把铜缆侧设备接进光纤，没有交换管理能力。
+      TX1310/RX1550，按官网原文与 MODEL-0400 配套（一收一发成对使用）。
+      它的用途是「把一段铜缆换成长距离光纤」，不是给终端供电的下联设备，
+      不能当 PoE 接入交换机推荐。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0401&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+        - 千兆SC光口 = 1；总光口数 = 1；总电口数 = 1
+        - 光口工作波长 = TX(发送):1310nm RX(接收):1550nm
+        - 受电类型 = DC电源适配器供电；整机最大功耗 = 2.5W
+        - MAC表容量 = 2K；整机交换容量 = 4Gbps
+        - 报价单原文：与 MODEL-0400 配套使用
+      caveat: |
+        波长方向是**互斥配对**，不是「兼容」：本端 TX1550/RX1310 时，对端必须 TX1310/RX1550。
+        FC11G-3A 与 FC11G-3B / FC14G-3B 正好互补，同型号两台对接不通——这一点已由 optical_peer 的
+        direction_rule 覆盖，本规则只登记能力事实，配对判定交给 optical_peer。
+        另：这台在报价单里的产品系列是「SMB交换机产品」，与 PON 线的「SMB易光产品」不同，
+        但物理上同样只有 SC 上联，判据照样命中——说明**按产品系列分组切不干净**。
+    confirmed_by: machine_derived_pending_user   # 判据自选，非用户点名；不得当作已确认
+    confirmed_at: 2026-12-03
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0
+      uplink_module_builtin: true
+      vendor_positioning: media_converter
+
+  - sku: MODEL-0402
+    name: 光纤收发器，1 个 SC 单纤口 + 4 电口（TX1310/RX1550）
+    capability:
+      copper_ports: 4
+      poe_ports: 0
+      copper_speed: 1G
+      poe_budget_w: 0
+      poe_per_port_w: 0
+      uplink:
+        count: 1
+        rate_g: 1
+        connector: SC
+        media: single_mode
+        module: builtin
+        tx_nm: 1310
+        rx_nm: 1550
+      copper_uplink: 0
+      device_class: media_converter
+    admission:
+      uplink_media: [fiber]
+      max_copper: 4
+      uplink_peer_type: pon   # declared_not_enforced：本版只记录事实，不参与判定
+    reason: |
+      非网管型光纤收发器（不是交换机）。1 个千兆 SC 单纤口 + 4 个电口，
+      电口只用于把铜缆侧设备接进光纤，没有交换管理能力。
+      TX1310/RX1550，按官网原文与 MODEL-0400 配套（一收一发成对使用）。
+      它的用途是「把一段铜缆换成长距离光纤」，不是给终端供电的下联设备，
+      不能当 PoE 接入交换机推荐。
+    evidence:
+      grade: E1
+      sources:
+        - kind: spec_api
+          url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0402&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
+          fields:
+        - 千兆SC光口 = 1；总光口数 = 1；总电口数 = 4
+        - 光口工作波长 = TX(发送):1310nm RX(接收):1550nm
+        - 受电类型 = DC电源适配器供电；整机最大功耗 = 2.5W
+        - MAC表容量 = 2K；整机交换容量 = 4Gbps
+        - 报价单原文：与 MODEL-0400 配套使用，不可配合 MODEL-0403 收发器机架使用
+      caveat: |
+        波长方向是**互斥配对**，不是「兼容」：本端 TX1550/RX1310 时，对端必须 TX1310/RX1550。
+        FC11G-3A 与 FC11G-3B / FC14G-3B 正好互补，同型号两台对接不通——这一点已由 optical_peer 的
+        direction_rule 覆盖，本规则只登记能力事实，配对判定交给 optical_peer。
+        另：这台在报价单里的产品系列是「SMB交换机产品」，与 PON 线的「SMB易光产品」不同，
+        但物理上同样只有 SC 上联，判据照样命中——说明**按产品系列分组切不干净**。
+    confirmed_by: machine_derived_pending_user   # 判据自选，非用户点名；不得当作已确认
+    confirmed_at: 2026-12-03
+    signature:
+      uplink_port_count: 1
+      uplink_media: single_mode
+      uplink_copper_count: 0
+      uplink_module_builtin: true
+      vendor_positioning: media_converter
+
+optical_peer:
+  direction_rule: "peer.tx_nm == self.rx_nm and peer.rx_nm == self.tx_nm"
+  applicability: 仅对 module=builtin 且单纤（tx_nm != rx_nm）的固定光口生效
+  pairs:
+    - self: MODEL-0629
+      accepts:
+        - sku: MODEL-0400
+          tx_nm: 1550
+          rx_nm: 1310
+          grade: E1
+          basis: "官网「光口工作波长 TX1550nm/RX1310nm」逐字"
+        - sku: MODEL-0113
+          tx_nm: 1550
+          rx_nm: 1310
+          grade: E1s
+          basis: "官网参数库 0 字段；波长仅见于报价单产品描述（TX1550/RX1310）"
+      rejects:
+        - sku: MODEL-0401
+          tx_nm: 1310
+          rx_nm: 1550
+          why: "与 MODEL-0652 同向（两端都 1310 发），接上不通——同名系列里选错就是这一种"
+        - sku: MODEL-0112
+          tx_nm: 1310
+          rx_nm: 1550
+          why: 同向，不通
+    - self: MODEL-0633
+      accepts:
+        - sku: MODEL-0400
+          tx_nm: 1550
+          rx_nm: 1310
+          grade: E1
+        - sku: MODEL-0113
+          tx_nm: 1550
+          rx_nm: 1310
+          grade: E1s
+      rejects:
+        - sku: MODEL-0401
+          tx_nm: 1310
+          rx_nm: 1550
+          why: 同向，不通
+        - sku: MODEL-0112
+          tx_nm: 1310
+          rx_nm: 1550
+          why: 同向，不通
+
+# ===========================================================================
+# 判据扫描结果（2026-12-03，全量 spec-dump 实测）
+# ===========================================================================
+# **这不是 rules，是「同类候选清单」，状态 pending_confirm。**
+# 它们是 SUSPECT_FIXED_OPTICAL_UPLINK（SC 类光口 > 0 且 SFP 类光口 = 0）在
+# 全库扫出来的机型。扫描本身不产生准入规则——每台仍需人工核彩页，确认
+# 「上联是否只能走光纤」「电口上限多少」「能否带 AP」，才能升成 rules。
+#
+# 写明这一段的原因：判据的**价值是「把该看一眼的机器挑出来」**，不是「自动定规则」。
+# 谁要拿这份清单直接当准入判定用，就是跳过了「人工确认」这一步。
+heuristic_screening:
+  status: pending_confirm
+  run_at: 2026-12-03
+  rule: "SC 类光口(千兆/百兆/2.5G SC光口) > 0 且 SFP 类光口(千兆/万兆/25G/40G/100G/2.5G SFP) = 0"
+  scope:
+    finished_total: 266
+    finished_with_spec: 259
+    finished_missing_spec: 7        # 含 2 台官网无参数库（见 unreachable）
+  result:
+    hit: 15
+    false_positive: 0               # 15 台全部核实为真 SC 口设备
+    mixed_sc_and_sfp: 0             # 无「既报 SC 又报 SFP」的机型
+    first_pass_hit: 11              # 首轮报 11，**漏了 4 台 APF**，见 correction
+  already_registered: [MODEL-0629, MODEL-0633]
+  correction:
+    round1: 11
+    round1_missed: [MODEL-0277, MODEL-0278, MODEL-0279(MG), MODEL-0280(MG)]
+    cause: |
+      首轮 SC 判据只数 `千兆SC光口` / `百兆SC光口` / `2.5G SC光口`，
+      而 APF 系列的字段名是 `千兆SC上联分光口` / `2.5G SC上联分光口`。
+      同一物理结构、不同字段名 → 首轮 4 台全部漏报。
+      这是**判据本身的缺口**，不是官网数据缺失，也不是型号不存在。
+    fix: 判据 SC_FIELDS 已补两个上联分光口字段名，并加 `上联口` 文本兜底
+    lesson: |
+      「同一个结构在参数表里有几种写法」必须先穷举，否则判据只是「按我想到的名字筛」。
+      这次是 3 种写法（通用 / 上联分光 / 上联口文本），下次换品牌换型号可能又是新的。
+  newly_found:
+    - model: MODEL-0421
+      facts: {sc: 1, sfp: 0, copper: 4, poe: 0, wavelength_field: absent}
+      note: "ONU（光接入交换机），报价单描述：支持无源分光网络，1 个千兆 SC 光口"
+    - model: MODEL-0422
+      facts: {sc: 1, sfp: 0, copper: 4, poe: 4, poe_budget_w: 50}
+    - model: MODEL-0423
+      facts: {sc: 1, sfp: 0, copper: 8, poe: 0}
+    - model: MODEL-0424
+      facts: {sc: 1, sfp: 0, copper: 8, poe: 8, poe_budget_w: 120}
+    - model: MODEL-0419
+      facts: {sc: 1, sfp: 0, copper: 16, poe: 0}
+    - model: MODEL-0420
+      facts: {sc: 1, sfp: 0, copper: 16, poe: 16, poe_budget_w: 240}
+    - model: MODEL-0400
+      facts: {sc: 1, sfp: 0, copper: 1}
+      note: "光纤收发器（非交换机）。已在 optical_peer.accepts 里作为 YS 的对端"
+    - model: MODEL-0401
+      facts: {sc: 1, sfp: 0, copper: 1}
+      note: "光纤收发器。与 YS 同向（TX1310），在 optical_peer.rejects 里"
+    - model: MODEL-0402
+      facts: {sc: 1, sfp: 0, copper: 4}
+      note: "4 电口光纤收发器"
+    - model: MODEL-0277
+      facts: {sc: 1, sfp: 0, copper: 3, field_name: 千兆SC上联分光口, port_mode: 分光/全光切换口}
+      note: "面板光 AP（ONU），首轮判据漏报，见 correction"
+    - model: MODEL-0278
+      facts: {sc: 1, sfp: 0, copper: 1, field_name: 千兆SC上联分光口, port_mode: 分光/全光切换口}
+    - model: MODEL-0279(MG)
+      facts: {sc: 1, sfp: 0, copper: 4, field_name: 2.5G SC上联分光口, rate_g: 2.5, port_mode: 分光/全光切换口}
+    - model: MODEL-0280(MG)
+      facts: {sc: 1, sfp: 0, copper: 4, field_name: 2.5G SC上联分光口, rate_g: 2.5, port_mode: 分光/全光切换口}
+      note: "放装光 AP（ONU）"
+  unreachable:                      # 判据够不到的（比「没这个字段」更底层）
+    - model: MODEL-0632
+      reason: "官网参数库 MODEL_NOT_FOUND（版本接口返回空 data），判据完全不可达"
+    - model: MODEL-0636
+      reason: 同上
+    - models: [MODEL-0614 MODEL-0104, MODEL-0614 MODEL-0106, MODEL-0617 MODEL-0062*200]
+      reason: 未取到 dump（名字含空格 / 星号，探针失败），未纳入扫描
+    - models: [MODEL-0282.2-2SM-305I, MODEL-0282.5-2SM-305I]
+      reason: 光纤跳线，roles 误标 finished，无光口字段，不参与
+  caveat: |
+    判据在 259 台上**零误报**（11 台全真），但**召回不是 100%**：
+    · MODEL-0657 / MODEL-0662 官网无参数库，判据根本看不到 → 这类只能靠彩页/人工。
+    · 判据只认「SC 字段有值」。若某机型是 SC 口但官网把该字段填成「不支持」，
+      也会漏（当前 259 台未见此情况，但无法证明不存在）。
+    · 反向也没做到：判据不告诉你「电口上限几台」「能否带 AP」，这些仍要读彩页。
+    · **按「产品系列」分组也切不干净**：PON 线（SMB易光产品）56 台里，MODEL-0163/APF 是 SC 固化口，
+      但 MODEL-0166/MODEL-0170 是「2.5G SFP分光口 / SFP+和PON复用口」——同为易光产品、接口形态不同。
+      反过来 FC 系列属「SMB交换机产品」，却是 SC 固化口。系列名不能当判据。
+
+coverage_note: |
+  本契约只覆盖用户本轮点名的三台。同族其他定型是否同构未逐一核实，
+  **不得按型号名相似外推**（同类错误已犯过：按型号名 MS 类推光口速率，第 14 轮被否）。
+  新增机型须逐台取官网字段后补录。

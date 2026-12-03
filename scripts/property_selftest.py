@@ -116,6 +116,8 @@ def run_self_consistent() -> int:
         cp.load_slot_model(ROOT / "contracts" / "slot-model.yaml")
         cp.load_ledger(ledger)
         cp.load_psu_builtin(ROOT / ".local" / "psu-builtin.csv")
+        # 准入契约同样必需：缺了四个专项件错误码全部消失（V11-2 同一判据，D-234）
+        cp.load_admission(ROOT / "contracts" / "device-admission.yaml")
     except cp.MissingData as exc:
         print(f"必需数据缺失（不是通过）：{exc}")
         return 2

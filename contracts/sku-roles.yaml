@@ -14,7 +14,24 @@ recommendation_policy:
   participates_in_recommendation: [finished]
   excluded: [accessory, license, subassembly, bundle, cable, unknown]
   unknown_queue: manual
-
+  # 第三层：finished 内部再分「常规池」与「场景准入」
+  scenario_admission:
+    contract: contracts/device-admission.yaml
+    decision_ref: D-234
+    status: pending_recheck
+    rule: |
+      finished 只是「能单独报」，不等于「到处能用」。少数整机的上联或下联能力是固定的
+      （上联只有一只内置单模光口 / 下联只有百兆口 / 自身靠 PoE 受电），装到不对应的现场
+      就接不起来或带不动。它们**不进常规候选池**，只在需求明确声明对应条件时按名进入。
+    default_pool: "常规候选池 = finished − device-admission.rules 中的机型"
+    admit_when:
+      - "需求 load_type 与该机型 admission.load_type 相容（如摄像头场景可选百兆 PoE 机）"
+      - "需求 uplink_media 落在该机型 admission.uplink_media 内（如光纤上行场景才可选固定光口机）"
+      - "需求电口数 ≤ 该机型 admission.max_copper"
+    forbid: |
+      不得把受限机型混进常规 PoE 接入交换机候选，也不得以「已注明偏离」代替准入缺失
+      （D-019 的偏离只适用于项差距，不适用于拓扑上接不起来）。
+component_types:
   parent: subassembly
   values: [board, engine, psu, optical_module]
 observed_category_values:

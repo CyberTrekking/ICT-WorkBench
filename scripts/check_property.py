@@ -386,6 +386,106 @@ def check_optical_rate(plan: list[tuple[str, int]], modules: dict[str, dict],
     return bad
 
 
+def load_admission(path: Path) -> dict:
+    """设备场景准入契约（D-234）。
+
+    必需输入（V11-2 判据）：缺了 LOAD_TYPE_UNSUPPORTED / UPLINK_SCENARIO_UNMET /
+    OPTICAL_PEER_* 四码全部消失，专项件会被当普通整机拉进候选——这是「变宽」，不得当空。
+    """
+    if not Path(path).is_file():
+        raise MissingData(f"设备准入契约缺失：{path}（专项件准入与 BIDI 对端判据全部失效）")
+    y = load_yaml(Path(path)) or {}
+    return {
+        "rules": {_norm_model(r.get("sku", "")): r for r in (y.get("rules") or []) if r.get("sku")},
+        "pairs": y.get("optical_peer", {}).get("pairs") or [],
+    }
+
+
+def check_admission(plan: list[tuple[str, int]], adm: dict,
+                    demand: dict | None) -> list[V]:
+    """LOAD_TYPE_UNSUPPORTED / UPLINK_SCENARIO_UNMET：这台机器在这个场景下该不该出现。
+
+    与硬约束的区别见 device-admission.yaml 头注：硬约束判「需求提了 X，你不够 X」，
+    准入判「需求没提 X 时，你本就不该在这里」。所以 demand 缺槽位时**一律不判**，
+    既不默认放行也不默认淘汰——但选型侧不该把这类机型放进常规候选池。
+    """
+    demand = demand or {}
+    load_types = {str(x).strip().lower() for x in (demand.get("load_type") or []) if str(x).strip()}
+    load_types.discard("any")
+    uplink = str(demand.get("uplink_media") or "").strip().lower()
+    copper_need = demand.get("copper_ports")
+
+    bad: list[V] = []
+    for sku, qty in plan:
+        if qty <= 0:
+            continue
+        rule = adm["rules"].get(_norm_model(sku))
+        if not rule:
+            continue
+        forbid = {str(x).strip().lower() for x in (rule.get("forbid", {}) or {}).get("load_type", [])}
+        hit = forbid & load_types
+        if hit:
+            cap = rule.get("capability", {}) or {}
+            bad.append(V("LOAD_TYPE_UNSUPPORTED", sku,
+                         f"需求含负载类型 {sorted(hit)}，但该机型下联为 "
+                         f"{cap.get('copper_speed', '?')} 口 / {cap.get('poe_ports', '?')} 个 PoE 口，"
+                         f"带不动该类负载（官网字段只支持速率事实，'不能带 AP' 为业务规则，见 D-234）"))
+
+        admit = rule.get("admission", {}) or {}
+        allow_media = {str(x).strip().lower() for x in (admit.get("uplink_media") or [])}
+        if uplink and allow_media and uplink not in allow_media:
+            bad.append(V("UPLINK_SCENARIO_UNMET", sku,
+                         f"需求上联介质为 {uplink}，但该机型上联仅 {sorted(allow_media)}"
+                         f"（固化单模光口，无电口上行，现场接不起来）"))
+
+        cap_copper = admit.get("max_copper")
+        if isinstance(copper_need, int) and isinstance(cap_copper, int) and copper_need > cap_copper:
+            bad.append(V("UPLINK_SCENARIO_UNMET", sku,
+                         f"需求 {copper_need} 个电口超出该机型承载 {cap_copper} 口（选错档位）"))
+    return bad
+
+
+def check_optical_peer(plan: list[tuple[str, int]], adm: dict,
+                       peer_facts: dict[str, dict]) -> list[V]:
+    """OPTICAL_PEER_DIRECTION_MISMATCH / OPTICAL_PEER_UNVERIFIED：内置单纤 BIDI 对端通不通。
+
+    单纤双向两端必须收发反向。判据在装置级订正——对端是**报价单里的独立 SKU**
+    （光模块或光纤收发器），不是同一台机器的另一个端口，所以要看方案里有没有它。
+
+    peer_facts：对端型号 → {tx_nm, rx_nm, grade}；取不到 grade 的按 UNVERIFIED 报 flag，
+    不按「报价单写着 1550 发」静默放行为 E1（R-13）。
+    """
+    present = {_norm_model(s) for s, q in plan if q > 0}
+    bad: list[V] = []
+    for pair in adm.get("pairs") or []:
+        self_sku = _norm_model(str(pair.get("self") or ""))
+        if self_sku not in present:
+            continue
+        declared: set[str] = set()
+        for side in ("accepts", "rejects"):
+            for peer in pair.get(side) or []:
+                psku = _norm_model(str(peer.get("sku") or ""))
+                declared.add(psku)
+                if psku not in present:
+                    continue
+                if side == "rejects":
+                    bad.append(V("OPTICAL_PEER_DIRECTION_MISMATCH", psku,
+                                 f"与 {self_sku} 的固定单模口收发同向"
+                                 f"（本端 TX{peer.get('tx_nm')}/RX{peer.get('rx_nm')} 与之相同），"
+                                 f"两端都同波长发射，物理上不通"))
+                    continue
+                facts = peer_facts.get(psku) or {}
+                grade = str(facts.get("grade") or peer.get("grade") or "")
+                if grade != "E1":
+                    # E1s（波长只见于报价单描述）同样不能当阻断证据，也不得静默放行
+                    why = "官网参数库无字段，波长仅有报价单线索" if grade == "E1s" else "对端波长取不到官方值"
+                    bad.append(V("OPTICAL_PEER_UNVERIFIED", psku,
+                                 f"与 {self_sku} 配对，但{why}，方向无法判定，进人工队列"))
+        # 该装置在方案里、对端却一个都没配：不判（可能用同型号对打，或对端未登记）
+        _ = declared
+    return bad
+
+
 def load_psu_builtin(path: Path) -> dict[str, dict]:
     """官网「无配套电源 / 无内置电源」台账。builtin_psu=false 的行才有阻断力。
 
@@ -779,7 +879,66 @@ def self_test() -> int:
     ok = ok and len(v2) == 1 and "无处可插" in v2[0].detail
     print(f"  {'PASS' if ok else 'FAIL'}  P29 无已证速率上界 → UNKNOWN（不是放行）；确凿无光口 → 文案点明无处可插")
     fails += 0 if ok else 1
-    print(f"self-test: {29 - fails}/29 passed")
+    # T30~T36 设备场景准入（D-234）：专项件该不该进候选、BIDI 对端通不通
+    ADM = {
+        "rules": {
+            _norm_model("MODEL-0628"): {
+                "sku": "MODEL-0628",
+                "capability": {"copper_speed": "100M", "poe_ports": 2},
+                "admission": {"load_type": ["camera"], "requires_upstream_poe": True},
+                "forbid": {"load_type": ["ap", "wireless"]},
+            },
+            _norm_model("MODEL-0629"): {
+                "sku": "MODEL-0629",
+                "capability": {"copper_ports": 4},
+                "admission": {"uplink_media": ["fiber"], "max_copper": 4},
+                "forbid": {},
+            },
+        },
+        "pairs": [{
+            "self": "MODEL-0629",
+            "accepts": [{"sku": "MODEL-0400", "tx_nm": 1550, "rx_nm": 1310, "grade": "E1"},
+                        {"sku": "MODEL-0113", "tx_nm": 1550, "rx_nm": 1310, "grade": "E1s"}],
+            "rejects": [{"sku": "MODEL-0401", "tx_nm": 1310, "rx_nm": 1550}],
+        }],
+    }
+    v = check_admission([("MODEL-0628", 1)], ADM, {"load_type": ["ap"]})
+    ok = len(v) == 1 and v[0].code == "LOAD_TYPE_UNSUPPORTED"
+    print(f"  {'PASS' if ok else 'FAIL'}  P30 百兆 PoE 机承接 AP → LOAD_TYPE_UNSUPPORTED")
+    fails += 0 if ok else 1
+    ok = (check_admission([("MODEL-0628", 1)], ADM, {"load_type": ["camera"]}) == []
+          and check_admission([("MODEL-0628", 1)], ADM, {}) == [])
+    print(f"  {'PASS' if ok else 'FAIL'}  P31 明确摄像头 / 未声明负载 → 均不报（不默认当摄像头也不默认放行）")
+    fails += 0 if ok else 1
+    v = check_admission([("MODEL-0629", 1)], ADM, {"uplink_media": "copper"})
+    ok = len(v) == 1 and v[0].code == "UPLINK_SCENARIO_UNMET"
+    print(f"  {'PASS' if ok else 'FAIL'}  P32 固定光口上联却要求电口上行 → UPLINK_SCENARIO_UNMET")
+    fails += 0 if ok else 1
+    ok = (check_admission([("MODEL-0629", 1)], ADM,
+                          {"uplink_media": "fiber", "copper_ports": 4}) == []
+          and len(check_admission([("MODEL-0629", 1)], ADM,
+                                  {"uplink_media": "fiber", "copper_ports": 6})) == 1)
+    print(f"  {'PASS' if ok else 'FAIL'}  P33 光纤上行 4 口 → 合法；6 口 → 超出承载（选错档位）")
+    fails += 0 if ok else 1
+    PF = {"FC11G-3A": {"tx_nm": 1550, "rx_nm": 1310, "grade": "E1"},
+          "MODEL-0113": {"tx_nm": 1550, "rx_nm": 1310, "grade": "E1s"}}
+    v = check_optical_peer([("MODEL-0629", 1), ("MODEL-0401", 1)], ADM, PF)
+    ok = len(v) == 1 and v[0].code == "OPTICAL_PEER_DIRECTION_MISMATCH"
+    print(f"  {'PASS' if ok else 'FAIL'}  P34 内置 1310 口配同向 3B → OPTICAL_PEER_DIRECTION_MISMATCH（接上不通）")
+    fails += 0 if ok else 1
+    ok = check_optical_peer([("MODEL-0629", 1), ("MODEL-0400", 1)], ADM, PF) == []
+    print(f"  {'PASS' if ok else 'FAIL'}  P35 配反向 3A → 不报（收发互补）")
+    fails += 0 if ok else 1
+    v = check_optical_peer([("MODEL-0629", 1), ("MODEL-0113", 1)], ADM,
+                           {"MODEL-0113": {"tx_nm": 1550, "rx_nm": 1310, "grade": ""}})
+    ok = len(v) == 1 and v[0].code == "OPTICAL_PEER_UNVERIFIED"
+    print(f"  {'PASS' if ok else 'FAIL'}  P36 对端官网无字段 → OPTICAL_PEER_UNVERIFIED flag（不静默放行）")
+    fails += 0 if ok else 1
+    v = check_optical_peer([("MODEL-0629", 1), ("MODEL-0113", 1)], ADM, {})
+    ok = len(v) == 1 and v[0].code == "OPTICAL_PEER_UNVERIFIED" and "报价单线索" in v[0].detail
+    print(f"  {'PASS' if ok else 'FAIL'}  P37 对端只有报价单波长（E1s）→ 仍报 flag，不升 E1 放行")
+    fails += 0 if ok else 1
+    print(f"self-test: {37 - fails}/37 passed")
     return 0 if fails == 0 else 1
 
 
@@ -789,6 +948,10 @@ def main() -> int:
     ap.add_argument("--slot-model", default="contracts/slot-model.yaml")
     ap.add_argument("--edges")
     ap.add_argument("--roles")
+    ap.add_argument("--admission-plan",
+                    help="方案清单，如 'MODEL-0628×1+MODEL-0401×1'；给出则跑准入 + BIDI 对端判定")
+    ap.add_argument("--demand", default="{}",
+                    help='需求 JSON，如 {"load_type":["ap"],"uplink_media":"copper","copper_ports":6}')
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
     if a.self_test:
@@ -801,6 +964,7 @@ def main() -> int:
         bad, stats = audit_catalog(Path(a.catalog), Path(a.slot_model),
                                    Path(a.edges), Path(a.roles),
                                    Path(".local/psu-rating-ledger.csv"))
+        adm = load_admission(Path("contracts/device-admission.yaml"))
     except MissingData as exc:
         print(f"FAIL（输入缺失）：{exc}", file=sys.stderr)
         return 2
@@ -818,6 +982,20 @@ def main() -> int:
     # ① / ④ 不在这条入口判：它们要需求文本 / 方案，给不出就明说「不判」，不写 PASS。
     # （原本文案写「未建」已过期——第 12 / 13 轮已实现，见 --hard-filter 与自测 P20-P23。）
     print("  ① 硬约束过滤 / ④ 零整网展开：本入口不判（由 hard_filter / detect_intent 入口单独跑）")
+
+    # 设备场景准入（D-234）：只判「需求明说了条件」的部分；没给需求就明说不判，不写 PASS。
+    if a.admission_plan:
+        import json
+        plan = parse_config_line(a.admission_plan)
+        demand = json.loads(a.demand or "{}")
+        adm_bad = check_admission(plan, adm, demand) + check_optical_peer(plan, adm, {})
+        print(f"  准入（{len(plan)} 项 / 需求 {demand or '未给'}）：违反 {len(adm_bad)} 条")
+        for v in adm_bad:
+            print(f"    {v!r}")
+        bad = list(bad) + adm_bad
+    else:
+        print(f"  准入：契约已载 {len(adm['rules'])} 条规则 / {len(adm['pairs'])} 组 BIDI 配对，"
+              "未给 --admission-plan，本入口不判（不写 PASS）")
 
     if bad:
         return 1

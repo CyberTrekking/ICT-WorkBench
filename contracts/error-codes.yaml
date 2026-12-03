@@ -349,3 +349,50 @@ gate_codes:
       blocking: true
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+    - code: LOAD_TYPE_UNSUPPORTED
+      name: 设备端口能力不支撑该负载类型
+      semantics: |
+        方案里的设备被用作「它带不动」的负载类型。判据 = 设备准入契约（device-admission）
+        的 forbid.load_type 与需求 load_type 相交。当前唯一实例：百兆 PoE 交换机承接 AP /
+        无线接入（1080P 摄像头约 4Mbps，百兆够用；AP 上联按千兆规划，接百兆即成瓶颈）。
+        **证据边界**：官网只写「百兆电口=3」，没写「不能带 AP」；后者是速率能力推论 +
+        用户 2026-12-03 业务确认。故本码的阻断力来自业务规则，不来自官网原文——不得表述为
+        「官网明写不支持」。需求未声明负载类型（load_type=any）时不判，不默认当作摄像头场景。
+      severity: block
+      blocking: true
+      enforced_by: ["check_property.py:check_admission（方案级）"]
+      pending_impl: false
+    - code: UPLINK_SCENARIO_UNMET
+      name: 上联介质与场景不符
+      semantics: |
+        设备上联只有固定光口（无电口上联），但需求/现场的上联介质不是光纤；或电口数超出该
+        机型承载上限（4 口 / 8 口版）。这类设备不是「参数差一点」，而是**拓扑上接不起来**
+        （客户现场只有网线时，固定 SC 单模口无处可接），属 D-023 自洽的前置条件。
+        需求未声明上联介质时不判——但也**不进常规接入交换机候选**，须由选型侧明确点名。
+      severity: block
+      blocking: true
+      enforced_by: ["check_property.py:check_admission（方案级）"]
+      pending_impl: false
+    - code: OPTICAL_PEER_DIRECTION_MISMATCH
+      name: 单纤 BIDI 两端收发同向
+      semantics: |
+        单纤双向光口靠波长分工：本端 1310 发 / 1550 收，对端必须 1550 发 / 1310 收。
+        两端同向（都 1310 发）时谁都收不到，**物理上不通**，与配置无关。
+        判据 = peer.tx_nm == self.rx_nm AND peer.rx_nm == self.tx_nm。
+        当前实例：内置 SC 单模口（TX1310/RX1550）配 MODEL-0401（TX1310/RX1550）——
+        同系列里 3A 通、3B 不通，选错型号即中断。
+      severity: block
+      blocking: true
+      enforced_by: ["check_property.py:check_optical_peer（方案级）"]
+      pending_impl: false
+    - code: OPTICAL_PEER_UNVERIFIED
+      name: 对端波长取不到，无法判定是否同向
+      semantics: |
+        单纤 BIDI 链路的对端在官网参数库里没有任何字段（如 MODEL-0113：
+        data 为空串），波长只出现在报价单描述里。此时既不能判通也不能判不通——
+        报 flag 进人工队列。与 POWER_UNKNOWN 同构：取不到值不等于值满足。
+        不得因为「报价单写着 1550 发」就静默放行为 E1（R-13）。
+      severity: flag
+      blocking: false
+      enforced_by: ["check_property.py:check_optical_peer（方案级）"]
+      pending_impl: false
