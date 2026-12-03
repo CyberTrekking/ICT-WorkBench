@@ -980,7 +980,19 @@ def self_test() -> int:
     ok = check_admission([("MODEL-0421", 1)], REAL_ADM, {"uplink_peer_type": "ethernet"}) == []
     print(f"  {'PASS' if ok else 'FAIL'}  P41 混合型接以太点对点 → 不报（判成「只能接 OLT」就是这里红）")
     fails += 0 if ok else 1
-    print(f"self-test: {41 - fails}/41 passed")
+    # P42~P43 电口上联路径：fiber-only 与「可光可电」的鉴别力（V12-1）
+    # 这两条是要把 APF2261 与 APF1261 分开：前者 LAN/WAN 切换口=1 且 光口自动WAN=支持，
+    # 后者两项都不支持、受电类型也无 PoE 以太网供电。判据写在 device-admission.yaml
+    # 的 caveat 里：默认LAN/WAN切换口数量 >= 1 或 光口自动WAN=支持 即存在电口上联路径。
+    v = check_admission([("MODEL-0280(MG)", 1)], REAL_ADM, {"uplink_media": "copper"})
+    ok = v == []
+    print(f"  {'PASS' if ok else 'FAIL'}  P42 APF2261 接电口上联 → 不报（LAN/WAN切换口=1，能网线上联）")
+    fails += 0 if ok else 1
+    v = check_admission([("MODEL-0279(MG)", 1)], REAL_ADM, {"uplink_media": "copper"})
+    ok = len(v) == 1 and v[0].code == "UPLINK_SCENARIO_UNMET"
+    print(f"  {'PASS' if ok else 'FAIL'}  P43 APF1261 接电口上联 → UPLINK_SCENARIO_UNMET（fiber-only，电口全是下联）")
+    fails += 0 if ok else 1
+    print(f"self-test: {43 - fails}/43 passed")
     return 0 if fails == 0 else 1
 
 

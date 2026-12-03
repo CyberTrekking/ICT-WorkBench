@@ -44,9 +44,22 @@ combo 口的物理语义
 - **`总光口数` 缺失或非数字**：报 `PORT_UNKNOWN`，不猜、不当 0。
 - 端口真值在 `.local/board-ports.csv` / `port-profile.csv`，官网这组字段只作交叉核对。
 
+两套账（V13-1）
+---------------
+`.local/spec-dump/` 按**文件**存，同一型号可能有多份（无前缀 / `MODEL-` 前缀各抓一次，
+或重复抓）。所以「台数」有两个口径，**必须同时报，只报一个就是口径不明**：
+
+  - **file 级**：dump 文件数，本期 186
+  - **型号级**：按 `MODEL-` 前缀归一后去重，本期 177（9 组重复）
+
+9 组构成：7 组是无前缀/有前缀双文件的模块化机箱（MODEL-0178 / MODEL-0180 / MODEL-0181 /
+MODEL-0222 / MODEL-0229 / MODEL-0230 / MODEL-0232），2 组是同名重复抓（MODEL-0653 / MODEL-0659）。
+去重取字段最多的那份（模块化机箱那条往往一份是空表）。`--dups` 列出全部重复组。
+
 用法：
   python3 scripts/scan_port_conflict.py            # 汇总
   python3 scripts/scan_port_conflict.py --detail   # 逐台列出
+  python3 scripts/scan_port_conflict.py --dups     # 列出重复抓的型号
 """
 
 from __future__ import annotations
@@ -112,6 +125,32 @@ def load() -> list[dict]:
     return out
 
 
+def norm_model(m: str) -> str:
+    """型号归一：去 `MODEL-` 前缀、去空白、转大写。仅用于去重，不改展示名。"""
+    m = re.sub(r"^MODEL-", "", str(m or "").strip(), flags=re.I)
+    return re.sub(r"\s+", "", m).upper()
+
+
+def dedupe(recs: list[dict]) -> tuple[list[dict], dict[str, list[str]]]:
+    """同一型号有多份 dump 时只留一份（字段最多的），返回 (去重后, 重复组)。
+
+    为什么要去重：`.local/spec-dump/` 是按文件存的，无前缀与 `MODEL-` 前缀会各抓一份，
+    还有重复抓的。直接数文件会把同一台机器算两次，报出去的「台数」就没有唯一含义。
+    """
+    groups: dict[str, list[dict]] = {}
+    for r in recs:
+        groups.setdefault(norm_model(r["model"]), []).append(r)
+    out, dups = [], {}
+    for k, g in groups.items():
+        pick = max(g, key=lambda x: x["n_fields"])
+        if len(g) > 1:
+            dups[k] = [x["model"] for x in g]
+        pick = dict(pick)
+        pick["_dup_files"] = len(g)
+        out.append(pick)
+    return out, dups
+
+
 def classify(rec: dict) -> tuple[str, int | None, dict]:
     """返回 (分类, 总光口数, 各项明细)。分类 OK* 不报为冲突。"""
     kv, total_raw = rec["kv"], rec["raw_total"]
@@ -168,9 +207,17 @@ def hint(rec: dict) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--detail", action="store_true")
+    ap.add_argument("--dups", action="store_true", help="列出重复抓的型号（同一型号多份 dump）")
     a = ap.parse_args()
 
-    recs = load()
+    raw = load()
+    recs, dups = dedupe(raw)
+    if a.dups:
+        print(f"重复抓的型号 {len(dups)} 组（file 级 {len(raw)} → 型号级 {len(recs)}）")
+        for k, v in sorted(dups.items()):
+            print(f"  {k:<28} {v}")
+        return 0
+
     buckets: dict[str, list[dict]] = {}
     for r in recs:
         c, total, det = classify(r)
@@ -182,8 +229,9 @@ def main() -> int:
 
     conflict = n("RATE_OVERLAY") + n("TOTAL_SUSPECT") + n("TOTAL_ONLY") + n("GAP")
     numeric = sum(1 for r in recs if r["_total"] is not None)
-    print(f"规格表里有『总光口数』字段的机型 {len(recs)} 台，其中纯数字 {numeric} 台；")
-    print(f"纯数字里分项对不上 {conflict} 台\n")
+    print(f"规格表里有『总光口数』字段：file 级 {len(raw)} 份 / 型号级 {len(recs)} 个"
+          f"（{len(dups)} 组重复抓，--dups 看明细）")
+    print(f"型号级里纯数字 {numeric} 个；分项对不上 {conflict} 个\n")
 
     print("口径归因（v1 会把 OK_COMBO / OK_SPLIT 误报成缺参）")
     for k, desc in (

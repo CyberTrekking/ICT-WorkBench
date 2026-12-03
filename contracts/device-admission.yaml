@@ -914,9 +914,9 @@ rules:
       vendor_positioning: optical_ap_onu
 
   - sku: MODEL-0280(MG)
-    name: 光 放装AP，上联仅 1 个 SC 分光口（分光/全光切换），须接 OLT/分光器
+    name: 光 放装AP，上联可光可电（2.5G SC 分光口 或 1 个 PoE 受电电口）
     capability:
-      copper_ports: 4
+      copper_ports: 1
       poe_ports: 0
       copper_speed: 1G
       poe_budget_w: 0
@@ -930,18 +930,30 @@ rules:
         tx_nm: null
         rx_nm: null
         port_mode: 分光/全光切换口
-      copper_uplink: 0
+      copper_uplink: 1
       device_class: 放装AP
     admission:
-      uplink_media: [fiber]
-      max_copper: 4
+      uplink_media: [fiber, copper]
+      max_copper: 1
       uplink_peer_type: pon_or_p2p   # enforced：demand.uplink_peer_type 声明时判定，未声明不判
     reason: |
-      无线 AP（放装AP），上联是 1 个 SC 分光口（2.5G SC上联分光口=1），不是网线口。
-      它属于 PON / 全光网络里的末端 AP（ONU），要挂在 OLT 或分光器下面；
-      `千兆SC光口类型 = 分光/全光切换口` 说明可切「分光（PON）」或「全光（点对点）」两种模式，
-      但无论哪种，上联都要光纤。不能当作普通 PoE 吸顶 AP 挂在交换机电口上。
-      与 MODEL-0163 同理：「分光/全光切换」= 也能走 P2P 全光独享，不是只能接 OLT。
+      无线 AP（放装AP），**两条上联路径二选一**：
+
+      ① 光口：1 个 2.5G SC 分光口（`2.5G SC上联分光口 = 1`、`上联口 = 1 x 2.5G SC分光口`），
+         `2.5G SC光口类型 = 分光/全光切换口`，可切「分光（PON）」或「全光（对等）」两种模式，
+         与 MODEL-0163 同理，不是只能接 OLT。
+      ② 电口：1 个千兆电口，`默认LAN/WAN切换口数量 = 1` 说明它可在 LAN 与 WAN 之间切换，
+         当 WAN 用时即为网线上联；`光口自动WAN = 支持` 说明光口未连通时会自动切到电口 WAN。
+         该口同时是 PoE 受电口（`PoE受电接口数量 = 1`、`千兆PoE电口（受电） = 1`），
+         受电类型含 `PoE/PoE+以太网供电`；报价单描述亦明写「支持网线上联带PoE供电功能的交换机」。
+
+      **因此不能归为 fiber-only。** 与 APF1250 / APF1250-S / APF1261(MG) 的区别正在这里：
+      那三台 `默认LAN/WAN切换口数量 = 不支持`、`光口自动WAN = 不支持`、受电类型无 PoE 以太网供电，
+      电口全部是下联 LAN，WAN 侧固定为光口——**那三台才是 fiber-only**。
+
+      数量口径：这 1 个电口只算 1 个，且**当 WAN 用时就不能再当 LAN**，
+      所以「纯光上联」与「纯电上联」两种组网下可用下联电口数不同（1 / 0）。
+      `max_copper: 1` 按物理口径给，不按两种组网分别给（分场景给会把一条规则拆成两条）。
     evidence:
       grade: E1
       sources:
@@ -949,23 +961,35 @@ rules:
           url: https://BRAND.com/anno/api/spec/specTable?productModel=MODEL-0280(MG)&software=%E4%B8%8D%E6%B6%89%E5%8F%8A
           fields:
         - 2.5G SC上联分光口 = 1；上联口 = 1 x 2.5G SC分光口；上联光口 = 1；总光口数 = 1
-        - 千兆SC光口类型 = 分光/全光切换口
-        - 千兆电口 = 4（全部为下联终端口，无电口上行）
-        - 受电类型 = —
-        - （未取到光功率字段）
+        - "2.5G SC光口类型 = 分光/全光切换口（V12-2 订正：该值挂在 `2.5G SC光口类型`，`千兆SC光口类型 = 不支持`）"
+        - "千兆电口 = 1（V12-1 订正：原写 4，与 dump 不符）"
+        - 千兆PoE电口（受电） = 1；PoE受电接口数量 = 1
+        - 默认WAN口数量 = 1；默认LAN口数量 = 1；默认LAN/WAN切换口数量 = 1
+        - 光口自动WAN = 支持
+        - 受电类型 = DC电源适配器供电 / PoE/PoE+以太网供电 / PoF供电（无供电优先级顺序）
+        - 上联光口最大传输速率 = 2.5Gbps；上联口最大传输速率 = 2500Mbps
         - ONU光模块信息上报 = 支持
       caveat: |
         本规则属于「上一版判据漏掉的一类」：第一版 SC 判据只数 `千兆SC光口`/`百兆SC光口`/`2.5G SC光口`，
         而 APF 的字段名是 `千兆SC上联分光口` / `2.5G SC上联分光口`——同一物理结构、不同字段名，
         导致这 4 台在首轮全量扫描里被漏掉（首轮报 11 台，实际 15 台）。已修判据。
+
         「内置模块」有原文支撑：参数表给了 SC 光口发送/接收光功率规格 + ONU 光模块信息上报，
         没有内置光模块不可能给出这些值——这一点比 MODEL-0163 硬。
+
+        **V12-1 订正（2026-12-04）**：原规则把 `copper_ports` / `max_copper` 写成 4、
+        `uplink_media` 只写 `[fiber]`、并在 reason 里断言「不是网线口 / 上联都要光纤 /
+        不能挂在交换机电口上」，与 dump 的 `千兆电口 = 1`、`默认LAN/WAN切换口数量 = 1`、
+        `光口自动WAN = 支持`、报价单「支持网线上联带PoE供电功能的交换机」三条均相反。
+        本次按实测订正，并把「可电上联」与「fiber-only」的判别写成可复用判据：
+        **`默认LAN/WAN切换口数量 ≥ 1` 或 `光口自动WAN = 支持` 即存在电口上联路径**，
+        不满足才判 fiber-only。
     confirmed_by: machine_derived_pending_user   # 判据自选，非用户点名；不得当作已确认
-    confirmed_at: 2026-12-03
+    confirmed_at: 2026-12-04
     signature:
       uplink_port_count: 1
       uplink_media: single_mode
-      uplink_copper_count: 0
+      uplink_copper_count: 1
       uplink_module_builtin: true
       vendor_positioning: optical_ap_onu
 
