@@ -2650,3 +2650,112 @@ check_consistency.py --self-test    → 53/53（47 → 53）
 - **V9-5**：`适配产品` 子串前缀碰撞；板卡 `E1-s` 与边表 `E1` 口径未统一。
 - **V9-6**：留痕归属无签名。
 - **本轮新增**：9 行派生值的补铭牌清单（升 `direct` 才能恢复阻断能力）。
+
+### L.22.8 阻断能力计数勘误（13→4 应读 13→7）
+
+L.22.3 写「供电阻断能力从 13 行降到 4 行」。那是 V9-2 降权当刻的数字。同日补铭牌把 `MODEL-0254` / `MODEL-0264` / `MODEL-0269` 三行升回 `direct`（官网硬件安装手册规格表逐字核对），**当前实数为 `direct` 7 / `derived` 6，即可阻断 7 行**。L.22.3 的 4 读作历史值，不再作为现状引用。
+
+---
+
+## 附录 L.23 · 第 11 轮（2026-12-03，用户点名 `2-3-4-1`）
+
+> 对应 T12 第 9 轮 ESCALATE 的 P2 三项 + P1 一项。**结论：P2 三项落地，P1 只完成 2/4。M0 仍 BLOCKED，不 push（R-31）。**
+
+### L.23.1 动作 2：V9-5 —— 先纠正我自己的错归因
+
+**（a）子串碰撞：是隐患，不是现行缺陷。** 原两处 `.local` 脚本用 `key in 适配产品.replace("MODEL-","")` 判板卡适配。实测 8 台机箱 × 40 块板卡，整串口径与子串口径**结果完全一致，0 例碰撞**。所以修的是方法（未来会撞），不是修数。
+
+落地 `scripts/model_tokens.py` 为**唯一口径**：`parse_adapt_products()` 按「、/换行/逗号/空白」切分，token 去可选 `MODEL-` 前缀后与目标型号**整串相等**；显式禁止 substring / prefix_wildcard / case_fold。两处 `.local` 脚本已改用 `adapts_to`。
+
+> 踩坑：`t[2:]` 只删掉 "RG" 两个字符、留下 `-MODEL-0226`，导致全部命中失效；改 `t[3:]`，并由自测 T58 专钉「报价单省 `MODEL-` 前缀须命中」。
+
+**（b）等级口径：我上一轮的断言是错的。** 原写「板卡 `evidence.jsonl` 判 E1-s、边表写 E1，同一份证据两套等级」。按**同参数联接**实测：`evidence.jsonl` 的板卡行只有 `param=电源`，**「适配产品」记录 0 条**——拿它比「适配产品」的边，是把 A 参数的证据安到 B 参数上。正确结果：**同参数等级裂口 = 0 条**。
+
+真正成立的事实是另一条：**64/64 条边的 `evidence_ref` 是中文散文、0 个 URL 指针**，撞 R-13（不得把「已采集」等同「有来源 URL」）。「适配产品 判 E1」在证据层拿不出任何支撑。
+
+探测器两个（均只 flag、不自行择一）：`detect_grade_split()` 严格按 `EDGE_BASIS_PARAM` 同参数联接；`detect_unresolved_evidence()` 判 E1 边的 ref 是否含可解析指针。真实数据：**裂口 0 条 / 出处不可解析 63 条**。
+
+新增码 `EVIDENCE_GRADE_SPLIT`（flag）。契约新增 `adapt_product_matching` 段。
+
+> 踩坑：`detect_grade_split` 用 `child_sku or parent_sku` 取 SKU，对 `fits_chassis`（板卡在 parent 侧）取成了机箱，T60/T63 首轮 FAIL；改成「取在证据层有记录的那一端」。
+
+### L.23.2 动作 3：补铭牌 —— 路径先证伪，再换路
+
+**先证明「走参数查询接口」这条路不通**：`spec_probe.py` 两个端点对 9 个电源型号 —— **5 个查无此型号**、**4 个只回「系列」一个字段**；BRAND产品详情页（NUXT）不含功率字段。所以补铭牌**不能**走参数查询。
+
+改走**硬件安装手册**（`official_manual`），逐份实 fetch 核对规格表（不是看搜索摘要）：
+
+| 型号 | 出处 | 值 | 处理 |
+|---|---|---|---|
+| MODEL-0254 | MODEL-0222 手册 `表1-3` | 150W | 升 `direct`，可 block |
+| MODEL-0264 | MODEL-0228 手册 v2.1 `§2.2.1` | 300W | 升 `direct`，可 block |
+| MODEL-0269 | 同上 `§2.2.3` | 600W | 升 `direct`，可 block |
+| MODEL-0268 | 同上 `§2.2.2` | **460W**（台账 432） | **不动**，记 `SOURCE_CONFLICT` 待裁定 |
+
+**新发现的两源冲突**：`MODEL-0571` / `MODEL-0577` 铭牌与订购信息标 **460W**，机箱页 `36A×12V` 换算 **432W**，两官方源差 **28W**。按 D-228「官网为唯一闸门源」暂留 432（保守），显式记 `SOURCE_CONFLICT`、**不静默择一**。若改取 460，460W 档可拦阈值放宽 28W —— 属阻断边界变化，须用户裁定。
+
+NBF 三型（PAF150I-FS / PAF300-FS / PAF600-FS）只在 NBF 产品介绍的**订购信息**里有「交流 XXXW」，那是产品描述不是规格表，按本仓库口径只算**交叉印证**，仍 `PARTIAL`。MODEL-0251 未取到手册，`MISSING`。
+
+台账：`direct` 4 → **7**，`derived` 9 → **6**（见 L.22.8 的计数勘误）。新建 `.local/psu-plate-checklist.csv`（13 行，status 取 `DONE` / `CONFLICT_PENDING` / `MISSING` / `PARTIAL`）。
+
+### L.23.3 动作 4：V9-3 方向的行为孪生
+
+**问题**：只校验 `direction ∈ 枚举`（T21）只能证明「表说自己是这个方向」。把 `fits_chassis` 两处同时翻反，T21 照样过 —— 表是自洽的，只是**自洽地错**。这就是第 8 轮「两处一致地错仍 PASS」的成因，靠文本互校永远补不上。
+
+**做法**：改用**外部权威**做锚，看方向的可观察后果，不看字段自证 —— ① 整机侧必须是**角色表**（`roles-266.csv`）里的 `finished`；② 子件侧 `part_kind` 必须属于该关系允许集合。角色表由报价单 + 官网描述独立产出、不由边表推导，故不构成循环。
+
+**两码分开，不合并**：
+- `DIRECTION_TWIN_BROKEN`（block，exit 2）：整机侧角色是子件 → 方向建反或用错关系。
+- `EDGE_WHOLE_OUT_OF_QUOTE`（flag）：整机侧不在角色表 → 库外型号（D-102 非供货范围）。
+
+合并会把「边表多了个库外型号」误诊成「方向法则错了」，然后去改方向表 —— 改错地方，还把只该 flag 的库外记录升级成 block。**错归因比漏报更难查**（本轮 L.23.1 刚踩过一次）。
+
+**实测**：64 条边 → 方向建反 **0 条**，库外整机 **3 条**（`MODEL-0617 MODEL-0089`，报价单只有 `-S` 版）。**无孪生数据的关系 4 个**（`power_for` / `optical_module_for` / `license_for` / `optional`）——机检显式打「没验，不是通过」，不许把空集读成 PASS。
+
+**翻转实验**：把 `fits_chassis` 翻成 `parent_is_whole`，违反由 3 条升至 **48 条**并出现 `DIRECTION_TWIN_BROKEN` —— 孪生对方向敏感，不敏感的检查不算检查。
+
+> 踩坑：首版拿 `chassis-summary`（8 台模块化机箱）当整机全集，报出 8 条违反，其中 4 台是**固定整机**（MODEL-0223 ×2、Z5100 系列）不在该表里 —— **误报不是缺陷，是锚选窄了**。改用角色表（266 条 `finished`）后收敛到真问题。
+
+### L.23.4 动作 1：V9-1 —— 只做到 2/4，且不改 verdict
+
+新建 `contracts/slot-model.yaml`（8 台机箱槽位 / 引擎槽 / 电源槽 / 主控槽语义 + 满配负载算术恒等式）与 `scripts/check_property.py`（② 五条 + ③ 零整机，13 项正反断言）。
+
+| 项 | 状态 | 依据 |
+|---|---|---|
+| ① `property_hard_filter` | **未实现（exit 2）** | 缺前置：需求结构化槽位（`slot-registry.yaml` 的 `slots` 仍空） |
+| ② `property_self_consistent` | **PASS** | 13 项正反断言 + 2697 行真实枚举目录违反 0 条 |
+| ③ `property_role_zero` | **PASS** | 537 条角色语料双向断言（finished 不误拦 / 子件必拦）违规 0 条 |
+| ④ `property_no_expansion` | **未实现（exit 2）** | 缺前置：意图判定（D-025 / D-201） |
+
+`--gate m2_property`：**PASS=0 FAIL=5 → PASS=2 FAIL=3**，verdict 仍 `BLOCKED`。**2 不等于通过**：没实现的项报 2，不拿假需求刷绿。
+
+**顺带纠出一个真错（比 V9-1 本身更有价值）**：`chassis-summary.csv` 里 `MODEL-0229` / `MODEL-0232` / `MODEL-0180` 的**引擎槽原登记为 1，实为 0**。那一个槽是**主控槽，由业务板兼任**，不存在独立引擎卡 —— 边表无 `engine_for` 边可证。算术反查：`满配负载 = 板位×最重板卡 + 机箱W + 引擎×30`，三台按引擎=0 才闭合（320 / 469 / 341），按引擎=1 各多 60W。已改回 `业务槽=板位总数`、`引擎槽=0`，八台全部通过算术恒等式。
+
+> **这是我自己上一轮造成的数据回归**：上一轮把 (3,0) 「修正」为 (2,1)，方向正好反了。教训：改槽位登记必须先用负载算术反查，负载不变不代表标注对。
+
+**诚实边界**：2697 行 0 违反部分是**构造使然** —— 枚举目录由同一套槽位数生成，它验的是「枚举遵守了模型」，**不验「模型本身对不对」**。后者只能靠官网逐台核对（已由算术恒等式兜住一层）。
+
+### L.23.5 本轮实测
+
+```
+bash scripts/m0_gate.sh → PASS=9 FAIL=1 SKIP=0 REFERENCE=2，verdict=BLOCKED
+  composition_contract PASS（自测 68 项；样例 5/5）
+  real_edge_integrity  PASS（边 64；方向孪生：违反 3（全库外）；无孪生数据 4 类；
+                              等级裂口 0；出处不可解析 63）
+  error_code_semantics PASS（35 码：block 27 / flag 8）
+  contracts_parse      PASS（新增 slot-model.yaml 已带 contract_id）
+  release_trace        FAIL（第 9 轮 ESCALATE）
+python3 scripts/check_consistency.py --self-test   → 68/68
+python3 scripts/check_gate_override.py --self-test → 27/27
+python3 scripts/check_property.py --self-test      → 13/13
+python3 scripts/check_gate_override.py --gate m2_property → PASS=2 FAIL=3 BLOCKED
+```
+
+### L.23.6 仍挂着（本轮结束）
+
+- **V9-1 ①④**：需先建需求结构化槽位与意图判定，否则永远 exit 2。
+- **power_for / optical_module_for / license_for / optional 四类关系无真实边**：方向没验。
+- **MODEL-0265 系列 432 vs 460**：两官方源冲突，待用户裁定（影响 460W 档可拦阈值）。
+- **`psu-adapters.csv` 里 MODEL-0258 标 `E1-s`、台账标 `E1`**：旧产物 stale，未处理。
+- **`PORT_MISMATCH` 未接线**：需板卡端口表，本轮未建。
+- **生产实现仍空**：`check_property.py` 是 M0 验证夹具，判定须落 `core/consistency`（R-01/R-02）。

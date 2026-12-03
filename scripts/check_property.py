@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""D-223 四项性质检查的可运行实现（V9-1）。
+
+四项里两项有真实输入（② 自洽、③ 零整机），两项缺前置（① 硬约束过滤要需求槽位、
+④ exact_match 要意图判定）——缺前置的两项**不假装 PASS**，显式报 BLOCKED 并给出
+缺什么，M2 因此仍是 BLOCKED。把「没做」写成「通过」才是这个项目的头号病。
+
+用法：
+  python3 scripts/check_property.py --catalog .local/config-catalog.csv \
+      --slot-model contracts/slot-model.yaml --edges .local/composition-edges.csv \
+      --roles .local/roles-266.csv [--self-test]
+退出码：0 全部通过；1 有违反；2 输入缺失/契约不可读；3 有项 BLOCKED（未实现）
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_consistency import _norm_model, load_yaml  # noqa: E402
+
+
+class V:
+    """一条违反。code 必须在 contracts/error-codes.yaml 里存在，否则不允许报。"""
+
+    def __init__(self, code: str, chassis: str, detail: str):
+        self.code, self.chassis, self.detail = code, chassis, detail
+
+    def __repr__(self) -> str:
+        return f"{self.code} [{self.chassis}] {self.detail}"
+
+
+def parse_config_line(board_cell: str) -> list[tuple[str, int]]:
+    """'MODEL-0136×2+MODEL-0130×1' → [('MODEL-0136',2), ('MODEL-0130',1)]"""
+    out = []
+    for chunk in (board_cell or "").split("+"):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if "×" in chunk:
+            name, qty = chunk.rsplit("×", 1)
+            out.append((name.strip(), int(qty)))
+        else:
+            out.append((chunk, 1))
+    return out
+
+
+def check_self_consistent(row: dict, slots: dict, psu_set: set[str],
+                          engine_set: set[str]) -> list[V]:
+    """② 自洽：槽位 / 引擎 / 电源五条。端口口径需板卡端口表（未建），不在此报。"""
+    bad: list[V] = []
+    ch = row["机箱"]
+    s = slots.get(_norm_model(ch))
+    if s is None:
+        return [V("SLOT_MODEL_UNKNOWN", ch, "机箱未登记槽位模型，无法校验（不是通过）")]
+
+    boards = parse_config_line(row.get("板卡", ""))
+    n_boards = sum(q for _, q in boards)
+    engine = (row.get("引擎") or "").strip()
+    n_engine = int(row.get("引擎数") or 0)
+    psu = (row.get("电源") or "").strip()
+    n_psu = int(row.get("电源数") or 0)
+
+    # 1. 板位：空机箱与超插
+    if s["board_positions"] > 0 and n_boards == 0:
+        bad.append(V("EMPTY_CHASSIS", ch, "有板位却一张板都没有（空机箱不得单独成单）"))
+    if s.get("mainboard_in_slot1") and n_boards == 0:
+        bad.append(V("SLOT1_EMPTY", ch, "一号槽必须配业务板（该板兼任主控/引擎）"))
+    if n_boards > s["board_positions"]:
+        bad.append(V("SLOT_OVERFLOW", ch, f"板卡 {n_boards} 张 > 板位总数 {s['board_positions']}"))
+
+    # 2. 引擎：有槽必配、无槽不得配、多张必须同型
+    if s["engine_slots"] == 0:
+        if n_engine or engine:
+            bad.append(V("ENGINE_NOT_ADAPTED", ch,
+                         f"该机箱引擎槽为 0（主控由业务板兼任），却配了引擎 {engine or '?'}"))
+    else:
+        if n_engine == 0:
+            bad.append(V("MISSING_ENGINE", ch, f"引擎槽 {s['engine_slots']} 个，未配引擎卡"))
+        elif n_engine not in (1, s["engine_slots"]):
+            bad.append(V("MISSING_ENGINE", ch,
+                         f"引擎数 {n_engine} 不在 {{1, {s['engine_slots']}}} 内"))
+        if engine_set and engine and _norm_model(engine) not in engine_set:
+            bad.append(V("ENGINE_NOT_ADAPTED", ch, f"引擎 {engine} 不在该机箱的 engine_for 适配集内"))
+        if n_engine >= 2 and "+" in engine:
+            bad.append(V("ENGINE_MIXED_MODEL", ch, f"多引擎混型：{engine}"))
+
+    # 3/4/5. 电源
+    if n_psu == 0:
+        bad.append(V("PSU_NOT_IN_SET", ch, "无电源（整机不可上电）"))
+    if psu_set and psu and _norm_model(psu) not in psu_set:
+        bad.append(V("PSU_NOT_IN_SET", ch, f"电源 {psu} 不在该机箱 requires 适配集内"))
+    if n_psu >= 2 and "+" in psu:
+        bad.append(V("PSU_MIXED_MODEL", ch, f"同机箱多电源混型：{psu}"))
+    if n_psu > s["psu_slots"]:
+        bad.append(V("PSU_OVERFLOW", ch, f"电源 {n_psu} 只 > 电源槽 {s['psu_slots']}"))
+    return bad
+
+
+WHITELIST_ROLES = {"finished"}
+
+
+def check_role_zero(lines: list[tuple[str, str]], roles: dict[str, str],
+                    expanded: bool = True) -> list[V]:
+    """③ 配件/授权零整机：交付行不得出现非 finished 的独立行。"""
+    bad: list[V] = []
+    for sku, role in lines:
+        if role in WHITELIST_ROLES:
+            continue
+        if role == "unknown":
+            bad.append(V("BARE_CHILD", sku, "角色 unknown 不得推荐（须先进人工队列）"))
+        elif role == "bundle":
+            bad.append(V("BUNDLE_LEAK", sku, "套包不得作为独立成品行"))
+        else:
+            bad.append(V("BARE_CHILD", sku, f"角色 {role} 不得作为独立成品行"))
+    if not expanded:
+        bad.append(V("CHILD_INVISIBLE", "-", "组合型子件未在展开视图可见（D-112）"))
+    return bad
+
+
+def audit_catalog(catalog: Path, slot_model: Path, edges: Path, roles_csv: Path
+                  ) -> tuple[list[V], dict]:
+    sm = load_yaml(slot_model)["chassis"]
+    slots = {_norm_model(k): v for k, v in sm.items()}
+
+    psu_set: dict[str, set[str]] = {}
+    engine_set: dict[str, set[str]] = {}
+    with open(edges, encoding="utf-8-sig", newline="") as f:
+        for e in csv.DictReader(f):
+            rel = e["relation"]
+            if rel in ("requires", "power_for") and (e.get("part_kind") == "psu"):
+                psu_set.setdefault(_norm_model(e["parent_sku"]), set()).add(_norm_model(e["child_sku"]))
+            if rel == "engine_for":
+                engine_set.setdefault(_norm_model(e["parent_sku"]), set()).add(_norm_model(e["child_sku"]))
+
+    roles: dict[str, str] = {}
+    if roles_csv.is_file():
+        with open(roles_csv, encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                roles[_norm_model(r["产品型号"])] = (r.get("建议角色") or "").strip()
+
+    bad: list[V] = []
+    rows = 0
+    with open(catalog, encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            rows += 1
+            ch = _norm_model(row["机箱"])
+            bad += check_self_consistent(row, slots, psu_set.get(ch, set()),
+                                         engine_set.get(ch, set()))
+            # ③ 用同一行展开后的子件当交付行，验「零整机」
+            lines = [(ch, roles.get(ch, "unknown"))]
+            for name, _q in parse_config_line(row.get("板卡", "")):
+                lines.append((_norm_model(name), roles.get(_norm_model(name), "unknown")))
+            if (row.get("引擎") or "").strip():
+                lines.append((_norm_model(row["引擎"]), roles.get(_norm_model(row["引擎"]), "unknown")))
+            if (row.get("电源") or "").strip():
+                lines.append((_norm_model(row["电源"]), roles.get(_norm_model(row["电源"]), "unknown")))
+            # 只有「独立交付行」才受 ③ 约束；组合内子件本就允许存在。
+            # 所以这里只验整机行本身是不是 finished。
+            bad += [v for v in check_role_zero(lines[:1], roles) if v.code in ("BARE_CHILD", "BUNDLE_LEAK")]
+    stats = {"rows": rows, "psu_sets": len(psu_set), "engine_sets": len(engine_set),
+             "roles": len(roles)}
+    return bad, stats
+
+
+def self_test() -> int:
+    slots = {"CH-A": {"business_slots": 3, "engine_slots": 0, "board_positions": 3,
+                      "psu_slots": 2, "mainboard_in_slot1": True},
+             "CH-B": {"business_slots": 6, "engine_slots": 2, "board_positions": 6,
+                      "psu_slots": 4, "mainboard_in_slot1": False}}
+    PS = {"PSU-1", "PSU-2"}
+    ES = {"ENG-1"}
+
+    def row(**kw):
+        base = {"机箱": "CH-A", "引擎": "", "引擎数": "0", "板卡": "B1×1",
+                "电源": "PSU-1", "电源数": "1"}
+        base.update({k: str(v) for k, v in kw.items()})
+        return base
+
+    fails = 0
+    # T1 正常配置不报
+    bad = check_self_consistent(row(), slots, PS, ES)
+    ok = bad == []
+    print(f"  {'PASS' if ok else 'FAIL'}  P01 三槽满配 → 不报（实得 {len(bad)}）")
+    fails += 0 if ok else 1
+    # T2 空机箱
+    bad = check_self_consistent(row(板卡=""), slots, PS, ES)
+    ok = {v.code for v in bad} >= {"EMPTY_CHASSIS", "SLOT1_EMPTY"}
+    print(f"  {'PASS' if ok else 'FAIL'}  P02 空机箱 → EMPTY_CHASSIS+SLOT1_EMPTY（{ {v.code for v in bad} }）")
+    fails += 0 if ok else 1
+    # T3 超板位
+    bad = check_self_consistent(row(板卡="B1×3+B2×1"), slots, PS, ES)
+    ok = any(v.code == "SLOT_OVERFLOW" for v in bad)
+    print(f"  {'PASS' if ok else 'FAIL'}  P03 4 张板 / 3 位 → SLOT_OVERFLOW")
+    fails += 0 if ok else 1
+    # T4 无引擎槽却配引擎（主控由业务板兼任，不得要求也不需要引擎卡）
+    bad = check_self_consistent(row(引擎="ENG-1", 引擎数=1), slots, PS, ES)
+    ok = any(v.code == "ENGINE_NOT_ADAPTED" for v in bad)
+    print(f"  {'PASS' if ok else 'FAIL'}  P04 引擎槽=0 却配引擎 → ENGINE_NOT_ADAPTED")
+    fails += 0 if ok else 1
+    # T5 有槽未配
+    bad = check_self_consistent(row(机箱="CH-B", 板卡="B1×6"), slots, PS, ES)
+    ok = any(v.code == "MISSING_ENGINE" for v in bad)
+    print(f"  {'PASS' if ok else 'FAIL'}  P05 引擎槽=2 未配 → MISSING_ENGINE")
+    fails += 0 if ok else 1
+    # T6 冗余 1 张合法
+    bad = check_self_consistent(row(机箱="CH-B", 板卡="B1×6", 引擎="ENG-1", 引擎数=1), slots, PS, ES)
+    ok = not any(v.code == "MISSING_ENGINE" for v in bad)
+    print(f"  {'PASS' if ok else 'FAIL'}  P06 2 槽只配 1 张 → 合法（不报 MISSING_ENGINE）")
+    fails += 0 if ok else 1
+    # T7 电源不在适配集
+    bad = check_self_consistent(row(电源="PSU-X"), slots, PS, ES)
+    ok = any(v.code == "PSU_NOT_IN_SET" for v in bad)
+    print(f"  {'PASS' if ok else 'FAIL'}  P07 非适配电源 → PSU_NOT_IN_SET")
+    fails += 0 if ok else 1
+    # T8 电源超槽
+    bad = check_self_consistent(row(电源="PSU-1", 电源数=3), slots, PS, ES)
+    ok = any(v.code == "PSU_OVERFLOW" for v in bad)
+    print(f"  {'PASS' if ok else 'FAIL'}  P08 3 只电源 / 2 槽 → PSU_OVERFLOW")
+    fails += 0 if ok else 1
+    # T9 混型
+    bad = check_self_consistent(row(电源="PSU-1+PSU-2", 电源数=2), slots, PS, ES)
+    ok = any(v.code == "PSU_MIXED_MODEL" for v in bad)
+    print(f"  {'PASS' if ok else 'FAIL'}  P09 两电源混型 → PSU_MIXED_MODEL")
+    fails += 0 if ok else 1
+    # T10 未知机箱不得静默放过
+    bad = check_self_consistent(row(机箱="CH-GHOST"), slots, PS, ES)
+    ok = any(v.code == "SLOT_MODEL_UNKNOWN" for v in bad)
+    print(f"  {'PASS' if ok else 'FAIL'}  P10 未登记机箱 → SLOT_MODEL_UNKNOWN（不静默放过）")
+    fails += 0 if ok else 1
+    # T11 零整机：板卡当独立行必须报
+    bad = check_role_zero([("BOARD-1", "subassembly-board")], {})
+    ok = any(v.code == "BARE_CHILD" for v in bad)
+    print(f"  {'PASS' if ok else 'FAIL'}  P11 板卡作独立行 → BARE_CHILD")
+    fails += 0 if ok else 1
+    # T12 finished 不报；unknown 要报
+    ok = check_role_zero([("CH-A", "finished")], {}) == [] and \
+        any(v.code == "BARE_CHILD" for v in check_role_zero([("X", "unknown")], {}))
+    print(f"  {'PASS' if ok else 'FAIL'}  P12 finished 放过 / unknown 拦截")
+    fails += 0 if ok else 1
+    # T13 子件不可见
+    ok = any(v.code == "CHILD_INVISIBLE" for v in check_role_zero([("CH-A", "finished")], {}, expanded=False))
+    print(f"  {'PASS' if ok else 'FAIL'}  P13 子件未展开可见 → CHILD_INVISIBLE")
+    fails += 0 if ok else 1
+    print(f"self-test: {13 - fails}/13 passed")
+    return 0 if fails == 0 else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--catalog")
+    ap.add_argument("--slot-model", default="contracts/slot-model.yaml")
+    ap.add_argument("--edges")
+    ap.add_argument("--roles")
+    ap.add_argument("--self-test", action="store_true")
+    a = ap.parse_args()
+    if a.self_test:
+        return self_test()
+    if not (a.catalog and a.edges and a.roles):
+        print("用法：--catalog / --edges / --roles 同时给；或 --self-test", file=sys.stderr)
+        return 2
+    bad, stats = audit_catalog(Path(a.catalog), Path(a.slot_model),
+                               Path(a.edges), Path(a.roles))
+    print(f"枚举目录 {stats['rows']} 行；电源适配集 {stats['psu_sets']} 台；"
+          f"引擎适配集 {stats['engine_sets']} 台；角色 {stats['roles']} 条")
+    if bad:
+        print(f"  ② 自洽 / ③ 零整机：违反 {len(bad)} 条")
+        for v in bad[:20]:
+            print(f"    {v!r}")
+        if len(bad) > 20:
+            print(f"    ...（另有 {len(bad) - 20} 条）")
+    else:
+        print("  ② 自洽 / ③ 零整机：违反 0 条")
+    # ① / ④ 缺前置，不得因「没做」而报通过
+    print("  ① 硬约束过滤：BLOCKED（依赖需求结构化槽位，未建）")
+    print("  ④ exact_match 零整网展开：BLOCKED（依赖意图判定，未建）")
+    if bad:
+        return 1
+    return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -81,7 +81,9 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
         tail = ((proc.stdout or "") + (proc.stderr or "")).strip().splitlines()
         head = tail[0] if tail else "<无输出>"
         if proc.returncode == 0:
-            checks.append(_check(pid, PASS, "断言通过"))
+            # 详情取最后一行（实现自己收尾给的汇总），别拿第一行断言当摘要
+            last = [ln for ln in tail if ln.strip()]
+            checks.append(_check(pid, PASS, last[-1].strip() if last else "断言通过"))
         elif proc.returncode == 1:
             checks.append(_check(pid, FAIL, f"断言失败：{head}"))
         else:
@@ -448,7 +450,7 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
                     bad.append(f"DDL 有契约未声明的列 {orphan_cols}")
 
     # 断言脚本自测：现 47 项（正反两方向 + 混型 + 孤儿分型 + 边表结构 + 全机箱可构造 + 常量守护）
-    MIN_SELFTEST = 53
+    MIN_SELFTEST = 68
     selftest_detail = "未跑"
     script = root / "scripts" / "check_consistency.py"
     if not script.is_file():
@@ -593,6 +595,9 @@ def _check_real_edge_integrity(root: Path) -> Dict[str, str]:
     cmd = [sys.executable, str(script), "--edges", str(real), "--enumerate-chassis"]
     if summary.is_file():
         cmd += ["--chassis-summary", str(summary)]
+    roles = root / ".local" / "roles-266.csv"
+    if roles.is_file():
+        cmd += ["--roles", str(roles)]
     rr = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if rr.returncode == 2:
         head = [ln for ln in rr.stdout.splitlines() if "EDGE_TABLE_INVALID" in ln][:3]
@@ -603,17 +608,29 @@ def _check_real_edge_integrity(root: Path) -> Dict[str, str]:
     else:
         n = [ln for ln in rr.stdout.splitlines() if ln.startswith("边 ")]
         detail.append(n[0] if n else "边表已跑")
+        # V9-3：方向孪生结果必须出现在详情里（未绑角色表时等于没验）
+        for ln in rr.stdout.splitlines():
+            if "方向孪生" in ln or "无孪生数据" in ln:
+                detail.append(ln.strip())
 
     # ② 判定链在真实数据上真跑一遍（含台账审计：可阻断电源必须有 requires 边）
     cmd2 = [sys.executable, str(script), "--edges", str(real)]
     if ledger.is_file() and disp.is_file():
         cmd2 += ["--audit-ledger", str(ledger), "--disposition", str(disp)]
+    ev = root / ".local" / "evidence.jsonl"
+    if ev.is_file():
+        cmd2 += ["--evidence-jsonl", str(ev)]
     rr2 = subprocess.run(cmd2, capture_output=True, text=True, check=False)
     if rr2.returncode != 0:
         tail = (rr2.stdout.strip().splitlines() or [rr2.stderr.strip()[:80]])[-1]
         bad.append(f"真实边表判定链不通：{tail}")
     else:
         detail.append("判定链 + 台账审计 exit 0")
+        # V9-5：等级裂口 / E1 出处可解析性。flag 不阻断，但必须出现在详情里——
+        # 「查了、有 63 条不达标」与「没查」在门禁输出上不能长得一样。
+        for ln in rr2.stdout.splitlines():
+            if "等级裂口" in ln or "出处不可解析" in ln:
+                detail.append(ln.strip())
 
     if bad:
         return _check("real_edge_integrity", FAIL, "；".join(bad)[:400])

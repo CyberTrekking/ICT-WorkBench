@@ -248,6 +248,76 @@ edge_integrity:
       必配组，会让某台机箱在真实数据下永远配不齐，而单看边表本身毫无异常。
 
 # ---------------------------------------------------------------------------
+# 四之二、型号匹配口径（V9-5 前半，2026-12-03 第 11 轮）
+# ---------------------------------------------------------------------------
+adapt_product_matching:
+  status: enforced
+  authority: scripts/model_tokens.py
+  rule: |
+    「适配产品」字段按**型号清单**解析：分隔符实测为「、」/ 换行 / 逗号 / 空白；
+    每个 token 去掉可选 `MODEL-` 前缀后与目标型号**整串相等**才算命中。
+  forbid:
+    - substring            # key in field —— 会把 MODEL-0616 认成 MODEL-0615
+    - prefix_wildcard      # startswith / 通配
+    - case_fold            # 大小写模糊；型号大小写是规格的一部分
+  why: |
+    子串口径下 `MODEL-0616` 会被 `MODEL-0615` 命中、`MODEL-0566` 会被 `MODEL-0564` 命中。
+    多算一块板卡 = 多算一份模块功耗 = 满配负载偏大或偏小，方案跟着错，
+    而错的位置在数据里看不出异常（没有一条边是「非法」的，只是多了一条）。
+    结构事实宁可漏（漏了 edge_integrity 的 chassis_coverage 会报），不可错（多出的边没人抓）。
+  current_data: |
+    8 台机箱 × 40 块板卡：整串口径与子串口径结果**完全一致，0 例碰撞**。
+    所以这是隐患不是现行缺陷——本轮修的是方法，不是修数。
+    板卡数（4/5/7/8/7/3/5/6）在两种口径下相同，故 chassis-summary / config-catalog 数值不变。
+  enforced_by: ["check_consistency.py T54~T59"]
+  residual: |
+    机箱名若出现「一个型号是另一个的前缀且两者都登记」的真实情况，整串口径同样正确，
+    不需要额外规则；需要额外规则的只有「简写 / 别名」（如省 MODEL- 前缀），
+    当前只做去前缀，不做同义词表——别名表未建，出现即报不命中，由人工补边。
+
+# ---------------------------------------------------------------------------
+# 四之三、方向的行为孪生（V9-3，2026-12-03 第 11 轮）
+direction_twin:
+  problem: |
+    只校验 direction ∈ 枚举（自测 T21）只能证明「表说自己是这个方向」。
+    把 fits_chassis 两处同时改成 parent_is_whole，T21 照样过——表是自洽的，只是自洽地错。
+    这是第 8 轮「两处一致地错仍 PASS」的成因，靠文本互校永远补不上。
+  anchor: |
+    所以必须用**外部权威**做锚，看方向的**可观察后果**，不看字段自证：
+      ① 整机侧必须出现在**角色表**（roles-266.csv，建议角色=finished）里；
+      ② 子件侧的 part_kind 必须属于该关系允许的集合（RELATION_PART_KINDS）。
+    角色表由报价单 + 官网描述独立产出，不由边表推导，故可作锚，不构成循环。
+  part_kinds:
+    fits_chassis: [board]
+    engine_for: [engine]
+    requires: [psu, board, engine, module]
+    power_for: [psu]
+    optical_module_for: [module, other]
+    license_for: [license]
+    optional: [psu, board, engine, module, license, other]
+  codes:
+    DIRECTION_TWIN_BROKEN: "整机侧角色不是 finished（把子件当整机）或子件侧 part_kind 与该关系不符 → exit 2"
+    EDGE_WHOLE_OUT_OF_QUOTE: "整机侧不在角色表里（库外型号，D-102 非供货范围）→ flag，不阻断"
+  why_two_codes: |
+    两种症状一样、原因不同。合并报会把「边表多了个库外型号」误诊成「方向法则错了」，
+    然后去改方向表——改错地方，还把一条只该 flag 的库外记录升级成 block。
+    错归因比漏报更难查，所以宁可不合并。
+  current_data:
+    total_edges: 64
+    direction_broken: 0
+    whole_out_of_quote: 3
+    out_of_quote_models: [MODEL-0617 MODEL-0089]
+    no_twin_data: [power_for, optical_module_for, license_for, optional]
+  flip_test:
+    what: "把 fits_chassis 方向翻成 parent_is_whole，看孪生是否变红"
+    expected: "违反由 3 条（全 OUT_OF_QUOTE）升至 48 条，并出现 DIRECTION_TWIN_BROKEN"
+    why: "这就是孪生对方向敏感的证明；不敏感的检查不算检查"
+  residual: |
+    ① 4 类关系无真实边，方向**没验**（不是通过）——机检输出里显式打「没验，不是通过」，
+       不许把空集读成 PASS。
+    ② 角色表本身是人工分类产物，不是官网硬事实；它错了孪生会跟着错。
+       缓解：角色表变更须过 build_catalog 重跑 + 本孪生不回退。
+
 # 五、已知缺口（诚实清单）
 # ---------------------------------------------------------------------------
 open_items:
@@ -256,9 +326,11 @@ open_items:
     code: [ORPHAN_PSU, ORPHAN_BOARD, ORPHAN_ENGINE, ORPHAN_COMPONENT]
     note: |
       已实现，方向对称（part 有、其全部候选 whole 都不在 → 报）。
-      但「边的证据等级」决定能否阻断：板卡→机箱的边目前只有报价单简述（E2），
-      所以这类违反只能 flag。要变成 block 须补机箱手册的适配板卡表（E1），
-      待补手册清单见 AGENTS L.10.5。
+      但「边的证据等级」决定能否阻断。
+      **本句已于第 11 轮勘误**：原写「板卡→机箱的边只有报价单简述（E2），所以只能 flag」
+      与数据不符——现存 47 条 fits_chassis 边全部为 E1。真实短板不在等级而在**出处**：
+      64/64 条边的 evidence_ref 是中文散文，0 个 URL 指针（R-13：不得把已采集等同有来源 URL）。
+      已由 check_consistency.detect_unresolved_evidence 探测，当前 63 条不可解析。
   - item: "relation 枚举与 AGENTS 3.6.3 的偏差"
     status: 已由 D-231 处置（待审，见 AGENTS L.15.1）
     note: |

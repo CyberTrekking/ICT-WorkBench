@@ -1,0 +1,45 @@
+# 槽位模型（D-223 ②-附 的可机检载体）
+# ---------------------------------------------------------------------------
+# 为什么单独一张契约表、而不是从字段名或参数推断：
+#   「业务槽」和「引擎槽」在官网页面上的叫法不一致，有的机箱把主控槽算进业务槽、
+#   有的单列。人工登记 + 算术反查是唯一可靠口径（见 verify_identity）。
+#   把这张表交给推断逻辑，会在 7003 这类「主控槽兼任引擎」的机箱上静默错判。
+#
+# 铁律：**板位总数（board_positions）是 SLOT_OVERFLOW 的唯一依据**。
+#   不得把「业务槽」再叠加「主控槽」——那样 3×48SFP 会被误判超插。
+#
+# 权威来源：plans/009 §D-223 ②-附 表 + 用户当场确认（7003/8003/7003M 三台的主控槽语义）。
+# 2026-12-03 第 11 轮勘误：7003 / 8003 / MODEL-0180 的引擎槽原登记为 1，实为 0——
+#   那个槽是主控槽，由业务板兼任，不存在独立引擎卡（边表无 engine_for 边可证）。
+#   算术反查：满配负载 = 板位×最重板卡 + 机箱 + 引擎(2×30)。三台按引擎=0 才闭合，按引擎=1 各多 60W。
+#   这就是「字段名叫引擎槽不等于真有引擎槽」的实例，必须靠算术钉住。
+# ---------------------------------------------------------------------------
+contract_id: slot-model
+version: 1
+decision_ref: [D-223, D-226, D-228]
+
+# 满配负载的算术恒等式，用于反查槽位登记是否自洽
+verify_identity: "满配负载 = board_positions × 最重板卡W + 整机最大功耗W + engine_slots × engine_w_per_card"
+engine_w_per_card: 30
+
+chassis:
+  MODEL-0533:  {business_slots: 2, engine_slots: 0, board_positions: 2, psu_slots: 2, mainboard_in_slot1: false}
+  MODEL-0537:  {business_slots: 6, engine_slots: 0, board_positions: 6, psu_slots: 2, mainboard_in_slot1: false}
+  MODEL-0539:  {business_slots: 3, engine_slots: 0, board_positions: 3, psu_slots: 2, mainboard_in_slot1: true}
+  MODEL-0540:  {business_slots: 6, engine_slots: 2, board_positions: 6, psu_slots: 4, mainboard_in_slot1: false}
+  MODEL-0542:  {business_slots: 3, engine_slots: 0, board_positions: 3, psu_slots: 2, mainboard_in_slot1: true}
+  MODEL-0441: {business_slots: 2, engine_slots: 0, board_positions: 2, psu_slots: 2, mainboard_in_slot1: false}
+  MODEL-0443: {business_slots: 3, engine_slots: 0, board_positions: 3, psu_slots: 2, mainboard_in_slot1: true}
+  MODEL-0444: {business_slots: 6, engine_slots: 2, board_positions: 6, psu_slots: 4, mainboard_in_slot1: false}
+
+# 主控槽兼任语义：mainboard_in_slot1=true 的机箱，一号槽必须是业务板，
+# 该板同时充任主控/引擎——所以这类机箱 engine_slots 必须为 0，且不得要求独立引擎卡。
+mainboard_rule:
+  slot1_must_have_board: true
+  implies: "engine_slots == 0 且不得出现 MISSING_ENGINE"
+
+# 引擎规则（数量口径）
+engine_rule:
+  when_slots_zero: "不得出现引擎行；出现即 ENGINE_NOT_ADAPTED"
+  when_slots_positive: "数量 ∈ {1, engine_slots}；≥2 张必须同型号；0 张即 MISSING_ENGINE"
+  model_source: "composition_edge(relation='engine_for') 查得，条款与契约内不写具体型号（R-03）"

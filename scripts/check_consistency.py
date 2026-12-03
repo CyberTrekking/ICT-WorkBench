@@ -28,6 +28,10 @@
 """
 from __future__ import annotations
 
+import sys as _sys
+_sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parent))
+from model_tokens import adapts_to  # noqa: E402
+
 import argparse
 import csv
 import re
@@ -326,6 +330,200 @@ def check_orphan_component(edges: list[dict], solution: dict[str, int],
 
 
 # ---------------------------------------------------------------- 真实数据审计
+
+# 边关系 → 该边依据的参数名（证据行是按参数存的，拿错参数比对就是错归因）
+EDGE_BASIS_PARAM = {
+    "fits_chassis": "适配产品",
+    "engine_for": "适配产品",
+    "requires": "电源额定功率",
+}
+
+
+def detect_grade_split(edges: list[dict], evidence_jsonl: Path) -> list[dict]:
+    """同一 SKU **同一参数**在参数层与边表里等级不一致 → 报，不自行择一。
+
+    必须按参数联接。踩过的坑：evidence.jsonl 的板卡行只有 param=电源，
+    拿它去比「适配产品」的边，会得出「31 条板卡边等级裂口」的假结论——
+    那是把 A 参数的证据安到 B 参数上，不是裂口。找不到同参数记录 ≠ 裂口。
+    """
+    if not evidence_jsonl or not evidence_jsonl.is_file():
+        return []
+    param_grade: dict[tuple[str, str], set[str]] = {}
+    with open(evidence_jsonl, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            m = _norm_model(r.get("probe_model") or r.get("model") or "")
+            pr, g = (r.get("param") or "").strip(), (r.get("evidence_grade") or "").strip()
+            if m and pr and g:
+                param_grade.setdefault((m, pr), set()).add(g)
+
+    out: list[dict] = []
+    for e in edges:
+        param = EDGE_BASIS_PARAM.get(e["relation"])
+        if not param:
+            continue
+        # 边的两端谁是「子件」随方向而变（fits_chassis 板卡在 parent 侧），
+        # 所以取**在证据层有记录的那一端**，不按固定列取。
+        cand = [_norm_model(e.get("child_sku")), _norm_model(e.get("parent_sku"))]
+        sku = next((c for c in cand if (c, param) in param_grade), "")
+        grades = param_grade.get((sku, param))
+        if not grades or e["evidence_grade"] in grades:
+            continue
+        out.append({
+            "code": "EVIDENCE_GRADE_SPLIT",
+            "sku": sku, "param": param,
+            "edge_grade": e["evidence_grade"], "param_grades": sorted(grades),
+            "relation": e["relation"], "severity": "flag",
+            "why": "同一参数在两层判了不同等级；等级决定阻断权，须先统一口径（D-117 决策，脚本不代择）",
+        })
+    return out
+
+
+def detect_unresolved_evidence(edges: list[dict],
+                               evidence_jsonl: Path | None = None) -> list[dict]:
+    """E1 边的出处必须可定位。散文 ≠ 出处（R-13）。
+
+    现状：64/64 条边的 evidence_ref 是中文散文（如「官网参数「模块功耗」行
+    适配产品=MODEL-0533」），没有可解析指针。这意味着：
+      - 机器无法复现该 E1，只能靠人重跑抓取；
+      - 板卡边的依据参数「适配产品」在 evidence.jsonl 里**一条记录都没有**，
+        所以「适配产品 判 E1」这个说法在证据层拿不出任何支撑。
+    本检查只报 flag：修法是给边补可直接取值的引用（参数名 + 来源 URL 或台账行），
+    不是把 E1 改小——等级改小只是把「查不出来」换成「不查了」。
+    """
+    have_param: set[tuple[str, str]] = set()
+    if evidence_jsonl and evidence_jsonl.is_file():
+        with open(evidence_jsonl, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    r = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                m = _norm_model(r.get("probe_model") or r.get("model") or "")
+                pr = (r.get("param") or "").strip()
+                if m and pr:
+                    have_param.add((m, pr))
+
+    out: list[dict] = []
+    for e in edges:
+        if e["evidence_grade"] != "E1":
+            continue
+        ref = (e.get("evidence_ref") or "").strip()
+        param = EDGE_BASIS_PARAM.get(e["relation"], "")
+        cand = [_norm_model(e.get("child_sku")), _norm_model(e.get("parent_sku"))]
+        sku = next((c for c in cand if (c, param) in have_param), cand[0])
+        has_pointer = bool(re.search(r"https?://|\S+\.(?:csv|jsonl|json|xlsx)(?:[:#]\S+)?", ref))
+        param_recorded = bool(param) and (sku, param) in have_param
+        if has_pointer and param_recorded:
+            continue
+        out.append({
+            "code": "EDGE_EVIDENCE_UNRESOLVED",
+            "sku": sku, "relation": e["relation"], "param": param,
+            "has_pointer": has_pointer, "param_recorded": param_recorded,
+            "evidence_ref": ref[:80], "severity": "flag",
+            "why": "E1 声称有出处，但引用不可机器解析 / 依据参数无证据记录 → 实质等于「已采集未验证」（R-13）",
+        })
+    return out
+
+
+def _norm_model(m: str) -> str:
+    t = (m or "").strip()
+    return t[3:] if t.upper().startswith("MODEL-") else t
+
+
+# V9-3：每种关系「哪一侧是子件」的可观察后果。
+# 只靠 direction 字段自证是循环论证（表说自己对），所以用**外部权威**做锚：
+#   - 整机侧必须出现在已登记机箱表（chassis-summary，来自官网规格，不是边表推导）；
+#   - 子件侧的 part_kind 必须是该关系允许的种类。
+# 方向建反时这两条必然至少断一条——这就是「行为孪生」，不是又一次文本比对。
+RELATION_PART_KINDS = {
+    "fits_chassis": {"board"},
+    "engine_for": {"engine"},
+    "requires": {"psu", "board", "engine", "module"},
+    "power_for": {"psu"},
+    "optical_module_for": {"module", "other"},
+    "license_for": {"license"},
+    "optional": {"psu", "board", "engine", "module", "license", "other"},
+}
+
+
+def build_role_map(roles_csv: Path | None,
+                   chassis_summary: Path | None = None) -> dict[str, str]:
+    """型号 → 角色。角色表是独立产物（不由边表推导），可作方向锚。
+
+    chassis-summary 里的机箱在报价单里可能没有角色行，统一按 finished 补进。
+    """
+    roles: dict[str, str] = {}
+    if roles_csv and roles_csv.is_file():
+        with open(roles_csv, encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                m = (r.get("产品型号") or "").strip()
+                role = (r.get("建议角色") or "").strip()
+                if m and role:
+                    roles[_norm_model(m)] = role
+    if chassis_summary and chassis_summary.is_file():
+        with open(chassis_summary, encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                name = (r.get("机箱") or "").strip()
+                if name:
+                    roles.setdefault(_norm_model(name), "finished")
+    return roles
+
+
+def check_direction_twin(edges: list[dict], dirs: dict[str, str],
+                         roles: dict[str, str]) -> tuple[list[dict], list[dict]]:
+    """返回 (违反, 无数据关系)。
+
+    三态判定，别把不同原因报成同一个码（错归因最难查）：
+      - 整机侧 role=finished                → 方向自洽
+      - 整机侧 role=subassembly-*/accessory → 把子件当整机，方向建反（DIRECTION_TWIN_BROKEN）
+      - 整机侧不在角色表里                  → 库外型号（EDGE_WHOLE_OUT_OF_QUOTE，D-102 单外产品非供货范围）
+    子件侧再叠一条：part_kind 必须是该关系允许的种类。
+    """
+    if not roles:
+        return [], []
+    bad: list[dict] = []
+    seen: set[str] = set()
+    for e in edges:
+        rel = e["relation"]
+        d = dirs.get(rel)
+        if not d:
+            continue
+        seen.add(rel)
+        whole, part = ((e["parent_sku"], e["child_sku"]) if d == "parent_is_whole"
+                       else (e["child_sku"], e["parent_sku"]))
+        key = _norm_model(whole)
+        role = roles.get(key)
+        if role is None:
+            bad.append({"code": "EDGE_WHOLE_OUT_OF_QUOTE", "relation": rel,
+                        "whole": whole,
+                        "detail": f"整机侧 {whole} 不在报价单角色表内（单外产品非供货范围，D-102）",
+                        "edge": f"{e['parent_sku']} -> {e['child_sku']}"})
+        elif role != "finished":
+            bad.append({"code": "DIRECTION_TWIN_BROKEN", "relation": rel,
+                        "whole": whole,
+                        "detail": f"整机侧 {whole} 的角色是 {role}（子件），方向建反或关系用错",
+                        "edge": f"{e['parent_sku']} -> {e['child_sku']}"})
+        allowed = RELATION_PART_KINDS.get(rel)
+        if allowed and e.get("part_kind") and e["part_kind"] not in allowed:
+            bad.append({"code": "DIRECTION_TWIN_BROKEN", "relation": rel,
+                        "whole": whole,
+                        "detail": f"子件侧 {part} 的 part_kind={e['part_kind']} 不属于 {rel} 允许的 {sorted(allowed)}",
+                        "edge": f"{e['parent_sku']} -> {e['child_sku']}"})
+    no_data = [{"code": "NO_TWIN_DATA", "relation": r,
+                "detail": "该关系无真实边，方向无行为孪生可验（不是通过，是没验）"}
+               for r in RELATION_PART_KINDS if r not in seen]
+    return bad, no_data
+
 
 def audit_ledger(edges: list[dict], ledger_path: Path,
                  disposition_path: Path | None = None) -> list[dict]:
@@ -776,6 +974,133 @@ def self_test(contract_path: Path | None = None) -> int:
             failed += 1
         cases += [("", True)]
 
+    # ---- 型号匹配口径（V9-5 前半）：整串相等，禁止子串包含
+    # 子串口径会把 MODEL-0616 认成 MODEL-0615、MODEL-0254 认成 MODEL-0252——
+    # 多算一块板卡就多算一份功耗，方案跟着错，且错处查不出来。
+    match_cases = [
+        ("T54 适配产品子串前缀碰撞不得命中（W7003X ≠ W7003）",
+         "MODEL-0616", "MODEL-0615", False),
+        ("T55 反向前缀碰撞同样不得命中（W7003 ≠ W7003X）",
+         "MODEL-0615", "MODEL-0616", False),
+        ("T56 电源型号后缀不得吞（MODEL-0254 ≠ MODEL-0252）",
+         "MODEL-0566", "MODEL-0564", False),
+        ("T57 多型号分隔（、与换行）须逐个整串命中",
+         "MODEL-0533、MODEL-0540\nMODEL_0542", "MODEL-0542", True),
+        ("T58 报价单省 MODEL- 前缀须命中（用户实测坑）",
+         "MODEL-0226", "MODEL-0537", True),
+        ("T59 不支持 / 空值不得命中", "不支持", "MODEL-0542", False),
+    ]
+    for name, raw, model, want in match_cases:
+        got = adapts_to(raw, model)
+        ok = got is want
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}：期望 {want}，实得 {got}")
+        if not ok:
+            failed += 1
+        cases.append(("", True))
+
+    # ---- V9-5 后半：等级裂口必须按**同参数**联接（错参数比对就是错归因）
+    with tempfile.TemporaryDirectory() as td:
+        ev = Path(td) / "ev.jsonl"
+        ev.write_text(
+            json.dumps({"model": "BOARD-X", "param": "电源", "evidence_grade": "E1-s"},
+                       ensure_ascii=False) + "\n"
+            + json.dumps({"model": "BOARD-Y", "param": "适配产品", "evidence_grade": "E1-s"},
+                         ensure_ascii=False) + "\n"
+            + json.dumps({"model": "PSU-Z", "param": "电源额定功率", "evidence_grade": "E1"},
+                         ensure_ascii=False) + "\n",
+            encoding="utf-8")
+        e_board_same = [_mk("BOARD-Y", "CH-A", relation="fits_chassis", part_kind="board")]
+        e_board_other = [_mk("BOARD-X", "CH-A", relation="fits_chassis", part_kind="board")]
+        e_psu_ok = [_mk("CH-A", "PSU-Z", part_kind="psu")]
+
+        got = detect_grade_split(e_board_same, ev)
+        ok = len(got) == 1 and got[0]["param"] == "适配产品"
+        print(f"  {'PASS' if ok else 'FAIL'}  T60 同参数边 E1 / 参数层 E1-s → 报裂口，实得 {len(got)} 条")
+        if not ok:
+            failed += 1
+        cases.append(("", True))
+
+        got = detect_grade_split(e_board_other, ev)
+        ok = got == []
+        print(f"  {'PASS' if ok else 'FAIL'}  T61 板卡只有「电源」记录、边依据「适配产品」→ 不得报（错归因陷阱），实得 {len(got)} 条")
+        if not ok:
+            failed += 1
+        cases.append(("", True))
+
+        got = detect_grade_split(e_psu_ok, ev)
+        ok = got == []
+        print(f"  {'PASS' if ok else 'FAIL'}  T62 同参数同等级 → 不报，实得 {len(got)} 条")
+        if not ok:
+            failed += 1
+        cases.append(("", True))
+
+        # 出处：散文 ref 无指针 → 报；带 URL 且参数有记录 → 不报
+        e_prose = [_mk("BOARD-Y", "CH-A", relation="fits_chassis", part_kind="board")]
+        e_pointer = [dict(_mk("BOARD-Y", "CH-A", relation="fits_chassis", part_kind="board"),
+                          evidence_ref="https://example.invalid/spec?m=BOARD-Y 适配产品")]
+        got_p = detect_unresolved_evidence(e_prose, ev)
+        got_u = detect_unresolved_evidence(e_pointer, ev)
+        ok = len(got_p) == 1 and got_u == []
+        print(f"  {'PASS' if ok else 'FAIL'}  T63 散文 ref → 报出处不可解析；URL ref → 不报"
+              f"（散文 {len(got_p)} / URL {len(got_u)}）")
+        if not ok:
+            failed += 1
+        cases.append(("", True))
+
+    # ---- V9-3 方向行为孪生：整机侧须是角色表 finished，翻转方向必须红
+    ROLES = {"CH-A": "finished", "BOARD-1": "subassembly-board", "PSU-1": "subassembly-psu"}
+    DIRS = {"fits_chassis": "parent_is_part", "requires": "parent_is_whole",
+            "engine_for": "parent_is_whole", "power_for": "parent_is_whole",
+            "optical_module_for": "parent_is_part", "license_for": "parent_is_part",
+            "optional": "parent_is_whole"}
+    twin_ok = [_mk("BOARD-1", "CH-A", relation="fits_chassis", part_kind="board"),
+               _mk("CH-A", "PSU-1", part_kind="psu")]
+    got, nodata = check_direction_twin(twin_ok, DIRS, ROLES)
+    ok = got == []
+    print(f"  {'PASS' if ok else 'FAIL'}  T64 方向正确 → 孪生不报（实得 {len(got)} 条）")
+    if not ok:
+        failed += 1
+    cases.append(("", True))
+
+    # 把 fits_chassis 方向翻成 parent_is_whole：板卡变成「整机」，角色不是 finished → 必报
+    flipped = dict(DIRS)
+    flipped["fits_chassis"] = "parent_is_whole"
+    got, _ = check_direction_twin(twin_ok, flipped, ROLES)
+    ok = any(g["code"] == "DIRECTION_TWIN_BROKEN" for g in got)
+    print(f"  {'PASS' if ok else 'FAIL'}  T65 fits_chassis 方向翻反 → 必须报（实得 {len(got)} 条）")
+    if not ok:
+        failed += 1
+    cases.append(("", True))
+
+    # 把 requires 翻成 parent_is_part：电源变成整机 → 角色 subassembly-psu → 必报
+    flipped2 = dict(DIRS)
+    flipped2["requires"] = "parent_is_part"
+    got, _ = check_direction_twin(twin_ok, flipped2, ROLES)
+    ok = any(g["code"] == "DIRECTION_TWIN_BROKEN" for g in got)
+    print(f"  {'PASS' if ok else 'FAIL'}  T66 requires 方向翻反 → 必须报（实得 {len(got)} 条）")
+    if not ok:
+        failed += 1
+    cases.append(("", True))
+
+    # 库外整机：不在角色表 → 报 OUT_OF_QUOTE，且**不得**报成方向建反（错归因）
+    ooq = [_mk("BOARD-9", "CH-GHOST", relation="fits_chassis", part_kind="board")]
+    got, _ = check_direction_twin(ooq, DIRS, ROLES)
+    ok = (len(got) == 1 and got[0]["code"] == "EDGE_WHOLE_OUT_OF_QUOTE")
+    print(f"  {'PASS' if ok else 'FAIL'}  T67 库外整机 → OUT_OF_QUOTE 而非 DIRECTION_TWIN_BROKEN"
+          f"（实得 {[g['code'] for g in got]}）")
+    if not ok:
+        failed += 1
+    cases.append(("", True))
+
+    # part_kind 与关系不符（把电源写成 fits_chassis 边）→ 必报
+    mis = [_mk("PSU-1", "CH-A", relation="fits_chassis", part_kind="psu")]
+    got, _ = check_direction_twin(mis, DIRS, ROLES)
+    ok = any(g["code"] == "DIRECTION_TWIN_BROKEN" and "part_kind" in g["detail"] for g in got)
+    print(f"  {'PASS' if ok else 'FAIL'}  T68 part_kind 与关系不符 → 必须报（实得 {len(got)} 条）")
+    if not ok:
+        failed += 1
+    cases.append(("", True))
+
     # 常量守护 1：不参与关系不得混入 APPLIES_TO
     guard1 = not any(r in APPLIES_TO for r in MUST_NOT_APPLY)
     print(f"  {'PASS' if guard1 else 'FAIL'}  T12 不参与关系未混入 APPLIES_TO")
@@ -813,9 +1138,12 @@ def main() -> int:
     ap.add_argument("--solution")
     ap.add_argument("--audit-ledger")
     ap.add_argument("--disposition", help="电源去向表（V7-9：机箱映射从这里取，台账里没有）")
+    ap.add_argument("--evidence-jsonl",
+                    help="参数层证据清单（V9-5：按同参数联接核对等级 / 出处是否可解析）")
     ap.add_argument("--enumerate-chassis", action="store_true",
                     help="真实边表完整性：电源边覆盖 + 机箱登记覆盖 + 最小完整配置可构造")
     ap.add_argument("--chassis-summary", help="机箱基线表（--enumerate-chassis 用）")
+    ap.add_argument("--roles", help="角色表（V9-3：方向行为孪生的整机锚，不由边表推导）")
     ap.add_argument("--contract", default=str(REPO / "contracts" / "composition-graph.yaml"))
     ap.add_argument("--fail-on-flag", action="store_true",
                     help="把 flag 级违反也算失败（默认只有 block 级算失败）")
@@ -861,7 +1189,23 @@ def main() -> int:
         for g in gaps:
             print(f"  {g['code']} [{g['rule']}] {g['chassis']}：{g['detail']}")
         print(f"  汇总：完整性缺陷 {len(gaps)} 处（0 才可用）")
-        return 0 if not gaps else 2
+        # V9-3：方向行为孪生（整机侧须是角色表里的 finished；子件侧 kind 须匹配关系）
+        twin_bad, twin_nodata = [], []
+        if a.roles:
+            roles = build_role_map(Path(a.roles),
+                                   Path(a.chassis_summary) if a.chassis_summary else None)
+            twin_bad, twin_nodata = check_direction_twin(edges, dirs, roles)
+            print(f"  方向孪生：违反 {len(twin_bad)} 条")
+            for b in twin_bad:
+                print(f"    {b['code']} [{b['relation']}] {b['detail']}")
+            if twin_nodata:
+                print(f"  无孪生数据的关系：{', '.join(n['relation'] for n in twin_nodata)}（没验，不是通过）")
+        broken = [b for b in twin_bad if b["code"] == "DIRECTION_TWIN_BROKEN"]
+        if broken:
+            return 2
+        if gaps:
+            return 2
+        return 0
 
     report: dict = {"edges": len(edges), "violations": [], "edge_gaps": []}
 
@@ -875,6 +1219,11 @@ def main() -> int:
         report["edge_gaps"] = audit_ledger(
             edges, Path(a.audit_ledger),
             Path(a.disposition) if a.disposition else None)
+
+    if a.evidence_jsonl:
+        ev = Path(a.evidence_jsonl)
+        report["grade_split"] = detect_grade_split(edges, ev)
+        report["unresolved"] = detect_unresolved_evidence(edges, ev)
 
     blocks = [v for v in report["violations"] if v["severity"] == "block"]
     flags = [v for v in report["violations"] if v["severity"] == "flag"]
@@ -893,6 +1242,13 @@ def main() -> int:
                 print(f"  [{v['severity']}] {v['code']} {v['part']} 候选整机={v['candidate_wholes']}")
         for g in report["edge_gaps"]:
             print(f"  {g['code']} {g['host']} 缺 {g['psu']} 的 requires 边")
+        if "grade_split" in report:
+            print(f"  等级裂口（同参数）：{len(report['grade_split'])} 条")
+            for g in report["grade_split"][:5]:
+                print(f"    {g['code']} {g['sku']} {g['param']} 边={g['edge_grade']} 参数层={g['param_grades']}")
+            print(f"  出处不可解析（E1 边）：{len(report['unresolved'])} 条")
+            for g in report["unresolved"][:5]:
+                print(f"    {g['code']} {g['sku']} {g['relation']} 指针={g['has_pointer']} 参数有记录={g['param_recorded']}")
         print(f"  汇总：block {len(blocks)} / flag {len(flags)}")
     return rc
 

@@ -116,6 +116,13 @@ gate_codes:
       blocking: true
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+    - code: SLOT_MODEL_UNKNOWN
+      name: 机箱未登记槽位模型
+      semantics: "板位总数 / 引擎槽 / 电源槽只能来自 contracts/slot-model.yaml 的人工登记（官网口径不一，无法推断）。查不到该机箱时不得默认任何槽位数、不得放过——必须报未登记。把「查不到」当「没有限制」是本项目重复踩过的坑（7.19 同型）"
+      severity: block
+      blocking: true
+      enforced_by: ["check_property.py:check_self_consistent（--catalog 即跑）"]
+      pending_impl: false
     - code: PORT_MISMATCH
       name: 端口不匹配
       semantics: "聚合端口 = Σ板卡端口 + 机箱固化端口，仍不满足需求端口形态/数量"
@@ -228,6 +235,27 @@ gate_codes:
       blocking: false
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+    - code: EVIDENCE_GRADE_SPLIT
+      name: 同一份证据在两层等级不一致
+      semantics: "同一 SKU、同一来源（官网参数查询）在参数层判 E1-s（单源），在边表却写 E1。等级决定阻断权，所以同一份证据在参数层不能拦、在边表能拦——这不是证据强弱问题，是口径未统一。机检只报不一致，不自行择一（择一等于单方面改 47 条边的阻断权，属 D-117 决策）"
+      severity: flag
+      blocking: false
+      enforced_by: ["check_consistency.py:detect_grade_split（本轮新增，读 .local/ 即跑）"]
+      pending_impl: false
+    - code: DIRECTION_TWIN_BROKEN
+      name: 关系方向与外部锚点不自洽
+      semantics: "V9-3 行为孪生：仅校验 direction 字段取值（T21）只能证明「表说自己对」，属循环论证。孪生改为看方向的**可观察后果**——整机侧必须是角色表里的 finished，子件侧 part_kind 必须是该关系允许的种类。方向建反时两条必断一条。判定失败即 exit 2，不放行"
+      severity: block
+      blocking: true
+      enforced_by: ["check_consistency.py:check_direction_twin（--roles 绑定角色表即跑）"]
+      pending_impl: false
+    - code: EDGE_WHOLE_OUT_OF_QUOTE
+      name: 边指向报价单外的整机型号
+      semantics: "整机侧型号不在角色表（报价单）内。按 D-102 单外产品非供货范围，该边不得参与配单；但它**不是**方向建反，两者症状相同、原因不同，必须分开报——混报会把「表里多了个库外型号」误诊成「方向法则错了」，进而去改方向表，改错地方"
+      severity: flag
+      blocking: false
+      enforced_by: ["check_consistency.py:check_direction_twin（--roles 绑定角色表即跑）"]
+      pending_impl: false
   redundancy:
     - code: REDUNDANCY_UNSPECIFIED
       name: 冗余需求未指定
