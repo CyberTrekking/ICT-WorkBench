@@ -6,15 +6,16 @@ decision_ref: [D-106, D-213]
 adjudication:
   adjudicator: user-self@2026-12-03
   timestamp: "2026-12-03"
-  criterion: <未登记>
-  rerun: <未登记>
-  nine_cases_relation: <未登记>
-  confirmed_value: <未登记>
-  equivalent_set: <未登记>
+  criterion: equivalent-set-v1
+  rerun: false
+  nine_cases_relation: independent
+  confirmed_value: 确认
+  equivalent_set: per-row
 signature_source: "用户本轮只登记确认人与时间戳；中性标识 user-self，不含真实姓名或厂商字样"
-nine_cases_relation_note: "9 案例交叉关系仍 <未登记>；只接受调用方显式声明的来源路径/文件哈希/行号映射依据，未声明时输出 NO_CASE_MAPPING"
+nine_cases_relation_note: "2026-12-03 起登记为 independent（两套独立，见 D-218）：9 案例只判整网自洽，不与 200 条交叉映射；脚本仍只接受调用方显式声明的来源路径/文件哈希/行号映射依据，未声明时输出 NO_CASE_MAPPING——该失败码在 independent 口径下只提示「未做交叉」，不构成阻断"
 expected_top1_baseline: 200/200
 rows_total: 200
 rows_with_conclusion: 200
 conclusion_value_observed: "确认"
 note: "用户拍板算数但补签字，仅补确认人/时间戳两要素；D-106 其余三项（确认后值/是否重跑/判据与等价解集合）仍 <未登记>，9 案例交叉亦未登记；卡点未解除，M2 不放行；status/gate_status 保持 SUSPENDED"
+note_append_20261203: "五项由用户 2026-12-03 选择「就按默认写」落档：criterion=equivalent-set-v1 / rerun=false / nine_cases_relation=independent / confirmed_value=确认 / equivalent_set=per-row。D-106 确认后值即上述五项，确认人 user-self@2026-12-03，未重跑。status / gate_status 仍 SUSPENDED：字段齐全不等于放行，200 行逐行等价解仍在 .local/golden-adjudication-form.csv 待用户填写，裁定完成层须等引擎预测。"

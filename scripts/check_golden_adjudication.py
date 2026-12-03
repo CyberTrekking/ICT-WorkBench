@@ -314,13 +314,20 @@ def build_report(
         )
     else:
         row_result = evaluate_rows(views, requires, EXPECTED_ROWS)
-    if cross_mode == "independent":
+    relation = str(fields.get("nine_cases_relation", "")).strip().lower()
+    # D-218：合同登记 nine_cases_relation=independent 时，NO_CASE_MAPPING 只表示
+    # 「未做交叉」，不再是阻断项；显式 --cross-check independent 同义。
+    declared_independent = cross_mode == "independent" or relation == "independent"
+    if declared_independent:
         cross = {
             "status": "RESOLVED",
             "manifest": "",
             "cases": [],
             "failure_codes": [],
-            "message": "9 案例与 200 条按用户拍板为两套独立（独立验证整网自洽，不参与单点 Top1）",
+            "message": (
+                "9 案例与 200 条按 D-218 解析为两套独立（独立验证整网自洽，不参与单点 Top1）"
+                + ("；来源=命令行 --cross-check" if cross_mode == "independent" else "；来源=合同 nine_cases_relation")
+            ),
         }
     else:
         cross = evaluate_cross_check(
@@ -553,6 +560,48 @@ def self_test() -> int:
             registered_cross["failure_codes"] == [],
         )
     )
+    # D-218：合同登记 independent 时，NO_CASE_MAPPING 不再是阻断项。
+    original_load_adjudication2 = globals()["load_adjudication"]
+    original_load_golden2 = globals()["load_golden"]
+    try:
+        globals()["load_adjudication"] = lambda *_a, **_k: {
+            "adjudication": {
+                "adjudicator": "user-self@2026-12-03",
+                "timestamp": "2026-12-03",
+                "criterion": "equivalent-set-v1",
+                "rerun": "false",
+                "nine_cases_relation": "independent",
+                "confirmed_value": "确认",
+                "equivalent_set": "per-row",
+            },
+            "status": "SUSPENDED",
+            "gate_status": "SUSPENDED",
+        }
+        globals()["load_golden"] = lambda *_a, **_k: (
+            [
+                {
+                    "编号": f"{index:03d}",
+                    "conclusion": "确认",
+                    "expected_top1": "MODEL-A",
+                    "series_auto": "SERIES-1",
+                    "legality_auto": "✓合法",
+                }
+                for index in range(1, EXPECTED_ROWS + 1)
+            ],
+            {},
+            [],
+        )
+        independent_report = build_report((), 9, None)
+    finally:
+        globals()["load_adjudication"] = original_load_adjudication2
+        globals()["load_golden"] = original_load_golden2
+    checks.append(
+        (
+            "合同 nine_cases_relation=independent → 不追加 NO_CASE_MAPPING",
+            independent_report["failure_codes"] == [],
+        )
+    )
+
     checks.append(
         (
             "判据未登记时追加 NO_CRITERION",

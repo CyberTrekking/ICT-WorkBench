@@ -270,8 +270,45 @@ def _check_golden_adjudication(root: Path) -> Dict[str, str]:
         text=True,
     )
     output = (proc.stdout or "") + (proc.stderr or "")
-    if "READY_FOR_REVIEW" in output and "verdict: READY_FOR_REVIEW" in output:
-        return _check("golden_adjudication", PASS, "200 条裁定字段齐全（机检就绪，非放行）")
+    form = root / ".local" / "golden-adjudication-form.csv"
+    predictions = root / ".local" / "predictions.csv"
+    ready = "verdict: READY_FOR_REVIEW" in output
+    if ready and form.is_file() and predictions.is_file():
+        proc2 = subprocess.run(
+            [
+                sys.executable,
+                str(root / "scripts" / "eval_top1.py"),
+                "--form",
+                str(form),
+                "--predictions",
+                str(predictions),
+                "--miss-queue",
+                str(root / ".local" / "miss-queue.csv"),
+            ],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+        )
+        if "gate_open: true" in proc2.stdout:
+            return _check("golden_adjudication", PASS, "机检就绪 + 引擎预测达门槛（非放行）")
+        rate = re.search(r"hit_rate=([0-9.]+)", proc2.stdout)
+        return _check(
+            "golden_adjudication",
+            FAIL,
+            f"engine gate closed；hit_rate={rate.group(1) if rate else 'NA'}",
+        )
+    if ready:
+        # D-217：READY_FOR_REVIEW 只代表表填全，裁定完成层尚无引擎预测 → 不得记 PASS。
+        missing = []
+        if not form.is_file():
+            missing.append("缺 .local/golden-adjudication-form.csv")
+        if not predictions.is_file():
+            missing.append("缺 .local/predictions.csv（引擎尚未产出预测）")
+        return _check(
+            "golden_adjudication",
+            FAIL,
+            "机检就绪但裁定完成层未完成：" + "；".join(missing),
+        )
     codes = ""
     match = re.search(r"失败码:\s*(.+)", output)
     if match:
