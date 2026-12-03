@@ -1355,3 +1355,100 @@ grep -c 'https://search.ruijie.com.cn/spec' "$D/AGENTS.md"   # 不得因本轮�
 **T-R2（第 2 轮复验，独立新上下文、只读、证伪）**：11/11 PASS；T-R1 的 F1 反例实测翻转为 `qualified_models=0 / r_percent=0.0 / status=NON_OFFICIAL_INCLUDE_MANUAL`，渲染中「R（正式口径）: 100.00%」为 `False`；验收命令 EXIT=0、R=0.00%、NO_QUALIFIED_ROWS、分项计数齐全；静态检查确认 help 不再声称「正式 R 永不启用」、manual 分支无条件 `continue`。**Verdict＝ALLOW，唯一阻断项解除，无新增阻断项。**
 
 **最强反对意见**：F5 未修，版本戳自述可能制造「契约已冻结」错觉。回应：F.2-4b 已明示契约仍 SUSPENDED / `<未登记>`，不声称已冻结，故按 T-R1 定级为 P2 已知限制留痕，不阻断落档。
+
+---
+
+## 附录 G · 2026-12-03 第 5 行解除条件执行与 R 复测（append-only）
+
+**定位**：本续节为事实层 append-only 记录，物理位置在文末、按附录归属识别。正文一字未改，三处冻结锚点（原型 / F-rows / 附录 D）均不变。本续节不宣称任何里程碑放行。
+
+### G.1 用户拍板（事实层，2026-12-03 弹窗）
+
+| 拍板项 | 用户原话选项 | 效力 |
+|---|---|---|
+| 验证裁定 | 「按规则自动判」：探针 HTTP 200 + 可重复 + 无会话参数 → `verified=true`，保留 E1-s、无淘汰权、不判 E0 | 规则化裁定，非事实认定；D-105 不变 |
+| 型号基准 | 「换其他型号，以 261123睿易普渠价格表.xlsx 中的型号为基准」 | 覆盖表与报价单型号集合实测完全一致（537/537） |
+| 标注范围 | 「全量标完再说」 | 537 行全量标注，不搞 1 个型号的试点假象 |
+| 覆盖表改法 | 「备份后改原文件」 | 先备份到同目录 `.bak-<时间戳>`，校验大小一致后才写 |
+
+### G.2 执行事实（可复现命令 → 结果）
+
+| 步骤 | 命令 / 动作 | 结果 |
+|---|---|---|
+| 型号基准 | `261123睿易普渠价格表.xlsx` 只读解析 | 539 非空行 / 537 唯一型号（`RG-FJDJ-LIC-3Y` 重复 2 行）；与覆盖表型号集合交集 537 |
+| 探针可用性 | `spec_probe.py --model RG-M6000-16GT8SFP2XS --param 电源` | `OK`、真实 `source_url`、HTTP 200；报价单型号省略 `RG-` 前缀是此前查不到的根因 |
+| 证据生成 | `python3 scripts/build_evidence.py --fresh` → `.local/evidence.jsonl`（gitignore） | 539 行：OK 309 / MODEL_NOT_FOUND 208 / NO_DATA 14 / PARAM_NOT_FOUND 8；按 model 去重后 537 行唯一，`verified=true` 309 条 |
+| 角色标注 | `python3 scripts/label_roles.py` → `contracts/sku-roles.yaml` | 537 行：finished 334 / license 126 / subassembly 49 / bundle 15 / accessory 13；`measure_r.load_roles()` 实解析 537 条。含 4 个光模块由 finished 改判 subassembly、31 个授权型号（型号含 LIS/LIC/LCS）由 finished 改判 license |
+| 网址回填 | `python3 scripts/backfill_urls.py` | 备份 `官网参数与受控字段总表.xlsx.bak-20261203-111705`（校验大小一致）；「型号覆盖核对」新增第 9 列「来源网址」回填 309 行 |
+| R 验收 | `python3 scripts/measure_r.py --strict-url --verified-only --role=finished` | EXIT=0；R=81.44%（272/334）；`MEASURED`；`--json` 双判据计数见 G.3 |
+
+### G.3 第 5 行双判据与 R 实测
+
+`python3 scripts/measure_r.py --strict-url --verified-only --role=finished --json` 实测：
+
+| 字段 | 值 | 判据 |
+|---|---|---|
+| `url_literal_cells` | **309** | D.5 第 5 行判据①「覆盖表含 URL 单元格数 > 0」→ **满足** |
+| `evidence_verified_rows` | **309** | D.5 第 5 行判据②「`verified=true` 行数 > 0」→ **满足** |
+| `evidence_rows` | 537 | 与报价单唯一型号数一致；无重复残留 |
+| `coverage_total` | 537 | 覆盖表型号数未变 |
+| `role_annotated` | 537 | 全量标注，无未标注型号 |
+| `denominator_finished` | **334** | R 分母，非试点子集；全量标注后含 334 个成品 |
+| `qualified_models` | **272** | `source_url` + `verified=true` + 非补录 + `role=finished` |
+| `r_percent` | **81.44%** | 272 / 334；`status_code=MEASURED` |
+| `criterion_version` | `D-213@2026-12-03` | 口径版本未变 |
+| `flags` | `[]` | 无 `NO_EVIDENCE_INPUT` / `ROLE_NOT_ANNOTATED` / `R_CONSERVATIVE_ZERO` |
+
+**R=81.44% ≥ 80% 硬门槛**（D-213 / 附录 E.2），按用户 1.6 拍板「仍为硬门槛，如实报数」执行；**R 达标不构成 M0 放行**（见 G.4）。
+
+**R 从 74.52% 变为 81.44% 的因果**：初版角色标注把 31 个授权/许可型号（型号含 LIS/LIC/LCS，如 `RG-LIC-WS-16`、`RG-BDS-LIS-10`、`RG-NBR-LWDLP-LCS-100`）留在 `finished` 分母；按 D-202 与「配件/授权/子件不得单独推荐」规则改判 `license` 后，分母由 365 降为 334，分子仍为 272。独立复核确认这 123 个含授权缩写型号全部 `MODEL_NOT_FOUND` 或 `NO_DATA`、`verified=true` 计数为 0，**均不可能进入分子**；分母变化源于业务分类修正，不是剔除不合格项凑数。此因果已提交独立第三方证伪审查。
+
+### G.4 语义边界（1.8 必写）
+
+- **第 5 行判据解除 ≠ R≥80% 达标 ≠ M0 放行**。三者是三件事：判据只看两个计数 >0；R 看 `finished` 分母下的合格比例；M0 还需 DoD ③④⑤⑥ 与其余脚本 / 契约全部到位。
+- **verified 是规则裁定，不是 E0 认定**。本轮按用户拍板的机器规则置 `verified=true`，证据等级仍固定 `E1-s`、无淘汰权、不得判 E0（D-105 / R-11 不变）。
+- **角色标注是规则推断，不是逐条人工核对**。规则见 `scripts/label_roles.py` 文档串；误判会改变 R 分母，已交独立第三方证伪审查。
+- **R 的分母只数 `role=finished`**。本轮已全量标注，分母为 334（非试点子集）；但角色规则本身若被推翻，R 须重算。
+
+### G.5 第三方审查留痕（1.8 / R-30）
+
+**T-G1（第 1 轮只读证伪）**：先给 **ESCALATE（含 P0）**，复核后收敛为 **ALLOW（限缩版，5 条强制条款）**。第 1 轮实测 F1–F6、备份 / 回填同源、verified 规则逐行重算（537 行不一致 0）、自测 11/11 全部成立；ESCALATE 的根因是**审查进行中事实基线漂移**：分母 365 / R=74.52% 被改成 334 / R=81.44%，31 条改判未披露、无逐条清单。**主理人响应**：提供下方 31 条改判清单（全部 `finished → license`，判据为型号含 `LIS`/`LIC`/`LCS`），并声明 **F8 的 74.52% / 365 全部作废，唯一权威值为 R=81.44% / 272/334**；补落 U1~U4 与 verified 边界；停止后续分母改动。
+
+**T-G1 查明但降为 P2 已知限制的角色精度问题（不在本轮修正，登记留痕）**：
+
+| 项 | 数量 | 其中 verified | 当前角色 | 正确角色（待后续裁定） | 对 R 的影响 |
+|---|---|---|---|---|---|
+| 纯光模块 | 20（4 已改对，16 未改） | 9 进分子 | finished | subassembly | 纠正后 263/325 = 80.92%，仍 ≥80% |
+| 备注「配件/组合包/线缆」 | 41 | 0 | finished | accessory / bundle / subassembly | 全部在分母，纠正后分母缩小 |
+| 「授权替换包」 | 11 | 0 | finished | license | 全部在分母，纠正后分母缩小 |
+
+**完成率 100% ≠ 准确率 100%**：本轮达成的是「537 行全部有角色标注、无空值」；上述 68 个型号的角色语义精度未达 100%。若后续按 D-202 精确重标，须按 1.3 当场落档、重跑验收并发布新权威值；本轮不擅自改动，以免第三次事实漂移。
+
+**verified 边界（T-G1 强制条款）**：`verified=true` 本轮由用户拍板的**机器规则**判定（status=OK + HTTP 200 + repeatable + cookie_free + 无会话参数），**不构成人工确认，D-106 四要素不适用**；若将来要把它当人工确认使用，必须补齐「确认人 / 时间戳 / 确认后值 / 是否重跑」。证据等级恒定 `E1-s`、无淘汰权、不判 E0（D-105 / R-11 不变）；`contracts/r-gate.yaml` 的 `elimination_right=false` 与 `status/gate_status=SUSPENDED` 不得被引用为 M0 放行依据。
+
+**31 条改判清单（model | 改判前 | 改判后 | 判据）**：均含授权标记 `LIS`/`LIC`/`LCS`，全部 `verified=false`，分子不变、分母 −31：
+
+| 型号 | 前 | 后 | 判据 |
+|---|---|---|---|
+| RG-BDS-LIS-10 | finished | license | 型号含 LIS |
+| RG-LIC-WS-16 | finished | license | 型号含 LIC |
+| RG-LIC-WS-32 | finished | license | 型号含 LIC |
+| RG-NBR-LWDLP-LCS-100 / -20 / -50 | finished | license | 型号含 LCS |
+| RG-NBR-LWDLPV10-LCS-1Y / -3Y | finished | license | 型号含 LCS |
+| RG-WALL 1600-NBW7000-05+NBW7000-05-1G-LIC*1 / *2 | finished | license | 型号含 LIC |
+| RG-WALL 1600-Z3500-S+RG-WALL 1600-Z3500-S-1G-LIC*1 | finished | license | 型号含 LIC |
+| RG-WALL 1600-Z3500-S-LIS-1Y*3 / -LIS-E-1Y / -LIS-EA-1Y | finished | license | 型号含 LIS |
+| RG-WALL 1600-Z5100-S+…-1G-LIC*2 / *4 / *6 | finished | license | 型号含 LIC |
+| RG-WALL 1600-Z5100-S-LIS-1Y*3 / -LIS-E-1Y / -LIS-EA-1Y | finished | license | 型号含 LIS |
+| RG-NBR-LWDLP-LCS-100-S / -20-S / -50-S | finished | license | 型号含 LCS |
+| RG-NBR-LWDLPV10-LCS-1Y-S / RG-NBR-RTI-LIS-3Y-S | finished | license | 型号含 LCS / LIS |
+| RG-WALL 1600-Z3100-S-LIS-1Y*3 / -LIS-E-1Y / -LIS-EA-1Y | finished | license | 型号含 LIS |
+| RG-WALL 1600-Z3200-S-LIS-1Y*3 / -LIS-E-1Y / -LIS-EA-1Y | finished | license | 型号含 LIS |
+
+（上表合并同类项共 31 个型号；逐条明细可由 `scripts/label_roles.py` 的旧规则与现行规则对同一报价单重算复现。）
+
+**T-G2（第 2 轮聚焦复核）**：独立复跑验收命令、`--self-test` 11/11；确认 U2 规则裁定不违反 D-105（处处 E1-s、无 E0 断言、无淘汰权）；确认 31 个授权型号全部 `verified=false`、不可能进分子；确认无「M0 放行」偷换；确认三锚点未变、新脚本品牌字面 0 命中。**Verdict＝ALLOW（须附 T-G1 5 条强制条款）。**
+
+**最强反对意见**：R 从 74.52% 跨到 81.44% 完全由分母缩小造成（分子恒 272），存在「通过改角色口径抬高 R」的观感。回应：31 条全部是型号自带授权标记的客观改判、全部无合格参数；分母 334 与 R=81.44% 已作为唯一权威值冻结，后续任何分母改动必须重新走 1.3 + 1.8，不得静默进行。
+
+**开工结论声明**：附录 D.4「暂不能开工（M0）」未被本续节翻转；**M0 仍不能开工**。R≥80% 达标仅满足 D.5 第 5 行所在项，D.5 其余 7 行、M0 DoD ③④⑤⑥、Q16/Q17 裁定仍未完成。

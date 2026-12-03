@@ -22,4 +22,1078 @@ observed_category_values:
   value_count: 6
   role_mapping: <未登记>
   note: "类别列是产品线分类，非 role；含品牌相关字样，按 R-03 不写入契约，仅报告留痕"
-rows: []
+rows:
+  - model: M6000-16GT8SFP2XS
+    role: subassembly
+  - model: M6000-16SFP8GT2XS
+    role: subassembly
+  - model: M6000-24GT2XS
+    role: subassembly
+  - model: M6000-24SFP2XS
+    role: subassembly
+  - model: M6200-4MS-EA
+    role: subassembly
+  - model: M6200-4XS-EA
+    role: subassembly
+  - model: M6200-8GT-EA
+    role: subassembly
+  - model: M6200-8MG-EA
+    role: subassembly
+  - model: M6200-8SFP-EA
+    role: subassembly
+  - model: M7000-16XS-EA
+    role: subassembly
+  - model: M7000-24GT24SFP2XS-EA
+    role: subassembly
+  - model: M7000-24GT2XS-EA
+    role: subassembly
+  - model: M7000-24SFP2XS-EA
+    role: subassembly
+  - model: M7000-48GT2XS-EA
+    role: subassembly
+  - model: M7000-48SFP2XS-EA
+    role: subassembly
+  - model: M7000-8XS-EA
+    role: subassembly
+  - model: M7006-CM
+    role: subassembly
+  - model: RG-BDS 500E-C
+    role: finished
+  - model: RG-BDS 500E-C-LIS-1Y
+    role: license
+  - model: RG-BDS-LIS-10
+    role: license
+  - model: RG-E-120(GE)
+    role: accessory
+  - model: RG-E-130(GE)
+    role: accessory
+  - model: RG-EG-NBR-RTI-LIS-1Y
+    role: license
+  - model: RG-FJDJ-LIC-3Y
+    role: license
+  - model: RG-LIC-WS-16
+    role: license
+  - model: RG-LIC-WS-32
+    role: license
+  - model: RG-NBC 1200
+    role: finished
+  - model: RG-NBC 512
+    role: finished
+  - model: RG-NBR-IAT-LIS-1Y
+    role: license
+  - model: RG-NBR-LWDLP-LCS-100
+    role: license
+  - model: RG-NBR-LWDLP-LCS-20
+    role: license
+  - model: RG-NBR-LWDLP-LCS-50
+    role: license
+  - model: RG-NBR-LWDLPV10-LCS-1Y
+    role: license
+  - model: RG-NBR-LWDLPV10-LCS-3Y
+    role: license
+  - model: RG-NBR-N7102-EA
+    role: finished
+  - model: RG-NBR-N7204-EA
+    role: finished
+  - model: RG-NBR-N7305-EA
+    role: finished
+  - model: RG-NBR-N7406-E
+    role: finished
+  - model: RG-NBR-N7406-EA
+    role: finished
+  - model: RG-NBR-N7508-E
+    role: finished
+  - model: RG-NBR-N7508-EA
+    role: finished
+  - model: RG-NBR-N7612-E
+    role: finished
+  - model: RG-NBR-N7612-EA
+    role: finished
+  - model: RG-NBR-N7820-E
+    role: finished
+  - model: RG-NBR-N7820-EA
+    role: finished
+  - model: RG-NBR-RTI-LIS-3Y
+    role: license
+  - model: RG-NBR6215-E
+    role: finished
+  - model: RG-NBS3000-10GT/1SFP-P
+    role: finished
+  - model: RG-NBS3000-10GT1SFP-P-E
+    role: finished
+  - model: RG-NBS3000-16GT2SFP
+    role: finished
+  - model: RG-NBS3000-16GT2SFP-E
+    role: finished
+  - model: RG-NBS3000-18GT2SFP-P
+    role: finished
+  - model: RG-NBS3000-18GT2SFP-P-E
+    role: finished
+  - model: RG-NBS3000-24GT2SFP
+    role: finished
+  - model: RG-NBS3000-24GT4SFP-E
+    role: finished
+  - model: RG-NBS3000-24GT4SFP-P-E
+    role: finished
+  - model: RG-NBS3000-26GT2SFP-P
+    role: finished
+  - model: RG-NBS3000-6GT/1SFP-P
+    role: finished
+  - model: RG-NBS3000-6GT1SFP-P-E
+    role: finished
+  - model: RG-NBS3100-48GT4SFP-P-E
+    role: finished
+  - model: RG-NBS3120-24GT2XS
+    role: finished
+  - model: RG-NBS3120-24GT2XS-P
+    role: finished
+  - model: RG-NBS3120-24GT4MS
+    role: finished
+  - model: RG-NBS3120-24GT4MS-P
+    role: finished
+  - model: RG-NBS3200-24GT4XS-P-E
+    role: finished
+  - model: RG-NBS3200-48GT4XS-P-E
+    role: finished
+  - model: RG-NBS3300-24MG4XS
+    role: finished
+  - model: RG-NBS3300-24MG4XS-P
+    role: finished
+  - model: RG-NBS3300-8MG2XS-P
+    role: finished
+  - model: RG-NBS5220-24GT4XS
+    role: finished
+  - model: RG-NBS5220-24SFP/8GT4XS
+    role: finished
+  - model: RG-NBS5220-48GT4XS
+    role: finished
+  - model: RG-NBS5300-48MG6XS
+    role: finished
+  - model: RG-NBS5300-8MG2XS-UP
+    role: finished
+  - model: RG-NBS5710-24GT4SFP-E-P
+    role: finished
+  - model: RG-NBS6002
+    role: subassembly
+  - model: RG-NBS6100-20XS4VS2QXS-S
+    role: subassembly
+  - model: RG-NBS6100-8MG24XS2QXS
+    role: subassembly
+  - model: RG-NBS6206
+    role: subassembly
+  - model: RG-NBS7003
+    role: subassembly
+  - model: RG-NBS7003套包3
+    role: bundle
+  - model: RG-NBS7003套包4
+    role: bundle
+  - model: RG-NBS7003套包5
+    role: bundle
+  - model: RG-NBS7003套包6
+    role: bundle
+  - model: RG-NBS7006
+    role: finished
+  - model: RG-NBS7006套包1
+    role: finished
+  - model: RG-NBS7006套包2
+    role: finished
+  - model: RG-NBS7006套包3
+    role: finished
+  - model: RG-NBS7006套包4
+    role: bundle
+  - model: RG-NBS7006套包5
+    role: bundle
+  - model: RG-NBS7006套包6
+    role: bundle
+  - model: RG-NBS7K机框24万兆板卡套包
+    role: bundle
+  - model: RG-NBS7K机框48万兆板卡套包
+    role: bundle
+  - model: RG-NSEC-4GE4SFP
+    role: finished
+  - model: RG-NSEC-4XS
+    role: finished
+  - model: RG-NSEC-PA70I
+    role: subassembly
+  - model: RG-PA150I-F
+    role: subassembly
+  - model: RG-PA150I-FS
+    role: finished
+  - model: RG-PA150IB-F
+    role: subassembly
+  - model: RG-PA150IB-FS
+    role: finished
+  - model: RG-PA180I-FS
+    role: subassembly
+  - model: RG-PA300I-FS
+    role: subassembly
+  - model: RG-PA460I-FS
+    role: subassembly
+  - model: RG-PA600I-FS
+    role: subassembly
+  - model: RG-PA70I
+    role: subassembly
+  - model: RG-POE-50-60W-MG
+    role: accessory
+  - model: RG-POE-50-60W-XG
+    role: accessory
+  - model: RG-RAP1200(FE)
+    role: finished
+  - model: RG-RAP2200(E) V2
+    role: finished
+  - model: RG-RAP2200(G) V2
+    role: finished
+  - model: RG-RAP2261(G)
+    role: finished
+  - model: RG-RAP2270(MG)
+    role: finished
+  - model: RG-RAP2271(MG)
+    role: finished
+  - model: RG-RAP2370(H)
+    role: finished
+  - model: RG-RAP6260(G)
+    role: finished
+  - model: RG-RAP6261(CD)
+    role: finished
+  - model: RG-RAP6261(E)
+    role: finished
+  - model: RG-RAP7361(H)
+    role: finished
+  - model: RG-RAP7371(H)
+    role: finished
+  - model: RG-SEC-4GE4SFP-N
+    role: finished
+  - model: RG-UAC 6000-U3100
+    role: finished
+  - model: RG-UAC 6000-U3100-LIS-1Y
+    role: license
+  - model: RG-UAC 6000-U3210
+    role: finished
+  - model: RG-UAC 6000-U3210-1G-LIC
+    role: license
+  - model: RG-UAC 6000-U3210-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-01
+    role: finished
+  - model: RG-WALL 1600-NBW7000-01-IAA-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-01-IAA-LIS-3Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-01-IAA-LIS-5Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-01-IATAU-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-01-IATAU-LIS-3Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-01-IATAU-LIS-5Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-01-RTI-AH-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-03
+    role: finished
+  - model: RG-WALL 1600-NBW7000-03-1G-LIC
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-IAA-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-IAA-LIS-3Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-IAA-LIS-5Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-IATAU-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-IATAU-LIS-3Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-IATAU-LIS-5Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-RTI-AH-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-05
+    role: finished
+  - model: RG-WALL 1600-NBW7000-05+NBW7000-05-1G-LIC*1
+    role: license
+  - model: RG-WALL 1600-NBW7000-05+NBW7000-05-1G-LIC*2
+    role: license
+  - model: RG-WALL 1600-NBW7000-05-1G-LIC
+    role: license
+  - model: RG-WALL 1600-NBW7000-05-AI-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-05-IAA-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-05-IAA-LIS-3Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-05-IAA-LIS-5Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-05-IATAU-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-05-IATAU-LIS-3Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-05-IATAU-LIS-5Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-05-RTI-AH-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-05-WAF-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-10
+    role: subassembly
+  - model: RG-WALL 1600-NBW7000-10-1G-LIC
+    role: license
+  - model: RG-WALL 1600-NBW7000-10-AI-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-10-IAA-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-10-IAA-LIS-3Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-10-IAA-LIS-5Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-10-IATAU-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-10-IATAU-LIS-3Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-10-IATAU-LIS-5Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-10-RTI-AH-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-10-WAF-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-SSLVPN-1000-LIC
+    role: license
+  - model: RG-WALL 1600-SSLVPN-125-LIC
+    role: license
+  - model: RG-WALL 1600-SSLVPN-500-LIC
+    role: license
+  - model: RG-WALL 1600-SSLVPN-75-LIC
+    role: license
+  - model: RG-WALL 1600-Z3500-S
+    role: finished
+  - model: RG-WALL 1600-Z3500-S+RG-WALL 1600-Z3500-S-1G-LIC*1
+    role: license
+  - model: RG-WALL 1600-Z3500-S-1G-LIC
+    role: license
+  - model: RG-WALL 1600-Z3500-S-APP-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z3500-S-AV-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z3500-S-IPS-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z3500-S-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z3500-S-LIS-1Y*3
+    role: license
+  - model: RG-WALL 1600-Z3500-S-LIS-E-1Y
+    role: license
+  - model: RG-WALL 1600-Z3500-S-LIS-EA-1Y
+    role: license
+  - model: RG-WALL 1600-Z3500-S-RTI-AH-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z3500-S-RTI-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z3500-S-URL-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z5100-S
+    role: finished
+  - model: RG-WALL 1600-Z5100-S+RG-WALL 1600-Z5100-S-1G-LIC*2
+    role: license
+  - model: RG-WALL 1600-Z5100-S+RG-WALL 1600-Z5100-S-1G-LIC*4
+    role: license
+  - model: RG-WALL 1600-Z5100-S+RG-WALL 1600-Z5100-S-1G-LIC*6
+    role: license
+  - model: RG-WALL 1600-Z5100-S-1G-LIC
+    role: license
+  - model: RG-WALL 1600-Z5100-S-APP-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z5100-S-AV-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z5100-S-IPS-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z5100-S-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z5100-S-LIS-1Y*3
+    role: license
+  - model: RG-WALL 1600-Z5100-S-LIS-E-1Y
+    role: license
+  - model: RG-WALL 1600-Z5100-S-LIS-EA-1Y
+    role: license
+  - model: RG-WALL 1600-Z5100-S-RTI-AH-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z5100-S-RTI-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z5100-S-UA-G-LIC
+    role: license
+  - model: RG-WALL 1600-Z5100-S-URL-LIS-1Y
+    role: license
+  - model: 老品防火墙M5100E授权替换包2.0-SBG
+    role: finished
+  - model: 老品防火墙M5800授权替换包2.0-SBG
+    role: finished
+  - model: 老品防火墙S3100E授权替换包2.0-SBG
+    role: finished
+  - model: 老品防火墙S3200授权替换包-SBG
+    role: finished
+  - model: 老品防火墙S3200授权替换包2.0-SBG
+    role: finished
+  - model: 老品防火墙S3700授权替换包2.0-SBG
+    role: finished
+  - model: 10*RG-AP薄款外壳(静谧灰,隐藏网口)
+    role: finished
+  - model: 10*RG-EAP Cover(Black)
+    role: accessory
+  - model: 10*RG-EAP Cover(Gold)
+    role: accessory
+  - model: 10*RG-EAP Cover(Gray)
+    role: accessory
+  - model: 10*RG-EAP Cover(Rose-Gold)
+    role: accessory
+  - model: 10*RG-EAP Cover(Silver)
+    role: accessory
+  - model: 10*RG-EAP102(F)(Black Cover)
+    role: accessory
+  - model: 10*RG-EAP102(F)(Gold Cover)
+    role: accessory
+  - model: 10*RG-EAP102(F)(Gray Cover)
+    role: accessory
+  - model: 10*RG-EAP102(F)(Rose-Gold Cover)
+    role: accessory
+  - model: GE-SFP-20KM-SM1310-BIDI-B
+    role: subassembly
+  - model: GE-SFP-20KM-SM1550-BIDI-A
+    role: subassembly
+  - model: GE-SFP-3KM-SM1310-BIDI-B
+    role: subassembly
+  - model: GE-SFP-3KM-SM1550-BIDI-A
+    role: subassembly
+  - model: M5100E授权替换包-SBG
+    role: finished
+  - model: MA820-L通用商企促销包
+    role: bundle
+  - model: NIS-GE-SFP-10KM-SM1310
+    role: finished
+  - model: NIS-GE-SFP-20KM-SM1310-BIDI
+    role: finished
+  - model: NIS-GE-SFP-20KM-SM1550-BIDI
+    role: finished
+  - model: NIS-GE-SFP-550M-MM850
+    role: finished
+  - model: RG-EAP101 V2
+    role: finished
+  - model: RG-EAP102(E) 薄款
+    role: finished
+  - model: RG-EAP102(F)
+    role: finished
+  - model: RG-EAP162(E)
+    role: finished
+  - model: RG-EAP162(G) V2
+    role: finished
+  - model: RG-EAP162(MG)
+    role: finished
+  - model: RG-EAP172(MG)
+    role: finished
+  - model: RG-EAP201
+    role: finished
+  - model: RG-EAP212(F) V2
+    role: finished
+  - model: RG-EAP212(G) V2
+    role: finished
+  - model: RG-EAP212(G)-V3
+    role: finished
+  - model: RG-EAP262(E)
+    role: finished
+  - model: RG-EAP262(G) V2
+    role: finished
+  - model: RG-EAP272(MG)
+    role: finished
+  - model: RG-EAP662(E)
+    role: finished
+  - model: RG-EAP662(G)
+    role: finished
+  - model: RG-EG105G V2
+    role: finished
+  - model: RG-EG105G-E V2
+    role: finished
+  - model: RG-EG105G-P V2
+    role: finished
+  - model: RG-EG105G-P-E V2
+    role: finished
+  - model: RG-EG105G-P-L
+    role: finished
+  - model: RG-EG105GW-E
+    role: finished
+  - model: RG-EG105GW-X
+    role: finished
+  - model: RG-EG110G-P V2
+    role: finished
+  - model: RG-EG205GW
+    role: finished
+  - model: RG-EG206MG
+    role: finished
+  - model: RG-EG209MG-P
+    role: finished
+  - model: RG-EG210G-E V2
+    role: finished
+  - model: RG-EG210G-P V2
+    role: finished
+  - model: RG-EG210G-P-E V2
+    role: finished
+  - model: RG-EG306MG-P
+    role: finished
+  - model: RG-EG310G-E
+    role: finished
+  - model: RG-EG310MG-P
+    role: finished
+  - model: RG-EG310XS-E
+    role: finished
+  - model: RG-ES05
+    role: finished
+  - model: RG-ES05G
+    role: finished
+  - model: RG-ES08
+    role: finished
+  - model: RG-ES08G
+    role: finished
+  - model: RG-ES105D
+    role: finished
+  - model: RG-ES105GD
+    role: finished
+  - model: RG-ES108D
+    role: finished
+  - model: RG-ES108GD
+    role: finished
+  - model: RG-ES109DS V2
+    role: finished
+  - model: RG-ES110GD-P V2
+    role: finished
+  - model: RG-ES110GDS V2
+    role: finished
+  - model: RG-ES110GDS-P-E
+    role: finished
+  - model: RG-ES116
+    role: finished
+  - model: RG-ES116G-E
+    role: finished
+  - model: RG-ES118GS-E
+    role: finished
+  - model: RG-ES118GS-LP-E
+    role: finished
+  - model: RG-ES118GS-P-E
+    role: finished
+  - model: RG-ES118S-LP
+    role: finished
+  - model: RG-ES124
+    role: finished
+  - model: RG-ES124 V2
+    role: finished
+  - model: RG-ES124G-E
+    role: finished
+  - model: RG-ES124GD-E
+    role: finished
+  - model: RG-ES126GS-E
+    role: finished
+  - model: RG-ES126GS-LP-E
+    role: finished
+  - model: RG-ES126GS-P-E
+    role: finished
+  - model: RG-ES126S V2
+    role: finished
+  - model: RG-ES126S-LP V2
+    role: finished
+  - model: RG-ES126S-P V2
+    role: finished
+  - model: RG-ES205GC-P
+    role: finished
+  - model: RG-ES205GC-P-E
+    role: finished
+  - model: RG-ES206MG
+    role: finished
+  - model: RG-ES206MG-P
+    role: finished
+  - model: RG-ES208GC
+    role: finished
+  - model: RG-ES208GC-E
+    role: finished
+  - model: RG-ES209GC-P
+    role: finished
+  - model: RG-ES209GC-P-E
+    role: finished
+  - model: RG-ES209MG
+    role: finished
+  - model: RG-ES209MG-P
+    role: finished
+  - model: RG-ES210GC-LP
+    role: finished
+  - model: RG-ES210GC-LP-E
+    role: finished
+  - model: RG-ES210GDS-E
+    role: finished
+  - model: RG-ES210GDS-P-E
+    role: finished
+  - model: RG-ES216G2MS-E
+    role: finished
+  - model: RG-ES216G2MS-P-E
+    role: finished
+  - model: RG-ES216GC
+    role: finished
+  - model: RG-ES216GC-E
+    role: finished
+  - model: RG-ES216GD-E
+    role: finished
+  - model: RG-ES218GC-P V2
+    role: finished
+  - model: RG-ES218GS-P-E
+    role: finished
+  - model: RG-ES224G2MS-E
+    role: finished
+  - model: RG-ES224G2MS-P-E
+    role: finished
+  - model: RG-ES224GC
+    role: finished
+  - model: RG-ES224GC-E
+    role: finished
+  - model: RG-ES224GD-E
+    role: finished
+  - model: RG-ES226GC-P V2
+    role: finished
+  - model: RG-ES226GS-P-E
+    role: finished
+  - model: RG-EST310F-E套装
+    role: finished
+  - model: RG-EST350 V2
+    role: finished
+  - model: RG-EST350F-E套装
+    role: finished
+  - model: RG-FC11G-3A
+    role: finished
+  - model: RG-FC11G-3B
+    role: finished
+  - model: RG-FC14G-3B
+    role: finished
+  - model: RG-FCR14 V2
+    role: finished
+  - model: RG-NBR-HDD-1T
+    role: finished
+  - model: RG-NBR-HDD-1T V2
+    role: finished
+  - model: RG-NBR-LWDLP-LCS-100-S
+    role: license
+  - model: RG-NBR-LWDLP-LCS-20-S
+    role: license
+  - model: RG-NBR-LWDLP-LCS-50-S
+    role: license
+  - model: RG-NBR-LWDLPV10-LCS-1Y-S
+    role: license
+  - model: RG-NBR-N7102-S
+    role: finished
+  - model: RG-NBR-N7204-E
+    role: finished
+  - model: RG-NBR-N7204-S
+    role: finished
+  - model: RG-NBR-N7205-E
+    role: finished
+  - model: RG-NBR-N7305-S
+    role: finished
+  - model: RG-NBR-RTI-LIS-3Y-S
+    role: license
+  - model: RG-NBR6120-E
+    role: finished
+  - model: RG-NBS1850GC V2
+    role: finished
+  - model: RG-NBS3100-24GT4MS
+    role: finished
+  - model: RG-NBS3100-24GT4MS-P
+    role: finished
+  - model: RG-NBS3100-24GT4SFP V2
+    role: finished
+  - model: RG-NBS3100-24GT4SFP-P V2
+    role: finished
+  - model: RG-NBS3100-48GT4SFP
+    role: finished
+  - model: RG-NBS3100-8GT16SFP
+    role: finished
+  - model: RG-NBS3100-8GT2SFP
+    role: finished
+  - model: RG-NBS3100-8GT2SFP-P V2
+    role: finished
+  - model: RG-NBS3200-24GT4XS
+    role: finished
+  - model: RG-NBS3200-24GT4XS-P
+    role: finished
+  - model: RG-NBS3200-24SFP/8GT4XS
+    role: finished
+  - model: RG-NBS3200-48GT4XS
+    role: finished
+  - model: RG-NBS5100-24GT4SFP
+    role: finished
+  - model: RG-NBS5100-48GT4SFP
+    role: finished
+  - model: RG-NBS5200-24GT4XS
+    role: finished
+  - model: RG-NBS5200-24SFP/8GT4XS
+    role: finished
+  - model: RG-NBS5200-48GT4XS
+    role: finished
+  - model: RG-NIS-PA120-54
+    role: finished
+  - model: RG-NIS-PA240-54
+    role: finished
+  - model: RG-NIS-PA30-24
+    role: finished
+  - model: RG-NIS2100-4GT2SFP
+    role: finished
+  - model: RG-NIS2100-4GT2SFP-P
+    role: finished
+  - model: RG-NIS2100-8GT2SFP
+    role: finished
+  - model: RG-NIS2100-8GT2SFP-P
+    role: finished
+  - model: RG-NSEC-HDD-1T
+    role: finished
+  - model: RG-NSEC-HDD-1T-B
+    role: finished
+  - model: RG-NSEC-HDD-1T-B V2
+    role: finished
+  - model: RG-NSEC-SSD-480G
+    role: finished
+  - model: RG-NSEC-SSD-480G-B
+    role: finished
+  - model: RG-NSEC-SSD-480G-B-M
+    role: finished
+  - model: RG-WALL 1600-NBW7000-01-S
+    role: finished
+  - model: RG-WALL 1600-NBW7000-01-S-IAA-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-01-S-IAA-LIS-3Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-01-S-IAA-LIS-5Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-01-S-IATAU-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-01-S-IATAU-LIS-3Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-01-S-IATAU-LIS-5Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-01-S-RTI-AH-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-S
+    role: finished
+  - model: RG-WALL 1600-NBW7000-03-S-1G-LIC
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-S-IAA-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-S-IAA-LIS-3Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-S-IAA-LIS-5Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-S-IATAU-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-S-IATAU-LIS-3Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-S-IATAU-LIS-5Y
+    role: license
+  - model: RG-WALL 1600-NBW7000-03-S-RTI-AH-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-SSLVPN-25-LIC
+    role: license
+  - model: RG-WALL 1600-Z3100-S
+    role: finished
+  - model: RG-WALL 1600-Z3100-S*200
+    role: finished
+  - model: RG-WALL 1600-Z3100-S-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z3100-S-LIS-1Y*3
+    role: license
+  - model: RG-WALL 1600-Z3100-S-LIS-E-1Y
+    role: license
+  - model: RG-WALL 1600-Z3100-S-LIS-EA-1Y
+    role: license
+  - model: RG-WALL 1600-Z3200-S
+    role: finished
+  - model: RG-WALL 1600-Z3200-S-1G-LIC
+    role: license
+  - model: RG-WALL 1600-Z3200-S-APP-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z3200-S-AV-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z3200-S-IPS-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z3200-S-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z3200-S-LIS-1Y*3
+    role: license
+  - model: RG-WALL 1600-Z3200-S-LIS-E-1Y
+    role: license
+  - model: RG-WALL 1600-Z3200-S-LIS-EA-1Y
+    role: license
+  - model: RG-WALL 1600-Z3200-S-RTI-AH-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z3200-S-RTI-LIS-1Y
+    role: license
+  - model: RG-WALL 1600-Z3200-S-UA-G-LIC
+    role: license
+  - model: RG-WALL 1600-Z3200-S-URL-LIS-1Y
+    role: license
+  - model: SFP+MM850
+    role: finished
+  - model: SFP+SM1310
+    role: finished
+  - model: SFP-2.5G-SM1310
+    role: finished
+  - model: SFP-MM850
+    role: finished
+  - model: SFP-SM1310
+    role: finished
+  - model: 包-ZJHK-001
+    role: finished
+  - model: 包HZBNS01
+    role: bundle
+  - model: 包JXJH02
+    role: bundle
+  - model: 包JXJH03
+    role: finished
+  - model: 包JXJH0512
+    role: bundle
+  - model: 包ZJHK-2
+    role: bundle
+  - model: 老品防火墙M5800授权替换包-SBG
+    role: finished
+  - model: 老品防火墙M5800授权替换包-SBG临时
+    role: finished
+  - model: 老品防火墙S3100E授权替换包-SBG
+    role: finished
+  - model: 老品防火墙S3700授权替换包-SBG
+    role: finished
+  - model: RG-EW1200
+    role: finished
+  - model: RG-EW1200G PRO
+    role: finished
+  - model: RG-EW1200G-V2
+    role: finished
+  - model: RG-EW1300G
+    role: finished
+  - model: RG-EW3000GX(国内)
+    role: finished
+  - model: RG-EW5100BE PRO
+    role: finished
+  - model: RG-EW6000GX PRO
+    role: finished
+  - model: 包ZJHK
+    role: bundle
+  - model: MF6000M-16FS8GT2XS
+    role: subassembly
+  - model: MF6000M-16GT8SFP2XS
+    role: subassembly
+  - model: MF6000M-24GT2XS
+    role: subassembly
+  - model: MF7000M-16MFS8MG2XS
+    role: finished
+  - model: MF7000M-16XFS
+    role: finished
+  - model: MF7000M-24FS24GT2XS
+    role: subassembly
+  - model: MF7000M-48GT2XS
+    role: subassembly
+  - model: MF7000M-48SFP2XS
+    role: subassembly
+  - model: MF7006M-CM
+    role: subassembly
+  - model: OM-10G-SFP-10KM-SM1577
+    role: finished
+  - model: OM-2.5G-SFP-10KM-SM1490
+    role: finished
+  - model: OM-GE-SFP-10KM-SM1490
+    role: finished
+  - model: OS-10G-SFP-10KM-SM1270
+    role: finished
+  - model: OS-2.5G-SFP-10KM-SM1310
+    role: finished
+  - model: OS-2.5G-SFP-10KM-SM1310 V2
+    role: finished
+  - model: OS-GE-SFP-10KM-SM1310
+    role: finished
+  - model: RG-APF1250
+    role: finished
+  - model: RG-APF1250-S
+    role: finished
+  - model: RG-APF1261(MG)
+    role: finished
+  - model: RG-APF2261(MG)
+    role: finished
+  - model: RG-AWG0.2-2SM-305I
+    role: finished
+  - model: RG-AWG0.5-2SM-305I
+    role: finished
+  - model: RG-NBF2100S-16GT1SC
+    role: finished
+  - model: RG-NBF2100S-16GT1SC-P
+    role: finished
+  - model: RG-NBF2100S-4GT1SC
+    role: finished
+  - model: RG-NBF2100S-4GT1SC-P
+    role: finished
+  - model: RG-NBF2100S-8GT1SC
+    role: finished
+  - model: RG-NBF2100S-8GT1SC-P
+    role: finished
+  - model: RG-NBF3000E-16GT2MS
+    role: finished
+  - model: RG-NBF3000E-16GT2MS-P
+    role: finished
+  - model: RG-NBF3000E-24GT2MS
+    role: finished
+  - model: RG-NBF3000E-24GT2MS-P
+    role: finished
+  - model: RG-NBF3000E-4GT1MS
+    role: finished
+  - model: RG-NBF3000E-4GT1MS-P
+    role: finished
+  - model: RG-NBF3000E-8GT2MS
+    role: finished
+  - model: RG-NBF3000E-8GT2MS-P
+    role: finished
+  - model: RG-NBF3300S-12GT2XS
+    role: finished
+  - model: RG-NBF3300S-24GT2XS
+    role: finished
+  - model: RG-NBF3300S-24GT2XS-P
+    role: finished
+  - model: RG-NBF3300S-8GT2XS-P
+    role: finished
+  - model: RG-NBF5200M-4FS16GT2XS
+    role: finished
+  - model: RG-NBF5200M-8FS16GT4XS
+    role: finished
+  - model: RG-NBF5300M-12MFS12MG4XS
+    role: finished
+  - model: RG-NBF6002M
+    role: subassembly
+  - model: RG-NBF7003M
+    role: subassembly
+  - model: RG-NBF7006M
+    role: subassembly
+  - model: RG-PAF150I-FS
+    role: subassembly
+  - model: RG-PAF300-FS
+    role: subassembly
+  - model: RG-PAF460-FS
+    role: subassembly
+  - model: RG-PAF600-FS
+    role: subassembly
+  - model: RG-SPL108-SC-P
+    role: finished
+  - model: RG-SPL2016-SC
+    role: finished
+  - model: RG-SPL2016-SC-P
+    role: finished
+  - model: RG-SPL2032-SC
+    role: finished
+  - model: RG-SPL2032-SC-P
+    role: finished
+  - model: 包0W9K
+    role: finished
+  - model: 包2S0H
+    role: finished
+  - model: 包2W3E
+    role: finished
+  - model: 包4H7F
+    role: finished
+  - model: 包4S7A
+    role: finished
+  - model: 包4W8A
+    role: finished
+  - model: 包5L8Q
+    role: finished
+  - model: 包6Q6S
+    role: finished
+  - model: 包6Q9J
+    role: finished
+  - model: 包7S9K
+    role: finished
+  - model: 包J2A0
+    role: finished
+  - model: 包U3V8
+    role: finished
+  - model: RG-YS05
+    role: finished
+  - model: RG-YS05G
+    role: finished
+  - model: RG-YS08
+    role: finished
+  - model: RG-YS08G
+    role: finished
+  - model: RG-YS103-P
+    role: finished
+  - model: RG-YS105GDS-P
+    role: finished
+  - model: RG-YS106-P
+    role: finished
+  - model: RG-YS106G-P
+    role: finished
+  - model: RG-YS109GDS-P
+    role: finished
+  - model: RG-YS110-P
+    role: finished
+  - model: RG-YS110G-P
+    role: finished
+  - model: RG-YS118GS-E
+    role: finished
+  - model: RG-YS118GS-P
+    role: finished
+  - model: RG-YS118S-P
+    role: finished
+  - model: RG-YS124G-E
+    role: finished
+  - model: RG-YS126GS-E
+    role: finished
+  - model: RG-YS126GS-P
+    role: finished
+  - model: RG-YS126S-P
+    role: finished
+  - model: RG-YST230F
+    role: finished
+  - model: RG-YST250F
+    role: finished
+  - model: RG-Base睿易1类基础服务保卡
+    role: license
+  - model: RG-Base睿易2类基础服务保卡
+    role: license
+  - model: RG-Base睿易3类基础服务保卡
+    role: license
+  - model: RG-Base睿易4类基础服务保卡
+    role: license
+  - model: RG-Base睿易5类基础服务保卡
+    role: license
+  - model: RG-ES108GD-V2
+    role: finished
+  - model: RG-YS106G-P-V2
+    role: finished
+  - model: RG-NBS8003
+    role: finished
+  - model: RG-NBS8003套包三
+    role: finished
+  - model: RG-NBS8003套包二
+    role: finished
+  - model: RG-NBS8003套包五
+    role: finished
+  - model: RG-NBS8003套包六
+    role: finished
+  - model: RG-NBS8003套包四
+    role: finished
+  - model: M8000-8MG24XS-EA
+    role: finished
+  - model: M8000-50XS-EA
+    role: finished
+  - model: M8000-24GT4XS-EA
+    role: finished
+  - model: M8000-24SFP4XS-EA
+    role: finished
+  - model: M8000-24GT24SFP4XS-EA
+    role: finished
+  - model: M8000-48GT4XS-EA
+    role: finished
+  - model: M8000-48SFP4XS-EA
+    role: finished
+  - model: RG-PA1000I-FS
+    role: finished
+  - model: RG-EAP102(E)-V2
+    role: finished
+  - model: RG-EW3600BE PRO
+    role: finished
+  - model: RG-YS110G-P-V2
+    role: finished
