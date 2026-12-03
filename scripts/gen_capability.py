@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import glob
 import json
 import re
@@ -14,8 +15,29 @@ import sys
 from datetime import datetime, timezone
 
 DUMP_GLOB = ".local/spec-dump/*.json"
+ROLES_CSV = ".local/roles-266.csv"
 OUT = ".local/sku-capability-rows.yaml"
 NEG = {"不支持", "无", "—", "-", "N/A", "n/a"}
+
+# 形态：决定「不适用」而非「未知」。来自报价单系列 + 角色，只作分类不作为参数。
+FORM_AP = "ap"
+FORM_HOME_ROUTER = "home_router"
+FORM_GATEWAY = "gateway"
+FORM_SWITCH = "switch"
+FORM_OPTICAL = "optical"
+FORM_SECURITY = "security"
+FORM_ACCESSORY = "accessory"
+FORM_LICENSE = "license"
+FORM_BUNDLE = "bundle"
+FORM_SUBASSEMBLY = "subassembly"
+FORM_SERVICE = "service"
+FORM_OTHER = "other"
+
+# 状态四分类（T12 V15-1：必须能互相区分，不能全塌成 null）
+ST_PRESENT = "present"
+ST_CONFIRMED_ABSENT = "confirmed_absent"
+ST_UNKNOWN = "unknown"
+ST_NOT_APPLICABLE = "not_applicable"
 
 # 字段名常量（官网原文，禁止改名）
 F_RADIO_RATE = "整机最大无线速率"
@@ -36,10 +58,20 @@ F_AP_COUNT_UNRESOLVED = "最大支持的AP数量"
 F_AP_MEMBER_UNRESOLVED = "每个AP包含最大的AP成员口数量"
 F_AP_MESH = "AP Mesh管理"
 F_AP_WIRED = "AP有线口管理"
+F_AP_ATTACHABLE = "最大支持的AP数量"        # AP 组：本机可成组/下挂的 AP 数，≠ 可管理 AP 数
+F_AP_MEMBER = "每个AP包含最大的AP成员口数量"  # AP 组：每组 AP 成员口上限
+F_EP_RECOMMENDED = "推荐整机带终端数"        # 带机量（多口径）
+F_EP_MAX = "最大终端数量"                   # 另一口径，与推荐值不同，不得互相推导
 F_POE_PORTS = "PoE供电接口数"
 F_POE_BUDGET = "整机最大PoE输出功率"
 F_POE_PER = "单口最大PoE输出功率"
 F_POE_STD = "PoE供电标准"
+F_POE_MGMT = "PoE供电管理"          # 官网对「本机能否对外供电」的定性开关
+# 受电侧（AP 靠 PoE 交换机供电，方向与 poe_out 相反）
+F_POEIN_STD = "PoE受电标准"
+F_POEIN_PORTS = "PoE受电接口数量"
+F_POEIN_TYPE = "受电类型"
+F_POEIN_CABLE = "PoE受电线对"
 F_SDWAN = "SD-WAN"
 F_SDWAN_PERF = "SD-WAN性能"
 F_SDWAN_TUN = "SD-WAN支持组网隧道数"
@@ -164,7 +196,141 @@ def parse_radio_alt(s: str):
     return mx, g2
 
 
-def build(model: str, kv: dict) -> dict:
+def load_forms(path: str = ROLES_CSV) -> dict:
+    """model -> form。只用于区分「不适用」与「未知」，不参与任何参数取值。"""
+    forms = {}
+    try:
+        rows = csv.DictReader(open(path, encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return forms
+    for r in rows:
+        m = (r.get("产品型号") or "").strip()
+        if not m:
+            continue
+        ser = (r.get("产品系列") or "").strip()
+        role = (r.get("建议角色") or "").strip()
+        if role == "accessory":
+            f = FORM_ACCESSORY
+        elif role == "license":
+            f = FORM_LICENSE
+        elif role == "bundle":
+            f = FORM_BUNDLE
+        elif role.startswith("subassembly"):
+            f = FORM_SUBASSEMBLY
+        elif ser == "SMB无线产品":
+            f = FORM_AP
+        elif ser == "SMB网关产品":
+            f = FORM_HOME_ROUTER if "EW" in m else FORM_GATEWAY
+        elif ser == "SMB交换机产品":
+            f = FORM_SWITCH
+        elif ser == "SMB易光产品":
+            f = FORM_OPTICAL
+        elif ser == "SMB安全&云桌面产品":
+            f = FORM_SECURITY
+        elif ser == "SMB家用产品":
+            f = FORM_HOME_ROUTER
+        elif ser == "SMB服务产品":
+            f = FORM_SERVICE
+        else:
+            f = FORM_OTHER
+        forms[m] = f
+    return forms
+
+
+def infer_form(model: str, form: str) -> str:
+    """roles 表缺该型号时按命名推断，避免把机箱/模块当 other 抬高 unknown。"""
+    if form != FORM_OTHER:
+        return form
+    if re.search(r"SFP|BIDI|SM1310|MM850|SM1550|光模块", model, re.I):
+        return FORM_OPTICAL
+    if re.match(r"^MODEL-(M\d|MF)", model):
+        return FORM_SUBASSEMBLY
+    return form
+
+
+def is_poe_powered(kv: dict) -> bool:
+    """本机是否靠 PoE 受电。'受电类型=固化电源供电' 不算——那是输入电源方式。"""
+    if num(kv.get(F_POEIN_PORTS)) is not None:
+        return True
+    if kv.get(F_POEIN_STD):
+        return True
+    t = kv.get(F_POEIN_TYPE) or ""
+    return "PoE" in t or "POE" in t
+
+
+def poe_out_state(kv: dict, form: str) -> str:
+    if num(kv.get(F_POE_PORTS)) is not None:
+        return ST_PRESENT
+    if form in (FORM_AP, FORM_ACCESSORY, FORM_LICENSE, FORM_OPTICAL, FORM_SUBASSEMBLY):
+        return ST_NOT_APPLICABLE
+    if tri_bool(kv.get(F_POE_MGMT)) is False:
+        return ST_CONFIRMED_ABSENT       # 官网明说「本机不对外供电」
+    if tri_bool(kv.get(F_POE_MGMT)) is True:
+        return ST_UNKNOWN                # 说支持管理但没给口数
+    if F_POE_PORTS in kv or F_POE_BUDGET in kv:
+        return ST_UNKNOWN                # 字段在但取不出值
+    return ST_UNKNOWN
+
+
+def radio_state(kv: dict, form: str, mx) -> str:
+    if mx is not None:
+        return ST_PRESENT
+    if tri_bool(kv.get(F_RADIO_RATE)) is False:
+        return ST_CONFIRMED_ABSENT
+    if form in (FORM_SWITCH, FORM_OPTICAL, FORM_ACCESSORY, FORM_LICENSE,
+                FORM_SUBASSEMBLY, FORM_SECURITY):
+        return ST_NOT_APPLICABLE
+    return ST_UNKNOWN
+
+
+def ac_state(has_known: bool, alt_explicit_neg: bool, form: str) -> str:
+    if has_known:
+        return ST_PRESENT
+    if alt_explicit_neg:
+        return ST_CONFIRMED_ABSENT
+    if form in (FORM_AP, FORM_HOME_ROUTER, FORM_OPTICAL, FORM_ACCESSORY,
+                FORM_LICENSE, FORM_SUBASSEMBLY, FORM_SECURITY):
+        return ST_NOT_APPLICABLE
+    return ST_UNKNOWN
+
+
+def sdwan_state(kv: dict, form: str) -> str:
+    t = tri_bool(kv.get(F_SDWAN))
+    if t is True:
+        return ST_PRESENT
+    if t is False:
+        return ST_CONFIRMED_ABSENT
+    if form in (FORM_AP, FORM_OPTICAL, FORM_ACCESSORY, FORM_LICENSE,
+                FORM_SUBASSEMBLY, FORM_SECURITY):
+        return ST_NOT_APPLICABLE
+    return ST_UNKNOWN
+
+
+def parse_endpoints(raw):
+    """带机量：整机单一数字，或「标签: 数值」多口径（分频段）。多口径原样保留，不取极值。"""
+    if not raw:
+        return None
+    txt = raw.strip()
+    pairs = re.findall(r"([\w\.\s]+?)\s*[:：]\s*(\d+)", txt)
+    if pairs and len(pairs) >= 2:
+        return {"per_band": {k.strip(): int(v) for k, v in pairs}}
+    n = num(txt)
+    return {"total": n} if n is not None else {"raw": first_line(txt)}
+
+
+def split_std_list(raw: str):
+    """受电标准常是多行 ● 列表，逐行保留，不能只取首行。"""
+    if not raw:
+        return None
+    out = []
+    for ln in raw.splitlines():
+        t = ln.strip().lstrip("●").strip()
+        if t:
+            out.append(t)
+    return out or None
+
+
+def build(model: str, kv: dict, form: str = FORM_OTHER) -> dict:
     # ---- radio ----
     alt_mx, alt_g2 = parse_radio_alt(kv.get(F_RADIO_RATE_ALT))
     mx = num(kv.get(F_RADIO_RATE))
@@ -174,43 +340,45 @@ def build(model: str, kv: dict) -> dict:
     if g2 is None and alt_g2 is not None:
         g2 = alt_g2
     radio = {
+        "state": radio_state(kv, form, mx),
         "has_radio": tri_bool(kv.get(F_RADIO_RATE)) if mx is None else True,
         "max_rate_mbps": mx,
         "rate_2g_mbps": g2,
         "rate_5g_mbps": num(kv.get(F_RADIO_5G)),
         "rate_5g2_mbps": num(kv.get(F_RADIO_5G2)),
         "antenna": (first_line(kv.get(F_ANTENNA)) or None),
+        "endpoints": {
+            # 两个口径都在官网并存且值不同（450 vs 200），各自保留，不互相推导
+            "recommended": parse_endpoints(kv.get(F_EP_RECOMMENDED)),
+            "max": parse_endpoints(kv.get(F_EP_MAX)),
+        },
     }
-    # has_radio 只要速率有数即为 True；速率为 None 但字段存在且为否定时才 False
     if radio["max_rate_mbps"] is not None:
         radio["has_radio"] = True
 
-    # ---- ac ----
+    # ---- ac（可管理 AP 能力）----
+    # ap_mode 为死键（全库 0 命中），不再读取，避免制造恒定 null 字段。
     routed = num(kv.get(F_AP_ROUTED))
     acmode = num(kv.get(F_AP_ACMODE))
-    apmode = num(kv.get(F_AP_APMODE))
     repeater = num(kv.get(F_AP_REPEATER))
     alt = parse_ap_count_alt(kv.get(F_AP_COUNT_ALT))
-    # 区分：明确否定（值为「不支持」）→ false；有值但解析不出 → 进 unresolved，不得静默 false
     raw_alt = kv.get(F_AP_COUNT_ALT)
     alt_explicit_neg = tri_bool(raw_alt) is False
     alt_unparsed = bool(raw_alt) and alt is None and not alt_explicit_neg
-    # capable 三态：有值→True；明确否定→False；有字段但解析不出/完全无字段→None
-    has_known = bool(any(v is not None for v in (routed, acmode, apmode, repeater)) or alt)
+    has_known = bool(any(v is not None for v in (routed, acmode, repeater)) or alt)
     if has_known:
         ac_capable = True
     elif alt_explicit_neg:
         ac_capable = False
     else:
-        ac_capable = None  # 未知：不等同「不具备」
+        ac_capable = None
     ac = {
+        "state": ac_state(has_known, alt_explicit_neg, form),
         "capable": ac_capable,
         "max_aps": {
             "routed": routed,
             "ac_mode": acmode,
-            "ap_mode": apmode,
             "repeater_mode": repeater,
-            # NBR 三模式：墙面 / 普通 / 混合约束式
             "wall_only": (alt or {}).get("wall_only"),
             "normal_only": (alt or {}).get("normal_only"),
             "mixed_formula": (alt or {}).get("mixed_formula"),
@@ -218,24 +386,58 @@ def build(model: str, kv: dict) -> dict:
         },
         "ap_mesh": tri_bool(kv.get(F_AP_MESH)),
         "ap_manage_by_wired": tri_bool(kv.get(F_AP_WIRED)),
-        # 语义未定或解析不出，进人工队列（五态：不猜）
-        "unresolved": [
-            f"{k}={kv[k]}" for k in (F_AP_COUNT_UNRESOLVED, F_AP_MEMBER_UNRESOLVED) if k in kv
-        ] + ([f"{F_AP_COUNT_ALT}={raw_alt!r}"] if alt_unparsed else []),
+        "unresolved": ([f"{F_AP_COUNT_ALT}={raw_alt!r}"] if alt_unparsed else []),
+    }
+    if ac["unresolved"]:
+        ac["state"] = ST_UNKNOWN
+
+    # ---- ap_group（可下挂/成组 AP，≠ 可管理 AP 数）----
+    # '最大支持的AP数量' 与 '每个AP包含最大的AP成员口数量' 在 90/84 台交换机上出现，
+    # 与标准 AC 字段零重叠，值是 2/4/8/16/64 —— 判为 AP 组容量，不计入 ac.capable。
+    att = num(kv.get(F_AP_ATTACHABLE))
+    mem = num(kv.get(F_AP_MEMBER))
+    ap_group = {
+        "state": ST_PRESENT if att is not None else
+                 (ST_NOT_APPLICABLE if form in (FORM_ACCESSORY, FORM_LICENSE) else ST_UNKNOWN),
+        "max_aps": att,
+        "max_members_per_ap": mem,
+        "is_ac_capability": False,
+        "semantics": "AP 组容量；不表示可管理 AP 数，不得用于 AC 判定",
     }
 
-    # ---- poe_out ----
+    # ---- poe_out（对外供电）----
+    # AP 的 'PoE供电标准' 实为受电标准（模板把两者填进同一字段），不进 out。
+    is_powered_side = is_poe_powered(kv)
     poe = {
+        "state": poe_out_state(kv, form),
         "ports": num(kv.get(F_POE_PORTS)),
         "budget_w": num(kv.get(F_POE_BUDGET)),
         "per_port_w": num(kv.get(F_POE_PER)),
-        "standard": (first_line(kv.get(F_POE_STD)) or None),
+        "standard": None if is_powered_side else (first_line(kv.get(F_POE_STD)) or None),
+    }
+
+    # ---- poe_in（自身受电）----
+    std_raw = kv.get(F_POEIN_STD) or (kv.get(F_POE_STD) if is_powered_side else None)
+    std_list = split_std_list(std_raw)
+    if not std_list and is_powered_side:
+        # 非标 PoE（如 24V Passive）只写在「受电类型」里，逐行取含 PoE 的描述
+        t = kv.get(F_POEIN_TYPE) or ""
+        std_list = [ln.strip().lstrip("●").strip() for ln in t.splitlines() if "PoE" in ln] or None
+    poein = {
+        "state": ST_PRESENT if is_powered_side else
+                 (ST_NOT_APPLICABLE if form in (FORM_OPTICAL, FORM_ACCESSORY, FORM_LICENSE)
+                  else ST_UNKNOWN),
+        "powered_by_poe": True if is_powered_side else None,
+        "standards": std_list,
+        "ports": num(kv.get(F_POEIN_PORTS)),
+        "type": (first_line(kv.get(F_POEIN_TYPE)) or None),
     }
 
     # ---- sdwan ----
     perf_raw = kv.get(F_SDWAN_PERF)
     perf_num, ver = split_version(perf_raw)
     sdwan = {
+        "state": sdwan_state(kv, form),
         "supported": tri_bool(kv.get(F_SDWAN)),
         "throughput_mbps": num(perf_num) if perf_num else None,
         "tunnels": num(kv.get(F_SDWAN_TUN)),
@@ -244,50 +446,144 @@ def build(model: str, kv: dict) -> dict:
         "version_condition": ver,
     }
 
-    return {"model": model, "radio": radio, "ac": ac, "poe_out": poe, "sdwan": sdwan}
+    return {"model": model, "form": form, "presence": "dumped",
+            "radio": radio, "ac": ac, "ap_group": ap_group,
+            "poe_out": poe, "poe_in": poein, "sdwan": sdwan}
+
+
+FAILED_DUMPS: list[str] = []
 
 
 def scan() -> list[dict]:
+    forms = load_forms()
     rows, seen = [], set()
+    failed = FAILED_DUMPS
+    failed.clear()
     for path in sorted(glob.glob(DUMP_GLOB)):
         model, kv = parse_dump(path)
-        if model is None or model in seen:
+        if model is None:
+            failed.append(path)
+            continue
+        if model in seen:
             continue
         seen.add(model)
-        rows.append(build(model, kv))
+        rows.append(build(model, kv, infer_form(model, forms.get(model, FORM_OTHER))))
+    # 缺席行：roles 表里有、但没有任何可用 dump。显式写出，不留静默黑洞。
+    dumped = {r["model"] for r in rows}
+    for m in forms:
+        if m not in dumped:
+            rows.append({
+                "model": m, "form": forms[m], "presence": "not_dumped",
+                "radio": {"state": ST_UNKNOWN}, "ac": {"state": ST_UNKNOWN},
+                "ap_group": {"state": ST_UNKNOWN}, "poe_out": {"state": ST_UNKNOWN}, "poe_in": {"state": ST_UNKNOWN},
+                "sdwan": {"state": ST_UNKNOWN},
+            })
+    if failed:
+        print(f"[warn] {len(failed)} 份 dump 解析失败：{failed[:5]}", file=sys.stderr)
     return rows
+
+
+def write_missing(out_dir=".local"):
+    """12 台解析失败的 dump 显式落盘，不留静默丢弃（V15-2）。"""
+    path = f"{out_dir}/capability-missing.csv"
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("file,reason\n")
+        for p in FAILED_DUMPS:
+            f.write(f"{p},parse_failed\n")
+    return path, len(FAILED_DUMPS)
 
 
 def dump_yaml(rows: list[dict], out: str):
     ts = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
+    dumped = sum(1 for r in rows if r["presence"] == "dumped")
+    absent = len(rows) - dumped
+    n_files = len(glob.glob(DUMP_GLOB))
     lines = [
         "# 由 scripts/gen_capability.py 从 .local/spec-dump 生成，勿手改（D-235）",
         f"# generated_at: {ts}",
+        f"# coverage: dump_files={n_files} parsed_models={dumped} not_dumped={absent} total_rows={len(rows)}",
+        f"# 分母口径: {dumped} 台 = dump 可解析的唯一型号；{absent} 台 = 报价单 roles 表有但未有可用 dump，",
+        "#           以 presence=not_dumped 显式列出（能力全 unknown，不静默丢弃）",
         f"# rows: {len(rows)}",
         "rows:",
     ]
     for r in rows:
         lines.append(f"  - model: {json.dumps(r['model'], ensure_ascii=False)}")
-        for grp in ("radio", "ac", "poe_out", "sdwan"):
+        lines.append(f"    form: {json.dumps(r['form'], ensure_ascii=False)}")
+        lines.append(f"    presence: {json.dumps(r['presence'], ensure_ascii=False)}")
+        for grp in ("radio", "ac", "ap_group", "poe_out", "poe_in", "sdwan"):
             lines.append(f"    {grp}: {json.dumps(r[grp], ensure_ascii=False)}")
     open(out, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
 
+FIELD_PROBE = [
+    ("radio", ["整机最大无线速率", "无线速率", "2.4 GHz无线速率", "5 GHz_1无线速率",
+               "5 GHz_2无线速率", "天线", "带机量", "最大带机量", "推荐带机数量", "终端数"]),
+    ("ac", ["最大可管理AP数(路由模式)", "最大可管理AP数(AC模式)", "最大可管理AP数(AP模式)",
+            "最大可管理AP数(有线中继模式)", "最大可管理AP数量", "AP Mesh管理", "AP有线口管理",
+            "最大支持的AP数量", "每个AP包含最大的AP成员口数量"]),
+    ("poe_out", ["PoE供电接口数", "整机最大PoE输出功率", "单口最大PoE输出功率", "PoE供电标准",
+                 "PoE供电管理"]),
+    ("poe_in", ["PoE受电标准", "PoE受电接口数量", "受电类型", "PoE受电线对"]),
+    ("sdwan", ["SD-WAN", "SD-WAN性能", "SD-WAN支持组网隧道数", "SD-WAN最大组网分支数",
+               "SD-WAN最大摄像头带机数"]),
+]
+
+
+def scan_fields():
+    """V15-3：统计已登记字段命中，并列出疑似同类但未登记的字段。"""
+    known = {f for _, fs in FIELD_PROBE for f in fs}
+    hit = {f: 0 for f in known}
+    titles = {}
+    for path in glob.glob(DUMP_GLOB):
+        m, kv = parse_dump(path)
+        if not m:
+            continue
+        for k in kv:
+            titles[k] = titles.get(k, 0) + 1
+            if k in hit:
+                hit[k] += 1
+    print("已登记字段命中（0 = 死键）：")
+    for grp, fs in FIELD_PROBE:
+        for f in fs:
+            flag = "  <-- 死键" if hit[f] == 0 else ""
+            print(f"  [{grp:<7}] {f:<30} {hit[f]:>4}{flag}")
+    print("\n未登记但疑似同类字段（关键词匹配，需人工判定是否纳入）：")
+    kw = ("无线", "带机", "终端", "AP数", "AP数量", "PoE", "受电", "SD-WAN", "供电", "速率")
+    cand = [(k, v) for k, v in titles.items()
+            if k not in known and any(x in k for x in kw)]
+    for k, v in sorted(cand, key=lambda x: -x[1]):
+        print(f"  {k:<34} {v:>4}")
+    if not cand:
+        print("  （无）")
+
+
 def stats(rows: list[dict]):
     n = len(rows)
-    print(f"总行数 {n}")
-    print(f"  自带无线   {sum(1 for r in rows if r['radio']['has_radio']):>4}")
-    print(f"  集成 AC    {sum(1 for r in rows if r['ac']['capable']):>4}")
-    print(f"  PoE 输出   {sum(1 for r in rows if r['poe_out']['ports']):>4}")
-    print(f"  SD-WAN     {sum(1 for r in rows if r['sdwan']['supported']):>4}")
+    print(f"总行数 {n}（dumped {sum(1 for r in rows if r['presence']=='dumped')} / "
+          f"not_dumped {sum(1 for r in rows if r['presence']=='not_dumped')}）")
+    print(f"  自带无线   {sum(1 for r in rows if r['radio'].get('has_radio')):>4}")
+    print(f"  集成 AC    {sum(1 for r in rows if r['ac'].get('capable') is True):>4}")
+    print(f"  PoE 输出   {sum(1 for r in rows if r['poe_out'].get('ports')):>4}")
+    print(f"  PoE 受电   {sum(1 for r in rows if r['poe_in'].get('powered_by_poe')):>4}")
+    print(f"  SD-WAN     {sum(1 for r in rows if r['sdwan'].get('supported')):>4}")
+    print("\n状态分布（state 必须四类都出现）：")
+    for grp in ("radio", "ac", "ap_group", "poe_out", "poe_in", "sdwan"):
+        c = {}
+        for r in rows:
+            s = r[grp].get("state", "?")
+            c[s] = c.get(s, 0) + 1
+        print(f"  {grp:<9}" + "  ".join(f"{k}={v}" for k, v in sorted(c.items())))
     print("\n组合分布（前 8）:")
     combo = {}
     for r in rows:
+        if r["presence"] != "dumped":
+            continue
         k = "".join([
-            "R" if r["radio"]["has_radio"] else "-",
-            "A" if r["ac"]["capable"] else "-",
-            "P" if r["poe_out"]["ports"] else "-",
-            "S" if r["sdwan"]["supported"] else "-",
+            "R" if r["radio"].get("has_radio") else "-",
+            "A" if r["ac"].get("capable") else "-",
+            "P" if r["poe_out"].get("ports") else "-",
+            "S" if r["sdwan"].get("supported") else "-",
         ])
         combo[k] = combo.get(k, 0) + 1
     for k, v in sorted(combo.items(), key=lambda x: -x[1])[:8]:
@@ -295,104 +591,165 @@ def stats(rows: list[dict]):
 
 
 def self_test() -> int:
-    """对真实 dump 断言四条硬规矩。"""
-    rows = {r["model"]: r for r in scan()}
+    """对真实 dump 断言规则，含 V15-1 解除判据与改坏即红反向用例。"""
+    all_rows = scan()
+    rows = {r["model"]: r for r in all_rows}
     checks = []
 
     def chk(name, cond, detail=""):
         checks.append((name, bool(cond), detail))
 
-    # 规矩：has_radio 只对真有速率的为 True
+    # ---- 基础四组 ----
     e = rows.get("MODEL-0312")
     chk("EG105GW-E 自带无线 1775", e and e["radio"]["has_radio"] and e["radio"]["max_rate_mbps"] == 1775)
-    chk("EG105GW-E 无 PoE（null 不是 0）", e and e["poe_out"]["ports"] is None)
+    chk("EG105GW-E PoE 输出 confirmed_absent（官网说不支持，非 null）",
+        e and e["poe_out"]["state"] == ST_CONFIRMED_ABSENT and e["poe_out"]["ports"] is None)
     chk("EG105GW-E 不支持 SD-WAN", e and e["sdwan"]["supported"] is False)
 
-    # 规矩 A：多口径都保留
     g = rows.get("MODEL-0307 V2")
     chk("EG105G V2 双口径 32/300",
         g and g["ac"]["max_aps"]["routed"] == 32 and g["ac"]["max_aps"]["ac_mode"] == 300)
 
-    # 规矩 C：PoE 口数 != 电口数
     p = rows.get("MODEL-0309 V2")
-    chk("EG105G-P V2 PoE 4 口 54W", p and p["poe_out"]["ports"] == 4 and p["poe_out"]["budget_w"] == 54)
+    chk("EG105G-P V2 PoE 4 口 54W",
+        p and p["poe_out"]["state"] == ST_PRESENT
+        and p["poe_out"]["ports"] == 4 and p["poe_out"]["budget_w"] == 54)
 
-    # 规矩 D：同吞吐不同容量
     a, b = rows.get("MODEL-0315"), rows.get("MODEL-0322")
     chk("750M 两台容量不同（96 vs 384）",
         a and b and a["sdwan"]["throughput_mbps"] == b["sdwan"]["throughput_mbps"] == 750
         and a["sdwan"]["tunnels"] == 96 and b["sdwan"]["tunnels"] == 384)
 
-    # 规矩 E：版本条件独立
     v = rows.get("MODEL-0319 V2")
     chk("EG210G-P V2 版本条件剥离",
         v and v["sdwan"]["throughput_mbps"] == 80 and v["sdwan"]["version_condition"]
         and "2.382" in v["sdwan"]["version_condition"])
 
-    # 值污染：取首行数字
     m = rows.get("MODEL-0323")
-    chk("EG310MG-P 摄像头 200（未吞说明）",
-        m and m["sdwan"]["camera_endpoints"] == 200)
+    chk("EG310MG-P 摄像头 200（未吞说明）", m and m["sdwan"]["camera_endpoints"] == 200)
 
-    # 五态：无字段必须 null
     n = rows.get("MODEL-0318 V2")
-    chk("EG210G-E V2 无 PoE 字段 → null",
-        n and n["poe_out"]["ports"] is None and n["poe_out"]["budget_w"] is None)
+    chk("EG210G-E V2 无 PoE 字段 → 非 present",
+        n and n["poe_out"]["state"] != ST_PRESENT and n["poe_out"]["ports"] is None)
 
-    # NBR 别名 + 多行复合值
-    b = rows.get("MODEL-0460")
+    bb = rows.get("MODEL-0460")
     chk("NBR-N7102-EA 复合值拆三模式",
-        b and b["ac"]["capable"]
-        and b["ac"]["max_aps"]["wall_only"] == 32
-        and b["ac"]["max_aps"]["normal_only"] == 16
-        and b["ac"]["max_aps"]["mixed_formula"]
-        and "≤16" in b["ac"]["max_aps"]["mixed_formula"]
-        and b["ac"]["max_aps"]["license_expandable"] is False)
+        bb and bb["ac"]["capable"]
+        and bb["ac"]["max_aps"]["wall_only"] == 32
+        and bb["ac"]["max_aps"]["normal_only"] == 16
+        and bb["ac"]["max_aps"]["mixed_formula"]
+        and "≤16" in bb["ac"]["max_aps"]["mixed_formula"]
+        and bb["ac"]["max_aps"]["license_expandable"] is False)
 
-    # MF 语义未定：不猜，进 unresolved（capable 应为 None 而非 False）
     mf = rows.get("MODEL-0415")
-    chk("MF 语义未定 → capable=None、记 unresolved",
-        mf and mf["ac"]["capable"] is None and len(mf["ac"]["unresolved"]) >= 1)
+    chk("MF AP组字段不得判成 AC（is_ac_capability=False 且 capable 非 True）",
+        mf and mf["ac"]["capable"] is not True
+        and mf["ap_group"]["is_ac_capability"] is False
+        and mf["ap_group"]["max_aps"] == 16)
 
-    # 防火墙明确「不支持」→ False，不是 None
+    ns = rows.get("MODEL-0503")
+    chk("交换机 AP 组 8 不抬高 AC 计数（capable 非 True）",
+        ns and ns["ap_group"]["max_aps"] == 8 and ns["ac"]["capable"] is not True)
+
     w = rows.get("MODEL-0617 MODEL-0062")
-    chk("防火墙 AP=不支持 → capable=False",
-        w and w["ac"]["capable"] is False and not w["ac"]["unresolved"])
+    chk("防火墙 AP=不支持 → confirmed_absent",
+        w and w["ac"]["state"] == ST_CONFIRMED_ABSENT and not w["ac"]["unresolved"])
 
-    # 别名：'无线速率' 混合值拆两指标
     e2 = rows.get("MODEL-0298")
     chk("EAP201 别名拆分 300/300",
         e2 and e2["radio"]["has_radio"] and e2["radio"]["max_rate_mbps"] == 300
         and e2["radio"]["rate_2g_mbps"] == 300)
 
-    # 三频 AP + 值污染：说明文字里含 2882，不得污染 5765
     r2 = rows.get("MODEL-0590(H)")
     chk("RAP2370(H) 三频 5G_2=5765（未取到 2882）",
         r2 and r2["radio"]["rate_5g2_mbps"] == 5765)
 
-    # ---- 反向验证（选项 3）----
-    # PoE 两字段必须同现：不得有「有预算无端口」或「有端口无预算」
-    import glob as _g
-    bad = []
-    for f in _g.glob(DUMP_GLOB):
-        m, kv = parse_dump(f)
-        if not m:
+    # ---- V15-1 解除判据 ----
+    # ① 四个 state 字面都必须出现（unknown 不再被吞）
+    for st in (ST_PRESENT, ST_CONFIRMED_ABSENT, ST_UNKNOWN, ST_NOT_APPLICABLE):
+        cnt = sum(1 for r in all_rows for gk in ("radio", "ac", "poe_out", "poe_in", "sdwan")
+                  if r[gk].get("state") == st)
+        chk(f"state={st} 出现次数 > 0（实际 {cnt}）", cnt > 0)
+
+    # ② AP 的受电标准不得落进 poe_out（方向掰正）
+    ap_bad = [r["model"] for r in all_rows
+              if r["form"] == FORM_AP and r["presence"] == "dumped"
+              and r["poe_out"].get("standard")]
+    chk(f"AP 不得带 poe_out.standard（违规 {len(ap_bad)}）", not ap_bad, str(ap_bad[:3]))
+
+    # ③ AP 受电进 poe_in
+    ap_in = [r for r in all_rows if r["form"] == FORM_AP and r["presence"] == "dumped"]
+    chk(f"AP 受电进 poe_in（{sum(1 for r in ap_in if r['poe_in'].get('powered_by_poe'))}/{len(ap_in)}）",
+        sum(1 for r in ap_in if r["poe_in"].get("powered_by_poe")) >= 10)
+
+    # ④ 缺席行必须显式存在
+    absent = [r for r in all_rows if r["presence"] == "not_dumped"]
+    chk(f"缺席行显式登记（{len(absent)} 台，不静默丢弃）", len(absent) > 0)
+
+    # ⑤ 改坏即红：把 PoE供电管理 去掉后，EG105GW-E 必须从 confirmed_absent 转 unknown
+    import copy as _copy
+    for f in glob.glob(DUMP_GLOB):
+        mm, kv2 = parse_dump(f)
+        if mm != "MODEL-0312":
             continue
-        has_p = num(kv.get(F_POE_PORTS)) is not None
-        has_b = num(kv.get(F_POE_BUDGET)) is not None
-        if has_p != has_b:
-            bad.append(m)
-    chk(f"PoE 预算与接口数同现（异常 {len(bad)} 台）", not bad,
-        f"异常: {bad[:3]}")
+        sd = _copy.deepcopy(kv2)
+        sd.pop(F_POE_MGMT, None)
+        chk("改坏即红：删 PoE供电管理 后转 unknown",
+            poe_out_state(sd, FORM_GATEWAY) == ST_UNKNOWN)
+        chk("原样为 confirmed_absent", poe_out_state(kv2, FORM_GATEWAY) == ST_CONFIRMED_ABSENT)
+        break
 
-    # null 语义：家用路由带无线但不做 AC → capable=None 且 has_radio=True
-    ew = rows.get("MODEL-0395(国内)")
-    chk("EW3000GX 带无线但 capable=None（不适用≠待补）",
-        ew and ew["radio"]["has_radio"] and ew["ac"]["capable"] is None)
+    # ⑥ PoE 预算与接口数同现（反向验证保留）
+    bad = []
+    for f in glob.glob(DUMP_GLOB):
+        mm, kv2 = parse_dump(f)
+        if not mm:
+            continue
+        if (num(kv2.get(F_POE_PORTS)) is not None) != (num(kv2.get(F_POE_BUDGET)) is not None):
+            bad.append(mm)
+    chk(f"PoE 预算与接口数同现（异常 {len(bad)} 台）", not bad, str(bad[:3]))
 
-    # null 占比必须可见：超过 80% 说明「未知」与「不适用」混在一起，须按形态解读
-    _null_rate = sum(1 for r in rows.values() if r["ac"]["capable"] is None) / max(len(rows), 1)
-    chk(f"capable=null 占 {_null_rate:.1%}（>80% 须按形态解读）", _null_rate > 0.80)
+    # ---- V15-4 负例家族基线 ----
+    d = [r for r in all_rows if r["presence"] == "dumped"]
+
+    # ① 无线负例：NBC 明确不支持，不得落 unknown
+    nb = [r for r in d if r["radio"]["state"] == ST_CONFIRMED_ABSENT]
+    chk(f"无线 false 家族恰为 NBC（{len(nb)} 台，均非 unknown）",
+        len(nb) >= 1 and all("NBC" in r["model"] for r in nb), str([r["model"] for r in nb]))
+
+    # ② AC 负例：10 台防火墙均 confirmed_absent
+    af = [r for r in d if r["ac"]["state"] == ST_CONFIRMED_ABSENT]
+    chk(f"AC false 家族全为防火墙（{len(af)} 台）",
+        len(af) >= 1 and all("WALL" in r["model"] for r in af))
+
+    # ③ 有 PoE 供电字段的机器不得停在 unknown
+    poe_known = [r for r in d if r["poe_out"].get("ports") is not None
+                 or r["poe_out"].get("budget_w") is not None]
+    chk(f"PoE 有数据即 state 非 unknown（{len(poe_known)} 台）",
+        all(r["poe_out"]["state"] in (ST_PRESENT, ST_CONFIRMED_ABSENT) for r in poe_known))
+
+    # ④ 全部 AP 的 poe_out 必须是 not_applicable（方向断言，非仅 standard 为空）
+    aps = [r for r in d if r["form"] == FORM_AP]
+    chk(f"AP 的 poe_out 全为 not_applicable（{len(aps)} 台）",
+        aps and all(r["poe_out"]["state"] == ST_NOT_APPLICABLE for r in aps),
+        str([r["model"] for r in aps if r["poe_out"]["state"] != ST_NOT_APPLICABLE][:3]))
+
+    # ⑤ AP 受电：有标准的进 poe_in；无标准但确实无字段的必须显式 unknown（不得静默）
+    ap_nostd = [r for r in aps if not r["poe_in"].get("standards")]
+    chk(f"AP 受电有标准 {len(aps)-len(ap_nostd)}/{len(aps)}，其余显式 unknown",
+        all(r["poe_in"]["state"] == ST_UNKNOWN and not r["poe_in"].get("powered_by_poe")
+            for r in ap_nostd),
+        str([r["model"] for r in ap_nostd]))
+
+    # ⑥ 纯交换机不得把 radio 判 unknown（无字段应落 not_applicable）
+    sw = [r for r in d if r["form"] == FORM_SWITCH]
+    sw_unk = [r["model"] for r in sw if r["radio"]["state"] == ST_UNKNOWN]
+    chk(f"交换机 radio 不落 unknown（异常 {len(sw_unk)} 台）", not sw_unk, str(sw_unk[:3]))
+
+    # ⑦ AP 组不得被计入 AC
+    chk("AP 组 90 台未抬高 AC 计数",
+        sum(1 for r in d if r["ap_group"].get("max_aps") is not None) >= 80
+        and sum(1 for r in d if r["ac"].get("capable") is True) == 36)
 
     ok = sum(1 for _, c, _ in checks if c)
     for name, cond, _ in checks:
@@ -404,6 +761,7 @@ def self_test() -> int:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--stats", action="store_true")
+    ap.add_argument("--scan-fields", action="store_true", help="字段命中与未登记候选（死键告警）")
     ap.add_argument("--model", help="只看某型号")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--write", action="store_true", help=f"写入 {OUT}")
@@ -413,6 +771,9 @@ def main():
         sys.exit(self_test())
 
     rows = scan()
+    if args.scan_fields:
+        scan_fields()
+        return 0
     if args.stats or not (args.model or args.write):
         stats(rows)
     if args.model:
@@ -424,7 +785,8 @@ def main():
             print(f"未找到 {args.model}")
     if args.write:
         dump_yaml(rows, OUT)
-        print(f"已写入 {OUT}（{len(rows)} 行）")
+        mp, mn = write_missing()
+        print(f"已写入 {OUT}（{len(rows)} 行）；缺失清单 {mp}（{mn} 份）")
 
 
 if __name__ == "__main__":

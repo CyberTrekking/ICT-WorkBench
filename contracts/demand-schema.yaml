@@ -74,6 +74,56 @@ slots:
     why_hard: "百兆 PoE 机只能带摄像头带不了 AP；需求侧声明了负载类型就必须比对"
     note: "空 = 未声明，不判；产品侧字段 forbid.load_type / admission.load_type"
     product_field: "forbid.load_type / admission.load_type"
+  # ---- 能力类槽位（D-235 消费方）----
+  # 与上面端口/准入槽位的区别：这些不是数量也不是拓扑，而是「这台机器本身会不会干」。
+  # 产品侧字段全部来自 contracts/sku-capability.yaml 的产物，不另建数据源。
+  # 关键：能力层落 state 四分类，槽位只在 state=present 时比对；
+  #       confirmed_absent 直接淘汰（官网说不支持，不是猜的）；
+  #       unknown 转人工（取不到值不得当 0，也不得当通过）；not_applicable 不判。
+  need_wireless:
+    label: 是否需要设备自带无线覆盖
+    type: bool
+    class: hard
+    product_field: "capability.radio.has_radio"
+    state_gate:
+      present: "按 has_radio 比对"
+      confirmed_absent: "淘汰（官网明确无无线）"
+      unknown: "人工复核（有无线形态但官网缺速率）"
+      not_applicable: "不判（交换机/光模块等本就不带无线）"
+  need_ac:
+    label: 是否需要集成 AC 管理 AP
+    type: bool
+    class: hard
+    product_field: "capability.ac.capable"
+    state_gate:
+      present: "按 capable 比对"
+      confirmed_absent: "淘汰（官网明确不支持管理 AP）"
+      unknown: "人工复核"
+      not_applicable: "不判"
+    note: "ap_group.max_aps 是 AP 组容量，不是可管理 AP 数，禁止用于本槽位判定"
+  need_sdwan:
+    label: 是否需要 SD-WAN
+    type: bool
+    class: soft
+    product_field: "capability.sdwan.supported"
+    state_gate:
+      present: "按 supported 比对；性能/隧道数/分支数另列期望项"
+      confirmed_absent: "作为偏离注明（非硬约束）"
+      unknown: "人工复核"
+      not_applicable: "不判"
+  poe_budget_w:
+    label: 需要的 PoE 输出总预算（W）
+    type: int
+    class: hard
+    compare: "≥"
+    product_field: "capability.poe_out.budget_w"
+    state_gate:
+      present: "按 budget_w 比对"
+      confirmed_absent: "淘汰（本机不对外供电）"
+      unknown: "人工复核"
+      not_applicable: "不判"
+    note: "与上方 poe 槽位（是否需要 PoE 口）区分：poe 判有无，本项判够不够"
+
   brand_pref:
     label: 品牌偏好
     type: string
@@ -99,3 +149,12 @@ aggregation:
 unknown_policy:
   rule: "槽位已提出、但产品侧取不到可比数值 → 淘汰并报 PORT_UNKNOWN / 不计入候选"
   forbid: "不得把缺失当作 0 参与比较；不得把缺失当作通过"
+  capability:
+    rule: |
+      能力类槽位不走 exclude，走 state 四分类（D-235 / V15-1）：
+      present 比对、confirmed_absent 淘汰（官网明确不支持，非缺失）、
+      unknown 转人工（有该形态但官网无字段，不得静默淘汰也不得静默通过）、
+      not_applicable 不判（形态上不适用）。
+    forbid: |
+      不得把 unknown 当「不具备」淘汰，也不得当「具备」放行；
+      不得把 not_applicable 计入 unknown 统计（两者分母不同）。

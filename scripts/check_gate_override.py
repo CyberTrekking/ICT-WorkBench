@@ -958,6 +958,26 @@ def _check_golden_adjudication(root: Path) -> Dict[str, str]:
         f"D-222 漂移诊断：verdict=BLOCKED；失败码: {codes or '未解析'}（不参与放行）",
     )
 
+def _check_capability(root: Path) -> Dict[str, str]:
+    """D-235 能力层：生成器自测必须全绿，否则产物不可信（V15-7 接入 CI）。"""
+    script = root / "scripts" / "gen_capability.py"
+    if not script.is_file():
+        return _check("capability", FAIL, "scripts/gen_capability.py 缺失（D-235）")
+    proc = subprocess.run(
+        [sys.executable, str(script), "--self-test"],
+        cwd=str(root), capture_output=True, text=True,
+    )
+    out = proc.stdout or ""
+    err = proc.stderr or ""
+    hits = re.findall(r"(\d+)/(\d+)", out)
+    m = hits[-1] if hits else None
+    if proc.returncode == 0 and m and m[0] == m[1]:
+        return _check("capability", PASS, f"gen_capability 自测 {m[0]}/{m[1]}")
+    tail = " | ".join([ln for ln in out.splitlines() if "FAIL" in ln][:3])
+    return _check("capability", FAIL,
+                  f"自测失败 rc={proc.returncode} {tail} {err.strip()[:80]}".strip())
+
+
 def evaluate_m0(root: Path) -> Dict[str, Any]:
     checks = [
         _check_r(root),
@@ -972,6 +992,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_composition_contract(root),
         _check_real_edge_integrity(root),
         _check_release_trace(root),
+        _check_capability(root),
     ]
     return _verdict("m0", checks)
 
