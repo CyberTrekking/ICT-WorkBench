@@ -1,0 +1,8 @@
+contract_id: type-mapping
+schema_version: 1
+status: SUSPENDED
+decision_ref: D-117
+source: "M0-⑥ 跨语言 spike（spikes/uniffi-swift, tauri-svelte）"
+spike_required: true
+gate: "M0 DoD⑤"
+mappings: []

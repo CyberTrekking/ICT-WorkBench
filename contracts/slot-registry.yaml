@@ -1,0 +1,8 @@
+contract_id: slot-registry
+schema_version: 1
+status: pending
+decision_ref: D-106
+source: "M1 生成；权威实现在 core/registry/slot-registry.yaml"
+slots: []
+required_meta_contract: [slot_id, normalization_target_version]
+missing_policy: E3

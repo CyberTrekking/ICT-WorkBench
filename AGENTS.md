@@ -682,7 +682,7 @@ graph LR
   5. **技术基线复核**：本机 `sw_vers` / `xcodebuild -version` / `swift --version` / `node -v` / `rustc -V`（**当前 rustc 未安装，需先装 Rust 工具链**）；官方源核对 Rust / Tauri / Svelte / Vite / UniFFI 稳定版 → `contracts/tech-baseline.yaml`。
   6. **跨语言 spike**：同一 core 分别经 UniFFI→Swift 与 Tauri invoke→Svelte 各传一次真实 **≥100 KB** `DemandItem[]`，固化 `type-mapping.yaml` / `error-codes.yaml` 为 CI 契约。
 - **DoD**：① R ≥80% 有实测报告（按 D-213 口径）；② R <80% **暂停 M2**，先补录 / 补抓参数并复测；③ 角色标注 100%；④ UI 契约冻结；⑤ spike 通过且类型映射 / 错误码表为 CI 必过检查；⑥ 技术基线已锁定且无 alpha/beta。
-- **验收命令**：`python3 scripts/measure_r.py --strict-url --verified-only --role=finished` 输出 R 与分项计数；CI 执行 spike 用例断言类型映射 / 错误码一致；`grep` 校验 `tech-baseline.yaml` 无 `alpha|beta|preview`。
+- **验收命令**：`python3 scripts/measure_r.py --strict-url --verified-only --role=finished` 输出 R 与分项计数；CI 执行 spike 用例断言类型映射 / 错误码一致；于仓库根运行 `test -z "$(grep -niE 'alpha|beta|preview' contracts/tech-baseline.yaml | grep -vE '^[0-9]+:forbidden:')"` 输出为空即 PASS（`forbidden:` 禁用清单声明行本身列出这些词属正当声明须排除，其余位置出现即 FAIL；以输出为空判定，禁止直接取管道退出码——空输出时 `grep -vE` 返回 1；`forbidden` 须保持单行声明，改多行 YAML 列表时本命令同步调整）。
 - **P0 风险**：R <80%（当前乐观上界 59.4%，且 317/319 无来源 URL，**大概率触发**）→ 暂停 M2，先做官网补抓 + 人工补录试点，复测达标再继续。**不得降低门禁值来放行**。
 
 #### M1 — 数据底座 + 参数补全子系统
@@ -1111,3 +1111,43 @@ grep -c 'https://search.ruijie.com.cn/spec' "$D/AGENTS.md"   # 不得因本轮�
 > **主理人落档前自查 INC-1（事实层，可机检）**：实测 `git rev-parse --short HEAD` = `8a662aa`、`git remote -v` 含 `CyberTrekking/ICT-WorkBench`，故 L11 原文「未初始化 git，无 HEAD 可标记」在落档时已为假陈述。按 1.5 全文一致性扫描要求与 1.8 `L72` 事实层即时落档，L11 一并勘误（旧说法保留在同句内作演进轨迹）。此项未改变开工结论，附录 D.4「暂不能开工（M0）」仍有效。
 
 > 本续节与 C-T5 一样为**附录 C 的 append-only 续节**，物理位置在文末、按附录归属识别，不按行号区间识别（避免与 `L877` CI 断言的行号口径混淆）；机检以附录 C 为准。
+
+
+### C-T8 · 契约落档审查触发的 L685 验收命令勘误（主理人执行，T8 独立复审，2026-12-03）
+
+> **主理人落档说明（事实 / 推断 / 假设，可机检）**：
+> - **事实**：T8 盲审实测 `grep -nE 'alpha|beta|preview' contracts/tech-baseline.yaml` 命中 `33:forbidden: [alpha, beta, preview, "Tauri 3", "TypeScript 7.1", "Svelte 6"]`，而 L685 原文要求「`grep` 校验 `tech-baseline.yaml` 无 `alpha|beta|preview`」，按字面执行必然假阳性 FAIL。用户当场拍板「把总档那句话改准确」。
+> - **推断**：契约本身无误。AGENTS.md L198「Tauri 3 仍 alpha、TypeScript 7.1 仍 beta、Svelte 6 不存在，均不采用」、L332「禁止采用 alpha / beta / preview」、L399 R-14「不得采用 alpha / beta / preview 作为生产基线」、L506 D-208「禁止 alpha / beta / preview」——所禁者为「把它们作为基线采用」，`forbidden:` 清单列词属禁用宣示、不构成采用。新命令排除该声明行属**既有门禁语义的明确化，非新设例外**，故不适用 1.5「适用范围与例外的改动，不得按『纯格式』豁免」的决策编号要求，属事实层勘误，不新增决策编号。
+> - **假设**：CI 实现方会照抄 L685 命令字面并可能按常规「退出码 0 = 通过」接线，故须把判据写成 `test -z "$(...)"` 输出为空、并加 `-i` 消除大小写漏检，否则门禁方向反转。
+> - **处置**：L685 单行替换（行数不变），文末 append-only 追加本续节两段。F-rows L849~872 哈希 `76eb88df…`、附录 D `b75a3c3b…`、原型 `9bbbaa30…` 三锚点不变（附录 D 按标题 `## 附录 D` → `**附录 D 落档说明**` 定位，不依赖行号）。全文哈希由 `f5dcd2ec…` 变化——此为历史叙述，非机检断言。
+> - **性质**：按 1.3 当场落档 + 1.5 全文一致性扫描 + 1.8 第三方复审留痕。开工结论「暂不能开工（M0）」不变。
+> - **旧轨迹保留**：原 L685 命令字面「`grep` 校验 `tech-baseline.yaml` 无 `alpha|beta|preview`」在此留痕，未静默抹除（1.4）。
+> - **自指规避登记**：本说明不字面写出旧全文哈希的完整 64 位串，避免自命中。T8 署名段在「具体反例」中字面写出该完整串 1 次（描述落档前实测），故落档后 `grep -c <完整 64 位历史哈希串> AGENTS.md` 期望 = 1，唯一命中在 T8 署名段自身；机检不得按 0 断言。
+
+### C-T8 续节 · 审查者 T8 独立署名段（第 2 轮复审，append-only，2026-12-03）
+
+**审查者**：T8 · 独立第三方 · 盲审隔离 · 只读 · 目标函数 = 证伪 · 递归深度 = 1（本轮为第 2 轮复审，指迭代轮次；审查对象仍为提出者修订稿，提出者 ≠ 审查者，不构成「审查者的审查者」，故按 1.8 固定为 1）。独立性证据：仅读 AGENTS.md、`contracts/*.yaml`、`prototype/index.html` 与本机命令实测输出；未读提出者规格 / 草稿 / 工作日志 / 历史对话；仅在 `/tmp` 建立注入副本与模拟副本（`t8r2-only.yaml` / `t8r2-low.yaml` / `t8r2-up.yaml` / `t8r2-selfref.md` / `t8r2-simulated.md`），未改任何真文件；`git status --short` 复审前后均为 `?? contracts/`。
+
+**复审对象**：主理人对 T8 第一轮三项 FAIL 的修正——① L685 命令改为 `test -z "$(grep -niE 'alpha|beta|preview' contracts/tech-baseline.yaml | grep -vE '^[0-9]+:forbidden:')"`；② 1.5 例外澄清改以 AGENTS.md L198/L332/L399/L506 为据；③ C-T8 拆为「主理人落档说明」+「审查者独立署名段」两段。
+
+**逐条复审结论**
+
+1. 修正 1（命令）＝ **PASS**。自跑实测：真实文件 `exit=0`；仅 forbidden 行副本 `exit=0`；小写 `beta` 注入副本 `exit=1`；大写 `Beta/Preview/ALPHA` 注入副本 `exit=1`，输出 `35:x: Beta` / `36:y: Preview` / `37:z: ALPHA`。`-i` 消除大小写漏检，`test -z` 规避管道退出码反转（原写法 PASS 返回 1、FAIL 返回 0），上一轮两项缺陷均已闭合。条款明写「于仓库根运行」「以输出为空判定，禁止直接取管道退出码」「forbidden 保持单行声明，改多行列表时同步调整」后，实现歧义消除。
+
+2. 修正 2（1.5 例外澄清）＝ **PASS**。四处引文逐行核对：L198「Tauri 3 仍 alpha、TypeScript 7.1 仍 beta、Svelte 6 不存在，均不采用」；L332「禁止采用 alpha / beta / preview」；L399 R-14「不得采用 alpha / beta / preview 作为生产基线」；L506 D-208「禁止 alpha / beta / preview」。所禁者为「把 alpha/beta/preview 作为基线采用」，forbidden 清单列词属禁用宣示、不构成采用；据此定性为既有门禁语义的明确化而非新设例外，1.5 决策编号要求不适用，1.3/1.4/1.6 无违规。依据全部取自 AGENTS.md 本体，盲审可独立验证，不再依赖不可读的架构师规格。
+
+3. 修正 3（留痕结构）＝ **PASS（以本段署名并入为条件）**。拆段后提出者与审查者分离，本段由 T8 署名执笔，杜绝主理人代写第三方结论；三层归因、旧轨迹保留、开工结论不变均在主理人段内，无自相矛盾。
+
+**1.8 第 3 步：最强反对意见 / 具体反例 / 可证伪预测**
+
+- **最强反对意见**：修正后的命令仍依赖 `forbidden:` 行的字面形态；且主理人段若字面写入完整 64 位历史哈希串，会使「该串期望 0」的机检自命中而恒为 1，机检结论反转。
+- **具体反例 / 失败场景**：落档前实测 `grep -c 'f5dcd2ec023e12f8bed538fcb0efd111050edd742b4f6a8c0af716ee1f86d991' AGENTS.md` = 0；在 `/tmp/t8r2-selfref.md` 仅追加一行含该完整串的机检说明后，同命令 = 1。若主理人段照字面写入，预期 0 的断言必然 FAIL。另一失败场景：forbidden 日后改为多行 YAML 列表时 `^[0-9]+:forbidden:` 不匹配，会把声明行误报为违规——条款已要求保持单行，属已知并登记的边界。
+- **可证伪预测**：落档后执行 `test -z "$(grep -niE 'alpha|beta|preview' contracts/tech-baseline.yaml | grep -vE '^[0-9]+:forbidden:')"; echo $?` 应得 0；向 /tmp 副本注入 `Beta` 应得 1；`grep -c '<完整 64 位历史哈希>' AGENTS.md` 若主理人段未字面写入应得 0，若写入则期望必须改为 1。出现任一与预测不符即推翻本 PASS。
+
+**附录 C 续节声明**：本续节为附录 C 的 append-only 续节，物理位置在文末、按附录归属识别，不按行号区间识别（避免与 `L877` CI 断言的行号口径混淆）；机检以附录 C 为准。
+
+**三锚点复核声明**：以 L685 单行替换 + 文末追加两段在 `/tmp/t8r2-simulated.md` 模拟（追加文本的具体内容不影响前部切片），复核实测 `sed -n '849,872p' … | shasum -a 256` = `76eb88df5423de67e05d13f2d6b68e8772918affa53f3ad4e898b9c00ee2c800`；`sed -n '911,986p' … | shasum -a 256` = `b75a3c3bc7431f2a8641504a1b56f5ff1d90f1f68a018b776b75165c28a7ebf7`；`shasum -a 256 prototype/index.html` = `9bbbaa3006b79cc217ebdbcaffc694d83af6256b3ae9f4abd3991a6276e3199a`。三锚点均不变。附录 D 切片按标题定位（`## 附录 D` → `**附录 D 落档说明**`），不依赖行号。
+
+**总判定：ALLOW 落档（附一条落档前必做的机械规避）**。条件：主理人段内的「历史哈希机检」不得字面写出完整 64 位串；若确需写出，则该 `grep -c` 期望值必须由 0 改为 1（并在段内注明「唯一命中即本说明自身」）。此项不涉及决策 / 阈值 / 用户事实，无需 ESCALATE；规避后本审查结论成立。
+
+**开工结论声明**：附录 D.4「暂不能开工（M0）」未被本次勘误翻转，本审查不宣称可开工。

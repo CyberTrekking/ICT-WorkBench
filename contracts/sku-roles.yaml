@@ -1,0 +1,25 @@
+contract_id: sku-roles
+schema_version: 1
+decision_ref: D-202
+status: pending
+role_enum:
+  - finished
+  - accessory
+  - license
+  - subassembly
+  - bundle
+  - cable
+  - unknown
+recommendation_policy:
+  participates_in_recommendation: [finished]
+  excluded: [accessory, license, subassembly, bundle, cable, unknown]
+  unknown_queue: manual
+component_types:
+  parent: subassembly
+  values: [board, engine, psu, optical_module]
+observed_category_values:
+  source: "3 份 261123 报价单类别列（只读探查）"
+  value_count: 6
+  role_mapping: <未登记>
+  note: "类别列是产品线分类，非 role；含品牌相关字样，按 R-03 不写入契约，仅报告留痕"
+rows: []
