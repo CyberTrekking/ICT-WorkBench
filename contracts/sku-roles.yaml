@@ -18,10 +18,34 @@ component_types:
   parent: subassembly
   values: [board, engine, psu, optical_module]
 observed_category_values:
-  source: "3 份 261123 报价单类别列（只读探查）"
+  source: "本地报价单类别列（只读探查）"
   value_count: 6
   role_mapping: <未登记>
-  note: "类别列是产品线分类，非 role；含品牌相关字样，按 R-03 不写入契约，仅报告留痕"
+  note: "类别列→role 直接映射仍未登记（R-03：品牌相关字样不写入契约，仅报告留痕）。role_definition 仅提供型号/描述信号初筛规则，不构成本字段取代，<未登记> 原义保留"
+role_definition:
+  authority: "用户人工成品基准表（266 独立设备，含组合件主机箱）；rules 仅供新报价单初筛"
+  decision_ref: D-202
+  supersedes: D-216
+  authority_effective: "事实层用户拍板 2026-12-03 已生效；status 仍 pending 待 M0 冻结（1.8 审查 T-H1 后按 1.3 落档）"
+  user_ruling: 2026-12-03
+  finished: "可独立组网、单独销售的设备；描述以端口/带机量/转发性能为主语；组合件中的主机箱计入"
+  non_finished_rules:
+    - role: license
+      signal: "型号含 LIS/LIC/LCS，或描述含授权/许可/保卡/维保；SMB服务产品"
+      count_in_reference: 137
+    - role: bundle
+      signal: "型号以「包」开头或含套包/促销包，描述含组合包含；套包整体不算成品，其中主机箱单独计入"
+      count_in_reference: 37
+    - role: subassembly
+      signal: "板卡/引擎/线卡：M6000~M8000/MF 系列或描述含配套业务线卡/接口板/扩展卡；电源：RG-PA/PAF/NIS-PA/NSEC-PA 或描述含配套电源/适配器；光模块：型号含 SFP/BIDI/OM-/OS- 或描述含光模块"
+      count_in_reference: 75
+    - role: accessory
+      signal: "描述含上盖/Cover/硬盘/SSD/线缆/机架/适用于/请搭载"
+      count_in_reference: 22
+  precedence: "人工基准表 > license > bundle > subassembly > accessory > finished"
+  caveat: "纯关键词初筛在历史 537 表只得出 173 成品（误伤交换机描述里的适用于/SFP光口），不得作为权威；权威成品以人工基准表逐字为准"
+  boundary: "人工基准表中的『套装』型号（如 RG-EST310F-E套装）按主机箱计入 finished，与『套包』不同；初筛规则不得把套装误判 bundle"
+  classifier: "scripts/classify_role.py --reference <人工成品表>；脚本输出为初筛子角色（subassembly-board/psu/optical），入契约前须聚合为 subassembly，脚本不自动写库"
 rows:
   - model: M6000-16GT8SFP2XS
     role: subassembly
@@ -64,9 +88,9 @@ rows:
   - model: RG-BDS-LIS-10
     role: license
   - model: RG-E-120(GE)
-    role: accessory
+    role: subassembly
   - model: RG-E-130(GE)
-    role: accessory
+    role: subassembly
   - model: RG-EG-NBR-RTI-LIS-1Y
     role: license
   - model: RG-FJDJ-LIC-3Y
@@ -174,15 +198,15 @@ rows:
   - model: RG-NBS5710-24GT4SFP-E-P
     role: finished
   - model: RG-NBS6002
-    role: subassembly
+    role: finished
   - model: RG-NBS6100-20XS4VS2QXS-S
-    role: subassembly
+    role: finished
   - model: RG-NBS6100-8MG24XS2QXS
-    role: subassembly
+    role: finished
   - model: RG-NBS6206
-    role: subassembly
+    role: finished
   - model: RG-NBS7003
-    role: subassembly
+    role: finished
   - model: RG-NBS7003套包3
     role: bundle
   - model: RG-NBS7003套包4
@@ -194,11 +218,11 @@ rows:
   - model: RG-NBS7006
     role: finished
   - model: RG-NBS7006套包1
-    role: finished
+    role: bundle
   - model: RG-NBS7006套包2
-    role: finished
+    role: bundle
   - model: RG-NBS7006套包3
-    role: finished
+    role: bundle
   - model: RG-NBS7006套包4
     role: bundle
   - model: RG-NBS7006套包5
@@ -210,19 +234,19 @@ rows:
   - model: RG-NBS7K机框48万兆板卡套包
     role: bundle
   - model: RG-NSEC-4GE4SFP
-    role: finished
+    role: subassembly
   - model: RG-NSEC-4XS
-    role: finished
+    role: subassembly
   - model: RG-NSEC-PA70I
     role: subassembly
   - model: RG-PA150I-F
     role: subassembly
   - model: RG-PA150I-FS
-    role: finished
+    role: subassembly
   - model: RG-PA150IB-F
     role: subassembly
   - model: RG-PA150IB-FS
-    role: finished
+    role: subassembly
   - model: RG-PA180I-FS
     role: subassembly
   - model: RG-PA300I-FS
@@ -234,9 +258,9 @@ rows:
   - model: RG-PA70I
     role: subassembly
   - model: RG-POE-50-60W-MG
-    role: accessory
+    role: subassembly
   - model: RG-POE-50-60W-XG
-    role: accessory
+    role: subassembly
   - model: RG-RAP1200(FE)
     role: finished
   - model: RG-RAP2200(E) V2
@@ -262,7 +286,7 @@ rows:
   - model: RG-RAP7371(H)
     role: finished
   - model: RG-SEC-4GE4SFP-N
-    role: finished
+    role: subassembly
   - model: RG-UAC 6000-U3100
     role: finished
   - model: RG-UAC 6000-U3100-LIS-1Y
@@ -334,7 +358,7 @@ rows:
   - model: RG-WALL 1600-NBW7000-05-WAF-LIS-1Y
     role: license
   - model: RG-WALL 1600-NBW7000-10
-    role: subassembly
+    role: finished
   - model: RG-WALL 1600-NBW7000-10-1G-LIC
     role: license
   - model: RG-WALL 1600-NBW7000-10-AI-LIS-1Y
@@ -422,19 +446,19 @@ rows:
   - model: RG-WALL 1600-Z5100-S-URL-LIS-1Y
     role: license
   - model: 老品防火墙M5100E授权替换包2.0-SBG
-    role: finished
+    role: license
   - model: 老品防火墙M5800授权替换包2.0-SBG
-    role: finished
+    role: license
   - model: 老品防火墙S3100E授权替换包2.0-SBG
-    role: finished
+    role: license
   - model: 老品防火墙S3200授权替换包-SBG
-    role: finished
+    role: license
   - model: 老品防火墙S3200授权替换包2.0-SBG
-    role: finished
+    role: license
   - model: 老品防火墙S3700授权替换包2.0-SBG
-    role: finished
+    role: license
   - model: 10*RG-AP薄款外壳(静谧灰,隐藏网口)
-    role: finished
+    role: accessory
   - model: 10*RG-EAP Cover(Black)
     role: accessory
   - model: 10*RG-EAP Cover(Gold)
@@ -462,17 +486,17 @@ rows:
   - model: GE-SFP-3KM-SM1550-BIDI-A
     role: subassembly
   - model: M5100E授权替换包-SBG
-    role: finished
+    role: license
   - model: MA820-L通用商企促销包
     role: bundle
   - model: NIS-GE-SFP-10KM-SM1310
-    role: finished
+    role: subassembly
   - model: NIS-GE-SFP-20KM-SM1310-BIDI
-    role: finished
+    role: subassembly
   - model: NIS-GE-SFP-20KM-SM1550-BIDI
-    role: finished
+    role: subassembly
   - model: NIS-GE-SFP-550M-MM850
-    role: finished
+    role: subassembly
   - model: RG-EAP101 V2
     role: finished
   - model: RG-EAP102(E) 薄款
@@ -666,11 +690,11 @@ rows:
   - model: RG-FC14G-3B
     role: finished
   - model: RG-FCR14 V2
-    role: finished
+    role: accessory
   - model: RG-NBR-HDD-1T
-    role: finished
+    role: accessory
   - model: RG-NBR-HDD-1T V2
-    role: finished
+    role: accessory
   - model: RG-NBR-LWDLP-LCS-100-S
     role: license
   - model: RG-NBR-LWDLP-LCS-20-S
@@ -730,11 +754,11 @@ rows:
   - model: RG-NBS5200-48GT4XS
     role: finished
   - model: RG-NIS-PA120-54
-    role: finished
+    role: accessory
   - model: RG-NIS-PA240-54
-    role: finished
+    role: accessory
   - model: RG-NIS-PA30-24
-    role: finished
+    role: accessory
   - model: RG-NIS2100-4GT2SFP
     role: finished
   - model: RG-NIS2100-4GT2SFP-P
@@ -744,17 +768,17 @@ rows:
   - model: RG-NIS2100-8GT2SFP-P
     role: finished
   - model: RG-NSEC-HDD-1T
-    role: finished
+    role: accessory
   - model: RG-NSEC-HDD-1T-B
-    role: finished
+    role: accessory
   - model: RG-NSEC-HDD-1T-B V2
-    role: finished
+    role: accessory
   - model: RG-NSEC-SSD-480G
-    role: finished
+    role: accessory
   - model: RG-NSEC-SSD-480G-B
-    role: finished
+    role: accessory
   - model: RG-NSEC-SSD-480G-B-M
-    role: finished
+    role: accessory
   - model: RG-WALL 1600-NBW7000-01-S
     role: finished
   - model: RG-WALL 1600-NBW7000-01-S-IAA-LIS-1Y
@@ -830,35 +854,35 @@ rows:
   - model: RG-WALL 1600-Z3200-S-URL-LIS-1Y
     role: license
   - model: SFP+MM850
-    role: finished
+    role: subassembly
   - model: SFP+SM1310
-    role: finished
+    role: subassembly
   - model: SFP-2.5G-SM1310
-    role: finished
+    role: subassembly
   - model: SFP-MM850
-    role: finished
+    role: subassembly
   - model: SFP-SM1310
-    role: finished
+    role: subassembly
   - model: 包-ZJHK-001
-    role: finished
+    role: bundle
   - model: 包HZBNS01
     role: bundle
   - model: 包JXJH02
     role: bundle
   - model: 包JXJH03
-    role: finished
+    role: bundle
   - model: 包JXJH0512
     role: bundle
   - model: 包ZJHK-2
     role: bundle
   - model: 老品防火墙M5800授权替换包-SBG
-    role: finished
+    role: license
   - model: 老品防火墙M5800授权替换包-SBG临时
-    role: finished
+    role: license
   - model: 老品防火墙S3100E授权替换包-SBG
-    role: finished
+    role: license
   - model: 老品防火墙S3700授权替换包-SBG
-    role: finished
+    role: license
   - model: RG-EW1200
     role: finished
   - model: RG-EW1200G PRO
@@ -882,9 +906,9 @@ rows:
   - model: MF6000M-24GT2XS
     role: subassembly
   - model: MF7000M-16MFS8MG2XS
-    role: finished
+    role: subassembly
   - model: MF7000M-16XFS
-    role: finished
+    role: subassembly
   - model: MF7000M-24FS24GT2XS
     role: subassembly
   - model: MF7000M-48GT2XS
@@ -894,19 +918,19 @@ rows:
   - model: MF7006M-CM
     role: subassembly
   - model: OM-10G-SFP-10KM-SM1577
-    role: finished
+    role: subassembly
   - model: OM-2.5G-SFP-10KM-SM1490
-    role: finished
+    role: subassembly
   - model: OM-GE-SFP-10KM-SM1490
-    role: finished
+    role: subassembly
   - model: OS-10G-SFP-10KM-SM1270
-    role: finished
+    role: subassembly
   - model: OS-2.5G-SFP-10KM-SM1310
-    role: finished
+    role: subassembly
   - model: OS-2.5G-SFP-10KM-SM1310 V2
-    role: finished
+    role: subassembly
   - model: OS-GE-SFP-10KM-SM1310
-    role: finished
+    role: subassembly
   - model: RG-APF1250
     role: finished
   - model: RG-APF1250-S
@@ -962,11 +986,11 @@ rows:
   - model: RG-NBF5300M-12MFS12MG4XS
     role: finished
   - model: RG-NBF6002M
-    role: subassembly
+    role: finished
   - model: RG-NBF7003M
-    role: subassembly
+    role: finished
   - model: RG-NBF7006M
-    role: subassembly
+    role: finished
   - model: RG-PAF150I-FS
     role: subassembly
   - model: RG-PAF300-FS
@@ -986,29 +1010,29 @@ rows:
   - model: RG-SPL2032-SC-P
     role: finished
   - model: 包0W9K
-    role: finished
+    role: bundle
   - model: 包2S0H
-    role: finished
+    role: bundle
   - model: 包2W3E
-    role: finished
+    role: bundle
   - model: 包4H7F
-    role: finished
+    role: bundle
   - model: 包4S7A
-    role: finished
+    role: bundle
   - model: 包4W8A
-    role: finished
+    role: bundle
   - model: 包5L8Q
-    role: finished
+    role: bundle
   - model: 包6Q6S
-    role: finished
+    role: bundle
   - model: 包6Q9J
-    role: finished
+    role: bundle
   - model: 包7S9K
-    role: finished
+    role: bundle
   - model: 包J2A0
-    role: finished
+    role: bundle
   - model: 包U3V8
-    role: finished
+    role: bundle
   - model: RG-YS05
     role: finished
   - model: RG-YS05G
@@ -1066,31 +1090,31 @@ rows:
   - model: RG-NBS8003
     role: finished
   - model: RG-NBS8003套包三
-    role: finished
+    role: bundle
   - model: RG-NBS8003套包二
-    role: finished
+    role: bundle
   - model: RG-NBS8003套包五
-    role: finished
+    role: bundle
   - model: RG-NBS8003套包六
-    role: finished
+    role: bundle
   - model: RG-NBS8003套包四
-    role: finished
+    role: bundle
   - model: M8000-8MG24XS-EA
-    role: finished
+    role: subassembly
   - model: M8000-50XS-EA
-    role: finished
+    role: subassembly
   - model: M8000-24GT4XS-EA
-    role: finished
+    role: subassembly
   - model: M8000-24SFP4XS-EA
-    role: finished
+    role: subassembly
   - model: M8000-24GT24SFP4XS-EA
-    role: finished
+    role: subassembly
   - model: M8000-48GT4XS-EA
-    role: finished
+    role: subassembly
   - model: M8000-48SFP4XS-EA
-    role: finished
+    role: subassembly
   - model: RG-PA1000I-FS
-    role: finished
+    role: subassembly
   - model: RG-EAP102(E)-V2
     role: finished
   - model: RG-EW3600BE PRO
