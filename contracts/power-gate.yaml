@@ -1,7 +1,7 @@
 contract_id: power-gate
 schema_version: 1
 status: active
-decision_ref: [D-227, D-228]
+decision_ref: [D-227, D-228, D-229, D-233]   # D-233 = V9-2 派生值降权（pending_review）
 supersedes: "D-228 一条原「规则与算术对称取更严」（见 AGENTS.md 附录 L.4 #22）"
 source: "AGENTS.md 附录 L；条款全文 plans/009-property-checks-spec.md v5；实测 plans/013"
 note: "本契约只冻结判定口径，不实现算法；实现在 core/ 内一次，两端不得重写（D-101 / R-01 / R-02）"
@@ -137,10 +137,35 @@ evidence_isolation:                      # V5-1：E1 与 E1-s 在闸门里的权
   status: pending_review                 # 推论层；1.8 审查出具 ALLOW 前不得作为放行依据
   decision_ref: D-229
   e1_official_direct:
-    source_examples: ["BRAND.com 参数接口", "官网规格参数页（含截图存证）"]
+    source_examples: ["BRAND.com 参数接口", "官网规格参数页（含截图存证）", "厂商手册电源模块表 / 铭牌值"]
     may_block: true                      # 可产生 PSU_OVERFLOW / PSU_NO_REDUNDANCY 等阻断码
     may_recall: false                    # R-11：仍不得用于过滤 / 召回 / over_penalty
     basis: "R-07 / D-023：方案必须能实际搭建——阻断依据是自洽要求，不是证据等级。D-105 只规定『单源不得判 E0』，从未授予 E1 淘汰权，旧表述援引失真（V7-1，2026-12-03 更正）"
+  e1_official_derived:                   # V9-2（2026-12-03 第 10 轮）：派生值不得单独硬阻断
+    source_examples: ["机箱页『电源输出 12.5A×12V』换算成额定功率"]
+    may_block: false
+    must_flag: true
+    code: PSU_RATING_DERIVED
+    why_not_block: |
+      派生值和直读值不是一回事，哪怕两者都来自官网、都是 E1。
+      直读铭牌「最大输出功率 180W」是一句**关于该电源自身**的事实；
+      「电源输出 12.5A×12V」是**关于机箱某路输出**的事实，换算成 150W 需要额外假设
+      「该路电流全部用于 12V 输出」。这个假设当前没有任何一份手册正面确认过。
+      让一个带假设的值和一个不带假设的值共享同一种阻断权，等于让假设借用了事实的权限。
+    grading_rule: |
+      value_kind=direct  → blocking_allowed 必须为 true
+      value_kind=derived → blocking_allowed 必须为 false，且判定命中时输出 PSU_RATING_DERIVED（flag）
+      两者 grade 仍同为 E1（R-11 口径不变）；差别只在**阻断权**，不在等级、
+      不在召回、不在 over_penalty。禁止把派生值降成 E2——那是把「口径」说成「证据更强弱」。
+    how_to_close: |
+      补直读铭牌（厂商手册电源模块表 / 电源规格页截图）或拿到第二独立来源 cross-check 后，
+      该行 value_kind 改 direct、blocking_allowed 改 true，PSU_RATING_DERIVED 随之消失。
+    consequence: |
+      落地后果必须写明，不许含糊：当前 13 行里 9 行为 derived，降权后这 9 个电源
+      在「会被判 PSU_OVERFLOW / PSU_NO_REDUNDANCY」的场景里只剩 flag，
+      供电阻断能力从 13 行降到 4 行。这不是笔误、也不是「更保守」——是**用可搭建性核验的
+      覆盖面换口径诚实**。若不接受这个代价，正确做法是补铭牌把 9 行升成 direct，
+      不是把 blocking_allowed 改回 true。
   e1s_manual:
     may_block: false                     # 人工补录永不得阻断交付
     must_flag: true                      # 只能产生标记码
@@ -168,19 +193,28 @@ evidence_isolation:                      # V5-1：E1 与 E1-s 在闸门里的权
       即：R-11 的「过滤」作用域明文限定为选型阶段（召回 / 筛除 / over_penalty），
       不含交付前自洽校验的阻断。R-11 正文已同步改写，边界段标注本决策号与本状态。
     rejected_alternative: |
-      路径 B「E1 只出 flag、阻断留给 E2+」被否，理由是它在本项目当前数据下等于废掉整段供电阻断，
-      不是「更保守」：
-        - 电源额定台账 13 行，**13/13 为 E1**，blocking_allowed 13/13 为 true；
-        - 装配边表 64 条，**63 条 E1 / 1 条 E2**（Z5100 非 S）；
-        - 若阻断只留 E2+，则 13 个电源额定全部降 flag、63/64 装配边全部降 flag，
-          PSU_UNDER_POWER / PSU_NOT_IN_SET / MISSING_PSU / MISSING_ENGINE 等 block 码
-          在当前数据下几乎全部失效，27 码分级（block 22 / flag 5）实际退化为 1 block。
-      另一条否决理由：路径 B 等于用证据等级去裁决「实物属性事实」，而官网写 180W 就是 180W，
-      等级低的是**来源数量**，不是**事实可靠度**。
+      路径 B「E1 只出 flag、阻断留给 E2+」被否。**这是当前数据下的务实结论，不是原则性否决**
+      （V9-2 更正：原写法把「B 在现在这套数据下不可行」写成了「B 在原理上错」，属过度归因）。
+      数据事实（复核无误）：电源额定台账 13 行 13/13 为 E1；装配边表 64 条 63 E1 / 1 E2。
+      若阻断只留 E2+，则 13 个电源额定全部降 flag、63/64 装配边全部降 flag，
+      27 码分级（block 22 / flag 5）在当前数据下实际退化为 1 block。
+      也就是说：B 否掉的是**当前数据的阻断能力**，不是 B 的逻辑。
+
+      **同时更正一处推理混轴（V9-2）**：原有一条理由是「官网写 180W 就是 180W，
+      等级低的是来源数量、不是事实可靠度，所以 B 等于用等级裁决事实」。这句话前半成立、
+      后半越界——它只推得出「单源值可以是真值」，推不出「单源值可以单独硬阻断」。
+      证据等级校准的是**不确定性下的行动权限**，不是事实真伪。一个值完全可以既真实又只有单源，
+      此时正确处置是「降低它在自动裁决里的权力」，而不是「因为它是真的就给它满权」。
+      本条已据此收窄：直读单源 E1 保留阻断权（口头依据是 R-07 核验，不是等级），
+      派生值单源 E1 降为 flag（V9-2）。
     still_open: |
-      残余：本条 status 仍 pending_review——路径 A 的条款解释须第 9 轮独立审查确认，
-      确认前 R-11 边界段不得作为放行依据。审查若判路径 A 不成立，则必须回落到路径 B
-      并接受上述后果，届时 27 码分级须整体重定，走 D-117。
+      残余：
+      ① 本条 status 仍 pending_review——路径 A 的条款解释须第 9 轮独立审查确认，
+         确认前 R-11 边界段不得作为放行依据。第 9 轮结论：方向接受、**落地范围过宽**
+         （V9-2），已按 V9-2 拆出 direct / derived 两档，`evidence_isolation` 仍不转 active。
+      ② 审查若判路径 A 不成立，则必须回落到路径 B 并接受上述后果，届时 27 码分级须整体重定，走 D-117。
+      ③ 派生值降权后，9 行的阻断能力靠补铭牌恢复，不是靠调 blocking_allowed 恢复。
+         补铭牌清单未建。
   ledger: ".local/psu-rating-ledger.csv"
   coverage:
     # 2026-12-03 第 7 轮：19 个电源 SKU 全部定去向，unresolved 归零。

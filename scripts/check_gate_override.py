@@ -448,7 +448,7 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
                     bad.append(f"DDL 有契约未声明的列 {orphan_cols}")
 
     # 断言脚本自测：现 47 项（正反两方向 + 混型 + 孤儿分型 + 边表结构 + 全机箱可构造 + 常量守护）
-    MIN_SELFTEST = 47
+    MIN_SELFTEST = 53
     selftest_detail = "未跑"
     script = root / "scripts" / "check_consistency.py"
     if not script.is_file():

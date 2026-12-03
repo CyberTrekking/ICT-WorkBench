@@ -192,6 +192,14 @@ gate_codes:
       blocking: true
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+    - code: PSU_RATING_DERIVED
+      name: 额定值属派生口径
+      semantics: "电源额定值由机箱页「输出电流 × 12V」换算得来，不是直读铭牌；cross-check 前不得单独产生 block 级判定，命中即出本 flag 码并进人工复核队列。V9-2 / D-233"
+      severity: flag
+      blocking: false
+      enforced_by: []          # core 未实现；实现后填 checker 名
+      pending_impl: true
+      note: "2026-12-03 V9-2 新增。为什么降权而不是降等级：grade 仍为 E1（R-11 口径不变，仍不进召回/过滤/over_penalty），降的只是**阻断权**——派生值依赖「该路输出被完全占用」这一未经手册确认的假设，不能与直读铭牌共享同一权限。改回 block 的唯一正当路径是补铭牌把它升成 direct，不是把 blocking_allowed 改回 true"
     - code: PSU_MARGIN_THIN
       name: 电源裕量过薄
       semantics: "算术触发跳档但超出量 ≤ min(1% × 次小电源额定, 10W)，不降档、只追加人工复核标记；1% 带宽未实测（仅 1 例：302W 组真机 300W 可满足，偏差 ≥2W），校验见 plans/013 §6.3；永不自动降档（D-228 五条）"

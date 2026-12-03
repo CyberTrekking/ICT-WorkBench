@@ -393,7 +393,7 @@ WorkBench/
 | R-08 | **不得**对 `exact_match` 意图生成整网方案 | D-025 |
 | R-09 | **不得**把三档价位做成「同一清单换价格」或演示占位；三档是三套独立完整方案且共享硬约束 | D-020 |
 | R-10 | **不得**让未注明偏离的非硬约束项进入交付；硬约束不满足不得以「注明」代替淘汰 | D-019 |
-| R-11 | **不得**把单源显式文本判为 E0；E1-s 人工补录无淘汰权；E1/E2 不用于过滤 / 召回 / `over_penalty`。**「过滤」的作用域明文限定为选型阶段**——候选召回、筛除、`over_penalty` 打分；**不含交付前自洽校验的阻断**。交付前校验按 R-07 / D-023 判：E1 可 block、E1-s 只 flag、取不到值即 `POWER_UNKNOWN` = FAIL。**边界段出自 D-230，`pending_review`；第 9 轮审查 ALLOW 之前按旧字面执行，边界段不作放行依据** | D-105 / D-229 / D-230 |
+| R-11 | **不得**把单源显式文本判为 E0；E1-s 人工补录无淘汰权；E1/E2 不用于过滤 / 召回 / `over_penalty`。**「过滤」的作用域明文限定为选型阶段**——候选召回、筛除、`over_penalty` 打分；**不含交付前自洽校验的阻断**。交付前校验按 R-07 / D-023 判：**E1 直读值可 block、E1 派生值（`value_kind=derived`，由机箱页输出电流换算）只 flag 并出 `PSU_RATING_DERIVED`**、E1-s 只 flag、取不到值即 `POWER_UNKNOWN` = FAIL。**边界段出自 D-230 / D-233，`pending_review`；第 9 轮审查 ALLOW 之前按旧字面执行，边界段不作放行依据** | D-105 / D-229 / D-230 / D-233 |
 | R-12 | **不得**静默跳过证据门禁、组合校验或自洽校验；debug 断言 panic | D-105/112 |
 | R-13 | **不得**把「已采集」等同于「已验证 / 有来源 URL」；R 门禁只取 `manual_entry=false` 且 `verified=true` 的官网值 | D-213 / 7.19 |
 | R-14 | **不得**升级任何未锁点版本依赖；不得采用 alpha / beta / preview 作为生产基线；内置最小模型 / 可选引擎版本变更须重跑 golden | D-116/208/027 |
@@ -2319,7 +2319,7 @@ D-222 原文的理由是「『与历史选择相同』只衡量相似性」—�
 | 决策 | **M0 真正通过前，一律不 push**——不推 `main`、不推标签、不 force push，也不以「先推上去备份 / 先推上去给别人看」为由例外 |
 | 判定「真正通过」 | 两条**同时**满足：① `bash scripts/m0_gate.sh` 的 `verdict=PASS`（当前 `BLOCKED`）；② `release_trace` 取到**当轮** `REVIEW-TRACE round=N verdict=ALLOW` 机读行（当前第 8 轮是 `ESCALATE`）。只满足 ① 不算通过——gate 汇总行自己写着「R 达标、UI 冻结、技术基线锁定均不构成 M0 放行」 |
 | 来源 | 用户当场确认（事实层 / 用户自身工程约束），1.3 立即落档，1.6 优先级最高 |
-| 现状 | 本地领先 `origin/main` **19 笔**，全部未推；远端 `CyberTrekking/ICT-WorkBench` 的 `main` 停在根提交 `8a662aa` 之后无新增 |
+| 现状 | 本地领先 `origin/main`（**笔数不写死**：每提交一次就变，写死必 stale——曾写 19，T12 第 9 轮实测 22，本轮实测 25。现取值一律用 `git rev-list --count origin/main..HEAD`），全部未推；远端 `CyberTrekking/ICT-WorkBench` 的 `main` 停在根提交 `8a662aa` 之后无新增 |
 | 与既有未决项的关系 | 此前「push 与否」列为未决（担心 R-03 型号占位、R-18 业务数据入公开库）。本条把它结掉：**不是「待裁定」，是「先不推」**——推的时机被 M0 通过这个前置条件锁住，R-03 / R-18 的裁定压力也随之推迟到那一刻之前必须解决 |
 
 ### L.17.2 为什么这条值得单独立红线
@@ -2571,3 +2571,82 @@ python3 scripts/check_gate_override.py --self-test      → 27/27（25 → 27）
 - **V9-5（P2）**：`适配产品` 子串匹配前缀碰撞；板卡 `E1-s` 与边表 `E1` 等级口径未统一。
 - **V9-6（P2）**：留痕归属无签名，可被蓄意伪造；单机单仓库内无解。
 - **`part_kind` 的隐式默认缺口**：`read_edges` 缺列直接报错，但第三方若整列填 `other` 仍可绕过分型。机检只能拦「缺列」，拦不住「填错」。
+
+---
+
+## L.22 第 10 轮收尾：计数不写死 / V9-4 兑现 / V9-2 派生值降权（动作 `5-4-3-1`）
+
+按 T12 第 9 轮表格的编号执行：5 = L.17 计数、4 = V9-4、3 = V9-2、1 = 轮次常量。
+
+### L.22.1 动作 5：L.17 的「领先 19 笔」不再写死
+
+T12 实测 22 笔、本轮实测 25 笔、文档写 19 笔。**根因不是数字写错，是把会漂移的值写进了文档**——每提交一次就 stale 一次，改数字只是把下一次 stale 提前。
+
+处置：L.17.1「现状」行删掉写死笔数，改成“笔数不写死 + 现取值命令 `git rev-list --count origin/main..HEAD`”，并把 19/22/25 三个实测值一并记进该行作为漂移证据。
+
+### L.22.2 动作 4：V9-4 兑现（上一轮已做，本轮验区分力）
+
+上一轮 `ed42c59` 已把五例 fixture 从 `(样例, 退出码)` 改为 `(样例, 退出码, 期望码)`。本轮补做**区分力验证**（本仓库对「有测试」的一贯要求：改坏即红）：
+
+```
+把 solution_orphan 的期望码故意改成 ORPHAN_PSU
+→ composition_contract FAIL：solution_orphan.csv 期望命中 ORPHAN_PSU，实得 ['ORPHAN_BOARD']
+```
+
+**V9-4 判解除**（红因归属可机检）。残留一句实话：V8-11 的另一半——**方向敏感性仍只覆盖一例**——不在本轮范围，仍挂。
+
+### L.22.3 动作 3：V9-2 派生值降权（D-233，`pending_review`）
+
+**问题**：台账 13 行里 9 行的额定值不是直读铭牌，是由机箱页「电源输出 12.5A×12V」换算得来。这 9 行和直读截图/手册的 4 行同列 `E1`、同享 block 权。
+
+**为什么这是问题（T12 的论证，我认可）**：直读铭牌「最大输出功率 180W」是一句**关于该电源自身**的事实；「输出 12.5A×12V」是**关于机箱某路输出**的事实，换算成额定功率需要额外假设「该路电流全部用于 12V 输出」——这个假设当前没有任何手册正面确认。让带假设的值和不带假设的值共享同一种阻断权，等于让假设借用事实的权限。
+
+**同时更正我一处推理混轴**：我原先的反驳是「官网写 180W 就是 180W，等级低的是来源数量、不是事实可靠度，所以 B 等于用等级裁决事实」。前半成立，后半越界——它只推得出「单源值可以是真值」，推不出「单源值可以单独硬阻断」。**证据等级校准的是不确定性下的行动权限，不是事实真伪**。这句话已写进 `power-gate.yaml` 的 `rejected_alternative`，并把那里「否 B」的口气从原则性否决改成务实结论（V9-2 明确要求，防止演变成「证据等级无用论」）。
+
+| 项 | 内容 |
+|---|---|
+| D-233 | **电源额定值按 `value_kind` 分权**：`direct`（直读铭牌 / 规格页 / 手册）→ `blocking_allowed=true`，可产生 block；`derived`（机箱页输出电流换算）→ `blocking_allowed=false`，命中只出 `PSU_RATING_DERIVED`（flag）+ 人工复核。**`grade` 仍为 E1**——降的是阻断权，不是等级，不进召回/过滤/`over_penalty`（R-11 原样有效）。恢复 block 的**唯一正当路径**是补铭牌把该行升成 `direct`，不是把 `blocking_allowed` 改回 true |
+| 状态 | **pending_review**（同 D-229 处理方式；1.8 审查出具 ALLOW 前不作放行依据） |
+| 落地 | 台账加 `value_kind`：direct 4 / derived 9；`blocking_allowed` 随之 4 true / 9 false；`error-codes` 新增 `PSU_RATING_DERIVED`（31 码：block 25 / flag 6）；`power-gate.yaml` 新增 `e1_official_derived` 段 |
+| R-11 同步 | R-11 行边界句改为「E1 **直读**可 block、E1 **派生**只 flag」，否则正文自相矛盾 |
+
+**拆开结构完整性（这条是本轮真正的结构改动，不只是加一列）**
+
+旧实现让 `blocking_allowed` 兼当两件事：①这条电源能不能拦 ②这条电源该不该有 `requires` 边。派生值一降权，9 条本该存在的边就跟着从审计里消失了——**降权把结构完整性一起带走了**，而这两件事毫无关系。
+
+处置：新增 `edge_required` 列（13/13 true）专门表达「该电源必须有 requires 边」，`audit_ledger` 改为读它；缺该列直接报错退出，**不回退成 `blocking_allowed`**（回退等于把洞埋回去）。自测 T52 专门钉这条：派生值不可阻断、但 `edge_required=true` 时，缺边仍然必须报。
+
+**后果必须写明**：9 行降权后，这些电源在「会被判 `PSU_OVERFLOW` / `PSU_NO_REDUNDANCY`」的场景里只剩 flag，供电阻断能力从 13 行降到 4 行。这是**用可搭建性核验的覆盖面换口径诚实**，不是笔误也不是更保守。若不接受此代价，正确做法是补铭牌升 `direct`，不是把 `blocking_allowed` 改回来。补铭牌清单未建，记在 `power-gate.yaml` 的 `still_open` ③。
+
+### L.22.4 动作 1：轮次常量
+
+`REQUIRED_REVIEW_ROUND` 已是 **9**（上一轮 `ed42c59` 推进）。本轮复核：`release_trace` 的 FAIL 文案是「第 9 轮结论为 ESCALATE」，不再是「轮次未推进」。T12 第 9 轮表里的动作 1 因此**已闭合**。
+
+### L.22.5 验收
+
+```
+bash scripts/m0_gate.sh
+  → PASS=9 FAIL=1 SKIP=0 REFERENCE=2，verdict=BLOCKED
+  → error_code_semantics PASS（31 码：block 25 / flag 6）
+  → composition_contract PASS（自测 53 项；样例 5/5）
+  → real_edge_integrity PASS（边 64 条；12 台整机；台账审计 exit 0）
+  → release_trace FAIL：第 9 轮结论为 ESCALATE
+
+check_consistency.py --self-test    → 53/53（47 → 53）
+真实台账审计（新口径）              → exit 0，无 LEDGER_AUTHORITY_MISMATCH
+```
+
+新增自测：T48 派生值仍标可阻断→报 / T49 直读值被降权→报 / T50 `value_kind` 非法→报 / T51 派生值已降权→不报 / T52 派生值但 `edge_required=true` 仍须有边 / T53 台账缺 `edge_required`→报错。`MIN_SELFTEST` 47 → 53。
+
+### L.22.6 一处我自己造成的返工（留痕）
+
+编辑 `error-codes.yaml` 时用字符串替换误删了一个换行，把 `code: PSU_MARGIN_THIN` 与下一行 `name:` 粘成一行，YAML 当场不可解析。已用 `ruby -ryaml` 复验修复。**教训**：改 YAML 里「看起来只是删了个空行」的替换，必须立刻用解析器验，别等到跑门禁才发现。
+
+### L.22.7 仍挂着
+
+- **V9-1（P1）**：四项性质检查零实现，`--gate m2_property` BLOCKED。这是唯一能改变 verdict 的动作。
+- **V9-3**：作者独立性无第二来源；除 `requires` 外无行为孪生。
+- **V8-11 另一半**：方向敏感性只覆盖一例。
+- **V9-5**：`适配产品` 子串前缀碰撞；板卡 `E1-s` 与边表 `E1` 口径未统一。
+- **V9-6**：留痕归属无签名。
+- **本轮新增**：9 行派生值的补铭牌清单（升 `direct` 才能恢复阻断能力）。

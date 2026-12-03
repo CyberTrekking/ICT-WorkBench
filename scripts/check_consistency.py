@@ -362,10 +362,34 @@ def audit_ledger(edges: list[dict], ledger_path: Path,
 
     gaps = []
     with open(ledger_path, encoding="utf-8-sig", newline="") as f:
-        for r in csv.DictReader(f):
-            if str(r.get("blocking_allowed", "")).strip().lower() not in ("1", "true", "yes"):
-                continue
+        reader = csv.DictReader(f)
+        cols = set(reader.fieldnames or [])
+        # V9-2：结构完整性（必须有没有 requires 边）与阻断权（能不能拦）是两回事。
+        # 旧实现拿 blocking_allowed 兼当两者，于是「这条边该不该存在」被证据等级绑架——
+        # 派生值一降权，9 条本该有的边就跟着从审计里消失了。必须拆成两列。
+        if "edge_required" not in cols:
+            raise ValueError(
+                f"{ledger_path}: 缺 edge_required 列——不得用 blocking_allowed 代替"
+                "「是否有 requires 边」（V9-2：结构与阻断权必须分开）")
+        for r in reader:
             child = (r.get("model") or "").strip()
+            kind = (r.get("value_kind") or "").strip().lower()
+            allow = str(r.get("blocking_allowed", "")).strip().lower() in ("1", "true", "yes")
+            need_edge = str(r.get("edge_required", "")).strip().lower() in ("1", "true", "yes")
+
+            # 口径与阻断权必须一致：派生值不得单独硬阻断，直读值不得被无故降权
+            if kind not in ("direct", "derived"):
+                gaps.append({"host": "", "psu": child, "code": "LEDGER_AUTHORITY_MISMATCH",
+                             "note": f"value_kind={kind!r} 非法（须 direct / derived）"})
+            elif kind == "derived" and allow:
+                gaps.append({"host": "", "psu": child, "code": "LEDGER_AUTHORITY_MISMATCH",
+                             "note": "派生值标了 blocking_allowed=true（V9-2 禁止）"})
+            elif kind == "direct" and not allow:
+                gaps.append({"host": "", "psu": child, "code": "LEDGER_AUTHORITY_MISMATCH",
+                             "note": "直读值被降权且未说明依据"})
+
+            if not need_edge:
+                continue
             # 兼容：台账若自行补了 host_model 列，优先用它
             hosts = [h.strip() for h in (r.get("host_model") or "").replace("；", ";").split(";") if h.strip()]
             if not hosts:
@@ -376,7 +400,7 @@ def audit_ledger(edges: list[dict], ledger_path: Path,
                 if child in known_models:
                     continue
                 gaps.append({"host": "", "psu": child, "code": "LEDGER_HOST_UNMAPPED",
-                             "note": "台账标了可阻断，但去向表里没这个型号，机箱映射不明"})
+                             "note": "台账要求 requires 边，但去向表里没这个型号，机箱映射不明"})
                 continue
             for h in hosts:
                 if (h, child) not in have:
@@ -672,8 +696,8 @@ def self_test(contract_path: Path | None = None) -> int:
     with tempfile.TemporaryDirectory() as td:
         tdp = Path(td)
         led = tdp / "ledger.csv"
-        led.write_text("model,rating_w,grade,blocking_allowed\n"
-                       "PSU-ONLY-LEDGER,300,E1,True\n", encoding="utf-8")
+        led.write_text("model,rating_w,grade,value_kind,blocking_allowed,edge_required\n"
+                       "PSU-ONLY-LEDGER,300,E1,direct,true,true\n", encoding="utf-8")
         disp = tdp / "disp.csv"
         disp.write_text("model,class,host_model,host_in_quote\n"
                         "PSU-ONLY-LEDGER,chassis_psu_board,CH-Z,yes\n"
@@ -687,8 +711,8 @@ def self_test(contract_path: Path | None = None) -> int:
         cases += [("", True)]
 
         led2 = tdp / "ledger2.csv"
-        led2.write_text("model,rating_w,grade,blocking_allowed\n"
-                        "PSU-ABSENT-FRMODEL_0248,300,E1,True\n", encoding="utf-8")
+        led2.write_text("model,rating_w,grade,value_kind,blocking_allowed,edge_required\n"
+                        "PSU-ABSENT-FRMODEL_0248,300,E1,direct,true,true\n", encoding="utf-8")
         gaps2 = audit_ledger([], led2, disp)
         ok2 = any(g["code"] == "LEDGER_HOST_UNMAPPED" for g in gaps2)
         print(f"  {'PASS' if ok2 else 'FAIL'}  T28 台账标可阻断但找不到机箱 → LEDGER_HOST_UNMAPPED，实得 {gaps2}")
@@ -700,6 +724,55 @@ def self_test(contract_path: Path | None = None) -> int:
         ok3 = audit_ledger([_mk("CH-Z", "PSU-ONLY-LEDGER")], led, disp) == []
         print(f"  {'PASS' if ok3 else 'FAIL'}  T29 边表齐备 → 审计空")
         if not ok3:
+            failed += 1
+        cases += [("", True)]
+
+        # ---- V9-2：口径与阻断权必须一致，且结构完整性不得被阻断权绑架
+        def _auth(rows: str) -> list:
+            p2 = tdp / "auth.csv"
+            p2.write_text("model,rating_w,grade,value_kind,blocking_allowed,edge_required\n" + rows,
+                          encoding="utf-8")
+            return audit_ledger([], p2, disp)
+
+        g_derived_block = _auth("PSU-D,300,E1,derived,true,false\n")
+        g_direct_flag = _auth("PSU-D,300,E1,direct,false,false\n")
+        g_bad_kind = _auth("PSU-D,300,E1,guessed,true,false\n")
+        g_ok = _auth("PSU-D,300,E1,derived,false,false\n")
+        for name, got, ok in (
+            ("T48 派生值仍标可阻断 → 必须报",
+             g_derived_block, any(x["code"] == "LEDGER_AUTHORITY_MISMATCH" for x in g_derived_block)),
+            ("T49 直读值被降权 → 必须报",
+             g_direct_flag, any(x["code"] == "LEDGER_AUTHORITY_MISMATCH" for x in g_direct_flag)),
+            ("T50 value_kind 非法 → 必须报",
+             g_bad_kind, any(x["code"] == "LEDGER_AUTHORITY_MISMATCH" for x in g_bad_kind)),
+            ("T51 派生值已降权 → 不报", g_ok, g_ok == []),
+        ):
+            print(f"  {'PASS' if ok else 'FAIL'}  {name}，实得 {got}")
+            if not ok:
+                failed += 1
+            cases += [("", True)]
+
+        # 派生值降权后仍必须有 requires 边：结构完整性不能被阻断权带走（V9-2 的核心回归）
+        p3 = tdp / "auth2.csv"
+        p3.write_text("model,rating_w,grade,value_kind,blocking_allowed,edge_required\n"
+                      "PSU-ONLY-LEDGER,300,E1,derived,false,true\n", encoding="utf-8")
+        g6 = audit_ledger([], p3, disp)
+        ok6 = any(x["code"] == "MISSING_COMPOSITION_EDGE" and x["host"] == "CH-Z" for x in g6)
+        print(f"  {'PASS' if ok6 else 'FAIL'}  T52 派生值不可阻断但 edge_required=true → 仍须有边，实得 {g6}")
+        if not ok6:
+            failed += 1
+        cases += [("", True)]
+
+        # 缺 edge_required 列必须直接报错，不得回退成 blocking_allowed（那就把洞埋回去了）
+        p4 = tdp / "auth3.csv"
+        p4.write_text("model,rating_w,grade,blocking_allowed\nPSU-X,300,E1,true\n", encoding="utf-8")
+        try:
+            audit_ledger([], p4, disp)
+            ok7 = False
+        except ValueError:
+            ok7 = True
+        print(f"  {'PASS' if ok7 else 'FAIL'}  T53 台账缺 edge_required → 必须报错")
+        if not ok7:
             failed += 1
         cases += [("", True)]
 
