@@ -20,9 +20,10 @@ dist/
 # Tauri
 src-tauri/target/
 
-# 本地环境 / 密钥
+# 本地环境 / 密钥 / 业务数据（R-18 不进仓库）
 .env
 .env.local
+.local/
 *.pem
 *.key
 

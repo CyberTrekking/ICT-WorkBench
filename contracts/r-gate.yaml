@@ -3,10 +3,13 @@ schema_version: 1
 status: SUSPENDED
 gate_status: SUSPENDED
 decision_ref: D-213
-formula: <未登记>
-threshold_percent: <未登记>
+formula: "qualified_finished / denominator_finished (D-213)"
+threshold_percent: 80
 source_url_required: true
 verified_only: true
 role_filter: finished
-strict_url: <未登记>
-note: "非 M0/M5 交付门禁，仅 D-213 口径冻结的对齐目标（L955）"
+strict_url: true
+verification_rule: "user-rule@2026-12-03: status=OK AND http_status=200 AND repeatable=true AND cookie_free=true AND session_params_in_url=[]; grade stays E1-s, no elimination right, not E0"
+evidence_grade: E1-s
+elimination_right: false
+note: "非 M0/M5 交付门禁，仅 D-213 口径冻结的对齐目标（L955）。R 达标不等于 M0 放行；status/gate_status 保持 SUSPENDED。"
