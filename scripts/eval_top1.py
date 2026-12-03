@@ -30,6 +30,8 @@ from golden_common import (
 
 UNDER_SAMPLED = "UNDER_SAMPLED"
 NO_CRITERION = "NO_CRITERION"
+ROOT = Path(__file__).resolve().parent.parent
+EXPECTED_ROWS = 200
 
 
 def evaluate(
@@ -214,11 +216,109 @@ def self_test() -> int:
     zero = evaluate(build_row_views(raw_rows, no_signature), registry)
     checks.append(("确认人缺失时样本为 0", zero["sample_size"] == 0))
 
+    # D-217 裁定完成层：集合归属 + 缺预测不算完成。
+    unit_form = {
+        "001": {"model": "MODEL-A", "equivalent_allowed": ["MODEL-EQ"]},
+        "002": {"model": "MODEL-B", "equivalent_allowed": []},
+    }
+    lite = evaluate_predictions(unit_form, {"001": "MODEL-EQ", "002": "MODEL-B"})
+    checks.append(
+        (
+            "预测落在等价集合内算命中",
+            lite["hit_count"] == 2 and lite["miss_count"] == 0,
+        )
+    )
+    lite_miss = evaluate_predictions(unit_form, {"001": "MODEL-X", "002": "MODEL-B"})
+    checks.append(
+        (
+            "集合外算未命中且给出 reason",
+            lite_miss["miss_count"] == 1 and lite_miss["hit_plus_miss"] == 2,
+        )
+    )
+    lite_gap = evaluate_predictions(unit_form, {"001": "MODEL-A"})
+    checks.append(
+        (
+            "缺预测不算裁定完成（199/200 之类）",
+            lite_gap["adjudication_complete"] is False and lite_gap["missing_prediction"] == 1,
+        )
+    )
+
     failures = [name for name, ok in checks if not ok]
     print(f"self-test: {len(checks) - len(failures)}/{len(checks)} passed")
     for name in failures:
         print(f"  FAIL: {name}")
     return 0 if not failures else 1
+
+
+def load_predictions(path: Path) -> Dict[str, str]:
+    """读引擎预测 CSV（列：row_id,model）。缺列直接报错，不做猜测。"""
+    import csv
+
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames or "row_id" not in reader.fieldnames or "model" not in reader.fieldnames:
+            raise ValueError("预测文件必须含 row_id 与 model 两列")
+        out: Dict[str, str] = {}
+        for row in reader:
+            row_id = (row.get("row_id") or "").strip()
+            if not row_id:
+                continue
+            if row_id in out:
+                raise ValueError(f"预测文件 row_id 重复：{row_id}")
+            out[row_id] = (row.get("model") or "").strip()
+    return out
+
+
+def hit_plus_miss_ok(rows_total: int, hits: List[str], misses: List[Dict[str, str]]) -> bool:
+    return len(hits) + len(misses) == rows_total
+
+
+def evaluate_predictions(
+    form: Dict[str, Dict[str, Any]],
+    predictions: Dict[str, str],
+    miss_queue: Path | None = None,
+) -> Dict[str, Any]:
+    """裁定完成层：以引擎预测为输入，做集合归属比对。
+
+    与 evaluate() 的区别：evaluate() 比的是「xlsx 两张表的系列是否自洽」，
+    本函数比的是「引擎预测型号是否落在该行允许集合内」，才对应 D-217。
+    """
+    hits: List[str] = []
+    misses: List[Dict[str, str]] = []
+    for row_id in sorted(form):
+        entry = form[row_id]
+        allowed = [entry["model"]] + list(entry.get("equivalent_allowed", []))
+        predicted = predictions.get(row_id, "")
+        if not predicted:
+            misses.append({"row_id": row_id, "predicted": "", "reason": "MISSING_PREDICTION"})
+            continue
+        if predicted in allowed:
+            hits.append(row_id)
+        else:
+            misses.append({"row_id": row_id, "predicted": predicted, "reason": "NOT_IN_ALLOWED_SET"})
+    if miss_queue is not None and misses:
+        import csv as _csv
+
+        miss_queue.parent.mkdir(parents=True, exist_ok=True)
+        with miss_queue.open("w", encoding="utf-8", newline="") as handle:
+            writer = _csv.DictWriter(handle, fieldnames=["row_id", "predicted", "reason"])
+            writer.writeheader()
+            writer.writerows(misses)
+    rows_total = len(form)
+    missing_pred = sum(1 for m in misses if m["reason"] == "MISSING_PREDICTION")
+    # 裁定完成 = 200 行都有预测且逐行都做了归属比对；缺预测不算完成。
+    complete = rows_total == EXPECTED_ROWS and hit_plus_miss_ok(rows_total, hits, misses) and missing_pred == 0
+    verdict = "OBSERVED" if rows_total == EXPECTED_ROWS else UNDER_SAMPLED
+    return {
+        "verdict": verdict,
+        "rows_total": rows_total,
+        "hit_count": len(hits),
+        "miss_count": len(misses),
+        "hit_plus_miss": len(hits) + len(misses),
+        "miss_queue": str(miss_queue) if miss_queue else "",
+        "missing_prediction": missing_pred,
+        "adjudication_complete": complete,
+    }
 
 
 def main(argv: List[str] | None = None) -> int:
@@ -235,11 +335,46 @@ def main(argv: List[str] | None = None) -> int:
         default="",
         help="判据标识；给出时覆盖逐行 criterion_ref（不改变合同状态）",
     )
+    parser.add_argument(
+        "--predictions",
+        type=Path,
+        default=None,
+        help="引擎预测 CSV（row_id,model）；给出时执行 D-217 集合归属比对（裁定完成层）",
+    )
+    parser.add_argument(
+        "--miss-queue",
+        type=Path,
+        default=None,
+        help="未命中清单输出路径；不给则不落盘",
+    )
     parser.add_argument("--json", action="store_true", help="输出 JSON 而非文本")
     parser.add_argument("--self-test", action="store_true", help="只跑内存自测并退出")
     args = parser.parse_args(argv)
     if args.self_test:
         return self_test()
+    if args.predictions is not None:
+        if args.form is None:
+            print("ERROR: --predictions 必须与 --form 同时给出", file=sys.stderr)
+            return 3
+        try:
+            from golden_common import load_form
+
+            form = load_form(args.form)
+            predictions = load_predictions(args.predictions)
+            report = evaluate_predictions(
+                form, predictions, args.miss_queue or (ROOT / ".local" / "miss-queue.csv")
+            )
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 3
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(f"裁定完成层：rows_total={report['rows_total']} hit={report['hit_count']} "
+                  f"miss={report['miss_count']} verdict={report['verdict']}")
+            print(f"adjudication_complete: {str(report['adjudication_complete']).lower()}")
+            print("说明：本层只报观测值，不产生放行结论。")
+        return 0 if report["verdict"] == "OBSERVED" else 1
     try:
         contract = load_adjudication(CONTRACT_PATH)
         fields = signature_fields(contract["adjudication"])

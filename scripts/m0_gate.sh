@@ -29,11 +29,22 @@ except Exception:
     print("m0_gate: 无法解析检查结果（脚本可能未产出 JSON）", file=sys.stderr)
     sys.exit(3)
 
-print(f"{'GATE':<24}{'STATUS':<9}DETAIL")
-for check in data["checks"]:
-    print(f"{check['name']:<24}{check['status']:<9}{check['detail']}")
+checks = data["checks"]
+total = sum(1 for _ in checks)
+counted = sum(
+    s.get(key, 0) for key in ("pass", "fail", "skip", "reference") for s in [data["summary"]]
+)
+print(f"{'GATE':<24}{'STATUS':<11}DETAIL")
+for check in checks:
+    print(f"{check['name']:<24}{check['status']:<11}{check['detail']}")
 s = data["summary"]
-print(f"汇总：PASS={s['pass']} FAIL={s['fail']} SKIP={s['skip']}，verdict={data['verdict']}")
+print(
+    f"汇总：PASS={s['pass']} FAIL={s['fail']} SKIP={s['skip']} "
+    f"REFERENCE={s.get('reference', 0)}，verdict={data['verdict']}"
+)
+if counted != total:
+    print(f"m0_gate: 汇总计数 {counted} 与检查项 {total} 不一致", file=sys.stderr)
+    sys.exit(3)
 print("提示：R 达标、UI 冻结、技术基线锁定均不构成 M0 放行；放行仍须 1.8 审查 + 1.3 落档 + 标取代。")
 PY
 

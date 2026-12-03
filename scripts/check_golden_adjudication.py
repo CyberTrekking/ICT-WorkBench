@@ -419,6 +419,8 @@ def render_text(report: Dict[str, Any]) -> str:
             f"sha256={case['sha256']} | 映射依据={case['mapping_basis']} | "
             f"逐条比对={case['top1_observed_match']}"
         )
+    # 机读字段：READY_FOR_REVIEW 只代表「表填全 + 格式对」，不代表裁定完成（D-217 两层）。
+    lines.append("adjudication_complete: false（本层只检表，未接入引擎预测；裁定完成层见 eval_top1 --predictions）")
     if report.get("form_mode") and rows["rows_with_empty_equivalent"] == rows["rows_total"]:
         lines.append("提醒: 等价列全空 → 仅认原值；若你并未逐行确认，请勿把本结果视为已裁定。")
     lines.append(f"失败码: {', '.join(report['failure_codes'])}")

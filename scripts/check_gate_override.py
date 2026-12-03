@@ -26,6 +26,7 @@ import json
 import re
 import subprocess
 import sys
+import pathlib
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -37,6 +38,9 @@ from golden_common import is_missing, load_adjudication  # noqa: E402
 PASS = "PASS"
 FAIL = "FAIL"
 SKIP = "SKIP"
+# 参考项：必须实际跑、必须打印，但不参与 verdict 汇总，也不影响退出码。
+# 用于 r-gate 这类「用户已拍板仅作参考」的指标（D-220）。SKIP 仍不等于通过。
+REFERENCE = "REFERENCE"
 
 REQUIRED_ADJ = (
     "adjudicator",
@@ -96,21 +100,41 @@ def _verdict(gate: str, checks: List[Dict[str, str]]) -> Dict[str, Any]:
     passed = sum(1 for c in checks if c["status"] == PASS)
     failed = sum(1 for c in checks if c["status"] == FAIL)
     skipped = sum(1 for c in checks if c["status"] == SKIP)
-    verdict = EXPECT_READY if failed == 0 and skipped == 0 else EXPECT_BLOCKED
+    referenced = sum(1 for c in checks if c["status"] == REFERENCE)
+    # REFERENCE 不计入判定；但一个门禁若没有任何 PASS，只剩参考项，仍判 BLOCKED，
+    # 防止「全参考项」的门禁被读成就绪。
+    verdict = (
+        EXPECT_READY
+        if failed == 0 and skipped == 0 and passed > 0
+        else EXPECT_BLOCKED
+    )
     return {
         "gate": gate,
         "status": "ACTIVE" if verdict == EXPECT_READY else "SUSPENDED",
         "verdict": verdict,
         "checks": checks,
-        "summary": {"pass": passed, "fail": failed, "skip": skipped},
+        "summary": {
+            "pass": passed,
+            "fail": failed,
+            "skip": skipped,
+            "reference": referenced,
+        },
     }
 
 
 # ---------------------------------------------------------------- m0 六项 DoD
 
 
-def _check_r(root: Path) -> Dict[str, str]:
-    script = root / "scripts" / "measure_r.py"
+def _check_r(root: Path, script: Path | None = None) -> Dict[str, str]:
+    """R 是按 D-220 的参考项：**数值**不参与判定。
+
+    但本项仍有三态副作用，必须如实说明，不能笼统写「不计入退出码」：
+    - 能解析出 R → REFERENCE（不计入 verdict / 退出码）
+    - measure_r.py 缺失 → SKIP（strict 下影响退出码）
+    - 已执行但输出不可解析 → FAIL（影响退出码）
+    script 参数仅用于自测注入桩，生产路径不传。
+    """
+    script = script or (root / "scripts" / "measure_r.py")
     if not script.is_file():
         return _check("R_gate", SKIP, "measure_r.py 缺失")
     proc = subprocess.run(
@@ -129,8 +153,11 @@ def _check_r(root: Path) -> Dict[str, str]:
     if not match:
         return _check("R_gate", FAIL, "无法从 measure_r 输出解析 R")
     r_value = float(match.group(1))
-    detail = f"R={r_value:.2f}%（仅参考：r-gate 仍 SUSPENDED，不构成放行）"
-    return _check("R_gate", PASS if r_value >= 80.0 else FAIL, detail)
+    detail = (
+        f"R={r_value:.2f}%（REFERENCE：r-gate 仍 SUSPENDED，R 数值不计入 verdict / 退出码；"
+        "measure_r 缺失记 SKIP、输出不可解析记 FAIL，仍按 strict 影响退出码；不构成放行）"
+    )
+    return _check("R_gate", REFERENCE, detail)
 
 
 def _check_roles(root: Path) -> Dict[str, str]:
@@ -276,7 +303,10 @@ def render_text(result: Dict[str, Any]) -> str:
     for check in result["checks"]:
         lines.append(f"{check['name']:<24}{check['status']:<9}{check['detail']}")
     s = result["summary"]
-    lines.append(f"汇总：PASS={s['pass']} FAIL={s['fail']} SKIP={s['skip']}，verdict={result['verdict']}")
+    lines.append(
+        f"汇总：PASS={s['pass']} FAIL={s['fail']} SKIP={s['skip']} "
+        f"REFERENCE={s.get('reference', 0)}，verdict={result['verdict']}"
+    )
     return "\n".join(lines)
 
 
@@ -298,6 +328,42 @@ def _exit_code(result: Dict[str, Any], expect: str | None, strict: bool) -> int:
 
 def _self_test() -> int:
     cases: List[tuple[str, bool]] = []
+    ref_only = _verdict(
+        "unit",
+        [
+            _check("a", PASS, "x"),
+            _check("b", REFERENCE, "y"),
+        ],
+    )
+    cases.append(
+        (
+            "REFERENCE 不阻止 verdict=READY（有 PASS 时）",
+            ref_only["verdict"] == EXPECT_READY and ref_only["summary"]["reference"] == 1,
+        )
+    )
+    # D-220 可机检断言：注入 R 值不影响 REFERENCE 语义（桩件写到临时目录，不碰真实数据）。
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        holder = pathlib.Path(temp_dir)
+        stub_low = holder / "measure_r_low.py"
+        stub_low.write_text('print("R（正式口径）: 50.00%")', encoding="utf-8")
+        stub_bad = holder / "measure_r_bad.py"
+        stub_bad.write_text('print("no number here")', encoding="utf-8")
+        low_r = _check_r(holder, script=stub_low)
+        bad_r = _check_r(holder, script=stub_bad)
+        missing_r = _check_r(holder, script=holder / "nope.py")
+    cases.append(("桩 R=50.00% 仍判 REFERENCE（数值不参与判定）", low_r["status"] == REFERENCE))
+    cases.append(("输出不可解析判 FAIL（不是 REFERENCE）", bad_r["status"] == FAIL))
+    cases.append(("measure_r 缺失判 SKIP（不是 REFERENCE）", missing_r["status"] == SKIP))
+
+    only_ref = _verdict("unit", [_check("a", REFERENCE, "x")])
+    cases.append(
+        (
+            "只有 REFERENCE 时仍 BLOCKED",
+            only_ref["verdict"] == EXPECT_BLOCKED,
+        )
+    )
 
     full = {k: "x" for k in REQUIRED_ADJ}
     full["nine_cases_relation"] = "independent-set"
