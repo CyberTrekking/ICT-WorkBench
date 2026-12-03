@@ -9,7 +9,7 @@
 
 # Rust / Cargo
 target/
-Cargo.lock
+# Cargo.lock 已入库（D-221 / R-14 依赖可复现），不再忽略
 
 # Node / 前端
 node_modules/

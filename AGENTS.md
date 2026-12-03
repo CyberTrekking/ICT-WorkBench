@@ -689,20 +689,20 @@ graph LR
 
 - **目标**：建全部数据结构与存储，实现统一证据裁决点与可续跑的参数补全。
 - **生成内容**：`core/schema/`、`core/db/`（不变量断言）、`core/evidence/grade.rs`、`core/registry/slot-registry.yaml`、`core/normalize/rules.yaml`（`1000Mbps→1G`、`2.5G/5G` 独立成档、`802.3af→15.4W(PSE)/12.95W(PD)`、`802.3at→30W(PSE)/25.5W(PD)`、`802.3bt Type3→60W`、`Type4→90W`、整机 PoE 预算与单口功率分列）、`core/spec_job/`、官网抓取器、`composition` / `compat_rule` 建表与导入。
-- **验收命令**：`cargo test -p core evidence`（五等级各 ≥1 用例）；注入手打单源断言判 E1-s；`cargo test -p core spec_job -- --ignored resume`（模拟进程中断后续跑，断言已完成项不重抓、单型号重试不影响他项）；`scripts/check_r_strict.py` 断言补录行不计入 R。
+- **验收命令**：`. scripts/env.sh && cargo test -p ictwb-evidence`（五等级各 ≥1 用例）；注入手打单源断言判 E1-s；`. scripts/env.sh && cargo test -p ictwb-spec-job -- --ignored resume`（模拟进程中断后续跑，断言已完成项不重抓、单型号重试不影响他项）；`scripts/check_r_strict.py` 断言补录行不计入 R。
 - **P1 风险**：单源显式文本误判 E0；元契约锚点缺失；列映射错位（7.17）。缓解：E0 强制 ≥2 独立来源断言、锚点缺失即 E3、按表头映射单测覆盖 7 列与 8 列两种报价单。
 
 #### M2 — 配单引擎
 
 - **目标**：确定性匹配 + 三档 + 偏离 + 自洽校验率达到门禁。
 - **生成内容**：`core/match/pipeline.rs`、`scoring.rs`、`aggregation_check.rs`、`tier/`（三档预设）、`core/consistency/`（3.10 六类校验）、`config/weights.yaml` / `tiers.yaml`、`tests/golden/`。
-- **验收命令**：≥200 条 golden + 9 真实案例跑 `scripts/eval_top1.py`（样本 <100 条必须输出 `UNDER_SAMPLED` 而非误报 `MET`，见 7.20）；`cargo test -p core consistency` 正反例覆盖六类校验；注入「单独推荐光模块 / 授权 / 板卡」样本断言拦截数 = 命中数；注入 9 条精确需求断言整网方案生成数 = 0。
+- **验收命令**：≥200 条 golden + 9 真实案例跑 `scripts/eval_top1.py`（样本 <100 条必须输出 `UNDER_SAMPLED` 而非误报 `MET`，见 7.20）；`. scripts/env.sh && cargo test -p ictwb-consistency` 正反例覆盖六类校验；注入「单独推荐光模块 / 授权 / 板卡」样本断言拦截数 = 命中数；注入 9 条精确需求断言整网方案生成数 = 0。
 - **P0 风险**：Top1 错误 >2% 或正确率 <95% → 不放行，回查证据门禁与权重，阈值变更走 D-117。
 
 #### M3 — 接入层 + 内置最小模型
 
 - **生成内容**：`ingest/{text,ocr,doc,order}/`、`core/model/minimal/`（自建最小模型 + 版本 / 哈希清单，形态走 D-117 定，见 Q10）、`core/model/state-machine.rs`（首版仅有 builtin 就绪态）、`core/ingest/meta-contract.rs`、`InferenceProvider` **1 个主实现 + 2 个编译期占位适配器**（无网络实现）、`contracts/model-contract.yaml`、`contracts/golden-parity.yaml`（可选适配器启用时生效）、出机白名单（防御保留）。
-- **验收命令**：`cargo test -p core ingest`；**全新安装（无缓存 / 无下载）+ 断网**端到端完成一次完整配单，断言拒绝无头表格并返回规定错误码；静态扫描断言 `CloudProviderStub` 无网络调用符号、无凭据字段、无 Token 字面量；可选适配器默认关闭断言；内置模型版本哈希写入 manifest，变更即触发 golden 复跑；出机字段注入样本 100% 拦截。
+- **验收命令**：`. scripts/env.sh && cargo test -p ictwb-ingest`；**全新安装（无缓存 / 无下载）+ 断网**端到端完成一次完整配单，断言拒绝无头表格并返回规定错误码；静态扫描断言 `CloudProviderStub` 无网络调用符号、无凭据字段、无 Token 字面量；可选适配器默认关闭断言；内置模型版本哈希写入 manifest，变更即触发 golden 复跑；出机字段注入样本 100% 拦截。
 - **P0 风险**：把「最小模型」做成需下载权重的现成 LLM（违反开箱即用），或把云 Stub 接上线（违反无 Token）→ CI 静态断言 + 断网 E2E 双门禁；模型版本升级导致输出漂移 → D-207 / R-14 golden 复跑（7.23 的 A/B 漂移路径已由 D-027 结构性消除）。
 
 #### M4 — 交付与审计
@@ -957,7 +957,7 @@ graph LR
 | 5 | 把「来源网址」列真正填上 | 537 行覆盖表 0 个单元格含 `http`/`www`，`--strict-url` 拿不到任何合格行 | 统计覆盖表含 URL 单元格数 > 0 且 `verified=true` 行数 > 0 |
 | 6 | 把 200 条「确认」变成有人签字的裁定 | 无裁定人列、无判据、未与 9 案例交叉；现行门禁把「非空」当「已裁定」 | `python3 scripts/check_golden_adjudication.py --require adjudicator_id --require criterion_ref --cross-check 9` 输出 200/200 且 9/9 一致；`eval_top1.py` 增加 `adjudication_status` 断言 |
 | 7 | 把过时的实测数字改对 | 正文 6 处写「结论列全空」，磁盘 200 行全「确认」；照正文执行会判断错 | D.2 勘误表生效；`t.count("结论列 200 行全空")` = 0 或每处均带「已被 D-E1 取代」标注 |
-| 8 | 把 7 列 / 8 列报价单的列映射写死 | 别名模糊匹配会静默绑错价格列 | `cargo test -p core ingest column_map_7col / _8col` 全绿；别名 0 命中时**明确报错**、不模糊回退 |
+| 8 | 把 7 列 / 8 列报价单的列映射写死 | 别名模糊匹配会静默绑错价格列 | `. scripts/env.sh && cargo test -p ictwb-ingest column_map_7col` 与 `. scripts/env.sh && cargo test -p ictwb-ingest column_map_8col` 全绿；别名 0 命中时**明确报错**、不模糊回退 |
 
 > **只读顾问边界**：装 Rust、造脚本、补数据、建仓、写 `contracts/` 均属实现动作，improve 只读模式下**本轮未执行**；需用户点头或切到实现模式后由执行方完成。本附录 D 即为「开工准备」的可交付边界。
 
@@ -1619,3 +1619,26 @@ F-13 行（当前 `L861`，位于冻结锚点 `L849-872` 内）：其「200 条 
 ### I.6 开工结论声明与可证伪预测
 **附录 D.4「暂不能开工（M0）」未被本续节翻转；M0 仍不能开工。** 本轮清理的是 6 项卡点的工程交付与事实层登记，D.5#6（200 条裁定）因判据/确认后值/是否重跑/9 案例交叉未登记仍挂起，DoD⑤ 跨语言端到端未实测，F-13/F-21/F-04 仍待裁定（Q14），`check_gate_override.py` 仍缺。R=97.37% 达标不构成放行。
 **可证伪预测**：三锚点哈希不变；`golden-baseline.yaml` 两字段登记 + 五项 `<未登记>` + 双 SUSPENDED；主判据实跑 `verdict=BLOCKED`/exit 1；`git diff -- AGENTS.md` 除本续节外为空；原型 sha256 不变；全文无「可以开工/Q17-B 已生效/F-13 已解除/M2 可放行」。任一不符即推翻本续节。
+
+---
+
+## 附录 J · 验收命令与工具链入口勘误（append-only，2026-12-03）
+
+### J.1 事实
+在 `d2ca319` 上实测：第十部分四行验收命令写的包名 `core` 与工作区实际包名 `ictwb-*` 不符，`cargo test -p core ...` 返回 `error: package ID specification 'core' did not match any packages`，退出码 101；且干净 shell 中 `cargo` 不在 `PATH` 上（`scripts/env.sh` 存在但无任何调用方），`rustc -V` 返回 `command not found`。即 M1/M2/M3 与 7.17 陷阱行给出的验收命令在文档状态时**不可执行**。
+
+### J.2 处置（仅改命令文本，句内其余判据逐字保留）
+- `M1`：`cargo test -p core evidence` → `. scripts/env.sh && cargo test -p ictwb-evidence`；`cargo test -p core spec_job -- --ignored resume` → `. scripts/env.sh && cargo test -p ictwb-spec-job -- --ignored resume`
+- `M2`：`cargo test -p core consistency` → `. scripts/env.sh && cargo test -p ictwb-consistency`
+- `M3`：`cargo test -p core ingest` → `. scripts/env.sh && cargo test -p ictwb-ingest`
+- 7.17 陷阱行：`cargo test -p core ingest column_map_7col / _8col` → 拆为两条实跑命令 `. scripts/env.sh && cargo test -p ictwb-ingest column_map_7col` 与 `. scripts/env.sh && cargo test -p ictwb-ingest column_map_8col`（原文 `/` 不是合法 cargo 参数）。
+
+### J.3 边界声明
+本次为**事实层勘误**：只修正命令的包名与工具链入口，不改变任何门禁阈值、适用范围、例外或判定口径，不构成 M0 / 任一里程碑放行，不解除任何卡点。附录 I.6「M0 仍不能开工」继续有效。
+
+### J.4 可证伪预测
+1. `grep -c "cargo test -p core " AGENTS.md` = `0`。
+2. `. scripts/env.sh && cargo test -p ictwb-ingest --offline` → `6 passed`。
+3. `. scripts/env.sh && cargo test --workspace --offline` → 无 `FAILED`、无 `error:`。
+4. `git diff d2ca319..HEAD -- AGENTS.md` 的删除行只落在上述四行命令内，其余为本附录新增。
+任一不符即推翻本节。
