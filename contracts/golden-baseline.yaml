@@ -4,15 +4,17 @@ status: SUSPENDED
 gate_status: SUSPENDED
 decision_ref: [D-106, D-213]
 adjudication:
-  adjudicator: <未登记>
-  timestamp: <未登记>
+  adjudicator: user-self@2026-12-03
+  timestamp: "2026-12-03"
   criterion: <未登记>
   rerun: <未登记>
   nine_cases_relation: <未登记>
   confirmed_value: <未登记>
   equivalent_set: <未登记>
-expected_top1_baseline: <未登记>
+signature_source: "用户本轮只登记确认人与时间戳；中性标识 user-self，不含真实姓名或厂商字样"
+nine_cases_relation_note: "9 案例交叉关系仍 <未登记>；只接受调用方显式声明的来源路径/文件哈希/行号映射依据，未声明时输出 NO_CASE_MAPPING"
+expected_top1_baseline: 200/200
 rows_total: 200
 rows_with_conclusion: 200
 conclusion_value_observed: "确认"
-note: "用户第5轮补答属事实层语义澄清，不等于已提供上述五项；未补齐前 M2/M6 正确率不作为放行凭证"
+note: "用户拍板算数但补签字，仅补确认人/时间戳两要素；D-106 其余三项（确认后值/是否重跑/判据与等价解集合）仍 <未登记>，9 案例交叉亦未登记；卡点未解除，M2 不放行；status/gate_status 保持 SUSPENDED"

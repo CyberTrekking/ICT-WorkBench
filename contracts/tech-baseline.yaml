@@ -1,7 +1,7 @@
 contract_id: tech-baseline
 schema_version: 1
 decision_ref: D-208
-status: pending_official_review
+status: locked
 measured_local:
   captured_at: "2026-12-03"
   macOS: "27.3 (26C5056a)"
@@ -19,16 +19,17 @@ measured_local:
   tauri_cli: "2.13.0"
   note: "事实层实测，non-binding；不构成版本锁定"
 toolchain:
-  svelte: { locked_version: <未登记>, candidate_evidence: ["5.60.0 (npm latest)"] }
-  vite:   { locked_version: <未登记>, candidate_evidence: ["8.4.1 (npm latest)"] }
-  uniffi: { locked_version: <未登记>, candidate_evidence: ["0.33.0"] }
+  svelte: { locked_version: "5.60.0", candidate_evidence: ["5.60.0 (npm latest)"] }
+  vite:   { locked_version: "8.4.1", candidate_evidence: ["8.4.1 (npm latest)"] }
+  uniffi: { locked_version: "0.33.0", candidate_evidence: ["0.33.0 (local uniffi-bindgen --version 实测)"] }
   tauri:
-    locked_version: <未登记>
-    status: pending_official_review
+    locked_version: "2.13.0"
+    status: locked
     candidate_evidence:
       local_cli: "2.13.0"
       npm_latest: "2.13.0"
       doc_series: "2.12.x"
       old_lockpoint: "2.12.7"
 forbidden: [alpha, beta, preview, "Tauri 3", "TypeScript 7.1", "Svelte 6"]
-region_availability: <未登记>
+region_availability: user-configured
+lock_note: "按 3.12 本地实测锁定（candidate_evidence/local_cli/npm_latest）；地域可用性仅登记为 user-configured，不写品牌/地区细节；status=locked 仅表技术版本锁点，不构成 M0 放行"

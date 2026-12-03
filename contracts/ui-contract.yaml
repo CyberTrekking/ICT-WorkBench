@@ -1,21 +1,312 @@
 contract_id: ui-contract
 schema_version: 1
-status: SUSPENDED
+status: active
 decision_ref: D-209
 source:
   prototype: prototype/index.html
   prototype_sha256: 9bbbaa3006b79cc217ebdbcaffc694d83af6256b3ae9f4abd3991a6276e3199a
   function_list_ref: "AGENTS.md 3.5 L210-L226"
   read_only: true
+  extraction: "只读 grep/正则抽取；原型本体一字未改，source_line 为冻结版本行号"
 items:
-  - id: <待抽>
-    page: <待抽>
-    feature: <待抽>
-    source_line: <待抽>
-    semantic_map: <未登记>
-    classification: <未登记>
-    deprecated_note: <未登记>
-    parity: <未登记>
+  - id: UI-G01
+    page: 全局
+    feature: 一级导航与滑动选中指示器
+    source_line: 945
+    semantic_map: "三入口：出方案 / 产品库 / 设置；⌘1/⌘2/⌘3 快捷键见原型 L1824"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B（两版均保留三入口、指示器与快捷键）"
+  - id: UI-G02
+    page: 全局
+    feature: 侧栏折叠与拖宽复位
+    source_line: 949
+    semantic_map: "折叠态悬浮二级见 L995；拖宽手柄与双击复位见 L981"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B（原生端可用系统手势，行为等价）"
+  - id: UI-G03
+    page: 全局
+    feature: 手风琴子菜单与折叠态悬浮二级
+    source_line: 974
+    semantic_map: "产品库子库二级入口，折叠态由 flyout 承载"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B"
+  - id: UI-G04
+    page: 全局
+    feature: 内容区内部滚动与顶部信息条粘性定位
+    source_line: 1003
+    semantic_map: "无顶栏布局；顶部信息条 sticky"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B"
+  - id: UI-G05
+    page: 全局
+    feature: 设置入口悬停气泡
+    source_line: 994
+    semantic_map: "鼠标与键盘焦点均可触发"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B"
+  - id: UI-G06
+    page: 全局
+    feature: 侧栏模型状态与快速选择
+    source_line: 982
+    semantic_map: "D-026~D-028：显示内置最小模型只读状态；快速选择首版为空，仅指向后期可选本地模型"
+    classification: replaced
+    deprecated_note: "原型 L984 旧通道文案与 L1391 两级不可用转云兜底语义作废；不照搬旧 L0/L1 代码与架构"
+    parity: "A=B（行为断言：只读状态、快速选择空、无 Token、无下载触发）"
+  - id: UI-P01
+    page: 出方案
+    feature: 多模态需求接入
+    source_line: 1024
+    semantic_map: "文字 / 图片 / 文件，粘贴 / 拖拽 / 选择；附件仅登记文件名，不解析内容"
+    classification: must
+    deprecated_note: "原型 L2068 静态附件登记语义保留为 UI 行为；真实解析由 core 承担"
+    parity: "A=B（原生端文档 API 可更优，须登记 better-alt 证据方可宣称）"
+  - id: UI-P02
+    page: 出方案
+    feature: 需求画像与结构化槽位
+    source_line: 1037
+    semantic_map: "意图 / 偏好 / 附件 / 结构化槽位四类展示"
+    classification: must
+    deprecated_note: "偏好值保持中性，不展示任何厂商字样"
+    parity: "A=B"
+  - id: UI-P03
+    page: 出方案
+    feature: 完备度进度条与前置条件提示
+    source_line: 1044
+    semantic_map: "未满足前置条件时提示并阻止真实配单，清单仅为预览"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B"
+  - id: UI-P04
+    page: 出方案
+    feature: 完善需求补填
+    source_line: 1052
+    semantic_map: "终端规模 / 覆盖面积 / 无线层级 / 偏好；保存后重新评估完备度"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B"
+  - id: UI-P05
+    page: 出方案
+    feature: 三档价位选择器
+    source_line: 1073
+    semantic_map: "D-020 已升为一等功能；档位为用户预算自选，不参与打分 / 不判证据"
+    classification: must
+    deprecated_note: "原型 L1072 与 L2043 旧注释「演示占位 / 不算分 / 不构成放行凭证」作废；D-020 取代 ADR-032，但业务数据仍不写入"
+    parity: "A=B（两版均有三档，档位不改写评分）"
+  - id: UI-P06
+    page: 出方案
+    feature: 配单结果与人工核对
+    source_line: 1084
+    semantic_map: "层 / 型号 / 数量 / 单价 / 操作；未确认项导出保留待复核"
+    classification: must
+    deprecated_note: "原型 L1092 旧「确认后升 E0（仅本次会话）」文案不作证据依据；D-105 单源仍为 E1-s"
+    parity: "A=B"
+  - id: UI-P07
+    page: 出方案
+    feature: 合计单价与合计成本
+    source_line: 1199
+    semantic_map: "合计展示，单价固定取用户参考价，成本价取成本价候选列"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B"
+  - id: UI-P08
+    page: 出方案
+    feature: 导出 Excel
+    source_line: 1014
+    semantic_map: "导出已确认行；未确认项保留待复核标识"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B（SwiftUI 文档 API 直接写表格可作更优替代，须登记证据）"
+  - id: UI-P09
+    page: 出方案
+    feature: 确认 / 改型号 / 加入案例经验
+    source_line: 1139
+    semantic_map: "人工确认与修改均须审计留痕；案例经验为可选且永不覆盖规则铁律"
+    classification: must
+    deprecated_note: "原型 L1914/L1985 演示入库文案作废；真实入库须回译相似度与 DSL 版本留痕"
+    parity: "A=B"
+  - id: UI-L01
+    page: 产品库·型号规格与报价
+    feature: 表头筛选
+    source_line: 1242
+    semantic_map: "按表头筛选行显隐，列名来自报价单映射结果"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B"
+  - id: UI-L02
+    page: 产品库·型号规格与报价
+    feature: 价格列显示切换与本地记忆
+    source_line: 1243
+    semantic_map: "B-03 / F-11：单价固定为用户参考价；仅成本价候选列可切换，选择本地记忆"
+    classification: replaced
+    deprecated_note: "原型 L2486-2491 的 SOURCES 允许单价切至其他渠道价，语义作废；L2509 headText 不得把非用户参考价显示为单价；别名 0 命中明确报错，禁止模糊匹配"
+    parity: "A=B（行为断言：单价不变、成本价候选可切换、记忆生效）"
+  - id: UI-L03
+    page: 产品库·型号规格与报价
+    feature: 悬停展开参数子行
+    source_line: 546
+    semantic_map: "悬停主表行时在下方展开参数子行"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B"
+  - id: UI-L04
+    page: 产品库·型号规格与报价
+    feature: 双击打开型号全部参数
+    source_line: 561
+    semantic_map: "双击主表行打开详情弹窗，见 UI-M01"
+    classification: must
+    deprecated_note: "原型静态演示说明作废：真实参数来自 core 与证据门禁"
+    parity: "A=B"
+  - id: UI-L05
+    page: 产品库·型号规格与报价
+    feature: 人工补录标记
+    source_line: 1246
+    semantic_map: "展示用标记；E1-s 隔离与无淘汰权由 core 判定"
+    classification: must
+    deprecated_note: "原型 L2744 仅推导展示文案，不得改写证据等级"
+    parity: "A=B"
+  - id: UI-L06
+    page: 产品库·型号规格与报价
+    feature: 热卖星标
+    source_line: 1259
+    semantic_map: "仅 UI 状态，不进 Score，仅同分决胜 / 不改权重"
+    classification: must
+    deprecated_note: "原型 L2879 静态演示说明作废：真实版本由 core 读取标注"
+    parity: "A=B"
+  - id: UI-L07
+    page: 产品库·型号规格与报价
+    feature: 单型号官网补参入口与面板
+    source_line: 1647
+    semantic_map: "待补项 / 抓取 / 单型号生效；真实补参由 core 数据底座抓取并留痕"
+    classification: must
+    deprecated_note: "原型 L1647/L2870 静态演示说明作废：不接真实官网、不写业务数据的演示语义不照搬"
+    parity: "A=B"
+  - id: UI-L08
+    page: 产品库·替代兼容图谱
+    feature: 替代关系图谱表
+    source_line: 1285
+    semantic_map: "原型号 / 替代型号 / 关系类型 / 差异说明 / 置信度 / 来源"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B"
+  - id: UI-L09
+    page: 产品库·规则与案例
+    feature: 案例三通道与使用级别
+    source_line: 1319
+    semantic_map: "客观校验 / 弱信号 / 仅审计三通道，含采纳反馈"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B"
+  - id: UI-L10
+    page: 产品库·规则与案例
+    feature: 规则自然语言解析与版本状态
+    source_line: 1323
+    semantic_map: "自然语言 → DSL、语义保真分数、版本与生效状态"
+    classification: must
+    deprecated_note: "原型 L2423 演示解析不执行自然语言、不写真实数据；真实版本由 core 规则引擎承担"
+    parity: "A=B"
+  - id: UI-S01
+    page: 设置
+    feature: 本机模型管理与语义重定义控件
+    source_line: 1383
+    semantic_map: "D-026~D-028：内置最小模型只读；下载 / 导入 / 卸载 / 设为当前仅作用于后期可选开源本地模型；控件一律保留"
+    classification: replaced
+    deprecated_note: "原型 L1391 两级不可用转云兜底、L1395 默认启用云开关、L1415/L1430 凭据输入与 L1470 本地文件导入等旧 L0/L1 语义不照搬；按 R-15/R-17 无 Token、无凭据存储"
+    parity: "A=B（行为断言：控件 ID 保留、只读内置状态、首版不触发下载）"
+  - id: UI-S02
+    page: 设置
+    feature: 云接口只读状态
+    source_line: 1456
+    semantic_map: "仅显示「接口保留 · 无 Token · 未启用」"
+    classification: replaced
+    deprecated_note: "原型 L1513 旧可用性目标文案与国产模型适配文案作废，不进入现行语义"
+    parity: "A=B（行为断言：无开关、无凭据、无调用）"
+  - id: UI-S03
+    page: 设置
+    feature: 切换阈值 / 连续失败 / 超时策略
+    source_line: 1436
+    semantic_map: "降为未来启用本地模型时的设计约束，不参与首版推理"
+    classification: replaced
+    deprecated_note: "原型 L1436 的 L0/L1 通道联动语义作废；控件 ID 与字段不变"
+    parity: "A=B"
+  - id: UI-S04
+    page: 设置
+    feature: 出机白名单
+    source_line: 1489
+    semantic_map: "核心安全规则常驻展示；字段清单 / 目的 / 触发原因写入审计日志"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B"
+  - id: UI-S05
+    page: 设置
+    feature: 官网数据源域名清单
+    source_line: 1517
+    semantic_map: "R-03：域名由用户通过 SPEC_* 配置项动态提供，不写入代码 / 契约字面 / 发布物"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B"
+  - id: UI-S06
+    page: 设置
+    feature: 显示与动效降级开关
+    source_line: 2062
+    semantic_map: "透明效果与动效两个独立开关，本地生效"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B"
+  - id: UI-S07
+    page: 设置
+    feature: 系统配置权重表
+    source_line: 1576
+    semantic_map: "权重与硬指标数值只读展示，变更须走现行审查纪律"
+    classification: must
+    deprecated_note: "原型 L1452 与 L1576 的「2.7 + ADR」旧编号作废，映射现行 1.8 / R-23 纪律"
+    parity: "A=B"
+  - id: UI-S08
+    page: 设置
+    feature: 严格校验开关
+    source_line: 1615
+    semantic_map: "校验失败禁止加载、回落内置最小模型、写审计日志并提示用户"
+    classification: must
+    deprecated_note: "无"
+    parity: "A=B"
+  - id: UI-M01
+    page: 弹窗
+    feature: 型号参数详情
+    source_line: 1646
+    semantic_map: "参数 / 参数值 / 来源与校验"
+    classification: must
+    deprecated_note: "原型「全部为写死静态演示数据」声明作废；真实值走 core 证据门禁"
+    parity: "A=B"
+  - id: UI-M02
+    page: 弹窗
+    feature: 官网补参面板
+    source_line: 1656
+    semantic_map: "待补项 / 抓取 / 单型号生效，证据等级固定 E1-s、无淘汰权"
+    classification: must
+    deprecated_note: "原型「不接真实官网、不写业务数据」演示语义作废"
+    parity: "A=B"
+  - id: UI-M03
+    page: 弹窗
+    feature: 模型下载与导入
+    source_line: 2116
+    semantic_map: "仅作用于后期可选开源本地模型；首版不触发下载流程"
+    classification: replaced
+    deprecated_note: "原型 ADR-032 旧演示下载 / 导入语义作废；严格校验语义保留"
+    parity: "A=B（行为断言：首版无网络下载、无用户凭据）"
+  - id: UI-D01
+    page: 全局
+    feature: 旧静态演示声明（仅登记作废）
+    source_line: 1584
+    semantic_map: "不作为功能项，仅登记旧文案已被 D-209 / D-020 / D-026~028 取代"
+    classification: deprecated_note
+    deprecated_note: "原型「界面演示 / 型号占位 / 计算匹配推理写死」旧声明不得作为现行语义；M5 对拍不得出现演示占位或旧可用性目标文案"
+    parity: "不参与对拍（仅作废留痕）"
 freeze:
-  frozen: false
+  frozen: true
   gate: D-209
+  items_count: 37
+  note: "冻结自只读原型抽取；status=active 仅表示 UI 契约生效，不构成 M0 放行结论"
