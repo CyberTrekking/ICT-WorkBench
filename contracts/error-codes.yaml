@@ -130,6 +130,14 @@ gate_codes:
       blocking: true
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+    - code: MISSING_REQUIRED_CHILD
+      name: 缺必配子件
+      semantics: "整机在方案中，但其 requires / engine_for 的必配子件组 qty 不足；组语义为 any-of（同 parent+relation+req_group 任选其一），判定见 contracts/composition-graph.yaml 的 assertion 段"
+      severity: block
+      blocking: true
+      enforced_by: [scripts/check_consistency.py]   # 契约断言层已可跑；core 生产实现仍空
+      pending_impl: true
+      note: "2026-12-03 新增。此前只有 MISSING_ENGINE（引擎专用）与 PSU_NOT_IN_SET（电源不适配），「一只电源都没配」无码可判，导致出厂不含电源的机型可被误判自洽（撞 R-07 / D-022）"
     - code: NOT_SELF_CONSISTENT
       name: 组合不自洽（汇总）
       semantics: "上述任一子判据失败时的汇总码；子码必须同时输出，不得只抛汇总码"

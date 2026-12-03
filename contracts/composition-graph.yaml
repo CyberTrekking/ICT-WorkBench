@@ -1,0 +1,121 @@
+contract_id: composition-graph
+schema_version: 1
+status: active
+decision_ref: [D-021, D-022, D-023, D-112, D-228]
+source: "AGENTS.md 3.6.3（角色分类与组合依赖图）；error-codes.yaml 的 compound_assembly 组"
+landed: "2026-12-03 用户点名「2」：补 requires 电源边 + 自洽校验器返 MISSING_REQUIRED_CHILD"
+note: |
+  本契约只冻结「组合依赖图」的形状与判定语义，不含任何真实型号。
+  真实边数据是业务数据（D-115 / R-18），不进仓库，放 `.local/composition-edges.csv`。
+  实现在 core/consistency 一次（D-101）：本契约 + scripts/check_consistency.py 只做可执行断言，
+  不是第二份生产实现。
+
+# ---------------------------------------------------------------------------
+# 一、关系类型与方向（方向必须显式，否则边会建反）
+# ---------------------------------------------------------------------------
+relations:
+  - name: requires
+    direction: parent_is_whole          # 父=整机，子=必配子件
+    required_check: true
+    desc: "整机必须配的子件（电源、板卡、引擎等）"
+  - name: engine_for
+    direction: parent_is_whole
+    required_check: true
+    desc: "机箱 → 引擎卡；error-codes 的 MISSING_ENGINE 依此查得"
+  - name: power_for
+    direction: parent_is_whole
+    required_check: true
+    desc: "机箱 → 可装电源；与 requires 的差别是本关系只表达「可装」，不表达「必配」"
+  - name: fits_chassis
+    direction: parent_is_part           # 父=板卡，子=机箱
+    required_check: false
+    desc: "板卡 → 可插机箱；方向与上面三条相反，禁止混用"
+  - name: optical_module_for
+    direction: parent_is_part
+    required_check: false
+    desc: "光模块 → 带光口交换机"
+  - name: license_for
+    direction: parent_is_part
+    required_check: false
+    desc: "授权 → 设备主机 / AP / AC"
+  - name: optional
+    direction: parent_is_whole
+    required_check: false
+    desc: "选配件，缺失不构成不自洽"
+
+direction_rule: |
+  只有 direction=parent_is_whole 且 required_check=true 的关系参与 MISSING_REQUIRED_CHILD 判定。
+  direction=parent_is_part 的关系在 v1 不参与该判定（孤儿子件的判定属另一个码，未建，见 open_items）。
+
+# ---------------------------------------------------------------------------
+# 二、边的字段（对应 core/schema/composition.sql 的 composition_edge 表）
+# ---------------------------------------------------------------------------
+edge_fields:
+  parent_sku: {type: text, required: true}
+  child_sku: {type: text, required: true}
+  relation: {type: enum, values_from: relations, required: true}
+  req_group: {type: text, required: false}
+  qty_min: {type: int, min: 0, default: 1}
+  qty_max: {type: int, required: false}
+  required: {type: bool, default: true}
+  evidence_ref: {type: text, required: true}
+  evidence_grade: {type: enum, values: [E1, E1s, E2, E3], required: true}
+  note: {type: text, required: false}
+
+# ---------------------------------------------------------------------------
+# 三、「任选其一」的组语义（否则会把 7003 的两种电源当成「两只都要」）
+# ---------------------------------------------------------------------------
+group_rule:
+  key: "同一 parent_sku + relation + req_group 的一组边构成 any-of 集合"
+  satisfied_when: "组内成员的 qty 之和 ≥ 组内 qty_min 的最大值（缺省 1）"
+  why: |
+    同一机箱常有两种额定电源可选（例如 300W 与 432W）。若把两条边都当 required，
+    校验器会要求「两只都配」，与厂商实际「任选其一或同型冗余」矛盾。
+    用 req_group 表达 any-of，是对这条业务事实的最小建模。
+  mixed_model_note: "组内混型由 PSU_MIXED_MODEL 判，不在本契约判"
+
+# ---------------------------------------------------------------------------
+# 四、判定：MISSING_REQUIRED_CHILD
+# ---------------------------------------------------------------------------
+assertion:
+  code: MISSING_REQUIRED_CHILD
+  severity: block
+  blocking: true
+  applies_to_relations: [requires, engine_for]
+  algorithm: |
+    输入 = 方案 lines [(sku, qty)]，边表 edges。
+    1. 取 edges 中 relation ∈ applies_to_relations 且 required=true 的边。
+    2. 按 (parent_sku, relation, req_group) 分组。
+    3. 若方案含该 parent_sku（qty ≥ 1），且该组内任一 child 在方案中的 qty 之和
+       < 组 qty_min 最大值 → 输出一条 violation：{parent, group, need, have}。
+    4. 若 parent 不在方案中 → 不判（不得凭空报缺）。
+    5. 所有违反都要输出，不得只报第一条。
+  must_not:
+    - "不得把 relation=power_for 当作必配（power_for 只表达可装）"
+    - "不得因 parent 不在方案中而报缺"
+    - "不得只报汇总码而不报具体 parent / 组"
+  why_not_power_for: |
+    power_for 语义是「这些电源能装进这台机箱」。若把它当必配，任何只填了机箱
+    但还没选电源的中间态都会被判错。必配性必须由 requires 显式声明。
+
+# ---------------------------------------------------------------------------
+# 五、已知缺口（诚实清单）
+# ---------------------------------------------------------------------------
+open_items:
+  - item: "孤儿子件判定（direction=parent_is_part 反向）"
+    status: 未建
+    code_needed: ORPHAN_COMPONENT
+    note: "目前只判「整机缺子件」，不判「子件无整机」。后者会在只有光模块、没有交换机时漏过。"
+  - item: "relation 枚举与 AGENTS 3.6.3 的偏差"
+    status: 已登记
+    note: |
+      3.6.3 列的是 requires / fits_chassis / optical_module_for / license_for / power_for / optional；
+      error-codes.yaml 的 MISSING_ENGINE 引用了 engine_for，而 3.6.3 未列。
+      本契约以 engine_for 为准（它被错误码引用、且在实数据里真实存在），
+      3.6.3 的枚举视为不完整，须在附录登记（见 AGENTS L.9）。
+  - item: "边数据的完整性断言"
+    status: 已建但不入库
+    note: |
+      「每台有电源槽的机型都必须有 requires 电源边」这条断言需要真实数据，
+      数据在 .local/，CI 跑不到。当前做法：CI 只跑合成数据的 self-test，
+      真实数据的完整性由 .local/check 手动跑并留痕。

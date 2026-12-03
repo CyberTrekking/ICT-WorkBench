@@ -163,6 +163,83 @@ def _check_supersessions(root: Path) -> Dict[str, str]:
     )
 
 
+def _check_composition_contract(root: Path) -> Dict[str, str]:
+    """组合依赖图契约：关系方向枚举齐、必配码存在、断言脚本自测通过、DDL 与契约不冲突。
+
+    为什么这条必须进 m0：B 类缺陷（出厂不含电源的机型）此前既没有码也没有边，
+    任何含它的方案都能过自洽校验。缺一条边不会让任何现有检查变红，只能显式断言。
+    """
+    cpath = root / "contracts" / "composition-graph.yaml"
+    if not cpath.is_file():
+        return _check("composition_contract", FAIL, "缺 contracts/composition-graph.yaml")
+    try:
+        data = _yaml_to_obj(cpath)
+    except Exception as exc:  # noqa: BLE001
+        return _check("composition_contract", FAIL, f"不可解析：{exc}")
+
+    bad: List[str] = []
+    rels = {r.get("name"): r for r in (data.get("relations") or [])}
+    # engine_for 被 error-codes 的 MISSING_ENGINE 引用；3.6.3 的枚举漏了它，此处必须存在
+    for need in ("requires", "engine_for", "power_for", "fits_chassis",
+                 "optical_module_for", "license_for", "optional"):
+        if need not in rels:
+            bad.append(f"relations 缺 {need}")
+    # 方向必须显式，否则边会建反
+    for name, r in rels.items():
+        if r.get("direction") not in ("parent_is_whole", "parent_is_part"):
+            bad.append(f"{name} 未声明 direction")
+
+    # 断言码必须已在错误码表里，且是 block
+    ec = root / "contracts" / "error-codes.yaml"
+    if not ec.is_file():
+        bad.append("缺 contracts/error-codes.yaml")
+    else:
+        try:
+            codes = _yaml_to_obj(ec).get("gate_codes") or {}
+        except Exception as exc:  # noqa: BLE001
+            bad.append(f"error-codes 不可解析：{exc}")
+            codes = {}
+        flat = []
+        for v in codes.values():
+            if isinstance(v, list):
+                flat.extend([c for c in v if isinstance(c, dict)])
+        hit = [c for c in flat if c.get("code") == "MISSING_REQUIRED_CHILD"]
+        if not hit:
+            bad.append("error-codes 缺 MISSING_REQUIRED_CHILD")
+        elif hit[0].get("severity") != "block" or hit[0].get("blocking") is not True:
+            bad.append("MISSING_REQUIRED_CHILD 不是 block/blocking")
+
+    # DDL 的关系 CHECK 必须 ⊆ 契约枚举（防止 DDL 先行加关系、契约没跟）
+    ddl = root / "core" / "schema" / "composition.sql"
+    if not ddl.is_file():
+        bad.append("缺 core/schema/composition.sql")
+    else:
+        m = re.search(r"relation\s+TEXT\s+NOT\s+NULL\s+CHECK\s*\(relation\s+IN\s*\((.*?)\)\)",
+                      ddl.read_text(encoding="utf-8"), re.S)
+        if not m:
+            bad.append("DDL 未找到 relation CHECK")
+        else:
+            in_ddl = set(re.findall(r"'([a-z_]+)'", m.group(1)))
+            extra = in_ddl - set(rels)
+            if extra:
+                bad.append(f"DDL 含契约未声明的关系 {sorted(extra)}")
+
+    # 断言脚本自测：12 项（含「不该报却乱报」反向用例）
+    script = root / "scripts" / "check_consistency.py"
+    if not script.is_file():
+        bad.append("缺 scripts/check_consistency.py")
+    else:
+        r = subprocess.run([sys.executable, str(script), "--self-test"],
+                           capture_output=True, text=True, check=False)
+        if r.returncode != 0:
+            bad.append(f"check_consistency --self-test 失败：{r.stdout.strip().splitlines()[-1:] or r.stderr.strip()[:80]}")
+
+    if bad:
+        return _check("composition_contract", FAIL, "；".join(bad[:4]))
+    return _check("composition_contract", PASS,
+                  f"关系 {len(rels)} 类（方向已声明）；MISSING_REQUIRED_CHILD=block；DDL 与契约一致；断言自测通过")
+
+
 def _check_error_code_semantics(root: Path) -> Dict[str, str]:
     """每个供电/组合码必须有 severity 与 blocking，且二者一致。"""
     path = root / "contracts" / "error-codes.yaml"
@@ -453,6 +530,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_golden_adjudication(root),
         _check_supersessions(root),
         _check_error_code_semantics(root),
+        _check_composition_contract(root),
         _check_release_trace(root),
     ]
     return _verdict("m0", checks)

@@ -1798,8 +1798,9 @@ Q14 其余 F 编号（F-01/02/06/08~12/17~24）仍「待裁定」；本轮只处
 1. **已执行（2026-12-03）**：`--gate m2_accuracy` 已改为显式报错（exit 2，不静默消失），`--gate m2_property` 消费四项 `property_*` 的退出码（0=PASS / 1=断言失败 / 2=未实现，2 永不算通过）。当前四项零实现 → verdict=BLOCKED，属预期。
 2. 四条性质检查各自须有独立自测；「自测通过」不得替代「性质检查已实现」（D-219 原判：`check_gate_override.py` 现仅做文本层检查，与交付物正确性无因果）。
 3. 组合型判据的机检基线：`python3 .local/analyze_margin.py` → 命中 68 条（7006×52 / 7006M×15 / 7003×1）；`python3 .local/compare_sources.py` → `取严 8 组`、`手册口径 4 组 = 手册明写 4 组 → True`。
-4. 新失败码见 `contracts/error-codes.yaml` 的 `gate_codes` 组（**25 个**，四个分组：`compound_assembly` / `power_gate` / `redundancy` / `property_checks`；原文误记「28 个」）。每个码必带 `severity ∈ {block, flag}` 与 `blocking: bool` 且二者一致：**block 20 个**（可阻断交付）/ **flag 5 个**（`PSU_MARGIN_THIN` / `SOURCE_CONFLICT` / `RULE_OVERRIDE` / `REDUNDANCY_UNSPECIFIED` / `REDUNDANCY_CLAIM_STUCK`，只标记不阻断）。`enforced_by` 暂为空数组 + `pending_impl: true`，核心实现后填写。
-5. 取代关系机检：`python3 scripts/check_gate_override.py --gate m0` 的 `supersessions` 行须 PASS（10 条登记 / 6 条机检 / 4 条文本登记且已标 `why_unchecked`）；`error_code_semantics` 行须 PASS（25 码分级一致、无 `3W` 残留）。两条任一 FAIL 即视为取代关系或码语义未落档。
+4. 新失败码见 `contracts/error-codes.yaml` 的 `gate_codes` 组（**26 个**，四个分组：`compound_assembly` / `power_gate` / `redundancy` / `property_checks`；原文误记「28 个」，第 7 轮按实数改 25，第 8 轮补 `MISSING_REQUIRED_CHILD` 后为 26）。每个码必带 `severity ∈ {block, flag}` 与 `blocking: bool` 且二者一致：**block 21 个**（可阻断交付）/ **flag 5 个**（`PSU_MARGIN_THIN` / `SOURCE_CONFLICT` / `RULE_OVERRIDE` / `REDUNDANCY_UNSPECIFIED` / `REDUNDANCY_CLAIM_STUCK`，只标记不阻断）。`enforced_by` 暂为空数组 + `pending_impl: true`，核心实现后填写。
+5. 取代关系机检：`python3 scripts/check_gate_override.py --gate m0` 的 `supersessions` 行须 PASS（10 条登记 / 6 条机检 / 4 条文本登记且已标 `why_unchecked`）；`error_code_semantics` 行须 PASS（26 码分级一致、无 `3W` 残留）。两条任一 FAIL 即视为取代关系或码语义未落档。
+6. 组合依赖图机检（第 8 轮新增）：`composition_contract` 行须 PASS——关系 7 类且方向已声明、`MISSING_REQUIRED_CHILD` 为 block/blocking、DDL 的 relation CHECK ⊆ 契约枚举、`scripts/check_consistency.py --self-test` 12/12。任一条 FAIL 即视为组合依赖图不可用。该检查已做过三次破坏性反证（删契约 / 降级错误码 / DDL 加幽灵关系）均正确 FAIL。
 
 ## L.6 未落地项（诚实清单，不得当作已完成）
 
@@ -1816,7 +1817,7 @@ Q14 其余 F 编号（F-01/02/06/08~12/17~24）仍「待裁定」；本轮只处
 | 另六款机箱的第二源 | 按 B 口径**不需要**（官网单源）；若日后转 A 口径须补挖六本手册 |
 | 新 SKU 补抓路径 | **未建**：报价单换版后新增型号如何入队、失败如何退避、`spec_job` 如何续跑，只在 `3.7` 有原则，无脚本。解除判据：`python3 scripts/spec_job.py --plan <新报价单>` 能产出 `spec_job_item` 清单且 `--resume` 可续 |
 | `POWER_UNKNOWN` 覆盖率与缺口队列 | **已定案（2026-12-03 第 7 轮）**：19 个电源 SKU 全部定去向（10 板位适配 / 3 无板位适配 / 4 PoE 注入适配器 / 2 主机不在报价单），`coverage.unresolved_sku = 0`，台账 13 行、`.local/psu-disposition.csv` 19 行，详见 **L.8**。缺口队列本身仍未建（`spec_job` 侧无脚本），但「分母说不清」这个卡点已解除 |
-| **MODEL-0223 两型号的 `requires` 电源边** | **未建（本轮新发现，会出错误单）**：两型号出厂不含电源模块、官方退市公告明写「需另外购买」，但 `composition` 里没有「MODEL-0223 → MODEL-0256 / MODEL-0253」这条边，含 MODEL-0223 的方案会被误判自洽，撞 R-07 / D-022。解除判据：`composition` 存在该两条 `requires` 边，且自洽校验器对「只有 MODEL-0223 无电源」返回 `MISSING_REQUIRED_CHILD`。未落地前含 MODEL-0223 的整网方案不得判自洽（见 **L.8.2**） |
+| **MODEL-0223 两型号的 `requires` 电源边** | **已建（2026-12-03 第 8 轮）**：`.local/composition-edges.csv` 14 条边覆盖 11 台整机，含两条 MODEL-0223→电源边（`required=1`，证据为退市公告原文）；`contracts/composition-graph.yaml` 冻结关系方向与 any-of 组语义；`core/schema/composition.sql` 建 `composition_edge` 表；`scripts/check_consistency.py` 判 `MISSING_REQUIRED_CHILD`（自测 12/12）；错误码已补。实测：只配 MODEL-0223 无电源 → exit 1 拦截；配上电源 → exit 0；只配 Z5100-S 不误拦。解除判据两条均满足（见 **L.9**）。**剩余缺口**：边数据在 `.local/` 未入库，生产实现仍在 `core/consistency`（空占位） |
 | 7003 板位数 = 3 的凭证 | **凭证已存在但未引用页码**：依据是《MODEL-0538 系列硬件安装手册 v2.1》3.2.7 的四种重载组合（3 板）+ 用户 2026-12-03 当场确认「三个业务槽含 1 个主控槽」+ 配置枚举 max 3 板三方一致。解除判据：`chassis_spec` 表 `slot_count` 列附 `evidence_ref`（手册页码 + 用户确认日期） |
 | E1 证据台账字段 | **已建（2026-12-03；第 7 轮扩至 13 行）**：`.local/psu-rating-ledger.csv` 13 行（10 板位 + 3 无板位），字段含 `grade` / `blocking_allowed` / `source_url` / `source_ref`（截图带 sha256）/ `verified` / `verification_rule`；`evidence.jsonl` 的 `MODEL-0569` 行已改 `verified=true` / `grade=E1` / `value=180`。**未入库**（仍是 `.local/`），解除判据：同结构进 `core/db` 的 `evidence` 表并有迁移脚本 |
 | 证据等级的权力差（E1 可拦 / E1-s 只标） | **已写口径、待审（D-229）**：`contracts/power-gate.yaml` 的 `evidence_isolation` 标 `pending_review`。解除判据：T12 出 ALLOW 后 `status: active`，且 `check_gate_override.py` 有断言——E1-s 行不得产生阻断码 |
@@ -1851,7 +1852,7 @@ Q14 其余 F 编号（F-01/02/06/08~12/17~24）仍「待裁定」；本轮只处
 
 | # | 原表述 | 实际 | 性质 |
 |---|---|---|---|
-| 1 | L.5「`gate_codes` 28 个」 | **25 个** | 计数错误 |
+| 1 | L.5「`gate_codes` 28 个」 | **25 个**（第 8 轮补 `MISSING_REQUIRED_CHILD` 后为 **26**） | 计数错误 |
 | 2 | L.3 标题「以下 7 处」 | 表内 **10 行** | 计数错误 |
 | 3 | 009「41/63，电源 2/19」 | 8+33+2=43≠41；电源分母应为 **10** 不是 19 | 两个快照混写 |
 | 4 | 009「其余 8 个电源可反推」 | **9 个**（10 − MODEL-0257 直命中 1） | 差一 |
@@ -1903,3 +1904,62 @@ MODEL-0223 的两个型号**出厂不含电源模块**，官方退市公告原�
 ### L.8.4 一条 `SOURCE_CONFLICT` 实物样本
 
 `MODEL-0291(GE)` 的输出功率，BRAND官方产品页写 `Output Port Power: 30W`，BRAND规格页写 `+50V/25W`。两源都是官方，差 5W。它不进闸门（不是机箱电源），但正好是 `SOURCE_CONFLICT` 这个 flag 码的真实样本——以前这个码只有定义、没有实例，现在有了。
+
+## L.9 组合依赖图落地（2026-12-03 第 8 轮，用户点名「2」）
+
+### L.9.1 本轮补的是什么
+
+L.8.2 查出：MODEL-0223 两型号出厂不含电源模块、官方退市公告明写「需另外购买」，而组合依赖图里没有这条边，含它们的方案会被误判自洽（撞 R-07 / D-022）。本轮把这条边补上，连同**判定能力**一起补——只补数据不补判定，等于数据摆着没人看。
+
+| 交付 | 位置 | 作用 |
+|---|---|---|
+| 契约 | `contracts/composition-graph.yaml` | 冻结关系类型、**方向**、any-of 组语义、判定算法、禁止项 |
+| 表 | `core/schema/composition.sql` | `composition_edge` DDL + `v_required_child_group` 视图 |
+| 断言 | `scripts/check_consistency.py` | 判 `MISSING_REQUIRED_CHILD`，自测 12/12，可独立跑 |
+| 边数据 | `.local/composition-edges.csv` | 14 条边覆盖 11 台整机（**业务数据，不入库**，R-18） |
+| 错误码 | `contracts/error-codes.yaml` | 补 `MISSING_REQUIRED_CHILD`（block），此前无码可判 |
+| 机检 | `check_gate_override.py` 的 `composition_contract` | m0 新行，已过三次破坏性反证 |
+
+### L.9.2 三个此前没想清楚、这次必须定死的口径
+
+**① 关系有方向，混用会建反。** `requires / engine_for / power_for` 是「整机 → 子件」；`fits_chassis / optical_module_for / license_for` 是「子件 → 整机」。契约里用 `direction: parent_is_whole | parent_is_part` 显式标注，DDL 的注释也写死。不标方向，同一张表里两种箭头混存，任何 join 都可能反。
+
+**② `power_for` 不得当必配。** `power_for` 的语义只是「这些电源能装进这台机箱」，不表达「必须装」。若把它当必配，任何「只填机箱、还没选电源」的中间态都会被判错。必配性必须由 `requires` 显式声明——这是两个不同的业务断言，不能合并。
+
+**③ 同一机箱常有两种电源可选，必须建 any-of 组。** 例如某机箱 300W 与 432W 两只都能装、任选其一或其同型冗余。若两条边都标 required，校验器会要求「两只都配」，与厂商实际矛盾。用 `(parent_sku, relation, req_group)` 表达组，组内 `qty` 之和 ≥ 组 `qty_min` 即满足。实测：只配 300W → 通过；两只都配 → 也通过；一只不配 → 拦截。
+
+### L.9.3 一处不能反推的差别：Z5100-S 与 MODEL-0223 相反
+
+同为「有电源模块插槽」的机型，两条边的 `required` 必须不同：
+
+- **MODEL-0223 两型号**：出厂**不含**电源 → `required=1`（漏配即不自洽）
+- **Z5100-S**：彩页写「电源**标配 1 个**，支持扩展双电源」→ `required=0`（缺它不算不自洽，另购只用于 1+1 冗余）
+
+把这两类混成一种，会产生两种错误：把 MODEL-0223 漏配放行，或把 Z5100-S 标配的算成缺件而误拦。实测已验证：只配 Z5100-S 不报错。
+
+### L.9.4 判定已可证伪（实测记录）
+
+```
+只配 MODEL-0225 无电源      → exit 1  MISSING_REQUIRED_CHILD 需 1 实得 0
+配上 MODEL-0256                      → exit 0  无违反
+只配 MODEL-0224 无电源    → exit 1  MISSING_REQUIRED_CHILD
+只配 Z5100-S                         → exit 0  无违反（required=0，不误拦）
+7003 只配 300W                       → exit 0  无违反（any-of 满足）
+7003 一只电源都不配                   → exit 1  MISSING_REQUIRED_CHILD
+7003 两只都配                         → exit 0  无违反
+```
+
+检查本身也做了反证，避免「加了条检查但永远 PASS」：删契约 → FAIL；把 `MISSING_REQUIRED_CHILD` 降级为 flag → FAIL；DDL 里加一个契约没有的关系 → FAIL；复原后 → PASS。
+
+### L.9.5 登记：`engine_for` 不在 3.6.3 的枚举里
+
+`error-codes.yaml` 的 `MISSING_ENGINE` 语义写「由 `composition_edge(relation='engine_for')` 查得」，但 3.6.3 列的关系是 `requires / fits_chassis / optical_module_for / license_for / power_for / optional`——**没有 `engine_for`**。
+
+判定：以 `engine_for` 为准（它被错误码引用，且引擎确实是独立子件类型），3.6.3 的枚举视为**不完整**，此处登记，不回改 3.6.3 原文（1.4：保留演进轨迹）。契约的 `open_items` 已同步记录这条偏差。
+
+### L.9.6 仍未落地（不当作已完成）
+
+- 边数据只在 `.local/`，未进 `core/db`；换报价单后新机型的边谁补、怎么校验，没有流程脚本
+- 生产实现在 `core/consistency`，仍是空占位；`check_consistency.py` 是契约断言，不是生产实现（D-101）
+- **孤儿子件**（只有光模块、没有交换机）不判，需新增 `ORPHAN_COMPONENT` 码
+- `EMPTY_CHASSIS` / `SLOT1_EMPTY` / `SLOT_OVERFLOW` 三个组合码仍无断言，只在本轮这张表里有了 `MISSING_REQUIRED_CHILD` 一个
