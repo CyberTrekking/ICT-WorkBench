@@ -458,7 +458,7 @@ WorkBench/
 | D-030 | **第三方第一性原理对抗审查 = 全局硬性规定**：后续任何推理 / 方案 / 方向性 / 问题处理 / 归因 / 卡点结论，在输出、落档、放行前须经独立第三方以**证伪**为目标、从**第一性原理**出发审查并留痕；**无记录即无效**。规则四件套 = 触发面 + 独立主体 + 可机检留痕 + 违反后果，缺一即退化为口号 | 用户 ③ | 现行 |
 | D-211 | 2026-12-03 | 软件名 **ICT WorkBench** 由用户当场确认沿用（原型标题）；用户另要求「git项目绑定的仓库用软件命名」，已创建并绑定 `CyberTrekking/ICT-WorkBench`（PUBLIC / main / 根提交 `8a662aa`）；D-211 状态由「待确认」转「现行」 | 用户第 5 轮当场确认（原话「要」+「git项目绑定的仓库用软件命名」） | 用户直接确认（事实层）；T6 独立第三方快审（见附录 C 续节 C-T6）；1.8 `L72` 事实层不推翻 | 已落档：L5 / L508 / L787 / L9 同步；L11 git 状态事实层勘误；1.4 演进轨迹以本行保留（旧状态不删除）；未改 `prototype/index.html`（R-19） |
 | D-234 | **设备场景准入 = 第四类约束**：`finished` 只是「能单独报」，不等于「到处能用」。少数整机的上联或下联能力固定（上联仅一只内置单模光口 / 下联仅百兆口 / 自身靠 PoE 受电），装到不对应的现场就接不起来或带不动。此类机型**不进常规候选池**，只在需求声明对应条件（`load_type` / `uplink_media` / 电口数上限）时按名进入；准入不满足即不进候选，不得以「已注明偏离」代替（D-019 的偏离只管参数差，不管拓扑上接不起来）。落盘 `contracts/device-admission.yaml` + 四码（`LOAD_TYPE_UNSUPPORTED` / `UPLINK_SCENARIO_UNMET` / `OPTICAL_PEER_DIRECTION_MISMATCH` / `OPTICAL_PEER_UNVERIFIED`）。首批三台由用户 2026-12-03 当场点名（百兆 PoE 机只带摄像头不带 AP；固定 SC 单模上联机只在光纤上行且 ≤4/≤8 电口场景用） | 用户 ④（事实层）+ 审查后推论（准入机制与实现方式） | **`pending_recheck`（待复核）**：事实层已核（官方彩页坐实「内置光模块」，见 L.31.4.1）、实现已过自测 37/37，但**未过第三方复核**；**approved ≠ closed**，**可作进度依据、不可作放行依据**（不参与任何里程碑放行判据） | 附录 L.31.4 / L.31.4.1 / L.31.4.2（特征签名预留，8 项中 6 项可自动、2 项须人工） |
-| D-235 | **设备能力层 = 第五类契约**：角色回答「能不能单独卖」，准入回答「什么场景不能进」，能力回答「这台机器本身能干什么」。落盘 `contracts/sku-capability.yaml`（**v2 / 25 键 / 六组**：`radio` / `ac` / `ap_group` / `poe_out` / `poe_in` / `sdwan`）+ `scripts/gen_capability.py` + `.local/sku-capability-rows.yaml`（**583 行 = 317 dumped + 266 not_dumped**）。三条硬规矩：① **状态分两层不可压缩**（`presence ∈ {dumped, not_dumped}` × `state ∈ {present, confirmed_absent, unknown, not_applicable}`，禁止用 0 或空串冒充 false——`false` 是官网说没有，`null` 是我们没看到，配单含义相反；v1 的「五态含整行不写」已被 v2 取代，因行缺席与全 null 不可区分）；② **多口径不取极值**（同一台设备路由模式与 AC 模式上限可差近十倍，取 max 系统性高估、取 min 系统性低估）；③ **性能与容量不互为推导**（同为 750Mbps 的两台，隧道数 96 vs 384 差 4 倍）。**v2 增两条边界**：`ap_group`（`最大支持的AP数量` 90 台，值 2/4/8/16/64，与 AC 字段零重叠）**不是 AC 能力**，不得计入 `capable`；`poe_out` 与 `poe_in` **方向相反**，AP 的 `PoE供电标准` 是受电不是供电。全库实测：自带无线 49 / 集成 AC 36 / AP 组容量 90 / PoE 输出 72 / PoE 受电 37 / SD-WAN 13。自测 `--self-test` **32/32**，已接 `check_gate_override` 的 m0 门禁 | 用户 ⑤（事实层：三问指出无线、AC、PoE 均未登记）+ 审查后推论（能力层设计与三条硬规矩）+ T12 第 25 轮 V15-1~V15-7 复核后修订（状态模型、方向、AP 组归因） | **`pending`**：事实层已核（官网 dump 字段齐全、六组能力逐台抽取）、自测 32/32、V15-1（P1）解除判据全部满足，但**未过 1.8 第三方复核**；不作放行依据 | 附录 L.31.4.12 / L.31.4.13 / `contracts/sku-capability.yaml` / `scripts/gen_capability.py` |
+| D-235 | **设备能力层 = 第五类契约**：角色回答「能不能单独卖」，准入回答「什么场景不能进」，能力回答「这台机器本身能干什么」。落盘 `contracts/sku-capability.yaml`（**v2 / 25 键 / 六组**：`radio` / `ac` / `ap_group` / `poe_out` / `poe_in` / `sdwan`）+ `scripts/gen_capability.py` + `.local/sku-capability-rows.yaml`（**583 行 = 317 dumped + 266 not_dumped**）。三条硬规矩：① **状态分两层不可压缩**（`presence ∈ {dumped, not_dumped}` × `state ∈ {present, confirmed_absent, unknown, not_applicable}`，禁止用 0 或空串冒充 false——`false` 是官网说没有，`null` 是我们没看到，配单含义相反；v1 的「五态含整行不写」已被 v2 取代，因行缺席与全 null 不可区分）；② **多口径不取极值**（同一台设备路由模式与 AC 模式上限可差近十倍，取 max 系统性高估、取 min 系统性低估）；③ **性能与容量不互为推导**（同为 750Mbps 的两台，隧道数 96 vs 384 差 4 倍）。**v2 增两条边界**：`ap_group`（`最大支持的AP数量` 90 台，值 2/4/8/16/64/128，与 AC 字段零重叠）**不是 AC 能力**，不得计入 `capable`；`poe_out` 与 `poe_in` **方向相反**，AP 的 `PoE供电标准` 是受电不是供电。全库实测：自带无线 49 / 集成 AC 36 / AP 组容量 90 / PoE 输出 72 / PoE 受电 37 / SD-WAN 13。自测 `--self-test` **35/35**，已接 `check_gate_override` 的 m0 门禁 | 用户 ⑤（事实层：三问指出无线、AC、PoE 均未登记）+ 审查后推论（能力层设计与三条硬规矩）+ T12 第 25 轮 V15-1~V15-7 复核后修订（状态模型、方向、AP 组归因） | **`pending`**：事实层已核（官网 dump 字段齐全、六组能力逐台抽取）、自测 35/35、V15-1/V15-7 已由 T12 第 26 轮实测关闭，但该轮判 ESCALATE（V16-1/V16-2 P1 已于本轮闭合，待下一轮复核）；不作放行依据 | 附录 L.31.4.12 / L.31.4.13 / `contracts/sku-capability.yaml` / `scripts/gen_capability.py` |
 
 > 「用户 ②」= 2026-12-02 第 2 轮用户确认（推理方向反转 + 项目重启原因）。
 > 「用户 ③」= 2026-12-02 第 3 轮用户确认（引入第三方对抗审查并升格为全局硬性规定）；「审查后推论」= 由事实推导出、已过 1.8 审查的结论。
@@ -4056,7 +4056,7 @@ P38 第一版直接 FAIL。原因：`self_test` 里的 `ADM` 是**手搓内联�
 
 ### L.31.4.13 能力层 v2：V15-1~V15-7 收口（T12 第 25 轮，用户点名 `4-1-2-3`）
 
-T12 第 25 轮判 **ESCALATE**，V15-1（P1）五态坍缩。收口按 1→2→3→4 顺序执行，`sku-capability.yaml` 升 v2（25 键）、`gen_capability.py` 自测 **17→32 条**。
+T12 第 25 轮判 **ESCALATE**，V15-1（P1）五态坍缩。收口按 1→2→3→4 顺序执行，`sku-capability.yaml` 升 v2（25 键）、`gen_capability.py` 自测 **17→35 条**。
 
 **一、V15-1（P1）状态模型重写——从「五态」改为「presence + 四分类」**
 
@@ -4067,7 +4067,7 @@ T12 第 25 轮判 **ESCALATE**，V15-1（P1）五态坍缩。收口按 1→2→3
 | `presence` | `dumped` / `not_dumped` | 这台机器抓到没有 |
 | `state` | `present` / `confirmed_absent` / `unknown` / `not_applicable` | 这个能力在它身上是什么 |
 
-凡 roles 表出现的型号必有一行，未抓到写 `presence=not_dumped`。实测产物 **583 行 = 317 dumped + 266 not_dumped**，四分类分别出现 present 207 / confirmed_absent 110 / unknown 1959 / not_applicable 639。
+凡 roles 表出现的型号必有一行，未抓到写 `presence=not_dumped`。实测产物 **583 行 = 317 dumped + 266 not_dumped**；六组能力合计四分类 present **297** / confirmed_absent **110** / unknown **856** / not_applicable **2235**（总 3498 = 583 行 × 6 组）。
 
 **二、PoE 方向掰正（V15-1 第二项）**
 
@@ -4103,7 +4103,7 @@ T12 第 25 轮与我自己的 V15-2 都把 12 份 dump 记为「解析失败、�
 
 **七、反向用例基线（V15-4）**
 
-自测从 17 条扩到 **32 条**，新增负例家族断言：无线 false 恰为 NBC 2 台、AC false 全为防火墙 10 台、PoE 有数据即非 unknown、AP 的 `poe_out` 全为 not_applicable、AP 受电全进 `poe_in`、交换机 `radio` 不落 unknown、AP 组不抬高 AC。另保留「改坏即红」：删掉 `PoE供电管理` 后 `MODEL-0312` 必须从 `confirmed_absent` 转 `unknown`。
+自测从 17 条扩到 **35 条**，新增负例家族断言：无线 false 恰为 NBC 2 台、AC false 全为防火墙 10 台、PoE 有数据即非 unknown、AP 的 `poe_out` 全为 not_applicable、AP 受电全进 `poe_in`、交换机 `radio` 不落 unknown、AP 组不抬高 AC。另保留「改坏即红」：删掉 `PoE供电管理` 后 `MODEL-0312` 必须从 `confirmed_absent` 转 `unknown`。
 
 **八、接 CI 与 demand（V15-7）**
 
@@ -4117,7 +4117,7 @@ T12 第 25 轮与我自己的 V15-2 都把 12 份 dump 记为「解析失败、�
 
 **未做**：`poe_out.standard` 仍是未归一化原始字符串（≥7 种写法），属 V15-6 剩余项；`pending` 状态词未进门禁词表（V15-8）；`radio.mesh` 仍只有布尔，未展开拓扑。
 
-**自测**：`gen_capability` **32/32**；`check_consistency` 74/74、`check_property` 47/47、`check_gate_override` 27/27 未受影响。`m0_gate` **PASS=10 FAIL=1 SKIP=0 REFERENCE=2，BLOCKED**（唯一 FAIL 仍为 `release_trace`：记录已到第 25 轮，`REQUIRED_REVIEW_ROUND` 仍 11）。
+**自测**：`gen_capability` **35/35**；`check_consistency` 74/74、`check_property` 47/47、`check_gate_override` 27/27 未受影响。`m0_gate` **PASS=10 FAIL=1 SKIP=0 REFERENCE=2，BLOCKED**（唯一 FAIL 仍为 `release_trace`：记录已到第 25 轮，`REQUIRED_REVIEW_ROUND` 仍 11）。
 
 ### L.31.5 动作 4（V11-3 收尾）
 
@@ -4126,7 +4126,7 @@ T12 第 25 轮与我自己的 V15-2 都把 12 份 dump 记为「解析失败、�
 
 ### L.31.6 本轮实测
 
-> **本节为第 20 轮快照，数字按 1.4 原样保留**（37/37、45 码、17 份契约）。现行值为 `check_property` 47/47、错误码 46、契约 18 份、`gen_capability` 32/32、m0 PASS=10；以各脚本运行输出为准，不以本节为准。
+> **本节为第 20 轮快照，数字按 1.4 原样保留**（37/37、45 码、17 份契约）。现行值为 `check_property` 47/47、错误码 46、契约 18 份、`gen_capability` 35/35、m0 PASS=10；以各脚本运行输出为准，不以本节为准。
 
 ```
 check_consistency   --self-test      74/74
