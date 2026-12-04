@@ -958,6 +958,77 @@ def _check_golden_adjudication(root: Path) -> Dict[str, str]:
         f"D-222 漂移诊断：verdict=BLOCKED；失败码: {codes or '未解析'}（不参与放行）",
     )
 
+CONTRACT_STATUS = {"active", "pending", "pending_recheck", "superseded",
+                   "suspended", "locked"}
+# 允许直接打开能力层产物的脚本。其余脚本必须走 capability_query，否则 usage_blocked 形同虚设。
+# check_gate_override.py 也在此列：它只在 FAIL 文案里提到该文件名，不读数据。
+CAPABILITY_DIRECT_READERS = {"gen_capability.py", "capability_query.py",
+                             "check_gate_override.py"}
+
+
+def _check_capability_gate(root: Path) -> Dict[str, str]:
+    """V16-1 enforcement：usage_blocked 必须有消费方，不只是标记。
+
+    两件事可机检：
+      ① 读取入口自测全绿（拦截通道真的会抛，不是空转）；
+      ② 除生成器与本入口外，没有脚本直接打开 rows 文件绕过拦截。
+    """
+    entry = root / "scripts" / "capability_query.py"
+    if not entry.is_file():
+        return _check("capability_gate", FAIL,
+                      "scripts/capability_query.py 缺失：usage_blocked 无消费方（V16-1）")
+    proc = subprocess.run([sys.executable, str(entry), "--self-test"],
+                          cwd=str(root), capture_output=True, text=True)
+    out = proc.stdout or ""
+    hits = re.findall(r"(\d+)/(\d+)", out)
+    m = hits[-1] if hits else None
+    if not (proc.returncode == 0 and m and m[0] == m[1]):
+        return _check("capability_gate", FAIL,
+                      f"读取入口自测失败 rc={proc.returncode} {(proc.stderr or '').strip()[:80]}")
+
+    # ② 绕过检查：谁在 scripts/ 里直接读产物
+    offenders = []
+    for py in (root / "scripts").glob("*.py"):
+        if py.name in CAPABILITY_DIRECT_READERS:
+            continue
+        try:
+            text = py.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "sku-capability-rows" in text:
+            offenders.append(py.name)
+    if offenders:
+        return _check("capability_gate", FAIL,
+                      f"绕过读取入口直接读能力层产物：{offenders}（V16-1：必须走 capability_query）")
+    return _check("capability_gate", PASS,
+                  f"读取入口 {m[0]}/{m[1]}；无绕过（{len(CAPABILITY_DIRECT_READERS)} 个白名单脚本）")
+
+
+def _check_contract_status(root: Path) -> Dict[str, str]:
+    """契约 status 词表校验（V16-6）：词不在枚举内即 FAIL。
+
+    历史遗留：golden-baseline / golden-parity / r-gate 用的是大写 SUSPENDED，
+    按小写归一后比对，不强行改这三份文件（改大小写属无关变更）。
+    """
+    bad, seen = [], []
+    for f in sorted((root / "contracts").glob("*.yaml")):
+        try:
+            text = f.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        m = re.search(r"^status:\s*(\S+)", text, re.M)
+        if not m:
+            continue
+        raw = m.group(1).strip().strip('"').strip("'")
+        seen.append(f"{f.name}={raw}")
+        if raw.lower() not in CONTRACT_STATUS:
+            bad.append(f"{f.name}={raw}")
+    if bad:
+        return _check("contract_status", FAIL,
+                      f"status 不在词表 {sorted(CONTRACT_STATUS)}：{bad}")
+    return _check("contract_status", PASS, f"{len(seen)} 份契约 status 均合法")
+
+
 def _check_capability(root: Path) -> Dict[str, str]:
     """D-235 能力层：生成器自测必须全绿，否则产物不可信（V15-7 接入 CI）。"""
     script = root / "scripts" / "gen_capability.py"
@@ -981,6 +1052,8 @@ def _check_capability(root: Path) -> Dict[str, str]:
 def evaluate_m0(root: Path) -> Dict[str, Any]:
     checks = [
         _check_r(root),
+        _check_capability_gate(root),
+        _check_contract_status(root),
         _check_roles(root),
         _check_ui_freeze(root),
         _check_tech(root),

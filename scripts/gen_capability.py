@@ -127,23 +127,28 @@ def parse_dump(path: str):
     try:
         data = json.load(open(path, encoding="utf-8"))
     except Exception:
-        return None, None
+        return None, None, None
     items = (data.get("data") or {}).get("specItems") or []
     if not items:
-        return None, None
+        return None, None, None
     model = (items[0].get("productModel") or "").strip()
+    source = None
     if not model:
         stem = os.path.basename(path)[:-5] if path.endswith(".json") else os.path.basename(path)
         model = stem if stem.upper().startswith("MODEL-") else f"MODEL-{stem}"
+        # V17-4：型号取自文件名，而不是 dump 自报的 productModel。
+        # 这类文件可能是主文件的部分副本（实测副本 specItems 比主文件少），
+        # 必须让来源在产物里可见，否则「静默用了部分数据」查不出来。
+        source = "model_from_filename"
     if not model:
-        return None, None
+        return None, None, None
     kv = {}
     for x in items:
         t = (x.get("title") or "").strip()
         v = (x.get("val") or "").strip()
         if t and t not in kv:
             kv[t] = v
-    return model, kv
+    return model, kv, source
 
 
 def parse_ap_count_alt(s: str):
@@ -480,35 +485,44 @@ def build(model: str, kv: dict, form: str = FORM_OTHER) -> dict:
     # AP 的 'PoE供电标准' 实为受电标准（模板把两者填进同一字段），不进 out。
     is_powered_side = is_poe_powered(kv)
     poe_state = poe_out_state(kv, form)
-    std_raw_out = None if is_powered_side else (first_line(kv.get(F_POE_STD)) or None)
+    std_full_out = None if is_powered_side else (kv.get(F_POE_STD) or None)
+    std_set_out = None if is_powered_side else split_std_list(std_full_out)
     # V17-2 裁定：confirmed_absent 是「没有」，值字段必须是 null；
     # 官网否定原话（如「不支持」）另存 raw_negative 留证，不塞进 standard。
     if poe_state == ST_CONFIRMED_ABSENT:
-        raw_neg_out, std_out = std_raw_out, None
+        raw_neg_out, std_out, std_raw_out = std_full_out, None, None
     else:
-        raw_neg_out, std_out = None, std_raw_out
+        raw_neg_out, std_out, std_raw_out = None, (std_set_out or None), std_full_out
     poe = {
         "state": poe_state,
         "ports": num(kv.get(F_POE_PORTS)),
         "budget_w": num(kv.get(F_POE_BUDGET)),
         "per_port_w": num(kv.get(F_POE_PER)),
+        # V17-5：standard 只放归一化集合 {802.3af,802.3at,802.3bt}，
+        # 原文整串（如 'PoE/PoE+/PoE++（IEEE802.3af/at/bt）供电'）进 standard_raw，
+        # 否则消费方会拿整串去做集合比对，必然比不中。
         "standard": std_out,
+        "standard_raw": std_raw_out,
         "raw_negative": raw_neg_out,
     }
 
     # ---- poe_in（自身受电）----
     std_raw = kv.get(F_POEIN_STD) or (kv.get(F_POE_STD) if is_powered_side else None)
     std_list = split_std_list(std_raw)
+    # V17-5：自由文本（'PoE/PoE+以太网供电'、'非标准PoE供电' 等）不得混进
+    # af/at/bt 集合，否则集合比对会被伪元素污染。原话单独留 standard_raw。
+    std_raw_fallback = None
     if not std_list and is_powered_side:
-        # 非标 PoE（如 24V Passive）只写在「受电类型」里，逐行取含 PoE 的描述
         t = kv.get(F_POEIN_TYPE) or ""
-        std_list = [ln.strip().lstrip("●").strip() for ln in t.splitlines() if "PoE" in ln] or None
+        lines = [ln.strip().lstrip("●").strip() for ln in t.splitlines() if "PoE" in ln]
+        std_raw_fallback = " / ".join(lines) if lines else None
     poein = {
         "state": ST_PRESENT if is_powered_side else
                  (ST_NOT_APPLICABLE if form in (FORM_OPTICAL, FORM_ACCESSORY, FORM_LICENSE)
                   else ST_UNKNOWN),
         "powered_by_poe": True if is_powered_side else None,
         "standards": std_list,
+        "standard_raw": std_raw_fallback or (std_raw or None),
         "ports": num(kv.get(F_POEIN_PORTS)),
         "type": (first_line(kv.get(F_POEIN_TYPE)) or None),
     }
@@ -567,15 +581,26 @@ def scan() -> list[dict]:
     rows, seen = [], set()
     failed = FAILED_DUMPS
     failed.clear()
+    # V17-4：先解析、再排序，主文件优先于文件名回退的副本。
+    # 原因：'MODEL-0232.json' 字典序在 'MODEL-0542.json' 之前，若按 sorted 直接取首个，
+    # 同型号会用到副本而非主文件。当前 12 对内容一致（686=686），
+    # 但一旦哪天副本是部分抓取，就会静默用残缺数据。
+    parsed = []
     for path in sorted(glob.glob(DUMP_GLOB)):
-        model, kv = parse_dump(path)
+        model, kv, src = parse_dump(path)
         if model is None:
             failed.append(path)
             continue
+        parsed.append((0 if src is None else 1, path, model, kv, src))
+    parsed.sort(key=lambda x: (x[0], x[1]))
+    for _pri, _path, model, kv, src in parsed:
         if model in seen:
             continue
         seen.add(model)
-        rows.append(build(model, kv, infer_form(model, forms.get(model, FORM_OTHER))))
+        row = build(model, kv, infer_form(model, forms.get(model, FORM_OTHER)))
+        # 来源可见：型号不是 dump 自报而是从文件名得到的，产物里必须留痕
+        row["source"] = src or "product_model"
+        rows.append(row)
     # 缺席行：roles 表里有、但没有任何可用 dump。显式写出，不留静默黑洞。
     # state 不得一律 unknown：License / 配件 / 套包 / 板卡 形态上就没有这些能力，
     # 记 unknown 会把「本来就不适用」混进「待补」，与 V15-1 同一形状的错误。
@@ -627,6 +652,9 @@ def dump_yaml(rows: list[dict], out: str):
         lines.append(f"  - model: {json.dumps(r['model'], ensure_ascii=False)}")
         lines.append(f"    form: {json.dumps(r['form'], ensure_ascii=False)}")
         lines.append(f"    presence: {json.dumps(r['presence'], ensure_ascii=False)}")
+        # V17-4：来源必须入产物。model_from_filename = 型号取自文件名而非 dump 自报，
+        # 该文件可能是主文件的部分副本，消费方需据此判可信度。
+        lines.append(f"    source: {json.dumps(r.get('source', 'product_model'), ensure_ascii=False)}")
         for grp in ("radio", "ac", "ap_group", "poe_out", "poe_in", "sdwan", "mesh",
                                            "host_capacity"):
             lines.append(f"    {grp}: {json.dumps(r[grp], ensure_ascii=False)}")
@@ -647,6 +675,7 @@ FIELD_PROBE = [
                "SD-WAN最大摄像头带机数"]),
     # V16-7：Mesh 字段此前完全未登记。本轮只登记（防再出现暗键），
     # 容量/跳数尚未进产物（留 M1 展开，见契约 not_in_scope）。
+    ("host_capacity", ["推荐整机带终端数", "最大终端数量"]),
     ("mesh", ["AP Mesh", "Mesh管理", "AP Mesh管理", "AP Mesh易联", "无线MESH功能",
               "Mesh组网（对等组网）", "Mesh组网(对等组网)",
               "最大AP Mesh组网容量", "推荐AP Mesh组网容量", "最大AP Mesh跳数",
@@ -660,7 +689,7 @@ def scan_fields():
     hit = {f: 0 for f in known}
     titles = {}
     for path in glob.glob(DUMP_GLOB):
-        m, kv = parse_dump(path)
+        m, kv, _ = parse_dump(path)
         if not m:
             continue
         for k in kv:
@@ -811,7 +840,7 @@ def self_test() -> int:
     rows = {r["model"]: r for r in all_rows}
     kv_all = {}
     for _f in glob.glob(DUMP_GLOB):
-        _m, _kv = parse_dump(_f)
+        _m, _kv, _ = parse_dump(_f)
         if _m:
             kv_all[_m] = _kv
     checks = []
@@ -909,7 +938,7 @@ def self_test() -> int:
     # ⑤ 改坏即红：把 PoE供电管理 去掉后，EG105GW-E 必须从 confirmed_absent 转 unknown
     import copy as _copy
     for f in glob.glob(DUMP_GLOB):
-        mm, kv2 = parse_dump(f)
+        mm, kv2, _ = parse_dump(f)
         if mm != "MODEL-0312":
             continue
         sd = _copy.deepcopy(kv2)
@@ -922,7 +951,7 @@ def self_test() -> int:
     # ⑥ PoE 预算与接口数同现（反向验证保留）
     bad = []
     for f in glob.glob(DUMP_GLOB):
-        mm, kv2 = parse_dump(f)
+        mm, kv2, _ = parse_dump(f)
         if not mm:
             continue
         if (num(kv2.get(F_POE_PORTS)) is not None) != (num(kv2.get(F_POE_BUDGET)) is not None):
@@ -1083,6 +1112,27 @@ def self_test() -> int:
 
     for name, cond, _ in checks:
         print(f"  {'PASS' if cond else 'FAIL'}  {name}")
+    # 变异F（V17-4）：无 productModel 的 dump 必须被标成 model_from_filename，
+    # 否则「用了部分副本」在产物上完全看不出来。
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as tf:
+        json.dump({"data": {"specItems": [{"title": "整机最大无线速率",
+                                           "val": "3000Mbps"}]}}, tf)
+        probe = tf.name
+    try:
+        pm, pkv, psrc = parse_dump(probe)
+        chk("变异F：文件名回退必须标 source",
+            psrc == "model_from_filename" and pm and pkv.get("整机最大无线速率"),
+            f"{pm}/{psrc}")
+    finally:
+        os.unlink(probe)
+
+    # 变异G（V17-5）：整串写法必须归一化成集合，不得把原文当集合元素
+    ss = split_std_list("PoE/PoE+/PoE++（IEEE802.3af/at/bt）供电")
+    chk("变异G：整串归一化为 af/at/bt 集合",
+        ss == ["802.3af", "802.3at", "802.3bt"], str(ss))
+
     ok = sum(1 for _, c, _ in checks if c)
     print(f"\n{ok}/{len(checks)}")
     return 0 if ok == len(checks) else 1

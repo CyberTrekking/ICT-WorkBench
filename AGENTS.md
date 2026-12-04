@@ -458,7 +458,7 @@ WorkBench/
 | D-030 | **第三方第一性原理对抗审查 = 全局硬性规定**：后续任何推理 / 方案 / 方向性 / 问题处理 / 归因 / 卡点结论，在输出、落档、放行前须经独立第三方以**证伪**为目标、从**第一性原理**出发审查并留痕；**无记录即无效**。规则四件套 = 触发面 + 独立主体 + 可机检留痕 + 违反后果，缺一即退化为口号 | 用户 ③ | 现行 |
 | D-211 | 2026-12-03 | 软件名 **ICT WorkBench** 由用户当场确认沿用（原型标题）；用户另要求「git项目绑定的仓库用软件命名」，已创建并绑定 `CyberTrekking/ICT-WorkBench`（PUBLIC / main / 根提交 `8a662aa`）；D-211 状态由「待确认」转「现行」 | 用户第 5 轮当场确认（原话「要」+「git项目绑定的仓库用软件命名」） | 用户直接确认（事实层）；T6 独立第三方快审（见附录 C 续节 C-T6）；1.8 `L72` 事实层不推翻 | 已落档：L5 / L508 / L787 / L9 同步；L11 git 状态事实层勘误；1.4 演进轨迹以本行保留（旧状态不删除）；未改 `prototype/index.html`（R-19） |
 | D-234 | **设备场景准入 = 第四类约束**：`finished` 只是「能单独报」，不等于「到处能用」。少数整机的上联或下联能力固定（上联仅一只内置单模光口 / 下联仅百兆口 / 自身靠 PoE 受电），装到不对应的现场就接不起来或带不动。此类机型**不进常规候选池**，只在需求声明对应条件（`load_type` / `uplink_media` / 电口数上限）时按名进入；准入不满足即不进候选，不得以「已注明偏离」代替（D-019 的偏离只管参数差，不管拓扑上接不起来）。落盘 `contracts/device-admission.yaml` + 四码（`LOAD_TYPE_UNSUPPORTED` / `UPLINK_SCENARIO_UNMET` / `OPTICAL_PEER_DIRECTION_MISMATCH` / `OPTICAL_PEER_UNVERIFIED`）。首批三台由用户 2026-12-03 当场点名（百兆 PoE 机只带摄像头不带 AP；固定 SC 单模上联机只在光纤上行且 ≤4/≤8 电口场景用） | 用户 ④（事实层）+ 审查后推论（准入机制与实现方式） | **`pending_recheck`（待复核）**：事实层已核（官方彩页坐实「内置光模块」，见 L.31.4.1）、实现已过自测 37/37，但**未过第三方复核**；**approved ≠ closed**，**可作进度依据、不可作放行依据**（不参与任何里程碑放行判据） | 附录 L.31.4 / L.31.4.1 / L.31.4.2（特征签名预留，8 项中 6 项可自动、2 项须人工） |
-| D-235 | **设备能力层 = 第五类契约**：角色回答「能不能单独卖」，准入回答「什么场景不能进」，能力回答「这台机器本身能干什么」。落盘 `contracts/sku-capability.yaml`（**v4 / 28 键 / 八组**：`radio` / `ac` / `ap_group` / `poe_out` / `poe_in` / `sdwan` / `mesh` / `host_capacity`）+ `scripts/gen_capability.py` + `.local/sku-capability-rows.yaml`（**583 行 = 317 dumped + 266 not_dumped**）。三条硬规矩：① **状态分两层不可压缩**（`presence ∈ {dumped, not_dumped}` × `state ∈ {present, confirmed_absent, unknown, not_applicable}`，禁止用 0 或空串冒充 false——`false` 是官网说没有，`null` 是我们没看到，配单含义相反；v1 的「五态含整行不写」已被 v2 取代，因行缺席与全 null 不可区分）；② **多口径不取极值**（同一台设备路由模式与 AC 模式上限可差近十倍，取 max 系统性高估、取 min 系统性低估）；③ **性能与容量不互为推导**（同为 750Mbps 的两台，隧道数 96 vs 384 差 4 倍）。**v2 增两条边界**：`ap_group`（`最大支持的AP数量` 90 台，值 2/4/8/16/64/128，与 AC 字段零重叠）**不是 AC 能力**，不得计入 `capable`；`poe_out` 与 `poe_in` **方向相反**，AP 的 `PoE供电标准` 是受电不是供电。全库实测：自带无线 49 / 集成 AC 36 / AP 组容量 90 / PoE 输出 72 / PoE 受电 37 / SD-WAN 13 / Mesh 组网 37 / 整机带机量 118。自测 `--self-test` **45/45**，已接 `check_gate_override` 的 m0 门禁 | 用户 ⑤（事实层：三问指出无线、AC、PoE 均未登记）+ 审查后推论（能力层设计与三条硬规矩）+ T12 第 25 轮 V15-1~V15-7 复核后修订（状态模型、方向、AP 组归因） | **`pending_recheck`**：事实层已核（官网 dump 字段齐全、六组能力逐台抽取）、自测 45/45、V15-1/V15-7 已由 T12 第 26 轮实测关闭，但该轮判 ESCALATE（V16-1/V16-2 P1 已于本轮闭合，待下一轮复核）；不作放行依据 | 附录 L.31.4.12 / L.31.4.13 / `contracts/sku-capability.yaml` / `scripts/gen_capability.py` |
+| D-235 | **设备能力层 = 第五类契约**：角色回答「能不能单独卖」，准入回答「什么场景不能进」，能力回答「这台机器本身能干什么」。落盘 `contracts/sku-capability.yaml`（**v4 / 28 键 / 八组**：`radio` / `ac` / `ap_group` / `poe_out` / `poe_in` / `sdwan` / `mesh` / `host_capacity`）+ `scripts/gen_capability.py` + `.local/sku-capability-rows.yaml`（**583 行 = 317 dumped + 266 not_dumped**）。三条硬规矩：① **状态分两层不可压缩**（`presence ∈ {dumped, not_dumped}` × `state ∈ {present, confirmed_absent, unknown, not_applicable}`，禁止用 0 或空串冒充 false——`false` 是官网说没有，`null` 是我们没看到，配单含义相反；v1 的「五态含整行不写」已被 v2 取代，因行缺席与全 null 不可区分）；② **多口径不取极值**（同一台设备路由模式与 AC 模式上限可差近十倍，取 max 系统性高估、取 min 系统性低估）；③ **性能与容量不互为推导**（同为 750Mbps 的两台，隧道数 96 vs 384 差 4 倍）。**v2 增两条边界**：`ap_group`（`最大支持的AP数量` 90 台，值 2/4/8/16/64/128，与 AC 字段零重叠）**不是 AC 能力**，不得计入 `capable`；`poe_out` 与 `poe_in` **方向相反**，AP 的 `PoE供电标准` 是受电不是供电。全库实测：自带无线 49 / 集成 AC 36 / AP 组容量 90 / PoE 输出 72 / PoE 受电 37 / SD-WAN 13 / Mesh 组网 37 / 整机带机量 118。自测 `--self-test` **45/45**，已接 `check_gate_override` 的 m0 门禁 | 用户 ⑤（事实层：三问指出无线、AC、PoE 均未登记）+ 审查后推论（能力层设计与三条硬规矩）+ T12 第 25 轮 V15-1~V15-7 复核后修订（状态模型、方向、AP 组归因） | **`pending_recheck`**：事实层已核（官网 dump 字段齐全、八组能力逐台抽取）、自测 45/45；V15-1/V15-7 已由 T12 第 26 轮实测关闭，V17-1~V17-6 已于 2026-12-04 逐条修复（`host_capacity` 独立成组、`absent` 值字段归 null、`poe` 标准集合与原文分离、回退来源入产物 `source` 字段、契约 status 词表进门禁、`usage_blocked` 有消费方 `scripts/capability_query.py`）；待 T12 第 28 轮复核；不作放行依据 | 附录 L.31.4.12 / L.31.4.13 / `contracts/sku-capability.yaml` / `scripts/gen_capability.py` |
 
 > 「用户 ②」= 2026-12-02 第 2 轮用户确认（推理方向反转 + 项目重启原因）。
 > 「用户 ③」= 2026-12-02 第 3 轮用户确认（引入第三方对抗审查并升格为全局硬性规定）；「审查后推论」= 由事实推导出、已过 1.8 审查的结论。
@@ -4115,7 +4115,12 @@ T12 第 25 轮与我自己的 V15-2 都把 12 份 dump 记为「解析失败、�
 - `ac.ap_mode` 标死键并停止读取（V15-6 的死键项）。
 - `poe_in.standards` 多行 ● 列表逐行保留（原只取首行，丢 `802.3at`）。
 
-**未做**：`poe_out.standard` 仍是未归一化原始字符串（≥7 种写法），属 V15-6 剩余项；`pending` 状态词未进门禁词表（V15-8）；`radio.mesh` 仍只有布尔，未展开拓扑。
+> **本段为 L.31.8 当时快照，其中三条「未做」已于 2026-12-04 全部关闭（保留原文作演进轨迹）**：
+> - `poe_out.standard` 未归一化 → 已改为 `standard`（仅 af/at/bt 集合）+ `standard_raw`（原文整串），实测集合非空 100 行 0 伪元素；
+> - `pending` 状态词未进门禁词表 → `check_gate_override._check_contract_status()` 已校验 15 份契约，词表含 pending/pending_recheck/SUSPENDED/locked；
+> - `radio.mesh` 只布尔 → v3 已独立为 `mesh` 组（37 present / 6 confirmed_absent / 181 unknown），v4 另加 `host_capacity`。
+
+原文：`poe_out.standard` 仍是未归一化原始字符串（≥7 种写法），属 V15-6 剩余项；`pending` 状态词未进门禁词表（V15-8）；`radio.mesh` 仍只有布尔，未展开拓扑。
 
 **自测**：`gen_capability` **45/45**；`check_consistency` 74/74、`check_property` 47/47、`check_gate_override` 27/27 未受影响。`m0_gate` **PASS=10 FAIL=1 SKIP=0 REFERENCE=2，BLOCKED**（唯一 FAIL 仍为 `release_trace`：记录已到第 25 轮，`REQUIRED_REVIEW_ROUND` 仍 11）。
 
@@ -4281,4 +4286,73 @@ T12 的变异实验证明：原不变量对「单侧归零」与「整体坍缩�
 - `release_trace`：常量 11，记录已 27 轮。第 27 轮 ESCALATE，仍不能推进。
 - V17-4（回退文件名可能静默用部分副本）、V17-5（`poe_out.standard` 仍 raw、6 条自由文本未归类）、V17-6（散文陈旧）未做。
 - V16-1 / V16-4 / V16-6 的「部分关闭」状态未变：`usage_blocked` 仍无消费方，`poe_in` 自由文本仍逃逸，门禁仍不消费契约 status 词表。
+- D-235 仍 `pending_recheck`，不作放行依据。
+
+### L.31.10 能力层 v5 · 关闭 V16-1 闸门与 V17-4/5/6（2026-12-04 第 29 轮，待审）
+
+用户点名 `3-2`：先做第 3 项（让 `usage_blocked` 有执行侧 + 门禁校验 status 词表），再做第 2 项（V17-4/5/6 三条 P3）。
+
+**一、第 3 项：把 `usage_blocked` 从标记变成闸门**
+
+T12 第 27 轮的核心指责是「标记只落库不拦截」——`ap_group` 每行都写了 `usage_blocked: true`，但全仓没有任何代码读它。门写在纸上，路上没装。
+
+新增 `scripts/capability_query.py` 作为能力层**唯一读取入口**：
+- `query(model, group, field, purpose="select")` —— 选型 / 召回 / 过滤 / 比对用途，命中 `usage_blocked` 直接抛 `CapabilityBlocked`，同时把原值与存疑说明一并抛出，避免消费方「catch 了就当没有值」。
+- `purpose="audit"` 是唯一放行通道，只给人工核对与证据展示。
+- 非法 `purpose` 一律 `ValueError`。这一条是防「随手传个字符串就绕过」——如果只判 `!= "select"`，写 `purpose="x"` 就绕过了。
+
+自测 **5/5**，其中第 ⑤ 条专治空转：断言「同一字段 select 被拦、audit 能取」，两条通道结论必须不同，否则拦截是假的。
+
+门禁侧新增两条：
+- `capability_gate`：① 读取入口自测全绿；② 断言 `scripts/` 下除 `gen_capability.py` / `capability_query.py` / `check_gate_override.py`（后者只在 FAIL 文案里提文件名，不读数据）外，**没有任何脚本出现 `sku-capability-rows` 字样**——即不存在绕过入口的读法。绕过检查用「构造一个探针脚本 → 必须判 FAIL → 删除」验证过非空转，实测抓到 `_tmp_bypass_probe.py` 后已清除。
+- `contract_status`：校验 15 份契约 `status` 落在词表 `{active, pending, pending_recheck, superseded, suspended, locked}` 内。历史遗留的 `SUSPENDED`（golden-baseline / golden-parity / r-gate）按小写归一后合法，**不改那三份文件的大小写**（属无关变更）。3 份无 status（demand-schema / intent / slot-model）不在此列——无值不校验，缺值是另一件事。
+
+**二、V17-4：回退来源入产物**
+
+改 `parse_dump()` 返回三元组 `(model, kv, source)`，`source="model_from_filename"` 表示型号取自文件名而非 dump 自报的 `productModel`。
+
+追加时发现一个比 T12 所述更实的问题：`sorted(glob)` 下 `MODEL-0232.json` 字典序在 `MODEL-0542.json` 之前，**副本会先被处理、主文件被去重跳过**。实测这对两边 kv 都是 686（内容一致），所以此前没有实际损失，但机制上「用了哪份」是不可见的。改为**先解析后排序、主文件优先**（`source is None` 的排前面）。
+
+产物每行新增 `source` 字段。实测 583 行**全部** `product_model`，`model_from_filename` 0 次——即主文件优先生效后，12 对重复文件全部走主文件，已不依赖回退。这比「标注来源」更强：回退路径在当前数据下根本不被使用。
+
+自测加「变异F」：造一个无 `productModel` 的临时 dump，断言返回 `source=model_from_filename`，防止标记退化成死代码。
+
+**三、V17-5：PoE 标准集合与原文分离**
+
+`poe_out.standard` 原先存 `first_line` 原文，`MODEL-0215` 这类会整串 `PoE/PoE+/PoE++（IEEE802.3af/at/bt）供电` 落库，消费方拿整串做集合比对必然比不中。
+
+改为两键：
+- `standard`：仅归一化集合 `{802.3af, 802.3at, 802.3bt}`，取不到为 `null`；
+- `standard_raw`：原文整串（含「供电」等修饰），仅供 audit。
+
+`poe_in` 同样收口：原先 fallback 把「受电类型」里含 PoE 的行**直接塞进 `standards`**（`PoE/PoE+以太网供电`、`非标准PoE供电` 共 6 条），等于往集合里塞伪元素；现改为 `standard_raw`，`standards` 只留 af/at/bt。
+
+实测：集合非空 **100 行，伪元素 0 条**；`standard_raw` 有值 **144 行**。自测加「变异G」：整串写法必须归一成三元素集合。
+
+**四、V17-6：散文陈旧**
+
+- D-235 行 `why_status` 的「六组能力逐台抽取」改「八组」，并把 V17-1~V17-6 的修复逐条列出、状态改为「待 T12 第 28 轮复核」。
+- L.31.8 的「未做」三条全部加了关闭批注并保留原文（1.4 演进轨迹不删）：`poe_out.standard` 未归一化 → 已拆集合/原文；`pending` 未进门禁词表 → 已进；`radio.mesh` 只布尔 → v3 已独立成组。
+- `contracts/sku-capability.yaml` 的「二、六组能力（v2 起 6 组）」改「八组」并注明各组何时加入。
+
+**五、顺手补**：`FIELD_PROBE` 原只有七组，`host_capacity` 未入探针（V17-1 新增组时漏了）。已补 `推荐整机带终端数` / `最大终端数量` 两字段，八组齐全。
+
+**六、实测**
+
+| 项 | 值 |
+|---|---|
+| `gen_capability --self-test` | **47/47**（45 → 47，新增变异F/G） |
+| `capability_query --self-test` | **5/5**（新增） |
+| `check_gate_override --self-test` | 27/27 |
+| `check_consistency --self-test` | 74/74 |
+| `check_property --self-test` | 47/47 |
+| `m0_gate.sh` | **PASS=12 FAIL=1 SKIP=0 REFERENCE=2，verdict=BLOCKED**（PASS 10 → 12，新增 `capability_gate` / `contract_status`） |
+| 唯一 FAIL | `release_trace`：记录已 27 轮，常量 11，轮次未推进 |
+| 产物 | 583 行；`source` 全 `product_model`；PoE 集合 100 行纯净；`standard_raw` 144 行 |
+
+**七、未闭合**
+
+- `release_trace` 仍 FAIL，性质是轮次落后，不是判据缺陷。须真跑一轮 T12 并拿到 ALLOW，才能推进常量。
+- V17-1/2/3/4/5/6 均未送 T12 第 28 轮复审。
+- `ap_group` 字段官方语义仍无第二来源（T12 列为「假设未证实」），`usage_blocked` 现在真的会拦了，但「拦得对不对」仍取决于该假设。
 - D-235 仍 `pending_recheck`，不作放行依据。
