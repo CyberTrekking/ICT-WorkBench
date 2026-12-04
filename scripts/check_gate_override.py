@@ -964,6 +964,53 @@ CONTRACT_STATUS = {"active", "pending", "pending_recheck", "superseded",
 # check_gate_override.py 也在此列：它只在 FAIL 文案里提到该文件名，不读数据。
 CAPABILITY_DIRECT_READERS = {"gen_capability.py", "capability_query.py",
                              "check_gate_override.py"}
+# V18-2：扫描范围从 scripts/ 扩到全部可能出现消费方的目录。
+CAPABILITY_SCAN_DIRS = ("scripts", "core", "ui-swift", "ui-tauri", "tests")
+
+
+def _scan_capability_readers(root: Path) -> List[str]:
+    """找出白名单外**可能在读能力层产物**的源码文件（V18-1 / V18-2）。
+
+    两条判据：
+      ① 出现连写字面量 `sku-capability`（产物名前缀）；
+      ② `from capability_query import X` / `import capability_query` 的用法里，
+         导入了白名单外的名字（只允许 query / describe）——专门堵 `import load`。
+
+    **强度声明（V18-2 诚实标注）**：这是 lint 级判据，不是执行边界。
+    字符串拼接（"sku-"+"capability-"+"rows.yaml"）仍可逃逸，`getattr`、
+    `__import__` 同理。真正的执行边界是三条：`_load` 私有（不可从外部导入）、
+    `query()` 只认 select/audit 两个 purpose、`usage_blocked` 命中即抛。
+    静态扫描负责「让人知道有这么条线」，不负责「物理上不可能绕」。
+
+    为什么不用「`.local` + `capability` 双词」：会把 `check_property.py` 误报——
+    它读 `.local/config-catalog.csv`，且提到 `capability.copper_uplink`
+    （device-admission 字段），但不碰能力层产物。
+    """
+    ALLOWED_IMPORTS = {"query", "describe"}
+    IMPORT_RE = re.compile(r"from\s+capability_query\s+import\s+([\w, \t]+)")
+    offenders: List[str] = []
+    for d in CAPABILITY_SCAN_DIRS:
+        base = root / d
+        if not base.is_dir():
+            continue
+        for f in base.rglob("*"):
+            if not f.is_file() or f.suffix not in (".py", ".rs", ".ts", ".svelte", ".js"):
+                continue
+            if f.name in CAPABILITY_DIRECT_READERS:
+                continue
+            try:
+                text = f.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            low = text.lower()
+            hit = "sku-capability" in low
+            for m in IMPORT_RE.finditer(text):
+                names = {n.strip() for n in m.group(1).replace("(", "").replace(")", "").split(",")}
+                if names - ALLOWED_IMPORTS:
+                    hit = True
+            if hit:
+                offenders.append(str(f.relative_to(root)))
+    return sorted(offenders)
 
 
 def _check_capability_gate(root: Path) -> Dict[str, str]:
@@ -986,22 +1033,13 @@ def _check_capability_gate(root: Path) -> Dict[str, str]:
         return _check("capability_gate", FAIL,
                       f"读取入口自测失败 rc={proc.returncode} {(proc.stderr or '').strip()[:80]}")
 
-    # ② 绕过检查：谁在 scripts/ 里直接读产物
-    offenders = []
-    for py in (root / "scripts").glob("*.py"):
-        if py.name in CAPABILITY_DIRECT_READERS:
-            continue
-        try:
-            text = py.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        if "sku-capability-rows" in text:
-            offenders.append(py.name)
+    # ② 绕过检查：白名单外谁在解析能力层产物（含拼接写法）
+    offenders = _scan_capability_readers(root)
     if offenders:
         return _check("capability_gate", FAIL,
-                      f"绕过读取入口直接读能力层产物：{offenders}（V16-1：必须走 capability_query）")
+                      f"绕过读取入口解析能力层产物：{offenders[:5]}（V18-1：必须走 capability_query.query）")
     return _check("capability_gate", PASS,
-                  f"读取入口 {m[0]}/{m[1]}；无绕过（{len(CAPABILITY_DIRECT_READERS)} 个白名单脚本）")
+                  f"读取入口 {m[0]}/{m[1]}；{len(CAPABILITY_SCAN_DIRS)} 个目录扫描无绕过")
 
 
 def _check_contract_status(root: Path) -> Dict[str, str]:
@@ -1255,6 +1293,24 @@ def _self_test() -> int:
     }
     cases.append(("SKIP 在 --strict 下 → exit 1", _exit_code(skip_result, None, True) == 1))
     cases.append(("SKIP 在非 strict 下 → exit 0", _exit_code(skip_result, None, False) == 0))
+
+    # V18-2：两条新门禁必须有 FAIL 路径用例，否则「装了但没验过会红」。
+    with tempfile.TemporaryDirectory() as td:
+        probe_root = Path(td)
+        (probe_root / "scripts").mkdir()
+        (probe_root / "scripts" / "literal.py").write_text(
+            'P = ".local/sku-capability-rows.yaml"\n', encoding="utf-8")
+        (probe_root / "scripts" / "illegal_import.py").write_text(
+            "from capability_query import load\n", encoding="utf-8")
+        (probe_root / "scripts" / "ok_import.py").write_text(
+            "from capability_query import query\n", encoding="utf-8")
+        found = _scan_capability_readers(probe_root)
+        cases.append(("V18-2 字面量读产物被判可疑",
+                      "scripts/literal.py" in found))
+        cases.append(("V18-2 非法导入 load 被判可疑",
+                      "scripts/illegal_import.py" in found))
+        cases.append(("V18-2 合法导入 query 不误报",
+                      "scripts/ok_import.py" not in found))
 
     failed = 0
     for name, ok in cases:

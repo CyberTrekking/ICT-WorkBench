@@ -4356,3 +4356,60 @@ T12 第 27 轮的核心指责是「标记只落库不拦截」——`ap_group` �
 - V17-1/2/3/4/5/6 均未送 T12 第 28 轮复审。
 - `ap_group` 字段官方语义仍无第二来源（T12 列为「假设未证实」），`usage_blocked` 现在真的会拦了，但「拦得对不对」仍取决于该假设。
 - D-235 仍 `pending_recheck`，不作放行依据。
+
+### L.31.11 能力层 v6 · 回应 T12 第 28 轮 V18-1/3/4（2026-12-04 第 30 轮，待审）
+
+T12 第 28 轮判 **ESCALATE**，八条声称里 3 ALLOW / 4 PARTIAL / 1 REJECT，新登记 V18-1~V18-6。用户点名 `1-2-3`：先补 V18-1 闭环，再修 V18-3，再核 V18-4。
+
+**一、V18-1：闸门旁的洞堵上**
+
+T12 的实测逃逸路径：
+```python
+from capability_query import load
+rows = load(); rows["MODEL-0542"]["ap_group"]["max_aps"]  # → 128，不抛异常
+```
+我上一版把 `load()` 作为公共函数导出，等于在 `query()` 的拦截旁边开了一个直取原始行的洞。
+
+处置：
+- `load` 改名 `_load` 并**私有化**，不再可从外部导入；消费方只剩 `query()` / `describe()` 两个出口。
+- 门禁扫描范围从 `scripts/*.py` 扩到 `scripts/`、`core/`、`ui-swift/`、`ui-tauri/`、`tests/`（含 `.py/.rs/.ts/.svelte/.js`）——M1 召回写进 `core/` 时即刻纳入。
+- 判据改为两条：① 出现连写字面量 `sku-capability`；② `from capability_query import` 导入了 `query`/`describe` 以外的名字（专堵 `import load`）。中途试过「`.local` + `capability` + `rows` 三词共现」，会把 `check_property.py` 误报（它读 `.local/config-catalog.csv`、提到 `capability.copper_uplink`，`rows` 又是泛用词），故放弃宽判据。
+- 补 3 条 FAIL 路径自测（字面量必须被抓 / 非法导入必须被抓 / 合法导入 `query` 不得误报），`check_gate_override` 自测 **27 → 30**。
+
+**强度诚实标注（V18-2 的一半）**：这套扫描是 lint 级，不是执行边界。字符串拼接 `"sku-"+"capability-"+"rows.yaml"` 仍可逃逸，`getattr`、`__import__` 同理——T12 的结论「判据强度不够」我接受，理由不是漏了某个特例，而是「文本里出现某字符串」与「代码走了某条路径」在 Python 里天然不等价。真正的执行边界是三条：`_load` 私有不可导入、`query()` 只认 select/audit、命中 `usage_blocked` 即抛。静态扫描负责「让人知道有这么条线」，不负责「物理上不可能绕」。
+
+**仍未闭环的部分（结构性）**：仓内没有任何生产代码调用 `query()`——因为 R-27 禁止 M0 前写 core 业务逻辑，选型/召回路径尚不存在。T12 给的三条闭环判据里，「首个选型路径经 `query()`」这一条只能等 M1。已就位的是前哨：M1 一旦在 `core/` 直连产物或 `import load`，门禁立刻 FAIL。在此之前 `usage_blocked` **不记为已 enforcement**。
+
+**二、V18-3：无值行的布尔不再写 false**
+
+227 行 `ap_group` 的 `usage_blocked` / `semantics_unconfirmed` 写成显式 `false`，而同一行 `provenance_note` 写着「未定义、不得用于比对」——布尔说「已确认」、注释说「未定义」。根因是 `att is not None` 只在**取到值**时才拦，取不到反而放行，与标签语义正好相反。
+
+改为：有值 → `true`；无值 → `null`。实测分布：present/true/true **90**、unknown/null/null **228**、not_applicable/null/null **265**，显式 `false` **0 行**。自测加变异H（造无值机型断言为 null）。
+
+**三、V18-4：43 行 recommended > max —— 官网原值就矛盾，不是映射错**
+
+回查官网原始字段（`MODEL-0232`）：
+```
+推荐整机带终端数 = 4000      最大终端数量 = 1500
+支持终端数量   = 2250      最大终端数量(IPv4) = 8000
+```
+四个字段同时存在于同一页，口径互不相同。`MODEL-0172` 同样：推荐 240 / 最大 200 / 最大终端数量(IPv4) 1000 / 支持终端数量 750。
+
+结论：**不存在「推荐值必须 ≤ 最大值」这个前提**，加 `rec <= max` 的跨字段断言会把官网正确值判成错误。处置改为显式标不可比：`host_capacity.cross_field_comparable=false` + `cross_field_note`，契约新增 `cross_field_rule` 禁止消费方把两个数放进同一比较式。实测 43 行全标、漏标 0；自测加变异I（rec>max 必标）与变异I2（rec≤max 不误标）。
+
+**四、实测**
+
+| 项 | 值 |
+|---|---|
+| `gen_capability --self-test` | **50/50**（47 → 50，新增变异H/I/I2） |
+| `capability_query --self-test` | **6/6**（5 → 6，新增「不导出 load」） |
+| `check_gate_override --self-test` | **30/30**（27 → 30，新增 3 条 FAIL 路径） |
+| `check_consistency` / `check_property` | 74/74 / 47/47 |
+| `m0_gate.sh` | PASS=12 FAIL=1 SKIP=0 REFERENCE=2，BLOCKED |
+| 唯一 FAIL | `release_trace`（常量 11 vs 记录 28，轮次未推进） |
+
+**五、本轮未做**
+
+- V18-5（P3）：`contract_status` 对 3 份无 status 契约静默跳过。T12 指出被跳过的恰是 `demand-schema` / `intent` / `slot-model` 这三份数据迁 `.local/` 后只剩指针、最可能陈旧的契约。
+- V18-6（P3）：D-235 行 `why_status` 自测数仍写 45/45（实 50/50）；L.31.9 九之六「V17-4/5/6 未做」未标已被取代。
+- V17-3 的别名漂移盲区（抽取端 hits=0 时双侧归零仍会空真通过）。

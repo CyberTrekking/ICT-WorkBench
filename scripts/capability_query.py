@@ -32,8 +32,14 @@ class CapabilityBlocked(Exception):
     """该字段语义未证实（usage_blocked），不得用于选型。"""
 
 
-def load(path: Path | str | None = None) -> dict:
-    """读产物，返回 {model: row}。只做解析，不做拦截。"""
+def _load(path: Path | str | None = None) -> dict:
+    """读产物，返回 {model: row}。**私有**：不导出给消费方。
+
+    V18-1：上一版把它作为公共 `load()` 导出，任何人都能 `load()` 拿到
+    原始行，绕过 `query()` 的 usage_blocked 拦截——等于闸门旁边开了个洞。
+    现在改为私有，消费方只能走 `query()` / `describe()`；门禁另断言
+    白名单外没有任何代码解析该产物。
+    """
     p = Path(path) if path else ROWS
     if not p.is_file():
         raise FileNotFoundError(f"能力层产物不存在：{p}（先跑 gen_capability.py --write）")
@@ -67,7 +73,7 @@ def query(model: str, group: str, field: str, purpose: str = "select",
     if group not in GROUPS:
         raise KeyError(f"未知组 {group!r}；合法组：{GROUPS}")
 
-    rows = rows if rows is not None else load()
+    rows = rows if rows is not None else _load()
     if model not in rows:
         raise KeyError(f"产物里没有型号 {model!r}")
 
@@ -87,7 +93,7 @@ def query(model: str, group: str, field: str, purpose: str = "select",
 
 def describe(model: str, group: str, rows: dict | None = None) -> dict:
     """组级摘要，供人工审查用。不返回可用于选型的判定。"""
-    rows = rows if rows is not None else load()
+    rows = rows if rows is not None else _load()
     grp = (rows.get(model) or {}).get(group) or {}
     return {
         "model": model,
@@ -105,7 +111,7 @@ def _self_test() -> int:
     def chk(name, cond, detail=""):
         checks.append((name, bool(cond), detail))
 
-    rows = load()
+    rows = _load()
 
     # ① 拦截：ap_group.max_aps 用 select 必须抛
     try:
@@ -129,7 +135,11 @@ def _self_test() -> int:
     except ValueError:
         chk("非法 purpose 被拒", True)
 
-    # ⑤ 只有 select/audit 两条通道，且两者结论必须不同（否则拦截形同虚设）
+    # ⑤ 公共 API 不得暴露原始行（V18-1：load 直连是闸门旁的洞）
+    chk("公共 API 不导出 load（原始行不可直取）", "load" not in globals(),
+        "load 仍是可导入的公共名字")
+
+    # ⑥ 只有 select/audit 两条通道，且两者结论必须不同（否则拦截形同虚设）
     sel_blocked = False
     try:
         query("MODEL-0542", "ap_group", "max_aps", purpose="select", rows=rows)

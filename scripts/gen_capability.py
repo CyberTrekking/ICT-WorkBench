@@ -475,8 +475,13 @@ def build(model: str, kv: dict, form: str = FORM_OTHER) -> dict:
         "semantics": "AP 组容量；不表示可管理 AP 数，不得用于 AC 判定",
         # V16-1：官网未给该字段官方定义。有值时不得当作「已知」——
         # 原在 ac.unresolved 的机型若直接落成确定值，等于用分类顶替了「不知道」。
-        "semantics_unconfirmed": att is not None,
-        "usage_blocked": att is not None,
+        # V18-3：无值行（state 非 present）落 null，不落 false。
+        # 上一版一律 `att is not None`，导致 227 行「本来没值」被写成显式 false，
+        # 而同行 provenance_note 还写着「未定义、不得用于比对」——布尔说「已确认」、
+        # 注释说「未定义」，同一对象自相矛盾；false 在这里还被读成「无需确认」，
+        # 与「已确认」混成同一个值，正是 V15-1 false/null 混装在布尔上的复现。
+        "semantics_unconfirmed": True if att is not None else None,
+        "usage_blocked": True if att is not None else None,
         "provenance_note": ("官网未定义该字段语义；仅登记原值，"
                             "取得官方定义前不得用于召回、过滤或比对"),
     }
@@ -552,13 +557,26 @@ def build(model: str, kv: dict, form: str = FORM_OTHER) -> dict:
     }
 
     # ---- host_capacity（V17-1：整机带机量，原被误放进 radio.endpoints）----
+    _rec = parse_endpoints(kv.get(F_EP_RECOMMENDED))
+    _max = parse_endpoints(kv.get(F_EP_MAX))
+    _r = (_rec or {}).get("total") if isinstance(_rec, dict) else None
+    _x = (_max or {}).get("total") if isinstance(_max, dict) else None
     host_cap = {
         "state": host_capacity_state(kv, form),
-        "recommended": parse_endpoints(kv.get(F_EP_RECOMMENDED)),
-        "max": parse_endpoints(kv.get(F_EP_MAX)),
+        "recommended": _rec,
+        "max": _max,
         # 框式板卡的带机量可能是整框口径，不是单板；按原值报，但标存疑
         "scope_note": ("框式板卡值可能为整框口径，未确认" if form == FORM_SUBASSEMBLY
                        and (kv.get(F_EP_RECOMMENDED) or kv.get(F_EP_MAX)) else None),
+        # V18-4：43 台出现 recommended > max。回查官网原值确认**不是映射错**——
+        # MODEL-0232 官网同时给「推荐整机带终端数 4000」「最大终端数量 1500」
+        # 「支持终端数量 2250」「最大终端数量(IPv4) 8000」，四个字段口径互不相同。
+        # 因此不做 rec<=max 的跨字段断言（那会把官网正确值判成错误），
+        # 而是显式标不可比，禁止消费方按「推荐必须≤最大」做过滤。
+        "cross_field_comparable": False if (_r and _x and _r > _x) else True,
+        "cross_field_note": ("官网『推荐整机带终端数』与『最大终端数量』口径不同，"
+                             "本机推荐值大于最大值，二者不可直接比较（V18-4）"
+                             if _r and _x and _r > _x else None),
     }
 
     # V17-2：ac.max_aps 全 None 的嵌套字典（10 台 MODEL-0617）直接置 None，
@@ -1127,6 +1145,28 @@ def self_test() -> int:
             f"{pm}/{psrc}")
     finally:
         os.unlink(probe)
+
+    # 变异H（V18-3）：无值行的布尔标记必须为 null，不得为 false。
+    # false 与 null 在本档是两件事（false=官网说没有，null=我们没看到），
+    # 混装会让消费方把「取不到」读成「确认不支持」。
+    _b = build("MODEL-0613", {}, FORM_SWITCH)
+    chk("变异H：无值行 ap_group 标记为 null 而非 false",
+        _b["ap_group"]["usage_blocked"] is None
+        and _b["ap_group"]["semantics_unconfirmed"] is None,
+        f'{_b["ap_group"]["usage_blocked"]}/{_b["ap_group"]["semantics_unconfirmed"]}')
+
+    # 变异I（V18-4）：rec>max 时必须标不可比，不得静默当成「官网矛盾」。
+    _c = build("MODEL-0611", {"推荐整机带终端数": "4000",
+                               "最大终端数量": "1500"}, FORM_SWITCH)
+    chk("变异I：rec>max 标不可比",
+        _c["host_capacity"]["cross_field_comparable"] is False
+        and _c["host_capacity"]["cross_field_note"],
+        str(_c["host_capacity"].get("cross_field_comparable")))
+    _c2 = build("MODEL-0612", {"推荐整机带终端数": "800",
+                                 "最大终端数量": "1500"}, FORM_SWITCH)
+    chk("变异I2：rec<=max 不误标",
+        _c2["host_capacity"]["cross_field_comparable"] is True,
+        str(_c2["host_capacity"].get("cross_field_comparable")))
 
     # 变异G（V17-5）：整串写法必须归一化成集合，不得把原文当集合元素
     ss = split_std_list("PoE/PoE+/PoE++（IEEE802.3af/at/bt）供电")

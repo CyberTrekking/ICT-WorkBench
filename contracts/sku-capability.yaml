@@ -188,9 +188,18 @@ host_capacity:
     recommended: { from: 推荐整机带终端数, type: "obj|null" }
     max:         { from: 最大终端数量,     type: "obj|null" }
     scope_note:  { type: "str|null", note: "框式板卡的值可能是整框口径，非单板；按原值报但标存疑" }
+    cross_field_comparable: { type: "bool", note: "recommended.total <= max.total 时为 true；否则 false（V18-4）" }
+    cross_field_note: { type: "str|null", note: "不可比时写明原因；可比时为 null" }
   rule: |
     两个口径官网并存且值不同，各自保留，不互相推导；分频段值存 per_band 不求和。
     D-234 准入层 load_type 判定的输入之一。
+  cross_field_rule: |
+    **禁止**按「推荐值必须 ≤ 最大值」做过滤或断言。实测 43 台 recommended > max，
+    回查官网原值确认不是映射错误：MODEL-0232 官网同时给出
+    「推荐整机带终端数 4000」「最大终端数量 1500」「支持终端数量 2250」
+    「最大终端数量(IPv4) 8000」，四个字段口径互不相同（V18-4）。
+    生成器在 rec>max 时置 cross_field_comparable=false 并写 cross_field_note；
+    消费方见 false 即不得把两个数放进同一个比较式。
   state_rule: |
     任一字段有值 → present；accessory/license/optical/subassembly → not_applicable；其余 unknown。
   no_confirmed_absent: true
