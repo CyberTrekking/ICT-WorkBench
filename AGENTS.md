@@ -4147,3 +4147,60 @@ port-profile        36 台
 - **V11-1 / V11-2 的修复同样待下一轮复审销号**（L.30.6 遗留未变）。
 - `AGENTS.md` 仍有 184 处真实型号（R-03 / R-18），三条路未选。
 - `MODEL-0652/109` 在边表里仍无边（`optical_peer` 是配对关系，不进 `composition-edges`）；若后续要让 `optical_module_for` 覆盖「内置模块整机」，需另立关系类型，本轮未做。
+
+### L.31.8 能力层 v3 收口 · 回应 T12 第 26 轮 V16-1~V16-8（2026-12-04 第 27 轮，待审）
+
+本轮不改任何既有条款语义，只做三类事：① 关 P1；② 修我自己写错的数字；③ 再纠一个归因。
+
+**八之一、P1 闭合**
+
+| 编号 | 内容 | 处置 |
+|---|---|---|
+| V16-1 | `ap_group` 语义未获官方定义却落成确定分类，原 `ac.unresolved` 的 8 台没了「存疑」 | 每行加 `semantics_unconfirmed` / `usage_blocked` / `provenance_note`；自测断言⑨「有值必带存疑标记」+ 改坏即红 |
+| V16-2 | 契约 `presence.not_dumped` 写「能力全 unknown」，与 `not_dumped_state_rule` 按形态判矛盾 | 前者改为「state 由形态规则判 NA / unknown」，单一真相在后者 |
+
+**八之二、P2 / P3 闭合**
+
+| 编号 | 内容 | 处置 |
+|---|---|---|
+| V16-3 | 12 台 parse-failed 仍标 `presence=dumped` 且空 kv | **前提不成立**，见八之三；修 fallback 后按重复去重，缺失清单 12→0 |
+| V16-4 | `poe_out.standard` 未归一化（≥7 写法）；`ap_group`/`poe_in` 未声明不产生 `confirmed_absent`；探针分组标签仍挂 `[ac]` | `split_std_list` 重写为 af/at/bt 集合（三种错一并修）；契约加 `no_confirmed_absent_groups`；`FIELD_PROBE` 分组归位 |
+| V16-5 | 自测把 `ac.true==36`、组内 `>=80` 写死，属当前实现自证 | 改不变量：两组交集为空 + `is_ac_capability` 不得为真；AP 受电 `31/34` 同样改写为三条语义不变量 |
+| V16-6 | `pending` 不在门禁词表；契约 status 与决策行不一致 | 统一 `pending_recheck`，契约加 `why_status` |
+| V16-7 | Mesh 容量/跳数未展开；`无线MESH功能` 2 命中未登记；demand 无带机量槽位 | 新增第 7 组 `mesh`（接入产物）；12 个 Mesh 字段进探针；带机量槽位仍未做，继续挂 |
+| V16-8 | 落档数字勘误（32/32、四分类计数、枚举漏 128、探针标签） | 全部按实测改写；四分类改六组合计口径并注明「3498 = 583 × 6」 |
+
+**八之三、再纠一个归因：「12 台解析失败」是重复副本，不是丢数据**
+
+与 T12 第 25 轮同样踩到的错误归因。事实链：
+
+1. 这 12 份 dump 每条有 **600~737 条 `specItems`**——数据是完整的。
+2. 它们没有 `productModel` 字段（其余 dump 都有），而 `parse_dump()` 只从 `specItems[0].productModel` 取型号，取空即判失败。
+3. 它们是无 `MODEL-` 前缀的重复副本：`MODEL-0232.json` 与 `MODEL-0542.json` 并存。主文件早已正常解析，`MODEL-0542` 的 `ap_group.max_aps=128` 一直就在产物里。
+4. 改为回退文件名后，这 12 份被正确识别为同型号，按重复去重；失败计数归零。
+
+**教训**：「我没解析出来」≠「数据不存在」，也≠「这台设备没数据」。三种要分开说。这条已第三次出现（前两次：`rustc` 未安装实为 PATH、官网无模块适配实为已抓未覆盖）。
+
+**八之四、本轮实测（可复现）**
+
+- 产物 **583 行**（317 dumped + 266 not_dumped），**七组**：radio / ac / ap_group / poe_out / poe_in / sdwan / mesh。
+- 七组状态分布（`gen_capability.py --stats`）：
+
+| 组 | present | confirmed_absent | unknown | not_applicable |
+|---|---|---|---|---|
+| radio | 49 | 2 | 38 | 494 |
+| ac | 36 | 10 | 142 | 395 |
+| ap_group | 90 | 0 | 228 | 265 |
+| poe_out | 72 | 37 | 94 | 380 |
+| poe_in | 37 | 0 | 224 | 322 |
+| sdwan | 13 | 61 | 130 | 379 |
+| mesh | 37 | 6 | 181 | 359 |
+
+- PoE 标准归一化后：供电 85 台 `[af, at]` / 6 台 `[at]` / 3 台 `[at, bt]` / 1 台 `[af, at, bt]` / 69 台空（=「不支持」→ `confirmed_absent`）；受电 17 台 `[af, at]` / 8 台 `[at]` / 3 台 `[at, bt]`。修复前 53 台组合写法只取到 af、4 台「注意：最高速率」被当标准值。
+- 自测 **39/39**；`m0_gate` **PASS=10 FAIL=1 BLOCKED**（唯一 FAIL 仍 `release_trace`）。
+
+**八之五、未闭合（事实陈述，不掩饰）**
+
+- `release_trace`：`REQUIRED_REVIEW_ROUND=11` 但记录已到 26 轮 → 「轮次未推进」FAIL；且第 26 轮 verdict=ESCALATE，改常量到 26 也仍 FAIL。**唯一出路是审到 ALLOW**，改常量属绕过，不做。
+- V16-7 的「demand 无带机量槽位」未做；`AP 组容量` 官方语义仍未证实（无第二来源）。
+- `ap_group.max_aps` 当前只有字段级阻断（`usage_blocked: true`），没有消费侧强制；门禁未校验「谁读了它」。
