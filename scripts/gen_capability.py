@@ -10,6 +10,7 @@ import argparse
 import csv
 import glob
 import json
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -117,7 +118,12 @@ def split_version(s):
 
 
 def parse_dump(path: str):
-    """返回 (model, kv) 或 (None, None)。kv 保留原始值。"""
+    """返回 (model, kv) 或 (None, None)。kv 保留原始值。
+
+    型号优先取 specItems[0].productModel；缺该字段时回退到文件名（加 MODEL- 前缀）。
+    实测 12 份 dump（7 台框式 MODEL-0178/MODEL-0232 等 + 5 台电源 PA*）没有 productModel
+    字段，但 specItems 有 600+ 条——不是「解析失败」，是取型号的位置不同。
+    """
     try:
         data = json.load(open(path, encoding="utf-8"))
     except Exception:
@@ -126,6 +132,9 @@ def parse_dump(path: str):
     if not items:
         return None, None
     model = (items[0].get("productModel") or "").strip()
+    if not model:
+        stem = os.path.basename(path)[:-5] if path.endswith(".json") else os.path.basename(path)
+        model = stem if stem.upper().startswith("MODEL-") else f"MODEL-{stem}"
     if not model:
         return None, None
     kv = {}
@@ -403,6 +412,12 @@ def build(model: str, kv: dict, form: str = FORM_OTHER) -> dict:
         "max_members_per_ap": mem,
         "is_ac_capability": False,
         "semantics": "AP 组容量；不表示可管理 AP 数，不得用于 AC 判定",
+        # V16-1：官网未给该字段官方定义。有值时不得当作「已知」——
+        # 原在 ac.unresolved 的机型若直接落成确定值，等于用分类顶替了「不知道」。
+        "semantics_unconfirmed": att is not None,
+        "usage_blocked": att is not None,
+        "provenance_note": ("官网未定义该字段语义；仅登记原值，"
+                            "取得官方定义前不得用于召回、过滤或比对"),
     }
 
     # ---- poe_out（对外供电）----
@@ -773,6 +788,22 @@ def self_test() -> int:
     chk(f"AP 组与 AP 管理字段互斥（组内 {len(grp_with_mgmt)} 台 / AC 内 {len(ac_with_mgmt)} 台）",
         not grp_with_mgmt and len(ac_with_mgmt) >= 10,
         f"组内:{grp_with_mgmt[:3]}")
+
+    # ⑨ V16-1：AP 组有值必须带存疑标记（不得用确定分类顶替「语义未确认」）
+    def marked_ok(ag):
+        return bool(ag.get("semantics_unconfirmed")) and bool(ag.get("usage_blocked"))
+
+    grp_vals = [r for r in d if r["ap_group"].get("max_aps") is not None]
+    chk(f"AP 组有值全部带存疑标记（{len(grp_vals)} 台）",
+        grp_vals and all(marked_ok(r["ap_group"]) for r in grp_vals),
+        str([r["model"] for r in grp_vals if not marked_ok(r["ap_group"])][:3]))
+    # 改坏即红：去掉标记后校验必须判否
+    mf_row = rows.get("MODEL-0415")
+    broken = dict(mf_row["ap_group"]) if mf_row else {}
+    broken.pop("semantics_unconfirmed", None)
+    broken.pop("usage_blocked", None)
+    chk("改坏即红：抹掉 ap_group 存疑标记后校验判否",
+        mf_row is not None and marked_ok(mf_row["ap_group"]) and not marked_ok(broken))
 
     ok = sum(1 for _, c, _ in checks if c)
     for name, cond, _ in checks:

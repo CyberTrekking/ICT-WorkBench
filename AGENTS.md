@@ -4085,7 +4085,11 @@ T12 第 25 轮判 **ESCALATE**，V15-1（P1）五态坍缩。收口按 1→2→3
 
 **五、口径与缺失清单落盘（V15-2）**
 
-产物头部写 `# coverage: dump_files=332 parsed_models=317 not_dumped=266 total_rows=583` 与分母口径说明；12 份解析失败的 dump 逐条写 `.local/capability-missing.csv`（不再只打 stderr）。
+产物头部写 `# coverage: dump_files=332 parsed_models=317 not_dumped=266 total_rows=583` 与分母口径说明；缺失清单 `.local/capability-missing.csv` 本轮已清零。
+
+**五之一、再纠一个归因：「12 台解析失败」是重复副本（2026-12-04 第 26 轮审查期间自查发现）**
+
+T12 第 25 轮与我自己的 V15-2 都把 12 份 dump 记为「解析失败、静默丢弃」。实测这 12 份每条有 **600~737 条 `specItems`**，数据完整——它们是无 `MODEL-` 前缀的重复副本（`MODEL-0232.json` vs `MODEL-0542.json`、`MODEL-0178.json`、`MODEL-0253.json` 等），主文件早已正常解析。根因是 `parse_dump()` 只从 `specItems[0].productModel` 取型号，而这 12 份没有该字段，于是被判为失败。改为回退到文件名后，它们按型号重复被去重，缺失清单 0 份。`MODEL-0542` 的 `ap_group.max_aps=128` 一直就在主文件里。
 
 **五之二、266 台全量试抓：结论是「官网没有」，不是「没抓」（2026-12-04）**
 
