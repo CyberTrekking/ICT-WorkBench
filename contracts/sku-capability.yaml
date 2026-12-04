@@ -1,7 +1,10 @@
 contract_id: sku-capability
-schema_version: 2
+schema_version: 3
 decision_ref: D-235
-status: pending
+why_status: >
+  过了一轮 T12 复核（第 26 轮 ESCALATE，V16-1/V16-2 已闭合）与 37 条自测，
+  但未取得 ALLOW，故 pending_recheck 而非 active；不作为任何里程碑放行依据。
+status: pending_recheck   # 与 D-234 同词；含义见 why_status
 introduced_at: 2026-12-04
 revised_at: 2026-12-04
 revision_note: |
@@ -182,6 +185,22 @@ poe_in:
 # 硬规矩 D：性能与容量不互为推导（同为 750Mbps 隧道数 96 vs 384）。
 # 硬规矩 E：版本前提独立成字段（80Mbps 限 ReyeeOS 2.382+）。
 # 边界：多 WAN 选路不等于 SD-WAN（实测 5 台不支持 SD-WAN 但多 WAN 选路齐全）。
+mesh:
+  fields:
+    supported: "AP Mesh（4 台写不支持）；老站写 无线MESH功能"
+    max_capacity: 最大AP Mesh组网容量
+    recommended_capacity: 推荐AP Mesh组网容量
+    max_hops: 最大AP Mesh跳数
+    mgmt_supported: Mesh管理
+  semantics: |
+    组网形态能力，不是无线速率也不是 AC 管理能力。
+    max_capacity 与 recommended_capacity 官网并存且不等（16 vs 8），各存各的不互推。
+    「最大AP Mesh跳数=不支持」存在 2 台与「AP Mesh=支持」冲突，跳数按原值存，不据此判 supported。
+  state_rule: |
+    有 max_capacity 或 supported=true → present；supported=false 且无容量 → confirmed_absent；
+    optical/accessory/license/subassembly/security → not_applicable；其余 unknown。
+  no_confirmed_absent: false   # 本组允许 confirmed_absent（官网明写「不支持」）
+
 sdwan:
   state: 四分类
   supported:          { type: "bool|null", from: SD-WAN }

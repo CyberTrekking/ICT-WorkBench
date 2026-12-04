@@ -303,6 +303,26 @@ def ac_state(has_known: bool, alt_explicit_neg: bool, form: str) -> str:
     return ST_UNKNOWN
 
 
+F_MESH_OK = "AP Mesh"
+F_MESH_MGMT = "Mesh管理"
+F_MESH_CAP = "最大AP Mesh组网容量"
+F_MESH_REC = "推荐AP Mesh组网容量"
+F_MESH_HOPS = "最大AP Mesh跳数"
+F_MESH_LEGACY = "无线MESH功能"
+
+
+def mesh_state(kv: dict, form: str) -> str:
+    cap = num(kv.get(F_MESH_CAP))
+    ok = tri_bool(kv.get(F_MESH_OK)) if kv.get(F_MESH_OK) else tri_bool(kv.get(F_MESH_LEGACY))
+    if ok is True or cap is not None:
+        return ST_PRESENT
+    if ok is False:
+        return ST_CONFIRMED_ABSENT
+    if form in (FORM_OPTICAL, FORM_ACCESSORY, FORM_LICENSE, FORM_SUBASSEMBLY, FORM_SECURITY):
+        return ST_NOT_APPLICABLE
+    return ST_UNKNOWN
+
+
 def sdwan_state(kv: dict, form: str) -> str:
     t = tri_bool(kv.get(F_SDWAN))
     if t is True:
@@ -481,9 +501,20 @@ def build(model: str, kv: dict, form: str = FORM_OTHER) -> dict:
         "version_condition": ver,
     }
 
+    # ---- mesh（V16-7：容量/跳数此前完全未登记）----
+    mesh = {
+        "state": mesh_state(kv, form),
+        "supported": (tri_bool(kv.get(F_MESH_OK)) if kv.get(F_MESH_OK)
+                      else tri_bool(kv.get(F_MESH_LEGACY))),
+        "max_capacity": num(kv.get(F_MESH_CAP)),
+        "recommended_capacity": num(kv.get(F_MESH_REC)),
+        "max_hops": num(kv.get(F_MESH_HOPS)),
+        "mgmt_supported": tri_bool(kv.get(F_MESH_MGMT)),
+    }
+
     return {"model": model, "form": form, "presence": "dumped",
             "radio": radio, "ac": ac, "ap_group": ap_group,
-            "poe_out": poe, "poe_in": poein, "sdwan": sdwan}
+            "poe_out": poe, "poe_in": poein, "sdwan": sdwan, "mesh": mesh}
 
 
 FAILED_DUMPS: list[str] = []
@@ -517,7 +548,7 @@ def scan() -> list[dict]:
             "model": m, "form": f, "presence": "not_dumped",
             "radio": {"state": st}, "ac": {"state": st},
             "ap_group": {"state": st}, "poe_out": {"state": st}, "poe_in": {"state": st},
-            "sdwan": {"state": st},
+            "sdwan": {"state": st}, "mesh": {"state": st},
         })
     if failed:
         print(f"[warn] {len(failed)} 份 dump 解析失败：{failed[:5]}", file=sys.stderr)
@@ -553,7 +584,7 @@ def dump_yaml(rows: list[dict], out: str):
         lines.append(f"  - model: {json.dumps(r['model'], ensure_ascii=False)}")
         lines.append(f"    form: {json.dumps(r['form'], ensure_ascii=False)}")
         lines.append(f"    presence: {json.dumps(r['presence'], ensure_ascii=False)}")
-        for grp in ("radio", "ac", "ap_group", "poe_out", "poe_in", "sdwan"):
+        for grp in ("radio", "ac", "ap_group", "poe_out", "poe_in", "sdwan", "mesh"):
             lines.append(f"    {grp}: {json.dumps(r[grp], ensure_ascii=False)}")
     open(out, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
@@ -570,6 +601,12 @@ FIELD_PROBE = [
     ("poe_in", ["PoE受电标准", "PoE受电接口数量", "受电类型", "PoE受电线对"]),
     ("sdwan", ["SD-WAN", "SD-WAN性能", "SD-WAN支持组网隧道数", "SD-WAN最大组网分支数",
                "SD-WAN最大摄像头带机数"]),
+    # V16-7：Mesh 字段此前完全未登记。本轮只登记（防再出现暗键），
+    # 容量/跳数尚未进产物（留 M1 展开，见契约 not_in_scope）。
+    ("mesh", ["AP Mesh", "Mesh管理", "AP Mesh管理", "AP Mesh易联", "无线MESH功能",
+              "Mesh组网（对等组网）", "Mesh组网(对等组网)",
+              "最大AP Mesh组网容量", "推荐AP Mesh组网容量", "最大AP Mesh跳数",
+              "Mesh组网能力（2.4GHz）", "Mesh组网能力（5GHz）"]),
 ]
 
 
@@ -611,7 +648,7 @@ def stats(rows: list[dict]):
     print(f"  PoE 受电   {sum(1 for r in rows if r['poe_in'].get('powered_by_poe')):>4}")
     print(f"  SD-WAN     {sum(1 for r in rows if r['sdwan'].get('supported')):>4}")
     print("\n状态分布（state 必须四类都出现）：")
-    for grp in ("radio", "ac", "ap_group", "poe_out", "poe_in", "sdwan"):
+    for grp in ("radio", "ac", "ap_group", "poe_out", "poe_in", "sdwan", "mesh"):
         c = {}
         for r in rows:
             s = r[grp].get("state", "?")
@@ -797,6 +834,16 @@ def self_test() -> int:
                  or r["poe_in"].get("powered_by_poe") is True)
             for r in ap_nostd),
         str([r["model"] for r in ap_nostd]))
+
+    # ⑤b Mesh 不变量（V16-7）
+    m_cap = [r for r in d if r["mesh"].get("max_capacity") is not None]
+    chk(f"Mesh 有容量值即 present（{len(m_cap)} 台）",
+        all(r["mesh"]["state"] == ST_PRESENT for r in m_cap),
+        str([r["model"] for r in m_cap if r["mesh"]["state"] != ST_PRESENT][:3]))
+    m_no = [r for r in d if r["mesh"].get("supported") is False]
+    chk(f"Mesh 明写不支持不得 present（{len(m_no)} 台）",
+        all(r["mesh"]["state"] != ST_PRESENT for r in m_no),
+        str([r["model"] for r in m_no if r["mesh"]["state"] == ST_PRESENT][:3]))
 
     # ⑥ 纯交换机不得把 radio 判 unknown（无字段应落 not_applicable）
     sw = [r for r in d if r["form"] == FORM_SWITCH]
