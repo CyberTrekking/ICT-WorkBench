@@ -4087,6 +4087,12 @@ T12 第 25 轮判 **ESCALATE**，V15-1（P1）五态坍缩。收口按 1→2→3
 
 产物头部写 `# coverage: dump_files=332 parsed_models=317 not_dumped=266 total_rows=583` 与分母口径说明；12 份解析失败的 dump 逐条写 `.local/capability-missing.csv`（不再只打 stderr）。
 
+**五之二、266 台全量试抓：结论是「官网没有」，不是「没抓」（2026-12-04）**
+
+按用户点名动作 4 跑 `bulk_dump_spec.py` 全量补抓，**220 台待补全部失败、成功 0**：`NO_DATA` 32 台（型号在、参数表返回空 `specItems`）、`MODEL_NOT_FOUND` 其余。`role=finished` 的 7 台逐一验过别名——`MODEL-0631` / `MODEL-0635` 版本接口有记录但 `specItems=0`，`MODEL-0614 MODEL-0104` / `MODEL-0617 MODEL-0062*200` / `MODEL-0281*` 为 `MODEL_NOT_FOUND`。
+
+**归因纠正**：此前把 266 台笼统记为「未抓取、待补」是错的。按形态拆开：License 137 / 板卡引擎 67 / 套包 37 / 配件 18 —— 这 259 台形态上就没有无线/AC/PoE/SD-WAN 能力，**不该进补全队列**；剩下 7 台官网也确实没有参数表。故 `not_dumped` 行的 `state` 改为按形态判：license/accessory/bundle/subassembly/optical → `not_applicable`；switch/gateway/ap/security → `unknown`。改后 `radio.not_applicable` 233→494、`radio.unknown` 299→38，这才是真实分布。**一律记 unknown 会把「本来就不适用」混进「待补」，与 V15-1 是同一形状的错误。**
+
 **六、字段扫描告警（V15-3）**
 
 新增 `--scan-fields`：统计已登记字段命中（0 即死键）、列出疑似同类但未登记的字段。本轮据此揪出 3 个死键：`最大可管理AP数(AP模式)`（全库 0，v2 起不再读取）、`带机量`、`推荐带机数量`。

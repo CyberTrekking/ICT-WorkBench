@@ -287,9 +287,23 @@ coverage:
   missing_dump_list: .local/capability-missing.csv
   denominator_rule: |
     317 = dump 可解析的唯一型号（332 份 − 12 份解析失败 − 3 组重复，按型号去重）。
-    266 = 报价单 roles 表有、但没有任何可用 dump 的型号，presence=not_dumped。
+    266 = 报价单 roles 表有、但官网无参数表的型号，presence=not_dumped。
     583 = 两者之和，即本契约的全量登记行。
     本契约不是 537 SKU 全集，也不是 177 型号级子集，口径须按本段引用。
-  missing_dump_reason: parse_failed（清单逐条落盘，不静默丢弃）
+  refetch_2026_12_04: |
+    266 台已全量试抓（bulk_dump_spec.py，delay 0.5 / retry 2），成功 0 台：
+      NO_DATA         32 台（型号在、参数表返回空 specItems）
+      MODEL_NOT_FOUND 剩余（型号不存在或库内无数据）
+    其中 role=finished 的 7 台逐一验过别名：MODEL-0631 / MODEL-0635 版本接口存在
+    但 specItems=0，其余为 MODEL_NOT_FOUND。
+    结论：不是「该抓没抓」，是「官网确实没有参数表」。不得再计入待补工作量。
+  missing_dump_reason: |
+    parse_failed（12 份 dump 解析失败）→ .local/capability-missing.csv 逐条落盘。
+    not_dumped 的成因见 refetch_2026_12_04，不是解析失败。
+  not_dumped_state_rule: |
+    not_dumped 行的 state 不一律记 unknown：license / accessory / bundle /
+    subassembly / optical 形态上就没有这些能力，记 not_applicable；
+    switch / gateway / ap / security 记 unknown（官网缺，进人工）。
+    一律记 unknown 会把「本来就不适用」混进「待补」，与 V15-1 同一形状的错误。
   refresh: python3 scripts/gen_capability.py --write（同时重写 rows 与缺失清单）
   field_scan: python3 scripts/gen_capability.py --scan-fields（死键与未登记候选告警）

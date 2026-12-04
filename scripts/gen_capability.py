@@ -469,15 +469,21 @@ def scan() -> list[dict]:
         seen.add(model)
         rows.append(build(model, kv, infer_form(model, forms.get(model, FORM_OTHER))))
     # 缺席行：roles 表里有、但没有任何可用 dump。显式写出，不留静默黑洞。
+    # state 不得一律 unknown：License / 配件 / 套包 / 板卡 形态上就没有这些能力，
+    # 记 unknown 会把「本来就不适用」混进「待补」，与 V15-1 同一形状的错误。
     dumped = {r["model"] for r in rows}
     for m in forms:
-        if m not in dumped:
-            rows.append({
-                "model": m, "form": forms[m], "presence": "not_dumped",
-                "radio": {"state": ST_UNKNOWN}, "ac": {"state": ST_UNKNOWN},
-                "ap_group": {"state": ST_UNKNOWN}, "poe_out": {"state": ST_UNKNOWN}, "poe_in": {"state": ST_UNKNOWN},
-                "sdwan": {"state": ST_UNKNOWN},
-            })
+        if m in dumped:
+            continue
+        f = forms[m]
+        st = ST_NOT_APPLICABLE if f in (FORM_LICENSE, FORM_ACCESSORY, FORM_BUNDLE,
+                                        FORM_SUBASSEMBLY, FORM_OPTICAL) else ST_UNKNOWN
+        rows.append({
+            "model": m, "form": f, "presence": "not_dumped",
+            "radio": {"state": st}, "ac": {"state": st},
+            "ap_group": {"state": st}, "poe_out": {"state": st}, "poe_in": {"state": st},
+            "sdwan": {"state": st},
+        })
     if failed:
         print(f"[warn] {len(failed)} 份 dump 解析失败：{failed[:5]}", file=sys.stderr)
     return rows
@@ -502,8 +508,9 @@ def dump_yaml(rows: list[dict], out: str):
         "# 由 scripts/gen_capability.py 从 .local/spec-dump 生成，勿手改（D-235）",
         f"# generated_at: {ts}",
         f"# coverage: dump_files={n_files} parsed_models={dumped} not_dumped={absent} total_rows={len(rows)}",
-        f"# 分母口径: {dumped} 台 = dump 可解析的唯一型号；{absent} 台 = 报价单 roles 表有但未有可用 dump，",
-        "#           以 presence=not_dumped 显式列出（能力全 unknown，不静默丢弃）",
+        f"# 分母口径: {dumped} 台 = dump 可解析的唯一型号；{absent} 台 = 报价单 roles 表有但官网无参数表，",
+        "#           已全量试抓（2026-12-04，220 台 0 成功：NO_DATA / MODEL_NOT_FOUND），",
+        "#           以 presence=not_dumped 显式列出；state 按形态判 not_applicable 或 unknown",
         f"# rows: {len(rows)}",
         "rows:",
     ]
