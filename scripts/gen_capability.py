@@ -328,15 +328,35 @@ def parse_endpoints(raw):
 
 
 def split_std_list(raw: str):
-    """受电标准常是多行 ● 列表，逐行保留，不能只取首行。"""
+    """受电/供电标准归一化为 {802.3af, 802.3at, 802.3bt} 集合。
+
+    实测原文写法散乱，直接逐行保留会把噪声当标准：
+      - 'IEEE 802.3af/at (PoE/PoE+)'            → af + at（组合写法必须拆）
+      - 'PoE/PoE+（IEEE802.3af/at）供电'（全角）  → af + at
+      - '● IEEE 802.3at (PoE+)\n注意：此标准下…' → 只取 at，丢弃「注意」行
+      - '不支持'                                → []（由状态机判 confirmed_absent）
+    """
     if not raw:
         return None
-    out = []
-    for ln in raw.splitlines():
+    txt = raw.replace("（", "(").replace("）", ")")
+    found = []
+    for ln in txt.splitlines():
         t = ln.strip().lstrip("●").strip()
-        if t:
-            out.append(t)
-    return out or None
+        if not t or t.startswith("注意") or t.startswith("注："):
+            continue
+        low = t.lower().replace(" ", "")
+        if "不支持" in t or "none" in low:
+            continue
+        # 组合写法 af/at(/bt) 字面里没有完整的 '802.3at'，先展开再检测
+        low = (low.replace("802.3af/at/bt", "802.3af 802.3at 802.3bt")
+                  .replace("802.3af/at", "802.3af 802.3at")
+                  .replace("802.3at/bt", "802.3at 802.3bt"))
+        for std in ("802.3af", "802.3at", "802.3bt"):
+            if std in low and std not in found:
+                found.append(std)
+    order = {"802.3af": 0, "802.3at": 1, "802.3bt": 2}
+    found.sort(key=lambda x: order[x])
+    return found or None
 
 
 def build(model: str, kv: dict, form: str = FORM_OTHER) -> dict:
@@ -762,10 +782,19 @@ def self_test() -> int:
         aps and all(r["poe_out"]["state"] == ST_NOT_APPLICABLE for r in aps),
         str([r["model"] for r in aps if r["poe_out"]["state"] != ST_NOT_APPLICABLE][:3]))
 
-    # ⑤ AP 受电：有标准的进 poe_in；无标准但确实无字段的必须显式 unknown（不得静默）
+    # ⑤ AP 受电不变量（不写死台数，按语义）：
+    #   a) 有标准 → state 不得 unknown（有值即知）
+    #   b) 无标准 + 有受电证据 → state 可为 present，但 standards 必须显式 null，不得编造
+    #   c) 无标准 + 无受电证据 → state 必须 unknown 或 not_applicable（不得静默 present）
+    ap_std = [r for r in aps if r["poe_in"].get("standards")]
     ap_nostd = [r for r in aps if not r["poe_in"].get("standards")]
-    chk(f"AP 受电有标准 {len(aps)-len(ap_nostd)}/{len(aps)}，其余显式 unknown",
-        all(r["poe_in"]["state"] == ST_UNKNOWN and not r["poe_in"].get("powered_by_poe")
+    chk(f"AP 有受电标准时 state 不得 unknown（{len(ap_std)} 台）",
+        all(r["poe_in"]["state"] != ST_UNKNOWN for r in ap_std),
+        str([r["model"] for r in ap_std if r["poe_in"]["state"] == ST_UNKNOWN][:3]))
+    chk(f"AP 无受电标准时不得静默（{len(ap_nostd)} 台）",
+        all(r["poe_in"].get("standards") is None
+            and (r["poe_in"]["state"] in (ST_UNKNOWN, ST_NOT_APPLICABLE)
+                 or r["poe_in"].get("powered_by_poe") is True)
             for r in ap_nostd),
         str([r["model"] for r in ap_nostd]))
 
@@ -774,10 +803,13 @@ def self_test() -> int:
     sw_unk = [r["model"] for r in sw if r["radio"]["state"] == ST_UNKNOWN]
     chk(f"交换机 radio 不落 unknown（异常 {len(sw_unk)} 台）", not sw_unk, str(sw_unk[:3]))
 
-    # ⑦ AP 组不得被计入 AC
-    chk("AP 组 90 台未抬高 AC 计数",
-        sum(1 for r in d if r["ap_group"].get("max_aps") is not None) >= 80
-        and sum(1 for r in d if r["ac"].get("capable") is True) == 36)
+    # ⑦ AP 组与 AC 能力互斥（不变量，不写死台数）
+    both = [r["model"] for r in d
+            if r["ap_group"].get("max_aps") is not None and r["ac"].get("capable") is True]
+    chk(f"AP 组与 AC 能力零交集（交叠 {len(both)} 台）", not both, str(both[:3]))
+    chk("AP 组不得标 is_ac_capability",
+        all(r["ap_group"].get("is_ac_capability") is not True
+            for r in d if r["ap_group"].get("max_aps") is not None))
 
     # ⑧ AP 组与 AP 管理能力互斥（证伪「AP 组字段其实是 AC」的最强判据）
     #    真 AC 36 台中有 AP Mesh管理 / AP有线口管理；AP 组 90 台里两者皆 0。

@@ -228,8 +228,21 @@ normalization:
     rule: 同一值内多行代表多口径，逐行按标签解析
     example: "仅管理墙面AP：32 / 仅管理普通AP：16 / 同时管理…≤16 / 不支持License扩容"
   split_std_list:
-    rule: 受电标准为多行 ● 列表，逐行保留，不得只取首行
-    example: "● IEEE 802.3af (PoE) / ● IEEE 802.3at (PoE+) → 两条标准"
+    rule: >
+      供电/受电标准归一化为 {802.3af, 802.3at, 802.3bt} 集合，不保留原文串。
+      ① 去 '●' 与换行；② 全角括号转半角；③ 丢弃以「注意/注：」开头的说明行；
+      ④ 组合写法 af/at、af/at/bt、at/bt 先展开再匹配（字面没有完整的 '802.3at'）；
+      ⑤ '不支持' → 空集合，由状态机判 confirmed_absent，不得写成标准值。
+    example: "IEEE 802.3af/at (PoE/PoE+) → [802.3af, 802.3at]；● IEEE 802.3at\n注意：此标准下… → [802.3at]"
+    why: >
+      修复前 53 台组合写法只取到 af、10 台全角写法未合并、4 台「注意：最高速率」
+      被当成标准值，属于把说明文字当参数。
+  no_confirmed_absent_groups:
+    rule: >
+      ap_group 与 poe_in 两组不产生 confirmed_absent。
+      ap_group: 该字段只在少数机型出现，缺席表示「未标注」，不表示「不能组 AP」。
+      poe_in:   非 AP / 非受电机型本就没有受电能力，缺席是 not_applicable，不是 false。
+    enforced_by: 生成器状态机只对 radio/ac/poe_out/sdwan 开放 confirmed_absent
   poison_number_guard:
     rule: 说明文字内的数字不得参与取值（如「国家代码 CN 时最大 2882Mbps」不得污染 5765）
     enforced_by: 先取首行再抽数字，顺序不可颠倒
