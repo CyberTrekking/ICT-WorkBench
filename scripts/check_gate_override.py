@@ -1048,7 +1048,7 @@ def _check_contract_status(root: Path) -> Dict[str, str]:
     历史遗留：golden-baseline / golden-parity / r-gate 用的是大写 SUSPENDED，
     按小写归一后比对，不强行改这三份文件（改大小写属无关变更）。
     """
-    bad, seen = [], []
+    bad, seen, missing = [], [], []
     for f in sorted((root / "contracts").glob("*.yaml")):
         try:
             text = f.read_text(encoding="utf-8", errors="ignore")
@@ -1056,6 +1056,10 @@ def _check_contract_status(root: Path) -> Dict[str, str]:
             continue
         m = re.search(r"^status:\s*(\S+)", text, re.M)
         if not m:
+            # V18-5：无 status 不再静默 continue。缺值单独记，不并入「合法」。
+            # 上一版跳过的恰是 demand-schema / intent / slot-model 三份
+            # 数据迁 .local/ 后只剩指针、最可能陈旧的契约——最该查的没查。
+            missing.append(f.name)
             continue
         raw = m.group(1).strip().strip('"').strip("'")
         seen.append(f"{f.name}={raw}")
@@ -1064,7 +1068,10 @@ def _check_contract_status(root: Path) -> Dict[str, str]:
     if bad:
         return _check("contract_status", FAIL,
                       f"status 不在词表 {sorted(CONTRACT_STATUS)}：{bad}")
-    return _check("contract_status", PASS, f"{len(seen)} 份契约 status 均合法")
+    if missing:
+        return _check("contract_status", SKIP,
+                      f"{len(seen)} 份合法，但 {len(missing)} 份缺 status：{missing}（V18-5：缺值不等于合法）")
+    return _check("contract_status", PASS, f"{len(seen)} 份契约 status 均合法，无缺值")
 
 
 def _check_capability(root: Path) -> Dict[str, str]:

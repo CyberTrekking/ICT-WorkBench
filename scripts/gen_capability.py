@@ -849,6 +849,17 @@ def validate_rows(rows: list, field_hits: dict) -> list:
             d = r.get(grp) or {}
             if d.get("state") == ST_PRESENT and not has_main(grp, d):
                 bad.append(f"{r.get('model')}.{grp} state=present 但无任何主值")
+
+    # ⑦ 探针脱节（V17-3 残余盲区）：某组产物有结论，但该组全部探针字段
+    #    在全库 dump 里 0 命中 → 结论不可能来自探针声明的字段，说明字段名与
+    #    官网实际用名已脱节（别名漂移），或者结论是别处来的。判据②只抓
+    #    「hits>0 而结论=0」，抓不到「hits=0 而结论>0」这个反方向，故单列。
+    for grp in GRP_ALL:
+        if field_hits.get(grp, 0) == 0:
+            concluded = sum(1 for r in rows
+                            if (r.get(grp) or {}).get("state") in (ST_PRESENT, ST_CONFIRMED_ABSENT))
+            if concluded > 0:
+                bad.append(f"{grp}: 探针字段全库 0 命中，但产物有 {concluded} 条结论（字段名脱节）")
     return bad
 
 
@@ -1167,6 +1178,21 @@ def self_test() -> int:
     chk("变异I2：rec<=max 不误标",
         _c2["host_capacity"]["cross_field_comparable"] is True,
         str(_c2["host_capacity"].get("cross_field_comparable")))
+
+    # 变异J（V17-3 盲区）：探针全库 0 命中、但产物有结论 → 必须判否。
+    # 这是判据②的反方向：②抓「有命中无结论」，⑦抓「无命中却有结论」。
+    _zero_hits = {g: 0 for g in GRP_ALL}
+    chk("变异J：探针 0 命中却有结论必判否",
+        any("字段名脱节" in x for x in validate_rows(all_rows, _zero_hits)))
+    # 且不得误伤：真实 hits 下零违规
+    chk("变异J2：真实 hits 下判据⑦不误报",
+        not any("字段名脱节" in x for x in validate_rows(all_rows, field_hits)))
+
+    # 变异K（V17-3 盲区）：每组的探针至少要有 1 个字段在 dump 里命中，
+    # 否则整组探针与官网实际字段名脱节，判据②永远 0 触发。
+    _cov = {g: field_hits.get(g, 0) for g in GRP_ALL}
+    chk("变异K：八组探针均有命中", all(v > 0 for v in _cov.values()),
+        str({k: v for k, v in _cov.items() if v == 0}))
 
     # 变异G（V17-5）：整串写法必须归一化成集合，不得把原文当集合元素
     ss = split_std_list("PoE/PoE+/PoE++（IEEE802.3af/at/bt）供电")
