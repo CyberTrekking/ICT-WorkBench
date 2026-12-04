@@ -601,6 +601,11 @@ def self_test() -> int:
     """对真实 dump 断言规则，含 V15-1 解除判据与改坏即红反向用例。"""
     all_rows = scan()
     rows = {r["model"]: r for r in all_rows}
+    kv_all = {}
+    for _f in glob.glob(DUMP_GLOB):
+        _m, _kv = parse_dump(_f)
+        if _m:
+            kv_all[_m] = _kv
     checks = []
 
     def chk(name, cond, detail=""):
@@ -757,6 +762,17 @@ def self_test() -> int:
     chk("AP 组 90 台未抬高 AC 计数",
         sum(1 for r in d if r["ap_group"].get("max_aps") is not None) >= 80
         and sum(1 for r in d if r["ac"].get("capable") is True) == 36)
+
+    # ⑧ AP 组与 AP 管理能力互斥（证伪「AP 组字段其实是 AC」的最强判据）
+    #    真 AC 36 台中有 AP Mesh管理 / AP有线口管理；AP 组 90 台里两者皆 0。
+    grp = [m for m in rows if (rows[m].get("ap_group") or {}).get("max_aps") is not None]
+    acs = [m for m in rows if (rows[m].get("ac") or {}).get("capable") is True]
+    mgmt = lambda m: (kv_all[m].get(F_AP_MESH) or kv_all[m].get(F_AP_WIRED))
+    grp_with_mgmt = [m for m in grp if mgmt(m)]
+    ac_with_mgmt = [m for m in acs if mgmt(m)]
+    chk(f"AP 组与 AP 管理字段互斥（组内 {len(grp_with_mgmt)} 台 / AC 内 {len(ac_with_mgmt)} 台）",
+        not grp_with_mgmt and len(ac_with_mgmt) >= 10,
+        f"组内:{grp_with_mgmt[:3]}")
 
     ok = sum(1 for _, c, _ in checks if c)
     for name, cond, _ in checks:
