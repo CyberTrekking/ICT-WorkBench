@@ -1,5 +1,5 @@
 contract_id: sku-capability
-schema_version: 3
+schema_version: 4
 decision_ref: D-235
 why_status: >
   过了一轮 T12 复核（第 26 轮 ESCALATE，V16-1/V16-2 已闭合）与 37 条自测，
@@ -83,14 +83,11 @@ radio:
   rate_5g_mbps:    { type: "int|null", from: "5 GHz_1无线速率",   rule: 抽数字 }
   rate_5g2_mbps:   { type: "int|null", from: "5 GHz_2无线速率",   note: 三频 AP 的第二 5G 频段，不与 5G_1 相加 }
   antenna:         { type: "str|null", from: 天线,                rule: 原样保留 }
-  endpoints:
-    from: ["推荐整机带终端数", "最大终端数量"]
-    recommended: { type: "obj|null", note: "整机单一数字，或「标签: 数值」分频段多口径" }
-    max:         { type: "obj|null" }
-    rule: |
-      两个口径在官网并存且值不同（实测一台 450 vs 200），各自保留，不互相推导。
-      分频段值如「2.4GHz: 16 / 5GHz: 64」原样保留为 per_band，不求和。
-    note: D-234 准入层 load_type 判定的输入之一
+  raw_negative:    { type: "str|null", note: "state=confirmed_absent 时官网否定原话（如「不支持」）存于此，值字段置 null" }
+  endpoints_note: |
+    带机量（推荐整机带终端数 / 最大终端数量）**不属于 radio**，已移至 host_capacity 组（V17-1）。
+    原因：这两个字段是有线整机带机量，实测在 switch 42 / optical 19 / gateway 18 上出现，
+    挂在无线组下会让「无无线能力的机型」带出无线带机量。
   alias_note: |
     实测全库「无线+速率」类字段仅 5 个名称：
       整机最大无线速率(50) / 2.4 GHz无线速率(49) / 5 GHz_1无线速率(48)
@@ -185,6 +182,19 @@ poe_in:
 # 硬规矩 D：性能与容量不互为推导（同为 750Mbps 隧道数 96 vs 384）。
 # 硬规矩 E：版本前提独立成字段（80Mbps 限 ReyeeOS 2.382+）。
 # 边界：多 WAN 选路不等于 SD-WAN（实测 5 台不支持 SD-WAN 但多 WAN 选路齐全）。
+host_capacity:
+  purpose: 整机带机量（这台机器总共能带多少终端，不分有线无线）
+  fields:
+    recommended: { from: 推荐整机带终端数, type: "obj|null" }
+    max:         { from: 最大终端数量,     type: "obj|null" }
+    scope_note:  { type: "str|null", note: "框式板卡的值可能是整框口径，非单板；按原值报但标存疑" }
+  rule: |
+    两个口径官网并存且值不同，各自保留，不互相推导；分频段值存 per_band 不求和。
+    D-234 准入层 load_type 判定的输入之一。
+  state_rule: |
+    任一字段有值 → present；accessory/license/optical/subassembly → not_applicable；其余 unknown。
+  no_confirmed_absent: true
+
 mesh:
   fields:
     supported: "AP Mesh（4 台写不支持）；老站写 无线MESH功能"
@@ -256,6 +266,13 @@ normalization:
     why: >
       修复前 53 台组合写法只取到 af、10 台全角写法未合并、4 台「注意：最高速率」
       被当成标准值，属于把说明文字当参数。
+  confirmed_absent_value_policy:
+    rule: >
+      confirmed_absent = 官网明说没有。此时所有值字段必须为 null（V17-2 裁定），
+      官网否定原话另存 raw_negative 留证，不得塞进 standard / antenna 之类的值字段。
+      理由：standard 的取值域是 af/at/bt 集合，塞「不支持」会污染消费侧解析；
+      「没有」这个事实已由 state 承载，不需要值字段再表达一次。
+    enforced_by: validate_rows 判据④（absent 带值即判否）+ 变异用例 E
   no_confirmed_absent_groups:
     rule: >
       ap_group 与 poe_in 两组不产生 confirmed_absent。

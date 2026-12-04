@@ -335,6 +335,21 @@ def sdwan_state(kv: dict, form: str) -> str:
     return ST_UNKNOWN
 
 
+def host_capacity_state(kv: dict, form: str) -> str:
+    """整机带机量：这台机器能带多少终端，不分有线无线。
+
+    字段实测分布（按形态）：
+      推荐整机带终端数：switch 42 / optical 19 / gateway 18 / other 8 / home_router 8
+      最大终端数量    ：switch 42 / ap 30 / optical 13 / other 8
+    两个口径官网并存且值不同，各自保留，不互相推导。
+    """
+    if kv.get(F_EP_RECOMMENDED) or kv.get(F_EP_MAX):
+        return ST_PRESENT
+    if form in (FORM_ACCESSORY, FORM_LICENSE, FORM_OPTICAL) or form == FORM_SUBASSEMBLY:
+        return ST_NOT_APPLICABLE
+    return ST_UNKNOWN
+
+
 def parse_endpoints(raw):
     """带机量：整机单一数字，或「标签: 数值」多口径（分频段）。多口径原样保留，不取极值。"""
     if not raw:
@@ -388,19 +403,20 @@ def build(model: str, kv: dict, form: str = FORM_OTHER) -> dict:
         mx = alt_mx
     if g2 is None and alt_g2 is not None:
         g2 = alt_g2
+    radio_st = radio_state(kv, form, mx)
+    ant_raw = first_line(kv.get(F_ANTENNA)) or None
+    ant_val, ant_neg = (None, ant_raw) if radio_st == ST_CONFIRMED_ABSENT else (ant_raw, None)
     radio = {
-        "state": radio_state(kv, form, mx),
+        "state": radio_st,
         "has_radio": tri_bool(kv.get(F_RADIO_RATE)) if mx is None else True,
         "max_rate_mbps": mx,
         "rate_2g_mbps": g2,
         "rate_5g_mbps": num(kv.get(F_RADIO_5G)),
         "rate_5g2_mbps": num(kv.get(F_RADIO_5G2)),
-        "antenna": (first_line(kv.get(F_ANTENNA)) or None),
-        "endpoints": {
-            # 两个口径都在官网并存且值不同（450 vs 200），各自保留，不互相推导
-            "recommended": parse_endpoints(kv.get(F_EP_RECOMMENDED)),
-            "max": parse_endpoints(kv.get(F_EP_MAX)),
-        },
+        "antenna": ant_val,
+        "raw_negative": ant_neg,
+        # V17-1：带机量不是无线属性，已整体移出到 host_capacity 组。
+        # 原措在这里会把有线整机台数（switch/optical 上的 推荐整机带终端数）当成无线带机量。
     }
     if radio["max_rate_mbps"] is not None:
         radio["has_radio"] = True
@@ -463,12 +479,21 @@ def build(model: str, kv: dict, form: str = FORM_OTHER) -> dict:
     # ---- poe_out（对外供电）----
     # AP 的 'PoE供电标准' 实为受电标准（模板把两者填进同一字段），不进 out。
     is_powered_side = is_poe_powered(kv)
+    poe_state = poe_out_state(kv, form)
+    std_raw_out = None if is_powered_side else (first_line(kv.get(F_POE_STD)) or None)
+    # V17-2 裁定：confirmed_absent 是「没有」，值字段必须是 null；
+    # 官网否定原话（如「不支持」）另存 raw_negative 留证，不塞进 standard。
+    if poe_state == ST_CONFIRMED_ABSENT:
+        raw_neg_out, std_out = std_raw_out, None
+    else:
+        raw_neg_out, std_out = None, std_raw_out
     poe = {
-        "state": poe_out_state(kv, form),
+        "state": poe_state,
         "ports": num(kv.get(F_POE_PORTS)),
         "budget_w": num(kv.get(F_POE_BUDGET)),
         "per_port_w": num(kv.get(F_POE_PER)),
-        "standard": None if is_powered_side else (first_line(kv.get(F_POE_STD)) or None),
+        "standard": std_out,
+        "raw_negative": raw_neg_out,
     }
 
     # ---- poe_in（自身受电）----
@@ -512,9 +537,26 @@ def build(model: str, kv: dict, form: str = FORM_OTHER) -> dict:
         "mgmt_supported": tri_bool(kv.get(F_MESH_MGMT)),
     }
 
+    # ---- host_capacity（V17-1：整机带机量，原被误放进 radio.endpoints）----
+    host_cap = {
+        "state": host_capacity_state(kv, form),
+        "recommended": parse_endpoints(kv.get(F_EP_RECOMMENDED)),
+        "max": parse_endpoints(kv.get(F_EP_MAX)),
+        # 框式板卡的带机量可能是整框口径，不是单板；按原值报，但标存疑
+        "scope_note": ("框式板卡值可能为整框口径，未确认" if form == FORM_SUBASSEMBLY
+                       and (kv.get(F_EP_RECOMMENDED) or kv.get(F_EP_MAX)) else None),
+    }
+
+    # V17-2：ac.max_aps 全 None 的嵌套字典（10 台 MODEL-0617）直接置 None，
+    # 空壳字典不承载任何信息，却会让人以为「查过了」。
+    if isinstance(ac.get("max_aps"), dict) and all(
+            v is None for v in ac["max_aps"].values()):
+        ac["max_aps"] = None
+
     return {"model": model, "form": form, "presence": "dumped",
             "radio": radio, "ac": ac, "ap_group": ap_group,
-            "poe_out": poe, "poe_in": poein, "sdwan": sdwan, "mesh": mesh}
+            "poe_out": poe, "poe_in": poein, "sdwan": sdwan, "mesh": mesh,
+            "host_capacity": host_cap}
 
 
 FAILED_DUMPS: list[str] = []
@@ -549,6 +591,7 @@ def scan() -> list[dict]:
             "radio": {"state": st}, "ac": {"state": st},
             "ap_group": {"state": st}, "poe_out": {"state": st}, "poe_in": {"state": st},
             "sdwan": {"state": st}, "mesh": {"state": st},
+            "host_capacity": {"state": st},
         })
     if failed:
         print(f"[warn] {len(failed)} 份 dump 解析失败：{failed[:5]}", file=sys.stderr)
@@ -584,7 +627,8 @@ def dump_yaml(rows: list[dict], out: str):
         lines.append(f"  - model: {json.dumps(r['model'], ensure_ascii=False)}")
         lines.append(f"    form: {json.dumps(r['form'], ensure_ascii=False)}")
         lines.append(f"    presence: {json.dumps(r['presence'], ensure_ascii=False)}")
-        for grp in ("radio", "ac", "ap_group", "poe_out", "poe_in", "sdwan", "mesh"):
+        for grp in ("radio", "ac", "ap_group", "poe_out", "poe_in", "sdwan", "mesh",
+                                           "host_capacity"):
             lines.append(f"    {grp}: {json.dumps(r[grp], ensure_ascii=False)}")
     open(out, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
@@ -648,7 +692,8 @@ def stats(rows: list[dict]):
     print(f"  PoE 受电   {sum(1 for r in rows if r['poe_in'].get('powered_by_poe')):>4}")
     print(f"  SD-WAN     {sum(1 for r in rows if r['sdwan'].get('supported')):>4}")
     print("\n状态分布（state 必须四类都出现）：")
-    for grp in ("radio", "ac", "ap_group", "poe_out", "poe_in", "sdwan", "mesh"):
+    for grp in ("radio", "ac", "ap_group", "poe_out", "poe_in", "sdwan", "mesh",
+                                           "host_capacity"):
         c = {}
         for r in rows:
             s = r[grp].get("state", "?")
@@ -668,6 +713,96 @@ def stats(rows: list[dict]):
         combo[k] = combo.get(k, 0) + 1
     for k, v in sorted(combo.items(), key=lambda x: -x[1])[:8]:
         print(f"  {k}  {v:>4}    (R=无线 A=AC P=PoE S=SD-WAN)")
+
+
+GRP_ALL = ("radio", "ac", "ap_group", "poe_out", "poe_in", "sdwan", "mesh",
+           "host_capacity")
+
+
+def validate_rows(rows: list, field_hits: dict) -> list:
+    """结构级不变量校验，返回违规列表（空 = 通过）。
+
+    V17-3：这是「不变量能抓反面」的载体。它不只对当前数据为真，
+    而且必须对下面四类改坏数据为假——自测里逐一构造并断言。
+    判据不设人为阈值，只用「官网字段在 dump 里有命中 ⟹ 产物该组必须有结论」这条。
+    """
+    bad = []
+    if not rows:
+        return ["rows 为空"]
+
+    # ① 每组都必须在每行出现（缺席 = 不可区分）
+    for r in rows:
+        for grp in GRP_ALL:
+            if grp not in r:
+                bad.append(f"{r.get('model')} 缺组 {grp}")
+        break
+
+    # ② 有字段命中却全组无结论 → 数据被清空或整组坍缩
+    for grp in GRP_ALL:
+        hits = field_hits.get(grp, 0)
+        concluded = sum(1 for r in rows
+                        if (r.get(grp) or {}).get("state") in (ST_PRESENT, ST_CONFIRMED_ABSENT))
+        if hits > 0 and concluded == 0:
+            bad.append(f"{grp}: 官网字段命中 {hits} 台，但产物无一条 present/absent（整组丢失）")
+
+    # ③ 整机形态不得八组全为 not_applicable。
+    #    机架 / 电源 / 光模块 / 板卡 / License 这些形态本来就什么能力都没有，
+    #    全 NA 是正确的，不能一刀切（实测 MODEL-0403 V2 机架、MODEL-0544* 工业电源即如此）。
+    WHOLE_FORMS = (FORM_SWITCH, FORM_GATEWAY, FORM_AP, FORM_HOME_ROUTER, FORM_SECURITY)
+    for r in rows:
+        if r.get("presence") != "dumped" or r.get("form") not in WHOLE_FORMS:
+            continue
+        st = [(r.get(g) or {}).get("state") for g in GRP_ALL]
+        if all(x == ST_NOT_APPLICABLE for x in st):
+            bad.append(f"{r.get('model')}({r.get('form')}): 八组全 not_applicable")
+
+    # ④ confirmed_absent 不得携带展示值（V17-2 裁定），原文只进 raw_negative
+    meta = {"state", "raw_negative", "semantics", "semantics_unconfirmed",
+            "usage_blocked", "provenance_note", "is_ac_capability", "scope_note"}
+    for r in rows:
+        for grp in GRP_ALL:
+            d = r.get(grp) or {}
+            if d.get("state") != ST_CONFIRMED_ABSENT:
+                continue
+            for k, v in d.items():
+                if k in meta:
+                    continue
+                if v not in (None, False, [], {}):
+                    bad.append(f"{r.get('model')}.{grp}.{k} confirmed_absent 却带值 {v!r}")
+
+    # ⑤ state 只能取四类之一
+    for r in rows:
+        for grp in GRP_ALL:
+            st = (r.get(grp) or {}).get("state")
+            if st not in (ST_PRESENT, ST_CONFIRMED_ABSENT, ST_UNKNOWN, ST_NOT_APPLICABLE):
+                bad.append(f"{r.get('model')}.{grp} state={st!r} 不合法")
+
+    # ⑥ present 却主要值全空 → 空壳状态（V17-3：抓「值被清空但 state 没跟着变」）
+    def has_main(grp, d):
+        if grp == "radio":
+            return any(d.get(k) is not None for k in ("max_rate_mbps", "rate_2g_mbps"))
+        if grp == "ac":
+            return d.get("capable") is True
+        if grp == "ap_group":
+            return d.get("max_aps") is not None
+        if grp == "poe_out":
+            return any(d.get(k) is not None for k in ("ports", "budget_w", "per_port_w"))
+        if grp == "poe_in":
+            return bool(d.get("standards")) or d.get("powered_by_poe") is True
+        if grp == "sdwan":
+            return d.get("supported") is not None or d.get("throughput_mbps") is not None
+        if grp == "mesh":
+            return d.get("supported") is not None or d.get("max_capacity") is not None
+        if grp == "host_capacity":
+            return d.get("recommended") is not None or d.get("max") is not None
+        return True
+
+    for r in rows:
+        for grp in GRP_ALL:
+            d = r.get(grp) or {}
+            if d.get("state") == ST_PRESENT and not has_main(grp, d):
+                bad.append(f"{r.get('model')}.{grp} state=present 但无任何主值")
+    return bad
 
 
 def self_test() -> int:
@@ -885,9 +1020,70 @@ def self_test() -> int:
     chk("改坏即红：抹掉 ap_group 存疑标记后校验判否",
         mf_row is not None and marked_ok(mf_row["ap_group"]) and not marked_ok(broken))
 
-    ok = sum(1 for _, c, _ in checks if c)
+    # ⑩ V17-3：结构不变量对「改坏数据」必须敏感（不是用当前实现给当前实现背书）
+    field_hits = {grp: sum(1 for kv in kv_all.values()
+                           if any(kv.get(f) for f in fields))
+                  for grp, fields in FIELD_PROBE}
+    chk("结构不变量：真实产物零违规",
+        not validate_rows(all_rows, field_hits),
+        str(validate_rows(all_rows, field_hits)[:3]))
+
+    def mutated(fn):
+        """深拷贝真实行，施加改坏，返回新行集。"""
+        import copy as _c
+        rows2 = _c.deepcopy(all_rows)
+        fn(rows2)
+        return rows2
+
+    # 变异 A：AC 能力整体归零（state 保持不变，只清 capable）
+    def _kill_ac(rs):
+        for r in rs:
+            if "ac" in r and isinstance(r["ac"], dict):
+                r["ac"]["capable"] = False
+    va = validate_rows(mutated(_kill_ac), field_hits)
+    chk("变异A：AC 能力全清空必判否", bool(va), str(va[:2]))
+
+    # 变异 B：受电侧整体丢失（poe_in 全变 unknown，standards 清空）
+    def _kill_poein(rs):
+        for r in rs:
+            if isinstance(r.get("poe_in"), dict):
+                r["poe_in"] = {"state": ST_UNKNOWN, "standards": None,
+                               "powered_by_poe": None}
+    vb = validate_rows(mutated(_kill_poein), field_hits)
+    chk("变异B：受电侧全丢必判否", bool(vb), str(vb[:2]))
+
+    # 变异 C：AP 组容量整体清空但 state 不动（空壳）
+    def _kill_apgroup(rs):
+        for r in rs:
+            if isinstance(r.get("ap_group"), dict):
+                r["ap_group"]["max_aps"] = None
+                r["ap_group"]["max_members_per_ap"] = None
+    vc = validate_rows(mutated(_kill_apgroup), field_hits)
+    chk("变异C：AP 组值被清空必判否", bool(vc), str(vc[:2]))
+
+    # 变异 D：八组整体坍缩成 not_applicable
+    def _collapse(rs):
+        for r in rs:
+            for grp in GRP_ALL:
+                if isinstance(r.get(grp), dict):
+                    r[grp] = {"state": ST_NOT_APPLICABLE}
+    vd = validate_rows(mutated(_collapse), field_hits)
+    chk("变异D：整体坍缩必判否", bool(vd) and len(vd) >= 4, str(vd[:2]))
+
+    # 变异 E：absent 行回填展示值（V17-2 防回归）
+    def _dirty_absent(rs):
+        for r in rs:
+            for grp in GRP_ALL:
+                d = r.get(grp)
+                if isinstance(d, dict) and d.get("state") == ST_CONFIRMED_ABSENT:
+                    d["standard"] = "不支持"
+                    return
+    ve = validate_rows(mutated(_dirty_absent), field_hits)
+    chk("变异E：absent 带值必判否", bool(ve), str(ve[:2]))
+
     for name, cond, _ in checks:
         print(f"  {'PASS' if cond else 'FAIL'}  {name}")
+    ok = sum(1 for _, c, _ in checks if c)
     print(f"\n{ok}/{len(checks)}")
     return 0 if ok == len(checks) else 1
 
