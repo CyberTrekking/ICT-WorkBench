@@ -42,6 +42,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _evidence_zone import inside, spans_per_line  # noqa: E402  共享判定（N-88-2）
 
+# 夹具写法约束（N-90-1）：**不得以字面形态拼出真实型号/品牌**。
+#   本文件会做「解码 \uXXXX / 拼接 "a"+"b" / 并置 "a" "b"」的整文归一，所以
+#   用「两个片段 + 加号」拼型号的写法会被自己拼回成真实型号并判红（已实测）。
+#   夹具要造型号请用 `"RG" + chr(45) + "XXXX"` 之类运行期构造；要造品牌请用码点。
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "config" / "brand-neutral-baseline.yaml"
 
