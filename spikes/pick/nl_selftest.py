@@ -422,6 +422,25 @@ def main():
                "本机提供无线网络门禁接入", "本机提供无线接入点"):
         if P.gw_wifi_need("出口网关，" + _s)[0]:
             _wifi_bad.append(f"设备名词「{_s}」被短语前缀吞掉判成要射频")
+    # 第 65 轮 B-65-1：频段句必须有需求谓词/本机，提问、排除、可选、他方能力都不算
+    for _s in ("客户问5GHz频段", "本项目不考虑5GHz", "5G频段可选", "5G频段非必须",
+               "不要求5G双频", "AP支持2.4G/5G双频，网关只做路由"):
+        if P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"非需求句「{_s}」被判成要射频")
+    for _s in ("本机支持5GHz", "本机支持5G频段", "本机支持2.4G/5G双频", "支持5GHz"):
+        if not P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"频段需求「{_s}」被判成不要射频")
+    # 第 65 轮 B-65-2：右边界翻正向枚举——「无线接入网关」不算，「无线网络」裸形态要算
+    for _s in ("本机提供无线接入网关", "本机提供无线接入控制器", "本机提供WLAN接入网关",
+               "本机提供无线接入点", "本机提供无线网络摄像机接入"):
+        if P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"设备名「{_s}」被前缀吞掉")
+    for _s in ("本机提供无线网络", "本机提供无线网络能力", "本机提供无线局域网"):
+        if not P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"裸形态「{_s}」应判要射频")
+    # R-65-4：只写「覆盖」不写介质 → 判真但必须披露
+    if P.gw_wifi_need("出口网关，本机负责覆盖")[0] is not True or not P.gw_wifi_ambiguous("出口网关，本机负责覆盖"):
+        _wifi_bad.append("「本机负责覆盖」应判真且披露介质不明")
     print(f"  holdout：{len(_ho) - _ho_fail}/{len(_ho)} 绿（轮次 {','.join(str(x) for x in _ho_rounds)}）")
     for _m in _wifi_bad:
         _pf_bad.append(f"无线矩阵 → {_m}")
