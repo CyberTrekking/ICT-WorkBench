@@ -103,6 +103,10 @@ version = "0.0.0"
 [[package]]
 name = "ictwb-ingest"
 version = "0.0.0"
+dependencies = [
+ "ictwb-db",
+ "rusqlite",
+]
 
 [[package]]
 name = "ictwb-match"

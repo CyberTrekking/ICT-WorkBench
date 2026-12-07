@@ -107,6 +107,13 @@ pub enum IngestError {
     UnknownColumn { reason: UnknownColumnReason },
     /// 表头列数不是支持的 7 列 / 8 列布局。
     UnsupportedLayout { column_count: usize },
+    /// 数据行的某个单元格解析失败（价格不是数字、型号为空、列数不足等）。
+    BadField {
+        line: usize,
+        column: &'static str,
+        value: String,
+        reason: &'static str,
+    },
 }
 
 impl fmt::Display for IngestError {
@@ -140,6 +147,10 @@ impl fmt::Display for IngestError {
                     "UnsupportedLayout: 表头 {column_count} 列，仅支持 7 列或 8 列报价单"
                 )
             }
+            IngestError::BadField { line, column, value, reason } => write!(
+                f,
+                "BadField: 第 {line} 行 `{column}` = `{value}` 无法解析（{reason}）"
+            ),
         }
     }
 }
@@ -260,6 +271,244 @@ pub fn map_columns(headers: &[&str]) -> Result<ColumnMap, IngestError> {
         channel_price: slots[SemanticColumn::ChannelPrice as usize],
         column_count: headers.len(),
     })
+}
+
+/// 一行报价单（已按 [`ColumnMap`] 取值并校验过类型）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuoteRow {
+    pub model: String,
+    pub series: Option<String>,
+    /// 单价 = 用户参考价（D-008，不可切换）。
+    pub price: f64,
+    /// 成本价 = 工程商 / 普通渠道参考价（D-009）。允许缺失：缺失时**不得**回落成 price（R-32）。
+    pub cost: Option<f64>,
+    pub min_order_qty: u32,
+    pub description: Option<String>,
+    pub category: Option<String>,
+    /// 8 列布局的「核心分销渠道参考价」；7 列布局恒为 None。**不是成本价**（F-11）。
+    pub channel_price: Option<f64>,
+}
+
+/// 解析结果：行 + 去重（同型号后出现者覆盖前者，覆盖次数留痕）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedQuote {
+    pub rows: Vec<QuoteRow>,
+    pub dropped_duplicates: usize,
+}
+
+/// 解析整张表（含表头）。`csv` 用逗号分隔、支持双引号包裹与 `""` 转义。
+///
+/// 为什么模型自己写 CSV 解析：openpyxl 已把单元格转成文本，这里只需要「按 RFC 4180
+/// 切分」，引第三方 CSV crate 只为这点功能不划算；格式不合法时**报错**而不是猜。
+pub fn parse_csv(csv: &str) -> Result<ParsedQuote, IngestError> {
+    let mut lines = line_records(csv);
+    let header = lines
+        .next()
+        .ok_or(IngestError::UnsupportedLayout { column_count: 0 })?;
+    let headers: Vec<&str> = header.iter().map(|s| s.as_str()).collect();
+    let map = map_columns(&headers)?;
+
+    let mut rows: Vec<QuoteRow> = Vec::new();
+    let mut dropped = 0usize;
+    for (offset, cells) in lines.enumerate() {
+        let line = offset + 2; // 1 基行号：表头是第 1 行
+        if cells.iter().all(|c| c.trim().is_empty()) {
+            continue;
+        }
+        if cells.len() < map.column_count {
+            return Err(IngestError::BadField {
+                line,
+                column: "row",
+                value: cells.len().to_string(),
+                reason: "单元格数少于表头列数",
+            });
+        }
+        let get = |i: usize| cells[i].trim().to_string();
+        let model = get(map.model);
+        if model.is_empty() {
+            return Err(IngestError::BadField {
+                line,
+                column: "model",
+                value: String::new(),
+                reason: "型号为空",
+            });
+        }
+        let price = parse_money(&get(map.user_price), line, "user_price")?;
+        let cost = match parse_optional_money(&get(map.cost_price), line, "cost_price")? {
+            Some(v) => Some(v),
+            None => None,
+        };
+        let channel_price = match map.channel_price {
+            Some(i) => parse_optional_money(&get(i), line, "channel_price")?,
+            None => None,
+        };
+        let min_order_qty = match get(map.min_order).parse::<u32>() {
+            Ok(v) if v >= 1 => v,
+            Ok(v) => {
+                return Err(IngestError::BadField {
+                    line,
+                    column: "min_order",
+                    value: v.to_string(),
+                    reason: "最小提货量必须 ≥ 1",
+                })
+            }
+            Err(_) => {
+                return Err(IngestError::BadField {
+                    line,
+                    column: "min_order",
+                    value: get(map.min_order),
+                    reason: "最小提货量不是整数",
+                })
+            }
+        };
+        let opt = |s: String| if s.is_empty() { None } else { Some(s) };
+        let row = QuoteRow {
+            model: model.clone(),
+            series: opt(get(map.series)),
+            price,
+            cost,
+            min_order_qty,
+            description: opt(get(map.description)),
+            category: opt(get(map.category)),
+            channel_price,
+        };
+        match rows.iter().position(|r| r.model == model) {
+            Some(i) => {
+                rows[i] = row;
+                dropped += 1;
+            }
+            None => rows.push(row),
+        }
+    }
+    Ok(ParsedQuote { rows, dropped_duplicates: dropped })
+}
+
+/// 金额：允许千分位逗号、货币符号与空白；解析成 `f64`。负数直接拒——报价单里出现负价
+/// 只可能是解析错位或脏数据，静默收下会污染成本口径。
+fn parse_money(raw: &str, line: usize, column: &'static str) -> Result<f64, IngestError> {
+    match parse_optional_money(raw, line, column)? {
+        Some(v) => Ok(v),
+        None => Err(IngestError::BadField {
+            line,
+            column,
+            value: String::new(),
+            reason: "必填金额为空",
+        }),
+    }
+}
+
+fn parse_optional_money(
+    raw: &str,
+    line: usize,
+    column: &'static str,
+) -> Result<Option<f64>, IngestError> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !matches!(c, ',' | '¥' | '￥' | ' ' | '\u{3000}'))
+        .collect();
+    if cleaned.is_empty() || cleaned == "-" || cleaned == "—" {
+        return Ok(None);
+    }
+    match cleaned.parse::<f64>() {
+        Ok(v) if v >= 0.0 => Ok(Some(v)),
+        Ok(v) => Err(IngestError::BadField {
+            line,
+            column,
+            value: v.to_string(),
+            reason: "金额不得为负",
+        }),
+        Err(_) => Err(IngestError::BadField {
+            line,
+            column,
+            value: raw.to_string(),
+            reason: "不是数字",
+        }),
+    }
+}
+
+/// 把文本切成「行 × 单元格」，处理双引号包裹与 `""` 转义、CRLF。
+fn line_records(text: &str) -> impl Iterator<Item = Vec<String>> + '_ {
+    let mut records: Vec<Vec<String>> = Vec::new();
+    let mut cur: Vec<String> = Vec::new();
+    let mut cell = String::new();
+    let mut in_quotes = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if in_quotes => {
+                if chars.peek() == Some(&'"') {
+                    cell.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            }
+            '"' => in_quotes = true,
+            ',' if !in_quotes => {
+                cur.push(std::mem::take(&mut cell));
+            }
+            '\r' if !in_quotes => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                cur.push(std::mem::take(&mut cell));
+                records.push(std::mem::take(&mut cur));
+            }
+            '\n' if !in_quotes => {
+                cur.push(std::mem::take(&mut cell));
+                records.push(std::mem::take(&mut cur));
+            }
+            other => cell.push(other),
+        }
+    }
+    if !cell.is_empty() || !cur.is_empty() {
+        cur.push(cell);
+        records.push(cur);
+    }
+    records.into_iter()
+}
+
+/// 把一个解析结果写进库：先落 `quote_file`，再落 `sku`。
+///
+/// 角色一律写 `unknown`：角色分类是独立一步（D-021 / D-202），导入阶段替用户猜角色，
+/// 等于把光模块当整机推荐出去。`unknown` 不参与推荐，安全侧。
+///
+/// 同一 `file_sha256` 重复导入直接报错（`UNIQUE` 约束），由调用方决定是「换版本」还是「放弃」。
+pub fn import_quote(
+    conn: &rusqlite::Connection,
+    quote_file_id: &str,
+    brand: &str,
+    file_sha256: &str,
+    quote_date: Option<&str>,
+    column_map_json: &str,
+    parsed: &ParsedQuote,
+) -> Result<usize, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO quote_file (quote_file_id, brand, file_sha256, quote_date, column_map_json, row_count)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![quote_file_id, brand, file_sha256, quote_date, column_map_json, parsed.rows.len() as i64],
+    )
+    .map_err(|e| format!("quote_file 写入失败：{e}"))?;
+    for row in &parsed.rows {
+        tx.execute(
+            "INSERT INTO sku (sku_id, brand, series, role, price, cost, min_order_qty, quote_file_id, note)
+             VALUES (?1, ?2, ?3, 'unknown', ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                row.model,
+                brand,
+                row.series,
+                row.price,
+                row.cost,
+                row.min_order_qty as i64,
+                quote_file_id,
+                row.description,
+            ],
+        )
+        .map_err(|e| format!("sku `{}` 写入失败：{e}", row.model))?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(parsed.rows.len())
 }
 
 #[cfg(test)]
@@ -416,5 +665,95 @@ mod tests {
             map_columns(&headers),
             Err(IngestError::UnsupportedLayout { column_count: 1 })
         );
+    }
+    fn csv_7col(body: &str) -> String {
+        format!(
+            "产品型号,产品系列,用户参考价,工程商参考价,产品描述,类别,最小提货量\n{body}"
+        )
+    }
+
+    #[test]
+    fn parse_csv_reads_7col_and_keeps_cost_separate() {
+        let csv = csv_7col("TEST-A,系列甲,1000,800,\"含,逗号的描述\",交换机,1");
+        let p = parse_csv(&csv).unwrap();
+        assert_eq!(p.rows.len(), 1);
+        assert_eq!(p.rows[0].price, 1000.0);
+        assert_eq!(p.rows[0].cost, Some(800.0));
+        assert_eq!(p.rows[0].description.as_deref(), Some("含,逗号的描述"));
+        assert_eq!(p.rows[0].channel_price, None);
+        assert_eq!(p.dropped_duplicates, 0);
+    }
+
+    #[test]
+    fn missing_cost_stays_none_not_price() {
+        // R-32 的关键负例：成本缺失不得回落成 price，否则比价口径被污染
+        let csv = csv_7col("TEST-B,系列乙,1000,,无成本,交换机,1");
+        let p = parse_csv(&csv).unwrap();
+        assert_eq!(p.rows[0].cost, None, "成本缺失必须是 None");
+        assert_eq!(p.rows[0].price, 1000.0);
+    }
+
+    #[test]
+    fn negative_price_rejected() {
+        let csv = csv_7col("TEST-C,系列丙,-1,2,x,交换机,1");
+        let err = parse_csv(&csv).unwrap_err();
+        assert!(matches!(
+            err,
+            IngestError::BadField { column: "user_price", .. }
+        ), "{err}");
+    }
+
+    #[test]
+    fn min_order_zero_rejected() {
+        let csv = csv_7col("TEST-D,系列丁,10,8,x,交换机,0");
+        let err = parse_csv(&csv).unwrap_err();
+        assert!(matches!(
+            err,
+            IngestError::BadField { column: "min_order", .. }
+        ), "{err}");
+    }
+
+    #[test]
+    fn duplicate_model_keeps_last_and_counts() {
+        let csv = csv_7col(
+            "TEST-E,甲,100,80,v1,交换机,1\nTEST-E,甲,120,90,v2,交换机,1",
+        );
+        let p = parse_csv(&csv).unwrap();
+        assert_eq!(p.rows.len(), 1);
+        assert_eq!(p.rows[0].price, 120.0, "后出现者覆盖");
+        assert_eq!(p.dropped_duplicates, 1);
+    }
+
+    #[test]
+    fn import_writes_unknown_role_and_blocks_same_sha() {
+        let conn = ictwb_db::open_in_memory().unwrap();
+        ictwb_db::migrate(&conn).unwrap();
+        let csv = csv_7col("TEST-G,甲,100,80,x,交换机,1\nTEST-H,乙,200,,y,交换机,2");
+        let parsed = parse_csv(&csv).unwrap();
+        let n = import_quote(&conn, "qf-1", "brand-neutral", "sha-1", Some("261123"), "{}", &parsed).unwrap();
+        assert_eq!(n, 2);
+
+        let roles: Vec<String> = conn
+            .prepare("SELECT role FROM sku ORDER BY sku_id").unwrap()
+            .query_map([], |r| r.get(0)).unwrap()
+            .map(|r| r.unwrap()).collect();
+        assert_eq!(roles, vec!["unknown", "unknown"], "导入阶段不得替用户猜角色");
+
+        let cost: Option<f64> = conn
+            .query_row("SELECT cost FROM sku WHERE sku_id='TEST-H'", [], |r| r.get(0)).unwrap();
+        assert_eq!(cost, None, "缺失成本必须落 NULL，不得回落 price");
+
+        let again = import_quote(&conn, "qf-2", "brand-neutral", "sha-1", None, "{}", &parsed);
+        assert!(again.is_err(), "同 sha256 重复导入必须被 UNIQUE 挡住");
+    }
+
+    #[test]
+    fn short_row_rejected_with_line_number() {
+        let csv = csv_7col("TEST-F,甲,10,8,x");
+        let err = parse_csv(&csv).unwrap_err();
+        match err {
+            IngestError::BadField { line, column: "row", .. } => assert_eq!(line, 2),
+            other => panic!("期望 BadField(row)，实际 {other}"),
+        }
     }
 }
