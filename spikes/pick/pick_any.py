@@ -208,12 +208,48 @@ def ports_from_feat(d):
     # 只在前面的清单式解析全空时才启用，避免干扰结构化清单。
     if not any(out.values()):
         _t = d or ""
-        # 否定句不得当需求：「电口没有8个那么多」是排除 ≥8，按旧逻辑会读成「要求 8 个」。
-        # 只有明确的数量门槛（至少/不少于/≥/有…个）才算需求。
-        # 「不要少于 8 个」是正向门槛，不是否定（第 40 轮旁证 T6）
-        _pos = re.search(r"(?:不(?:要|能|得|可)?少于|不低于|不小于|不少于)\s*\d+", _t)
-        if (not _pos) and re.search(r"(?:电口|接口|端口)[^，。；;]{0,6}?(?:没有|不到|不足|达不到|不够)\s*\d+", _t):
+        # 顺序要紧：先认「正向门槛」，再认「上限」，最后才是「否定」。
+        # 同一个词在不同句式里方向相反：「少于8个」是上限（≤7），
+        # 但「少于8个不行」是正说（必须 ≥8）；「不到8个」是上限，「电口不到8个」不能按否定丢掉。
+        # 必须限定在「端口语境」：不带端口词时，「不低于200台 / 不低于108Mpps / 不低于70W」
+        # 是带机量、包转发率、PoE 功率，不是口数（实测被误读成端口≥200 令候选全清）。
+        _pos_ge = 0
+        _m = (re.search(r"(?:电口|接口|端口|光口)[^，。；;]{0,8}?(?:不(?:要|能|得|可)?少于|不低于|不小于|不少于)\s*(\d+)", _t)
+              or re.search(r"(?:不(?:要|能|得|可)?少于|不低于|不小于|不少于)\s*(\d+)\s*个?\s*(?:千兆|以太网|GE)?\s*(?:电口|端口|接口)", _t))
+        if _m:
+            _pos_ge = int(_m.group(1))
+        _m = re.search(r"(?:电口|接口|端口)[^，。；;]{0,8}?(?:低于|少于|小于|不到)\s*(\d+)\s*个?[^，。；;]{0,6}?"
+                       r"(?:不行|不够|不可以|没法用|不够用)", _t)
+        if _m:
+            _pos_ge = int(_m.group(1))
+        if _pos_ge:
+            out["ge"] = _pos_ge
+
+        if not _pos_ge:
+            # 上限族一：显式「不超过 / 最多 / 至多 / 不得超过」
+            _m = re.search(r"(?:千兆|万兆)?\s*光口[^，。；;]{0,6}?(?:不要超过|不能超过|不得超过|不超过|最多|至多)\s*(\d+)\s*个?", _t)
+            if _m:
+                out["le_sfp"] = int(_m.group(1))
+            _m = re.search(r"(?:电口|接口|端口)[^，。；;]{0,6}?(?:不要超过|不能超过|不得超过|不超过|最多|至多)\s*(\d+)\s*个?", _t)
+            if _m:
+                out["le"] = int(_m.group(1))
+            # 上限族二：「少于 / 低于 / 小于 / 不到 / 不足 / 不够 / 达不到 / 没到 N 个」= ≤N-1。
+            # 第 43 轮实测：后七种原先一个都不认，返回无约束、直接配 8 口机且无缺口。
+            _m = re.search(r"(?:电口|接口|端口)[^，。；;]{0,6}?(?<!不)(?:少于|低于|小于|不到|不足|不够|达不到|没到)\s*(\d+)\s*个", _t)
+            if _m:
+                out["le"] = max(1, int(_m.group(1)) - 1)
+            else:
+                _m = re.search(r"(?<!不)(?:少于|低于|小于|不到|不足|不够|达不到|没到)\s*(\d+)\s*个?\s*(?:千兆|以太网)?(?:电口|端口|接口)", _t)
+                if _m:
+                    out["le"] = max(1, int(_m.group(1)) - 1)
+
+        # 否定句不得当需求：「电口没有8个那么多」是排除 ≥8，不是要求 8。
+        # 只在没有正向门槛时判；「没有」不在上限族里，不会与上面冲突。
+        if (not _pos_ge) and re.search(r"(?:电口|接口|端口)[^，。；;]{0,6}?没有\s*\d+", _t):
+            out["ge"] = 0
+            out["le"] = 0
             return out
+        # 光口下限（本轮重排时被误删，061/102「万兆SFP+光口至少2/4个」因此读不出）
         _m = (re.search(r"(?:万兆|10G)\s*SFP[@+]?\s*光口[^，。；;]{0,10}?(?:至少|不少于|不低于|不小于|不(?:要|能|得|可)?少于|≥|大于等于)\s*(\d+)", _t, re.I)
               or re.search(r"(?:至少|不少于|不低于|不小于|不(?:要|能|得|可)?少于|≥|大于等于)\s*(\d+)\s*个?\s*(?:万兆|10G)\s*SFP[@+]?\s*光口", _t, re.I)
               or re.search(r"SFP[@+]\s*(?:端口)?\s*(?:至少|不少于|不低于|不小于|≥)\s*(\d+)", _t, re.I))
@@ -223,22 +259,6 @@ def ports_from_feat(d):
               or re.search(r"(?:至少|不少于|不低于|不小于|不(?:要|能|得|可)?少于|≥|大于等于)\s*(\d+)\s*个?\s*(?:千兆)?\s*SFP\s*光口", _t, re.I))
         if _m and not out["xs"] and not out["sfp"]:
             out["sfp"] = int(_m.group(1))
-        # 「至少要10个」里的「要」、「有8个就够」里的「有」，都会把旧正则挡掉，
-        # 整句读不出端口数（054 / 125 实测 pf.ge=0）。
-        # 上限写法：「电口不要超过8个」此前整条丢掉，既不筛也不注偏离（第 41 轮）。
-        _m = re.search(r"(?:千兆|万兆)?\s*光口[^，。；;]{0,6}?(?:不要超过|不能超过|不得超过|不超过|最多|至多)\s*(\d+)\s*个?", _t)
-        if _m:
-            out["le_sfp"] = int(_m.group(1))
-        _m = re.search(r"(?:电口|接口|端口)[^，。；;]{0,6}?(?:不要超过|不能超过|不得超过|不超过|最多|至多)\s*(\d+)\s*个?", _t)
-        if _m:
-            out["le"] = int(_m.group(1))
-        # 「少于8个」= ≤7；「不要少于」已在上面的正向分支拦掉，这里用否定后顾确保不是它
-        _m = re.search(r"(?:电口|接口|端口)[^，。；;]{0,6}?(?<!不)少于\s*(\d+)\s*个", _t)
-        if _m and not re.search(r"不(?:要|能|得|可)?少于", _t):
-            out["le"] = max(1, int(_m.group(1)) - 1)
-        _m = re.search(r"(?<!不)少于\s*(\d+)\s*个?\s*(?:千兆|以太网)?(?:电口|端口|接口)", _t)
-        if _m and not re.search(r"不(?:要|能|得|可)?少于", _t):
-            out["le"] = max(1, int(_m.group(1)) - 1)
         _m = (re.search(r"电口[^，。；;]{0,8}?(?:至少|不少于|不低于|不小于|不(?:要|能|得|可)?少于|≥|大于等于|最少)\s*(?:要|得要|能接|保证)?\s*(\d+)\s*个?", _t, re.I)
               or re.search(r"电口(?:总数|数量|一共)?[^，。；;]{0,4}?(?:有|共)\s*(\d+)\s*个", _t, re.I)
               or re.search(r"(?:至少|不少于|不低于|不小于|不(?:要|能|得|可)?少于|≥|大于等于)\s*(\d+)\s*个?\s*(?:千兆)?(?:以太网)?电口", _t, re.I))
@@ -2632,8 +2652,12 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             _need_wifi = (not _wifi_neg) and bool(re.search(
                 r"带\s*(?:无线|Wi-?Fi)|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入|无线上网|Wi-?Fi覆盖",
                 _wifi_txt, re.I))
+            # 上限要先算：初筛下限要按「有没有上限」分档，否则「≤8 选最接近的 6 口」选不出来。
+            _pfr = ports_from_feat(ln["feat"] or "")
+            _need_le_pre = _pfr.get("le") or 0
+            _min_ports = 4 if _need_wifi else (5 if _need_le_pre else 6)
             cand = [s for s in skus if s.fam in ("网关", "路由器")
-                    and (s.ports or 0) >= (4 if _need_wifi else 6)]
+                    and (s.ports or 0) >= _min_ports]
             # 清单常不写带机量；按本表 AP 总数推算整网终端，避免小马拉大车
             need_c = max(200, est_clients)
             if spec.get("rt_clients"):
@@ -2644,7 +2668,6 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             _mp = (re.search(r"(\d+)\s*口", rn)
                    or re.search(r"(\d+)\s*个\s*(?:千兆|10/100/1000|GE|百兆)", rn + " " + (ln["feat"] or ""), re.I))
             _need_p = int(_mp.group(1)) if _mp else 0
-            _pfr = ports_from_feat(ln["feat"] or "")
             # 名称里的「10口」与描述里的「整机带10个千兆以太网口」是同一件事，
             # 直接取 ports_from_feat 会两者相加（案例2 读出 20 口）。优先取「整机 N 个」。
             _p_tot = re.search(r"整机(?:带|共|配|含)?\s*(\d+)\s*个", ln["feat"] or "")
@@ -2713,8 +2736,13 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             # 此前一律取最便宜（案例5 配 N7204-E 7,030，专家按工程习惯配 N7508-E 28,600，
             # 整案零重合）。改为在满足带机量的候选里取价格中位档，既不压最低配也不顶配。
             # 清单已写死带宽/带机量/口数/PoE 时属于明确需求，仍按「最低满足」走，不抬价。
-            _hard = bool(spec.get("rt_gbps") or spec.get("rt_clients") or _need_p or _need_poe)
-            if _hard:
+            _hard = bool(spec.get("rt_gbps") or spec.get("rt_clients") or _need_p or _need_poe or _need_le)
+            if _need_le and pool:
+                # 用户 2026-12-07 口径：写「不超过 N 口」时，取不超过 N 里**最接近 N** 的档位
+                # （例：少于 8 个 → 选 6 口，而不是随便挑一台更小的，也不是挑 8 口）。
+                # 同口数再按成本最低。
+                best = max(pool, key=lambda s: ((s.ports or 0), -(s.cost or s.price or 0)))
+            elif _hard:
                 best = min(pool, key=lambda s: (s.cost or s.price or 0)) if pool else None
             else:
                 # 档位一律按**成本价**排序取值（D-257：售价只作参考列，不参与任何选型比价）。
@@ -2732,7 +2760,9 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                     best = min(band, key=_c)
                 else:
                     best = None
-            note = f"6 电 + 1 光；带机≥{need_c} 台（按 {ap_total} 个 AP 估算）"
+            _np = best.ports or 0 if best is not None else 0
+            _nf = (_count_ports(best.desc, "SFP") + _count_ports(best.desc, "XS")) if best is not None else 0
+            note = f"{_np} 电 + {_nf} 光；带机≥{need_c} 台（按 {ap_total} 个 AP 估算）"
             if _need_le and best is not None:
                 # 上限只做「不超」，没做「范围内取最小」：库内 6 口以下多为小机，
                 # 初筛下限 6 口会把它们挡在外面，落到 8 口企业级时会显得过配，如实标注。
