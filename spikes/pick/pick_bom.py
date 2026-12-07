@@ -51,7 +51,9 @@ def parse_spec(text):
     if m:
         v = float(m.group(1))
         s["sw_cap"] = v * 1000 if m.group(2).lower().startswith("t") else v
-    m = re.search(r"包转发率\s*[：:≥>＝=]?\s*([\d.]+)\s*Mpps", t)
+    # 「包转发率不低于108Mpps」这种口语写法此前读不到（要求 ≥ 紧跟数字），
+    # 整行退回不带转发率约束的池子，48 口核心会被配成 8 口弱网管机。
+    m = re.search(r"包转发率[^0-9]{0,12}([\d.]+)\s*Mpps", t)
     if m:
         s["pps"] = float(m.group(1))
     m = re.search(r"(\d+)\s*个\s*10/100/1000", t)

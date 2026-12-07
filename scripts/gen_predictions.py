@@ -39,17 +39,21 @@ PROVENANCE_COLUMNS = ("build_id", "run_at", "weights_version")
 
 
 def classify(text: str) -> str:
-    """需求原文 → 引擎能吃的设备类别词（外部规则桩，不是引擎能力）。"""
-    if "网桥" in text:
-        return "网桥"
-    if "收发器" in text:
-        return "光模块"
-    if "交换机" in text:
-        return "交换机"
-    if "一体机" in text or "网关" in text:
-        return "网关"
-    if "路由器" in text or "总路由" in text:
-        return "路由器"
+    """需求原文 → 引擎能吃的设备类别词（外部规则桩，不是引擎能力）。
+
+    按「主体设备」判：最早出现的设备词决定。旧实现按固定顺序判断、交换机排在网关
+    前面，「出口网关千兆电口至少10个，不然接完交换机就没口了」这类句子会被判成交换机
+    （054 因此配了台接入交换机顶网关）。
+    """
+    hits = []
+    for kw, kind in (("网桥", "网桥"), ("收发器", "光模块"), ("交换机", "交换机"),
+                     ("一体机", "网关"), ("网关", "网关"),
+                     ("总路由", "路由器"), ("路由器", "路由器")):
+        i = text.find(kw)
+        if i >= 0:
+            hits.append((i, kind))
+    if hits:
+        return min(hits)[1]
     return "AP"
 
 

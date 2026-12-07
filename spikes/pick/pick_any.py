@@ -217,7 +217,10 @@ def ports_from_feat(d):
               or re.search(r"(?:至少|不少于|不低于|不小于|≥|大于等于)\s*(\d+)\s*个?\s*(?:千兆)?\s*SFP\s*光口", _t, re.I))
         if _m and not out["xs"] and not out["sfp"]:
             out["sfp"] = int(_m.group(1))
-        _m = (re.search(r"电口[^，。；;]{0,10}?(?:至少|不少于|不低于|不小于|≥|大于等于)\s*(\d+)\s*个?", _t, re.I)
+        # 「至少要10个」里的「要」、「有8个就够」里的「有」，都会把旧正则挡掉，
+        # 整句读不出端口数（054 / 125 实测 pf.ge=0）。
+        _m = (re.search(r"电口[^，。；;]{0,8}?(?:至少|不少于|不低于|不小于|≥|大于等于|最少)\s*(?:要|得要|能接|保证)?\s*(\d+)\s*个?", _t, re.I)
+              or re.search(r"电口(?:总数|数量|一共)?[^，。；;]{0,4}?(?:有|共)\s*(\d+)\s*个", _t, re.I)
               or re.search(r"(?:至少|不少于|不低于|不小于|≥|大于等于)\s*(\d+)\s*个?\s*(?:千兆)?(?:以太网)?电口", _t, re.I))
         if _m:
             out["ge"] = int(_m.group(1))
@@ -2300,10 +2303,50 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             # 一律判死」，这里必须自己判：单点路径 name 只有「交换机」，kind_of 看不到 feat 里的
             # PoE 字样，所以 feat/name 出现 PoE 且不是「非POE/不带POE/无POE」即视为要 PoE。
             _poe_need = (bool(re.search(r"POE|PoE|poe", (ln["feat"] or "") + " " + (rn or "")))
-                         and not re.search(r"非\s*POE|不带\s*POE|无\s*POE|不需\s*POE|不用\s*POE",
+                         and not re.search(r"非\s*POE|不带\s*POE|无\s*POE|不需\s*POE|不用\s*POE|不要\s*POE|别用\s*POE",
                                            (ln["feat"] or "") + " " + (rn or ""), re.I))
+            # 速度档与形态此前只在池子里要求「千兆」，导致百兆需求（129/137/141/142 期望
+            # ES05/MODEL-0647/ES105D/ES108D）永远选不到、2.5G 需求落到千兆机、机架需求配桌面塑壳。
+            _feat_t = ln["feat"] or ""
+            # 档位/形态/PoE 预算过滤只在单点路径启用（line_want 非 None）。
+            # 整网路径若一并启用会动九案例金额（案例4 行内写「370W」原是机型能力描述，
+            # 一旦当门槛就会换型、基线从 75,309 变 76,592）——改基线须用户拍板，不得静默。
+            _single = line_want is not None
+            _m_want = re.search(r"百兆|10/100M(?!0)", _feat_t, re.I)
+            _want_100m = _single and bool(_m_want) and not re.search(r"千兆|10/100/1000", _feat_t, re.I)
+            _want_25g = _single and bool(re.search(r"2\.5G", _feat_t, re.I))
+            _no_rack = bool(re.search(r"不(?:想|要|需|用)?(?:买|上|用)?\s*机柜|无需机架|不要机架|桌面安装|桌面摆放|不买机柜", _feat_t))
+            _want_rack = _single and bool(re.search(r"机架|上架|19寸|导轨|机柜", _feat_t)) and not _no_rack
+            _m_poe_w = re.search(r"PoE\s*(?:输出)?功率[^0-9]{0,10}([\d.]+)\s*W", _feat_t, re.I) if _single else None
+
+            def _pick_ok(s):
+                _d = s.desc or ""
+                if _want_100m:
+                    if not re.search(r"10/100M(?!0)", _d):
+                        return False
+                elif _want_25g:
+                    if not re.search(r"2\.5G", _d):
+                        return False
+                elif not s.gbps:
+                    return False
+                if _want_rack and "机架" not in _d:
+                    return False
+                if _no_rack and "机架" in _d:
+                    return False
+                if _m_poe_w and (s.poe_w or 0) < float(_m_poe_w.group(1)):
+                    return False
+                return True
+
             cand = [s for s in skus if s.fam == "交换机" and s.ports and s.ports >= need
-                    and s.gbps and (s.poe if _poe_need else not s.poe)]
+                    and (s.poe if _poe_need else not s.poe) and _pick_ok(s)]
+            # 硬约束落空不得静默回退：池子空了要出缺口，不能拿不满足的机型顶上去。
+            if not cand:
+                gaps.append((rn, q, f"按本轮硬约束（端口≥{need}"
+                                    f"{'、百兆' if _want_100m else ('、2.5G' if _want_25g else '、千兆')}"
+                                    f"{'、机架式' if _want_rack else ''}"
+                                    f"{'、PoE 输出≥' + _m_poe_w.group(1) + 'W' if _m_poe_w else ''}"
+                                    f"）在报价单内无匹配成品，需人工确认或作为外购项"))
+                continue
             # 非 PoE 交换分支同样要挡「上联只有固定 SC / PON 光口」的机型（D-234）：
             # NBF 光接入（ONU）实测曾混进 66 台普通交换候选池，只是被更便宜的铜交换机压住——
             # 靠价格不靠规则，换一份报价单就会漏出来。
@@ -2540,11 +2583,26 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             _mp = (re.search(r"(\d+)\s*口", rn)
                    or re.search(r"(\d+)\s*个\s*(?:千兆|10/100/1000|GE|百兆)", rn + " " + (ln["feat"] or ""), re.I))
             _need_p = int(_mp.group(1)) if _mp else 0
+            # 网关/路由器分支此前完全不读端口规格（第 37 轮审查：网关「万兆SFP+光口至少2个」
+            # 已解析出 xs=2 却没人消费，配成无光口的 EG310XS-E）。ge/xs/sfp 一并接进硬约束。
+            _pfr = ports_from_feat(ln["feat"] or "")
+            _need_p = max(_need_p, _pfr["ge"] or 0)
+            _need_xs = _pfr["xs"] or 0
+            _need_sfp = _pfr["sfp"] or 0
             _need_poe = bool(re.search(r"PoE", rn + " " + (ln["feat"] or ""), re.I))
             if _need_p:
                 _pp = [s for s in cand if (s.ports or 0) >= _need_p]
                 if _pp:
                     cand = _pp
+            if _need_xs:
+                _okx = [s for s in cand if _count_ports(s.desc, "XS") >= _need_xs]
+                if _okx:
+                    cand = _okx
+            elif _need_sfp:
+                _oks = [s for s in cand
+                        if _count_ports(s.desc, "SFP") + _count_ports(s.desc, "XS") >= _need_sfp]
+                if _oks:
+                    cand = _oks
             if _need_poe:
                 _pw = [s for s in cand if s.poe]
                 if _pw:
@@ -2552,13 +2610,24 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             # 「要一台带无线的网关把宽带和 Wi-Fi 一起解决」是硬约束：客户明确要用网关替代
             # 单独 AP，配成无 Wi-Fi 的 EG310XS-E 就交付不了。此前该字样一次都没被读过，
             # 单点网关类 37 条全部塌缩到同一台无无线机型。
-            _need_wifi = bool(re.search(
-                r"带\s*(?:无线|Wi-?Fi)|无线网关|无线\s*一体|Wi-?Fi\s*[456]|带\s*Wi-?Fi",
-                rn + " " + (ln["feat"] or ""), re.I))
+            # 「无线速率不低于1167Mbps」这类句子连「带无线」都不一定写，必须单独认：
+            # 045~048 全部写了速率要求，却因正则只认「带无线/Wi-Fi」被判成无无线需求。
+            # 否定写法（不带无线 / 不要 Wi-Fi）不得触发。
+            _wifi_txt = rn + " " + (ln["feat"] or "")
+            _wifi_neg = re.search(r"不(?:带|要|需|用)\s*(?:无线|Wi-?Fi)|无需\s*(?:无线|Wi-?Fi)", _wifi_txt, re.I)
+            _need_wifi = (not _wifi_neg) and bool(re.search(
+                r"带\s*(?:无线|Wi-?Fi)|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入|无线上网|Wi-?Fi覆盖",
+                _wifi_txt, re.I))
             if _need_wifi:
                 _wf = [s for s in cand if s.wifi]
                 if _wf:
                     cand = _wf
+                _m_rate = re.search(r"速率[^0-9]{0,10}([\d.]+)\s*([GM])bps", _wifi_txt, re.I)
+                if _m_rate:
+                    _need_rate = float(_m_rate.group(1)) * (1000 if _m_rate.group(2).upper() == "G" else 1)
+                    _wr = [s for s in cand if (s.wifi or 0) >= _need_rate]
+                    if _wr:
+                        cand = _wr
             cand = [s for s in cand if line_ok(s, ent)]
             ok = [s for s in cand if (s.capacity or 0) >= need_c]
             _over = ""
