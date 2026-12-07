@@ -18,21 +18,97 @@ const DDL: &[&str] = &[
     include_str!("../../schema/composition.sql"),
 ];
 
-/// 打开（必要时创建）数据库并设连接级 pragma。
+/// 库结构版本。改 DDL 必须 +1，并在这里补迁移动作。
 ///
-/// `foreign_keys` 必须显式打开：SQLite 默认**不**强制外键，不打开等于 DDL 里的
-/// `REFERENCES` 全成注释。
-pub fn open(path: impl AsRef<Path>) -> SqlResult<Connection> {
-    let conn = Connection::open(path)?;
-    configure(&conn)?;
-    Ok(conn)
+/// 为什么要版本号（B-84-3）：`CREATE TABLE IF NOT EXISTS` 对**已存在的表**什么都不做，
+/// 给 `sku_param` 加一列不会让老库多出这一列。没有版本号时，「老库缺列」只能等运行期
+/// 报 `no such column` 才发现，而那一刻用户的数据已经在往里写。
+pub const SCHEMA_VERSION: i32 = 2;
+
+/// 打开数据库的唯一入口。**连接不外泄**：拿到的 `Db` 保证「已迁移 + 已过启动自检」，
+/// 这样「忘了 migrate」「忘了 guard」在类型上就不可表示（B-84-3）。
+#[derive(Debug)]
+pub struct Db {
+    conn: Connection,
 }
 
-/// 内存库，仅供测试与冒烟。
-pub fn open_in_memory() -> SqlResult<Connection> {
-    let conn = Connection::open_in_memory()?;
-    configure(&conn)?;
-    Ok(conn)
+#[derive(Debug)]
+pub enum DbError {
+    Sql(rusqlite::Error),
+    /// 库结构问题（版本过新 / 迁移表与 DDL 脱节）。**不是**可忽略的警告：
+    /// 让它继续跑，等于用旧代码写新库，或让缺列的库带着数据往下走。
+    Schema(String),
+    /// 启动自检发现的不变量违例（可定位到型号+槽位）
+    Invariants(Vec<Violation>),
+}
+
+impl std::fmt::Display for DbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DbError::Sql(e) => write!(f, "{e}"),
+            DbError::Schema(m) => write!(f, "库结构不合格：{m}"),
+            DbError::Invariants(v) => {
+                let codes: Vec<&str> = v.iter().map(|x| x.code).collect();
+                write!(f, "启动自检发现 {} 条违例：{}", v.len(), codes.join(","))
+            }
+        }
+    }
+}
+
+impl std::error::Error for DbError {}
+
+impl From<rusqlite::Error> for DbError {
+    fn from(e: rusqlite::Error) -> Self {
+        DbError::Sql(e)
+    }
+}
+
+impl Db {
+    /// 打开（必要时创建）并完成 配置 → 迁移 → 启动自检。
+    ///
+    /// `foreign_keys` 必须显式打开：SQLite 默认**不**强制外键，不打开等于 DDL 里的
+    /// `REFERENCES` 全成注释。
+    pub fn open(path: impl AsRef<Path>, registry: &SlotRegistry) -> Result<Db, DbError> {
+        let conn = Connection::open(path)?;
+        Self::finish(conn, registry)
+    }
+
+    /// 内存库，仅供测试与冒烟。
+    pub fn open_in_memory(registry: &SlotRegistry) -> Result<Db, DbError> {
+        let conn = Connection::open_in_memory()?;
+        Self::finish(conn, registry)
+    }
+
+    fn finish(conn: Connection, registry: &SlotRegistry) -> Result<Db, DbError> {
+        configure(&conn)?;
+        migrate(&conn)?;
+        let bad = guard_params(&conn, registry)?;
+        if !bad.is_empty() {
+            return Err(DbError::Invariants(bad));
+        }
+        Ok(Db { conn })
+    }
+
+    /// 只读查询用。**写参数请走 `upsert_param`**（它会先过不变量），直接拿连接写可以
+    /// 绕过守卫 —— 这是本 crate 唯一没能收进类型里的口子，已在 plans/024 登记。
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// 重新跑一次启动自检（库被外部工具改过后可主动查）。
+    pub fn guard(&self, registry: &SlotRegistry) -> Result<(), DbError> {
+        let bad = guard_params(&self.conn, registry)?;
+        if bad.is_empty() {
+            Ok(())
+        } else {
+            Err(DbError::Invariants(bad))
+        }
+    }
+
+    /// 写一条参数（先过不变量，再落库）。
+    pub fn upsert(&self, p: &SkuParam, registry: &SlotRegistry) -> Result<(), UpsertError> {
+        upsert_param(&self.conn, p, registry)
+    }
 }
 
 fn configure(conn: &Connection) -> SqlResult<()> {
@@ -42,12 +118,51 @@ fn configure(conn: &Connection) -> SqlResult<()> {
     Ok(())
 }
 
-/// 建表（幂等）。全部 `CREATE ... IF NOT EXISTS`，可反复执行。
-pub fn migrate(conn: &Connection) -> SqlResult<()> {
+/// 建表 + 补列 + 记版本（幂等）。
+///
+/// 三件事缺一不可：
+/// ① `CREATE ... IF NOT EXISTS` 建新库；
+/// ② **补列**：老库（12 列的 `sku_param`）不会被 ① 改到，必须显式 `ALTER TABLE`，
+///    否则运行期报 `no such column: fetched_at`；
+/// ③ `PRAGMA user_version` 记账：版本比本二进制新时拒绝打开，而不是让老代码去写新库。
+pub fn migrate(conn: &Connection) -> Result<(), DbError> {
+    let found: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if found > SCHEMA_VERSION {
+        return Err(DbError::Schema(format!(
+            "库结构版本 {found} 高于本程序支持的 {SCHEMA_VERSION}：请升级程序，勿用旧版写新库"
+        )));
+    }
     for ddl in DDL {
         conn.execute_batch(ddl)?;
     }
+    // 老库补列（v0/v1 → v2：sku_param.fetched_at）
+    if !has_column(conn, "sku_param", "fetched_at")? {
+        conn.execute_batch("ALTER TABLE sku_param ADD COLUMN fetched_at TEXT;")?;
+    }
+    // 补列之后再验一遍字段数，缺别的列说明 DDL 与迁移表脱节，直接拒
+    let cols: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('sku_param')",
+        [],
+        |r| r.get(0),
+    )?;
+    if cols != 13 {
+        return Err(DbError::Schema(format!(
+            "sku_param 迁移后只有 {cols} 列（应为 13）：迁移表与 DDL 脱节"
+        )));
+    }
+    if found != SCHEMA_VERSION {
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
     Ok(())
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> SqlResult<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        params![table, column],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
 }
 
 /// 启动自检：**任何一次启动都要跑**（D-012 前置、B-82-4「启动拒」）。
@@ -85,7 +200,20 @@ pub fn guard_params(conn: &Connection, registry: &SlotRegistry) -> SqlResult<Vec
                     )),
                 )
             })?,
-            source_count: r.get::<_, i64>(11)? as u8,
+            source_count: {
+                // N-84-5：`i64 as u8` 会把 256 截成 0，静默丢掉「已有两源以上」这个事实。
+                let raw: i64 = r.get(11)?;
+                u8::try_from(raw).map_err(|_| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        11,
+                        rusqlite::types::Type::Integer,
+                        Box::new(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("source_count 越界（{raw}，应在 0..=255）"),
+                        )),
+                    )
+                })?
+            },
             source_domains: parse_domains(&domains),
         })
     })?;
@@ -157,7 +285,9 @@ pub fn upsert_param(conn: &Connection, p: &SkuParam, registry: &SlotRegistry) ->
         "[{}]",
         p.source_domains
             .iter()
-            .map(|d| format!("\"{d}\""))
+            // N-84-6：手工拼 JSON 就必须自己转义，否则域名里一个 `"` 或 `\` 就造出非法 JSON，
+            // 读侧解析失败会被当成「没有域名」——静默丢证据比报错更坏。
+            .map(|d| format!("\"{}\"", d.replace('\\', "\\\\").replace('"', "\\\"")))
             .collect::<Vec<_>>()
             .join(",")
     );
@@ -166,7 +296,7 @@ pub fn upsert_param(conn: &Connection, p: &SkuParam, registry: &SlotRegistry) ->
              norm_value, source_url, source_type, fetched_at, verified, manual_entry, evidence_grade,
              source_count, source_domains)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
-         ON CONFLICT (sku_model, slot_id) DO UPDATE SET
+         ON CONFLICT (sku_model, COALESCE(slot_id, '')) DO UPDATE SET
              normalization_target_version=excluded.normalization_target_version,
              param_value_raw=excluded.param_value_raw, norm_value=excluded.norm_value,
              source_url=excluded.source_url, source_type=excluded.source_type,
@@ -252,12 +382,12 @@ mod tests {
 
     #[test]
     fn migrate_is_idempotent() -> Result<(), Box<dyn std::error::Error>> {
-        let conn = open_in_memory()?;
+        let db = Db::open_in_memory(&registry())?;
+        let conn = db.connection();
+        let first = schema_fingerprint(conn)?;
         migrate(&conn)?;
-        let first = schema_fingerprint(&conn)?;
         migrate(&conn)?;
-        migrate(&conn)?;
-        let third = schema_fingerprint(&conn)?;
+        let third = schema_fingerprint(conn)?;
         assert_eq!(first, third, "第二/三次 migrate 不得改动 schema");
 
         let n: i64 = conn.query_row(
@@ -287,8 +417,8 @@ mod tests {
 
     #[test]
     fn foreign_keys_are_enforced() -> Result<(), Box<dyn std::error::Error>> {
-        let conn = open_in_memory()?;
-        migrate(&conn)?;
+        let db = Db::open_in_memory(&registry())?;
+        let conn = db.connection();
         let err = conn.execute(
             "INSERT INTO sku (sku_id, brand, role, price, quote_file_id)
              VALUES ('X','b','finished',1.0,'missing')",
@@ -300,36 +430,36 @@ mod tests {
 
     #[test]
     fn db_check_blocks_e2_with_value() -> Result<(), Box<dyn std::error::Error>> {
-        let conn = open_in_memory()?;
-        migrate(&conn)?;
-        seed_sku(&conn)?;
+        let db = Db::open_in_memory(&registry())?;
+        let conn = db.connection();
+        seed_sku(conn)?;
         let mut p = base_param();
         p.evidence_grade = Grade::E2;
         p.norm_value = Some("370".into());
-        assert!(upsert_param(&conn, &p, &registry()).is_err(), "INV-3 必须在写入时挡住");
+        assert!(upsert_param(conn, &p, &registry()).is_err(), "INV-3 必须在写入时挡住");
         Ok(())
     }
 
     #[test]
     fn db_check_blocks_e0_single_source() -> Result<(), Box<dyn std::error::Error>> {
-        let conn = open_in_memory()?;
-        migrate(&conn)?;
-        seed_sku(&conn)?;
+        let db = Db::open_in_memory(&registry())?;
+        let conn = db.connection();
+        seed_sku(conn)?;
         let mut p = base_param();
         p.evidence_grade = Grade::E0;
         p.source_count = 1;
-        assert!(upsert_param(&conn, &p, &registry()).is_err(), "INV-2 下限必须在写入时挡住");
+        assert!(upsert_param(conn, &p, &registry()).is_err(), "INV-2 下限必须在写入时挡住");
         Ok(())
     }
 
     #[test]
     fn db_check_blocks_half_anchor() -> Result<(), Box<dyn std::error::Error>> {
-        let conn = open_in_memory()?;
-        migrate(&conn)?;
-        seed_sku(&conn)?;
+        let db = Db::open_in_memory(&registry())?;
+        let conn = db.connection();
+        seed_sku(conn)?;
         let mut p = base_param();
         p.normalization_target_version = None;
-        assert!(upsert_param(&conn, &p, &registry()).is_err(), "只有 slot_id 没版本 = 没锚点");
+        assert!(upsert_param(conn, &p, &registry()).is_err(), "只有 slot_id 没版本 = 没锚点");
         Ok(())
     }
 
@@ -337,16 +467,16 @@ mod tests {
     fn write_path_rejects_manual_entry_without_anchor() -> Result<(), Box<dyn std::error::Error>> {
         // 关键负例：DB 层全过（锚点成对、等级合法），但锚点指向不存在的槽。
         // N-83-3 之后**写入路径自己就要拒**，不能等下次启动 guard_params 才发现。
-        let conn = open_in_memory()?;
-        migrate(&conn)?;
-        seed_sku(&conn)?;
+        let db = Db::open_in_memory(&registry())?;
+        let conn = db.connection();
+        seed_sku(conn)?;
         let mut p = base_param();
         p.slot_id = Some("ghost_slot".into());
         p.manual_entry = true;
         p.evidence_grade = Grade::E1s;
         p.source_count = 0;
         p.source_domains = vec![];
-        match upsert_param(&conn, &p, &registry()) {
+        match upsert_param(conn, &p, &registry()) {
             Err(UpsertError::Invariant(v)) => {
                 assert_eq!(v.len(), 1);
                 assert_eq!(v[0].code, "INV-1");
@@ -363,9 +493,9 @@ mod tests {
     fn startup_guard_still_catches_rows_written_by_others() -> Result<(), Box<dyn std::error::Error>> {
         // 启动巡检仍要有意义：库文件可能被外部工具改过、或来自旧版本。
         // 这里绕过 upsert_param 直接写 SQL，模拟「别人写进来的坏行」。
-        let conn = open_in_memory()?;
-        migrate(&conn)?;
-        seed_sku(&conn)?;
+        let db = Db::open_in_memory(&registry())?;
+        let conn = db.connection();
+        seed_sku(conn)?;
         conn.execute(
             "INSERT INTO sku_param (sku_model, slot_id, normalization_target_version,
                  param_value_raw, source_type, manual_entry, evidence_grade,
@@ -373,7 +503,7 @@ mod tests {
              VALUES ('TEST-0001','ghost_slot',2,'370','manual_typed',1,'E1-s',0,'[]')",
             [],
         )?;
-        let v = guard_params(&conn, &registry())?;
+        let v = guard_params(conn, &registry())?;
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].code, "INV-1");
         Ok(())
@@ -381,32 +511,126 @@ mod tests {
 
     #[test]
     fn guard_passes_legal_rows() -> Result<(), Box<dyn std::error::Error>> {
-        let conn = open_in_memory()?;
-        migrate(&conn)?;
-        seed_sku(&conn)?;
-        upsert_param(&conn, &base_param(), &registry())?;
+        let db = Db::open_in_memory(&registry())?;
+        let conn = db.connection();
+        seed_sku(conn)?;
+        upsert_param(conn, &base_param(), &registry())?;
         let mut m = base_param();
         m.manual_entry = true;
         m.evidence_grade = Grade::E1s;
         m.source_url = None;
         m.source_count = 0;
         m.source_domains = vec![];
-        upsert_param(&conn, &m, &registry())?;
+        upsert_param(conn, &m, &registry())?;
         assert!(guard_params(&conn, &registry())?.is_empty());
         Ok(())
     }
 
     #[test]
+    fn null_slot_rows_do_not_duplicate() -> Result<(), Box<dyn std::error::Error>> {
+        // B-84-1（T12 第 84 轮实测）：`slot_id` 可空且是 PK 成员时 SQLite 的 NULL 永不冲突，
+        // `ON CONFLICT` 不命中 → upsert 退化成纯 INSERT，重导一次行数翻倍且不报错。
+        let db = Db::open_in_memory(&registry())?;
+        let conn = db.connection();
+        seed_sku(conn)?;
+        let mut clue = base_param();
+        clue.slot_id = None;
+        clue.normalization_target_version = None;
+        clue.evidence_grade = Grade::E2;
+        clue.norm_value = None;
+        clue.source_type = "quote_desc".into();
+        upsert_param(conn, &clue, &registry())?;
+        upsert_param(conn, &clue, &registry())?;
+        let n: i64 = conn.query_row(
+            "SELECT count(*) FROM sku_param WHERE slot_id IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(n, 1, "无锚点行必须只留一行（B-84-1 解除判据：count == 1）");
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_12_column_db_gets_migrated() -> Result<(), Box<dyn std::error::Error>> {
+        // B-84-3：老库（无 fetched_at）不能被 `CREATE IF NOT EXISTS` 修好，
+        // 必须靠迁移补列；补不出来就不能返回可用连接。
+        let path = std::env::temp_dir().join(format!(
+            "ictwb-legacy-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let old = Connection::open(&path)?;
+            old.execute_batch(
+                "CREATE TABLE sku_param (
+                     sku_model TEXT NOT NULL, slot_id TEXT,
+                     normalization_target_version INTEGER, param_value_raw TEXT,
+                     norm_value TEXT, source_url TEXT, source_type TEXT NOT NULL,
+                     verified INTEGER NOT NULL DEFAULT 0, manual_entry INTEGER NOT NULL DEFAULT 0,
+                     evidence_grade TEXT NOT NULL, source_count INTEGER NOT NULL DEFAULT 0,
+                     source_domains TEXT NOT NULL DEFAULT '[]',
+                     PRIMARY KEY (sku_model, slot_id));",
+            )?;
+            let n: i64 = old.query_row(
+                "SELECT count(*) FROM pragma_table_info('sku_param')",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(n, 12, "前置：老库确实 12 列");
+        }
+        let db = Db::open(&path, &registry())?;
+        let cols: i64 = db.connection().query_row(
+            "SELECT count(*) FROM pragma_table_info('sku_param')",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(cols, 13, "迁移后必须是 13 列");
+        let v: i32 = db
+            .connection()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(v, SCHEMA_VERSION, "版本号要记账");
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[test]
+    fn db_newer_than_binary_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(format!(
+            "ictwb-newer-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let newer = Connection::open(&path)?;
+            newer.pragma_update(None, "user_version", SCHEMA_VERSION + 1)?;
+        }
+        let r = Db::open(&path, &registry());
+        assert!(
+            matches!(r, Err(DbError::Schema(_))),
+            "库版本高于程序必须拒绝打开，不得用旧代码写新库"
+        );
+        let _ = std::fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[test]
     fn domains_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
-        let conn = open_in_memory()?;
-        migrate(&conn)?;
-        seed_sku(&conn)?;
+        let db = Db::open_in_memory(&registry())?;
+        let conn = db.connection();
+        seed_sku(conn)?;
         let mut p = base_param();
         p.evidence_grade = Grade::E0;
         p.source_count = 2;
         p.source_domains = vec!["a.example".into(), "b.example".into()];
-        upsert_param(&conn, &p, &registry())?;
-        let v = guard_params(&conn, &registry())?;
+        upsert_param(conn, &p, &registry())?;
+        let v = guard_params(conn, &registry())?;
         assert!(v.is_empty(), "两独立域名应满足 INV-2：{v:?}");
         Ok(())
     }

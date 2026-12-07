@@ -113,7 +113,25 @@ def self_test() -> int:
         ok = bool(hit) == must_hit
         print(f"  [{'PASS' if ok else 'FAIL'}] {name} -> {hit}")
         fails += 0 if ok else 1
-    total = len(cases) + len(assign_cases)
+    # C-84-2：豁免口 `# grade-literal-ok` 只允许出现在「断言非法值被拒」的负例夹具里。
+    # 数字写死在这里：**多一个就红**，逼下一个人来解释，而不是悄悄给自己开个口子。
+    EXPECTED_EXEMPTIONS = 5
+    here = Path(__file__).resolve().parent
+    got_ex: list[tuple[str, int]] = []
+    for py in sorted(here.glob("*.py")):
+        if py.name == Path(__file__).name:
+            continue
+        for i, line in enumerate(py.read_text(encoding="utf-8").splitlines(), 1):
+            if "grade-literal-ok" in line:
+                got_ex.append((py.name, i))
+    ok_ex = len(got_ex) == EXPECTED_EXEMPTIONS
+    if not ok_ex:
+        print(f"  [FAIL] 豁免口计数 == {EXPECTED_EXEMPTIONS} -> 实际 {len(got_ex)}：{got_ex}")
+    else:
+        print(f"  [PASS] 豁免口计数 == {EXPECTED_EXEMPTIONS}（{got_ex}）")
+    fails += 0 if ok_ex else 1
+
+    total = len(cases) + len(assign_cases) + 1
     if fails:
         print(f"SELF_TEST_FAIL: {fails}/{total}")
         return 1

@@ -31,3 +31,11 @@ CREATE TABLE IF NOT EXISTS sku_param (
 );
 
 CREATE INDEX IF NOT EXISTS idx_param_grade ON sku_param (evidence_grade);
+
+-- B-84-1（T12 第 84 轮，已实测）：`slot_id` 可空且是 PK 成员，而 SQLite 的 PK 允许 NULL
+-- 且 `NULL != NULL` —— 无锚点行（E2 线索 / E3 无槽）**永不参与唯一性冲突**，
+-- `ON CONFLICT (sku_model, slot_id)` 对它们永远不命中，`upsert_param` 退化成纯 INSERT：
+-- 同一份报价单重导一次，这些行就翻一倍，且全程不报错。
+-- 用表达式唯一索引把 NULL 归一成 ''，让无锚点行也有唯一性约束。
+CREATE UNIQUE INDEX IF NOT EXISTS ux_sku_param_anchor
+    ON sku_param (sku_model, COALESCE(slot_id, ''));

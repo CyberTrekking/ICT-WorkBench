@@ -470,3 +470,17 @@ gate_codes:
       pending_impl: false
       main_path_bound: true
       main_path_note: "固定 SC 光口未见对端模块，只 flag 不断言配错（D-392）"
+    - code: REGISTRY_EMPTY
+      name: 槽位注册表为空，拒绝导入参数
+      semantics: |
+        规格 §八 明文：registry `slots` 为空时导入真实报价单必须直接报错并拒绝。
+        理由：空表下每一行的锚点都「不在册」，`anchor_ok=false` → 全部判 E3 →
+        R 归零；而下一个人极可能去放宽 `anchor_ok` 而不是先把注册表建起来。
+        这是**入口护栏**（第 84 轮 B-84-2），不是数据校验收尾。
+      severity: block
+      blocking: true
+      enforced_by: ["core/ingest:import_params（写参数前先判空）"]
+      pending_impl: false
+      main_path_bound: true
+      main_path_note: "空注册表导入 = 全 E3，必须在写库前拒绝"
+      decision_ref: B-84-2

@@ -114,6 +114,13 @@ pub enum IngestError {
         value: String,
         reason: &'static str,
     },
+    /// 槽位注册表为空：拒绝写入任何参数（规格 §八 `REGISTRY_EMPTY`，B-84-2）。
+    ///
+    /// 为什么是错误而不是警告：空表下每一行锚点都「不在册」→ 全判 E3 → R 归零。
+    /// 让这种导入成功落库，等于把「注册表没建」伪装成「数据质量差」。
+    RegistryEmpty,
+    /// 参数行被不变量拒绝（定位到型号 / 槽位见 detail）。
+    ParamRejected { detail: String },
 }
 
 impl fmt::Display for IngestError {
@@ -146,6 +153,13 @@ impl fmt::Display for IngestError {
                     f,
                     "UnsupportedLayout: 表头 {column_count} 列，仅支持 7 列或 8 列报价单"
                 )
+            }
+            IngestError::RegistryEmpty => write!(
+                f,
+                "RegistryEmpty: 槽位注册表为空，拒绝导入参数（REGISTRY_EMPTY；先建注册表再导入）"
+            ),
+            IngestError::ParamRejected { detail } => {
+                write!(f, "ParamRejected: {detail}")
             }
             IngestError::BadField { line, column, value, reason } => write!(
                 f,
@@ -499,6 +513,36 @@ pub struct ImportReport {
 /// - 价格、成本、最小提货量都相同 → `merged_identical`，不重复写；
 /// - 任一项不同 → 记入 `conflicts`，**整体拒绝提交**，由人决定「谁是最新版」。
 ///   静默后写覆盖，会让「同一型号两个价」变成没人知道的事实。
+/// 参数导入入口（M1 #9）。**写库前先判注册表非空**——这是规格 §八 的硬护栏，
+/// 不是可选优化（B-84-2）：
+///
+/// 空注册表下 `anchor_ok` 对每一行都为假 → 全部参数判 E3 → R 归零；而 E3 又恰好是
+/// 「手工补录无锚点」的合法等级，于是 `check_all` 会**静默放行**。等有人发现 R=0，
+/// 最省事的动作是去放宽 `anchor_ok`，而不是先把注册表建起来。护栏必须挡在写之前，
+/// 挡在写之后等于没挡。
+///
+/// 返回成功写入的条数；任一行被不变量拒绝则整批失败（不半量落库）。
+pub fn import_params(
+    conn: &rusqlite::Connection,
+    registry: &ictwb_schema::SlotRegistry,
+    params: &[ictwb_schema::SkuParam],
+) -> Result<usize, IngestError> {
+    if registry.is_empty() {
+        return Err(IngestError::RegistryEmpty);
+    }
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| IngestError::ParamRejected { detail: format!("开事务失败：{e}") })?;
+    for p in params {
+        ictwb_db::upsert_param(&tx, p, registry).map_err(|e| IngestError::ParamRejected {
+            detail: format!("{} / {:?}: {e}", p.sku_model, p.slot_id),
+        })?;
+    }
+    tx.commit()
+        .map_err(|e| IngestError::ParamRejected { detail: format!("提交失败：{e}") })?;
+    Ok(params.len())
+}
+
 pub fn import_quote(
     conn: &rusqlite::Connection,
     quote_file_id: &str,
@@ -576,6 +620,95 @@ pub fn import_quote(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 测试用注册表：只登记一个槽（与 `core/db` 测试同口径）。
+    fn test_registry() -> ictwb_schema::SlotRegistry {
+        ictwb_schema::SlotRegistry::new().with("poe_budget_w", 2)
+    }
+
+    #[test]
+    fn import_params_rejects_empty_registry() {
+        // B-84-2：空注册表下导参数必须直接报 REGISTRY_EMPTY，且**一条都不写**。
+        let db = ictwb_db::Db::open_in_memory(&test_registry()).unwrap();
+        let conn = db.connection();
+        let mut p = ictwb_schema::SkuParam {
+            sku_model: "TEST-REG".into(),
+            slot_id: Some("poe_budget_w".into()),
+            normalization_target_version: Some(2),
+            param_value_raw: Some("370".into()),
+            norm_value: Some("370".into()),
+            source_url: Some("https://example.invalid/p".into()),
+            source_type: "official_field".into(),
+            fetched_at: None,
+            verified: true,
+            manual_entry: false,
+            evidence_grade: ictwb_schema::Grade::E1,
+            source_count: 1,
+            source_domains: vec!["example.invalid".into()],
+        };
+        p.fetched_at = None;
+        let empty = ictwb_schema::SlotRegistry::new();
+        assert!(empty.is_empty());
+        let err = import_params(conn, &empty, &[p]).unwrap_err();
+        assert!(matches!(err, IngestError::RegistryEmpty), "{err}");
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM sku_param", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "被护栏拒绝时不得留下任何行");
+    }
+
+    #[test]
+    fn import_params_writes_with_valid_registry() {
+        let db = ictwb_db::Db::open_in_memory(&test_registry()).unwrap();
+        let conn = db.connection();
+        conn.execute(
+            "INSERT INTO quote_file (quote_file_id, brand, file_sha256, column_map_json)
+             VALUES ('qf-p','brand-neutral','deadbeef','{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sku (sku_id, brand, role, price, cost, quote_file_id)
+             VALUES ('TEST-PRM','brand-neutral','finished',100.0,80.0,'qf-p')",
+            [],
+        )
+        .unwrap();
+        let p = ictwb_schema::SkuParam {
+            sku_model: "TEST-PRM".into(),
+            slot_id: Some("poe_budget_w".into()),
+            normalization_target_version: Some(2),
+            param_value_raw: Some("370".into()),
+            norm_value: Some("370".into()),
+            source_url: Some("https://example.invalid/p".into()),
+            source_type: "official_field".into(),
+            fetched_at: Some("2026-12-08T00:00:00Z".into()),
+            verified: true,
+            manual_entry: false,
+            evidence_grade: ictwb_schema::Grade::E1,
+            source_count: 1,
+            source_domains: vec!["example.invalid".into()],
+        };
+        assert_eq!(import_params(conn, &test_registry(), &[p.clone()]).unwrap(), 1);
+
+        // 无锚点行（slot NULL）也要能 upsert 成一行，不能翻倍（B-84-1 的入口侧验证）
+        let mut clue = p.clone();
+        clue.slot_id = None;
+        clue.normalization_target_version = None;
+        clue.evidence_grade = ictwb_schema::Grade::E2;
+        clue.norm_value = None;
+        clue.verified = false;
+        clue.source_type = "quote_desc".into();
+        import_params(conn, &test_registry(), &[clue.clone()]).unwrap();
+        import_params(conn, &test_registry(), &[clue]).unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sku_param WHERE slot_id IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "无锚点行重复导入必须覆盖，不得翻倍");
+    }
 
     /// 7 列布局：缺少 channel_price，其余 7 列按语义名映射。
     #[test]
@@ -788,11 +921,11 @@ mod tests {
 
     #[test]
     fn import_writes_unknown_role_and_blocks_same_sha() {
-        let conn = ictwb_db::open_in_memory().unwrap();
-        ictwb_db::migrate(&conn).unwrap();
+        let db = ictwb_db::Db::open_in_memory(&test_registry()).unwrap();
+        let conn = db.connection();
         let csv = csv_7col("TEST-G,甲,100,80,x,交换机,1\nTEST-H,乙,200,,y,交换机,2");
         let parsed = parse_csv(&csv).unwrap();
-        let rep = import_quote(&conn, "qf-1", "brand-neutral", "sha-1", Some("261123"), "{}", &parsed).unwrap();
+        let rep = import_quote(conn, "qf-1", "brand-neutral", "sha-1", Some("261123"), "{}", &parsed).unwrap();
         assert_eq!(rep.inserted, 2);
 
         let roles: Vec<String> = conn
@@ -805,7 +938,7 @@ mod tests {
             .query_row("SELECT cost FROM sku WHERE sku_id='TEST-H'", [], |r| r.get(0)).unwrap();
         assert_eq!(cost, None, "缺失成本必须落 NULL，不得回落 price");
 
-        let again = import_quote(&conn, "qf-2", "brand-neutral", "sha-1", None, "{}", &parsed);
+        let again = import_quote(conn, "qf-2", "brand-neutral", "sha-1", None, "{}", &parsed);
         assert!(again.is_err(), "同 sha256 重复导入必须被 UNIQUE 挡住");
     }
 
@@ -828,13 +961,13 @@ mod tests {
 
     #[test]
     fn cross_file_identical_price_merges() {
-        let conn = ictwb_db::open_in_memory().unwrap();
-        ictwb_db::migrate(&conn).unwrap();
+        let db = ictwb_db::Db::open_in_memory(&test_registry()).unwrap();
+        let conn = db.connection();
         let a = parse_csv(&csv_7col("TEST-M,甲,100,80,x,交换机,1")).unwrap();
         let b = parse_csv(&csv_7col("TEST-M,甲,100,80,x,交换机,1\nTEST-N,乙,200,160,y,交换机,1")).unwrap();
-        let r1 = import_quote(&conn, "qf-a", "b", "sha-a", None, "{}", &a).unwrap();
+        let r1 = import_quote(conn, "qf-a", "b", "sha-a", None, "{}", &a).unwrap();
         assert_eq!(r1.inserted, 1);
-        let r2 = import_quote(&conn, "qf-b", "b", "sha-b", None, "{}", &b).unwrap();
+        let r2 = import_quote(conn, "qf-b", "b", "sha-b", None, "{}", &b).unwrap();
         assert_eq!(r2.inserted, 1, "新型号照收");
         assert_eq!(r2.merged_identical, 1, "同价重复算合并，不算新写入");
         assert!(r2.conflicts.is_empty());
@@ -842,12 +975,12 @@ mod tests {
 
     #[test]
     fn cross_file_price_conflict_rejects_whole_file() {
-        let conn = ictwb_db::open_in_memory().unwrap();
-        ictwb_db::migrate(&conn).unwrap();
+        let db = ictwb_db::Db::open_in_memory(&test_registry()).unwrap();
+        let conn = db.connection();
         let a = parse_csv(&csv_7col("TEST-P,甲,100,80,x,交换机,1")).unwrap();
         let b = parse_csv(&csv_7col("TEST-P,甲,120,80,x,交换机,1\nTEST-Q,乙,9,8,y,交换机,1")).unwrap();
-        import_quote(&conn, "qf-a", "b", "sha-a", None, "{}", &a).unwrap();
-        let err = import_quote(&conn, "qf-b", "b", "sha-b", None, "{}", &b).unwrap_err();
+        import_quote(conn, "qf-a", "b", "sha-a", None, "{}", &a).unwrap();
+        let err = import_quote(conn, "qf-b", "b", "sha-b", None, "{}", &b).unwrap_err();
         assert!(err.contains("价格冲突"), "{err}");
         let n: i64 = conn.query_row("SELECT count(*) FROM sku", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1, "冲突时整份文件回滚，不得半写");

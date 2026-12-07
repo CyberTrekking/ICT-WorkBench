@@ -85,11 +85,29 @@ def check(result) -> list[str]:
     if result.evidence_manual_rows > 0 and result.r_reference_include_manual_percent is None:
         fails.append("存在补录行，但没有产出含补录的对照 R——无法证明排除生效")
 
-    # 2. 对照 R 必须 ≥ 正式 R
+    # 2. 对照 R 与正式 R 的差**必须正好等于**「只靠补录才合格」的那几个型号占比。
+    #
+    # 原来这里写 `loose >= strict`，是恒真式：loose 由 include_manual=True 重算，
+    # 它的合格集合必然是 strict 的超集，所以这条断言永远不会红（T12 第 83/84 轮两次点名）。
+    # 换成等式才有信息量：差大了说明补录在撑 R，差为 0 说明补录一条都没起作用。
     strict_r = result.r_percent
     loose_r = result.r_reference_include_manual_percent
-    if strict_r is not None and loose_r is not None and loose_r + 1e-9 < strict_r:
-        fails.append(f"含补录对照 R({loose_r}) < 正式 R({strict_r})，口径自相矛盾")
+    denom = result.denominator_finished
+    if strict_r is not None and loose_r is not None:
+        if denom <= 0:
+            fails.append("分母为 0 却算出了 R：口径错")
+        else:
+            strict_set = set(result.qualified_detail)
+            # 只靠补录才合格的型号 = 出现在补录轨道、且不在「严格口径合格集合」里的
+            manual_only_n = len(set(result.manual_track_detail) - strict_set)
+            expected_delta = manual_only_n / denom * 100.0
+            delta = loose_r - strict_r
+            if abs(delta - expected_delta) > 1e-6:
+                fails.append(
+                    "对照 R 与正式 R 的差 "
+                    f"{delta:.6f} ≠ 仅靠补录合格的 {manual_only_n} 个型号应贡献的 "
+                    f"{expected_delta:.6f}（分母 {denom}）"
+                )
 
     # 3. 补录行不得单独撑起合格型号
     manual_only = [m for m in result.qualified_detail if m in set(result.manual_track_detail)]
@@ -122,14 +140,17 @@ def self_test() -> int:
             denominator_finished=266,
         )
 
+    # 夹具的数字必须与新等式自洽：对照 − 正式 == 仅靠补录合格数 / 266 * 100。
+    # 这里 1 个「只靠补录才合格」的型号对应 100/266 ≈ 0.37594 个百分点。
+    one_manual = 100.0 / 266
     cases = [
-        ("排除生效（对照更高）", stub(97.37, 98.12, 15, ["A", "B"], ["C"]), True),
+        ("排除生效（对照更高）", stub(97.37, 97.37 + one_manual, 15, ["A", "B"], ["C"]), True),
         ("排除未生效（对照缺失）", stub(97.37, None, 15, ["A"], ["C"]), False),
         ("口径倒挂（对照更低）", stub(97.37, 90.0, 15, ["A"], ["C"]), False),
         ("合格集全落在补录轨道", stub(50.0, 60.0, 3, ["A"], ["A"]), False),
         ("无补录行", stub(97.37, None, 0, ["A"], []), True),
         ("逻辑剔除泄漏（与物理剔除不一致）", stub(50.0, 70.0, 2, ["A", "LEAK"], ["C"], ["A"]), False),
-        ("两条路径一致", stub(50.0, 70.0, 2, ["A", "B"], ["C"], ["A", "B"]), True),
+        ("两条路径一致", stub(50.0, 50.0 + one_manual, 2, ["A", "B"], ["C"], ["A", "B"]), True),
     ]
     failures = []
     for name, res, should_pass in cases:

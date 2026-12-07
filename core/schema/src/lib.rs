@@ -200,6 +200,16 @@ impl SlotRegistry {
         self
     }
 
+    /// 空注册表是**危险状态**，不是「都还没填」这么简单：所有锚点都会判「不在册」，
+    /// 全部参数降 E3，R 直接归零（规格 §八 REGISTRY_EMPTY，B-84-2）。
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
     pub fn version_of(&self, slot_id: &str) -> Option<u32> {
         self.entries
             .iter()
@@ -221,6 +231,18 @@ pub fn anchor_ok(param: &SkuParam, registry: &SlotRegistry) -> bool {
 
 /// INV-1：`manual_entry ∧ anchor_ok ⇒ E1s`；`manual_entry ∧ ¬anchor_ok ⇒ E3`。
 pub fn check_inv1(param: &SkuParam, registry: &SlotRegistry) -> Option<Violation> {
+    // 锚点必须成对：只有槽没版本 = 没锚点。DDL 已用 CHECK 挡，但 Rust 侧也要先挡——
+    // 否则「DDL 降为第二道网」这句话不成立：坏值会一路走到 SQLite 才抛 SqliteFailure，
+    // 拿不到可定位的 Invariant（N-84-3）。
+    if param.slot_id.is_some() != param.normalization_target_version.is_some() {
+        return Some(v(
+            "INV-1",
+            format!(
+                "{}：槽位与版本必须成对（slot_id={:?}, version={:?}）",
+                param.sku_model, param.slot_id, param.normalization_target_version
+            ),
+        ));
+    }
     if !param.manual_entry {
         return None;
     }
@@ -326,6 +348,7 @@ mod tests {
         let mut p = base();
         p.manual_entry = true;
         p.slot_id = None;
+        p.normalization_target_version = None; // 锚点成对缺席（N-84-3 之后单缺一半另有 INV-1）
         p.evidence_grade = Grade::E1s;
         assert_eq!(check_inv1(&p, &registry()).unwrap().code, "INV-1");
         p.evidence_grade = Grade::E3;

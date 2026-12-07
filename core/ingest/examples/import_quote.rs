@@ -30,17 +30,26 @@ fn main() {
     if let Some(dir) = db_path.parent() {
         std::fs::create_dir_all(dir).ok();
     }
-    let conn = match ictwb_db::open(&db_path) {
-        Ok(c) => c,
+    // 槽位注册表：判级要用（锚点在册 ∧ 版本一致），也给 Db 的启动自检用。
+    // 没注册表就不开库——空表会让所有参数判成 E3，再把 R 算成 0（规格 §八 REGISTRY_EMPTY）。
+    let reg_path = std::env::var("ICTWB_SLOT_REGISTRY")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("core/registry/slot-registry.yaml"));
+    let registry = match ictwb_registry::Registry::load(&reg_path) {
+        Ok(r) => r.to_schema(),
+        Err(e) => {
+            eprintln!("加载槽位注册表失败（{}）：{e}", reg_path.display());
+            std::process::exit(1);
+        }
+    };
+    let db = match ictwb_db::Db::open(&db_path, &registry) {
+        Ok(d) => d,
         Err(e) => {
             eprintln!("打开数据库失败：{e}");
             std::process::exit(1);
         }
     };
-    if let Err(e) = ictwb_db::migrate(&conn) {
-        eprintln!("建表失败：{e}");
-        std::process::exit(1);
-    }
+    let conn = db.connection();
 
     let mut seen_sha: HashSet<String> = HashSet::new();
     let mut total_rows = 0usize;

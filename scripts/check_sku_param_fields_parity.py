@@ -77,6 +77,78 @@ def contract_fields(text: str, table: str = TABLE) -> list[str]:
     return out
 
 
+def contract_nullability(text: str, table: str = TABLE) -> dict[str, bool]:
+    """`fields[].nullable`（true = 允许 NULL）。只认 `nullable: true|false` 显式写法；
+    缺写即抛错——默认值会让「忘了写」看起来像「允许为空」。"""
+    lines = text.splitlines()
+    start = next((i for i, ln in enumerate(lines) if re.fullmatch(r"tables:\s*", ln)), None)
+    if start is None:
+        raise ValueError("契约里找不到 tables:")
+    tstart = None
+    for i in range(start + 1, len(lines)):
+        if re.fullmatch(rf"  {re.escape(table)}:\s*", lines[i]):
+            tstart = i
+            break
+        if lines[i] and not lines[i].startswith(" "):
+            break
+    if tstart is None:
+        raise ValueError(f"契约 tables 下没有 {table}:")
+    fstart = None
+    for i in range(tstart + 1, len(lines)):
+        if re.fullmatch(r"    fields:\s*", lines[i]):
+            fstart = i
+            break
+        if lines[i].startswith("  ") and not lines[i].startswith("   "):
+            break
+    if fstart is None:
+        raise ValueError(f"契约 {table} 下没有 fields:")
+
+    out: dict[str, bool] = {}
+    buf = ""
+    for i in range(fstart + 1, len(lines)):
+        ln = lines[i]
+        if ln.strip() and not ln.startswith("      "):
+            break
+        if ln.lstrip().startswith("- "):
+            if buf:
+                _absorb_nullable(buf, out)
+            buf = ln
+        elif buf:
+            buf += " " + ln.strip()
+    if buf:
+        _absorb_nullable(buf, out)
+    if not out:
+        raise ValueError(f"契约 {table}.fields 无 nullable 解析结果")
+    return out
+
+
+def _absorb_nullable(entry: str, out: dict[str, bool]) -> None:
+    m = re.search(r"\{?\s*name:\s*([A-Za-z0-9_]+)", entry)
+    n = re.search(r"nullable:\s*(true|false)", entry)
+    if not m:
+        raise ValueError(f"契约字段条目认不出 name：{entry[:60]}")
+    if not n:
+        raise ValueError(f"契约字段 {m.group(1)} 没写 nullable")
+    out[m.group(1)] = n.group(1) == "true"
+
+
+def ddl_nullability(text: str, table: str = TABLE) -> dict[str, bool]:
+    """DDL 列可空性：有 `NOT NULL` 即不可空。"""
+    m = re.search(
+        rf"CREATE TABLE IF NOT EXISTS {re.escape(table)} \((.*?)\n\);", text, re.S
+    )
+    if not m:
+        raise ValueError(f"DDL 里找不到 CREATE TABLE {table}")
+    out: dict[str, bool] = {}
+    for ln in m.group(1).splitlines():
+        cm = re.match(r"^    ([a-z_][a-z0-9_]*)\s+(TEXT|INTEGER|REAL|BLOB)\b", ln)
+        if cm:
+            out[cm.group(1)] = "NOT NULL" not in ln
+    if not out:
+        raise ValueError(f"DDL {table} 解析不出列")
+    return out
+
+
 def ddl_columns(text: str, table: str = TABLE) -> list[str]:
     """从 DDL 里取列名，按出现顺序。只认表体缩进 4 空格的 `列名 类型`。"""
     m = re.search(
@@ -113,6 +185,21 @@ def check(contract_text: str, ddl_text: str) -> list[str]:
         bad.append(f"DDL 有、契约没登记：{only_d}")
     if not only_c and not only_d and c != d:
         bad.append(f"字段顺序不一致：契约 {c} / DDL {d}")
+
+    # N-84-4：名字对上但可空性反了，比缺列更隐蔽——契约说可空、DDL 却 NOT NULL，
+    # 写入侧会以为能存 NULL，运行期被 SQLite 拒。
+    try:
+        cn = contract_nullability(contract_text)
+        dn = ddl_nullability(ddl_text)
+        for name in c:
+            if name not in dn:
+                continue
+            if cn.get(name) != dn[name]:
+                bad.append(
+                    f"可空性不一致：{name} 契约 nullable={cn.get(name)} / DDL 允许 NULL={dn[name]}"
+                )
+    except ValueError as e:
+        bad.append(f"可空性无法判定：{e}")
     return bad
 
 
@@ -160,6 +247,14 @@ def self_test() -> int:
     renamed = real_d.replace("    fetched_at                 TEXT,", "    fetch_time                 TEXT,")
     bad = check(real_c, renamed)
     case("字段改名 → 报", any("fetched_at" in x or "fetch_time" in x for x in bad))
+
+    # 可空性反例：把 fetched_at 改成 NOT NULL（名字顺序都不变，只有可空性变了）
+    notnull = real_d.replace(
+        "    fetched_at                 TEXT,",
+        "    fetched_at                 TEXT NOT NULL,",
+    )
+    bad = check(real_c, notnull)
+    case("可空性反转 → 报", any("可空性" in x for x in bad))
 
     # 解析器对异常输入必须抛，不得返回空表硬判 PASS
     try:
