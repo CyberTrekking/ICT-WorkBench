@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import csv
 import glob
+import hashlib
 import json
 import os
 import re
@@ -732,6 +733,14 @@ def write_closure(rows: list[dict], out_dir=".local"):
         "by_group": by_group,
         "rows": snap,
     }
+    src = OUT
+    try:
+        raw = open(src, "rb").read()
+        src_meta = {"source_path": src, "source_sha256": hashlib.sha256(raw).hexdigest(),
+                    "source_bytes": len(raw)}
+    except OSError as e:
+        src_meta = {"source_path": src, "source_sha256": None, "source_error": str(e)}
+    payload.update(src_meta)
     path = f"{out_dir}/capability-closure.json"
     with open(path, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=0)
@@ -1376,7 +1385,8 @@ def main():
     if args.write:
         dump_yaml(rows, OUT)
         mp, mn = write_missing()
-        print(f"已写入 {OUT}（{len(rows)} 行）；缺失清单 {mp}（{mn} 份）")
+        cp, cn = write_closure(rows)   # B-73-1(a)：同一次 --write 必写快照，构造上保证同源
+        print(f"已写入 {OUT}（{len(rows)} 行）；缺失清单 {mp}（{mn} 份）；收口快照 {cp}")
     if args.closure_json:
         cp, cn = write_closure(rows)
         print(f"已写入 {cp}（{cn} 行快照）")

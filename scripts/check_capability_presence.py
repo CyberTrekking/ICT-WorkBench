@@ -15,6 +15,7 @@ V18-1/V18-2 规定读产物只能走 capability_query / 生成器，白名单外
     python3 scripts/check_capability_presence.py --write-queue    # 另写人工队列 CSV
 """
 import csv
+import hashlib
 import json
 import os
 import sys
@@ -54,6 +55,27 @@ def load_snapshot(path=SNAP):
         raise SystemExit(f"缺收口快照：{path}\n先跑：python3 scripts/gen_capability.py --closure-json")
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def check_freshness(snap, root=ROOT):
+    """快照必须与产物同源（B-73-1）：缺指纹、指纹不符、源文件缺失都判否。
+
+    构造保证：gen_capability.py --write 与 --closure-json 走同一个 write_closure，
+    所以「只跑 --write 不跑 --closure-json」已经是同一次落盘，不会产出旧快照。
+    本条兜的是另一类：产物在快照之后被手改 / 被别的分支覆盖。
+    """
+    bad = []
+    sha = snap.get("source_sha256")
+    rel = snap.get("source_path")
+    if not sha or not rel:
+        return ["③ 快照缺 source_sha256 / source_path，无法证明与产物同源"]
+    path = rel if os.path.isabs(rel) else os.path.join(root, rel)
+    if not os.path.exists(path):
+        return [f"③ 快照所指产物不存在：{rel}"]
+    now = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    if now != sha:
+        bad.append(f"③ 快照过期：产物 sha256={now[:12]}… ≠ 快照记录的 {sha[:12]}…（重跑 gen_capability.py --write）")
+    return bad
 
 
 def stats(rows):
@@ -230,6 +252,18 @@ def self_test():
             break
     expect("表外新形态必须被抓（PC-4）", rows6, True)
 
+    def expect_fresh(name, snap, should_fail):
+        nonlocal ok, total
+        total += 1
+        bad = check_freshness(snap)
+        hit = bool(bad) == should_fail
+        ok += 1 if hit else 0
+        print(("  PASS " if hit else "  FAIL ") + name + ("" if hit else f" → {bad[:1]}"))
+
+    expect_fresh("快照缺指纹必须被抓（B-73-1）", {"rows": []}, True)
+    expect_fresh("快照指纹与产物不符必须被抓（过期）",
+                 {"source_path": SNAP, "source_sha256": "0" * 64}, True)
+
     print(f"self-test: {ok}/{total} passed")
     return 0 if ok == total else 1
 
@@ -242,7 +276,7 @@ def main(argv):
     report(snap, rows)
     if "--write-queue" in argv:
         write_queue(rows)
-    bad = check(rows)
+    bad = check_freshness(snap) + check(rows)
     if bad:
         print("\n断言失败：")
         for b in bad[:20]:
@@ -250,7 +284,7 @@ def main(argv):
         if len(bad) > 20:
             print(f"  ...（共 {len(bad)} 条）")
         return 1
-    print("\n断言全过：① 形态×presence 收口（PC-1~PC-4）② 覆盖率下限 ③ 队列已写")
+    print("\n断言全过：① 形态×presence 收口（PC-1~PC-4）② 覆盖率下限 ③ 快照与产物同源")
     print("说明：PC-4 的形态全集在本脚本 TABLE_FORMS 硬编码，改契约 §八 by_form 时必须同步改这里。")
     return 0
 

@@ -144,7 +144,7 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 # §131：第 35 轮 verdict=ALLOW，故本轮常量即「已通过轮次」，release_trace 应转 PASS。按 AGENTS.md L2207「轮次 +1 只在新一轮复审实际结束后做」，
 # 此处置 30 而非 29：29 已是历史 ESCALATE，把它当要求轮次等于要求一个不可再变的旧结论，
 # release_trace 将永久 FAIL、无任何可达的通过路径。下一轮出 ALLOW 后应显式改为下一轮号。
-REQUIRED_REVIEW_ROUND = 72   # 最新已完成轮次（第 42 轮 ESCALATE，2026-12-07）；该轮须为 ALLOW 才放行
+REQUIRED_REVIEW_ROUND = 73   # 最新已完成轮次（第 42 轮 ESCALATE，2026-12-07）；该轮须为 ALLOW 才放行
 # 推进到 36 的原因：记录里已有 round=36 而常量停在 35，门禁会报「轮次未推进」——那是把一个
 # 结论性事实（最新一轮没通过）说成程序疏漏。常量推进后 FAIL 理由变成「第 36 轮 ESCALATE」，如实。
 # 下一轮出 ALLOW 后推进到 37。
@@ -1425,6 +1425,35 @@ def _check_capability(root: Path) -> Dict[str, str]:
                   f"自测失败 rc={proc.returncode} {tail} {err.strip()[:80]}".strip())
 
 
+
+def _check_capability_presence(root: Path) -> Dict[str, str]:
+    """能力层收口断言必须有执行者（第 73 轮 B-73-1）。
+
+    为什么独立成项、恒跑：这是**数据自洽**断言（形态×presence 收口、覆盖率下限、
+    快照同源、表外形态），不是契约状态断言。若挂在 `capability` 那项里，
+    契约 pending 时该整项降成 REFERENCE，等于不判——条款有、执行者无。
+    """
+    script = root / "scripts" / "check_capability_presence.py"
+    if not script.is_file():
+        return _check("capability_presence", FAIL,
+                      "scripts/check_capability_presence.py 缺失：收口条款无执行者（B-73-1）")
+    proc = subprocess.run([sys.executable, str(script)],
+                          cwd=str(root), capture_output=True, text=True)
+    out = proc.stdout or ""
+    if proc.returncode != 0:
+        fails = [ln.strip() for ln in out.splitlines()
+                 if ln.strip().startswith(("①", "②", "③", "..."))]
+        why = "；".join(fails[:3])
+        if not why:
+            tail_lines = [ln.strip() for ln in (out + "\n" + (proc.stderr or "")).splitlines() if ln.strip()]
+            why = tail_lines[-1] if tail_lines else ""
+        return _check("capability_presence", FAIL,
+                      f"收口断言失败 rc={proc.returncode} {why}"[:200])
+    m = re.search(r"人工队列：(\d+) 台 / (\d+) 个 unknown 单元", out)
+    q = f"；队列 {m.group(1)} 台/{m.group(2)} 单元" if m else ""
+    return _check("capability_presence", PASS,
+                  "形态×presence 收口 + 覆盖率下限 + 快照同源均过" + q)
+
 def evaluate_m0(root: Path) -> Dict[str, Any]:
     checks = [
         _check_r(root),
@@ -1442,6 +1471,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_real_edge_integrity(root),
         _check_pending_reviews(root),
         _check_release_trace(root),
+        _check_capability_presence(root),
         _check_capability(root),
     ]
     return _verdict("m0", checks)

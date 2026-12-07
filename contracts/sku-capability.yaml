@@ -377,17 +377,17 @@ coverage:
   not_dumped_rows: 266
   total_rows: 588
   erratum_2026_12_07: |
-    本节原记 dump_files=332 / parsed_models=317 / total_rows=583，与行文件实况不符（第 71 轮
-    T12 §五-C 指出 588 ≠ 583）。重跑 python3 scripts/gen_capability.py --write（2026-12-07 23:49）
-    实测：dump_files=337、parsed_models=322、not_dumped=266、total_rows=588。
-    新旧产物逐行 diff 零差异，故只订正计数、不动数据行；332→337 这 5 份的来源未逐份回溯，
-    这里只记事实、不写推测原因。
+    本节原记 332 / 317 / 583，与行文件实况不符（第 71 轮 T12 §五-C 指出 588 ≠ 583）；
+    重跑 python3 scripts/gen_capability.py --write（2026-12-07 23:49）实测 337 / 322 / 588，已按实测订正。
+    denominator_rule 同段同步订正为 322 / 337 / 588（第 73 轮 B-73-2：同一文件内不许出现两个
+    「全量登记行」口径）。新旧产物逐行 diff 零差异，故只订正计数、不动数据行；332→337 这 5 份的
+    来源未逐份回溯，这里只记事实、不写推测原因。
   missing_dump_list: .local/capability-missing.csv
   denominator_rule: |
-    317 = dump 可解析的唯一型号（332 份文件 − 15 份重复副本，按型号去重；
+    322 = dump 可解析的唯一型号（337 份文件 − 15 份重复副本，按型号去重；
           重复含 12 份无前缀副本 + 3 组同型号重复抓取）。
     266 = 报价单 roles 表有、但官网无参数表的型号，presence=not_dumped。
-    583 = 两者之和，即本契约的全量登记行。
+    588 = 两者之和（322 + 266），即本契约的全量登记行。
     本契约不是 537 SKU 全集，也不是 177 型号级子集，口径须按本段引用。
   refetch_2026_12_04: |
     266 台已全量试抓（bulk_dump_spec.py，delay 0.5 / retry 2），成功 0 台：
@@ -473,6 +473,8 @@ coverage_floors:
   judged_rate_means: (present + confirmed_absent) / applicable，即「能直接比对或敢说不具备」的比例
   rule: |
     任一组 unknown 上升或 present 下降即判否；适用分母变化即判否（须先重基准）。
+    重基准只能在 §coverage.erratum_2026_12_07 同段登记原因后进行，不得直接把下限改小蒙过去
+    （官网改版导致 present 掉档时，正确处置是重基准 + 写明原因）。
     下限不是目标值——它只保证今天的能力不比昨天差，不证明能力表够用。
   honesty_note: |
     八组里判出率最高的是 poe_out 54.8%，最低 poe_in 15.8%。这组数字的用途是
@@ -507,9 +509,10 @@ consumed_fields:
   expansion_rule: |
     扩范围＝改判定口径，须用户拍板后写 D-编号，并重跑九案例与 200 条命中断言。
     未拍板前：M0 报告不得暗示这 5 组已参与判定；也不得据这 5 组的 unknown 主张「能力表缺口已解」。
-  open_question: |
-    待用户拍板的一条：转正时是否按「只用 3 组」如实声明，或先补齐 5 组再谈扩围。
-    本条不预设答案。
+  scope_statement: 已按「只用 3 组」如实声明（上表 consumed 三处即全部消费点）。
+  expansion_pending: |
+    待用户拍板的一条只限「是否扩围」：是否让 radio / ap_group / poe_in / sdwan / mesh
+    参与供给判定，属口径变更，另行拍板。**不含**「转正时怎么写范围」——那一条已按上一行落定。
 
 # ============================================================================
 # 十一、已知缺口（第 73 轮补，回应第 71 轮 §五-C 建议 + ④）
