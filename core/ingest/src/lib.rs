@@ -534,8 +534,15 @@ pub fn import_params(
         .unchecked_transaction()
         .map_err(|e| IngestError::ParamRejected { detail: format!("开事务失败：{e}") })?;
     for p in params {
-        ictwb_db::upsert_param(&tx, p, registry).map_err(|e| IngestError::ParamRejected {
-            detail: format!("{} / {:?}: {e}", p.sku_model, p.slot_id),
+        // 空注册表的最终裁决在 `ictwb_db::upsert_param` 内部（C-85-2）：
+        // 上面的入口判断只是为了尽早失败、给出带 `REGISTRY_EMPTY` 语义的错误码；
+        // 若哪天有人删了入口判断，底层仍会挡住。这里把底层错误映射回同一错误码，
+        // 不让它退化成含糊的 `ParamRejected`。
+        ictwb_db::upsert_param(&tx, p, registry).map_err(|e| match e {
+            ictwb_db::UpsertError::RegistryEmpty => IngestError::RegistryEmpty,
+            other => IngestError::ParamRejected {
+                detail: format!("{} / {:?}: {other}", p.sku_model, p.slot_id),
+            },
         })?;
     }
     tx.commit()

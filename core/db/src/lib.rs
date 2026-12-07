@@ -25,6 +25,17 @@ const DDL: &[&str] = &[
 /// 报 `no such column` 才发现，而那一刻用户的数据已经在往里写。
 pub const SCHEMA_VERSION: i32 = 2;
 
+/// 每张表的列数（与 `core/schema/sql/*.sql` 的 DDL 逐表对齐）。
+/// 为什么写死在这里而不是只查 `sku_param`（N-85-4）：
+///   只验一张表，别的表被旧 DDL 建窄了照样放行——那正是"局部绿灯"。
+pub const TABLE_COLUMNS: &[(&str, i64)] = &[
+    ("quote_file", 8),
+    ("sku", 12),
+    ("param_field", 5),
+    ("sku_param", 13),
+    ("composition_edge", 13),
+];
+
 /// 打开数据库的唯一入口。**连接不外泄**：拿到的 `Db` 保证「已迁移 + 已过启动自检」，
 /// 这样「忘了 migrate」「忘了 guard」在类型上就不可表示（B-84-3）。
 #[derive(Debug)]
@@ -135,34 +146,31 @@ pub fn migrate(conn: &Connection) -> Result<(), DbError> {
     for ddl in DDL {
         conn.execute_batch(ddl)?;
     }
-    // 老库补列（v0/v1 → v2：sku_param.fetched_at）
-    if !has_column(conn, "sku_param", "fetched_at")? {
-        conn.execute_batch("ALTER TABLE sku_param ADD COLUMN fetched_at TEXT;")?;
-    }
-    // 补列之后再验一遍字段数，缺别的列说明 DDL 与迁移表脱节，直接拒
-    let cols: i64 = conn.query_row(
-        "SELECT count(*) FROM pragma_table_info('sku_param')",
-        [],
-        |r| r.get(0),
-    )?;
-    if cols != 13 {
-        return Err(DbError::Schema(format!(
-            "sku_param 迁移后只有 {cols} 列（应为 13）：迁移表与 DDL 脱节"
-        )));
+    // 为什么不再 ALTER 补列（C-85-1 判 (a)，T12 第 85 轮）：
+    //   12 列的 `sku_param` 是一个**从未发布过**的库形态（v0/v1 没有对外发过），
+    //   为它写 ALTER 等于给不存在的用户造兼容层（R-29 禁止兼容层）。
+    //   更关键的是 `CREATE TABLE IF NOT EXISTS` 不会补 CHECK/索引：
+    //   ALTER 之后新列是有的，三条 CHECK 与 `ux_sku_param_anchor` 却是缺的——
+    //   库"看起来"升到了 v2，"实际"仍是不合规的旧结构。那是拿版本戳撒谎。
+    //   所以：列数不符一律拒，让人工决定删库重建还是另行迁移，绝不自作聪明修。
+    for (table, expect) in TABLE_COLUMNS {
+        let cols: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_table_info(?1)",
+            params![table],
+            |r| r.get(0),
+        )?;
+        if cols != *expect {
+            return Err(DbError::Schema(format!(
+                "{table} 实际 {cols} 列（应为 {expect}）：结构不是本程序建的那一版。\
+                 旧库不做自动补列（补了也不补 CHECK/索引，等于假升级）；\
+                 请删库重导或按 docs 人工迁移"
+            )));
+        }
     }
     if found != SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     Ok(())
-}
-
-fn has_column(conn: &Connection, table: &str, column: &str) -> SqlResult<bool> {
-    let n: i64 = conn.query_row(
-        "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2",
-        params![table, column],
-        |r| r.get(0),
-    )?;
-    Ok(n > 0)
 }
 
 /// 启动自检：**任何一次启动都要跑**（D-012 前置、B-82-4「启动拒」）。
@@ -247,6 +255,14 @@ fn serde_free_parse(raw: &str) -> Vec<String> {
 /// 写入失败的两种来源：不变量（可定位到型号+槽位）与 SQL 层错误。
 #[derive(Debug)]
 pub enum UpsertError {
+    /// 槽位注册表为空：**写入层**的护栏（C-85-2，T12 第 85 轮）。
+    ///
+    /// 为什么判在 `upsert_param` 内部而不是只判在 `import_params` 入口：
+    /// 入口判断只护住「一条路」。任何绕过 `import_params`、直接拿 `connection()`
+    /// 写参数的新代码（M1 #9 之后必然出现）都会漏过去，而空表下 `anchor_ok` 全假
+    /// → 全判 E3 → `check_all` 静默放行 → R 归零而无人报错。
+    /// 护栏要贴在最底层的写口上，才不会被「以后再加的调用者」绕开。
+    RegistryEmpty,
     Invariant(Vec<Violation>),
     Sql(rusqlite::Error),
 }
@@ -254,6 +270,10 @@ pub enum UpsertError {
 impl std::fmt::Display for UpsertError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            UpsertError::RegistryEmpty => write!(
+                f,
+                "槽位注册表为空，拒绝写入参数（REGISTRY_EMPTY）：空表下全部参数会静默判 E3"
+            ),
             UpsertError::Invariant(v) => {
                 let codes: Vec<&str> = v.iter().map(|x| x.code).collect();
                 write!(f, "写入被不变量拦截：{}", codes.join(","))
@@ -277,6 +297,9 @@ impl From<rusqlite::Error> for UpsertError {
 /// 任何新写入（批量导入、单项补录、外部脚本）都能绕过启动检查落库，等下次启动才发现。
 /// 所以这里先跑 `check_all`，不合格直接拒写，DB 的 CHECK 只作为第二道网。
 pub fn upsert_param(conn: &Connection, p: &SkuParam, registry: &SlotRegistry) -> Result<(), UpsertError> {
+    if registry.is_empty() {
+        return Err(UpsertError::RegistryEmpty);
+    }
     let bad = check_all(std::slice::from_ref(p), registry);
     if !bad.is_empty() {
         return Err(UpsertError::Invariant(bad));
@@ -463,6 +486,24 @@ mod tests {
         Ok(())
     }
 
+    /// C-85-2：空注册表必须在**写入层**被挡，而不是只靠 `import_params` 入口。
+    /// 证伪方式：删掉 `import_params` 的入口判断，这条测试仍应绿；
+    /// 若哪天它红了，说明护栏又跑回上层了。
+    #[test]
+    fn upsert_param_refuses_empty_registry_at_write_layer() -> Result<(), Box<dyn std::error::Error>> {
+        let db = Db::open_in_memory(&registry())?;
+        let conn = db.connection();
+        let err = upsert_param(&conn, &base_param(), &SlotRegistry::new())
+            .expect_err("空注册表必须拒写，不得放行后再判 E3");
+        assert!(
+            matches!(err, UpsertError::RegistryEmpty),
+            "错误类型要能区分出来（调用方要映射成 REGISTRY_EMPTY），实际 {err:?}"
+        );
+        let n: i64 = conn.query_row("SELECT count(*) FROM sku_param", [], |r| r.get(0))?;
+        assert_eq!(n, 0, "拒写必须是拒写，不能先写一行再报错");
+        Ok(())
+    }
+
     #[test]
     fn write_path_rejects_manual_entry_without_anchor() -> Result<(), Box<dyn std::error::Error>> {
         // 关键负例：DB 层全过（锚点成对、等级合法），但锚点指向不存在的槽。
@@ -551,9 +592,10 @@ mod tests {
     }
 
     #[test]
-    fn legacy_12_column_db_gets_migrated() -> Result<(), Box<dyn std::error::Error>> {
-        // B-84-3：老库（无 fetched_at）不能被 `CREATE IF NOT EXISTS` 修好，
-        // 必须靠迁移补列；补不出来就不能返回可用连接。
+    fn legacy_12_column_db_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        // C-85-1 判 (a)：12 列 sku_param 是从未发布过的形态，不为它写 ALTER。
+        // 旧行为「补一列就放行」是假升级——列补上了，三条 CHECK 与
+        // `ux_sku_param_anchor` 仍然缺，库自称 v2 却拦不住不合规数据。
         let path = std::env::temp_dir().join(format!(
             "ictwb-legacy-{}-{}.db",
             std::process::id(),
@@ -581,18 +623,10 @@ mod tests {
             )?;
             assert_eq!(n, 12, "前置：老库确实 12 列");
         }
-        let db = Db::open(&path, &registry())?;
-        let cols: i64 = db.connection().query_row(
-            "SELECT count(*) FROM pragma_table_info('sku_param')",
-            [],
-            |r| r.get(0),
-        )?;
-        assert_eq!(cols, 13, "迁移后必须是 13 列");
-        let v: i32 = db
-            .connection()
-            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        assert_eq!(v, SCHEMA_VERSION, "版本号要记账");
-        drop(db);
+        let err = Db::open(&path, &registry()).expect_err("12 列旧库必须被拒，不得自动补列");
+        let msg = format!("{err}");
+        assert!(msg.contains("sku_param"), "错误要指名是哪张表：{msg}");
+        assert!(msg.contains("13"), "错误要给期望列数：{msg}");
         let _ = std::fs::remove_file(&path);
         Ok(())
     }

@@ -10,7 +10,7 @@
 
 映射表：`.local/pseudo-model-map.csv`（不入库，含真实型号，本身受 R-03 约束）
     real_model,placeholder
-    MODEL-0622,-PM-0001
+    <real-model>,PM-0001
 
 用法：
     python3 scripts/redact_models.py --dry-run                 # 只报数，不改

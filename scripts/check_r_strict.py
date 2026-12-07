@@ -125,10 +125,17 @@ def check(result) -> list[str]:
 
 
 def self_test() -> int:
-    """自检 check() 本身：正例必过、两类负例必被抓。"""
+    """自检 check() 本身：正例必过、各类负例必被抓。
+
+    C-85-3（T12 第 85 轮）：正例的期望值**手算**，不许用被测公式反推。
+    原来是 `one_manual = 100.0/266` 再写 `loose = strict + one_manual`，
+    等于把被测等式抄一遍当期望——等式写错时，夹具跟着一起错，自检永远绿。
+    现在改成可手算的三元组：分母 4、严格 50%、只靠补录合格 1 个 → 75%。
+    这个数用笔就能验：1/4 = 25 个百分点，50 + 25 = 75。
+    """
     from types import SimpleNamespace
 
-    def stub(strict, loose, manual_rows, qualified, track, physical=None):
+    def stub(strict, loose, manual_rows, qualified, track, physical=None, denominator=4):
         return SimpleNamespace(
             r_percent=strict,
             r_reference_include_manual_percent=loose,
@@ -137,20 +144,20 @@ def self_test() -> int:
             qualified_detail=qualified,
             qualified_detail_physical=physical,
             manual_track_detail=track,
-            denominator_finished=266,
+            denominator_finished=denominator,
         )
 
-    # 夹具的数字必须与新等式自洽：对照 − 正式 == 仅靠补录合格数 / 266 * 100。
-    # 这里 1 个「只靠补录才合格」的型号对应 100/266 ≈ 0.37594 个百分点。
-    one_manual = 100.0 / 266
     cases = [
-        ("排除生效（对照更高）", stub(97.37, 97.37 + one_manual, 15, ["A", "B"], ["C"]), True),
-        ("排除未生效（对照缺失）", stub(97.37, None, 15, ["A"], ["C"]), False),
-        ("口径倒挂（对照更低）", stub(97.37, 90.0, 15, ["A"], ["C"]), False),
-        ("合格集全落在补录轨道", stub(50.0, 60.0, 3, ["A"], ["A"]), False),
-        ("无补录行", stub(97.37, None, 0, ["A"], []), True),
+        # 分母 4、严格 2/4=50%、只靠补录多 1 个 → 3/4=75%。手算，不调任何函数。
+        ("排除生效（对照更高）", stub(50.0, 75.0, 15, ["A", "B"], ["C"]), True),
+        ("排除未生效（对照缺失）", stub(50.0, None, 15, ["A"], ["C"]), False),
+        ("口径倒挂（对照更低）", stub(50.0, 40.0, 15, ["A"], ["C"]), False),
+        ("合格集全落在补录轨道", stub(50.0, 75.0, 3, ["A"], ["A"]), False),
+        ("无补录行", stub(50.0, None, 0, ["A"], []), True),
         ("逻辑剔除泄漏（与物理剔除不一致）", stub(50.0, 70.0, 2, ["A", "LEAK"], ["C"], ["A"]), False),
-        ("两条路径一致", stub(50.0, 50.0 + one_manual, 2, ["A", "B"], ["C"], ["A", "B"]), True),
+        ("两条路径一致", stub(50.0, 75.0, 2, ["A", "B"], ["C"], ["A", "B"]), True),
+        # 差值为 0 但仍有补录：说明补录一个也没撑起 R，等式应判失败（信息量为 0 的绿灯）
+        ("差值为 0 而补录存在", stub(50.0, 50.0, 2, ["A", "B"], ["C"]), False),
     ]
     failures = []
     for name, res, should_pass in cases:
