@@ -2,9 +2,10 @@ contract_id: sku-roles
 schema_version: 1
 decision_ref: D-202
 why_status: >
-  四类未解除项（2026-12-07 第 36 轮审查裁定「转正判据不明、不得转正」，D-397 落地）：
-  ① 类别列 → role 映射仍是占位符（observed_category_values.role_mapping，6 个类别值）；
-     该口径属业务事实，只能由用户确认后登记，执行层不得代填；
+  三类未解除项（2026-12-07 第 36 轮审查裁定「转正判据不明、不得转正」，D-397 落地）：
+  ① 已解除（2026-12-07，保留轨迹）：类别列 → role 映射按用户口径 A 登记完毕
+     （「服务产品」→ license，其余 5 个值均为产品线，判 no_role_signal）；
+     原「仍是占位符」表述已被本次登记取代，口径属业务事实、由用户确认后登记；
   ② 子项 scenario_admission 仍 pending_recheck，依赖 contracts/device-admission.yaml 转正；
   ③ role_definition.authority_effective 自记「status 仍 pending 待 M0 冻结（1.8 审查 T-H1 后按 1.3 落档）」，
      该审查尚未出具 ALLOW；
@@ -69,10 +70,14 @@ component_types:
   parent: subassembly
   values: [board, engine, psu, optical_module]
 observed_category_values:
-  source: "本地报价单类别列（只读探查）"
+  source: "本地报价单类别列（只读探查，2026-12-07 复取）"
   value_count: 6
-  role_mapping: <未登记>
-  note: "类别列→role 直接映射仍未登记（R-03：品牌相关字样不写入契约，仅报告留痕）。role_definition 仅提供型号/描述信号初筛规则，不构成本字段取代，<未登记> 原义保留"
+  # 用户 2026-12-07 拍板（口径 A）：类别列是「产品线」，不参与角色判定；
+  # 唯一例外是「服务产品」→ license。R-03：真实类别字样不入契约，
+  # 代号 PL-1..PL-6 与真实值、条数的对照只留在 .local 报告。
+  role_mapping: {PL-1: no_role_signal, PL-2: no_role_signal, PL-3: no_role_signal, PL-4: no_role_signal, PL-5: no_role_signal, PL-6: license}
+  mapping_authority: "用户 2026-12-07 拍板（口径 A），事实层已生效"
+  note: "类别列不决定 role：5 个非「服务产品」值（4 条产品线 + 1 个日常家用类别）均判 no_role_signal，角色由 role_definition 的型号/描述信号判定；只有「服务产品」固定 license。R-03：品牌相关字样不写入契约，仅报告留痕。"
 role_definition:
   authority: "用户人工成品基准表（266 独立设备，含组合件主机箱）；rules 仅供新报价单初筛"
   decision_ref: D-202
