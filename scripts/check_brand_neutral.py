@@ -543,7 +543,11 @@ def main(argv: list[str] | None = None) -> int:
             mc, me, bc, be = count_detail((root / rel).read_text(encoding="utf-8"))
             allow_m += mc + me
             allow_b += bc + be
-            parts.append(f"{rel} 型号 {mc + me} / 品牌 {bc + be} / 证据 {me + be}")
+            # 四列同名，与主行对齐（T12 第 93 轮 §六）：「品牌 13 / 证据 1」是两个不同口径的数并排，
+            # 读起来像能加成 14。
+            parts.append(
+                f"{rel} 可清型号 {mc} / 证据内型号 {me} / 可清品牌 {bc} / 证据内品牌 {be}"
+            )
         allow_note = "；白名单 " + "、".join(parts)
     print(
         f"BRAND_NEUTRAL_OK: 无新增；存量债 可清型号 {tm} / 证据内型号 {tme} / "
