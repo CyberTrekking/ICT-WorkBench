@@ -1062,15 +1062,46 @@ def wants_management(feat):
     return bool(re.search(r"授权|数据对接|云管|网管|VLAN|ACL|MACC|集中管理", f, re.I))
 
 
-def line_filter(cand, feat):
-    """按清单里写明的产品线收窄候选（D-357：经济档BRAND+小易、性能档睿网络）。
+# D-395（用户 2026-12-07 当场确认）：单点选型按需求线索定产品线。
+# 强线索 → 睿网络（企业线）；弱线索 → BRAND/小易（入门线）；
+# 无线索 → BRAND优先、睿网络兜底，并在结果里注明可升级。
+# 否定说法（非关键 / 不重要 / 非生产）不算强线索。
+_LINE_STRONG = re.compile(
+    r"等保|不能断|不容中断|不中断|不宕机|关键业务|7×24|7x24|双机|冗余|高可靠|生产网|"
+    r"医院|门诊|学校|校园|政府|政务|金融|银行|证券|电力|公安|应急")
+_LINE_WEAK = re.compile(r"小店|门店|家用|家庭|预算有限|经济型|临时|出租|宿舍|小办公|工作室")
+_LINE_NEG = re.compile(r"非关键|不关键|不重要|非生产|无需高可靠|不需要冗余")
 
-    feat 里出现「小易 / BRAND / 睿网络 / 易光」才生效；没写就原样返回，
-    因此对九案例这类不带产品线字样的清单零影响。
+
+def line_hint(text):
+    """从需求原文推产品线偏好：睿网络 / BRAND / None（无线索）。"""
+    t = text or ""
+    if _LINE_NEG.search(t):
+        return None
+    if _LINE_STRONG.search(t):
+        return "睿网络"
+    if _LINE_WEAK.search(t):
+        return "BRAND"
+    return None
+
+
+def line_filter(cand, feat, want_hint=None):
+    """按产品线收窄候选（D-357：经济档BRAND+小易、性能档睿网络；D-395：单点按线索）。
+
+    feat 里写明「小易 / BRAND / 睿网络 / 易光」时以写明的为准；
+    没写时才用 want_hint（单点路径由 line_hint 推出来，整网路径为 None，行为不变）。
+    `__auto__` = 无线索时的默认：BRAND优先、睿网络兜底。
     收窄后为空则回退原候选——宁可配得上、备注说明，也不能因为口径过严配不出来。
     """
     f = feat or ""
     want = {L for L in ("小易", "BRAND", "睿网络", "易光") if L in f}
+    if not want:
+        if want_hint == "睿网络":
+            want = {"睿网络"}
+        elif want_hint == "BRAND":
+            want = {"BRAND", "小易", "家用"}
+        elif want_hint == "__auto__":
+            want = {"BRAND", "小易", "家用", "睿网络"}
     if not want:
         return cand
     sub = [s for s in cand if s.line in want]
@@ -1387,9 +1418,13 @@ def check_required_children(rows):
     return out
 
 
-def compute_lines(lines, case=None, exp=None):
+def compute_lines(lines, case=None, exp=None, line_want=None):
     """按「已解析的清单行」跑——自然语言需求推算出的虚拟清单也从这里进（nl2plan.py）。
-    传 exp 才有专家对账；case 只用于日志，不参与选型。"""
+    传 exp 才有专家对账；case 只用于日志，不参与选型。
+    line_want 只由单点路径传（D-395）；None 时整网行为与原来完全一致。"""
+    def _lf(c, f, _w=line_want):
+        return line_filter(c, f, _w)
+
     if exp is None:
         exp = {}
     skus = E.load()
@@ -1799,7 +1834,7 @@ def compute_lines(lines, case=None, exp=None):
                            _count_ports(x.desc, "SFP"))
 
             cand = [s for s in cand if _tot(s) >= 20]
-            cand = line_filter(cand, ln["feat"])
+            cand = _lf(cand, ln["feat"])
 
             # 顺序：端口形态（光口）优先 → 容量 → 包转发率。形态不符机型直接不可用（如 48 电口机顶替 24 光口）。
             if need_sfp:
@@ -2193,7 +2228,7 @@ def compute_lines(lines, case=None, exp=None):
                               f"库内最高 {_px(top)} 个（无满足机型）")
             # 清单本行明写「企业级」时，这一行不能拿 SMB 弱网管机凑（案例8 出口交换机）。
             _lent = line_lent(ln, ent, lines)
-            cand = line_filter(cand, ln["feat"])
+            cand = _lf(cand, ln["feat"])
             cand = [s for s in cand if line_ok(s, _lent)]
             best = min(cand, key=lambda s: (s.cost or s.price or 0)) if cand else None
             note = ((f"≥{need_p} 口 PoE" + (f"，交换容量≥{need:.0f}G" if need else ""))
@@ -2322,7 +2357,7 @@ def compute_lines(lines, case=None, exp=None):
                 cand = [s for s in cand if sum(_op(s)) > 0] or cand
             # 清单本行明写「企业级」时，这一行不能拿 SMB 弱网管机凑（案例8 出口交换机）。
             _lent = line_lent(ln, ent, lines)
-            cand = line_filter(cand, ln["feat"])
+            cand = _lf(cand, ln["feat"])
             cand = [s for s in cand if line_ok(s, _lent)]
             best = min(cand, key=lambda s: (s.cost or s.price or 0)) if cand else None
             note = (f"≥{need} 口千兆"
@@ -2589,7 +2624,7 @@ def compute_lines(lines, case=None, exp=None):
             # 用户 2026-12-06 拍板：企业级排除 SMB 只管「整网骨架」（核心/汇聚/接入/OLT），
             # 末端 AP 例外放 SMB 线。案例7 清单 266 台吸顶 AP，专家配 MODEL-0300(E)，
             # 排除 SMB 后被迫配 RAP2261（2,250/台），266 台虚高约 39 万。
-            cand = line_filter(cand, ln["feat"])
+            cand = _lf(cand, ln["feat"])
             _mg = re.search(r"Wi-?Fi\s*([567])", ln["feat"] or "", re.I)
             if _mg:
                 _gen = [s for s in cand if wifi_gen(s.desc) == int(_mg.group(1))]

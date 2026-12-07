@@ -442,8 +442,14 @@ def build(text, tiers=("eco", "mid", "perf")):
             _ORDER = ["无线控制器", "AC控制器", "控制器", "防火墙", "上网行为", "审计", "网关",
                       "路由器", "交换机", "无线接入点", "OLT", "ONU", "光模块", "板卡", "电源", "机箱", "AP"]
             _nm = next((k for k in _ORDER if k.lower() in text.lower()), text[:20])
+            # D-395：按需求线索定产品线（强线索→睿网络、弱线索→BRAND、无线索→BRAND优先）
+            _lh = P.line_hint(text)
             _single = P.compute_lines(
-                [{"name": _nm, "feat": text, "qty": "1"}], case="EXACT", exp={})
+                [{"name": _nm, "feat": text, "qty": "1"}], case="EXACT", exp={},
+                line_want=(_lh or "__auto__"))
+            if not _lh:
+                _single["line_note"] = ("需求里没写明等保 / 不能断 / 关键行业这类可靠性要求，"
+                                        "按BRAND（入门线）给出；如需企业级高可靠，可升级到睿网络，成本会上浮。")
         _note = ""
         if intent == "exact_match":
             if not (_single or {}).get("rows"):
