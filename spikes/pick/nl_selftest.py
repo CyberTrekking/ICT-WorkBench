@@ -206,45 +206,53 @@ def main():
     _ph_gap = " ".join(str(g[2]) for g in (_ph.get("gaps") or []))
     if not (_ph.get("rows") or []) or "无线速率" in _ph_gap:
         _pf_bad.append(f"半角逗号断句 → rows={len(_ph.get('rows') or [])} gaps={_ph_gap[:40]}")
-    # 第 53 轮：无线需求原来只认「带」字族 —— 「需无线 / 需要无线 / 要无线 / 支持无线」
-    # 十种正常写法全部不触发，最终选出无射频网关且 gaps 为空（静默漏配）。
-    # 正向四条必须落到真有射频的机型；反向四条不得触发。
+    # 无线需求判定改成矩阵（第 55 轮 T12 建议）：连续四轮同型漏网，都是「规则按句子写、
+    # 断言按句子补、缺陷按族出现」。这里按四张矩阵跑，判定与选型同源（gw_wifi_need），
+    # 不再依赖已经抓到的句子清单。
     import pick_engine as _PE
     _sku = {_s.model: _s for _s in _PE.load()}
-    for _f in ("需无线", "需要无线", "要无线", "支持无线"):
-        _o = P.compute_lines([{"name": "出口网关", "feat": f"出口网关，{_f}", "qty": 1}],
-                             line_want="probe")
+    _wifi_bad = []
+    # 矩阵一：否定前缀 × 对象 → 一律不要射频
+    for _a in ("不", "没有", "没带", "未带", "没有带", "无"):
+        for _b in ("无线", "无线功能", "无线覆盖"):
+            if P.gw_wifi_need(f"出口网关，{_a}{_b}")[0]:
+                _wifi_bad.append(f"否定「{_a}{_b}」被判成要射频")
+    # 矩阵二：责任在 AP 的两种语序 → 不要射频
+    for _s in ("出口网关，无线覆盖由AP负责", "出口网关，由AP做无线覆盖",
+               "出口网关，要由AP做无线覆盖", "出口网关，无线覆盖交给AP",
+               "出口网关，支持Wi-Fi覆盖由AP提供",
+               "出口网关，无线覆盖由AP提供，网关仅路由"):
+        if P.gw_wifi_need(_s)[0]:
+            _wifi_bad.append(f"责任在 AP「{_s}」被判成要射频")
+    # 矩阵三：整网级「无线覆盖」→ 不是网关射频需求（语料 108 条中 4 次全是整网级）
+    for _s in ("客户要无线覆盖整个厂区200亩", "要做无线覆盖加认证计费",
+               "无线覆盖强度不低于-65dBm", "出口网关，需要无线覆盖"):
+        if P.gw_wifi_need(_s)[0]:
+            _wifi_bad.append(f"整网级覆盖「{_s}」被判成设备级")
+    # 矩阵四：正向动词 × 对象 → 一律要射频
+    for _a in ("需", "需要", "要", "支持", "有", "带", "具有", "本机有", "含有"):
+        for _b in ("无线", "无线功能"):
+            if not P.gw_wifi_need(f"出口网关，{_a}{_b}")[0]:
+                _wifi_bad.append(f"正向「{_a}{_b}」未判成要射频")
+    if not P.gw_wifi_need("出口网关，本机自带无线覆盖")[0]:
+        _wifi_bad.append("设备级覆盖「本机自带无线覆盖」未判成要射频")
+    # 端到端双向：要射频的必须落真有射频机型；否定/整网级不得落射频机、也不得空池
+    for _s, _want in (("出口网关，需无线", True), ("出口网关，没有无线", False),
+                      ("出口网关，由AP做无线覆盖", False), ("8口网关，没有无线需求", False),
+                      ("出口网关，有无线", True)):
+        _nm, _ft = _s.split("，", 1)
+        _o = P.compute_lines([{"name": _nm, "feat": _ft, "qty": 1}], line_want="probe")
         _rows_w = _o.get("rows") or []
-        _pick_m = _rows_w[0][2] if _rows_w else "空池"
-        if not _rows_w or not (_pick_m in _sku and P._gw_has_wifi(_sku[_pick_m])):
-            _pf_bad.append(f"无线需求「{_f}」→ {_pick_m}（无射频）")
-    for _f in ("不需要无线", "无需无线", "不要无线", "无线不是必须"):
-        _o = P.compute_lines([{"name": "出口网关", "feat": f"出口网关，{_f}", "qty": 1}],
-                             line_want="probe")
-        _rows_w = _o.get("rows") or []
-        if _rows_w and _rows_w[0][2] in _sku and P._gw_has_wifi(_sku[_rows_w[0][2]]):
-            _pf_bad.append(f"否定写法「{_f}」却配了无线网关")
-    # 第 54 轮：「有」被「没有 / 所有」抠出来、裸「无线覆盖」被当正向 —— 三族反向误伤。
-    # 父版本这三族都对；这里必须钉死，否则带端口需求会变 NO_ROW + 缺口文案写反。
-    for _f in ("没有无线", "没有无线需求", "没有WiFi", "所有无线AP由AC管理",
-               "无线覆盖由AP负责", "无线覆盖交给AP", "无线覆盖由AP提供，网关仅路由"):
-        _o = P.compute_lines([{"name": "出口网关", "feat": f"出口网关，{_f}", "qty": 1}],
-                             line_want="probe")
-        _rows_w = _o.get("rows") or []
-        if _rows_w and _rows_w[0][2] in _sku and P._gw_has_wifi(_sku[_rows_w[0][2]]):
-            _pf_bad.append(f"反向写法「{_f}」却配了无线网关")
-    # 带端口时不得变成假缺口（客户说不要无线，缺口却写「需无线」）
-    for _f in ("没有无线需求", "无线覆盖由AP负责"):
-        _o = P.compute_lines([{"name": "8口网关", "feat": f"8口网关，{_f}", "qty": 1}],
-                             line_want="probe")
-        if not (_o.get("rows") or []):
-            _pf_bad.append(f"「8口网关，{_f}」误成空池")
-    # 「有无线」是正向，不能被「没有 / 所有」的排除误伤
-    _o = P.compute_lines([{"name": "出口网关", "feat": "出口网关，有无线", "qty": 1}],
-                         line_want="probe")
-    _rows_w = _o.get("rows") or []
-    if not _rows_w or not (_rows_w[0][2] in _sku and P._gw_has_wifi(_sku[_rows_w[0][2]])):
-        _pf_bad.append("正向「有无线」未落射频机")
+        if _want and not _rows_w:
+            _wifi_bad.append(f"「{_s}」应配射频机却空池")
+        elif _want and not (_rows_w[0][2] in _sku and P._gw_has_wifi(_sku[_rows_w[0][2]])):
+            _wifi_bad.append(f"「{_s}」配了无射频机")
+        elif (not _want) and not _rows_w:
+            _wifi_bad.append(f"「{_s}」不该空池")
+        elif (not _want) and _rows_w[0][2] in _sku and P._gw_has_wifi(_sku[_rows_w[0][2]]):
+            _wifi_bad.append(f"「{_s}」配了射频机")
+    for _m in _wifi_bad:
+        _pf_bad.append(f"无线矩阵 → {_m}")
     for _m in _pf_bad:
         print("  !! 端口解析 →", _m)
     if _pf_bad:
