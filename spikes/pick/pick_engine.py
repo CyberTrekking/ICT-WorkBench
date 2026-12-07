@@ -194,11 +194,13 @@ def _load_kv_csv(rel):
                                       "..", "..", rel))
     rows = []
     try:
-        with open(p, encoding="utf-8-sig") as f:
-            head = f.readline().strip().split(",")
-            for line in f:
-                if line.strip():
-                    rows.append(dict(zip(head, line.rstrip("\n").split(","))))
+        # 2026-12-07 D-394：手写 split(",") 遇到带逗号的字段（证据引用里的英文逗号、
+        # 双引号内的描述）会整行列错位，导致「conflict_band 明明写了却读成空」。
+        # 改用标准 CSV 解析，引号与逗号都交给模块处理。
+        import csv as _csv
+        with open(p, encoding="utf-8-sig", newline="") as f:
+            for r in _csv.DictReader(f):
+                rows.append({(k or "").strip(): (v or "").strip() for k, v in r.items()})
     except Exception:
         return []
     return rows
@@ -223,12 +225,30 @@ def power_tables():
         v = _watt(r.get("瓦特") or r.get("官网原值"))
         if v is not None:
             mod[r.get("产品型号")] = v
-    psu = {}
+    psu, band = {}, {}
     for r in _load_kv_csv(".local/psu-rating-ledger.csv"):
-        psu[r.get("model")] = (float(r.get("rating_w") or 0), (r.get("value_kind") or "").strip(),
-                               (r.get("blocking_allowed") or "").strip())
-    _POWER_CACHE.update({"load": load, "mod": mod, "psu": psu})
+        model = r.get("model")
+        psu[model] = (float(r.get("rating_w") or 0), (r.get("value_kind") or "").strip(),
+                      (r.get("blocking_allowed") or "").strip())
+        cb = (r.get("conflict_band") or "").strip()
+        m2 = re.match(r"\(\s*([\d.]+)\s*,\s*([\d.]+)\s*\]", cb)
+        if m2:
+            band[model] = (float(m2.group(1)), float(m2.group(2)))
+    # 适配表是派生视图，台账是唯一口径源：两边额定值不一致就是手改分叉（LEDGER_STALE）
+    stale = {}
+    for r in _load_kv_csv(".local/psu-adapters.csv"):
+        model = (r.get("电源型号") or "").strip()
+        w = _watt(r.get("额定W"))
+        if model in psu and w is not None and abs(w - psu[model][0]) > 1e-6:
+            stale[model] = (w, psu[model][0])
+    _POWER_CACHE.update({"load": load, "mod": mod, "psu": psu, "band": band, "stale": stale})
     return _POWER_CACHE
+
+
+_DECISION_LOGS = {}     # 机箱 -> 六字段留痕（每次 power_gate 写）
+_GATE_BOXES = set()     # 走过 build_chassis 的机箱；出口用它和 _DECISION_LOGS 对账
+_PORT_UNKNOWN_BOARDS = set()   # 端口数取不到的板卡（出口报 PORT_UNKNOWN）
+_EDGES_OUT_OF_QUOTE = set()    # 整机侧不在角色表的边父型号（出口报 EDGE_WHOLE_OUT_OF_QUOTE）
 
 
 def power_gate(chassis, parts):
@@ -267,16 +287,52 @@ def power_gate(chassis, parts):
         return "FAIL", "POWER_UNKNOWN", (
             f"{chassis} 的件 {'、'.join(sorted(set(unknown)))} 无功耗数据，"
             f"电源负载算不出（POWER_UNKNOWN，按不放行处理）")
+    # 冲突带（D-394）：负载正好落在两官方源各说一套的区间，取大漏拦不可上电的配置、
+    # 取小误拦可上电的，按契约不判定、直接 FAIL（与 POWER_UNKNOWN 同类）。
+    for m, _n in parts:
+        b = t.get("band", {}).get(m)
+        if b and b[0] < load <= b[1]:
+            return "FAIL", "PSU_RATING_CONFLICT", (
+                f"{chassis} 负载 {load:.1f}W 落在电源 {m} 的额定冲突带"
+                f"（{b[0]:.0f}~{b[1]:.0f}W：铭牌与机箱页换算不一致）；"
+                "取哪个值都可能判错，按契约不判定、不放行（PSU_RATING_CONFLICT）")
     if psu_sum + 1e-9 < load:
         return "FAIL", "PSU_OVERFLOW", (
             f"{chassis} 满配负载 {load:.1f}W > 电源总额定 {psu_sum:.0f}W"
             f"（{psu_n} 只），电源不够（PSU_OVERFLOW）")
     thin = psu_sum - load
     msg = f"{chassis} 负载 {load:.1f}W / 电源 {psu_sum:.0f}W（余 {thin:.1f}W）"
+    # 决策留痕（六字段）：每次判定都写一份，供出口校验「这一行确实过过电源门禁」
+    _DECISION_LOGS[chassis] = {
+        "chassis": chassis, "load_w": round(load, 1),
+        "arithmetic_psu": psu_sum, "rule_psu": psu_sum,
+        "final_psu": psu_sum, "basis": "power_gate:Σ额定≥L",
+    }
+    # 裕量过薄：按次小一档电源算不够，但差得极少（≤ min(1%×该档, 10W)），
+    # 不自动降档、只追加人工复核标记（D-228 五条）。放在派生标记之前：
+    # 「差点就该降一档」比「额定值是换算来的」更具体，两个都命中时以它为落点。
+    _ratings = sorted({v[0] for v in t["psu"].values() if v[0]})
+    _cur = (psu_sum / psu_n) if psu_n else 0
+    _smaller = [x for x in _ratings if x < _cur - 1e-9]
+    if _smaller:
+        _nxt = _smaller[-1]
+        _cap = min(_nxt * 0.01, 10.0)
+        if load > _nxt and (load - _nxt) <= _cap + 1e-9:
+            _extra = (f"；另：电源 {'、'.join(derived)} 的额定为派生值，仅标记" if derived else "")
+            return "FLAG", "PSU_MARGIN_THIN", (
+                msg + f"；次小一档电源 {_nxt:.0f}W 差 {load - _nxt:.1f}W 不够，"
+                      f"但在 {_cap:.1f}W 复核带内，不自动降档（PSU_MARGIN_THIN），请人工复核" + _extra)
     if derived:
         return "FLAG", "PSU_RATING_DERIVED", (
             msg + f"；电源 {'、'.join(derived)} 的额定值为机箱页换算派生（derived），"
                   "只作标记不阻断（PSU_RATING_DERIVED），建议按手册复核")
+    _stale = t.get("stale", {})
+    hit_stale = [m for m, _n in parts if m in _stale]
+    if hit_stale:
+        m0 = hit_stale[0]
+        return "FLAG", "LEDGER_STALE", (
+            msg + f"；电源 {m0} 在适配表记 {_stale[m0][0]:.0f}W、台账记 {_stale[m0][1]:.0f}W，"
+                  "派生视图已与台账分叉，按台账为准重新生成（LEDGER_STALE）")
     return "PASS", "OK", msg
 
 

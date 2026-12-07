@@ -128,28 +128,28 @@ gate_codes:
       semantics: "同一电源在适配表与额定台账上的等级 / 额定值不一致。台账是唯一口径源，适配表是派生视图；派生视图一旦手改就会分叉，而分叉的两份都会被人当依据。处置：报出差异，以台账为准重新生成，禁止两边各改一半"
       severity: flag
       blocking: false
-      enforced_by: ["check_property.py:check_ledger_alignment（--catalog 即跑）"]
+      enforced_by: ["pick_engine.power_gate"]
       pending_impl: false
-      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
-      main_path_note: "需按 fetched_at 比对台账与派生表时间戳，当前无时间戳比对逻辑"
+      main_path_bound: true
+      main_path_note: "所用电源在适配表与台账额定不一致时 flag（D-394）"
     - code: PORT_UNKNOWN
       name: 板卡端口数取不到
       semantics: "该板卡在官网参数查询里没有「总电口数/总光口数」可用值，端口无法参与聚合。处置是**淘汰该配置**（不是按 0 计入）：按 0 计会把缺口算成「刚好够」或「不够」，两种都可能误导。当前 33 块在用板卡全部可取值，命中 0 例，属预留"
       severity: flag
       blocking: false
-      enforced_by: ["check_property.py:hard_filter（未知端口板卡计入 unknown_ports 并跳过）"]
+      enforced_by: ["pick_any.build_chassis / compute_lines"]
       pending_impl: false
-      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
-      main_path_note: "板卡端口取不到时应报此码，当前 build_chassis 只认已登记表，缺项直接判不成立、未单独打码"
+      main_path_bound: true
+      main_path_note: "端口全 0 的板卡剔出候选并在出口报（D-394）"
     - code: PSU_RATING_CONFLICT
       name: 电源额定功率处于两官方源冲突带
       semantics: "同一电源的额定功率在两份官方材料上不一致（铭牌/规格表 460W vs 机箱页 36A×12V=432W，差 28W）。落在 (432,460] 区间的负载，无论取哪个值都可能判错——取大会漏拦不可上电的配置，取小会误拦可上电的。规则：该区间内**不判定、直接 FAIL**（与 POWER_UNKNOWN 同类：取不到可信值即不放行），不许按任一方静默放行。当前数据 0 例命中，冲突对该机型无实际影响"
       severity: block
       blocking: true
-      enforced_by: ["check_property.py:check_rating_conflict（--catalog 即跑）"]
+      enforced_by: ["pick_engine.power_gate"]
       pending_impl: false
-      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
-      main_path_note: "需双来源额定值才能判冲突带，当前台账单值无第二来源"
+      main_path_bound: true
+      main_path_note: "负载落在电源额定冲突带 432 到 460W 之间即 FAIL、不判定（D-394）"
     - code: OPTICAL_RATE_OVER
       name: 光模块速率高于方案已证的最高光口速率
       semantics: "光模块速率 > 方案里各板卡/整机**官方逐字写明**的最高光口速率档位。这是单向上界：只判「模块太快」，不判「模块太慢」。理由是官网对复用口不可靠——MODEL-0120 有 24 个 SFP，官网却写「千兆SFP光口=不支持」，「总光口数=26」把复用口算在内（第 12 轮已证按类型求和不可靠）。某档写「不支持」不代表没有该速率的物理口，所以「模块比上界慢能不能插」不猜，也不报通过"
@@ -248,9 +248,10 @@ gate_codes:
       severity: block
       blocking: true
       enforced_by: []          # core 未实现；实现后填 checker 名
-      pending_impl: true
-      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
-      main_path_note: "自洽汇总码，主路径改用具体码（EMPTY_CHASSIS/SLOT_OVERFLOW 等）表达，汇总码不再单独响"
+      pending_impl: false
+      main_path_bound: false
+      applicability: not_applicable
+      main_path_note: "汇总码：主路径用 EMPTY_CHASSIS / SLOT_OVERFLOW 等具体码表达同一事实，汇总码不再单独抛"
   power_gate:
     - code: POWER_UNKNOWN
       name: 功耗值缺失
@@ -284,19 +285,19 @@ gate_codes:
       semantics: "算术触发跳档但超出量 ≤ min(1% × 次小电源额定, 10W)，不降档、只追加人工复核标记；1% 带宽未实测（仅 1 例：302W 组真机 300W 可满足，偏差 ≥2W），校验见 plans/013 §6.3；永不自动降档（D-228 五条）"
       severity: flag
       blocking: false
-      enforced_by: []          # core 未实现；实现后填 checker 名
-      pending_impl: true
-      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
-      main_path_note: "电源裕量过薄提示，power_gate 只判够不够、不判裕量比例"
+      enforced_by: ["pick_engine.power_gate"]
+      pending_impl: false
+      main_path_bound: true
+      main_path_note: "次小一档电源差额不超过该档 1% 或 10W 中较小者时 flag，不自动降档（D-394）"
     - code: DECISION_LOG_INCOMPLETE
       name: 供电判定留痕不全
       semantics: "decision_log 六字段（chassis / load_w / arithmetic_psu / rule_psu / final_psu / basis）缺一即判"
       severity: block
       blocking: true
-      enforced_by: []          # core 未实现；实现后填 checker 名
-      pending_impl: true
-      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
-      main_path_note: "决策日志六字段完整性，主路径不写 decision_log"
+      enforced_by: ["pick_any.compute_lines"]
+      pending_impl: false
+      main_path_bound: true
+      main_path_note: "机箱过 build_chassis 但无电源六字段留痕即阻断（D-394）"
     - code: SOURCE_CONFLICT
       name: 两个官方源冲突
       semantics: "官网参数查询值与厂商手册值不一致；官网为唯一闸门源（用户裁定 B），手册降为交叉参考。规则要求更小时仍按算术，记本码并留痕；不得静默择一"
@@ -338,10 +339,10 @@ gate_codes:
       semantics: "整机侧型号不在角色表（报价单）内。按 D-102 单外产品非供货范围，该边不得参与配单；但它**不是**方向建反，两者症状相同、原因不同，必须分开报——混报会把「表里多了个库外型号」误诊成「方向法则错了」，进而去改方向表，改错地方"
       severity: flag
       blocking: false
-      enforced_by: ["check_consistency.py:check_direction_twin（--roles 绑定角色表即跑）"]
+      enforced_by: ["pick_any.required_children_map / compute_lines"]
       pending_impl: false
-      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
-      main_path_note: "整机/子件超出报价单范围，仅校验器有"
+      main_path_bound: true
+      main_path_note: "边父型号不在角色表时不参与配单并报（D-394）"
   redundancy:
     - code: REDUNDANCY_UNSPECIFIED
       name: 冗余需求未指定

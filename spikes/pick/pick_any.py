@@ -546,6 +546,12 @@ def build_chassis(box_model, need_sfp, need_ge, need_xs, board_reqs=None):
     boards = {"MODEL-0115": MODEL_0115_BOARDS, "MODEL-0121": MODEL_0121_BOARDS,
               "MODEL-0128": MODEL_0128_BOARDS, "MODEL-0139": MODEL_0139_BOARDS,
               "MODEL-0148": MODEL_0149_BOARDS, "MODEL-0154": MODEL_0155_BOARDS}[cfg["fam"]]
+    # 端口数取不到的板卡不能当 0 口用（按 0 计会把缺口算成「刚好够」，也可能把够用算成不够）：
+    # 直接剔出候选并登记，出口报 PORT_UNKNOWN（D-394）。当前 33 块在用板卡均可取值，0 例。
+    _unknown = [b[0] for b in boards if not any(b[1:5])]
+    if _unknown:
+        E._PORT_UNKNOWN_BOARDS.update(_unknown)
+        boards = [b for b in boards if any(b[1:5])]
 
     # ===== 清单已把板卡配到块数：照单配（与专家人工配单写法一致）=====
     if board_reqs:
@@ -1285,6 +1291,24 @@ def compute(case):
 _EDGE_CACHE = {}
 
 
+_ROLES_CACHE = {}
+
+
+def _roles_models():
+    """角色表（报价单 537 型号）里的整机型号集合；读不到就返回空集，不阻断主流程。"""
+    if _ROLES_CACHE:
+        return _ROLES_CACHE.get("models") or set()
+    models = set()
+    for r in E._load_kv_csv(".local/roles-266.csv"):
+        for k in ("产品型号", "model"):
+            v = (r.get(k) or "").strip()
+            if v:
+                models.add(v)
+                break
+    _ROLES_CACHE["models"] = models
+    return models
+
+
 def required_children_map():
     """读 .local/composition-edges.csv 的 requires 边：父 -> {req_group: [子件]}。
 
@@ -1295,8 +1319,15 @@ def required_children_map():
     if _EDGE_CACHE:
         return _EDGE_CACHE
     m = {}
+    # 整机侧型号必须在角色表（报价单范围）内，否则该边不参与配单（D-102 / D-394）。
+    # 与「方向建反」症状相同成因不同，必须分开报：混报会让人去改方向表，改错地方。
+    roles = _roles_models()
     for e in E._load_kv_csv(".local/composition-edges.csv"):
         if (e.get("relation") or "").strip() != "requires":
+            continue
+        _p = (e.get("parent_sku") or "").strip()
+        if roles and _p and _p not in roles:
+            E._EDGES_OUT_OF_QUOTE.add(_p)
             continue
         if (e.get("required") or "").strip() not in ("1", "true", "True"):
             continue
@@ -3057,6 +3088,22 @@ def compute_lines(lines, case=None, exp=None):
             gaps.append(_g)
     except Exception as _e:
         sys.stderr.write(f"[chassis_selfcheck] {_e}\n")
+    # ===== 出口断言（D-394）：三类「本不该在交付物里出现」的状态在最后再查一遍 =====
+    # 板卡端口取不到：已在选板处剔除，这里补记，避免静默少配
+    for _b in sorted(getattr(E, "_PORT_UNKNOWN_BOARDS", ())):
+        gaps.append((f"板卡 {_b}", 0,
+                     f"[阻断][PORT_UNKNOWN] 板卡 {_b} 端口数取不到，无法参与端口聚合，已从候选剔除"))
+    # 边表整机侧不在报价单范围：该边不参与配单
+    for _p in sorted(getattr(E, "_EDGES_OUT_OF_QUOTE", ())):
+        gaps.append((f"组合关系 {_p}", 0,
+                     f"[配套][EDGE_WHOLE_OUT_OF_QUOTE] 组合关系指向库外整机 {_p}，"
+                     f"不在报价单供货范围，该关系不参与配单（D-102）"))
+    # 电源决策留痕：走过 build_chassis 的机箱必须留下六字段记录，缺一即判
+    _miss_log = sorted(set(getattr(E, "_GATE_BOXES", ())) - set(getattr(E, "_DECISION_LOGS", {})))
+    for _b in _miss_log:
+        gaps.append((f"机箱 {_b}", 0,
+                     f"[阻断][DECISION_LOG_INCOMPLETE] 机箱 {_b} 经过配机框但未留下电源判定记录"
+                     f"（六字段缺失），供电结论无法追溯"))
     _blk = [g for g in gaps if "阻断" in str(g[2] or "")]
     return {"rows": rows, "gaps": gaps, "exp": exp, "lines": lines, "blocking": _blk,
             "tc_est": tc_est, "tc_firm": tc_firm, "n_est": len(_est),
