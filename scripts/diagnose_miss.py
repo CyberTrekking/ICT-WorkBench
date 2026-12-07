@@ -33,6 +33,7 @@ CN_NUM = {"零": 0, "一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5,
 # 明文硬约束线索（任一命中即「原文写过」）
 CUES = [
     ("ports", r"(\d+)\s*个?\s*(?:千兆|百兆|2\.5G|万兆|10/100/1000)?\s*(?:电口|端口|接口)"),
+    ("ports_rev", r"(?:电口|端口|接口)\s*(?:总数|数量)?\s*(\d+)\s*个"),
     ("ports_rev", r"(?:电口|端口)[^，。;；]{0,8}?(?:至少|不少于|不低于|不小于|≥|大于等于|有)\s*(\d+)\s*个?"),
     ("sfp", r"SFP\+?\s*(?:光?口|端口)?[^，。;；]{0,8}?(?:至少|不少于|不低于|≥)\s*(\d+)"),
     ("pps", r"包转发率[^0-9]{0,10}([\d.]+)\s*Mpps"),
@@ -42,7 +43,14 @@ CUES = [
     ("speed", r"(2\.5G|百兆|千兆|万兆)"),
     ("form", r"(机架|上架|机柜|导轨|桌面|塑壳|壁挂)"),
     ("cn_num", r"([零一两二三四五六七八九十]+)\s*(?:来)?\s*(?:路|个|台|间|层)"),
+    ("iface", r"(?:供电|接入|以太网|电)?\s*接口[^，。；;]{0,8}?(?:至少|不少于|不低于|≥)\s*\d+"),
+    ("wifi_gen", r"Wi-?Fi\s*[567]|802\.11(?:ax|be|ac)"),
+    ("form", r"面板|吸顶|86\s*盒|吊顶|壁挂|放装|桌面型|桌面安装|桌面摆放"),
 ]
+
+# 可提取的数字硬指标（不含「个」以外的泛量词：「8 个点位」「150 台」属终端数，归推断层）
+NUM_HARD = (r"(?:至少|不少于|不低于|不小于|大于等于|≥)\s*要?\s*[\d零一二三四五六七八九十百千两]+"
+            r"|\d+\s*(?:口|Mbps|Gbps|Mpps|W|GHz|GE|SFP)")
 
 
 def has(t: str, pat: str) -> bool:
@@ -50,32 +58,37 @@ def has(t: str, pat: str) -> bool:
 
 
 def bucket_of(text: str, pf: dict, kind: str, spec: dict) -> tuple[str, list[str]]:
-    """返回 (桶, 命中的线索名列表)。"""
+    """返回 (桶, 命中的线索名列表)。
+
+    ④「推断层」的判定必须严格：**原文里不能有任何可提取的数字硬指标**。
+    第 38 轮审查指出旧口径把 66 条写了明文数字的行错记成推断层——那是因为线索表
+    不认「供电接口至少5个」「至少24个」这类写法。这里补上，并加一条硬断言：
+    进 ④ 的行不得再命中 NUM_HARD。
+    """
     t = text or ""
     cues = [name for name, pat in CUES if has(t, pat)]
+    if has(t, NUM_HARD):
+        cues.append("num_hard")
     pf_ok = any(pf.values())
 
-    # ② 已解析但分支未消费：需按「当前分支是否真的读了这个字段」判。
-    # 2026-12-07 起 router 分支已消费 ge/xs/sfp 与无线速率，故网关/路由器读到值仍不命中
-    # 属档位选择问题，归 ③，不能再用 ② 记账。
-
-    # ② 已解析但分支仍未消费：PoE 单口功率（「单口最大PoE输出功率至少30W」）当前无数可校验
+    # ② 已解析但分支仍未消费：单口 PoE 功率，库内无单口功率字段
     if re.search(r"单口.{0,6}PoE.{0,6}功率[^0-9]{0,8}(\d+)\s*W", t, re.I):
         return "②已解析未消费", cues
 
     # ③ 档位 / 预算 / 频段 / 形态
-    if has(t, r"(2\.5G|百兆)") or has(t, r"PoE\s*(?:输出)?功率.?\s*\d+\s*W") or has(t, r"(机架|上架|机柜|导轨)"):
+    if (has(t, r"(2\.5G|百兆)") or has(t, r"IP\s*\d{2}") or has(t, r"PoE\s*(?:输出)?功率.?\s*\d+\s*W")
+            or has(t, r"(机架|上架|机柜|导轨)") or has(t, r"面板|吸顶|86\s*盒|吊顶|壁挂|放装|桌面型|桌面安装")
+            or has(t, r"Wi-?Fi\s*[567]|802\.11(?:ax|be|ac)")):
         return "③档位形态预算", cues
-    if kind == "AP" and (has(t, r"2\.4\s*GHz|5\s*GHz") or has(t, r"速率.?\s*[\d.]+\s*[GM]bps")):
+    if kind == "AP" and (has(t, r"2\.4\s*GHz|5\s*GHz") or has(t, r"速率.?\s*[\d.]+\s*[GM]bps")
+                         or has(t, r"Wi-?Fi\s*[567]|802\.11(?:ax|be|ac)")):
         return "③档位形态预算", cues
 
-    # ① 明文约束未解析
-    if any(k in cues for k in ("ports", "ports_rev", "sfp", "pps", "poe_w", "rate")) and not pf_ok:
-        return "①明文未解析", cues
+    # 有明文数字硬指标：解析不出来 → ①；解析出来了仍错 → ③（档位/选择）
+    if "num_hard" in cues or any(k in cues for k in ("ports", "ports_rev", "sfp", "pps", "poe_w", "rate")):
+        return ("①明文未解析" if not pf_ok else "③档位形态预算"), cues
 
-    # ④ 推断层：只有中文数词 / 场景 / 终端数
-    if "cn_num" in cues or has(t, r"台(?:电脑|机器|学生机|终端)") or has(t, r"摄像头|监控|AP"):
-        return "④推断层", cues
+    # ④ 推断层：只剩中文数词 / 场景描述 / 终端台数
     return "④推断层", cues
 
 

@@ -208,6 +208,10 @@ def ports_from_feat(d):
     # 只在前面的清单式解析全空时才启用，避免干扰结构化清单。
     if not any(out.values()):
         _t = d or ""
+        # 否定句不得当需求：「电口没有8个那么多」是排除 ≥8，按旧逻辑会读成「要求 8 个」。
+        # 只有明确的数量门槛（至少/不少于/≥/有…个）才算需求。
+        if re.search(r"(?:电口|接口|端口)[^，。；;]{0,6}?(?:没有|不到|不足|(?<!不)少于|达不到|不够)\s*\d+", _t):
+            return out
         _m = (re.search(r"(?:万兆|10G)\s*SFP[@+]?\s*光口[^，。；;]{0,10}?(?:至少|不少于|不低于|不小于|≥|大于等于)\s*(\d+)", _t, re.I)
               or re.search(r"(?:至少|不少于|不低于|不小于|≥|大于等于)\s*(\d+)\s*个?\s*(?:万兆|10G)\s*SFP[@+]?\s*光口", _t, re.I)
               or re.search(r"SFP[@+]\s*(?:端口)?\s*(?:至少|不少于|不低于|不小于|≥)\s*(\d+)", _t, re.I))
@@ -224,6 +228,13 @@ def ports_from_feat(d):
               or re.search(r"(?:至少|不少于|不低于|不小于|≥|大于等于)\s*(\d+)\s*个?\s*(?:千兆)?(?:以太网)?电口", _t, re.I))
         if _m:
             out["ge"] = int(_m.group(1))
+        if not out["ge"]:
+            # 「PoE 供电接口至少5个」「接入接口至少4个」：不写「电口」也要能读出端口数，
+            # 否则整句退回默认 8 口（088/094/158/163/167/199 实测）。
+            _m = (re.search(r"(?:PoE\s*)?(?:供电|接入|以太网|电)?\s*接口(?:数量|总数)?[^，。；;]{0,8}?(?:至少|不少于|不低于|不小于|≥|大于等于)\s*(\d+)\s*个?", _t, re.I)
+                  or re.search(r"(?:至少|不少于|不低于|不小于|≥)\s*(\d+)\s*个?\s*(?:PoE\s*)?(?:供电|接入)?\s*接口", _t, re.I))
+            if _m:
+                out["ge"] = int(_m.group(1))
     return out
 
 
@@ -2315,7 +2326,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             _m_want = re.search(r"百兆|10/100M(?!0)", _feat_t, re.I)
             _want_100m = _single and bool(_m_want) and not re.search(r"千兆|10/100/1000", _feat_t, re.I)
             _want_25g = _single and bool(re.search(r"2\.5G", _feat_t, re.I))
-            _no_rack = bool(re.search(r"不(?:想|要|需|用)?(?:买|上|用)?\s*机柜|无需机架|不要机架|桌面安装|桌面摆放|不买机柜", _feat_t))
+            _no_rack = _single and bool(re.search(r"不(?:想|要|需|用)?(?:买|上|用)?\s*机柜|无需机架|不要机架|桌面安装|桌面摆放|不买机柜", _feat_t))
             _want_rack = _single and bool(re.search(r"机架|上架|19寸|导轨|机柜", _feat_t)) and not _no_rack
             _m_poe_w = re.search(r"PoE\s*(?:输出)?功率[^0-9]{0,10}([\d.]+)\s*W", _feat_t, re.I) if _single else None
 
@@ -2628,6 +2639,15 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                     _wr = [s for s in cand if (s.wifi or 0) >= _need_rate]
                     if _wr:
                         cand = _wr
+            # 几何硬约束全落空时不得静默回退旧池——与交换机分支保持对称（第 38 轮 §四.2）。
+            if not cand and (_need_p or _need_xs or _need_sfp or _need_wifi or _need_poe):
+                gaps.append((rn, q, f"按硬约束（端口≥{_need_p}"
+                                    f"{'、万兆光口≥' + str(_need_xs) if _need_xs else ''}"
+                                    f"{'、千兆光口≥' + str(_need_sfp) if _need_sfp else ''}"
+                                    f"{'、需 PoE' if _need_poe else ''}"
+                                    f"{'、需无线' if _need_wifi else ''}"
+                                    f"）在报价单内无匹配网关/路由器成品，需人工确认或作为外购项"))
+                continue
             cand = [s for s in cand if line_ok(s, ent)]
             ok = [s for s in cand if (s.capacity or 0) >= need_c]
             _over = ""
