@@ -28,10 +28,18 @@ CREATE TABLE IF NOT EXISTS composition_edge (
     note           TEXT,
     created_at     TEXT    NOT NULL DEFAULT (datetime('now')),
 
-    UNIQUE (parent_sku, child_sku, relation, req_group),
+    -- 唯一性**不写在表内**：`UNIQUE (..., req_group)` 在 SQLite 里对 NULL 组不生效
+    -- （NULL 互不相等）。本项目 112 条真实边里 90 条 req_group 是 NULL，
+    -- 表级 UNIQUE 会变成一条「看起来在管、实际不管」的假护栏（C-94-1，与 B-84-1 同型）。
+    -- 唯一性由下面那条表达式唯一索引保证。
     FOREIGN KEY (parent_sku) REFERENCES sku (sku_id),
     FOREIGN KEY (child_sku)  REFERENCES sku (sku_id)
 );
+
+-- 一条边只能一行：NULL 组用空串占位，让「无组」也参与唯一性（C-94-1(a)）。
+-- 旧库若已有重复，建索引会**报错**而不是静默跳过——这是要的 fail-loud。
+CREATE UNIQUE INDEX IF NOT EXISTS ux_composition_edge_key
+    ON composition_edge (parent_sku, child_sku, relation, COALESCE(req_group, ''));
 
 -- 查询加速：按父件取「必配子件组」
 CREATE INDEX IF NOT EXISTS idx_comp_parent_req

@@ -20,10 +20,14 @@ const DDL: &[&str] = &[
 
 /// 库结构版本。改 DDL 必须 +1，并在这里补迁移动作。
 ///
+/// v3（2026-12-08，C-94-1）：`composition_edge` 的表级 `UNIQUE` 换成表达式唯一索引
+/// `ux_composition_edge_key (..., COALESCE(req_group,''))`——原写法对 NULL 组不生效，
+/// 而 90/112 条真实边的组是 NULL。列数未变，`migrate` 重跑 DDL 即补建索引。
+///
 /// 为什么要版本号（B-84-3）：`CREATE TABLE IF NOT EXISTS` 对**已存在的表**什么都不做，
 /// 给 `sku_param` 加一列不会让老库多出这一列。没有版本号时，「老库缺列」只能等运行期
 /// 报 `no such column` 才发现，而那一刻用户的数据已经在往里写。
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 /// 每张表的列数（与 `core/schema/sql/*.sql` 的 DDL 逐表对齐）。
 /// 为什么写死在这里而不是只查 `sku_param`（N-85-4）：
@@ -401,6 +405,66 @@ mod tests {
             ))
         })?;
         Ok(rows.collect::<SqlResult<Vec<_>>>()?.join("\n"))
+    }
+
+    /// 造两个 SKU，供组合边外键用（型号全为中性占位 ID，R-03）。
+    fn seed_two_skus(conn: &Connection) -> SqlResult<()> {
+        conn.execute(
+            "INSERT INTO quote_file (quote_file_id, brand, file_sha256, column_map_json)
+             VALUES ('qf-t', 'neutral', 'sha-t', '{}')",
+            [],
+        )?;
+        for id in ["PM-0001", "PM-0002"] {
+            conn.execute(
+                "INSERT INTO sku (sku_id, brand, role, price, quote_file_id)
+                 VALUES (?1, 'neutral', 'finished', 1.0, 'qf-t')",
+                params![id],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn insert_edge(conn: &Connection, edge_id: &str, group: Option<&str>) -> SqlResult<usize> {
+        conn.execute(
+            "INSERT INTO composition_edge
+                (edge_id, parent_sku, child_sku, relation, part_kind, req_group,
+                 evidence_ref, evidence_grade)
+             VALUES (?1, 'PM-0001', 'PM-0002', 'requires', 'psu', ?2, '手册', 'E1')",
+            params![edge_id, group],
+        )
+    }
+
+    #[test]
+    fn null_group_edge_is_unique_too() -> Result<(), Box<dyn std::error::Error>> {
+        // C-94-1(a)：表级 UNIQUE 对 NULL 组不生效（NULL 互不相等），
+        // 所以唯一性必须由表达式唯一索引 COALESCE(req_group,'') 保证。
+        let db = Db::open_in_memory(&registry())?;
+        let conn = db.connection();
+        seed_two_skus(conn)?;
+        insert_edge(conn, "e1", None)?;
+        let second = insert_edge(conn, "e2", None);
+        assert!(second.is_err(), "同一条无组边插第二次必须被拒，否则约束是假的");
+
+        insert_edge(conn, "e3", Some("G1"))?;
+        let dup_group = insert_edge(conn, "e4", Some("G1"));
+        assert!(dup_group.is_err(), "同组边插第二次也必须被拒");
+
+        // 新库里不许再留着那条「对 NULL 不生效」的表级 UNIQUE：
+        // 只剩主键自动索引 1 个 + 表达式唯一索引 1 个。
+        let uniq: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_index_list('composition_edge') WHERE origin = 'u'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(uniq, 0, "表级 UNIQUE 必须已删（origin='u' 应为 0）");
+        let named: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_index_list('composition_edge')
+              WHERE name = 'ux_composition_edge_key'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(named, 1, "表达式唯一索引必须在");
+        Ok(())
     }
 
     #[test]

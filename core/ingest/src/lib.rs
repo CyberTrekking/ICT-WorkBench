@@ -633,6 +633,10 @@ pub struct CompositionReport {
     pub updated: usize,
     /// 已存在且四类语义完全一致 → 不动库。
     pub unchanged: usize,
+    /// 空组且必配的边数。**只给人看**，不是门禁项：空组默认成 1，语义是
+    /// 「每个孩子各自必配」，而不是「任选其一」。若源数据本意是 any-of 却漏填组名，
+    /// 这行数就是提醒作者回去看一眼的唯一信号（N-94-3，T12 第 94 轮 §五）。
+    pub empty_group_required: usize,
 }
 
 /// 组合边 CSV 的列名（按名字定位，绝不按列序号，R-05）。
@@ -659,6 +663,9 @@ const COMPOSITION_RELATIONS: [&str; 7] = [
     "license_for",
     "optional",
 ];
+
+/// `edge_id` 的分隔符：单元分隔符（U+001F），型号 / 组名里不会出现。
+const EDGE_SEP: char = '\u{1f}';
 
 const COMPOSITION_PART_KINDS: [&str; 6] = ["psu", "board", "engine", "module", "license", "other"];
 
@@ -794,10 +801,15 @@ pub fn import_composition_edges(
         } else {
             Some(req_group.clone())
         };
-        let edge_id = format!(
-            "{parent}|{child}|{relation}|{}",
-            req_group_sql.as_deref().unwrap_or("-")
-        );
+        // edge_id 带类型前缀 + 单元分隔符：防止「组名恰好叫 `-`」或「型号里带 `|`」
+        // 把两条不同的边拼成同一个 id（N-94-2，T12 第 94 轮 §五）。
+        let edge_id = match &req_group_sql {
+            Some(g) => format!("G:{parent}{EDGE_SEP}{child}{EDGE_SEP}{relation}{EDGE_SEP}{g}"),
+            None => format!("N:{parent}{EDGE_SEP}{child}{EDGE_SEP}{relation}"),
+        };
+        if req_group_sql.is_none() && required == 1 {
+            report.empty_group_required += 1;
+        }
 
         if let Some(prev_line) = seen.insert(edge_id.clone(), line) {
             return Err(format!(
@@ -1045,7 +1057,15 @@ mod tests {
         let first = import_composition_edges(db.connection(), &csv).unwrap();
         assert_eq!(first.inserted, 1);
         let second = import_composition_edges(db.connection(), &csv).unwrap();
-        assert_eq!(second, CompositionReport { inserted: 0, updated: 0, unchanged: 1 });
+        assert_eq!(
+            second,
+            CompositionReport {
+                inserted: 0,
+                updated: 0,
+                unchanged: 1,
+                empty_group_required: 0,
+            }
+        );
         assert_eq!(count_edges(&db), 1, "重复导入不得长出重复边");
     }
 
@@ -1216,7 +1236,10 @@ mod tests {
             .connection()
             .query_row("SELECT count(*) FROM composition_edge", [], |r| r.get(0))
             .unwrap();
-        eprintln!("组合边导入：inserted={} updated={} unchanged={} 库内总边数={total}", rep.inserted, rep.updated, rep.unchanged);
+        eprintln!(
+            "组合边导入：inserted={} updated={} unchanged={} 空组且必配={} 库内总边数={total}",
+            rep.inserted, rep.updated, rep.unchanged, rep.empty_group_required
+        );
         assert!(total > 0);
     }
 
