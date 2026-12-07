@@ -55,10 +55,12 @@ def bucket_of(text: str, pf: dict, kind: str, spec: dict) -> tuple[str, list[str
     cues = [name for name, pat in CUES if has(t, pat)]
     pf_ok = any(pf.values())
 
-    # ② 已解析但分支未消费：router 分支不读口数/光口/无线速率（第 37 轮 §三 已证）
-    if kind in ("网关", "路由器") and pf_ok and (pf["ge"] or pf["xs"] or pf["sfp"]):
-        return "②已解析未消费", cues
-    if kind in ("网关", "路由器") and has(t, r"无线|Wi-?Fi") and has(t, r"速率"):
+    # ② 已解析但分支未消费：需按「当前分支是否真的读了这个字段」判。
+    # 2026-12-07 起 router 分支已消费 ge/xs/sfp 与无线速率，故网关/路由器读到值仍不命中
+    # 属档位选择问题，归 ③，不能再用 ② 记账。
+
+    # ② 已解析但分支仍未消费：PoE 单口功率（「单口最大PoE输出功率至少30W」）当前无数可校验
+    if re.search(r"单口.{0,6}PoE.{0,6}功率[^0-9]{0,8}(\d+)\s*W", t, re.I):
         return "②已解析未消费", cues
 
     # ③ 档位 / 预算 / 频段 / 形态
