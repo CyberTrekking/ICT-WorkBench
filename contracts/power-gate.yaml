@@ -1,7 +1,7 @@
 contract_id: power-gate
 schema_version: 1
 status: active
-decision_ref: [D-227, D-228, D-229, D-233]   # D-233 = V9-2 派生值降权（pending_review）
+decision_ref: [D-227, D-228, D-229, D-233]   # D-233 = V9-2 派生值降权（pending_review）。按 D-241 v6：D-241 不涉及契约层校验，本注释亦不构成放行依据
 supersedes: "D-228 一条原「规则与算术对称取更严」（见 AGENTS.md 附录 L.4 #22）"
 source: "AGENTS.md 附录 L；条款全文 plans/009-property-checks-spec.md v5；实测 plans/013"
 note: "本契约只冻结判定口径，不实现算法；实现在 core/ 内一次，两端不得重写（D-101 / R-01 / R-02）"

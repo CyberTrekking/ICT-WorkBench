@@ -286,6 +286,44 @@ def poe_out_state(kv: dict, form: str) -> str:
     return ST_UNKNOWN
 
 
+# 天线方向枚举（016，T12 第 41 轮 APPROVE）
+ANT_OMNI = "omni"
+ANT_DIRECTIONAL = "directional"
+ANT_SWITCHABLE = "switchable"
+ANT_MIXED = "mixed"
+
+
+def antenna_pattern(ant_text, radio_st: str):
+    """返回 (pattern, state, raw_negative)。仅解析 `天线` 字段内文本，不扫整机其他字段。
+
+    状态继承（V30-1）：radio 非 present 时继承 radio 状态，不单独判 NA。
+    `天线增益` 不提供方向证据，不得据增益反推方向（V29-1）。
+    蓝牙/嗅探射频行不单独定方向，方向词以 Wi-Fi 主频段为准（V30-3）。
+    """
+    if radio_st != ST_PRESENT:
+        return None, radio_st, None
+    if not ant_text or not ant_text.strip():
+        return None, ST_UNKNOWN, None
+    t = ant_text
+    if t.strip() in NEG:
+        return None, ST_CONFIRMED_ABSENT, t.strip()
+    omni = "全向" in t
+    direc = "定向" in t
+    switch = "切换" in t
+    # 切换词必须伴随天线方向词才判天线可切换；纯接口/路由模式切换不算（V30-3）
+    if switch and (omni or direc):
+        pattern = ANT_SWITCHABLE
+    elif omni and direc:
+        pattern = ANT_MIXED
+    elif direc:
+        pattern = ANT_DIRECTIONAL
+    elif omni:
+        pattern = ANT_OMNI
+    else:
+        return None, ST_UNKNOWN, None
+    return pattern, ST_PRESENT, None
+
+
 def radio_state(kv: dict, form: str, mx) -> str:
     if mx is not None:
         return ST_PRESENT
@@ -409,8 +447,12 @@ def build(model: str, kv: dict, form: str = FORM_OTHER) -> dict:
     if g2 is None and alt_g2 is not None:
         g2 = alt_g2
     radio_st = radio_state(kv, form, mx)
-    ant_raw = first_line(kv.get(F_ANTENNA)) or None
-    ant_val, ant_neg = (None, ant_raw) if radio_st == ST_CONFIRMED_ABSENT else (ant_raw, None)
+    ant_raw = kv.get(F_ANTENNA) or None  # 多行原样保留，不再 first_line 截断
+    ant_pattern, ant_pat_st, ant_pat_neg = antenna_pattern(ant_raw, radio_st)
+    # confirmed_absent：展示值置 null，否定原话只进 raw_negative（对齐 V17-2）
+    ant_val = None if radio_st == ST_CONFIRMED_ABSENT else ant_raw
+    if radio_st == ST_CONFIRMED_ABSENT:
+        ant_pat_neg = ant_raw
     radio = {
         "state": radio_st,
         "has_radio": tri_bool(kv.get(F_RADIO_RATE)) if mx is None else True,
@@ -419,7 +461,9 @@ def build(model: str, kv: dict, form: str = FORM_OTHER) -> dict:
         "rate_5g_mbps": num(kv.get(F_RADIO_5G)),
         "rate_5g2_mbps": num(kv.get(F_RADIO_5G2)),
         "antenna": ant_val,
-        "raw_negative": ant_neg,
+        "antenna_pattern": ant_pattern,
+        "antenna_pattern_state": ant_pat_st,
+        "raw_negative": ant_pat_neg,
         # V17-1：带机量不是无线属性，已整体移出到 host_capacity 组。
         # 原措在这里会把有线整机台数（switch/optical 上的 推荐整机带终端数）当成无线带机量。
     }
@@ -805,7 +849,8 @@ def validate_rows(rows: list, field_hits: dict) -> list:
 
     # ④ confirmed_absent 不得携带展示值（V17-2 裁定），原文只进 raw_negative
     meta = {"state", "raw_negative", "semantics", "semantics_unconfirmed",
-            "usage_blocked", "provenance_note", "is_ac_capability", "scope_note"}
+            "usage_blocked", "provenance_note", "is_ac_capability", "scope_note",
+            "antenna_pattern_state"}
     for r in rows:
         for grp in GRP_ALL:
             d = r.get(grp) or {}
@@ -937,6 +982,62 @@ def self_test() -> int:
     chk("EAP201 别名拆分 300/300",
         e2 and e2["radio"]["has_radio"] and e2["radio"]["max_rate_mbps"] == 300
         and e2["radio"]["rate_2g_mbps"] == 300)
+
+    # ---- 016 天线方向（T12 第 41 轮 APPROVE）----
+    rap7361 = rows.get("MODEL-0593(H)")
+    rap7371 = rows.get("MODEL-0594(H)")
+    chk("RAP7361(H) 全向/定向可切换 → switchable present",
+        rap7361 and rap7361["radio"]["antenna_pattern"] == ANT_SWITCHABLE
+        and rap7361["radio"]["antenna_pattern_state"] == ST_PRESENT)
+    chk("RAP7371(H) 全向/定向可切换 → switchable present",
+        rap7371 and rap7371["radio"]["antenna_pattern"] == ANT_SWITCHABLE
+        and rap7371["radio"]["antenna_pattern_state"] == ST_PRESENT)
+    chk("两台 AP 天线多行全文未被首行截断（保留换行与切换词）",
+        rap7361 and rap7371
+        and "\n" in rap7361["radio"]["antenna"]
+        and "切换" in rap7361["radio"]["antenna"]
+        and "\n" in rap7371["radio"]["antenna"]
+        and "切换" in rap7371["radio"]["antenna"])
+    est310 = rows.get("MODEL-0387套装")
+    est350 = rows.get("MODEL-0389套装")
+    chk("两套全向+定向并存无切换词 → mixed present",
+        est310 and est350
+        and est310["radio"]["antenna_pattern"] == ANT_MIXED
+        and est350["radio"]["antenna_pattern"] == ANT_MIXED
+        and "切换" not in est310["radio"]["antenna"]
+        and "切换" not in est350["radio"]["antenna"])
+    yst230 = rows.get("MODEL-0645")
+    yst250 = rows.get("MODEL-0646")
+    est350v2 = rows.get("MODEL-0388 V2")
+    chk("三台仅定向机型 → directional present（V32-1 正向桩）",
+        yst230 and yst250 and est350v2
+        and yst230["radio"]["antenna_pattern"] == ANT_DIRECTIONAL
+        and yst250["radio"]["antenna_pattern"] == ANT_DIRECTIONAL
+        and est350v2["radio"]["antenna_pattern"] == ANT_DIRECTIONAL
+        and yst230["radio"]["antenna_pattern_state"] == ST_PRESENT
+        and yst250["radio"]["antenna_pattern_state"] == ST_PRESENT
+        and est350v2["radio"]["antenna_pattern_state"] == ST_PRESENT)
+    eap101 = rows.get("MODEL-0294 V2")
+    chk("仅全向机型 → omni present（V32-1 正向桩）",
+        eap101 and eap101["radio"]["antenna_pattern"] == ANT_OMNI
+        and eap101["radio"]["antenna_pattern_state"] == ST_PRESENT)
+    chk("EAP201 带无线形态但无方向词 → unknown（非 NA，增益不反推方向）",
+        e2 and e2["radio"]["state"] == ST_PRESENT
+        and e2["radio"]["antenna_pattern"] is None
+        and e2["radio"]["antenna_pattern_state"] == ST_UNKNOWN)
+    es05 = rows.get("MODEL-0327")
+    chk("交换机（非无线形态）天线方向继承 NA",
+        es05 and es05["radio"]["antenna_pattern"] is None
+        and es05["radio"]["antenna_pattern_state"] == ST_NOT_APPLICABLE)
+    _p, _st, _ = antenna_pattern("天线增益 2.4GHz：3dBi", ST_PRESENT)
+    chk("仅天线增益无方向词 → unknown，不据增益反推方向",
+        _p is None and _st == ST_UNKNOWN)
+    _p3, _st3, _ = antenna_pattern("支持主接口切换 / 路由模式切换", ST_PRESENT)
+    chk("网桥/CPE 非方向切换词不判 switchable",
+        _p3 is None and _p3 != ANT_SWITCHABLE and _st3 == ST_UNKNOWN)
+    _p2, _st2, _ = antenna_pattern("不支持", ST_PRESENT)
+    chk("天线字段明确否定 → confirmed_absent",
+        _p2 is None and _st2 == ST_CONFIRMED_ABSENT)
 
     r2 = rows.get("MODEL-0590(H)")
     chk("RAP2370(H) 三频 5G_2=5765（未取到 2882）",

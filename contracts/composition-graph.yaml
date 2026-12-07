@@ -9,6 +9,11 @@ note: |
   真实边数据是业务数据（D-115 / R-18），不进仓库，放 `.local/composition-edges.csv`。
   实现在 core/consistency 一次（D-101）：本契约 + scripts/check_consistency.py 只做可执行断言，
   不是第二份生产实现。
+  旁注（T46-F4，2026-12-05；T50 修订；2026-12-06 按 D-241 v6 定稿）：decision_ref 中 D-231
+  状态为 pending_review。**D-241 不涉及契约 decision_ref 的校验**——现行 release_trace 门禁
+  从不读取 contracts/，该层校验在仓库里从未实现，D-241 既不新增也不删除。是否新增属独立
+  待定事项（方案存 plans/021 附录 U），届时须先裁决「未审完的依赖能否进 M0 放行链」。
+  本旁注不构成对 D-231 现行有效的认定，也不构成任何放行依据。
 
 # ---------------------------------------------------------------------------
 # 一、关系类型与方向（方向必须显式，否则边会建反）
@@ -230,6 +235,19 @@ edge_integrity:
       why: "E1 是「单源显式值」，没有出处就不成立（R-13：已采集 ≠ 已验证）"
   chassis_coverage:
     source: ".local/chassis-summary.csv"
+    non_chassis_confirmed:
+      authority: 用户 2026-12-06 当场确认
+      note: |
+        以下机型**不是模块化机箱**，是固定端口整机；它们带 psu 边是因为
+        **电源需另行配置**，不是因为要插板卡。登记为已确认后不再报
+        CHASSIS_UNCONFIRMED；电源边保留（另配电源的事实仍要落在边表里）。
+      models:
+        - MODEL-0535
+        - MODEL-0536
+        - MODEL-0550
+        - MODEL-0551
+        - MODEL-0552
+        - MODEL-0553
     rule: "每个已登记机箱（以及边表里出现的每个候选整机）都必须在边表里至少有一条 part_kind=psu 的 requires 边；required 不限"
     why: |
       B 类缺陷（出厂不含电源的机型）的根因就是「机箱漏登记电源边」。

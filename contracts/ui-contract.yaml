@@ -211,12 +211,12 @@ items:
     parity: "A=B"
   - id: UI-S01
     page: 设置
-    feature: 本机模型管理与语义重定义控件
+    feature: 本机模型管理控件（下载 / 导入 / 卸载 / 设为当前 / 进度条）
     source_line: 1383
-    semantic_map: "D-026~D-028：内置最小模型只读；下载 / 导入 / 卸载 / 设为当前仅作用于后期可选开源本地模型；控件一律保留"
-    classification: replaced
-    deprecated_note: "原型 L1391 两级不可用转云兜底、L1395 默认启用云开关、L1415/L1430 凭据输入与 L1470 本地文件导入等旧 L0/L1 语义不照搬；按 R-15/R-17 无 Token、无凭据存储"
-    parity: "A=B（行为断言：控件 ID 保留、只读内置状态、首版不触发下载）"
+    semantic_map: "用户 2026-12-06 当场确认：首版模型随包内置，无下载 / 导入 / 卸载 / 切换对象，本组控件整组不出现；设置页对应位置改为一段只读说明"
+    classification: removed
+    deprecated_note: "原型 L1391 两级不可用转云兜底、L1395 默认启用云开关、L1415/L1430 凭据输入与 L1470 本地文件导入等旧 L0/L1 语义不照搬；本条目原为 replaced（控件保留、语义重定义），经用户当场确认改为 removed。「不得静默删减控件」出自 3.5 契约（D-005 / D-209），非 R-19 本体（R-19 只约束不得新增第二份原型 / 改原型本体 / 当运行时资源）；在此不构成违规：删除有 D-242 用户明确授权，本条即授权留痕"
+    parity: "A=B（行为断言：A/B 两版均不渲染这组控件；设置页无空白块；替代说明文案一致）"
   - id: UI-S02
     page: 设置
     feature: 云接口只读状态
@@ -229,10 +229,10 @@ items:
     page: 设置
     feature: 切换阈值 / 连续失败 / 超时策略
     source_line: 1436
-    semantic_map: "降为未来启用本地模型时的设计约束，不参与首版推理"
-    classification: replaced
-    deprecated_note: "原型 L1436 的 L0/L1 通道联动语义作废；控件 ID 与字段不变"
-    parity: "A=B"
+    semantic_map: "用户 2026-12-06 当场确认：这三个参数只服务于云兜底切换，首版无云通道，整组不出现；阈值改由 config/ 承载，不进设置页"
+    classification: removed
+    deprecated_note: "原型 L1436 的 L0/L1 通道联动语义作废；本条目原为 replaced（降为设计约束、控件保留），经用户当场确认改为 removed；后续若需可调阈值，另行立条目恢复"
+    parity: "A=B（行为断言：A/B 两版均不渲染这三个控件）"
   - id: UI-S04
     page: 设置
     feature: 出机白名单

@@ -61,6 +61,42 @@ def _check(name: str, status: str, detail: str) -> Dict[str, str]:
     return {"name": name, "status": status, "detail": detail}
 
 
+# 未复核契约：其成功结果只作参考、不计入放行；实现失败仍必须 FAIL（不免责）。
+_PENDING_CONTRACT_STATUS = {"pending", "pending_recheck"}
+# V21-1：仅以下状态视为可放行；其余（pending/pending_recheck/superseded/suspended/词表外 typo/None）
+# 成功路径一律不记 PASS，避免状态词拼错被默认成 active 放行。
+_RELEASEABLE_STATUS = {"active", "locked"}
+
+
+def _contract_status(root: Path, filename: str) -> str | None:
+    """读契约顶层 status:；返回归一化小写。文件缺失 / 无 status 返回 None（状态未知）。
+
+    V20-4 None 语义：None 既非 pending 也非 active，调用方不得把 None 当 active/PASS 放行；
+    状态未知时结果只作参考，不作放行依据。
+    """
+    p = root / "contracts" / filename
+    if not p.is_file():
+        return None
+    m = re.search(r"^status:\s*(\S+)", p.read_text(encoding="utf-8", errors="ignore"), re.M)
+    if not m:
+        return None
+    return m.group(1).strip().strip('"').strip("'").lower()
+
+
+def _is_pending_contract(root: Path, filename: str) -> bool:
+    return _contract_status(root, filename) in _PENDING_CONTRACT_STATUS
+
+
+def _contract_status_unknown(root: Path, filename: str) -> bool:
+    """契约状态未知（缺文件 / 无 status）。未知 ≠ active，兜底不得记 PASS。"""
+    return _contract_status(root, filename) is None
+
+
+def _contract_status_releaseable(root: Path, filename: str) -> bool:
+    """状态是否可放行：仅 active/locked。词表外 typo、superseded/suspended、未知均 False。"""
+    return _contract_status(root, filename) in _RELEASEABLE_STATUS
+
+
 def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[str, str]]:
     """消费 property_selftest.py 的退出码：0=PASS，1=断言失败，2/其他=未实现。
 
@@ -95,7 +131,12 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 
 # 当前要求出具 ALLOW 的审查轮次。每完成一轮复审，由主理人显式 +1；
 # 不留「自动取记录里最大轮次」的口子，否则旧 ALLOW 会一直顶新轮次。
-REQUIRED_REVIEW_ROUND = 11   # 第 11 轮已落盘（ESCALATE）；下一轮完成后显式 +1
+# 2026-12-06：轮次常量口径 = 记录内最大已完成轮次 N（§128 Q4 判据）。
+# 第 30 轮 §126 / 第 31 轮 §127 / 第 32 轮 §128 / 第 33 轮 §129 / 第 34 轮 §130 / 第 35 轮 §131 均已落盘。
+# §131：第 35 轮 verdict=ALLOW，故本轮常量即「已通过轮次」，release_trace 应转 PASS。按 AGENTS.md L2207「轮次 +1 只在新一轮复审实际结束后做」，
+# 此处置 30 而非 29：29 已是历史 ESCALATE，把它当要求轮次等于要求一个不可再变的旧结论，
+# release_trace 将永久 FAIL、无任何可达的通过路径。下一轮出 ALLOW 后应显式改为下一轮号。
+REQUIRED_REVIEW_ROUND = 35   # 最新已完成轮次（第 35 轮 ALLOW，§131）；该轮须为 ALLOW 才放行
 
 # 留痕只认这一行机器格式，写在审查记录里，由审查方自己写：
 #   REVIEW-TRACE round=9 verdict=ALLOW reviewer=T12
@@ -241,6 +282,203 @@ def _check_supersessions(root: Path) -> Dict[str, str]:
         PASS,
         f"{len(entries)} 条登记，{checked} 条机检通过，{len(entries) - checked} 条为文本登记（已标 why_unchecked）",
     )
+
+
+def _deferred_targets_ok(text: str) -> bool:
+    """deferred_to 必须只由规范里程碑 token（M0–M7）构成，可多段空格 / 标点分隔。
+
+    拒绝自由文本与变体写法（「以后再说」「M2a」「M7a」「M8」）：挂账必须有可核对的到期阶段。
+    """
+    s = (text or "").strip()
+    if not s:
+        return False
+    toks = re.findall(r"M\d+[A-Za-z0-9_]*", s)
+    if not toks:
+        return False
+    return all(re.fullmatch(r"M[0-7]", t) for t in toks)
+
+
+def _audit_ref_exists(root: Path, ref: str) -> bool:
+    """review_ref 声明 audit=Vxx 时，009 里必须有该编号的**顶格机读行**。
+
+    散文里提到编号不算：防「在正文里写一句 audit=Vxx」就当作审查依据。
+    """
+    ids = re.findall(r"audit=(V\d+)", ref or "")
+    if not ids:
+        return False
+    p = root / ".local" / "009-review.md"
+    if not p.is_file():
+        return False
+    text = p.read_text(encoding="utf-8", errors="replace")
+    trace_lines = [ln for ln in text.splitlines()
+                   if re.match(r"^REVIEW-TRACE\s+audit=V\d+", ln)]
+    return all(any(re.search(rf"audit={re.escape(i)}\b", ln) for ln in trace_lines)
+               for i in ids)
+
+
+def _user_confirmed(root: Path, ref: str, entry_id: str = "") -> bool:
+    """须用户确认的条目，ref 必须是决策表里的编号，且 AGENTS.md 中存在该编号的表格行。
+
+    只在散文里提到编号不算确认：必须锚定 `| D-xxx |` 这一行。
+    """
+    s = (ref or "").strip()
+    if not re.fullmatch(r"D-\d{3}", s):
+        return False
+    p = root / "AGENTS.md"
+    if not p.is_file():
+        return False
+    text = p.read_text(encoding="utf-8", errors="replace")
+    # §128 M1：已被取代的决策不能再充当「用户确认」凭据。
+    #
+    # §129 MF-1：不能用整行做关键词判断——正文本身就写着这条规则的现行决策会被误杀
+    # （D-018 原文就是「标已被 X 取代而非删除」这条规则的字面）。
+    #
+    # §130 G-1：顺序必须先全局判作废、再按条目过滤。
+    # 反例（第 34 轮实测）：同号两行，一行「现行」写了 P-01、一行「已被取代」没写 P-01；
+    # 若先按 entry_id 滤行，「已被取代」那行被滤掉，剩下现行行 → 假放行。
+    # 判据是「任一处标作废即作废」（宁可拒，不可放），所以作废判定必须在过滤之前。
+    #
+    # §130 N-3：状态列不一定是最后一格（5.1 表的 D-236 / D-237 是 5 格，状态在第 4 格）。
+    # 改为扫全部单元格，只要**有任一格以「已被」开头且含「取代」**即判作废。
+    # 这样不受列数影响；D-018 的正文格不以「已被」开头、D-117 的状态格以「现行」开头，均不误杀。
+    rows = re.findall(rf"^\|\s*{re.escape(s)}\s*\|.*$", text, re.M)
+    if not rows:
+        return False
+
+    for row in rows:
+        for cell in row.split("|"):
+            c = cell.strip().strip("*").strip()
+            if c.startswith("已被") and "取代" in c:
+                return False
+
+    # §129 Q1：只认「提到本条目」的决策行——把编号引对但讲的是别的事不算确认。
+    # 例如 D-242 授权的是 P-04，就不能拿它给 P-02 作保。
+    # §130 N-1：用边界匹配，避免 P-01 误命中 P-010。
+    if entry_id:
+        pat = re.compile(rf"(?<![0-9A-Za-z]){re.escape(entry_id)}(?![0-9])")
+        if not any(pat.search(r) for r in rows):
+            return False
+    return True
+
+
+def _stage_index(text: str) -> int:
+    """取 'M3' 这类阶段串的序号；取不到返回 -1。"""
+    m = re.search(r"M(\d+)", text or "")
+    return int(m.group(1)) if m else -1
+
+
+def _check_pending_reviews(root: Path) -> Dict[str, str]:
+    """DoD-6 独立门禁：待补审推论是否逐条过 1.8 审查并留痕（与 release_trace 解耦）。
+
+    release_trace 只校验全局审查轮次 ALLOW 机读行，不等价于逐条推论过审；
+    本检查读 contracts/pending-reviews.yaml，pending 条目即未过审，如实 FAIL。
+    缺契约 / 解析失败 / 空表一律 FAIL，不默认通过。
+    """
+    path = root / "contracts" / "pending-reviews.yaml"
+    if not path.is_file():
+        return _check("pending_reviews", FAIL, "缺 contracts/pending-reviews.yaml")
+    try:
+        data = _yaml_to_obj(path)
+    except Exception as exc:  # noqa: BLE001
+        return _check("pending_reviews", FAIL, f"不可解析：{exc}")
+
+    entries = data.get("entries")
+    if not isinstance(entries, list) or not entries:
+        return _check("pending_reviews", FAIL, "entries 为空或结构非法：空表不得默认通过")
+
+    # 当前所处里程碑，用于判定 deferred 是否已到期。缺失或非规范值一律 FAIL：
+    # 不能靠「不写 current_stage」让到期检查整段静默不执行（§127 H4）。
+    stage = str(data.get("current_stage") or "").strip()
+    stage_ok = re.fullmatch(r"M[0-7]", stage) is not None
+
+    bad: List[str] = []
+    if not stage_ok:
+        bad.append(f"current_stage={stage!r} 缺失或不是规范里程碑（M0–M7），无法判定挂账是否到期")
+    pending: List[str] = []
+    adjudicated = 0
+    seen_ids: Set[str] = set()
+    for e in entries:
+        # V20-1：条目必须是对象；标量 / 非 dict 结构记 bad 并 FAIL，不得 e.get 崩溃上抛。
+        if not isinstance(e, dict):
+            bad.append(f"条目结构非法（非对象，{type(e).__name__}）")
+            continue
+        eid = (e.get("id") or "").strip()
+        if not eid:
+            bad.append("条目缺 id")
+            eid = "<无 id>"
+        elif eid in seen_ids:
+            bad.append(f"{eid} 重复 id")
+        else:
+            seen_ids.add(eid)
+        for field in ("topic", "source_ref"):
+            if not (e.get(field) or "").strip():
+                bad.append(f"{eid} 缺 {field}")
+        status = e.get("status")
+        if status not in ("pending", "adjudicated", "deferred"):
+            bad.append(f"{eid} status={status} 不合法")
+            continue
+        if status == "adjudicated":
+            # 加固（§127 H6）：adjudicated 也必须过「留痕可核」与「须确认的已确认」，
+            # 否则把 deferred 改标成 adjudicated、随便填个非空 review_ref 就能绕过全部闸门。
+            ref = (e.get("review_ref") or "").strip()
+            ucr = e.get("user_confirmation_required")
+            if not ref:
+                bad.append(f"{eid} 已过审但缺 review_ref 留痕指针")
+            elif not _audit_ref_exists(root, ref):
+                bad.append(f"{eid} review_ref 指向的审查留痕在 009 顶格行内查不到")
+            elif ucr is None:
+                # §128 M1：adjudicated 与 deferred 强度必须对称——
+                # 缺 user_confirmation_required 即按未处理计，否则填个 review_ref 就跳过确认闸门。
+                bad.append(f"{eid} status=adjudicated 但未显式声明 user_confirmation_required")
+            elif not isinstance(ucr, bool):
+                bad.append(f"{eid} user_confirmation_required 必须是布尔值")
+            elif (e.get("user_confirmation_ref") or "").strip() and ucr is not True:
+                # §129 MF-2：填了确认编号却不声明须确认 = 两边都不算，按未处理计。
+                # 否则 ucr:false + uref:D-237 这种组合能整段跳过确认校验。
+                bad.append(f"{eid} 填了 user_confirmation_ref 但 user_confirmation_required 不为 true")
+            elif ucr is True and not _user_confirmed(root, e.get("user_confirmation_ref") or "", eid):
+                bad.append(f"{eid} 须用户确认但未取得有效决策表确认行（不存在或已被取代）")
+            else:
+                adjudicated += 1
+        elif status == "deferred":
+            # 六道闸门缺一不可：留痕指针、留痕可核（顶格行）、到期阶段、阶段规范、
+            # 确认标志必须显式声明、须确认的已确认。任一不过即按未处理计。
+            ref = (e.get("review_ref") or "").strip()
+            target = (e.get("deferred_to") or "").strip()
+            ucr = e.get("user_confirmation_required")
+            if not ref:
+                bad.append(f"{eid} status=deferred 但缺 review_ref 留痕指针")
+            elif not _audit_ref_exists(root, ref):
+                bad.append(f"{eid} review_ref 指向的审查留痕在 009 顶格行内查不到")
+            elif not target:
+                bad.append(f"{eid} status=deferred 但缺 deferred_to 延后阶段")
+            elif not _deferred_targets_ok(target):
+                bad.append(f"{eid} deferred_to={target} 未由规范里程碑 token（M0–M7）构成")
+            elif ucr is None:
+                bad.append(f"{eid} status=deferred 但未显式声明 user_confirmation_required")
+            elif not isinstance(ucr, bool):
+                bad.append(f"{eid} user_confirmation_required 必须是布尔值")
+            elif (e.get("user_confirmation_ref") or "").strip() and ucr is not True:
+                bad.append(f"{eid} 填了 user_confirmation_ref 但 user_confirmation_required 不为 true")
+            elif ucr is True and not _user_confirmed(root, e.get("user_confirmation_ref") or "", eid):
+                bad.append(f"{eid} 须用户当场确认但未取得决策表确认行")
+            elif not stage_ok:
+                bad.append(f"{eid} 无法判到期：current_stage 非法")
+            elif _stage_index(target) <= _stage_index(stage):
+                # 已到挂账阶段仍未转正 = 到期未复核，不得继续挂账
+                bad.append(f"{eid} 已到挂账阶段（{target}），未复核转正")
+            else:
+                adjudicated += 1
+        else:
+            pending.append(eid)
+
+    if bad:
+        return _check("pending_reviews", FAIL, "；".join(bad[:4]))
+    if pending:
+        return _check("pending_reviews", FAIL,
+                      f"{len(pending)} 条待补审推论未过审：{pending}")
+    return _check("pending_reviews", PASS,
+                  f"{adjudicated} 条推论已裁定并留痕（窄句成立；宽句延后至指定里程碑）")
 
 
 def _sql_comment_relations(sql: str, tag: str) -> Set[str]:
@@ -810,6 +1048,11 @@ def _check_roles(root: Path) -> Dict[str, str]:
         return _check("sku_roles", FAIL, f"model={len(models)} 与 role={len(roles)} 数量不等")
     unknown = sum(1 for r in roles if r == "unknown")
     detail = f"覆盖 {len(models)}/{len(models)}；unknown={unknown}（{unknown} 单列人工队列）；数据源 {src}"
+    if _is_pending_contract(root, "sku-roles.yaml"):
+        return _check("sku_roles", REFERENCE, detail + "；契约待复核，结果仅参考、不作放行依据")
+    if not _contract_status_releaseable(root, "sku-roles.yaml"):
+        why = "契约状态未知" if _contract_status_unknown(root, "sku-roles.yaml") else "契约状态未批准"
+        return _check("sku_roles", REFERENCE, detail + f"；{why}，不作放行依据")
     return _check("sku_roles", PASS, detail)
 
 
@@ -847,7 +1090,43 @@ def _check_tech(root: Path) -> Dict[str, str]:
         return _check("tech_baseline", FAIL, "status 不为 locked")
     if leaks:
         return _check("tech_baseline", FAIL, "forbidden 行外出现禁用词：" + "; ".join(leaks[:3]))
-    return _check("tech_baseline", PASS, "status=locked；forbidden 行外无 alpha/beta/preview")
+    # V23-1：toolchain 锁点 npm_latest 须与 audit_check 官方源核对一致，防 stale 证据串
+    try:
+        data = _yaml_to_obj(path)
+    except Exception as exc:  # noqa: BLE001
+        return _check("tech_baseline", FAIL, f"不可解析：{exc}")
+    if not isinstance(data, dict):
+        return _check("tech_baseline", FAIL, "tech-baseline 顶层非对象")
+    # V26-1：容器/条目级非 dict 守卫，非对象按不可解析或缺值记 FAIL 行，不抛 AttributeError
+    audit_check = data.get("audit_check")
+    audit_raw = audit_check.get("npm_latest_vs_lock") if isinstance(audit_check, dict) else None
+    audit = audit_raw if isinstance(audit_raw, dict) else {}
+    toolchain = data.get("toolchain")
+    if not isinstance(toolchain, dict):
+        return _check("tech_baseline", FAIL, "toolchain 非对象，无法核对锁点证据")
+    pair = {"svelte": "svelte", "vite": "vite", "tauri": "tauri_cli"}
+    missing, mismatches = [], []
+    for tc_key, audit_key in pair.items():
+        raw_tc = toolchain.get(tc_key)
+        tc_entry = raw_tc if isinstance(raw_tc, dict) else {}
+        # V24-2：兼容顶层 npm_latest 与 candidate_evidence.npm_latest 嵌套；
+        # V25-1：evidence / audit 条目非 dict 时按缺值处理，不抛 AttributeError
+        evidence = tc_entry.get("candidate_evidence")
+        tc_val = tc_entry.get("npm_latest")
+        if not tc_val and isinstance(evidence, dict):
+            tc_val = evidence.get("npm_latest")
+        au_entry = audit.get(audit_key)
+        au_val = au_entry.get("npm_latest") if isinstance(au_entry, dict) else None
+        if not tc_val or not au_val:
+            missing.append(f"{tc_key}: 缺 {'锁点 npm_latest' if not tc_val else '官方 latest'}")
+            continue
+        if tc_val != au_val:
+            mismatches.append(f"{tc_key}: 锁点 {tc_val} ≠ 官方 latest {au_val}")
+    if missing:
+        return _check("tech_baseline", FAIL, "锁点证据缺失：" + "; ".join(missing[:3]))
+    if mismatches:
+        return _check("tech_baseline", FAIL, "npm_latest 锁点与官方源核对不一致：" + "; ".join(mismatches[:3]))
+    return _check("tech_baseline", PASS, "status=locked；forbidden 行外无禁用词；npm_latest 与官方源一致")
 
 
 def _check_spikes(root: Path) -> Dict[str, str]:
@@ -1038,8 +1317,13 @@ def _check_capability_gate(root: Path) -> Dict[str, str]:
     if offenders:
         return _check("capability_gate", FAIL,
                       f"绕过读取入口解析能力层产物：{offenders[:5]}（V18-1：必须走 capability_query.query）")
-    return _check("capability_gate", PASS,
-                  f"读取入口 {m[0]}/{m[1]}；{len(CAPABILITY_SCAN_DIRS)} 个目录扫描无绕过")
+    detail = f"读取入口 {m[0]}/{m[1]}；{len(CAPABILITY_SCAN_DIRS)} 个目录扫描无绕过"
+    if _is_pending_contract(root, "sku-capability.yaml"):
+        return _check("capability_gate", REFERENCE, detail + "；契约待复核，结果仅参考、不作放行依据")
+    if not _contract_status_releaseable(root, "sku-capability.yaml"):
+        why = "契约状态未知" if _contract_status_unknown(root, "sku-capability.yaml") else "契约状态未批准"
+        return _check("capability_gate", REFERENCE, detail + f"；{why}，不作放行依据")
+    return _check("capability_gate", PASS, detail)
 
 
 def _check_contract_status(root: Path) -> Dict[str, str]:
@@ -1088,7 +1372,13 @@ def _check_capability(root: Path) -> Dict[str, str]:
     hits = re.findall(r"(\d+)/(\d+)", out)
     m = hits[-1] if hits else None
     if proc.returncode == 0 and m and m[0] == m[1]:
-        return _check("capability", PASS, f"gen_capability 自测 {m[0]}/{m[1]}")
+        detail = f"gen_capability 自测 {m[0]}/{m[1]}"
+        if _is_pending_contract(root, "sku-capability.yaml"):
+            return _check("capability", REFERENCE, detail + "；契约待复核，结果仅参考、不作放行依据")
+        if not _contract_status_releaseable(root, "sku-capability.yaml"):
+            why = "契约状态未知" if _contract_status_unknown(root, "sku-capability.yaml") else "契约状态未批准"
+            return _check("capability", REFERENCE, detail + f"；{why}，不作放行依据")
+        return _check("capability", PASS, detail)
     tail = " | ".join([ln for ln in out.splitlines() if "FAIL" in ln][:3])
     return _check("capability", FAIL,
                   f"自测失败 rc={proc.returncode} {tail} {err.strip()[:80]}".strip())
@@ -1109,6 +1399,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_error_code_semantics(root),
         _check_composition_contract(root),
         _check_real_edge_integrity(root),
+        _check_pending_reviews(root),
         _check_release_trace(root),
         _check_capability(root),
     ]
@@ -1176,6 +1467,417 @@ def _self_test() -> int:
     cases.append(("桩 R=50.00% 仍判 REFERENCE（数值不参与判定）", low_r["status"] == REFERENCE))
     cases.append(("输出不可解析判 FAIL（不是 REFERENCE）", bad_r["status"] == FAIL))
     cases.append(("measure_r 缺失判 SKIP（不是 REFERENCE）", missing_r["status"] == SKIP))
+
+    # DoD-6：pending_reviews 独立门禁（014）。桩件写到临时目录，不碰真实契约。
+    def _write_pending_reviews(holder: Path, entries_text: str,
+                               extra_head: str = "current_stage: M0\n") -> Path:
+        cdir = holder / "contracts"
+        cdir.mkdir(parents=True, exist_ok=True)
+        p = cdir / "pending-reviews.yaml"
+        p.write_text(
+            "contract_id: pending-reviews\nschema_version: 4\nstatus: active\n"
+            + extra_head
+            + "entries:\n"
+            + entries_text,
+            encoding="utf-8",
+        )
+        return p
+
+    with tempfile.TemporaryDirectory() as td:
+        holder = Path(td)
+        # deferred 闸门依赖两份外部事实：009 留痕行、AGENTS.md 用户确认行
+        (holder / ".local").mkdir(parents=True, exist_ok=True)
+        (holder / ".local" / "009-review.md").write_text(
+            "REVIEW-TRACE audit=V86 verdict=REVISE reviewer=T48\n", encoding="utf-8")
+        (holder / "AGENTS.md").write_text(
+            "| D-242 | 宽句挂账至可验里程碑（授权 P-01、P-02） | 用户 2026-12-06 | 现行 |\n", encoding="utf-8")
+        no_file = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: pending, review_ref: \"\", verdict: \"\"}\n",
+        )
+        pending_fail = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: adjudicated, review_ref: \"§103 audit=V86\", "
+            "verdict: ALLOW, user_confirmation_required: false}\n",
+        )
+        ok_pass = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: adjudicated, review_ref: \"\", verdict: \"\"}\n",
+        )
+        no_ref_fail = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: weird, review_ref: \"\", verdict: \"\"}\n",
+        )
+        bad_fail = _check_pending_reviews(holder)
+
+        # V20-1：非法结构不崩溃，出 FAIL 行（标量条目 / entries 整体 dict）
+        _write_pending_reviews(holder, "  - \"just a string\"\n")
+        scalar_fail = _check_pending_reviews(holder)
+        (holder / "contracts" / "pending-reviews.yaml").write_text(
+            "contract_id: x\nschema_version: 1\nstatus: active\nentries: {a: 1}\n",
+            encoding="utf-8")
+        dict_fail = _check_pending_reviews(holder)
+        # V20-2：缺 id / 重复 id
+        _write_pending_reviews(holder, "  - {topic: t, source_ref: s, status: pending}\n")
+        no_id_fail = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: pending}\n"
+            "  - {id: P-01, topic: t, source_ref: s, status: pending}\n",
+        )
+        dup_fail = _check_pending_reviews(holder)
+
+        # deferred 五道闸门（堵「永久挂账」与「绕过用户确认」两类绕过）
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: deferred, "
+            "review_ref: \"§103 audit=V86\", deferred_to: \"M5（对拍）\", "
+            "user_confirmation_required: false}\n",
+            extra_head="current_stage: M0\n",
+        )
+        deferred_ok = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: deferred, "
+            "review_ref: \"§103 audit=V86\", user_confirmation_required: false}\n",
+            extra_head="current_stage: M0\n",
+        )
+        deferred_no_target = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: deferred, "
+            "review_ref: \"§99 audit=V999\", deferred_to: \"M5（对拍）\", "
+            "user_confirmation_required: false}\n",
+            extra_head="current_stage: M0\n",
+        )
+        deferred_ghost_ref = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: deferred, "
+            "review_ref: \"§103 audit=V86\", deferred_to: \"以后再说\", "
+            "user_confirmation_required: false}\n",
+            extra_head="current_stage: M0\n",
+        )
+        deferred_free_text = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-02, topic: t, source_ref: s, status: deferred, "
+            "review_ref: \"§103 audit=V86\", deferred_to: \"M5（对拍）\", "
+            "user_confirmation_required: true, user_confirmation_ref: \"\"}\n",
+            extra_head="current_stage: M0\n",
+        )
+        deferred_unconfirmed = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-02, topic: t, source_ref: s, status: deferred, "
+            "review_ref: \"§103 audit=V86\", deferred_to: \"M5（对拍）\", "
+            "user_confirmation_required: true, user_confirmation_ref: \"D-242\"}\n",
+            extra_head="current_stage: M0\n",
+        )
+        deferred_confirmed = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: deferred, "
+            "review_ref: \"§103 audit=V86\", deferred_to: \"M0（文档核对）\", "
+            "user_confirmation_required: false}\n",
+            extra_head="current_stage: M2\n",
+        )
+        deferred_expired = _check_pending_reviews(holder)
+        # V32（§127 H3/H4/H6）：fail-closed 加固用例
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: deferred, "
+            "review_ref: \"§103 audit=V86\", deferred_to: \"M5（对拍）\"}\n",
+            extra_head="current_stage: M0\n",
+        )
+        deferred_no_flag = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: deferred, "
+            "review_ref: \"§103 audit=V86\", deferred_to: \"M5（对拍）\", "
+            "user_confirmation_required: false}\n",
+            extra_head="",
+        )
+        deferred_no_stage = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: deferred, "
+            "review_ref: \"正文里提到 audit=V999\", deferred_to: \"M5（对拍）\", "
+            "user_confirmation_required: false}\n",
+            extra_head="current_stage: M0\n",
+        )
+        deferred_prose_ref = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: deferred, "
+            "review_ref: \"§103 audit=V86\", deferred_to: \"M2a（伪阶段）\", "
+            "user_confirmation_required: false}\n",
+            extra_head="current_stage: M0\n",
+        )
+        deferred_bad_token = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-02, topic: t, source_ref: s, status: adjudicated, "
+            "review_ref: \"§103 audit=V86\", "
+            "user_confirmation_required: true, user_confirmation_ref: \"\"}\n",
+            extra_head="current_stage: M0\n",
+        )
+        adjudicated_unconfirmed = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: adjudicated, "
+            "review_ref: \"随便填个非空\"}\n",
+            extra_head="current_stage: M0\n",
+        )
+        adjudicated_ghost = _check_pending_reviews(holder)
+        # §128 M1：adjudicated 缺 user_confirmation_required 也必须 FAIL（与 deferred 对称）
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: adjudicated, "
+            "review_ref: \"§103 audit=V86\"}\n",
+            extra_head="current_stage: M0\n",
+        )
+        adjudicated_no_flag = _check_pending_reviews(holder)
+        # §128 M1：已被取代的决策编号不能当用户确认凭据
+        (holder / "AGENTS.md").write_text(
+            "| D-237 | 第三方决策 | 用户 | **已被 D-238 取代** |\n", encoding="utf-8")
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-02, topic: t, source_ref: s, status: adjudicated, "
+            "review_ref: \"§103 audit=V86\", user_confirmation_required: true, "
+            "user_confirmation_ref: \"D-237\"}\n",
+            extra_head="current_stage: M0\n",
+        )
+        adjudicated_superseded = _check_pending_reviews(holder)
+        # §129 MF-1：正文含「已被 X 取代」但状态列是「现行」的决策不得被误杀
+        # §129 MF-1b：同一编号多处出现时，任一处标已作废即应拒绝
+        (holder / "AGENTS.md").write_text(
+            "| D-018 | 被推翻的旧决策标「已被 X 取代」而非删除（授权 P-01） | 用户 | 现行 |\n"
+            "| D-237 | 正文引用 | 出处 | 现行 |\n"
+            "| D-237 | 第三方决策 | 用户 | **已被 D-238 取代** |\n",
+            encoding="utf-8")
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: adjudicated, "
+            "review_ref: \"§103 audit=V86\", user_confirmation_required: true, "
+            "user_confirmation_ref: \"D-018\"}\n",
+            extra_head="current_stage: M0\n",
+        )
+        adjudicated_literal_row = _check_pending_reviews(holder)
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: adjudicated, "
+            "review_ref: \"§103 audit=V86\", user_confirmation_required: true, "
+            "user_confirmation_ref: \"D-237\"}\n",
+            extra_head="current_stage: M0\n",
+        )
+        adjudicated_multirow = _check_pending_reviews(holder)
+        # §129 MF-2：填了确认编号却声明「不须确认」→ FAIL
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: adjudicated, "
+            "review_ref: \"§103 audit=V86\", user_confirmation_required: false, "
+            "user_confirmation_ref: \"D-018\"}\n",
+            extra_head="current_stage: M0\n",
+        )
+        adjudicated_ref_not_required = _check_pending_reviews(holder)
+        # §129 Q1：编号对但决策行没提到本条目（引对编号说错事）→ FAIL
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-05, topic: t, source_ref: s, status: adjudicated, "
+            "review_ref: \"§103 audit=V86\", user_confirmation_required: true, "
+            "user_confirmation_ref: \"D-242\"}\n",
+            extra_head="current_stage: M0\n",
+        )
+        adjudicated_wrong_subject = _check_pending_reviews(holder)
+        # §130 G-1：同号两行——一行现行写了 P-01、一行已作废没写 P-01。
+        # 作废判定必须先于条目过滤，否则已作废那行被滤掉 → 假放行。
+        (holder / "AGENTS.md").write_text(
+            "| D-900 | 现行那条（授权 P-01） | 用户 | 现行 |\n"
+            "| D-900 | 另一条引用行 | 出处 | 已被 D-901 取代 |\n",
+            encoding="utf-8")
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: adjudicated, "
+            "review_ref: \"§103 audit=V86\", user_confirmation_required: true, "
+            "user_confirmation_ref: \"D-900\"}\n",
+            extra_head="current_stage: M0\n",
+        )
+        adjudicated_g1 = _check_pending_reviews(holder)
+        # §131 K-2：5 格行、状态在第 4 格、且没有附录重复行兜底 → 仍须判作废。
+        # 守护 N-3 的修法：若把实现改回「只取最后一个非空单元格」，本桩会失败。
+        (holder / "AGENTS.md").write_text(
+            "| D-900 | 正文描述 | 用户当场确认 | **已被 D-901 取代** | 附录 C 某节 |\n",
+            encoding="utf-8")
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: adjudicated, "
+            "review_ref: \"§103 audit=V86\", user_confirmation_required: true, "
+            "user_confirmation_ref: \"D-900\"}\n",
+            extra_head="current_stage: M0\n",
+        )
+        adjudicated_five_cell = _check_pending_reviews(holder)
+        # §130 N-1：P-01 不得误命中 P-010
+        (holder / "AGENTS.md").write_text(
+            "| D-901 | 授权 P-010 | 用户 | 现行 |\n", encoding="utf-8")
+        _write_pending_reviews(
+            holder,
+            "  - {id: P-01, topic: t, source_ref: s, status: adjudicated, "
+            "review_ref: \"§103 audit=V86\", user_confirmation_required: true, "
+            "user_confirmation_ref: \"D-901\"}\n",
+            extra_head="current_stage: M0\n",
+        )
+        adjudicated_prefix = _check_pending_reviews(holder)
+        (holder / "AGENTS.md").write_text(
+            "| D-242 | 宽句挂账至可验里程碑（授权 P-01、P-02） | 用户 2026-12-06 | 现行 |\n", encoding="utf-8")
+        (holder / "AGENTS.md").write_text(
+            "| D-242 | 宽句挂账至可验里程碑（授权 P-01、P-02） | 用户 2026-12-06 | 现行 |\n", encoding="utf-8")
+
+    cases.append(("pending_reviews 缺契约 → FAIL", no_file["status"] == FAIL))
+    cases.append(("pending_reviews 全 pending → FAIL 且列出 P-01",
+                  pending_fail["status"] == FAIL and "P-01" in pending_fail["detail"]))
+    cases.append(("pending_reviews 全 adjudicated 带留痕 → PASS", ok_pass["status"] == PASS))
+    cases.append(("pending_reviews adjudicated 缺 review_ref → FAIL", no_ref_fail["status"] == FAIL))
+    cases.append(("pending_reviews adjudicated 缺确认标志 → FAIL", adjudicated_no_flag["status"] == FAIL))
+    cases.append(("pending_reviews 用已被取代的决策当确认 → FAIL",
+                  adjudicated_superseded["status"] == FAIL))
+    cases.append(("pending_reviews 正文明写「已被取代」的现行决策 → 不误杀 PASS",
+                  adjudicated_literal_row["status"] == PASS))
+    cases.append(("pending_reviews 同号多处、任一处已作废 → FAIL",
+                  adjudicated_multirow["status"] == FAIL))
+    cases.append(("pending_reviews 填了确认编号但声明不须确认 → FAIL",
+                  adjudicated_ref_not_required["status"] == FAIL))
+    cases.append(("pending_reviews 编号对但决策行未提本条目 → FAIL",
+                  adjudicated_wrong_subject["status"] == FAIL))
+    cases.append(("pending_reviews 同号一行现行一行作废 → FAIL（作废判定先于过滤）",
+                  adjudicated_g1["status"] == FAIL))
+    cases.append(("pending_reviews P-01 不误命中 P-010 → FAIL",
+                  adjudicated_prefix["status"] == FAIL))
+    cases.append(("pending_reviews 5 格行状态在第 4 格无兜底 → FAIL（守 N-3）",
+                  adjudicated_five_cell["status"] == FAIL))
+    cases.append(("pending_reviews 非法 status → FAIL", bad_fail["status"] == FAIL))
+    cases.append(("V20-1 标量条目 → FAIL 不崩溃", scalar_fail["status"] == FAIL))
+    cases.append(("V20-1 entries 整体 dict → FAIL 不崩溃", dict_fail["status"] == FAIL))
+    cases.append(("V20-2 缺 id → FAIL 且点明缺 id",
+                  no_id_fail["status"] == FAIL and "缺 id" in no_id_fail["detail"]))
+    cases.append(("V20-2 重复 id → FAIL 且点明重复",
+                  dup_fail["status"] == FAIL and "重复 id" in dup_fail["detail"]))
+    # V31：deferred 五道闸门（缺一即 FAIL，确保该状态不能空转销账）
+    cases.append(("deferred 留痕可查 + 到期阶段真实 → PASS", deferred_ok["status"] == PASS))
+    cases.append(("deferred 缺 deferred_to → FAIL", deferred_no_target["status"] == FAIL))
+    cases.append(("deferred review_ref 指向不存在的 audit → FAIL",
+                  deferred_ghost_ref["status"] == FAIL))
+    cases.append(("deferred deferred_to 写自由文本 → FAIL",
+                  deferred_free_text["status"] == FAIL))
+    cases.append(("deferred 须用户确认但无确认行 → FAIL",
+                  deferred_unconfirmed["status"] == FAIL))
+    cases.append(("deferred 须用户确认且有确认行 → PASS",
+                  deferred_confirmed["status"] == PASS))
+    cases.append(("deferred 已到挂账阶段未复核 → FAIL",
+                  deferred_expired["status"] == FAIL))
+    cases.append(("deferred 未显式声明 user_confirmation_required → FAIL",
+                  deferred_no_flag["status"] == FAIL))
+    cases.append(("缺 current_stage 不得静默跳过 → FAIL",
+                  deferred_no_stage["status"] == FAIL))
+    cases.append(("audit 只出现在散文里 → FAIL（须顶格机读行）",
+                  deferred_prose_ref["status"] == FAIL))
+    cases.append(("deferred_to 写 M2a 变体 → FAIL",
+                  deferred_bad_token["status"] == FAIL))
+    cases.append(("adjudicated 带确认标志但未确认 → FAIL",
+                  adjudicated_unconfirmed["status"] == FAIL))
+    cases.append(("adjudicated 随便填非空 review_ref → FAIL（堵逃生门）",
+                  adjudicated_ghost["status"] == FAIL))
+
+    # 014 Step4：pending 契约门禁降级口径（工具层）
+    with tempfile.TemporaryDirectory() as td:
+        holder = Path(td)
+        (holder / "contracts").mkdir(parents=True)
+        c = holder / "contracts" / "x.yaml"
+        c.write_text("status: active\n", encoding="utf-8")
+        active_flag = _is_pending_contract(holder, "x.yaml")
+        c.write_text("status: pending_recheck\n", encoding="utf-8")
+        pending_flag = _is_pending_contract(holder, "x.yaml")
+        missing_flag = _is_pending_contract(holder, "nope.yaml")
+    cases.append(("active 契约不计入 pending", active_flag is False))
+    cases.append(("pending_recheck 契约计入 pending", pending_flag is True))
+    cases.append(("缺契约不判 pending", missing_flag is False))
+
+    # V20-4：状态未知（缺文件 / 无 status）既非 pending 也非 active，兜底不记 PASS
+    with tempfile.TemporaryDirectory() as td:
+        holder = Path(td)
+        (holder / "contracts").mkdir(parents=True)
+        (holder / "contracts" / "x.yaml").write_text("status: active\n", encoding="utf-8")
+        unknown_missing = _contract_status_unknown(holder, "nope.yaml")
+        unknown_active = _contract_status_unknown(holder, "x.yaml")
+    cases.append(("V20-4 缺契约 → 状态未知", unknown_missing is True))
+    cases.append(("V20-4 active 契约 → 状态已知", unknown_active is False))
+
+    # V20-3：pending 契约 + 实现失败 → 必须仍 FAIL（降级不得前置免责）
+    with tempfile.TemporaryDirectory() as td:
+        holder = Path(td)
+        (holder / "contracts").mkdir(parents=True)
+        (holder / "scripts").mkdir(parents=True)
+        # roles：pending 契约 + model/role 数量不等
+        (holder / "contracts" / "sku-roles.yaml").write_text(
+            "status: pending\nrows:\n"
+            "  - model: A\n    role: finished\n"
+            "  - model: B\n",
+            encoding="utf-8")
+        roles_fail = _check_roles(holder)
+        # capability_gate：pending_recheck 契约 + 入口自测 rc=1
+        (holder / "contracts" / "sku-capability.yaml").write_text(
+            "status: pending_recheck\n", encoding="utf-8")
+        (holder / "scripts" / "capability_query.py").write_text(
+            "import sys\nsys.exit(1)\n", encoding="utf-8")
+        gate_fail = _check_capability_gate(holder)
+        # capability：pending_recheck 契约 + 生成器自测 rc=1
+        (holder / "scripts" / "gen_capability.py").write_text(
+            "import sys\nsys.exit(1)\n", encoding="utf-8")
+        cap_fail = _check_capability(holder)
+    cases.append(("V20-3 roles pending+失败 → FAIL（不被降级免责）", roles_fail["status"] == FAIL))
+    cases.append(("V20-3 capability_gate pending+失败 → FAIL", gate_fail["status"] == FAIL))
+    cases.append(("V20-3 capability pending+失败 → FAIL", cap_fail["status"] == FAIL))
+
+    # V21-1：typo 状态词 + 成功路径 → REFERENCE（不得落 PASS）；active 成功仍 PASS
+    with tempfile.TemporaryDirectory() as td:
+        holder = Path(td)
+        (holder / "contracts").mkdir(parents=True)
+        (holder / "scripts").mkdir(parents=True)
+        # roles：typo + 数量匹配
+        (holder / "contracts" / "sku-roles.yaml").write_text(
+            "status: pending_rechek\nrows:\n  - model: A\n    role: finished\n",
+            encoding="utf-8")
+        roles_typo = _check_roles(holder)
+        # roles 对照：active + 数量匹配 → PASS（V22-1）
+        (holder / "contracts" / "sku-roles.yaml").write_text(
+            "status: active\nrows:\n  - model: A\n    role: finished\n",
+            encoding="utf-8")
+        roles_active = _check_roles(holder)
+        # capability_gate：typo + 入口自测成功
+        (holder / "contracts" / "sku-capability.yaml").write_text(
+            "status: pending_rechek\n", encoding="utf-8")
+        (holder / "scripts" / "capability_query.py").write_text(
+            "print('6/6')\n", encoding="utf-8")
+        gate_typo = _check_capability_gate(holder)
+        # capability：typo + 生成器自测成功
+        (holder / "scripts" / "gen_capability.py").write_text(
+            "print('53/53')\n", encoding="utf-8")
+        cap_typo = _check_capability(holder)
+        # 对照：active + 成功 → PASS（不误降）；gate / capability 同契约对照（V22-1）
+        (holder / "contracts" / "sku-capability.yaml").write_text(
+            "status: active\n", encoding="utf-8")
+        gate_active = _check_capability_gate(holder)
+        cap_active = _check_capability(holder)
+    cases.append(("V21-1 roles typo 状态+成功 → REFERENCE（不落 PASS）", roles_typo["status"] == REFERENCE))
+    cases.append(("V21-1 capability_gate typo+成功 → REFERENCE", gate_typo["status"] == REFERENCE))
+    cases.append(("V21-1 capability typo+成功 → REFERENCE", cap_typo["status"] == REFERENCE))
+    cases.append(("V22-1 roles active+成功 → PASS（不误降）", roles_active["status"] == PASS))
+    cases.append(("V22-1 gate active+成功 → PASS（不误降）", gate_active["status"] == PASS))
+    cases.append(("V21-1 capability active+成功 → PASS（不误降）", cap_active["status"] == PASS))
 
     # V8-7②：真实边完整性必须是「不在就 SKIP、不合格就 FAIL」，不能是「不在也 PASS」
     with tempfile.TemporaryDirectory() as td:
@@ -1318,6 +2020,99 @@ def _self_test() -> int:
                       "scripts/illegal_import.py" in found))
         cases.append(("V18-2 合法导入 query 不误报",
                       "scripts/ok_import.py" not in found))
+
+    # V23-1/V24-1/V24-2：锁点 npm_latest 与官方 latest 一致；缺值/不等/嵌套漏读均须 FAIL
+    with tempfile.TemporaryDirectory() as td:
+        holder = Path(td)
+        (holder / "contracts").mkdir(parents=True)
+
+        def _write(toolchain_block: str, audit_block: str) -> None:
+            yaml = (
+                "status: locked\n"
+                "forbidden: [alpha, beta, preview]\n"
+                "toolchain:\n" + toolchain_block +
+                "audit_check:\n  npm_latest_vs_lock:\n" + audit_block
+            )
+            (holder / "contracts" / "tech-baseline.yaml").write_text(yaml, encoding="utf-8")
+
+        tc_ok = (
+            "  svelte: { locked_version: \"5.60.0\", npm_latest: \"5.60.2\" }\n"
+            "  vite: { locked_version: \"8.4.1\", npm_latest: \"8.4.1\" }\n"
+            "  tauri:\n    locked_version: \"2.13.0\"\n"
+            "    candidate_evidence:\n      npm_latest: \"2.13.0\"\n"
+        )
+        au_ok = (
+            "    svelte: { npm_latest: \"5.60.2\" }\n"
+            "    vite: { npm_latest: \"8.4.1\" }\n"
+            "    tauri_cli: { npm_latest: \"2.13.0\" }\n"
+        )
+        _write(tc_ok, au_ok)
+        cases.append(("V23-1 npm_latest 一致 → PASS", _check_tech(holder)["status"] == PASS))
+
+        # stale：svelte 锁点 latest 与官方 latest 不等 → FAIL
+        _write(tc_ok.replace('npm_latest: "5.60.2"', 'npm_latest: "5.60.0"', 1), au_ok)
+        cases.append(("V23-1 stale 不一致 → FAIL", _check_tech(holder)["status"] == FAIL))
+
+        # V24-2：tauri 嵌套 candidate_evidence.npm_latest，篡改官方 latest 须 FAIL
+        au_tauri_tamper = au_ok.replace(
+            'tauri_cli: { npm_latest: "2.13.0" }', 'tauri_cli: { npm_latest: "9.9.9" }')
+        _write(tc_ok, au_tauri_tamper)
+        cases.append(("V24-2 tauri 嵌套漏读堵死 → 篡改 FAIL", _check_tech(holder)["status"] == FAIL))
+
+        # V24-1：锁点侧缺 npm_latest → FAIL（不得静默当一致）
+        tc_missing_tc = (
+            "  svelte: { locked_version: \"5.60.0\", npm_latest: \"5.60.2\" }\n"
+            "  vite: { locked_version: \"8.4.1\", npm_latest: \"8.4.1\" }\n"
+            "  tauri:\n    locked_version: \"2.13.0\"\n"
+        )
+        _write(tc_missing_tc, au_ok)
+        cases.append(("V24-1 锁点侧缺 npm_latest → FAIL", _check_tech(holder)["status"] == FAIL))
+
+        # V24-1：官方侧缺 npm_latest → FAIL
+        au_missing_au = (
+            "    svelte: { npm_latest: \"5.60.2\" }\n"
+            "    vite: { npm_latest: \"8.4.1\" }\n"
+            "    tauri_cli: {}\n"
+        )
+        _write(tc_ok, au_missing_au)
+        cases.append(("V24-1 官方侧缺 npm_latest → FAIL", _check_tech(holder)["status"] == FAIL))
+
+        # V25-1：列表型 evidence + 顶层缺值 → FAIL 行，不抛 AttributeError 中断门禁
+        tc_list_evidence = (
+            "  svelte: { locked_version: \"5.60.0\", npm_latest: \"5.60.2\" }\n"
+            "  vite: { locked_version: \"8.4.1\", npm_latest: \"8.4.1\" }\n"
+            "  tauri:\n    locked_version: \"2.13.0\"\n"
+            "    candidate_evidence:\n      - \"2.13.0\"\n"
+        )
+        _write(tc_list_evidence, au_ok)
+        v251 = _check_tech(holder)
+        cases.append(("V25-1 列表 evidence 缺值 → FAIL（非崩溃）", v251["status"] == FAIL))
+
+        # V26-1：条目/容器级非 dict → FAIL 行，不抛 AttributeError 中断门禁
+        # ① 条目本身为列表
+        tc_entry_list = (
+            "  svelte: { locked_version: \"5.60.0\", npm_latest: \"5.60.2\" }\n"
+            "  vite: { locked_version: \"8.4.1\", npm_latest: \"8.4.1\" }\n"
+            "  tauri: [\"2.13.0\"]\n"
+        )
+        _write(tc_entry_list, au_ok)
+        cases.append(("V26-1 条目非 dict → FAIL（非崩溃）", _check_tech(holder)["status"] == FAIL))
+
+        # ② toolchain 容器为列表
+        (holder / "contracts" / "tech-baseline.yaml").write_text(
+            "status: locked\nforbidden: [alpha, beta, preview]\n"
+            "toolchain: [\"svelte\"]\n"
+            "audit_check:\n  npm_latest_vs_lock: {}\n",
+            encoding="utf-8")
+        cases.append(("V26-1 toolchain 容器非 dict → FAIL（非崩溃）", _check_tech(holder)["status"] == FAIL))
+
+        # ③ audit 容器（npm_latest_vs_lock）为列表
+        (holder / "contracts" / "tech-baseline.yaml").write_text(
+            "status: locked\nforbidden: [alpha, beta, preview]\n"
+            "toolchain:\n  svelte: { npm_latest: \"5.60.2\" }\n"
+            "audit_check:\n  npm_latest_vs_lock: [\"x\"]\n",
+            encoding="utf-8")
+        cases.append(("V26-1 audit 容器非 dict → FAIL（非崩溃）", _check_tech(holder)["status"] == FAIL))
 
     failed = 0
     for name, ok in cases:

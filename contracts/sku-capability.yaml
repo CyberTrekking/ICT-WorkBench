@@ -1,5 +1,5 @@
 contract_id: sku-capability
-schema_version: 4
+schema_version: 5
 decision_ref: D-235
 why_status: >
   过了一轮 T12 复核（第 26 轮 ESCALATE，V16-1/V16-2 已闭合）与 37 条自测，
@@ -11,6 +11,10 @@ revision_note: |
   v2 按 T12 第 25 轮 V15-1/V15-2/V15-3/V15-5/V15-6 收口（用户点名 4-1-2-3）：
   state 由五态压缩改为「presence + 四分类」；poe_out 方向掰正并新增 poe_in；
   ap_group 独立成组（原被误当 AC 兜底）；radio 补带机量；口径与缺失清单落盘。
+  v5 按 T12 第 41 轮 APPROVE（016 天线方向）：radio 增 antenna_pattern 枚举
+  {omni, directional, switchable, mixed}，仅解析 `天线` 字段；状态继承 radio 四分类，
+  带无线形态缺字段落 unknown 非 NA；天线增益不反推方向；demand_slots 登记
+  need_antenna_pattern。审查留痕见 .local/009-review.md V28/V29（REVISE）、V30/V31（APPROVE）。
 
 # ============================================================================
 # 目的：三层正交
@@ -82,7 +86,28 @@ radio:
   rate_2g_mbps:    { type: "int|null", from: "2.4 GHz无线速率",   rule: 抽数字 }
   rate_5g_mbps:    { type: "int|null", from: "5 GHz_1无线速率",   rule: 抽数字 }
   rate_5g2_mbps:   { type: "int|null", from: "5 GHz_2无线速率",   note: 三频 AP 的第二 5G 频段，不与 5G_1 相加 }
-  antenna:         { type: "str|null", from: 天线,                rule: 原样保留 }
+  antenna:         { type: "str|null", from: 天线,                rule: 原样保留（多行不截断） }
+  antenna_pattern:
+    type: "enum|null"
+    from: 天线
+    values: [omni, directional, switchable, mixed]
+    rule: |
+      仅解析 `天线` 字段内文本，不扫整机其他字段（V28-3；网桥/CPE 的「模式切换/主接口切换」
+      词在非天线字段，不得判 switchable）。
+      omni=仅全向；directional=仅定向；switchable=全向+定向且可切换；
+      mixed=全向+定向并存但不可切（固定混配）。
+      「切换」须伴随全向/定向方向词才判 switchable；仅有接口/路由模式切换词、
+      无方向词 → unknown，不判可切换。
+    state_rule: |
+      radio.state 非 present 时继承 radio 状态，不单独判 NA（V30-1）；
+      radio present 缺 `天线` 字段 → unknown（人工），不得落 not_applicable；
+      有天线文本但无方向/切换词 → unknown；官网否定（不支持/无/—）→
+      confirmed_absent，值 null + 原话存 raw_negative。
+    note: |
+      `天线增益` 不提供方向证据，不得据增益反推 omni/directional（V29-1）；
+      内置/外置、板状/抛物面是安装方式维度，不进方向枚举（V28-4）；
+      蓝牙/嗅探射频天线行不单独定方向，方向词以 Wi-Fi 主频段为准（V30-3）；
+      天线根数、分状态增益本轮不登记（not_in_scope）。
   raw_negative:    { type: "str|null", note: "state=confirmed_absent 时官网否定原话（如「不支持」）存于此，值字段置 null" }
   endpoints_note: |
     带机量（推荐整机带终端数 / 最大终端数量）**不属于 radio**，已移至 host_capacity 组（V17-1）。
@@ -315,6 +340,7 @@ relations:
     need_ac: ac.capable
     need_sdwan: sdwan.supported
     poe_budget_w: poe_out.budget_w
+    need_antenna_pattern: radio.antenna_pattern
   demand_relation: |
     需求侧四类能力槽位已在本契约的消费方 demand-schema.yaml 落地，
     每项按 state 四分类决定比对 / 淘汰 / 人工 / 不判。
@@ -324,6 +350,7 @@ relations:
 # ============================================================================
 not_in_scope:
   - 不登记覆盖面积、覆盖半径、穿墙能力：官网无结构化字段，只有营销话术（7.6）
+  - 不登记天线根数、分状态增益、内置/外置安装方式：属另一维度，不进 antenna_pattern 方向枚举
   - 不登记「能否替代某型号」：那是 substitution_graph 的职责
   - 不由能力反推价格或档位：三档由 tiers.yaml 决定
   - 不把能力写进 over_penalty 或硬约束打分

@@ -122,3 +122,17 @@ entries:
       结论列无法提供可计算的对错（F-13），加 D-219 五项事实未登记，M2 门禁按第 5 轮
       隔离声明置 SUSPENDED，最终由 D-223 用四项性质检查取代整类指标门禁。
       两条指标被废的理由不同，不能共用一个 superseded_by——这正是 V7-6 指出的缺陷。
+  - id: S-12
+    target: "AGENTS.md 3.5 正文「控件一律保留」「一律不删除」（针对设置页模型区块）"
+    status: superseded
+    superseded_by: D-242
+    registered_in: "AGENTS.md 第九部分 #14 / 5.1 D-242 / contracts/ui-contract.yaml UI-S01、UI-S03"
+    machine_checked: true
+    note: |
+      2026-12-06 用户当场确认「直接去掉」。设置页模型管理控件（下载 / 导入 / 卸载 /
+      设为当前 / 进度条）与切换阈值 / 连续失败 / 超时三参数整组不渲染；ui-contract
+      对应条目 classification 由 replaced 改 removed。
+      机检判据：ui-contract.yaml 中 UI-S01 / UI-S03 的 classification 必须为 removed，
+      且 AGENTS.md 3.5 原文处标有「已被 D-242 取代」。
+      R-19 的归属在此更正：R-19 本体（第四部分）约束的是「不得新增第二份原型 / 改动原型
+      本体 / 把原型当运行时资源」，「不得删控件」出自 3.5 与 D-005 / D-209，不由 R-19 直接承担。

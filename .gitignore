@@ -37,3 +37,14 @@ __pycache__/
 # 跨语言 spike 构建产物
 spikes/**/target/
 spikes/**/.build/
+
+# 配单探针的业务数据与产物（R-18：报价单 / 参数库 / 案例 / 价格不进仓库）
+# 只让代码进版本库（C7：5000 行出方案逻辑此前无版本历史、无法 diff/回滚）
+spikes/pick/*.json
+spikes/pick/*.json.bak*
+spikes/pick/out/
+spikes/pick/__pycache__/
+
+# 审查与待办工作件（与 plans/ 同口径，不入库）
+advisor-plans/
+待拍板清单-*.md

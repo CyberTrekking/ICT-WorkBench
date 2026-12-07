@@ -655,7 +655,8 @@ def audit_ledger(edges: list[dict], ledger_path: Path,
 # ---------------------------------------------------------------- 真实边表完整性
 
 def detect_unconfirmed_chassis(edges: list[dict], directions: dict[str, str],
-                              modular: set[str] | None) -> list[dict]:
+                              modular: set[str] | None,
+                              known_non_chassis: set[str] | None = None) -> list[dict]:
     """V10-4：把「没被确认为模块化机箱、却带着电源子件」的整机报出来。
 
     洞在哪：`enumerate_chassis` 的 modular 豁免让非机箱整机不被要求造电源边。
@@ -677,8 +678,9 @@ def detect_unconfirmed_chassis(edges: list[dict], directions: dict[str, str],
         w = e["parent_sku"] if d == "parent_is_whole" else e["child_sku"]
         wholes.setdefault(w, []).append(e)
     out: list[dict] = []
+    known = known_non_chassis or set()
     for w, rows in sorted(wholes.items()):
-        if w in modular:
+        if w in modular or w in known:      # 已登记机箱 或 已确认的非机箱整机
             continue
         if not any(e["part_kind"] == "psu" and e["relation"] == "requires" for e in rows):
             continue
@@ -1355,7 +1357,13 @@ def main() -> int:
         wholes = {e["parent_sku"] if dirs.get(e["relation"]) == "parent_is_whole"
                   else e["child_sku"] for e in edges if dirs.get(e["relation"])}
         print(f"边 {len(edges)} 条；候选整机 {len(wholes)} 台")
-        unconf = detect_unconfirmed_chassis(edges, dirs, modular)
+        known_non = set()
+        try:
+            _cc = (contract.get("edge_integrity") or {}).get("chassis_coverage") or {}
+            known_non = set((_cc.get("non_chassis_confirmed") or {}).get("models") or [])
+        except Exception:
+            known_non = set()
+        unconf = detect_unconfirmed_chassis(edges, dirs, modular, known_non)
         for u in unconf:
             print(f"  {u['code']} {u['chassis']}：{u['detail']}")
         if unconf:

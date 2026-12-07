@@ -1,0 +1,135 @@
+contract_id: pending-reviews
+schema_version: 4
+status: active
+current_stage: M0
+decision_ref: "5.1 D-242 / D-243（用户 2026-12-06 当场确认）；宽句挂账口径源自 §103 audit=V86 reviewer=T48；待第 32 轮 1.8 复查"
+purpose: >
+  M0 第六项 DoD（待补审推论已逐条过 1.8 独立审查并留痕）的独立机检出口。
+  与 release_trace 解耦：release_trace 查全局审查轮次 ALLOW，本契约逐条记录
+  每条论推是否已过独立第三方审查并留痕。status=pending 表示未过审，门禁如实 FAIL。
+status_rule: >
+  pending = 未过审，门禁阻断。
+  adjudicated = 已过 1.8 独立审查且宽句当场成立，带非空 review_ref。
+  deferred = 独立审查已裁定「窄句成立、宽句本阶段物理不可判」，宽句延后到 deferred_to
+  指定的里程碑复验；须同时带非空 review_ref 与 deferred_to，缺一即按未处理计。
+  每条拆两栏：narrow_fact 为不依赖未实现能力、已由决策/现状机检的窄句事实，可登记为事实层；
+  wide_claim 为待实现物与实测证据支撑的宽句推论，证据未齐前不得落现行条款、不得沿 topic 原句放行。
+  schema v4 变更（D-242 / D-243）：五条经 §103 audit=V86 逐条审查，均裁定 narrow-only（销账 0/5），
+  故由 pending 改为 deferred 并按依赖阶段挂账；v4 追加 fail-closed 闸门（current_stage 必填、
+  user_confirmation_required 必显式声明、review_ref 须锚定 009 顶格机读行、deferred_to 只认 M0–M7 规范 token）。
+entries:
+  - id: P-01
+    topic: "A/B 两版共用同一 core 实现 → 推理输出天然一致，7.23 漂移路径结构性消除"
+    source_ref: "3.11 / 7.23"
+    status: deferred
+    review_ref: ".local/009-review.md §103 audit=V86 reviewer=T48（裁定 narrow-only，销账 0/5）"
+    verdict: "narrow-only"
+    deferred_to: "M2（跨绑定确定性 golden 对拍）"
+    user_confirmation_required: false
+    narrow_fact: >
+      单 core crate 决策：匹配 / 门禁 / 打分 / 归一化 / 自洽逻辑只在 Rust core 实现一次，
+      A 经 UniFFI、B 经 Tauri invoke 调用；旧「双栈各写一遍」的漂移根因在设计层移除
+      （R-01 / R-02 / D-027）。
+    wide_claim: >
+      跨绑定输出逐字一致、7.23 漂移路径已结构性消除。
+    open_gaps: >
+      跨绑定一致还依赖三个未验证前提：执行确定性（无哈希序 / 并发序 / 浮点不确定）、
+      两侧绑定加载的 core 版本与参数哈希一致、跨语言 marshal/unmarshal 无损往返；
+      core 当前为脚手架，无绑定依赖与往返测试。
+    release_criteria:
+      - 两侧绑定加载的 core 版本 / 哈希一致断言通过
+      - 绑定 marshal round-trip 单测：同一输入往返后结构相等
+      - 确定性 golden 跨绑定对拍 Top1 全一致
+  - id: P-02
+    topic: "macOS 27 新特性改由 SwiftUI 文档 API / Liquid Glass / App Intents / Swift 6.4 并发 / Vision 承担，不受 AI 框架地域可用性影响"
+    source_ref: "3.3 / 8.9"
+    status: deferred
+    review_ref: ".local/009-review.md §103 audit=V86 reviewer=T48（裁定 narrow-only，销账 0/5）"
+    verdict: "narrow-only"
+    deferred_to: "M5（双 UI 实机验证：毛玻璃 / 文档接口 / App Intents 注册）"
+    user_confirmation_required: true
+    user_confirmation_ref: "D-243"
+    narrow_fact: >
+      推理路径不依赖 Foundation Models / Core AI / PCC 等系统 AI 框架（D-026 / R-28）；
+      core 内无 AI 框架依赖。
+    wide_claim: >
+      所列 SwiftUI 文档 API / Liquid Glass / App Intents / Swift 6.4 并发 / Vision
+      整体不受 AI 框架弃用的地域可用性影响。
+    open_gaps: >
+      经 2026-12-06 探针（reports/m0-apple-framework-probe.md）后收窄：Vision 截图认字已实测可用；
+      App Intents 编译可用但系统未注册（缺 Xcode 工程，手工链无法产出元数据）；
+      Liquid Glass 符号仅 interface 在位，@available 声明 ≠ 目标工程编译 / 运行可用；
+      真实工程编译与国内实机运行三项仍未做（仓库无 .xcodeproj / .xcworkspace）。
+    release_criteria:
+      - Vision / App Intents / Liquid Glass 官方文档可用性核对记录（非 SDK 符号在位）
+      - Xcode 27 真实工程编译复核回填可用性结论
+      - 国内实机运行验证留痕
+  - id: P-03
+    topic: "契约级 golden 改用于模型版本升级与可选适配器启用时对拍"
+    source_ref: "3.11 / D-207"
+    status: deferred
+    review_ref: ".local/009-review.md §103 audit=V86 reviewer=T48（裁定 narrow-only，销账 0/5）"
+    verdict: "narrow-only"
+    deferred_to: "M2（golden 200 条等价解 + 基线落库）"
+    user_confirmation_required: false
+    narrow_fact: >
+      契约级 golden 用途限定为模型版本升级、可选适配器启用时对拍（D-207 范围决策）。
+    wide_claim: >
+      对拍基线可执行、闸门可出 Top1 分歧结论。
+    open_gaps: >
+      golden-parity SUSPENDED；expected_top1_baseline 未登记；adjudication 五字段
+      （adjudicator / criterion / equivalent_set / nine_cases_relation / rerun）未登记；
+      200 条 equivalent_allowed 等价解全空；无可比对预测产物，闸门空转。
+    release_criteria:
+      - 200 条 equivalent_allowed 等价解逐行登记
+      - 旧模型基线输出落库（expected_top1_baseline 非空）
+      - adjudication 裁决字段补齐
+      - golden_drift 存在可比对预测产物
+  - id: P-04
+    topic: "【§103 历史快照】原型设置页模型控件保留但重定义语义 = 满足『一致或更优』（2026-12-06 已由 D-242 改为整组不渲染，见下方 present_state）"
+    source_ref: "3.5 / D-209"
+    status: deferred
+    review_ref: ".local/009-review.md §103 audit=V86 reviewer=T48（裁定 narrow-only，销账 0/5）"
+    verdict: "narrow-only"
+    deferred_to: "M5（双 UI 对拍）"
+    user_confirmation_required: true
+    user_confirmation_ref: "D-242"
+    narrow_fact: >
+      【§103 历史快照】设置页模型控件条目已登记，控件 ID 保留，语义按 D-026~028 重定义。
+      【2026-12-06 现状，D-242】上述控件已整组不渲染，UI-S01 / UI-S03 的 classification=removed；
+      本字段保留 §103 审查时的原状，不构成现行断言。
+    wide_claim: >
+      【§103 历史快照】控件保留 + 重定义语义即满足「一致或更优」。
+      【2026-12-06】该宽句已作废：控件不再保留，M5 对拍改按「两版均不渲染 + 替代说明一致」断言。
+    open_gaps: >
+      【§103 历史快照，2026-12-06 前的状态】保留外壳 ≠ 行为等价；下载 / 导入 / 卸载 / 设为当前 /
+      阈值等首版只读禁用属行为收缩；六条 classification: replaced 的 parity 为自陈述字符串。
+      【D-242 后现状】上述控件已整组改为 removed（UI-S01 / UI-S03），不再存在「保留外壳」问题；
+      剩余缺口为「两版 UI 均未实现、M5 对拍脚本未建」，届时按 removed 断言两版均不渲染即可。
+    release_criteria:
+      - 【2026-12-06 现状口径】ui-contract 现状 30 must / 4 replaced / 2 removed（UI-S01、UI-S03）；
+        removed 两条由 D-242 授权，M5 断言「两版均不渲染 + 替代说明一致」，不再要求行为等价证据
+      - replaced 四条须逐条挂 better-alt 标记 + 等价性证据 / 对拍记录指针
+      - M5 对拍机检：replaced 项查禁用 / 只读状态，removed 项查「确不存在」，缺证据即红
+  - id: P-05
+    topic: "自建最小模型只做需求结构化、不参与打分，即可支撑『智能配单』"
+    source_ref: "3.11 / D-027"
+    status: deferred
+    review_ref: ".local/009-review.md §103 audit=V86 reviewer=T48（裁定 narrow-only，销账 0/5）"
+    verdict: "narrow-only"
+    deferred_to: "M3（model-contract + 精度实测）"
+    user_confirmation_required: false
+    narrow_fact: >
+      模型只做需求→槽位 / 意图 / 归一化线索；选型由确定性匹配引擎承担，模型不参与打分
+      与硬约束裁决（D-027 分工决策）。
+    wide_claim: >
+      该分工足以支撑「智能配单」（结构化覆盖、解析精度、降级兜底达标）。
+    open_gaps: >
+      够用性依赖：领域自然语言可结构化、槽位 schema 覆盖真实需求形态、低置信有规则召回 /
+      人工兜底路径、解析精度达标（Top1 错误 ≤2%、正确率 ≥95% 等硬指标）；模型模块为占位，
+      无解析器、无精度实测、无预测产物、golden 集未跑。
+    release_criteria:
+      - M3 产出模型契约 `contracts/model-contract.yaml`，形态按 D-117 定档且 decision_ref 非空；落地后断言该文件存在、决策编号非空
+      - golden 集解析精度 / Top1 错误率 / 规则召回实测达标并落指标日志
+      - 低置信→规则 / 人工降级路径可观测
+      - 存在引擎预测产物可供比对

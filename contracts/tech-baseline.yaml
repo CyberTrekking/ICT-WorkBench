@@ -3,24 +3,63 @@ schema_version: 1
 decision_ref: D-208
 status: locked
 measured_local:
-  captured_at: "2026-12-03"
+  captured_at: "2026-12-04"
   macOS: "27.3 (26C5056a)"
   Xcode: "27.2 (27B52)"
   Swift: "6.4.2"
-  node: "v22.22.2"
-  npm: "10.9.7"
-  pnpm: "12.15.0"
-  python3: "3.13.12"
-  git: "2.56.1"
+  node: "v22.23.2"
+  npm: "10.9.8"
+  pnpm: "本机未安装（不在 PATH、无 lock 文件、env.sh 无配置）；2026-12-05 拍板首版包管理器用 npm，pnpm 不参与本项目工具链；旧记 12.15.0 出处未检索到，不作实测值"
+  python3: "3.14.7"
+  git: "2.54.0 (Apple Git-157)"
   rustc: "1.100.1"
   cargo: "1.100.1"
   rustup: "1.29.3"
   uniffi_bindgen: "0.33.0"
   tauri_cli: "2.13.0"
   note: "事实层实测，non-binding；不构成版本锁定"
+audit_check:
+  checked_at: "2026-12-04"
+  npm_latest_vs_lock:
+    svelte: { lock: "5.60.0", npm_latest: "5.60.2", note: "patch 漂移，仍 5.x 稳定线" }
+    vite:   { lock: "8.4.1", npm_latest: "8.4.1", note: "一致" }
+    tauri_cli: { lock: "2.13.0", npm_latest: "2.13.0", note: "@tauri-apps/cli 一致" }
+    typescript: { npm_latest: "7.0.2", note: "2026-12-05 拍板：TS 跟随 latest stable、不锁版本，toolchain 不登记 locked_version；禁项 TS 7.1 beta 仍见 forbidden 行；不锁策略的门禁约束待 1.8 审查" }
+  crates: { uniffi_bindgen: "本机 0.33.0；crates API 403 限流未取到官方 latest，待源可达复核" }
+  sdk_frameworks_present: [Vision, VisionKit, PDFKit, AppIntents, SwiftUI]
+  sdk_symbol_check:
+    document_api: { WritableDocument: "命中", ReadableDocument: "命中", DocumentCreationSource: "命中但 macOS 不可用", NewDocumentButton: "命中（macOS 15+ 可编译）" }
+    app_intents: "框架与接口在位（Intent/Entity 接口大量命中）；AppIntent 协议完整实现已编译通过"
+    liquid_glass: { GlassButtonStyle: "命中·编译通过", GlassProminentButtonStyle: "命中·编译通过", glassProminent: "命中·编译通过", glassEffect: "SwiftUICore 命中·编译通过", GlassEffectContainer: "SwiftUICore 命中·编译通过", note: "2026-12-05 修正：glassEffect / GlassEffectContainer 原记「未在 swiftinterface 命中」系只查 SwiftUI 模块所致，二者实际声明在 SwiftUICore（arm64e-apple-macos.swiftinterface:3085 / :11708），已由 swiftc -c 真实编译通过并产出目标文件（reports/m0-xcode-compile-probe.md）。编译通过 ≠ 运行行为可用——2026-12-05 当日已补实机运行：真实 NSWindow + screencapture 截图为证（reports/m0-xcode-compile-probe.md §8.2），glassEffect / GlassEffectContainer / buttonStyle(.glass) / .glassProminent / .tint 五类用法视觉均正常。2026-12-05 复跑纠正归因：cacheDisplay 路径下产出的是**全透明空位图（整幅透明通道为 0，非「纯白」）**，由 glassEffect + .tint(...) 组合触发（v1/v2 含 tint 均空 17,399 B，v3/v4 无 tint 均正常 773,634 B，两轮一致），.interactive() 与空白无关；异色 tint（.blue / .red.opacity(0.35)）补测同样空（三图 sha256 完全相同），.ultraThinMaterial 背景与非玻璃视图上的通用 .tint 均正常；致变因素是 tint 的**有无**，不主张时序或内部机制归因；但 shape / 树深 / backing scale 未逐一排除，结论限于「本探针视图树内可复现」。ImageRenderer 渲染实测（v1–v4 四变体）仅在**已预热进程内**正常；冷启动单树实测**缺玻璃容器与内部按钮，渐变与标题仍在**（cold_v4.png 969,901 B / warm_v4.png 939,793 B，已归档），预热 1.5s 后完整。M5 约束改为：cacheDisplay 不得用于**含 .tint 的** glassEffect 组件（无 tint 的 v3/v4 正常出图 773,634 B，扩到全部 glassEffect 无依据）；ImageRenderer 仅作内容层烟雾检查且须先预热，**不得作视觉对拍主路径**；含 tint 组件走真实窗口复核" }
+  compile_probe:
+    date: "2026-12-05"
+    env: "macOS 27.3 / Xcode 27.2 / SDK 27.2 / Swift 6.4.2 / target arm64-apple-macosx27.0"
+    method: "swiftc -typecheck 逐符号 + swiftc -c 整文件真实编译；未建 .xcodeproj（R-27 边界，理由见报告）"
+    report: "reports/m0-xcode-compile-probe.md"
+    result: "整文件同时使用 SwiftUI/Liquid Glass 四件套/AppIntents/Vision/PDFKit/UTType/@Observable/appearsActive/FileDocument，rc=0，产出 full.o 目标文件（字节数非定值：52,416 / 重编 53,408，只作存在性证据）"
+    exception: "DocumentCreationSource 及其 source: 初始化器标 @available(macOS, unavailable)，仅 iOS/visionOS 27；3.3 将其列为 macOS 能力不准确"
+  runtime_probe:
+    date: "2026-12-05"
+    report: "reports/m0-xcode-compile-probe.md"
+    vision_ocr: "实跑通过两轮：① PDF 第1页渲染 1241x1754 → 8 段中文，主体正确但有 2 段低置信（报告 9.3）；② 2026-12-06 PNG 截图 1624x764 → 识别 21 行，其中 14 行中文已逐行核对全对、术语零错认（探针只打印前 20 行，余行未逐字核对）（规格参数 / 额定电压范围 / 最大输出功率参数 / 漏电流参数），冷启动 15.31s（reports/m0-apple-framework-probe.md）。解析质量仍待 M3 golden 集验证"
+    liquid_glass: "实跑通过：560x360 真实 NSWindow + screencapture(826,200 B) 截图为证，磨砂卡/按钮/tint/背景透光均正常"
+    network_isolation: "运行期 lsof -a -p <pid> -i 取样为 0 条网络连接（覆盖 UI 渲染路径，不含后续 ingest 抓取）"
+    negative_finding: "glassEffect + .tint(...) 在 cacheDisplay 路径下产出全透明空位图（17,399 B，透明通道全 0，v1 与 v2 逐字节相同）；.interactive() 不触发；无 tint 的 v3/v4 正常 773,634 B。原记归因 .interactive() 不成立（v3 interactive-only 正常出图）；致变因素是 tint 的有无，限「本探针视图树内可复现」，不主张时序（2026-12-05 复跑，两轮一致）。ImageRenderer 预热后内容正常，冷启动单树缺玻璃层、渐变与标题仍在（cold_v4.png / warm_v4.png 已归档，见报告 8.2）"
+    still_unverified: "① App Intents 快捷指令界面可见性需人工 GUI，属 M5 对拍；② 2026-12-06 新增探针：手工 swiftc 打包可产出 .app 并 lsregister 成功，但 appintentsmetadataprocessor 因 const-values 为空（[]）跳过导出，shortcuts list 未见探针——与 L49 的 -67062 结论一致，注册链路仍未走通，需真实 Xcode target 构建（仓库无 .xcodeproj）；③ 官方文档已核对三类元数据（见 apple_doc_check），但 API 参数语义 / 返回值 / 错误条件未逐条核对"
+    app_intents_chain: "2026-12-05 链路两段各自成立，但**不是一次连续运行**：构建 21:30:47 → linkd 索引 21:31:01–54（Code signature validation adHoc / LNMetadataChangedNotification added / AppShortcuts zh-CN 插值完成 / donating to Siri）→ lsd 注册 23:17:54（两段相差 1h46m）。注册段只证到 registry 建立 + _LSServerRegisterItemInfo result=0，**同一次日志内受信注册失败 NSOSStatusErrorDomain/-67062**（与 Unable to get teamId 同源，ad-hoc 无 Team ID），故不得表述为「注册完成」；-67062 对索引/捐献的实质影响未测"
+    vision_languages: "supportedRecognitionLanguages() 返回 33 种，含 zh-Hans / zh-Hant；但默认识别语言仅 [en_US]，中文必须显式设置 recognitionLanguages，否则**检出框但中文全错**（实测 7 框 / 正确中文 0 字，乱码样本 Ruifie | #ReyeE、È[xJ*€；段数随图片波动，非定值），M3 ingest 实现约束"
+    apple_doc_check: "2026-12-05 已核对官方文档：AppIntent macOS 13.0+、VNRecognizeTextRequest macOS 10.15+、二者 availableLanguages 均含 zh-CN。另：初稿称「static var title 计算属性在 Swift 6 下报 MutableGlobalVariable」系归因错误，已撤回——计算属性只读、不触发该诊断；真因是 `#MutableGlobalVariable` 命中**任何可变 static 存储属性**，与成员名无关。变体矩阵实测（v1–v4 + c1–c5）：两个都写 var → 两条 error（title + description）；只 title 是 var → 报 title；只 description 是 var → 报 description；都写 let → rc=0；`nonisolated(unsafe)` → rc=0；**属性级** `@MainActor` → rc=0；普通 struct（非 AppIntent）→ rc=1 同样报 `#MutableGlobalVariable`；计算属性 → rc=0；**类型级** `@MainActor struct: AppIntent` → rc=1 报 `#ConformanceIsolation`（另一类错误，与属性级不可合并表述）。诊断仅在 -swift-version 6 下出现（2026-12-05 纠正 + 复跑，stderr 见 .local/xcode-probe/stderr-probe/stderr-evidence.md）"
+  region_availability_status: "三条件进度（2026-12-05）：① 可编译=证成（swiftc 整文件 rc=0）；② 可运行=证成（窄口径：Vision OCR / Liquid Glass 真实窗口渲染 / 0 网络连接，各跑一遍，本机国内网络环境）；③ 行为与文档一致=未证（只核到最低 macOS 版本、availableLanguages 语言清单、符号存在性三类元数据，未核对任何 API 的参数语义 / 返回值 / 错误条件；App Intents 链路跑通只说明系统接受 bundle）。边界：不证「Shortcuts 界面可见并可点击」（需人工 GUI，属 M5 对拍）；不证 Siri 侧完整（ad-hoc 无 Team ID）。是否放开地域可用性边界仍须用户拍板 + 1.8 审查"
+  pending_recheck:
+    - "crates.io 源可达后复核 uniffi_bindgen 官方 latest 与锁点"
+    - "Xcode 27.2 真实工程编译复核 Liquid Glass 清单符号名 —— 2026-12-05 已用 swiftc 等价方法完成（未建 .xcodeproj，理由见 reports/m0-xcode-compile-probe.md）；5 符号全部编译通过"
+    - "Apple Developer 官方文档核对 Vision/App Intents 在 macOS 27 的可用性与行为 —— 2026-12-05 已完成：AppIntent macOS 13.0+、VNRecognizeTextRequest macOS 10.15+、均含 zh-CN（见 runtime_probe.apple_doc_check）"
+    - "国内实机运行验证 Vision / App Intents / Liquid Glass 行为一致 —— 2026-12-05 已验 Vision OCR 与 Liquid Glass（真实窗口截图 + 0 网络连接，见 runtime_probe）；App Intents 仅编译过，系统注册仍需 .app bundle，未验"
+    - "TypeScript 锁点口径已拍板（2026-12-05）：跟随 latest stable、不锁版本；不锁策略的门禁约束待 1.8 审查"
+    - "首版包管理器已拍板（2026-12-05）：npm；pnpm 不参与本项目工具链"
 toolchain:
-  svelte: { locked_version: "5.60.0", candidate_evidence: ["5.60.0 (npm latest)"] }
-  vite:   { locked_version: "8.4.1", candidate_evidence: ["8.4.1 (npm latest)"] }
+  svelte: { locked_version: "5.60.0", npm_latest: "5.60.2", candidate_evidence: ["locked 5.60.0；npm latest 5.60.2（patch 漂移，仍 5.x 稳定线）"] }
+  vite:   { locked_version: "8.4.1", npm_latest: "8.4.1", candidate_evidence: ["locked 8.4.1；npm latest 8.4.1 一致"] }
   uniffi: { locked_version: "0.33.0", candidate_evidence: ["0.33.0 (local uniffi-bindgen --version 实测)"] }
   tauri:
     locked_version: "2.13.0"

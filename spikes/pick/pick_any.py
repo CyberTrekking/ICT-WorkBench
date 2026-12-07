@@ -1,0 +1,2922 @@
+"""通用照单核价：按表头名称读取任意案例清单（R-05 不按列号硬编码）。
+
+用法: python3 spikes/pick/pick_any.py 6
+"""
+import json
+import os
+import re
+import sys
+
+import openpyxl
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.chdir(ROOT)
+sys.path.insert(0, os.path.join(ROOT, "spikes", "pick"))
+
+import pick_bom as B
+import pick_engine as E
+
+BASE = "/Users/CyberTrek/Desktop/真实需求案例及人工配单成品"
+
+NAME_KEYS = ("项目名称", "设备名称", "子目名称", "名称")
+FEAT_KEYS = ("项目特征描述", "项目特征", "特征描述", "规格型号")
+UNIT_KEYS = ("计量单位", "单位")
+QTY_KEYS = ("工程量", "合同数量", "数量")
+
+
+IMG_CASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cases_img.json")
+
+
+def read_lines(case):
+    # 图片案例（3/4/8）：需求是 PNG/JPG，清单已按图片原文录入 cases_img.json
+    if os.path.exists(IMG_CASES):
+        import json as _json
+        _d = _json.load(open(IMG_CASES, encoding="utf-8"))
+        if str(case) in _d:
+            return [{"name": x["name"], "feat": x["feat"], "qty": x["qty"]} for x in _d[str(case)]]
+    f = os.path.join(BASE, f"案例{case}、真实需求.xlsx")
+    ws = openpyxl.load_workbook(f, data_only=True).active
+    hdr, col = None, {}
+    for r in range(1, 7):
+        row = {}
+        for c in range(1, min(ws.max_column, 12) + 1):
+            v = str(ws.cell(r, c).value or "").replace("\n", "").strip()
+            if v:
+                row.setdefault(v, c)
+        # 表头判定不再强制要求「序号」列：工程量清单（子目编码/子目名称/合同数量）
+        # 是弱电、建筑行业最标准的清单格式，没有序号列。只要找到名称列 + 数量列即认。
+        if any(k in row for k in NAME_KEYS) and any(k in row for k in QTY_KEYS):
+            hdr, col = r, row
+            break
+    if hdr is None:
+        col = {"项目名称": 3, "项目特征描述": 4, "计量单位": 5, "工程量": 6}
+        hdr = 0
+
+    def pick(keys, default):
+        for k in keys:
+            if k in col:
+                return col[k]
+        return default
+
+    cn, cf = pick(NAME_KEYS, 3), pick(FEAT_KEYS, 4)
+    cu, cq = pick(UNIT_KEYS, 5), pick(QTY_KEYS, 6)
+    out = []
+    for r in range(hdr + 1, ws.max_row + 1):
+        name = ws.cell(r, cn).value
+        qty = ws.cell(r, cq).value
+        if not name:
+            continue
+        if not isinstance(qty, (int, float)) or qty <= 0:
+            continue  # 分部标题行
+        out.append({
+            "row": r, "name": str(name).strip(),
+            "feat": str(ws.cell(r, cf).value or "").replace("\n", " "),
+            "unit": str(ws.cell(r, cu).value or ""),
+            "qty": qty,
+        })
+    return out
+
+
+def read_expert(case):
+    """读专家人工配单成品。列一律按表头名定位（R-05：禁止硬编码列序号）。
+
+    案例间表结构差异极大：案例3/6/8/9 是「方案」表（型号在第4列），
+    案例1 是工程量清单（「弱电」表，型号在第9列、数量在第5列）。
+    按列号写死会整表错位且不报错——这是最危险的一类 bug（静默取错数）。
+    """
+    f = os.path.join(BASE, f"案例{case}、配单成品.xlsx")
+    if not os.path.exists(f):
+        return {}
+    wb = openpyxl.load_workbook(f, data_only=True)
+    # 案例1 的「配单成品.xlsx」实为工程量清单（子目编码/项目特征/合同数量），
+    # 不是专家的人工配单结果，拿来算「差额」没有业务意义，直接判为无专家答案。
+    if "方案" not in wb.sheetnames:
+        return {}
+    ws = None
+    for nm in ("方案", "弱电", "配单", "清单"):
+        if nm in wb.sheetnames:
+            ws = wb[nm]
+            break
+    if ws is None:
+        ws = wb[wb.sheetnames[0]]
+
+    def find_col(names, max_scan=12):
+        for r in range(1, 12):
+            for c in range(1, ws.max_column + 1):
+                v = str(ws.cell(r, c).value or "")
+                if any(n in v for n in names) and len(v) <= 12:
+                    return c, r
+        return None, None
+
+    c_model, hdr = find_col(("型号", "设备型号", "产品型号"))
+    if c_model is None:
+        c_model, hdr = 4, 1
+    c_qty, _ = find_col(("数量", "合同数量", "台数", "用量"))
+    c_cost, _ = find_col(("成本", "成本价", "工程商"))
+    c_price, _ = find_col(("单价", "用户参考价", "售价"))
+    if c_qty is None:
+        c_qty = 7
+    if c_price is None:
+        c_price = 9
+    out = {}
+    for r in range((hdr or 1) + 1, 2000):
+        m = ws.cell(r, c_model).value
+        if not m:
+            continue
+        m = str(m).strip()
+        # 只认成品整机与光模块。板卡 / 电源 / 引擎（M6/M7/M8/PA*/PAF*）不得单独成行：
+        # 专家表里机箱整机行和拆开的板卡电源会同时出现，两头都算就是重复计价
+        # （案例7 曾因此虚高 34,094）。组合已聚合进整机行，与 D-112 一致。
+        if not (m.startswith("MODEL-") or m.startswith("SFP")):
+            continue
+        qty = ws.cell(r, c_qty).value
+        price = ws.cell(r, c_price).value
+        cost = ws.cell(r, c_cost).value if c_cost else None
+        try:
+            qty = float(qty) if qty not in (None, "") else None
+        except Exception:
+            qty = None
+        def _f(x):
+            try:
+                return float(x) if x not in (None, "") else None
+            except Exception:
+                return None
+        out[m] = {"qty": qty, "price": _f(price), "cost": _f(cost)}
+    # 专家表若没有成本列（案例1 是工程量清单，只有单价），成本按报价单口径补，
+    # 不因为专家表缺列就当作 0 —— 那会让「差额」看起来完美对齐（静默假对齐）。
+    if not c_cost:
+        try:
+            raw = {r["model"]: r for r in json.load(open(os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "sku.json"), encoding="utf-8"))}
+        except Exception:
+            raw = {}
+        for m, v in out.items():
+            r = raw.get(m)
+            if r and r.get("cost") is not None:
+                v["cost"] = float(r["cost"])
+            elif r and r.get("price") is not None:
+                v["cost"] = float(r["price"])
+                v["cost_src"] = "报价单缺成本价，按售价代入"
+    return out
+
+
+_PORT_RE = re.compile(r"(\d+)\s*(?:个|口|[×xX])\s*([^，。;；,、]{0,32})")
+
+
+def ports_from_feat(d):
+    """从清单规格里解析端口数量，返回 dict(ge=千兆电口, sfp=千兆光口, xs=万兆光口, combo=复用电口)。
+
+    清单写法五花八门：「24个千兆光口」「16×千兆电口」「48×10/100/1000BASE-T」「2×10G BASE-X SFP+」。
+    只认「N 个 XX」会全部读成 0，案例4 五行因此全配错。
+    判定顺序必须先光后电：SFP+ / 万兆 → xs；SFP / 千兆光 → sfp；其余电口 → ge。
+    """
+    d = (d or "").replace("SFP+", "SFP@").replace("＋", "+")
+    out = {"ge": 0, "sfp": 0, "xs": 0, "combo": 0}
+    # 按「+」切段后再逐段数：不分段时贪婪匹配会把「24个千兆电口+4个万兆SFP+光口」
+    # 整串吃进第一段，后面的 4 个万兆口就丢了。
+    for seg in re.split(r"[+；;]", d):
+        for m in _PORT_RE.finditer(seg):
+            n = int(m.group(1))
+            tail = m.group(2) or ""
+            # 端口数不可能超过 512，超出说明把型号数字当端口了（如 1000BASE-T 的 1000）
+            if n <= 0 or n > 512:
+                continue
+            if re.search(r"1G/10G|1G/2\.5G/10G", tail):
+                out["xs"] += n
+            elif re.match(r"\s*复用", tail):
+                # 「4个复用SFP光口」= 电口复用的光口，不是独立千兆光口。
+                # 必须在 SFP 判定之前拦下：否则案例9 序号3 会读成 need_sfp=4，
+                # 把 0 个 SFP 的 MODEL-0209 整批筛掉，只剩「24光+8电」的机型。
+                out["combo"] += n
+            elif re.search(r"万兆|10G|SFP@|SFP\+|XS", tail):
+                out["xs"] += n
+            elif re.search(r"千兆[^，,]{0,6}光口|SFP|1000BASE-X", tail):
+                out["sfp"] += n
+            elif re.search(r"千兆电|10/100/1000|1000BASE-T", tail):
+                out["ge"] += n
+            elif re.search(r"复用", tail):
+                # 复用口是「电口+光口二选一」，按电口计不虚增端口总数；
+                # 必须排在电口之后判，否则「…千兆电口（含2个复用Uplink口）」
+                # 会因括号里的「复用」二字被整行误判。
+                out["combo"] += n
+            elif re.search(r"千兆", tail):
+                out["ge"] += n
+    return out
+
+
+def _count_ports(desc, kind):
+    """从描述里数某类端口个数：XS=万兆SFP+，SFP=千兆光。仅作筛选线索。"""
+    d = desc or ""
+    if kind == "XS":   # 万兆 SFP+
+        m = re.search(r"(\d+)\s*(?:个|口)\s*(?:万兆|10G|XS)", d)
+        if m:
+            return int(m.group(1))
+        m = re.search(r"(\d+)\s*个?\s*SFP\+", d)
+        return int(m.group(1)) if m else 0
+    if kind == "SFP":  # 千兆光口
+        m = re.search(r"(\d+)\s*(?:个|口)\s*千兆光口", d)
+        if m:
+            return int(m.group(1))
+        m = re.search(r"(\d+)个千兆(?:SFP|光口)", d)
+        if m:
+            return int(m.group(1))
+        # 「固化4个SFP千兆光口」这种把 SFP 夹在中间的写法，上面两条都读不出来，
+        # 案例9 序号9 的 MODEL-0195 V2 因此被当成 0 个光口筛掉。SFP+ 要排除。
+        m = re.search(r"(\d+)\s*个?\s*SFP(?!\s*[+@+])(?!\+)\s*千兆", d)
+        if m:
+            return int(m.group(1))
+        m = re.search(r"(\d+)\s*个?\s*SFP(?!\+)(?!@)", d)
+        return int(m.group(1)) if m else 0
+    if kind == "COMBO":
+        m = re.search(r"(\d+)\s*个\s*(?:10/100/1000\w*)?\s*(?:自适应)?复用电口", d)
+        return int(m.group(1)) if m else 0
+    return 0
+
+
+def real_name(ln):
+    """清单名称列常只写「交换机」，真正的设备名在规格里（1、名称:核心交换机）。"""
+    m = re.search(r"名称\s*[:：]\s*([^,，;；|\n]{2,28})", ln["feat"])
+    return (m.group(1).strip() if m else ln["name"])
+
+
+# OLT 机箱配套电源模块（每台按 1+1 冗余配 2 个）
+# 与 CHASSIS 的 psu 必须一致（单一真相源）。原 MODEL-0180 这里写 PAF460-FS(432W/8,176)，
+# CHASSIS 写 PAF300-FS(300W/6,953)——同一台机框两条路径配两种电源，属登记漂移。
+# 按 power-gate.yaml 第 2 步「Σ额定升序取第一个满足者」：7003M 满配 341W，PAF300×2=600W 已满足，
+# 不该上 460W（贵 1,223 元/只）。2026-12-07 统一为 PAF300-FS。
+OLT_PSU = {
+    "MODEL-0441": "MODEL-0575",
+    "MODEL-0443": "MODEL-0576",
+    "MODEL-0444": "MODEL-0578",
+}
+
+# D-246 企业级项目档次准入：SMB 系列（BRAND ES / 无线 EAP / 网关 EG / 小易 YS）
+SMB_PREFIX = ("MODEL-0326", "MODEL-0292", "MODEL-0304", "MODEL-0623")
+
+
+def spec_missing(feat):
+    """清单是否只写「按设计图纸配置」而没给任何可核参数。
+
+    弱电工程清单常见：去掉 (1)(2)(3) 序号后，既无端口数也无速率/功率/容量，
+    选型只能退化到「最便宜满足」，必须标缺口让业务确认档次，不得静默出价。
+    """
+    core = re.sub(r"\(\d+\)", "", feat or "")
+    # 有任意数量/规格数字（含「≥8」「60个AP」「300终端」）即视为给了可核参数；
+    # 只有通篇无数字、纯「按设计图纸/按系统配置」才算缺。
+    if re.search(r"[≥>]\s*\d+|\d+", core):
+        return False
+    return True
+
+
+def is_enterprise(lines):
+    """项目是否为企业级（D-246 触发判据，任一命中）。
+
+    判据只看清单原文，不做推断：
+      ① 要求网关/路由器带机量 ≥800 台
+      ② 要求防火墙吞吐量 ≥4Gbps
+      ③ 要求 802.1X / ERPS / OSPF / BGP / Telemetry / IP40 / 双电源 / 双主控 等企业特性
+    """
+    txt = " ".join(f"{l.get('name') or ''} {l.get('feat') or ''}" for l in lines)
+    # 判据（用户 2026-12-06 拍板）：规模达标 AND 企业特性 ≥2 项同时出现，两条都要占。
+    # 2026-12-06 补充：判据只认参数，**「企业级」三个字不作任何触发依据**（D-347）。
+    scale = bool(
+        re.search(r"带机[量数]?\s*[≥>不低于]*\s*(?:800|8\d{2}|[1-9]\d{3,})\s*台", txt)
+        or re.search(r"吞吐[量率]?\s*[≥>不低于]*\s*(?:[4-9]|\d{2,})(?:\.\d+)?\s*G", txt, re.I)
+    )
+    if not scale:
+        return False
+    feats = set(x.lower() for x in re.findall(
+        r"802\.1X|ERPS|OSPF|BGP|Telemetry|IP\s*40|双电源|双主控", txt, re.I))
+    return len(feats) >= 2
+
+
+def direct_model(feat):
+    """清单规格里若写明了型号（如「MODEL-0388 5KM…」），直接按该型号配，不再重新选型。
+
+    只认报价单里真实存在的型号，先精确匹配再前缀匹配；匹配不到返回 None。
+    """
+    txt = feat or ""
+    hits = re.findall(r"MODEL-[A-Za-z0-9][A-Za-z0-9\-/\.\+]{2,40}", txt)
+    norm = {k.replace(" ", "").lower(): k for k in RAW}
+    for h in hits:
+        key = h.replace(" ", "").lower()
+        if key in norm:
+            return norm[key]
+    for h in hits:
+        key = h.replace(" ", "").lower()
+        for nk, orig in norm.items():
+            if nk.startswith(key) or key.startswith(nk):
+                if abs(len(nk) - len(key)) <= 4:
+                    return orig
+    return None
+
+
+# 机箱组合登记：业务槽 / 主控 / 电源型号 / 电源个数（1+1 冗余）/ 板卡系列
+CHASSIS = {
+    "MODEL-0533": {"slots": 2, "cm": None, "psu": "MODEL-0566", "psu_n": 2, "fam": "MODEL-0115",
+                   "note": "1U 双槽，线卡兼管理，容量 758G/7.58T"},
+    "MODEL-0537": {"slots": 6, "cm": None, "psu": "MODEL-0569", "psu_n": 2, "fam": "MODEL-0121",
+                   "note": "3U，6 业务槽 + 1 固化槽（8 万兆），容量 38.4T/168T"},
+    "MODEL-0539": {"slots": 3, "cm": None, "psu": "MODEL-0570", "psu_n": 2, "fam": "MODEL-0128",
+                   "note": "4U，3 业务槽，1 槽兼管理（必须装业务模块），容量 38.4T/168T"},
+    "MODEL-0540": {"slots": 6, "cm": "MODEL-0138", "psu": "MODEL-0572", "psu_n": 2, "fam": "MODEL-0128",
+                   "note": "9U，6 业务槽 + 2 管理槽，容量 76.8T/336T"},
+    # MODEL-0232：报价单描述为空、无配套电源型号，无法配成整机，只能标「需询价」
+    # 8003 描述列为空（原始 xlsx 即空）。配套电源用户 2026-12-06 两次确认：
+    # 「一定有电源，还不止一个」「MODEL-0264 也是 8003 的电源」→ 至少 MODEL-0264(300W) 与
+    # MODEL-0251(1000W) 两种可选，配置时取成本最低者，按双电源冗余（1+1）配。
+    "MODEL-0542": {"slots": 3, "cm": None,
+                   "psu": ["MODEL-0570", "MODEL-0563"], "psu_n": 2, "fam": "MODEL-0139",
+                   "note": "报价单内无配套电源与容量描述，无法确认能否配成整机"},
+    # 以下 5 台为「报价单描述里直接写明配套电源」的机型，电源型号可机检，不得靠人工猜：
+    # 「电源型号：MODEL-0565」「电源模块需要另外购买(电源型号：MODEL-0568)」
+    "MODEL-0535": {"slots": 1, "cm": None, "psu": "MODEL-0565",
+                                 "psu_n": 2, "fam": None, "cap": 2560},
+    "MODEL-0536": {"slots": 1, "cm": None, "psu": "MODEL-0568",
+                               "psu_n": 2, "fam": None, "cap": 2560},
+    # NBF 三个是「光网融合交换机（OLT）」机框：容量/槽位/电源均在描述中逐年写明
+    # NBF 是光网融合 OLT 机框，业务板与主控是 MF 系列（不是 M 系列）——
+    # 见 contracts/composition-graph.yaml 边表与 .local/composition-edges.csv:40-53。
+    # 原写 fam=MODEL-0115 会拿 MODEL-0115 板卡配 OLT，属配错件（2026-12-07 核查发现）。
+    "MODEL-0441": {"slots": 2, "cm": None, "psu": "MODEL-0575",
+                    "psu_n": 2, "fam": "MODEL-0148", "cap": 758, "olt": True},
+    "MODEL-0443": {"slots": 3, "cm": None, "psu": "MODEL-0576",
+                    "psu_n": 2, "fam": "MODEL-0154", "cap": 51200, "olt": True},
+    # 主控 MODEL-0162（不是 MODEL-0138）：边表 composition-edges.csv:53 登记 engine_for，
+    # 且 MODEL-0162 在报价单内可售。改前会把 OLT 机框配成 M 系列主控，适配与价格都错。
+    "MODEL-0444": {"slots": 6, "cm": "MODEL-0162", "psu": "MODEL-0578",
+                    "psu_n": 4, "fam": "MODEL-0154", "cap": 102400, "olt": True},
+}
+# 报价单内的机箱成套包（**仅销售口径，不参与配单**，D-295）：机箱 -> [(套包名, 含线卡数, 线卡型号)]
+KITS = {
+    "MODEL-0539": [("MODEL-0539套包3", 1, "MODEL-0131"),
+                   ("MODEL-0539套包4", 2, None),
+                   ("MODEL-0539套包5", 1, "MODEL-0131"),
+                   ("MODEL-0539套包6", 2, "MODEL-0131")],
+    "MODEL-0540": [("MODEL-0540套包4", 1, "MODEL-0131"),
+                   ("MODEL-0540套包5", 2, "MODEL-0133"),
+                   ("MODEL-0540套包6", 2, "MODEL-0133")],
+}
+# 各系列业务板：(型号, 千兆光, 千兆电, 万兆)
+MODEL_0115_BOARDS = [   # 端口数取自厂家官网参数（spikes/pick/specs.json），禁止按型号名推测
+    ("MODEL-0117", 8, 16, 0, 2),
+    ("MODEL-0118", 16, 8, 0, 2),
+    ("MODEL-0119", 0, 24, 0, 2),
+    ("MODEL-0120", 24, 0, 0, 2),
+]
+MODEL_0121_BOARDS = [   # 端口数取自厂家官网参数（spikes/pick/specs.json），禁止按型号名推测
+    ("MODEL-0123", 4, 0, 0, 0),
+    ("MODEL-0124", 0, 0, 0, 4),
+    ("MODEL-0125", 0, 8, 0, 0),
+    ("MODEL-0126", 0, 0, 8, 0),
+    ("MODEL-0127", 8, 0, 0, 0),
+]
+MODEL_0139_BOARDS = [   # 端口数取自厂家官网参数（spikes/pick/specs.json），禁止按型号名推测
+    ("MODEL-0141", 24, 24, 0, 4),
+    ("MODEL-0142", 0, 24, 0, 4),
+    ("MODEL-0143", 24, 0, 0, 4),
+    ("MODEL-0144", 0, 48, 0, 4),
+    ("MODEL-0145", 48, 0, 0, 4),
+    ("MODEL-0146", 0, 0, 0, 50),
+    ("MODEL-0147", 0, 0, 8, 24),
+]
+MODEL_0149_BOARDS = [  # OLT 机框 MODEL-0441 专用业务板，端口数取自 specs.json
+    ("MODEL-0153", 0, 24, 0, 2),
+    ("MODEL-0152", 8, 16, 0, 2),
+    ("MODEL-0151", 16, 8, 0, 2),
+]
+MODEL_0155_BOARDS = [  # OLT 机框 MODEL-0443 / MODEL-0444 专用业务板
+    ("MODEL-0160", 0, 48, 0, 2),
+    ("MODEL-0161", 48, 0, 0, 2),
+    ("MODEL-0159", 24, 24, 0, 2),
+    ("MODEL-0158", 0, 0, 0, 16),
+    ("MODEL-0157", 16, 8, 0, 2),
+]
+MODEL_0128_BOARDS = [   # 端口数取自厂家官网参数（spikes/pick/specs.json），禁止按型号名推测
+    ("MODEL-0130", 0, 0, 0, 16),
+    ("MODEL-0131", 24, 24, 0, 2),
+    ("MODEL-0132", 0, 24, 0, 2),
+    ("MODEL-0133", 24, 0, 0, 2),
+    ("MODEL-0134", 0, 48, 0, 2),
+    ("MODEL-0135", 48, 0, 0, 2),
+    ("MODEL-0136", 0, 0, 0, 8),
+]
+
+
+def cfg_note(model):
+    return CHASSIS.get(model, {}).get("note", "")
+
+
+def parse_board_reqs(feat):
+    """从清单解析「配置 N 块 XX 板卡」，返回 [(块数, 描述)]。
+
+    案例1 核心交换机就是这么写的：
+      「配置3块48万兆以太网光口板卡，1块24端口千兆以太网电接口+4端口万兆以太网光接口板卡，
+        1块8端口40G以太网光口+4端口100G以太网光口板卡」
+    这类清单已经把板卡配到块数，必须照单配，不能按「端口总数最低价」自由凑。
+    """
+    out = []
+    feat = feat or ""
+    # 写法一：「配置 3 块 48 万兆以太网光口板卡」——块数写在前面
+    for m in re.finditer(r"(\d+)\s*块\s*([^，,；;。]{4,80}?板\s*卡)", feat):
+        n, d = int(m.group(1)), m.group(2)
+        if 0 < n <= 16:
+            out.append((n, d))
+    # 写法二：「≥24 端口万兆光 板卡和 ≥24 千兆以太网光接口板 *1」——案例7 核心这种，
+    # 只给每块板的规格、不给块数，按 1 块；带 *N 的按 N 块
+    pat2 = (r"[≥>]?\s*(\d+)\s*(?:端口)?\s*"
+            r"([^，,；;。]{0,16}?(?:万兆光|千兆以太网光|千兆以太网电|十兆/百兆/千兆以太网电|千兆光|千兆电))"
+            r"[^，,；;。]{0,8}?(?:板卡|接口板)\s*(?:[*×x]\s*(\d+))?")
+    for m in re.finditer(pat2, feat):
+        n = int(m.group(3)) if m.group(3) else 1
+        d = m.group(1) + m.group(2)
+        if 0 < n <= 16 and not any(d[:6] == x[1][:6] for x in out):
+            out.append((n, d))
+    return out
+
+
+def _board_caps(model):
+    """取登记表里某块板的 (千兆光, 千兆电, 2.5G电, 万兆) 四元组。"""
+    for tab in (MODEL_0115_BOARDS, MODEL_0121_BOARDS, MODEL_0128_BOARDS, MODEL_0139_BOARDS):
+        for b in tab:
+            if b[0] == model:
+                return b[1], b[2], b[3], b[4]
+    return 0, 0, 0, 0
+
+
+def pick_board_by_req(desc, fam_boards, nblk=1):
+    """按一段板卡描述选库内最接近的一块，返回 (型号, 缺口说明)。
+
+    判定顺序：40G/100G 专板 → 万兆光口数 → 千兆电口数 → 千兆光口数。
+    库内完全没有同类（如 8×40G+4×100G）就返回 (None, 缺口)，不硬凑。
+    """
+    if re.search(r"\b(?:40G|100G)\b|40G|100G", desc):
+        return None, f"库内无「{desc[:26]}」同类板卡（40G/100G 板未在报价单内），需向厂家单独询价"
+    # 「48十兆/百兆/千兆以太网电接口板」这类写法，数字与「千兆电」之间夹着速率档，
+    # 不归一化会三个口数全解析成 0，score 退化成「选能力最小的板」——直接配错。
+    desc = re.sub(r"十兆/百兆/千兆|10/100/1000|10/100", "千兆", desc)
+    desc = re.sub(r"百兆/千兆|十兆/千兆", "千兆", desc)
+    xs = 0
+    m = re.search(r"(\d+)\s*(?:端口)?\s*万兆", desc)
+    if m:
+        xs = int(m.group(1))
+    ge = 0
+    m = re.search(r"(\d+)\s*(?:端口)?\s*千兆[^+，,；;]{0,10}?电", desc)
+    if m:
+        ge = int(m.group(1))
+    sfp = 0
+    m = re.search(r"(\d+)\s*(?:端口)?\s*千兆[^+，,；;]{0,10}?光", desc)
+    if m:
+        sfp = int(m.group(1))
+
+    def score(b):
+        _, b_sfp, b_ge, _, b_xs = b
+        miss = (max(0, xs - b_xs) * 3 + max(0, ge - b_ge) * 2 + max(0, sfp - b_sfp))
+        over = (max(0, b_xs - xs) + max(0, b_ge - ge) + max(0, b_sfp - sfp)) * 0.1
+        return miss + over, (RAW.get(b[0], {}).get("cost") or 9e9)
+
+    best = min(fam_boards, key=score)
+    _, b_sfp, b_ge, _, b_xs = best
+    # 缺口要按「块 × 每块能力」算总量：清单要 48 个万兆口，配 3 块 16 口板正好够，
+    # 按单块比会误报「实配 16 个，缺 32 个」。
+    tot_xs, tot_ge, tot_sfp = b_xs * nblk, b_ge * nblk, b_sfp * nblk
+    # 清单写的「配置 3 块 48 万兆以太网光口板卡」是「每块 48 口 × 3 块 = 144 口」，
+    # 不是「总共 48 口」。旧写法只拿单块口数比，把 3 块 16 口板（48 口）判成刚好够，
+    # 案例1 两台核心因此被标"满足"——实际各缺 96 / 64 个万兆口。需求必须乘块数。
+    req_xs, req_ge, req_sfp = xs * nblk, ge * nblk, sfp * nblk
+    gap = []
+    if tot_xs < req_xs:
+        gap.append(f"万兆光口实配 {tot_xs} 个（每块{b_xs}×{nblk}块），清单要求 {req_xs} 个（每块{xs}×{nblk}块）")
+    if req_ge and tot_ge < req_ge:
+        gap.append(f"千兆电口实配 {tot_ge} 个（每块{b_ge}×{nblk}块），清单要求 {req_ge} 个（每块{ge}×{nblk}块）")
+    if req_sfp and tot_sfp < req_sfp:
+        gap.append(f"千兆光口实配 {tot_sfp} 个（每块{b_sfp}×{nblk}块），清单要求 {req_sfp} 个（每块{sfp}×{nblk}块）")
+    return best[0], ("[负偏离] " + "；".join(gap) if gap else "")
+
+
+def _with_power_gate(box, parts, gapstr):
+    """机框成整机后按 contracts/power-gate.yaml 判电源负载（Σ额定 ≥ L）。
+
+    FAIL（POWER_UNKNOWN / PSU_OVERFLOW）→ 该行不出价，按「不放行」处理；
+    FLAG（电源额定为派生值）→ 出价但写进缺口，不阻断（R-11 边界段）；
+    PASS → 不写缺口，避免方案里塞噪声。
+    """
+    verdict, code, msg = E.power_gate(box, parts)
+    if verdict == "FAIL":
+        return None, ((gapstr + "；") if gapstr else "") + f"[电源] {msg}；本行不放行"
+    if verdict == "FLAG":
+        return parts, ((gapstr + "；") if gapstr else "") + f"[电源] {msg}"
+    return parts, gapstr
+
+
+def build_chassis(box_model, need_sfp, need_ge, need_xs, board_reqs=None):
+    """按清单需求把机箱配成可交付整机：业务板 + 主控 + 电源，返回 (明细, 缺口说明)。
+
+    board_reqs 非空时（清单直接写了「配置 N 块 XX 板卡」）按清单块数照配：
+    每段描述配库内最接近的一块板，块数不变，能力差距如实标负偏离。
+    这与专家人工配单的写法一致（案例1：清单 3 块万兆板 → MODEL-0130×3）。
+
+    否则退回端口需求穷举：机箱绝不能只报空壳（R-07）；板卡组合取总价最低——
+    「电光合一板」看着省槽，实际常比两块单板贵，必须比总价而不是拍脑袋。
+    """
+    cfg = CHASSIS.get(box_model)
+    if not cfg:
+        return None, f"机箱 {box_model} 未登记配套板卡/电源，无法配成整机"
+    if not cfg.get("psu"):
+        return None, f"报价单内无 {box_model} 配套电源型号，无法配成整机"
+    # 同一机箱可能有多种电源可选（如 MODEL-0232 的 MODEL-0264 与 MODEL-0251），取成本最低的一种
+    if isinstance(cfg["psu"], list):
+        opts_p = [x for x in cfg["psu"] if x in RAW]
+        if not opts_p:
+            return None, f"报价单内无 {box_model} 配套电源型号，无法配成整机"
+        cfg["psu"] = min(opts_p, key=lambda m: (RAW.get(m, {}).get("cost") or 9e9))
+    slots = cfg["slots"]
+    if not cfg.get("fam"):
+        # 端口固化机型（如 MODEL-0223 系列）：无需业务板，只补电源。
+        return _with_power_gate(box_model, [(cfg["psu"], cfg["psu_n"])], "")
+    boards = {"MODEL-0115": MODEL_0115_BOARDS, "MODEL-0121": MODEL_0121_BOARDS,
+              "MODEL-0128": MODEL_0128_BOARDS, "MODEL-0139": MODEL_0139_BOARDS,
+              "MODEL-0148": MODEL_0149_BOARDS, "MODEL-0154": MODEL_0155_BOARDS}[cfg["fam"]]
+
+    # ===== 清单已把板卡配到块数：照单配（与专家人工配单写法一致）=====
+    if board_reqs:
+        parts, gap = [], []
+        total_b = 0
+        # 按库内最宽带卡把清单口数折算成「物理板数」：清单写「3 块 48 万兆板」，
+        # 库内最宽只有 16 口板，实际要 9 块。单台槽位装不下时，引擎必须自己算出
+        # 需要几台机箱，而不是只报「缺 96 个口」把判断丢给人工。
+        _mx_xs = max((b[4] for b in boards), default=0) or 1
+        _mx_ge = max((b[2] for b in boards), default=0) or 1
+        _mx_sfp = max((b[1] for b in boards), default=0) or 1
+
+        def _seg_ports(desc):
+            d = re.sub(r"十兆/百兆/千兆|10/100/1000|10/100", "千兆", desc or "")
+            mx = re.search(r"(\d+)\s*(?:端口)?\s*万兆", d)
+            mg = re.search(r"(\d+)\s*(?:端口)?\s*千兆[^+，,；;]{0,10}?电", d)
+            ms = re.search(r"(\d+)\s*(?:端口)?\s*千兆[^+，,；;]{0,10}?光", d)
+            return (int(mx.group(1)) if mx else 0,
+                    int(mg.group(1)) if mg else 0,
+                    int(ms.group(1)) if ms else 0)
+
+        phys_b = 0
+        _xs_b = 0          # 实配的万兆板块数（用于把缺口写成「多少口」，不只写块数）
+        for n, desc in board_reqs:
+            _x, _g, _s2 = _seg_ports(desc)
+            _per = 0
+            if _x:
+                _per += -(-_x // _mx_xs)
+            if _g:
+                _per += -(-_g // _mx_ge)
+            if _s2:
+                _per += -(-_s2 // _mx_sfp)
+            phys_b += max(_per, 1) * n
+            mdl, g = pick_board_by_req(desc, boards, n)
+            if mdl is None:
+                gap.append(g)
+                continue
+            parts.append((mdl, n))
+            total_b += n
+            if _x:
+                _xs_b += n
+            if g:
+                gap.append(g)
+        if not parts:
+            return None, "；".join(gap) or "清单指定的板卡库内均无对应型号"
+        if total_b > slots:
+            gap.insert(0, f"[负偏离] 清单指定 {total_b} 块业务板，该机箱仅 {slots} 个业务板槽位")
+        elif phys_b > slots:
+            # 清单块数没超槽位，但按库内最宽带卡折算后装不下：单台不够，得几台
+            _boxes = -(-phys_b // slots)
+            # 文案必须写「实际配了几块」而不是只说「需要几台」：案例1 清单写「3 块 48 口万兆板」
+            # （144 个万兆口），库内最宽只有 16 口板，实配 3 块共 48 口，缺 96 口。
+            # 早先只写「需 2 台机箱；本行按 1 台报价」，客户看不出端口根本不够。
+            gap.insert(0, f"[负偏离] 清单该组板卡按库内最宽带卡折算需 {phys_b} 块"
+                          f"（万兆板最宽 {_mx_xs} 口、电口板最宽 {_mx_ge} 口），"
+                          f"本行按清单块数实配 {total_b} 块"
+                          + (f"（其中万兆板 {_xs_b} 块 = {_xs_b * _mx_xs} 口）" if _xs_b else "")
+                          + "，端口数不足；"
+                          f"若要按折算全满足需 {phys_b} 块、{_boxes} 台机箱（单台仅 {slots} 槽），需另行确认加配")
+        if cfg["cm"]:
+            parts.append((cfg["cm"], 2))
+        parts.append((cfg["psu"], cfg["psu_n"]))
+        return _with_power_gate(box_model, parts, "；".join(gap))
+
+    best = {"cost": None, "combo": None}
+
+    def dfs(i, used, sfp, ge, xs, combo):
+        if used > slots:
+            return
+        if sfp <= 0 and ge <= 0 and xs <= 0:
+            c = sum((RAW.get(m, {}).get("price") or 0) * n for m, n in combo.items())
+            if best["cost"] is None or c < best["cost"]:
+                best["cost"], best["combo"] = c, dict(combo)
+            return
+        if i >= len(boards):
+            return
+        model, b_sfp, b_ge, b_ge25, b_xs = boards[i]
+        for n in range(min(slots - used, 8), -1, -1):
+            if n:
+                combo[model] = n
+            dfs(i + 1, used + n, sfp - b_sfp * n, ge - b_ge * n, xs - b_xs * n, combo)
+            combo.pop(model, None)
+
+    dfs(0, 0, need_sfp, need_ge, need_xs, {})
+    _zero_port = False
+    if not best["combo"] and need_sfp <= 0 and need_ge <= 0 and need_xs <= 0:
+        # 清单只给了「容量 + 槽位数 + 双主控 + 双电源」，没给端口数（案例7 核心交换机就是这种）。
+        # DFS 的终止条件是「端口需求全部满足」，需求全 0 时第一步就返回、组合为空，
+        # 于是整行被判成「库内无机型能满足」不出价——其实机箱本身完全对得上。
+        # 按 D-253 处理：配 1 块成本最低业务板凑成可交付整机（不用空壳），并标缺口待确认。
+        _m0 = min(boards, key=lambda b: RAW.get(b[0], {}).get("cost") or 9e9)
+        best["combo"] = {_m0[0]: 1}
+        _zero_port = True
+    if not best["combo"]:
+        return None, "库内板卡无法满足该端口组合"
+
+    parts = list(best["combo"].items())
+    covered = {k: sum(b[i] * n for b in boards if b[0] in best["combo"]
+                      for n in [best["combo"][b[0]]])
+               for i, k in ((1, "sfp"), (2, "ge"), (3, "ge25"), (4, "xs"))}
+    covered["ge"] += covered.pop("ge25", 0)   # 2.5G 电口向下兼容千兆电口
+    gap = []
+    if _zero_port:
+        gap.append("[待确认] 清单未给端口数量，暂配 1 块最低价业务板凑成整机，"
+                   "实际业务板类型与数量须按现场接线确认")
+    for k, label in (("sfp", "千兆光口"), ("ge", "千兆电口"), ("xs", "万兆光口")):
+        need = {"sfp": need_sfp, "ge": need_ge, "xs": need_xs}[k]
+        if covered[k] < need:
+            gap.append(f"[负偏离] {label}：实配 {covered[k]} 个，缺 {need - covered[k]} 个")
+    if cfg["cm"]:
+        parts.append((cfg["cm"], 2))               # 双主控
+    parts.append((cfg["psu"], cfg["psu_n"]))       # 1+1 电源
+    return _with_power_gate(box_model, parts, "；".join(gap))
+
+
+def parse_kits():
+    """从报价单描述自动解析机箱套包构成：[{kit, box, ships, price, cost, sfp, ge, xs}]。
+
+    套包描述有三种写法：「组合包含：1台X主机箱，2个Y电源，1个Z线卡」
+    「1*X机箱+2*Y引擎卡+2*Z电源+1*W线卡」「组合包含1*A线卡+1*B线卡」。
+    统一做法：在描述里找出本次出现的已知型号，取它前面最近的数字作为数量。
+    """
+    out = []
+    names = sorted(list(RAW.keys()), key=len, reverse=True)   # 长型号优先，避免前缀误配
+    for m, r in RAW.items():
+        if "套包" not in m:
+            continue
+        d = r["desc"] or ""
+        ships = {}
+        # 每个型号独立在全文里找：不能共用游标，否则先匹配到文本靠后的板卡后，
+        # 靠前的机箱/电源就再也搜不到（首版即因此全部解析失败，返回 0 个套包）。
+        for nm in names:
+            if nm == m or nm in ships:
+                continue
+            i = d.find(nm)
+            if i < 0:
+                continue
+            pre = d[max(0, i - 12):i]
+            q = re.search(r"(\d+)\s*[台个\*×x]?\s*$", pre)
+            ships[nm] = int(q.group(1)) if q else 1
+        if not ships:
+            continue
+        # 机箱必须能认出来（其中一个是 CHASSIS 里的机型）
+        box = next((k for k in ships if k in CHASSIS), None)
+        if not box:
+            continue
+        sfp = ge = xs = 0
+        for nm, n in ships.items():
+            fam = CHASSIS[box]["fam"]
+            tbl = {"MODEL-0115": MODEL_0115_BOARDS, "MODEL-0121": MODEL_0121_BOARDS,
+                   "MODEL-0128": MODEL_0128_BOARDS, "MODEL-0139": MODEL_0139_BOARDS}[fam]
+            b = [x for x in tbl if x[0] == nm]
+            if b:
+                sfp += b[0][1] * n
+                ge += (b[0][2] + b[0][3]) * n   # 千兆电口 + 2.5G 电口（向下兼容）
+                xs += b[0][4] * n
+        out.append({"kit": m, "box": box, "ships": ships,
+                    "price": r["price"] or 0, "cost": r["cost"] or 0,
+                    "sfp": sfp, "ge": ge, "xs": xs})
+    return out
+
+
+ALL_KITS = None
+
+
+def kits_for(box_model):
+    """返回该机箱可用的成套包：[{model, price, cost, ships:[(型号,数量)], sfp, ge, xs}]。
+
+    **不参与配单**（D-295）：套包是销售打包口径，配单一律按分件配。
+    本函数仅保留给人工比价 / 销售参考，compute() 不得调用。
+    """
+    global ALL_KITS
+    if ALL_KITS is None:
+        ALL_KITS = parse_kits()
+    auto = [dict(x) for x in ALL_KITS if x["box"] == box_model]
+    if auto:
+        return [{"model": x["kit"], "price": x["price"], "cost": x["cost"],
+                 "ships": {k: v for k, v in x["ships"].items()},
+                 "sfp": x["sfp"], "ge": x["ge"], "xs": x["xs"]} for x in auto]
+    out = []
+    for kit, n_line, line_model in KITS.get(box_model, []):
+        if kit not in RAW:
+            continue
+        ships = {}
+        cfg = CHASSIS[box_model]
+        ships[box_model] = 1
+        if cfg["cm"]:
+            ships[cfg["cm"]] = 2
+        ships[cfg["psu"]] = cfg["psu_n"]
+        sfp = ge = xs = 0
+        if n_line:
+            lm = line_model or "MODEL-0131"
+            ships[lm] = n_line
+            b = [x for x in MODEL_0128_BOARDS if x[0] == lm]
+            if b:
+                sfp, ge, xs = b[0][1] * n_line, b[0][2] * n_line, b[0][3] * n_line
+        out.append({"model": kit, "price": RAW[kit]["price"] or 0,
+                    "cost": RAW[kit]["cost"] or 0, "ships": ships,
+                    "sfp": sfp, "ge": ge, "xs": xs})
+    return out
+
+
+def gpon_of(desc):
+    """OLT 单机可接入的光终端数（描述写「整机最大接入 N 台光交换机/光AP」）。"""
+    m = re.search(r"整机最大接入\s*(\d+)\s*台", desc or "")
+    return float(m.group(1)) if m else 0.0
+
+
+def slots_of(desc):
+    """业务板槽位数。"""
+    m = re.search(r"(\d+)\s*个?业务(?:模块)?槽位", desc or "")
+    return float(m.group(1)) if m else 0.0
+
+
+def bridge_km(desc):
+    """无线网桥覆盖距离（公里）。描述写「5KM」「3KM」；未写按 1 公里保守估。"""
+    d = desc or ""
+    m = re.search(r"([\d.]+)\s*(?:KM|km|公里)", d)
+    if m:
+        return float(m.group(1))
+    m = re.search(r"(\d+)\s*米内", d)
+    if m:
+        return float(m.group(1)) / 1000
+    return 1.0
+
+
+def _tot_price(v):
+    """对外报价展示用：原价直出，不参与任何选型比较（D-343）。"""
+    return v or 0
+
+
+def pps_of(desc):
+    """从描述抽包转发率（Mpps），抽不到返回 0 表示未登记。"""
+    vals = [float(x) for x in re.findall(r"([\d.]+)\s*Mpps", desc or "")]
+    return max(vals) if vals else 0.0
+
+
+FULL = {"on": False}   # 清单是否要求「满配光模块」（光口全插，不是每台一个上联）
+MON = {"on": False}   # 本单是否监控/安防场景（用户 2026-12-06：监控小单允许小易 YS 线）
+
+# 整案档次（用户 2026-12-06 反复强调的「爱马仕配地摊鞋」原则）：
+# 单个设备「缺规格」时按品类中位档配，会把整案档次拉垮——案例1 核心是 MODEL-0230 双主控机箱 +
+# 3 块 48 口万兆板卡，路由器却配了 21,000 的 NBR6215-E，专家配 76,600 的 N7820-EA。
+# 缺规格设备必须跟整案同档次，不能按品类自己的中位数走。
+TIER = {"level": "mid"}
+
+
+def case_tier(lines):
+    """从清单本身判断整案档次：高端标志命中 ≥2 项即判 high。"""
+    t = " ".join(((l.get("feat") or "") + " " + (l.get("name") or "")) for l in lines)
+    score = 0
+    if re.search(r"双主控|主控板槽位|交换网板", t):
+        score += 1
+    if re.search(r"48\s*个?\s*(?:万兆|10G)|48口万兆|100G|40G", t):
+        score += 1
+    if re.search(r"业务板.{0,6}槽位\s*[≥>]?\s*[3-9]|槽位数\s*[≥>]?\s*[6-9]", t):
+        score += 1
+    if re.search(r"机箱|机框|整机冗余|电源冗余|1\+1\s*冗余", t):
+        score += 1
+    return "high" if score >= 2 else "mid"
+
+
+def is_mon_line(ln):
+    """这一行本身是不是监控/安防设备（用户 2026-12-06：放宽必须按行判，不能按整案）。
+
+    原实现用整案开关 MON["on"]：项目里只要出现一台摄像头，全案所有 PoE 交换机
+    都放开低功率机型。案例5 有 NVR + 22 台摄像机，办公区的 PoE 交换机因此也失去保护，
+    将来「办公 + 监控混合」项目会用 8 口 80W 顶掉 24 口 370W。
+    现在改为逐行看名称+规格里有没有监控字样；整案开关只用于缺口说明，不再决定选型。
+    """
+    t = (ln.get("name") or "") + " " + (ln.get("feat") or "")
+    return bool(re.search(r"监控|安防|摄像头|摄像机|NVR|录像|门禁|人脸抓拍", t))
+
+
+def phys_cap_g(ge=0, sfp=0, xs=0):
+    """按端口线速全双工折算的交换容量物理上限（G）。
+
+    用途：判断清单里的「交换容量」是不是标称口径。24 口千兆机的物理上限只有
+    24×1×2 = 48G（加 4 个千兆光口 56G），清单若写 672G，是该档机型永远达不到的
+    12 倍——那不是这台设备要跑的流量，而是厂家整机/堆叠标称值。
+    用户 2026-12-06 口径：这类指标只当参考，按端口与上联要求配，差额写偏离。
+    """
+    return (ge or 0) * 2 + (sfp or 0) * 2 + (xs or 0) * 20
+
+
+def phys_pps_m(ge=0, sfp=0, xs=0):
+    """按端口线速（64 字节包）折算的包转发率物理上限（Mpps）。千兆 1.488、万兆 14.88。"""
+    return (ge or 0) * 1.488 + (sfp or 0) * 1.488 + (xs or 0) * 14.88
+
+
+INDUSTRIAL_PREFIX = ("MODEL-0543",)
+
+
+def wants_industrial(txt):
+    """清单是否明确要工业级设备。NIS 是工业线（宽温 / 导轨 / 冗余电源），
+    清单没写就不许进商业 / 企业项目，哪怕它更便宜。"""
+    return bool(re.search(r"工业级|工业以太网|工业交换机|宽温|导轨|IP40|-40\s*℃|三冗余", txt or ""))
+
+
+def case_ent(ls):
+    """整案是否属企业级骨架：清单任一行要求 1.36T 级交换容量 / SFP+ ≥ 4 / 万兆上联 ≥ 4，
+    即核心汇聚这一层已经是企业级机，接入层不该再用 SMB 非网管 / 弱网管机。
+    与 is_enterprise（看规模 + 特性条数）互补：那个判「整案规模」，这个判「骨架档次」。"""
+    for l in ls:
+        t = (l.get("feat") or "") + " " + (l.get("name") or "")
+        if re.search(r"1\.36T|1\.2T|交换容量\s*≥\s*[5-9]\d{2}G|交换容量\s*≥\s*[1-9]\d*(\.\d+)?T", t):
+            return True
+        if re.search(r"SFP\+\s*(光口)?\s*≥\s*[4-9]", t):
+            return True
+        if re.search(r"万兆[^。；，]{0,6}≥\s*[4-9]\s*个", t):
+            return True
+    return False
+
+
+def is_smb_explicit(ln):
+    """本行明确要求非网管 / 傻瓜式（如案例4「标准交换、端口隔离、汇聚上联、网络克隆」）。"""
+    t = (ln.get("feat") or "") + " " + (ln.get("name") or "")
+    return bool(re.search(r"非网管|免管理|傻瓜|标准交换|网络克隆|端口隔离", t))
+
+
+def line_ent_feat(ln):
+    """本行是否带「真正的企业级硬指标」（不是「企业级」三个字）。
+    小微企业招标里写「企业级千兆交换机，电口≥8」很常见，实际就是台普通接入机，
+    光看字面提档会把 1,470 的机器报到 2,628。判据只认参数。"""
+    t = (ln.get("name") or "") + " " + (ln.get("feat") or "")
+    if re.search(r"带机量?\s*[≥>]?\s*8\d{2}|[≥>]\s*8\d{2}\s*台", t):
+        return True                      # 带机量 ≥800
+    if re.search(r"吞吐(量)?\s*[≥>]\s*[4-9](\.\d+)?\s*G", t):
+        return True                      # 吞吐 ≥4Gbps
+    if re.search(r"双电源|双主控|OSPF|BGP|ERPS|802\.1X|Telemetry|IP40|三冗余", t):
+        return True                      # 企业协议 / 冗余能力
+    return False
+
+
+def line_lent(ln, ent, ls):
+    """本行是否按企业级口径排除 SMB。三条任一成立：① 整案规模达企业级（带机量≥800 /
+    吞吐≥4G / 企业特性≥2）；② 整案骨架已企业级（1.36T / 500G / SFP+≥4）；③ 本行自带
+    企业级硬指标。**不再看「企业级」三个字**——那只是品类名（用户 2026-12-06 指出）。
+    本行明确要求非网管时豁免（案例4 行4 专家也用 MODEL-0664）。"""
+    if is_smb_explicit(ln):
+        return False
+    return bool(ent or case_ent(ls) or line_ent_feat(ln))
+
+
+def lic_years(feat):
+    """特征库 / IPS / AV / URL 授权的年限（用户 2026-12-07 拍板）：
+    默认 1 年；清单明确要求几年就按几年，如「3年IPS、AV、URL特征库升级授权」→ 3。
+    只认授权相关上下文里的年限，避免把「保修3年」「3年内免费升级」当成授权年限。"""
+    t = feat or ""
+    m = (re.search(r"(?:授权|特征库|升级|License|许可)[^。；，]{0,14}?(\d+)\s*年", t)
+         or re.search(r"(\d+)\s*年[^。；，]{0,10}?(?:授权|特征库|升级|许可)", t))
+    if m:
+        return int(m.group(1))
+    cn = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+    m2 = (re.search(r"(?:授权|特征库|升级|License|许可)[^。；，]{0,14}?([一二两三四五六七八九十])\s*年", t)
+          or re.search(r"([一二两三四五六七八九十])\s*年[^。；，]{0,10}?(?:授权|特征库|升级|许可)", t))
+    if m2:
+        return cn.get(m2.group(1), 1)
+    return 1
+
+
+def is_managed(desc):
+    """是否网管型交换机（用于「清单要求授权 / 云管 / VLAN」时排除非网管机）。"""
+    d = desc or ""
+    if re.search(r"非网管|弱网管|免管理|傻瓜", d):
+        return False
+    return "网管" in d
+
+
+def wants_management(feat):
+    """清单是否隐含要求网管：写了授权 / 数据对接 / 云管 / 网管 / VLAN / ACL，
+    且没有明写「非网管」。案例5「24口网络交换机…含设备调试测试、授权、数据对接平台」
+    ——非网管机没有授权可配、也接不了平台，配 1,190 的 YS 属漏配。"""
+    f = feat or ""
+    if re.search(r"非网管|免管理|傻瓜式", f, re.I):
+        return False
+    return bool(re.search(r"授权|数据对接|云管|网管|VLAN|ACL|MACC|集中管理", f, re.I))
+
+
+def line_filter(cand, feat):
+    """按清单里写明的产品线收窄候选（D-357：经济档BRAND+小易、性能档睿网络）。
+
+    feat 里出现「小易 / BRAND / 睿网络 / 易光」才生效；没写就原样返回，
+    因此对九案例这类不带产品线字样的清单零影响。
+    收窄后为空则回退原候选——宁可配得上、备注说明，也不能因为口径过严配不出来。
+    """
+    f = feat or ""
+    want = {L for L in ("小易", "BRAND", "睿网络", "易光") if L in f}
+    if not want:
+        return cand
+    sub = [s for s in cand if s.line in want]
+    if sub:
+        # 「BRAND为主，可混少量睿网络」：只要BRAND/小易有满足口径的，就先用它们，
+        # 睿网络只在口径不够时兜底——否则按成本最低会反客为主，全变成睿网络。
+        if "睿网络" in want and ({"BRAND", "小易"} & want):
+            prim = [x for x in sub if x.line in ("BRAND", "小易")]
+            if prim:
+                return prim
+    return sub or cand
+
+
+def wifi_gen(desc):
+    """无线制式：7 / 6 / 5 / None。按描述里的 Wi-Fi N、802.11be/ax/ac 判，
+    不看速率——3600M 有 Wi-Fi 6 也有 Wi-Fi 7，只看数字会判错。"""
+    d = (desc or "").lower()
+    if "wi-fi 7" in d or "wi-fi7" in d or "802.11be" in d:
+        return 7
+    if "wi-fi 6" in d or "wi-fi6" in d or "802.11ax" in d:
+        return 6
+    if "wi-fi 5" in d or "wi-fi5" in d or "802.11ac" in d:
+        return 5
+    return None
+
+
+def line_ok(sku, ent):
+    """企业级项目排除 SMB 系列；非企业级项目全池可选（D-246）。
+    例外（用户 2026-12-06）：监控/安防单允许 MODEL-0623 小易线。"""
+    if not ent:
+        return True
+    return not sku.model.startswith(SMB_PREFIX)
+
+
+def name_feat_port_conflict(name, feat):
+    """清单项名称与规格描述里的端口数互相矛盾时返回 (名称数, 规格数)，否则 None。
+
+    案例9 实测：「24+2口POE交换机」的规格写的是「370W POE供电全千兆交换机8+2口」，
+    名称说 24+2、规格说 8+2，差 3 倍。这种矛盾不标注，等于把选择权甩给客户，
+    而且选错了金额差好几千。历史口径：按名称核价 + 必须标注（不得静默选一边）。
+    """
+    def first_port(txt):
+        t = txt or ""
+        # 先剔除速率表述，否则「10/100/1000Mbps自适应电口」会把 1000 当成端口数
+        # 三段式速率（10/100/1000BASE-T、10/100/1000Mbps）整段剔除，不限定单位写法
+        t = re.sub(r"\d+\s*/\s*\d+\s*/\s*\d+\s*(?:BASE-?T|BASE-?X|Mbps|M|Gbps|G)?", " ", t, flags=re.I)
+        t = re.sub(r"\d+\s*M(?:bps)?", " ", t, flags=re.I)
+        t = re.sub(r"\d+\s*G(?:bps)?", " ", t, flags=re.I)
+        # 优先「X+Y口」写法（8+2口、24+2口）
+        m = re.search(r"(\d+)\s*\+\s*\d+\s*口", t)
+        if m:
+            return int(m.group(1))
+        # 其次「X 个 … 电口 / X 口 … 电口」
+        m = re.search(r"(\d+)\s*个?[^，。;；]{0,10}?电口", t)
+        if m:
+            return int(m.group(1))
+        m = re.search(r"(\d+)\s*口", t)
+        return int(m.group(1)) if m else None
+
+    a = first_port(name)
+    b = first_port(feat)
+    if a and b and a != b:
+        return a, b
+    return None
+
+
+# 型号前缀 → 设备类别。清单经常直接写型号（案例4 通篇是竞品型号；本品牌清单也常直接写
+# MODEL-0497 这种），此时名称列里既没有「交换机」也没有「防火墙」二字，
+# 只靠中文关键词必然认不出。前缀是最确定的判据，放在最前。
+MODEL_PREFIX = [
+    (r"^MODEL-0326\d|^MODEL-0623\d", "switch"),      # ES/YS 非网管、弱网管交换机
+    (r"^MODEL-0482", "switch"),
+    (r"^MODEL-0446", "router"),
+    (r"^MODEL-0418|^MODEL-0445", "onu"),            # 光接入（ONU/OLT 由后续规则细分）
+    (r"^MODEL-0304\d", "router"),                # 网关（自带 AC，见 D-277）
+    (r"^MODEL-0617", "firewall"),
+    (r"^MODEL-0417\b|^MODEL-0417\s", "ac"),
+    (r"^MODEL-0543\d|^MODEL-0484\d{3}-.*IP40", "industrial"),
+    (r"^MODEL-0614", "uac"),
+    (r"^MODEL-0285", "log_audit"),
+    (r"^MODEL-0281|^MODEL-.*线径", "cable"),
+]
+
+
+def _despace(txt):
+    """还原 OCR 把词拆成单字的情况：「24口P O E 交 换 机」→「24口POE交换机」。
+
+    只在「单个字符 + 单空格 + 单个字符」出现 3 次以上时才整体去空格，
+    避免误伤正常名称里的词间空格和型号里的分隔符。
+    """
+    if not txt:
+        return txt
+    if len(re.findall(r"(?<=\S) (?=\S)", txt)) >= 3 and \
+       len(re.findall(r"(?<=[^ ]) (?=[^ ])", txt)) >= 3:
+        compact = txt.replace(" ", "")
+        # 仅当压缩后长度不短于原长度的一半才采用，防极端情况
+        if len(compact) * 2 >= len(txt):
+            return compact
+    return txt
+
+
+def kind_of(name, feat):
+    n, t = _despace(name), _despace(feat or "")
+    # 程控交换机是电话交换设备（PBX），不是网络交换机：案例5 名称写「程控交换机」、
+    # 规格写「按系统配置」，曾被当成普通交换机配了台 219 元的 8 口网络交换机。
+    # BRAND报价单内没有 PBX，必须归到非网络设备、由弱电/语音分包提供。
+    if re.search(r"程控交换机|电话交换机|PBX|语音交换机|集团电话|语音网关|语音接入|IPPBX", n, re.I):
+        return None
+    # NBF 前缀既有 OLT（MODEL-0181 / MODEL-0175…，型号带 M）又有 ONU（MODEL-0168），
+    # 必须先按「数字段后紧跟 M」分出 OLT，否则机框式 OLT 会被当成光接入单元。
+    if re.search(r"光线路|\bOLT\b|局端设备", n, re.I) or re.match(r"MODEL-0418\d+M", n, re.I):
+        return "olt"
+    for pat, k in MODEL_PREFIX:
+        if re.search(pat, n, re.I):
+            return k
+    if re.search(r"核心|汇聚", n):
+        return "core"
+    if re.search(r"工业", n):
+        return "industrial"
+    if re.search(r"^MODEL-(?:EST|YST)\d|无线网桥|网桥", n, re.I):
+        return "bridge"
+    if re.search(r"^MODEL-0605|分光器|光分路器", n, re.I):
+        return "spl"
+    if re.search(r"^MODEL-0399\d|光电转换|光纤收发", n, re.I):
+        return "fiber_conv"
+    if re.search(r"^MODEL-0390\d", n, re.I):
+        return "cpe"          # 家用/消费级路由器：不得进入企业方案（档次不匹配）
+    if re.search(r"光线路|OLT|局端设备", n, re.I):
+        return "olt"
+    if re.search(r"光单元|光接入单元|ONU", n, re.I):
+        return "onu"
+    if re.search(r"\bOLT\b|光线路设备", n + (feat or ""), re.I):
+        return "olt"
+    if re.search(r"网桥|桥接", n):
+        return "bridge"
+    if re.search(r"网络控制器|无线控制器|无线\s*AC\s*控制器|AC\s*控制器|接入控制器|AC\s*管理器", n, re.I):
+        return "ac"
+    # 「非POE」是排除条件，不是 PoE 需求：案例5 第39行写「24口网络交换机 24口(非POE)」，
+    # 名称解析把规格并进名称后含 POE 字样，被判成 poe 分支，结果配了台 24 口百兆 PoE 机
+    # （MODEL-0666，180W），既非千兆也不该带 PoE。此类必须归 switch 分支（该分支排除 PoE 机且要求千兆）。
+    if re.search(r"POE|PoE|poe", n) and not re.search(r"非\s*POE|不带\s*POE|无\s*POE", n, re.I) and "交换机" in n:
+        return "poe"
+    # 「出口交换机」重点在交换机，不是出口网关：案例8 明写「企业级千兆交换机，电口≥8，
+    # 用于出口带宽与防火墙冗余线路连通」，被「出口」二字抢先判成 router，配了台 EG310XS-E。
+    if re.search(r"出口|边界网关|互联网出口", n) and "交换机" not in n:
+        return "router"
+    if "交换机" in n:
+        return "switch"
+    if re.search(r"防火墙", n):
+        return "firewall"
+    # 上网行为管理 / 上网审计（UAC）：清单案例7 明写「12GE+12SFP、上网行为审计」，
+    # 此前没有该分类，整行落到 router 或被跳过，导致 0 元漏配。
+    if re.search(r"行为管理|行为审计|上网行为|上网审计|^MODEL-0614|\bUAC\b", n, re.I):
+        return "uac"
+    # 日志审计 / 数据库审计（MODEL-0285 / MODEL-0285 系列）：等保合规专用硬件，
+    # 既不是交换机也不是防火墙。清单写「日志审计」时要能配上，否则整行未识别。
+    if re.search(r"日志审计|数据库审计|安全审计|^MODEL-0285|\bBDS\b", n, re.I):
+        return "log_audit"
+    # 楼宇 / 机电自控类「网关」（照明、配电、消防、门禁、广播、空调、电梯、能源）
+    # 不是网络设备，不得配成核心路由器。案例1 曾把「照明控制系统网关」配成 2 台核心路由器。
+    if re.search(r"照明|配电|楼宇|消防|门禁|广播|空调|电梯|能源|BA系统|弱电控制", n) and re.search(r"网关|控制|主机", n):
+        return "scene"
+    if re.search(r"路由器|网关", n):
+        return "router"
+    if re.search(r"AP|无线", n):
+        return "ap"
+    return None
+
+
+RAW = {r["model"]: r for r in json.load(
+    open(os.path.join(ROOT, "spikes/pick/sku.json"), encoding="utf-8"))}
+
+
+def alt_smaller(ge_need, feat, base_cost):
+    """名称口数小于规格口数时，核实「按名称口数配」到底能不能省钱（D-316）。
+
+    案例1 两行提示「若实际只需 8/12 口可降档」——实测：8 电口 + 4 万兆 + 336G 库内无货；
+    12 电口只有 MODEL-0177（8,400），比 24 口的 1,216 贵 7 倍。
+    回 None 表示降不了（无货或不便宜），返回 (型号, 成本) 表示确实能省。
+    """
+    sp = E.load_specs()
+    spec = B.parse_spec(feat or "")
+    xs_need = ports_from_feat(feat or "")["xs"]
+    # 降档不能丢掉清单本身的硬要求：要 PoE 就只能给 PoE 机（MODEL-0627 省 763 元但是非 PoE，
+    # 挂上去等于把供电功能砍了）；要千兆就不能给百兆机。
+    _need_poe = bool(re.search(r"POE|PoE|poe|供电", feat or ""))
+    _need_gbps = bool(re.search(r"千兆|10/100/1000|1G", feat or "", re.I))
+    best = None
+    for s in E.load():
+        if s.fam != "交换机":
+            continue
+        if _need_poe != bool(s.poe):
+            continue
+        if _need_gbps and not E.is_gbps_access(s.desc):
+            continue
+        v = sp.get(s.model) or {}
+        _n = lambda k: int(re.sub(r"\D", "", str(v.get(k) or "")) or 0)
+        if _n("ge") != ge_need:
+            continue
+        cap = v.get("cap_g") or s.sw_cap or 0
+        if spec.get("sw_cap") and cap < spec["sw_cap"]:
+            continue
+        if xs_need and _n("xs") < xs_need:
+            continue
+        c = s.cost or s.price or 0
+        if c and (best is None or c < best[1]):
+            best = (s.model, c)
+    if not best or best[1] >= (base_cost or 0):
+        return None
+    return best
+
+
+def compute(case):
+    """按案例号跑（读清单 + 读专家答案）。"""
+    return compute_lines(read_lines(case), case=case, exp=read_expert(case))
+
+
+_EDGE_CACHE = {}
+
+
+def required_children_map():
+    """读 .local/composition-edges.csv 的 requires 边：父 -> {req_group: [子件]}。
+
+    req_group 相同 = 任选其一（如 MODEL-0229 的 MODEL-0262 / MODEL-0266 二选一）；
+    不同 group 必须各自满足。这是 R-07「缺必要子件不得放行」的机检来源，
+    此前主路径完全不读边表（盲审 D3 风险 1）。
+    """
+    if _EDGE_CACHE:
+        return _EDGE_CACHE
+    m = {}
+    for e in E._load_kv_csv(".local/composition-edges.csv"):
+        if (e.get("relation") or "").strip() != "requires":
+            continue
+        if (e.get("required") or "").strip() not in ("1", "true", "True"):
+            continue
+        par = (e.get("parent_sku") or "").strip()
+        if not par:
+            continue
+        g = (e.get("req_group") or "g0").strip() or "g0"
+        m.setdefault(par, {}).setdefault(g, []).append(
+            ((e.get("child_sku") or "").strip(), (e.get("evidence_grade") or "").strip()))
+    _EDGE_CACHE.update(m)
+    return m
+
+
+def check_required_children(rows):
+    """按边表核对每行的必配子件，返回 [(行名, 缺口说明)]。
+
+    只看「父型号在方案里当整机出现」的行；子件既可能单独成行（电源模块、授权），
+    也可能被聚合进组合行的说明文本里（机框 + 板卡 + 电源），所以两处都要找。
+    """
+    req = required_children_map()
+    if not req:
+        return []
+    present = set()
+    for r in rows:
+        present.add(str(r[2]))
+        note = str(r[7] if len(r) > 7 else "")
+        for mdl in req:
+            if mdl and mdl in note:
+                present.add(mdl)
+        # 组合行型号列写成「XXX 组合」，去掉后缀还原父型号
+        base = str(r[2]).replace(" 组合", "").strip()
+        if base:
+            present.add(base)
+    blob = " ".join(str(x[2]) + " " + str(x[7] if len(x) > 7 else "") for x in rows)
+    out = []
+    for parent in present:
+        groups = req.get(parent)
+        if not groups:
+            continue
+        for g, children in groups.items():
+            if any(c and c in blob for c, _g in children):
+                continue
+            names = [c for c, _g in children]
+            # 证据分级决定能不能拦（R-11）：E1s 线索级只提示、不阻断（该边 note 明写
+            # 「阻断权在 psu-builtin 台账」）；E1 / E0 直读边缺件才判阻断。
+            _grades = {(g2 or "").upper() for _c, g2 in children}
+            hard = bool(_grades - {"E1S", "E1-s", ""}) and not _grades <= {"E1S", "E1-s"}
+            tag = "[阻断]" if hard else "[子件]"
+            tail = ("该行不得作为可交付整机，需补齐后再报价" if hard
+                    else "该件在报价单内可售，建议按整机台数补配后再出正式报价")
+            out.append((parent, f"{tag} {parent} 缺必配子件 {' / '.join(names)}（边表 requires），{tail}"))
+    return out
+
+
+def compute_lines(lines, case=None, exp=None):
+    """按「已解析的清单行」跑——自然语言需求推算出的虚拟清单也从这里进（nl2plan.py）。
+    传 exp 才有专家对账；case 只用于日志，不参与选型。"""
+    if exp is None:
+        exp = {}
+    skus = E.load()
+    # 报价单里部分机型（MODEL-0232、8003 套包、MODEL-0139 板卡）描述列为空，
+    # 容量只能从 CHASSIS 登记表补；不补则这些机型永远进不了容量比选。
+    for _b, _c in CHASSIS.items():
+        if _c.get("cap"):
+            for _s in skus:
+                if _s.model == _b and not _s.sw_cap:
+                    _s.sw_cap = _c["cap"]
+    # lines / exp 由调用方传入（compute 传文件读取结果，nl2plan 传虚拟清单）
+
+    ent = is_enterprise(lines)
+    _alltxt = " ".join(f"{l.get('name') or ''} {l.get('feat') or ''}" for l in lines)
+    MON["on"] = bool(re.search(r"监控|安防|摄像头|摄像机", _alltxt))
+    if not wants_industrial(_alltxt):
+        skus = [x for x in skus if not x.model.startswith(INDUSTRIAL_PREFIX)]
+    TIER["level"] = case_tier(lines)
+    FULL["on"] = bool(re.search(r"满配", _alltxt))
+
+    ap_total = sum(int(l["qty"]) for l in lines if "AP" in real_name(l))
+    est_clients = ap_total * 30   # 每 AP 按 30 终端估算，用于网关带机量
+
+    rows, gaps = [], []
+    for ln in lines:
+        rn = real_name(ln)
+        k = kind_of(rn, ln["feat"])
+        mon = is_mon_line(ln)   # 按行判定放宽，见 is_mon_line 注释
+        spec = B.parse_spec(ln["feat"])
+        q = int(ln["qty"])
+        combo = []          # 机箱组合整机（仅 core 分支填充）
+        # 光模块独立成行：按「千兆/万兆 + 单模/多模」直接映射
+        if re.search(r"光模块|模块", rn) and not re.search(r"交换机|路由器|网关", rn):
+            if re.search(r"万兆|10G", rn + (ln["feat"] or "")) and re.search(r"多模", rn + (ln["feat"] or "")):
+                _m = "SFP+MM850"
+            elif re.search(r"万兆|10G", rn + (ln["feat"] or "")):
+                _m = "SFP+SM1310"
+            elif re.search(r"千兆|1G", rn + (ln["feat"] or "")) and re.search(r"多模", rn + (ln["feat"] or "")):
+                # 千兆多模不能落到单模上：之前只判了「万兆+多模」，千兆多模被当成 SFP-SM1310（单模），
+                # 模块型号和现场光纤对不上，装上去不通。
+                _m = "SFP-MM850"
+            elif re.search(r"千兆|1G", rn + (ln["feat"] or "")):
+                _m = "SFP-SM1310"
+            else:
+                _m = None
+            if _m and _m in RAW:
+                _r = RAW[_m]
+                rows.append([rn, q, _m, _r["price"], _r["cost"] or 0,
+                             _r["price"] * q, (_r["cost"] or 0) * q, "清单单列的光模块"])
+                continue
+
+        if k is None:
+            # 「未识别」对客户毫无信息量：机柜、跳线、摄像机不是网络设备，属于库外物料；
+            # 网管平台、服务器属于软件/主机；剩下的才是真的没认出来。三类必须分开说。
+            _t = rn + " " + (ln["feat"] or "")
+            # 设备配套电源模块：清单指定某个系列（如 MODEL-0599 的 70W 电源），
+            # 库内若没有该系列整机，这个电源也没有意义，必须说清而不是笼统「未识别」
+            if re.search(r"电源模块", rn) and not re.search(r"机柜|配电|UPS", _t):
+                _m = re.search(r"MODEL-[A-Z0-9\-]+", _t)
+                gaps.append((rn, q,
+                             f"设备配套电源模块（清单指定 {_m.group(0) if _m else '某系列'} 系列），"
+                             f"报价单内无该系列整机与配套电源，需确认替代方案或另行采购")); continue
+            # 案例7 名称写「系统软件」、规格实为「入侵防御系统」：这是专业 IPS 硬件，
+            # 不是软件。报价单只有防火墙与 IPS 特征库授权，没有 IPS 整机。
+            if re.search(r"入侵防御|入侵检测|\bIPS\b|\bIDS\b", _t, re.I):
+                _tp = re.search(r"(\d+(?:\.\d+)?)\s*G(?:bit/s|bps)", _t)
+                gaps.append((rn, q,
+                             f"清单要求专业机架式入侵防御设备（IPS）"
+                             f"{'，检测吞吐 ≥' + _tp.group(1) + 'G' if _tp else ''}，"
+                             f"报价单内无 IPS 整机型号（仅有防火墙与特征库授权）；"
+                             f"建议单列为外购项，按检测吞吐 ≥8Gbit/s、并发 ≥1000 万、"
+                             f"2×GE WAN+8×GE Combo+2×10GE SFP+ 的接口要求向厂家询价，"
+                             f"本表不列价；不得用防火墙自带 IPS 功能冒充")); continue
+            # 网管平台 + PON/AP 管理许可：BRAND体系由 MACC（诺客云）+ MODEL-0417 控制器覆盖，
+            # 官方口径「免 License 授权，无需单独授权，无二次消费」，报价单内也没有对应授权 SKU。
+            # 不能按「库外软件需采购」处理——那样会让客户以为还要另买一套网管。
+            # 多链路负载均衡设备：库内无专业负载均衡（MODEL-0325 系列不在报价单），
+            # 但 NBR/EG 路由器支持多链路负载功能，存在替代可能，必须说清而不是「未识别」。
+            if re.search(r"多链路负载|链路负载|负载均衡", _t):
+                gaps.append((rn, q,
+                             "清单要求多链路负载均衡设备，报价单内无专业负载均衡型号，"
+                             "NBR/EG 系列路由器支持多链路负载功能，需确认能否以路由器替代")) ; continue
+            if re.search(r"网络管理|网管|PON管理|AP管理|管理许可", _t):
+                gaps.append((rn, q,
+                             "网管平台与 PON/AP 管理许可：BRAND体系由 MACC（诺客云）+ MODEL-0417 控制器覆盖，"
+                             "官方为免 License 授权、无二次消费，报价单内亦无对应授权型号，本行不计硬件与许可费；"
+                             "若客户要求独立网管服务器实体，需另行采购")); continue
+            if re.search(r"程控交换机|电话交换机|PBX|语音交换机|集团电话", _t, re.I):
+                _why = ("语音通信子系统（程控交换机/PBX），由弱电或语音分包提供，"
+                        "不在网络设备报价范围")
+            elif re.search(r"服务器|系统软件|管理平台|工作站|客户端|软件|许可|License|授权", _t, re.I):
+                _why = "软件平台/服务器类，非交换机设备，库外物料，需另行采购或由甲方提供"
+            # 库外物料按分包方向说清「找谁要」：同样的「需另行采购」写 18 遍，
+            # 客户仍然不知道该找施工方、供配电专业还是安防供应商。
+            elif re.search(r"UPS|不间断电源|电池|空调|新风|配电|防雷|接地|冷通道", _t):
+                _why = ("供配电与暖通（UPS/电池/空调/配电），由相应专业分包提供，"
+                        "不在网络设备报价范围")
+            elif re.search(r"机柜|机架|配线架|跳线|理线|PDU|桥架|线槽|面板|模块化插座|"
+                           r"弱电箱|插座|信息点|分纤箱|融合机柜|ODF", _t):
+                _why = ("机柜与综合布线（机柜/配线架/桥架/信息点），由弱电施工方按图纸提供，"
+                        "不在网络设备报价范围")
+            elif re.search(r"光缆|光纤|尾纤|配线|配管|双绞|UTP|CAT6|"
+                           r"线缆测试|光纤测试|HDMI|视频线|数据线|屏蔽线|信号线", _t):
+                _why = ("线材与辅材（光缆/尾纤/网线/穿管），由施工方按实结算，"
+                        "不在网络设备报价范围")
+                _why = "机房设施（机柜/布线/供配电/空调），非网络设备，库外物料，需另行采购"
+            elif re.search(r"摄像|录象|录像|硬盘|门禁|广播|喇叭|音柱|信号放大|信号分配|"
+                           r"显示屏|电视|会议|中控|报警|对讲|停车场|信息发布|"
+                           r"读卡器|电控锁|开门按钮|发卡器|一卡通|控制器|NVR|解码器|"
+                           r"功放|音频|功率切换|防区|扩展模块|采集器|键盘|开关模块|系统电源|"
+                           r"出入口|背景音乐|调试|联调|试运行", _t):
+                if re.search(r"摄像|录象|录像|硬盘|NVR|解码器|报警|对讲|停车场|出入口", _t):
+                    _why = ("安防监控子系统（摄像机/硬盘/NVR/报警），由安防供应商提供，"
+                            "不在网络设备报价范围")
+                elif re.search(r"门禁|读卡器|电控锁|开门按钮|发卡器|一卡通", _t):
+                    _why = ("门禁一卡通子系统（读卡器/电控锁/控制器），由门禁供应商提供，"
+                            "不在网络设备报价范围")
+                elif re.search(r"广播|功放|音频|喇叭|音柱|背景音乐|信息发布|显示屏", _t):
+                    _why = ("广播与信息发布子系统（功放/音柱/显示屏），由相应供应商提供，"
+                            "不在网络设备报价范围")
+                else:
+                    _why = ("非网络子系统设备（安防/广播/门禁等），由相应子系统供应商提供，"
+                            "不在网络设备报价范围")
+            else:
+                # 语音网关/IPPBX 与程控交换机同性质：属语音通信子系统，不是网络设备。
+                # 旧逻辑落到 router 分支，案例7「语音网关」被配了台 7,030 的路由器。
+                if re.search(r"语音|电话|PBX|集团电话", rn, re.I):
+                    _why = "语音通信设备（语音网关/电话交换），由语音分包提供，不在网络设备报价范围"
+                else:
+                    _why = "未识别类别，需人工确认应配什么或是否库外"
+            gaps.append((rn, q, _why)); continue
+
+        # 安装件/支架类不是设备本体；非本报价单品牌的外购件也标库外
+        if (rn.endswith(("立杆", "支架", "抱箍"))
+                or re.search(r"^(立杆|支架|抱箍|固定件|安装件)", rn)):
+            gaps.append((rn, q, "安装件/支架，非设备本体，库外物料")); continue
+        if re.search(r"TP-?LINK|华为|H3C|华三|中兴", ln["feat"] or "", re.I):
+            gaps.append((rn, q, "清单指定非本报价单品牌，需另行采购")); continue
+
+        dm = direct_model(ln["feat"])
+        if dm:
+            row = RAW[dm]
+            if row.get("price"):
+                rows.append([rn, q, dm, row["price"], row["cost"] or 0,
+                             row["price"] * q, (row["cost"] or 0) * q,
+                             "清单已指定型号，按指定配置"])
+                continue
+
+        if k == "onu":
+            # 光单元设备（ONU）：按清单写的端口数与是否带 PoE 选，PON 上行口数按「≥1个GPON端口」核
+            mp = (re.search(r"(\d+)\s*口数据", ln["feat"])
+                  or re.search(r"(\d+)\s*[个*]\s*GE", ln["feat"], re.I))
+            need = int(mp.group(1)) if mp else 4
+            poe = bool(re.search(r"带\s*POE|POE\s*版", rn, re.I))
+            cand = [s for s in skus if s.model.startswith("MODEL-0418")
+                    and "OLT" not in (s.desc or "") and "LIS" not in s.model]
+            cand = [s for s in cand if (s.ports or 0) >= need]
+            poe_ok = [s for s in cand if "PoE" in (s.desc or "")]
+            non_poe = [s for s in cand if "PoE" not in (s.desc or "")]
+            cand = poe_ok if poe else non_poe
+            # 清单项自己写明「非网管」时，不得套用企业级门槛：
+            # 案例4 第 4/5 行就是「非网管全千兆接入」，整单被核心交换机判成企业级后，
+            # 365 元的 16 口非网管机被全部排除，错配成 6,400 元的三层网管机（过配 16 倍）。
+            _row_nonmg = bool(re.search(r"非网管|不可管理|傻瓜", f"{rn} {ln['feat'] or ''}"))
+            cand = [s for s in cand if line_ok(s, ent and not _row_nonmg)]
+            # 整案档次对齐（D-336 / D-338）：ONU 是清单里数量最大的一类，
+            # 高档项目按最便宜配会整批低配（案例7 是 266 AP + 4 台 OLT 的 GPON 全光项目，
+            # 8 类光单元共 154 台，原按最低档配 3000E，专家配 2100S/3300S）。
+            if cand:
+                # 先锁定「端口数最接近需求」的那一档，再比档次。
+                # 否则 high 取最贵会把 4 口需求配成 24 口机型（案例7 实测：38 台 × 13,875，
+                # 多花 50 万以上），这是过配不是提档。
+                nmin = min((s.ports or 0) for s in cand)
+                cand = [s for s in cand if (s.ports or 0) == nmin]
+                if TIER["level"] == "high":
+                    best = max(cand, key=lambda s: (s.cost or s.price or 0))
+                else:
+                    best = min(cand, key=lambda s: (s.cost or s.price or 0))
+            else:
+                best = None
+            note = f"{need} 口 GE" + ("、带 PoE" if poe else "") + "、PON 上行"
+        elif k == "olt":
+            # 光线路设备（OLT）：机框式，主机箱 + 电源模块，板卡按需另配（缺则标缺口）
+            need_gpon = spec.get("gpon", 0)
+            need_slots = spec.get("slots_biz", 0)
+            need_cap = spec.get("sw_cap", 0)
+            cand = [s for s in skus if "OLT" in (s.desc or "")]
+            if need_cap:
+                ok = [s for s in cand if (s.sw_cap or 0) >= need_cap]
+                cand = ok or cand
+            if need_gpon:
+                ok = [s for s in cand if gpon_of(s.desc) >= need_gpon]
+                cand = ok or cand
+            if need_slots:
+                ok = [s for s in cand if slots_of(s.desc) >= need_slots]
+                if ok:
+                    cand = ok
+                else:
+                    # 库内没有满足槽位数的机框时，取槽位最多的，而不是最便宜的。
+                    # 案例7 清单要「业务板槽位 7 个」，库内最大 6 槽（MODEL-0181），
+                    # 原逻辑回退全池按价格取，配成 3 槽的 MODEL-0180，比专家少一半槽位。
+                    _mx = max((slots_of(s.desc) for s in cand), default=0)
+                    cand = [s for s in cand if slots_of(s.desc) == _mx]
+            best = min(cand, key=lambda s: (s.cost or s.price or 0)) if cand else None
+            note = (f"OLT 主机箱，GPON≥{need_gpon:.0f}"
+                    if need_gpon else "OLT 主机箱") if best else "OLT"
+            # 机框式 OLT（MODEL-0180/7006M）：主机箱本身没有 PON 口，
+            # 官网写「根据实际业务卡类型和数量确定」。报价单里确实有 PON 业务板
+            # （MODEL-0159 / MODEL-0157），型号名里不含「PON」三个字母，
+            # 旧判断只认型号名，误报「报价单内无 PON 业务板」——这是事实层错误，已纠正。
+            need_up = spec.get("uplink_xs", 0)
+            pon_cards = []
+            for _m, _v in RAW.items():
+                _d = _v.get("desc") or ""
+                if not re.search(r"业务接口板|业务线卡|线卡", _d):
+                    continue
+                # 板必须写明适配这台机箱（7003M 只能插 MODEL-0155 系列，不能插 MODEL-0115 的板）
+                if best.model not in _d:
+                    continue
+                _mp = re.search(r"(\d+)\s*个[^，。；]{0,26}?PON", _d)
+                if not _mp:
+                    continue
+                _mx = re.search(r"固化\s*(\d+)\s*个\s*SFP\+", _d)
+                pon_cards.append((_m, int(_mp.group(1)), int(_mx.group(1)) if _mx else 0,
+                                  _v.get("cost") or 9e9))
+            if best and pon_cards and (need_gpon or need_up):
+                # 按「每块板能给多少 PON 口 / 多少万兆上行」算块数，取能覆盖需求的最便宜方案
+                import math
+                slots = CHASSIS.get(best.model, {}).get("slots") or 3
+                _bd, _bn, _bu, _bc = min(
+                    pon_cards,
+                    key=lambda c: ((max(math.ceil((need_gpon or 1) / c[1]),
+                                        math.ceil((need_up or 0) / c[2]) if c[2] else 99)
+                                    * c[3]), c[3]))
+                _nb = max(math.ceil((need_gpon or 1) / _bn),
+                          math.ceil((need_up or 0) / _bu) if _bu else 0)
+                _nb = max(1, _nb)
+                _cut = _nb > slots
+                _nb = min(_nb, slots)
+                _gv, _uv = _bn * _nb, _bu * _nb
+                _p = RAW[_bd]["price"] or 0
+                _c = RAW[_bd]["cost"] or 0
+                _tot = (best.price or 0) + _p * _nb
+                _ctot = (best.cost or 0) + _c * _nb
+                _note = f"OLT {best.model}（{_bd}×{_nb}）"
+                _gp = []
+                if need_gpon and _gv < need_gpon:
+                    _gp.append(f"GPON 实配 {_gv} 个，清单要求 {need_gpon}")
+                if need_up and _uv < need_up:
+                    _gp.append(f"上行万兆实配 {_uv} 个，清单要求 {need_up}")
+                if _cut:
+                    _gp.append(f"机箱仅 {slots} 个业务槽，每块板 {_bu} 个万兆，"
+                               f"插满也只有 {_uv} 个上行")
+                # 单槽带宽：清单写「单槽位最大带宽 100G」。7003M 官方规格表只有整机交换容量
+                # （51.2Tbps/201.6Tbps），**从未公布单槽带宽**；而能插的板卡最大只有
+                # 「24 千兆 + 2 万兆」≈44G，推不出 100G。查不到就不算满足，如实标缺口。
+                _msw = re.search(r"单槽位?\s*(?:最大)?带宽\s*[≥>]?\s*(\d+)\s*G", ln["feat"] or "")
+                if _msw:
+                    _need_slot = int(_msw.group(1))
+                    _phys = _bn * 1 + _bu * 10   # 每块板千兆口按 1G、万兆口按 10G 折
+                    _gp.append(f"清单要求单槽带宽 ≥{_need_slot}G，官方规格未公布该指标，"
+                               f"无法证实；按可插板卡实算单板带宽约 {_phys}G，需向厂家确认")
+                # 主控 1+1：7003M 三个槽里没有独立主控槽，1 号槽由业务板兼作主控，
+                # 主控本身不具备冗余能力。清单写「主控板、交换板、电源板 1+1 冗余」时不满足。
+                if re.search(r"主控板?[、,和及].{0,12}1\s*\+\s*1|主控.{0,6}1\s*\+\s*1", ln["feat"] or ""):
+                    if not CHASSIS.get(best.model, {}).get("cm"):
+                        _gp.append("清单要求主控板 1+1 冗余，本机框无独立主控槽（1 号槽业务板兼作主控），"
+                                   "主控不具备冗余能力")
+                # 直流供电 + 交流转直流模块：报价单内该机框只有交流电源型号
+                if re.search(r"直流供电|直流电源|交流转直流", ln["feat"] or ""):
+                    _gp.append("清单要求设备支持直流供电并配交流转直流模块，报价单内该机框仅交流电源型号，"
+                               "直流方案需向厂家确认")
+                if spec.get("slots_biz") and slots < spec["slots_biz"]:
+                    _gp.append(f"[负偏离] 清单要求业务板槽位 {spec['slots_biz']} 个，"
+                               f"实配 {slots} 个（BRAND机框最大 7006M 为 6 槽）")
+                if _gp:
+                    _note += "；" + "；".join(_gp)
+                # 型号列只放型号，缺口说明放说明列：此前型号列被塞进整段说明，
+                # Excel 里既读不出型号，也没法拿型号去和报价单对账。
+                _mdl = f"{best.model}（{_bd}×{_nb}）"
+                rows.append([rn, q, _mdl, _tot, _ctot, _tot * q, _ctot * q,
+                             "组合：" + _note])
+                psu = OLT_PSU.get(best.model)
+                if psu and psu in RAW:
+                    _pp, _pc = RAW[psu]["price"] or 0, RAW[psu]["cost"] or 0
+                    rows.append(["OLT 电源模块(1+1 冗余)", q * 2, psu, _pp, _pc,
+                                 _pp * q * 2, _pc * q * 2,
+                                 f"{best.model} 每台配 2 个电源"])
+                continue
+            if best and need_gpon and gpon_of(best.desc or "") < need_gpon:
+                gaps.append((rn, q, f"OLT {best.model} 为机框式，清单要求 GPON≥{need_gpon:.0f}，"
+                                    "报价单内无可配 PON 业务板，实配 PON 口为 0，须另配业务板报价"))
+        elif k == "fiber_conv":
+            # 光电转换器（光纤收发器）：按电口数选，1 口机与 4 口机不能混。
+            # 之前没有这条分支，清单里的「千兆单模光纤收发器」掉进 AP 分支，
+            # 被配成 789 元的无线 AP（应为 80 元的光电转换器），属设备类型级错配。
+            mp = re.search(r"(\d+)\s*[个口]\s*(?:10/100/1000|千兆)", ln["feat"] or "")
+            need = int(mp.group(1)) if mp else 1
+            cand = [x for x in skus if re.match(r"^MODEL-0399\d", x.model)]
+            ok = [x for x in cand if (x.ports or 0) >= need]
+            cand = ok or cand
+            best = min(cand, key=lambda x: (x.cost or x.price or 0)) if cand else None
+            note = f"{need} 电口 + 1 光口的光电转换器（成对使用：两端各 1 台）"
+        elif k == "spl":
+            # 分光器作为清单行出现时：按需要的下联路数选均分型
+            mn = re.search(r"(\d+)\s*(?:路|出|分光)", ln["feat"] or "")
+            need = int(mn.group(1)) if mn else 32
+            cand = [x for x in skus if re.match(r"^MODEL-0605\d+-SC$", x.model)]
+            best = None
+            if cand:
+                ok = [x for x in cand
+                      if int(re.search(r"SPL(\d)(\d{2,3})", x.model).group(2)) >= need]
+                best = min(ok or cand, key=lambda x: (x.cost or x.price or 0))
+            note = f"下联 ≥{need} 路的均分型分光器"
+        elif k == "bridge":
+            txt = ln["feat"]
+            short = bool(re.search(r"电梯|100\s*米|短距", txt))
+            km = re.search(r"([\d.]+)\s*(?:KM|km|公里)", txt)
+            dist = float(km.group(1)) * 1000 if km else (100 if short else 1000)
+            cand = [x for x in skus if x.model.startswith(("MODEL-0386", "MODEL-0644"))]
+            if short:
+                cand = [x for x in cand if x.model.startswith("MODEL-0644")] or cand
+            ok = [x for x in cand if bridge_km(x.desc) * 1000 >= dist]
+            cand = ok or cand
+            best = min(cand, key=lambda x: (x.cost or x.price or 0)) if cand else None
+            note = f"无线网桥，覆盖距离≥{dist:.0f}米"
+        elif k == "ac":
+            cand = [s for s in skus if s.model.startswith("MODEL-0417") and line_ok(s, ent)]
+            # 控制器必须管得下本方案的 AP 总数（D-276）。原先只取最便宜的，
+            # AP 一多就管不下，现场加不进去。容量未知的按最保守处理，不入选。
+            need_ap = max(1, ap_total)
+            okc = [s for s in cand if (s.ac_cap or 0) >= need_ap]
+            if okc:
+                best = min(okc, key=lambda s: (s.cost or s.price or 0))
+                note = f"无线控制器，可管 {best.ac_cap} 台 ≥ 本方案 AP {need_ap} 台"
+            elif cand:
+                big = max(cand, key=lambda s: (s.ac_cap or 0))
+                best = big
+                note = (f"[负偏离]本方案 AP {need_ap} 台，库内控制器最大可管 {big.ac_cap} 台，"
+                        f"需多台堆叠或改用云管理")
+            else:
+                best = None
+                note = ""
+        elif k == "core":
+            need = spec.get("sw_cap", 0)
+            # 两种写法都要认：「≥24 个千兆 SFP」与「千兆SFP光口≥24」
+            _f8 = ln["feat"] or ""
+            # 三种写法都要认：「千兆SFP光口≥24」「≥24 个千兆 SFP」「4个SFP+光口 / 4 个复用 SFP 光口」
+            m_sfp = (re.search(r"千兆\s*SFP\s*光?口?\s*[≥>]?\s*(\d+)", _f8, re.I)
+                     or re.search(r"[≥>]?\s*(\d+)\s*个\s*千兆\s*SFP", _f8, re.I)
+                     or re.search(r"(\d+)\s*个\s*(?:复用\s*)?(?:千兆\s*)?SFP\s*光?口", _f8, re.I))
+            m_xs = (re.search(r"SFP\+\s*光?口\s*[≥>]?\s*(\d+)", _f8, re.I)
+                    or re.search(r"[≥>]?\s*(\d+)\s*个\s*万兆\s*SFP\+", _f8, re.I)
+                    or re.search(r"(\d+)\s*个\s*SFP\+", _f8, re.I))
+            m_ge = (re.search(r"电口\s*[≥>]?\s*(\d+)", _f8, re.I)
+                    or re.search(r"[≥>]?\s*(\d+)\s*个\s*千兆\s*电口", _f8, re.I)
+                    or re.search(r"(\d+)\s*个\s*10/100/1000M", _f8, re.I))
+            # 先用通用端口解析（认「24×10/100/1000BASE-T」「16×千兆电口」等写法），
+            # 读不出来再退回上面的「口≥N」倒装写法。案例4 五行全靠这一步才读出端口。
+            _pf = ports_from_feat(_f8)
+            # 通用解析只要读出任何一个数，就以它为准，不得再回退正则。
+            # 否则「4个复用SFP光口」会被 m_sfp 读成 4 个独立千兆光口（_pf["sfp"]=0 是有效值，
+            # 用 or 回退就把它覆盖掉了），案例9 序号3 因此把 0 个 SFP 的 MODEL-0209 整批筛掉。
+            _has_pf = any(_pf.values())
+            need_sfp = _pf["sfp"] if _has_pf else (int(m_sfp.group(1)) if m_sfp else 0)
+            need_xs = _pf["xs"] if _has_pf else (int(m_xs.group(1)) if m_xs else 0)
+            need_ge = _pf["ge"] if _has_pf else (int(m_ge.group(1)) if m_ge else 0)
+            deficit = ""
+            combo = []
+            _need_slots, _need_cm = 0, False
+            _soft = ""
+            # 先算槽位/主控要求：只有机箱式需求才谈得上「大容量」，盒式按端口物理上限判。
+            _fx0 = ln["feat"] or ""
+            _sr0 = (re.search(r"业务板[卡]?槽位?\s*数?\s*[：:≥>]?\s*(\d+)", _fx0)
+                    or re.search(r"槽位?\s*数?\s*[≥>]\s*(\d+)", _fx0))
+            _need_slots = int(_sr0.group(1)) if _sr0 else 0
+            _need_cm = bool(re.search(r"主控\s*(?:引擎)?\s*[≥>]?\s*(?:2|二)|配置\s*双主控", _fx0))
+            # 容量/包转发率超出该端口配置的物理上限 → 属标称口径，只当参考（用户 2026-12-06）。
+            # 例：案例8 核心要 1.36T，而 24 千兆光 + 4 电 + 4 万兆的物理上限仅约 136G。
+            if not (_need_slots or _need_cm):
+                _phys = phys_cap_g(need_ge, need_sfp, need_xs)
+                _physp = phys_pps_m(need_ge, need_sfp, need_xs)
+                if need and _phys and need > _phys * 8:
+                    _soft += (f"[负偏离] 交换容量：清单要求 ≥{need:.0f}G，"
+                              f"超出该端口配置的物理上限（约 {_phys:.0f}G），按端口与上联要求配置")
+                    need = 0
+                if spec.get("pps") and _physp and spec["pps"] > _physp * 2.5:
+                    _soft += (("；" if _soft else "") +
+                              f"[负偏离] 包转发率：清单要求 ≥{spec['pps']:.0f}Mpps，"
+                              f"超出线速上限（约 {_physp:.0f}Mpps），按端口与上联要求配置")
+                    spec["pps"] = 0
+            # 裸机箱不得作为成品（R-07）：只从盒式交换机里选
+            # 机箱（CHASSIS 登记机型）不能混进盒式候选池：MODEL-0223 带 8 个 2.5G 口，
+            # 会被当成「端口>0 的盒式机」参与比价，而它的成本远低于售价，
+            # 比价时永远胜出，客户就被塞了一台 37,200 的机箱（案例4 AP 汇聚）。
+            # 1U 需外配电源的机型（MODEL-0223 系列）不是机箱：它只是不带电源模块，本身是完整盒式交换机。
+            # 早先一律排除，导致「要 16 个万兆口」时无候选，被迫降到 4 万兆 + 24 千兆（案例4 AP 汇聚），
+            # 客户以为买到 16 个万兆口、实际插不上。真机箱（有主控或槽位≥2）仍排除。
+            _TRUE_BOX = {m for m, _c in CHASSIS.items()
+                         if _c.get("cm") or (_c.get("slots") or 0) >= 2}
+            cand = [s for s in skus if s.fam == "交换机" and s.sw_cap and (s.ports or 0) > 0
+                    and s.model not in _TRUE_BOX]
+
+            def _tot(x):
+                return max(x.ports or 0,
+                           _count_ports(x.desc, "SFP") + _count_ports(x.desc, "XS"),
+                           _count_ports(x.desc, "SFP"))
+
+            cand = [s for s in cand if _tot(s) >= 20]
+            cand = line_filter(cand, ln["feat"])
+
+            # 顺序：端口形态（光口）优先 → 容量 → 包转发率。形态不符机型直接不可用（如 48 电口机顶替 24 光口）。
+            if need_sfp:
+                sfp = [s for s in cand if _count_ports(s.desc, "SFP") >= need_sfp]
+                if not sfp:
+                    top = sorted(cand, key=lambda x: _count_ports(x.desc, "SFP"), reverse=True)[:5]
+                    deficit += (f"[负偏离] 千兆光口：需求 ≥{need_sfp} 个，"
+                                f"实配最多 {_count_ports(top[0].desc, 'SFP')} 个")
+                    cand = top
+                else:
+                    cand = sfp
+            if need_xs:
+                xs = [s for s in cand if _count_ports(s.desc, "XS") >= need_xs]
+                if not xs:
+                    # 万兆口凑不够时，要按「光口形态」找最接近的，不能只数万兆口：
+                    # 案例4 AP 汇聚要 16 个 SFP+ 光口，只比万兆数会把 48 个 2.5G 电口的
+                    # MODEL-0214（6 万兆、零光口）选上来，形状完全不对。
+                    # 千兆光口能插千兆模块接满 16 条链路，只是跑不到万兆，属可用的降配。
+                    _fo = lambda x: _count_ports(x.desc, "XS") * 2 + _count_ports(x.desc, "SFP")
+                    # 光口总数得先够：48 个 2.5G 电口的机型光口只有 6 个，接了 16 条上联，
+                    # 形状不对就不该进候选（案例4 因此配成 5300-48MG6XS）。
+                    _ft = [x for x in cand
+                           if _count_ports(x.desc, "XS") + _count_ports(x.desc, "SFP") >= need_xs]
+                    if _ft:
+                        cand = _ft
+                    top = sorted(cand, key=_fo, reverse=True)[:5]
+                    # 文案里的数字必须取「最终候选里的最大值」，不能取排序第一名——
+                    # 排序按光口数、最终按成本取，两者常不是同一台，会写出与型号对不上的数。
+                    _mx_xs = max(_count_ports(x.desc, "XS") for x in cand)
+                    _mx_sfp = max(_count_ports(x.desc, "SFP") for x in cand)
+                    deficit += (f"[负偏离] SFP+ 万兆光口：需求 ≥{need_xs} 个，"
+                                f"库内该端口档最多 {_mx_xs} 个万兆"
+                                + (f" + {_mx_sfp} 个千兆光口" if _mx_sfp else "")
+                                + "（无 16 口级盒式机；若必须全万兆，机箱可达但价高，"
+                                  "现按端口与上联要求配置）")
+                    cand = top
+                else:
+                    cand = xs
+            if need_ge:
+                _gt = lambda x: max(x.ports or 0, _count_ports(x.desc, "GT"))
+                okg = [x for x in cand if _gt(x) >= need_ge]
+                if okg:
+                    # 满足档里取「电口最少」的那一档，避免 28 口需求被配成 48 口（过配+贵一倍）。
+                    _mn = min(_gt(x) for x in okg)
+                    # 若满足档明显过配、而库内存在缺口 ≤25% 的更贴近机型，允许降一档并如实标偏离。
+                    # 案例9 序号3 要 28 个电口，库内只有 24 和 48：缺口 4（≤25%）比过配 20 更贴近，
+                    # 用户当场确认该行应为 24 电的 MODEL-0209。
+                    _near = sorted(cand, key=lambda x: abs(_gt(x) - need_ge))
+                    _n = _near[0]
+                    _gap = need_ge - _gt(_n)
+                    if _gap > 0 and _gap <= need_ge * 0.25 and _gt(_n) < _mn:
+                        cand = [x for x in cand if _gt(x) == _gt(_n)]
+                        deficit += (f"[负偏离] 千兆电口：需求 ≥{need_ge} 个，实配 {_gt(_n)} 个"
+                                    f"（差 {_gap} 个，再上一档为 {_mn} 口，过配且价高）")
+                    else:
+                        cand = [x for x in okg if _gt(x) == _mn]
+                else:
+                    # 电口凑不够时，必须收窄到「电口最多的那一档」再比价。
+                    # 旧写法只记负偏离、不收窄，cand 原样留给后面的容量/包转发去筛，
+                    # 案例9 序号3 因此把 24 电的 MODEL-0209 丢掉、选成 8 电的 5220。
+                    _mx = max(_gt(x) for x in cand)
+                    cand = [x for x in cand if _gt(x) == _mx]
+                    deficit += (f"[负偏离] 千兆电口：需求 ≥{need_ge} 个，实配最多 {_mx} 个")
+            if need and not [x for x in cand if (x.sw_cap or 0) >= need]:
+                # 机箱池要认 CHASSIS 登记机型——它们自身常带少量电口（MODEL-0223 有 8 个 2.5G），
+                # 只按「ports 为空」找会把唯一能满足大容量的机箱漏掉。
+                chassis = [s2 for s2 in skus
+                           if s2.fam == "交换机" and (s2.sw_cap or 0) >= need
+                           and (not s2.ports or s2.model in CHASSIS)]
+                # 清单若写明槽位数 / 主控数，机箱必须对得上：
+                # 案例7 写「主控引擎≥2；整机业务板槽位数≥6」，3 槽无主控的 MODEL-0232
+                # 因容量更便宜被选中，配出来跟清单对不上。
+                # 三种写法都要认：「整机业务板槽位数≥6」「业务板卡槽位数：6」「≥6 个业务板槽位」
+                _fx = ln["feat"] or ""
+                _sreq = (re.search(r"业务板[卡]?槽位?\s*数?\s*[：:≥>]?\s*(\d+)", _fx)
+                         or re.search(r"槽位?\s*数?\s*[≥>]\s*(\d+)", _fx))
+                _need_slots = int(_sreq.group(1)) if _sreq else 0
+                _need_cm = bool(re.search(r"主控\s*(?:引擎)?\s*[≥>]?\s*(?:2|二)|配置\s*双主控",
+                                          ln["feat"] or ""))
+                if _need_slots or _need_cm:
+                    chassis = [c for c in chassis
+                               if (_need_slots == 0
+                                   or (CHASSIS.get(c.model) or {}).get("slots", 0) >= _need_slots)
+                               and (not _need_cm
+                                    or bool((CHASSIS.get(c.model) or {}).get("cm")))]
+                if chassis:
+                    # 容量只有机箱能达到：必须配成整机（机箱+业务板+主控+电源），严禁只报空壳。
+                    # 同时比较「分件配置」与「厂家成套包」，取总价最低且端口满足的一套。
+                    opts = []
+                    for box in chassis:
+                        parts, cgap = build_chassis(box.model, need_sfp, need_ge, need_xs,
+                                                   parse_board_reqs(ln["feat"]))
+                        if parts:
+                            tot = (box.price or 0) + sum(
+                                (RAW.get(m, {}).get("price") or 0) * n for m, n in parts)
+                            ctot = (box.cost or 0) + sum(
+                                (RAW.get(m, {}).get("cost") or 0) * n for m, n in parts)
+                            # 明细按专家写法：MODEL-0540(MODEL-0132*1, MODEL-0138*2, …)
+                            detail = f"{box.model}(" + ", ".join(
+                                f"{m}*{n}" for m, n in parts) + ")"
+                            opts.append((tot, ctot, detail, cgap))
+                        # 套包不参与配单（D-295，用户 2026-12-06 当场确认）：
+                        # 套包只是厂家的销售打包口径，配单必须按「机箱 + 业务板 + 主控 + 电源」分件配，
+                        # 这样每一件的型号与数量都能对得上清单，也能过自洽校验。
+                        # 之前把套包当候选按总价取低，会出现「套包4 组合」这种清单里根本对不上的交付行。
+                    if opts:
+                        tot, ctot, detail, cgap = min(opts, key=lambda x: x[1])
+                        # 清单里的机箱级要求，报价单内没有对应型号的一律报缺口，不得默认「随机箱附带」
+                        _extra = []
+                        if re.search(r"监控板|独立监控", ln["feat"] or ""):
+                            _extra.append("清单要求独立硬件监控板（1+1 备份），报价单内无该型号，"
+                                          "需确认是否随机箱标配")
+                        if re.search(r"风扇框\s*[≥>]?\s*\d|独立风扇框", ln["feat"] or ""):
+                            _extra.append("清单要求独立风扇框 ≥2，报价单内无该型号，需确认是否随机箱标配")
+                        if re.search(r"电源槽\s*位?\s*数?\s*[≥>]\s*(\d+)", ln["feat"] or ""):
+                            _extra.append("清单要求电源槽位 >2（颗粒化电源），当前按 2 个电源核价，"
+                                          "第三路电源与槽位费需确认")
+                        if _extra:
+                            cgap = "；".join([x for x in [cgap] + _extra if x])
+                        combo.append((detail, tot, ctot, 0, cgap))
+                        note = f"交换容量≥{need:.0f}G（机箱组合整机）"
+                    else:
+                        # 配不成整机就不出机箱：宁可标「无满足机型」，也绝不交付空壳
+                        gaps.append((rn, q, f"库内无机型能满足该核心规格（需 ≥{need:.0f}G、"
+                                            f"{need_sfp} 千兆光口/{need_ge} 电口/{need_xs} 万兆口）；"
+                                            f"需向厂家单独询价，本行不出价"))
+                        continue
+            # 盒式机型路径（机箱能配整机时也保留，两者取低在下面统一比较）
+            # 必须先按容量卡一道：上面只在「盒式全都不满足容量」时才走机箱分支，
+            # 走完分支回来这里若不再筛，432G 的二层机就会以低价顶掉 598G 的三层机
+            # （案例4 第 1 行清单明写「三层网管 598Gbps/222Mpps」，被配成 432G/108Mpps）。
+            if need:
+                _cap_ok = [x for x in cand if (x.sw_cap or 0) >= need]
+                if _cap_ok:
+                    cand = _cap_ok
+                elif cand:
+                    deficit += (("；" if deficit else "") + f"[负偏离] 交换容量：需求 ≥{need:.0f}G，"
+                                f"实配最高 {max((x.sw_cap or 0) for x in cand):.0f}G")
+            _pps_need = spec.get("pps") or 0
+            # 官网包转发率常写成「148Mpps/222Mpps」（整机/满配两档），只取第一个值会把
+            # 实际能达 222 的机型判成不满足。案例9 序号3 要 162Mpps，MODEL-0209
+            # 首值 148 被误杀，只剩 5220-24SFP/8GT4XS（171Mpps、8 电口）。
+            _spm = E.load_specs()
+            _pps = lambda x: max(((_spm.get(x.model) or {}).get("pps_m") or 0),
+                                 ((_spm.get(x.model) or {}).get("pps_m_full") or 0),
+                                 pps_of(x.desc) or 0)
+            if _pps_need:
+                _pps_ok = [x for x in cand if _pps(x) >= _pps_need]
+                if _pps_ok:
+                    cand = _pps_ok
+                elif cand:
+                    deficit += (("；" if deficit else "") + f"[负偏离] 包转发率：需求 ≥{_pps_need:.0f}Mpps，"
+                                f"实配最高 {max(_pps(x) for x in cand):.0f}Mpps")
+            cand = [s for s in cand if line_ok(s, ent)]
+            best = min(cand, key=lambda s: (s.cost or s.price or 0)) if cand else None
+            # 复用口（光电二选一）也要如实比对：清单写「4 个复用 SFP 光口」而机型没有复用口时，
+            # 用户要的这 4 个口就落空了，必须标偏离，不能只写字数好看的交换容量。
+            if _pf["combo"]:
+                _cb = _count_ports(best.desc, "COMBO") if best else 0
+                if _cb < _pf["combo"]:
+                    deficit += (f"[负偏离] 复用 SFP 光口：需求 {_pf['combo']} 个，实配 {_cb} 个")
+            note = ((f"交换容量≥{need:.0f}G" if need else "")
+                    + (f"、万兆光口≥{need_xs}" if need_xs else "")).strip("、")
+            if _soft:
+                note = (note + "；" + _soft) if note else _soft
+            if deficit:
+                note += "；" + deficit
+            # 盒式与机箱组合取低。
+            # 用户 2026-12-06：「交换容量/包转发率只当参考，差多少写偏离」。
+            # 清单没有要求业务槽位/双主控时，机箱不是必须的——盒式更便宜就取盒式，
+            # 容量差额如实写进偏离说明。案例8 核心要 1.36T，盒式最高 672G，
+            # 按旧逻辑强行上 MODEL-0226 机箱（26,010/台），比 MODEL-0210/8GT4XS（14,380）多花一倍。
+            if best and combo:
+                # 比价一律用成本价（用户 2026-12-06 第三次重申，严厉禁止用售价）：
+                # 选型、方案、内部比价的唯一口径是成本价；售价只出现在对外报价单上。
+                # 机箱与盒式的取舍同样按成本比，不得改看售价。
+                _cmin = min(c[2] for c in combo)
+                _boxc = best.cost or best.price or 0
+                _slot_locked = bool(_need_slots or _need_cm)
+                if _boxc < _cmin and ((best.sw_cap or 0) >= need or not _slot_locked):
+                    if (best.sw_cap or 0) < need:
+                        _d = (f"[负偏离] 交换容量：需求 ≥{need:.0f}G，实配 {best.sw_cap:.0f}G"
+                              f"（机箱可达，但单台贵 {_cmin - _boxc:,.0f} 元；"
+                              f"按清单端口与上联要求配置）")
+                        deficit += "；" + _d
+                        note = (note + "；" + _d) if note else _d
+                    combo = []
+        elif k == "industrial":
+            need = spec.get("sw_cap", 0)
+            cand = [s for s in skus if s.fam == "交换机" and s.poe and s.ports and s.ports <= 8
+                    and (mon or not E.is_low_power(s.model, s.desc, s.ports, s.poe_w))]
+            cap_ok = [s for s in cand if (s.sw_cap or 0) >= need]
+            ind = [s for s in cand if re.search(r"工业级|工业交换机|IP\s*[3-6]\d|MODEL-0543|导轨安装", s.model + s.desc)]
+            both = [s for s in ind if s in cap_ok]
+            if both:
+                cand = both
+            elif ind:
+                cand = ind
+                gaps.append((rn, q, f"库内无同时满足「工业级 + 交换容量≥{need:.0f}G」的机型；"
+                                    f"已按工业级优先（实配容量的确是库内该口径最高档）；"
+                                    f"4 口工业机标 128G 交换容量不符合产品常识（同系列 24 口机才 336G），"
+                                    f"疑为清单笔误或套用了非工业机指标，建议按实际接入量确认后重核"))
+            elif cap_ok:
+                cand = cap_ok
+                gaps.append((rn, q, "库内无工业级机型，暂按商用机配，需人工确认"))
+            cand = [s for s in cand if line_ok(s, ent)]
+            best = min(cand, key=lambda s: (s.cost or s.price or 0)) if cand else None
+            # 工业机容量达不到时，缺口清单里虽有说明，但行内仍写「交换容量≥128G」= 假满足。
+            # 案例6 要 128G、库内工业 PoE 最高只有 20G，看表的人根本发现不了。
+            if best and need and (best.sw_cap or 0) < need:
+                note = (f"工业 PoE；[负偏离] 交换容量：清单要求 ≥{need:.0f}G，"
+                        f"实配 {best.sw_cap or 0:.0f}G（库内工业 PoE 机型最高 20G）")
+            else:
+                note = f"工业 PoE，交换容量≥{need:.0f}G"
+        elif k == "poe":
+            need = spec.get("sw_cap", 0)
+            # 端口数从清单名称抽：「8+2口」「24+2口」「8口」都取第一个数（下行电口数）
+            mp = re.search(r"(\d+)\s*(?:\+\s*\d+)?\s*口", rn)
+            need_p = int(mp.group(1)) if mp else 24
+            # 名称与规格口数冲突时以规格为准（取大者），并在备注里写明——
+            # 案例1 名称写「12口接入层交换机POE」，规格却写「支持24个电口」；只按名称配 12 口，
+            # 客户看规格会说配少了；只按 24 口配又不说明，客户看名称会说配多了、贵了。
+            _name_p, _spec_p = need_p, ports_from_feat(ln["feat"])["ge"] or 0
+            _p_conflict = ""
+            if _name_p and _spec_p and _name_p != _spec_p:
+                need_p = max(_name_p, _spec_p)
+                _p_conflict = (f"清单名称写 {_name_p} 口、规格写 {_spec_p} 个电口，"
+                               f"按规格 {_spec_p} 口配置")
+            # 清单写明的「最大 PoE 功率 XXXW」是硬约束：整机供电预算不够就带不动摄像头
+            # 写法有两类：带「功率」二字（PoE 功率 370W），或直接「最大支持 370W」。案例5
+            # 第50行写「24口，最大支持370W」，只认前者时约束彻底丢失，180W 的机器也判成满足。
+            mw = re.search(r"PoE.{0,6}?功率.{0,3}?(\d+)\s*W", ln["feat"] or "", re.I) \
+                 or re.search(r"(?:最大)?支持\s*(\d+)\s*W", ln["feat"] or "", re.I)
+            need_w = int(mw.group(1)) if mw else 0
+            # 容量/包转发率超出该端口配置的物理上限 → 标称口径，只当参考（用户 2026-12-06）
+            _soft3 = ""
+            _spl3 = ports_from_feat(ln["feat"])["sfp"] or 0
+            _p3 = phys_cap_g(need_p, _spl3, 0)
+            _q3 = phys_pps_m(need_p, _spl3, 0)
+            if need and _p3 and need > _p3 * 8:
+                _soft3 += (f"[负偏离] 交换容量：清单要求 ≥{need:.0f}G，"
+                           f"超出该端口配置的物理上限（约 {_p3:.0f}G），按端口与功率要求配置")
+                need = 0
+            # 包转发率同样超出该端口配置的线速上限 → 标称口径，只当参考。
+            # 案例8 24 口千兆机要 126Mpps，线速上限约 42Mpps；不降级会挑到标称 144Mpps 的
+            # 三层机 MODEL-0218（7,800），而 5,100 的 3000 端口功率都够，属过配。
+            # 案例6 虽同样超线速，但清单要求 OSPF/静态路由，三层机是唯一解，不受此影响。
+            if spec.get("pps") and _q3 and spec["pps"] > _q3 * 2.5:
+                _soft3 += (("；" if _soft3 else "") +
+                           f"[负偏离] 包转发率：清单要求 ≥{spec['pps']:.0f}Mpps，"
+                           f"超出线速上限（约 {_q3:.0f}Mpps），按端口与功率要求配置")
+                spec["pps"] = 0
+            # 清单写明「全千兆」「千兆电口」时不能拿百兆机顶（MODEL-0666 24 口百兆 1,480 会误选）
+            # 「千兆」的写法比想象中多：清单写「4 个千兆POE电口」时旧判据不认，
+            # 于是百兆机（MODEL-0654 180 元）被选中——客户清单写千兆、拿到百兆，属硬错配。
+            gb = bool(re.search(r"全千兆|千兆\s*(?:POE|PoE|poe)?\s*电口|千兆\s*(?:POE|PoE|poe)\s*(?:端口|口)"
+                                r"|10/100/1000|\d+\s*个?\s*千兆", ln["feat"] or "", re.I))
+            # 监控/安防单放宽低功率排除（用户 2026-12-06：8 口 80W 带 8 个摄像头够用）
+            base = [s for s in skus if s.fam == "交换机" and s.poe and s.ports
+                    and s.ports >= need_p
+                    and (not gb or E.is_gbps_access(s.desc))
+                    and (mon or not E.is_low_power(s.model, s.desc, s.ports, s.poe_w))]
+            # D-234 准入（用户 2026-12-03）：上联只有固定光口、没有电口上联的机型，
+            # 需求没写「走光纤上联」时不得进候选——现场没铺光纤就接不上，属拓扑不可搭建，
+            # 不是扣分项。MODEL-0653 / MODEL-0659（内置 3km SC 单模、对端须反波长 BIDI）即此类。
+            _ftxt = (ln["feat"] or "") + (rn or "")
+            # D-234：MODEL-0651 只能给摄像头供电、不能带 AP。非监控场景直接不进候选——
+            # 这是准入（能不能出现），不是偏离（差多少），不得以「已注明」代替排除。
+            if not mon:
+                _nc = [x for x in base if not E.camera_only_poe(x.model)]
+                base = _nc
+            if not re.search(r"光纤|光上联|光口上联|SC\s*上联|上联\s*SC|远距离", _ftxt, re.I):
+                _nf = [x for x in base if not E.fiber_only_uplink(x)]
+                if _nf:
+                    base = _nf
+            # 名称写「8+2 口」= 8 个下联 + 2 个上联：上联口数也是需求，不能只数下联。
+            # 案例9 第一行 16 台「8+2 口 POE」曾被配成单上联机（1 个上联口），客户拿去接不了双上行。
+            _mu = re.search(r"(\d+)\s*\+\s*(\d+)\s*口", rn or "")
+            _need_up = int(_mu.group(2)) if _mu else 0
+            if not _need_up:
+                _mu2 = re.search(r"(\d+)\s*个[^。；]{0,6}?(?:千兆|万兆|2\.5G)?\s*上联", ln["feat"] or "")
+                _need_up = int(_mu2.group(1)) if _mu2 else 0
+            if _need_up:
+                def _up_count(x):
+                    _sfp = re.search(r"(\d+)\s*个?\s*(?:千兆|万兆|2\.5G|1G|10G)?\s*SFP", x.desc or "", re.I)
+                    return max((x.ports or 0) - (E.poe_ports_of(x.desc, x.ports) or 0), 0) + (int(_sfp.group(1)) if _sfp else 0)
+                _uk = [x for x in base if _up_count(x) >= _need_up]
+                if _uk:
+                    base = _uk
+            if wants_management(ln["feat"]):
+                _mg3 = [x for x in base if is_managed(x.desc)]
+                if _mg3:
+                    base = _mg3
+            # 端口速率形态不过配：清单只写到千兆时，不该顺手配 2.5G / 万兆口的机型。
+            # 案例8 8 口 POE 清单写「8 个千兆 POE + 2 个 1G SFP，包转发率≥100Mpps」——
+            # 8 口千兆机的物理包转发率上限只有约 15Mpps（8×1.488 + 2×1.488），
+            # 100Mpps 是标称口径，硬卡只会把 2.5G 的 3300（7,857）选上来，而 2,250 的千兆机够用。
+            # 只排「2.5G 电口」这种真正的端口速率过配。带万兆上联的千兆接入机不能排：
+            # 案例6 的 24 口 POE 要求 ERPS + 静态路由/RIP，满足它的是三层机 MODEL-0199
+            # （24 千兆 + 2 万兆），按「万兆」一概排除会把三层需求降成二层，功能直接缺失。
+            # 判据要落在「电口」上：3300 系列写「24个2.5G/1000M/100M/10M自适应电口」才算 2.5G 电口机；
+            # 3120 写的「2个10G/2.5G/1G光口」是光口能力，不能当成端口过配（案例6 会被误排）。
+            if not re.search(r"2\.5G[^。；，]{0,10}电口", ln["feat"] or "", re.I):
+                _gm = [x for x in base if not re.search(r"2\.5G[^。；，]{0,10}电口", x.desc or "")]
+                if _gm:
+                    base = _gm
+            pnote = ""
+            # 清单要求三层能力（OSPF / 静态路由 / RIP）时，二层机再怎么便宜也不能顶：
+            # 案例6 写「支持静态路由、RIP、RIPng、OSPF、OSPFv3」，二层 3000/3120 都不具备，
+            # 库内 24 口 PoE 三层机只有 MODEL-0219（7,800，24 电 + 4 SFP + 370W + 396G）。
+            # 这类是功能有无，不是指标高低，不能用「差多少写偏离」糊过去。
+            if re.search(r"OSPF|静态路由|RIPng|RIP", ln["feat"] or "", re.I):
+                _l3 = [x for x in base if "三层" in (x.desc or "")]
+                if _l3:
+                    base = _l3
+            # 端口档先锁最接近档：8 口需求不得配 16/24 口（贵一倍）。
+            # 旧写法只收到「2 倍以内」，8 口需求会把 16 口的 ES118 放进来，再按最低价取——
+            # 案例8 因此配成 16 口弱网管机，而不是 8 电 + 2 上联的 MODEL-0184。
+            _mn = min((s.ports for s in base if (s.ports or 0) >= need_p), default=0)
+            if _mn:
+                tight = [s for s in base if (s.ports or 0) <= max(_mn, need_p + 2)]
+                if tight:
+                    base = tight
+            # 千兆 SFP 光口数是硬约束：案例8 24 口 POE 清单要 4 个 1G SFP，
+            # 旧逻辑完全不校验，配成只有 2 个光口的 ES126GS-P-E（3,280），少 2 个口落空。
+            _sfp_need = ports_from_feat(ln["feat"])["sfp"] or 0
+            cand = base
+            if _sfp_need:
+                _spd = E.load_specs()
+                def _psf(s):
+                    _v = (_spd.get(s.model) or {}).get("sfp")
+                    _n = int(re.sub(r"\D", "", str(_v)) or 0) if _v and str(_v) != "不支持" else 0
+                    if not _n:
+                        _m = re.search(r"(\d+)\s*个[^，。；]{0,6}SFP", s.desc or "")
+                        _n = int(_m.group(1)) if _m else 0
+                    return _n
+                _oks = [x for x in cand if _psf(x) >= _sfp_need]
+                if _oks:
+                    cand = _oks
+                elif cand:
+                    _t = max(cand, key=_psf)
+                    pnote += (f"；[负偏离] 千兆 SFP 光口：需求 ≥{_sfp_need} 个，"
+                              f"库内该端口档最多 {_psf(_t)} 个")
+            # 硬约束优先级：PoE 供电功率 > 交换容量。
+            # 功率不够就带不动摄像头，属「设备废掉」级错误，不能为了满足容量而让步。
+            if need_w:
+                okw = [x for x in cand if (x.poe_w or 0) >= need_w]
+                if okw:
+                    cand = okw
+                elif cand:
+                    topw = max(cand, key=lambda x: (x.poe_w or 0))
+                    # 升级为阻断（盲审风险 1）：PoE 功率不够 = 摄像头/AP 满载掉电，
+                    # 属「设备废掉」级，不能只写一行「负偏离」然后照出单。
+                    pnote += (f"；[阻断] PoE 功率：需求 ≥{need_w}W，"
+                              f"库内最大仅 {topw.poe_w or 0:.0f}W，本行不得作为可交付方案")
+                    cand = [topw]
+            okc = [x for x in cand if (x.sw_cap or 0) >= need]
+            if okc:
+                cand = okc
+            elif cand:
+                # 无满足机型时不再挑「容量最高」（那会把更贵的一档顶上来）。
+                # 用户 2026-12-06：容量只当参考，按端口与功率取最合适的便宜机型，差额写偏离。
+                top = max(cand, key=lambda x: (x.sw_cap or 0))
+                pnote += (f"；[负偏离] 交换容量：需求 ≥{need:.0f}G，"
+                          f"库内同端口档最高 {top.sw_cap or 0:.0f}G（按端口与功率配置）")
+            if spec.get("pps"):
+                ok_pps = [s for s in cand if pps_of(s.desc) >= spec["pps"]]
+                if ok_pps:
+                    cand = ok_pps
+                elif cand:
+                    # 无满足机型时：先留「性能达需求 60% 以上」的，再从中取成本最低，
+                    # 既不能因便宜选性能明显不够的，也不能为凑指标花 3 倍钱。
+                    decent = [x for x in cand if pps_of(x.desc) >= spec["pps"] * 0.2]
+                    pool = decent or cand
+                    top = max(cand, key=lambda x: pps_of(x.desc))
+                    pnote = (f"；[负偏离] 包转发率：需求 ≥{spec['pps']:.0f}Mpps，"
+                             f"库内最高 {pps_of(top.desc):.0f}Mpps（无满足机型，按最接近档配置）")
+                    cand = pool
+            # 万兆口数此前完全没校验：案例1 要 4 个万兆，配成只带 2 个的 3120，
+            # 表上却写着满足。库内有 3200-24GT4XS-P（24 电 + 4 万兆 + PoE，同容量），能配得上。
+            _need_xs = ports_from_feat(ln["feat"])["xs"]
+            if _need_xs:
+                _sp = E.load_specs()
+                _px = lambda s: int(re.sub(r"\D", "", str((_sp.get(s.model) or {}).get("xs") or "")) or 0)
+                okx = [x for x in cand if _px(x) >= _need_xs]
+                if okx:
+                    cand = okx
+                elif cand:
+                    top = max(cand, key=_px)
+                    pnote += (f"；[负偏离] 万兆光口：需求 ≥{_need_xs} 个，"
+                              f"库内最高 {_px(top)} 个（无满足机型）")
+            # 清单本行明写「企业级」时，这一行不能拿 SMB 弱网管机凑（案例8 出口交换机）。
+            _lent = line_lent(ln, ent, lines)
+            cand = line_filter(cand, ln["feat"])
+            cand = [s for s in cand if line_ok(s, _lent)]
+            best = min(cand, key=lambda s: (s.cost or s.price or 0)) if cand else None
+            note = ((f"≥{need_p} 口 PoE" + (f"，交换容量≥{need:.0f}G" if need else ""))
+                    + (f"、包转发率≥{spec['pps']:.0f}Mpps" if spec.get("pps") else "") + pnote
+                    + (("；" + _p_conflict) if _p_conflict else ""))
+            if _soft3:
+                note = (note + "；" + _soft3) if note else _soft3
+        elif k == "switch":
+            mp = re.search(r"(\d+)\s*口", rn)
+            # 名称里没写口数时（案例4 只写「网络交换机」），必须回到规格里数端口，
+            # 否则一律按 8 口配：16 口、48 口的行都会被配成 8 口机。
+            _pf3 = ports_from_feat(ln["feat"])
+            # 名称口数与规格电口数取大者：案例1「8口接入层交换机」名称写 8 口，
+            # 规格却写「24 个 10/100/1000BASE-T 电口」，按名称配会配成 8 电口机（差 16 口）。
+            need = max(int(mp.group(1)) if mp else 0, _pf3["ge"] or 0) or 8
+            # 名称与规格口数冲突要在备注里写明：案例1「8口接入层交换机」名称 8 口、规格 24 电口，
+            # 按规格配 24 口是对的，但客户照名称看会以为配多了、贵了，必须给出依据。
+            _p_conflict = ""
+            _name_p = int(mp.group(1)) if mp else 0
+            _spec_p = _pf3["ge"] or 0
+            if _name_p and _spec_p and _name_p != _spec_p:
+                _p_conflict = (f"；清单名称写 {_name_p} 口、规格写 {_spec_p} 个电口，"
+                               f"按规格 {_spec_p} 口配置")
+            # 清单写明光口数量（「SFP+端口≥4」「4个1G SFP光口」）时是硬约束
+            # 这里必须带 ≥ 号：清单「…SFP+端口 3.包括不仅限于…」里的 3 是条目编号，
+            # 旧正则会把编号当光口数（案例1 因此误报「千兆光口要求 ≥3」）。
+            ms = re.search(r"SFP\+?\s*(?:端口)?\s*[≥>]\s*(\d+)|(\d+)\s*个\s*(?:1G/10G|万兆|千兆)?\s*SFP", ln["feat"] or "", re.I)
+            need_sfp = _pf3["sfp"] or (int(ms.group(1) or ms.group(2)) if ms else 0)
+            # 万兆光口必须单独提：案例3 写「GE/10GE自适应以太网SFP+端口≥4」，
+            # 要的是 4 个万兆口，混进千兆光口里就会让只带千兆 SFP 的机型顶上去（降档）。
+            m_xr = re.search(r"SFP\+\s*(?:端口)?\s*[≥>]\s*(\d+)|(\d+)\s*个\s*(?:万兆|10G)\s*SFP\+", ln["feat"] or "", re.I)
+            need_xr = _pf3["xs"] or (int(m_xr.group(1) or m_xr.group(2)) if m_xr else 0)
+            # 容量/包转发率超出该端口配置的物理上限 → 标称口径，只当参考（用户 2026-12-06）
+            _soft2 = ""
+            _p2 = phys_cap_g(need, need_sfp, need_xr)
+            _q2 = phys_pps_m(need, need_sfp, need_xr)
+            _nc0 = spec.get("sw_cap") or 0
+            _np0 = spec.get("pps") or 0
+            if _nc0 and _p2 and _nc0 > _p2 * 8:
+                _soft2 += (f"[负偏离] 交换容量：清单要求 ≥{_nc0:.0f}G，"
+                           f"超出该端口配置的物理上限（约 {_p2:.0f}G），按端口与上联要求配置")
+                spec["sw_cap"] = 0
+            if _np0 and _q2 and _np0 > _q2 * 2.5:
+                _soft2 += (("；" if _soft2 else "") +
+                           f"[负偏离] 包转发率：清单要求 ≥{_np0:.0f}Mpps，"
+                           f"超出线速上限（约 {_q2:.0f}Mpps），按端口与上联要求配置")
+                spec["pps"] = 0
+            cand = [s for s in skus if s.fam == "交换机" and s.ports and s.ports >= need
+                    and s.gbps and not s.poe]
+            # 非 PoE 交换分支同样要挡「上联只有固定 SC / PON 光口」的机型（D-234）：
+            # NBF 光接入（ONU）实测曾混进 66 台普通交换候选池，只是被更便宜的铜交换机压住——
+            # 靠价格不靠规则，换一份报价单就会漏出来。
+            _f2 = (ln["feat"] or "") + (rn or "")
+            if not re.search(r"光纤|光上联|光口上联|SC\s*上联|上联\s*SC|远距离|PON", _f2, re.I):
+                _nf2 = [x for x in cand if not E.fiber_only_uplink(x)]
+                cand = _nf2
+            if wants_management(ln["feat"]):
+                _mg = [x for x in cand if is_managed(x.desc)]
+                if _mg:
+                    cand = _mg
+            # 有没有光口必须看官网端口数，不能看描述字符串：
+            # 「48口千兆电口+2个千兆SFP」这种描述才带 SFP 字样，
+            # 「二层非网管交换机，交换容量100Gbps…48口10/100/1000M」就不带，
+            # 按描述过滤会把便宜的 48 口非网管机整批排除，只剩贵一倍的网管机。
+            _spm = E.load_specs()
+
+            def _op(s):
+                d = _spm.get(s.model) or {}
+                _pn = lambda v: int(re.sub(r"\D", "", str(v or "")) or 0)
+                return _pn(d.get("sfp")), _pn(d.get("xs"))
+
+            # 容量 / 包转发率必须硬校验，且排在端口之前：案例8 要 672G/120Mpps，
+            # 旧逻辑只按「4 个千兆光口」筛，把 336G/92Mpps 的 3000 选了上来，
+            # 而 5220-24GT4XS（672G/171Mpps、4 个 SFP+ 兼容千兆光）根本没被考虑。
+            _cap = lambda s: ((_spm.get(s.model) or {}).get("cap_g") or s.sw_cap or 0)
+            _pps = lambda s: ((_spm.get(s.model) or {}).get("pps_m") or pps_of(s.desc) or 0)
+            _gap_x = ""
+            if spec.get("sw_cap"):
+                _nc = spec["sw_cap"]
+                okc = [s for s in cand if _cap(s) >= _nc]
+                if okc:
+                    cand = okc
+                elif cand:
+                    _t = max(cand, key=_cap)
+                    _gap_x += (f"；[负偏离] 交换容量：清单要求 ≥{_nc:.0f}G，"
+                               f"库内最高 {_cap(_t):.0f}G")
+            if spec.get("pps"):
+                _np = spec["pps"]
+                okp = [s for s in cand if _pps(s) >= _np]
+                if okp:
+                    cand = okp
+                elif cand:
+                    _t = max(cand, key=_pps)
+                    _gap_x += (f"；[负偏离] 包转发率：清单要求 ≥{_np:.0f}Mpps，"
+                               f"库内最高 {_pps(_t):.0f}Mpps")
+            if need_xr:
+                ok = [s for s in cand if _op(s)[1] >= need_xr]
+                if ok:
+                    cand = ok
+                elif cand:
+                    _t = max(cand, key=lambda s: _op(s)[1])
+                    _gap_x += (f"；[负偏离] 万兆光口：清单要求 ≥{need_xr} 个，"
+                               f"库内最大仅 {_op(_t)[1]} 个")
+            if need_sfp and not need_xr:
+                # 清单只写千兆 SFP、没要求万兆时，先把纯千兆光口机型挑出来：
+                # 万兆 SFP+ 虽向下兼容，但那是多给一个档，价格高一倍（案例8 24 口接入
+                # 因此配成 6,135 的 5220，而 2,440 的 3000 正好 24 电 + 4 千兆光）。
+                _pure = [s for s in cand if _op(s)[0] >= need_sfp]
+                if _pure:
+                    cand = _pure
+            if need_sfp:
+                # 千兆光口与万兆光口合并判断：万兆 SFP+ 向下兼容千兆模块，两者都能插千兆光。
+                # 旧写法先只认「纯千兆光口」，案例8 因此排掉 5220-24GT4XS（24 电 + 4 万兆、672G、
+                # 1,488 元），反而选了 48 口的 5100（6,000 元）——既过配又贵 4 倍。
+                ok = [s for s in cand if _op(s)[0] + _op(s)[1] >= need_sfp]
+                if ok:
+                    cand = ok
+                    if not any(_op(s)[0] >= need_sfp for s in ok):
+                        _gap_x += (f"；清单要 {need_sfp} 个千兆 SFP 光口，"
+                                   f"库内按万兆 SFP+ 口向下兼容配置（口数满足，速率高一档）")
+                elif cand:
+                    _t = max(cand, key=lambda s: _op(s)[0] + _op(s)[1])
+                    _gap_x += (f"；[负偏离] 光口：清单要求 ≥{need_sfp} 个，"
+                               f"库内最大仅 {_op(_t)[0] + _op(_t)[1]} 个")
+            if not need_sfp and not need_xr:
+                cand = [s for s in cand if sum(_op(s)) > 0] or cand
+            # 清单本行明写「企业级」时，这一行不能拿 SMB 弱网管机凑（案例8 出口交换机）。
+            _lent = line_lent(ln, ent, lines)
+            cand = line_filter(cand, ln["feat"])
+            cand = [s for s in cand if line_ok(s, _lent)]
+            best = min(cand, key=lambda s: (s.cost or s.price or 0)) if cand else None
+            note = (f"≥{need} 口千兆"
+                    + (f"，SFP 光口≥{need_sfp}" if need_sfp else "")
+                    + (f"，万兆光口≥{need_xr}" if need_xr else "")) + _gap_x + _p_conflict
+            if _soft2:
+                note = (note + "；" + _soft2) if note else _soft2
+        elif k == "firewall":
+            need = spec.get("fw_gbps", 0)
+            _fw_lic = None   # (要加的性能授权个数, 授权价格行)，见下方「升档+性能授权」
+            # 清单常把接口数写在吞吐之前（案例7：千兆电口≥12、千兆光口≥8、万兆光口≥4）。
+            # 只比吞吐会选出 8 电 2 光 2 万兆的 NBW7000-05，接口差一大截还自认「偏离仅在吞吐」。
+            _ft = ln["feat"]
+
+            def _need(pat):
+                m = re.search(pat, _ft)
+                return int(m.group(1)) if m else 0
+
+            need_ge = _need(r"千兆电口\s*[≥>]?=?\s*(\d+)")
+            need_sfp = _need(r"千兆光口\s*[≥>]?=?\s*(\d+)")
+            need_xs = _need(r"万兆光口\s*[≥>]?=?\s*(\d+)")
+
+            def _ports(d):
+                d = d or ""
+                def g(pat):
+                    m = re.search(pat, d)
+                    return int(m.group(1)) if m else 0
+                return (g(r"(\d+)\s*个千兆电口") + g(r"(\d+)\s*个10/100/1000"),
+                        g(r"(\d+)\s*个千兆光口"),
+                        g(r"(\d+)\s*个万兆光口"))
+
+            pool = [s for s in skus if s.fam == "防火墙" and line_ok(s, ent)]
+            # 吞吐为空按 0 参与比较，但排序时优先有实测值的；库内吞吐普遍缺失（10 台有 5 台空），
+            # 若直接要求「有值且≥需求」，清单写 10G 时会整类无满足并被误报成「未识别设备」。
+            good = [s for s in pool if (s.fw_gbps or 0) >= need and need > 0]
+            if need_ge or need_sfp or need_xs:
+                def _fit(s):
+                    ge, sfp, xs = _ports(s.desc)
+                    hill = ((ge >= need_ge) + (sfp >= need_sfp) + (xs >= need_xs)
+                            + ((s.fw_gbps or 0) >= need and need > 0))
+                    return (-hill, s.cost or s.price or 9e9)
+                best = min(pool, key=_fit) if pool else None
+                _bad = []
+                if best:
+                    ge, sfp, xs = _ports(best.desc)
+                    if need_ge and ge < need_ge:
+                        _bad.append(f"千兆电口 {ge}<{need_ge}")
+                    if need_sfp and sfp < need_sfp:
+                        _bad.append(f"千兆光口 {sfp}<{need_sfp}")
+                    if need_xs and xs < need_xs:
+                        _bad.append(f"万兆光口 {xs}<{need_xs}")
+                    if need and (best.fw_gbps or 0) < need:
+                        _bad.append(f"吞吐 {best.fw_gbps or 0}G<{need:.0f}G")
+                note = ("[负偏离]" + "、".join(_bad) + "，需扩展接口板或上更高档，需人工确认"
+                        if _bad else f"接口与吞吐均满足（≥{need:.0f}G）")
+            elif good:
+                best = min(good, key=lambda s: (s.cost or s.price or 0))
+                note = f"吞吐≥{need:.0f}G"
+            else:
+                # 无满足时的两条路（用户 2026-12-07 选择窗拍板：能真满足就自动补足）：
+                # ① 升档 + 加 1G 性能授权能达标的，直接按补足方案出；② 补足也做不到，才标负偏离。
+                _ext = None
+                if need > 0 and pool:
+                    for _s in pool:
+                        _base = _s.fw_gbps or 0
+                        if _base >= need:
+                            continue
+                        _lic = RAW.get(f"{_s.model}-1G-LIC")
+                        if not _lic:
+                            continue
+                        _mm = re.search(r"最大(?:可扩展|可支持|可扩)[^0-9]{0,6}(\d+(?:\.\d+)?)\s*G",
+                                        _s.desc or "")
+                        # 官网没写扩展上限就按「默认 + 6G」保守估，不无限叠授权
+                        _cap = float(_mm.group(1)) if _mm else _base + 6
+                        _gap_g = need - _base
+                        _n = int(_gap_g) + (1 if _gap_g > int(_gap_g) else 0)
+                        if _n <= 0 or _base + _n > _cap + 1e-6:
+                            continue
+                        _cc = (_s.cost or 0) + _n * (_lic["cost"] or 0)
+                        if _ext is None or _cc < _ext[1]:
+                            _ext = (_s, _cc, _n, _lic)
+                if _ext:
+                    best, _cc, _n, _lic = _ext
+                    _fw_lic = (_n, _lic)
+                    note = (f"吞吐：{best.fw_gbps or 0}G + {_n} 个 1G 性能授权 = "
+                            f"{(best.fw_gbps or 0) + _n:.0f}G，满足清单 ≥{need:.0f}G")
+                elif need > 0:
+                    # 补足也做不到：不得声称「库内最高」（库内 NBW7000-10 默认 6G 可扩至 15G，
+                    # 早先写「库内最高 7.0G」是假陈述），只如实说本档不足。
+                    ranked = sorted(pool, key=lambda _s: -(_s.fw_gbps or 0))
+                    best = ranked[0] if ranked else None
+                    note = (f"[负偏离]清单要求吞吐≥{need:.0f}G，本方案 {best.fw_gbps or 0}G"
+                            f"（{best.model}）不足，升档加授权也达不到，需改方案或外购高配")
+                else:
+                    # 清单没写吞吐要求时，取中位档而不是最高档：按最高档选会系统性过配
+                    by_cost = sorted(pool, key=lambda _s: (_s.cost or _s.price or 0))
+                    best = by_cost[len(by_cost) // 2] if by_cost else None
+                    note = "清单未给可核吞吐，按库内中位档推定，档次需人工确认"
+            if best is not None and not best.fw_gbps:
+                note = (note + "；该型号官网吞吐未入库，价按档位推定").strip("；")
+        elif k == "uac":
+            # 上网行为管理（UAC）：清单案例7 要求「≥1U、12GE+12SFP、上网行为审计/URL审计」。
+            # 此前无此分类，整行 0 元漏配；库内有 U3100(6GE+2SFP+2×10G) / U3210(6GE+2×10G)，
+            # 均不满足 12GE+12SFP，须出价并标负偏离，不得静默不配。
+            need_ge = spec.get("uac_ge", 0)
+            need_sfp = spec.get("uac_sfp", 0)
+            pool = [s for s in skus if "UAC" in (s.model or "") and "LIS" not in s.model
+                    and "-LIC" not in s.model and line_ok(s, ent)]
+            if pool:
+                by_cost = sorted(pool, key=lambda s: (s.cost or s.price or 0))
+                best = by_cost[0]
+                note = "上网行为管理主机，含应用识别+URL库"
+                if need_ge or need_sfp:
+                    # 报价单内 UAC 只有 U3100（6 电 + 2 千兆光 + 2 万兆）与 U3210（6 电 + 2 万兆），
+                    # 接口数全部达不到清单要求。把差额算出来，让人一眼看懂差多少。
+                    _dg = re.search(r"(\d+)\s*个\s*10/100/1000BASE-T", best.desc or "") or \
+                          re.search(r"(\d+)\s*个?\s*千兆电口", best.desc or "")
+                    _ds = re.search(r"(\d+)\s*个?\s*1GE\s*SPF", best.desc or "", re.I)
+                    _dx = re.search(r"(\d+)\s*个?\s*10GE\s*SPF", best.desc or "", re.I)
+                    _have_ge = int(_dg.group(1)) if _dg else 0
+                    _have_sfp = (int(_ds.group(1)) if _ds else 0) + (int(_dx.group(1)) if _dx else 0)
+                    note = (f"[负偏离]清单要求 {need_ge:.0f}GE+{need_sfp:.0f}SFP，"
+                            f"库内最大 {best.model} 实为 {_have_ge} 电 + {_have_sfp} 光，"
+                            f"缺 {max(0, need_ge - _have_ge):.0f} 电 + {max(0, need_sfp - _have_sfp):.0f} 光；"
+                            f"报价单内无更大接口数型号，需人工确认")
+            else:
+                best = None
+                note = "库内无上网行为管理设备"
+        elif k == "log_audit":
+            # 日志审计平台：库内 MODEL-0285 500E-C（38,388，20 监控节点，可扩至 100）
+            pool = [s for s in skus if "BDS" in (s.model or "") and "LIS" not in s.model]
+            best = min(pool, key=lambda s: (s.cost or s.price or 0)) if pool else None
+            note = ("日志审计平台，含 20 监控节点，按库内规格，节点数需按实际资产核对"
+                    if best else "库内无日志审计设备")
+        elif k == "scene":
+            gaps.append((rn, q, f"楼宇/机电自控类设备（{rn}），不属于网络设备供货范围，需另行采购或由弱电专业分包"))
+            continue
+        elif k == "router":
+            cand = [s for s in skus if s.fam in ("网关", "路由器") and (s.ports or 0) >= 6]
+            # 清单常不写带机量；按本表 AP 总数推算整网终端，避免小马拉大车
+            need_c = max(200, est_clients)
+            # 清单自己写了带机量就以它为准，不写才用 AP 推算值（D-331）
+            if spec.get("rt_clients"):
+                need_c = int(spec["rt_clients"])
+            else:
+                # 清单没写带机量时按 AP 台数 × 30 估算，但估算本身有误差，留 10% 容差：
+                # 案例6 27 个 AP → 810 台，卡在 N7508（800 台）上方 10 台，硬卡会把它挤掉、
+                # 抬到 N7612 多花 19,920；留容差后 N7508 入选（专家同款）。
+                # 注意：容差只对**估算值**生效，清单写死的带机量不打折。
+                need_c = int(round(need_c * 0.9))
+            # 名称/规格里写死的口数 / PoE 是硬约束：案例2「10口全千兆PoE一体化路由器」，
+            # 不校验端口与 PoE 时会被抬成 6 口无 PoE 的 EG310XS-E，越改越错。
+            # 口数有两种写法：「10口」和「6个千兆电口」（案例6 正是后者，只认前者会误判成缺规格）。
+            _mp = (re.search(r"(\d+)\s*口", rn)
+                   or re.search(r"(\d+)\s*个\s*(?:千兆|10/100/1000|GE|百兆)", rn + " " + (ln["feat"] or ""), re.I))
+            _need_p = int(_mp.group(1)) if _mp else 0
+            _need_poe = bool(re.search(r"PoE", rn + " " + (ln["feat"] or ""), re.I))
+            if _need_p:
+                _pp = [s for s in cand if (s.ports or 0) >= _need_p]
+                if _pp:
+                    cand = _pp
+            if _need_poe:
+                _pw = [s for s in cand if s.poe]
+                if _pw:
+                    cand = _pw
+            cand = [s for s in cand if line_ok(s, ent)]
+            ok = [s for s in cand if (s.capacity or 0) >= need_c]
+            _over = ""
+            if not ok and cand:
+                # 需求超出库内最大带机量：取带机量最大的一台并标缺口，
+                # 不能退回「最便宜」——那会配一台带机 100 的网关去扛 2500 个终端。
+                top = max(cand, key=lambda s: (s.capacity or 0))
+                pool = [s for s in cand if (s.capacity or 0) >= (top.capacity or 0) * 0.95]
+                _over = (f"[缺口] 整网约 {need_c} 台终端，库内单机最大带机 {top.capacity or 0} 台，"
+                         f"单台不够，需按多台出口或旁挂扩展")
+            else:
+                pool = ok or cand
+            # 缺规格时的默认档位（D-331，用户 2026-12-06 拍板「按中位档配」）：
+            # 此前一律取最便宜（案例5 配 N7204-E 7,030，专家按工程习惯配 N7508-E 28,600，
+            # 整案零重合）。改为在满足带机量的候选里取价格中位档，既不压最低配也不顶配。
+            # 清单已写死带宽/带机量/口数/PoE 时属于明确需求，仍按「最低满足」走，不抬价。
+            _hard = bool(spec.get("rt_gbps") or spec.get("rt_clients") or _need_p or _need_poe)
+            if _hard:
+                best = min(pool, key=lambda s: (s.cost or s.price or 0)) if pool else None
+            else:
+                # 档位一律按**成本价**排序取值（D-257：售价只作参考列，不参与任何选型比价）。
+                # 用售价排序会把档位判偏：案例5 售价中位落在 N7406-E(19,800)，成本中位却是
+                # N7508-E(5,660)——售价里高毛利的机型会被误当成「中档」。
+                def _c(s):
+                    return s.cost or s.price or 0
+                by_c = sorted(pool, key=_c)
+                if by_c:
+                    # 档位一律取**成本中位**（用户 2026-12-07 拍板：案例1 也按成本中位）。
+                    # 原「整案高配就取最高档」（案例1 曾配 N7820-EA 76,600）已取消——
+                    # 整案档位由骨架机型承担，出口路由器缺规格时按中位档即可，不顶配。
+                    mid = by_c[len(by_c) // 2]
+                    band = [x for x in by_c if abs(_c(x) - _c(mid)) <= _c(mid) * 0.15]
+                    best = min(band, key=_c)
+                else:
+                    best = None
+            note = f"6 电 + 1 光；带机≥{need_c} 台（按 {ap_total} 个 AP 估算）"
+            if _over:
+                note += "；" + _over
+            if not _hard:
+                note += "；缺规格按中位档推定"
+        elif k == "cpe":
+            # 家用/消费级路由器：档次与企业方案不匹配，明确不纳入，不得静默配成企业网关
+            gaps.append((rn, q, "清单项为家用消费级路由器（MODEL-0390 系列），与企业方案档次不匹配；"
+                                "如确需该位置，请指定企业级出口设备型号"))
+            continue
+        elif k == "ap":
+            # 「整机最大接入速率2.976Gbps」「整机速率≥1.2Gbps」两种写法都认，
+            # 只认前者会让自然语言方案里的速率门槛失效，把 Wi-Fi 5 档配成 Wi-Fi 6 机器。
+            m = re.search(r"整机(?:最大)?(?:无线)?(?:接入)?速率\s*[≥>]?\s*([\d.]+)\s*Gbps",
+                          ln["feat"] or "")
+            need = (float(m.group(1)) * 1000) if m else 2900
+            want_panel = bool(re.search(r"面板|墙面", rn + ln["feat"]))
+            # 用户 2026-12-06 拍板（案例7 复查）：跟着清单走——只有清单明确写了
+            # 「光纤到 AP / 光口 / 光电复合缆 / 光 AP」才用光 AP（APF）。
+            # 仅凭「项目里有 OLT / 光单元」就推断 AP 走光，会和 ONU 的 PoE 口功能重复：
+            # 案例7 已有 154 台带 PoE 的 ONU，289 台 AP 再走光口，整案多花约 50 万。
+            is_gpon = bool(re.search(
+                r"光纤到\s*AP|AP\s*光口|光口上联|光电复合缆|光\s*AP|PON\s*直连",
+                ln["feat"] + " " + rn, re.I))
+            cand = [s for s in skus if s.fam == "AP" and s.wifi and s.wifi >= need
+                    and s.line != "易光" and s.panel == want_panel]
+            # 天线方向是能力，不是空气（D-235 / plans/016）：需求写「定向 / 全向 / 方向可切换」时，
+            # 只能从能力表标 switchable 的机型里选。以前这个字段一次都没被读过——
+            # RAP7361(H)/7371(H) 的「全向定向可切换」在配单里等于不存在。
+            if re.search(r"定向|全向|天线方向|方向可调|方向切换|波束", ln["feat"] or ""):
+                _sw = [x for x in cand if E.antenna_pattern(x.model) == "switchable"]
+                if _sw:
+                    cand = _sw
+                elif cand:
+                    gaps.append((rn, q, "库内无可切换天线方向的机型，按普通 AP 配置，需人工确认"))
+            if is_gpon:
+                # 用户 2026-12-06：全光项目优先光 AP（APF，直接接光纤，不经光单元转接）
+                apf = [s for s in skus if "APF" in s.model and s.wifi and s.wifi >= need]
+                if apf:
+                    # APF1261 为 86 面板式，APF2261 为放装/吸顶式
+                    pick_panel = [x for x in apf if "1261" in x.model]
+                    pick_ceil = [x for x in apf if "2261" in x.model]
+                    cand = (pick_panel if want_panel else pick_ceil) or apf
+            # 立杆 / 室外安装直接换室外款，不再「先按室内配、只写一句缺口」。
+            # 库内有 MODEL-0302(E)（室外 Wi-Fi6，1 千兆 LAN + 1 千兆光口，成本 1,111）。
+            _smb_exempt = False
+            if re.search(r"立杆|室外|防水|户外", rn + ln["feat"]):
+                _out = [s for s in skus if s.fam == "AP" and "室外" in (s.desc or "")
+                        and s.wifi and s.wifi >= need and s.line != "易光"]
+                if _out:
+                    cand = _out
+                    # 库内室外 AP 只有 SMB 系列（MODEL-0302）。企业级排除规则是为整网档次，
+                    # 不应把唯一可用的室外机型排除到「配不出来」，此处例外并保留说明。
+                    _smb_exempt = True
+                else:
+                    gaps.append((rn, q, "清单要求立杆/室外安装，库内无满足速率的室外 AP，"
+                                        "已暂按室内型配，需确认是否加装防护箱"))
+            # 用户 2026-12-06 拍板：企业级排除 SMB 只管「整网骨架」（核心/汇聚/接入/OLT），
+            # 末端 AP 例外放 SMB 线。案例7 清单 266 台吸顶 AP，专家配 MODEL-0300(E)，
+            # 排除 SMB 后被迫配 RAP2261（2,250/台），266 台虚高约 39 万。
+            cand = line_filter(cand, ln["feat"])
+            _mg = re.search(r"Wi-?Fi\s*([567])", ln["feat"] or "", re.I)
+            if _mg:
+                _gen = [s for s in cand if wifi_gen(s.desc) == int(_mg.group(1))]
+                if _gen:
+                    cand = _gen
+                else:
+                    note_gen = f"库内无 Wi-Fi {_mg.group(1)} 机型，已按最接近制式配置"
+            cand = [s for s in cand if line_ok(s, ent) or s.fam == "AP" or _smb_exempt]
+            best = min(cand, key=lambda s: (s.cost or s.price or 0)) if cand else None
+            note = f"速率≥{need:.0f}M"
+
+        if combo:
+            # 机箱组合整机：按 D-112 聚合为单行交付，子件明细写进说明
+            for detail, total, ctotal, _cap, cnote in combo:
+                rows.append([rn, q, detail.split(" + ")[0] + " 组合", total, ctotal,
+                             total * q, ctotal * q,
+                             "组合：" + detail + ("；" + cnote if cnote else "")])
+        elif best:
+            rows.append([rn, q, best.model, best.price, best.cost,
+                         best.price * q, best.cost * q, note])
+            # 1U 机型无内置电源（报价单描述原文：「设备无电源模块，电源模块需要另外购买」），
+            # 不补就是一台插不上电的机器，按 D-023 必须补齐（同 OLT 电源逻辑）。
+            _c1 = CHASSIS.get(best.model) or {}
+            if (not _c1.get("cm")) and (_c1.get("slots") or 0) <= 1 and _c1.get("psu"):
+                _pl = _c1["psu"] if isinstance(_c1["psu"], list) else [_c1["psu"]]
+                _pn = _c1.get("psu_n") or 2
+                for _psu in _pl[:_pn and 1]:
+                    if _psu in RAW:
+                        _pp, _pc = RAW[_psu]["price"] or 0, RAW[_psu]["cost"] or 0
+                        rows.append([f"{best.model} 电源模块({_pn} 个，1+1 冗余)", q * _pn,
+                                     _psu, _pp, _pc, _pp * q * _pn, _pc * q * _pn,
+                                     "该机型无内置电源，必须另配，否则无法开机"])
+            # 防火墙必须配套特征库授权：不配则病毒库/入侵防御/应用识别无法升级
+            if k == "olt":
+                psu = OLT_PSU.get(best.model)
+                if psu and psu in RAW:
+                    pp, pc = RAW[psu]["price"] or 0, RAW[psu]["cost"] or 0
+                    rows.append(["OLT 电源模块(1+1 冗余)", q * 2, psu, pp, pc,
+                                 pp * q * 2, pc * q * 2,
+                                 f"{best.model} 每台配 2 个电源"])
+            if k == "firewall":
+                # 授权年限必须按清单要求走：案例1 写「3年IPS、AV、URL特征库升级授权」，
+                # 原来写死找 -LIS-1Y / -IAA-LIS-1Y，一律配 1 年，少配 2 年（成本少 4,220）。
+                # 库内 1Y/3Y/5Y 三档齐全，按年限直接命中，命中不了才降级并如实标注。
+                # 默认 1 年；清单明确要求几年按几年（中文「三年」也认），只在授权上下文里认年限。
+                _yr = lic_years(ln["feat"] or "")
+                _ysaid = bool(re.search(r"(?:授权|特征库|升级|许可)[^。；，]{0,14}?([一二两三四五六七八九十\d]+)\s*年"
+                                        r"|([一二两三四五六七八九十\d]+)\s*年[^。；，]{0,10}?(?:授权|特征库|升级|许可)",
+                                        ln["feat"] or ""))
+                lis = None
+                _lisq = 1   # 授权行数量倍数：库内没有 N 年版时按短年限套餐 ×N（D-352）
+                for suf in (f"-IAA-LIS-{_yr}Y", f"-LIS-{_yr}Y"):
+                    _v = RAW.get(best.model + suf)
+                    if _v:
+                        lis = _v
+                        break
+                if not lis:
+                    hit = [v for k2, v in RAW.items() if k2.startswith(best.model)
+                           and "LIS" in k2 and f"{_yr}Y" in k2 and "*" not in k2]
+                    # 授权套餐同属选型，按成本价取（D-343 / R-32）
+                    lis = min(hit, key=lambda v: v["cost"] or v["price"] or 0) if hit else None
+                if not lis:
+                    # 库内没有该年限的套餐：直接加数量，2 年配 1 年版 ×2（用户 2026-12-07 拍板）。
+                    for suf in ("-IAA-LIS-1Y", "-LIS-1Y"):
+                        _v = RAW.get(best.model + suf)
+                        if _v:
+                            lis = _v
+                            _lisq = _yr
+                            break
+                if lis:
+                    lp, lc = lis["price"] or 0, lis["cost"] or 0
+                    _got = (1 if _lisq > 1 else _yr)
+                    _lnote = f"{best.model} 配套三合一(病毒/IPS/应用识别) {_yr}年"
+                    if _yr == 1 and not _ysaid:
+                        _lnote += "；清单未写授权年限，默认按 1 年（如需 3 年等请注明）"
+                    if _lisq > 1:
+                        _lnote += (f"；库内无 {_yr} 年版授权套餐，按 1 年版 × {_lisq} 计"
+                                   f"（{_lisq} 年合计），非负偏离")
+                    rows.append(["防火墙特征库授权(配套)", q * _lisq, lis["model"], lp, lc,
+                                 lp * q * _lisq, lc * q * _lisq, _lnote])
+                else:
+                    gaps.append((rn, q, f"库内未找到 {best.model} 的配套特征库授权，需人工确认"))
+                # 吞吐补足的性能授权（用户 2026-12-07 拍板「自动补足，保证真满足」）：
+                # 主机默认吞吐不够时按 1G/授权叠加，单独成行，金额计入合计。
+                if _fw_lic:
+                    _n2, _lic2 = _fw_lic
+                    _lp2, _lc2 = _lic2["price"] or 0, _lic2["cost"] or 0
+                    rows.append(["防火墙性能授权(配套)", q * _n2, _lic2["model"], _lp2, _lc2,
+                                 _lp2 * q * _n2, _lc2 * q * _n2,
+                                 f"{best.model} 每台加 {_n2} 个 1G 性能授权，补足清单吞吐要求"])
+        else:
+            # 兜底：设备类型没识别出来，绝不能套用上面任何一个分支的 note
+            gaps.append((rn, q, f"未识别的设备类型（分类={k}）：清单项「{rn}」无法映射到任何选型规则，"
+                                f"须人工确认设备类别后补规则"))
+
+    # 全光（GPON）项目：光单元上联需经分光器汇聚到 OLT，清单一般不列
+    if any(re.search(r"OLT|光单元", real_name(l)) for l in lines):
+        onu_qty = sum(x[1] for x in rows if x[2].startswith("MODEL-0418")
+                      and "OLT" not in ((RAW.get(x[2], {}) or {}).get("desc") or ""))
+        if onu_qty:
+            # 分光器按「最少可搭建」配：2:32 均分型，每台挂 32 个光单元，向上取整。
+            # 实际工程项目按弱电间/楼栋布局可能多配，故在说明里如实注明，不假装等于最优。
+            spl = [m for m in RAW if re.match(r"MODEL-0605\d+-SC$", m)]
+            if spl:
+                # 型号 SPL2016 =「2 进 16 出」、SPL2032 =「2 进 32 出」、SPL108 =「1 进 8 出」，
+                # 首位是上联口数，其后是下联路数。不能把 2016 当成 2016 路。
+                def _spl_split(m):
+                    g = re.search(r"SPL(\d)(\d{2,3})", m)
+                    return (int(g.group(1)), int(g.group(2))) if g else (0, 0)
+
+                sp_model = min(spl, key=lambda m: (RAW[m]["cost"] or 9e9) / max(_spl_split(m)[1], 1))
+                per = _spl_split(sp_model)[1]
+                sp_qty = -(-onu_qty // per)
+                sp_price = RAW[sp_model]["price"] or 0
+                sp_cost = RAW[sp_model]["cost"] or 0
+                rows.append(["分光器", sp_qty, sp_model, sp_price, sp_cost,
+                             sp_price * sp_qty, sp_cost * sp_qty,
+                             f"{onu_qty} 个光单元，{sp_model} 每台 {per} 路，"
+                             f"按最少可搭建配 {sp_qty} 台；实际按弱电间/楼栋布局可能需增加"])
+            else:
+                gaps.append(("分光器", onu_qty,
+                             f"{onu_qty} 台光单元需经分光器汇聚接入 OLT；库内未找到可用分光器"))
+
+    # 光模块：清单一般不写，但交换机的上联链路必须用光模块，缺了整网搭不起来
+    # 口径：每台交换机向上级上联配 1 个（点对点两端各 1 个）；核心按 2 个冗余上联
+    #
+    # 前置：只在清单确实要求「组网/上联/链路/光纤」时才推算。照单核价（D-281）不做拓扑，
+    # 一份纯设备替换清单（案例4 五行全是"给我换成你们对应的型号"）不含任何链路要求，
+    # 若按端口自动补模块，会凭空多出 56 个万兆模块、56,000 元，整份报价失真。
+    # 判据：名称 + 规格正文，但先剔掉所有括号内容。
+    # 案例4「2×1000BASE-X SFP千兆光口（上行/级联）」的括号是厂家注释，不是需求；
+    # 案例6「提供≥2个上联光口」「含光模块」写在正文里，是真需求。
+    # 判据（两道，满足任一即算要求链路）：
+    #   ① 规格里明写「光模块」——这是采购项，案例6「含光模块」；
+    #   ② 清单项名称里写「上联/链路/组网/互联」——是需求标题，不是产品描述。
+    # 不认规格正文里的「上联/级联」字样：那多半是「端口配置：…（上行/级联）」这类厂家写死的描述，
+    # 案例4 就因此凭空多出 56 个万兆模块。
+    def _nobr(t):
+        # 括号里多是厂家补注（「（可接千兆/万兆光模块）」「（上行/级联）」），不算需求
+        return re.sub(r"[（(][^）)]*[）)]", " ", t or "")
+
+    _has_optics_word = any("光模块" in _nobr(l.get("feat")) for l in lines)
+    _name_uplink = any(re.search(r"上联|链路|组网|互联", (l.get("name") or "")) for l in lines)
+    _need_uplink = _has_optics_word or _name_uplink
+    up_10g = up_1g = 0
+    for r in (rows if _need_uplink else []):
+        d = (RAW.get(r[2], {}) or {}).get("desc") or ""
+        if re.search(r"\bAP\b|无线|防火墙|网关|路由", r[2]):
+            continue
+        if r[2].startswith("MODEL-0418") and "OLT" not in ((RAW.get(r[2], {}) or {}).get("desc") or ""):
+            continue   # ONU 上联走 PON/SC 光纤，不配 SFP 模块
+        is_sw = bool(re.search(r"电口|光口|SFP|Combo", d))
+        if not is_sw:
+            continue
+        if FULL["on"]:
+            # 清单要求「满配光模块」：该行光口全部插满（案例3：4 个 SFP+ × 16 台 = 64 个）
+            _sd = E.load_specs().get(r[2]) or {}
+            _pn2 = lambda v: int(re.sub(r"\D", "", str(v or "")) or 0)
+            n = max(_pn2(_sd.get("xs")), _pn2(_sd.get("sfp")), 1)
+        else:
+            # 链路是点对点的：本机 1 个 + 上级设备对应端口 1 个 = 2 个（D-275）。
+            # 原先只算 1 个，接入侧模块整体少一半，链路搭不起来。
+            # 但不得突破该型号自身的可用光口数（算出来插不进去等于没算）。
+            _sp = E.load_specs().get(r[2]) or {}
+            def _pn(v):
+                v = re.sub(r"\D", "", str(v or ""))
+                return int(v) if v else 0
+            _own = max(_pn(_sp.get("xs")), _pn(_sp.get("sfp")))
+            n = max(1, min(2, _own)) if _own else 2
+        if re.search(r"SFP\+|万兆|10G", d):
+            up_10g += r[1] * n
+        elif re.search(r"SFP|光口|Combo", d):
+            up_1g += r[1] * n
+    # 清单已单列光模块时，不再按上联链路重复推算
+    _listed_optics = any(re.search(r"光模块|模块", r[0]) and not re.search(r"交换机|路由|网关", r[0])
+                         for r in rows)
+    # 硬校验：模块数不得超过设备可用光口数（插不进去就是配错，D-275）
+    _cap_1g = _cap_10g = 0
+    _sp_map = E.load_specs()
+    for r in rows:
+        sp = _sp_map.get(r[2]) or {}
+        def _n(v):
+            v = re.sub(r"\D", "", str(v or ""))
+            return int(v) if v else 0
+        _cap_10g += _n(sp.get("xs")) * r[1]
+        _cap_1g += _n(sp.get("sfp")) * r[1]
+    if True:
+        _used_10g = sum(r[1] for r in rows if re.search(r"万兆|10G|\+", r[2]) and "SFP" in r[2])
+        _used_1g = sum(r[1] for r in rows if "SFP" in r[2] and not re.search(r"万兆|10G|\+", r[2]))
+        if _cap_10g and _used_10g > _cap_10g:
+            gaps.append(("光模块配置", int(_used_10g - _cap_10g),
+                         f"万兆光模块超出设备可用万兆光口：清单 {_used_10g} 个 > 设备仅 {_cap_10g} 个，"
+                         f"多出的插不进去，须核对清单是否把两端数量混算"))
+        if _cap_1g and _used_1g > _cap_1g:
+            gaps.append(("光模块配置", int(_used_1g - _cap_1g),
+                         f"千兆光模块超出设备可用千兆光口：清单 {_used_1g} 个 > 设备仅 {_cap_1g} 个，"
+                         f"多出的插不进去，须核对"))
+    for model, cnt, label in ([] if _listed_optics else
+                              [("SFP+SM1310", up_10g, "万兆单模光模块(上联链路,两端各1)"),
+                               ("SFP-SM1310", up_1g, "千兆单模光模块(上联链路,两端各1)")]):
+        if cnt and model in RAW:
+            p_, c_ = RAW[model]["price"] or 0, RAW[model]["cost"] or 0
+            rows.append([label, cnt, model, p_, c_, p_ * cnt, c_ * cnt,
+                         f"按上联链路推算 {cnt} 个，清单未列"])
+
+    # ===== 行内写明「配置 N 个 XX 光模块」的子件（D-299）=====
+    # 案例1 防火墙：「配置双电源，4 个千兆多模光模块」——模块是该设备的必配子件，
+    # 不单列就整台设备少配 4 个模块，现场装不通。清单没单列模块行时按此补齐。
+    _module_line_exists = any(re.search(r"光模块|模块", r[0]) and
+                              not re.search(r"交换机|路由|网关|防火墙", r[0]) for r in rows)
+    _mod_added = {}
+    for ln in lines:
+        _nm = real_name(ln)
+        if re.search(r"光模块|模块", _nm) and not re.search(r"交换机|路由|网关", _nm):
+            continue   # 这一行本身就是模块行，上面已单独处理
+        _f = ln["feat"] or ""
+        for m in re.finditer(r"(\d+)\s*个\s*(千兆|万兆|10G|1G)?\s*(多模|单模)?\s*(?:SFP\+?\s*)?光模块", _f):
+            _cnt = int(m.group(1))
+            if _cnt <= 0 or _cnt > 200:
+                continue
+            _spd, _mode = (m.group(2) or ""), (m.group(3) or "")
+            if re.search(r"万兆|10G", _spd):
+                _mk = "SFP+MM850" if "多模" in _mode else "SFP+SM1310"
+            elif re.search(r"千兆|1G", _spd):
+                _mk = "SFP-MM850" if "多模" in _mode else "SFP-SM1310"
+            else:
+                continue
+            if _mk not in RAW:
+                continue
+            _key = (_mk, _cnt)
+            if _key in _mod_added:
+                continue
+            _mod_added[_key] = True
+            _rr = RAW[_mk]
+            # 标签只取设备名，别把整段规格拼进去
+            _short = re.split(r"\s*2\.|\s*\(|\s*（", _nm)[0][:16] or "设备"
+            _label = f"{_short}配套：{'万兆' if _mk.startswith('SFP+') else '千兆'}{'多模' if 'MM850' in _mk else '单模'}光模块"
+            rows.append([_label, _cnt, _mk, _rr["price"], _rr["cost"] or 0,
+                         _rr["price"] * _cnt, (_rr["cost"] or 0) * _cnt,
+                         f"清单「{_short}」规格内写明配 {_cnt} 个模块，随设备补齐"])
+
+    # 清单只写「配备相应的光模块数量」却不给数：不能默认 0，也不能自己拍一个，必须挂缺口
+    for ln in lines:
+        if re.search(r"相应的光模块|相应数量.{0,4}光模块|光模块数量", ln["feat"] or ""):
+            if not re.search(r"\d+\s*个.*光模块", ln["feat"] or ""):
+                gaps.append((real_name(ln), int(ln["qty"]),
+                             "清单写「配备相应的光模块数量」但未给具体数量与速率；"
+                             "已按下行「端口占用表」的上联链路占用逐段核算"
+                             "（每段两端各 1 个，按万兆/千兆分别选型），本行未含模块费，"
+                             "若要求含在本行内需在合同中明确模块型号与数量"))
+
+    # 名称与规格端口数矛盾：按二者较大值核价，并标注（D-279 / D-313）
+    for ln in lines:
+        _c = name_feat_port_conflict(real_name(ln), ln["feat"])
+        if _c:
+            _small, _big = min(_c), max(_c)
+            _base = next((x[4] for x in rows if x[0] == real_name(ln)), 0) or 0
+            _alt = alt_smaller(_small, ln["feat"], _base)
+            if _alt:
+                _tail = (f"如实际只需 {_small} 口，可降为 {_alt[0]}"
+                         f"（成本 {_alt[1]:,.0f}，每台省 {_base - _alt[1]:,.0f}）")
+            else:
+                _tail = (f"已核实：库内无 {_small} 口且满足其余指标的机型，"
+                         f"或按 {_small} 口配反而更贵，建议维持 {_big} 口")
+            gaps.append((real_name(ln), int(ln["qty"]),
+                         f"清单项名称写 {_c[0]} 口、规格描述写 {_c[1]} 口，二者矛盾；"
+                         f"当前按较大值 {_big} 口核价（宁多不少）；{_tail}"))
+
+    # 规格缺失行统一挂缺口：这类行无法核验，价只能作参考。
+    # 已经在缺口里的行不再重复挂：案例9「网桥」一行同时命中「非本品牌」和「未给可核参数」，
+    # 缺口清单出现两条同名 ×2，客户会以为漏了两个网桥。
+    _gapped = {g[0] for g in gaps}
+    for ln in lines:
+        if real_name(ln) in _gapped:
+            continue
+        if spec_missing(ln["feat"]) and kind_of(real_name(ln), ln["feat"]) is not None:
+            # 只说「按最低满足推定」等于没说：客户不知道推成了什么、凭什么。
+            # 把推定型号和成本写出来，客户才能判断档次够不够。
+            _g = next((x for x in rows if x[0] == real_name(ln)), None)
+            if _g:
+                # 概算行单独打标记：它的金额是「按库内最低档推的」，不是按清单算的，
+                # 混进合计里客户会当成准价用。导出和合计都要能把这部分拆出来。
+                _g[7] = ("[概算] " + (_g[7] or "")).strip()
+                _tail = (f"已按 {_g[2]} 推定（成本 {_g[4]:,.0f}/台，共 {_g[1]} 台）；"
+                         f"清单未给参数，此价仅供概算，定标前须按图复核档次")
+            else:
+                _tail = "清单未给参数，且库内无同类可推定机型，需按图指定型号后再核价"
+            gaps.append((real_name(ln), int(ln["qty"]),
+                         f"清单未给可核参数（按设计图纸/按系统配置）；{_tail}"))
+
+    # ===== AP 由谁管理（D-235 能力契约 + D-277）=====
+    # EG / NBR 系列大量机型**自带 AC**（M0 已查清：EG 18 + NBR 18 = 36 台），
+    # AP 由网关直接管，不是「没配控制器」。早期版本没消费这份能力表，误报过。
+    _has_ac = any("MODEL-0417" in r[2] for r in rows)
+    _ac_listed = any(re.search(r"控制器|AC\b", real_name(l)) for l in lines)
+    if ap_total > 0 and not _has_ac:
+        import capability as CAP
+        _cap_map = CAP.load()
+        for _r in rows:
+            _rec = _cap_map.get(_r[2]) or {}
+            _ac = _rec.get("ac") or {}
+            if not _ac.get("capable"):
+                continue
+            _aps = _ac.get("max_aps") or {}
+            n = _aps.get("routed")
+            if n:
+                cap_txt = f"可管 {n} 台 AP"
+            elif _aps.get("normal_only"):
+                n = _aps["normal_only"]
+                cap_txt = (f"最多 {n} 台普通 AP（墙面 AP 按半数计，"
+                           f"墙面口径 {_aps.get('wall_only')} 台）")
+            else:
+                n, cap_txt = None, "官网未给出可管台数"
+            if n and ap_total > n:
+                gaps.append(("AP 容量", int(ap_total - n),
+                             f"[负偏离]本方案 AP {ap_total} 台，{_r[2]} 自带 AC 仅 {cap_txt}，"
+                             f"超出 {ap_total - n} 台，需另配控制器或换更高型号"))
+            else:
+                # 原先单独出一行「（说明）…」，数量 0、金额 0：导出到 Excel 就是一行 0 元，
+                # 客户会以为是没核价的行。改成挂到 AP 行的说明列，不再单独占行。
+                _ans = (f"{_r[2]} 自带 AC（{cap_txt}），覆盖本方案 AP {ap_total} 台，"
+                        f"无需另配控制器")
+                _hit = False
+                for _row in rows:
+                    if re.match(r"MODEL-0583[PN]", str(_row[2] or "")):
+                        _row[7] = f"{_row[7]}；{_ans}" if _row[7] else _ans
+                        _hit = True
+                if not _hit:
+                    gaps.append(("无线管理", 0, f"说明（非缺口）：{_ans}"))
+            break
+        else:
+            gaps.append(("无线管理方式", int(ap_total),
+                         f"本方案 AP {ap_total} 台，现有设备均不具备 AC 能力，"
+                         f"当前按云平台（MACC）管理部署，无额外硬件、无许可费；"
+                         f"若客户要求本地集中管理，可补配一台自带 AC 的网关"
+                         f"（如 EG210G-P V2，成本约 587/台）或更高型号，需重新核价"))
+
+    # ---- 同档统一 ----
+    # 同一方案里「同类 + 同口数 + 同 PoE」不该出现两种型号：采购要开两张单、备件翻倍、
+    # 监理也会质疑。案例9 清单统一写「24口POE交换机」，逐行取最低价后 4 台配千兆
+    # MODEL-0642、1 台配百兆 MODEL-0643，就属这种。按「组内数量最多的型号」统一，
+    # 差价写进说明，不平白抬高总价。
+    _by_model = {s.model: s for s in skus}
+    _feat_map = {}
+    for _l in lines:
+        _feat_map[real_name(_l)] = _l.get("feat") or ""
+        _feat_map.setdefault(_l.get("name") or "", _l.get("feat") or "")
+    _grp = {}
+    for _r in rows:
+        if not _r[2] or _r[1] == 0 or "组合" in str(_r[2]):
+            continue
+        _k = kind_of(_r[0], "")
+        if _k not in ("switch", "poe"):
+            continue
+        _m = re.search(r"(\d+)\s*(?:\+\s*\d+\s*)?口", _r[0])
+        # 名称里不写口数的行（案例4 两行都叫「网络交换机」，一行 16 口一行 48 口）不参与合并：
+        # 名称是唯一索引，同名行拿不到各自的规格，硬合并会把 48 口错并成 24 口。
+        if not _m:
+            continue
+        _grp.setdefault((_k, int(_m.group(1))), []).append(_r)
+    for _key, _rs in _grp.items():
+        _models = [_r[2] for _r in _rs]
+        if len(set(_models)) < 2:
+            continue
+        # 清单自己写明了哪几档速率？写明两档说明本来就该两种（D-279：案例9 8 口那组
+        # 一行写「8个百兆电口」、一行写「8个千兆电口」，必须保留）；只写明一档，其余行
+        # 就向该档看齐（案例9 24 口那组一行写「全千兆」、一行只写品牌，应统一千兆）。
+        _tiers = set()
+        for _r in _rs:
+            _f = _feat_map.get(_r[0], "")
+            if re.search(r"百兆|10/100M", _f):
+                _tiers.add(False)
+            if re.search(r"千兆|1000M|1000BASE", _f):
+                _tiers.add(True)
+        if len(_tiers) >= 2:
+            continue
+        _target = next(iter(_tiers)) if _tiers else None
+        _cand = [m for m in set(_models)
+                 if (_target is None) or (bool(getattr(_by_model.get(m), "gbps", False)) == _target)]
+        if not _cand:
+            continue
+        # 主型号按「数量总和」最大选，不是按行数——一行 16 台比一行 2 台更代表主用。
+        _w = {}
+        for _r in _rs:
+            if _r[2] in _cand:
+                _w[_r[2]] = _w.get(_r[2], 0) + (_r[1] or 0)
+        _main = max(_w, key=_w.get)
+        _ref = _by_model.get(_main)
+        if _ref is None:
+            continue
+        for _r in _rs:
+            if _r[2] == _main:
+                continue
+            _old = _r[2]
+            _r[2] = _main
+            _r[3] = _ref.price
+            _r[4] = _ref.cost or 0
+            _r[5] = (_tot_price(_ref.price) * _r[1])  # 报价展示：单价×数量
+            _r[6] = (_ref.cost or 0) * _r[1]
+            _r[7] = (_r[7] + f"；同案同档已统一为 {_main}（原选 {_old}，避免同类两型号）").strip("；")
+
+    tp = sum(r[5] for r in rows); tc = sum(r[6] for r in rows)
+    # 准价 / 概算分开算（D-317）：概算行 = 清单未给参数、按库内最低档推定的行。
+    # 配套件跟着主机走：防火墙主机是概算时，挂在它上面的特征库授权也必然是概算
+    # （主机档次没定，授权型号与年限也就没定），不能标成准价。
+    _est_models = [r[2] for r in rows if str(r[7] or "").startswith("[概算]")]
+    for _r in rows:
+        if str(_r[7] or "").startswith("[概算]"):
+            continue
+        _m = str(_r[2] or "")
+        if "配套" in str(_r[0] or "") and any(_m.startswith(x) for x in _est_models):
+            _r[7] = ("[概算] " + (_r[7] or "")).strip()
+
+    # 交付前准入复核（D-234 / D-385）：各选型分支已各自挡过一遍，这里从**结果侧**再复核一次，
+    # 防止将来新增分支漏挡——规则写在分支里等于「每个分支都得记得」，写在出口才是闸。
+    # 命中即写缺口，不静默；不改行内容，避免二次改价。
+    _ctx_all = " ".join(f"{l.get('name') or ''} {l.get('feat') or ''}" for l in lines)
+    _fiber_ok = bool(re.search(r"光纤|光上联|光口上联|SC\s*上联|上联\s*SC|远距离|PON", _ctx_all, re.I))
+    _mon_ok = bool(re.search(r"监控|安防|摄像头|摄像机", _ctx_all))
+    _bym = {x.model: x for x in skus}
+    for _r in rows:
+        _s = _bym.get(_r[2])
+        if _s is None:
+            continue
+        if (not _fiber_ok) and E.fiber_only_uplink(_s):
+            gaps.append((_r[0], _r[1],
+                         f"[准入] {_s.model} 上联只有固定 SC/PON 光口、无电口上联，"
+                         f"本需求未声明走光纤（D-234），该行需人工确认或换机型"))
+        _c = E.camera_only_poe(_s.model)
+        if _c and not _mon_ok:
+            gaps.append((_r[0], _r[1], f"[准入] {_s.model}：{_c}"))
+        if _fiber_ok and E.fiber_only_uplink(_s):
+            # 固定 SC 单模光口的对端必须反波长（contracts/device-admission.yaml optical_peer）：
+            # 本端 TX1310/RX1550，对端就得 TX1550/RX1310。同向（FC11G-3B）接上不通，
+            # 而且是「装完不亮」这种最难查的故障，交付前必须把对端型号点出来。
+            _peers = [str(x[2]) for x in rows]
+            if not any(("FC11G-3A" in m) or ("1550" in m.upper() and "BIDI" in m.upper()) for m in _peers):
+                gaps.append((_r[0], _r[1],
+                             f"[配套] {_s.model} 上联为内置 SC 单模光口（TX1310/RX1550），"
+                             f"对端须配 MODEL-0400 或 MODEL-0113（反波长）；"
+                             f"禁用同向的 FC11G-3B / …SM1310-BIDI-B，接上不通"))
+    # 必配子件核对（R-07 / miss_required_child）：边表 requires 的每组子件至少要有一个在方案里。
+    # 此前主路径完全不读 .local/composition-edges.csv，机框缺电源、交换机缺授权、
+    # 带光口缺模块都能照出价（盲审 D3 风险 1）。命中写 [阻断]，不给「可交付」的错觉。
+    for _pn, _pt in check_required_children(rows):
+        gaps.append((_pn, "", _pt))
+    _est = [r for r in rows if str(r[7] or "").startswith("[概算]")]
+    tc_est = sum(r[6] for r in _est)
+    tc_firm = tc - tc_est
+    # 缺口打处置标签（D-315）：143 条缺口此前全是「需另行采购 / 需确认」这类自由文本，
+    # 客户在一张表里看不出「哪条我自己买、哪条必须先确认才能定、哪条已有替代方案」。
+    # 标签按说明文本判定，不改动原文，只在前面加方括号前缀。
+    _tagged = []
+    for g in gaps:
+        _t = g[2] or ""
+        if _t.startswith("[阻断]"):
+            _tg = "阻断"
+        elif _t.startswith("说明（非缺口）"):
+            _tg = "说明"
+        elif re.search(r"库外物料|另行采购|由甲方提供|非设备本体|不在网络设备报价范围|按实结算", _t):
+            _tg = "库外自购"
+        elif re.search(r"替代|可换|能否以", _t):
+            _tg = "有替代方案"
+        elif re.search(r"负偏离|无满足|库内最大|库内最高|实配", _t):
+            _tg = "降档已配"
+        elif re.search(r"需确认|需人工|需向厂家|须另|待确认|确认后", _t):
+            _tg = "待确认"
+        else:
+            _tg = "待确认"
+        _tagged.append((g[0], g[1], f"[{_tg}] {_t}"))
+    gaps = _tagged
+
+    _blk = [g for g in gaps if "阻断" in str(g[2] or "")]
+    return {"rows": rows, "gaps": gaps, "exp": exp, "lines": lines, "blocking": _blk,
+            "tc_est": tc_est, "tc_firm": tc_firm, "n_est": len(_est),
+            "tp": tp, "tc": tc,
+            "ep": sum((v["price"] or 0) * (v["qty"] or 0) for v in exp.values()),
+            "ec": sum((v["cost"] or 0) * (v["qty"] or 0) for v in exp.values())}
+
+
+def main(case):
+    r = compute(case)
+    rows, gaps, exp = r["rows"], r["gaps"], r["exp"]
+    tp, tc, ep = r["tp"], r["tc"], r["ep"]
+    print(f"案例{case}：清单 {len(r['lines'])} 条有数量的行\n")
+    print(f"{'清单项':<18}{'量':>4}  {'型号':<26}{'单价':>8}{'小计':>10}  说明")
+    for x in rows:
+        print(f"{x[0]:<18}{x[1]:>4}  {x[2]:<26}{x[3]:>8,.0f}{x[5]:>10,.0f}  {x[7]}")
+    print(f"{'合计':<24}{'':>24}{tp:>18,.0f}")
+
+    mine = {x[2] for x in rows}
+    print(f"\n专家合计 售价 {ep:,.0f} / 成本 {r['ec']:,.0f}")
+    # 差额必须成本对成本（D-257）：售价只作参考。
+    # 原先写 tp - ep（本引擎售价 − 专家售价），案例4 因此显示 +31,760，实际成本只差 +4,284。
+    print(f"本引擎   售价 {tp:,.0f} / 成本 {tc:,.0f}   差额(成本) {tc - r['ec']:+,.0f}")
+    if r.get("n_est"):
+        print(f"         其中准价 {r['tc_firm']:,.0f} + 概算 {r['tc_est']:,.0f}"
+              f"（{r['n_est']} 行清单未给参数，仅供参考）")
+    print("\n专家逐项：")
+    for m, v in exp.items():
+        print(f"  {'✓' if m in mine else '≠'} {m:<28} ×{v['qty']:<5.0f} 售{v['price']:>8,.0f} 成本{v['cost']:>7,.0f}")
+    for m in mine - set(exp):
+        print(f"  + 本引擎另选 {m}")
+
+    if gaps:
+        print("\n库外/未配：")
+        for g in gaps:
+            print(f"  · {g[0]} ×{g[1]}：{g[2]}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1] if len(sys.argv) > 1 else "6")

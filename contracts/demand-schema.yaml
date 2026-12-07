@@ -15,7 +15,14 @@ status: active
 #   D-223 ① 的输入契约；槽位定义与 unknown_policy 现行有效。型号级数据不在此文件（R-18 迁 .local/）
 contract_id: demand-schema
 version: 1
-decision_ref: [D-019, D-223, D-225, D-234]
+# 2026-12-05 移除 D-225（悬空引用清理）：
+#   查证结论——D-225 只出现在 `plans/008-combination-assembly.md` 的提案层「九、新条款与验收」，
+#   AGENTS.md 第五部分无对应表格行、全档无任何「配置生成顺序 / 先选机箱」条款，
+#   其声称的验证脚本 `scripts/check_config_catalog.py` 亦不存在 → 从未落档、从未实现。
+#   引用一个不存在且未实现的编号，等于给本契约挂一个假依据，故移除。
+#   移除不改变槽位定义、hard/soft 划分与 unknown_policy 任何语义。
+#   同批提案的 D-224 亦未落档，但无任何契约引用，不构成悬空引用，本轮不动。
+decision_ref: [D-019, D-223, D-234]
 
 slots:
   copper_ports:
@@ -93,6 +100,24 @@ slots:
       confirmed_absent: "淘汰（官网明确无无线）"
       unknown: "人工复核（有无线形态但官网缺速率）"
       not_applicable: "不判（交换机/光模块等本就不带无线）"
+  need_antenna_pattern:
+    label: 天线方向覆盖形态
+    type: enum
+    values: [any, omni, directional, switchable, mixed]
+    class: hard
+    compare: "∈"
+    product_field: "capability.radio.antenna_pattern"
+    why_hard: "仅需求显式声明定向/可切换（长距、点对点）时，纯全向机型物理上无定向波束；any/空=未声明不判，unknown 转人工"
+    state_gate:
+      present: "按 antenna_pattern 比对"
+      confirmed_absent: "淘汰（官网明确无该天线能力，非缺失）"
+      unknown: "人工复核（有无线形态但官网无方向词，不得静默淘汰也不得静默通过）"
+      not_applicable: "不判（交换机/光模块等本就不带无线）"
+    note: |
+      mixed=需同时固定配备两类天线，不等同可切换；需求 mixed 与产品 switchable
+      无交叉比对路径（V29-2）。mixed 命中属分频段部分满足，M2 须出偏离注明、
+      不得按全满足放行（V29-3）。比对映射：directional←directional/switchable/mixed；
+      omni←omni/switchable/mixed；switchable←仅 switchable；mixed←mixed；any/空不判。
   need_ac:
     label: 是否需要集成 AC 管理 AP
     type: bool

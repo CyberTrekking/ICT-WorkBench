@@ -1,0 +1,99 @@
+"""自然语言出方案自检：几种典型说法跑一遍，六项自洽必须全过、三档金额必须递增。
+
+失败即退出码非 0，供 check_all.py 汇总。
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import audit_nl as A  # noqa: E402
+import nl2plan as N  # noqa: E402
+
+CASES = [
+    "200 人的办公楼，3 层，200 个网络信息点，20 个监控摄像头，要 WiFi6 全覆盖",
+    "120 间客房的酒店，需要 WiFi6 全覆盖和上网认证",
+    "300 个信息点，80 个 AP，要 WiFi6",
+    "30 人的小型办公室，10 个信息点，要 WiFi",
+    "写字楼 8 层，每层 40 个点，要 WiFi6",
+    "学校宿舍 400 间，需要上网认证",
+    "1000 人的工厂，要工业级交换机，6 栋厂房",
+    "医院门诊楼，200 个信息点，要 WiFi6，等保",
+    "2000 平方米的餐厅，20 个监控，要 WiFi6",
+    "园区 3 栋楼，500 人，室外覆盖，需要防火墙和冗余",
+    "200 人的办公楼，每 80 平方米一个 AP",
+    "300 人的办公室，每人 1.5 个点，要 WiFi6",
+    "1000 平方米的办公室，50 平米一个 AP",
+]
+
+
+def main():
+    bad = []
+    for t in CASES:
+        try:
+            o = N.build(t)
+        except Exception as e:  # noqa: BLE001
+            bad.append((t, f"构建失败 {e}"))
+            continue
+        fails = [r for tr in ("eco", "mid", "perf") for r in A.check_plan(o, tr) if r[1] == "FAIL"]
+        v = [o["plans"][tr]["result"]["tp"] for tr in ("eco", "mid", "perf")]
+        if fails:
+            bad.append((t, f"{len(fails)} 项自检失败：" + fails[0][2][:40]))
+        elif not (v[0] <= v[1] <= v[2]):
+            bad.append((t, "三档金额没按 经济<均衡<性能 递增"))
+    # D-375 / D-376 专项断言（2026-12-07）：小微场景不配光模块；双核心必须是真 1+1 或明确分区
+    def _rows(o, tr):
+        return o["plans"][tr]["result"]["rows"]
+
+    o = N.build("30 人的小办公室，50 个信息点，要 WiFi6")
+    for tr in ("eco", "mid", "perf"):
+        if any("光模块" in str(r[0]) for r in _rows(o, tr)):
+            bad.append(("小办公 30 人", f"{tr} 档仍配了光模块（应铜缆上联）"))
+        if any("未识别" in str(g[2]) for g in o["plans"][tr]["result"]["gaps"]):
+            bad.append(("小办公 30 人", f"{tr} 档出现自造假缺口（说明行被当需求）"))
+
+    # D-380：别墅这类小微场景，性能档不该硬塞 24 口光核心
+    o = N.build("别墅三层，全屋 WiFi7，300 平方米，30 个信息点")
+    if any("核心交换机" in str(r[0]) for r in _rows(o, "perf")):
+        bad.append(("别墅性能档", "30 点别墅仍配了独立核心交换机"))
+
+    o = N.build("500 人的研发楼，300 个信息点，要 WiFi6")
+    rule = o["plans"]["perf"]["profile"].get("core_rule", "")
+    if "1+1" not in rule:
+        bad.append(("研发楼 500 人", f"性能档口径不是真 1+1：{rule[:30]}"))
+
+    # D-378（用户 2026-12-07「性能档取消双核心」）：默认不做 1+1；
+    # 只有客户明说「不能断 / 冗余」才升级（下联 >24 走框式，且机箱不能是空铁盒）
+    o = N.build("医院门诊楼，800 人，600 个信息点，60 个监控摄像头，要 WiFi6 全覆盖，需要等保")
+    rule = o["plans"]["perf"]["profile"].get("core_rule", "")
+    if rule.startswith("客户要求不中断") or rule.startswith("框式核心"):
+        bad.append(("医院门诊楼", f"客户没要求冗余却做了双核心：{rule[:30]}"))
+
+    # D-379（用户 2026-12-07）：经济档即便客户写了"不能断"也不双核心，且说明不能误导客户去写"不能断"
+    o = N.build("园区 5 栋楼，2000 人，3000 个信息点，要 WiFi6，不能断")
+    if "1+1" in o["plans"]["eco"]["profile"].get("core_rule", "").split("不做")[0]:
+        bad.append(("园区（写了不能断）", "经济档也上了双核心"))
+    if "客户未要求冗余" in o["plans"]["eco"]["profile"].get("core_rule", ""):
+        bad.append(("园区（写了不能断）", "经济档说明误称客户未要求冗余"))
+
+    o = N.build("园区 5 栋楼，2000 人，3000 个信息点，要 WiFi6，不能断")
+    pr = o["plans"]["perf"]["profile"]
+    names = [str(r[0]) for r in o["plans"]["perf"]["result"]["rows"]]
+    if "框式核心 1+1" not in pr.get("core_rule", ""):
+        bad.append(("园区 2000 人（写了不能断）", f"未上框式真 1+1：{pr.get('core_rule','')[:30]}"))
+    for must in ("框式核心机箱", "框式核心主控/管理板", "核心下行光口业务板", "框式核心电源模块"):
+        if must not in names:
+            bad.append(("园区 2000 人（写了不能断）", f"框式核心缺必配件：{must}"))
+
+    seen = set(CASES)
+    for t, _ in bad:
+        if t not in seen:
+            CASES.append(t)
+    for t, why in bad:
+        print(f"  !! {t[:34]} → {why}")
+    print(f"自然语言自检：{len(CASES) - len(bad)}/{len(CASES)} 通过")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
