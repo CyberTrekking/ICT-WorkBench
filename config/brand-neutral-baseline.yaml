@@ -2,152 +2,188 @@
 # 目标：全部归零。每次清理一批后跑 `--tighten`，基线只降不升。
 # 为什么允许非零：存量分布在 AGENTS.md（决策证据）、contracts（取证 URL 里的型号）、
 # scripts（测试夹具与前缀规则），逐条改会动到证据或逻辑，需按轮次处理；基线是账，不是豁免。
-# 当前合计：型号 589 处 / 可清品牌 116 处 / 证据内品牌 37 处，覆盖 34 个文件。
-# 分类口径（C-87-1）：`brand` 是正文里可清的；`brand_evidence` 落在 URL/取证字段内，
-#   删了链接打不开（R-13），只能由用户裁决，不算「可清债」。归零指的是 `brand` 这一列。
+# 当前合计：可清型号 565 处 / 证据内型号 24 处 / 可清品牌 116 处 / 证据内品牌 37 处，覆盖 34 个文件。
+# 分类口径（C-87-1 / M-91-1）：四列 = 可清型号 / 证据内型号 / 可清品牌 / 证据内品牌。
+#   `*_evidence` 落在 URL / 取证字段内（`productModel=MODEL-…`、域名），删了链接打不开（R-13），
+#   只能由用户裁决，不算「可清债」。归零指的是 `model` 与 `brand` 这两列（型号与品牌同构）。
 # 计量口径修正（B-87-1，2026-12-08）：品牌不区分大小写，且整文归一（跨行拼接可见）；
 #   修正前台账 110 只统计了大写形态，实际约 160。这不是基线上升，是把尺子校准。
 # 限制（N-86-1）：型号正则只认 MODEL- 前缀；接入第二个厂商那天改为「已知 SKU 清单」判据。
 # 注意（N-88-1）：「可清品牌」里 AGENTS.md 占 55 处，属决策证据，仍需用户裁决后才能动——
 #   「可清」只表示「技术上能替换」，不等于「执行层有权替换」。
+# 全量（含白名单，便于算平）：可清 + 证据 + 白名单两项，三项相加即全仓品牌数。
 note: 存量债台账，目标归零；只降不升
 allowlist:
   - path: scripts/check_brand_neutral.py
     reason: 检测器必须持有品牌与型号模式，否则无法检测；写字面便于审计
 files:
   - path: AGENTS.md
-    model: 351
+    model: 347
+    model_evidence: 4
     brand: 55
     brand_evidence: 7
   - path: contracts/composition-graph.yaml
     model: 32
+    model_evidence: 0
     brand: 5
     brand_evidence: 0
   - path: contracts/device-admission.yaml
-    model: 89
+    model: 69
+    model_evidence: 20
     brand: 0
     brand_evidence: 24
   - path: contracts/error-codes.yaml
     model: 2
+    model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: contracts/power-gate.yaml
     model: 6
+    model_evidence: 0
     brand: 1
     brand_evidence: 0
   - path: contracts/sku-capability.yaml
     model: 5
+    model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: contracts/sku-roles.yaml
     model: 1
+    model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: contracts/supersessions.yaml
     model: 1
+    model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: reports/m0-xcode-compile-probe.md
     model: 0
+    model_evidence: 0
     brand: 1
     brand_evidence: 0
   - path: scripts/analyze_sc_optical.py
     model: 1
+    model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: scripts/backfill_edge_evidence.py
     model: 4
+    model_evidence: 0
     brand: 0
     brand_evidence: 1
   - path: scripts/build_edge_candidates.py
     model: 4
+    model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: scripts/build_port_profile.py
     model: 0
+    model_evidence: 0
     brand: 0
     brand_evidence: 1
   - path: scripts/bulk_dump_spec.py
     model: 1
+    model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: scripts/capability_query.py
     model: 6
+    model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: scripts/check_capability_presence.py
     model: 1
+    model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: scripts/check_consistency.py
     model: 15
+    model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: scripts/check_property.py
     model: 33
+    model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: scripts/gen_capability.py
     model: 32
+    model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: scripts/gen_predictions.py
     model: 0
+    model_evidence: 0
     brand: 2
     brand_evidence: 0
   - path: scripts/mark_unreproducible_evidence.py
     model: 1
+    model_evidence: 0
     brand: 1
     brand_evidence: 0
   - path: scripts/model_tokens.py
     model: 3
+    model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: scripts/property_selftest.py
     model: 1
+    model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: spikes/pick/audit_diff_amount.py
     model: 0
+    model_evidence: 0
     brand: 6
     brand_evidence: 0
   - path: spikes/pick/audit_ports.py
     model: 0
+    model_evidence: 0
     brand: 0
     brand_evidence: 1
   - path: spikes/pick/export_quote.py
     model: 0
+    model_evidence: 0
     brand: 3
     brand_evidence: 0
   - path: spikes/pick/fetch_capacity.py
     model: 0
+    model_evidence: 0
     brand: 0
     brand_evidence: 1
   - path: spikes/pick/fetch_specs.py
     model: 0
+    model_evidence: 0
     brand: 0
     brand_evidence: 1
   - path: spikes/pick/fill_specs_alias.py
     model: 0
+    model_evidence: 0
     brand: 0
     brand_evidence: 1
   - path: spikes/pick/load_sku.py
     model: 0
+    model_evidence: 0
     brand: 2
     brand_evidence: 0
   - path: spikes/pick/nl2plan.py
     model: 0
+    model_evidence: 0
     brand: 18
     brand_evidence: 0
   - path: spikes/pick/pick_any.py
     model: 0
+    model_evidence: 0
     brand: 20
     brand_evidence: 0
   - path: spikes/pick/pick_bom.py
     model: 0
+    model_evidence: 0
     brand: 1
     brand_evidence: 0
   - path: spikes/pick/pick_engine.py
     model: 0
+    model_evidence: 0
     brand: 1
     brand_evidence: 0
