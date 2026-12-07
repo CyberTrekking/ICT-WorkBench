@@ -104,8 +104,15 @@ def check(result) -> list[str]:
             # 举例：C 有补录且达标、D 有补录但没 URL——union 只多 C 一个，
             # 用 track 却会算成两个，差值等式立刻假报。
             manual_q = getattr(result, "manual_qualified_detail", None)
-            if manual_q is None:  # 旧结果对象兜底：退化为 track，但要在 flags 里说清
-                manual_q = result.manual_track_detail
+            if manual_q is None:
+                # N-87-1：缺字段时**不许**退回 track（那是已知错的来源，会复现旧误报）。
+                # 正确做法是跳过等式并留一个 flag——「算不出」要能被看见，
+                # 而不是拿一个错的数冒充算得出。
+                fails.append(
+                    "MANUAL_QUALIFIED_UNKNOWN：结果对象缺 manual_qualified_detail，"
+                    "无法验证「对照 R − 正式 R」等式（跳过，不计为通过）"
+                )
+                manual_q = []
             manual_only_n = len(set(manual_q) - strict_set)
             expected_delta = manual_only_n / denom * 100.0
             delta = loose_r - strict_r
@@ -175,6 +182,11 @@ def self_test() -> int:
             True,
         ),
     ]
+    # N-87-1 回归：缺 manual_qualified_detail 时必须跳过等式并报 flag，不得静默通过
+    legacy = stub(50.0, 75.0, 2, ["A", "B"], ["C", "D"])
+    del legacy.manual_qualified_detail
+    cases.append(("缺达标字段 → 跳过并报 flag（N-87-1）", legacy, False))
+
     failures = []
     for name, res, should_pass in cases:
         got_pass = not check(res)

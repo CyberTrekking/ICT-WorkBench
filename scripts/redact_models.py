@@ -165,7 +165,10 @@ def main(argv: list[str] | None = None) -> int:
                         skipped_evidence += 1
                     else:
                         leak += 1
-        print(f"VERIFY: 泄漏 {leak}；证据区内保留 {skipped_evidence}（应只为证据 URL 服务）")
+        print(
+            f"VERIFY: 非证据区待清 {leak} 处（属可清存量）；"
+            f"证据区内保留 {skipped_evidence} 处（不变量，删了链接就打不开）"
+        )
         return 0 if leak == 0 else 1
 
     tokens: set[str] = set()

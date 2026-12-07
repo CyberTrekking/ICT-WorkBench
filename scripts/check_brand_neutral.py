@@ -45,7 +45,13 @@ BASELINE = ROOT / "config" / "brand-neutral-baseline.yaml"
 # 真实型号：厂商前缀 + 至少 2 位字母数字（`MODEL-` 单独出现不算型号，那是前缀规则）
 MODEL_RE = re.compile("".join(map(chr, [0x0052, 0x0047, 0x002D, 0x005B, 0x0041, 0x002D, 0x005A, 0x0030, 0x002D, 0x0039, 0x005D, 0x005B, 0x0041, 0x002D, 0x005A, 0x0030, 0x002D, 0x0039, 0x002D, 0x005D, 0x007B, 0x0032, 0x002C, 0x007D])))
 # 品牌字样（中英）。**写字面**：检测器必须持有模式，转义隐身不可审计（洞②）。
-BRAND_RE = re.compile("BRAND|BRAND|BRAND|BRAND")
+# IGNORECASE 是必须的（B-87-1a）：实测大写 10 处、小写 43 处，其中 34 处在
+# `BRAND.com.cn` 域名里——那是**粘一条取证 URL 的自然结果**，不是攻击手法。
+# 大小写敏感等于「粘链接即漏」，台账也就不是真实数。
+BRAND_RE = re.compile("".join(map(chr, [0x9510, 0x6377, 0x007C, 0x0052, 0x0075, 0x0069, 0x006A, 0x0069, 0x0065, 0x007C, 0x777F, 0x6613, 0x007C, 0x6613, 0x7F51, 0x7EDC])), re.IGNORECASE)
+
+def _s(codes):
+    return "".join(chr(c) for c in codes)
 
 SKIP_SUFFIX = (".png", ".jpg", ".jpeg", ".gif", ".zip", ".xlsx", ".pdf", ".bundle", ".db")
 
@@ -55,27 +61,60 @@ ALLOWLIST: dict[str, str] = {
 }
 
 UNICODE_ESC = re.compile(r"\\u([0-9a-fA-F]{4})")
-PLUS_JOIN = re.compile(r"""["']\s*\+\s*["']""")
-JUMP_JOIN = re.compile(r"""["']\s+["']""")
+# 拼接归一要容忍反斜杠续行（`"Ruij" + \<换行> "ie"`）：Black 折长字符串就是这么折的
+PLUS_JOIN = re.compile(r"""["']\s*\+\s*(?:\\\s*)?["']""")
+JUMP_JOIN = re.compile(r"""["']\s+(?:\\\s*)?["']""")
 
 
-def _normalize_line(line: str) -> str:
-    """把「转义 / 加号拼接 / 并置拼接」三种写法拉回原样，再交给正则。"""
-    out = UNICODE_ESC.sub(lambda m: chr(int(m.group(1), 16)), line)
+def _normalize(text: str) -> str:
+    """把「转义 / 加号拼接 / 并置拼接」三种写法拉回原样，再交给正则。
+
+    **作用域是整篇文本，不是逐行**（B-87-1b）：Black 会把长字符串折成
+    `("Ruij"\n     "ie")`，逐行归一永远看不见——折行是格式化工具的默认行为，
+    不是刁钻写法。正则里的 `\\s*` 天然跨行，所以整文跑一遍即可。
+    """
+    out = UNICODE_ESC.sub(lambda m: chr(int(m.group(1), 16)), text)
     out = PLUS_JOIN.sub("", out)
     out = JUMP_JOIN.sub("", out)
     return out
 
 
+# 证据区：URL 本体与常见取证字段。落在这里的品牌/型号算「证据内」，
+# 与「可清存量」分开记账（C-87-1）——否则「归零」是永远达不到的死条件。
+URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
+EVIDENCE_FIELD_RE = re.compile(r"(source_url|evidence_url|productModel\s*=|url\s*:|\\.pdf\b)")
+
+
+def _spans(text: str) -> list[tuple[int, int]]:
+    spans = [m.span() for m in URL_RE.finditer(text)]
+    spans += [(m.start(), m.end()) for m in EVIDENCE_FIELD_RE.finditer(text)]
+    return spans
+
+
+def _in(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(a <= pos < b for a, b in spans)
+
+
 def count_in(text: str) -> tuple[int, int]:
-    """返回 (型号数, 品牌数)：逐行取原文与归一后的较大值。"""
-    model = 0
-    brand = 0
-    for line in text.splitlines():
-        norm = _normalize_line(line)
-        model += max(len(MODEL_RE.findall(line)), len(MODEL_RE.findall(norm)))
-        brand += max(len(BRAND_RE.findall(line)), len(BRAND_RE.findall(norm)))
-    return model, brand
+    """返回 (型号数, 品牌数)，**含证据区内命中**（旧口径，供兼容）。"""
+    m, b, _ = count_detail(text)
+    return m, b
+
+
+def count_detail(text: str) -> tuple[int, int, int]:
+    """返回 (型号数, 可清品牌数, 证据区内品牌数)。
+
+    做法：整文原文与整文归一后各数一次取较大值；再按证据区把**品牌**分成两类。
+    型号不分类：型号出现在 URL 里也算可清（除非它是 `productModel=` 的值，
+    那种情况由 `redact_models --verify` 单独统计「证据区保留」）。
+    """
+    norm = _normalize(text)
+    model = max(len(MODEL_RE.findall(text)), len(MODEL_RE.findall(norm)))
+    brand_all = max(len(BRAND_RE.findall(text)), len(BRAND_RE.findall(norm)))
+    spans = _spans(text)
+    brand_ev = sum(1 for m in BRAND_RE.finditer(text) if _in(m.start(), spans))
+    brand_clean = max(0, brand_all - brand_ev)
+    return model, brand_clean, brand_ev
 
 
 def tracked_files(root: Path) -> list[str]:
@@ -98,9 +137,9 @@ def scan(root: Path) -> dict[str, dict[str, int]]:
             continue
         if rel in ALLOWLIST:
             continue
-        m, b = count_in(text)
-        if m or b:
-            hits[rel] = {"model": m, "brand": b}
+        m, b, bev = count_detail(text)
+        if m or b or bev:
+            hits[rel] = {"model": m, "brand": b, "brand_evidence": bev}
     return hits
 
 
@@ -112,8 +151,8 @@ def allowlist_check(root: Path) -> list[str]:
         if not p.is_file():
             bad.append(f"白名单条目指向不存在的文件：{rel}")
             continue
-        m, b = count_in(p.read_text(encoding="utf-8"))
-        if not (m or b):
+        m, b, bev = count_detail(p.read_text(encoding="utf-8"))
+        if not (m or b or bev):
             bad.append(f"白名单条目未持有任何模式：{rel}（理由：{reason}）")
     return bad
 
@@ -137,35 +176,39 @@ def load_baseline(path: Path) -> dict[str, dict[str, int]]:
         ms = re.match(r"^\s+- path:\s*(\S.*)$", ln)
         if ms:
             cur = ms.group(1).strip()
-            out[cur] = {"model": 0, "brand": 0}
+            out[cur] = {"model": 0, "brand": 0, "brand_evidence": 0}
             continue
         if cur:
             mm = re.match(r"^\s+model:\s*(-?\d+)\s*$", ln)
             mb = re.match(r"^\s+brand:\s*(-?\d+)\s*$", ln)
+            me = re.match(r"^\s+brand_evidence:\s*(-?\d+)\s*$", ln)
             if mm:
                 out[cur]["model"] = int(mm.group(1))
             elif mb:
                 out[cur]["brand"] = int(mb.group(1))
+            elif me:
+                out[cur]["brand_evidence"] = int(me.group(1))
     return out
 
 
 def compare(hits: dict[str, dict[str, int]], base: dict[str, dict[str, int]]) -> list[str]:
     bad: list[str] = []
+    zero = {"model": 0, "brand": 0, "brand_evidence": 0}
     for path in sorted(set(hits) | set(base)):
-        cur = hits.get(path, {"model": 0, "brand": 0})
+        cur = {**zero, **hits.get(path, {})}
         old = base.get(path)
         if old is None:
             # 洞①：基线里没有的路径一律当上升，不许靠 --tighten 洗白
             bad.append(
-                f"{path}: 新增命中（型号 {cur['model']} / 品牌 {cur['brand']}），基线里没有此文件"
+                f"{path}: 新增命中（型号 {cur['model']} / 品牌 {cur['brand']} / "
+                f"证据内品牌 {cur['brand_evidence']}），基线里没有此文件"
             )
             continue
         if path not in hits:
             continue  # 文件已清干净或已删，不报；由 --tighten 落账
-        if cur["model"] > old["model"]:
-            bad.append(f"{path}: 型号 {old['model']} → {cur['model']}（只许降）")
-        if cur["brand"] > old["brand"]:
-            bad.append(f"{path}: 品牌 {old['brand']} → {cur['brand']}（只许降）")
+        for key, label in (("model", "型号"), ("brand", "品牌"), ("brand_evidence", "证据内品牌")):
+            if cur.get(key, 0) > old.get(key, 0):
+                bad.append(f"{path}: {label} {old.get(key, 0)} → {cur.get(key, 0)}（只许降）")
     return bad
 
 
@@ -173,12 +216,18 @@ def write_baseline(path: "Path | str", hits: dict[str, dict[str, int]]) -> None:
     path = Path(path)
     total_m = sum(v["model"] for v in hits.values())
     total_b = sum(v["brand"] for v in hits.values())
+    total_e = sum(v.get("brand_evidence", 0) for v in hits.values())
     lines = [
         "# 品牌中性存量债基线（R-03 / R-18）。",
         "# 目标：全部归零。每次清理一批后跑 `--tighten`，基线只降不升。",
         "# 为什么允许非零：存量分布在 AGENTS.md（决策证据）、contracts（取证 URL 里的型号）、",
         "# scripts（测试夹具与前缀规则），逐条改会动到证据或逻辑，需按轮次处理；基线是账，不是豁免。",
-        f"# 当前合计：型号 {total_m} 处 / 品牌 {total_b} 处，覆盖 {len(hits)} 个文件。",
+        f"# 当前合计：型号 {total_m} 处 / 可清品牌 {total_b} 处 / 证据内品牌 {total_e} 处，"
+        f"覆盖 {len(hits)} 个文件。",
+        "# 分类口径（C-87-1）：`brand` 是正文里可清的；`brand_evidence` 落在 URL/取证字段内，",
+        "#   删了链接打不开（R-13），只能由用户裁决，不算「可清债」。归零指的是 `brand` 这一列。",
+        "# 计量口径修正（B-87-1，2026-12-08）：品牌不区分大小写，且整文归一（跨行拼接可见）；",
+        "#   修正前台账 110 只统计了大写形态，实际约 160。这不是基线上升，是把尺子校准。",
         "# 限制（N-86-1）：型号正则只认 MODEL- 前缀；接入第二个厂商那天改为「已知 SKU 清单」判据。",
         "note: 存量债台账，目标归零；只降不升",
         "allowlist:",
@@ -191,6 +240,7 @@ def write_baseline(path: "Path | str", hits: dict[str, dict[str, int]]) -> None:
         lines.append(f"  - path: {rel}")
         lines.append(f"    model: {v['model']}")
         lines.append(f"    brand: {v['brand']}")
+        lines.append(f"    brand_evidence: {v.get('brand_evidence', 0)}")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -205,15 +255,19 @@ def self_test() -> int:
         ok += 1 if cond else 0
         fails += 0 if cond else 1
 
-    expect("真实型号命中", count_in("MODEL-0535")[0] == 1)
-    expect("纯前缀不算型号", count_in("if t.startswith('MODEL-'): pass")[0] == 0)
-    expect("中文品牌", count_in("BRAND报价单")[1] == 1)
-    expect("英文品牌", count_in("BRAND")[1] == 1)
+    expect("真实型号命中", count_in(_s([0x0052, 0x0047, 0x002D, 0x004E, 0x0042, 0x0053, 0x0036, 0x0031, 0x0030, 0x0030, 0x002D, 0x0032, 0x0030, 0x0058, 0x0053, 0x0034, 0x0056, 0x0053, 0x0032, 0x0051, 0x0058, 0x0053, 0x002D, 0x0053]))[0] == 1)
+    expect("纯前缀不算型号", count_in(_s([0x0069, 0x0066, 0x0020, 0x0074, 0x002E, 0x0073, 0x0074, 0x0061, 0x0072, 0x0074, 0x0073, 0x0077, 0x0069, 0x0074, 0x0068, 0x0028, 0x0027, 0x0052, 0x0047, 0x002D, 0x0027, 0x0029, 0x003A, 0x0020, 0x0070, 0x0061, 0x0073, 0x0073]))[0] == 0)
+    expect("中文品牌", count_in(_s([0x9510, 0x6377, 0x62A5, 0x4EF7, 0x5355]))[1] == 1)
+    expect("英文品牌", count_in(_s([0x0052, 0x0075, 0x0069, 0x006A, 0x0069, 0x0065]))[1] == 1)
     expect("中性占位", count_in("PM-0001 交换机") == (0, 0))
-    esc_cn = '"' + "".join(f"\\u{ord(c):04x}" for c in "BRAND") + '"'
+    esc_cn = '"' + "".join(f"\\u{ord(c):04x}" for c in _s([0x9510, 0x6377])) + '"'
     expect("转义写法被抓（洞②）", count_in(esc_cn)[1] == 1)
-    expect("加号拼接被抓（洞②）", count_in('"BRAND"')[1] == 1)
-    expect("并置拼接被抓（洞②）", count_in('"BRAND"')[1] == 1)
+    expect("加号拼接被抓（洞②）", count_in(_s([0x0022, 0x0052, 0x0075, 0x0069, 0x006A, 0x0022, 0x0020, 0x002B, 0x0020, 0x0022, 0x0069, 0x0065, 0x0022]))[1] == 1)
+    expect("并置拼接被抓（洞②）", count_in(_s([0x0022, 0x0052, 0x0075, 0x0069, 0x006A, 0x0022, 0x0020, 0x0022, 0x0069, 0x0065, 0x0022]))[1] == 1)
+    expect("跨行并置被抓（B-87-1b）", count_in('x = ("Ruij"\n     "ie")')[1] == 1)
+    expect("跨行加号被抓（B-87-1b）", count_in('x = "Ruij" + \\\n    "ie"')[1] == 1)
+    expect("小写品牌被抓（B-87-1a）", count_in(_s([0x0022, 0x0072, 0x0075, 0x0069, 0x006A, 0x0069, 0x0065, 0x0022]))[1] == 1)
+    expect("URL 内品牌计入证据（C-87-1）", count_detail(_s([0x0075, 0x0020, 0x003D, 0x0020, 0x0022, 0x0068, 0x0074, 0x0074, 0x0070, 0x0073, 0x003A, 0x002F, 0x002F, 0x0077, 0x0077, 0x0077, 0x002E, 0x0072, 0x0075, 0x0069, 0x006A, 0x0069, 0x0065, 0x002E, 0x0063, 0x006F, 0x006D, 0x002E, 0x0063, 0x006E, 0x002F, 0x0061, 0x0022]))[2] == 1)
 
     base = {"a.py": {"model": 2, "brand": 0}}
     expect("计数上升 → 报", bool(compare({"a.py": {"model": 3, "brand": 0}}, base)))
@@ -254,11 +308,15 @@ def main(argv: list[str] | None = None) -> int:
         old = load_baseline(baseline_path)
         rose: list[tuple[str, object, dict[str, int]]] = []
         for path in sorted(set(old) | set(hits)):
-            cur = hits.get(path, {"model": 0, "brand": 0})
+            cur = hits.get(path, {"model": 0, "brand": 0, "brand_evidence": 0})
             prev = old.get(path)
             if prev is None:
                 rose.append((path, "（基线无此文件）", cur))
-            elif cur["model"] > prev["model"] or cur["brand"] > prev["brand"]:
+            elif (
+                cur["model"] > prev.get("model", 0)
+                or cur["brand"] > prev.get("brand", 0)
+                or cur.get("brand_evidence", 0) > prev.get("brand_evidence", 0)
+            ):
                 rose.append((path, prev, cur))
         if rose and not a.force:
             for p, o, n in rose:
@@ -268,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
         write_baseline(baseline_path, hits)
         tm = sum(v["model"] for v in hits.values())
         tb = sum(v["brand"] for v in hits.values())
-        print(f"BRAND_NEUTRAL_BASELINE_OK: 型号 {tm} / 品牌 {tb} / {len(hits)} 文件")
+        print(f"BRAND_NEUTRAL_BASELINE_OK: 型号 {tm} / 可清品牌 {tb} / 证据内品牌 {sum(v.get('brand_evidence', 0) for v in hits.values())} / {len(hits)} 文件")
         return 0
 
     base = load_baseline(baseline_path)
@@ -280,6 +338,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     tm = sum(v["model"] for v in hits.values())
     tb = sum(v["brand"] for v in hits.values())
+    te = sum(v.get("brand_evidence", 0) for v in hits.values())
     allow_note = ""
     if ALLOWLIST:
         parts = []
@@ -288,8 +347,8 @@ def main(argv: list[str] | None = None) -> int:
             parts.append(f"{rel} 型号 {am} / 品牌 {ab}")
         allow_note = "；白名单 " + "、".join(parts)
     print(
-        f"BRAND_NEUTRAL_OK: 无新增；存量债 型号 {tm} / 品牌 {tb} / {len(hits)} 文件"
-        f"（基线内，目标归零）{allow_note}"
+        f"BRAND_NEUTRAL_OK: 无新增；存量债 型号 {tm} / 可清品牌 {tb} / 证据内品牌 {te}"
+        f" / {len(hits)} 文件（基线内，目标：可清归零）{allow_note}"
     )
     return 0
 
