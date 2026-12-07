@@ -456,6 +456,15 @@ def main():
     for _s in ("本机提供无线网络能力", "本机提供无线网络", "本机提供无线接入"):
         if not P.gw_wifi_need("出口网关，" + _s)[0]:
             _wifi_bad.append(f"能力句「{_s}」应判要射频")
+    # 第 69 轮 B-69-1：列头否定要在「行名 + 规格」的真实拼串上生效（作用域不再锚首）
+    for _s in ("8口网关 不含：监控、无线覆盖", "8口网关 不含监控、无线覆盖",
+               "不包含监控、门禁、无线覆盖", "8口网关 不含AP、无线覆盖",
+               "备注：不含：监控、无线覆盖"):
+        if P.gw_wifi_need(_s)[0] or P.gw_wifi_ambiguous_reason(_s):
+            _wifi_bad.append(f"列头否定「{_s}」端到端应判不要、且不出理由")
+    if P.gw_wifi_need("不含：监控，另需无线覆盖") != (True, False) \
+            or P.gw_wifi_ambiguous_reason("不含：监控，另需无线覆盖") != "partial_neg":
+        _wifi_bad.append("「不含：监控，另需无线覆盖」应判真且给 partial_neg 原因，不许静默")
     # 第 68 轮 B-68-1：裸对象的理由必须与判定同向；列头否定作用到整串清单
     for _s in ("不含：无线覆盖", "不支持：无线覆盖", "不含 无线覆盖", "不含：监控、无线覆盖"):
         if P.gw_wifi_need(_s)[0] or P.gw_wifi_ambiguous_reason(_s):

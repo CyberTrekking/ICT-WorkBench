@@ -610,16 +610,30 @@ def _wifi_clause_flags(text: str):
 # 「不含：监控、无线覆盖」这类**列头否定**：否定词带冒号/逗号，作用到后面整串清单。
 # 只在列头出现且其后没有任何正向动词时生效（「不含：监控，另需无线覆盖」不算），
 # 否则「不含：监控、无线覆盖」会被拆段后当成裸对象判真（B-68-1 的同族）。
-_WIFI_NEG_HDR = re.compile(r"^\s*(?:不含|不包括|不包含|不支持|不需要|无需|不涉及|不负责)\s*[：:，,\-—\s]\s*")
+_WIFI_NEG_WORD = r"(?:不含|不包括|不包含|不支持|不需要|无需|不涉及|不负责)"
+_WIFI_POS_VERB = r"(?:需要|需|要|支持|提供|负责|承担|配有|自带|内置)"
 
 
-def _wifi_neg_scope(text: str) -> bool:
-    t = (text or "").strip()
-    m = _WIFI_NEG_HDR.match(t)
+def _wifi_neg_domain(text: str):
+    """切出「列头否定」的作用域，返回 (剩余文本, 被否定的条目数, 是否还留着正向分句)。
+
+    第 69 轮 B-69-1 的根因是作用域锚在字符串首，而真实路径传进来的是「行名 + 规格描述」拼串，
+    用户写在功能/备注列的「不含：…」永远不在首位，规则一次都不触发（死代码）。
+    现在不锚首：负词前允许最多 6 个字（`备注：` 这类栏头）和任意分隔符；负词后的分隔符可有可无。
+    作用域到第一个句子级分隔符（，。；;）为止，域内 `、`/`：` 继续算被否定；
+    域内出现正向动词的条目不算被否定，留在剩余文本里单独判。
+    """
+    t = text or ""
+    m = re.search(r"(?:^|[，。；;,、\s])[^，。；;]{0,6}?" + _WIFI_NEG_WORD
+                  + r"\s*[：:]?\s*([^，。；;]*)", t)
     if not m:
-        return False
-    rest = t[m.end():]
-    return not re.search(r"需要|需|要|支持|提供|负责|承担|配有|自带|内置", rest)
+        return t, 0, False
+    body = m.group(1)
+    items = [x for x in re.split(r"[、：:\s]+", body) if x]
+    neg_items = [x for x in items if not re.search(_WIFI_POS_VERB, x)]
+    pos_items = [x for x in items if re.search(_WIFI_POS_VERB, x)]
+    rest = (t[:m.start()] + " " + t[m.end():] + " " + "、".join(pos_items)).strip()
+    return rest, len(neg_items), bool(pos_items)
 
 
 _WIFI_BARE_OBJ = re.compile(
@@ -653,9 +667,14 @@ def gw_wifi_need(text: str):
         return False, True
     if _WIFI_COMPARE.search(t):
         return False, True
-    if _wifi_neg_scope(t):
-        # 列头否定作用到整串清单：直接判「不要」，且不需要披露（本来就写清了不要）
-        return False, True
+    _t_rest, _neg_n, _neg_pos = _wifi_neg_domain(t)
+    _partial_neg = False
+    if _neg_n:
+        # 列头否定：域内条目全部判不要；域外还留着正向分句（「另需无线覆盖」）则按正向单独判
+        if not _neg_pos and not re.search(r"无线|Wi-?Fi|WLAN", _t_rest):
+            return False, True
+        t = _t_rest
+        _partial_neg = True
     # 第 66 轮 B-66-1：对象集（5G频段）与蜂窝集（5G频段专网/上行…）交集非空时，**蜂窝优先**。
     # 做法是先把这个 token 整段换成中性词，而不是整句早退——否则「支持5G专网，另需无线覆盖」
     # 会被一起否掉。早退那条（原 L615-617）已删除。
@@ -678,6 +697,9 @@ def gw_wifi_need(text: str):
     if _WIFI_NEG.search(t):
         # 兜底前先过否定：否则「本机不带无线」会被 _WIFI_POS 的 `带\s*无线` 反向命中
         return False, True
+    if _partial_neg and _WIFI_POS.search(t) and not ap_owner:
+        # 否定清单之外另有正向需求（「不含：监控，另需无线覆盖」）：判真，但要出原因，不许静默
+        return True, False
     if _wifi_bare_obj(t):
         # 第 68 轮 D-401 ⑦：裸对象 = 本机要提供覆盖（否定/归属已在上面拦过）
         return True, False
@@ -699,7 +721,8 @@ _WIFI_WHY = {
     "medium": "该行只写了「覆盖」，未写明是无线还是有线",
     "owner": "覆盖责任写在 AP/甲方等他人名下，未确认为本机",
     "unbound": "句中同时出现本机与提供/负责/承担，未识别为明确绑定",
-    "bare": "该行只写了「无线覆盖」，未写清由谁提供，已按本机提供无线覆盖处理",
+    "bare": "该行只写了「无线覆盖」，未写清由谁提供，按「本机提供无线覆盖」这一口径处理",
+    "partial_neg": "该行同时写了「不含…」清单和新的无线需求，已按新的需求处理",
 }
 
 
@@ -709,6 +732,10 @@ def gw_wifi_ambiguous_reason(text: str) -> str:
     顺序即优先级：待定 > 共同承担 > 技术歧义 > 介质未写 > 归属他人 > 未绑定。
     """
     t = text or ""
+    _rest, _neg_n, _neg_pos = _wifi_neg_domain(t)
+    if _neg_n and gw_wifi_need(t)[0]:
+        # 否定清单之外的「另需无线覆盖」：判定为真要给原因，不许静默
+        return "partial_neg"
     if _WIFI_TBD.search(t) and not _WIFI_TBD_SPEC.search(t):
         return "tbd"
     if _WIFI_SHARED.search(t) and _WIFI_SELF.search(t):
@@ -724,8 +751,6 @@ def gw_wifi_ambiguous_reason(text: str) -> str:
     # （第 63 轮 B-63-4：裸搜会对「由甲方负责供电」凭空造出「覆盖由 AP 承担」）
     if _wifi_clause_flags(t)[2]:
         return "owner"
-    if _wifi_neg_scope(t):
-        return ""
     if not _WIFI_COVER.search(t) and not _wifi_bare_obj(t):
         return ""
     if _WIFI_NEG.search(t) or _WIFI_COVER_DEV.search(t) or _WIFI_SELF_BIND_ANY.search(t):
@@ -3109,7 +3134,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                 # 断言「覆盖由 AP 承担」。这句「已按不带射频处理」只是复述本工具的动作。
                 gaps.append((rn, q, f"说明（非缺口）：{_WIFI_WHY[_why_w]}；"
                                     "已按不带射频处理，请与客户确认后重跑"))
-            elif _need_wifi and _why_w in ("medium", "bare"):
+            elif _need_wifi and _why_w in ("medium", "bare", "partial_neg"):
                 # R-65-4 的披露过去只在 need=False 分支被消费，端到端看不见；
                 # 这里补一条 need=True 的说明，只陈述事实（未写介质、按无线处理）。
                 gaps.append((rn, q, f"说明（非缺口）：{_WIFI_WHY[_why_w]}；请与客户确认"))
