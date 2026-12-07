@@ -1,0 +1,22 @@
+# 抓取与重试配置（规格 §5.2：限速 / 重试 / 超时全部配置化，代码里不写默认值）
+contract: fetch-policy
+schema_version: 1
+status: pending
+decision_ref: [D-012, D-013]
+note: "初值，M2 随配置定稿（C-83-1）。Rust 侧 Job::new 接收必填 max_attempts，不设内置默认。"
+
+rate_limit:
+  per_domain_qps: 2
+  burst: 4
+
+retry:
+  # 只有 Timeout / Blocked{RateLimited} 会用这个上限；StructureChanged / Blocked{Challenge}
+  # / Blocked{Forbidden} / NotFound 一律不自动重试（§5.2 唯一口径）
+  max_attempts: 3
+  backoff_ms: [500, 2000, 8000]
+
+timeout:
+  timeout_ms: 60000
+  budget_ms: 1800000
+
+fail_reason_auto_resume: [timeout, rate_limited]

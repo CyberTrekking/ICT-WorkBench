@@ -9,7 +9,7 @@
 
 一个关键区别：**能不能拦由证据等级定，不是由码定**（与 D-229 同一原则）。
   - 边证据全为 E1 → severity=block
-  - 有任一条 E2/E1s/E3 → severity=flag
+  - 有任一条 E2/E1-s/E3 → severity=flag（历史数据里的 E1s 读取时归一）
 否则就是拿报价单简述（E2，D-010 只算线索）去阻断出单，撞 R-11。
 
 为什么单独写一个而不塞进 check_gate_override.py：
@@ -64,7 +64,16 @@ EDGE_FIELDS = ("parent_sku", "child_sku", "relation", "part_kind", "req_group",
 
 E1_ONLY = {"E1"}
 
-GRADES = ("E1", "E1s", "E2", "E3")
+GRADES = ("E1", "E1-s", "E2", "E3")
+
+# 历史数据别名：`.local/composition-edges.csv` 与早期生成器写的是 `E1s`（无连字符）。
+# 对外唯一写法是 `E1-s`（D-404），读取时归一，写出一律带连字符。
+GRADE_ALIASES = {"E1s": "E1-s"}
+
+
+def canon_grade(raw: str) -> str:
+    g = (raw or "").strip()
+    return GRADE_ALIASES.get(g, g)
 
 # 子件种类（V8-7②：孤儿码按它分型）。必须是显式边字段，不从 relation 反推：
 # requires 是通用关系，电源 / 板卡 / 引擎都走它（当前真实 15 条 requires 全是电源，
@@ -117,7 +126,7 @@ def read_edges(path: Path) -> list[dict]:
                 "qty_max": int(r["qty_max"]) if (r["qty_max"] or "").strip() else None,
                 "required": str(r["required"]).strip().lower() in ("1", "true", "yes"),
                 "evidence_ref": r["evidence_ref"].strip(),
-                "evidence_grade": r["evidence_grade"].strip(),
+                "evidence_grade": canon_grade(r["evidence_grade"]),
             })
     return rows
 
@@ -549,17 +558,17 @@ def compat_coverage(edges: list[dict]) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for e in edges:
         r = e["relation"]
-        d = out.setdefault(r, {"total": 0, "E1": 0, "E1s": 0, "other": 0})
+        d = out.setdefault(r, {"total": 0, "E1": 0, "E1-s": 0, "other": 0})
         d["total"] += 1
         g = (e.get("evidence_grade") or "").strip()
         if g in ("E0", "E1"):
             d["E1"] += 1
         elif g == "E1s":
-            d["E1s"] += 1
+            d[canon_grade("E1s")] += 1
         else:
             d["other"] += 1
     for d in out.values():
-        if d["E1"] and (d["E1s"] or d["other"]):
+        if d["E1"] and (d["E1-s"] or d["other"]):
             d["compat_data"] = "partial_compat_data"   # 一半有出处、一半没有，不能只报 source_asserted
         elif d["E1"]:
             d["compat_data"] = "source_asserted"
@@ -914,7 +923,7 @@ def self_test(contract_path: Path | None = None) -> int:
         ("T35 合法边表 → 无缺陷", [_mk("CH-A", "PSU-150")], 0),
         ("T36 relation 未声明", [dict(_mk("CH-A", "P-1"), relation="requires_x")], 1),
         ("T37 part_kind 非法", [dict(_mk("CH-A", "P-1"), part_kind="cpu")], 1),
-        ("T38 evidence_grade 非法", [dict(_mk("CH-A", "P-1"), evidence_grade="E9")], 1),
+        ("T38 evidence_grade 非法", [dict(_mk("CH-A", "P-1"), evidence_grade="E9")], 1),  # grade-literal-ok：断言非法值被拒
         ("T39 同 (parent,child,relation) 重复",
          [_mk("CH-A", "PSU-150"), _mk("CH-A", "PSU-150")], 1),
         ("T40 qty_max < qty_min",
@@ -1234,7 +1243,7 @@ def self_test(contract_path: Path | None = None) -> int:
     # ---- V10-1 结构层 vs 兼容层必须分开
     # 关键：E1s 边不许因为「等级低」被结构检查跳过。建反方向仍须报。
     e1s_reversed = [dict(_mk("CH-A", "BOARD-1", relation="fits_chassis", part_kind="board"),
-                         evidence_grade="E1s")]
+                         evidence_grade="E1s")]  # grade-literal-ok：验证历史数据别名归一后照样报
     got_r, _ = check_direction_twin(e1s_reversed, DIRS, ROLES)
     ok = any(g["code"] == "DIRECTION_TWIN_BROKEN" for g in got_r)
     print(f"  {'PASS' if ok else 'FAIL'}  T69 E1s 边方向建反 → 照样报（等级不影响结构检查）")
@@ -1244,20 +1253,20 @@ def self_test(contract_path: Path | None = None) -> int:
 
     cov = compat_coverage([
         dict(_mk("BOARD-1", "CH-A", relation="fits_chassis", part_kind="board"), evidence_grade="E1"),
-        dict(_mk("LIC-1", "CH-A", relation="license_for", part_kind="license"), evidence_grade="E1s"),
-        dict(_mk("CH-A", "PSU-1", part_kind="psu"), evidence_grade="E1s"),
+        dict(_mk("LIC-1", "CH-A", relation="license_for", part_kind="license"), evidence_grade="E1s"),  # grade-literal-ok
+        dict(_mk("CH-A", "PSU-1", part_kind="psu"), evidence_grade="E1s"),  # grade-literal-ok
     ])
     cov_mixed = compat_coverage([
         dict(_mk("BOARD-1", "CH-A", relation="fits_chassis", part_kind="board"), evidence_grade="E1"),
-        dict(_mk("BOARD-2", "CH-A", relation="fits_chassis", part_kind="board"), evidence_grade="E1s"),
+        dict(_mk("BOARD-2", "CH-A", relation="fits_chassis", part_kind="board"), evidence_grade="E1s"),  # grade-literal-ok
     ])
     ok = (cov["fits_chassis"]["compat_data"] == "source_asserted"
           and cov["license_for"]["compat_data"] == "no_compat_data"
           and cov["requires"]["compat_data"] == "no_compat_data"
-          and cov["requires"]["E1s"] == 1 and cov["requires"]["E1"] == 0
+          and cov["requires"]["E1-s"] == 1 and cov["requires"]["E1"] == 0
           # 混等级不许只报 source_asserted —— 那会把「一半没出处」藏进绿里
           and cov_mixed["fits_chassis"]["compat_data"] == "partial_compat_data"
-          and cov_mixed["fits_chassis"]["E1s"] == 1)
+          and cov_mixed["fits_chassis"]["E1-s"] == 1)
     print(f"  {'PASS' if ok else 'FAIL'}  T70 兼容层三级：source_asserted / partial / no_compat_data")
     if not ok:
         failed += 1
@@ -1386,14 +1395,14 @@ def main() -> int:
             cov = compat_coverage(edges)
             for r in sorted(cov):
                 d = cov[r]
-                print(f"  兼容层 [{r}] 边 {d['total']}（E1 {d['E1']} / E1s {d['E1s']}）→ {d['compat_data']}")
+                print(f"  兼容层 [{r}] 边 {d['total']}（E1 {d['E1']} / E1s {d['E1-s']}）→ {d['compat_data']}")
             nd = [r for r in sorted(cov) if cov[r]["compat_data"] == "no_compat_data"]
             pd = [r for r in sorted(cov) if cov[r]["compat_data"] == "partial_compat_data"]
             if nd:
                 print(f"  no_compat_data 关系：{', '.join(nd)}（结构验过，兼容未验——不得当作适配已验）")
             if pd:
                 print("  partial_compat_data 关系：" + "，".join(
-                    f"{r}（{cov[r]['E1s']}/{cov[r]['total']} 条仅 E1s）" for r in pd))
+                    f"{r}（{cov[r]['E1-s']}/{cov[r]['total']} 条仅 E1s）" for r in pd))
             # E1s 要升 E1 得有第二个独立来源的**断言**；试过什么、拿到什么必须可查，
             # 否则「已验」这两个字没有任何依据（V10-1）。
             try:

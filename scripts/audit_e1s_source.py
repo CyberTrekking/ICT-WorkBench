@@ -20,6 +20,16 @@ import argparse
 import csv
 from pathlib import Path
 
+# 对外唯一写法（D-404）。历史数据（`.local/composition-edges.csv`）里仍写无连字符形式，
+# 本脚本直读 CSV，必须自己归一；否则每条都判成「不是 E1s」。
+E1S = "E1-s"
+_ALIASES = {"E1s": E1S}
+
+
+def _grade(raw) -> str:
+    g = (raw or "").strip()
+    return _ALIASES.get(g, g)
+
 VALID_ATTEMPT = {"spec_api", "product_page", "order_table", "manual", "channel"}
 VALID_RESULT = {"assertion_ok", "partial", "no_assertion", "no_page", "channel_only"}
 # 这几种结果都不构成第二独立来源，不许把边升成 E1
@@ -50,19 +60,19 @@ def audit(ledger_path: Path, edges_path: Path) -> dict:
 
     orphan = [k for k in {_key(r) for r in led} if k not in edges]
     not_e1s = [k for k in {_key(r) for r in led}
-               if k in edges and edges[k].get("evidence_grade") != "E1s"]
+               if k in edges and _grade(edges[k].get("evidence_grade")) != E1S]
     # 只有真正拿到第二独立断言的才允许升级；混着一条 no_assertion 就不能算
     by_pair: dict[tuple, set] = {}
     for r in led:
         by_pair.setdefault(_key(r), set()).add(r["result"])
     stale = [k for k, rs in by_pair.items()
-             if k in edges and edges[k].get("evidence_grade") == "E1s"
+             if k in edges and _grade(edges[k].get("evidence_grade")) == E1S
              and "assertion_ok" in rs and not (rs & NO_UPGRADE)]
 
     tried = len(by_pair)
     ok = sum(1 for rs in by_pair.values() if "assertion_ok" in rs and not (rs & NO_UPGRADE))
     partial = sum(1 for rs in by_pair.values() if "partial" in rs)
-    e1s_total = sum(1 for e in edges.values() if e.get("evidence_grade") == "E1s")
+    e1s_total = sum(1 for e in edges.values() if _grade(e.get("evidence_grade")) == E1S)
     return {
         "tried": tried, "assertion_ok": ok, "partial": partial,
         "e1s_total": e1s_total, "untried": max(0, e1s_total - tried),
