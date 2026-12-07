@@ -27,11 +27,18 @@ release_criteria:
     - id: RC-3
       desc: 子项场景准入转正（device-admission 不再是待复核态）
       check: "grep -n '^status:' contracts/device-admission.yaml"
-      expect: "active（locked 不在白名单内，本文件用 locked 会被 check_contract_status 判 FAIL）"
-    - id: RC-4
-      desc: 独立第三方 1.8 审查出具 ALLOW 留痕
-      check: "grep -c 'REVIEW-TRACE round=37 verdict=ALLOW reviewer=T12' .local/009-review.md"
-      expect: "1"
+      expect: "active（locked 虽在 _RELEASEABLE_STATUS 内，但 _LOCKED_ALLOWED 只许 tech-baseline.yaml；本文件用 locked 会被 _check_contract_status 判 FAIL）"
+    # 第 71 轮 T12 裁定：原 RC-4 写死 round=37 且只 grep 一个字符串，错了两层——
+    # ① 第 37 轮实为 ESCALATE；② 就算它是 ALLOW，那轮审的是九案例金额与 P3/P4 归因，
+    # 不是本契约。订正后比原判据更严：光有 ALLOW 行不算，还必须证明该轮正文覆盖本契约。
+    - id: RC-4a
+      desc: 独立第三方 1.8 审查出具 ALLOW 留痕（轮次为实际审过本契约的那一轮）
+      check: "grep -c 'REVIEW-TRACE round=<N> verdict=ALLOW reviewer=T12' .local/009-review.md"
+      expect: "1（<N> 为实际出具该 ALLOW 的轮次，第 71 轮 T12 明确须为 72 或之后）"
+    - id: RC-4b
+      desc: 该轮留痕正文必须真的覆盖本契约（防止拿别轮 ALLOW 顶替）
+      check: "sed -n '<上一 trace 行>,<该 trace 行>p' .local/009-review.md | grep -Ec 'sku-roles|RC-3|role_mapping'"
+      expect: "≥1"
     - id: RC-5
       desc: 契约可解析
       check: "ruby -ryaml -e 'YAML.load_file(\"contracts/sku-roles.yaml\")'"
