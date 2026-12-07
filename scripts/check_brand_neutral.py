@@ -39,6 +39,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _evidence_zone import inside, spans_per_line  # noqa: E402  共享判定（N-88-2）
+
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "config" / "brand-neutral-baseline.yaml"
 
@@ -79,22 +82,6 @@ def _normalize(text: str) -> str:
     return out
 
 
-# 证据区：URL 本体与常见取证字段。落在这里的品牌/型号算「证据内」，
-# 与「可清存量」分开记账（C-87-1）——否则「归零」是永远达不到的死条件。
-URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
-EVIDENCE_FIELD_RE = re.compile(r"(source_url|evidence_url|productModel\s*=|url\s*:|\\.pdf\b)")
-
-
-def _spans(text: str) -> list[tuple[int, int]]:
-    spans = [m.span() for m in URL_RE.finditer(text)]
-    spans += [(m.start(), m.end()) for m in EVIDENCE_FIELD_RE.finditer(text)]
-    return spans
-
-
-def _in(pos: int, spans: list[tuple[int, int]]) -> bool:
-    return any(a <= pos < b for a, b in spans)
-
-
 def count_in(text: str) -> tuple[int, int]:
     """返回 (型号数, 品牌数)，**含证据区内命中**（旧口径，供兼容）。"""
     m, b, _ = count_detail(text)
@@ -104,15 +91,26 @@ def count_in(text: str) -> tuple[int, int]:
 def count_detail(text: str) -> tuple[int, int, int]:
     """返回 (型号数, 可清品牌数, 证据区内品牌数)。
 
-    做法：整文原文与整文归一后各数一次取较大值；再按证据区把**品牌**分成两类。
-    型号不分类：型号出现在 URL 里也算可清（除非它是 `productModel=` 的值，
-    那种情况由 `redact_models --verify` 单独统计「证据区保留」）。
+    计数口径：
+      - 型号 / 品牌总数：整文原文与整文归一各数一次取较大值（跨行拼接可见）；
+      - 证据区内品牌：按行取区间（字段名之后只到行尾），原文与归一各数一次取较**大**，
+        逐行累加。这样「转义写在证据区里」也不会被算成可清（N-88-2 提到的小口子）。
     """
     norm = _normalize(text)
     model = max(len(MODEL_RE.findall(text)), len(MODEL_RE.findall(norm)))
     brand_all = max(len(BRAND_RE.findall(text)), len(BRAND_RE.findall(norm)))
-    spans = _spans(text)
-    brand_ev = sum(1 for m in BRAND_RE.finditer(text) if _in(m.start(), spans))
+
+    brand_ev = 0
+    raw_lines = text.splitlines()
+    norm_lines = norm.splitlines()
+    for idx, line in enumerate(raw_lines):
+        zone = spans_per_line(line)
+        raw_ev = sum(1 for m in BRAND_RE.finditer(line) if inside(m.start(), zone))
+        nline = norm_lines[idx] if idx < len(norm_lines) else ""
+        nzone = spans_per_line(nline)
+        norm_ev = sum(1 for m in BRAND_RE.finditer(nline) if inside(m.start(), nzone))
+        brand_ev += max(raw_ev, norm_ev)
+
     brand_clean = max(0, brand_all - brand_ev)
     return model, brand_clean, brand_ev
 
@@ -206,9 +204,17 @@ def compare(hits: dict[str, dict[str, int]], base: dict[str, dict[str, int]]) ->
             continue
         if path not in hits:
             continue  # 文件已清干净或已删，不报；由 --tighten 落账
-        for key, label in (("model", "型号"), ("brand", "品牌"), ("brand_evidence", "证据内品牌")):
+        for key, label in (("model", "型号"), ("brand", "品牌")):
             if cur.get(key, 0) > old.get(key, 0):
                 bad.append(f"{path}: {label} {old.get(key, 0)} → {cur.get(key, 0)}（只许降）")
+        if cur.get("brand_evidence", 0) > old.get("brand_evidence", 0):
+            # C-88-1：证据区唯一的「降」法是删链接/打断 URL，那正是 R-13 禁止的。
+            # 措辞必须堵住「为了让门禁变绿而毁证据」这条路径。
+            bad.append(
+                f"{path}: 证据内品牌 {old.get('brand_evidence', 0)} → "
+                f"{cur.get('brand_evidence', 0)}（证据面扩大，须说明新增来源；"
+                f"不得以删链接或打断 URL 消除）"
+            )
     return bad
 
 
@@ -229,6 +235,9 @@ def write_baseline(path: "Path | str", hits: dict[str, dict[str, int]]) -> None:
         "# 计量口径修正（B-87-1，2026-12-08）：品牌不区分大小写，且整文归一（跨行拼接可见）；",
         "#   修正前台账 110 只统计了大写形态，实际约 160。这不是基线上升，是把尺子校准。",
         "# 限制（N-86-1）：型号正则只认 MODEL- 前缀；接入第二个厂商那天改为「已知 SKU 清单」判据。",
+        "# 注意（N-88-1）：「可清品牌」里 AGENTS.md 占 "
+        f"{hits.get('AGENTS.md', {}).get('brand', 0)} 处，属决策证据，仍需用户裁决后才能动——",
+        "#   「可清」只表示「技术上能替换」，不等于「执行层有权替换」。",
         "note: 存量债台账，目标归零；只降不升",
         "allowlist:",
     ]
@@ -268,6 +277,17 @@ def self_test() -> int:
     expect("跨行加号被抓（B-87-1b）", count_in('x = "Ruij" + \\\n    "ie"')[1] == 1)
     expect("小写品牌被抓（B-87-1a）", count_in(_s([0x0022, 0x0072, 0x0075, 0x0069, 0x006A, 0x0069, 0x0065, 0x0022]))[1] == 1)
     expect("URL 内品牌计入证据（C-87-1）", count_detail(_s([0x0075, 0x0020, 0x003D, 0x0020, 0x0022, 0x0068, 0x0074, 0x0074, 0x0070, 0x0073, 0x003A, 0x002F, 0x002F, 0x0077, 0x0077, 0x0077, 0x002E, 0x0072, 0x0075, 0x0069, 0x006A, 0x0069, 0x0065, 0x002E, 0x0063, 0x006F, 0x006D, 0x002E, 0x0063, 0x006E, 0x002F, 0x0061, 0x0022]))[2] == 1)
+
+    # N-88-2：两个脚本必须共用同一套证据区判定（同模块 = 同结果）
+    try:
+        import redact_models  # 同目录，靠 sys.path 注入
+
+        fx = 'source_url: https://a.com/x?productModel=ABC-1\nb = "plain"\n'
+        same = redact_models.evidence_spans(fx.splitlines()[0]) == spans_per_line(fx.splitlines()[0])
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [FAIL] 证据区判定对拍导入失败：{exc}")
+        same = False
+    expect("证据区判定两脚本一致（N-88-2）", same)
 
     base = {"a.py": {"model": 2, "brand": 0}}
     expect("计数上升 → 报", bool(compare({"a.py": {"model": 3, "brand": 0}}, base)))

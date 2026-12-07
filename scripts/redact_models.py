@@ -40,15 +40,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _evidence_zone import spans_per_line  # noqa: E402  与门禁共用证据区判定（N-88-2）
+
 ROOT = Path(__file__).resolve().parent.parent
 MAP_PATH = ROOT / ".local" / "pseudo-model-map.csv"
 
 MODEL_RE = re.compile("".join(map(chr, [0x0052, 0x0047, 0x002D, 0x005B, 0x0041, 0x002D, 0x005A, 0x0030, 0x002D, 0x0039, 0x005D, 0x005B, 0x0041, 0x002D, 0x005A, 0x0030, 0x002D, 0x0039, 0x002D, 0x005D, 0x007B, 0x0032, 0x002C, 0x007D])))
 SKIP_SUFFIX = (".png", ".jpg", ".jpeg", ".gif", ".zip", ".xlsx", ".pdf", ".bundle", ".db")
 
-# 证据片段：URL 本体 + 常见取证字段名。命中这些区间内的型号默认不替换。
-URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
-EVIDENCE_FIELD_RE = re.compile(r"(source_url|evidence_url|productModel\s*=|url\s*:|\.pdf\b)")
 SCOPE_DIRS = ("contracts", "scripts", "spikes", "reports", "docs", "core", "config", "tests")
 
 
@@ -67,12 +67,8 @@ def tracked(root: Path, scopes: list[str] | None) -> list[str]:
 
 
 def evidence_spans(line: str) -> list[tuple[int, int]]:
-    """本行里「属于证据」的字符区间：URL 本体，以及含取证字段名的整行剩余部分。"""
-    spans = [m.span() for m in URL_RE.finditer(line)]
-    for m in EVIDENCE_FIELD_RE.finditer(line):
-        # 字段名之后到行尾都算证据区：`productModel=MODEL-0620&software=y` 这类查询串就在后面
-        spans.append((m.start(), len(line)))
-    return spans
+    """本行里「属于证据」的字符区间——直接复用 `_evidence_zone`（N-88-2：不许两套规则）。"""
+    return spans_per_line(line)
 
 
 def in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
