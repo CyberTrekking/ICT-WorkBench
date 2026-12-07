@@ -212,7 +212,7 @@ def ports_from_feat(d):
         # 只有明确的数量门槛（至少/不少于/≥/有…个）才算需求。
         # 「不要少于 8 个」是正向门槛，不是否定（第 40 轮旁证 T6）
         _pos = re.search(r"(?:不(?:要|能|得|可)?少于|不低于|不小于|不少于)\s*\d+", _t)
-        if (not _pos) and re.search(r"(?:电口|接口|端口)[^，。；;]{0,6}?(?:没有|不到|不足|(?<!不)少于|达不到|不够)\s*\d+", _t):
+        if (not _pos) and re.search(r"(?:电口|接口|端口)[^，。；;]{0,6}?(?:没有|不到|不足|达不到|不够)\s*\d+", _t):
             return out
         _m = (re.search(r"(?:万兆|10G)\s*SFP[@+]?\s*光口[^，。；;]{0,10}?(?:至少|不少于|不低于|不小于|不(?:要|能|得|可)?少于|≥|大于等于)\s*(\d+)", _t, re.I)
               or re.search(r"(?:至少|不少于|不低于|不小于|不(?:要|能|得|可)?少于|≥|大于等于)\s*(\d+)\s*个?\s*(?:万兆|10G)\s*SFP[@+]?\s*光口", _t, re.I)
@@ -226,9 +226,19 @@ def ports_from_feat(d):
         # 「至少要10个」里的「要」、「有8个就够」里的「有」，都会把旧正则挡掉，
         # 整句读不出端口数（054 / 125 实测 pf.ge=0）。
         # 上限写法：「电口不要超过8个」此前整条丢掉，既不筛也不注偏离（第 41 轮）。
-        _m = re.search(r"(?:电口|接口|端口)[^，。；;]{0,6}?(?:不要超过|不能超过|不得超过|不超过)\s*(\d+)\s*个?", _t)
+        _m = re.search(r"(?:千兆|万兆)?\s*光口[^，。；;]{0,6}?(?:不要超过|不能超过|不得超过|不超过|最多|至多)\s*(\d+)\s*个?", _t)
+        if _m:
+            out["le_sfp"] = int(_m.group(1))
+        _m = re.search(r"(?:电口|接口|端口)[^，。；;]{0,6}?(?:不要超过|不能超过|不得超过|不超过|最多|至多)\s*(\d+)\s*个?", _t)
         if _m:
             out["le"] = int(_m.group(1))
+        # 「少于8个」= ≤7；「不要少于」已在上面的正向分支拦掉，这里用否定后顾确保不是它
+        _m = re.search(r"(?:电口|接口|端口)[^，。；;]{0,6}?(?<!不)少于\s*(\d+)\s*个", _t)
+        if _m and not re.search(r"不(?:要|能|得|可)?少于", _t):
+            out["le"] = max(1, int(_m.group(1)) - 1)
+        _m = re.search(r"(?<!不)少于\s*(\d+)\s*个?\s*(?:千兆|以太网)?(?:电口|端口|接口)", _t)
+        if _m and not re.search(r"不(?:要|能|得|可)?少于", _t):
+            out["le"] = max(1, int(_m.group(1)) - 1)
         _m = (re.search(r"电口[^，。；;]{0,8}?(?:至少|不少于|不低于|不小于|不(?:要|能|得|可)?少于|≥|大于等于|最少)\s*(?:要|得要|能接|保证)?\s*(\d+)\s*个?", _t, re.I)
               or re.search(r"电口(?:总数|数量|一共)?[^，。；;]{0,4}?(?:有|共)\s*(\d+)\s*个", _t, re.I)
               or re.search(r"(?:至少|不少于|不低于|不小于|不(?:要|能|得|可)?少于|≥|大于等于)\s*(\d+)\s*个?\s*(?:千兆)?(?:以太网)?电口", _t, re.I))
@@ -2641,6 +2651,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             _ge = int(_p_tot.group(1)) if _p_tot else (_pfr["ge"] or 0)
             _need_p = max(_need_p, _ge)
             _need_le = _pfr.get("le") or 0
+            _need_le_sfp = _pfr.get("le_sfp") or 0
             _need_xs = _pfr["xs"] or 0
             _need_sfp = _pfr["sfp"] or 0
             _need_poe = bool(re.search(r"PoE", rn + " " + (ln["feat"] or ""), re.I))
@@ -2656,6 +2667,9 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                 # 万兆与千兆光都要时是两条约束，不能 elif 二选一（第 41 轮 A1 实测）。
                 cand = [s for s in cand
                         if _count_ports(s.desc, "SFP") + _count_ports(s.desc, "XS") >= _need_sfp]
+            if _need_le_sfp:
+                cand = [s for s in cand
+                        if _count_ports(s.desc, "SFP") + _count_ports(s.desc, "XS") <= _need_le_sfp]
             if _need_poe:
                 cand = [s for s in cand if s.poe]
             if _need_wifi:
@@ -2671,8 +2685,11 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                 _need_rate = float(_m_rate.group(1)) * (1000 if _m_rate.group(2).upper() == "G" else 1)
                 cand = [s for s in cand if _gw_wifi_rate(s) >= _need_rate]
             # 几何硬约束全落空时不得静默回退旧池——与交换机分支保持对称（第 38 轮 §四.2）。
-            if not cand and (_need_p or _need_xs or _need_sfp or _need_wifi or _need_poe or _need_rate):
+            if not cand and (_need_p or _need_le or _need_le_sfp or _need_xs or _need_sfp
+                             or _need_wifi or _need_poe or _need_rate):
                 gaps.append((rn, q, f"按硬约束（端口≥{_need_p}"
+                                    f"{'、端口≤' + str(_need_le) if _need_le else ''}"
+                                    f"{'、光口≤' + str(_need_le_sfp) if _need_le_sfp else ''}"
                                     f"{'、万兆光口≥' + str(_need_xs) if _need_xs else ''}"
                                     f"{'、千兆光口≥' + str(_need_sfp) if _need_sfp else ''}"
                                     f"{'、需 PoE' if _need_poe else ''}"
@@ -2716,6 +2733,11 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                 else:
                     best = None
             note = f"6 电 + 1 光；带机≥{need_c} 台（按 {ap_total} 个 AP 估算）"
+            if _need_le and best is not None:
+                # 上限只做「不超」，没做「范围内取最小」：库内 6 口以下多为小机，
+                # 初筛下限 6 口会把它们挡在外面，落到 8 口企业级时会显得过配，如实标注。
+                note += (f"；按清单端口上限 ≤{_need_le} 口选取，实选 {best.ports or 0} 口"
+                         f"（库内 6 口以下机型不纳入出口候选，如点位少于 6 个请人工确认是否降档）")
             if _over:
                 note += "；" + _over
             if not _hard:
