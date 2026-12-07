@@ -624,6 +624,268 @@ pub fn import_quote(
     Ok(report)
 }
 
+/// 组合依赖图导入结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompositionReport {
+    /// 新插入的边。
+    pub inserted: usize,
+    /// 已存在且内容变了 → 覆盖更新（同一 `edge_id`）。
+    pub updated: usize,
+    /// 已存在且四类语义完全一致 → 不动库。
+    pub unchanged: usize,
+}
+
+/// 组合边 CSV 的列名（按名字定位，绝不按列序号，R-05）。
+pub const COMPOSITION_COLUMNS: [&str; 11] = [
+    "parent_sku",
+    "child_sku",
+    "relation",
+    "part_kind",
+    "req_group",
+    "qty_min",
+    "qty_max",
+    "required",
+    "evidence_ref",
+    "evidence_grade",
+    "note",
+];
+
+const COMPOSITION_RELATIONS: [&str; 7] = [
+    "requires",
+    "engine_for",
+    "power_for",
+    "fits_chassis",
+    "optical_module_for",
+    "license_for",
+    "optional",
+];
+
+const COMPOSITION_PART_KINDS: [&str; 6] = ["psu", "board", "engine", "module", "license", "other"];
+
+/// 组合依赖图导入（M1 #9，D-021 / D-022 / D-112）。
+///
+/// 数据来自用户准备的边表（业务数据，不入库、R-18），本模块只负责**严格校验 + 幂等落库**：
+/// - 列按**名字**定位（R-05），缺列 / 多列直接报错，不做「差不多就行」的容错；
+/// - `relation` / `part_kind` / `evidence_grade` 必须落在契约枚举内；
+/// - `qty_min` 空 → 1；`qty_max` 空 → NULL，非空必须 `>= qty_min`；
+/// - `required` 空 → 1；接受 `1/0/true/false`，其它值报错（**不默认成 1 蒙过去**）；
+/// - `E1s` 是历史数据的写法，落库前归一成对外唯一写法 `E1-s`（读取侧别名也在此收口）。
+///
+/// 幂等：`edge_id = parent|child|relation|req_group`，重复导入同一份文件只会命中
+/// `UNIQUE`/主键走更新分支，不会长出重复边。
+pub fn import_composition_edges(
+    conn: &rusqlite::Connection,
+    csv: &str,
+) -> Result<CompositionReport, String> {
+    let mut records = line_records(csv);
+    let header = match records.next() {
+        Some(h) => h,
+        None => return Err("组合边 CSV 为空".to_string()),
+    };
+    let header: Vec<String> = header
+        .iter()
+        .map(|h| h.trim().trim_start_matches('\u{feff}').to_string())
+        .collect();
+    let mut idx: Vec<usize> = Vec::new();
+    for want in COMPOSITION_COLUMNS {
+        match header.iter().position(|h| h == want) {
+            Some(i) => idx.push(i),
+            None => return Err(format!("组合边 CSV 缺列 `{want}`（按列名定位，缺列即拒）")),
+        }
+    }
+    for h in &header {
+        if !COMPOSITION_COLUMNS.contains(&h.as_str()) {
+            return Err(format!("组合边 CSV 出现未知列 `{h}`（多列即拒，防列错位）"));
+        }
+    }
+
+    let mut report = CompositionReport::default();
+    // 同一份文件里同一条边出现两次：内容一样是重复行、内容不同是「一条边两个说法」。
+    // 两种都不能静默合并——后者会让「后一行覆盖前一行」变成没人知道的事实。
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    for (n, rec) in records.enumerate() {
+        let line = n + 2; // 表头算第 1 行
+        if rec.len() == 1 && rec[0].trim().is_empty() {
+            continue; // 空行
+        }
+        if rec.len() != header.len() {
+            return Err(format!(
+                "第 {line} 行 {} 个单元格，表头 {} 列",
+                rec.len(),
+                header.len()
+            ));
+        }
+        let cell = |k: usize| rec[idx[k]].trim().to_string();
+
+        let parent = cell(0);
+        let child = cell(1);
+        let relation = cell(2);
+        let part_kind = cell(3);
+        let req_group = cell(4);
+        let qty_min_raw = cell(5);
+        let qty_max_raw = cell(6);
+        let required_raw = cell(7);
+        let evidence_ref = cell(8);
+        let grade_raw = cell(9);
+        let note = cell(10);
+
+        for (name, v) in [("parent_sku", &parent), ("child_sku", &child)] {
+            if v.is_empty() {
+                return Err(format!("第 {line} 行 `{name}` 为空"));
+            }
+        }
+        if !COMPOSITION_RELATIONS.contains(&relation.as_str()) {
+            return Err(format!(
+                "第 {line} 行 relation `{relation}` 不在七关系枚举内"
+            ));
+        }
+        if !COMPOSITION_PART_KINDS.contains(&part_kind.as_str()) {
+            return Err(format!(
+                "第 {line} 行 part_kind `{part_kind}` 不在六种类枚举内"
+            ));
+        }
+        let qty_min: i64 = if qty_min_raw.is_empty() {
+            1
+        } else {
+            qty_min_raw
+                .parse::<i64>()
+                .map_err(|_| format!("第 {line} 行 qty_min `{qty_min_raw}` 不是整数"))?
+        };
+        if qty_min < 0 {
+            return Err(format!("第 {line} 行 qty_min 为负（{qty_min}）"));
+        }
+        let qty_max: Option<i64> = if qty_max_raw.is_empty() {
+            None
+        } else {
+            Some(
+                qty_max_raw
+                    .parse::<i64>()
+                    .map_err(|_| format!("第 {line} 行 qty_max `{qty_max_raw}` 不是整数"))?,
+            )
+        };
+        if let Some(max) = qty_max {
+            if max < qty_min {
+                return Err(format!("第 {line} 行 qty_max {max} < qty_min {qty_min}"));
+            }
+        }
+        let required: i64 = match required_raw.as_str() {
+            "" | "1" | "true" | "TRUE" | "True" => 1,
+            "0" | "false" | "FALSE" | "False" => 0,
+            other => {
+                return Err(format!(
+                    "第 {line} 行 required `{other}` 无法判定（只接受 1/0/true/false 或空=默认必配）"
+                ))
+            }
+        };
+        if evidence_ref.is_empty() {
+            return Err(format!("第 {line} 行 evidence_ref 为空（无出处的边不得入库）"));
+        }
+        let grade = match grade_raw.as_str() {
+            "E0" => "E0",
+            "E1" => "E1",
+            "E1-s" | "E1s" => "E1-s", // 历史写法归一
+            "E2" => "E2",
+            "E3" => "E3",
+            other => return Err(format!("第 {line} 行 evidence_grade `{other}` 不在等级枚举内")),
+        };
+        let req_group_sql = if req_group.is_empty() {
+            None
+        } else {
+            Some(req_group.clone())
+        };
+        let edge_id = format!(
+            "{parent}|{child}|{relation}|{}",
+            req_group_sql.as_deref().unwrap_or("-")
+        );
+
+        if let Some(prev_line) = seen.insert(edge_id.clone(), line) {
+            return Err(format!(
+                "第 {line} 行与第 {prev_line} 行是同一条边（{parent} → {child} / {relation} / 组 {}），同一份文件内不得重复",
+                req_group_sql.as_deref().unwrap_or("-")
+            ));
+        }
+
+        let existing: Option<(String, String, i64, Option<i64>, i64, String, Option<String>)> = tx
+            .query_row(
+                "SELECT part_kind, evidence_ref, qty_min, qty_max, required, evidence_grade, note
+                   FROM composition_edge WHERE edge_id = ?1",
+                rusqlite::params![edge_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .ok();
+
+        if let Some((old_kind, old_ref, old_min, old_max, old_req, old_grade, old_note)) = existing
+        {
+            let same = old_kind == part_kind
+                && old_ref == evidence_ref
+                && old_min == qty_min
+                && old_max == qty_max
+                && old_req == required
+                && old_grade == grade
+                && old_note.as_deref() == (!note.is_empty()).then_some(note.as_str());
+            if same {
+                report.unchanged += 1;
+                continue;
+            }
+            tx.execute(
+                "UPDATE composition_edge
+                    SET part_kind = ?2, qty_min = ?3, qty_max = ?4, required = ?5,
+                        evidence_ref = ?6, evidence_grade = ?7, note = ?8
+                  WHERE edge_id = ?1",
+                rusqlite::params![
+                    edge_id,
+                    part_kind,
+                    qty_min,
+                    qty_max,
+                    required,
+                    evidence_ref,
+                    grade,
+                    if note.is_empty() { None } else { Some(note.clone()) },
+                ],
+            )
+            .map_err(|e| format!("第 {line} 行更新失败：{e}"))?;
+            report.updated += 1;
+            continue;
+        }
+
+        tx.execute(
+            "INSERT INTO composition_edge
+                (edge_id, parent_sku, child_sku, relation, part_kind, req_group,
+                 qty_min, qty_max, required, evidence_ref, evidence_grade, note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            rusqlite::params![
+                edge_id,
+                parent,
+                child,
+                relation,
+                part_kind,
+                req_group_sql,
+                qty_min,
+                qty_max,
+                required,
+                evidence_ref,
+                grade,
+                if note.is_empty() { None } else { Some(note.clone()) },
+            ],
+        )
+        .map_err(|e| format!("第 {line} 行写入失败（{parent} → {child}）：{e}"))?;
+        report.inserted += 1;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -718,6 +980,246 @@ mod tests {
     }
 
     /// 7 列布局：缺少 channel_price，其余 7 列按语义名映射。
+    /// 建一个含若干 SKU 的内存库（型号全用中性占位 ID，R-03）。
+    fn db_with_skus(ids: &[&str]) -> ictwb_db::Db {
+        let db = ictwb_db::Db::open_in_memory(&test_registry()).unwrap();
+        {
+            let conn = db.connection();
+            conn.execute(
+                "INSERT INTO quote_file (quote_file_id, brand, file_sha256, column_map_json)
+                 VALUES ('qf-neutral', 'neutral', 'sha-neutral', '{}')",
+                [],
+            )
+            .unwrap();
+            for id in ids {
+                conn.execute(
+                    "INSERT INTO sku (sku_id, brand, role, price, cost, quote_file_id)
+                     VALUES (?1, 'neutral', 'finished', 1.0, 0.5, 'qf-neutral')",
+                    rusqlite::params![id],
+                )
+                .unwrap();
+            }
+        }
+        db
+    }
+
+    const COMPOSITION_HEADER: &str = "parent_sku,child_sku,relation,part_kind,req_group,qty_min,qty_max,required,evidence_ref,evidence_grade,note\n";
+
+    fn count_edges(db: &ictwb_db::Db) -> i64 {
+        db.connection()
+            .query_row("SELECT count(*) FROM composition_edge", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn composition_import_writes_edges_and_counts() {
+        let db = db_with_skus(&["PM-0001", "PM-0002", "PM-0003"]);
+        let csv = format!(
+            "{COMPOSITION_HEADER}\
+             PM-0001,PM-0002,requires,psu,g1,1,,1,手册第 3 页,E1,单电源\n\
+             PM-0001,PM-0003,fits_chassis,board,,1,3,0,官网规格页,E1s,\n"
+        );
+        let rep = import_composition_edges(db.connection(), &csv).unwrap();
+        assert_eq!(rep.inserted, 2);
+        assert_eq!(rep.updated, 0);
+        assert_eq!(count_edges(&db), 2);
+
+        // 历史写法 `E1s` 落库必须归一成对外唯一写法 `E1-s`（D-105）
+        let grade: String = db
+            .connection()
+            .query_row(
+                "SELECT evidence_grade FROM composition_edge WHERE child_sku = 'PM-0003'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(grade, "E1-s");
+    }
+
+    #[test]
+    fn composition_import_is_idempotent() {
+        let db = db_with_skus(&["PM-0001", "PM-0002"]);
+        let csv = format!(
+            "{COMPOSITION_HEADER}PM-0001,PM-0002,requires,psu,g1,1,,1,手册第 3 页,E1,单电源\n"
+        );
+        let first = import_composition_edges(db.connection(), &csv).unwrap();
+        assert_eq!(first.inserted, 1);
+        let second = import_composition_edges(db.connection(), &csv).unwrap();
+        assert_eq!(second, CompositionReport { inserted: 0, updated: 0, unchanged: 1 });
+        assert_eq!(count_edges(&db), 1, "重复导入不得长出重复边");
+    }
+
+    #[test]
+    fn composition_import_updates_when_content_changes() {
+        let db = db_with_skus(&["PM-0001", "PM-0002"]);
+        let v1 = format!(
+            "{COMPOSITION_HEADER}PM-0001,PM-0002,requires,psu,g1,1,,1,手册第 3 页,E1,单电源\n"
+        );
+        import_composition_edges(db.connection(), &v1).unwrap();
+        let v2 = format!(
+            "{COMPOSITION_HEADER}PM-0001,PM-0002,requires,psu,g1,2,,1,手册第 4 页,E1,双电源\n"
+        );
+        let rep = import_composition_edges(db.connection(), &v2).unwrap();
+        assert_eq!(rep.updated, 1);
+        assert_eq!(count_edges(&db), 1, "同一条边只更新不新增");
+        let qty: i64 = db
+            .connection()
+            .query_row("SELECT qty_min FROM composition_edge", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(qty, 2);
+    }
+
+    #[test]
+    fn composition_columns_are_located_by_name_not_position() {
+        let db = db_with_skus(&["PM-0001", "PM-0002"]);
+        // 打乱列顺序（R-05：按名字定位，绝不按列序号）
+        let csv = "note,parent_sku,child_sku,relation,part_kind,req_group,qty_min,qty_max,required,evidence_ref,evidence_grade\n\
+                   备注,PM-0001,PM-0002,optional,other,,1,,,,E2\n";
+        // evidence_ref 为空 → 拒（无出处的边不得入库），先验证「按名字取到了 evidence_ref 列」：
+        // 若按序号取，这里会被当成 note 非空而放过去。
+        assert!(import_composition_edges(db.connection(), csv).is_err());
+        let csv_ok = "note,parent_sku,child_sku,relation,part_kind,req_group,qty_min,qty_max,required,evidence_ref,evidence_grade\n\
+                      备注,PM-0001,PM-0002,optional,other,,1,,,官网规格页,E2\n";
+        let rep = import_composition_edges(db.connection(), csv_ok).unwrap();
+        assert_eq!(rep.inserted, 1);
+        let note: Option<String> = db
+            .connection()
+            .query_row("SELECT note FROM composition_edge", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(note.as_deref(), Some("备注"), "note 列不能取错");
+    }
+
+    #[test]
+    fn composition_quoted_evidence_ref_keeps_commas() {
+        let db = db_with_skus(&["PM-0001", "PM-0002"]);
+        let csv = format!(
+            "{COMPOSITION_HEADER}PM-0001,PM-0002,requires,psu,,1,,\"1\",\"手册第 3 页，表 1；第 4 页\",E1,\n"
+        );
+        let rep = import_composition_edges(db.connection(), &csv).unwrap();
+        assert_eq!(rep.inserted, 1);
+        let ev: String = db
+            .connection()
+            .query_row("SELECT evidence_ref FROM composition_edge", [], |r| r.get(0))
+            .unwrap();
+        assert!(ev.contains('；') && ev.contains("表 1"), "带引号的证据串不能被逗号切断");
+    }
+
+    #[test]
+    fn composition_rejects_bad_enum_and_bad_qty() {
+        let db = db_with_skus(&["PM-0001", "PM-0002"]);
+        let bad_relation = format!(
+            "{COMPOSITION_HEADER}PM-0001,PM-0002,talks_to,psu,,1,,1,手册,E1,\n"
+        );
+        let err = import_composition_edges(db.connection(), &bad_relation).unwrap_err();
+        assert!(err.contains("relation"), "错误须点名 relation：{err}");
+
+        let bad_kind = format!("{COMPOSITION_HEADER}PM-0001,PM-0002,requires,gizmo,,1,,1,手册,E1,\n");
+        assert!(import_composition_edges(db.connection(), &bad_kind)
+            .unwrap_err()
+            .contains("part_kind"));
+
+        let bad_qty = format!("{COMPOSITION_HEADER}PM-0001,PM-0002,requires,psu,,3,2,1,手册,E1,\n");
+        assert!(import_composition_edges(db.connection(), &bad_qty)
+            .unwrap_err()
+            .contains("qty_max"));
+
+        let bad_required = format!(
+            "{COMPOSITION_HEADER}PM-0001,PM-0002,requires,psu,,1,,yes,手册,E1,\n"
+        );
+        assert!(import_composition_edges(db.connection(), &bad_required)
+            .unwrap_err()
+            .contains("required"));
+        assert_eq!(count_edges(&db), 0, "任一行失败必须整批不落库");
+    }
+
+    #[test]
+    fn composition_required_variants_normalized() {
+        let db = db_with_skus(&["PM-0001", "PM-0002", "PM-0003", "PM-0004"]);
+        let csv = format!(
+            "{COMPOSITION_HEADER}\
+             PM-0001,PM-0002,requires,psu,,1,,,手册,E1,\n\
+             PM-0001,PM-0003,requires,psu,,1,,true,手册,E1,\n\
+             PM-0001,PM-0004,optional,other,,1,,false,手册,E1,\n"
+        );
+        import_composition_edges(db.connection(), &csv).unwrap();
+        let rows: Vec<(String, i64)> = db
+            .connection()
+            .prepare("SELECT child_sku, required FROM composition_edge ORDER BY child_sku")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("PM-0002".to_string(), 1), // 空 → 默认必配
+                ("PM-0003".to_string(), 1), // true → 1
+                ("PM-0004".to_string(), 0), // false → 0
+            ]
+        );
+    }
+
+    #[test]
+    fn composition_unknown_child_sku_is_rejected() {
+        // 外键在 `Db::open` 里显式打开；库里没有的子件不得被边引用进来。
+        let db = db_with_skus(&["PM-0001"]);
+        let csv = format!("{COMPOSITION_HEADER}PM-0001,PM-9999,requires,psu,,1,,1,手册,E1,\n");
+        let err = import_composition_edges(db.connection(), &csv).unwrap_err();
+        assert!(err.contains("第 2 行"), "错误须定位到行：{err}");
+        assert_eq!(count_edges(&db), 0);
+    }
+
+    #[test]
+    fn composition_duplicate_edge_in_one_file_is_rejected() {
+        let db = db_with_skus(&["PM-0001", "PM-0002"]);
+        let csv = format!(
+            "{COMPOSITION_HEADER}\
+             PM-0001,PM-0002,requires,psu,,1,,1,手册第 3 页,E1,\n\
+             PM-0001,PM-0002,requires,psu,,2,,1,手册第 4 页,E1,\n"
+        );
+        let err = import_composition_edges(db.connection(), &csv).unwrap_err();
+        assert!(err.contains("第 3 行与第 2 行"), "须点名两行：{err}");
+        assert_eq!(count_edges(&db), 0, "整批不落库");
+    }
+
+    #[test]
+    fn composition_header_must_match_exactly() {
+        let db = db_with_skus(&["PM-0001", "PM-0002"]);
+        let missing = "parent_sku,child_sku,relation\nPM-0001,PM-0002,requires\n";
+        assert!(import_composition_edges(db.connection(), missing)
+            .unwrap_err()
+            .contains("缺列"));
+        let extra = "parent_sku,child_sku,relation,part_kind,req_group,qty_min,qty_max,required,evidence_ref,evidence_grade,note,extra_col\n";
+        assert!(import_composition_edges(db.connection(), extra)
+            .unwrap_err()
+            .contains("未知列"));
+    }
+
+    /// 真表导入（`#[ignore]`，只在本地有库和边表时手跑）：
+    /// `ICTWB_DB_PATH=.local/ictwb.db ICTWB_EDGES_CSV=.local/composition-edges.csv cargo test -p ictwb-ingest -- --ignored composition_real`
+    #[test]
+    #[ignore]
+    fn composition_real_edge_table_imports() {
+        let (Ok(db_path), Ok(csv_path)) = (
+            std::env::var("ICTWB_DB_PATH"),
+            std::env::var("ICTWB_EDGES_CSV"),
+        ) else {
+            eprintln!("跳过：未提供 ICTWB_DB_PATH / ICTWB_EDGES_CSV");
+            return;
+        };
+        let registry = ictwb_schema::SlotRegistry::new().with("poe_budget_w", 2);
+        let db = ictwb_db::Db::open(&db_path, &registry).unwrap();
+        let csv = std::fs::read_to_string(&csv_path).unwrap();
+        let rep = import_composition_edges(db.connection(), &csv).unwrap();
+        let total: i64 = db
+            .connection()
+            .query_row("SELECT count(*) FROM composition_edge", [], |r| r.get(0))
+            .unwrap();
+        eprintln!("组合边导入：inserted={} updated={} unchanged={} 库内总边数={total}", rep.inserted, rep.updated, rep.unchanged);
+        assert!(total > 0);
+    }
+
     #[test]
     fn column_map_7col() {
         let headers = [
