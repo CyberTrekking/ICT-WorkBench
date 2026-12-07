@@ -180,6 +180,10 @@ def main():
         ("48口，整机带48个千兆电口，4个万兆SFP+", "xs", 4),
         # 「整机带 4 个光口」不是电口总数，不得覆盖电口地板
         ("24口交换机，整机带4个光口", "ge", 24),
+        # 光口写在整机数前面，电口地板不能丢（第 53 轮 T12 抓到的回归：24 电口被砍成 4）
+        ("整机带4个千兆光口，24个千兆电口", "ge", 24),
+        ("整机带4个千兆光口，24个千兆电口", "sfp", 4),
+        ("24口交换机，整机带4个千兆光口和24个千兆电口", "ge", 24),
     ]
     for _t, _k, _v in _expect:
         _r = P.ports_from_feat(_t)
@@ -202,6 +206,24 @@ def main():
     _ph_gap = " ".join(str(g[2]) for g in (_ph.get("gaps") or []))
     if not (_ph.get("rows") or []) or "无线速率" in _ph_gap:
         _pf_bad.append(f"半角逗号断句 → rows={len(_ph.get('rows') or [])} gaps={_ph_gap[:40]}")
+    # 第 53 轮：无线需求原来只认「带」字族 —— 「需无线 / 需要无线 / 要无线 / 支持无线」
+    # 十种正常写法全部不触发，最终选出无射频网关且 gaps 为空（静默漏配）。
+    # 正向四条必须落到真有射频的机型；反向四条不得触发。
+    import pick_engine as _PE
+    _sku = {_s.model: _s for _s in _PE.load()}
+    for _f in ("需无线", "需要无线", "要无线", "支持无线"):
+        _o = P.compute_lines([{"name": "出口网关", "feat": f"出口网关，{_f}", "qty": 1}],
+                             line_want="probe")
+        _rows_w = _o.get("rows") or []
+        _pick_m = _rows_w[0][2] if _rows_w else "空池"
+        if not _rows_w or not (_pick_m in _sku and P._gw_has_wifi(_sku[_pick_m])):
+            _pf_bad.append(f"无线需求「{_f}」→ {_pick_m}（无射频）")
+    for _f in ("不需要无线", "无需无线", "不要无线", "无线不是必须"):
+        _o = P.compute_lines([{"name": "出口网关", "feat": f"出口网关，{_f}", "qty": 1}],
+                             line_want="probe")
+        _rows_w = _o.get("rows") or []
+        if _rows_w and _rows_w[0][2] in _sku and P._gw_has_wifi(_sku[_rows_w[0][2]]):
+            _pf_bad.append(f"否定写法「{_f}」却配了无线网关")
     for _m in _pf_bad:
         print("  !! 端口解析 →", _m)
     if _pf_bad:
