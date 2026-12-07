@@ -472,7 +472,9 @@ def _wifi_clause_flags(text: str):
         if not c:
             continue
         # 单说「覆盖」（分句以它开头）也算对象；「无线AP覆盖/门禁覆盖」这类设备定语不算
-        _has_obj = bool(_WIFI_OBJ_RE.search(c)) or bool(re.match(r"^\s*覆盖", c))
+        _has_obj = (bool(_WIFI_OBJ_RE.search(c))
+                    or bool(re.match(r"^\s*覆盖", c))
+                    or bool(re.search(r"(?:负责|提供|承担|做|管)\s*覆盖", c)))
         # 宾语可跨分句继承：仅限「而是由本机… / 改由本机… / 由本机…」这类回指分句
         # （「无线覆盖不是由AP负责，而是由本机提供」）。其余分句（如「本机提供电源」）不继承。
         if not _has_obj and _obj_global and re.match(
