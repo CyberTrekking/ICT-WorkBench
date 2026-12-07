@@ -368,7 +368,7 @@ _WIFI_NEG = re.compile(
 _WIFI_POS = re.compile(
     r"带\s*" + _WIFI_OBJ + r"|(?:需要|需|要|支持|具有|含有|含)\s*" + _WIFI_OBJ
     + r"|(?<![没所])有\s*" + _WIFI_OBJ
-    + r"|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入(?=[，。；;,、]|$|(?:速率|功能|能力|服务|带宽|需求))|无线上网"
+    + r"|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入(?=[，。；;,、]|$|(?:速率|功能|能力|带宽))|无线上网"
     # 只认「5GHz / 5G无线 / 双频 / 三频」：裸「支持5G」不是射频（可能是 5G 上行/模组/专网），
     # 第 63 轮 B-63-1 实测四句被判真，且绕过披露。
     + r"|(?:支持|具备|内置)\s*(?:双频|三频|5\s*G(?:Hz|频)?\s*(?:无线|Wi-?Fi|WLAN))"
@@ -412,7 +412,7 @@ _WIFI_PAREN = re.compile(r"[（(][^（）()]{0,40}?[）)]")
 # 允许 0~2 字间隔：无线终端接入 / 无线信号 属能力；无线摄像头接入（3 字）不算。
 # 右边界 = 正向枚举（第 65 轮 B-65-2）：分句收尾/标点，或能力后缀。
 # 不再用 `(?!点)` 这种「想到一个排除一个」——那和 61 轮设备黑名单、63 轮 (?<!AP) 是同一种动作。
-_WIFI_CAP_SUFFIX = r"(?:覆盖|信号|接入|速率|功能|能力|服务|带宽|需求)"
+_WIFI_CAP_SUFFIX = r"(?:覆盖|信号|接入|速率|功能|能力|带宽)"
 _WIFI_BAND = re.compile(r"2\.4\s*G\s*/\s*5\s*G|5\s*G\s*(?:Hz|频段|双频)", re.I)
 _WIFI_OBJ_RE = re.compile(
     # 能力 = 封闭短语集（第 64 轮 B-64-2：WLAN / 射频 逐条枚举，不用可选组）
@@ -425,7 +425,7 @@ _WIFI_OBJ_RE = re.compile(
     # 载体词（无线网络/无线接入/…）：后面必须是收尾或能力后缀，「无线接入点」「无线网络摄像机」不算
     r"|(?:无线网络|无线局域网|无线接入|Wi-?Fi\s*接入|WLAN\s*接入)\s*(?=[，。；;,、]|$|" + _WIFI_CAP_SUFFIX + r")"
     # 裸能力词：后面必须是收尾或能力后缀（不含「接入」，否则「无线接入点」会被「无线+接入」命中）
-    r"|(?:无线|Wi-?Fi|WLAN|射频)\s*(?=[，。；;,、]|$|(?:覆盖|信号|速率|功能|能力|服务|带宽|需求))"
+    r"|(?:无线|Wi-?Fi|WLAN|射频)\s*(?=[，。；;,、]|$|(?:覆盖|信号|速率|功能|能力|带宽))"
     # 频段写法本身就是无线能力（第 65 轮 B-65-1：纳入对象集，必须过三元组，不再裸判真）
     r"|2\.4\s*G\s*/\s*5\s*G|5\s*G\s*(?:Hz|频段|双频)", re.I)
 # 技术制式歧义：只有「5G 后面不接 Hz/频/无线/WiFi/WLAN」才算蜂窝；
@@ -450,14 +450,23 @@ def _wifi_5g_state(t: str) -> str:
     return "unk"
 
 
-def _wifi_obj_hit(clause: str) -> bool:
-    """**唯一**的对象判定：能力短语命中，或分句首/紧贴谓词的裸「覆盖」。
-    第 64 轮 R-64-2：之前有三份等价判定（短语集 / 分句首覆盖 / 一张 `(?<!AP)` 黑名单），
-    实测互相打架（`无线门禁覆盖` 对象=False、cover_need=True），这里收敛成一份。"""
+_WIFI_COVER_BARE = re.compile(r"^\s*覆盖|(?:负责|提供|承担|做|管)\s*覆盖")
+
+
+def _wifi_obj_start(clause: str) -> int:
+    """**唯一**的对象判定，返回首个对象命中的下标（没有则 -1）。
+    第 64 轮 R-64-2 收敛成一份；第 66 轮 R-66-2 把 `_obj_global` 和 `obj_neg` 两处也接到这里，
+    之前它们各自直连 `_WIFI_OBJ_RE`，是第二/第三份入口。"""
     c = clause or ""
-    return (bool(_WIFI_OBJ_RE.search(c))
-            or bool(re.match(r"^\s*覆盖", c))
-            or bool(re.search(r"(?:负责|提供|承担|做|管)\s*覆盖", c)))
+    m = _WIFI_OBJ_RE.search(c)
+    if m:
+        return m.start()
+    m2 = _WIFI_COVER_BARE.search(c)
+    return m2.start() if m2 else -1
+
+
+def _wifi_obj_hit(clause: str) -> bool:
+    return _wifi_obj_start(clause) >= 0
 
 
 _WIFI_THIRD = re.compile(r"(?:AP|AC|甲方|业主|总包|第三方|施工|运营商|交换机|路由器|防火墙|服务器)", re.I)
@@ -535,7 +544,7 @@ def _wifi_clause_flags(text: str):
     self_pos = self_neg = ap_owner = obj_neg = False
     # 括号内容不参与主句绑定：「无线覆盖由AP提供（由本机提供电源）」的括号里是补充说明
     _t = _WIFI_PAREN.sub(" ", text or "")
-    _obj_global = bool(_WIFI_OBJ_RE.search(_t))
+    _obj_global = _wifi_obj_hit_any(_t)
     for c in _WIFI_CLAUSE.split(_t):
         if not c:
             continue
@@ -576,8 +585,8 @@ def _wifi_clause_flags(text: str):
             self_pos = True
         # 含对象分句的否定：对象（或其前谓词）左侧有否定字 → 该句否定义务成立
         if _has_obj:
-            _om = _WIFI_OBJ_RE.search(c) or re.search(r"覆盖", c)
-            if _om and _wifi_polarity(c, _om.start()):
+            _os = _wifi_obj_start(c)
+            if _os >= 0 and _wifi_polarity(c, _os):
                 obj_neg = True
         for am in _WIFI_AP_PHRASE.finditer(c):
             if not _has_obj:
@@ -611,11 +620,12 @@ def gw_wifi_need(text: str):
         return False, True
     if _WIFI_COMPARE.search(t):
         return False, True
-    _st5 = _wifi_5g_state(t)
-    if _st5 == "cell" and not _wifi_cover_need(t):
-        # 5G 蜂窝（上行/回传/模块/专网）：不是 WiFi 需求，也不必披露
-        return False, False
-    if _st5 == "unk" and not _wifi_obj_hit_any(t):
+    # 第 66 轮 B-66-1：对象集（5G频段）与蜂窝集（5G频段专网/上行…）交集非空时，**蜂窝优先**。
+    # 做法是先把这个 token 整段换成中性词，而不是整句早退——否则「支持5G专网，另需无线覆盖」
+    # 会被一起否掉。早退那条（原 L615-617）已删除。
+    if _wifi_5g_state(t) == "cell":
+        t = _WIFI_5G_CELL.sub("蜂窝业务", t)
+    if _wifi_5g_state(t) == "unk" and not _wifi_obj_hit_any(t):
         # 只写了「5G」，判不出是频段还是蜂窝：不判真，但必须让人看见
         return False, True
     if _wifi_tech_ambig(t) and _wifi_cover_need(t):

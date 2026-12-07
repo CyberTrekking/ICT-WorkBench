@@ -441,6 +441,21 @@ def main():
     # R-65-4：只写「覆盖」不写介质 → 判真但必须披露
     if P.gw_wifi_need("出口网关，本机负责覆盖")[0] is not True or not P.gw_wifi_ambiguous("出口网关，本机负责覆盖"):
         _wifi_bad.append("「本机负责覆盖」应判真且披露介质不明")
+    # 第 66 轮 B-66-1：对象集与蜂窝集冲突时蜂窝优先（剥离 token，不整句早退）
+    for _s in ("本机支持5G频段专网", "网关提供5G频段专网上行", "本机支持5G频段上行",
+               "整机内置5G频段模块", "本机提供5G频段专网接入"):
+        if P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"蜂窝句「{_s}」被判成要射频")
+    for _s in ("本机支持5G频段专网，本机提供无线覆盖", "本机支持5G频段专网，另需无线覆盖"):
+        if not P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"混合句「{_s}」应保留无线覆盖那半句的需求")
+    # R-66-3：能力后缀去掉 服务/需求 后，规划/需求分析服务与能力词同规则
+    for _s in ("本机提供无线网络需求分析服务", "本机提供无线网络规划服务"):
+        if P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"服务句「{_s}」被判成要射频")
+    for _s in ("本机提供无线网络能力", "本机提供无线网络", "本机提供无线接入"):
+        if not P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"能力句「{_s}」应判要射频")
     print(f"  holdout：{len(_ho) - _ho_fail}/{len(_ho)} 绿（轮次 {','.join(str(x) for x in _ho_rounds)}）")
     for _m in _wifi_bad:
         _pf_bad.append(f"无线矩阵 → {_m}")
