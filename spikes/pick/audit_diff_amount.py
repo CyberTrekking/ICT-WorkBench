@@ -245,7 +245,7 @@ def k_for(model):
     return C.norm(str(model).replace("\xa0", " ").replace("\u3000", " "))
 
 
-BOARD = re.compile(r"^(MF?\d{4}|M\d{4}.*-CM|MODEL-0562\d|MODEL-0582\d)|-CM$|板卡|引擎|电源模块", re.I)
+BOARD = re.compile(r"^(MF?\d{4}|M\d{4}.*-CM|MODEL-0562\d|PM-0058\d)|-CM$|板卡|引擎|电源模块", re.I)
 
 
 def is_board(model):

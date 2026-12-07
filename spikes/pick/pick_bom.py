@@ -246,7 +246,7 @@ def core_combo(pmap, ln, box_model):
                      "影响：高速互联能力缺失，需向厂家单独询价，或改用其他互联方案；需人工确认")
 
     combo.append(("MODEL-0138", 2))          # 双主控
-    combo.append(("MODEL-0572", 2))      # 双电源
+    combo.append(("PM-0053", 2))      # 双电源
     return combo, notes
 
 
@@ -466,16 +466,16 @@ def main():
     print("\n" + "=" * 96)
     print("与专家人工成品逐项对比")
     print("-" * 96)
-    expert = {"24口接入层交换机POE": "MODEL-0512",
-              "24口接入层交换机": "MODEL-0511",
-              "12口接入层交换机POE": "MODEL-0377",
-              "8口接入层交换机": "MODEL-0369",
-              "防火墙": "MODEL-0617 MODEL-0035",
-              "上网行为管理": "MODEL-0614 MODEL-0104",
-              "路由器": "MODEL-0477",
-              "办公网核心交换机": "MODEL-0540 组合",
-              "智能网核心交换机": "MODEL-0540 组合",
-              "无线AC控制器": "MODEL-0417 1200",
+    expert = {"24口接入层交换机POE": "PM-0030",
+              "24口接入层交换机": "PM-0029",
+              "12口接入层交换机POE": "PM-0012",
+              "8口接入层交换机": "PM-0011",
+              "防火墙": "PM-0063 MODEL-0035",
+              "上网行为管理": "PM-0062 MODEL-0104",
+              "路由器": "PM-0025",
+              "办公网核心交换机": "PM-0037 组合",
+              "智能网核心交换机": "PM-0037 组合",
+              "无线AC控制器": "PM-0016 1200",
               "单模万兆光模块": "SFP+SM1310"}
     got = {ln["name"]: sku.model for ln, _, sku, _ in out if sku}
     for k, v in expert.items():

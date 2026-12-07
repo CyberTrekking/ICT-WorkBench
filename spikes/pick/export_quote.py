@@ -164,7 +164,7 @@ def clean_name(n):
 
 
 def split_model(m):
-    """组合机型号「MODEL-0540(MODEL-0130*1, ...)」→ 主机型号 + 配置构成。
+    """组合机型号「PM-0037(MODEL-0130*1, ...)」→ 主机型号 + 配置构成。
 
     型号列塞一长串配置，客户没法照着下单，也没法比价。
     """
@@ -173,7 +173,7 @@ def split_model(m):
     if len(mm) == 2:
         conf = mm[1].replace(")", "").replace("）", "").strip()
         # 只有括号里是「板卡×数量」这种配置构成才拆；
-        # MODEL-0300(E) 的 (E) 是型号本身的一部分，拆了会查不到参数
+        # PM-0006(E) 的 (E) 是型号本身的一部分，拆了会查不到参数
         if "*" in conf or "×" in conf or "," in conf or "，" in conf:
             conf = re.sub(r"\s*组合\s*$", "", conf)
             return mm[0].strip(), conf

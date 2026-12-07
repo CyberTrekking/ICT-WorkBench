@@ -144,7 +144,7 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 # §131：第 35 轮 verdict=ALLOW，故本轮常量即「已通过轮次」，release_trace 应转 PASS。按 AGENTS.md L2207「轮次 +1 只在新一轮复审实际结束后做」，
 # 此处置 30 而非 29：29 已是历史 ESCALATE，把它当要求轮次等于要求一个不可再变的旧结论，
 # release_trace 将永久 FAIL、无任何可达的通过路径。下一轮出 ALLOW 后应显式改为下一轮号。
-REQUIRED_REVIEW_ROUND = 84   # 最新已完成轮次（第 84 轮 ESCALATE，2026-12-08）；该轮须为 ALLOW 才放行
+REQUIRED_REVIEW_ROUND = 85   # 最新已完成轮次（第 85 轮 ESCALATE，2026-12-08）；该轮须为 ALLOW 才放行
 # 推进到 36 的原因：记录里已有 round=36 而常量停在 35，门禁会报「轮次未推进」——那是把一个
 # 结论性事实（最新一轮没通过）说成程序疏漏。常量推进后 FAIL 理由变成「第 36 轮 ESCALATE」，如实。
 # 下一轮出 ALLOW 后推进到 37。
@@ -1505,6 +1505,27 @@ def _check_sku_param_fields(root: Path) -> Dict[str, str]:
     return _check("sku_param_fields", PASS, out.splitlines()[-1] if out else "一致")
 
 
+def _check_brand_neutral(root: Path) -> Dict[str, str]:
+    """R-03 / R-18：已跟踪文件不得出现厂商品牌与真实型号（T12 第 85 轮 B-85-1）。
+
+    当前是**棘轮**口径：新命中或计数上升即 FAIL；存量债按基线记账、只许降。
+    为什么不是一上来就要求零：存量 809 处分布在 `AGENTS.md`（决策证据）与
+    `scripts/`、`spikes/`（测试夹具），逐条改会动到历史证据，需按轮次处理。
+    详情行必须如实显示存量数——不许读成「已验干净」。
+    """
+    script = root / "scripts" / "check_brand_neutral.py"
+    if not script.is_file():
+        return _check("brand_neutral", FAIL,
+                      "scripts/check_brand_neutral.py 缺失：R-03 无机检项（B-85-1）")
+    proc = subprocess.run([sys.executable, str(script)],
+                          cwd=str(root), capture_output=True, text=True)
+    out = (proc.stdout or "").strip()
+    if proc.returncode != 0:
+        hits = [ln for ln in out.splitlines() if ln.startswith("[FAIL]")]
+        return _check("brand_neutral", FAIL, "；".join(hits[:2])[:200] or out[-160:])
+    return _check("brand_neutral", PASS, out.splitlines()[-1] if out else "无新增")
+
+
 def evaluate_m0(root: Path) -> Dict[str, Any]:
     checks = [
         _check_r(root),
@@ -1526,6 +1547,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_grade_literals(root),
         _check_slot_registry(root),
         _check_sku_param_fields(root),
+        _check_brand_neutral(root),
         _check_capability(root),
     ]
     return _verdict("m0", checks)

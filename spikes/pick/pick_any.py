@@ -225,7 +225,7 @@ def ports_from_feat(d):
     # 口语/自然语言写法：数字在量词之后（「千兆电口至少24个」「电口总数不少于8个」）。
     # _PORT_RE 只认「24个XX」这种数字在前的写法，整句读不出来 → 单点需求退化成功
     # 「没有任何端口约束」，最后 min(cost) 恒取最便宜的机型（实测 45 对里 38 对都是
-    # 同一台 8 口机 MODEL-0369，被拿去顶 48 口、PoE、万兆光口）。
+    # 同一台 8 口机 PM-0011，被拿去顶 48 口、PoE、万兆光口）。
     # 只在前面的清单式解析全空时才启用，避免干扰结构化清单。
     if not any(out.values()):
         _t = d or ""
@@ -825,13 +825,13 @@ def real_name(ln):
 # 按 power-gate.yaml 第 2 步「Σ额定升序取第一个满足者」：7003M 满配 341W，PAF300×2=600W 已满足，
 # 不该上 460W（贵 1,223 元/只）。2026-12-07 统一为 PAF300-FS。
 OLT_PSU = {
-    "MODEL-0441": "MODEL-0575",
-    "MODEL-0443": "MODEL-0576",
-    "MODEL-0444": "MODEL-0578",
+    "PM-0018": "PM-0055",
+    "PM-0020": "PM-0056",
+    "PM-0021": "PM-0057",
 }
 
 # D-246 企业级项目档次准入：SMB 系列（BRAND ES / 无线 EAP / 网关 EG / 小易 YS）
-SMB_PREFIX = ("MODEL-0326", "MODEL-0292", "MODEL-0304", "MODEL-0623")
+SMB_PREFIX = ("MODEL-0326", "PM-0004", "MODEL-0304", "MODEL-0623")
 
 
 def spec_missing(feat):
@@ -871,7 +871,7 @@ def is_enterprise(lines):
 
 
 def direct_model(feat):
-    """清单规格里若写明了型号（如「MODEL-0388 5KM…」），直接按该型号配，不再重新选型。
+    """清单规格里若写明了型号（如「PM-0014 5KM…」），直接按该型号配，不再重新选型。
 
     只认报价单里真实存在的型号，先精确匹配再前缀匹配；匹配不到返回 None。
     """
@@ -897,54 +897,54 @@ def direct_model(feat):
 # 具体型号指名来自报价单「适用于」清单，属 E1-s 线索 → 只影响选哪个型号，不影响「必须有」。
 # 两层分开，是 composition-edges.csv 里同一行 E1s 边混着两种证据造成的口径缺口。
 EXTERNAL_PSU_MODELS = {
-    "MODEL-0550", "MODEL-0552",
-    "MODEL-0551", "MODEL-0553",
+    "PM-0043", "PM-0045",
+    "PM-0044", "PM-0046",
 }
 
 CHASSIS = {
-    "MODEL-0533": {"slots": 2, "cm": None, "psu": "MODEL-0566", "psu_n": 2, "fam": "MODEL-0115",
+    "PM-0031": {"slots": 2, "cm": None, "psu": "PM-0049", "psu_n": 2, "fam": "MODEL-0115",
                    "note": "1U 双槽，线卡兼管理，容量 758G/7.58T"},
-    "MODEL-0537": {"slots": 6, "cm": None, "psu": "MODEL-0569", "psu_n": 2, "fam": "MODEL-0121",
+    "PM-0034": {"slots": 6, "cm": None, "psu": "PM-0051", "psu_n": 2, "fam": "MODEL-0121",
                    "note": "3U，6 业务槽 + 1 固化槽（8 万兆），容量 38.4T/168T"},
-    "MODEL-0539": {"slots": 3, "cm": None, "psu": "MODEL-0570", "psu_n": 2, "fam": "MODEL-0128",
+    "PM-0036": {"slots": 3, "cm": None, "psu": "PM-0052", "psu_n": 2, "fam": "MODEL-0128",
                    "note": "4U，3 业务槽，1 槽兼管理（必须装业务模块），容量 38.4T/168T"},
-    "MODEL-0540": {"slots": 6, "cm": "MODEL-0138", "psu": "MODEL-0572", "psu_n": 2, "fam": "MODEL-0128",
+    "PM-0037": {"slots": 6, "cm": "MODEL-0138", "psu": "PM-0053", "psu_n": 2, "fam": "MODEL-0128",
                    "note": "9U，6 业务槽 + 2 管理槽，容量 76.8T/336T"},
     # MODEL-0232：报价单描述为空、无配套电源型号，无法配成整机，只能标「需询价」
     # 8003 描述列为空（原始 xlsx 即空）。配套电源用户 2026-12-06 两次确认：
     # 「一定有电源，还不止一个」「MODEL-0264 也是 8003 的电源」→ 至少 MODEL-0264(300W) 与
     # MODEL-0251(1000W) 两种可选，配置时取成本最低者，按双电源冗余（1+1）配。
-    "MODEL-0542": {"slots": 3, "cm": None,
-                   "psu": ["MODEL-0570", "MODEL-0563"], "psu_n": 2, "fam": "MODEL-0139",
+    "PM-0038": {"slots": 3, "cm": None,
+                   "psu": ["PM-0052", "PM-0047"], "psu_n": 2, "fam": "MODEL-0139",
                    "note": "报价单内无配套电源与容量描述，无法确认能否配成整机"},
     # 以下 5 台为「报价单描述里直接写明配套电源」的机型，电源型号可机检，不得靠人工猜：
-    # 「电源型号：MODEL-0565」「电源模块需要另外购买(电源型号：MODEL-0568)」
-    "MODEL-0535": {"slots": 1, "cm": None, "psu": "MODEL-0565",
+    # 「电源型号：PM-0048」「电源模块需要另外购买(电源型号：PM-0050)」
+    "PM-0032": {"slots": 1, "cm": None, "psu": "PM-0048",
                                  "psu_n": 2, "fam": None, "cap": 2560},
-    "MODEL-0536": {"slots": 1, "cm": None, "psu": "MODEL-0568",
+    "PM-0033": {"slots": 1, "cm": None, "psu": "PM-0050",
                                "psu_n": 2, "fam": None, "cap": 2560},
     # NBF 三个是「光网融合交换机（OLT）」机框：容量/槽位/电源均在描述中逐年写明
     # NBF 是光网融合 OLT 机框，业务板与主控是 MF 系列（不是 M 系列）——
     # 见 contracts/composition-graph.yaml 边表与 .local/composition-edges.csv:40-53。
     # 原写 fam=MODEL-0115 会拿 MODEL-0115 板卡配 OLT，属配错件（2026-12-07 核查发现）。
-    "MODEL-0441": {"slots": 2, "cm": None, "psu": "MODEL-0575",
+    "PM-0018": {"slots": 2, "cm": None, "psu": "PM-0055",
                     "psu_n": 2, "fam": "MODEL-0148", "cap": 758, "olt": True},
-    "MODEL-0443": {"slots": 3, "cm": None, "psu": "MODEL-0576",
+    "PM-0020": {"slots": 3, "cm": None, "psu": "PM-0056",
                     "psu_n": 2, "fam": "MODEL-0154", "cap": 51200, "olt": True},
     # 主控 MODEL-0162（不是 MODEL-0138）：边表 composition-edges.csv:53 登记 engine_for，
     # 且 MODEL-0162 在报价单内可售。改前会把 OLT 机框配成 M 系列主控，适配与价格都错。
-    "MODEL-0444": {"slots": 6, "cm": "MODEL-0162", "psu": "MODEL-0578",
+    "PM-0021": {"slots": 6, "cm": "MODEL-0162", "psu": "PM-0057",
                     "psu_n": 4, "fam": "MODEL-0154", "cap": 102400, "olt": True},
 }
 # 报价单内的机箱成套包（**仅销售口径，不参与配单**，D-295）：机箱 -> [(套包名, 含线卡数, 线卡型号)]
 KITS = {
-    "MODEL-0539": [("MODEL-0539套包3", 1, "MODEL-0131"),
-                   ("MODEL-0539套包4", 2, None),
-                   ("MODEL-0539套包5", 1, "MODEL-0131"),
-                   ("MODEL-0539套包6", 2, "MODEL-0131")],
-    "MODEL-0540": [("MODEL-0540套包4", 1, "MODEL-0131"),
-                   ("MODEL-0540套包5", 2, "MODEL-0133"),
-                   ("MODEL-0540套包6", 2, "MODEL-0133")],
+    "PM-0036": [("PM-0036套包3", 1, "MODEL-0131"),
+                   ("PM-0036套包4", 2, None),
+                   ("PM-0036套包5", 1, "MODEL-0131"),
+                   ("PM-0036套包6", 2, "MODEL-0131")],
+    "PM-0037": [("PM-0037套包4", 1, "MODEL-0131"),
+                   ("PM-0037套包5", 2, "MODEL-0133"),
+                   ("PM-0037套包6", 2, "MODEL-0133")],
 }
 # 各系列业务板：(型号, 千兆光, 千兆电, 万兆)
 MODEL_0115_BOARDS = [   # 端口数取自厂家官网参数（spikes/pick/specs.json），禁止按型号名推测
@@ -969,12 +969,12 @@ MODEL_0139_BOARDS = [   # 端口数取自厂家官网参数（spikes/pick/specs.
     ("MODEL-0146", 0, 0, 0, 50),
     ("MODEL-0147", 0, 0, 8, 24),
 ]
-MODEL_0149_BOARDS = [  # OLT 机框 MODEL-0441 专用业务板，端口数取自 specs.json
+MODEL_0149_BOARDS = [  # OLT 机框 PM-0018 专用业务板，端口数取自 specs.json
     ("MODEL-0153", 0, 24, 0, 2),
     ("MODEL-0152", 8, 16, 0, 2),
     ("MODEL-0151", 16, 8, 0, 2),
 ]
-MODEL_0155_BOARDS = [  # OLT 机框 MODEL-0443 / MODEL-0444 专用业务板
+MODEL_0155_BOARDS = [  # OLT 机框 PM-0020 / PM-0021 专用业务板
     ("MODEL-0160", 0, 48, 0, 2),
     ("MODEL-0161", 48, 0, 0, 2),
     ("MODEL-0159", 24, 24, 0, 2),
@@ -1421,7 +1421,7 @@ def chassis_selfcheck(rows):
         elif mdl.endswith("-CM"):
             for bx, b in boxes.items():
                 b["cm"][mdl] = b["cm"].get(mdl, 0) + _qty(r[1])
-        elif re.match(r"MODEL-0574?\d", mdl):
+        elif re.match(r"PM-0054?\d", mdl):
             for bx, b in boxes.items():
                 ok = CHASSIS[bx].get("psu")
                 ok = ok if isinstance(ok, list) else [ok]
@@ -1553,7 +1553,7 @@ def phys_pps_m(ge=0, sfp=0, xs=0):
     return (ge or 0) * 1.488 + (sfp or 0) * 1.488 + (xs or 0) * 14.88
 
 
-INDUSTRIAL_PREFIX = ("MODEL-0543",)
+INDUSTRIAL_PREFIX = ("PM-0039",)
 
 
 def wants_industrial(txt):
@@ -1749,20 +1749,20 @@ def name_feat_port_conflict(name, feat):
 
 
 # 型号前缀 → 设备类别。清单经常直接写型号（案例4 通篇是竞品型号；本品牌清单也常直接写
-# MODEL-0497 这种），此时名称列里既没有「交换机」也没有「防火墙」二字，
+# PM-0028 这种），此时名称列里既没有「交换机」也没有「防火墙」二字，
 # 只靠中文关键词必然认不出。前缀是最确定的判据，放在最前。
 MODEL_PREFIX = [
     (r"^MODEL-0326\d|^MODEL-0623\d", "switch"),      # ES/YS 非网管、弱网管交换机
-    (r"^MODEL-0482", "switch"),
-    (r"^MODEL-0446", "router"),
-    (r"^MODEL-0418|^MODEL-0445", "onu"),            # 光接入（ONU/OLT 由后续规则细分）
+    (r"^PM-0026", "switch"),
+    (r"^PM-0023", "router"),
+    (r"^PM-0017|^PM-0022", "onu"),            # 光接入（ONU/OLT 由后续规则细分）
     (r"^MODEL-0304\d", "router"),                # 网关（自带 AC，见 D-277）
-    (r"^MODEL-0617", "firewall"),
-    (r"^MODEL-0417\b|^MODEL-0417\s", "ac"),
-    (r"^MODEL-0543\d|^MODEL-0484\d{3}-.*IP40", "industrial"),
-    (r"^MODEL-0614", "uac"),
-    (r"^MODEL-0285", "log_audit"),
-    (r"^MODEL-0281|^MODEL-.*线径", "cable"),
+    (r"^PM-0063", "firewall"),
+    (r"^PM-0016\b|^PM-0016\s", "ac"),
+    (r"^PM-0039\d|^PM-0027\d{3}-.*IP40", "industrial"),
+    (r"^PM-0062", "uac"),
+    (r"^PM-0003", "log_audit"),
+    (r"^PM-0002|^MODEL-.*线径", "cable"),
 ]
 
 
@@ -1792,7 +1792,7 @@ def kind_of(name, feat):
         return None
     # NBF 前缀既有 OLT（MODEL-0181 / MODEL-0175…，型号带 M）又有 ONU（MODEL-0168），
     # 必须先按「数字段后紧跟 M」分出 OLT，否则机框式 OLT 会被当成光接入单元。
-    if re.search(r"光线路|\bOLT\b|局端设备", n, re.I) or re.match(r"MODEL-0418\d+M", n, re.I):
+    if re.search(r"光线路|\bOLT\b|局端设备", n, re.I) or re.match(r"PM-0017\d+M", n, re.I):
         return "olt"
     for pat, k in MODEL_PREFIX:
         if re.search(pat, n, re.I):
@@ -1803,7 +1803,7 @@ def kind_of(name, feat):
         return "industrial"
     if re.search(r"^MODEL-(?:EST|YST)\d|无线网桥|网桥", n, re.I):
         return "bridge"
-    if re.search(r"^MODEL-0605|分光器|光分路器", n, re.I):
+    if re.search(r"^PM-0061|分光器|光分路器", n, re.I):
         return "spl"
     if re.search(r"^MODEL-0399\d|光电转换|光纤收发", n, re.I):
         return "fiber_conv"
@@ -1834,11 +1834,11 @@ def kind_of(name, feat):
         return "firewall"
     # 上网行为管理 / 上网审计（UAC）：清单案例7 明写「12GE+12SFP、上网行为审计」，
     # 此前没有该分类，整行落到 router 或被跳过，导致 0 元漏配。
-    if re.search(r"行为管理|行为审计|上网行为|上网审计|^MODEL-0614|\bUAC\b", n, re.I):
+    if re.search(r"行为管理|行为审计|上网行为|上网审计|^PM-0062|\bUAC\b", n, re.I):
         return "uac"
-    # 日志审计 / 数据库审计（MODEL-0285 / MODEL-0285 系列）：等保合规专用硬件，
+    # 日志审计 / 数据库审计（PM-0003 / PM-0003 系列）：等保合规专用硬件，
     # 既不是交换机也不是防火墙。清单写「日志审计」时要能配上，否则整行未识别。
-    if re.search(r"日志审计|数据库审计|安全审计|^MODEL-0285|\bBDS\b", n, re.I):
+    if re.search(r"日志审计|数据库审计|安全审计|^PM-0003|\bBDS\b", n, re.I):
         return "log_audit"
     # 楼宇 / 机电自控类「网关」（照明、配电、消防、门禁、广播、空调、电梯、能源）
     # 不是网络设备，不得配成核心路由器。案例1 曾把「照明控制系统网关」配成 2 台核心路由器。
@@ -1865,7 +1865,7 @@ def alt_smaller(ge_need, feat, base_cost):
     sp = E.load_specs()
     spec = B.parse_spec(feat or "")
     xs_need = ports_from_feat(feat or "")["xs"]
-    # 降档不能丢掉清单本身的硬要求：要 PoE 就只能给 PoE 机（MODEL-0627 省 763 元但是非 PoE，
+    # 降档不能丢掉清单本身的硬要求：要 PoE 就只能给 PoE 机（PM-0064 省 763 元但是非 PoE，
     # 挂上去等于把供电功能砍了）；要千兆就不能给百兆机。
     _need_poe = bool(re.search(r"POE|PoE|poe|供电", feat or ""))
     _need_gbps = bool(re.search(r"千兆|10/100/1000|1G", feat or "", re.I))
@@ -2060,7 +2060,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             # 「未识别」对客户毫无信息量：机柜、跳线、摄像机不是网络设备，属于库外物料；
             # 网管平台、服务器属于软件/主机；剩下的才是真的没认出来。三类必须分开说。
             _t = rn + " " + (ln["feat"] or "")
-            # 设备配套电源模块：清单指定某个系列（如 MODEL-0599 的 70W 电源），
+            # 设备配套电源模块：清单指定某个系列（如 PM-0060 的 70W 电源），
             # 库内若没有该系列整机，这个电源也没有意义，必须说清而不是笼统「未识别」
             if re.search(r"电源模块", rn) and not re.search(r"机柜|配电|UPS", _t):
                 _m = re.search(r"MODEL-[A-Z0-9\-]+", _t)
@@ -2078,7 +2078,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                              f"建议单列为外购项，按检测吞吐 ≥8Gbit/s、并发 ≥1000 万、"
                              f"2×GE WAN+8×GE Combo+2×10GE SFP+ 的接口要求向厂家询价，"
                              f"本表不列价；不得用防火墙自带 IPS 功能冒充")); continue
-            # 网管平台 + PON/AP 管理许可：BRAND体系由 MACC（诺客云）+ MODEL-0417 控制器覆盖，
+            # 网管平台 + PON/AP 管理许可：BRAND体系由 MACC（诺客云）+ PM-0016 控制器覆盖，
             # 官方口径「免 License 授权，无需单独授权，无二次消费」，报价单内也没有对应授权 SKU。
             # 不能按「库外软件需采购」处理——那样会让客户以为还要另买一套网管。
             # 多链路负载均衡设备：库内无专业负载均衡（MODEL-0325 系列不在报价单），
@@ -2089,7 +2089,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                              "NBR/EG 系列路由器支持多链路负载功能，需确认能否以路由器替代")) ; continue
             if re.search(r"网络管理|网管|PON管理|AP管理|管理许可", _t):
                 gaps.append((rn, q,
-                             "网管平台与 PON/AP 管理许可：BRAND体系由 MACC（诺客云）+ MODEL-0417 控制器覆盖，"
+                             "网管平台与 PON/AP 管理许可：BRAND体系由 MACC（诺客云）+ PM-0016 控制器覆盖，"
                              "官方为免 License 授权、无二次消费，报价单内亦无对应授权型号，本行不计硬件与许可费；"
                              "若客户要求独立网管服务器实体，需另行采购")); continue
             if re.search(r"程控交换机|电话交换机|PBX|语音交换机|集团电话", _t, re.I):
@@ -2159,7 +2159,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                   or re.search(r"(\d+)\s*[个*]\s*GE", ln["feat"], re.I))
             need = int(mp.group(1)) if mp else 4
             poe = bool(re.search(r"带\s*POE|POE\s*版", rn, re.I))
-            cand = [s for s in skus if s.model.startswith("MODEL-0418")
+            cand = [s for s in skus if s.model.startswith("PM-0017")
                     and "OLT" not in (s.desc or "") and "LIS" not in s.model]
             cand = [s for s in cand if (s.ports or 0) >= need]
             poe_ok = [s for s in cand if "PoE" in (s.desc or "")]
@@ -2312,7 +2312,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             # 分光器作为清单行出现时：按需要的下联路数选均分型
             mn = re.search(r"(\d+)\s*(?:路|出|分光)", ln["feat"] or "")
             need = int(mn.group(1)) if mn else 32
-            cand = [x for x in skus if re.match(r"^MODEL-0605\d+-SC$", x.model)]
+            cand = [x for x in skus if re.match(r"^PM-0061\d+-SC$", x.model)]
             best = None
             if cand:
                 ok = [x for x in cand
@@ -2324,15 +2324,15 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             short = bool(re.search(r"电梯|100\s*米|短距", txt))
             km = re.search(r"([\d.]+)\s*(?:KM|km|公里)", txt)
             dist = float(km.group(1)) * 1000 if km else (100 if short else 1000)
-            cand = [x for x in skus if x.model.startswith(("MODEL-0386", "MODEL-0644"))]
+            cand = [x for x in skus if x.model.startswith(("PM-0013", "PM-0069"))]
             if short:
-                cand = [x for x in cand if x.model.startswith("MODEL-0644")] or cand
+                cand = [x for x in cand if x.model.startswith("PM-0069")] or cand
             ok = [x for x in cand if bridge_km(x.desc) * 1000 >= dist]
             cand = ok or cand
             best = min(cand, key=lambda x: (x.cost or x.price or 0)) if cand else None
             note = f"无线网桥，覆盖距离≥{dist:.0f}米"
         elif k == "ac":
-            cand = [s for s in skus if s.model.startswith("MODEL-0417") and line_ok(s, ent)]
+            cand = [s for s in skus if s.model.startswith("PM-0016") and line_ok(s, ent)]
             # 控制器必须管得下本方案的 AP 总数（D-276）。原先只取最便宜的，
             # AP 一多就管不下，现场加不进去。容量未知的按最保守处理，不入选。
             need_ap = max(1, ap_total)
@@ -2512,7 +2512,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                                 (RAW.get(m, {}).get("price") or 0) * n for m, n in parts)
                             ctot = (box.cost or 0) + sum(
                                 (RAW.get(m, {}).get("cost") or 0) * n for m, n in parts)
-                            # 明细按专家写法：MODEL-0540(MODEL-0132*1, MODEL-0138*2, …)
+                            # 明细按专家写法：PM-0037(MODEL-0132*1, MODEL-0138*2, …)
                             detail = f"{box.model}(" + ", ".join(
                                 f"{m}*{n}" for m, n in parts) + ")"
                             opts.append((tot, ctot, detail, cgap))
@@ -2607,7 +2607,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             cand = [s for s in skus if s.fam == "交换机" and s.poe and s.ports and s.ports <= 8
                     and (mon or not E.is_low_power(s.model, s.desc, s.ports, s.poe_w))]
             cap_ok = [s for s in cand if (s.sw_cap or 0) >= need]
-            ind = [s for s in cand if re.search(r"工业级|工业交换机|IP\s*[3-6]\d|MODEL-0543|导轨安装", s.model + s.desc)]
+            ind = [s for s in cand if re.search(r"工业级|工业交换机|IP\s*[3-6]\d|PM-0039|导轨安装", s.model + s.desc)]
             both = [s for s in ind if s in cap_ok]
             if both:
                 cand = both
@@ -3113,7 +3113,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                 best = None
                 note = "库内无上网行为管理设备"
         elif k == "log_audit":
-            # 日志审计平台：库内 MODEL-0285 500E-C（38,388，20 监控节点，可扩至 100）
+            # 日志审计平台：库内 PM-0003 500E-C（38,388，20 监控节点，可扩至 100）
             pool = [s for s in skus if "BDS" in (s.model or "") and "LIS" not in s.model]
             best = min(pool, key=lambda s: (s.cost or s.price or 0)) if pool else None
             note = ("日志审计平台，含 20 监控节点，按库内规格，节点数需按实际资产核对"
@@ -3303,21 +3303,21 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                     pick_ceil = [x for x in apf if "2261" in x.model]
                     cand = (pick_panel if want_panel else pick_ceil) or apf
             # 立杆 / 室外安装直接换室外款，不再「先按室内配、只写一句缺口」。
-            # 库内有 MODEL-0302(E)（室外 Wi-Fi6，1 千兆 LAN + 1 千兆光口，成本 1,111）。
+            # 库内有 PM-0007(E)（室外 Wi-Fi6，1 千兆 LAN + 1 千兆光口，成本 1,111）。
             _smb_exempt = False
             if re.search(r"立杆|室外|防水|户外", rn + ln["feat"]):
                 _out = [s for s in skus if s.fam == "AP" and "室外" in (s.desc or "")
                         and s.wifi and s.wifi >= need and s.line != "易光"]
                 if _out:
                     cand = _out
-                    # 库内室外 AP 只有 SMB 系列（MODEL-0302）。企业级排除规则是为整网档次，
+                    # 库内室外 AP 只有 SMB 系列（PM-0007）。企业级排除规则是为整网档次，
                     # 不应把唯一可用的室外机型排除到「配不出来」，此处例外并保留说明。
                     _smb_exempt = True
                 else:
                     gaps.append((rn, q, "清单要求立杆/室外安装，库内无满足速率的室外 AP，"
                                         "已暂按室内型配，需确认是否加装防护箱"))
             # 用户 2026-12-06 拍板：企业级排除 SMB 只管「整网骨架」（核心/汇聚/接入/OLT），
-            # 末端 AP 例外放 SMB 线。案例7 清单 266 台吸顶 AP，专家配 MODEL-0300(E)，
+            # 末端 AP 例外放 SMB 线。案例7 清单 266 台吸顶 AP，专家配 PM-0006(E)，
             # 排除 SMB 后被迫配 RAP2261（2,250/台），266 台虚高约 39 万。
             cand = _lf(cand, ln["feat"])
             _mg = re.search(r"Wi-?Fi\s*([567])", ln["feat"] or "", re.I)
@@ -3417,12 +3417,12 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
 
     # 全光（GPON）项目：光单元上联需经分光器汇聚到 OLT，清单一般不列
     if any(re.search(r"OLT|光单元", real_name(l)) for l in lines):
-        onu_qty = sum(x[1] for x in rows if x[2].startswith("MODEL-0418")
+        onu_qty = sum(x[1] for x in rows if x[2].startswith("PM-0017")
                       and "OLT" not in ((RAW.get(x[2], {}) or {}).get("desc") or ""))
         if onu_qty:
             # 分光器按「最少可搭建」配：2:32 均分型，每台挂 32 个光单元，向上取整。
             # 实际工程项目按弱电间/楼栋布局可能多配，故在说明里如实注明，不假装等于最优。
-            spl = [m for m in RAW if re.match(r"MODEL-0605\d+-SC$", m)]
+            spl = [m for m in RAW if re.match(r"PM-0061\d+-SC$", m)]
             if spl:
                 # 型号 SPL2016 =「2 进 16 出」、SPL2032 =「2 进 32 出」、SPL108 =「1 进 8 出」，
                 # 首位是上联口数，其后是下联路数。不能把 2016 当成 2016 路。
@@ -3469,7 +3469,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
         d = (RAW.get(r[2], {}) or {}).get("desc") or ""
         if re.search(r"\bAP\b|无线|防火墙|网关|路由", r[2]):
             continue
-        if r[2].startswith("MODEL-0418") and "OLT" not in ((RAW.get(r[2], {}) or {}).get("desc") or ""):
+        if r[2].startswith("PM-0017") and "OLT" not in ((RAW.get(r[2], {}) or {}).get("desc") or ""):
             continue   # ONU 上联走 PON/SC 光纤，不配 SFP 模块
         is_sw = bool(re.search(r"电口|光口|SFP|Combo", d))
         if not is_sw:
@@ -3613,7 +3613,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
     # ===== AP 由谁管理（D-235 能力契约 + D-277）=====
     # EG / NBR 系列大量机型**自带 AC**（M0 已查清：EG 18 + NBR 18 = 36 台），
     # AP 由网关直接管，不是「没配控制器」。早期版本没消费这份能力表，误报过。
-    _has_ac = any("MODEL-0417" in r[2] for r in rows)
+    _has_ac = any("PM-0016" in r[2] for r in rows)
     _ac_listed = any(re.search(r"控制器|AC\b", real_name(l)) for l in lines)
     if ap_total > 0 and not _has_ac:
         import capability as CAP
@@ -3660,7 +3660,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
     # ---- 同档统一 ----
     # 同一方案里「同类 + 同口数 + 同 PoE」不该出现两种型号：采购要开两张单、备件翻倍、
     # 监理也会质疑。案例9 清单统一写「24口POE交换机」，逐行取最低价后 4 台配千兆
-    # MODEL-0642、1 台配百兆 MODEL-0643，就属这种。按「组内数量最多的型号」统一，
+    # PM-0067、1 台配百兆 PM-0068，就属这种。按「组内数量最多的型号」统一，
     # 差价写进说明，不平白抬高总价。
     _by_model = {s.model: s for s in skus}
     _feat_map = {}
@@ -3765,13 +3765,13 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                 gaps.append((_r[0], _r[1],
                              f"[阻断][OPTICAL_PEER_DIRECTION_MISMATCH] {_s.model} 上联为内置 SC 单模光口"
                              f"（TX1310/RX1550），方案配了对端 {' / '.join(_wrong)}——BIDI 两端收发同向，"
-                             f"接上不亮；须换 MODEL-0400 或 MODEL-0113（反波长）"))
+                             f"接上不亮；须换 PM-0015 或 MODEL-0113（反波长）"))
             elif not any(("FC11G-3A" in m) or ("1550" in m.upper() and "BIDI" in m.upper()) for m in _peers):
                 # 压根没配对端：判不了是否同向，只 flag，不能断言「配错了」
                 gaps.append((_r[0], _r[1],
                              f"[配套][OPTICAL_PEER_UNVERIFIED] {_s.model} 上联为内置 SC 单模光口"
                              f"（TX1310/RX1550），方案内未见对端模块，无法核实是否反波长；"
-                             f"对端须配 MODEL-0400 或 MODEL-0113，禁用同向 FC11G-3B"))
+                             f"对端须配 PM-0015 或 MODEL-0113，禁用同向 FC11G-3B"))
     # 必配子件核对（R-07 / miss_required_child）：边表 requires 的每组子件至少要有一个在方案里。
     # 此前主路径完全不读 .local/composition-edges.csv，机框缺电源、交换机缺授权、
     # 带光口缺模块都能照出价（盲审 D3 风险 1）。命中写 [阻断]，不给「可交付」的错觉。

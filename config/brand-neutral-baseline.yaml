@@ -1,0 +1,94 @@
+# 品牌中性存量债基线（R-03 / R-18）。
+# 目标：全部归零。每次清理一批后跑 `--tighten`，基线只降不升。
+# 为什么允许非零：存量分布在 AGENTS.md（决策证据）与 scripts/spikes（测试夹具），
+# 逐条改会动到历史证据的可读性，需按轮次逐文件处理；基线是账，不是豁免。
+# 当前合计：型号 589 处 / 品牌 110 处，覆盖 29 个文件。
+note: 存量债台账，目标归零；只降不升
+files:
+  - path: AGENTS.md
+    model: 351
+    brand: 52
+  - path: contracts/composition-graph.yaml
+    model: 32
+    brand: 4
+  - path: contracts/device-admission.yaml
+    model: 89
+    brand: 0
+  - path: contracts/error-codes.yaml
+    model: 2
+    brand: 0
+  - path: contracts/power-gate.yaml
+    model: 6
+    brand: 0
+  - path: contracts/sku-capability.yaml
+    model: 5
+    brand: 0
+  - path: contracts/sku-roles.yaml
+    model: 1
+    brand: 0
+  - path: contracts/supersessions.yaml
+    model: 1
+    brand: 0
+  - path: reports/m0-xcode-compile-probe.md
+    model: 0
+    brand: 1
+  - path: scripts/analyze_sc_optical.py
+    model: 1
+    brand: 0
+  - path: scripts/backfill_edge_evidence.py
+    model: 4
+    brand: 0
+  - path: scripts/build_edge_candidates.py
+    model: 4
+    brand: 0
+  - path: scripts/bulk_dump_spec.py
+    model: 1
+    brand: 0
+  - path: scripts/capability_query.py
+    model: 6
+    brand: 0
+  - path: scripts/check_capability_presence.py
+    model: 1
+    brand: 0
+  - path: scripts/check_consistency.py
+    model: 15
+    brand: 0
+  - path: scripts/check_property.py
+    model: 33
+    brand: 0
+  - path: scripts/gen_capability.py
+    model: 32
+    brand: 0
+  - path: scripts/gen_predictions.py
+    model: 0
+    brand: 2
+  - path: scripts/mark_unreproducible_evidence.py
+    model: 1
+    brand: 0
+  - path: scripts/model_tokens.py
+    model: 3
+    brand: 0
+  - path: scripts/property_selftest.py
+    model: 1
+    brand: 0
+  - path: spikes/pick/audit_diff_amount.py
+    model: 0
+    brand: 6
+  - path: spikes/pick/export_quote.py
+    model: 0
+    brand: 3
+  - path: spikes/pick/load_sku.py
+    model: 0
+    brand: 2
+  - path: spikes/pick/nl2plan.py
+    model: 0
+    brand: 18
+  - path: spikes/pick/pick_any.py
+    model: 0
+    brand: 20
+  - path: spikes/pick/pick_bom.py
+    model: 0
+    brand: 1
+  - path: spikes/pick/pick_engine.py
+    model: 0
+    brand: 1

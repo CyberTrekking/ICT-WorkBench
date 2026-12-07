@@ -109,7 +109,7 @@ def is_host_model(model, desc):
     """区分主机与授权/扩容包：主机才是可交付设备（D-021/022）。
 
     只按型号判——描述里出现「免License授权」是产品特性，不是授权包，
-    用它判会把 MODEL-0417 1200 这类主机整批误杀。
+    用它判会把 PM-0016 1200 这类主机整批误杀。
     """
     if re.search(r"LIS|LIC|授权|特征库|扩容|许可|替换包|保卡|服务包", model):
         return False
@@ -136,10 +136,10 @@ def is_gbps_access(d):
 # 对应契约错误码 PSU_REQUIRED_EXTERNAL（block）。电源型号按功率推荐，属 E1s 线索级，
 # 交付时必须注明「型号待按实际功率确认」，不得当成已证实结论（R-13）。
 EXTERNAL_PSU = {
-    "MODEL-0550":   "MODEL-0547",    # 30W 非 PoE
-    "MODEL-0551": "MODEL-0545",   # 120W PoE
-    "MODEL-0552":   "MODEL-0547",    # 30W 非 PoE
-    "MODEL-0553": "MODEL-0546",   # 240W PoE
+    "PM-0043":   "PM-0042",    # 30W 非 PoE
+    "PM-0044": "PM-0040",   # 120W PoE
+    "PM-0045":   "PM-0042",    # 30W 非 PoE
+    "PM-0046": "PM-0041",   # 240W PoE
 }
 
 
@@ -379,7 +379,7 @@ def antenna_pattern(model):
 #   MODEL-0651 两个百兆 PoE 口只能给摄像头供电、不能带 AP；自身还是 PoE 受电，
 #   必须挂在上级 PoE 供电口下。原文见 contracts/device-admission.yaml:177-188。
 CAMERA_ONLY_POE = {
-    "MODEL-0628": "仅 2 个百兆 PoE 口，只能给摄像头供电、不能带 AP（D-234）；自身为 PoE 受电设备，须占上级 PoE 口 1 个",
+    "PM-0065": "仅 2 个百兆 PoE 口，只能给摄像头供电、不能带 AP（D-234）；自身为 PoE 受电设备，须占上级 PoE 口 1 个",
 }
 
 
@@ -427,17 +427,17 @@ def has_poe(desc):
 
 
 def family(model):
-    if re.match(r"MODEL-(EAP|RAP|AP)\d", model) or model.startswith(("MODEL-0276", "MODEL-0281")):
+    if re.match(r"MODEL-(EAP|RAP|AP)\d", model) or model.startswith(("PM-0001", "PM-0002")):
         return "AP"
-    if model.startswith("MODEL-0446"):
+    if model.startswith("PM-0023"):
         return "路由器"
     if model.startswith("MODEL-0304"):
         return "网关"
-    if model.startswith("MODEL-0617"):
+    if model.startswith("PM-0063"):
         return "防火墙"
-    if model.startswith("MODEL-0614"):
+    if model.startswith("PM-0062"):
         return "行为审计"
-    if model.startswith(("MODEL-0417", "MODEL-0618")):
+    if model.startswith(("PM-0016", "MODEL-0618")):
         return "AC"
     if re.match(r"MODEL-(ES|NBS|NBF|YS|NIS)[0-9]", model):
         return "交换机"

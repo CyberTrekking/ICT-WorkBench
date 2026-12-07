@@ -301,10 +301,10 @@ def _lines_for(req, prof, sz):
         _cost, _per, _box, _board = _sel
         prof["frame_fill"] = {"box_qty": _box, "mgmt": _box, "boards": 2 * _per,
                               "psu": _box * 2, "board": _board}
-        prof["core_rule"] = (f"框式核心 1+1 主备：{_box} 台 MODEL-0540，"
+        prof["core_rule"] = (f"框式核心 1+1 主备：{_box} 台 PM-0037，"
                              f"每逻辑核心 {_per} 块 {_board}，接入双归上联")
         prof["cores"] = 2
-        lines.append({"name": "框式核心机箱", "feat": "MODEL-0540", "qty": str(_box)})
+        lines.append({"name": "框式核心机箱", "feat": "PM-0037", "qty": str(_box)})
     elif need_core:
         core_qty = max(core_qty, 1)
         core_line = "睿网络" if prof["line"] == "睿网络" else "BRAND"
@@ -339,7 +339,7 @@ def _lines_for(req, prof, sz):
         #   4~5 台 ≤120W → 8 口 125W 机（MODEL-0196 V2，2,628）；再多就上 24 口 370W。
         # 名称必须写死「8口POE交换机」——引擎是从名称取端口需求的，写「POE交换机」会回退 24 口。
         if sz["aps"] <= 3:
-            # D-382（用户 2026-12-07）：1~3 个 AP 用 4 口 PoE（MODEL-0629，4 PoE + 内置 3km 光模块，60W，450 元）。
+            # D-382（用户 2026-12-07）：1~3 个 AP 用 4 口 PoE（PM-0066，4 PoE + 内置 3km 光模块，60W，450 元）。
             # 功率核算：WiFi7 AP 单台约 18W，3 台 54W，占 60W 预算 90%，不超。
             lines.append({"name": "4口POE交换机",
                           "feat": f"4个千兆电口（其中4个支持PoE/PoE+供电），2个千兆上联电口，整机最大输出PoE功率60W，{ap_line}",
@@ -503,7 +503,7 @@ def build(text, tiers=("eco", "mid", "perf")):
                     ("框式核心主控/管理板", "MODEL-0138", ff["mgmt"], "框式整机必配，缺则无法启动"),
                     ("核心下行光口业务板", ff.get("board", "MODEL-0133"), ff["boards"],
                      "每块接全部接入交换机双归上联（24/48 口按总成本择优）"),
-                    ("框式核心电源模块", "MODEL-0572", ff["psu"], "每机箱 1+1 冗余")):
+                    ("框式核心电源模块", "PM-0053", ff["psu"], "每机箱 1+1 冗余")):
                 d = P.RAW.get(mdl) or {}
                 pr, cs = d.get("price") or 0, d.get("cost") or 0
                 r["rows"].append([nm, q, mdl, pr, cs, pr * q, cs * q, why])

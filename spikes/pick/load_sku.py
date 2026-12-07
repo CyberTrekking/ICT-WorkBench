@@ -33,7 +33,7 @@ def load_roles(path=ROLE_FILE):
     txt = open(path, encoding="utf-8").read()
     out, cur = {}, None
     for line in txt.splitlines():
-        # 型号里可能带空格（如 "MODEL-0614 MODEL-0106"、"MODEL-0295(F)(Black)"），
+        # 型号里可能带空格（如 "PM-0062 MODEL-0106"、"PM-0005(F)(Black)"），
         # 用 \S+ 会在第一个空格处截断，导致该型号角色永远读不到、被判 unknown。
         # 曾因此 167 个型号全部丢失角色登记（数量与 unknown 数完全吻合）。
         m = re.match(r"\s*-\s*model:\s*(.+?)\s*$", line)

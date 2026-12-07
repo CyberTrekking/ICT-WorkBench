@@ -117,10 +117,10 @@ def pick_core(skus, uplinks, access_ports_total, tier, need_cap_req=None, parts=
 
 # 机箱式核心的配套关系（厂商配置知识，spike 内硬编码；正式版应落 contracts/composition-graph.yaml）
 CHASSIS = {
-    "MODEL-0540": dict(cap=76800.0, cm="MODEL-0138", psu="MODEL-0572",
+    "PM-0037": dict(cap=76800.0, cm="MODEL-0138", psu="PM-0053",
                        line=["MODEL-0132", "MODEL-0130"],
                        line_ports={"MODEL-0132": 2, "MODEL-0130": 16}),
-    "MODEL-0537": dict(cap=38400.0, cm=None, psu="MODEL-0569",
+    "PM-0034": dict(cap=38400.0, cm=None, psu="PM-0051",
                        line=["MODEL-0125", "MODEL-0124", "MODEL-0127"],
                        line_ports={"MODEL-0125": 8, "MODEL-0124": 4, "MODEL-0127": 8}),
 }
@@ -269,12 +269,12 @@ def main():
     print("=" * 84)
     print("与专家人工成品对比")
     print("-" * 84)
-    expert = [("无线AP", "MODEL-0300(G) V2", 26), ("POE接入", "MODEL-0512", 5),
-              ("非POE接入", "MODEL-0511", 7), ("光模块", "SFP+SM1310", 57),
-              ("防火墙", "MODEL-0617 MODEL-0035", 1),
-              ("上网行为", "MODEL-0614 MODEL-0104", 1),
-              ("路由器", "MODEL-0477", 1), ("AC", "MODEL-0417 1200", 1),
-              ("核心", "MODEL-0540 机箱式", 2)]
+    expert = [("无线AP", "PM-0006(G) V2", 26), ("POE接入", "PM-0030", 5),
+              ("非POE接入", "PM-0029", 7), ("光模块", "SFP+SM1310", 57),
+              ("防火墙", "PM-0063 MODEL-0035", 1),
+              ("上网行为", "PM-0062 MODEL-0104", 1),
+              ("路由器", "PM-0025", 1), ("AC", "PM-0016 1200", 1),
+              ("核心", "PM-0037 机箱式", 2)]
     for role, m, n in expert:
         print(f"  专家 {role:10s} {m:26s} ×{n}")
     print()

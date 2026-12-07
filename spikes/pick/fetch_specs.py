@@ -66,8 +66,8 @@ def main():
     else:
         targets = [r["model"] for r in sku
                    if r["model"].startswith(("M6", "M7", "M8")) or r["model"] in
-                   ("MODEL-0533", "MODEL-0537", "MODEL-0539", "MODEL-0540", "MODEL-0542",
-                    "MODEL-0441", "MODEL-0443", "MODEL-0444")]
+                   ("PM-0031", "PM-0034", "PM-0036", "PM-0037", "PM-0038",
+                    "PM-0018", "PM-0020", "PM-0021")]
     done = 0
     for m in targets:
         if m in cache and not force:
