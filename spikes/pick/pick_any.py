@@ -352,21 +352,16 @@ def _gw_has_wifi(s):
 # 断言也按矩阵跑，避免再靠单句打补丁。
 _WIFI_OBJ = r"(?:无线|Wi-?Fi)"
 # 否定：前缀族（不 / 没 / 没带 / 没有带 / 未带 / 未自带 / 无需 / 无 / 去掉）+ 反向语气 + 责任在 AP
+# 否定：前缀族（不 / 没 / 没带 / 没有带 / 未带 / 未自带 / 无需 / 无 / 去掉）+ 反向语气 + 责任在 AP
 _WIFI_NEG = re.compile(
     r"(?:不|别)\s*(?:要|需|带|用|支持|需要|用带)?\s*" + _WIFI_OBJ
     + r"|(?:没(?:有)?|未)\s*(?:自带|带)?\s*" + _WIFI_OBJ
     + r"|无需\s*" + _WIFI_OBJ + r"|无\s*" + _WIFI_OBJ + r"|去掉\s*" + _WIFI_OBJ
     + r"|" + _WIFI_OBJ + r"\s*(?:不是|非)\s*(?:必须|必需|强制)"
     + r"|" + _WIFI_OBJ + r"\s*(?:可选|非必要|不强制)"
-    # 「无线覆盖由 AP 负责」两种语序都要挡：由AP做无线覆盖 / 无线覆盖由AP
+    # 「无线覆盖由 AP 负责」两种语序
     + r"|(?:由|交给|给)\s*(?:无线)?(?:AP|AC)[^，。；;,]{0,8}?(?:做|负责|提供|承担|覆盖)"
-    + r"|(?:无线|Wi-?Fi)覆盖[^，。；;,]{0,8}?(?:由|交给|给)\s*(?:无线)?(?:AP|AC)"
-    # 「覆盖不由本机负责」：不是补词表，是**否定线索窗**——设备词前 4 字内出现任一否定线索
-    # 就整体转否。第 57 轮实测：只认「不由本机」时，插一个「是」（不是由本机负责）、
-    # 「并非由本机」「不都由本机」全部漏成 True。中文否定可以插入 是/并非/都/单独/严格来说，
-    # 靠「否定词 × 语序」枚举永远差一个，故改成窗口判定。
-    # 排除「无线网关」这类以 无 开头的正向词：(?!线)。
-    + r"|(?:不|非|没|未|无|别)(?!线)[^，。；;,]{0,4}?(?:由\s*)?(?:本机|整机|本网关)[^，。；;,]{0,4}?(?:提供|负责|承担|做|覆盖)?",
+    + r"|(?:无线|Wi-?Fi)覆盖[^，。；;,]{0,8}?(?:由|交给|给)\s*(?:无线)?(?:AP|AC)",
     re.I)
 # 正向：需求动词 / 具备 / 带 / 有（排除「没有 / 所有」）/ 无线网关类 / 无线速率类
 _WIFI_POS = re.compile(
@@ -375,9 +370,29 @@ _WIFI_POS = re.compile(
     + r"|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入|无线上网", re.I)
 # 「无线覆盖」默认是整网级（覆盖由 AP 承担），只有明确绑到本机才算设备级需求
 _WIFI_COVER = re.compile(r"无线覆盖|Wi-?Fi覆盖", re.I)
+# 「谁负责」的代称：用 本机/整机/本网关，不用裸「网关」——裸网关会把
+# 「出口网关负责办公区无线覆盖」「网关下挂AP做覆盖」也算成本机承担（第 56 轮 6 例实测）。
+_WIFI_SELF = re.compile(r"本机|整机|本网关")
+# 不确定标记（优先级最高）：需求还在讨论 ≠ 要射频。命中即 need=False 并**强制披露**，
+# 不得静默选一边（第 58 轮实测：「网关是否带无线待定」被判成确定要，还造出空池 + 反向文案）。
+_WIFI_TBD = re.compile(r"待定|未定|尚未确定|待确认|待核实|另议|另定|另行确认|TBD", re.I)
+# 「比较句」：本机覆盖不如 AP —— 结论是不要本机射频，不是要。
+_WIFI_COMPARE = re.compile(r"不如|比不上|弱于|差于|没有\s*(?:无线)?AP\s*好", re.I)
+# 否定后的翻转连接词：不仅/不但/不只/而是/改由/未来/后续/不影响/不限于/不低于。
+# 这些词里的「不/非」属于内容，不是对责任方的否定（第 58 轮 6 句实测被误否）。
+_WIFI_FLIP = re.compile(r"不仅|不但|不只|而是|改由|未来|后续|不影响|不限于|不低于|不妨", re.I)
+# 本机侧否定窗：否定字 + 只许函数词 + 由 + 本机/整机/本网关 + 谓词。
+# 为什么是白名单函数词（是/都/并/全/再/直/单/均/也）而不是「任意 4 字」：
+# 任意宽度会把 未来/不仅/不但 这类内容词吃进来，第 58 轮实测 3 条正向句被误否。
+# 否定必须绑在谓词上，不在整句里找否定字。
+_WIFI_SELF_NEG = re.compile(
+    r"(?:不|非|没|未|无|别)(?!线)[是都并全再直单均也]{0,3}\s*(?:由\s*)?"
+    r"(?:本机|整机|本网关)[^，。；;,]{0,4}?(?:提供|负责|承担|做|覆盖)")
+# 本机侧正绑：本机/整机/本网关 + 谓词。排除「只做路由 / 只做转发 / 做 NAT」这类明说不承担的。
+_WIFI_SELF_BIND = re.compile(
+    r"(?:本机|整机|本网关)[^，。；;,]{0,6}?(?:提供|负责|承担|覆盖|做(?!路由|转发|NAT|三层))")
 # 只认「显式绑定」三种：自带/内置/自 结构、「网关的无线覆盖」、「无线覆盖由本机提供」。
-# 原来中间留了 0-6 个任意字，把「网关下挂AP做覆盖」「网关负责办公区覆盖」「网关所在大楼覆盖」
-# 全吃成设备级（第 56 轮 T12 实测 6/6 外溢）；通配本身就是病根，这里全部去掉。
+# 中间那段 0-6 字通配已删：它把「网关下挂AP做覆盖」「网关负责办公区覆盖」全吃成设备级。
 _WIFI_COVER_DEV = re.compile(
     r"(?:本机|整机|本网关|网关)\s*(?:自带|内置|自)\s*(?:的)?\s*" + _WIFI_OBJ + r"覆盖"
     + r"|网关的" + _WIFI_OBJ + r"覆盖"
@@ -387,15 +402,29 @@ _WIFI_COVER_DEV = re.compile(
 def gw_wifi_need(text: str):
     """判「这行需求要不要网关自带射频」，返回 (need, negated)。
 
-    need：要不要射频；negated：是否出现了明确的否定表述（速率约束据此决定要不要套）。
-    优先级：否定 > 设备级覆盖 > 正向；「无线覆盖」单独出现且没绑到本机 → 不构成设备级需求。
+    判定顺序（第 58 轮按 T12 结构改法重排，不再靠词表枚举）：
+      1. 不确定标记 → 不要，且强制披露
+      2. 比较句（本机不如 AP）→ 不要
+      3. 本机侧否定窗 → 不要
+      4. 本机侧正绑（本机+谓词）→ 要（压过 AP 侧否定：'不是由AP负责，而是由本机提供'）
+      5. 翻转词 + 覆盖 + 本机 → 要（不限于本机 / 不低于本机配置）
+      6. 其余否定（前缀族 / 责任在 AP）→ 不要
+      7. 正向动词族 / 显式绑定 → 要
     """
     t = text or ""
+    if _WIFI_TBD.search(t):
+        return False, True
+    if _WIFI_COMPARE.search(t):
+        return False, True
+    if _WIFI_SELF_NEG.search(t):
+        return False, True
+    if _WIFI_COVER.search(t) and _WIFI_SELF_BIND.search(t):
+        return True, False
+    if _WIFI_FLIP.search(t) and _WIFI_COVER.search(t) and _WIFI_SELF.search(t):
+        return True, False
     if _WIFI_NEG.search(t):
         return False, True
-    # 「需 + 无线」不能命中「需要无线覆盖」的前缀：把「无线覆盖」换成不含「无线」的占位词，
-    # 否则 sub 成「无线」等于自己造出要匹配的东西（实测整网级三句全部误判）。
-    # 设备级覆盖另走 _WIFI_COVER_DEV 单独判。
+    # 「需 + 无线」不能命中「需要无线覆盖」的前缀：把「无线覆盖」换成不含「无线」的占位词。
     t_no_cover = _WIFI_COVER.sub("覆盖需求", t)
     need = bool(_WIFI_POS.search(t_no_cover))
     if _WIFI_COVER.search(t) and _WIFI_COVER_DEV.search(t):
@@ -404,18 +433,20 @@ def gw_wifi_need(text: str):
 
 
 def gw_wifi_ambiguous(text: str) -> bool:
-    """同一分句里出现「无线覆盖 + 本机/整机 + 由/提供/负责/承担」，但既判不出明确正绑、
-    也没被否定拦掉时，返回 True：调用方按「不由本机」处理并出**可见的待确认说明**，
-    不得静默选一边。这样下一个想不到的变体最多变成「责任方待确认」，不会变成过配或反向缺口。
+    """该披露的都要披露：① 不确定标记（待定/未定/另议）；② 同句有无线覆盖 + 本机/整机
+    + 由/提供/负责/承担，但既判不出明确正绑、也没被否定拦掉。
+    调用方按「不由本机」处理并出**可见的待确认说明**，不得静默选一边。
     """
     t = text or ""
+    if _WIFI_TBD.search(t):
+        return True
     if not _WIFI_COVER.search(t):
         return False
-    if _WIFI_NEG.search(t) or _WIFI_COVER_DEV.search(t):
+    if _WIFI_NEG.search(t) or _WIFI_COVER_DEV.search(t) or _WIFI_SELF_BIND.search(t):
         return False
     if _WIFI_POS.search(_WIFI_COVER.sub("覆盖需求", t)):
         return False
-    if not re.search(r"(?:本机|整机|本网关)", t):
+    if not _WIFI_SELF.search(t):
         return False
     return bool(re.search(r"(?:由|提供|负责|承担)", t))
 
@@ -2777,9 +2808,12 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             _need_wifi, _wifi_neg = gw_wifi_need(_wifi_txt)
             if not _need_wifi and gw_wifi_ambiguous(_wifi_txt):
                 # 判不出「无线覆盖」的责任方：按不需要射频处理，但必须让人看见。
-                gaps.append((rn, q, "说明（非缺口）：无线覆盖责任方需确认"
-                                    "（句中同时出现本机与提供/负责/承担，未识别为明确绑定），"
-                                    "已按「网关不带射频、覆盖由 AP 承担」处理"))
+                if _WIFI_TBD.search(_wifi_txt or ""):
+                    _why_w = "该行无线需求尚未确定（待定/未定/另议/待确认）"
+                else:
+                    _why_w = "句中同时出现本机与提供/负责/承担，未识别为明确绑定"
+                gaps.append((rn, q, f"说明（非缺口）：{_why_w}，责任方需确认；"
+                                    "已按「网关不带射频、覆盖由 AP 承担」处理，请与客户确认后重跑"))
             # 上限要先算：初筛下限要按「有没有上限」分档，否则「≤8 选最接近的 6 口」选不出来。
             _pfr = ports_from_feat(ln["feat"] or "")
             _need_le_pre = _pfr.get("le") or 0

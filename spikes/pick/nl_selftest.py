@@ -252,20 +252,28 @@ def main():
             _wifi_bad.append(f"「{_s}」不该空池")
         elif (not _want) and _rows_w[0][2] in _sku and P._gw_has_wifi(_sku[_rows_w[0][2]]):
             _wifi_bad.append(f"「{_s}」配了射频机")
-    # 审查方独立 holdout：外置于 .local/t12-holdout.tsv，**T12 每轮 append，实现方不得编辑**。
-    # 期望值按中文语义独立判，不随代码行为改动；写进代码的期望会退化成「我的矩阵的一部分」，
-    # 一次性用完即失效（第 57 轮 T12 指出，当场找到 3 句红）。
+    # 审查方独立 holdout：`tests/holdout/t12.tsv`，**入 git**，只由 T12 追加，实现方不得编辑。
+    # 第 58 轮 T12 指出：放 .local/ 会被 .gitignore 排除，换机 / CI 等于没这个机制；
+    # 且文件缺失时静默 0/0 绿 = 假通过。故此处三条硬失败：文件缺失、句数少于登记下限、轮次回退。
+    _HO_MIN = 32          # 已登记的累计下限（第 56 轮 12 + 第 57 轮 10 + 第 58 轮 10）
     _ho_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__)))), ".local", "t12-holdout.tsv")
+        os.path.abspath(__file__)))), "tests", "holdout", "t12.tsv")
     _ho = []
-    if os.path.exists(_ho_path):
+    if not os.path.exists(_ho_path):
+        _wifi_bad.append(f"holdout 文件缺失：{_ho_path}（冻结期望必须入 git，缺失即硬失败）")
+    else:
         with open(_ho_path, encoding="utf-8") as _f:
             for _ln in _f:
                 _ln = _ln.rstrip("\n")
                 if not _ln or _ln.startswith("#"):
                     continue
                 _r, _sent, _exp = _ln.split("\t")
-                _ho.append((_r, _sent, _exp == "1"))
+                _ho.append((int(_r), _sent, _exp == "1"))
+        if len(_ho) < _HO_MIN:
+            _wifi_bad.append(f"holdout 句数 {len(_ho)} < 登记下限 {_HO_MIN}（只许追加，不许删除历史行）")
+        _rs = [r for r, _, _ in _ho]
+        if _rs != sorted(_rs):
+            _wifi_bad.append("holdout 轮次非单调（历史行被改动或插入）")
     _ho_fail = 0
     for _r, _s, _exp in _ho:
         if P.gw_wifi_need(_s)[0] != _exp:
@@ -278,6 +286,9 @@ def main():
         ("出口网关，本机自带无线覆盖", True), ("出口网关，支持Wi-Fi 6", True),
         ("出口网关，没有无线", False), ("出口网关，本机不带无线", False),
         ("出口网关，下挂AP做无线覆盖", False), ("出口网关，所有无线AP由AC管理", False),
+        # AP 侧被否定后翻转给本机：属同一族的另一侧，必须有端到端（第 58 轮 B-58-2）
+        ("出口网关，无线覆盖不是由AP负责，而是由本机提供", True),
+        ("出口网关，无线覆盖不由AP做，由本机做", True),
         ("出口网关，客户要无线覆盖整个厂区200亩", False), ("出口网关，所在大楼无线覆盖", False),
     )
     for _s, _want in _E2E:
@@ -290,13 +301,14 @@ def main():
             _has = _rows_w[0][2] in _sku and P._gw_has_wifi(_sku[_rows_w[0][2]])
             if _has != _want:
                 _wifi_bad.append(f"端到端「{_s}」期望射频={_want}，实得 {_has}")
-    # 假缺口族（否定绑定 + 口数下限）：必须出方案，不能 NO_ROW + 反写「需无线」
-    for _s in ("8口网关，无线覆盖不是由本机负责", "8口网关，无线覆盖并非由本机提供"):
+    # 假缺口族（否定绑定 / 待定 + 口数下限）：必须出方案，不能 NO_ROW + 反写「需无线」
+    for _s in ("8口网关，无线覆盖不是由本机负责", "8口网关，无线覆盖并非由本机提供",
+               "8口网关，网关是否带无线待定", "8口网关，无线覆盖由本机提供的情况尚未确定"):
         _nm, _ft = _s.split("，", 1)
         if not (P.compute_lines([{"name": _nm, "feat": _ft, "qty": 1}],
                                 line_want="probe").get("rows") or []):
             _wifi_bad.append(f"端到端「{_s}」空池（假缺口）")
-    print(f"  holdout：{len(_ho) - _ho_fail}/{len(_ho)} 绿（轮次 {','.join(_ho_rounds)}）")
+    print(f"  holdout：{len(_ho) - _ho_fail}/{len(_ho)} 绿（轮次 {','.join(str(x) for x in _ho_rounds)}）")
     for _m in _wifi_bad:
         _pf_bad.append(f"无线矩阵 → {_m}")
     for _m in _pf_bad:
