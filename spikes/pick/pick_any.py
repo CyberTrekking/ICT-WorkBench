@@ -2505,9 +2505,15 @@ def compute_lines(lines, case=None, exp=None):
         elif k == "ap":
             # 「整机最大接入速率2.976Gbps」「整机速率≥1.2Gbps」两种写法都认，
             # 只认前者会让自然语言方案里的速率门槛失效，把 Wi-Fi 5 档配成 Wi-Fi 6 机器。
-            m = re.search(r"整机(?:最大)?(?:无线)?(?:接入)?速率\s*[≥>]?\s*([\d.]+)\s*Gbps",
-                          ln["feat"] or "")
-            need = (float(m.group(1)) * 1000) if m else 2900
+            # 2026-12-07 D-392：只认 "Gbps" 会漏掉「不能低于 1167Mbps」这类最常见写法，
+            # 门槛退回默认 2900 就把人工会选的面板机全筛掉、静默改配吸顶机。
+            # 现同时认 Gbps / Mbps，并允许中间夹「不能低于 / 不小于 / 至少」等措辞。
+            m = re.search(r"整机(?:最大)?(?:无线)?(?:接入)?速率[^\d]{0,10}([\d.]+)\s*([GM])bps",
+                          ln["feat"] or "", re.I)
+            if m:
+                need = float(m.group(1)) * (1000 if m.group(2).upper() == "G" else 1)
+            else:
+                need = 2900
             want_panel = bool(re.search(r"面板|墙面", rn + ln["feat"]))
             # 用户 2026-12-06 拍板（案例7 复查）：跟着清单走——只有清单明确写了
             # 「光纤到 AP / 光口 / 光电复合缆 / 光 AP」才用光 AP（APF）。

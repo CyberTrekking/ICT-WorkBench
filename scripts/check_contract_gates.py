@@ -78,12 +78,18 @@ def gate_parity():
     所以：没有 .local/predictions.csv 就判 BLOCKED ——「考生缺席」，不是「考过了」。
     """
     pred = os.path.join(ROOT, ".local", "predictions.csv")
-    _rc, out = run("eval_top1.py")
-    tot = num(r"总行数\s*(\d+)", out, int)
+    form = os.path.join(ROOT, ".local", "golden-adjudication-form.csv")
     if not os.path.exists(pred):
+        _rc0, out0 = run("eval_top1.py")
+        tot = num(r"总行数\s*(\d+)", out0, int)
         return "BLOCKED", (f"考生缺席：无引擎 Top1 预测（.local/predictions.csv 不存在；"
                            f"裁定表 {tot or 200} 行已备好，但没有任何实现能对它们答题）")
-    hit = num(r"完成裁定样本内观测命中:\s*(\d+)", out, int)
+    # 2026-12-07 D-392：此前这里不传 --predictions，取的是「表内自洽」的命中数，
+    # 有 predictions.csv 时会把自洽值当成考生成绩报出来——又踩一次自证。
+    # 现在有预测文件就必须走真评测，并从「漂移诊断」行取 hit。
+    _rc2, out = run("eval_top1.py", "--form", form, "--predictions", pred)
+    hit = num(r"漂移诊断：.*?hit=(\d+)", out, int)
+    tot = num(r"漂移诊断：.*?rows_total=(\d+)", out, int)
     cfg = os.path.join(ROOT, "contracts", "golden-parity.yaml")
     reg = "<未登记>"
     if os.path.exists(cfg):
@@ -95,7 +101,10 @@ def gate_parity():
         return "BLOCKED", "eval_top1 未产出命中数"
     if reg.startswith("<未登记>"):
         return "BLOCKED", f"基线未登记（实测 {hit}/{tot}），对拍无参照"
-    return "PASS", f"基线 {reg}，实测 {hit}/{tot}"
+    # PASS 只表示「考生到场、基线有参照、能对拍」，不代表命中率达阈值（D-222 已移除命中率门槛）。
+    rate = (hit / tot) if (hit is not None and tot) else 0.0
+    return "PASS", (f"基线 {reg}，引擎实测 {hit}/{tot}（诊断命中率 {rate:.1%}，"
+                    f"不构成放行依据；PASS=能对拍，不是考得好）")
 
 
 def main():
@@ -112,7 +121,9 @@ def main():
     if "BLOCKED" in states:
         print("结论：存在 BLOCKED —— 契约已能判，但前置未齐（不是不达标，是判不了）")
         return 2
-    print("结论：三份均可判且达标（放行仍须 1.8 审查 + 1.3 落档）")
+    print("结论：三份均可判（放行仍须 1.8 审查 + 1.3 落档）")
+    print("  注意：golden-parity 的 PASS 只说「考生到场、能对拍」；"
+          "它的诊断命中率不是达标线，也不参与放行（D-222）。")
     return 0
 
 
