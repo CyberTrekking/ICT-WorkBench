@@ -2597,27 +2597,26 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             # 网关/路由器分支此前完全不读端口规格（第 37 轮审查：网关「万兆SFP+光口至少2个」
             # 已解析出 xs=2 却没人消费，配成无光口的 EG310XS-E）。ge/xs/sfp 一并接进硬约束。
             _pfr = ports_from_feat(ln["feat"] or "")
-            _need_p = max(_need_p, _pfr["ge"] or 0)
+            # 名称里的「10口」与描述里的「整机带10个千兆以太网口」是同一件事，
+            # 直接取 ports_from_feat 会两者相加（案例2 读出 20 口，库内无 20 口网关，
+            # 旧逻辑靠「空则回退旧池」蒙对；改成合取过滤后必须按整机总数取值）。
+            _p_tot = re.search(r"整机(?:带|共|配|含)?\s*(\d+)\s*个", ln["feat"] or "")
+            _ge = int(_p_tot.group(1)) if _p_tot else (_pfr["ge"] or 0)
+            _need_p = max(_need_p, _ge)
             _need_xs = _pfr["xs"] or 0
             _need_sfp = _pfr["sfp"] or 0
             _need_poe = bool(re.search(r"PoE", rn + " " + (ln["feat"] or ""), re.I))
+            # 合取式过滤（第 39 轮审查 §条件2）：旧写法「有结果才替换、空则保留旧池」
+            # 会让下游的空池守卫永远等不到空池，库内根本没有 48 口网关时仍静默给出 10 口机型。
             if _need_p:
-                _pp = [s for s in cand if (s.ports or 0) >= _need_p]
-                if _pp:
-                    cand = _pp
+                cand = [s for s in cand if (s.ports or 0) >= _need_p]
             if _need_xs:
-                _okx = [s for s in cand if _count_ports(s.desc, "XS") >= _need_xs]
-                if _okx:
-                    cand = _okx
+                cand = [s for s in cand if _count_ports(s.desc, "XS") >= _need_xs]
             elif _need_sfp:
-                _oks = [s for s in cand
+                cand = [s for s in cand
                         if _count_ports(s.desc, "SFP") + _count_ports(s.desc, "XS") >= _need_sfp]
-                if _oks:
-                    cand = _oks
             if _need_poe:
-                _pw = [s for s in cand if s.poe]
-                if _pw:
-                    cand = _pw
+                cand = [s for s in cand if s.poe]
             # 「要一台带无线的网关把宽带和 Wi-Fi 一起解决」是硬约束：客户明确要用网关替代
             # 单独 AP，配成无 Wi-Fi 的 EG310XS-E 就交付不了。此前该字样一次都没被读过，
             # 单点网关类 37 条全部塌缩到同一台无无线机型。
