@@ -76,7 +76,8 @@ pub struct Sku {
     pub desc: Option<String>,
 }
 
-/// 参数行。`source_count` / `source_domains` 是 `sources` 的只读派生冗余。
+/// 参数行。`source_count` = **独立域名数**（不是采集条数，R-13 要区分的正是这两者）；
+/// `source_domains` 是域名列表。两者都是 `sources` 的只读派生冗余。
 #[derive(Debug, Clone)]
 pub struct SkuParam {
     pub sku_model: String,
@@ -130,19 +131,53 @@ fn v(code: &'static str, detail: impl Into<String>) -> Violation {
     Violation { code, detail: detail.into() }
 }
 
+/// 槽位登记表（与 `core/evidence::SlotRegistry` 同义；此处只做键值投影，不重写判级）。
+#[derive(Debug, Default, Clone)]
+pub struct SlotRegistry {
+    entries: Vec<(String, u32)>,
+}
+
+impl SlotRegistry {
+    pub fn new() -> Self {
+        Self { entries: Vec::new() }
+    }
+
+    pub fn with(mut self, slot_id: &str, version: u32) -> Self {
+        self.entries.push((slot_id.to_string(), version));
+        self
+    }
+
+    pub fn version_of(&self, slot_id: &str) -> Option<u32> {
+        self.entries
+            .iter()
+            .find(|(id, _)| id == slot_id)
+            .map(|(_, v)| *v)
+    }
+}
+
+/// 锚点判据（D-404 ⑤）：非空 ∧ 在册 ∧ 版本与登记表一致。**只判非空是错的**（B-82-1）。
+pub fn anchor_ok(param: &SkuParam, registry: &SlotRegistry) -> bool {
+    let Some(slot_id) = param.slot_id.as_deref() else {
+        return false;
+    };
+    match (param.normalization_target_version, registry.version_of(slot_id)) {
+        (Some(v), Some(reg)) => v == reg,
+        _ => false,
+    }
+}
+
 /// INV-1：`manual_entry ∧ anchor_ok ⇒ E1s`；`manual_entry ∧ ¬anchor_ok ⇒ E3`。
-pub fn check_inv1(param: &SkuParam) -> Option<Violation> {
+pub fn check_inv1(param: &SkuParam, registry: &SlotRegistry) -> Option<Violation> {
     if !param.manual_entry {
         return None;
     }
-    let anchor_ok = param.slot_id.is_some()
-        && param.normalization_target_version.is_some();
-    let expected = if anchor_ok { "E1-s" } else { "E3" };
+    let anchor = anchor_ok(param, registry);
+    let expected = if anchor { "E1-s" } else { "E3" };
     if param.evidence_grade != expected {
         return Some(v(
             "INV-1",
             format!(
-                "manual_entry=true 且 anchor_ok={anchor_ok} 时等级应为 {expected}，实际 {}",
+                "manual_entry=true 且 anchor_ok={anchor} 时等级应为 {expected}，实际 {}",
                 param.evidence_grade
             ),
         ));
@@ -181,10 +216,10 @@ pub fn check_inv3(param: &SkuParam) -> Option<Violation> {
 }
 
 /// 全部不变量（DB 层启动断言复用）。
-pub fn check_all(params: &[SkuParam]) -> Vec<Violation> {
+pub fn check_all(params: &[SkuParam], registry: &SlotRegistry) -> Vec<Violation> {
     let mut out = Vec::new();
     for p in params {
-        out.extend(check_inv1(p));
+        out.extend(check_inv1(p, registry));
         out.extend(check_inv2(p));
         out.extend(check_inv3(p));
         if !GRADE_LABELS.contains(&p.evidence_grade.as_str()) {
@@ -200,6 +235,10 @@ pub fn check_all(params: &[SkuParam]) -> Vec<Violation> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn registry() -> SlotRegistry {
+        SlotRegistry::new().with("poe_budget_w", 2)
+    }
 
     fn base() -> SkuParam {
         SkuParam {
@@ -223,9 +262,9 @@ mod tests {
         let mut p = base();
         p.manual_entry = true;
         p.evidence_grade = "E1".into();
-        assert_eq!(check_inv1(&p).unwrap().code, "INV-1");
+        assert_eq!(check_inv1(&p, &registry()).unwrap().code, "INV-1");
         p.evidence_grade = "E1-s".into();
-        assert!(check_inv1(&p).is_none());
+        assert!(check_inv1(&p, &registry()).is_none());
     }
 
     #[test]
@@ -234,9 +273,9 @@ mod tests {
         p.manual_entry = true;
         p.slot_id = None;
         p.evidence_grade = "E1-s".into();
-        assert_eq!(check_inv1(&p).unwrap().code, "INV-1");
+        assert_eq!(check_inv1(&p, &registry()).unwrap().code, "INV-1");
         p.evidence_grade = "E3".into();
-        assert!(check_inv1(&p).is_none());
+        assert!(check_inv1(&p, &registry()).is_none());
     }
 
     #[test]
@@ -275,10 +314,42 @@ mod tests {
     }
 
     #[test]
+    fn inv1_slot_not_in_registry_must_be_e3() {
+        // B-82-1 反向漏放：槽不在册 + 版本随便写，若判 E1-s 通过即为漏放
+        let mut p = base();
+        p.manual_entry = true;
+        p.slot_id = Some("ghost_slot".into());
+        p.normalization_target_version = Some(9);
+        p.evidence_grade = "E1-s".into();
+        assert_eq!(check_inv1(&p, &registry()).unwrap().code, "INV-1");
+        p.evidence_grade = "E3".into();
+        assert!(check_inv1(&p, &registry()).is_none());
+    }
+
+    #[test]
+    fn inv1_version_mismatch_must_be_e3() {
+        let mut p = base();
+        p.manual_entry = true;
+        p.normalization_target_version = Some(1);
+        p.evidence_grade = "E1-s".into();
+        assert_eq!(check_inv1(&p, &registry()).unwrap().code, "INV-1");
+        p.evidence_grade = "E3".into();
+        assert!(check_inv1(&p, &registry()).is_none());
+    }
+
+    #[test]
+    fn inv1_legal_e1s_not_flagged() {
+        let mut p = base();
+        p.manual_entry = true;
+        p.evidence_grade = "E1-s".into();
+        assert!(check_inv1(&p, &registry()).is_none());
+    }
+
+    #[test]
     fn grade_enum_guard_catches_typo() {
         let mut p = base();
         p.evidence_grade = "E1s".into();
-        let out = check_all(&[p]);
+        let out = check_all(&[p], &registry());
         assert!(out.iter().any(|x| x.code == "GRADE-ENUM"));
     }
 }

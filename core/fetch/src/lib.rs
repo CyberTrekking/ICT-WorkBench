@@ -30,7 +30,23 @@ pub enum FetchOutcome {
     Timeout { ms: u64 },
 }
 
+/// 一次抓取请求。真实接口是**两步 GET**（`spec_probe.py` 已固化形态）：
+/// ① `productSoftware?productModel=<sku>` 取 `software` 版本；
+/// ② `table?productModel=<sku>&software=<version>` 取参数表。
+/// 故 `software` 为空表示「还没走第一步」，由实现自己完成两步，不要求调用方预知版本。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecRequest {
+    pub sku: String,
+    /// 接口基地址（来自配置，不入库；R-03）
+    pub base: String,
+    /// 已解析的版本号；`None` = 由实现先取最新版本
+    pub software: Option<String>,
+}
+
 /// 可替换的抓取边界。生产实现与测试替身共用同一 trait。
+///
+/// B-82-5：签名从 `(sku, url)` 改为 `(&SpecRequest)`——原先的签名表达不了两步流，
+/// 实现只能硬凑一个 URL，等于把版本解析藏进调用方。
 pub trait Fetcher {
-    fn fetch_once(&mut self, sku: &str, url: &str) -> FetchOutcome;
+    fn fetch_once(&mut self, req: &SpecRequest) -> FetchOutcome;
 }

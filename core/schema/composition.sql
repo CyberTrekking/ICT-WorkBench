@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS composition_edge (
     qty_max        INTEGER          CHECK (qty_max IS NULL OR qty_max >= qty_min),
     required       INTEGER NOT NULL DEFAULT 1 CHECK (required IN (0, 1)),
     evidence_ref   TEXT    NOT NULL,            -- 手册页码 / 官网页 / 公告原文
-    evidence_grade TEXT    NOT NULL CHECK (evidence_grade IN ('E1', 'E1s', 'E2', 'E3')),
+    evidence_grade TEXT    NOT NULL CHECK (evidence_grade IN ('E0', 'E1', 'E1-s', 'E2', 'E3')),
     note           TEXT,
     created_at     TEXT    NOT NULL DEFAULT (datetime('now')),
 

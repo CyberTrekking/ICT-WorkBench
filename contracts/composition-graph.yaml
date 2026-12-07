@@ -88,7 +88,7 @@ edge_fields:
   qty_max: {type: int, required: false}
   required: {type: bool, default: true}
   evidence_ref: {type: text, required: true}
-  evidence_grade: {type: enum, values: [E1, E1s, E2, E3], required: true}
+  evidence_grade: {type: enum, values: [E1, E1-s, E2, E3], required: true}
   note: {type: text, required: false}
 
 # ---------------------------------------------------------------------------
@@ -191,7 +191,7 @@ orphan_assertion:
   severity_by_grade: |
     单条违反的可阻断性由支撑边的证据等级决定（与 D-229 同一原则：等级决定能不能拦）：
       - 边证据全为 E1 → severity = block（可阻断交付）
-      - 任一边为 E2 / E1s / E3 → severity = flag（只标记，不阻断）
+      - 任一边为 E2 / E1-s / E3 → severity = flag（只标记，不阻断）
     为什么不一刀切 block：板卡→机箱这类边当前只能拿到报价单简述（E2，D-010 明定
     简述只算线索），用线索去阻断出单等于用未验证证据淘汰方案，撞 R-11。
   must_not:
@@ -219,7 +219,7 @@ edge_integrity:
       check: "每条边的 part_kind ∈ edge_fields.part_kind.values，且列必须存在"
       why: "缺列时不得默认 other：那会把「漏写一列」伪装成「种类不明」"
     - name: evidence_grade_declared
-      check: "每条边的 evidence_grade ∈ [E1, E1s, E2, E3]"
+      check: "每条边的 evidence_grade ∈ [E1, E1-s, E2, E3]"
     - name: no_duplicate_edge
       check: "(parent_sku, child_sku, relation) 不得重复"
       why: "重复边会让 qty_min 取最大值、evidence 各自累计，判定结果依赖行序"
@@ -327,7 +327,7 @@ direction_twin:
     no_twin_data: [optical_module_for]
     by_relation: {fits_chassis: 45, requires: 20, engine_for: 2, optional: 35, license_for: 7, power_for: 3}
     # 第 15 轮：requires 14→20 是新增 6 条「工业机型 → 外部电源」（MODEL-0548 × 3 种电源）。
-    # 这 6 条是 E1s（型号指名来自报价单「适用于」清单），只 flag；阻断权在
+    # 这 6 条是 E1-s（型号指名来自报价单「适用于」清单），只 flag；阻断权在
     # .local/psu-builtin.csv 的 E1 台账 + EXTERNAL_PSU_REQUIRED。
     note: |
       第 11 轮：库外整机 3 条边（MODEL-0617 MODEL-0089 非 S 版 → 2 块板卡 + 1 只电源）已移入
@@ -422,9 +422,9 @@ edge_sourcing:
     - fixing_vendor_typo          # 描述写 N7508E / N7820- E（缺字/多空格）不改写去凑匹配
   evidence_grade:
     official_spec_page: E1
-    quote_description: E1s
+    quote_description: E1-s
     why: |
-      报价单文本不是官网，只能 E1s（R-11：无淘汰权，只 flag）。
+      报价单文本不是官网，只能 E1-s（R-11：无淘汰权，只 flag）。
       它足以支撑「这条边存在于数据里」，不足以支撑「据此阻断出单」。
 
 # 五、已知缺口（诚实清单）
@@ -472,7 +472,7 @@ open_items:
       下列电压电流要求的适配器/电源模块」，并给出额定输出区间（10~57V DC/1.3A；
       PoE 版 46~57V DC/2.2A、4.4A）。所以必配性不是推断，是官网 E1 原文。
       **型号指名**则只来自报价单描述（整机侧「需配电源 MODEL-0547」、
-      电源侧「推荐适配…适用于 MODEL-0549…」），按 D-010 属线索级 → 这 6 条边判 E1s 只 flag。
+      电源侧「推荐适配…适用于 MODEL-0549…」），按 D-010 属线索级 → 这 6 条边判 E1-s 只 flag。
       阻断权单独落在 `.local/psu-builtin.csv`（E1）+ `EXTERNAL_PSU_REQUIRED`（block）：
       等级决定能不能拦，台账决定算不算数（D-229）。
       三层证据强度不同，不许合成一句「官网证实 MODEL-0244 必配 MODEL-0243」。

@@ -3,7 +3,7 @@ schema_version: 1
 status: active
 decision_ref: D-117
 source: "M0-⑥ 跨语言 spike 错误码契约；语义以 D-105 / R-11 / 3.6.1 为准"
-required_codes: [E0, E1, E1s, E2, E3, E_NO_HEAD_TABLE]
+required_codes: [E0, E1, E1-s, E2, E3, E_NO_HEAD_TABLE]
 codes:
   - code: E0
     name: 双独立来源已验证
@@ -17,12 +17,12 @@ codes:
     rust_variant: E1
     swift_case: e1
     typescript_value: E1
-  - code: E1s
+  - code: E1-s
     name: 人工补录隔离
     semantics: "E1-s：官网查不到时的人工补录；同源同上游永久判 E1-s，固定无淘汰权，不计入 R 正式统计"
     rust_variant: E1S
     swift_case: e1s
-    typescript_value: E1s
+    typescript_value: E1-s
   - code: E2
     name: 弱信号 / 不可验证
     semantics: "弱信号或暂不可验证的参数；仅作展示与审计，不作过滤 / 召回 / over_penalty（R-11）"
@@ -47,7 +47,7 @@ codes:
     main_path_bound: false
     pending_impl: true
     main_path_note: "属 ingest 层（报价单导入识别表头），M3 前主路径不读原始表；不是配单路径的欠账"
-note: "status=active 仅表示错误码契约冻结；E0/E1/E1s/E2/E3 的判定逻辑只在 Rust core 实现一次，两端不得重写（D-101 / R-01 / R-02）"
+note: "status=active 仅表示错误码契约冻结；E0/E1/E1-s/E2/E3 的判定逻辑只在 Rust core 实现一次，两端不得重写（D-101 / R-01 / R-02）"
 
 # ---------------------------------------------------------------------------
 # 组合型 / 性质检查失败码（D-223 / D-227 / D-228）
@@ -170,7 +170,7 @@ gate_codes:
       main_path_note: "取不到光模块速率时未打码"
     - code: EXTERNAL_PSU_REQUIRED
       name: 方案缺外部电源（该机型官网明写不含内置电源）
-      semantics: "官网参数页「电源与功耗 / 电源输入」逐字写「无配套电源，需自行购买…」的机型（当前 4 台 MODEL-0548），方案里必须带一台该机型候选电源。判据分两层且**证据来源不同**：① 必配性 = 官网 E1 原文 → 本码 block；② 具体电源型号的指名来自报价单「适用于」清单，只能判 E1s → 由 MISSING_REQUIRED_CHILD 出 flag。两层分开是为了不把线索级的型号指名包装成可阻断的证据（R-13 / D-229）。若该机型在边表里没有任何候选电源，同样报本码并注明「边表无候选」——那说明建模漏了，不是不用配"
+      semantics: "官网参数页「电源与功耗 / 电源输入」逐字写「无配套电源，需自行购买…」的机型（当前 4 台 MODEL-0548），方案里必须带一台该机型候选电源。判据分两层且**证据来源不同**：① 必配性 = 官网 E1 原文 → 本码 block；② 具体电源型号的指名来自报价单「适用于」清单，只能判 E1-s → 由 MISSING_REQUIRED_CHILD 出 flag。两层分开是为了不把线索级的型号指名包装成可阻断的证据（R-13 / D-229）。若该机型在边表里没有任何候选电源，同样报本码并注明「边表无候选」——那说明建模漏了，不是不用配"
       severity: block
       blocking: true
       enforced_by: ["check_property.py:check_external_psu（方案级）", "check_property.py:audit_psu_builtin（台账↔边表闭环，--catalog 即跑）"]
@@ -217,7 +217,7 @@ gate_codes:
       blocking: true
       enforced_by: ["scripts/check_consistency.py"]  # 契约断言层已可跑；core 生产实现仍空
       pending_impl: true
-      note: "2026-12-03 V8-7② 分型拆出。为什么电源要单列：电源孤儿几乎总是真缺陷（R-07 交付前必须有电源），与板卡孤儿（常是中间态 / 备份方案残留）的处置不同。可阻断性仍由支撑边证据等级决定（全 E1→block，含 E2/E1s/E3→flag，D-229 原则）"
+      note: "2026-12-03 V8-7② 分型拆出。为什么电源要单列：电源孤儿几乎总是真缺陷（R-07 交付前必须有电源），与板卡孤儿（常是中间态 / 备份方案残留）的处置不同。可阻断性仍由支撑边证据等级决定（全 E1→block，含 E2/E1-s/E3→flag，D-229 原则）"
     - code: ORPHAN_BOARD
       name: 孤立板卡
       semantics: "part_kind=board 的子件在方案中，但它的候选整机一个都不在方案中（无主机箱可插）"
@@ -241,7 +241,7 @@ gate_codes:
       blocking: true
       enforced_by: ["scripts/check_consistency.py"]  # 契约断言层已可跑；core 生产实现仍空
       pending_impl: true
-      note: "2026-12-03 新增；同日 V8-7② 由「唯一孤儿码」收窄为兜底码。单条违反的可阻断性由支撑边证据等级决定：全 E1 → block；含 E2/E1s/E3 → flag（与 D-229 同一原则）"
+      note: "2026-12-03 新增；同日 V8-7② 由「唯一孤儿码」收窄为兜底码。单条违反的可阻断性由支撑边证据等级决定：全 E1 → block；含 E2/E1-s/E3 → flag（与 D-229 同一原则）"
     - code: NOT_SELF_CONSISTENT
       name: 组合不自洽（汇总）
       semantics: "上述任一子判据失败时的汇总码；子码必须同时输出，不得只抛汇总码"

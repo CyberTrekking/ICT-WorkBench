@@ -1169,7 +1169,7 @@ optical_peer:
         - sku: MODEL-0113
           tx_nm: 1550
           rx_nm: 1310
-          grade: E1s
+          grade: E1-s
           basis: "官网参数库 0 字段；波长仅见于报价单产品描述（TX1550/RX1310）"
       rejects:
         - sku: MODEL-0401
@@ -1189,7 +1189,7 @@ optical_peer:
         - sku: MODEL-0113
           tx_nm: 1550
           rx_nm: 1310
-          grade: E1s
+          grade: E1-s
       rejects:
         - sku: MODEL-0401
           tx_nm: 1310

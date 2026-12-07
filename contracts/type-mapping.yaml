@@ -23,14 +23,14 @@ mappings:
   - type: ErrorCode
     rust: "enum ErrorCode { E0, E1, E1S, E2, E3, ENoHeadTable }"
     swift: "enum ErrorCode: String, Error, Sendable { case e0, e1, e1s, e2, e3, eNoHeadTable }"
-    typescript: "type ErrorCode = 'E0' | 'E1' | 'E1s' | 'E2' | 'E3' | 'E_NO_HEAD_TABLE'"
+    typescript: "type ErrorCode = 'E0' | 'E1' | 'E1-s' | 'E2' | 'E3' | 'E_NO_HEAD_TABLE'"
     serialization: "统一字符串码，不使用各语言枚举序号；错误详情放 message 字段，不编码进码值"
-    invariant: "与 contracts/error-codes.yaml::required_codes 一一对应；E1s 固定 E1-s 语义，无淘汰权"
+    invariant: "与 contracts/error-codes.yaml::required_codes 一一对应；E1-s 固定 E1-s 语义，无淘汰权"
     status: verified_at_2026-12-03
   - type: EvidenceGrade
     rust: "enum EvidenceGrade { E0, E1, E1S, E2, E3 }"
     swift: "enum EvidenceGrade: String, Sendable { case e0, e1, e1s, e2, e3 }"
-    typescript: "type EvidenceGrade = 'E0' | 'E1' | 'E1s' | 'E2' | 'E3'"
+    typescript: "type EvidenceGrade = 'E0' | 'E1' | 'E1-s' | 'E2' | 'E3'"
     serialization: "字符串字面量；与 ErrorCode 共享取值但语义不同（等级 vs 失败码）"
     invariant: "单源显式值只能 E1-s；E0 需 ≥2 独立来源（D-105 / R-11）"
     status: verified_at_2026-12-03

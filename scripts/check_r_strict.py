@@ -54,6 +54,11 @@ def run_once(args: argparse.Namespace):
 
     common = dict(strict_url=True, verified_only=True, role="finished")
     strict = measure_r.measure(coverage, roles, evidence, include_manual=False, **common)
+    # B-82-2：第二条独立路径——先把补录行**物理删掉**再跑，与逻辑剔除比对。
+    # 若逻辑剔除泄漏（把 manual 行算进 qualified），两条路径的合格集合会不一致。
+    filtered = [e for e in evidence if not measure_r.as_bool(e.get("manual_entry"))]
+    dropped = measure_r.measure(coverage, roles, filtered, include_manual=False, **common)
+    strict.qualified_detail_physical = dropped.qualified_detail
     # 含补录的对照口径（D-105 禁用，仅作交叉验证，不作正式 R）
     loose = measure_r.measure(coverage, roles, evidence, include_manual=True, **common)
     strict.r_reference_include_manual_percent = loose.r_reference_include_manual_percent
@@ -63,6 +68,18 @@ def run_once(args: argparse.Namespace):
 def check(result) -> list[str]:
     """返回失败原因列表；空表示全过。"""
     fails: list[str] = []
+
+    # 0. 物理剔除 vs 逻辑剔除：合格集合必须完全一致（B-82-2）
+    physical = getattr(result, "qualified_detail_physical", None)
+    if physical is not None:
+        a = sorted(result.qualified_detail)
+        b = sorted(physical)
+        if a != b:
+            only_logic = [m for m in a if m not in set(b)]
+            only_phys = [m for m in b if m not in set(a)]
+            fails.append(
+                f"逻辑剔除与物理剔除不一致：仅逻辑={only_logic[:5]} 仅物理={only_phys[:5]}"
+            )
 
     # 1. 正式 R 必须是「排除补录」的口径
     if result.evidence_manual_rows > 0 and result.r_reference_include_manual_percent is None:
@@ -93,13 +110,14 @@ def self_test() -> int:
     """自检 check() 本身：正例必过、两类负例必被抓。"""
     from types import SimpleNamespace
 
-    def stub(strict, loose, manual_rows, qualified, track):
+    def stub(strict, loose, manual_rows, qualified, track, physical=None):
         return SimpleNamespace(
             r_percent=strict,
             r_reference_include_manual_percent=loose,
             evidence_manual_rows=manual_rows,
             qualified_models=len(qualified),
             qualified_detail=qualified,
+            qualified_detail_physical=physical,
             manual_track_detail=track,
             denominator_finished=266,
         )
@@ -110,6 +128,8 @@ def self_test() -> int:
         ("口径倒挂（对照更低）", stub(97.37, 90.0, 15, ["A"], ["C"]), False),
         ("合格集全落在补录轨道", stub(50.0, 60.0, 3, ["A"], ["A"]), False),
         ("无补录行", stub(97.37, None, 0, ["A"], []), True),
+        ("逻辑剔除泄漏（与物理剔除不一致）", stub(50.0, 70.0, 2, ["A", "LEAK"], ["C"], ["A"]), False),
+        ("两条路径一致", stub(50.0, 70.0, 2, ["A", "B"], ["C"], ["A", "B"]), True),
     ]
     failures = []
     for name, res, should_pass in cases:

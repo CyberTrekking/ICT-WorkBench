@@ -95,6 +95,8 @@ pub struct Job {
     pub items: Vec<Item>,
     /// 续跑游标：已处理到哪一项
     pub cursor: usize,
+    /// 自动续跑上限（N-82-2：无上限时永久超时项会被无限重跑）
+    pub max_attempts: u32,
 }
 
 impl Job {
@@ -102,6 +104,7 @@ impl Job {
         Self {
             items: skus.iter().map(|s| Item::new(s)).collect(),
             cursor: 0,
+            max_attempts: 3,
         }
     }
 
@@ -165,10 +168,12 @@ impl Job {
 
     /// 自动续跑：只重排队 `timeout` / `rate_limited`，且**不动已完成项**。
     pub fn auto_resume(&mut self) -> Vec<String> {
+        let limit = self.max_attempts;
         let mut requeued = Vec::new();
         for item in self.items.iter_mut() {
             if item.state == State::Failed
                 && item.fail_reason.map(|r| r.auto_resumable()).unwrap_or(false)
+                && item.attempts < limit
             {
                 item.state = State::Pending;
                 item.last_retry = Some(RetrySource::AutoResume);
@@ -191,6 +196,8 @@ impl Job {
         }
         item.state = State::Pending;
         item.last_retry = Some(RetrySource::ManualRetry);
+        // B-82-3：游标必须回退到该项之前，否则 next_pending 永远取不到它（D-014 变成死路）
+        self.cursor = self.cursor.min(i);
         true
     }
 
@@ -299,6 +306,34 @@ mod tests {
         assert_eq!(job.items[i].state, State::NotFound);
         assert!(job.manual_retry("N"));
         assert_eq!(job.items[i].state, State::Pending);
+    }
+
+    #[test]
+    fn manual_retry_makes_item_reachable_by_next_pending() {
+        // B-82-3：重试后必须真的能被调度到，否则「单型号可单独补」是死路
+        let mut job = Job::new(&["A", "B"]);
+        let a = job.next_pending().unwrap();
+        job.apply(a, fetched(), 2);
+        let b = job.next_pending().unwrap();
+        job.apply(b, fetched(), 2);
+        assert_eq!(job.next_pending(), None, "都跑完了");
+
+        assert!(job.manual_retry("A"));
+        assert_eq!(job.next_pending(), Some(a), "重试项必须可被再次取到");
+    }
+
+    #[test]
+    fn auto_resume_respects_max_attempts() {
+        // N-82-2：永久超时不得无限续跑
+        let mut job = Job::new(&["T"]);
+        job.max_attempts = 2;
+        let i = job.next_pending().unwrap();
+        job.apply(i, FetchOutcome::Timeout { ms: 1 }, 0);
+        assert_eq!(job.auto_resume(), vec!["T".to_string()]);
+        let i = job.next_pending().unwrap();
+        job.apply(i, FetchOutcome::Timeout { ms: 1 }, 0);
+        assert!(job.auto_resume().is_empty(), "达到上限后不得再自动续跑");
+        assert_eq!(job.items[i].state, State::Failed);
     }
 
     #[test]

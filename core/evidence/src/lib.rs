@@ -30,6 +30,20 @@ pub enum Grade {
     E3,
 }
 
+impl Grade {
+    /// 唯一到字符串的转换点：落库与比对都必须走这里，禁止 `format!("{:?}")`。
+    /// 注意 E1s 的对外写法是 `E1-s`（带连字符），与契约五枚举一致。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Grade::E0 => "E0",
+            Grade::E1 => "E1",
+            Grade::E1s => "E1-s",
+            Grade::E2 => "E2",
+            Grade::E3 => "E3",
+        }
+    }
+}
+
 /// 单条来源。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
@@ -364,6 +378,20 @@ mod tests {
         ));
         assert_eq!(out.grade, Grade::E3);
         assert_eq!(out.reason, "invalid_combo_manual_and_clue");
+    }
+
+    #[test]
+    fn grade_as_str_round_trip_uses_hyphen_form() {
+        // B-82-4：落库字符串必须是 `E1-s`，不是 `E1s`
+        assert_eq!(Grade::E1s.as_str(), "E1-s");
+        let labels = [
+            Grade::E0.as_str(),
+            Grade::E1.as_str(),
+            Grade::E1s.as_str(),
+            Grade::E2.as_str(),
+            Grade::E3.as_str(),
+        ];
+        assert_eq!(labels, ["E0", "E1", "E1-s", "E2", "E3"]);
     }
 
     #[test]
