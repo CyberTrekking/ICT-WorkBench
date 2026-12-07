@@ -168,9 +168,10 @@ def allowlist_check(root: Path) -> list[str]:
         if not p.is_file():
             bad.append(f"白名单条目指向不存在的文件：{rel}")
             continue
-        mc, me, bc, be = count_detail(p.read_text(encoding="utf-8"))
-        if not (mc or me or bc or be):
-            bad.append(f"白名单条目未持有任何模式：{rel}（理由：{reason}）")
+        text = p.read_text(encoding="utf-8")
+        # 「持有模式」比「碰巧数出非零」更贴题：型号列归零后，只靠品牌非零撑门面是假象。
+        if "MODEL_RE = re.compile(" not in text or "BRAND_RE = re.compile(" not in text:
+            bad.append(f"白名单条目未持有模式定义：{rel}（理由：{reason}）")
     return bad
 
 
@@ -266,6 +267,70 @@ def risen(
     return out
 
 
+def load_allowlist(path: Path) -> dict[str, dict[str, int]]:
+    """读白名单块的四列计数（C-92-1(a)）。
+
+    白名单文件被 `scan()` 整文件跳过，四列都不进表；若不单独记账，它就是一个
+    **没有上限的存量倾倒场**：把可清项搬进检测器文件，台账立刻变 0，门禁变绿。
+    所以白名单的四列必须进基线、必须被判「只许降」。
+    """
+    if not path.is_file():
+        return {}
+    out: dict[str, dict[str, int]] = {}
+    in_allow = False
+    cur = None
+    for ln in path.read_text(encoding="utf-8").splitlines():
+        if re.match(r"^allowlist:\s*$", ln):
+            in_allow = True
+            continue
+        if re.match(r"^files:\s*$", ln):
+            break
+        if not in_allow:
+            continue
+        ms = re.match(r"^\s+- path:\s*(\S.*)$", ln)
+        if ms:
+            cur = ms.group(1).strip()
+            out[cur] = dict(ZERO)
+            continue
+        if cur:
+            for key in ZERO:
+                m = re.match(rf"^\s+{key}:\s*(-?\d+)\s*$", ln)
+                if m:
+                    out[cur][key] = int(m.group(1))
+    return out
+
+
+def compare_allowlist(
+    now: dict[str, dict[str, int]], base: dict[str, dict[str, int]]
+) -> list[str]:
+    """白名单块：集合不得增长、四列只许降（C-92-1(a)(c)）。"""
+    bad: list[str] = []
+    for rel in sorted(set(now) | set(base)):
+        cur = {**ZERO, **now.get(rel, {})}
+        old = base.get(rel)
+        if old is None:
+            bad.append(
+                f"{rel}: 白名单新增条目（白名单集合不得增长；确需新增须经审查确认，"
+                f"并由人手改基线留痕）"
+            )
+            continue
+        if rel not in now:
+            bad.append(f"{rel}: 白名单条目已移除，但基线仍有记录（人手改基线同步）")
+            continue
+        for key, label in (
+            ("model", "型号"),
+            ("model_evidence", "证据内型号"),
+            ("brand", "品牌"),
+            ("brand_evidence", "证据内品牌"),
+        ):
+            if cur[key] > old.get(key, 0):
+                bad.append(
+                    f"{rel}: 白名单{label} {old.get(key, 0)} → {cur[key]}（只许降；"
+                    f"不得以把存量搬进白名单文件的方式降低可清计数）"
+                )
+    return bad
+
+
 def write_baseline(path: "Path | str", hits: dict[str, dict[str, int]]) -> None:
     path = Path(path)
     total_m = sum(v["model"] for v in hits.values())
@@ -289,12 +354,32 @@ def write_baseline(path: "Path | str", hits: dict[str, dict[str, int]]) -> None:
         f"{hits.get('AGENTS.md', {}).get('brand', 0)} 处，属决策证据，仍需用户裁决后才能动——",
         "#   「可清」只表示「技术上能替换」，不等于「执行层有权替换」。",
         "# 全量（含白名单，便于算平）：可清 + 证据 + 白名单两项，三项相加即全仓品牌数。",
+        "# 白名单块（C-92-1）：`allowlist:` 下四列也进账、也只许降；**它不进归零目标**",
+        "#   （检测器必须持有模式，归零不可能），但必须被看见。`--tighten` 不改这一块：",
+        "#   真要在白名单里加一处，人手动改基线并在 reason 里写明新增了什么模式——",
+        "#   手改是审计痕迹，自动吸收就是洞① 的形状。",
+        "# 行为红线（C-92-1(d)）：**不得以把存量搬进白名单文件的方式降低可清计数**",
+        "#   （与 C-88-1 的「不得以删链接或打断 URL 消除」并列：都是为了让门禁变绿而挪动事实）。",
         "note: 存量债台账，目标归零；只降不升",
-        "allowlist:",
     ]
-    for rel, reason in sorted(ALLOWLIST.items()):
-        lines.append(f"  - path: {rel}")
-        lines.append(f"    reason: {reason}")
+    # 白名单块原样搬运，不由 --tighten 重写（C-92-1(b)）
+    keep: list[str] = []
+    if path.is_file():
+        src = path.read_text(encoding="utf-8").splitlines()
+        i = next((k for k, ln in enumerate(src) if re.match(r"^allowlist:\s*$", ln)), None)
+        if i is not None:
+            j = next(
+                (k for k in range(i + 1, len(src)) if re.match(r"^files:\s*$", src[k])),
+                len(src),
+            )
+            keep = src[i:j]
+    if keep:
+        lines.extend(keep)
+    else:
+        lines.append("allowlist:")
+        for rel, reason in sorted(ALLOWLIST.items()):
+            lines.append(f"  - path: {rel}")
+            lines.append(f"    reason: {reason}")
     lines.append("files:")
     for rel, v in sorted(hits.items()):
         lines.append(f"  - path: {rel}")
@@ -365,6 +450,25 @@ def self_test() -> int:
     expect("tighten 拦证据内品牌上升", bool(risen({"a.py": {"model": 2, "brand_evidence": 1}}, base)))
     expect("tighten 全平 → 不拦", not risen({"a.py": {"model": 2, "brand": 0}}, base))
 
+    # C-92-1：白名单块——集合不得增长，四列只许降
+    ab = {"scripts/x.py": {"model": 0, "model_evidence": 0, "brand": 12, "brand_evidence": 1}}
+    expect(
+        "白名单计数上升 → 报（C-92-1a）",
+        bool(compare_allowlist({"scripts/x.py": {"brand": 13}}, ab)),
+    )
+    expect(
+        "白名单计数持平 → 不报",
+        not compare_allowlist({"scripts/x.py": {"brand": 12, "brand_evidence": 1}}, ab),
+    )
+    expect(
+        "白名单新增条目 → 报（C-92-1c）",
+        bool(compare_allowlist({"scripts/x.py": {"brand": 12}, "scripts/y.py": {"brand": 1}}, ab)),
+    )
+    expect(
+        "白名单条目消失但基线仍有 → 报",
+        bool(compare_allowlist({}, ab)),
+    )
+
     total = ok + fails
     if fails:
         print(f"SELF_TEST_FAIL: {fails}/{total}")
@@ -416,6 +520,11 @@ def main(argv: list[str] | None = None) -> int:
 
     base = load_baseline(baseline_path)
     bad = compare(hits, base)
+    allow_now = {
+        rel: dict(zip(ZERO, count_detail((root / rel).read_text(encoding="utf-8"))))
+        for rel in ALLOWLIST
+    }
+    bad += compare_allowlist(allow_now, load_allowlist(baseline_path))
     if bad:
         for x in bad[:20]:
             print(f"[FAIL] {x}")
