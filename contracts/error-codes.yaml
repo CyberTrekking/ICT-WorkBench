@@ -35,12 +35,14 @@ codes:
     rust_variant: E3
     swift_case: e3
     typescript_value: E3
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
   - code: E_NO_HEAD_TABLE
     name: 无头表格 / 表头无法映射
     semantics: "报价单导入未识别到有效表头，或 core/ingest map_columns 返回 UnknownColumn / UnsupportedLayout；禁止按列序号猜测列义"
     rust_variant: ENoHeadTable
     swift_case: eNoHeadTable
     typescript_value: E_NO_HEAD_TABLE
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
 note: "status=active 仅表示错误码契约冻结；E0/E1/E1s/E2/E3 的判定逻辑只在 Rust core 实现一次，两端不得重写（D-101 / R-01 / R-02）"
 
 # ---------------------------------------------------------------------------
@@ -108,7 +110,8 @@ gate_codes:
       severity: block
       blocking: true
       enforced_by: [spikes/pick/pick_engine.py::power_gate, scripts/check_property.py::P_PSU]   # 2026-12-07 主路径已接线（D-387）
-      pending_impl: true        # core 未实现，仍在 Python 单点
+      pending_impl: false
+      main_path_bound: true     # 2026-12-07 对账：主路径 power_gate / _with_power_gate 真会抛
     - code: SLOT_OVERFLOW
       name: 板位超限
       semantics: "板卡占用 > 板位总数；板位总数以 plans/009 §②-附 逐机箱登记表为唯一来源，不得把业务槽再叠加主控槽"
@@ -123,6 +126,7 @@ gate_codes:
       blocking: false
       enforced_by: ["check_property.py:check_ledger_alignment（--catalog 即跑）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: PORT_UNKNOWN
       name: 板卡端口数取不到
       semantics: "该板卡在官网参数查询里没有「总电口数/总光口数」可用值，端口无法参与聚合。处置是**淘汰该配置**（不是按 0 计入）：按 0 计会把缺口算成「刚好够」或「不够」，两种都可能误导。当前 33 块在用板卡全部可取值，命中 0 例，属预留"
@@ -130,6 +134,7 @@ gate_codes:
       blocking: false
       enforced_by: ["check_property.py:hard_filter（未知端口板卡计入 unknown_ports 并跳过）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: PSU_RATING_CONFLICT
       name: 电源额定功率处于两官方源冲突带
       semantics: "同一电源的额定功率在两份官方材料上不一致（铭牌/规格表 460W vs 机箱页 36A×12V=432W，差 28W）。落在 (432,460] 区间的负载，无论取哪个值都可能判错——取大会漏拦不可上电的配置，取小会误拦可上电的。规则：该区间内**不判定、直接 FAIL**（与 POWER_UNKNOWN 同类：取不到可信值即不放行），不许按任一方静默放行。当前数据 0 例命中，冲突对该机型无实际影响"
@@ -137,6 +142,7 @@ gate_codes:
       blocking: true
       enforced_by: ["check_property.py:check_rating_conflict（--catalog 即跑）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: OPTICAL_RATE_OVER
       name: 光模块速率高于方案已证的最高光口速率
       semantics: "光模块速率 > 方案里各板卡/整机**官方逐字写明**的最高光口速率档位。这是单向上界：只判「模块太快」，不判「模块太慢」。理由是官网对复用口不可靠——MODEL-0120 有 24 个 SFP，官网却写「千兆SFP光口=不支持」，「总光口数=26」把复用口算在内（第 12 轮已证按类型求和不可靠）。某档写「不支持」不代表没有该速率的物理口，所以「模块比上界慢能不能插」不猜，也不报通过"
@@ -144,6 +150,7 @@ gate_codes:
       blocking: true
       enforced_by: ["check_property.py:check_optical_rate（方案级）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: OPTICAL_RATE_UNKNOWN
       name: 方案有光模块但拿不到任何已证速率上界
       semantics: "方案里出现光模块，但装配的板卡/整机在 port-profile 里没有任何「官方逐字写明」的光口速率档位（例如只写了「根据实际业务卡类型和数量确定个数」的机箱，且没装带光口的板卡）。此时速率无法判定，报 flag 而不是静默放行——与 POWER_UNKNOWN 同理，取不到值不等于值满足"
@@ -151,6 +158,7 @@ gate_codes:
       blocking: false
       enforced_by: ["check_property.py:check_optical_rate（方案级）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: EXTERNAL_PSU_REQUIRED
       name: 方案缺外部电源（该机型官网明写不含内置电源）
       semantics: "官网参数页「电源与功耗 / 电源输入」逐字写「无配套电源，需自行购买…」的机型（当前 4 台 MODEL-0548），方案里必须带一台该机型候选电源。判据分两层且**证据来源不同**：① 必配性 = 官网 E1 原文 → 本码 block；② 具体电源型号的指名来自报价单「适用于」清单，只能判 E1s → 由 MISSING_REQUIRED_CHILD 出 flag。两层分开是为了不把线索级的型号指名包装成可阻断的证据（R-13 / D-229）。若该机型在边表里没有任何候选电源，同样报本码并注明「边表无候选」——那说明建模漏了，不是不用配"
@@ -158,6 +166,7 @@ gate_codes:
       blocking: true
       enforced_by: ["check_property.py:check_external_psu（方案级）", "check_property.py:audit_psu_builtin（台账↔边表闭环，--catalog 即跑）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: SLOT_MODEL_UNKNOWN
       name: 机箱未登记槽位模型
       semantics: "板位总数 / 引擎槽 / 电源槽只能来自 contracts/slot-model.yaml 的人工登记（官网口径不一，无法推断）。查不到该机箱时不得默认任何槽位数、不得放过——必须报未登记。把「查不到」当「没有限制」是本项目重复踩过的坑（7.19 同型）"
@@ -165,6 +174,7 @@ gate_codes:
       blocking: true
       enforced_by: ["check_property.py:check_self_consistent（--catalog 即跑）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: PORT_MISMATCH
       name: 端口不匹配
       semantics: "聚合端口 = Σ板卡端口 + 机箱固化端口，仍不满足需求端口形态/数量"
@@ -179,6 +189,7 @@ gate_codes:
       blocking: true
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: MISSING_REQUIRED_CHILD
       name: 缺必配子件
       semantics: "整机在方案中，但其 requires / engine_for 的必配子件组 qty 不足；组语义为 any-of（同 parent+relation+req_group 任选其一），判定见 contracts/composition-graph.yaml 的 assertion 段"
@@ -226,6 +237,7 @@ gate_codes:
       blocking: true
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
   power_gate:
     - code: POWER_UNKNOWN
       name: 功耗值缺失
@@ -233,7 +245,8 @@ gate_codes:
       severity: block
       blocking: true
       enforced_by: [spikes/pick/pick_engine.py::power_gate, spikes/pick/pick_any.py::_with_power_gate]   # 2026-12-07 主路径已接线（D-387）
-      pending_impl: true        # core 未实现，仍在 Python 单点
+      pending_impl: false
+      main_path_bound: true     # 2026-12-07 对账：主路径 power_gate / _with_power_gate 真会抛
     - code: PSU_NO_REDUNDANCY
       name: 冗余不满足
       semantics: "redundancy_required=true 时 Σ额定 − 单只额定最大值 < L；仅在该字段为 true 时判"
@@ -241,13 +254,15 @@ gate_codes:
       blocking: true
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: PSU_RATING_DERIVED
       name: 额定值属派生口径
       semantics: "电源额定值由机箱页「输出电流 × 12V」换算得来，不是直读铭牌；cross-check 前不得单独产生 block 级判定，命中即出本 flag 码并进人工复核队列。V9-2 / D-233"
       severity: flag
       blocking: false
       enforced_by: [spikes/pick/pick_engine.py::power_gate]   # 2026-12-07 主路径已接线（D-387），只 flag 不 block
-      pending_impl: true        # core 未实现，仍在 Python 单点
+      pending_impl: false
+      main_path_bound: true     # 2026-12-07 对账：主路径 power_gate / _with_power_gate 真会抛
       note: "2026-12-03 V9-2 新增。为什么降权而不是降等级：grade 仍为 E1（R-11 口径不变，仍不进召回/过滤/over_penalty），降的只是**阻断权**——派生值依赖「该路输出被完全占用」这一未经手册确认的假设，不能与直读铭牌共享同一权限。改回 block 的唯一正当路径是补铭牌把它升成 direct，不是把 blocking_allowed 改回 true"
     - code: PSU_MARGIN_THIN
       name: 电源裕量过薄
@@ -256,6 +271,7 @@ gate_codes:
       blocking: false
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: DECISION_LOG_INCOMPLETE
       name: 供电判定留痕不全
       semantics: "decision_log 六字段（chassis / load_w / arithmetic_psu / rule_psu / final_psu / basis）缺一即判"
@@ -263,6 +279,7 @@ gate_codes:
       blocking: true
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: SOURCE_CONFLICT
       name: 两个官方源冲突
       semantics: "官网参数查询值与厂商手册值不一致；官网为唯一闸门源（用户裁定 B），手册降为交叉参考。规则要求更小时仍按算术，记本码并留痕；不得静默择一"
@@ -270,6 +287,7 @@ gate_codes:
       blocking: false
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: RULE_OVERRIDE
       name: 规则单向收紧
       semantics: "厂商规则要求的电源大于算术结果时改采规则；规则只允许把电源配大，不允许配小"
@@ -277,6 +295,7 @@ gate_codes:
       blocking: false
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: EVIDENCE_GRADE_SPLIT
       name: 同一份证据在两层等级不一致
       semantics: "同一 SKU、同一来源（官网参数查询）在参数层判 E1-s（单源），在边表却写 E1。等级决定阻断权，所以同一份证据在参数层不能拦、在边表能拦——这不是证据强弱问题，是口径未统一。机检只报不一致，不自行择一（择一等于单方面改 47 条边的阻断权，属 D-117 决策）"
@@ -284,6 +303,7 @@ gate_codes:
       blocking: false
       enforced_by: ["check_consistency.py:detect_grade_split（本轮新增，读 .local/ 即跑）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: DIRECTION_TWIN_BROKEN
       name: 关系方向与外部锚点不自洽
       semantics: "V9-3 行为孪生：仅校验 direction 字段取值（T21）只能证明「表说自己对」，属循环论证。孪生改为看方向的**可观察后果**——整机侧必须是角色表里的 finished，子件侧 part_kind 必须是该关系允许的种类。方向建反时两条必断一条。判定失败即 exit 2，不放行"
@@ -291,6 +311,7 @@ gate_codes:
       blocking: true
       enforced_by: ["check_consistency.py:check_direction_twin（--roles 绑定角色表即跑）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: EDGE_WHOLE_OUT_OF_QUOTE
       name: 边指向报价单外的整机型号
       semantics: "整机侧型号不在角色表（报价单）内。按 D-102 单外产品非供货范围，该边不得参与配单；但它**不是**方向建反，两者症状相同、原因不同，必须分开报——混报会把「表里多了个库外型号」误诊成「方向法则错了」，进而去改方向表，改错地方"
@@ -298,6 +319,7 @@ gate_codes:
       blocking: false
       enforced_by: ["check_consistency.py:check_direction_twin（--roles 绑定角色表即跑）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
   redundancy:
     - code: REDUNDANCY_UNSPECIFIED
       name: 冗余需求未指定
@@ -306,6 +328,7 @@ gate_codes:
       blocking: false
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: REDUNDANCY_CLAIM_STUCK
       name: 冗余自述无法撤回
       semantics: "claimed_by=user_confirmed 的冗余声明在客户否决后仍留在交付物内"
@@ -313,6 +336,7 @@ gate_codes:
       blocking: false
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
   property_checks:
     - code: HARD_CONSTRAINT_MISS
       name: 硬约束不满足
@@ -321,6 +345,7 @@ gate_codes:
       blocking: true
       enforced_by: []          # core 未实现；实现后填 checker 名
       pending_impl: true
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: BARE_CHILD
       name: 子件单列
       semantics: "交付行出现 role ∈ {subassembly, accessory, license, bundle} 的独立行（D-223③）"
@@ -362,6 +387,7 @@ gate_codes:
       blocking: true
       enforced_by: ["check_property.py:check_admission（方案级）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: UPLINK_SCENARIO_UNMET
       name: 上联介质与场景不符
       semantics: |
@@ -373,6 +399,7 @@ gate_codes:
       blocking: true
       enforced_by: ["check_property.py:check_admission（方案级）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: UPLINK_DECLARATION_MISMATCH
       name: 上联介质声明与物理能力自相矛盾
       semantics: |
@@ -387,6 +414,7 @@ gate_codes:
       blocking: true
       enforced_by: ["check_property.py:check_admission_declaration_consistency（契约级）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: OPTICAL_PEER_DIRECTION_MISMATCH
       name: 单纤 BIDI 两端收发同向
       semantics: |
@@ -399,6 +427,7 @@ gate_codes:
       blocking: true
       enforced_by: ["check_property.py:check_optical_peer（方案级）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
     - code: OPTICAL_PEER_UNVERIFIED
       name: 对端波长取不到，无法判定是否同向
       semantics: |
@@ -410,3 +439,4 @@ gate_codes:
       blocking: false
       enforced_by: ["check_property.py:check_optical_peer（方案级）"]
       pending_impl: false
+      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）

@@ -79,6 +79,25 @@ def main():
     else:
         rows.append(("R-26 过时写法", "跳过", "脚本不存在"))
 
+    # 错误码台账是否虚报（D-389 / 盲审 C3）：登记了却不接线，读者会以为拦得住
+    _ec = os.path.normpath(os.path.join(HERE, "..", "..", "scripts", "check_error_codes.py"))
+    if os.path.exists(_ec):
+        code, out = run([sys.executable, _ec])
+        _ls = [l for l in out.strip().splitlines() if "主路径会用" in l or "台账虚高" in l]
+        rows.append(("错误码接线", "PASS" if code == 0 else "失败",
+                     "；".join(x.strip() for x in _ls)[:90]))
+    # core 实现度（D-389）：cargo check 全绿不代表实现了，空壳要显式暴露
+    import glob as _glob
+    _core = [f for f in _glob.glob(os.path.join(HERE, "..", "..", "core", "*", "src", "lib.rs"))]
+    _empty = []
+    for _f in _core:
+        with open(_f, encoding="utf-8", errors="ignore") as _fh:
+            if len([x for x in _fh.read().splitlines() if x.strip() and not x.strip().startswith("//")]) <= 1:
+                _empty.append(os.path.basename(os.path.dirname(os.path.dirname(_f))))
+    if _core:
+        rows.append(("core 实现度", "参考" if _empty else "PASS",
+                     f"{len(_empty)}/{len(_core)} 个 crate 是空壳（真实逻辑在 spikes/pick）"))
+
     # 取代关系双向对账（D-388 / 盲审 C11）：1.4 要求作废字面可机检，
     # 此前散文写了、表里没登记，等于没人拦「照旧字面重做」。
     _sup = os.path.normpath(os.path.join(HERE, "..", "..", "scripts", "check_supersessions.py"))

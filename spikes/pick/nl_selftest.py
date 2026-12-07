@@ -69,6 +69,34 @@ def main():
     if len(P.required_children_map()) < 10:
         bad.append(("子件校验", f"边表 requires 只读到 {len(P.required_children_map())} 个父型号"))
 
+    # D-389：机框自洽必须是独立断言，不能只靠 build_chassis 自己「拼得对」。
+    # 六类负例各造一条，任何一条不报都算回归（盲审实测这 6 条里原本只有「超槽位」在跑）。
+    def _row(nm, q, mdl, why=""):
+        return [nm, q, mdl, 1, 1, q, q, why]
+
+    _neg = [
+        ("空机箱", [("核心", 1, "MODEL-0540")], "空机箱"),
+        ("族属不符", [("机框", 1, "MODEL-0444"), ("板卡", 1, "MODEL-0132"),
+                      ("主控", 2, "MODEL-0162"), ("电源", 4, "MODEL-0578")], "族属"),
+        ("超槽位", [("机框", 1, "MODEL-0533"), ("板卡", 3, "MODEL-0119"),
+                    ("电源", 2, "MODEL-0566")], "槽位"),
+        ("缺主控", [("机框", 1, "MODEL-0540"), ("板卡", 1, "MODEL-0132"),
+                    ("电源", 2, "MODEL-0572")], "主控"),
+        ("缺电源", [("机框", 1, "MODEL-0540"), ("板卡", 1, "MODEL-0132"),
+                    ("主控", 2, "MODEL-0138")], "电源"),
+        ("电源混型", [("机框", 1, "MODEL-0542"), ("板卡", 1, "MODEL-0142"),
+                      ("电源甲", 1, "MODEL-0570"), ("电源乙", 1, "MODEL-0563")], "混"),
+    ]
+    for _name, _neg_rows, _kw in _neg:   # 变量名不能叫 _rows，会遮住上面的 _rows() 函数
+        _got = " ".join(str(x[2]) for x in P.chassis_selfcheck([_row(*r) for r in _neg_rows]))
+        if _kw not in _got:
+            bad.append(("机框自洽-" + _name, f"没报出来：{_got[:40] or '（空）'}"))
+    # 正向：正常组合行（子件写在说明里）不得误报
+    _ok = P.chassis_selfcheck([_row("框式核心", 2, "MODEL-0540 组合",
+                                    "机箱MODEL-0540+主控MODEL-0138×2+电源MODEL-0572×4+线卡MODEL-0133×8")])
+    if _ok:
+        bad.append(("机框自洽-正向", f"完整组合行被误报 {len(_ok)} 条"))
+
     # D-380：别墅这类小微场景，性能档不该硬塞 24 口光核心
     o = N.build("别墅三层，全屋 WiFi7，300 平方米，30 个信息点")
     if any("核心交换机" in str(r[0]) for r in _rows(o, "perf")):

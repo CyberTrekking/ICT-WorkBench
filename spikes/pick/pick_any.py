@@ -745,6 +745,117 @@ def gpon_of(desc):
     return float(m.group(1)) if m else 0.0
 
 
+def _board_fam(mdl):
+    """板卡型号 -> 系列。MF 前缀必须先判，否则 MODEL_0156xx 会被当成 MODEL-0128（D-386 同源坑）。"""
+    m = str(mdl or "")
+    if m.startswith("MODEL-0150"):
+        return "MODEL-0148"
+    if m.startswith("MODEL-0156"):
+        return "MODEL-0154"
+    for p in ("MODEL-0116", "MODEL-0122", "MODEL-0129", "MODEL-0140"):
+        if m.startswith(p):
+            return p[:-1]
+    return None
+
+
+def _qty(v):
+    try:
+        return int(float(str(v)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def chassis_selfcheck(rows):
+    """机框自洽独立断言（D-389）：空机箱 / 超槽位 / 板卡族属不符 / 缺主控 / 缺电源 / 电源混型。
+
+    为什么要独立成函数：build_chassis 只保证「它自己拼出来的那台是完整的」，
+    但方案里的机箱有可能来自清单指定型号、来自 frame_fill 补件、或来自别处拼装，
+    这些路径互相不认识。盲审实测：10 条机框自洽规则只有 1 条在跑（超槽位）。
+    本函数只看最终 rows，与来源无关，所以任何路径漏配都能抓到。
+
+    证据分级的处理同 R-11：机箱型号与槽位/电源是报价单描述直读（E1），缺件判阻断；
+    组合行只能从说明文本判断「有没有」，判不到数量，因此数量类检查只对独立成行的件生效，
+    不做猜测，避免把「已聚合的完整整机」误报成缺件。
+    """
+    # 1) 逐个机箱收集：本机能看到的板卡/主控/电源
+    boxes = {}
+    present = set()
+    for r in rows:
+        mdl = str(r[2])
+        base = mdl.replace(" 组合", "").strip()
+        present.add(base)
+        note = str(r[7] if len(r) > 7 else "")
+        # 说明里点到的型号也算「在」（组合型整机把子件写进说明，D-112）
+        for m in re.findall(r"(?:MODEL-)?[A-Z]{1,3}\d{3,4}[A-Z0-9-]*", note):
+            present.add(m)
+        if base in CHASSIS:
+            b = boxes.setdefault(base, {"qty": 0, "boards": {}, "cm": {}, "psu": {}})
+            b["qty"] += _qty(r[1])
+    if not boxes:
+        return []
+    for r in rows:
+        mdl = str(r[2]).strip()
+        fam = _board_fam(mdl)
+        if fam:
+            # 先按族属找归属机箱；一块板找不到同族机箱时归给现有全部机箱，
+            # 否则错配的板卡会「谁都不收」，族属检查永远看不见它（负例实测踩到过）。
+            tgt = [bx for bx in boxes if CHASSIS[bx].get("fam") == fam] or list(boxes)
+            for bx in tgt:
+                b = boxes[bx]
+                b["boards"][mdl] = b["boards"].get(mdl, 0) + _qty(r[1])
+        elif mdl.endswith("-CM"):
+            for bx, b in boxes.items():
+                b["cm"][mdl] = b["cm"].get(mdl, 0) + _qty(r[1])
+        elif re.match(r"MODEL-0574?\d", mdl):
+            for bx, b in boxes.items():
+                ok = CHASSIS[bx].get("psu")
+                ok = ok if isinstance(ok, list) else [ok]
+                if mdl in ok:
+                    b["psu"][mdl] = b["psu"].get(mdl, 0) + _qty(r[1])
+
+    out = []
+    for bx, cfg in CHASSIS.items():
+        if bx not in present:
+            continue
+        b = boxes.get(bx, {"qty": 0, "boards": {}, "cm": {}, "psu": {}})
+        qty = max(b["qty"], 1)
+        fam = cfg.get("fam")
+        # 2) 空机箱：一台铁盒，任何业务板都没有
+        got_board = {m: n for m, n in b["boards"].items()}
+        if not got_board:
+            # 组合行会把板卡写在说明里，用文本兜底
+            has_any = any(_board_fam(x) for x in present if _board_fam(x))
+            if not has_any:
+                out.append((bx, 0, f"[阻断] {bx} 只有机箱、无任何业务板，属空机箱，不得作为可交付整机"))
+                continue
+        # 3) 族属不符：插不进去的板卡（NBF 机框配 M 系列板是最典型的一种）
+        wrong = [m for m in b["boards"] if _board_fam(m) != fam]
+        if wrong:
+            out.append((bx, 0, f"[阻断] {bx}（{fam} 系列）配了 {' / '.join(wrong)}，"
+                              f"板卡族属不符、物理插不进，须换同系列板卡"))
+        # 4) 超槽位
+        tot = sum(b["boards"].values())
+        if tot > cfg["slots"] * qty:
+            out.append((bx, 0, f"[阻断] {bx} 业务板 {tot} 块 > 槽位 {cfg['slots']}×{qty}={cfg['slots']*qty}，装不下"))
+        # 5) 缺主控
+        cm = cfg.get("cm")
+        if cm and not any(x in present for x in ([cm] if isinstance(cm, str) else cm)):
+            out.append((bx, 0, f"[阻断] {bx} 需主控 {cm}，方案内未配，机框无法启动"))
+        # 6) 缺电源 / 7) 电源混型
+        oks = cfg.get("psu")
+        oks = oks if isinstance(oks, list) else [oks]
+        if oks and oks[0]:
+            mine = [m for m in b["psu"]]
+            if not mine:
+                intext = [x for x in oks if x in present]
+                if not intext:
+                    out.append((bx, 0, f"[阻断] {bx} 未配电源（应为 {' / '.join(oks)}），机框无法上电"))
+            elif len(set(mine)) > 1:
+                out.append((bx, 0, f"[阻断] {bx} 电源混型：{' / '.join(sorted(set(mine)))}，"
+                                  f"同一机框不得混装不同型号电源"))
+    return out
+
+
 def slots_of(desc):
     """业务板槽位数。"""
     m = re.search(r"(\d+)\s*个?业务(?:模块)?槽位", desc or "")
@@ -2880,6 +2991,12 @@ def compute_lines(lines, case=None, exp=None):
         _tagged.append((g[0], g[1], f"[{_tg}] {_t}"))
     gaps = _tagged
 
+    # 机框自洽独立断言（D-389）：与来源路径无关，只看最终清单
+    try:
+        for _g in chassis_selfcheck(rows):
+            gaps.append(_g)
+    except Exception as _e:
+        sys.stderr.write(f"[chassis_selfcheck] {_e}\n")
     _blk = [g for g in gaps if "阻断" in str(g[2] or "")]
     return {"rows": rows, "gaps": gaps, "exp": exp, "lines": lines, "blocking": _blk,
             "tc_est": tc_est, "tc_firm": tc_firm, "n_est": len(_est),

@@ -506,8 +506,12 @@ def build(text, tiers=("eco", "mid", "perf")):
             # 只替换「缺必配子件」类结论，PoE 等其他阻断原样保留。
             try:
                 # blocking 元素与 compute_lines 统一为 (行名, 0, 说明) 三元组；判据在 x[2]
-                _old = [x for x in (r.get("blocking") or []) if "缺必配子件" not in str(x[2])]
+                _CH_ASSERT = ("缺必配子件", "属空机箱", "族属不符", "槽位", "未配电源",
+                              "电源混型", "需主控")
+                _old = [x for x in (r.get("blocking") or [])
+                        if not any(k in str(x[2]) for k in _CH_ASSERT)]
                 _new = [(c[0], 0, str(c[1])) for c in P.check_required_children(r["rows"])]
+                _new += [(c[0], 0, str(c[1])) for c in P.chassis_selfcheck(r["rows"])]
                 r["blocking"] = _old + _new
             except Exception:
                 pass
