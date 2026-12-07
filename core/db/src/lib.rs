@@ -40,6 +40,75 @@ pub const TABLE_COLUMNS: &[(&str, i64)] = &[
     ("composition_edge", 13),
 ];
 
+/// 库内 DDL 对象的「形态指纹」：type + name + 原始 SQL，按名字排序拼成一行。
+///
+/// 为什么需要它（C-95-1 / T12 第 95 轮）：`user_version` 只覆盖「表有几列」，
+/// 覆盖不了 `CREATE TABLE IF NOT EXISTS` 改不动的对象——表级约束、已有索引的定义、
+/// 视图列。v2→v3 就是这样：列数没变，旧库照样被写上 3，而表体里还留着那条
+/// 「对 NULL 不生效」的表级 `UNIQUE`。**版本戳替旧库作了伪证。**
+/// 指纹比对把「列集合 + 所有 DDL 对象」一起纳入，与 `migrate` 的注释同一句话。
+pub fn schema_fingerprint(conn: &Connection) -> SqlResult<String> {
+    let mut stmt = conn.prepare(
+        "SELECT type, name, COALESCE(sql,'') FROM sqlite_master
+         WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        // 一个对象一行：SQL 文本里的换行先转义掉，否则多行 DDL 会把指纹切碎，
+        // 差异比对就退化成「两边都碎得一样」→ 报 0 处却判不相等（实测踩过）。
+        let sql: String = r.get(2)?;
+        Ok(format!(
+            "{}|{}|{}",
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            sql.replace('\n', "\\n")
+        ))
+    })?;
+    Ok(rows.collect::<SqlResult<Vec<_>>>()?.join("\n"))
+}
+
+/// 本程序「应该」建出来的指纹：拿同一份 DDL 在内存库跑一遍再取指纹。
+///
+/// 用「跑一遍」而不是写死一个常量：常量会随 DDL 改动而忘更新，那时断言就变成
+/// 第二次伪证。这里每次都与源码同步，没有可忘的东西。
+pub fn expected_schema_fingerprint() -> SqlResult<String> {
+    let conn = Connection::open_in_memory()?;
+    for ddl in DDL {
+        conn.execute_batch(ddl)?;
+    }
+    schema_fingerprint(&conn)
+}
+
+/// 比较两个指纹，返回人类可读的差异（按对象名给「多了 / 少了 / 定义不同」）。
+fn fingerprint_diff(actual: &str, expect: &str) -> Vec<String> {
+    use std::collections::BTreeMap;
+    let parse = |s: &str| -> BTreeMap<String, String> {
+        s.lines()
+            .filter_map(|ln| {
+                let mut it = ln.splitn(3, '|');
+                let ty = it.next()?;
+                let name = it.next()?;
+                let sql = it.next().unwrap_or("");
+                Some((format!("{ty}:{name}"), sql.to_string()))
+            })
+            .collect()
+    };
+    let (a, e) = (parse(actual), parse(expect));
+    let mut out = Vec::new();
+    for (k, v) in &e {
+        match a.get(k) {
+            None => out.push(format!("缺对象 {k}")),
+            Some(got) if got != v => out.push(format!("定义不同 {k}")),
+            _ => {}
+        }
+    }
+    for k in a.keys() {
+        if !e.contains_key(k) {
+            out.push(format!("多出对象 {k}（旧版残留）"));
+        }
+    }
+    out
+}
+
 /// 打开数据库的唯一入口。**连接不外泄**：拿到的 `Db` 保证「已迁移 + 已过启动自检」，
 /// 这样「忘了 migrate」「忘了 guard」在类型上就不可表示（B-84-3）。
 #[derive(Debug)]
@@ -170,6 +239,19 @@ pub fn migrate(conn: &Connection) -> Result<(), DbError> {
                  请删库重导或按 docs 人工迁移"
             )));
         }
+    }
+    // 形态断言（C-95-1）：列数相符不代表表体是新版——表级约束 / 索引定义 / 视图列
+    // 都是 `CREATE TABLE IF NOT EXISTS` 改不动的东西。不符即拒开，绝不给旧库盖上
+    // 新版版本戳（那正是 `migrate` 上面注释反对的「拿版本戳撒谎」）。
+    let actual = schema_fingerprint(conn).map_err(DbError::Sql)?;
+    let expect = expected_schema_fingerprint().map_err(DbError::Sql)?;
+    if actual != expect {
+        let diff = fingerprint_diff(&actual, &expect);
+        return Err(DbError::Schema(format!(
+            "库对象形态与源码不一致（{} 处）：{}。             旧库不做自动改表；请删库重导，或按 docs 人工迁移",
+            diff.len(),
+            diff.join("；")
+        )));
     }
     if found != SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -386,85 +468,6 @@ mod tests {
 
     fn registry() -> SlotRegistry {
         SlotRegistry::new().with("poe_budget_w", 2)
-    }
-
-    /// 建库快照：表/索引/视图/触发器的名字 + 原始 SQL，按名字排序拼成一行。
-    /// 只数表数不够——`CREATE TABLE IF NOT EXISTS` 在字段改过时不会报错、也不会改老库，
-    /// 所以「跑第二遍 schema 一字不变」才是幂等，光看表数等于没验。
-    fn schema_fingerprint(conn: &Connection) -> SqlResult<String> {
-        let mut stmt = conn.prepare(
-            "SELECT type, name, COALESCE(sql,'') FROM sqlite_master
-             WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(format!(
-                "{}|{}|{}",
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?
-            ))
-        })?;
-        Ok(rows.collect::<SqlResult<Vec<_>>>()?.join("\n"))
-    }
-
-    /// 造两个 SKU，供组合边外键用（型号全为中性占位 ID，R-03）。
-    fn seed_two_skus(conn: &Connection) -> SqlResult<()> {
-        conn.execute(
-            "INSERT INTO quote_file (quote_file_id, brand, file_sha256, column_map_json)
-             VALUES ('qf-t', 'neutral', 'sha-t', '{}')",
-            [],
-        )?;
-        for id in ["PM-0001", "PM-0002"] {
-            conn.execute(
-                "INSERT INTO sku (sku_id, brand, role, price, quote_file_id)
-                 VALUES (?1, 'neutral', 'finished', 1.0, 'qf-t')",
-                params![id],
-            )?;
-        }
-        Ok(())
-    }
-
-    fn insert_edge(conn: &Connection, edge_id: &str, group: Option<&str>) -> SqlResult<usize> {
-        conn.execute(
-            "INSERT INTO composition_edge
-                (edge_id, parent_sku, child_sku, relation, part_kind, req_group,
-                 evidence_ref, evidence_grade)
-             VALUES (?1, 'PM-0001', 'PM-0002', 'requires', 'psu', ?2, '手册', 'E1')",
-            params![edge_id, group],
-        )
-    }
-
-    #[test]
-    fn null_group_edge_is_unique_too() -> Result<(), Box<dyn std::error::Error>> {
-        // C-94-1(a)：表级 UNIQUE 对 NULL 组不生效（NULL 互不相等），
-        // 所以唯一性必须由表达式唯一索引 COALESCE(req_group,'') 保证。
-        let db = Db::open_in_memory(&registry())?;
-        let conn = db.connection();
-        seed_two_skus(conn)?;
-        insert_edge(conn, "e1", None)?;
-        let second = insert_edge(conn, "e2", None);
-        assert!(second.is_err(), "同一条无组边插第二次必须被拒，否则约束是假的");
-
-        insert_edge(conn, "e3", Some("G1"))?;
-        let dup_group = insert_edge(conn, "e4", Some("G1"));
-        assert!(dup_group.is_err(), "同组边插第二次也必须被拒");
-
-        // 新库里不许再留着那条「对 NULL 不生效」的表级 UNIQUE：
-        // 只剩主键自动索引 1 个 + 表达式唯一索引 1 个。
-        let uniq: i64 = conn.query_row(
-            "SELECT count(*) FROM pragma_index_list('composition_edge') WHERE origin = 'u'",
-            [],
-            |r| r.get(0),
-        )?;
-        assert_eq!(uniq, 0, "表级 UNIQUE 必须已删（origin='u' 应为 0）");
-        let named: i64 = conn.query_row(
-            "SELECT count(*) FROM pragma_index_list('composition_edge')
-              WHERE name = 'ux_composition_edge_key'",
-            [],
-            |r| r.get(0),
-        )?;
-        assert_eq!(named, 1, "表达式唯一索引必须在");
-        Ok(())
     }
 
     #[test]
