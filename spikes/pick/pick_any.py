@@ -201,6 +201,26 @@ def ports_from_feat(d):
                 out["combo"] += n
             elif re.search(r"千兆", tail):
                 out["ge"] += n
+    # 口语/自然语言写法：数字在量词之后（「千兆电口至少24个」「电口总数不少于8个」）。
+    # _PORT_RE 只认「24个XX」这种数字在前的写法，整句读不出来 → 单点需求退化成功
+    # 「没有任何端口约束」，最后 min(cost) 恒取最便宜的机型（实测 45 对里 38 对都是
+    # 同一台 8 口机 MODEL-0369，被拿去顶 48 口、PoE、万兆光口）。
+    # 只在前面的清单式解析全空时才启用，避免干扰结构化清单。
+    if not any(out.values()):
+        _t = d or ""
+        _m = (re.search(r"(?:万兆|10G)\s*SFP[@+]?\s*光口[^，。；;]{0,10}?(?:至少|不少于|不低于|不小于|≥|大于等于)\s*(\d+)", _t, re.I)
+              or re.search(r"(?:至少|不少于|不低于|不小于|≥|大于等于)\s*(\d+)\s*个?\s*(?:万兆|10G)\s*SFP[@+]?\s*光口", _t, re.I)
+              or re.search(r"SFP[@+]\s*(?:端口)?\s*(?:至少|不少于|不低于|不小于|≥)\s*(\d+)", _t, re.I))
+        if _m:
+            out["xs"] = int(_m.group(1))
+        _m = (re.search(r"(?:千兆)?\s*SFP\s*光口[^，。；;]{0,10}?(?:至少|不少于|不低于|不小于|≥|大于等于)\s*(\d+)", _t, re.I)
+              or re.search(r"(?:至少|不少于|不低于|不小于|≥|大于等于)\s*(\d+)\s*个?\s*(?:千兆)?\s*SFP\s*光口", _t, re.I))
+        if _m and not out["xs"] and not out["sfp"]:
+            out["sfp"] = int(_m.group(1))
+        _m = (re.search(r"电口[^，。；;]{0,10}?(?:至少|不少于|不低于|不小于|≥|大于等于)\s*(\d+)\s*个?", _t, re.I)
+              or re.search(r"(?:至少|不少于|不低于|不小于|≥|大于等于)\s*(\d+)\s*个?\s*(?:千兆)?(?:以太网)?电口", _t, re.I))
+        if _m:
+            out["ge"] = int(_m.group(1))
     return out
 
 
@@ -2276,8 +2296,14 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                            f"[负偏离] 包转发率：清单要求 ≥{_np0:.0f}Mpps，"
                            f"超出线速上限（约 {_q2:.0f}Mpps），按端口与上联要求配置")
                 spec["pps"] = 0
+            # PoE 需求若走非 PoE 分支，会被直接配成不带供电的机型——D-390 已定「PoE 实配不足
+            # 一律判死」，这里必须自己判：单点路径 name 只有「交换机」，kind_of 看不到 feat 里的
+            # PoE 字样，所以 feat/name 出现 PoE 且不是「非POE/不带POE/无POE」即视为要 PoE。
+            _poe_need = (bool(re.search(r"POE|PoE|poe", (ln["feat"] or "") + " " + (rn or "")))
+                         and not re.search(r"非\s*POE|不带\s*POE|无\s*POE|不需\s*POE|不用\s*POE",
+                                           (ln["feat"] or "") + " " + (rn or ""), re.I))
             cand = [s for s in skus if s.fam == "交换机" and s.ports and s.ports >= need
-                    and s.gbps and not s.poe]
+                    and s.gbps and (s.poe if _poe_need else not s.poe)]
             # 非 PoE 交换分支同样要挡「上联只有固定 SC / PON 光口」的机型（D-234）：
             # NBF 光接入（ONU）实测曾混进 66 台普通交换候选池，只是被更便宜的铜交换机压住——
             # 靠价格不靠规则，换一份报价单就会漏出来。
@@ -2523,6 +2549,16 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                 _pw = [s for s in cand if s.poe]
                 if _pw:
                     cand = _pw
+            # 「要一台带无线的网关把宽带和 Wi-Fi 一起解决」是硬约束：客户明确要用网关替代
+            # 单独 AP，配成无 Wi-Fi 的 EG310XS-E 就交付不了。此前该字样一次都没被读过，
+            # 单点网关类 37 条全部塌缩到同一台无无线机型。
+            _need_wifi = bool(re.search(
+                r"带\s*(?:无线|Wi-?Fi)|无线网关|无线\s*一体|Wi-?Fi\s*[456]|带\s*Wi-?Fi",
+                rn + " " + (ln["feat"] or ""), re.I))
+            if _need_wifi:
+                _wf = [s for s in cand if s.wifi]
+                if _wf:
+                    cand = _wf
             cand = [s for s in cand if line_ok(s, ent)]
             ok = [s for s in cand if (s.capacity or 0) >= need_c]
             _over = ""
