@@ -41,7 +41,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _evidence_zone import spans_per_line  # noqa: E402  与门禁共用证据区判定（N-88-2）
+from _evidence_zone import inside, spans_per_line  # noqa: E402  与门禁共用证据区判定（N-88-2）
 
 ROOT = Path(__file__).resolve().parent.parent
 MAP_PATH = ROOT / ".local" / "pseudo-model-map.csv"
@@ -69,10 +69,6 @@ def tracked(root: Path, scopes: list[str] | None) -> list[str]:
 def evidence_spans(line: str) -> list[tuple[int, int]]:
     """本行里「属于证据」的字符区间——直接复用 `_evidence_zone`（N-88-2：不许两套规则）。"""
     return spans_per_line(line)
-
-
-def in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
-    return any(a <= pos < b for a, b in spans)
 
 
 def load_map(path: Path) -> dict[str, str]:
@@ -111,7 +107,7 @@ def rewrite(text: str, mapping: dict[str, str], allow_damage: bool) -> tuple[str
         pieces = []
         last = 0
         for m in MODEL_RE.finditer(line):
-            if in_spans(m.start(), spans) and not allow_damage:
+            if inside(m.start(), spans) and not allow_damage:
                 skipped += 1
                 continue
             pieces.append(line[last:m.start()])
@@ -123,6 +119,42 @@ def rewrite(text: str, mapping: dict[str, str], allow_damage: bool) -> tuple[str
     return "".join(out_lines), replaced, skipped
 
 
+def self_test() -> int:
+    """N-89-2：清理工具自己的证据区行为要有就近守卫，不用跑去门禁自检里找。
+
+    三个用例：证据 URL 里的型号不动、正文里的型号照换、显式 allow-damage 时才动。
+    """
+    # 夹具型号运行时拼，源码里不留字面（本文件也要过 R-03）
+    tok = "RG" + chr(45) + "TESTMODEL1"
+    mp = {tok: "PM-0001"}
+    ok = 0
+    fails = 0
+
+    def expect(name: str, cond: bool) -> None:
+        nonlocal ok, fails
+        print(f"  [{'PASS' if cond else 'FAIL'}] {name}")
+        ok += 1 if cond else 0
+        fails += 0 if cond else 1
+
+    ev = f"url: https://x.invalid/s?productModel={tok}&software=y\n"
+    new, n, sk = rewrite(ev, mp, allow_damage=False)
+    expect("证据 URL 内不替换", n == 0 and sk == 1 and tok in new)
+
+    body = f"name: {tok} 交换机\n"
+    new2, n2, sk2 = rewrite(body, mp, allow_damage=False)
+    expect("正文照换", n2 == 1 and sk2 == 0 and "PM-0001" in new2)
+
+    new3, n3, _ = rewrite(ev, mp, allow_damage=True)
+    expect("显式 allow-damage 才动证据", n3 == 1 and "PM-0001" in new3)
+
+    total = ok + fails
+    if fails:
+        print(f"SELF_TEST_FAIL: {fails}/{total}")
+        return 1
+    print(f"SELF_TEST_PASS: {total}/{total}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=str(ROOT))
@@ -131,12 +163,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--verify", action="store_true")
+    ap.add_argument("--self-test", action="store_true", help="跑证据区行为的独立自检")
     ap.add_argument(
         "--allow-evidence-damage",
         action="store_true",
         help="连取证 URL 里的型号一起换（会毁证据链，须在提交信息写明理由）",
     )
     a = ap.parse_args(argv)
+
+    if a.self_test:
+        return self_test()
 
     root = Path(a.root).resolve()
     map_path = Path(a.map)
@@ -157,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
             for line in text.splitlines():
                 spans = evidence_spans(line)
                 for m in MODEL_RE.finditer(line):
-                    if in_spans(m.start(), spans):
+                    if inside(m.start(), spans):
                         skipped_evidence += 1
                     else:
                         leak += 1
@@ -198,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             for i, line in enumerate(text.splitlines(), 1):
                 spans = evidence_spans(line)
-                hits = [m.group(0) for m in MODEL_RE.finditer(line) if in_spans(m.start(), spans)]
+                hits = [m.group(0) for m in MODEL_RE.finditer(line) if inside(m.start(), spans)]
                 if hits:
                     ev_samples.append(f"    {f}:{i} 跳过（证据 URL）：{hits[:3]}")
         if ev_samples:

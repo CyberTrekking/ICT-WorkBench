@@ -12,7 +12,10 @@
     3. `.pdf` 附件名之后的同行余下部分。
 
 用法：
-    from _evidence_zone import spans, inside, count_inside
+    from _evidence_zone import spans_per_line, inside, count_inside_line
+
+**不要**在这里再加一个「字段名之后到文末」的整篇版 `spans()`（N-89-1）：
+    那个语义会被误用成记账口径，把整篇后文都当证据区。行级 `spans_per_line` 是唯一口径。
 """
 from __future__ import annotations
 
@@ -20,13 +23,6 @@ import re
 
 URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
 EVIDENCE_FIELD_RE = re.compile(r"(source_url|evidence_url|productModel\s*=|url\s*:|\.pdf\b)")
-
-
-def spans(text: str) -> list[tuple[int, int]]:
-    """返回文本里的证据区区间列表（可能重叠，调用方用 `inside` 判）。"""
-    out = [m.span() for m in URL_RE.finditer(text)]
-    out += [(m.start(), len(text)) for m in EVIDENCE_FIELD_RE.finditer(text)]
-    return out
 
 
 def spans_per_line(line: str) -> list[tuple[int, int]]:
@@ -40,10 +36,10 @@ def inside(pos: int, zone: list[tuple[int, int]]) -> bool:
     return any(a <= pos < b for a, b in zone)
 
 
-def count_inside(text: str, pattern: re.Pattern[str]) -> int:
-    """数某个模式在证据区内的命中（整篇口径，供门禁记账）。"""
-    zone = spans(text)
-    return sum(1 for m in pattern.finditer(text) if inside(m.start(), zone))
+def count_inside_line(line: str, pattern: re.Pattern[str]) -> int:
+    """数某一行里、落在证据区内的命中。行级口径——与生产记账一致。"""
+    zone = spans_per_line(line)
+    return sum(1 for m in pattern.finditer(line) if inside(m.start(), zone))
 
 
 if __name__ == "__main__":
@@ -53,7 +49,7 @@ if __name__ == "__main__":
         'source_url: https://example.com/y\n'
         'b = "just text"\n'
     )
-    n = count_inside(sample, re.compile(r"example\.com"))
+    n = sum(count_inside_line(ln, re.compile(r"example\.com")) for ln in sample.splitlines())
     expected = 2
     print(f"evidence-zone fixture: {n} (expect {expected})")
     raise SystemExit(0 if n == expected else 1)

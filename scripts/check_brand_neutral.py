@@ -238,6 +238,7 @@ def write_baseline(path: "Path | str", hits: dict[str, dict[str, int]]) -> None:
         "# 注意（N-88-1）：「可清品牌」里 AGENTS.md 占 "
         f"{hits.get('AGENTS.md', {}).get('brand', 0)} 处，属决策证据，仍需用户裁决后才能动——",
         "#   「可清」只表示「技术上能替换」，不等于「执行层有权替换」。",
+        "# 全量（含白名单，便于算平）：可清 + 证据 + 白名单两项，三项相加即全仓品牌数。",
         "note: 存量债台账，目标归零；只降不升",
         "allowlist:",
     ]
@@ -363,12 +364,17 @@ def main(argv: list[str] | None = None) -> int:
     if ALLOWLIST:
         parts = []
         for rel in sorted(ALLOWLIST):
-            am, ab = count_in((root / rel).read_text(encoding="utf-8"))
-            parts.append(f"{rel} 型号 {am} / 品牌 {ab}")
+            am, ab, ae = count_detail((root / rel).read_text(encoding="utf-8"))
+            parts.append(f"{rel} 型号 {am} / 品牌 {ab} / 证据 {ae}")
         allow_note = "；白名单 " + "、".join(parts)
+    allow_total = 0
+    for rel in ALLOWLIST:
+        _, ab, ae = count_detail((root / rel).read_text(encoding="utf-8"))
+        allow_total += ab + ae
     print(
         f"BRAND_NEUTRAL_OK: 无新增；存量债 型号 {tm} / 可清品牌 {tb} / 证据内品牌 {te}"
-        f" / {len(hits)} 文件（基线内，目标：可清归零）{allow_note}"
+        f" / {len(hits)} 文件；全量品牌 {tb + te + allow_total}（= 可清 + 证据 + 白名单）"
+        f"（基线内，目标：可清归零）{allow_note}"
     )
     return 0
 
