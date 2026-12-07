@@ -251,6 +251,39 @@ def main():
             _wifi_bad.append(f"「{_s}」不该空池")
         elif (not _want) and _rows_w[0][2] in _sku and P._gw_has_wifi(_sku[_rows_w[0][2]]):
             _wifi_bad.append(f"「{_s}」配了射频机")
+    # 审查方 holdout（第 56 轮 T12 提供）：期望值按中文语义独立判，**不得因代码行为改动而改**。
+    # 作用：矩阵只证明「我想错的那部分收口了」，holdout 才证明「族收口了」。
+    _HOLDOUT = (
+        ("出口网关，下挂AP做无线覆盖", False),
+        ("出口网关，旁挂AC管无线覆盖", False),
+        ("出口网关负责办公区无线覆盖", False),
+        ("出口网关，无线覆盖不由本机负责", False),
+        ("出口网关，所在大楼无线覆盖", False),
+        ("出口网关，无线覆盖由本机提供", True),
+        ("出口网关，本机自带无线覆盖", True),
+        ("出口网关，整机内置无线覆盖", True),
+        ("出口网关，没有无线", False),
+        ("出口网关，所有无线AP由AC管理", False),
+        ("出口网关，客户要无线覆盖整个厂区200亩", False),
+        ("出口网关，支持Wi-Fi 6", True),
+    )
+    for _s, _exp in _HOLDOUT:
+        if P.gw_wifi_need(_s)[0] != _exp:
+            _wifi_bad.append(f"holdout「{_s}」期望 {_exp}，实得 {P.gw_wifi_need(_s)[0]}")
+    # 端到端扩到每个族至少一条（走 compute_lines → 选中机型 → _gw_has_wifi）
+    for _s, _want in (("出口网关，下挂AP做无线覆盖", False),
+                      ("出口网关，本机自带无线覆盖", True),
+                      ("出口网关，无线覆盖不由本机负责", False),
+                      ("出口网关，整机内置无线覆盖", True)):
+        _nm, _ft = _s.split("，", 1)
+        _o = P.compute_lines([{"name": _nm, "feat": _ft, "qty": 1}], line_want="probe")
+        _rows_w = _o.get("rows") or []
+        if not _rows_w:
+            _wifi_bad.append(f"端到端「{_s}」空池")
+        else:
+            _has = _rows_w[0][2] in _sku and P._gw_has_wifi(_sku[_rows_w[0][2]])
+            if _has != _want:
+                _wifi_bad.append(f"端到端「{_s}」期望射频={_want}，实得 {_has}")
     for _m in _wifi_bad:
         _pf_bad.append(f"无线矩阵 → {_m}")
     for _m in _pf_bad:
