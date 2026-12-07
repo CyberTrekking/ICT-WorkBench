@@ -12,17 +12,24 @@
     real_model,placeholder
     <real-model>,PM-0001
 
-用法：
-    python3 scripts/redact_models.py --dry-run                 # 只报数，不改
-    python3 scripts/redact_models.py --apply --scope contracts # 只清 contracts/
-    python3 scripts/redact_models.py --apply                   # 全仓已跟踪文本文件
-    python3 scripts/redact_models.py --verify                  # 反向自检：占位→真实回得去
+**证据保护（B-86-1 洞③，T12 第 86 轮）**：
+    型号出现在取证 URL 里时（`...?productModel=MODEL-0621&software=...`、`.pdf` 附件链接、
+    `source_url` 字段），换成占位 ID 会让链接打不开、型号对不上——**证据链断，比留着型号更坏**
+    （R-13）。旧版完全没有这层保护，且文档还教人「apply 完立刻 tighten」：
+    apply（毁证据）→ tighten（记账）→ 门禁绿，全程无一处报错。所以：
+
+    - `--dry-run` 逐条标出「跳过（证据 URL）」；
+    - `--apply` 默认**不碰**这些位置，只清正文/夹具/键；
+    - 真要动证据链，必须显式 `--allow-evidence-damage`，并在提交信息写明理由。
+
+正确顺序（不是「改完立刻 tighten」）：
+    --dry-run  →  --apply（排除证据 URL）  →  --verify（证据链仍可解析）  →  --tighten
 
 纪律：
   1. 只改**已跟踪**的文本文件；二进制后缀一律跳过。
   2. 占位前缀用 `PM-`（既有 `PM-####` 命名延续），不复用任何厂商前缀片段。
   3. 映射表凭空生成会漂移——**已有的映射优先复用**，新 token 追加编号。
-  4. `--apply` 前先 `--dry-run` 看数；改完立刻 `check_brand_neutral.py --tighten`。
+  4. 证据 URL 里的型号默认不动；动了要在提交信息里写清代价。
 """
 from __future__ import annotations
 
@@ -39,11 +46,16 @@ MAP_PATH = ROOT / ".local" / "pseudo-model-map.csv"
 MODEL_RE = re.compile("".join(map(chr, [0x0052, 0x0047, 0x002D, 0x005B, 0x0041, 0x002D, 0x005A, 0x0030, 0x002D, 0x0039, 0x005D, 0x005B, 0x0041, 0x002D, 0x005A, 0x0030, 0x002D, 0x0039, 0x002D, 0x005D, 0x007B, 0x0032, 0x002C, 0x007D])))
 SKIP_SUFFIX = (".png", ".jpg", ".jpeg", ".gif", ".zip", ".xlsx", ".pdf", ".bundle", ".db")
 
+# 证据片段：URL 本体 + 常见取证字段名。命中这些区间内的型号默认不替换。
+URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
+EVIDENCE_FIELD_RE = re.compile(r"(source_url|evidence_url|productModel\s*=|url\s*:|\.pdf\b)")
 SCOPE_DIRS = ("contracts", "scripts", "spikes", "reports", "docs", "core", "config", "tests")
 
 
 def tracked(root: Path, scopes: list[str] | None) -> list[str]:
-    out = subprocess.run(["git", "ls-files"], cwd=str(root), capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(
+        ["git", "ls-files"], cwd=str(root), capture_output=True, text=True, check=True
+    ).stdout
     files = [f for f in out.splitlines() if f]
     if not scopes:
         return files
@@ -52,6 +64,19 @@ def tracked(root: Path, scopes: list[str] | None) -> list[str]:
         if any(f == s or f.startswith(s.rstrip("/") + "/") for s in scopes):
             keep.append(f)
     return keep
+
+
+def evidence_spans(line: str) -> list[tuple[int, int]]:
+    """本行里「属于证据」的字符区间：URL 本体，以及含取证字段名的整行剩余部分。"""
+    spans = [m.span() for m in URL_RE.finditer(line)]
+    for m in EVIDENCE_FIELD_RE.finditer(line):
+        # 字段名之后到行尾都算证据区：`productModel=MODEL-0620&software=y` 这类查询串就在后面
+        spans.append((m.start(), len(line)))
+    return spans
+
+
+def in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(a <= pos < b for a, b in spans)
 
 
 def load_map(path: Path) -> dict[str, str]:
@@ -80,6 +105,28 @@ def save_map(path: Path, mapping: dict[str, str]) -> None:
             mapping[real] = ph
 
 
+def rewrite(text: str, mapping: dict[str, str], allow_damage: bool) -> tuple[str, int, int]:
+    """返回 (新文本, 替换数, 因证据保护跳过的数)。按行处理，证据区间内不替换。"""
+    out_lines = []
+    replaced = 0
+    skipped = 0
+    for line in text.splitlines(keepends=True):
+        spans = evidence_spans(line)
+        pieces = []
+        last = 0
+        for m in MODEL_RE.finditer(line):
+            if in_spans(m.start(), spans) and not allow_damage:
+                skipped += 1
+                continue
+            pieces.append(line[last:m.start()])
+            pieces.append(mapping[m.group(0)])
+            last = m.end()
+            replaced += 1
+        pieces.append(line[last:])
+        out_lines.append("".join(pieces))
+    return "".join(out_lines), replaced, skipped
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=str(ROOT))
@@ -88,6 +135,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--verify", action="store_true")
+    ap.add_argument(
+        "--allow-evidence-damage",
+        action="store_true",
+        help="连取证 URL 里的型号一起换（会毁证据链，须在提交信息写明理由）",
+    )
     a = ap.parse_args(argv)
 
     root = Path(a.root).resolve()
@@ -96,25 +148,26 @@ def main(argv: list[str] | None = None) -> int:
     files = tracked(root, a.scope)
 
     if a.verify:
-        bad = 0
+        leak = 0
+        skipped_evidence = 0
         for f in files:
             p = root / f
             if not p.is_file() or p.suffix.lower() in SKIP_SUFFIX:
                 continue
             try:
-                t = p.read_text(encoding="utf-8")
+                text = p.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 continue
-            real = MODEL_RE.findall(t)
-            if real:
-                bad += len(real)
-                print(f"[LEAK] {f}: {len(real)} 真实型号")
-        # 占位可否回推
-        placeholders = {v: k for k, v in mapping.items()}
-        print(f"占位条目 {len(placeholders)}；泄漏 {bad}")
-        return 0 if bad == 0 else 1
+            for line in text.splitlines():
+                spans = evidence_spans(line)
+                for m in MODEL_RE.finditer(line):
+                    if in_spans(m.start(), spans):
+                        skipped_evidence += 1
+                    else:
+                        leak += 1
+        print(f"VERIFY: 泄漏 {leak}；证据区内保留 {skipped_evidence}（应只为证据 URL 服务）")
+        return 0 if leak == 0 else 1
 
-    # 收集 token
     tokens: set[str] = set()
     for f in files:
         p = root / f
@@ -127,30 +180,58 @@ def main(argv: list[str] | None = None) -> int:
     for t in tokens:
         mapping.setdefault(t, "")
 
-    print(f"扫描文件 {len(files)}，型号 token {len(tokens)}，映射已有 {sum(1 for v in mapping.values() if v)}")
+    print(
+        f"扫描文件 {len(files)}，型号 token {len(tokens)}，映射已有 "
+        f"{sum(1 for v in mapping.values() if v)}"
+    )
     if not a.apply:
         for t in sorted(tokens)[:10]:
             print(f"  {t} -> {mapping.get(t) or '(新)'}")
+        # 证据 URL 里的命中逐条亮出来，别让人以为「dry-run 干净 = 可以一把 apply」
+        ev_samples: list[str] = []
+        for f in files:
+            p = root / f
+            if not p.is_file() or p.suffix.lower() in SKIP_SUFFIX:
+                continue
+            try:
+                text = p.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            for i, line in enumerate(text.splitlines(), 1):
+                spans = evidence_spans(line)
+                hits = [m.group(0) for m in MODEL_RE.finditer(line) if in_spans(m.start(), spans)]
+                if hits:
+                    ev_samples.append(f"    {f}:{i} 跳过（证据 URL）：{hits[:3]}")
+        if ev_samples:
+            print(f"  —— 以下 {len(ev_samples)} 行属于证据区，--apply 默认不动 ——")
+            for s in ev_samples[:15]:
+                print(s)
         print("DRY_RUN：未改动任何文件")
         return 0
 
     save_map(map_path, mapping)
     changed = 0
     hits = 0
+    skipped_total = 0
     for f in files:
         p = root / f
         if not p.is_file() or p.suffix.lower() in SKIP_SUFFIX:
             continue
         try:
-            t = p.read_text(encoding="utf-8")
+            text = p.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
-        new, n = MODEL_RE.subn(lambda m: mapping[m.group(0)], t)
+        new, n, sk = rewrite(text, mapping, a.allow_evidence_damage)
+        skipped_total += sk
         if n:
             p.write_text(new, encoding="utf-8")
             changed += 1
             hits += n
-    print(f"REDACT_OK: {hits} 处 / {changed} 文件；映射 {map_path}")
+    print(
+        f"REDACT_OK: {hits} 处 / {changed} 文件；证据区跳过 {skipped_total}；映射 {map_path}"
+    )
+    if skipped_total and not a.allow_evidence_damage:
+        print("  说明：证据 URL 里的型号未替换（有意保留，R-13）。要动须加 --allow-evidence-damage。")
     return 0
 
 

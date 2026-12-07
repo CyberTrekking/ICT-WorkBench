@@ -348,8 +348,16 @@ class MeasureResult:
     r_percent: float | None = None
     r_reference_percent: float | None = None
     r_reference_include_manual_percent: float | None = None
+    # 两个「补录」口径必须分清（B-86-2，T12 第 86 轮）：
+    #   manual_track_detail    = 有补录行的型号（不管有没有 URL / verified）
+    #   manual_qualified_detail= 补录行**达标**、真把对照 R 撑起来的型号
+    # 对照 R 只加后者（`qualified | manual_qualified`），所以任何「差多少」的等式
+    # 右端只能用后者。两者只在「补录了但没 URL / 未 verified」时不等——
+    # 而那恰恰是人工补录最常见的形态，用错就会报一条不存在的矛盾。
     manual_track_models: int = 0
     manual_track_detail: list[str] = field(default_factory=list)
+    manual_qualified_models: int = 0
+    manual_qualified_detail: list[str] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
     status_code: str = ""
 
@@ -446,6 +454,8 @@ def measure(
     result.qualified_detail = sorted(qualified)
     result.manual_track_models = len(manual_track)
     result.manual_track_detail = sorted(manual_track)
+    result.manual_qualified_models = len(manual_qualified)
+    result.manual_qualified_detail = sorted(manual_qualified)
     if include_manual:
         result.flags.append(
             "NON_OFFICIAL_INCLUDE_MANUAL（含补录对照，D-105 禁用，不是正式 R）"
@@ -523,7 +533,8 @@ def render_text(result: MeasureResult, *, role: str) -> str:
         f"  其中 manual_entry=true    : {result.evidence_manual_rows}",
         "",
         "双轨统计（D-105，仅参考，永不进 R）:",
-        f"  补录成品型号数            : {result.manual_track_models}"
+        f"  补录成品型号数（有补录行）: {result.manual_track_models}",
+        f"  补录达标型号数（撑起对照）: {result.manual_qualified_models}",
         f"  {result.manual_track_detail[:10]}",
     ]
     if result.r_reference_include_manual_percent is not None:

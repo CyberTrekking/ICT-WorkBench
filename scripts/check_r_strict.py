@@ -98,8 +98,15 @@ def check(result) -> list[str]:
             fails.append("分母为 0 却算出了 R：口径错")
         else:
             strict_set = set(result.qualified_detail)
-            # 只靠补录才合格的型号 = 出现在补录轨道、且不在「严格口径合格集合」里的
-            manual_only_n = len(set(result.manual_track_detail) - strict_set)
+            # 只靠补录才合格的型号（B-86-2，T12 第 86 轮）：
+            # 右端必须用 `manual_qualified_detail`（补录**达标**、真撑起对照 R 的那些），
+            # 不能用 `manual_track_detail`（只是「有补录行」）。
+            # 举例：C 有补录且达标、D 有补录但没 URL——union 只多 C 一个，
+            # 用 track 却会算成两个，差值等式立刻假报。
+            manual_q = getattr(result, "manual_qualified_detail", None)
+            if manual_q is None:  # 旧结果对象兜底：退化为 track，但要在 flags 里说清
+                manual_q = result.manual_track_detail
+            manual_only_n = len(set(manual_q) - strict_set)
             expected_delta = manual_only_n / denom * 100.0
             delta = loose_r - strict_r
             if abs(delta - expected_delta) > 1e-6:
@@ -135,7 +142,7 @@ def self_test() -> int:
     """
     from types import SimpleNamespace
 
-    def stub(strict, loose, manual_rows, qualified, track, physical=None, denominator=4):
+    def stub(strict, loose, manual_rows, qualified, track, physical=None, denominator=4, manual_q=None):
         return SimpleNamespace(
             r_percent=strict,
             r_reference_include_manual_percent=loose,
@@ -144,6 +151,8 @@ def self_test() -> int:
             qualified_detail=qualified,
             qualified_detail_physical=physical,
             manual_track_detail=track,
+            # 默认与 track 相同（旧夹具兼容）；B-86-2 的负例显式传入不同的集合
+            manual_qualified_detail=track if manual_q is None else manual_q,
             denominator_finished=denominator,
         )
 
@@ -158,6 +167,13 @@ def self_test() -> int:
         ("两条路径一致", stub(50.0, 75.0, 2, ["A", "B"], ["C"], ["A", "B"]), True),
         # 差值为 0 但仍有补录：说明补录一个也没撑起 R，等式应判失败（信息量为 0 的绿灯）
         ("差值为 0 而补录存在", stub(50.0, 50.0, 2, ["A", "B"], ["C"]), False),
+        # B-86-2 回归：C 补录达标、D 有补录行但未达标（无 URL）。
+        # 正确算法只看 C（1/4=25pp，50+25=75 ✓）；若误用 track（2 个）会算成 50pp 而假报。
+        (
+            "补录未达标的型号不参与差值（B-86-2）",
+            stub(50.0, 75.0, 2, ["A", "B"], ["C", "D"], None, 4, ["C"]),
+            True,
+        ),
     ]
     failures = []
     for name, res, should_pass in cases:
