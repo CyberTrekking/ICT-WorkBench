@@ -343,9 +343,9 @@ gate_codes:
       semantics: "D-223①；整机按自身参数，config 按聚合参数"
       severity: block
       blocking: true
-      enforced_by: []          # core 未实现；实现后填 checker 名
-      pending_impl: true
-      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
+      enforced_by: [spikes/pick/pick_any.py::drop_underspec]   # 2026-12-07 D-390 主路径已接线
+      pending_impl: false
+      main_path_bound: true    # 2026-12-07 D-390：端口/供电实配不足的行由 drop_underspec 判死剔除 + 缺口升 [阻断]
     - code: BARE_CHILD
       name: 子件单列
       semantics: "交付行出现 role ∈ {subassembly, accessory, license, bundle} 的独立行（D-223③）"

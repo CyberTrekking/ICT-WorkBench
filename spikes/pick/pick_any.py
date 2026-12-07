@@ -765,6 +765,26 @@ def _qty(v):
         return 0
 
 
+
+def drop_underspec(rows, gaps):
+    """D-390（用户 2026-12-07 拍板「判死」）：端口/供电实配不够的行不进方案。
+
+    判据只认「全库都凑不够」的两种写法：`实配最多`（电口/光口全库最高也不够）与
+    `库内最大仅`（PoE 功率库内最高也不够）。
+    **不判死**「差 N 个但存在更贴近机型」的降档——那是用户此前确认过的正确行为
+    （案例9 序号3：28 电配 24 电，缺口 4 在 25% 内），一刀切会推翻已确认口径。
+
+    返回被剔除的行数；剔除后合计由调用方重算，缺口升级为 [阻断] 以便顶到方案首页。
+    """
+    dead_kw = ("实配最多", "库内最大仅")
+    dead = [r for r in rows if any(k in str(r[7] if len(r) > 7 else "") for k in dead_kw)]
+    for r in dead:
+        rows.remove(r)
+        why = str(r[7] if len(r) > 7 else "")
+        gaps.append((r[0], 0, f"[阻断][HARD_CONSTRAINT_MISS] {r[2]} 因端口/供电实配不足已从方案中剔除"
+                                f"（原判定：{why[:60]}），本类设备须另配满足档位"))
+    return len(dead)
+
 def chassis_selfcheck(rows):
     """机框自洽独立断言（D-389）：空机箱 / 超槽位 / 板卡族属不符 / 缺主控 / 缺电源 / 电源混型。
 
@@ -2990,6 +3010,15 @@ def compute_lines(lines, case=None, exp=None):
             _tg = "待确认"
         _tagged.append((g[0], g[1], f"[{_tg}] {_t}"))
     gaps = _tagged
+
+    # D-390（用户 2026-12-07 当场拍板「判死」）：端口/PoE 实配不够的行**不进方案**。
+    # 判据只认「全库都凑不够」那两种写法（"实配最多"、"库内最大仅"）——
+    # 「差 N 个但存在更贴近机型」的降档是用户此前确认过的正确行为（案例9 序号3：
+    # 28 电配 24 电，缺口 4 属 25% 内），不能一起判死，否则等于推翻已确认口径。
+    _n_dead = drop_underspec(rows, gaps)
+    if _n_dead:
+        tp = sum(x[5] for x in rows)
+        tc = sum(x[6] for x in rows)
 
     # 机框自洽独立断言（D-389）：与来源路径无关，只看最终清单
     try:
