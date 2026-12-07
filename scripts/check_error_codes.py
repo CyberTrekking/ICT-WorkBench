@@ -33,12 +33,16 @@ def parse_codes(text):
             if cur:
                 out.append(cur)
             cur = {"code": m.group(1), "pending": False, "enforced": False, "sev": "",
-                   "bound": None}
+                   "bound": None, "na": False, "note": False}
             continue
         if cur is None:
             continue
         if re.search(r"pending_impl:\s*true", line):
             cur["pending"] = True
+        if re.search(r"main_path_note:", line):
+            cur["note"] = True
+        if re.search(r"applicability:\s*not_applicable", line):
+            cur["na"] = True
         if re.search(r"main_path_bound:\s*(true|false)", line):
             cur["bound"] = "true" in line.split("main_path_bound:")[1][:8]
         if re.search(r"enforced_by:\s*\[.+\]", line):   # 非空列表才算有登记
@@ -87,14 +91,31 @@ def main():
     print(f"  A 主路径会用（真会响）：{len(a)}")
     print(f"  B 只有校验器 / core 有：{len(b)}")
     print(f"  C 全仓无执行点（纯登记）：{len(c)}" + (f" —— {'、'.join(c[:8])}" if c else ""))
-    known_unbound = [e["code"] for e in codes if e["bound"] is False]
-    print(f"  已登记「功能在/不在待核、码未绑」：{len(known_unbound)}")
+    # 2026-12-07 D-392：bound=false 的码已全部过一遍，拆成三类，不再笼统叫「待核」
+    na = [e["code"] for e in codes if e["na"]]
+    pend = [e["code"] for e in codes
+            if e["bound"] is False and e["pending"] and not e["na"]]
+    # 双轨缺口：校验器/契约里有实现，主路径不查（盲审 D3 点名的 31 条即此类）
+    dual = [e["code"] for e in codes
+            if e["bound"] is False and not e["pending"] and not e["na"] and e["note"]]
+    untriaged = [e["code"] for e in codes
+                 if e["bound"] is False and not e["pending"] and not e["na"] and not e["note"]]
+    print(f"  架构/口径不适用（applicability: not_applicable）：{len(na)}"
+          + (f" —— {'、'.join(na)}" if na else ""))
+    print(f"  已核实未实现（挂账，pending_impl + main_path_note）：{len(pend)}")
+    print(f"  双轨缺口（校验器有、主路径不查，已定性）：{len(dual)}"
+          + (f" —— {'、'.join(dual)}" if dual else ""))
+    print(f"  仍待核（未定性）：{len(untriaged)}"
+          + (f" —— {'、'.join(untriaged)}" if untriaged else ""))
     print(f"  台账虚高（未标 pending 却主路径无命中）：{len(inflate)}"
           + (f" —— {'、'.join(inflate[:8])}" if inflate else ""))
     print(f"  标注过期（标 pending 但已能用）：{len(stale)}"
           + (f" —— {'、'.join(stale[:8])}" if stale else ""))
-    if inflate:
-        print("  处置：给这些码补 pending_impl: true，或补上真正的抛出点。")
+    if inflate or untriaged:
+        if inflate:
+            print("  处置：给这些码补 pending_impl: true，或补上真正的抛出点。")
+        if untriaged:
+            print("  处置：逐条定性——要么接线（bound=true），要么标 pending_impl，要么标 not_applicable。")
         return 1
     print("  结论：台账没有虚报（凡未标 pending 的均已在主路径生效）")
     return 0

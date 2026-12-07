@@ -312,6 +312,15 @@ def direct_model(feat):
 
 
 # 机箱组合登记：业务槽 / 主控 / 电源型号 / 电源个数（1+1 冗余）/ 板卡系列
+# 官网「电源与功耗 / 电源输入」逐字写明「无配套电源，需自行购买」的机型（当前 4 台工业 MODEL-0244）。
+# 必配性来自官网 E1 原文 → 缺电源判**阻断**（EXTERNAL_PSU_REQUIRED）；
+# 具体型号指名来自报价单「适用于」清单，属 E1-s 线索 → 只影响选哪个型号，不影响「必须有」。
+# 两层分开，是 composition-edges.csv 里同一行 E1s 边混着两种证据造成的口径缺口。
+EXTERNAL_PSU_MODELS = {
+    "MODEL-0550", "MODEL-0552",
+    "MODEL-0551", "MODEL-0553",
+}
+
 CHASSIS = {
     "MODEL-0533": {"slots": 2, "cm": None, "psu": "MODEL-0566", "psu_n": 2, "fam": "MODEL-0115",
                    "note": "1U 双槽，线卡兼管理，容量 758G/7.58T"},
@@ -521,7 +530,7 @@ def build_chassis(box_model, need_sfp, need_ge, need_xs, board_reqs=None):
     """
     cfg = CHASSIS.get(box_model)
     if not cfg:
-        return None, f"机箱 {box_model} 未登记配套板卡/电源，无法配成整机"
+        return None, f"[SLOT_MODEL_UNKNOWN] 机箱 {box_model} 未登记配套板卡/电源，无法配成整机"
     if not cfg.get("psu"):
         return None, f"报价单内无 {box_model} 配套电源型号，无法配成整机"
     # 同一机箱可能有多种电源可选（如 MODEL-0232 的 MODEL-0264 与 MODEL-0251），取成本最低的一种
@@ -1335,6 +1344,11 @@ def check_required_children(rows):
             # 「阻断权在 psu-builtin 台账」）；E1 / E0 直读边缺件才判阻断。
             _grades = {(g2 or "").upper() for _c, g2 in children}
             hard = bool(_grades - {"E1S", "E1-s", ""}) and not _grades <= {"E1S", "E1-s"}
+            # 必配性来自官网 E1 原文的机型（无内置电源）：缺件直接阻断，不受边表 E1s 降级影响
+            if parent in EXTERNAL_PSU_MODELS:
+                out.append((parent, f"[阻断][EXTERNAL_PSU_REQUIRED] {parent} 官网写明「无配套电源、需自行购买」，"
+                                      f"方案内未配电源（候选 {' / '.join(names)}），设备无法上电"))
+                continue
             tag = "[阻断]" if hard else "[子件]"
             tail = ("该行不得作为可交付整机，需补齐后再报价" if hard
                     else "该件在报价单内可售，建议按整机台数补配后再出正式报价")
@@ -2965,21 +2979,32 @@ def compute_lines(lines, case=None, exp=None):
             continue
         if (not _fiber_ok) and E.fiber_only_uplink(_s):
             gaps.append((_r[0], _r[1],
-                         f"[准入] {_s.model} 上联只有固定 SC/PON 光口、无电口上联，"
+                         f"[准入][UPLINK_SCENARIO_UNMET] {_s.model} 上联只有固定 SC/PON 光口、无电口上联，"
                          f"本需求未声明走光纤（D-234），该行需人工确认或换机型"))
         _c = E.camera_only_poe(_s.model)
         if _c and not _mon_ok:
-            gaps.append((_r[0], _r[1], f"[准入] {_s.model}：{_c}"))
+            # _c 来自 device-admission 的 camera_only_poe：端口只吃摄像头、不接电脑，
+            # 需求里没有监控类负载属「负载类型不支撑」→ LOAD_TYPE_UNSUPPORTED
+            gaps.append((_r[0], _r[1], f"[准入][LOAD_TYPE_UNSUPPORTED] {_s.model}：{_c}"))
         if _fiber_ok and E.fiber_only_uplink(_s):
             # 固定 SC 单模光口的对端必须反波长（contracts/device-admission.yaml optical_peer）：
             # 本端 TX1310/RX1550，对端就得 TX1550/RX1310。同向（FC11G-3B）接上不通，
             # 而且是「装完不亮」这种最难查的故障，交付前必须把对端型号点出来。
             _peers = [str(x[2]) for x in rows]
-            if not any(("FC11G-3A" in m) or ("1550" in m.upper() and "BIDI" in m.upper()) for m in _peers):
+            _wrong = [m for m in _peers
+                      if "FC11G-3B" in m or ("BIDI" in m.upper() and "1310" in m.upper())]
+            if _wrong:
+                # 配了同向模块：BIDI 两端收发同向，接上不通。这是确定的错，不是「待确认」
                 gaps.append((_r[0], _r[1],
-                             f"[配套] {_s.model} 上联为内置 SC 单模光口（TX1310/RX1550），"
-                             f"对端须配 MODEL-0400 或 MODEL-0113（反波长）；"
-                             f"禁用同向的 FC11G-3B / …SM1310-BIDI-B，接上不通"))
+                             f"[阻断][OPTICAL_PEER_DIRECTION_MISMATCH] {_s.model} 上联为内置 SC 单模光口"
+                             f"（TX1310/RX1550），方案配了对端 {' / '.join(_wrong)}——BIDI 两端收发同向，"
+                             f"接上不亮；须换 MODEL-0400 或 MODEL-0113（反波长）"))
+            elif not any(("FC11G-3A" in m) or ("1550" in m.upper() and "BIDI" in m.upper()) for m in _peers):
+                # 压根没配对端：判不了是否同向，只 flag，不能断言「配错了」
+                gaps.append((_r[0], _r[1],
+                             f"[配套][OPTICAL_PEER_UNVERIFIED] {_s.model} 上联为内置 SC 单模光口"
+                             f"（TX1310/RX1550），方案内未见对端模块，无法核实是否反波长；"
+                             f"对端须配 MODEL-0400 或 MODEL-0113，禁用同向 FC11G-3B"))
     # 必配子件核对（R-07 / miss_required_child）：边表 requires 的每组子件至少要有一个在方案里。
     # 此前主路径完全不读 .local/composition-edges.csv，机框缺电源、交换机缺授权、
     # 带光口缺模块都能照出价（盲审 D3 风险 1）。命中写 [阻断]，不给「可交付」的错觉。

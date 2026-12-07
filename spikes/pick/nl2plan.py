@@ -525,6 +525,24 @@ def build(text, tiers=("eco", "mid", "perf")):
         for g in (out["plans"][t]["result"].get("blocking") or []):
             _blk.append((t, g[0], str(g[2])))
     out["blocking"] = _blk
+    # D-392 / TIER_IDENTICAL：三档清单完全相同时必须报出来。
+    # R-09 明令「不得把三档做成同一清单换价格」，但此前没有任何机器判据——
+    # 只要引擎某天退化成「三档同一套配置、只是合计不同」，没人会发现。
+    try:
+        _sig = {}
+        for _t in tiers:
+            _rows = out["plans"][_t]["result"]["rows"]
+            _sig[_t] = tuple(sorted((str(r[2]), int(float(r[1]) or 0)) for r in _rows))
+        for _i in range(len(tiers)):
+            for _j in range(_i + 1, len(tiers)):
+                _a, _b = tiers[_i], tiers[_j]
+                if _sig[_a] and _sig[_a] == _sig[_b]:
+                    out["blocking"].append((
+                        f"{_a}/{_b}", 0,
+                        f"[阻断][TIER_IDENTICAL] {_a} 与 {_b} 清单完全相同（同型号同数量），"
+                        f"属「同一清单换价格」，R-09 禁止；须让两档在目标函数上真正分开"))
+    except Exception as _e:
+        sys.stderr.write(f"[tier_identical] {_e}\n")
     return out
 
 
