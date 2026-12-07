@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use ictwb_schema::{SkuParam, SlotRegistry, Violation, check_all};
+use ictwb_schema::{Grade, SkuParam, SlotRegistry, Violation, check_all};
 use rusqlite::{Connection, Result as SqlResult, params};
 
 /// DDL 清单。顺序有意义：`composition_edge` 与 `sku_param` 都外键引用 `sku`，
@@ -58,12 +58,12 @@ pub fn migrate(conn: &Connection) -> SqlResult<()> {
 pub fn guard_params(conn: &Connection, registry: &SlotRegistry) -> SqlResult<Vec<Violation>> {
     let mut stmt = conn.prepare(
         "SELECT sku_model, slot_id, normalization_target_version, param_value_raw, norm_value,
-                source_url, source_type, verified, manual_entry, evidence_grade,
+                source_url, source_type, fetched_at, verified, manual_entry, evidence_grade,
                 source_count, source_domains
          FROM sku_param",
     )?;
     let rows = stmt.query_map([], |r| {
-        let domains: String = r.get(11)?;
+        let domains: String = r.get(12)?;
         Ok(SkuParam {
             sku_model: r.get(0)?,
             slot_id: r.get(1)?,
@@ -72,10 +72,20 @@ pub fn guard_params(conn: &Connection, registry: &SlotRegistry) -> SqlResult<Vec
             norm_value: r.get(4)?,
             source_url: r.get(5)?,
             source_type: r.get(6)?,
-            verified: r.get::<_, i64>(7)? != 0,
-            manual_entry: r.get::<_, i64>(8)? != 0,
-            evidence_grade: r.get(9)?,
-            source_count: r.get::<_, i64>(10)? as u8,
+            fetched_at: r.get(7)?,
+            verified: r.get::<_, i64>(8)? != 0,
+            manual_entry: r.get::<_, i64>(9)? != 0,
+            evidence_grade: Grade::from_label(&r.get::<_, String>(10)?).ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    10,
+                    rusqlite::types::Type::Text,
+                    Box::new(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "evidence_grade 不在五枚举内",
+                    )),
+                )
+            })?,
+            source_count: r.get::<_, i64>(11)? as u8,
             source_domains: parse_domains(&domains),
         })
     })?;
@@ -106,8 +116,43 @@ fn serde_free_parse(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// 写一条参数（测试与导入共用）。DB 层 CHECK 先挡一遍，Rust 侧 INV 再挡一遍。
-pub fn upsert_param(conn: &Connection, p: &SkuParam) -> SqlResult<()> {
+/// 写入失败的两种来源：不变量（可定位到型号+槽位）与 SQL 层错误。
+#[derive(Debug)]
+pub enum UpsertError {
+    Invariant(Vec<Violation>),
+    Sql(rusqlite::Error),
+}
+
+impl std::fmt::Display for UpsertError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UpsertError::Invariant(v) => {
+                let codes: Vec<&str> = v.iter().map(|x| x.code).collect();
+                write!(f, "写入被不变量拦截：{}", codes.join(","))
+            }
+            UpsertError::Sql(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for UpsertError {}
+
+impl From<rusqlite::Error> for UpsertError {
+    fn from(e: rusqlite::Error) -> Self {
+        UpsertError::Sql(e)
+    }
+}
+
+/// 写一条参数（导入与测试共用）。
+///
+/// **写入路径自己守一遍**（N-83-3）：只在启动跑一次 `guard_params` 等于信任调用方——
+/// 任何新写入（批量导入、单项补录、外部脚本）都能绕过启动检查落库，等下次启动才发现。
+/// 所以这里先跑 `check_all`，不合格直接拒写，DB 的 CHECK 只作为第二道网。
+pub fn upsert_param(conn: &Connection, p: &SkuParam, registry: &SlotRegistry) -> Result<(), UpsertError> {
+    let bad = check_all(std::slice::from_ref(p), registry);
+    if !bad.is_empty() {
+        return Err(UpsertError::Invariant(bad));
+    }
     let domains = format!(
         "[{}]",
         p.source_domains
@@ -118,14 +163,14 @@ pub fn upsert_param(conn: &Connection, p: &SkuParam) -> SqlResult<()> {
     );
     conn.execute(
         "INSERT INTO sku_param (sku_model, slot_id, normalization_target_version, param_value_raw,
-             norm_value, source_url, source_type, verified, manual_entry, evidence_grade,
+             norm_value, source_url, source_type, fetched_at, verified, manual_entry, evidence_grade,
              source_count, source_domains)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
          ON CONFLICT (sku_model, slot_id) DO UPDATE SET
              normalization_target_version=excluded.normalization_target_version,
              param_value_raw=excluded.param_value_raw, norm_value=excluded.norm_value,
              source_url=excluded.source_url, source_type=excluded.source_type,
-             verified=excluded.verified, manual_entry=excluded.manual_entry,
+             fetched_at=excluded.fetched_at, verified=excluded.verified, manual_entry=excluded.manual_entry,
              evidence_grade=excluded.evidence_grade, source_count=excluded.source_count,
              source_domains=excluded.source_domains",
         params![
@@ -136,9 +181,10 @@ pub fn upsert_param(conn: &Connection, p: &SkuParam) -> SqlResult<()> {
             p.norm_value,
             p.source_url,
             p.source_type,
+            p.fetched_at,
             p.verified as i64,
             p.manual_entry as i64,
-            p.evidence_grade,
+            p.evidence_grade.as_str(),
             p.source_count as i64,
             domains,
         ],
@@ -172,9 +218,10 @@ mod tests {
             norm_value: Some("370".into()),
             source_url: Some("https://example.invalid/p".into()),
             source_type: "official_field".into(),
+            fetched_at: Some("2026-12-08T00:00:00Z".into()),
             verified: true,
             manual_entry: false,
-            evidence_grade: "E1".into(),
+            evidence_grade: Grade::E1,
             source_count: 1,
             source_domains: vec!["example.invalid".into()],
         }
@@ -184,11 +231,35 @@ mod tests {
         SlotRegistry::new().with("poe_budget_w", 2)
     }
 
+    /// 建库快照：表/索引/视图/触发器的名字 + 原始 SQL，按名字排序拼成一行。
+    /// 只数表数不够——`CREATE TABLE IF NOT EXISTS` 在字段改过时不会报错、也不会改老库，
+    /// 所以「跑第二遍 schema 一字不变」才是幂等，光看表数等于没验。
+    fn schema_fingerprint(conn: &Connection) -> SqlResult<String> {
+        let mut stmt = conn.prepare(
+            "SELECT type, name, COALESCE(sql,'') FROM sqlite_master
+             WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(format!(
+                "{}|{}|{}",
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?
+            ))
+        })?;
+        Ok(rows.collect::<SqlResult<Vec<_>>>()?.join("\n"))
+    }
+
     #[test]
-    fn migrate_is_idempotent() -> SqlResult<()> {
+    fn migrate_is_idempotent() -> Result<(), Box<dyn std::error::Error>> {
         let conn = open_in_memory()?;
         migrate(&conn)?;
+        let first = schema_fingerprint(&conn)?;
         migrate(&conn)?;
+        migrate(&conn)?;
+        let third = schema_fingerprint(&conn)?;
+        assert_eq!(first, third, "第二/三次 migrate 不得改动 schema");
+
         let n: i64 = conn.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN
              ('quote_file','sku','param_field','sku_param','composition_edge')",
@@ -196,11 +267,26 @@ mod tests {
             |r| r.get(0),
         )?;
         assert_eq!(n, 5, "五张表都要建出来");
+
+        // 关键：sku_param 必须与契约 13 字段逐字对齐（T12 第 84 轮点检项）。
+        // 少一个字段（此前缺 fetched_at）在 INSERT 显式列名时不会报错，只会静默丢数据。
+        let cols: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_table_info('sku_param')",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(cols, 13, "sku_param 字段数须为 13");
+        let has_fetched_at: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_table_info('sku_param') WHERE name='fetched_at'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(has_fetched_at, 1, "fetched_at 不得缺失");
         Ok(())
     }
 
     #[test]
-    fn foreign_keys_are_enforced() -> SqlResult<()> {
+    fn foreign_keys_are_enforced() -> Result<(), Box<dyn std::error::Error>> {
         let conn = open_in_memory()?;
         migrate(&conn)?;
         let err = conn.execute(
@@ -213,53 +299,80 @@ mod tests {
     }
 
     #[test]
-    fn db_check_blocks_e2_with_value() -> SqlResult<()> {
+    fn db_check_blocks_e2_with_value() -> Result<(), Box<dyn std::error::Error>> {
         let conn = open_in_memory()?;
         migrate(&conn)?;
         seed_sku(&conn)?;
         let mut p = base_param();
-        p.evidence_grade = "E2".into();
+        p.evidence_grade = Grade::E2;
         p.norm_value = Some("370".into());
-        assert!(upsert_param(&conn, &p).is_err(), "INV-3 必须在写入时挡住");
+        assert!(upsert_param(&conn, &p, &registry()).is_err(), "INV-3 必须在写入时挡住");
         Ok(())
     }
 
     #[test]
-    fn db_check_blocks_e0_single_source() -> SqlResult<()> {
+    fn db_check_blocks_e0_single_source() -> Result<(), Box<dyn std::error::Error>> {
         let conn = open_in_memory()?;
         migrate(&conn)?;
         seed_sku(&conn)?;
         let mut p = base_param();
-        p.evidence_grade = "E0".into();
+        p.evidence_grade = Grade::E0;
         p.source_count = 1;
-        assert!(upsert_param(&conn, &p).is_err(), "INV-2 下限必须在写入时挡住");
+        assert!(upsert_param(&conn, &p, &registry()).is_err(), "INV-2 下限必须在写入时挡住");
         Ok(())
     }
 
     #[test]
-    fn db_check_blocks_half_anchor() -> SqlResult<()> {
+    fn db_check_blocks_half_anchor() -> Result<(), Box<dyn std::error::Error>> {
         let conn = open_in_memory()?;
         migrate(&conn)?;
         seed_sku(&conn)?;
         let mut p = base_param();
         p.normalization_target_version = None;
-        assert!(upsert_param(&conn, &p).is_err(), "只有 slot_id 没版本 = 没锚点");
+        assert!(upsert_param(&conn, &p, &registry()).is_err(), "只有 slot_id 没版本 = 没锚点");
         Ok(())
     }
 
     #[test]
-    fn guard_catches_manual_entry_without_anchor() -> SqlResult<()> {
-        // 关键负例：DB 层全过（锚点成对、等级合法），但锚点指向不存在的槽 → Rust 侧必须拒
+    fn write_path_rejects_manual_entry_without_anchor() -> Result<(), Box<dyn std::error::Error>> {
+        // 关键负例：DB 层全过（锚点成对、等级合法），但锚点指向不存在的槽。
+        // N-83-3 之后**写入路径自己就要拒**，不能等下次启动 guard_params 才发现。
         let conn = open_in_memory()?;
         migrate(&conn)?;
         seed_sku(&conn)?;
         let mut p = base_param();
         p.slot_id = Some("ghost_slot".into());
         p.manual_entry = true;
-        p.evidence_grade = "E1-s".into();
+        p.evidence_grade = Grade::E1s;
         p.source_count = 0;
         p.source_domains = vec![];
-        upsert_param(&conn, &p)?;
+        match upsert_param(&conn, &p, &registry()) {
+            Err(UpsertError::Invariant(v)) => {
+                assert_eq!(v.len(), 1);
+                assert_eq!(v[0].code, "INV-1");
+            }
+            other => panic!("应当在写入时被 INV-1 拒绝，实际：{other:?}"),
+        }
+        // 且库里没留下半条
+        let n: i64 = conn.query_row("SELECT count(*) FROM sku_param", [], |r| r.get(0))?;
+        assert_eq!(n, 0, "被拒的写入不得落库");
+        Ok(())
+    }
+
+    #[test]
+    fn startup_guard_still_catches_rows_written_by_others() -> Result<(), Box<dyn std::error::Error>> {
+        // 启动巡检仍要有意义：库文件可能被外部工具改过、或来自旧版本。
+        // 这里绕过 upsert_param 直接写 SQL，模拟「别人写进来的坏行」。
+        let conn = open_in_memory()?;
+        migrate(&conn)?;
+        seed_sku(&conn)?;
+        conn.execute(
+            "INSERT INTO sku_param (sku_model, slot_id, normalization_target_version,
+                 param_value_raw, source_type, manual_entry, evidence_grade,
+                 source_count, source_domains)
+             VALUES ('TEST-0001','ghost_slot',2,'370','manual_typed',1,'E1-s',0,'[]')",
+            [],
+        )?;
         let v = guard_params(&conn, &registry())?;
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].code, "INV-1");
@@ -267,32 +380,32 @@ mod tests {
     }
 
     #[test]
-    fn guard_passes_legal_rows() -> SqlResult<()> {
+    fn guard_passes_legal_rows() -> Result<(), Box<dyn std::error::Error>> {
         let conn = open_in_memory()?;
         migrate(&conn)?;
         seed_sku(&conn)?;
-        upsert_param(&conn, &base_param())?;
+        upsert_param(&conn, &base_param(), &registry())?;
         let mut m = base_param();
         m.manual_entry = true;
-        m.evidence_grade = "E1-s".into();
+        m.evidence_grade = Grade::E1s;
         m.source_url = None;
         m.source_count = 0;
         m.source_domains = vec![];
-        upsert_param(&conn, &m)?;
+        upsert_param(&conn, &m, &registry())?;
         assert!(guard_params(&conn, &registry())?.is_empty());
         Ok(())
     }
 
     #[test]
-    fn domains_roundtrip() -> SqlResult<()> {
+    fn domains_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
         let conn = open_in_memory()?;
         migrate(&conn)?;
         seed_sku(&conn)?;
         let mut p = base_param();
-        p.evidence_grade = "E0".into();
+        p.evidence_grade = Grade::E0;
         p.source_count = 2;
         p.source_domains = vec!["a.example".into(), "b.example".into()];
-        upsert_param(&conn, &p)?;
+        upsert_param(&conn, &p, &registry())?;
         let v = guard_params(&conn, &registry())?;
         assert!(v.is_empty(), "两独立域名应满足 INV-2：{v:?}");
         Ok(())

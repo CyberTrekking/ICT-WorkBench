@@ -1486,6 +1486,25 @@ def _check_slot_registry(root: Path) -> Dict[str, str]:
         return _check("slot_registry", FAIL, "；".join(hits[:2])[:200] or out[-160:])
     return _check("slot_registry", PASS, out.splitlines()[-1] if out else "一致")
 
+def _check_sku_param_fields(root: Path) -> Dict[str, str]:
+    """契约 `sku_param` 字段 ↔ DDL 列逐字互校（第 83 轮整改补，第 84 轮点检项）。
+
+    为什么必须独立成项：DDL 少一列时，显式列名的 INSERT 照样成功，只是静默丢数据
+    （fetched_at 此前就是这么缺的）。契约多/少一列与改表一样，都不该靠人眼发现。
+    """
+    script = root / "scripts" / "check_sku_param_fields_parity.py"
+    if not script.is_file():
+        return _check("sku_param_fields", FAIL,
+                      "scripts/check_sku_param_fields_parity.py 缺失：13 字段对齐无执行者")
+    proc = subprocess.run([sys.executable, str(script)],
+                          cwd=str(root), capture_output=True, text=True)
+    out = (proc.stdout or "").strip()
+    if proc.returncode != 0:
+        hits = [ln for ln in out.splitlines() if ln.startswith("[FAIL]")]
+        return _check("sku_param_fields", FAIL, "；".join(hits[:2])[:200] or out[-160:])
+    return _check("sku_param_fields", PASS, out.splitlines()[-1] if out else "一致")
+
+
 def evaluate_m0(root: Path) -> Dict[str, Any]:
     checks = [
         _check_r(root),
@@ -1506,6 +1525,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_capability_presence(root),
         _check_grade_literals(root),
         _check_slot_registry(root),
+        _check_sku_param_fields(root),
         _check_capability(root),
     ]
     return _verdict("m0", checks)

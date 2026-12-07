@@ -49,6 +49,56 @@ pub enum Relation {
 }
 
 /// 证据等级（与 `core/evidence` 对齐；此处只存标签，不重写判级）。
+///
+/// 为什么是枚举不是 `String`（N-83-2）：等级一旦是字符串，任何地方都能塞进 `"E1s"`、
+/// `"E1"`、`"e1-s"` 而编译期毫无察觉，判级分支就只能靠人眼对齐。做成枚举后：
+/// ① 只有五个值，构造即合法；② 对外写值唯一（`as_str()` 一律带连字符）；
+/// ③ 历史数据里的无连字符写法只在 `from_label()` 一处做别名映射，别处无从二次发明。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Grade {
+    E0,
+    E1,
+    /// 人工补录同源同上游（R-11）：无淘汰权，不得当 E0。
+    E1s,
+    E2,
+    E3,
+}
+
+impl Grade {
+    /// 对外唯一写法：`E1-s` 带连字符。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Grade::E0 => "E0",
+            Grade::E1 => "E1",
+            Grade::E1s => "E1-s",
+            Grade::E2 => "E2",
+            Grade::E3 => "E3",
+        }
+    }
+
+    /// 读取侧唯一入口：接受历史别名（`E1s` / `e1-s` / 首尾空白），其余一律 `None`。
+    /// 返回 `None` 而不是兜底成某个等级——兜底等于把「写法错」判成「等级对」。
+    pub fn from_label(raw: &str) -> Option<Grade> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "e0" => Some(Grade::E0),
+            "e1" => Some(Grade::E1),
+            "e1-s" | "e1s" => Some(Grade::E1s),
+            "e2" => Some(Grade::E2),
+            "e3" => Some(Grade::E3),
+            _ => None,
+        }
+    }
+
+    pub const ALL: [Grade; 5] = [Grade::E0, Grade::E1, Grade::E1s, Grade::E2, Grade::E3];
+}
+
+impl std::fmt::Display for Grade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// 五枚举的字符串视图（给断言与错误码文案用，不再另立一份字面量）。
 pub const GRADE_LABELS: [&str; 5] = ["E0", "E1", "E1-s", "E2", "E3"];
 
 /// 报价单版本。
@@ -87,9 +137,12 @@ pub struct SkuParam {
     pub norm_value: Option<String>,
     pub source_url: Option<String>,
     pub source_type: String,
+    /// 抓取时刻（RFC3339 / 本地库内一律 UTC）。契约 13 字段之一（D-404）：
+    /// 没有它就无法判断「这条参数是上周的还是去年的」，也没有依据做过期重抓。
+    pub fetched_at: Option<String>,
     pub verified: bool,
     pub manual_entry: bool,
-    pub evidence_grade: String,
+    pub evidence_grade: Grade,
     pub source_count: u8,
     pub source_domains: Vec<String>,
 }
@@ -108,7 +161,7 @@ pub struct Composition {
     pub parent: String,
     pub child: String,
     pub relation: Relation,
-    pub evidence_grade: String,
+    pub evidence_grade: Grade,
 }
 
 /// 兼容规则。
@@ -117,7 +170,7 @@ pub struct CompatRule {
     pub left: String,
     pub right: String,
     pub verdict: String,
-    pub evidence_grade: String,
+    pub evidence_grade: Grade,
 }
 
 /// 不变量违例。
@@ -173,7 +226,7 @@ pub fn check_inv1(param: &SkuParam, registry: &SlotRegistry) -> Option<Violation
     }
     let anchor = anchor_ok(param, registry);
     let expected = if anchor { "E1-s" } else { "E3" };
-    if param.evidence_grade != expected {
+    if param.evidence_grade.as_str() != expected {
         return Some(v(
             "INV-1",
             format!(
@@ -187,7 +240,7 @@ pub fn check_inv1(param: &SkuParam, registry: &SlotRegistry) -> Option<Violation
 
 /// INV-2：`E0 ⇒ 独立域名 ≥2`。
 pub fn check_inv2(param: &SkuParam) -> Option<Violation> {
-    if param.evidence_grade != "E0" {
+    if param.evidence_grade != Grade::E0 {
         return None;
     }
     let uniq: BTreeSet<&String> = param.source_domains.iter().collect();
@@ -206,7 +259,7 @@ pub fn check_inv2(param: &SkuParam) -> Option<Violation> {
 
 /// INV-3：`E2 ⇒ norm_value` 必须为空（报价单简述不入值通道）。
 pub fn check_inv3(param: &SkuParam) -> Option<Violation> {
-    if param.evidence_grade != "E2" {
+    if param.evidence_grade != Grade::E2 {
         return None;
     }
     if param.norm_value.is_some() {
@@ -249,9 +302,10 @@ mod tests {
             norm_value: Some("370".into()),
             source_url: Some("https://a.example/p/1".into()),
             source_type: "official_field".into(),
+            fetched_at: Some("2026-12-08T00:00:00Z".into()),
             verified: true,
             manual_entry: false,
-            evidence_grade: "E1".into(),
+            evidence_grade: Grade::E1,
             source_count: 1,
             source_domains: vec!["a.example".into()],
         }
@@ -261,9 +315,9 @@ mod tests {
     fn inv1_manual_with_anchor_must_be_e1s() {
         let mut p = base();
         p.manual_entry = true;
-        p.evidence_grade = "E1".into();
+        p.evidence_grade = Grade::E1;
         assert_eq!(check_inv1(&p, &registry()).unwrap().code, "INV-1");
-        p.evidence_grade = "E1-s".into();
+        p.evidence_grade = Grade::E1s;
         assert!(check_inv1(&p, &registry()).is_none());
     }
 
@@ -272,16 +326,16 @@ mod tests {
         let mut p = base();
         p.manual_entry = true;
         p.slot_id = None;
-        p.evidence_grade = "E1-s".into();
+        p.evidence_grade = Grade::E1s;
         assert_eq!(check_inv1(&p, &registry()).unwrap().code, "INV-1");
-        p.evidence_grade = "E3".into();
+        p.evidence_grade = Grade::E3;
         assert!(check_inv1(&p, &registry()).is_none());
     }
 
     #[test]
     fn inv2_e0_needs_two_domains() {
         let mut p = base();
-        p.evidence_grade = "E0".into();
+        p.evidence_grade = Grade::E0;
         assert_eq!(check_inv2(&p).unwrap().code, "INV-2");
         p.source_count = 2;
         p.source_domains = vec!["a.example".into(), "b.example".into()];
@@ -291,7 +345,7 @@ mod tests {
     #[test]
     fn inv3_e2_must_not_have_norm_value() {
         let mut p = base();
-        p.evidence_grade = "E2".into();
+        p.evidence_grade = Grade::E2;
         assert_eq!(check_inv3(&p).unwrap().code, "INV-3");
         p.norm_value = None;
         assert!(check_inv3(&p).is_none());
@@ -320,9 +374,9 @@ mod tests {
         p.manual_entry = true;
         p.slot_id = Some("ghost_slot".into());
         p.normalization_target_version = Some(9);
-        p.evidence_grade = "E1-s".into();
+        p.evidence_grade = Grade::E1s;
         assert_eq!(check_inv1(&p, &registry()).unwrap().code, "INV-1");
-        p.evidence_grade = "E3".into();
+        p.evidence_grade = Grade::E3;
         assert!(check_inv1(&p, &registry()).is_none());
     }
 
@@ -331,9 +385,9 @@ mod tests {
         let mut p = base();
         p.manual_entry = true;
         p.normalization_target_version = Some(1);
-        p.evidence_grade = "E1-s".into();
+        p.evidence_grade = Grade::E1s;
         assert_eq!(check_inv1(&p, &registry()).unwrap().code, "INV-1");
-        p.evidence_grade = "E3".into();
+        p.evidence_grade = Grade::E3;
         assert!(check_inv1(&p, &registry()).is_none());
     }
 
@@ -341,15 +395,22 @@ mod tests {
     fn inv1_legal_e1s_not_flagged() {
         let mut p = base();
         p.manual_entry = true;
-        p.evidence_grade = "E1-s".into();
+        p.evidence_grade = Grade::E1s;
         assert!(check_inv1(&p, &registry()).is_none());
     }
 
     #[test]
-    fn grade_enum_guard_catches_typo() {
-        let mut p = base();
-        p.evidence_grade = "E1s".into();
-        let out = check_all(&[p], &registry());
-        assert!(out.iter().any(|x| x.code == "GRADE-ENUM"));
+    fn grade_enum_only_five_values_and_one_spelling() {
+        // 类型已把非法值挡在编译期（N-83-2），这里守的是读取边界与对外写法：
+        // 历史别名 `E1s` 可读入、对外一律写 `E1-s`、`E9` 这类值必须读不进来。
+        assert_eq!(Grade::E1s.as_str(), "E1-s");
+        assert_eq!(Grade::from_label("E1s"), Some(Grade::E1s));
+        assert_eq!(Grade::from_label(" E1-S "), Some(Grade::E1s));
+        assert_eq!(Grade::from_label("E9"), None);
+        assert_eq!(Grade::from_label(""), None);
+        let labels: Vec<&str> = Grade::ALL.iter().map(|g| g.as_str()).collect();
+        assert_eq!(labels, GRADE_LABELS.to_vec());
+        // 五枚举之外无第六种写法：去重后仍是 5 个
+        assert_eq!(labels.iter().collect::<std::collections::BTreeSet<_>>().len(), 5);
     }
 }
