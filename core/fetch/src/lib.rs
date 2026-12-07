@@ -21,7 +21,10 @@ pub enum FetchOutcome {
         final_url: String,
         fetched_at: String,
     },
-    /// 页面在、标题不在、二次核对两次皆空（真无此型号）
+    /// 真无此型号。
+    ///
+    /// 接口形态的判据是**单一条件**：step1 `productSoftware` 的 `data` 为空（规格 v7 §5.6）。
+    /// HTML 形态才要「换 URL 变体 + 站内搜索」二次核对（§5.4.4，M3）。两种形态判据不共用（§5.7）。
     NotFound,
     /// 反爬 / 403 / 验证页
     Blocked { kind: BlockKind },

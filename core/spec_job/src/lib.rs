@@ -100,11 +100,13 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn new(skus: &[&str]) -> Self {
+    /// `max_attempts` 由调用方传入，**不在库里写默认值**（规格 §5.2：重试上限是配置项，
+    /// 硬编码等于把阈值藏进代码，改配置不生效也不报错）。
+    pub fn new(skus: &[&str], max_attempts: u32) -> Self {
         Self {
             items: skus.iter().map(|s| Item::new(s)).collect(),
             cursor: 0,
-            max_attempts: 3,
+            max_attempts,
         }
     }
 
@@ -226,7 +228,7 @@ mod tests {
     #[test]
     fn resume_does_not_refetch_done_items() {
         // 模拟「跑两项后中断，重启续跑」：已完成项抓取次数必须不变
-        let mut job = Job::new(&["A", "B", "C"]);
+        let mut job = Job::new(&["A", "B", "C"], 3);
         let a = job.next_pending().unwrap();
         job.apply(a, fetched(), 3);
         let b = job.next_pending().unwrap();
@@ -245,7 +247,7 @@ mod tests {
 
     #[test]
     fn manual_retry_does_not_touch_other_items() {
-        let mut job = Job::new(&["A", "B"]);
+        let mut job = Job::new(&["A", "B"], 3);
         let a = job.next_pending().unwrap();
         job.apply(a, fetched(), 4);
         let b = job.next_pending().unwrap();
@@ -265,7 +267,7 @@ mod tests {
     #[test]
     fn fetched_without_params_must_not_be_done() {
         // B-80-1：页在、参数 0 条 ⇒ manual_required / params_empty
-        let mut job = Job::new(&["PSU-1"]);
+        let mut job = Job::new(&["PSU-1"], 3);
         let i = job.next_pending().unwrap();
         job.apply(i, fetched(), 0);
         assert_eq!(job.items[i].state, State::ManualRequired);
@@ -274,7 +276,7 @@ mod tests {
 
     #[test]
     fn structure_changed_is_manual_not_auto() {
-        let mut job = Job::new(&["X"]);
+        let mut job = Job::new(&["X"], 3);
         let i = job.next_pending().unwrap();
         job.apply(i, FetchOutcome::StructureChanged, 0);
         assert_eq!(job.items[i].state, State::ManualRequired);
@@ -284,7 +286,7 @@ mod tests {
 
     #[test]
     fn only_timeout_and_rate_limited_auto_resume() {
-        let mut job = Job::new(&["T", "R", "C"]);
+        let mut job = Job::new(&["T", "R", "C"], 3);
         let t = job.next_pending().unwrap();
         job.apply(t, FetchOutcome::Timeout { ms: 3000 }, 0);
         let r = job.next_pending().unwrap();
@@ -300,7 +302,7 @@ mod tests {
     #[test]
     fn not_found_can_reenter_by_manual_retry() {
         // B-78-2：not_found 不得永久锁死
-        let mut job = Job::new(&["N"]);
+        let mut job = Job::new(&["N"], 3);
         let i = job.next_pending().unwrap();
         job.apply(i, FetchOutcome::NotFound, 0);
         assert_eq!(job.items[i].state, State::NotFound);
@@ -311,7 +313,7 @@ mod tests {
     #[test]
     fn manual_retry_makes_item_reachable_by_next_pending() {
         // B-82-3：重试后必须真的能被调度到，否则「单型号可单独补」是死路
-        let mut job = Job::new(&["A", "B"]);
+        let mut job = Job::new(&["A", "B"], 3);
         let a = job.next_pending().unwrap();
         job.apply(a, fetched(), 2);
         let b = job.next_pending().unwrap();
@@ -325,8 +327,7 @@ mod tests {
     #[test]
     fn auto_resume_respects_max_attempts() {
         // N-82-2：永久超时不得无限续跑
-        let mut job = Job::new(&["T"]);
-        job.max_attempts = 2;
+        let mut job = Job::new(&["T"], 2);
         let i = job.next_pending().unwrap();
         job.apply(i, FetchOutcome::Timeout { ms: 1 }, 0);
         assert_eq!(job.auto_resume(), vec!["T".to_string()]);
@@ -339,7 +340,7 @@ mod tests {
     #[test]
     #[ignore = "resume：模拟进程中断后一键继续（10.2 M1 验收命令）"]
     fn resume() {
-        let mut job = Job::new(&["A", "B"]);
+        let mut job = Job::new(&["A", "B"], 3);
         let a = job.next_pending().unwrap();
         job.apply(a, fetched(), 2);
         let calls = job.total_fetch_calls();

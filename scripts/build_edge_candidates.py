@@ -154,10 +154,10 @@ def text_edges(rows, models, role, taken) -> list[dict]:
                 "child_sku": child,
                 "part_kind": kind,
                 "required": "0",
-                "evidence_grade": "E1s",
+                "evidence_grade": "E1-s",
                 "evidence_ref": f"报价单描述 {sku}：{desc[:80]}".replace("\n", " "),
                 "source_kind": "quote_description",
-                "note": "描述显式列出适用机型；报价单文本非官网 → E1s 无淘汰权（R-11）",
+                "note": "描述显式列出适用机型；报价单文本非官网 → E1-s 无淘汰权（对外唯一写法带连字符；数据里的 E1s 由导入别名映射）（R-11）",
             })
     return out
 
