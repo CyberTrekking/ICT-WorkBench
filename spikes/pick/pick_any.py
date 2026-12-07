@@ -365,7 +365,8 @@ _WIFI_NEG = re.compile(
 _WIFI_POS = re.compile(
     r"带\s*" + _WIFI_OBJ + r"|(?:需要|需|要|支持|具有|含有|含)\s*" + _WIFI_OBJ
     + r"|(?<![没所])有\s*" + _WIFI_OBJ
-    + r"|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入|无线上网", re.I)
+    + r"|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入|无线上网"
+    + r"|(?:支持|具备|内置)\s*(?:5\s*G|双频|三频)[^，。；;,]{0,4}?(?:无线|Wi-?Fi|WLAN)?" , re.I)
 _WIFI_COVER = re.compile(r"无线覆盖|Wi-?Fi覆盖", re.I)
 # 责任方代称：只用 本机/整机/本网关。裸「网关」会把「出口网关负责办公区无线覆盖」
 # 「网关下挂AP做覆盖」算成本机承担（第 56 轮 6 例实测）。
@@ -396,14 +397,18 @@ _WIFI_SHARED = re.compile(
     r"|(?:本机|整机)[^，。；;,]{0,6}?(?:和|与|及)[^，。；;,]{0,4}?(?:AP|AC)", re.I)
 # 括号内容（全角/半角）：不参与主句绑定，避免「（由本机提供电源）」把主句判成本机承担
 _WIFI_PAREN = re.compile(r"[（(][^（）()]{0,40}?[）)]")
-# 绑定对象：没有对象的谓词（提供电源 / 内置风扇 / 负责安装）不算承担覆盖。
-# 「无线」后接 AP/AC/控制器/网桥/面板/网卡/终端/探针/漫游 时是**设备定语**不是射频能力
-# （第 61 轮：'本机提供无线AP''整机内置无线控制器' 被当成要射频，同句还写着覆盖由AP负责）。
-# WLAN 与 WiFi 同义，并入对象集；无线模块属能力，保留。
+# 绑定对象：**能力白名单**（第 62 轮 T12 判定：黑名单是开放集，摄像头/门锁/传感器列不完；
+# 能力是封闭小集）。未知的「无线X」一律不算能力 → 走披露，默认方向从过配变成可见的待确认。
+# 允许 0~2 字间隔：无线终端接入 / 无线信号 属能力；无线摄像头接入（3 字）不算。
 _WIFI_OBJ_RE = re.compile(
-    r"无线(?!\s*(?:AP|AC|控制器|网桥|面板|网卡|终端|探针|漫游))|Wi-?Fi|WLAN|射频", re.I)
-# 技术制式歧义：5G 可能是蜂窝、信号可能是运营商信号 → 命中即披露，不判 True
-_WIFI_TECH_AMBIG = re.compile(r"5\s*G|信号", re.I)
+    r"(?:无线|Wi-?Fi|WLAN|射频)[^，。；;,]{0,2}?(?:覆盖|信号|接入|速率|功能|模块|漫游|双频|三频|上网)"
+    r"|(?:无线|Wi-?Fi|WLAN|射频)\s*(?=[，。；;,、]|$)", re.I)
+# 技术制式歧义：只有「5G 后面不接 Hz/频/无线/WiFi/WLAN」才算蜂窝；
+# 「信号」前面带 无线/WiFi/WLAN 时就是射频本身，不算歧义（第 62 轮：
+# '无线信号覆盖由本机提供' 被误判成不要射频）。
+_WIFI_TECH_AMBIG = re.compile(
+    r"5\s*G(?!\s*(?:Hz|频|无线|Wi-?Fi|WLAN))"
+    r"|(?<!无线)(?<!WiFi)(?<!Wi-Fi)(?<!WLAN)信号", re.I)
 # 只认「显式绑定」三种（无通配）：自带/内置/自 结构、「网关的无线覆盖」、「无线覆盖由本机提供」
 _WIFI_COVER_DEV = re.compile(
     r"(?:本机|整机|本网关|网关)\s*(?:自带|内置|自)\s*(?:的)?\s*" + _WIFI_OBJ + r"覆盖"
@@ -446,7 +451,9 @@ def _wifi_clause_flags(text: str):
         _has_obj = bool(_WIFI_OBJ_RE.search(c)) or ("覆盖" in c)
         # 宾语可跨分句继承：仅限「而是由本机… / 改由本机… / 由本机…」这类回指分句
         # （「无线覆盖不是由AP负责，而是由本机提供」）。其余分句（如「本机提供电源」）不继承。
-        if not _has_obj and _obj_global and re.match(r"^\s*(?:而是|改由|由|交给|给)", c):
+        if not _has_obj and _obj_global and re.match(
+                r"^\s*(?:而是|改由)?\s*(?:由\s*)?(?:本机|整机|本网关)", c):
+            # 只给「回指本机」的分句继承宾语；「由甲方负责布线」不继承（第 62 轮 B-62-1）
             _has_obj = True
         _sends = [m.end() for m in _WIFI_SELF.finditer(c)]
         if _sends and not _has_obj:
@@ -471,12 +478,21 @@ def _wifi_clause_flags(text: str):
             # 翻转词 + 本机、但后面没有谓词（不限于本机 / 不低于本机配置）→ 本机可做
             if not self_pos and not self_neg and re.search(r"不限于|不低于|不妨", c):
                 self_pos = True
+        # 「本机是/即/作为 AP」：网关本身就是无线 AP，属射频能力（第 62 轮 B-62-3 风险 3）。
+        # 这条自身就是能力陈述，不受「对象词共现」约束（"无线AP" 里的无线是设备定语）。
+        if re.search(r"(?:本机|整机|本网关|网关)\s*(?:本身)?\s*(?:是|即|作为|充当)"
+                     r"\s*(?:一台)?\s*(?:无线)?\s*(?:AP|接入点)", c, re.I):
+            self_pos = True
         # 含对象分句的否定：对象（或其前谓词）左侧有否定字 → 该句否定义务成立
         if _has_obj:
             _om = _WIFI_OBJ_RE.search(c) or re.search(r"覆盖", c)
             if _om and _wifi_polarity(c, _om.start()):
                 obj_neg = True
         for am in _WIFI_AP_PHRASE.finditer(c):
+            if not _has_obj:
+                # 归属短语自己也要绑到覆盖：'由甲方负责布线/供电/施工' 不是覆盖归属
+                # （第 62 轮 T12 承认上一轮处方漏了这一半）
+                continue
             if _wifi_polarity(c, am.start()):
                 continue
             # 「覆盖由AP补盲 / 由AP配合」是辅助，不是归属他人（第 61 轮 holdout：
