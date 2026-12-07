@@ -144,7 +144,7 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 # §131：第 35 轮 verdict=ALLOW，故本轮常量即「已通过轮次」，release_trace 应转 PASS。按 AGENTS.md L2207「轮次 +1 只在新一轮复审实际结束后做」，
 # 此处置 30 而非 29：29 已是历史 ESCALATE，把它当要求轮次等于要求一个不可再变的旧结论，
 # release_trace 将永久 FAIL、无任何可达的通过路径。下一轮出 ALLOW 后应显式改为下一轮号。
-REQUIRED_REVIEW_ROUND = 43   # 最新已完成轮次（第 42 轮 ESCALATE，2026-12-07）；该轮须为 ALLOW 才放行
+REQUIRED_REVIEW_ROUND = 44   # 最新已完成轮次（第 42 轮 ESCALATE，2026-12-07）；该轮须为 ALLOW 才放行
 # 推进到 36 的原因：记录里已有 round=36 而常量停在 35，门禁会报「轮次未推进」——那是把一个
 # 结论性事实（最新一轮没通过）说成程序疏漏。常量推进后 FAIL 理由变成「第 36 轮 ESCALATE」，如实。
 # 下一轮出 ALLOW 后推进到 37。
