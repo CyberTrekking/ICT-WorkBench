@@ -2,8 +2,14 @@ contract_id: sku-capability
 schema_version: 5
 decision_ref: D-235
 why_status: >
-  过了一轮 T12 复核（第 26 轮 ESCALATE，V16-1/V16-2 已闭合）与 37 条自测，
-  但未取得 ALLOW，故 pending_recheck 而非 active；不作为任何里程碑放行依据。
+  **第 73 轮：四类缺口已按 T12 第 71 轮 §五-C 逐条补齐，待第 73 轮盲审裁定**，故本轮仍为
+  pending_recheck 而非 active；不作为放行依据。
+  已补：① 形态 × presence 收口表（§八 presence_closure，含 license/bundle/accessory 全 NA 硬规矩
+  与机检）；② 每组适用分母 + unknown 上限 / present 下限（§九 coverage_floors，不下限即失败）；
+  ③ 消费面范围声明（§十 consumed_fields，实测只有 3 组进判定，5 组登记未消费）；
+  ④ unknown 人工队列（.local/capability-unknown-queue.csv，303 台 / 1199 单元，登记率 100%）。
+  未补且已登记为 known_gaps：5 组能力未进判定（属口径，须用户拍板）、unknown 1199 单元未人工补全、
+  能力宇宙 588 ⊃ 角色宇宙 537。
 status: pending_recheck   # 与 D-234 同词；含义见 why_status
 introduced_at: 2026-12-04
 revised_at: 2026-12-04
@@ -365,11 +371,17 @@ generator: scripts/gen_capability.py
 generator_rule: 只从 .local/spec-dump 抽取，不联网、不落业务数据进仓库
 
 coverage:
-  dump_files: 332
-  parsed_models: 317
+  dump_files: 337
+  parsed_models: 322
   duplicate_files: 15
   not_dumped_rows: 266
-  total_rows: 583
+  total_rows: 588
+  erratum_2026_12_07: |
+    本节原记 dump_files=332 / parsed_models=317 / total_rows=583，与行文件实况不符（第 71 轮
+    T12 §五-C 指出 588 ≠ 583）。重跑 python3 scripts/gen_capability.py --write（2026-12-07 23:49）
+    实测：dump_files=337、parsed_models=322、not_dumped=266、total_rows=588。
+    新旧产物逐行 diff 零差异，故只订正计数、不动数据行；332→337 这 5 份的来源未逐份回溯，
+    这里只记事实、不写推测原因。
   missing_dump_list: .local/capability-missing.csv
   denominator_rule: |
     317 = dump 可解析的唯一型号（332 份文件 − 15 份重复副本，按型号去重；
@@ -398,3 +410,128 @@ coverage:
     一律记 unknown 会把「本来就不适用」混进「待补」，与 V15-1 同一形状的错误。
   refresh: python3 scripts/gen_capability.py --write（同时重写 rows 与缺失清单）
   field_scan: python3 scripts/gen_capability.py --scan-fields（死键与未登记候选告警）
+
+# ============================================================================
+# 八、形态 × presence 收口表（第 73 轮补，回应第 71 轮 §五-C ①）
+#
+# 原缺口：not_dumped 266/588（45.2%）只说「没抓到」，没说「每种形态各自多少、
+# 落成什么 state」。下表把 588 行按 11 种形态拆开，每行给出 dumped / not_dumped
+# 与 not_dumped 行的 state 落点，任何形态都不允许「静默缺席」。
+# ============================================================================
+presence_closure:
+  source: .local/sku-capability-rows.yaml（588 行，2026-12-07 23:49 重生成）
+  by_form:
+    switch:      { dumped: 137, not_dumped: 2,  not_dumped_state: unknown }
+    license:     { dumped: 0,   not_dumped: 137, not_dumped_state: not_applicable, note: 授权形态无硬件能力 }
+    subassembly: { dumped: 29,  not_dumped: 67,  not_dumped_state: not_applicable, note: 67 台为未抓到 dump 的板卡；已抓到的 29 台里 ap_group/poe_in 另有 23/29 台 unknown（板卡口径待人工） }
+    optical:     { dumped: 58,  not_dumped: 2,  not_dumped_state: not_applicable }
+    bundle:      { dumped: 0,   not_dumped: 37,  not_dumped_state: not_applicable, note: 套包不单独参与配单（D-295） }
+    gateway:     { dumped: 36,  not_dumped: 0,  not_dumped_state: "-" }
+    ap:          { dumped: 34,  not_dumped: 0,  not_dumped_state: "-" }
+    accessory:   { dumped: 4,   not_dumped: 18,  not_dumped_state: not_applicable }
+    security:    { dumped: 11,  not_dumped: 3,  not_dumped_state: unknown }
+    home_router: { dumped: 8,   not_dumped: 0,  not_dumped_state: "-" }
+    other:       { dumped: 5,   not_dumped: 0,  not_dumped_state: "-" }
+  totals: { dumped: 322, not_dumped: 266, rows: 588 }
+  rules:
+    - id: PC-1
+      text: license / bundle / accessory 三种形态在形态上不可能具备任何一组能力，8 组必须全 not_applicable，出现 unknown 或 present 即判否。
+      why: |
+        这三类是授权、套包、配件，能力由被授权/被配套的整机承担。
+        记 unknown 会把它们塞进人工补全队列，造成「永远补不完」的假工作量
+        （与 V15-1 同一形状的错误）。
+    - id: PC-2
+      text: not_dumped 行的 state 只按形态判（见 by_form.not_dumped_state），不得一律记 unknown。
+    - id: PC-3
+      text: 每台每 8 组必须落四分类之一；缺组、unparsed、五态旧词一律判否。
+    - id: PC-4
+      text: 收口表与行文件必须同时成立——表里的形态若在数据里 0 台，或数据里出现表外形态，均判否。
+  enforced_by: python3 scripts/check_capability_presence.py
+
+# ============================================================================
+# 九、分组覆盖率与下限（第 73 轮补，回应第 71 轮 §五-C ②）
+#
+# 原缺口：报过「ac 76.2%」这类比例，但没写分母是什么、也没有下限——
+# 数字可以悄悄劣化而无人发现。本节把分母与下限一起钉住：
+#   applicable = 588 − not_applicable（形态不适用不进分母）
+#   unknown_floor = 当日实测 unknown 数，只许降不许升
+#   present_floor = 当日实测 present 数，只许升不许降
+# 行宇宙变化（新增型号、重跑生成器导致行数变化）时必须先重新基准确认再改本表。
+# ============================================================================
+coverage_floors:
+  baselined_at: 2026-12-07
+  universe: 588
+  by_group:
+    radio:         { applicable: 94,  present: 54,  confirmed_absent: 2,  unknown: 38,  unknown_max: 38,  present_min: 54,  judged_rate: "59.6%" }
+    ac:            { applicable: 193, present: 36,  confirmed_absent: 10, unknown: 147, unknown_max: 147, present_min: 36,  judged_rate: "23.8%" }
+    ap_group:      { applicable: 323, present: 90,  confirmed_absent: 0,  unknown: 233, unknown_max: 233, present_min: 90,  judged_rate: "27.9%" }
+    poe_out:       { applicable: 208, present: 73,  confirmed_absent: 41, unknown: 94,  unknown_max: 94,  present_min: 73,  judged_rate: "54.8%" }
+    poe_in:        { applicable: 266, present: 42,  confirmed_absent: 0,  unknown: 224, unknown_max: 224, present_min: 42,  judged_rate: "15.8%" }
+    sdwan:         { applicable: 209, present: 13,  confirmed_absent: 61, unknown: 135, unknown_max: 135, present_min: 13,  judged_rate: "35.4%" }
+    mesh:          { applicable: 229, present: 37,  confirmed_absent: 6,  unknown: 186, unknown_max: 186, present_min: 37,  judged_rate: "18.8%" }
+    host_capacity: { applicable: 260, present: 118, confirmed_absent: 0,  unknown: 142, unknown_max: 142, present_min: 118, judged_rate: "45.4%" }
+  judged_rate_means: (present + confirmed_absent) / applicable，即「能直接比对或敢说不具备」的比例
+  rule: |
+    任一组 unknown 上升或 present 下降即判否；适用分母变化即判否（须先重基准）。
+    下限不是目标值——它只保证今天的能力不比昨天差，不证明能力表够用。
+  honesty_note: |
+    八组里判出率最高的是 poe_out 54.8%，最低 poe_in 15.8%。这组数字的用途是
+    让「能力表能撑多少判定」说得出话，不是拿来做里程碑成绩。
+  enforced_by: python3 scripts/check_capability_presence.py
+
+# ============================================================================
+# 十、消费面范围声明（第 73 轮补，回应第 71 轮 §五-C ③）
+#
+# 原缺口：契约登记 8 组，代码只用了 3 组，契约里没有一个字说明这件事，
+# 读契约的人会以为 8 组都在参与配单。
+# 本节只声明代码事实，不改任何判定口径。
+# ============================================================================
+consumed_fields:
+  declaration_type: 事实声明（非口径变更）
+  declared_at: 2026-12-07
+  consumed:
+    - field: poe_out.ports / poe_out.budget_w
+      where: spikes/pick/pick_engine.py:606
+      how: state=present 才取值，否则回落到描述正则；poe_ports 取不到记 0
+    - field: host_capacity.recommended / host_capacity.max
+      where: spikes/pick/pick_engine.py:613
+      how: state=present 才取值，优先 recommended，其次 max；rec>max 不可比时不混用
+    - field: ac.capable / ac.max_aps（routed / normal_only / wall_only）
+      where: spikes/pick/pick_any.py:3626
+      how: capable 为假直接跳过；AP 总数超过可管台数出「AP 容量」负偏离缺口
+  registered_not_consumed: [radio, ap_group, poe_in, sdwan, mesh]
+  not_consumed_note: |
+    这 5 组已在契约登记并在行文件里有状态，但 spikes/pick/ 下零消费点
+    （grep 结果：ap_group / poe_in / sdwan / mesh 在 pick_any.py 与 pick_engine.py 中 0 命中）。
+    因此它们当前不影响任何配单结果，也不构成任何判定的依据。
+  expansion_rule: |
+    扩范围＝改判定口径，须用户拍板后写 D-编号，并重跑九案例与 200 条命中断言。
+    未拍板前：M0 报告不得暗示这 5 组已参与判定；也不得据这 5 组的 unknown 主张「能力表缺口已解」。
+  open_question: |
+    待用户拍板的一条：转正时是否按「只用 3 组」如实声明，或先补齐 5 组再谈扩围。
+    本条不预设答案。
+
+# ============================================================================
+# 十一、已知缺口（第 73 轮补，回应第 71 轮 §五-C 建议 + ④）
+# ============================================================================
+known_gaps:
+  - id: CG-1
+    gap: 能力宇宙 ⊃ 角色宇宙
+    fact: |
+      本契约 588 台 ⊃ 角色契约 537 台，差集 51 台，角色契约里 0 台不在能力表内（单向包含）。
+      差集构成：optical 25 / subassembly 21 / other 5（多为 MODEL-0405* 光模块、
+      MODEL-0409 系列板卡）。这 51 台没有角色（不单独卖），但有能力行（配件/板卡能力）。
+    why_it_matters: 拿 537 当「能力表覆盖率」的分母会算出 >100% 的假数；反之拿 588 当 SKU 全集会多算 51 台。
+    status: 已在两份契约登记，不阻断 M0（能力表不参与 SKU 计数）
+  - id: CG-2
+    gap: unknown 未人工补全
+    fact: 303 台 / 1199 个 unknown 单元，占八组适用单元的比例见 §九；队列见 .local/capability-unknown-queue.csv。
+    status: 已登记队列，登记率 100%（无静默遗留）；补全属 M1 数据工作量，不阻断 M0
+  - id: CG-3
+    gap: 5 组能力未进判定
+    fact: radio / ap_group / poe_in / sdwan / mesh 零消费点（见 §十）。
+    status: 属口径，须用户拍板；未拍板前不改代码
+  - id: CG-4
+    gap: not_dumped 266 台不得再计为待抓
+    fact: 2026-12-04 已全量试抓（NO_DATA 32 台 / MODEL_NOT_FOUND 其余），官网确无参数表。
+    status: 已定论，不计工作量

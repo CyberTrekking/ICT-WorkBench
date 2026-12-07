@@ -695,6 +695,48 @@ def write_missing(out_dir=".local"):
     return path, len(FAILED_DUMPS)
 
 
+
+def write_closure(rows: list[dict], out_dir=".local"):
+    """把收口统计与逐行状态快照落成 JSON，供 scripts/check_capability_presence.py 断言。
+
+    为什么由生成器写、而检查脚本不自己读产物：能力层读取入口只允许
+    capability_query（V18-1/V18-2 静态扫描），任何白名单外脚本直接解析产物都会被门禁判否。
+    把「读产物」留在生成器内、检查脚本只消费统计快照，既不走后门也不重复解析逻辑。
+    """
+    groups = ("radio", "ac", "ap_group", "poe_out", "poe_in", "sdwan", "mesh",
+              "host_capacity")
+    by_form: dict[str, dict[str, int]] = {}
+    by_group = {g: {"present": 0, "confirmed_absent": 0, "unknown": 0,
+                    "not_applicable": 0} for g in groups}
+    snap = []
+    for r in rows:
+        by_form.setdefault(r["form"], {}).setdefault(r["presence"], 0)
+        by_form[r["form"]][r["presence"]] += 1
+        states = {}
+        for g in groups:
+            st = (r.get(g) or {}).get("state")
+            states[g] = st
+            if st in by_group[g]:
+                by_group[g][st] += 1
+        snap.append({"model": r["model"], "form": r["form"],
+                     "presence": r["presence"], "states": states})
+    n = len(rows)
+    for g in groups:
+        by_group[g]["applicable"] = n - by_group[g]["not_applicable"]
+    payload = {
+        "generated_at": datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "totals": {"rows": n,
+                   "dumped": sum(1 for r in rows if r["presence"] == "dumped"),
+                   "not_dumped": sum(1 for r in rows if r["presence"] != "dumped")},
+        "by_form": by_form,
+        "by_group": by_group,
+        "rows": snap,
+    }
+    path = f"{out_dir}/capability-closure.json"
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=0)
+    return path, n
+
 def dump_yaml(rows: list[dict], out: str):
     ts = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
     dumped = sum(1 for r in rows if r["presence"] == "dumped")
@@ -1312,6 +1354,7 @@ def main():
     ap.add_argument("--model", help="只看某型号")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--write", action="store_true", help=f"写入 {OUT}")
+    ap.add_argument("--closure-json", action="store_true", help="写收口统计快照 .local/capability-closure.json")
     args = ap.parse_args()
 
     if args.self_test:
@@ -1334,6 +1377,9 @@ def main():
         dump_yaml(rows, OUT)
         mp, mn = write_missing()
         print(f"已写入 {OUT}（{len(rows)} 行）；缺失清单 {mp}（{mn} 份）")
+    if args.closure_json:
+        cp, cn = write_closure(rows)
+        print(f"已写入 {cp}（{cn} 行快照）")
 
 
 if __name__ == "__main__":
