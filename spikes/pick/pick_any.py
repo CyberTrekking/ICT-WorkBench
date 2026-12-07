@@ -225,6 +225,10 @@ def ports_from_feat(d):
             out["sfp"] = int(_m.group(1))
         # 「至少要10个」里的「要」、「有8个就够」里的「有」，都会把旧正则挡掉，
         # 整句读不出端口数（054 / 125 实测 pf.ge=0）。
+        # 上限写法：「电口不要超过8个」此前整条丢掉，既不筛也不注偏离（第 41 轮）。
+        _m = re.search(r"(?:电口|接口|端口)[^，。；;]{0,6}?(?:不要超过|不能超过|不得超过|不超过)\s*(\d+)\s*个?", _t)
+        if _m:
+            out["le"] = int(_m.group(1))
         _m = (re.search(r"电口[^，。；;]{0,8}?(?:至少|不少于|不低于|不小于|不(?:要|能|得|可)?少于|≥|大于等于|最少)\s*(?:要|得要|能接|保证)?\s*(\d+)\s*个?", _t, re.I)
               or re.search(r"电口(?:总数|数量|一共)?[^，。；;]{0,4}?(?:有|共)\s*(\d+)\s*个", _t, re.I)
               or re.search(r"(?:至少|不少于|不低于|不小于|不(?:要|能|得|可)?少于|≥|大于等于)\s*(\d+)\s*个?\s*(?:千兆)?(?:以太网)?电口", _t, re.I))
@@ -238,6 +242,37 @@ def ports_from_feat(d):
             if _m:
                 out["ge"] = int(_m.group(1))
     return out
+
+
+_GW_RF = re.compile(r"Wi-?Fi|802\.11|无线网关|无线路由器|无线\s*一体", re.I)
+_GW_AC_ONLY = re.compile(r"无线控制器|集成AC", re.I)
+
+
+def _gw_has_wifi(s):
+    """网关是否真有 Wi-Fi 射频。
+
+    不能看 s.wifi>0：它取描述里最大的 Mbps 数字，对有线路由器那是**宽带带宽**
+    （EG310XS-E「最大支持4000Mbps宽带」会被当成 4000M 无线）。也不能只看「无线」二字，
+    NBR6120-E 写「集成AC（无线控制器）」，它是 AC，本身没有射频。
+    """
+    d = s.desc or ""
+    if not _GW_RF.search(d):
+        return False
+    if _GW_AC_ONLY.search(d) and not re.search(r"Wi-?Fi|802\.11", d, re.I):
+        return False
+    return True
+
+
+def _gw_wifi_rate(s):
+    """网关的无线速率（Mbps），只从无线语境里取，取不到返回 0。"""
+    d = s.desc or ""
+    m = (re.search(r"无线接入速率\s*(\d{3,5})\s*M", d, re.I)
+         or re.search(r"(\d{3,5})\s*M[^，。；;]{0,8}?(?:Wi-?Fi|无线)", d, re.I)
+         or re.search(r"(?:Wi-?Fi|无线)[^，。；;]{0,12}?(\d{3,5})\s*M", d, re.I))
+    if not m:
+        return 0
+    v = int(m.group(1))
+    return v if 100 <= v <= 20000 else 0
 
 
 def _count_ports(desc, kind):
@@ -2578,67 +2613,63 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             gaps.append((rn, q, f"楼宇/机电自控类设备（{rn}），不属于网络设备供货范围，需另行采购或由弱电专业分包"))
             continue
         elif k == "router":
-            cand = [s for s in skus if s.fam in ("网关", "路由器") and (s.ports or 0) >= 6]
+            # 无线需求必须先算：无线网关在库里普遍是 5 口小机（EG105GW-E / EG205GW），
+            # 一律按 ≥6 口初筛会把它们全剔掉，导致「带无线」直接空池（第 41 轮实测）。
+            _wifi_txt = rn + " " + (ln["feat"] or "")
+            _wifi_neg = re.search(
+                r"不(?:带|要|需|用|支持|需要)?\s*(?:无线|Wi-?Fi)|无需\s*(?:无线|Wi-?Fi)"
+                r"|去掉\s*(?:无线|Wi-?Fi)|无\s*(?:无线|Wi-?Fi)", _wifi_txt, re.I)
+            _need_wifi = (not _wifi_neg) and bool(re.search(
+                r"带\s*(?:无线|Wi-?Fi)|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入|无线上网|Wi-?Fi覆盖",
+                _wifi_txt, re.I))
+            cand = [s for s in skus if s.fam in ("网关", "路由器")
+                    and (s.ports or 0) >= (4 if _need_wifi else 6)]
             # 清单常不写带机量；按本表 AP 总数推算整网终端，避免小马拉大车
             need_c = max(200, est_clients)
-            # 清单自己写了带机量就以它为准，不写才用 AP 推算值（D-331）
             if spec.get("rt_clients"):
                 need_c = int(spec["rt_clients"])
             else:
-                # 清单没写带机量时按 AP 台数 × 30 估算，但估算本身有误差，留 10% 容差：
-                # 案例6 27 个 AP → 810 台，卡在 N7508（800 台）上方 10 台，硬卡会把它挤掉、
-                # 抬到 N7612 多花 19,920；留容差后 N7508 入选（专家同款）。
-                # 注意：容差只对**估算值**生效，清单写死的带机量不打折。
                 need_c = int(round(need_c * 0.9))
-            # 名称/规格里写死的口数 / PoE 是硬约束：案例2「10口全千兆PoE一体化路由器」，
-            # 不校验端口与 PoE 时会被抬成 6 口无 PoE 的 EG310XS-E，越改越错。
-            # 口数有两种写法：「10口」和「6个千兆电口」（案例6 正是后者，只认前者会误判成缺规格）。
+            # 名称/规格里写死的口数 / PoE 是硬约束（案例2「10口全千兆PoE一体化路由器」）。
             _mp = (re.search(r"(\d+)\s*口", rn)
                    or re.search(r"(\d+)\s*个\s*(?:千兆|10/100/1000|GE|百兆)", rn + " " + (ln["feat"] or ""), re.I))
             _need_p = int(_mp.group(1)) if _mp else 0
-            # 网关/路由器分支此前完全不读端口规格（第 37 轮审查：网关「万兆SFP+光口至少2个」
-            # 已解析出 xs=2 却没人消费，配成无光口的 EG310XS-E）。ge/xs/sfp 一并接进硬约束。
             _pfr = ports_from_feat(ln["feat"] or "")
             # 名称里的「10口」与描述里的「整机带10个千兆以太网口」是同一件事，
-            # 直接取 ports_from_feat 会两者相加（案例2 读出 20 口，库内无 20 口网关，
-            # 旧逻辑靠「空则回退旧池」蒙对；改成合取过滤后必须按整机总数取值）。
+            # 直接取 ports_from_feat 会两者相加（案例2 读出 20 口）。优先取「整机 N 个」。
             _p_tot = re.search(r"整机(?:带|共|配|含)?\s*(\d+)\s*个", ln["feat"] or "")
             _ge = int(_p_tot.group(1)) if _p_tot else (_pfr["ge"] or 0)
             _need_p = max(_need_p, _ge)
+            _need_le = _pfr.get("le") or 0
             _need_xs = _pfr["xs"] or 0
             _need_sfp = _pfr["sfp"] or 0
             _need_poe = bool(re.search(r"PoE", rn + " " + (ln["feat"] or ""), re.I))
-            # 合取式过滤（第 39 轮审查 §条件2）：旧写法「有结果才替换、空则保留旧池」
-            # 会让下游的空池守卫永远等不到空池，库内根本没有 48 口网关时仍静默给出 10 口机型。
+            # 六类几何硬约束一律合取式：落空即空池，由下面的守卫出缺口。
+            # 旧写法「有结果才替换、空则保留旧池」会让守卫永远等不到空池（第 39/40 轮）。
             if _need_p:
                 cand = [s for s in cand if (s.ports or 0) >= _need_p]
+            if _need_le:
+                cand = [s for s in cand if (s.ports or 0) <= _need_le]
             if _need_xs:
                 cand = [s for s in cand if _count_ports(s.desc, "XS") >= _need_xs]
-            elif _need_sfp:
+            if _need_sfp:
+                # 万兆与千兆光都要时是两条约束，不能 elif 二选一（第 41 轮 A1 实测）。
                 cand = [s for s in cand
                         if _count_ports(s.desc, "SFP") + _count_ports(s.desc, "XS") >= _need_sfp]
             if _need_poe:
                 cand = [s for s in cand if s.poe]
-            # 「要一台带无线的网关把宽带和 Wi-Fi 一起解决」是硬约束：客户明确要用网关替代
-            # 单独 AP，配成无 Wi-Fi 的 EG310XS-E 就交付不了。此前该字样一次都没被读过，
-            # 单点网关类 37 条全部塌缩到同一台无无线机型。
-            # 「无线速率不低于1167Mbps」这类句子连「带无线」都不一定写，必须单独认：
-            # 045~048 全部写了速率要求，却因正则只认「带无线/Wi-Fi」被判成无无线需求。
-            # 否定写法（不带无线 / 不要 Wi-Fi）不得触发。
-            _wifi_txt = rn + " " + (ln["feat"] or "")
-            _wifi_neg = re.search(r"不(?:带|要|需|用)\s*(?:无线|Wi-?Fi)|无需\s*(?:无线|Wi-?Fi)", _wifi_txt, re.I)
-            _need_wifi = (not _wifi_neg) and bool(re.search(
-                r"带\s*(?:无线|Wi-?Fi)|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入|无线上网|Wi-?Fi覆盖",
-                _wifi_txt, re.I))
-            # 无线与速率同样走合取式（第 40 轮审查：这两路仍是「非空才替换」，
-            # 守卫因此不可达——「整机无线速率不低于8000Mbps」会静默配出 2000Mbps 的 EG206MG）。
-            _need_rate = 0.0
             if _need_wifi:
-                cand = [s for s in cand if s.wifi]
-            _m_rate = re.search(r"速率[^0-9]{0,10}([\d.]+)\s*([GM])bps", _wifi_txt, re.I)
+                # s.wifi 是「描述里最大的 Mbps 数字」，对网关常常是**宽带带宽**不是无线速率
+                # （EG310XS-E 写「最大支持4000Mbps宽带」，一个射频都没有）。必须按真实射频判。
+                cand = [s for s in cand if _gw_has_wifi(s)]
+            # 速率只认无线语境（无线速率 / Wi-Fi 速率 / 接入速率），
+            # 「转发速率 10Gbps」「吞吐速率」不得扫进来（第 41 轮 B1 实测被写成「无线速率≥10000Mbps」）。
+            _need_rate = 0.0
+            _m_rate = (re.search(r"(?:无线|Wi-?Fi|WLAN)[^，。；;]{0,12}?([\d.]+)\s*([GM])bps", _wifi_txt, re.I)
+                       or re.search(r"([\d.]+)\s*([GM])bps[^，。；;]{0,8}?(?:无线|Wi-?Fi)", _wifi_txt, re.I))
             if _m_rate and not _wifi_neg:
                 _need_rate = float(_m_rate.group(1)) * (1000 if _m_rate.group(2).upper() == "G" else 1)
-                cand = [s for s in cand if (s.wifi or 0) >= _need_rate]
+                cand = [s for s in cand if _gw_wifi_rate(s) >= _need_rate]
             # 几何硬约束全落空时不得静默回退旧池——与交换机分支保持对称（第 38 轮 §四.2）。
             if not cand and (_need_p or _need_xs or _need_sfp or _need_wifi or _need_poe or _need_rate):
                 gaps.append((rn, q, f"按硬约束（端口≥{_need_p}"
