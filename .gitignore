@@ -48,3 +48,6 @@ spikes/pick/__pycache__/
 # 审查与待办工作件（与 plans/ 同口径，不入库）
 advisor-plans/
 待拍板清单-*.md
+
+# 用户本地临时区（AGENTS 用户规则 2：测试脚本/过程图/临时文件，不入库）
+临时/

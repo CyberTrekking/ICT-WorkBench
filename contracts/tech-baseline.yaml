@@ -25,7 +25,10 @@ audit_check:
     vite:   { lock: "8.4.1", npm_latest: "8.4.1", note: "一致" }
     tauri_cli: { lock: "2.13.0", npm_latest: "2.13.0", note: "@tauri-apps/cli 一致" }
     typescript: { npm_latest: "7.0.2", note: "2026-12-05 拍板：TS 跟随 latest stable、不锁版本，toolchain 不登记 locked_version；禁项 TS 7.1 beta 仍见 forbidden 行；不锁策略的门禁约束待 1.8 审查" }
-  crates: { uniffi_bindgen: "本机 0.33.0；crates API 403 限流未取到官方 latest，待源可达复核" }
+  crates:
+    uniffi_bindgen: "本机 0.33.0；crates API 403 限流未取到官方 latest，待源可达复核"
+    rusqlite: { locked: "0.43.0", features: ["bundled"], locked_at: "2026-12-08", ref: "第 82 轮 T12 裁定 SQLite 选 bundled（system 会让 A/B 两版链不同引擎，违反 D-027）", transitive: { libsqlite3-sys: "0.40.0" } }
+    ureq: { locked: "3.1.4", locked_at: "2026-12-08", ref: "C-81-3：版本须与 core/fetch 的 HttpFetcher 同提交钉住；选 ureq 不选 reqwest，因 reqwest 引 tokio → 3.12 黑名单 → 锁要换 tokio::sync" }
   sdk_frameworks_present: [Vision, VisionKit, PDFKit, AppIntents, SwiftUI]
   sdk_symbol_check:
     document_api: { WritableDocument: "命中", ReadableDocument: "命中", DocumentCreationSource: "命中但 macOS 不可用", NewDocumentButton: "命中（macOS 15+ 可编译）" }
