@@ -255,22 +255,40 @@ def main():
     # 审查方独立 holdout：`tests/holdout/t12.tsv`，**入 git**，只由 T12 追加，实现方不得编辑。
     # 第 58 轮 T12 指出：放 .local/ 会被 .gitignore 排除，换机 / CI 等于没这个机制；
     # 且文件缺失时静默 0/0 绿 = 假通过。故此处三条硬失败：文件缺失、句数少于登记下限、轮次回退。
-    _HO_MIN = 32          # 已登记的累计下限（第 56 轮 12 + 第 57 轮 10 + 第 58 轮 10）
+    _HO_MIN = None        # 由文件头 `# EXPECT_ROUNDS=56:12,...` 推导；缺失则硬失败
     _ho_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__)))), "tests", "holdout", "t12.tsv")
     _ho = []
+    _ho_reg = {}
     if not os.path.exists(_ho_path):
         _wifi_bad.append(f"holdout 文件缺失：{_ho_path}（冻结期望必须入 git，缺失即硬失败）")
     else:
         with open(_ho_path, encoding="utf-8") as _f:
             for _ln in _f:
                 _ln = _ln.rstrip("\n")
+                if _ln.startswith("# EXPECT_ROUNDS="):
+                    # 每轮登记句数：防止「删掉最新 10 行」或「中间删一行 + 尾部补一行」
+                    for _kv in _ln.split("=", 1)[1].split(","):
+                        if ":" in _kv:
+                            _k, _v = _kv.split(":", 1)
+                            _ho_reg[int(_k)] = int(_v)
+                    continue
                 if not _ln or _ln.startswith("#"):
                     continue
                 _r, _sent, _exp = _ln.split("\t")
                 _ho.append((int(_r), _sent, _exp == "1"))
-        if len(_ho) < _HO_MIN:
-            _wifi_bad.append(f"holdout 句数 {len(_ho)} < 登记下限 {_HO_MIN}（只许追加，不许删除历史行）")
+        _HO_MIN = sum(_ho_reg.values()) if _ho_reg else None
+        if _HO_MIN is None:
+            _wifi_bad.append("holdout 文件缺少 `# EXPECT_ROUNDS=` 登记行（下限不可推导，硬失败）")
+        else:
+            if len(_ho) < _HO_MIN:
+                _wifi_bad.append(f"holdout 句数 {len(_ho)} < 登记下限 {_HO_MIN}（只许追加，不许删除历史行）")
+            _cnt = {}
+            for _r, _, _ in _ho:
+                _cnt[_r] = _cnt.get(_r, 0) + 1
+            for _r, _n in sorted(_ho_reg.items()):
+                if _cnt.get(_r, 0) < _n:
+                    _wifi_bad.append(f"holdout 第 {_r} 轮只剩 {_cnt.get(_r, 0)}/{_n} 句（历史行被删）")
         _rs = [r for r, _, _ in _ho]
         if _rs != sorted(_rs):
             _wifi_bad.append("holdout 轮次非单调（历史行被改动或插入）")

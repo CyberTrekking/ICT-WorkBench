@@ -353,78 +353,122 @@ def _gw_has_wifi(s):
 _WIFI_OBJ = r"(?:无线|Wi-?Fi)"
 # 否定：前缀族（不 / 没 / 没带 / 没有带 / 未带 / 未自带 / 无需 / 无 / 去掉）+ 反向语气 + 责任在 AP
 # 否定：前缀族（不 / 没 / 没带 / 没有带 / 未带 / 未自带 / 无需 / 无 / 去掉）+ 反向语气 + 责任在 AP
+# ── 无线需求判定（第 59 轮按 T12「谓词锚 + 分句边界」重写，不再靠词表枚举）──
+# 否定：前缀族（不 / 没 / 没带 / 没有带 / 未带 / 未自带 / 无需 / 无 / 去掉）+ 反向语气
 _WIFI_NEG = re.compile(
     r"(?:不|别)\s*(?:要|需|带|用|支持|需要|用带)?\s*" + _WIFI_OBJ
     + r"|(?:没(?:有)?|未)\s*(?:自带|带)?\s*" + _WIFI_OBJ
     + r"|无需\s*" + _WIFI_OBJ + r"|无\s*" + _WIFI_OBJ + r"|去掉\s*" + _WIFI_OBJ
     + r"|" + _WIFI_OBJ + r"\s*(?:不是|非)\s*(?:必须|必需|强制)"
-    + r"|" + _WIFI_OBJ + r"\s*(?:可选|非必要|不强制)"
-    # 「无线覆盖由 AP 负责」两种语序
-    + r"|(?:由|交给|给)\s*(?:无线)?(?:AP|AC)[^，。；;,]{0,8}?(?:做|负责|提供|承担|覆盖)"
-    + r"|(?:无线|Wi-?Fi)覆盖[^，。；;,]{0,8}?(?:由|交给|给)\s*(?:无线)?(?:AP|AC)",
-    re.I)
+    + r"|" + _WIFI_OBJ + r"\s*(?:可选|非必要|不强制)", re.I)
 # 正向：需求动词 / 具备 / 带 / 有（排除「没有 / 所有」）/ 无线网关类 / 无线速率类
 _WIFI_POS = re.compile(
     r"带\s*" + _WIFI_OBJ + r"|(?:需要|需|要|支持|具有|含有|含)\s*" + _WIFI_OBJ
     + r"|(?<![没所])有\s*" + _WIFI_OBJ
     + r"|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入|无线上网", re.I)
-# 「无线覆盖」默认是整网级（覆盖由 AP 承担），只有明确绑到本机才算设备级需求
 _WIFI_COVER = re.compile(r"无线覆盖|Wi-?Fi覆盖", re.I)
-# 「谁负责」的代称：用 本机/整机/本网关，不用裸「网关」——裸网关会把
-# 「出口网关负责办公区无线覆盖」「网关下挂AP做覆盖」也算成本机承担（第 56 轮 6 例实测）。
+# 责任方代称：只用 本机/整机/本网关。裸「网关」会把「出口网关负责办公区无线覆盖」
+# 「网关下挂AP做覆盖」算成本机承担（第 56 轮 6 例实测）。
 _WIFI_SELF = re.compile(r"本机|整机|本网关")
-# 不确定标记（优先级最高）：需求还在讨论 ≠ 要射频。命中即 need=False 并**强制披露**，
-# 不得静默选一边（第 58 轮实测：「网关是否带无线待定」被判成确定要，还造出空池 + 反向文案）。
+# 谓词集（= T12 给的封闭集）。「做」排除 只做路由/转发/NAT/三层/出口 —— 那是明说不承担。
+_WIFI_PRED_RE = re.compile(r"提供|负责|承担|覆盖|自带|内置|做(?!\s*(?:路由|转发|NAT|三层|出口))")
+_WIFI_NEG_CH = re.compile(r"[不非没未无别勿]")
+# 翻转词：这些词里的「不/非」属于内容，不是对责任方的否定（未来/不仅/不但/不影响/不限于/不低于）。
+_WIFI_FLIP_ANY = re.compile(r"不仅|不但|不只|而是|改由|未来|后续|不影响|不限于|不低于|不妨")
+# 分句边界：极性只在分句内扫，跨分句不复用（否则「本机不负责，AP负责」两个分句互相污染）。
+_WIFI_CLAUSE = re.compile(r"[，。；;,、]")
+# AP 侧归属短语（未否定时=覆盖交给 AP）
+_WIFI_AP_PHRASE = re.compile(r"(?:由|交给|给)\s*(?:无线)?(?:AP|AC)", re.I)
+# 不确定标记：待定/未定/另议…；但**紧邻型号/价格类**时不降级（待定的是型号不是需求）。
 _WIFI_TBD = re.compile(r"待定|未定|尚未确定|待确认|待核实|另议|另定|另行确认|TBD", re.I)
-# 「比较句」：本机覆盖不如 AP —— 结论是不要本机射频，不是要。
+_WIFI_TBD_SPEC = re.compile(
+    r"(?:待定|未定|尚未确定|待确认|待核实|另议|另定|另行确认|TBD)[^，。；;,]{0,4}?"
+    r"(?:型号|品牌|数量|价格|费用|点位|清单)"
+    r"|(?:型号|品牌|数量|价格|费用|点位|清单)[^，。；;,]{0,4}?"
+    r"(?:待定|未定|尚未确定|待确认|待核实|另议|另定|另行确认|TBD)", re.I)
+# 比较句：本机覆盖不如 AP → 结论是不要本机射频
 _WIFI_COMPARE = re.compile(r"不如|比不上|弱于|差于|没有\s*(?:无线)?AP\s*好", re.I)
-# 否定后的翻转连接词：不仅/不但/不只/而是/改由/未来/后续/不影响/不限于/不低于。
-# 这些词里的「不/非」属于内容，不是对责任方的否定（第 58 轮 6 句实测被误否）。
-_WIFI_FLIP = re.compile(r"不仅|不但|不只|而是|改由|未来|后续|不影响|不限于|不低于|不妨", re.I)
-# 本机侧否定窗：否定字 + 只许函数词 + 由 + 本机/整机/本网关 + 谓词。
-# 为什么是白名单函数词（是/都/并/全/再/直/单/均/也）而不是「任意 4 字」：
-# 任意宽度会把 未来/不仅/不但 这类内容词吃进来，第 58 轮实测 3 条正向句被误否。
-# 否定必须绑在谓词上，不在整句里找否定字。
-_WIFI_SELF_NEG = re.compile(
-    r"(?:不|非|没|未|无|别)(?!线)[是都并全再直单均也]{0,3}\s*(?:由\s*)?"
-    r"(?:本机|整机|本网关)[^，。；;,]{0,4}?(?:提供|负责|承担|做|覆盖)")
-# 本机侧正绑：本机/整机/本网关 + 谓词。排除「只做路由 / 只做转发 / 做 NAT」这类明说不承担的。
-_WIFI_SELF_BIND = re.compile(
-    r"(?:本机|整机|本网关)[^，。；;,]{0,6}?(?:提供|负责|承担|覆盖|做(?!路由|转发|NAT|三层))")
-# 只认「显式绑定」三种：自带/内置/自 结构、「网关的无线覆盖」、「无线覆盖由本机提供」。
-# 中间那段 0-6 字通配已删：它把「网关下挂AP做覆盖」「网关负责办公区覆盖」全吃成设备级。
+# 共同承担：判不出主责，按不带射频 + 披露
+_WIFI_SHARED = re.compile(r"分担|共同承担|共同负责|各承担一半")
+# 只认「显式绑定」三种（无通配）：自带/内置/自 结构、「网关的无线覆盖」、「无线覆盖由本机提供」
 _WIFI_COVER_DEV = re.compile(
     r"(?:本机|整机|本网关|网关)\s*(?:自带|内置|自)\s*(?:的)?\s*" + _WIFI_OBJ + r"覆盖"
     + r"|网关的" + _WIFI_OBJ + r"覆盖"
     + r"|" + _WIFI_OBJ + r"覆盖[^，。；;,]{0,4}?由\s*本机(?:提供|负责|承担)?", re.I)
 
 
+_WIFI_SELF_BIND_ANY = re.compile(r"(?:本机|整机|本网关)[^，。；;,]{0,6}?(?:提供|负责|承担|覆盖|自带|内置)")
+
+
+def _wifi_polarity(clause: str, idx: int) -> bool:
+    """分句内、位置 idx 左侧的极性：命中否定字 = True。翻转词之后重新起算。
+    以谓词为锚向两侧扫，而不是在整句里找否定字——这样「不需要本机提供」
+    「本机参与但不负责」「未来由本机提供」用同一条规则判，不用枚举情态词。"""
+    pre = clause[:idx]
+    ms = list(_WIFI_FLIP_ANY.finditer(pre))
+    if ms:
+        pre = pre[ms[-1].end():]
+    # 「无线」自身的「无」不是否定：先剔掉对象词再找否定字，否则
+    # 「无线覆盖由本机提供」会被自己的「无」判成否定（本轮实测 3 条）。
+    pre = re.sub(r"无线|Wi-?Fi", "", pre, flags=re.I)
+    return bool(_WIFI_NEG_CH.search(pre))
+
+
+def _wifi_clause_flags(text: str):
+    """逐分句抽「（责任方, 极性, 谓词）」，返回 (self_pos, self_neg, ap_owner)。"""
+    self_pos = self_neg = ap_owner = False
+    for c in _WIFI_CLAUSE.split(text or ""):
+        if not c:
+            continue
+        _sends = [m.end() for m in _WIFI_SELF.finditer(c)]
+        if _sends:
+            _s_end = _sends[0]
+            for pm in _WIFI_PRED_RE.finditer(c):
+                if pm.start() < _s_end:
+                    continue
+                # 切片从责任方**之后**开始，否则「本机」自身会被当成「另一个责任方」而漏判
+                if _WIFI_SELF.search(c[_s_end:pm.start()]):
+                    continue
+                if _wifi_polarity(c, pm.start()):
+                    self_neg = True
+                else:
+                    self_pos = True
+                break                            # 只认本机之后第一个谓词
+            # 翻转词 + 本机、但后面没有谓词（不限于本机 / 不低于本机配置）→ 本机可做
+            if not self_pos and not self_neg and re.search(r"不限于|不低于|不妨", c):
+                self_pos = True
+        for am in _WIFI_AP_PHRASE.finditer(c):
+            if not _wifi_polarity(c, am.start()):
+                ap_owner = True
+    return self_pos, self_neg, ap_owner
+
+
 def gw_wifi_need(text: str):
     """判「这行需求要不要网关自带射频」，返回 (need, negated)。
 
-    判定顺序（第 58 轮按 T12 结构改法重排，不再靠词表枚举）：
-      1. 不确定标记 → 不要，且强制披露
-      2. 比较句（本机不如 AP）→ 不要
-      3. 本机侧否定窗 → 不要
-      4. 本机侧正绑（本机+谓词）→ 要（压过 AP 侧否定：'不是由AP负责，而是由本机提供'）
-      5. 翻转词 + 覆盖 + 本机 → 要（不限于本机 / 不低于本机配置）
-      6. 其余否定（前缀族 / 责任在 AP）→ 不要
-      7. 正向动词族 / 显式绑定 → 要
+    判定顺序（第 59 轮按 T12 口径固定）：
+      1. TBD 作用域：待定/未定/另议… 且**不紧邻型号/价格类** → 不要 + 披露
+      2. 共同承担 / 比较句 → 不要（共同承担另出披露）
+      3. 极性（本机 + 谓词，分句内两侧扫）
+      4. 归属（本机明确承担 > AP 承担/本机否定）；极性先于归属
+      5. 兜底：正向动词族 / 显式绑定
     """
     t = text or ""
-    if _WIFI_TBD.search(t):
+    if _WIFI_TBD.search(t) and not _WIFI_TBD_SPEC.search(t):
+        return False, True
+    if _WIFI_SHARED.search(t) and _WIFI_COVER.search(t):
         return False, True
     if _WIFI_COMPARE.search(t):
         return False, True
-    if _WIFI_SELF_NEG.search(t):
+    self_pos, self_neg, ap_owner = _wifi_clause_flags(t)
+    if self_pos:
+        return True, False
+    if self_neg or ap_owner:
         return False, True
-    if _WIFI_COVER.search(t) and _WIFI_SELF_BIND.search(t):
-        return True, False
-    if _WIFI_FLIP.search(t) and _WIFI_COVER.search(t) and _WIFI_SELF.search(t):
-        return True, False
     if _WIFI_NEG.search(t):
+        # 兜底前先过否定：否则「本机不带无线」会被 _WIFI_POS 的 `带\s*无线` 反向命中
         return False, True
-    # 「需 + 无线」不能命中「需要无线覆盖」的前缀：把「无线覆盖」换成不含「无线」的占位词。
+    # 兜底：「需 + 无线」不能命中「需要无线覆盖」的前缀，先把「无线覆盖」换成无「无线」的占位词
     t_no_cover = _WIFI_COVER.sub("覆盖需求", t)
     need = bool(_WIFI_POS.search(t_no_cover))
     if _WIFI_COVER.search(t) and _WIFI_COVER_DEV.search(t):
@@ -433,16 +477,17 @@ def gw_wifi_need(text: str):
 
 
 def gw_wifi_ambiguous(text: str) -> bool:
-    """该披露的都要披露：① 不确定标记（待定/未定/另议）；② 同句有无线覆盖 + 本机/整机
-    + 由/提供/负责/承担，但既判不出明确正绑、也没被否定拦掉。
-    调用方按「不由本机」处理并出**可见的待确认说明**，不得静默选一边。
+    """该披露的都要披露：① 需求待定/未定/另议（未紧邻型号价格）；② 共同承担；
+    ③ 同句有无线覆盖 + 本机 + 由/提供/负责/承担，但既判不出明确正绑、也没被否定拦掉。
     """
     t = text or ""
-    if _WIFI_TBD.search(t):
+    if _WIFI_TBD.search(t) and not _WIFI_TBD_SPEC.search(t):
+        return True
+    if _WIFI_SHARED.search(t) and _WIFI_COVER.search(t):
         return True
     if not _WIFI_COVER.search(t):
         return False
-    if _WIFI_NEG.search(t) or _WIFI_COVER_DEV.search(t) or _WIFI_SELF_BIND.search(t):
+    if _WIFI_NEG.search(t) or _WIFI_COVER_DEV.search(t) or _WIFI_SELF_BIND_ANY.search(t):
         return False
     if _WIFI_POS.search(_WIFI_COVER.sub("覆盖需求", t)):
         return False
@@ -3476,7 +3521,8 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             _tg = "待确认"
         else:
             _tg = "待确认"
-        _tagged.append((g[0], g[1], f"[{_tg}] {_t}"))
+        # 文案里已经写了「说明（非缺口）：」时不再重复前缀（第 59 轮 O-59-3）
+        _tagged.append((g[0], g[1], f"[{_tg}] {_t}".replace("[说明] 说明（非缺口）：", "[说明] ")))
     gaps = _tagged
 
     # D-390（用户 2026-12-07 当场拍板「判死」）：端口/PoE 实配不够的行**不进方案**。
