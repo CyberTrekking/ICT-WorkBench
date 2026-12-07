@@ -361,9 +361,12 @@ _WIFI_NEG = re.compile(
     # 「无线覆盖由 AP 负责」两种语序都要挡：由AP做无线覆盖 / 无线覆盖由AP
     + r"|(?:由|交给|给)\s*(?:无线)?(?:AP|AC)[^，。；;,]{0,8}?(?:做|负责|提供|承担|覆盖)"
     + r"|(?:无线|Wi-?Fi)覆盖[^，。；;,]{0,8}?(?:由|交给|给)\s*(?:无线)?(?:AP|AC)"
-    # 「覆盖不由本机负责」：绑定被否定，是反向，不能因为出现「由本机」就算设备级
-    + r"|不由\s*本机[^，。；;,]{0,6}?(?:提供|负责|承担)"
-    + r"|非本机[^，。；;,]{0,6}?(?:提供|负责|承担)",
+    # 「覆盖不由本机负责」：不是补词表，是**否定线索窗**——设备词前 4 字内出现任一否定线索
+    # 就整体转否。第 57 轮实测：只认「不由本机」时，插一个「是」（不是由本机负责）、
+    # 「并非由本机」「不都由本机」全部漏成 True。中文否定可以插入 是/并非/都/单独/严格来说，
+    # 靠「否定词 × 语序」枚举永远差一个，故改成窗口判定。
+    # 排除「无线网关」这类以 无 开头的正向词：(?!线)。
+    + r"|(?:不|非|没|未|无|别)(?!线)[^，。；;,]{0,4}?(?:由\s*)?(?:本机|整机|本网关)[^，。；;,]{0,4}?(?:提供|负责|承担|做|覆盖)?",
     re.I)
 # 正向：需求动词 / 具备 / 带 / 有（排除「没有 / 所有」）/ 无线网关类 / 无线速率类
 _WIFI_POS = re.compile(
@@ -398,6 +401,23 @@ def gw_wifi_need(text: str):
     if _WIFI_COVER.search(t) and _WIFI_COVER_DEV.search(t):
         need = True
     return need, False
+
+
+def gw_wifi_ambiguous(text: str) -> bool:
+    """同一分句里出现「无线覆盖 + 本机/整机 + 由/提供/负责/承担」，但既判不出明确正绑、
+    也没被否定拦掉时，返回 True：调用方按「不由本机」处理并出**可见的待确认说明**，
+    不得静默选一边。这样下一个想不到的变体最多变成「责任方待确认」，不会变成过配或反向缺口。
+    """
+    t = text or ""
+    if not _WIFI_COVER.search(t):
+        return False
+    if _WIFI_NEG.search(t) or _WIFI_COVER_DEV.search(t):
+        return False
+    if _WIFI_POS.search(_WIFI_COVER.sub("覆盖需求", t)):
+        return False
+    if not re.search(r"(?:本机|整机|本网关)", t):
+        return False
+    return bool(re.search(r"(?:由|提供|负责|承担)", t))
 
 
 def _gw_wifi_rate(s):
@@ -2755,6 +2775,11 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             _wifi_txt = rn + " " + (ln["feat"] or "")
             # 无线需求走矩阵判定（否定前缀族 / 语序 / 正向动词 × 对象），见 gw_wifi_need。
             _need_wifi, _wifi_neg = gw_wifi_need(_wifi_txt)
+            if not _need_wifi and gw_wifi_ambiguous(_wifi_txt):
+                # 判不出「无线覆盖」的责任方：按不需要射频处理，但必须让人看见。
+                gaps.append((rn, q, "说明（非缺口）：无线覆盖责任方需确认"
+                                    "（句中同时出现本机与提供/负责/承担，未识别为明确绑定），"
+                                    "已按「网关不带射频、覆盖由 AP 承担」处理"))
             # 上限要先算：初筛下限要按「有没有上限」分档，否则「≤8 选最接近的 6 口」选不出来。
             _pfr = ports_from_feat(ln["feat"] or "")
             _need_le_pre = _pfr.get("le") or 0
