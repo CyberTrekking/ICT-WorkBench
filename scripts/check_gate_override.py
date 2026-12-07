@@ -70,6 +70,10 @@ _PENDING_CONTRACT_STATUS = {"pending", "pending_recheck"}
 # V21-1：仅以下状态视为可放行；其余（pending/pending_recheck/superseded/suspended/词表外 typo/None）
 # 成功路径一律不记 PASS，避免状态词拼错被默认成 active 放行。
 _RELEASEABLE_STATUS = {"active", "locked"}
+# locked 的语义是「锁定即生效」，只给技术基线这类锁定后不再变更的锁点契约用。
+# 白名单约束（2026-12-07 第 36 轮审查 F3 后补）：其他契约用 locked 等于绕过 1.8 审查
+# 直接取得可放行资格，_check_contract_status 里判 FAIL。转正判定必须同时堵这两条路。
+_LOCKED_ALLOWED = {"tech-baseline.yaml"}
 
 
 def _contract_status(root: Path, filename: str) -> str | None:
@@ -140,7 +144,10 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 # §131：第 35 轮 verdict=ALLOW，故本轮常量即「已通过轮次」，release_trace 应转 PASS。按 AGENTS.md L2207「轮次 +1 只在新一轮复审实际结束后做」，
 # 此处置 30 而非 29：29 已是历史 ESCALATE，把它当要求轮次等于要求一个不可再变的旧结论，
 # release_trace 将永久 FAIL、无任何可达的通过路径。下一轮出 ALLOW 后应显式改为下一轮号。
-REQUIRED_REVIEW_ROUND = 35   # 最新已完成轮次（第 35 轮 ALLOW，§131）；该轮须为 ALLOW 才放行
+REQUIRED_REVIEW_ROUND = 36   # 最新已完成轮次（第 36 轮 ESCALATE，2026-12-07）；该轮须为 ALLOW 才放行
+# 推进到 36 的原因：记录里已有 round=36 而常量停在 35，门禁会报「轮次未推进」——那是把一个
+# 结论性事实（最新一轮没通过）说成程序疏漏。常量推进后 FAIL 理由变成「第 36 轮 ESCALATE」，如实。
+# 下一轮出 ALLOW 后推进到 37。
 
 # 留痕只认这一行机器格式，写在审查记录里，由审查方自己写：
 #   REVIEW-TRACE round=9 verdict=ALLOW reviewer=T12
@@ -1379,6 +1386,10 @@ def _check_contract_status(root: Path) -> Dict[str, str]:
         seen.append(f"{f.name}={raw}")
         if raw.lower() not in CONTRACT_STATUS:
             bad.append(f"{f.name}={raw}")
+        elif raw.lower() == "locked" and f.name not in _LOCKED_ALLOWED:
+            bad.append(
+                f"{f.name}=locked（locked 仅限 {sorted(_LOCKED_ALLOWED)}；"
+                "其余契约须走 1.8 审查后转 active）")
     if bad:
         return _check("contract_status", FAIL,
                       f"status 不在词表 {sorted(CONTRACT_STATUS)}：{bad}")
