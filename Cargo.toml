@@ -18,6 +18,7 @@ members = [
   "core/egress",
   "core/model/minimal",
   "core/spec_job",
+  "core/fetch",
 ]
 # 跨语言 spike 独立编译，不参与主 workspace（各自锁各自的依赖）
 exclude = [
