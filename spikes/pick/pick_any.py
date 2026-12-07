@@ -389,7 +389,13 @@ _WIFI_TBD_SPEC = re.compile(
 # 比较句：本机覆盖不如 AP → 结论是不要本机射频
 _WIFI_COMPARE = re.compile(r"不如|比不上|弱于|差于|没有\s*(?:无线)?AP\s*好", re.I)
 # 共同承担：判不出主责，按不带射频 + 披露
-_WIFI_SHARED = re.compile(r"分担|共同承担|共同负责|各承担一半")
+_WIFI_SHARED = re.compile(
+    r"分担|共同承担|共同负责|各承担一半|各管一半|一半|半数|分别|各自"
+    r"|(?:本机|整机)[^，。；;,]{0,6}?(?:和|与|及)[^，。；;,]{0,4}?(?:AP|AC)", re.I)
+# 括号内容（全角/半角）：不参与主句绑定，避免「（由本机提供电源）」把主句判成本机承担
+_WIFI_PAREN = re.compile(r"[（(][^（）()]{0,40}?[）)]")
+# 绑定对象：没有对象的谓词（提供电源 / 内置风扇 / 负责安装）不算承担覆盖
+_WIFI_OBJ_RE = re.compile(r"无线|Wi-?Fi|射频", re.I)
 # 只认「显式绑定」三种（无通配）：自带/内置/自 结构、「网关的无线覆盖」、「无线覆盖由本机提供」
 _WIFI_COVER_DEV = re.compile(
     r"(?:本机|整机|本网关|网关)\s*(?:自带|内置|自)\s*(?:的)?\s*" + _WIFI_OBJ + r"覆盖"
@@ -397,7 +403,8 @@ _WIFI_COVER_DEV = re.compile(
     + r"|" + _WIFI_OBJ + r"覆盖[^，。；;,]{0,4}?由\s*本机(?:提供|负责|承担)?", re.I)
 
 
-_WIFI_SELF_BIND_ANY = re.compile(r"(?:本机|整机|本网关)[^，。；;,]{0,6}?(?:提供|负责|承担|覆盖|自带|内置)")
+_WIFI_SELF_BIND_ANY = re.compile(
+    r"(?:本机|整机|本网关)[^，。；;,]{0,6}?(?:提供|负责|承担|覆盖|自带|内置)[^，。；;,]{0,6}?(?:无线|Wi-?Fi|覆盖|射频)")
 
 
 def _wifi_polarity(clause: str, idx: int) -> bool:
@@ -415,13 +422,32 @@ def _wifi_polarity(clause: str, idx: int) -> bool:
 
 
 def _wifi_clause_flags(text: str):
-    """逐分句抽「（责任方, 极性, 谓词）」，返回 (self_pos, self_neg, ap_owner)。"""
-    self_pos = self_neg = ap_owner = False
-    for c in _WIFI_CLAUSE.split(text or ""):
+    """逐分句抽「（责任方, 极性, 谓词, 对象）」，返回 (self_pos, self_neg, ap_owner, obj_neg)。
+
+    第 60 轮 T12：谓词离开宾语没有语义——「本机提供电源」「整机内置风扇」都是谓词，
+    都不等于「提供覆盖」。故绑定的单位是「责任方–谓词–对象」三元组，对象须同分句共现。
+    含对象分句里的否定（不支持无线 / 不负责无线覆盖）义务压过不含对象分句的正向。
+    """
+    self_pos = self_neg = ap_owner = obj_neg = False
+    # 括号内容不参与主句绑定：「无线覆盖由AP提供（由本机提供电源）」的括号里是补充说明
+    _t = _WIFI_PAREN.sub(" ", text or "")
+    _obj_global = bool(_WIFI_OBJ_RE.search(_t)) or ("覆盖" in _t)
+    for c in _WIFI_CLAUSE.split(_t):
         if not c:
             continue
+        _has_obj = bool(_WIFI_OBJ_RE.search(c)) or ("覆盖" in c)
+        # 宾语可跨分句继承：仅限「而是由本机… / 改由本机… / 由本机…」这类回指分句
+        # （「无线覆盖不是由AP负责，而是由本机提供」）。其余分句（如「本机提供电源」）不继承。
+        if not _has_obj and _obj_global and re.match(r"^\s*(?:而是|改由|由|交给|给)", c):
+            _has_obj = True
         _sends = [m.end() for m in _WIFI_SELF.finditer(c)]
-        if _sends:
+        if _sends and not _has_obj:
+            # 无对象分句：不做正向绑定，但「本机不负责维护」这类否定仍是否定（G1 要求 negated=True）
+            for pm in _WIFI_PRED_RE.finditer(c):
+                if pm.start() >= _sends[0] and _wifi_polarity(c, pm.start()):
+                    self_neg = True
+                    break
+        if _sends and _has_obj:          # 宾语约束：本分句须同时出现对象
             _s_end = _sends[0]
             for pm in _WIFI_PRED_RE.finditer(c):
                 if pm.start() < _s_end:
@@ -437,10 +463,15 @@ def _wifi_clause_flags(text: str):
             # 翻转词 + 本机、但后面没有谓词（不限于本机 / 不低于本机配置）→ 本机可做
             if not self_pos and not self_neg and re.search(r"不限于|不低于|不妨", c):
                 self_pos = True
+        # 含对象分句的否定：对象（或其前谓词）左侧有否定字 → 该句否定义务成立
+        if _has_obj:
+            _om = _WIFI_OBJ_RE.search(c) or re.search(r"覆盖", c)
+            if _om and _wifi_polarity(c, _om.start()):
+                obj_neg = True
         for am in _WIFI_AP_PHRASE.finditer(c):
             if not _wifi_polarity(c, am.start()):
                 ap_owner = True
-    return self_pos, self_neg, ap_owner
+    return self_pos, self_neg, ap_owner, obj_neg
 
 
 def gw_wifi_need(text: str):
@@ -456,14 +487,14 @@ def gw_wifi_need(text: str):
     t = text or ""
     if _WIFI_TBD.search(t) and not _WIFI_TBD_SPEC.search(t):
         return False, True
-    if _WIFI_SHARED.search(t) and _WIFI_COVER.search(t):
+    if _WIFI_SHARED.search(t) and _WIFI_SELF.search(t):
         return False, True
     if _WIFI_COMPARE.search(t):
         return False, True
-    self_pos, self_neg, ap_owner = _wifi_clause_flags(t)
-    if self_pos:
+    self_pos, self_neg, ap_owner, obj_neg = _wifi_clause_flags(t)
+    if self_pos and not obj_neg:
         return True, False
-    if self_neg or ap_owner:
+    if obj_neg or self_neg or ap_owner:
         return False, True
     if _WIFI_NEG.search(t):
         # 兜底前先过否定：否则「本机不带无线」会被 _WIFI_POS 的 `带\s*无线` 反向命中
@@ -483,7 +514,7 @@ def gw_wifi_ambiguous(text: str) -> bool:
     t = text or ""
     if _WIFI_TBD.search(t) and not _WIFI_TBD_SPEC.search(t):
         return True
-    if _WIFI_SHARED.search(t) and _WIFI_COVER.search(t):
+    if _WIFI_SHARED.search(t) and _WIFI_SELF.search(t):
         return True
     if not _WIFI_COVER.search(t):
         return False
