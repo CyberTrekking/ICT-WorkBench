@@ -361,9 +361,9 @@ _WIFI_NEG = re.compile(
     + r"|无需\s*" + _WIFI_OBJ + r"|无\s*" + _WIFI_OBJ + r"|去掉\s*" + _WIFI_OBJ
     + r"|" + _WIFI_OBJ + r"\s*(?:不是|非)\s*(?:必须|必需|强制)"
     + r"|" + _WIFI_OBJ + r"\s*(?:可选|非必要|不强制)"
-    + r"|(?:不|没|未|无)\s*(?:要|需|带|支持|需要|自带)?\s*(?:2\.4\s*G\s*/\s*)?5\s*G\s*(?:Hz|频段|双频|无线)"
-    + r"|(?:不|非)\s*(?:考虑|要求|需要|必须|强求)\s*(?:2\.4\s*G\s*/\s*)?5\s*G"
-    + r"|5\s*G[^，。；;,]{0,6}?(?:可选|非必要|不强制|非必须|不做要求)", re.I)
+    + r"|(?:不|没|未|无)\s*(?:要|需|带|支持|需要|自带)?\s*(?:2\.4\s*G\s*/\s*)?(?<![\d.])5\s*G\s*(?:Hz|频段|双频|无线)"
+    + r"|(?:不|非)\s*(?:考虑|要求|需要|必须|强求)\s*(?:2\.4\s*G\s*/\s*)?(?<![\d.])5\s*G"
+    + r"|(?<![\d.])5\s*G[^，。；;,]{0,6}?(?:可选|非必要|不强制|非必须|不做要求)", re.I)
 # 正向：需求动词 / 具备 / 带 / 有（排除「没有 / 所有」）/ 无线网关类 / 无线速率类
 _WIFI_POS = re.compile(
     r"带\s*" + _WIFI_OBJ + r"|(?:需要|需|要|支持|具有|含有|含)\s*" + _WIFI_OBJ
@@ -371,7 +371,7 @@ _WIFI_POS = re.compile(
     + r"|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入(?=[，。；;,、]|$|(?:速率|功能|能力|带宽))|无线上网"
     # 只认「5GHz / 5G无线 / 双频 / 三频」：裸「支持5G」不是射频（可能是 5G 上行/模组/专网），
     # 第 63 轮 B-63-1 实测四句被判真，且绕过披露。
-    + r"|(?:支持|具备|内置)\s*(?:双频|三频|5\s*G(?:Hz|频)?\s*(?:无线|Wi-?Fi|WLAN))"
+    + r"|(?:支持|具备|内置)\s*(?:双频|三频|(?<![\d.])5\s*G(?:Hz|频)?\s*(?:无线|Wi-?Fi|WLAN))"
     # 第 65 轮 B-65-1：频段写法不再单列正向分支，改由「对象集 + 支持/具备 谓词」或
     # `_wifi_band_need`（须有需求谓词、且不接受第三方主体分句）承接。
     , re.I)
@@ -413,7 +413,7 @@ _WIFI_PAREN = re.compile(r"[（(][^（）()]{0,40}?[）)]")
 # 右边界 = 正向枚举（第 65 轮 B-65-2）：分句收尾/标点，或能力后缀。
 # 不再用 `(?!点)` 这种「想到一个排除一个」——那和 61 轮设备黑名单、63 轮 (?<!AP) 是同一种动作。
 _WIFI_CAP_SUFFIX = r"(?:覆盖|信号|接入|速率|功能|能力|带宽)"
-_WIFI_BAND = re.compile(r"2\.4\s*G\s*/\s*5\s*G|5\s*G\s*(?:Hz|频段|双频)", re.I)
+_WIFI_BAND = re.compile(r"2\.4\s*G\s*/\s*(?<![\d.])5\s*G|(?<![\d.])5\s*G\s*(?:Hz|频段|双频)", re.I)
 _WIFI_OBJ_RE = re.compile(
     # 能力 = 封闭短语集（第 64 轮 B-64-2：WLAN / 射频 逐条枚举，不用可选组）
     r"无线覆盖|无线信号|无线速率|无线功能|无线模块|无线漫游|无线上网"
@@ -427,21 +427,21 @@ _WIFI_OBJ_RE = re.compile(
     # 裸能力词：后面必须是收尾或能力后缀（不含「接入」，否则「无线接入点」会被「无线+接入」命中）
     r"|(?:无线|Wi-?Fi|WLAN|射频)\s*(?=[，。；;,、]|$|(?:覆盖|信号|速率|功能|能力|带宽))"
     # 频段写法本身就是无线能力（第 65 轮 B-65-1：纳入对象集，必须过三元组，不再裸判真）
-    r"|2\.4\s*G\s*/\s*5\s*G|5\s*G\s*(?:Hz|频段|双频)", re.I)
+    r"|2\.4\s*G\s*/\s*(?<![\d.])5\s*G|(?<![\d.])5\s*G\s*(?:Hz|频段|双频)", re.I)
 # 技术制式歧义：只有「5G 后面不接 Hz/频/无线/WiFi/WLAN」才算蜂窝；
 # 「信号」前面带 无线/WiFi/WLAN 时就是射频本身，不算歧义（第 62 轮：
 # '无线信号覆盖由本机提供' 被误判成不要射频）。
 # 5G 三态（第 64 轮 B-64-1）：频段语境 / 蜂窝语境 / 判不了。
 _WIFI_5G_CELL = re.compile(
-    r"5\s*G\s*(?:频段)?\s*(?:专网|上行|回传|模块|模组|基站|核心网|SA|NSA)", re.I)
+    r"(?<![\d.])5\s*G\s*(?:频段)?\s*(?:专网|上行|回传|模块|模组|基站|核心网|SA|NSA)", re.I)
 _WIFI_5G_BAND = re.compile(
-    r"2\.4\s*G\s*/\s*5\s*G"
-    r"|5\s*G\s*(?:Hz|频段|双频|无线|Wi-?Fi|WLAN)", re.I)
+    r"2\.4\s*G\s*/\s*(?<![\d.])5\s*G"
+    r"|(?<![\d.])5\s*G\s*(?:Hz|频段|双频|无线|Wi-?Fi|WLAN)", re.I)
 
 
 def _wifi_5g_state(t: str) -> str:
     """'band' = 5GHz 频段（要射频）；'cell' = 5G 蜂窝（不是 WiFi）；'unk' = 判不了。"""
-    if not re.search(r"5\s*G", t or "", re.I):
+    if not re.search(r"(?<![\d.])5\s*G", t or "", re.I):
         return "none"
     if _WIFI_5G_CELL.search(t):
         return "cell"
@@ -650,35 +650,54 @@ def gw_wifi_need(text: str):
     return need, False
 
 
-def gw_wifi_ambiguous(text: str) -> bool:
-    """该披露的都要披露：① 需求待定/未定/另议（未紧邻型号价格）；② 共同承担；
-    ③ 同句有无线覆盖 + 本机 + 由/提供/负责/承担，但既判不出明确正绑、也没被否定拦掉。
+# 披露原因码 → 给人看的一句话。第 67 轮 B-67-2：原来的文案是硬编码两分支，
+# 会在「2.5G电口」这种句子里说出「同时出现本机与提供/负责」并替客户决定「覆盖由 AP 承担」——
+# 两句都是凭空断言。现在由判定给出原因，文案按原因取，不再有兜底式的臆测。
+_WIFI_WHY = {
+    "tbd": "该行无线需求尚未确定（待定/未定/另议/待确认）",
+    "shared": "无线覆盖由本机与他方共同承担，未划清主责",
+    "tech": "该行只写了「5G」或「信号」，判不出是 5GHz 频段、5G 蜂窝还是运营商信号",
+    "medium": "该行只写了「覆盖」，未写明是无线还是有线",
+    "owner": "覆盖责任写在 AP/甲方等他人名下，未确认为本机",
+    "unbound": "句中同时出现本机与提供/负责/承担，未识别为明确绑定",
+}
+
+
+def gw_wifi_ambiguous_reason(text: str) -> str:
+    """返回披露原因码（空串 = 不需要披露）。
+
+    顺序即优先级：待定 > 共同承担 > 技术歧义 > 介质未写 > 归属他人 > 未绑定。
     """
     t = text or ""
     if _WIFI_TBD.search(t) and not _WIFI_TBD_SPEC.search(t):
-        return True
+        return "tbd"
     if _WIFI_SHARED.search(t) and _WIFI_SELF.search(t):
-        return True
+        return "shared"
     if _wifi_tech_ambig(t):
         # 第 64 轮 R-64-4 不变式：技术歧义命中且判不出 ⇒ 必须披露（不许静默）
-        return True
+        return "tech"
     # 「只写覆盖、不写介质」：网关语境默认指无线，判真要成立，但必须让人看见（R-65-4）
     if (re.search(r"(?:负责|提供|承担|做|管)\s*覆盖", t)
-            and not re.search(r"无线|Wi-?Fi|WLAN|5\s*G", t, re.I)):
-        return True
+            and not re.search(r"无线|Wi-?Fi|WLAN|(?<![\d.])5\s*G", t, re.I)):
+        return "medium"
     # 归属披露复用 _wifi_clause_flags 的结论，不再写第二份正则
     # （第 63 轮 B-63-4：裸搜会对「由甲方负责供电」凭空造出「覆盖由 AP 承担」）
     if _wifi_clause_flags(t)[2]:
-        return True
+        return "owner"
     if not _WIFI_COVER.search(t):
-        return False
+        return ""
     if _WIFI_NEG.search(t) or _WIFI_COVER_DEV.search(t) or _WIFI_SELF_BIND_ANY.search(t):
-        return False
+        return ""
     if _WIFI_POS.search(_WIFI_COVER.sub("覆盖需求", t)):
-        return False
+        return ""
     if not _WIFI_SELF.search(t):
-        return False
-    return bool(re.search(r"(?:由|提供|负责|承担)", t))
+        return ""
+    return "unbound" if re.search(r"(?:由|提供|负责|承担)", t) else ""
+
+
+def gw_wifi_ambiguous(text: str) -> bool:
+    """兼容布尔调用方：有原因即需披露。"""
+    return bool(gw_wifi_ambiguous_reason(text))
 
 
 def _gw_wifi_rate(s):
@@ -3036,14 +3055,18 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             _wifi_txt = rn + " " + (ln["feat"] or "")
             # 无线需求走矩阵判定（否定前缀族 / 语序 / 正向动词 × 对象），见 gw_wifi_need。
             _need_wifi, _wifi_neg = gw_wifi_need(_wifi_txt)
-            if not _need_wifi and gw_wifi_ambiguous(_wifi_txt):
+            _why_w = gw_wifi_ambiguous_reason(_wifi_txt)
+            if not _need_wifi and _why_w:
                 # 判不出「无线覆盖」的责任方：按不需要射频处理，但必须让人看见。
-                if _WIFI_TBD.search(_wifi_txt or ""):
-                    _why_w = "该行无线需求尚未确定（待定/未定/另议/待确认）"
-                else:
-                    _why_w = "句中同时出现本机与提供/负责/承担，未识别为明确绑定"
-                gaps.append((rn, q, f"说明（非缺口）：{_why_w}，责任方需确认；"
-                                    "已按「网关不带射频、覆盖由 AP 承担」处理，请与客户确认后重跑"))
+                # 第 67 轮 B-67-2：文案只按真实原因取，不再说句子里没有的事，也不再替客户
+                # 断言「覆盖由 AP 承担」。这句「已按不带射频处理」只是复述本工具的动作。
+                gaps.append((rn, q, f"说明（非缺口）：{_WIFI_WHY[_why_w]}；"
+                                    "已按不带射频处理，请与客户确认后重跑"))
+            elif _need_wifi and _why_w == "medium":
+                # R-65-4 的披露过去只在 need=False 分支被消费，端到端看不见；
+                # 这里补一条 need=True 的说明，只陈述事实（未写介质、按无线处理）。
+                gaps.append((rn, q, "说明（非缺口）：该行只写了「覆盖」，未写明是无线还是有线；"
+                                    "已按无线覆盖处理，请与客户确认"))
             # 上限要先算：初筛下限要按「有没有上限」分档，否则「≤8 选最接近的 6 口」选不出来。
             _pfr = ports_from_feat(ln["feat"] or "")
             _need_le_pre = _pfr.get("le") or 0

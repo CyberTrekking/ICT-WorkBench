@@ -456,6 +456,25 @@ def main():
     for _s in ("本机提供无线网络能力", "本机提供无线网络", "本机提供无线接入"):
         if not P.gw_wifi_need("出口网关，" + _s)[0]:
             _wifi_bad.append(f"能力句「{_s}」应判要射频")
+    # 第 67 轮 B-67-1：5G 左边界——2.5G/25G/10G 不是 5G 制式（holdout 只存 need，这几条靠 amb 断言）
+    for _s in ("客户要求核心到楼层25G，接入到桌面10G", "支持2.5G电口", "2.5G电口≥4",
+               "本机带4个2.5G电口", "10G/25G上联", "25G光口上行", "核心25G上行"):
+        if P.gw_wifi_need("出口网关，" + _s) != (False, False) or P.gw_wifi_ambiguous("出口网关，" + _s):
+            _wifi_bad.append(f"速率写法「{_s}」被当成 5G 制式")
+    # 第 67 轮 B-67-2：披露文案必须按真实原因取，不许说句子里没有的事
+    _why_expect = {
+        "无线覆盖由甲方负责": "owner",
+        "客户要5G信号覆盖": "tech",
+        "无线覆盖由本机和AP各管一半": "shared",
+        "网关是否带无线待定": "tbd",
+        "本机负责覆盖": "medium",
+    }
+    for _s, _w in _why_expect.items():
+        _got = P.gw_wifi_ambiguous_reason("出口网关，" + _s)
+        if _got != _w:
+            _wifi_bad.append(f"披露原因「{_s}」应 {_w}，实得 {_got or '空'}")
+    if P.gw_wifi_ambiguous_reason("出口网关，2.5G电口≥4"):
+        _wifi_bad.append("「2.5G电口≥4」不该有任何无线披露")
     print(f"  holdout：{len(_ho) - _ho_fail}/{len(_ho)} 绿（轮次 {','.join(str(x) for x in _ho_rounds)}）")
     for _m in _wifi_bad:
         _pf_bad.append(f"无线矩阵 → {_m}")
