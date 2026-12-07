@@ -456,6 +456,12 @@ def main():
     for _s in ("本机提供无线网络能力", "本机提供无线网络", "本机提供无线接入"):
         if not P.gw_wifi_need("出口网关，" + _s)[0]:
             _wifi_bad.append(f"能力句「{_s}」应判要射频")
+    # 第 68 轮 B-68-1：裸对象的理由必须与判定同向；列头否定作用到整串清单
+    for _s in ("不含：无线覆盖", "不支持：无线覆盖", "不含 无线覆盖", "不含：监控、无线覆盖"):
+        if P.gw_wifi_need(_s)[0] or P.gw_wifi_ambiguous_reason(_s):
+            _wifi_bad.append(f"列头否定「{_s}」不该判真，也不该出「已按本机提供」的理由")
+    if P.gw_wifi_need("无线网络信号覆盖") != (True, False) or P.gw_wifi_ambiguous_reason("无线网络信号覆盖") != "bare":
+        _wifi_bad.append("「无线网络信号覆盖」是裸对象（三个载体词），应判 True+bare")
     # 第 68 轮（D-401 ⑦）：裸对象——整格只有对象短语时算「本机要提供覆盖」，并带可见说明
     for _s in ("无线覆盖", "无线网络覆盖", "无线局域网覆盖", "无线接入", "8口网关 无线覆盖"):
         if P.gw_wifi_need(_s) != (True, False) or P.gw_wifi_ambiguous_reason(_s) != "bare":
