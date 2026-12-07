@@ -144,7 +144,7 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 # §131：第 35 轮 verdict=ALLOW，故本轮常量即「已通过轮次」，release_trace 应转 PASS。按 AGENTS.md L2207「轮次 +1 只在新一轮复审实际结束后做」，
 # 此处置 30 而非 29：29 已是历史 ESCALATE，把它当要求轮次等于要求一个不可再变的旧结论，
 # release_trace 将永久 FAIL、无任何可达的通过路径。下一轮出 ALLOW 后应显式改为下一轮号。
-REQUIRED_REVIEW_ROUND = 97   # 最新已完成轮次（第 97 轮 ESCALATE，2026-12-08 夜）；该轮须为 ALLOW 才放行。第 97 轮 C-96-1 已闭合、无新 C，红的原因只有 B-85-1（等用户裁）
+REQUIRED_REVIEW_ROUND = 98   # 最新已完成轮次（第 98 轮 ESCALATE reason=user-decision，2026-12-08 夜）；该轮须为 ALLOW 才放行。第 97 轮 C-96-1 已闭合、无新 C，红的原因只有 B-85-1（等用户裁）
 # 推进到 36 的原因：记录里已有 round=36 而常量停在 35，门禁会报「轮次未推进」——那是把一个
 # 结论性事实（最新一轮没通过）说成程序疏漏。常量推进后 FAIL 理由变成「第 36 轮 ESCALATE」，如实。
 # 下一轮出 ALLOW 后推进到 37。
@@ -178,6 +178,17 @@ TRACE_REASON_REQUIRED_FROM = 98
 _TRACE_RE = re.compile(
     r"^\s*REVIEW-TRACE\s+round=(\d+)\s+verdict=(ALLOW|ESCALATE)\s+reviewer=(\S+)"
     r"(?:\s+reason=(code|user-decision|both|unknown))?\s*$")
+def _trace_reason_text(reason: str | None, rnd: int) -> str:
+    """N-98-1：理由分类只有一处口径。两支（当前要求轮次 / 轮次未推进）共用，
+    否则同一轮会一处说「必填」、一处说「旧格式行」——文案与规则打架。"""
+    if reason:
+        return f"{_TRACE_REASON_LABEL.get(reason, reason)}（reason={reason}）"
+    if rnd >= TRACE_REASON_REQUIRED_FROM:
+        return (f"未标注（自第 {TRACE_REASON_REQUIRED_FROM} 轮起，ESCALATE 行必须带 "
+                f"reason=code|user-decision|both）")
+    return "未标注（该轮早于 reason= 必填线，无该字段属正常）"
+
+
 _TRACE_REASON_LABEL = {
     "code": "代码/工程有阻断",
     "user-decision": "在等用户拍板（不是代码问题）",
@@ -215,8 +226,7 @@ def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, st
     ahead = max(found) if found else 0
     if ahead > REQUIRED_REVIEW_ROUND:
         a_verdict, _, a_reason = found[ahead][-1]
-        a_why = (_TRACE_REASON_LABEL.get(a_reason, a_reason) if a_reason
-                 else "未标注（旧格式行，无 reason= 字段）")
+        a_why = _trace_reason_text(a_reason, ahead)
         return _check("release_trace", FAIL,
                       f"记录里已有第 {ahead} 轮（verdict={a_verdict}，理由分类 = {a_why}），"
                       f"REQUIRED_REVIEW_ROUND 仍是 {REQUIRED_REVIEW_ROUND}"
@@ -247,14 +257,7 @@ def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, st
 
     if verdict != "ALLOW":
         # N-97-1：把「为什么红」印出来，别让 BLOCKED 一律被读成「工程有问题」。
-        if reason:
-            why = _TRACE_REASON_LABEL.get(reason, reason)
-            tail = f"；理由分类 = {why}（reason={reason}）"
-        elif REQUIRED_REVIEW_ROUND >= TRACE_REASON_REQUIRED_FROM:
-            tail = (f"；理由分类 = 未标注（自第 {TRACE_REASON_REQUIRED_FROM} 轮起，ESCALATE 行"
-                    f"必须带 reason=code|user-decision|both）")
-        else:
-            tail = "；理由分类 = 未标注（旧格式行，无 reason= 字段）"
+        tail = f"；理由分类 = {_trace_reason_text(reason, REQUIRED_REVIEW_ROUND)}"
         return _check("release_trace", FAIL,
                       f"第 {REQUIRED_REVIEW_ROUND} 轮结论为 {verdict}（1.8：非 ALLOW 不得放行）{tail}")
     return _check("release_trace", PASS,
@@ -2176,6 +2179,21 @@ def _self_test() -> int:
                       _ra["status"] == FAIL))
         cases.append(("「轮次未推进」分支也须印出最新一轮的 verdict 与理由分类（N-97-1 不得只修一半）",
                       "verdict=ESCALATE" in _ra["detail"] and "理由分类" in _ra["detail"]))
+
+        # N-98-1：两支口径必须一致——第 98 轮起缺 reason= 一律说「必填」，不得再说「旧格式行」
+        cases.append(("N-98-1：轮次未推进分支对 ≥98 轮不得说「旧格式行」",
+                      "旧格式" not in _ra["detail"]))
+        ahead98 = holder / "ahead98.md"
+        ahead98.write_text(f"REVIEW-TRACE round={TRACE_REASON_REQUIRED_FROM} verdict=ESCALATE "
+                           f"reviewer={EXPECTED_REVIEWER}\n", encoding="utf-8")
+        if REQUIRED_REVIEW_ROUND < TRACE_REASON_REQUIRED_FROM:
+            _r9 = _check_release_trace(holder, ahead98)
+            cases.append(("N-98-1：ahead 分支与当前轮次分支同口径（≥98 缺字段说必填）",
+                          "必须带" in _r9["detail"] and "旧格式" not in _r9["detail"]))
+        cases.append(("N-98-1：<98 轮缺字段仍按「早于必填线」解释（不倒推新规则）",
+                      "早于 reason= 必填线" in _trace_reason_text(None, TRACE_REASON_REQUIRED_FROM - 1)))
+        cases.append(("N-98-1：≥98 轮缺字段说「必须带」",
+                      "必须带" in _trace_reason_text(None, TRACE_REASON_REQUIRED_FROM)))
 
         # V8-9 改判：同轮矛盾不再 last-wins，必须 FAIL（旧用例断言的正是那个洞）
         both = holder / "both.md"
