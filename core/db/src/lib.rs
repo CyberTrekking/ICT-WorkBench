@@ -470,6 +470,118 @@ mod tests {
         SlotRegistry::new().with("poe_budget_w", 2)
     }
 
+    /// 造两个 SKU，供组合边外键用（型号全为中性占位 ID，R-03）。
+    fn seed_two_skus(conn: &Connection) -> SqlResult<()> {
+        conn.execute(
+            "INSERT INTO quote_file (quote_file_id, brand, file_sha256, column_map_json)
+             VALUES ('qf-t', 'neutral', 'sha-t', '{}')",
+            [],
+        )?;
+        for id in ["PM-0001", "PM-0002"] {
+            conn.execute(
+                "INSERT INTO sku (sku_id, brand, role, price, quote_file_id)
+                 VALUES (?1, 'neutral', 'finished', 1.0, 'qf-t')",
+                params![id],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn insert_edge(conn: &Connection, edge_id: &str, group: Option<&str>) -> SqlResult<usize> {
+        conn.execute(
+            "INSERT INTO composition_edge
+                (edge_id, parent_sku, child_sku, relation, part_kind, req_group,
+                 evidence_ref, evidence_grade)
+             VALUES (?1, 'PM-0001', 'PM-0002', 'requires', 'psu', ?2, '手册', 'E1')",
+            params![edge_id, group],
+        )
+    }
+
+    #[test]
+    fn null_group_edge_is_unique_too() -> Result<(), Box<dyn std::error::Error>> {
+        // C-94-1(a)：表级 UNIQUE 对 NULL 组不生效（NULL 互不相等），
+        // 所以唯一性必须由表达式唯一索引 COALESCE(req_group,'') 保证。
+        let db = Db::open_in_memory(&registry())?;
+        let conn = db.connection();
+        seed_two_skus(conn)?;
+        insert_edge(conn, "e1", None)?;
+        let second = insert_edge(conn, "e2", None);
+        assert!(second.is_err(), "同一条无组边插第二次必须被拒，否则约束是假的");
+
+        insert_edge(conn, "e3", Some("G1"))?;
+        let dup_group = insert_edge(conn, "e4", Some("G1"));
+        assert!(dup_group.is_err(), "同组边插第二次也必须被拒");
+
+        // 新库里不许再留着那条「对 NULL 不生效」的表级 UNIQUE：
+        // 只剩主键自动索引 1 个 + 表达式唯一索引 1 个。
+        let uniq: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_index_list('composition_edge') WHERE origin = 'u'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(uniq, 0, "表级 UNIQUE 必须已删（origin='u' 应为 0）");
+        let named: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_index_list('composition_edge')
+              WHERE name = 'ux_composition_edge_key'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(named, 1, "表达式唯一索引必须在");
+        Ok(())
+    }
+
+    #[test]
+    fn v2_shaped_table_is_refused_even_if_columns_match() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // C-95-1：v2 的 composition_edge 表体里留着表级 UNIQUE，列数与 v3 一样（13）。
+        // 只查列数会放行、再给旧库盖上 user_version=3 —— 那就是拿版本戳撒谎。
+        let conn = Connection::open_in_memory()?;
+        for ddl in DDL {
+            if ddl.contains("composition_edge") {
+                continue;
+            }
+            conn.execute_batch(ddl)?;
+        }
+        // 把现在的 DDL 就地还原成 v2 形态（把表级 UNIQUE 加回表体）
+        let v2 = include_str!("../../schema/composition.sql").replace(
+            "FOREIGN KEY (parent_sku)",
+            "UNIQUE (parent_sku, child_sku, relation, req_group),\n    FOREIGN KEY (parent_sku)",
+        );
+        conn.execute_batch(&v2)?;
+
+        match migrate(&conn) {
+            Err(DbError::Schema(msg)) => {
+                assert!(
+                    msg.contains("定义不同 table:composition_edge"),
+                    "必须点名是表体定义不同：{msg}"
+                );
+            }
+            other => panic!("v2 形态的库必须被拒开，实际：{other:?}"),
+        }
+        // 被拒之后不得偷偷写版本戳
+        let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(v, 0, "拒开后不得写 user_version");
+        Ok(())
+    }
+
+    #[test]
+    fn leftover_object_from_old_version_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        // 旧版残留的视图 / 索引同样要被形态断言抓住（不是只认表）。
+        let conn = Connection::open_in_memory()?;
+        for ddl in DDL {
+            conn.execute_batch(ddl)?;
+        }
+        conn.execute_batch("CREATE VIEW IF NOT EXISTS v_leftover_old AS SELECT 1;")?;
+        match migrate(&conn) {
+            Err(DbError::Schema(msg)) => assert!(
+                msg.contains("多出对象 view:v_leftover_old"),
+                "须报「多出对象」：{msg}"
+            ),
+            other => panic!("残留对象必须被拒：{other:?}"),
+        }
+        Ok(())
+    }
+
     #[test]
     fn migrate_is_idempotent() -> Result<(), Box<dyn std::error::Error>> {
         let db = Db::open_in_memory(&registry())?;
