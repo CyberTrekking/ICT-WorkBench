@@ -1,6 +1,40 @@
 contract_id: sku-roles
 schema_version: 1
 decision_ref: D-202
+why_status: >
+  四类未解除项（2026-12-07 第 36 轮审查裁定「转正判据不明、不得转正」，D-397 落地）：
+  ① 类别列 → role 映射仍是占位符（observed_category_values.role_mapping，6 个类别值）；
+     该口径属业务事实，只能由用户确认后登记，执行层不得代填；
+  ② 子项 scenario_admission 仍 pending_recheck，依赖 contracts/device-admission.yaml 转正；
+  ③ role_definition.authority_effective 自记「status 仍 pending 待 M0 冻结（1.8 审查 T-H1 后按 1.3 落档）」，
+     该审查尚未出具 ALLOW；
+  ④ 本契约从未取得 1.8 ALLOW 留痕。
+  故 status 保持 pending。型号级覆盖（全量覆盖、unknown=0）全绿只证明实现不空转，不构成放行依据。
+release_criteria:
+  note: >
+    下列各项全部满足，且新一轮 1.8 审查出具 ALLOW 后，才可按 1.3 落档改 status: active；
+    缺任一条不得转（审查留痕见 .local/009-review.md 第 36 轮）。
+  items:
+    - id: RC-1
+      desc: 类别列 → role 映射登记完毕，role_mapping 不再是占位符
+      check: "grep -Ec '^  role_mapping: [^[:space:]<]' contracts/sku-roles.yaml"
+      expect: "1（值为真实映射；输出 0 表示仍是占位或字段缺失）"
+    - id: RC-2
+      desc: 型号级角色全覆盖且无 unknown（实现不空转）
+      check: "python3 scripts/check_gate_override.py --gate m0 --json"
+      expect: "checks[name=sku_roles].detail 含 unknown=0，且 model 与 role 数量相等"
+    - id: RC-3
+      desc: 子项场景准入转正（device-admission 不再是待复核态）
+      check: "grep -n '^status:' contracts/device-admission.yaml"
+      expect: "active（locked 不在白名单内，本文件用 locked 会被 check_contract_status 判 FAIL）"
+    - id: RC-4
+      desc: 独立第三方 1.8 审查出具 ALLOW 留痕
+      check: "grep -c 'REVIEW-TRACE round=37 verdict=ALLOW reviewer=T12' .local/009-review.md"
+      expect: "1"
+    - id: RC-5
+      desc: 契约可解析
+      check: "ruby -ryaml -e 'YAML.load_file(\"contracts/sku-roles.yaml\")'"
+      expect: "无异常输出"
 status: pending
 role_enum:
   - finished
