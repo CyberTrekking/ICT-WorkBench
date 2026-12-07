@@ -7,3 +7,7 @@ publish.workspace = true
 
 [lib]
 path = "src/lib.rs"
+
+[dev-dependencies]
+# N-84-1 / N-85-1：桥测试要拿另一份 Grade 比对，仅测试期依赖，不引入运行时耦合
+ictwb-schema = { path = "../schema" }

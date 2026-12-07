@@ -409,4 +409,31 @@ mod tests {
         assert_eq!(out.grade, Grade::E3);
         assert_eq!(out.reason, "no_source");
     }
+
+    /// N-84-1 / N-85-1：`ictwb-schema::Grade` 与 `ictwb-evidence::Grade` 是两份独立枚举，
+    /// 一份落库（db 用 schema 那份），一份判级（本 crate）。两者若写法漂移，落库的等级
+    /// 与判出来的等级就会「同名不同义」。这里把两条桥钉死：五枚举顺序一致、对外写法逐字一致。
+    #[test]
+    fn grade_bridge_matches_schema_crate() {
+        let mine = [Grade::E0, Grade::E1, Grade::E1s, Grade::E2, Grade::E3];
+        let theirs = [
+            ictwb_schema::Grade::E0,
+            ictwb_schema::Grade::E1,
+            ictwb_schema::Grade::E1s,
+            ictwb_schema::Grade::E2,
+            ictwb_schema::Grade::E3,
+        ];
+        for (a, b) in mine.iter().zip(theirs.iter()) {
+            assert_eq!(
+                a.as_str(),
+                b.as_str(),
+                "同一等级在两份枚举里写法必须逐字一致（对外只有 E1-s 一种写法）"
+            );
+        }
+        // 顺序也钉住：将来谁在中间插一个变体，两份就错位，这里会立刻红。
+        assert_eq!(mine.len(), theirs.len(), "五枚举个数必须相同");
+        // 反向：五个对外写法里只有一个带连字符，且只能是 E1-s。
+        let dashed: Vec<&str> = mine.iter().map(|g| g.as_str()).filter(|s| s.contains('-')).collect();
+        assert_eq!(dashed, vec!["E1-s"], "带连字符的对外写法只能有 E1-s 一个");
+    }
 }

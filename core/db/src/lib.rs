@@ -175,6 +175,19 @@ impl Db {
 
     /// 只读查询用。**写参数请走 `upsert_param`**（它会先过不变量），直接拿连接写可以
     /// 绕过守卫 —— 这是本 crate 唯一没能收进类型里的口子，已在 plans/024 登记。
+    /// 裸连接。**已知口子（N-85-2）**：拿到 `&Connection` 就能直接 `INSERT`，绕过
+    /// [`upsert_param`] 的写入守卫与 [`Db::guard`] 的启动巡检——第 85 轮裁定的处置是
+    /// 「保留，但必须在文档写明为已知口子」，不改成私有不等于它是安全的。
+    ///
+    /// 允许的用法（就这三类）：
+    /// 1. 只读查询（`query_row` / `prepare` 后 `SELECT`）；
+    /// 2. 生产写入路径内部：`upsert_param` 之外的表（`sku` / `quote_file` / `composition_edge`）
+    ///    由各自模块的事务写入，这些模块自己负责校验；
+    /// 3. 测试里造「别人写进来的坏行」，用来证明巡检抓得住（见
+    ///    `startup_guard_still_catches_rows_written_by_others`）。
+    ///
+    /// **不得**在业务代码里用它绕开 [`upsert_param`] 写 `sku_param`：那样写进去的行没有锚点校验，
+    /// 只能等下次 `Db::guard` 才发现，且调用方拿不到拒绝原因（`UpsertError`）。
     pub fn connection(&self) -> &Connection {
         &self.conn
     }

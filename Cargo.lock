@@ -95,6 +95,9 @@ version = "0.0.0"
 [[package]]
 name = "ictwb-evidence"
 version = "0.0.0"
+dependencies = [
+ "ictwb-schema",
+]
 
 [[package]]
 name = "ictwb-fetch"
