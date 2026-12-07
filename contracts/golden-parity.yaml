@@ -2,13 +2,16 @@ contract_id: golden-parity
 schema_version: 1
 status: SUSPENDED
 gate_status: SUSPENDED
+enforcement: "connected — scripts/check_contract_gates.py::gate_parity（2026-12-07 接线）"
+gate_status_observed: "BLOCKED（基线已登记 200/200，但无引擎预测 .local/predictions.csv → 考生缺席；eval_top1 的「观测命中 200」是裁定表对型号系列登记表的自洽检查，不是对拍成绩，不得当作 PASS）"
+observed_at: "2026-12-07"
 decision_ref: D-207
 scope: "仅模型版本升级与可选适配器启用时对拍"
-expected_top1_baseline: <未登记>
+expected_top1_baseline: "200/200（来源：.local/golden-adjudication-form.csv 人工逐行裁定 user-self@2026-12-03；**禁止用引擎输出自证**——引擎只是被比对方）"
 adjudication:
-  adjudicator: <未登记>
-  criterion: <未登记>
-  equivalent_set: <未登记>
-  nine_cases_relation: <未登记>
+  adjudicator: user-self@2026-12-03
+  criterion: equivalent-set-v1
+  equivalent_set: per-row
+  nine_cases_relation: independent
   rows_total: 200
-  rerun: <未登记>
+  rerun: false

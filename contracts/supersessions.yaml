@@ -42,6 +42,7 @@ entries:
     superseded_by: D-228
     registered_in: "AGENTS.md 附录 L.3 #9 / L.4 #19"
     machine_checked: false
+    why_unchecked: "2026-12-07 补登记索引，无可执行判据——判据本体在对应 S-xx 条目或正文条款；本条只做「正文有取代、表里没登记」的索引补齐，故不机检"
     why_unchecked: "该字面仍在正文（append-only），机检只能证明它还在，不能证明它失效"
 
   - id: S-04
@@ -50,6 +51,7 @@ entries:
     superseded_by: D-228 二条
     registered_in: "AGENTS.md 附录 L.3 #10 / L.4 #20"
     machine_checked: false
+    why_unchecked: "2026-12-07 补登记索引，无可执行判据——判据本体在对应 S-xx 条目或正文条款；本条只做「正文有取代、表里没登记」的索引补齐，故不机检"
     why_unchecked: "R-07 本身仍现行，只把「功率不满足」收敛为 Σ额定 ≥ L"
 
   - id: S-05
@@ -67,6 +69,7 @@ entries:
     superseded_by: D-228 一条（v5）
     registered_in: "AGENTS.md 附录 L.4 #22"
     machine_checked: false
+    why_unchecked: "2026-12-07 补登记索引，无可执行判据——判据本体在对应 S-xx 条目或正文条款；本条只做「正文有取代、表里没登记」的索引补齐，故不机检"
     why_unchecked: "同一决策号的两版措辞，正文只保留 v5"
 
   - id: S-07
@@ -84,6 +87,7 @@ entries:
     superseded_by: "D-223（落地规格，非取代）"
     registered_in: "AGENTS.md 附录 L.4 #23"
     machine_checked: false
+    why_unchecked: "2026-12-07 补登记索引，无可执行判据——判据本体在对应 S-xx 条目或正文条款；本条只做「正文有取代、表里没登记」的索引补齐，故不机检"
     why_unchecked: "概念关系，无字面可检；登记目的是防止被误读成取代"
 
   - id: S-09
@@ -112,6 +116,7 @@ entries:
     superseded_by: "D-223（指标类门禁 → 四项性质检查）"
     registered_in: "AGENTS.md 附录 L.3 #2 / #5 / L.4 #18"
     machine_checked: false
+    why_unchecked: "2026-12-07 补登记索引，无可执行判据——判据本体在对应 S-xx 条目或正文条款；本条只做「正文有取代、表里没登记」的索引补齐，故不机检"
     why_unchecked: |
       作废依据不是代码里的某一行字，而是「该指标当前不可计算」这一事实判断；
       机检无法证明一个指标不可计算，只能由 F-13 + D-219 事实登记缺口的证据链支撑。
@@ -143,6 +148,7 @@ entries:
     superseded_by: D-238
     registered_in: "AGENTS.md:471"
     machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    why_unchecked: "2026-12-07 补登记索引，无可执行判据——判据本体在对应 S-xx 条目或正文条款；本条只做「正文有取代、表里没登记」的索引补齐，故不机检"
     note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
 
   - id: B-02
@@ -151,6 +157,7 @@ entries:
     superseded_by: D-237
     registered_in: "AGENTS.md:473"
     machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    why_unchecked: "2026-12-07 补登记索引，无可执行判据——判据本体在对应 S-xx 条目或正文条款；本条只做「正文有取代、表里没登记」的索引补齐，故不机检"
     note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
 
   - id: B-03
@@ -159,6 +166,7 @@ entries:
     superseded_by: D-277
     registered_in: "AGENTS.md:520"
     machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    why_unchecked: "2026-12-07 补登记索引，无可执行判据——判据本体在对应 S-xx 条目或正文条款；本条只做「正文有取代、表里没登记」的索引补齐，故不机检"
     note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
 
   - id: B-04
@@ -167,6 +175,7 @@ entries:
     superseded_by: D-362
     registered_in: "AGENTS.md:593"
     machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    why_unchecked: "2026-12-07 补登记索引，无可执行判据——判据本体在对应 S-xx 条目或正文条款；本条只做「正文有取代、表里没登记」的索引补齐，故不机检"
     note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
 
   - id: B-05
@@ -175,6 +184,7 @@ entries:
     superseded_by: D-363
     registered_in: "AGENTS.md:594"
     machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    why_unchecked: "2026-12-07 补登记索引，无可执行判据——判据本体在对应 S-xx 条目或正文条款；本条只做「正文有取代、表里没登记」的索引补齐，故不机检"
     note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
 
   - id: B-06
@@ -183,6 +193,7 @@ entries:
     superseded_by: D-383
     registered_in: "AGENTS.md:614"
     machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    why_unchecked: "2026-12-07 补登记索引，无可执行判据——判据本体在对应 S-xx 条目或正文条款；本条只做「正文有取代、表里没登记」的索引补齐，故不机检"
     note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
 
   - id: B-07
@@ -191,6 +202,7 @@ entries:
     superseded_by: D-028
     registered_in: "AGENTS.md:645"
     machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    why_unchecked: "2026-12-07 补登记索引，无可执行判据——判据本体在对应 S-xx 条目或正文条款；本条只做「正文有取代、表里没登记」的索引补齐，故不机检"
     note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
 
   - id: B-08
@@ -199,4 +211,5 @@ entries:
     superseded_by: D-030
     registered_in: "AGENTS.md:654"
     machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    why_unchecked: "2026-12-07 补登记索引，无可执行判据——判据本体在对应 S-xx 条目或正文条款；本条只做「正文有取代、表里没登记」的索引补齐，故不机检"
     note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"

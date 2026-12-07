@@ -79,6 +79,14 @@ def main():
     else:
         rows.append(("R-26 过时写法", "跳过", "脚本不存在"))
 
+    # 三份挂起契约的统一出口（D-391）：r-gate / golden-baseline / golden-parity
+    _cg = os.path.normpath(os.path.join(HERE, "..", "..", "scripts", "check_contract_gates.py"))
+    if os.path.exists(_cg):
+        code, out = run([sys.executable, _cg])
+        _last = [l.strip() for l in out.strip().splitlines() if l.strip().startswith("结论")]
+        rows.append(("契约门禁", "PASS" if code == 0 else ("参考" if code == 2 else "失败"),
+                     (_last[0] if _last else "")[:88]))
+
     # 错误码台账是否虚报（D-389 / 盲审 C3）：登记了却不接线，读者会以为拦得住
     _ec = os.path.normpath(os.path.join(HERE, "..", "..", "scripts", "check_error_codes.py"))
     if os.path.exists(_ec):

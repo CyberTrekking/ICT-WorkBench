@@ -1013,9 +1013,28 @@ def _check_r(root: Path, script: Path | None = None) -> Dict[str, str]:
     if not match:
         return _check("R_gate", FAIL, "无法从 measure_r 输出解析 R")
     r_value = float(match.group(1))
+
+    # 2026-12-07（D-391）：r-gate 若声明 enforcement: connected，就按真判据算，不再一律 REFERENCE。
+    # 原先写死 REFERENCE 的理由是「契约挂着 SUSPENDED、没人调用它」；接线后这个理由不成立了。
+    # status 仍是 SUSPENDED（放行须 1.8 审查 + 1.3 落档），但「执行与否」和「放行与否」是两件事。
+    _gate_yaml = root / "contracts" / "r-gate.yaml"
+    enforced = False
+    thr = 80.0
+    if _gate_yaml.is_file():
+        _txt = _gate_yaml.read_text(encoding="utf-8")
+        enforced = bool(re.search(r"^enforcement:.*connected", _txt, re.M))
+        _m = re.search(r"^threshold_percent:\s*([0-9.]+)", _txt, re.M)
+        if _m:
+            thr = float(_m.group(1))
+    if enforced:
+        state = PASS if r_value >= thr else FAIL
+        return _check("R_gate", state,
+                      f"R={r_value:.2f}%，阈值 {thr:.0f}% → {state}（r-gate enforcement=connected；"
+                      f"status 仍 SUSPENDED，达标不等于放行）")
+
     detail = (
-        f"R={r_value:.2f}%（REFERENCE：r-gate 仍 SUSPENDED，R 数值不计入 verdict / 退出码；"
-        "measure_r 缺失记 SKIP、输出不可解析记 FAIL，仍按 strict 影响退出码；不构成放行）"
+        f"R={r_value:.2f}%（REFERENCE：r-gate 未声明 enforcement: connected，R 数值不计入 verdict / "
+        "退出码；measure_r 缺失记 SKIP、输出不可解析记 FAIL，仍按 strict 影响退出码；不构成放行）"
     )
     return _check("R_gate", REFERENCE, detail)
 

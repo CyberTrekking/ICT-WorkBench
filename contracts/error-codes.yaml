@@ -35,14 +35,14 @@ codes:
     rust_variant: E3
     swift_case: e3
     typescript_value: E3
-      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
+    main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
   - code: E_NO_HEAD_TABLE
     name: 无头表格 / 表头无法映射
     semantics: "报价单导入未识别到有效表头，或 core/ingest map_columns 返回 UnknownColumn / UnsupportedLayout；禁止按列序号猜测列义"
     rust_variant: ENoHeadTable
     swift_case: eNoHeadTable
     typescript_value: E_NO_HEAD_TABLE
-      main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
+    main_path_bound: false   # 2026-12-07 对账：主路径未见该码，功能是否在须逐条核（reports/错误码覆盖-2026-12-07.md）
 note: "status=active 仅表示错误码契约冻结；E0/E1/E1s/E2/E3 的判定逻辑只在 Rust core 实现一次，两端不得重写（D-101 / R-01 / R-02）"
 
 # ---------------------------------------------------------------------------
@@ -88,7 +88,7 @@ gate_codes:
       semantics: "同一机箱配 ≥2 张引擎卡时必须同型号"
       severity: block
       blocking: true
-      enforced_by: [scripts/check_consistency.py]   # 契约断言层已接线（V7-10）；core 生产实现仍空
+      enforced_by: ["scripts/check_consistency.py"]  # 契约断言层已接线（V7-10）；core 生产实现仍空
       pending_impl: true
     - code: PSU_NOT_IN_SET
       name: 电源不适配
@@ -102,14 +102,14 @@ gate_codes:
       semantics: "同一机箱多只电源必须同型号（厂商手册「必须为相同型号的电源模块」）"
       severity: block
       blocking: true
-      enforced_by: [scripts/check_consistency.py]   # 契约断言层已接线（V7-10）；core 生产实现仍空
+      enforced_by: ["scripts/check_consistency.py"]  # 契约断言层已接线（V7-10）；core 生产实现仍空
       pending_impl: true
     - code: PSU_OVERFLOW
       name: 电源不足
       semantics: "适配电源中不存在满足 Σ额定 ≥ L 的组合；不放行"
       severity: block
       blocking: true
-      enforced_by: [spikes/pick/pick_engine.py::power_gate, scripts/check_property.py::P_PSU]   # 2026-12-07 主路径已接线（D-387）
+      enforced_by: ["spikes/pick/pick_engine.py::power_gate", "scripts/check_property.py::P_PSU"]  # 2026-12-07 主路径已接线（D-387）
       pending_impl: false
       main_path_bound: true     # 2026-12-07 对账：主路径 power_gate / _with_power_gate 真会抛
     - code: SLOT_OVERFLOW
@@ -195,7 +195,7 @@ gate_codes:
       semantics: "整机在方案中，但其 requires / engine_for 的必配子件组 qty 不足；组语义为 any-of（同 parent+relation+req_group 任选其一），判定见 contracts/composition-graph.yaml 的 assertion 段"
       severity: block
       blocking: true
-      enforced_by: [scripts/check_consistency.py, spikes/pick/pick_any.py::check_required_children]   # 2026-12-07 主路径已接边表（D-388）；core 生产实现仍空
+      enforced_by: ["scripts/check_consistency.py", "spikes/pick/pick_any.py::check_required_children"]  # 2026-12-07 主路径已接边表（D-388）；core 生产实现仍空
       pending_impl: true
       note: "2026-12-03 新增。此前只有 MISSING_ENGINE（引擎专用）与 PSU_NOT_IN_SET（电源不适配），「一只电源都没配」无码可判，导致出厂不含电源的机型可被误判自洽（撞 R-07 / D-022）"
     - code: ORPHAN_PSU
@@ -203,7 +203,7 @@ gate_codes:
       semantics: "part_kind=psu 的子件在方案中，但它的候选整机一个都不在方案中（缺父整机）；方向与 MISSING_REQUIRED_CHILD 相反，判定见 contracts/composition-graph.yaml 的 orphan_assertion 段。不看 required 字段"
       severity: block
       blocking: true
-      enforced_by: [scripts/check_consistency.py]   # 契约断言层已可跑；core 生产实现仍空
+      enforced_by: ["scripts/check_consistency.py"]  # 契约断言层已可跑；core 生产实现仍空
       pending_impl: true
       note: "2026-12-03 V8-7② 分型拆出。为什么电源要单列：电源孤儿几乎总是真缺陷（R-07 交付前必须有电源），与板卡孤儿（常是中间态 / 备份方案残留）的处置不同。可阻断性仍由支撑边证据等级决定（全 E1→block，含 E2/E1s/E3→flag，D-229 原则）"
     - code: ORPHAN_BOARD
@@ -211,7 +211,7 @@ gate_codes:
       semantics: "part_kind=board 的子件在方案中，但它的候选整机一个都不在方案中（无主机箱可插）"
       severity: block
       blocking: true
-      enforced_by: [scripts/check_consistency.py]
+      enforced_by: ["scripts/check_consistency.py"]
       pending_impl: true
       note: "2026-12-03 V8-7② 分型拆出。板卡→机箱的适配边当前多为 E2（报价单简述，D-010 只算线索），故实际多为 flag，不当 block 用（撞 R-11）"
     - code: ORPHAN_ENGINE
@@ -219,7 +219,7 @@ gate_codes:
       semantics: "part_kind=engine 的子件在方案中，但它的候选机箱一个都不在方案中"
       severity: block
       blocking: true
-      enforced_by: [scripts/check_consistency.py]
+      enforced_by: ["scripts/check_consistency.py"]
       pending_impl: true
       note: "2026-12-03 V8-7② 分型拆出。引擎孤儿的对称缺陷是同机箱缺引擎（MISSING_ENGINE），两者不可合并：一个是多给了、一个是少给了"
     - code: ORPHAN_COMPONENT
@@ -227,7 +227,7 @@ gate_codes:
       semantics: "part_kind ∈ {module, license, other} 的子件在方案中，但它的候选整机一个都不在方案中；方向与 MISSING_REQUIRED_CHILD 相反，判定见 contracts/composition-graph.yaml 的 orphan_assertion 段。不看 required 字段。**电源 / 板卡 / 引擎不报此码**，分别报 ORPHAN_PSU / ORPHAN_BOARD / ORPHAN_ENGINE"
       severity: block
       blocking: true
-      enforced_by: [scripts/check_consistency.py]   # 契约断言层已可跑；core 生产实现仍空
+      enforced_by: ["scripts/check_consistency.py"]  # 契约断言层已可跑；core 生产实现仍空
       pending_impl: true
       note: "2026-12-03 新增；同日 V8-7② 由「唯一孤儿码」收窄为兜底码。单条违反的可阻断性由支撑边证据等级决定：全 E1 → block；含 E2/E1s/E3 → flag（与 D-229 同一原则）"
     - code: NOT_SELF_CONSISTENT
@@ -244,7 +244,7 @@ gate_codes:
       semantics: "机箱/板卡/引擎功耗或电源额定任一取不到；等同 FAIL，不放行，不得记 SKIP / REFERENCE / 参考值"
       severity: block
       blocking: true
-      enforced_by: [spikes/pick/pick_engine.py::power_gate, spikes/pick/pick_any.py::_with_power_gate]   # 2026-12-07 主路径已接线（D-387）
+      enforced_by: ["spikes/pick/pick_engine.py::power_gate", "spikes/pick/pick_any.py::_with_power_gate"]  # 2026-12-07 主路径已接线（D-387）
       pending_impl: false
       main_path_bound: true     # 2026-12-07 对账：主路径 power_gate / _with_power_gate 真会抛
     - code: PSU_NO_REDUNDANCY
@@ -260,7 +260,7 @@ gate_codes:
       semantics: "电源额定值由机箱页「输出电流 × 12V」换算得来，不是直读铭牌；cross-check 前不得单独产生 block 级判定，命中即出本 flag 码并进人工复核队列。V9-2 / D-233"
       severity: flag
       blocking: false
-      enforced_by: [spikes/pick/pick_engine.py::power_gate]   # 2026-12-07 主路径已接线（D-387），只 flag 不 block
+      enforced_by: ["spikes/pick/pick_engine.py::power_gate"]  # 2026-12-07 主路径已接线（D-387），只 flag 不 block
       pending_impl: false
       main_path_bound: true     # 2026-12-07 对账：主路径 power_gate / _with_power_gate 真会抛
       note: "2026-12-03 V9-2 新增。为什么降权而不是降等级：grade 仍为 E1（R-11 口径不变，仍不进召回/过滤/over_penalty），降的只是**阻断权**——派生值依赖「该路输出被完全占用」这一未经手册确认的假设，不能与直读铭牌共享同一权限。改回 block 的唯一正当路径是补铭牌把它升成 direct，不是把 blocking_allowed 改回 true"
@@ -343,7 +343,7 @@ gate_codes:
       semantics: "D-223①；整机按自身参数，config 按聚合参数"
       severity: block
       blocking: true
-      enforced_by: [spikes/pick/pick_any.py::drop_underspec]   # 2026-12-07 D-390 主路径已接线
+      enforced_by: ["spikes/pick/pick_any.py::drop_underspec"]  # 2026-12-07 D-390 主路径已接线
       pending_impl: false
       main_path_bound: true    # 2026-12-07 D-390：端口/供电实配不足的行由 drop_underspec 判死剔除 + 缺口升 [阻断]
     - code: BARE_CHILD
