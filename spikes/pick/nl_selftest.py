@@ -456,6 +456,15 @@ def main():
     for _s in ("本机提供无线网络能力", "本机提供无线网络", "本机提供无线接入"):
         if not P.gw_wifi_need("出口网关，" + _s)[0]:
             _wifi_bad.append(f"能力句「{_s}」应判要射频")
+    # 第 68 轮（D-401 ⑦）：裸对象——整格只有对象短语时算「本机要提供覆盖」，并带可见说明
+    for _s in ("无线覆盖", "无线网络覆盖", "无线局域网覆盖", "无线接入", "8口网关 无线覆盖"):
+        if P.gw_wifi_need(_s) != (True, False) or P.gw_wifi_ambiguous_reason(_s) != "bare":
+            _wifi_bad.append(f"裸对象「{_s}」应判 True+bare")
+    for _s in ("所在大楼无线覆盖", "整栋楼无线覆盖", "WiFi", "无线", "监控、WiFi、广播"):
+        if P.gw_wifi_need(_s) != (False, False):
+            _wifi_bad.append(f"非裸对象「{_s}」不该判真")
+    if P.gw_wifi_ambiguous_reason("无线覆盖 由甲方负责") != "owner":
+        _wifi_bad.append("裸对象带归属时原因码必须是 owner，不能报 bare 说成「本机提供」")
     # 第 67 轮 B-67-1：5G 左边界——2.5G/25G/10G 不是 5G 制式（holdout 只存 need，这几条靠 amb 断言）
     for _s in ("客户要求核心到楼层25G，接入到桌面10G", "支持2.5G电口", "2.5G电口≥4",
                "本机带4个2.5G电口", "10G/25G上联", "25G光口上行", "核心25G上行"):

@@ -603,6 +603,24 @@ def _wifi_clause_flags(text: str):
     return self_pos, self_neg, ap_owner, obj_neg
 
 
+# 第 68 轮（用户拍板 D-401 ⑦）：裸对象——整格只有「无线覆盖」「无线网络覆盖」这类写法，
+# 没有主语也没有谓语。一个格子只写这四个字，就是本机要提供覆盖，判否属静默漏配（R-64-4）。
+# 判据：整格 = 对象短语 + 至多两个能力后缀，锚 ^...$，不用任何黑名单——
+# 第 60 轮才把「覆盖」一词拆成对象与谓词，任何「该格无谓词」的实现都会被对象自带的「覆盖」判掉。
+_WIFI_BARE_OBJ = re.compile(
+    # 至少一个载体词：裸「WiFi」「无线」两字本身不是需求短语（语料「要监控、WiFi、广播」实测会翻正，见材料）
+    r"^(?:无线|(?:Wi-?Fi)|WLAN)\s*(?:网络|局域网|覆盖|信号|接入|速率|功能|能力|带宽){1,2}$", re.I)
+
+
+def _wifi_bare_obj(text: str) -> bool:
+    # 空格也算分隔：端到端传进来的串是「型号名 + 规格描述」，不按空格切开的话整条永不等于裸对象。
+    s = (text or "").strip()
+    for _seg in re.split(r"[，。；;,、:：\s]+", s):
+        if _seg and _WIFI_BARE_OBJ.match(_seg):
+            return True
+    return False
+
+
 def gw_wifi_need(text: str):
     """判「这行需求要不要网关自带射频」，返回 (need, negated)。
 
@@ -642,6 +660,9 @@ def gw_wifi_need(text: str):
     if _WIFI_NEG.search(t):
         # 兜底前先过否定：否则「本机不带无线」会被 _WIFI_POS 的 `带\s*无线` 反向命中
         return False, True
+    if _wifi_bare_obj(t):
+        # 第 68 轮 D-401 ⑦：裸对象 = 本机要提供覆盖（否定/归属已在上面拦过）
+        return True, False
     # 兜底：「需 + 无线」不能命中「需要无线覆盖」的前缀，先把「无线覆盖」换成无「无线」的占位词
     t_no_cover = _WIFI_COVER.sub("覆盖需求", t)
     need = bool(_WIFI_POS.search(t_no_cover)) or _wifi_band_need(t)
@@ -660,6 +681,7 @@ _WIFI_WHY = {
     "medium": "该行只写了「覆盖」，未写明是无线还是有线",
     "owner": "覆盖责任写在 AP/甲方等他人名下，未确认为本机",
     "unbound": "句中同时出现本机与提供/负责/承担，未识别为明确绑定",
+    "bare": "该行只写了「无线覆盖」，未写清由谁提供，已按本机提供无线覆盖处理",
 }
 
 
@@ -684,10 +706,13 @@ def gw_wifi_ambiguous_reason(text: str) -> str:
     # （第 63 轮 B-63-4：裸搜会对「由甲方负责供电」凭空造出「覆盖由 AP 承担」）
     if _wifi_clause_flags(t)[2]:
         return "owner"
-    if not _WIFI_COVER.search(t):
+    if not _WIFI_COVER.search(t) and not _wifi_bare_obj(t):
         return ""
     if _WIFI_NEG.search(t) or _WIFI_COVER_DEV.search(t) or _WIFI_SELF_BIND_ANY.search(t):
         return ""
+    if _wifi_bare_obj(t):
+        # 裸对象：先让归属/否定前面的分支拦掉，剩下的才按「本机提供覆盖」处理
+        return "bare"
     if _WIFI_POS.search(_WIFI_COVER.sub("覆盖需求", t)):
         return ""
     if not _WIFI_SELF.search(t):
@@ -3062,11 +3087,10 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                 # 断言「覆盖由 AP 承担」。这句「已按不带射频处理」只是复述本工具的动作。
                 gaps.append((rn, q, f"说明（非缺口）：{_WIFI_WHY[_why_w]}；"
                                     "已按不带射频处理，请与客户确认后重跑"))
-            elif _need_wifi and _why_w == "medium":
+            elif _need_wifi and _why_w in ("medium", "bare"):
                 # R-65-4 的披露过去只在 need=False 分支被消费，端到端看不见；
                 # 这里补一条 need=True 的说明，只陈述事实（未写介质、按无线处理）。
-                gaps.append((rn, q, "说明（非缺口）：该行只写了「覆盖」，未写明是无线还是有线；"
-                                    "已按无线覆盖处理，请与客户确认"))
+                gaps.append((rn, q, f"说明（非缺口）：{_WIFI_WHY[_why_w]}；请与客户确认"))
             # 上限要先算：初筛下限要按「有没有上限」分档，否则「≤8 选最接近的 6 口」选不出来。
             _pfr = ports_from_feat(ln["feat"] or "")
             _need_le_pre = _pfr.get("le") or 0
