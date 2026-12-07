@@ -1473,6 +1473,19 @@ def _check_grade_literals(root: Path) -> Dict[str, str]:
         return _check("grade_literals", FAIL, f"表外等级字面量 {why}"[:200])
     return _check("grade_literals", PASS, "契约/SQL 内等级字面量恰为五枚举（E0/E1/E1-s/E2/E3）")
 
+def _check_slot_registry(root: Path) -> Dict[str, str]:
+    """槽位注册表：契约与权威实现必须逐项一致（D-106 / 第 82 轮裁定）。"""
+    script = root / "scripts" / "check_slot_registry_parity.py"
+    if not script.is_file():
+        return _check("slot_registry", FAIL, "scripts/check_slot_registry_parity.py 缺失")
+    proc = subprocess.run([sys.executable, str(script)],
+                          cwd=str(root), capture_output=True, text=True)
+    out = (proc.stdout or "").strip()
+    if proc.returncode != 0:
+        hits = [ln for ln in out.splitlines() if ln.startswith("[FAIL]")]
+        return _check("slot_registry", FAIL, "；".join(hits[:2])[:200] or out[-160:])
+    return _check("slot_registry", PASS, out.splitlines()[-1] if out else "一致")
+
 def evaluate_m0(root: Path) -> Dict[str, Any]:
     checks = [
         _check_r(root),
@@ -1492,6 +1505,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_release_trace(root),
         _check_capability_presence(root),
         _check_grade_literals(root),
+        _check_slot_registry(root),
         _check_capability(root),
     ]
     return _verdict("m0", checks)

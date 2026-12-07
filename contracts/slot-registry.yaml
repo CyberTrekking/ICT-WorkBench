@@ -2,7 +2,20 @@ contract_id: slot-registry
 schema_version: 1
 status: pending
 decision_ref: D-106
-source: "M1 生成；权威实现在 core/registry/slot-registry.yaml"
-slots: []
+source: "M1 生成；权威实现在 core/registry/slot-registry.yaml，本契约与之逐项一致（门禁 slot_registry_parity 互校）"
+coverage: partial
+planned_total: 14
+partial_rule: "partial 下产出的 R / judged_rate / params_empty 必须带 partial-registry 标记，不得作放行依据（第 82 轮 T12 裁定）"
 required_meta_contract: [slot_id, normalization_target_version]
 missing_policy: E3
+slots:
+  - {id: copper_ports, version: 1, demand_key: copper_ports}
+  - {id: fiber_ports, version: 1, demand_key: fiber_ports}
+  - {id: form, version: 1, demand_key: form}
+  - {id: poe, version: 1, demand_key: poe}
+  - {id: poe_budget_w, version: 1, demand_key: poe_budget_w}
+  - {id: poe_in_w, version: 1, demand_key: null}
+  - {id: uplink_media, version: 1, demand_key: uplink_media}
+  - {id: load_type, version: 1, demand_key: load_type}
+  - {id: need_wireless, version: 1, demand_key: need_wireless}
+  - {id: need_ac, version: 1, demand_key: need_ac}

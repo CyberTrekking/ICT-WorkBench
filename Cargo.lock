@@ -119,6 +119,9 @@ version = "0.0.0"
 [[package]]
 name = "ictwb-registry"
 version = "0.0.0"
+dependencies = [
+ "ictwb-schema",
+]
 
 [[package]]
 name = "ictwb-schema"
