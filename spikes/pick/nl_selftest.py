@@ -337,6 +337,21 @@ def main():
                       ("出口网关，本机负责无线覆盖（含AP管理）", True)):
         if P.gw_wifi_need(_s)[0] != _want:
             _wifi_bad.append(f"括号「{_s}」期望 {_want}，实得 {P.gw_wifi_need(_s)[0]}")
+    # 第 61 轮 B-61-1：对象词要区分「能力」与「设备定语」
+    for _s in ("出口网关，本机提供无线AP，覆盖由甲方负责", "出口网关，整机内置无线控制器",
+               "出口网关，本机提供无线控制器，AP另配", "出口网关，本机负责管理无线控制器",
+               "出口网关，无线覆盖由AP负责，本机提供无线AP", "出口网关，本机提供无线AP"):
+        if P.gw_wifi_need(_s)[0]:
+            _wifi_bad.append(f"设备定语「{_s}」被判成要射频")
+    if not P.gw_wifi_need("出口网关，本机提供WLAN")[0]:
+        _wifi_bad.append("同义词「本机提供WLAN」未判成要射频")
+    # 5G / 信号：不判真，必须披露
+    for _s in ("出口网关，客户要5G信号覆盖", "出口网关，需要5G信号覆盖整个厂区"):
+        if P.gw_wifi_need(_s)[0] or not P.gw_wifi_ambiguous(_s):
+            _wifi_bad.append(f"制式歧义「{_s}」应 need=False + 披露")
+    # 补盲不算归属他人：本机自带无线 + AP 补盲 → 仍要射频，且不刷「责任方待确认」
+    if not P.gw_wifi_need("出口网关，本机自带无线，覆盖由AP补盲")[0]:
+        _wifi_bad.append("「本机自带无线，覆盖由AP补盲」被判成不要射频")
     # ⑤ 「各管一半」类：同结果 + 必须披露（不得静默选边）
     for _s in ("无线覆盖由本机和AP各管一半", "本机负责一半，AP负责一半", "本机和AP分别承担无线覆盖"):
         _r = P.gw_wifi_need("出口网关，" + _s)

@@ -377,8 +377,10 @@ _WIFI_NEG_CH = re.compile(r"[不非没未无别勿]")
 _WIFI_FLIP_ANY = re.compile(r"不仅|不但|不只|而是|改由|未来|后续|不影响|不限于|不低于|不妨")
 # 分句边界：极性只在分句内扫，跨分句不复用（否则「本机不负责，AP负责」两个分句互相污染）。
 _WIFI_CLAUSE = re.compile(r"[，。；;,、]")
-# AP 侧归属短语（未否定时=覆盖交给 AP）
-_WIFI_AP_PHRASE = re.compile(r"(?:由|交给|给)\s*(?:无线)?(?:AP|AC)", re.I)
+# 归属短语：覆盖交给「本机以外的主体」。不能只认 AP/AC——'覆盖由甲方负责'
+# '由总包提供''第三方承担' 在旧版里完全不可见，拦不住「本机提供无线AP + 覆盖由甲方」。
+_WIFI_AP_PHRASE = re.compile(
+    r"(?:由|交给|给)\s*(?:无线)?(?:AP|AC|甲方|业主|总包|第三方|施工单位|用户|厂家|运营商)", re.I)
 # 不确定标记：待定/未定/另议…；但**紧邻型号/价格类**时不降级（待定的是型号不是需求）。
 _WIFI_TBD = re.compile(r"待定|未定|尚未确定|待确认|待核实|另议|另定|另行确认|TBD", re.I)
 _WIFI_TBD_SPEC = re.compile(
@@ -394,8 +396,14 @@ _WIFI_SHARED = re.compile(
     r"|(?:本机|整机)[^，。；;,]{0,6}?(?:和|与|及)[^，。；;,]{0,4}?(?:AP|AC)", re.I)
 # 括号内容（全角/半角）：不参与主句绑定，避免「（由本机提供电源）」把主句判成本机承担
 _WIFI_PAREN = re.compile(r"[（(][^（）()]{0,40}?[）)]")
-# 绑定对象：没有对象的谓词（提供电源 / 内置风扇 / 负责安装）不算承担覆盖
-_WIFI_OBJ_RE = re.compile(r"无线|Wi-?Fi|射频", re.I)
+# 绑定对象：没有对象的谓词（提供电源 / 内置风扇 / 负责安装）不算承担覆盖。
+# 「无线」后接 AP/AC/控制器/网桥/面板/网卡/终端/探针/漫游 时是**设备定语**不是射频能力
+# （第 61 轮：'本机提供无线AP''整机内置无线控制器' 被当成要射频，同句还写着覆盖由AP负责）。
+# WLAN 与 WiFi 同义，并入对象集；无线模块属能力，保留。
+_WIFI_OBJ_RE = re.compile(
+    r"无线(?!\s*(?:AP|AC|控制器|网桥|面板|网卡|终端|探针|漫游))|Wi-?Fi|WLAN|射频", re.I)
+# 技术制式歧义：5G 可能是蜂窝、信号可能是运营商信号 → 命中即披露，不判 True
+_WIFI_TECH_AMBIG = re.compile(r"5\s*G|信号", re.I)
 # 只认「显式绑定」三种（无通配）：自带/内置/自 结构、「网关的无线覆盖」、「无线覆盖由本机提供」
 _WIFI_COVER_DEV = re.compile(
     r"(?:本机|整机|本网关|网关)\s*(?:自带|内置|自)\s*(?:的)?\s*" + _WIFI_OBJ + r"覆盖"
@@ -469,8 +477,13 @@ def _wifi_clause_flags(text: str):
             if _om and _wifi_polarity(c, _om.start()):
                 obj_neg = True
         for am in _WIFI_AP_PHRASE.finditer(c):
-            if not _wifi_polarity(c, am.start()):
-                ap_owner = True
+            if _wifi_polarity(c, am.start()):
+                continue
+            # 「覆盖由AP补盲 / 由AP配合」是辅助，不是归属他人（第 61 轮 holdout：
+            # '本机自带无线，覆盖由AP补盲' 期望 True）
+            if re.search(r"补盲|补点|辅助|补充|配合|协同|旁挂", c[am.end():]):
+                continue
+            ap_owner = True
     return self_pos, self_neg, ap_owner, obj_neg
 
 
@@ -491,7 +504,14 @@ def gw_wifi_need(text: str):
         return False, True
     if _WIFI_COMPARE.search(t):
         return False, True
+    if _WIFI_TECH_AMBIG.search(t) and (_WIFI_COVER.search(t) or _WIFI_OBJ_RE.search(t)
+                                      or "覆盖" in t):
+        # 5G / 信号：可能是蜂窝或运营商信号，判不了就不判真，出披露
+        return False, True
     self_pos, self_neg, ap_owner, obj_neg = _wifi_clause_flags(t)
+    if ap_owner and self_pos:
+        # 归属方（AP/AC/甲方/总包…）优先于本机正向：同句两头都写时按他人承担 + 披露
+        return False, True
     if self_pos and not obj_neg:
         return True, False
     if obj_neg or self_neg or ap_owner:
@@ -516,6 +536,14 @@ def gw_wifi_ambiguous(text: str) -> bool:
         return True
     if _WIFI_SHARED.search(t) and _WIFI_SELF.search(t):
         return True
+    if _WIFI_TECH_AMBIG.search(t) and (_WIFI_COVER.search(t) or _WIFI_OBJ_RE.search(t)
+                                      or "覆盖" in t):
+        return True
+    if _WIFI_AP_PHRASE.search(t):
+        # 辅助类（补盲/配合）不算归属他人，不额外刷披露
+        _apm = _WIFI_AP_PHRASE.search(t)
+        if not re.search(r"补盲|补点|辅助|补充|配合|协同|旁挂", t[_apm.end():]):
+            return True      # 覆盖交给 AP/AC/甲方/总包 → 至少要说清「谁负责」
     if not _WIFI_COVER.search(t):
         return False
     if _WIFI_NEG.search(t) or _WIFI_COVER_DEV.search(t) or _WIFI_SELF_BIND_ANY.search(t):
