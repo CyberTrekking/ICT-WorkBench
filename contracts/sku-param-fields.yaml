@@ -1,0 +1,40 @@
+contract_id: sku-param-fields
+schema_version: 1
+status: pending
+decision_ref: [D-105, D-404, D-213]
+source: "M1 生成（plans/023 §四）；字段对照物，Rust 结构体逐字段对齐"
+# 类型映射唯一读法（N-78-5）：nullable: true ↔ Option<T>，nullable: false ↔ T
+note: "本契约只登记字段名/类型/可空性；判级判据在 core/evidence，不在此处重复。"
+
+nullable_mapping: "nullable: true <=> Option<T>"
+
+tables:
+  sku_param:
+    fields:
+      - {name: sku_model, type: string, nullable: false}
+      - {name: slot_id, type: string, nullable: true}
+      - {name: normalization_target_version, type: u32, nullable: true}
+      - {name: param_value_raw, type: string, nullable: true}
+      - {name: norm_value, type: string, nullable: true, note: "E2 必须为空（INV-3）"}
+      - {name: source_url, type: string, nullable: true, note: "B 形态须保留完整请求 URL"}
+      - {name: source_type, type: enum, nullable: false,
+         enum: [quote_desc, manual_typed, ocr, official_page_text, official_field]}
+      - {name: fetched_at, type: string, nullable: true}
+      - {name: verified, type: bool, nullable: false}
+      - {name: manual_entry, type: bool, nullable: false}
+      - {name: evidence_grade, type: enum, nullable: false, enum: [E0, E1, E1-s, E2, E3]}
+      - {name: source_count, type: u8, nullable: false, derived_from: sources}
+      - {name: source_domains, type: json_array_text, nullable: false, derived_from: sources}
+  param_field:
+    fields:
+      - {name: field_id, type: string, nullable: false, unique: true}
+      - {name: target_space_version, type: u32, nullable: false}
+      - {name: nullable, type: bool, nullable: false}
+
+invariants:
+  - id: INV-1
+    rule: "manual_entry && anchor_ok => E1-s；manual_entry && !anchor_ok => E3"
+  - id: INV-2
+    rule: "E0 => source_count >= 2 && distinct(source_domains) >= 2"
+  - id: INV-3
+    rule: "E2 => norm_value IS NULL"
