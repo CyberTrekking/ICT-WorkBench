@@ -360,15 +360,19 @@ _WIFI_NEG = re.compile(
     + r"|(?:没(?:有)?|未)\s*(?:自带|带)?\s*" + _WIFI_OBJ
     + r"|无需\s*" + _WIFI_OBJ + r"|无\s*" + _WIFI_OBJ + r"|去掉\s*" + _WIFI_OBJ
     + r"|" + _WIFI_OBJ + r"\s*(?:不是|非)\s*(?:必须|必需|强制)"
-    + r"|" + _WIFI_OBJ + r"\s*(?:可选|非必要|不强制)", re.I)
+    + r"|" + _WIFI_OBJ + r"\s*(?:可选|非必要|不强制)"
+    + r"|(?:不|没|未|无)\s*(?:要|需|带|支持|需要|自带)?\s*(?:2\.4\s*G\s*/\s*)?5\s*G\s*(?:Hz|频段|双频|无线)", re.I)
 # 正向：需求动词 / 具备 / 带 / 有（排除「没有 / 所有」）/ 无线网关类 / 无线速率类
 _WIFI_POS = re.compile(
     r"带\s*" + _WIFI_OBJ + r"|(?:需要|需|要|支持|具有|含有|含)\s*" + _WIFI_OBJ
     + r"|(?<![没所])有\s*" + _WIFI_OBJ
-    + r"|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入|无线上网"
+    + r"|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入(?!点)|无线上网"
     # 只认「5GHz / 5G无线 / 双频 / 三频」：裸「支持5G」不是射频（可能是 5G 上行/模组/专网），
     # 第 63 轮 B-63-1 实测四句被判真，且绕过披露。
-    + r"|(?:支持|具备|内置)\s*(?:双频|三频|5\s*G(?:Hz|频)?\s*(?:无线|Wi-?Fi|WLAN))", re.I)
+    + r"|(?:支持|具备|内置)\s*(?:双频|三频|5\s*G(?:Hz|频)?\s*(?:无线|Wi-?Fi|WLAN))"
+    # 第 64 轮 B-64-1：频段写法本身就是射频（5GHz / 5G频段 / 5G双频 / 2.4G/5G双频）
+    + r"|(?:支持|具备|内置|带)?\s*5\s*G\s*(?:Hz|频段(?:\s*(?:无线|Wi-?Fi|WLAN))?|双频)"
+    + r"|2\.4\s*G\s*/\s*5\s*G", re.I)
 _WIFI_COVER = re.compile(r"无线覆盖|Wi-?Fi覆盖", re.I)
 # 责任方代称：只用 本机/整机/本网关。裸「网关」会把「出口网关负责办公区无线覆盖」
 # 「网关下挂AP做覆盖」算成本机承担（第 56 轮 6 例实测）。
@@ -403,30 +407,69 @@ _WIFI_PAREN = re.compile(r"[（(][^（）()]{0,40}?[）)]")
 # 能力是封闭小集）。未知的「无线X」一律不算能力 → 走披露，默认方向从过配变成可见的待确认。
 # 允许 0~2 字间隔：无线终端接入 / 无线信号 属能力；无线摄像头接入（3 字）不算。
 _WIFI_OBJ_RE = re.compile(
-    # 能力 = 封闭短语集（第 63 轮 B-63-2：{0,2} 窗口等于开放集，门禁/门铃/话筒/投屏全被当能力）
-    r"无线覆盖|无线信号|无线接入|无线速率|无线功能|无线模块|无线漫游|无线上网"
-    r"|无线终端接入|无线用户接入|无线移动接入|无线网络|无线局域网|无线双频|无线三频"
-    r"|双频无线|三频无线|无线Wi-?Fi"
-    r"|Wi-?Fi\s*(?:覆盖|信号|接入|[456])|WLAN\s*(?:覆盖|信号|接入|网络)?|射频(?:覆盖|信号|模块|接入)?"
+    # 能力 = 封闭短语集。第 64 轮 B-64-2/3 两条修法：
+    #   ① WLAN / 射频 不再用可选组（`WLAN(?:…)?` 等于裸词在任意位置都算 → 「WLAN AP」「射频识别」误判）
+    #   ② 短语要有右边界：「无线网络摄像机」「无线接入点」是设备名词，不是「无线网络/无线接入」能力
+    r"无线覆盖|无线信号|无线速率|无线功能|无线模块|无线漫游|无线上网"
+    r"|无线接入(?!点)|无线终端接入|无线用户接入|无线移动接入"
+    r"|无线网络(?:覆盖|信号|接入)|无线局域网(?:覆盖|信号|接入)"
+    r"|无线双频|无线三频|双频无线|三频无线|无线Wi-?Fi"
+    r"|Wi-?Fi\s*(?:覆盖|信号|接入(?!点)|[456])"
+    r"|WLAN\s*(?:覆盖|信号|模块|功能|速率|漫游|网络)|WLAN\s*接入(?!点)"
+    r"|射频\s*(?:覆盖|信号|模块|功能|速率|接入)"
     # 裸能力词收尾
     r"|(?:无线|Wi-?Fi|WLAN|射频)\s*(?=[，。；;,、]|$)", re.I)
 # 技术制式歧义：只有「5G 后面不接 Hz/频/无线/WiFi/WLAN」才算蜂窝；
 # 「信号」前面带 无线/WiFi/WLAN 时就是射频本身，不算歧义（第 62 轮：
 # '无线信号覆盖由本机提供' 被误判成不要射频）。
+# 5G 三态（第 64 轮 B-64-1）：频段语境 / 蜂窝语境 / 判不了。
+_WIFI_5G_CELL = re.compile(
+    r"5\s*G\s*(?:频段)?\s*(?:专网|上行|回传|模块|模组|基站|核心网|SA|NSA)", re.I)
+_WIFI_5G_BAND = re.compile(
+    r"2\.4\s*G\s*/\s*5\s*G"
+    r"|5\s*G\s*(?:Hz|频段|双频|无线|Wi-?Fi|WLAN)", re.I)
+
+
+def _wifi_5g_state(t: str) -> str:
+    """'band' = 5GHz 频段（要射频）；'cell' = 5G 蜂窝（不是 WiFi）；'unk' = 判不了。"""
+    if not re.search(r"5\s*G", t or "", re.I):
+        return "none"
+    if _WIFI_5G_CELL.search(t):
+        return "cell"
+    if _WIFI_5G_BAND.search(t):
+        return "band"
+    return "unk"
+
+
+def _wifi_obj_hit(clause: str) -> bool:
+    """**唯一**的对象判定：能力短语命中，或分句首/紧贴谓词的裸「覆盖」。
+    第 64 轮 R-64-2：之前有三份等价判定（短语集 / 分句首覆盖 / 一张 `(?<!AP)` 黑名单），
+    实测互相打架（`无线门禁覆盖` 对象=False、cover_need=True），这里收敛成一份。"""
+    c = clause or ""
+    return (bool(_WIFI_OBJ_RE.search(c))
+            or bool(re.match(r"^\s*覆盖", c))
+            or bool(re.search(r"(?:负责|提供|承担|做|管)\s*覆盖", c)))
+
+
+def _wifi_obj_hit_any(t: str) -> bool:
+    """整句任一有对象的分句。"""
+    return any(_wifi_obj_hit(c) for c in _WIFI_CLAUSE.split(t or ""))
+
+
 def _wifi_cover_need(t: str) -> bool:
-    """句子是否在说「覆盖/无线能力」这件事（设备定语不算：无线AP覆盖/无线网卡覆盖）。"""
+    """整句是否在说「覆盖/无线能力」这件事。"""
     t = t or ""
-    return bool(_WIFI_COVER.search(t) or _WIFI_OBJ_RE.search(t)
-                or re.search(r"(?<!AP)(?<!AC)(?<!网卡)(?<!控制器)(?<!面板)覆盖", t))
+    return bool(_WIFI_COVER.search(t)) or _wifi_obj_hit_any(t)
 
 
 def _wifi_tech_ambig(t: str) -> bool:
     """制式歧义：裸 5G（非 5GHz/5G无线）= 蜂窝；「信号」左侧 ≤6 字内没有能力词 = 可能是运营商信号。
     第 63 轮 B-63-3：定宽后顾只挡紧邻形态，隔一个「网络/局域网」就失效。"""
-    for m in re.finditer(r"5\s*G", t or "", re.I):
-        if re.match(r"\s*(?:Hz|频|无线|Wi-?Fi|WLAN)", t[m.end():m.end() + 4], re.I):
-            continue
+    if _wifi_5g_state(t) == "unk":
         return True
+    if _wifi_5g_state(t) in ("band", "cell"):
+        # 已经知道是频段还是蜂窝，不再走「信号」那一支的兜底
+        return False
     for m in re.finditer(r"信号", t or ""):
         if re.search(r"无线|Wi-?Fi|Wi-Fi|WLAN|局域网|网络|射频", t[max(0, m.start() - 6):m.start()], re.I):
             continue
@@ -471,10 +514,7 @@ def _wifi_clause_flags(text: str):
     for c in _WIFI_CLAUSE.split(_t):
         if not c:
             continue
-        # 单说「覆盖」（分句以它开头）也算对象；「无线AP覆盖/门禁覆盖」这类设备定语不算
-        _has_obj = (bool(_WIFI_OBJ_RE.search(c))
-                    or bool(re.match(r"^\s*覆盖", c))
-                    or bool(re.search(r"(?:负责|提供|承担|做|管)\s*覆盖", c)))
+        _has_obj = _wifi_obj_hit(c)
         # 宾语可跨分句继承：仅限「而是由本机… / 改由本机… / 由本机…」这类回指分句
         # （「无线覆盖不是由AP负责，而是由本机提供」）。其余分句（如「本机提供电源」）不继承。
         if not _has_obj and _obj_global and re.match(
@@ -546,8 +586,15 @@ def gw_wifi_need(text: str):
         return False, True
     if _WIFI_COMPARE.search(t):
         return False, True
+    _st5 = _wifi_5g_state(t)
+    if _st5 == "cell" and not _wifi_cover_need(t):
+        # 5G 蜂窝（上行/回传/模块/专网）：不是 WiFi 需求，也不必披露
+        return False, False
+    if _st5 == "unk" and not _wifi_obj_hit_any(t):
+        # 只写了「5G」，判不出是频段还是蜂窝：不判真，但必须让人看见
+        return False, True
     if _wifi_tech_ambig(t) and _wifi_cover_need(t):
-        # 5G / 信号：可能是蜂窝或运营商信号，判不了就不判真，出披露
+        # 信号：可能是运营商信号，判不了就不判真，出披露
         return False, True
     self_pos, self_neg, ap_owner, obj_neg = _wifi_clause_flags(t)
     if ap_owner and self_pos:
@@ -577,7 +624,8 @@ def gw_wifi_ambiguous(text: str) -> bool:
         return True
     if _WIFI_SHARED.search(t) and _WIFI_SELF.search(t):
         return True
-    if _wifi_tech_ambig(t) and _wifi_cover_need(t):
+    if _wifi_tech_ambig(t):
+        # 第 64 轮 R-64-4 不变式：技术歧义命中且判不出 ⇒ 必须披露（不许静默）
         return True
     # 归属披露复用 _wifi_clause_flags 的结论，不再写第二份正则
     # （第 63 轮 B-63-4：裸搜会对「由甲方负责供电」凭空造出「覆盖由 AP 承担」）

@@ -403,6 +403,25 @@ def main():
         _wifi_bad.append("「无线覆盖由甲方负责」应披露")
     if P.gw_wifi_ambiguous("本机提供无线覆盖，由甲方负责布线"):
         _wifi_bad.append("「本机提供无线覆盖，由甲方负责布线」不该披露")
+    # 第 64 轮 B-64-1：5GHz/5G频段/5G双频/2.4G+5G 是射频，不许静默判否
+    for _s in ("本机支持5GHz", "本机支持5G频段", "本机支持5G双频",
+               "本机支持2.4G/5G双频", "本机支持5G频段无线"):
+        if not P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"频段写法「{_s}」被判成不要射频（静默漏配）")
+    # 判不了的裸 5G：不判真，但必须披露（R-64-4 不变式）
+    for _s in ("网关支持5G", "客户要5G信号覆盖"):
+        _r = P.gw_wifi_need("出口网关，" + _s)
+        if _r != (False, True) or not P.gw_wifi_ambiguous("出口网关，" + _s):
+            _wifi_bad.append(f"裸 5G「{_s}」应 False + 披露，实得 {_r}")
+    # 第 64 轮 B-64-2：WLAN / 射频 的同义写法要和「无线」同规则（设备定语不算能力）
+    for _s in ("本机提供WLAN AP", "整机内置WLAN控制器", "本机提供WLAN网卡", "本机提供射频识别"):
+        if P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"WLAN/射频 设备定语「{_s}」被判成要射频")
+    # 第 64 轮 B-64-3：短语右边界——「无线网络摄像机」「无线接入点」是设备名
+    for _s in ("本机提供无线网络摄像机接入", "无线局域网摄像头接入",
+               "本机提供无线网络门禁接入", "本机提供无线接入点"):
+        if P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"设备名词「{_s}」被短语前缀吞掉判成要射频")
     print(f"  holdout：{len(_ho) - _ho_fail}/{len(_ho)} 绿（轮次 {','.join(str(x) for x in _ho_rounds)}）")
     for _m in _wifi_bad:
         _pf_bad.append(f"无线矩阵 → {_m}")
