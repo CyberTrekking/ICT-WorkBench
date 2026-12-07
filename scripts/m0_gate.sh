@@ -7,6 +7,8 @@
 #   bash scripts/m0_gate.sh --no-strict
 #
 # 退出码：全 PASS → 0；含 FAIL → 1；含 SKIP 且未关闭 strict → 1。
+# D-396 三态：PASS（可清参考项全清）/ READY_FOR_REVIEW（还有待复核项）/ BLOCKED。
+# EXEMPT = 条款明文不参与放行的诊断项（D-222），不阻塞 PASS。
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -32,7 +34,7 @@ except Exception:
 checks = data["checks"]
 total = sum(1 for _ in checks)
 counted = sum(
-    s.get(key, 0) for key in ("pass", "fail", "skip", "reference") for s in [data["summary"]]
+    s.get(key, 0) for key in ("pass", "fail", "skip", "reference", "exempt") for s in [data["summary"]]
 )
 print(f"{'GATE':<24}{'STATUS':<11}DETAIL")
 for check in checks:
@@ -40,7 +42,8 @@ for check in checks:
 s = data["summary"]
 print(
     f"汇总：PASS={s['pass']} FAIL={s['fail']} SKIP={s['skip']} "
-    f"REFERENCE={s.get('reference', 0)}，verdict={data['verdict']}"
+    f"REFERENCE={s.get('reference', 0)} EXEMPT={s.get('exempt', 0)}，"
+    f"verdict={data['verdict']}"
 )
 if counted != total:
     print(f"m0_gate: 汇总计数 {counted} 与检查项 {total} 不一致", file=sys.stderr)

@@ -41,6 +41,10 @@ SKIP = "SKIP"
 # 参考项：必须实际跑、必须打印，但不参与 verdict 汇总，也不影响退出码。
 # 用于 r-gate 这类「用户已拍板仅作参考」的指标（D-220）。SKIP 仍不等于通过。
 REFERENCE = "REFERENCE"
+# 豁免项：D-222 这类「条款明文不参与放行」的诊断项。必须跑、必须打印，
+# 但既不参与 verdict，也不阻塞 PASS——与 REFERENCE 的区别是「永远清不空」。
+# 用 REFERENCE 装它会让门禁永远到不了 PASS（R-31 的死结）。
+EXEMPT = "EXEMPT"
 
 # D-223 四项性质检查；判定逻辑在 Rust core，本脚本只消费运行器的退出码。
 PROPERTY_IDS = (
@@ -961,16 +965,22 @@ def _verdict(gate: str, checks: List[Dict[str, str]]) -> Dict[str, Any]:
     failed = sum(1 for c in checks if c["status"] == FAIL)
     skipped = sum(1 for c in checks if c["status"] == SKIP)
     referenced = sum(1 for c in checks if c["status"] == REFERENCE)
-    # REFERENCE 不计入判定；但一个门禁若没有任何 PASS，只剩参考项，仍判 BLOCKED，
-    # 防止「全参考项」的门禁被读成就绪。
-    verdict = (
-        EXPECT_READY
-        if failed == 0 and skipped == 0 and passed > 0
-        else EXPECT_BLOCKED
-    )
+    exempted = sum(1 for c in checks if c["status"] == EXEMPT)
+    # D-396：三态终判（用户 2026-12-07 拍板）。
+    #   PASS        —— 没有任何 FAIL / SKIP，且可清空的 REFERENCE 已全部清零；
+    #   BLOCKED     —— 有 FAIL / SKIP，或一个 PASS 都没有（全参考项不算就绪）；
+    #   READY_FOR_REVIEW —— 无硬伤但仍有待复核的 REFERENCE，须人工/审查放行。
+    # EXEMPT 是条款明文不参与放行的诊断项（D-222），不影响任何一态——
+    # 否则 golden_drift 永远清不空，PASS 永远不可达，R-31 就是死结。
+    if failed > 0 or skipped > 0 or passed == 0:
+        verdict = EXPECT_BLOCKED
+    elif referenced == 0:
+        verdict = PASS
+    else:
+        verdict = EXPECT_READY
     return {
         "gate": gate,
-        "status": "ACTIVE" if verdict == EXPECT_READY else "SUSPENDED",
+        "status": "ACTIVE" if verdict in (PASS, EXPECT_READY) else "SUSPENDED",
         "verdict": verdict,
         "checks": checks,
         "summary": {
@@ -978,6 +988,7 @@ def _verdict(gate: str, checks: List[Dict[str, str]]) -> Dict[str, Any]:
             "fail": failed,
             "skip": skipped,
             "reference": referenced,
+            "exempt": exempted,
         },
     }
 
@@ -1197,7 +1208,7 @@ def _check_golden_adjudication(root: Path) -> Dict[str, str]:
     """
     script = root / "scripts" / "check_golden_adjudication.py"
     if not script.is_file():
-        return _check("golden_drift", REFERENCE, "D-222 漂移诊断：check_golden_adjudication.py 缺失（不参与放行）")
+        return _check("golden_drift", EXEMPT, "D-222 漂移诊断：check_golden_adjudication.py 缺失（不参与放行）")
     proc = subprocess.run(
         [sys.executable, str(script)],
         cwd=str(root),
@@ -1228,7 +1239,7 @@ def _check_golden_adjudication(root: Path) -> Dict[str, str]:
         diff = re.search(r"difference_count=(\d+)", proc2.stdout)
         return _check(
             "golden_drift",
-            REFERENCE,
+            EXEMPT,
             f"D-222 漂移诊断：hit_rate_diagnostic={rate.group(1) if rate else 'NA'}"
             f" difference_count={diff.group(1) if diff else 'NA'}（不参与放行）",
         )
@@ -1241,7 +1252,7 @@ def _check_golden_adjudication(root: Path) -> Dict[str, str]:
             missing.append("缺 .local/predictions.csv（引擎尚未产出预测）")
         return _check(
             "golden_drift",
-            REFERENCE,
+            EXEMPT,
             "D-222 漂移诊断：机检就绪但无引擎预测，暂无差异清单；"
             + "；".join(missing)
             + "（不参与放行）",
@@ -1435,7 +1446,8 @@ def render_text(result: Dict[str, Any]) -> str:
     s = result["summary"]
     lines.append(
         f"汇总：PASS={s['pass']} FAIL={s['fail']} SKIP={s['skip']} "
-        f"REFERENCE={s.get('reference', 0)}，verdict={result['verdict']}"
+        f"REFERENCE={s.get('reference', 0)} EXEMPT={s.get('exempt', 0)}，"
+        f"verdict={result['verdict']}"
     )
     return "\n".join(lines)
 
@@ -1443,7 +1455,7 @@ def render_text(result: Dict[str, Any]) -> str:
 def _exit_code(result: Dict[str, Any], expect: str | None, strict: bool) -> int:
     verdict = result["verdict"]
     if expect == "ACTIVE":
-        return 0 if verdict == EXPECT_READY else 1
+        return 0 if verdict in (PASS, EXPECT_READY) else 1
     if expect == "SUSPENDED":
         return 0 if verdict == EXPECT_BLOCKED else 1
     if result["summary"]["fail"]:
@@ -1471,6 +1483,20 @@ def _self_test() -> int:
             ref_only["verdict"] == EXPECT_READY and ref_only["summary"]["reference"] == 1,
         )
     )
+    all_pass = _verdict("unit", [_check("a", PASS, "x"), _check("b", PASS, "y")])
+    cases.append(("全 PASS 才判 PASS（D-396 三态）", all_pass["verdict"] == PASS))
+    exempt_mix = _verdict(
+        "unit",
+        [_check("a", PASS, "x"), _check("b", EXEMPT, "D-222 诊断")],
+    )
+    cases.append(
+        (
+            "EXEMPT 不阻塞 PASS（否则 D-222 项让 PASS 永远不可达）",
+            exempt_mix["verdict"] == PASS and exempt_mix["summary"]["exempt"] == 1,
+        )
+    )
+    has_fail = _verdict("unit", [_check("a", PASS, "x"), _check("b", FAIL, "y")])
+    cases.append(("有 FAIL 判 BLOCKED 而非 PASS", has_fail["verdict"] == EXPECT_BLOCKED))
     # D-220 可机检断言：注入 R 值不影响 REFERENCE 语义（桩件写到临时目录，不碰真实数据）。
     import tempfile
 
@@ -1940,7 +1966,8 @@ def _self_test() -> int:
         allow = holder / "review.md"
         allow.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ALLOW reviewer={EXPECTED_REVIEWER}\n", encoding="utf-8")
         p_ready = evaluate_m2_property(holder, runner=ok, review=allow)
-        cases.append(("四项全 0 + 审查 ALLOW → READY", p_ready["verdict"] == EXPECT_READY))
+        # D-396 三态：四项全 0 且无待复核项 → PASS（原为 READY，那是两态时代的唯一「就绪」值）
+        cases.append(("四项全 0 + 审查 ALLOW → PASS", p_ready["verdict"] == PASS))
 
         p_todo = evaluate_m2_property(holder, runner=todo, review=allow)
         cases.append(("exit 2 未实现 → BLOCKED（不得当通过）", p_todo["verdict"] == EXPECT_BLOCKED))
@@ -2165,7 +2192,7 @@ def main(argv: List[str] | None = None) -> int:
         # 单点判留痕：给审查方一条可直接引用的判据命令（V7-8 判据原文就是这条）
         one = _verdict("release_trace", [_check_release_trace(Path.cwd(), args.release_trace)])
         print(render_text(one))
-        return 0 if one["verdict"] in (EXPECT_READY,) else 1
+        return 0 if one["verdict"] in (PASS, EXPECT_READY) else 1
     if not args.gate:
         parser.print_usage(sys.stderr)
         return 2
