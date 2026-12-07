@@ -306,8 +306,12 @@ def antenna_pattern_map():
                 a = re.search(r'"antenna_pattern":\s*"([^"]+)"', line)
                 if a and cur:
                     _ANT_CACHE[cur] = a.group(1)
-    except Exception:
-        return {}
+    except Exception as exc:      # noqa: BLE001
+        # 不静默：能力源表读失败会让「定向/全向」判据整体失效（盲审 C8），
+        # 至少要在 stderr 留痕，并保留已解析到的部分而不是清空。
+        import sys as _sys
+        print(f"[antenna] 能力源表解析失败：{exc}", file=_sys.stderr)
+        _ANT_CACHE["__parse_error__"] = str(exc)
     return _ANT_CACHE
 
 

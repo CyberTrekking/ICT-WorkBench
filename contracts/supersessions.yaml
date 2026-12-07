@@ -136,3 +136,67 @@ entries:
       且 AGENTS.md 3.5 原文处标有「已被 D-242 取代」。
       R-19 的归属在此更正：R-19 本体（第四部分）约束的是「不得新增第二份原型 / 改动原型
       本体 / 把原型当运行时资源」，「不得删控件」出自 3.5 与 D-005 / D-209，不由 R-19 直接承担。
+
+  - id: B-01
+    target: "D-237（2026-12-05）第三方作出决策、Agent 只执行"
+    status: superseded
+    superseded_by: D-238
+    registered_in: "AGENTS.md:471"
+    machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
+
+  - id: B-02
+    target: "D-236（2026-12-05）遇八类卡点默认按预设答案自行推进"
+    status: superseded
+    superseded_by: D-237
+    registered_in: "AGENTS.md:473"
+    machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
+
+  - id: B-03
+    target: "D-293（原配单口径）"
+    status: superseded
+    superseded_by: D-277
+    registered_in: "AGENTS.md:520"
+    machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
+
+  - id: B-04
+    target: "D-361"
+    status: superseded
+    superseded_by: D-362
+    registered_in: "AGENTS.md:593"
+    machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
+
+  - id: B-05
+    target: "D-362"
+    status: superseded
+    superseded_by: D-363
+    registered_in: "AGENTS.md:594"
+    machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
+
+  - id: B-06
+    target: "D-382 1~3 个 AP 用 4 口 PoE（首版选 MODEL-0629，该机上联为内置固定 SC 单模光口，违反 D-234 准入）"
+    status: superseded
+    superseded_by: D-383
+    registered_in: "AGENTS.md:614"
+    machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
+
+  - id: B-07
+    target: "D-108"
+    status: superseded
+    superseded_by: D-028
+    registered_in: "AGENTS.md:645"
+    machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
+
+  - id: B-08
+    target: "D-117 仅适用于阈值/边界/决策变更的范围限制"
+    status: superseded
+    superseded_by: D-030
+    registered_in: "AGENTS.md:654"
+    machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
+    note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"

@@ -501,6 +501,16 @@ def build(text, tiers=("eco", "mid", "perf")):
                 d = P.RAW.get(mdl) or {}
                 pr, cs = d.get("price") or 0, d.get("cost") or 0
                 r["rows"].append([nm, q, mdl, pr, cs, pr * q, cs * q, why])
+            # 补件后重算子件校验（D-388 补丁）：主控/板卡/电源是这一步才写进 rows 的，
+            # compute_lines 阶段它们还不存在，沿用旧结论会把「已补齐」误报成缺件。
+            # 只替换「缺必配子件」类结论，PoE 等其他阻断原样保留。
+            try:
+                # blocking 元素与 compute_lines 统一为 (行名, 0, 说明) 三元组；判据在 x[2]
+                _old = [x for x in (r.get("blocking") or []) if "缺必配子件" not in str(x[2])]
+                _new = [(c[0], 0, str(c[1])) for c in P.check_required_children(r["rows"])]
+                r["blocking"] = _old + _new
+            except Exception:
+                pass
         r["tp"] = sum(x[5] for x in r["rows"])
         r["tc"] = sum(x[6] for x in r["rows"])
         out["plans"][t] = {"profile": prof, "lines": lines, "result": r, "notes": notes}

@@ -69,6 +69,26 @@ def main():
         else:
             rows.append((name, "需关注", last[:90]))
 
+    # R-26 / 3.12 过时写法黑名单机检（D-388 / 盲审 C6）：此前 R-26 是纯纸面条款，
+    # 全仓没有执行者。脚本在 scripts/ 下，不属于 spikes/pick 的 CHECKS 表，单独调。
+    _legacy = os.path.normpath(os.path.join(HERE, "..", "..", "scripts", "check_legacy_writing.py"))
+    if os.path.exists(_legacy):
+        code, out = run([sys.executable, _legacy])
+        rows.append(("R-26 过时写法", "PASS" if code == 0 else "失败",
+                     (out.strip().splitlines() or [""])[-1][:90]))
+    else:
+        rows.append(("R-26 过时写法", "跳过", "脚本不存在"))
+
+    # 取代关系双向对账（D-388 / 盲审 C11）：1.4 要求作废字面可机检，
+    # 此前散文写了、表里没登记，等于没人拦「照旧字面重做」。
+    _sup = os.path.normpath(os.path.join(HERE, "..", "..", "scripts", "check_supersessions.py"))
+    if os.path.exists(_sup):
+        code, out = run([sys.executable, _sup])
+        rows.append(("取代关系对账", "PASS" if code == 0 else "失败",
+                     (out.strip().splitlines() or [""])[-1][:90]))
+    else:
+        rows.append(("取代关系对账", "跳过", "脚本不存在"))
+
     if not fast:
         code, out = run([sys.executable, os.path.join(HERE, "nl_selftest.py")])
         rows.append(("自然语言三档自检", "PASS" if code == 0 else "失败",

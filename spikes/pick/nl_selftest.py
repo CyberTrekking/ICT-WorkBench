@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import audit_nl as A  # noqa: E402
 import nl2plan as N  # noqa: E402
+import pick_any as P  # noqa: E402
 
 CASES = [
     "200 人的办公楼，3 层，200 个网络信息点，20 个监控摄像头，要 WiFi6 全覆盖",
@@ -51,6 +52,22 @@ def main():
             bad.append(("小办公 30 人", f"{tr} 档仍配了光模块（应铜缆上联）"))
         if any("未识别" in str(g[2]) for g in o["plans"][tr]["result"]["gaps"]):
             bad.append(("小办公 30 人", f"{tr} 档出现自造假缺口（说明行被当需求）"))
+
+    # D-388 / 盲审 C8：天线方向能力必须真的被读到（以前全库零读取，等于能力不存在）；
+    # 且解析异常不得静默返回空字典。
+    import pick_engine as _E
+    _sw = [m for m, v in _E.antenna_pattern_map().items() if v == "switchable"]
+    if "MODEL-0593(H)" not in _sw:
+        bad.append(("天线能力", f"能力表未读到 RAP7361 的 switchable（读到 {len(_sw)} 台）"))
+    if "__parse_error__" in _E.antenna_pattern_map():
+        bad.append(("天线能力", "能力表解析失败：" + _E.antenna_pattern_map()["__parse_error__"]))
+    o1 = N.build("要一台天线可定向/全向切换的无线 AP")
+    if (o1.get("single") or {}).get("rows") and "RAP7361" not in o1["single"]["rows"][0][2]:
+        bad.append(("天线选型", f"要求方向可切换却选了 {o1['single']['rows'][0][2]}"))
+
+    # D-388 / 盲审 C7：必配子件必须按边表核对（读到 0 条边说明根本没读表）
+    if len(P.required_children_map()) < 10:
+        bad.append(("子件校验", f"边表 requires 只读到 {len(P.required_children_map())} 个父型号"))
 
     # D-380：别墅这类小微场景，性能档不该硬塞 24 口光核心
     o = N.build("别墅三层，全屋 WiFi7，300 平方米，30 个信息点")

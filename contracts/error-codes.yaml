@@ -107,8 +107,8 @@ gate_codes:
       semantics: "适配电源中不存在满足 Σ额定 ≥ L 的组合；不放行"
       severity: block
       blocking: true
-      enforced_by: []          # core 未实现；实现后填 checker 名
-      pending_impl: true
+      enforced_by: [spikes/pick/pick_engine.py::power_gate, scripts/check_property.py::P_PSU]   # 2026-12-07 主路径已接线（D-387）
+      pending_impl: true        # core 未实现，仍在 Python 单点
     - code: SLOT_OVERFLOW
       name: 板位超限
       semantics: "板卡占用 > 板位总数；板位总数以 plans/009 §②-附 逐机箱登记表为唯一来源，不得把业务槽再叠加主控槽"
@@ -184,7 +184,7 @@ gate_codes:
       semantics: "整机在方案中，但其 requires / engine_for 的必配子件组 qty 不足；组语义为 any-of（同 parent+relation+req_group 任选其一），判定见 contracts/composition-graph.yaml 的 assertion 段"
       severity: block
       blocking: true
-      enforced_by: [scripts/check_consistency.py]   # 契约断言层已可跑；core 生产实现仍空
+      enforced_by: [scripts/check_consistency.py, spikes/pick/pick_any.py::check_required_children]   # 2026-12-07 主路径已接边表（D-388）；core 生产实现仍空
       pending_impl: true
       note: "2026-12-03 新增。此前只有 MISSING_ENGINE（引擎专用）与 PSU_NOT_IN_SET（电源不适配），「一只电源都没配」无码可判，导致出厂不含电源的机型可被误判自洽（撞 R-07 / D-022）"
     - code: ORPHAN_PSU
@@ -232,8 +232,8 @@ gate_codes:
       semantics: "机箱/板卡/引擎功耗或电源额定任一取不到；等同 FAIL，不放行，不得记 SKIP / REFERENCE / 参考值"
       severity: block
       blocking: true
-      enforced_by: []          # core 未实现；实现后填 checker 名
-      pending_impl: true
+      enforced_by: [spikes/pick/pick_engine.py::power_gate, spikes/pick/pick_any.py::_with_power_gate]   # 2026-12-07 主路径已接线（D-387）
+      pending_impl: true        # core 未实现，仍在 Python 单点
     - code: PSU_NO_REDUNDANCY
       name: 冗余不满足
       semantics: "redundancy_required=true 时 Σ额定 − 单只额定最大值 < L；仅在该字段为 true 时判"
@@ -246,8 +246,8 @@ gate_codes:
       semantics: "电源额定值由机箱页「输出电流 × 12V」换算得来，不是直读铭牌；cross-check 前不得单独产生 block 级判定，命中即出本 flag 码并进人工复核队列。V9-2 / D-233"
       severity: flag
       blocking: false
-      enforced_by: []          # core 未实现；实现后填 checker 名
-      pending_impl: true
+      enforced_by: [spikes/pick/pick_engine.py::power_gate]   # 2026-12-07 主路径已接线（D-387），只 flag 不 block
+      pending_impl: true        # core 未实现，仍在 Python 单点
       note: "2026-12-03 V9-2 新增。为什么降权而不是降等级：grade 仍为 E1（R-11 口径不变，仍不进召回/过滤/over_penalty），降的只是**阻断权**——派生值依赖「该路输出被完全占用」这一未经手册确认的假设，不能与直读铭牌共享同一权限。改回 block 的唯一正当路径是补铭牌把它升成 direct，不是把 blocking_allowed 改回 true"
     - code: PSU_MARGIN_THIN
       name: 电源裕量过薄
