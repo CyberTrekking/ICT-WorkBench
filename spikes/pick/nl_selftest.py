@@ -224,6 +224,27 @@ def main():
         _rows_w = _o.get("rows") or []
         if _rows_w and _rows_w[0][2] in _sku and P._gw_has_wifi(_sku[_rows_w[0][2]]):
             _pf_bad.append(f"否定写法「{_f}」却配了无线网关")
+    # 第 54 轮：「有」被「没有 / 所有」抠出来、裸「无线覆盖」被当正向 —— 三族反向误伤。
+    # 父版本这三族都对；这里必须钉死，否则带端口需求会变 NO_ROW + 缺口文案写反。
+    for _f in ("没有无线", "没有无线需求", "没有WiFi", "所有无线AP由AC管理",
+               "无线覆盖由AP负责", "无线覆盖交给AP", "无线覆盖由AP提供，网关仅路由"):
+        _o = P.compute_lines([{"name": "出口网关", "feat": f"出口网关，{_f}", "qty": 1}],
+                             line_want="probe")
+        _rows_w = _o.get("rows") or []
+        if _rows_w and _rows_w[0][2] in _sku and P._gw_has_wifi(_sku[_rows_w[0][2]]):
+            _pf_bad.append(f"反向写法「{_f}」却配了无线网关")
+    # 带端口时不得变成假缺口（客户说不要无线，缺口却写「需无线」）
+    for _f in ("没有无线需求", "无线覆盖由AP负责"):
+        _o = P.compute_lines([{"name": "8口网关", "feat": f"8口网关，{_f}", "qty": 1}],
+                             line_want="probe")
+        if not (_o.get("rows") or []):
+            _pf_bad.append(f"「8口网关，{_f}」误成空池")
+    # 「有无线」是正向，不能被「没有 / 所有」的排除误伤
+    _o = P.compute_lines([{"name": "出口网关", "feat": "出口网关，有无线", "qty": 1}],
+                         line_want="probe")
+    _rows_w = _o.get("rows") or []
+    if not _rows_w or not (_rows_w[0][2] in _sku and P._gw_has_wifi(_sku[_rows_w[0][2]])):
+        _pf_bad.append("正向「有无线」未落射频机")
     for _m in _pf_bad:
         print("  !! 端口解析 →", _m)
     if _pf_bad:
