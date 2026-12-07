@@ -144,7 +144,7 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 # §131：第 35 轮 verdict=ALLOW，故本轮常量即「已通过轮次」，release_trace 应转 PASS。按 AGENTS.md L2207「轮次 +1 只在新一轮复审实际结束后做」，
 # 此处置 30 而非 29：29 已是历史 ESCALATE，把它当要求轮次等于要求一个不可再变的旧结论，
 # release_trace 将永久 FAIL、无任何可达的通过路径。下一轮出 ALLOW 后应显式改为下一轮号。
-REQUIRED_REVIEW_ROUND = 89   # 最新已完成轮次（第 89 轮 ESCALATE，2026-12-08）；该轮须为 ALLOW 才放行
+REQUIRED_REVIEW_ROUND = 97   # 最新已完成轮次（第 97 轮 ESCALATE，2026-12-08 夜）；该轮须为 ALLOW 才放行。第 97 轮 C-96-1 已闭合、无新 C，红的原因只有 B-85-1（等用户裁）
 # 推进到 36 的原因：记录里已有 round=36 而常量停在 35，门禁会报「轮次未推进」——那是把一个
 # 结论性事实（最新一轮没通过）说成程序疏漏。常量推进后 FAIL 理由变成「第 36 轮 ESCALATE」，如实。
 # 下一轮出 ALLOW 后推进到 37。
@@ -168,8 +168,22 @@ REQUIRED_REVIEW_ROUND = 89   # 最新已完成轮次（第 89 轮 ESCALATE，202
 #   自我否定、引用别人结论的地方，都能把否定句喂成正向证据——不是补几个否定词就
 #   能穷举的。机器行没有自然语言，就不可能被自然语言骗。
 EXPECTED_REVIEWER = "T12"
+# N-97-1（2026-12-08，审查方提出、非阻断）：verdict=ESCALATE 时必须能读出「为什么红」——
+# 是代码/工程有阻断，还是「在等用户拍板」。旧行为只印「结论为 ESCALATE」，于是门禁的
+# BLOCKED 会被读成「工程有问题」，而真实原因可能是「等一个只有用户能做的决定」，信号误导。
+# 做法：机读行加可选字段 reason=code|user-decision|both|unknown，失败信息里翻成大白话。
+# 兼容：旧行没有该字段 → 印「未标注（旧格式行）」，不改判定结果（ESCALATE 本来就 FAIL）。
+# 自第 98 轮起，ESCALATE 行缺 reason= 会在失败信息里点明「自第 98 轮起必填」。
+TRACE_REASON_REQUIRED_FROM = 98
 _TRACE_RE = re.compile(
-    r"^\s*REVIEW-TRACE\s+round=(\d+)\s+verdict=(ALLOW|ESCALATE)\s+reviewer=(\S+)\s*$")
+    r"^\s*REVIEW-TRACE\s+round=(\d+)\s+verdict=(ALLOW|ESCALATE)\s+reviewer=(\S+)"
+    r"(?:\s+reason=(code|user-decision|both|unknown))?\s*$")
+_TRACE_REASON_LABEL = {
+    "code": "代码/工程有阻断",
+    "user-decision": "在等用户拍板（不是代码问题）",
+    "both": "两者都有",
+    "unknown": "未标注具体原因",
+}
 
 
 def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, str]:
@@ -186,11 +200,11 @@ def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, st
     for line in text.splitlines():
         m = _TRACE_RE.match(line)
         if m:
-            found.setdefault(int(m.group(1)), []).append((m.group(2), m.group(3)))
+            found.setdefault(int(m.group(1)), []).append((m.group(2), m.group(3), m.group(4)))
 
     # ② 同轮次互相矛盾即 FAIL（V8-9）：旧行为 last-wins 等于允许事后补一行 ALLOW 覆盖 ESCALATE。
     for rnd, seen in found.items():
-        verdicts = {v for v, _ in seen}
+        verdicts = {v for v, _, _ in seen}
         if len(verdicts) > 1:
             return _check("release_trace", FAIL,
                           f"第 {rnd} 轮出现互相矛盾的机读行：{sorted(verdicts)}"
@@ -200,8 +214,12 @@ def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, st
     # 记录里若已出现更高轮次，说明常量落后了，直接 FAIL，不允许「旧轮次一直顶」。
     ahead = max(found) if found else 0
     if ahead > REQUIRED_REVIEW_ROUND:
+        a_verdict, _, a_reason = found[ahead][-1]
+        a_why = (_TRACE_REASON_LABEL.get(a_reason, a_reason) if a_reason
+                 else "未标注（旧格式行，无 reason= 字段）")
         return _check("release_trace", FAIL,
-                      f"记录里已有第 {ahead} 轮，REQUIRED_REVIEW_ROUND 仍是 {REQUIRED_REVIEW_ROUND}"
+                      f"记录里已有第 {ahead} 轮（verdict={a_verdict}，理由分类 = {a_why}），"
+                      f"REQUIRED_REVIEW_ROUND 仍是 {REQUIRED_REVIEW_ROUND}"
                       f"（轮次未推进：新一轮结束后必须把常量 +1）")
 
     if REQUIRED_REVIEW_ROUND not in found:
@@ -219,7 +237,7 @@ def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, st
         return _check("release_trace", FAIL,
                       f"留痕轮次不符：当前要求第 {REQUIRED_REVIEW_ROUND} 轮，记录内为 {rounds}")
 
-    verdict, reviewer = found[REQUIRED_REVIEW_ROUND][-1]
+    verdict, reviewer, reason = found[REQUIRED_REVIEW_ROUND][-1]
 
     # ① 归属校验（V8-9）：reviewer 必填且必须等于 EXPECTED_REVIEWER。
     if reviewer != EXPECTED_REVIEWER:
@@ -228,8 +246,17 @@ def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, st
                       f"要求 {EXPECTED_REVIEWER}（1.8 盲审隔离：留痕必须归属独立审查方）")
 
     if verdict != "ALLOW":
+        # N-97-1：把「为什么红」印出来，别让 BLOCKED 一律被读成「工程有问题」。
+        if reason:
+            why = _TRACE_REASON_LABEL.get(reason, reason)
+            tail = f"；理由分类 = {why}（reason={reason}）"
+        elif REQUIRED_REVIEW_ROUND >= TRACE_REASON_REQUIRED_FROM:
+            tail = (f"；理由分类 = 未标注（自第 {TRACE_REASON_REQUIRED_FROM} 轮起，ESCALATE 行"
+                    f"必须带 reason=code|user-decision|both）")
+        else:
+            tail = "；理由分类 = 未标注（旧格式行，无 reason= 字段）"
         return _check("release_trace", FAIL,
-                      f"第 {REQUIRED_REVIEW_ROUND} 轮结论为 {verdict}（1.8：非 ALLOW 不得放行）")
+                      f"第 {REQUIRED_REVIEW_ROUND} 轮结论为 {verdict}（1.8：非 ALLOW 不得放行）{tail}")
     return _check("release_trace", PASS,
                   f"第 {REQUIRED_REVIEW_ROUND} 轮审查已出具 ALLOW（reviewer={reviewer}）")
 
@@ -2100,6 +2127,27 @@ def _self_test() -> int:
              _check_release_trace(holder, escalate)["status"] == FAIL)
         )
 
+        # N-97-1：失败信息必须能读出「为什么红」
+        esc_user = holder / "esc_user.md"
+        esc_user.write_text(
+            f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ESCALATE reviewer={EXPECTED_REVIEWER}"
+            " reason=user-decision\n", encoding="utf-8")
+        _r = _check_release_trace(holder, esc_user)
+        cases.append(("ESCALATE reason=user-decision → FAIL 且明细印「等用户拍板」",
+                      _r["status"] == FAIL and "等用户拍板" in _r["detail"]))
+
+        esc_code = holder / "esc_code.md"
+        esc_code.write_text(
+            f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ESCALATE reviewer={EXPECTED_REVIEWER}"
+            " reason=code\n", encoding="utf-8")
+        _r2 = _check_release_trace(holder, esc_code)
+        cases.append(("ESCALATE reason=code → FAIL 且明细印「代码/工程有阻断」",
+                      _r2["status"] == FAIL and "代码/工程有阻断" in _r2["detail"]))
+
+        _r3 = _check_release_trace(holder, escalate)   # 无 reason= 的旧格式行
+        cases.append(("ESCALATE 缺 reason= → FAIL 且明细印「未标注」（旧格式行不报格式错）",
+                      _r3["status"] == FAIL and "未标注" in _r3["detail"]))
+
         # ---- V7-8 回归：否定句 / 散文 / 旧轮次 都不得被当成已出具 ALLOW
         neg = holder / "neg.md"
         neg.write_text("| 2 | 门禁 | 唯一 FAIL = release_trace（第 6 轮未出 ALLOW，1.8 无留痕不得放行） |\n",
@@ -2123,8 +2171,11 @@ def _self_test() -> int:
 
         ahead = holder / "ahead.md"
         ahead.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND + 1} verdict=ESCALATE reviewer={EXPECTED_REVIEWER}\n", encoding="utf-8")
+        _ra = _check_release_trace(holder, ahead)
         cases.append((f"记录已有第 {REQUIRED_REVIEW_ROUND + 1} 轮但常量未推进 → FAIL",
-                      _check_release_trace(holder, ahead)["status"] == FAIL))
+                      _ra["status"] == FAIL))
+        cases.append(("「轮次未推进」分支也须印出最新一轮的 verdict 与理由分类（N-97-1 不得只修一半）",
+                      "verdict=ESCALATE" in _ra["detail"] and "理由分类" in _ra["detail"]))
 
         # V8-9 改判：同轮矛盾不再 last-wins，必须 FAIL（旧用例断言的正是那个洞）
         both = holder / "both.md"
@@ -2152,6 +2203,12 @@ def _self_test() -> int:
                         f"reviewer={EXPECTED_REVIEWER}\n", encoding="utf-8")
         cases.append(("round+verdict+reviewer 齐全 → PASS",
                       _check_release_trace(holder, good)["status"] == PASS))
+
+        good_reason = holder / "good_reason.md"
+        good_reason.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND} verdict=ALLOW "
+                               f"reviewer={EXPECTED_REVIEWER} reason=code\n", encoding="utf-8")
+        cases.append(("可选字段 reason= 不得让 ALLOW 变 FAIL（向后兼容）",
+                      _check_release_trace(holder, good_reason)["status"] == PASS))
 
     cases.append(("--expect ACTIVE 遇 BLOCKED → exit 1", _exit_code(p_todo, "ACTIVE", True) == 1))
     cases.append(("--expect SUSPENDED 遇 BLOCKED → exit 0", _exit_code(p_todo, "SUSPENDED", True) == 0))
