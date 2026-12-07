@@ -2628,23 +2628,23 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             _need_wifi = (not _wifi_neg) and bool(re.search(
                 r"带\s*(?:无线|Wi-?Fi)|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入|无线上网|Wi-?Fi覆盖",
                 _wifi_txt, re.I))
+            # 无线与速率同样走合取式（第 40 轮审查：这两路仍是「非空才替换」，
+            # 守卫因此不可达——「整机无线速率不低于8000Mbps」会静默配出 2000Mbps 的 EG206MG）。
+            _need_rate = 0.0
             if _need_wifi:
-                _wf = [s for s in cand if s.wifi]
-                if _wf:
-                    cand = _wf
-                _m_rate = re.search(r"速率[^0-9]{0,10}([\d.]+)\s*([GM])bps", _wifi_txt, re.I)
-                if _m_rate:
-                    _need_rate = float(_m_rate.group(1)) * (1000 if _m_rate.group(2).upper() == "G" else 1)
-                    _wr = [s for s in cand if (s.wifi or 0) >= _need_rate]
-                    if _wr:
-                        cand = _wr
+                cand = [s for s in cand if s.wifi]
+            _m_rate = re.search(r"速率[^0-9]{0,10}([\d.]+)\s*([GM])bps", _wifi_txt, re.I)
+            if _m_rate and not _wifi_neg:
+                _need_rate = float(_m_rate.group(1)) * (1000 if _m_rate.group(2).upper() == "G" else 1)
+                cand = [s for s in cand if (s.wifi or 0) >= _need_rate]
             # 几何硬约束全落空时不得静默回退旧池——与交换机分支保持对称（第 38 轮 §四.2）。
-            if not cand and (_need_p or _need_xs or _need_sfp or _need_wifi or _need_poe):
+            if not cand and (_need_p or _need_xs or _need_sfp or _need_wifi or _need_poe or _need_rate):
                 gaps.append((rn, q, f"按硬约束（端口≥{_need_p}"
                                     f"{'、万兆光口≥' + str(_need_xs) if _need_xs else ''}"
                                     f"{'、千兆光口≥' + str(_need_sfp) if _need_sfp else ''}"
                                     f"{'、需 PoE' if _need_poe else ''}"
                                     f"{'、需无线' if _need_wifi else ''}"
+                                    f"{'、无线速率≥' + (f'{_need_rate:.0f}Mbps') if _need_rate else ''}"
                                     f"）在报价单内无匹配网关/路由器成品，需人工确认或作为外购项"))
                 continue
             cand = [s for s in cand if line_ok(s, ent)]
