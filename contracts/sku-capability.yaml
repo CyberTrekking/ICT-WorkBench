@@ -2,21 +2,26 @@ contract_id: sku-capability
 schema_version: 5
 decision_ref: D-235
 why_status: >
-  **第 73 轮：四类缺口已按 T12 第 71 轮 §五-C 逐条补齐，待第 73 轮盲审裁定**，故本轮仍为
-  pending_recheck 而非 active；不作为放行依据。
-  已补：① 形态 × presence 收口表（§八 presence_closure，含 license/bundle/accessory 全 NA 硬规矩
-  与机检）；② 每组适用分母 + unknown 上限 / present 下限（§九 coverage_floors，不下限即失败）；
-  ③ 消费面范围声明（§十 consumed_fields，实测只有 3 组进判定，5 组登记未消费）；
-  ④ unknown 人工队列（.local/capability-unknown-queue.csv，303 台 / 1199 单元，登记率 100%）。
-  未补且已登记为 known_gaps：5 组能力未进判定（属口径，须用户拍板）、unknown 1199 单元未人工补全、
-  能力宇宙 588 ⊃ 角色宇宙 537。
-status: pending_recheck   # 与 D-234 同词；含义见 why_status
+  **2026-12-07 已转正（第 74 轮 T12 独立盲审 ALLOW，覆盖 `b2808e5`）**：
+  第 71 轮 §五-C 点名的四类缺口已逐条闭合，第 73 轮两条阻断（B-73-1 条款无执行者 /
+  B-73-2 分母 583 与 588 并存）已在 `b2808e5` 整改，1.8 留痕见 .local/009-review.md
+  L17213~L17368（round=74 ALLOW，正文覆盖本契约 §八~§十一）。
+  转正时的事实边界（不许读成「能力表已完备」）：
+  ① 只有 3 组字段进判定（§十 consumed_fields），其余 5 组登记未消费；
+  ② unknown 1199 单元仍在队列（§十一 CG-2），判出率 15.8%~59.6%（§九）；
+  ③ 覆盖率下限是防劣化闸，不是质量线（§九 rule）。
+  CG-5（同一事实两处存放：§九 与 scripts/check_capability_presence.py:FLOORS）随本轮登记，不阻断。
+status: active   # 2026-12-07 第 74 轮 ALLOW 后转正；含义见 why_status
 introduced_at: 2026-12-04
 revised_at: 2026-12-04
 revision_note: |
   v2 按 T12 第 25 轮 V15-1/V15-2/V15-3/V15-5/V15-6 收口（用户点名 4-1-2-3）：
   state 由五态压缩改为「presence + 四分类」；poe_out 方向掰正并新增 poe_in；
   ap_group 独立成组（原被误当 AC 兜底）；radio 补带机量；口径与缺失清单落盘。
+  v6（2026-12-07，第 74 轮 ALLOW 后转正）：新增 §八 presence_closure（11 形态 × presence 收口表，
+  PC-1~PC-4）、§九 coverage_floors（八组适用分母 + unknown 上限 / present 下限）、§十 consumed_fields
+  （实测 3 组进判定、5 组登记未消费）、§十一 known_gaps（CG-1~CG-5）；coverage 计数勘误 332/317/583
+  → 337/322/588 且 denominator_rule 同步订正；status pending_recheck → active。
   v5 按 T12 第 41 轮 APPROVE（016 天线方向）：radio 增 antenna_pattern 枚举
   {omni, directional, switchable, mixed}，仅解析 `天线` 字段；状态继承 radio 四分类，
   带无线形态缺字段落 unknown 非 NA；天线增益不反推方向；demand_slots 登记
@@ -480,6 +485,9 @@ coverage_floors:
     八组里判出率最高的是 poe_out 54.8%，最低 poe_in 15.8%。这组数字的用途是
     让「能力表能撑多少判定」说得出话，不是拿来做里程碑成绩。
   enforced_by: python3 scripts/check_capability_presence.py
+  sync_warning: |
+    改本节任何一组数字，必须同改 scripts/check_capability_presence.py 的 FLOORS 并跑
+    `python3 scripts/check_capability_presence.py --self-test`，否则同一事实两处存放会漂移（CG-5）。
 
 # ============================================================================
 # 十、消费面范围声明（第 73 轮补，回应第 71 轮 §五-C ③）
@@ -534,6 +542,15 @@ known_gaps:
     gap: 5 组能力未进判定
     fact: radio / ap_group / poe_in / sdwan / mesh 零消费点（见 §十）。
     status: 属口径，须用户拍板；未拍板前不改代码
+  - id: CG-5
+    gap: 同一事实两处存放（§九 与 FLOORS 常量）
+    fact: |
+      契约 §九 by_group 的八组 (applicable, unknown_max, present_min) 与
+      scripts/check_capability_presence.py 的 FLOORS 逐组相等；§八 的 11 个形态与
+      脚本 TABLE_FORMS 集合相等、双向差集为空（第 74 轮 T12 复算）。
+    risk: 现在一致，但无机器互校——改一处忘改另一处时脚本不会自己发现。
+    mitigation: §九 sync_warning 已要求改数字必同改 FLOORS 并跑自测；真正的机检加固（机器互校）登记为后续项。
+    status: 已登记，不阻断 M0
   - id: CG-4
     gap: not_dumped 266 台不得再计为待抓
     fact: 2026-12-04 已全量试抓（NO_DATA 32 台 / MODEL_NOT_FOUND 其余），官网确无参数表。
