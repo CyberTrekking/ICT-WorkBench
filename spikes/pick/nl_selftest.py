@@ -173,6 +173,13 @@ def main():
         # 排除表统一加 (?!型|式|化)：形容词用法的品类说法全部放行
         ("24口堆叠式交换机", "ge", 24), ("24口扩展型交换机", "ge", 24),
         ("24口模块式交换机", "ge", 24),
+        # 「整机带 N 个 <电口类>」是整机总数，不能与名称的 N 口相加（第 53 轮实测 8+8=16）
+        ("8口千兆交换机，整机带8个千兆以太网口", "ge", 8),
+        ("10口全千兆PoE一体化路由器，整机带10个千兆以太网口", "ge", 10),
+        ("48口，整机带48个千兆电口，4个万兆SFP+", "ge", 48),
+        ("48口，整机带48个千兆电口，4个万兆SFP+", "xs", 4),
+        # 「整机带 4 个光口」不是电口总数，不得覆盖电口地板
+        ("24口交换机，整机带4个光口", "ge", 24),
     ]
     for _t, _k, _v in _expect:
         _r = P.ports_from_feat(_t)
@@ -187,6 +194,14 @@ def main():
         _r = P.ports_from_feat(_t)
         if _r.get("ge"):
             _pf_bad.append(f"{_t} 不应读成正向，实得 {_r}")
+    # 半角逗号必须能断句（第 53 轮）：否则「无线不是必须,转发速率10Gbps」会跨句
+    # 读出「无线速率≥10000Mbps」并空池——「转发速率」不是无线速率，父/子同错。
+    _ph = P.compute_lines([{"name": "出口网关",
+                            "feat": "出口网关，无线不是必须,转发速率10Gbps", "qty": 1}],
+                          line_want="probe")
+    _ph_gap = " ".join(str(g[2]) for g in (_ph.get("gaps") or []))
+    if not (_ph.get("rows") or []) or "无线速率" in _ph_gap:
+        _pf_bad.append(f"半角逗号断句 → rows={len(_ph.get('rows') or [])} gaps={_ph_gap[:40]}")
     for _m in _pf_bad:
         print("  !! 端口解析 →", _m)
     if _pf_bad:

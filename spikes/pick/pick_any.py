@@ -306,6 +306,13 @@ def ports_from_feat(d):
                   or re.search(r"(?:至少|不少于|不低于|不小于|不(?:要|能|得|可)?少于|≥)\s*(\d+)\s*个?\s*(?:PoE\s*)?(?:供电|接入)?\s*接口", _t, re.I))
             if _m:
                 out["ge"] = int(_m.group(1))
+    # 「整机带 N 个 <电口类>」说的是整机总数，不是再追加一遍：名称写 8 口 + 规格写
+    # 「整机带 8 个千兆以太网口」，旧写法相加成 16（第 53 轮实测），8 口小机会被挡在门外。
+    # 只认后面跟电口类单位的；「整机带 4 个光口」不算电口总数；带「扩展 / 插槽」的不算整机口数。
+    _tot = re.search(r"整机(?:带|共|配|含|支持)?\s*(\d+)\s*个\s*"
+                     r"(?:千兆|百兆|10/100/1000|以太网|GE|电口|端口)", d, re.I)
+    if _tot and not re.search(r"整机[^。；;,，]{0,12}?(?:扩展|插槽|可插)", d):
+        out["ge"] = int(_tot.group(1))
     return out
 
 
@@ -332,8 +339,8 @@ def _gw_wifi_rate(s):
     """网关的无线速率（Mbps），只从无线语境里取，取不到返回 0。"""
     d = s.desc or ""
     m = (re.search(r"无线接入速率\s*(\d{3,5})\s*M", d, re.I)
-         or re.search(r"(\d{3,5})\s*M[^，。；;]{0,8}?(?:Wi-?Fi|无线)", d, re.I)
-         or re.search(r"(?:Wi-?Fi|无线)[^，。；;]{0,12}?(\d{3,5})\s*M", d, re.I))
+         or re.search(r"(\d{3,5})\s*M[^，。；;,]{0,8}?(?:Wi-?Fi|无线)", d, re.I)
+         or re.search(r"(?:Wi-?Fi|无线)[^，。；;,]{0,12}?(\d{3,5})\s*M", d, re.I))
     if not m:
         return 0
     v = int(m.group(1))
@@ -2737,8 +2744,8 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
             # 速率只认无线语境（无线速率 / Wi-Fi 速率 / 接入速率），
             # 「转发速率 10Gbps」「吞吐速率」不得扫进来（第 41 轮 B1 实测被写成「无线速率≥10000Mbps」）。
             _need_rate = 0.0
-            _m_rate = (re.search(r"(?:无线|Wi-?Fi|WLAN)[^，。；;]{0,12}?([\d.]+)\s*([GM])bps", _wifi_txt, re.I)
-                       or re.search(r"([\d.]+)\s*([GM])bps[^，。；;]{0,8}?(?:无线|Wi-?Fi)", _wifi_txt, re.I))
+            _m_rate = (re.search(r"(?:无线|Wi-?Fi|WLAN)[^，。；;,]{0,12}?([\d.]+)\s*([GM])bps", _wifi_txt, re.I)
+                       or re.search(r"([\d.]+)\s*([GM])bps[^，。；;,]{0,8}?(?:无线|Wi-?Fi)", _wifi_txt, re.I))
             if _m_rate and not _wifi_neg:
                 _need_rate = float(_m_rate.group(1)) * (1000 if _m_rate.group(2).upper() == "G" else 1)
                 cand = [s for s in cand if _gw_wifi_rate(s) >= _need_rate]
