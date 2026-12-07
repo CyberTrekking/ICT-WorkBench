@@ -289,11 +289,23 @@ pub struct QuoteRow {
     pub channel_price: Option<f64>,
 }
 
-/// 解析结果：行 + 去重（同型号后出现者覆盖前者，覆盖次数留痕）。
+/// 解析结果：行 + 去重 + 跳过的行。
+///
+/// `skipped` 必须被打印出来（第 82 轮口径：不许静默）。真实报价单里有页脚/小计行，
+/// 它们没有型号——静默丢掉会让「导入 540 行得到 537 台」看起来像 bug；
+/// 当成错误又会让人无法导入合法文件。故：跳过 + 逐行留痕，由调用方决定要不要追。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedQuote {
     pub rows: Vec<QuoteRow>,
     pub dropped_duplicates: usize,
+    pub skipped: Vec<SkippedRow>,
+}
+
+/// 被跳过的行（只有行号与原因，不落业务值）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedRow {
+    pub line: usize,
+    pub reason: &'static str,
 }
 
 /// 解析整张表（含表头）。`csv` 用逗号分隔、支持双引号包裹与 `""` 转义。
@@ -301,6 +313,9 @@ pub struct ParsedQuote {
 /// 为什么模型自己写 CSV 解析：openpyxl 已把单元格转成文本，这里只需要「按 RFC 4180
 /// 切分」，引第三方 CSV crate 只为这点功能不划算；格式不合法时**报错**而不是猜。
 pub fn parse_csv(csv: &str) -> Result<ParsedQuote, IngestError> {
+    // BOM 容错：Excel 另存的 CSV 常带 U+FEFF，不剥掉会让第一列表头变成 `\u{feff}产品型号`，
+    // 别名精确匹配必然 0 命中——这不是「表头不认识」，是编码前缀，报 UnknownColumn 会误导人。
+    let csv = csv.strip_prefix('\u{feff}').unwrap_or(csv);
     let mut lines = line_records(csv);
     let header = lines
         .next()
@@ -309,6 +324,7 @@ pub fn parse_csv(csv: &str) -> Result<ParsedQuote, IngestError> {
     let map = map_columns(&headers)?;
 
     let mut rows: Vec<QuoteRow> = Vec::new();
+    let mut skipped: Vec<SkippedRow> = Vec::new();
     let mut dropped = 0usize;
     for (offset, cells) in lines.enumerate() {
         let line = offset + 2; // 1 基行号：表头是第 1 行
@@ -326,12 +342,8 @@ pub fn parse_csv(csv: &str) -> Result<ParsedQuote, IngestError> {
         let get = |i: usize| cells[i].trim().to_string();
         let model = get(map.model);
         if model.is_empty() {
-            return Err(IngestError::BadField {
-                line,
-                column: "model",
-                value: String::new(),
-                reason: "型号为空",
-            });
+            skipped.push(SkippedRow { line, reason: "型号为空（页脚/小计/空行）" });
+            continue;
         }
         let price = parse_money(&get(map.user_price), line, "user_price")?;
         let cost = match parse_optional_money(&get(map.cost_price), line, "cost_price")? {
@@ -380,7 +392,7 @@ pub fn parse_csv(csv: &str) -> Result<ParsedQuote, IngestError> {
             None => rows.push(row),
         }
     }
-    Ok(ParsedQuote { rows, dropped_duplicates: dropped })
+    Ok(ParsedQuote { rows, dropped_duplicates: dropped, skipped })
 }
 
 /// 金额：允许千分位逗号、货币符号与空白；解析成 `f64`。负数直接拒——报价单里出现负价
@@ -468,12 +480,25 @@ fn line_records(text: &str) -> impl Iterator<Item = Vec<String>> + '_ {
     records.into_iter()
 }
 
+/// 导入结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    pub inserted: usize,
+    /// 跨文件重复且**价格完全一致**：视为同一条，计数后不动库。
+    pub merged_identical: usize,
+    /// 跨文件重复但价格不一致：不写、不覆盖，整体报错交人看。
+    pub conflicts: Vec<String>,
+}
+
 /// 把一个解析结果写进库：先落 `quote_file`，再落 `sku`。
 ///
 /// 角色一律写 `unknown`：角色分类是独立一步（D-021 / D-202），导入阶段替用户猜角色，
 /// 等于把光模块当整机推荐出去。`unknown` 不参与推荐，安全侧。
 ///
-/// 同一 `file_sha256` 重复导入直接报错（`UNIQUE` 约束），由调用方决定是「换版本」还是「放弃」。
+/// 跨文件同型号的处理（实测 2026-12-08：251/537/537 三份并集 537，重叠部分价格 100% 相同）：
+/// - 价格、成本、最小提货量都相同 → `merged_identical`，不重复写；
+/// - 任一项不同 → 记入 `conflicts`，**整体拒绝提交**，由人决定「谁是最新版」。
+///   静默后写覆盖，会让「同一型号两个价」变成没人知道的事实。
 pub fn import_quote(
     conn: &rusqlite::Connection,
     quote_file_id: &str,
@@ -482,7 +507,8 @@ pub fn import_quote(
     quote_date: Option<&str>,
     column_map_json: &str,
     parsed: &ParsedQuote,
-) -> Result<usize, String> {
+) -> Result<ImportReport, String> {
+    let mut report = ImportReport::default();
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     tx.execute(
         "INSERT INTO quote_file (quote_file_id, brand, file_sha256, quote_date, column_map_json, row_count)
@@ -490,7 +516,33 @@ pub fn import_quote(
         rusqlite::params![quote_file_id, brand, file_sha256, quote_date, column_map_json, parsed.rows.len() as i64],
     )
     .map_err(|e| format!("quote_file 写入失败：{e}"))?;
+
     for row in &parsed.rows {
+        let existing: Option<(f64, Option<f64>, i64)> = tx
+            .query_row(
+                "SELECT price, cost, min_order_qty FROM sku WHERE sku_id = ?1",
+                rusqlite::params![row.model],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+        if let Some((price, cost, moq)) = existing {
+            let same = (price - row.price).abs() < f64::EPSILON
+                && match (cost, row.cost) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => (a - b).abs() < f64::EPSILON,
+                    _ => false,
+                }
+                && moq as u32 == row.min_order_qty;
+            if same {
+                report.merged_identical += 1;
+            } else {
+                report.conflicts.push(format!(
+                    "{}: 库内 price={price} cost={cost:?} moq={moq} / 本次 price={} cost={:?} moq={}",
+                    row.model, row.price, row.cost, row.min_order_qty
+                ));
+            }
+            continue;
+        }
         tx.execute(
             "INSERT INTO sku (sku_id, brand, series, role, price, cost, min_order_qty, quote_file_id, note)
              VALUES (?1, ?2, ?3, 'unknown', ?4, ?5, ?6, ?7, ?8)",
@@ -506,9 +558,19 @@ pub fn import_quote(
             ],
         )
         .map_err(|e| format!("sku `{}` 写入失败：{e}", row.model))?;
+        report.inserted += 1;
+    }
+
+    if !report.conflicts.is_empty() {
+        // 不 commit：整个文件当作未导入，避免「一半新一半旧」
+        return Err(format!(
+            "检测到 {} 个同型号价格冲突，本文件未写入：\n{}",
+            report.conflicts.len(),
+            report.conflicts.join("\n")
+        ));
     }
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(parsed.rows.len())
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -730,8 +792,8 @@ mod tests {
         ictwb_db::migrate(&conn).unwrap();
         let csv = csv_7col("TEST-G,甲,100,80,x,交换机,1\nTEST-H,乙,200,,y,交换机,2");
         let parsed = parse_csv(&csv).unwrap();
-        let n = import_quote(&conn, "qf-1", "brand-neutral", "sha-1", Some("261123"), "{}", &parsed).unwrap();
-        assert_eq!(n, 2);
+        let rep = import_quote(&conn, "qf-1", "brand-neutral", "sha-1", Some("261123"), "{}", &parsed).unwrap();
+        assert_eq!(rep.inserted, 2);
 
         let roles: Vec<String> = conn
             .prepare("SELECT role FROM sku ORDER BY sku_id").unwrap()
@@ -745,6 +807,50 @@ mod tests {
 
         let again = import_quote(&conn, "qf-2", "brand-neutral", "sha-1", None, "{}", &parsed);
         assert!(again.is_err(), "同 sha256 重复导入必须被 UNIQUE 挡住");
+    }
+
+    #[test]
+    fn bom_prefixed_header_is_tolerated() {
+        let csv = format!("\u{feff}{}", csv_7col("TEST-BOM,甲,10,8,x,交换机,1"));
+        let p = parse_csv(&csv).expect("带 BOM 的 Excel 导出必须能读");
+        assert_eq!(p.rows.len(), 1);
+        assert_eq!(p.rows[0].model, "TEST-BOM");
+    }
+
+    #[test]
+    fn empty_model_row_is_skipped_not_fatal() {
+        let csv = csv_7col("TEST-S1,甲,10,8,x,交换机,1\n,,,,,,合计\nTEST-S2,乙,20,16,y,交换机,1");
+        let p = parse_csv(&csv).unwrap();
+        assert_eq!(p.rows.len(), 2, "合法行照收");
+        assert_eq!(p.skipped.len(), 1);
+        assert_eq!(p.skipped[0].line, 3, "跳过必须留行号，否则无法追");
+    }
+
+    #[test]
+    fn cross_file_identical_price_merges() {
+        let conn = ictwb_db::open_in_memory().unwrap();
+        ictwb_db::migrate(&conn).unwrap();
+        let a = parse_csv(&csv_7col("TEST-M,甲,100,80,x,交换机,1")).unwrap();
+        let b = parse_csv(&csv_7col("TEST-M,甲,100,80,x,交换机,1\nTEST-N,乙,200,160,y,交换机,1")).unwrap();
+        let r1 = import_quote(&conn, "qf-a", "b", "sha-a", None, "{}", &a).unwrap();
+        assert_eq!(r1.inserted, 1);
+        let r2 = import_quote(&conn, "qf-b", "b", "sha-b", None, "{}", &b).unwrap();
+        assert_eq!(r2.inserted, 1, "新型号照收");
+        assert_eq!(r2.merged_identical, 1, "同价重复算合并，不算新写入");
+        assert!(r2.conflicts.is_empty());
+    }
+
+    #[test]
+    fn cross_file_price_conflict_rejects_whole_file() {
+        let conn = ictwb_db::open_in_memory().unwrap();
+        ictwb_db::migrate(&conn).unwrap();
+        let a = parse_csv(&csv_7col("TEST-P,甲,100,80,x,交换机,1")).unwrap();
+        let b = parse_csv(&csv_7col("TEST-P,甲,120,80,x,交换机,1\nTEST-Q,乙,9,8,y,交换机,1")).unwrap();
+        import_quote(&conn, "qf-a", "b", "sha-a", None, "{}", &a).unwrap();
+        let err = import_quote(&conn, "qf-b", "b", "sha-b", None, "{}", &b).unwrap_err();
+        assert!(err.contains("价格冲突"), "{err}");
+        let n: i64 = conn.query_row("SELECT count(*) FROM sku", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1, "冲突时整份文件回滚，不得半写");
     }
 
     #[test]
