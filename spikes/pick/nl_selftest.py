@@ -377,6 +377,32 @@ def main():
         if not (P.compute_lines([{"name": _nm, "feat": _ft, "qty": 1}],
                                 line_want="probe").get("rows") or []):
             _wifi_bad.append(f"端到端「{_s}」空池（假缺口）")
+    # 第 63 轮：5G 制式歧义 / 2 字设备族已收 / 信号左侧窗口 / 归属披露镜像
+    for _s in ("网关支持5G上行", "整机内置5G模块", "本机支持5G回传", "本机支持5G专网"):
+        if P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"裸 5G「{_s}」被判成要射频")
+    for _s in ("本机支持5GHz无线", "本机支持5G无线", "支持双频无线"):
+        if not P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"5GHz/双频「{_s}」应判要射频")
+    for _s in ("本机提供无线门禁接入", "本机提供无线门铃接入", "本机提供无线话筒接入",
+               "本机提供无线打印接入", "本机提供无线投屏接入", "本机提供无线对讲接入",
+               "本机提供无线扫码接入", "本机提供无线门禁覆盖", "本机提供无线AP覆盖"):
+        if P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"设备定语「{_s}」被判成要射频")
+    for _s in ("本机提供无线终端接入", "本机提供无线接入", "本机负责无线漫游", "整机内置无线模块"):
+        if not P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"能力「{_s}」应判要射频")
+    for _s in ("无线网络信号覆盖由本机提供", "无线局域网信号覆盖由本机提供"):
+        if not P.gw_wifi_need("出口网关，" + _s)[0]:
+            _wifi_bad.append(f"信号左侧带能力词「{_s}」应判要射频")
+    if P.gw_wifi_need("出口网关，客户要5G信号覆盖") != (False, True):
+        _wifi_bad.append("「客户要5G信号覆盖」应 False + 披露")
+    if P.gw_wifi_ambiguous("8口网关，整机内置风扇，不支持无线，由甲方负责供电"):
+        _wifi_bad.append("「由甲方负责供电」凭空造出覆盖归属披露")
+    if not P.gw_wifi_ambiguous("无线覆盖由甲方负责"):
+        _wifi_bad.append("「无线覆盖由甲方负责」应披露")
+    if P.gw_wifi_ambiguous("本机提供无线覆盖，由甲方负责布线"):
+        _wifi_bad.append("「本机提供无线覆盖，由甲方负责布线」不该披露")
     print(f"  holdout：{len(_ho) - _ho_fail}/{len(_ho)} 绿（轮次 {','.join(str(x) for x in _ho_rounds)}）")
     for _m in _wifi_bad:
         _pf_bad.append(f"无线矩阵 → {_m}")

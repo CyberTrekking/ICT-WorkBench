@@ -366,7 +366,9 @@ _WIFI_POS = re.compile(
     r"带\s*" + _WIFI_OBJ + r"|(?:需要|需|要|支持|具有|含有|含)\s*" + _WIFI_OBJ
     + r"|(?<![没所])有\s*" + _WIFI_OBJ
     + r"|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入|无线上网"
-    + r"|(?:支持|具备|内置)\s*(?:5\s*G|双频|三频)[^，。；;,]{0,4}?(?:无线|Wi-?Fi|WLAN)?" , re.I)
+    # 只认「5GHz / 5G无线 / 双频 / 三频」：裸「支持5G」不是射频（可能是 5G 上行/模组/专网），
+    # 第 63 轮 B-63-1 实测四句被判真，且绕过披露。
+    + r"|(?:支持|具备|内置)\s*(?:双频|三频|5\s*G(?:Hz|频)?\s*(?:无线|Wi-?Fi|WLAN))", re.I)
 _WIFI_COVER = re.compile(r"无线覆盖|Wi-?Fi覆盖", re.I)
 # 责任方代称：只用 本机/整机/本网关。裸「网关」会把「出口网关负责办公区无线覆盖」
 # 「网关下挂AP做覆盖」算成本机承担（第 56 轮 6 例实测）。
@@ -401,14 +403,35 @@ _WIFI_PAREN = re.compile(r"[（(][^（）()]{0,40}?[）)]")
 # 能力是封闭小集）。未知的「无线X」一律不算能力 → 走披露，默认方向从过配变成可见的待确认。
 # 允许 0~2 字间隔：无线终端接入 / 无线信号 属能力；无线摄像头接入（3 字）不算。
 _WIFI_OBJ_RE = re.compile(
-    r"(?:无线|Wi-?Fi|WLAN|射频)[^，。；;,]{0,2}?(?:覆盖|信号|接入|速率|功能|模块|漫游|双频|三频|上网)"
+    # 能力 = 封闭短语集（第 63 轮 B-63-2：{0,2} 窗口等于开放集，门禁/门铃/话筒/投屏全被当能力）
+    r"无线覆盖|无线信号|无线接入|无线速率|无线功能|无线模块|无线漫游|无线上网"
+    r"|无线终端接入|无线用户接入|无线移动接入|无线网络|无线局域网|无线双频|无线三频"
+    r"|双频无线|三频无线|无线Wi-?Fi"
+    r"|Wi-?Fi\s*(?:覆盖|信号|接入|[456])|WLAN\s*(?:覆盖|信号|接入|网络)?|射频(?:覆盖|信号|模块|接入)?"
+    # 裸能力词收尾
     r"|(?:无线|Wi-?Fi|WLAN|射频)\s*(?=[，。；;,、]|$)", re.I)
 # 技术制式歧义：只有「5G 后面不接 Hz/频/无线/WiFi/WLAN」才算蜂窝；
 # 「信号」前面带 无线/WiFi/WLAN 时就是射频本身，不算歧义（第 62 轮：
 # '无线信号覆盖由本机提供' 被误判成不要射频）。
-_WIFI_TECH_AMBIG = re.compile(
-    r"5\s*G(?!\s*(?:Hz|频|无线|Wi-?Fi|WLAN))"
-    r"|(?<!无线)(?<!WiFi)(?<!Wi-Fi)(?<!WLAN)信号", re.I)
+def _wifi_cover_need(t: str) -> bool:
+    """句子是否在说「覆盖/无线能力」这件事（设备定语不算：无线AP覆盖/无线网卡覆盖）。"""
+    t = t or ""
+    return bool(_WIFI_COVER.search(t) or _WIFI_OBJ_RE.search(t)
+                or re.search(r"(?<!AP)(?<!AC)(?<!网卡)(?<!控制器)(?<!面板)覆盖", t))
+
+
+def _wifi_tech_ambig(t: str) -> bool:
+    """制式歧义：裸 5G（非 5GHz/5G无线）= 蜂窝；「信号」左侧 ≤6 字内没有能力词 = 可能是运营商信号。
+    第 63 轮 B-63-3：定宽后顾只挡紧邻形态，隔一个「网络/局域网」就失效。"""
+    for m in re.finditer(r"5\s*G", t or "", re.I):
+        if re.match(r"\s*(?:Hz|频|无线|Wi-?Fi|WLAN)", t[m.end():m.end() + 4], re.I):
+            continue
+        return True
+    for m in re.finditer(r"信号", t or ""):
+        if re.search(r"无线|Wi-?Fi|Wi-Fi|WLAN|局域网|网络|射频", t[max(0, m.start() - 6):m.start()], re.I):
+            continue
+        return True
+    return False
 # 只认「显式绑定」三种（无通配）：自带/内置/自 结构、「网关的无线覆盖」、「无线覆盖由本机提供」
 _WIFI_COVER_DEV = re.compile(
     r"(?:本机|整机|本网关|网关)\s*(?:自带|内置|自)\s*(?:的)?\s*" + _WIFI_OBJ + r"覆盖"
@@ -444,11 +467,12 @@ def _wifi_clause_flags(text: str):
     self_pos = self_neg = ap_owner = obj_neg = False
     # 括号内容不参与主句绑定：「无线覆盖由AP提供（由本机提供电源）」的括号里是补充说明
     _t = _WIFI_PAREN.sub(" ", text or "")
-    _obj_global = bool(_WIFI_OBJ_RE.search(_t)) or ("覆盖" in _t)
+    _obj_global = bool(_WIFI_OBJ_RE.search(_t))
     for c in _WIFI_CLAUSE.split(_t):
         if not c:
             continue
-        _has_obj = bool(_WIFI_OBJ_RE.search(c)) or ("覆盖" in c)
+        # 单说「覆盖」（分句以它开头）也算对象；「无线AP覆盖/门禁覆盖」这类设备定语不算
+        _has_obj = bool(_WIFI_OBJ_RE.search(c)) or bool(re.match(r"^\s*覆盖", c))
         # 宾语可跨分句继承：仅限「而是由本机… / 改由本机… / 由本机…」这类回指分句
         # （「无线覆盖不是由AP负责，而是由本机提供」）。其余分句（如「本机提供电源」）不继承。
         if not _has_obj and _obj_global and re.match(
@@ -520,8 +544,7 @@ def gw_wifi_need(text: str):
         return False, True
     if _WIFI_COMPARE.search(t):
         return False, True
-    if _WIFI_TECH_AMBIG.search(t) and (_WIFI_COVER.search(t) or _WIFI_OBJ_RE.search(t)
-                                      or "覆盖" in t):
+    if _wifi_tech_ambig(t) and _wifi_cover_need(t):
         # 5G / 信号：可能是蜂窝或运营商信号，判不了就不判真，出披露
         return False, True
     self_pos, self_neg, ap_owner, obj_neg = _wifi_clause_flags(t)
@@ -552,14 +575,12 @@ def gw_wifi_ambiguous(text: str) -> bool:
         return True
     if _WIFI_SHARED.search(t) and _WIFI_SELF.search(t):
         return True
-    if _WIFI_TECH_AMBIG.search(t) and (_WIFI_COVER.search(t) or _WIFI_OBJ_RE.search(t)
-                                      or "覆盖" in t):
+    if _wifi_tech_ambig(t) and _wifi_cover_need(t):
         return True
-    if _WIFI_AP_PHRASE.search(t):
-        # 辅助类（补盲/配合）不算归属他人，不额外刷披露
-        _apm = _WIFI_AP_PHRASE.search(t)
-        if not re.search(r"补盲|补点|辅助|补充|配合|协同|旁挂", t[_apm.end():]):
-            return True      # 覆盖交给 AP/AC/甲方/总包 → 至少要说清「谁负责」
+    # 归属披露复用 _wifi_clause_flags 的结论，不再写第二份正则
+    # （第 63 轮 B-63-4：裸搜会对「由甲方负责供电」凭空造出「覆盖由 AP 承担」）
+    if _wifi_clause_flags(t)[2]:
+        return True
     if not _WIFI_COVER.search(t):
         return False
     if _WIFI_NEG.search(t) or _WIFI_COVER_DEV.search(t) or _WIFI_SELF_BIND_ANY.search(t):
