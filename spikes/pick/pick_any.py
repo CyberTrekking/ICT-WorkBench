@@ -161,6 +161,9 @@ def read_expert(case):
 
 
 _PORT_RE = re.compile(r"(\d+)\s*(?:个|口|[×xX])\s*([^，。;；,、]{0,32})")
+# 裸「N口」独占一段：句点断句后限定语落到下一句（「24口.全千兆电口」），
+# _PORT_RE 的 tail 为空就判不出类型，24 口会被整个丢掉（第 47 轮实测：24 口需求交 8 口）。
+_BARE_PORT_RE = re.compile(r"^\s*(\d+)\s*口\s*$")
 
 
 def ports_from_feat(d):
@@ -177,8 +180,10 @@ def ports_from_feat(d):
     # 半角句点同样是断句符：「24个千兆电口.4个万兆SFP+光口」必须切成两句，
     # 否则 tail 会跨过去把 24 记成万兆口。数字间的小数点先保护（2.5G 不能被切开）。
     d = re.sub(r"(?<=\d)\.(?=\d)", "·", d)
+    _bare = 0
     for _sent in re.split(r"[。.；;\n]", d):
       for seg in re.split(r"[+]", _sent.replace("·", ".")):
+        _before = dict(out)
         for m in _PORT_RE.finditer(seg):
             n = int(m.group(1))
             tail = m.group(2) or ""
@@ -205,6 +210,15 @@ def ports_from_feat(d):
                 out["combo"] += n
             elif re.search(r"千兆", tail):
                 out["ge"] += n
+        # 段尾写着「N口」但本段没数出类型词 → 先记下候选，最后兜底。
+        # 必须等全句跑完再决定：案例1「名称写24口、规格又写24个电口」若立即兜底会加成 48。
+        if out == _before and not _bare:
+            _mb = re.search(r"(\d+)\s*口", seg or "")
+            if _mb:
+                _bare = int(_mb.group(1))
+    # 全句一个端口都没数出来，才用裸「N口」兜底记电口（「接入交换机，24口.全千兆电口」）。
+    if not any(out.values()) and _bare:
+        out["ge"] += _bare
     # 口语/自然语言写法：数字在量词之后（「千兆电口至少24个」「电口总数不少于8个」）。
     # _PORT_RE 只认「24个XX」这种数字在前的写法，整句读不出来 → 单点需求退化成功
     # 「没有任何端口约束」，最后 min(cost) 恒取最便宜的机型（实测 45 对里 38 对都是
