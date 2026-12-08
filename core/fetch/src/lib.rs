@@ -1136,6 +1136,24 @@ mod tests {
                 "HTTP {status} 应判 {want:?}"
             );
         }
+
+        // 第 147 轮 N-147-1：非 200、**无拦截文案** → structure_changed（页面改版队列），
+        // 不是 challenge（反爬队列）。两条队列的处理人、重试策略都不同，误报会让人去换 IP。
+        // 418 特意选一个未被 blocked_for_status 映射的码，避免和「状态码优先」搅在一起。
+        for status in [500u16, 418] {
+            let mut f = HttpFetcher::new(
+                MockTransport::new(vec![
+                    Ok((200, step1.clone())),
+                    Ok((status, "<html>服务器开小差</html>".to_string())),
+                ]),
+                "t",
+            );
+            assert_eq!(
+                f.fetch_once(&req("https://x.invalid", "PM-1")),
+                FetchOutcome::StructureChanged,
+                "HTTP {status} 无拦截文案 应判 StructureChanged"
+            );
+        }
     }
 
     #[test]

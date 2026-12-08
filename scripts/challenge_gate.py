@@ -299,6 +299,18 @@ def mutation_check() -> int:
     return 0
 
 
+def _assert_exit_matches_text(rc: int, out: str) -> int:
+    """rc=0 却打印了 GATE-FAIL: → 按红处理（第 147 轮 §四）。
+
+    门禁只有两个出口：退出码和文本。两者矛盾时，按坏的那个算——
+    「说通过、日志里写着失败」是最坏的 bug（143 轮「打印≠判定」同源）。
+    """
+    if rc == 0 and TOKEN_FAIL in out:
+        print(f"CHALLENGE-GATE {TOKEN_FAIL} 退出码 0 但输出里有判错行——按红处理（自相矛盾）")
+        return 1
+    return rc
+
+
 def main(argv: list[str]) -> int:
     if "--self-check" in argv:
         return self_check()
@@ -309,12 +321,19 @@ def main(argv: list[str]) -> int:
         return 1
     summarize(rows)
     rc, problems = evaluate(rows)
-    for p in problems:
-        # problems 里已带 "FAIL ..." 前缀；这里只换成机读 token（第 146 轮风险 4）
-        print("CHALLENGE-GATE " + TOKEN_FAIL + " " + p.removeprefix("FAIL "))
-    if rc == 0:
-        print("CHALLENGE-GATE PASS（fail-closed：每类样本都落在应有结论，且分母充足）")
-    return rc
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        for p in problems:
+            # problems 里已带 "FAIL ..." 前缀；这里只换成机读 token（第 146 轮风险 4）
+            print("CHALLENGE-GATE " + TOKEN_FAIL + " " + p.removeprefix("FAIL "))
+        if rc == 0 and not problems:
+            print("CHALLENGE-GATE PASS（fail-closed：每类样本都落在应有结论，且分母充足）")
+    out = buf.getvalue()
+    print(out, end="")
+    return _assert_exit_matches_text(rc, out)
 
 
 if __name__ == "__main__":
