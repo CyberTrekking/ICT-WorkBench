@@ -12,6 +12,14 @@ path = "src/lib.rs"
 name = "import_spec_dump"
 path = "src/bin/import_spec_dump.rs"
 
+[[bin]]
+name = "apply_roles"
+path = "src/bin/apply_roles.rs"
+
+[[bin]]
+name = "plan_demo"
+path = "src/bin/plan_demo.rs"
+
 [dependencies]
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 ictwb-db = { path = "../db" }
@@ -22,3 +30,7 @@ serde_json = "=1.0.154"
 ictwb-normalize = { path = "../normalize" }
 ictwb-match = { path = "../match" }
 ictwb-registry = { path = "../registry" }
+ictwb-scoring = { path = "../scoring" }
+ictwb-tier = { path = "../tier" }
+ictwb-delivery = { path = "../delivery" }
+ictwb-evidence = { path = "../evidence" }

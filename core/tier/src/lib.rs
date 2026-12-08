@@ -59,10 +59,17 @@ impl Pick {
     }
 }
 
+/// 性能档富余度的封顶倍数（D-433）。超过它的富余不再加钱。
+pub const HEADROOM_CAP: f64 = 1.5;
+
 /// 三档各自的排序键。**这是执行层选择**（D-020 只说「目标函数预设」没给算式）：
 /// - 经济：先看价（便宜优先），同价再看综合分；
 /// - 均衡：看综合分；
 /// - 性能：先看富余度（越宽裕越靠前），同富余再看综合分；富余度缺失排在同分之后。
+///
+/// **性能档的富余度封顶 1.5 倍**（D-433）：不封顶的话「8 口需求配 48 口」会因为富余 6 倍
+/// 压过一切，变成「越贵越大越推荐」——那不是性能档，是清库存。
+/// 1.5 倍以内仍按实际富余排（1.2x 优于 1.0x）；超过 1.5 倍一律视作「同档富余」，改比综合分——性能档要的是「多 50% 余量」，不是「越大越贵越好」。
 pub fn compare(tier: Tier, a: &Pick, b: &Pick) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let by_score = b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal);
@@ -74,7 +81,11 @@ pub fn compare(tier: Tier, a: &Pick, b: &Pick) -> std::cmp::Ordering {
             .then(by_score),
         Tier::Balanced => by_score,
         Tier::Performance => match (a.headroom, b.headroom) {
-            (Some(x), Some(y)) => y.partial_cmp(&x).unwrap_or(Ordering::Equal).then(by_score),
+            (Some(x), Some(y)) => y
+                .min(HEADROOM_CAP)
+                .partial_cmp(&x.min(HEADROOM_CAP))
+                .unwrap_or(Ordering::Equal)
+                .then(by_score),
             (Some(_), None) => Ordering::Less,
             (None, Some(_)) => Ordering::Greater,
             (None, None) => by_score,

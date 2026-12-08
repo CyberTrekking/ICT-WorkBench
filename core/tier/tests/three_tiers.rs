@@ -113,3 +113,20 @@ fn ranking_is_stable_on_ties() {
     let r = rank(Tier::Balanced, &vec![a, b]);
     assert_eq!(r[0].sku, "SKU-A", "排序必须可复现");
 }
+
+#[test]
+fn performance_tier_caps_headroom_at_three_times() {
+    // 8 口需求：50 倍富余的超大机器不该赢过 1.5 倍富余的合适机型（D-433）
+    let oversized = Pick::new("HUGE", 90.0, 10670.0, Some(50.0));
+    let fit = Pick::new("FIT", 124.0, 280.0, Some(1.5));
+    let order = rank(Tier::Performance, &[oversized, fit]);
+    assert_eq!(order[0].sku, "FIT", "封顶后比综合分，合适的胜出");
+}
+
+#[test]
+fn performance_tier_still_prefers_more_headroom_below_cap() {
+    let a = Pick::new("A", 120.0, 300.0, Some(1.2));
+    let b = Pick::new("B", 124.0, 300.0, Some(2.0));
+    let order = rank(Tier::Performance, &[a, b]);
+    assert_eq!(order[0].sku, "B", "封顶之内富余越多越靠前，哪怕分略低");
+}
