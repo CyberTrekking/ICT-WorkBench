@@ -158,13 +158,27 @@ def main() -> int:
     )
     print(f"  不漏放：{len(samples) - len(leaked)}/{len(samples)} 未落入 Fetched" + (f"；漏放 {', '.join(leaked)}" if leaked else ""))
     print(f"  不误判：{neg - miss}/{neg} 正常参数页未被判反爬" + (f"；误判 {', '.join(misjudged)}" if misjudged else ""))
+    # 第 142 轮 N-142-2：分母塌了不许报「零误判」。名字只列前 5 个，避免 342 行噪声淹掉告警。
+    total_json = neg + len(excluded)
+    exclude_ratio = (len(excluded) / total_json) if total_json else 0.0
     if excluded:
-        print(f"  排除 {len(excluded)} 份非参数表 json（step1 型号列表等）：{', '.join(sorted(excluded))}")
+        shown = ", ".join(sorted(excluded)[:5]) + ("…" if len(excluded) > 5 else "")
+        print(f"  排除 {len(excluded)}/{total_json} 份非参数表 json（{exclude_ratio:.1%}）：{shown}")
     if s1_total:
         print(f"  step1 通道（型号列表应答，另计不混入）：{s1_total} 份，状态分布 {dict(sorted(s1_counts.items()))}")
 
     if not samples:
         print("CHALLENGE-GATE FAIL 没有任何非参数表样本，谓词为空（不许把「没法判断」当「没问题」）")
+        return 1
+    # 第 142 轮 N-142-2：负样本分母守卫。分母没了不等于零误判。
+    if neg < 100:
+        print(f"CHALLENGE-GATE FAIL 正常参数页分母只剩 {neg} 份（<100），不足以支持「零误判」")
+        return 1
+    if exclude_ratio > 0.10:
+        print(
+            f"CHALLENGE-GATE FAIL 非参数表排除比例 {exclude_ratio:.1%}（>10%），"
+            "多半是解析器整体回归把页面当成了非页面"
+        )
         return 1
     if leaked:
         print("CHALLENGE-GATE FAIL 有应答被当成成功抓取——漏放即不安全")
