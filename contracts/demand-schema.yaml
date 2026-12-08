@@ -163,6 +163,21 @@ slots:
     values: [economy, balanced, performance]
     class: soft
     note: "只影响目标函数预设（D-020），不改硬约束集合"
+  # ---- 上下文类槽位（D-419）----
+  # class=context：既不是 hard（淘汰），也不是 soft（偏离注明），只作规则 / 案例匹配的标签。
+  # 为什么不写成 soft：soft 未满足要出一条偏离说明，而「客户没提建筑类型」不该产生偏离。
+  scene:
+    label: 建筑类型 / 使用场景
+    type: enum
+    values: [residential, office, school, hotel, mall, factory, campus, other]
+    class: context
+    note: "只供规则 / 案例按场景命中（D-417/D-419），不参与硬约束过滤，也不产生偏离项"
+  scene_area_band:
+    label: 覆盖面积段
+    type: enum
+    values: [unknown, lt_100, b100_300, b300_800, b800_2000, ge_2000]
+    class: context
+    note: "面积单位平方米；分档边界草拟，M1 数据校准后按 D-117 定值"
 
 # 组合型聚合口径：与 D-223 ② 一致——端口 = Σ板卡 + 机箱固化，性能取机箱。
 aggregation:

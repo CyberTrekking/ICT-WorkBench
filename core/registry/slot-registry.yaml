@@ -3,8 +3,8 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 14
-planned_note: "demand-schema.yaml 的 14 个槽位中，本轮只落 10 个高消费槽位；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / need_sdwan 的伴生 mesh（零消费）"
+planned_total: 16
+planned_note: "demand-schema.yaml 的 16 个槽位中，本轮落 10 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）"
 
 slots:
   - id: copper_ports
@@ -57,3 +57,16 @@ slots:
     label: 是否需要 AC
     demand_key: need_ac
     reason: "AC 与 AP 组的区分（不把 ap_group 当 AC 用）"
+  # ---- 上下文槽位（D-419）：不参与 ① 判定，只供规则 / 案例按场景匹配 ----
+  - id: scene
+    version: 1
+    label: 建筑类型 / 使用场景
+    demand_key: scene
+    consumer: rule_only
+    reason: "D-417 规则按场景命中的输入；不进硬约束、不产生偏离"
+  - id: scene_area_band
+    version: 1
+    label: 覆盖面积段
+    demand_key: scene_area_band
+    consumer: rule_only
+    reason: "同 scene；面积段边界待 M1 校准（D-117）"
