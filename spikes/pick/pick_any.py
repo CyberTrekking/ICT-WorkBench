@@ -1422,9 +1422,11 @@ ERROR_CODE_TAGS = _load_error_code_tags()
 def gap_tags(text) -> list:
     """从一段缺口文本里取出全部标签 token（含 error-codes 里的伴随标签，由调用方决定怎么处理）。"""
     out = []
-    for tok in _TAG_RE.findall(str(text)):
-        if _TAG_CJK.match(tok) or _TAG_ASCII.match(tok):
-            out.append("[" + tok + "]")
+    for raw in _TAG_RE.findall(str(text)):
+        for tok in (raw, raw.replace(" ", "").replace("\u3000", "")):
+            if _TAG_CJK.match(tok) or _TAG_ASCII.match(tok):
+                out.append("[" + tok + "]")
+                break
     return out
 GAP_PREFIX_RESERVED = ("[告警]",)   # 契约标 reserved：语义保留、当前无发射点
 

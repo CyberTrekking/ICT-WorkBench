@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
 import json
 import re
@@ -1567,24 +1568,44 @@ def _check_gap_severity(root: Path) -> Dict[str, str]:
         _skip = set(_pa.ERROR_CODE_TAGS)
     except Exception as exc:  # noqa: BLE001  - 真空失败要红，不能当通过
         return _check("gap_severity", FAIL, f"无法导入 pick_any.gap_tags：{exc}")
-    _TAG_AT_LIT = re.compile(r'(?<=["\'；])[\[［][^\[\]］]{1,16}[\]］]')
-    _SKIP_LINE = ('"""', "'''")
-
     def _src_tags(body: str) -> list:
-        """源码里的缺口标签：只认「紧跟在引号或『；』之后」的 [...]。
+        """源码里会真正发射的缺口标签：ast 取字符串常量，只跳过两类不可能发射的位置。
 
-        排除三类噪声，而不是靠字符数猜：注释行、文档串行、含 `re.` 的行
-        （正则字符类 [个口] / [GM] / [不非没未无别勿] 都不是缺口标签）。
-        f"[新词] …" 这类真实发射点照样被抓。
+        第 122 轮按 T12 第 121 轮 §二.1 改：上一版靠「这一行像不像正则（含 `re.`）」整行跳过，
+        实测在 pick_engine 里写一行带 re.search 的三元表达式就能把新前缀藏掉，门禁仍 PASS。
+        ast 版只跳过：
+          ① 作为 `re.*(...)` / `re.compile(...)` 实参的字符串（那是模式，不是消息）；
+          ② 模块 / 类 / 函数 docstring（举例文案）。
+        其余字符串常量一律按 gap_tags 判，写在第几行、同不同行有 re 都不影响。
         """
-        keep = []
-        for line in body.splitlines():
-            st = line.strip()
-            if st.startswith("#") or st.startswith(_SKIP_LINE):
-                continue
-            if "re." in line:
-                continue
-            keep.extend(_TAG_AT_LIT.findall(line))
+        try:
+            tree = ast.parse(body)
+        except SyntaxError:
+            return []
+        skip_ids = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.body:
+                    first = node.body[0]
+                    if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+                            and isinstance(first.value.value, str)):
+                        skip_ids.add(id(first.value))
+            if isinstance(node, ast.Call):
+                fn = node.func
+                is_re = ((isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name)
+                          and fn.value.id == "re")
+                         or (isinstance(fn, ast.Name) and fn.id == "compile"))
+                if is_re:
+                    for arg in node.args:
+                        if isinstance(arg, ast.Constant):
+                            skip_ids.add(id(arg))
+        # 还有一种：正则片段被拆成多个常量再用 + 拼（如 r"|(?<![没所])有\s*"），
+        # ast 里它既不是 re.* 的实参、也不在 docstring，只能按「内容像不像模式」排掉。
+        # 判据是正则元语法，不是行；缺口文案里不会出现 `(?<` / `\s` / `[^` / `|`。
+        _PAT = re.compile(r"\(\?<|\(\?:|\\[sdwSDWbB]|\[\^|\\\.|\\\(|\|")
+        keep = [n.value for n in ast.walk(tree)
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                and id(n) not in skip_ids and not _PAT.search(n.value)]
         return _tags("\n".join(keep))
 
     emitted: set[str] = set()

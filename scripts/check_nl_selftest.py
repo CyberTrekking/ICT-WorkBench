@@ -30,7 +30,7 @@ SUMMARY = re.compile(r"自然语言自检：(\d+)/(\d+) 通过")
 STATIC = re.compile(r"静态用例：(\d+)")
 FAIL_LINE = re.compile(r"^\s*!!\s*(?P<case>.+?)\s*(?:→|$)")
 
-BASELINE_PASSED = 3  # 通过数下限：只许升（修好一条 +1，写进提交信息）
+BASELINE_PASSED = 13  # 通过数下限：只许升（第 122 轮 3→13：补 NBR 族后带机量 10 例全绿）
 BASELINE_STATIC = 13  # 静态用例数下限：只许增（N-117-2：不能拿总数当分母，修好会让总数回落）
 # N-118-1：静态用例原文的哈希。一加一删会把分母对冲掉，靠哈希让「删了什么」变成一次被看见的提交。
 BASELINE_CASES_SHA = "f96394a94041394afda73263e17df1e9c94b397324c305f00748b976ed2b04ec"  # `--print-sha` 可复算；改用例必须同一笔提交改这里
@@ -191,7 +191,9 @@ def self_test() -> int:
     expect("能读到通过数", bool(m) and m.group(1) == "3" and m.group(2) == "16")
     expect("能读到静态用例数", bool(st) and st.group(1) == "13")
     expect("能列出失败用例", find_all(sample) == ["用例甲", "用例乙"])
-    expect("清单能加载（含 NL-01）", "200 人的办公楼，3 层，200 个网络信息点，20 个监控摄像头" in load_known())
+    # 清单机制要能加载（内容随欠债清零而变，不再断言某一具体过时用例）
+    _k = load_known()
+    expect("清单能加载（表头可解析、返回集合）", isinstance(_k, set))
 
     ok_line, detail = line_reduction_regression()
     if ok_line is None:
@@ -203,30 +205,37 @@ def self_test() -> int:
     # N-117-3：六组输入直接喂 judge()，断言返回串——删掉任何一个判定分支，这里必红
     known = {"甲", "乙"}
     due = {"甲": "120", "乙": "130"}
-    expect("全一致 → 无问题", judge(13, "", 3, ["甲", "乙"], known, due, 118) == [])
+    P = BASELINE_PASSED
+    expect("全一致 → 无问题", judge(BASELINE_STATIC, "", P, ["甲", "乙"], known, due, 118) == [])
     expect(
         "静态用例低于基线 → 报",
-        any("静态用例数 12" in x for x in judge(12, "", 3, ["甲", "乙"], known, due, 118)),
+        any(f"静态用例数 {BASELINE_STATIC - 1}" in x
+            for x in judge(BASELINE_STATIC - 1, "", P, ["甲", "乙"], known, due, 118)),
     )
     expect(
         "通过数低于基线 → 报",
-        any("通过数 2" in x for x in judge(13, "", 2, ["甲", "乙"], known, due, 118)),
+        any(f"通过数 {P - 1}" in x
+            for x in judge(BASELINE_STATIC, "", P - 1, ["甲", "乙"], known, due, 118)),
     )
     expect(
         "清单外的新失败 → 报",
-        any("新出现的失败" in x and "丙" in x for x in judge(13, "", 3, ["甲", "乙", "丙"], known, due, 118)),
+        any("新出现的失败" in x and "丙" in x
+            for x in judge(BASELINE_STATIC, "", P, ["甲", "乙", "丙"], known, due, 118)),
     )
     expect(
         "清单里已不红的行 → 报",
-        any("已不再红" in x and "乙" in x for x in judge(13, "", 4, ["甲"], known, due, 118)),
+        any("已不再红" in x and "乙" in x
+            for x in judge(BASELINE_STATIC, "", P + 1, ["甲"], known, due, 118)),
     )
     expect(
         "到期仍红 → 报",
-        any("已到期" in x and "乙" in x for x in judge(13, "", 3, ["甲", "乙"], known, due, 130)),
+        any("已到期" in x and "乙" in x
+            for x in judge(BASELINE_STATIC, "", P, ["甲", "乙"], known, due, 130)),
     )
     expect(
         "用例原文哈希变了 → 报（N-118-1）",
-        any("原文哈希变了" in x for x in judge(13, "0" * 64, 3, ["甲", "乙"], known, due, 118)),
+        any("原文哈希变了" in x
+            for x in judge(BASELINE_STATIC, "0" * 64, P, ["甲", "乙"], known, due, 118)),
     )
     expect(
         "没有输出（崩了）→ 报且不静默",

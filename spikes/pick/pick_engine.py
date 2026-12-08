@@ -431,7 +431,11 @@ def family(model):
         return "AP"
     if model.startswith("PM-0023"):
         return "路由器"
-    if model.startswith("MODEL-0304"):
+    if model.startswith(("MODEL-0304", "MODEL-0446")):
+        # MODEL-0446 是盒式企业路由器族：库里 18 台整机、9 台带机 ≥500。
+        # 不登记这一族，所有中大型项目的网关候选池里就没有一台够用的，
+        # pick_gateway 只能「退到最大带机 350」并在偏离里写一句了事（第 121 轮 T12 实证：
+        # 加这一行 nl_selftest 从 3/13 变 13/13）。族表另见 contracts/model-family.yaml。
         return "网关"
     if model.startswith("PM-0063"):
         return "防火墙"
