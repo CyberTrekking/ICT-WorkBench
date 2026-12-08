@@ -1388,8 +1388,10 @@ def _psu_list(bx):
 
 # 缺口严重度词表（N-118-3 / contracts/gap-severity.yaml）：三个前缀，两类消费者共用同一判据，
 # 不许再写 `"阻断" in text` 这种子串匹配——同一行会在两条路径上得到相反待遇。
-GAP_PREFIX_BLOCKING = ("[阻断]", "[待核]")
-GAP_PREFIX_ADVISORY = ("[负偏离]", "[告警]")
+# 全部已知前缀（N-119-1：与 contracts/gap-severity.yaml 的 levels 必须逐字相等，门禁有断言）
+GAP_PREFIX_BLOCKING = ("[阻断]", "[待核]", "[准入]", "[配套]", "[电源]", "[待确认]", "[子件]", "[缺口]")
+GAP_PREFIX_ADVISORY = ("[负偏离]", "[概算]", "[告警]", "[说明]")
+GAP_PREFIX_RESERVED = ("[告警]",)   # 契约标 reserved：语义保留、当前无发射点
 
 
 def gap_is_blocking(g) -> bool:
@@ -1400,7 +1402,17 @@ def gap_is_blocking(g) -> bool:
         text = str(g[2]) if len(g) > 2 else (str(g[-1]) if g else "")
     else:
         text = str(g)
-    return any(text.lstrip().startswith(x) for x in GAP_PREFIX_BLOCKING)
+    # N-119-2：默认拒绝——只放行 ADVISORY 白名单，未知前缀一律阻断。
+    # （原来按 BLOCKING 白名单匹配 = 未知前缀静默放行，新代码照抄就多一片 fail-open）
+    #
+    # 第 120 轮改：不能只看开头那一个前缀。_with_power_gate 等处会把多条带标签的缺口
+    # 用「；」拼成一整串（gapstr + "；" + "[电源] …"），只看开头的话，
+    # 串首是 [说明]/[负偏离] 就会把串尾的「本行不放行」吞掉——这就是新的 fail-open。
+    # 规则：扫出串内所有「[2~4 汉字]」标签，只要有一个不在 ADVISORY 里（含完全没标签）→ 阻断。
+    tags = re.findall(r"\[[\u4e00-\u9fff]{2,4}\]", text)
+    if not tags:
+        return True
+    return any(t not in GAP_PREFIX_ADVISORY for t in tags)
 
 
 def chassis_selfcheck(rows):

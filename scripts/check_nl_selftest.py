@@ -88,7 +88,7 @@ def find_all(out: str) -> list[str]:
     return got
 
 
-def run() -> tuple[int, int, int, list[str], int]:
+def run() -> tuple[int, int, int, list[str], bool]:
     proc = subprocess.run(
         [sys.executable, str(SCRIPT)], cwd=str(SCRIPT.parent), capture_output=True, text=True
     )
@@ -97,7 +97,8 @@ def run() -> tuple[int, int, int, list[str], int]:
     passed, total = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
     s = STATIC.search(out)
     static = int(s.group(1)) if s else 0
-    return passed, total, static, find_all(out), proc.returncode
+    # N-118-2：崩没崩在这里判，别留在 main 里（main 里传常量等于接线没被测到）
+    return passed, total, static, find_all(out), (total == 0)
 
 
 def judge(
@@ -251,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
         print(static_cases_sha())
         return 0
 
-    passed, total, static, fails, _rc = run()
+    passed, total, static, fails, crashed = run()
     rows = load_rows()
     problems = judge(
         static,
@@ -261,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
         load_known(),
         {r["case"]: r.get("due", "") for r in rows},
         current_round(),
-        crashed=(total == 0),
+        crashed=crashed,
     )
     if problems:
         print("NL_SELFTEST_FAIL: " + "；".join(problems))

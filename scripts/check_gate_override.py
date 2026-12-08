@@ -145,7 +145,7 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 # §131：第 35 轮 verdict=ALLOW，故本轮常量即「已通过轮次」，release_trace 应转 PASS。按 AGENTS.md L2207「轮次 +1 只在新一轮复审实际结束后做」，
 # 此处置 30 而非 29：29 已是历史 ESCALATE，把它当要求轮次等于要求一个不可再变的旧结论，
 # release_trace 将永久 FAIL、无任何可达的通过路径。下一轮出 ALLOW 后应显式改为下一轮号。
-REQUIRED_REVIEW_ROUND = 118  # 第 112 轮 ESCALATE（brand 维缺口已补、计划已拆档）
+REQUIRED_REVIEW_ROUND = 119  # 第 112 轮 ESCALATE（brand 维缺口已补、计划已拆档）
 # 推进到 36 的原因：记录里已有 round=36 而常量停在 35，门禁会报「轮次未推进」——那是把一个
 # 结论性事实（最新一轮没通过）说成程序疏漏。常量推进后 FAIL 理由变成「第 36 轮 ESCALATE」，如实。
 # 下一轮出 ALLOW 后推进到 37。
@@ -1536,6 +1536,59 @@ def _check_sku_param_fields(root: Path) -> Dict[str, str]:
     return _check("sku_param_fields", PASS, out.splitlines()[-1] if out else "一致")
 
 
+def _check_gap_severity(root: Path) -> Dict[str, str]:
+    """缺口严重度词表：契约 levels 的前缀集 必须 与代码三个常量之和逐字相等（N-119-1）。
+
+    为什么单列一项：第 119 轮实测「代码 6 个前缀 / 契约 4 个 / yaml 零消费者」——
+    词表写成契约却没人读，新加一个前缀悄悄 fail-open，正是 D-239 的形状。
+    """
+    cpath = root / "contracts" / "gap-severity.yaml"
+    py = root / "spikes" / "pick" / "pick_any.py"
+    if not cpath.is_file() or not py.is_file():
+        return _check("gap_severity", FAIL, "contracts/gap-severity.yaml 或 pick_any.py 缺失")
+    ctext = cpath.read_text(encoding="utf-8")
+    want = set(re.findall(r'-\s*prefix:\s*"(\[[^"]+\])"', ctext))
+    src = py.read_text(encoding="utf-8")
+    got: set[str] = set()
+    for name in ("GAP_PREFIX_BLOCKING", "GAP_PREFIX_ADVISORY", "GAP_PREFIX_RESERVED"):
+        m = re.search(name + r"\s*=\s*\(([^)]*)\)", src)
+        if not m:
+            return _check("gap_severity", FAIL, f"代码里找不到 {name}（判据被改名或删了）")
+        got |= set(re.findall(r'"(\[[^"]+\])"', m.group(1)))
+    if not want:
+        return _check("gap_severity", FAIL, "契约 levels 没解析出任何前缀（格式变了？）")
+    # 光对常量还不够：真正发射缺口的是字面量。扫生产模块里所有「以 [xx] 开头的字符串字面量」，
+    # 任何一个不在契约里 → 就是「加了新词没登记」（第 119 轮 T12 的可证伪预测）。
+    emitted: set[str] = set()
+    for rel in ("pick_any.py", "nl2plan.py", "pick_bom.py"):
+        fp = root / "spikes" / "pick" / rel
+        if not fp.is_file():
+            continue
+        # 只认「[2~4 个汉字]」且紧贴引号的形态，避开正则字符类 [^，,；] 这类噪声
+        for lit in re.findall(r'["\'](\[[\u4e00-\u9fff]{2,4}\])', fp.read_text(encoding="utf-8")):
+            emitted.add(lit)
+    extra = sorted(emitted - want)
+    if extra:
+        return _check("gap_severity", FAIL, "代码里出现契约未登记的前缀：" + " ".join(extra))
+    if want != got:
+        only_c = sorted(want - got)
+        only_py = sorted(got - want)
+        bits = []
+        if only_c:
+            bits.append("契约有代码无：" + " ".join(only_c))
+        if only_py:
+            bits.append("代码有契约无：" + " ".join(only_py))
+        return _check("gap_severity", FAIL, "；".join(bits))
+    # 阻断集也一起对：契约 blocking=true 的前缀 必须等于代码 BLOCKING∪RESERVED 之外的判定结果
+    blk_c = set(re.findall(r'-\s*prefix:\s*"(\[[^"]+\])"\s*\n\s*blocking:\s*true', ctext))
+    _madv = re.search(r"GAP_PREFIX_ADVISORY\s*=\s*\(([^)]*)\)", src)
+    adv = {x.strip('"') for x in re.findall(r'"[^"]+"', _madv.group(1))} if _madv else set()
+    if blk_c and blk_c != (got - adv):
+        return _check("gap_severity", FAIL,
+                      f"阻断集不一致：契约 {len(blk_c)} 个 / 代码（非 ADVISORY）{len(got - adv)} 个")
+    return _check("gap_severity", PASS, f"7 前缀逐字对齐：{len(got)} 个（阻断 {len(got - adv)} / 提示 {len(adv)}）")
+
+
 def _check_nl_selftest(root: Path) -> Dict[str, str]:
     """自然语言自检的**棘轮**（第 114 轮 T12 判据 2 重定义）。
 
@@ -1653,6 +1706,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_sku_param_fields(root),
         _check_brand_neutral(root),
         _check_nl_selftest(root),
+        _check_gap_severity(root),
         _check_match_evidence_power(root),
         _check_match_snapshot(root),
         _check_capability(root),

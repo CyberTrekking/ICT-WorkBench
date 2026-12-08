@@ -12,15 +12,49 @@ levels:
     blocking: true          # 证据不足时按不放行处理（与 R-11 的 POWER_UNKNOWN = FAIL 同向）
     meaning: 证据缺失或无法判定（如电源白名单未取证），须人工核实后补证据
     signer: 方案确认人        # 签字记录进 audit_log，字段：who / at / what / 补了什么证据
+  - prefix: "[准入]"
+    blocking: true          # 文案自己写着「需人工确认或换机型」——那就别让它悄悄放行（第 119 轮 T12）
+    meaning: 设备准入不满足场景（上联制式/负载类型等），须人工确认或换机型
+    signer: 方案确认人
+  - prefix: "[配套]"
+    blocking: true
+    meaning: 配套关系未核实（如光口对端未取证、整机不在报价单内），须补证据或换型号
+    signer: 方案确认人
+  - prefix: "[电源]"
+    blocking: true
+    meaning: 供电相关缺口（未配电源 / 功率不足），行尾常带「本行不放行」
+    signer: null
+  - prefix: "[待确认]"
+    blocking: true
+    meaning: 清单未给关键参数、暂按最低价凑整机，须人工确认后方可交付
+    signer: 方案确认人
+  - prefix: "[子件]"
+    blocking: true
+    meaning: 必配子件缺失或未核实（与 [阻断] 同一族，历史写入点用的短标记）
+    signer: null
+  - prefix: "[缺口]"
+    blocking: true
+    meaning: 整网能力缺口（如终端数超过库内单机带机上限），方案不完整
+    signer: 方案确认人
+  - prefix: "[说明]"
+    blocking: false
+    meaning: 选型理由说明（nl2plan 会把它从 blocking 里挑出来当 notes）
+    signer: null
   - prefix: "[负偏离]"
     blocking: false
     meaning: 非硬约束项未满足，允许交付但必须在方案里注明方向与幅度（D-019）
     signer: null
+  - prefix: "[概算]"
+    blocking: false
+    meaning: 价格/数量为估算值，已在报价单里标注为估算（export_quote 会剔除前缀后输出）
+    signer: null
   - prefix: "[告警]"
     blocking: false
+    status: reserved        # 语义保留，当前无字面量发射点；一旦启用须先去掉 reserved
     meaning: 提示性信息，不影响交付
     signer: null
-predicate: "spikes/pick/pick_any.py:gap_is_blocking —— 唯一判据；两条消费路径都调它"
+predicate: "spikes/pick/pick_any.py:gap_is_blocking —— 唯一判据；默认拒绝（只放行 ADVISORY 白名单）"
+alignment: "scripts/check_gate_override.py:_check_gap_severity —— 断言本文件 levels 的前缀集 == 代码里三个常量之和"
 consumers:
   - spikes/pick/pick_any.py:compute        # gaps 里筛 blocking
   - spikes/pick/nl2plan.py:build           # chassis_selfcheck 结果并入 blocking
