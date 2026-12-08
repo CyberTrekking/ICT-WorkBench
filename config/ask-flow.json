@@ -1,0 +1,118 @@
+{
+  "_readme": {
+    "purpose": "补参提问业务化（plans/038）：只问客户能答的生意问题，不问参数名。",
+    "iron_rules": [
+      "任何问题文案不得出现参数名（端口数 / PoE / 上联介质 / 光纤 / 预算 / 带宽）",
+      "能由已答项推出的，不问，直接填并标注「根据你说的 X 推的」",
+      "一次最多问 3 题，按「缺了就选不出设备」的严重度排序",
+      "客户答不出 → 按常见情况先配，值标 Assumed，必须可改"
+    ],
+    "note": "推导常数是草案（行业常识），M2 用真实案例校准；本文件只保证「问得对、推导可解释」，不保证常数准。"
+  },
+  "version": 1,
+  "max_questions": 3,
+  "questions": [
+    {
+      "id": "q_place",
+      "priority": 1,
+      "text": "这里是做什么用的？",
+      "options": [
+        { "label": "办公室", "value": "office", "sets": { "scene": "office" } },
+        { "label": "学校 / 培训机构", "value": "school", "sets": { "scene": "school" } },
+        { "label": "酒店 / 公寓", "value": "hotel", "sets": { "scene": "hotel" } },
+        { "label": "商铺 / 门店", "value": "mall", "sets": { "scene": "mall" } },
+        { "label": "工厂 / 仓库", "value": "factory", "sets": { "scene": "factory" } },
+        { "label": "园区多栋", "value": "campus", "sets": { "scene": "campus" } },
+        { "label": "住宅", "value": "residential", "sets": { "scene": "residential" } },
+        { "label": "其他", "value": "other", "sets": { "scene": "other" } }
+      ],
+      "fills": ["scene"]
+    },
+    {
+      "id": "q_size",
+      "priority": 2,
+      "text": "大概多大？（房间数 / 工位数 / 平米，任填一个）",
+      "input": "count_or_area",
+      "sets": {},
+      "fills": ["copper_ports", "scene_area_band"]
+    },
+    {
+      "id": "q_wifi",
+      "priority": 3,
+      "text": "要不要 WiFi？",
+      "options": [
+        { "label": "全覆盖", "value": "full", "sets": { "need_wireless": "true" } },
+        { "label": "只在部分区域", "value": "partial", "sets": { "need_wireless": "true" } },
+        { "label": "不需要", "value": "none", "sets": { "need_wireless": "false" } }
+      ],
+      "fills": ["need_wireless"]
+    },
+    {
+      "id": "q_poe",
+      "priority": 4,
+      "text": "有没有要网线供电的设备？各几台",
+      "input": "device_counts",
+      "fields": ["摄像头", "无线 AP", "IP 电话", "门禁"],
+      "sets": {},
+      "fills": ["poe", "poe_budget_w", "load_type"]
+    },
+    {
+      "id": "q_link",
+      "priority": 5,
+      "text": "楼栋 / 楼层之间要连吗？",
+      "options": [
+        { "label": "单层单栋", "value": "single", "sets": {} },
+        { "label": "多层", "value": "floors", "sets": { "form": "modular" } },
+        { "label": "多栋", "value": "buildings", "sets": { "form": "modular" } }
+      ],
+      "fills": ["fiber_ports", "uplink_media", "form"]
+    },
+    {
+      "id": "q_sites",
+      "priority": 6,
+      "text": "有多个办公点要互通吗？",
+      "options": [
+        { "label": "有", "value": "yes", "sets": { "need_sdwan": "true" } },
+        { "label": "没有", "value": "no", "sets": { "need_sdwan": "false" } }
+      ],
+      "fills": ["need_sdwan"]
+    }
+  ],
+  "derive": {
+    "_readme": "推导式是草案常数；「每间房点位」「每工位点位」按场景分。",
+    "copper_ports": {
+      "from": ["scene", "size"],
+      "per_room": { "office": 2, "school": 1, "hotel": 1, "mall": 1, "factory": 1, "residential": 1, "campus": 2, "other": 1 },
+      "per_workstation": 1,
+      "per_sqm": { "office": 0.1, "school": 0.08, "hotel": 0.05, "mall": 0.06, "factory": 0.03, "residential": 0.1, "campus": 0.08, "other": 0.05 },
+      "headroom": 1.2
+    },
+    "fiber_ports": {
+      "from": ["link"],
+      "single": 0,
+      "floors": 2,
+      "buildings": 2,
+      "note": "层/栋数未知时按 2 估，标 Assumed"
+    },
+    "poe": {
+      "from": ["poe_counts"],
+      "rule": "任一设备数 > 0 → 是"
+    },
+    "poe_budget_w": {
+      "from": ["poe_counts"],
+      "per_device_watts": { "摄像头": 8, "无线 AP": 15, "IP 电话": 7, "门禁": 12 },
+      "headroom": 1.2
+    },
+    "need_ac": {
+      "from": ["ap_count"],
+      "threshold": 5,
+      "note": "AP ≥ 5 台需要 AC；阈值 5 待 M2 校准"
+    }
+  },
+  "assumed_defaults": {
+    "_readme": "客户答不出时按这些值先配，值必须标 Assumed 且可改。",
+    "scene": "office",
+    "form": "fixed",
+    "need_wireless": "true"
+  }
+}

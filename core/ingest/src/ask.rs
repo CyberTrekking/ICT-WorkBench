@@ -1,0 +1,275 @@
+//! 补参提问业务化（plans/038 / D-422）：**只问客户能答的生意问题，不问参数名**。
+//!
+//! 为什么需要这一层：补参的缺口是「引擎要的槽位没值」，但客户不懂「PoE 预算」「上联介质」。
+//! 让客户答参数名，等于把引擎该干的活推给客户。正确做法是问「这里做什么用、多大、要不要 WiFi」，
+//! 由推导表把答案换成槽位值，推不出来的才问，且一次不超过 3 题。
+//!
+//! 三条铁律（测试守）：
+//! 1. 问题文案不得出现参数名（端口数 / PoE / 上联介质 / 光纤 / 预算 / 带宽）；
+//! 2. 能推出来的不问，直接填并标 `Basis::Derived`；
+//! 3. 一次最多 `max_questions` 题，按 priority 升序。
+//!
+//! 与 D-415（判不出就明说缺什么、不猜）的边界：D-415 禁的是**不告知的猜**；
+//! 本层在客户答不出时按常见值先配，但必须标 `Basis::Assumed` 且可改——是**告知的假设**。
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+const BUILTIN: &str = include_str!("../../../config/ask-flow.json");
+
+/// 一个槽位值的来源。界面上要能区分「客户说的」「推出来的」「我们假设的」。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Basis {
+    /// 客户直接答的（问题 id）
+    Answered { question: String },
+    /// 由其他答案推出来的（推导式说明）
+    Derived { from: Vec<String> },
+    /// 客户答不出，按常见值先配（必须可改）
+    Assumed { why: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlotValue {
+    pub slot: String,
+    pub value: String,
+    pub basis: Basis,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum QKind {
+    /// 单选
+    Choice,
+    /// 数量或面积，任填一个
+    CountOrArea,
+    /// 多台设备各几台
+    DeviceCounts { fields: Vec<String> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opt {
+    pub label: String,
+    pub value: String,
+    /// 选中后直接写进哪些槽位
+    pub sets: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Question {
+    pub id: String,
+    pub priority: u32,
+    pub text: String,
+    pub kind: QKind,
+    pub options: Vec<Opt>,
+    pub fills: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AskFlow {
+    pub version: u64,
+    pub max_questions: usize,
+    pub questions: Vec<Question>,
+    pub assumed_defaults: BTreeMap<String, String>,
+    /// 每间房点位 / 每工位点位 / 每平米点位 / 富余系数
+    pub copper_rule: CopperRule,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CopperRule {
+    pub per_room: BTreeMap<String, f64>,
+    pub per_workstation: f64,
+    pub per_sqm: BTreeMap<String, f64>,
+    pub headroom: f64,
+}
+
+impl AskFlow {
+    pub fn builtin() -> Self {
+        Self::from_json(BUILTIN).expect("内置 ask-flow.json 必须可解析")
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let v: Value = serde_json::from_str(text).map_err(|e| format!("ask-flow.json 非法: {e}"))?;
+        let version = v.get("version").and_then(Value::as_u64).unwrap_or(0);
+        let max_questions = v
+            .get("max_questions")
+            .and_then(Value::as_u64)
+            .unwrap_or(3) as usize;
+
+        let raw_qs = v
+            .get("questions")
+            .and_then(Value::as_array)
+            .ok_or("缺 questions")?;
+        let mut questions = Vec::with_capacity(raw_qs.len());
+        for q in raw_qs {
+            let kind = if q.get("input").and_then(Value::as_str) == Some("count_or_area") {
+                QKind::CountOrArea
+            } else if q.get("input").and_then(Value::as_str) == Some("device_counts") {
+                QKind::DeviceCounts {
+                    fields: q
+                        .get("fields")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                        .unwrap_or_default(),
+                }
+            } else {
+                QKind::Choice
+            };
+            let options = q
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .map(|o| Opt {
+                            label: str_of(o, "label").unwrap_or_default(),
+                            value: str_of(o, "value").unwrap_or_default(),
+                            sets: o
+                                .get("sets")
+                                .and_then(Value::as_object)
+                                .map(|m| {
+                                    m.iter()
+                                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            questions.push(Question {
+                id: str_of(q, "id").ok_or("问题缺 id")?,
+                priority: q.get("priority").and_then(Value::as_u64).unwrap_or(99) as u32,
+                text: str_of(q, "text").ok_or("问题缺 text")?,
+                kind,
+                options,
+                fills: q
+                    .get("fills")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                    .unwrap_or_default(),
+            });
+        }
+        questions.sort_by_key(|q| q.priority);
+
+        let assumed_defaults = v
+            .get("assumed_defaults")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let copper_rule = parse_copper(v.get("derive").and_then(|d| d.get("copper_ports")))?;
+
+        Ok(Self {
+            version,
+            max_questions,
+            questions,
+            assumed_defaults,
+            copper_rule,
+        })
+    }
+
+    /// 按「还缺哪些槽位」挑问题：命中越多越靠前，同等命中按 priority。
+    /// 返回至多 `max_questions` 题。
+    pub fn plan(&self, missing: &[&str]) -> Vec<&Question> {
+        let mut scored: Vec<(usize, &Question)> = self
+            .questions
+            .iter()
+            .map(|q| (q.fills.iter().filter(|f| missing.contains(&f.as_str())).count(), q))
+            .filter(|(hits, _)| *hits > 0)
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.priority.cmp(&b.1.priority)));
+        scored.into_iter().take(self.max_questions).map(|(_, q)| q).collect()
+    }
+
+    /// 客户选了某题的某个选项 → 得到哪些槽位值。
+    pub fn apply_choice(&self, question_id: &str, option_value: &str) -> Vec<SlotValue> {
+        let Some(q) = self.questions.iter().find(|q| q.id == question_id) else {
+            return Vec::new();
+        };
+        q.options
+            .iter()
+            .find(|o| o.value == option_value)
+            .map(|o| {
+                o.sets
+                    .iter()
+                    .map(|(slot, val)| SlotValue {
+                        slot: slot.clone(),
+                        value: val.clone(),
+                        basis: Basis::Answered {
+                            question: question_id.to_string(),
+                        },
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 由「场所 + 规模」推电口数。规模语义由调用方说明（间 / 工位 / 平米）。
+    /// 返回 (值, 推导说明)。推不出返回 None。
+    pub fn derive_copper_ports(&self, scene: &str, size: SizeInput) -> Option<(u32, String)> {
+        let per = match size {
+            SizeInput::Rooms(n) => self.copper_rule.per_room.get(scene).copied().map(|p| p * n as f64),
+            SizeInput::Workstations(n) => Some(self.copper_rule.per_workstation * n as f64),
+            SizeInput::Sqm(s) => self.copper_rule.per_sqm.get(scene).copied().map(|p| p * s),
+        }?;
+        if per <= 0.0 {
+            return None;
+        }
+        let with_headroom = (per * self.copper_rule.headroom).ceil();
+        Some((
+            with_headroom as u32,
+            format!("按 {scene} 的常见密度 {} / 单位，富余 {} 倍", per.floor(), self.copper_rule.headroom),
+        ))
+    }
+
+    /// 客户答不出时：给缺失槽位按常见值先配，全部标 Assumed。
+    pub fn assume_for(&self, missing: &[&str]) -> Vec<SlotValue> {
+        missing
+            .iter()
+            .filter_map(|slot| {
+                self.assumed_defaults.get(*slot).map(|v| SlotValue {
+                    slot: (*slot).to_string(),
+                    value: v.clone(),
+                    basis: Basis::Assumed {
+                        why: "客户未答，按常见情况先配，可改".to_string(),
+                    },
+                })
+            })
+            .collect()
+    }
+}
+
+/// 规模输入的三种口径，由界面决定传哪个。
+#[derive(Debug, Clone, Copy)]
+pub enum SizeInput {
+    Rooms(u32),
+    Workstations(u32),
+    Sqm(f64),
+}
+
+fn str_of(v: &Value, key: &str) -> Option<String> {
+    v.get(key).and_then(Value::as_str).map(ToString::to_string)
+}
+
+fn parse_copper(v: Option<&Value>) -> Result<CopperRule, String> {
+    let d = v.ok_or("缺 derive.copper_ports")?;
+    let map_f64 = |key: &str| -> BTreeMap<String, f64> {
+        d.get(key)
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_f64().map(|x| (k.clone(), x)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Ok(CopperRule {
+        per_room: map_f64("per_room"),
+        per_workstation: d.get("per_workstation").and_then(Value::as_f64).unwrap_or(1.0),
+        per_sqm: map_f64("per_sqm"),
+        headroom: d.get("headroom").and_then(Value::as_f64).unwrap_or(1.2),
+    })
+}

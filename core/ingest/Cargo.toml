@@ -12,6 +12,8 @@ path = "src/lib.rs"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 ictwb-db = { path = "../db" }
 ictwb-schema = { path = "../schema" }
+# D-422：读 config/ask-flow.json；与 core/fetch 同一锁点（R-14）
+serde_json = "=1.0.154"
 
 [dev-dependencies]
 ictwb-registry = { path = "../registry" }
