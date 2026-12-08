@@ -486,7 +486,8 @@ def _emit_uplink_modules(r, prof):
             continue                                   # AP / 光模块 / 非接入设备
         rate = "10g" if x_n else "1g"
         if prof.get("full"):
-            add[rate] += n * (x_n if rate == "10g" else s_n)     # 满配：该速率口插满
+            # 满配 = 接入侧该速率口全插满 + 每条链路的核心侧那一个（C-126-1：两端都算）
+            add[rate] += n * (x_n if rate == "10g" else s_n) + n * multi
         else:
             add[rate] += n * multi * 2
     for rate, label, mdl in (("10g", "万兆单模光模块", "SFP+SM1310"),

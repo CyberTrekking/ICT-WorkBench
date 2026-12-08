@@ -2143,7 +2143,7 @@ def check_required_children(rows):
     return out
 
 
-def compute_lines(lines, case=None, exp=None, line_want=None):
+def compute_lines(lines, case=None, exp=None, line_want=None, uplink_multi=None):
     """按「已解析的清单行」跑——自然语言需求推算出的虚拟清单也从这里进（nl2plan.py）。
     传 exp 才有专家对账；case 只用于日志，不参与选型。
     line_want 只由单点路径传（D-395）；None 时整网行为与原来完全一致。"""
@@ -3981,7 +3981,14 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
         gaps.append((f"机箱 {_b}", 0,
                      f"[阻断][DECISION_LOG_INCOMPLETE] 机箱 {_b} 经过配机框但未留下电源判定记录"
                      f"（六字段缺失），供电结论无法追溯"))
-    gaps.extend(optics_ledger(rows, full=bool(FULL.get("on"))))
+    # C-126-2：两个入口必须同口径。nl2plan 显式传归系数；这里没传就按需求文本自己判，
+    # 不再默默默认 1（默认 1 会把 HA 方案按单归核算，少买一半模块）。
+    if uplink_multi is None:
+        _txt = " ".join(str((x or {}).get("name", "")) + str((x or {}).get("feat", ""))
+                        for x in (lines or []))
+        _txt += " " + str(case or "")
+        uplink_multi = 2 if re.search(r"冗余|不能断|双归|1\+1", _txt) else 1
+    gaps.extend(optics_ledger(rows, uplink_multi=uplink_multi, full=bool(FULL.get("on"))))
     _blk = [g for g in gaps if gap_is_blocking(g)]
     return {"rows": rows, "gaps": gaps, "exp": exp, "lines": lines, "blocking": _blk,
             "tc_est": tc_est, "tc_firm": tc_firm, "n_est": len(_est),
@@ -4038,6 +4045,7 @@ def optics_ledger(rows, uplink_multi=1, full=False):
     board_qty = 0
     sec_cap = {"1g": 0, "10g": 0}
     used = {"1g": 0, "10g": 0}
+    bundle_opt = {"1g": 0, "10g": 0}   # 成套行内含的模块数
     has_core = False
     for row in rows:
         n = int(row[1] or 0)
@@ -4087,7 +4095,10 @@ def optics_ledger(rows, uplink_multi=1, full=False):
             continue
         rate = _opt_rate(model)
         if rate:
-            used[rate] += n
+            if re.search(r"含光模块|含模块|成套", str(lbl)):
+                bundle_opt[rate] += n     # 成套行内含的模块：另有 [说明]，不并进散件核算
+            else:
+                used[rate] += n
             continue
         # 口数完全取不到的接入交换机：规格表 sfp/xs 都空，但描述里提到 SFP/光口。
         # 不能当「0 口」判死（案例6：13 台千兆 PoE 接入两个字段都空，
@@ -4127,16 +4138,21 @@ def optics_ledger(rows, uplink_multi=1, full=False):
                              f"[阻断] 每台核心只有 {per_unit} 个{label}口，却要接 {per_core_links} 条链路"
                              f"（共 {links} 条 / {core_units} 台），接入接不进核心"))
         if full and links:
-            # 满配模式：清单说「光口全插」，核对口径就是「接入侧该速率口有多少插多少」
-            if used[rate] > acc_cap[rate]:
+            # 满配模式（C-126-1）：一条链路两端各一个模块这条物理约束**不分分支**。
+            # 满配 = 每条链路两端各 1（links×2） + 接入侧剩余空口也插满（acc_cap - links）。
+            # 老写法只比 used 与 acc_cap，等于把核心侧那半丢给空气，账上全绿但一根光纤都不通。
+            _need_full = links * 2 + max(0, acc_cap[rate] - links)
+            if used[rate] < _need_full:
+                gaps.append((f"光模块配置·{label}·满配不足",
+                             _need_full - used[rate],
+                             f"[阻断] 满配口径下 {label}需要 {_need_full} 个"
+                             f"（{links} 条链路两端 {links * 2} + 接入侧剩余空口 "
+                             f"{max(0, acc_cap[rate] - links)}），清单只有 {used[rate]} 个"))
+            elif used[rate] > acc_cap[rate] + links:
                 gaps.append((f"光模块配置·{label}·模块超出端口",
-                             used[rate] - acc_cap[rate],
-                             f"[阻断] 满配口径下 {label}模块 {used[rate]} 个 > 接入侧{label}光口 "
-                             f"{acc_cap[rate]} 个，多出 {used[rate] - acc_cap[rate]} 个插不进去"))
-            elif used[rate] < acc_cap[rate]:
-                gaps.append((f"光模块配置·{label}·未满配", acc_cap[rate] - used[rate],
-                             f"[说明] 清单写「满配」但{label}只配了 {used[rate]} 个，"
-                             f"接入侧还有 {acc_cap[rate] - used[rate]} 个{label}口空着（清单口径待确认）"))
+                             used[rate] - (acc_cap[rate] + links),
+                             f"[阻断] 满配口径下 {label}模块 {used[rate]} 个 > 两端可插上限 "
+                             f"{acc_cap[rate] + links} 个"))
         else:
             need = links * 2
             spare = OPTIC_SPARE.get(rate, 0)
@@ -4155,6 +4171,10 @@ def optics_ledger(rows, uplink_multi=1, full=False):
                 gaps.append((f"光模块配置·{label}·备件", used[rate] - need,
                              f"[说明] {label}模块 {used[rate]} 个 = 链路需求 {need} + "
                              f"{used[rate] - need} 个备件（常量上限 {spare}），按备件计"))
+        if bundle_opt[rate]:
+            gaps.append((f"光模块配置·{label}·成套内含", bundle_opt[rate],
+                         f"[说明] {bundle_opt[rate]} 个{label}模块是随设备成套行一起买的（清单写「含光模块」），"
+                         f"不并进散件核算；成套行是否已含两端模块需人工核一眼箱单"))
         _unk = acc_unknown[rate]
         if _unk:
             gaps.append((f"光模块配置·{label}·接入口数未知", _unk,

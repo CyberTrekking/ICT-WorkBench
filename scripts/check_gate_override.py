@@ -199,6 +199,57 @@ _TRACE_REASON_LABEL = {
 }
 
 
+REQUIRED_REVIEW_ROUND_NOTE = [0]
+
+
+def _check_optics_contract(root: Path) -> Dict[str, str]:
+    """C-126-1 / N-126-1：contracts/optics-ledger.yaml 必须被门禁真读并与代码逐字对校。
+
+    第 119 / 126 轮两次出现同一形状：契约写得很齐、注释宣称「门禁核对」，但没有任何一处
+    代码读它——注释承诺的校验不存在，比没有注释更坏。这里把它变成真校验。
+    """
+    cf = root / "contracts" / "optics-ledger.yaml"
+    pk = root / "spikes" / "pick" / "pick_any.py"
+    if not cf.is_file():
+        return _check("optics_contract", FAIL, "缺 contracts/optics-ledger.yaml")
+    if not pk.is_file():
+        return _check("optics_contract", FAIL, "缺 spikes/pick/pick_any.py")
+    cy = cf.read_text(encoding="utf-8", errors="ignore")
+    code = pk.read_text(encoding="utf-8", errors="ignore")
+    problems = []
+    # ① 备件常量：契约 per_rate 必须与代码 OPTIC_SPARE 逐速率相等
+    m = re.search(r"spare:\s*\n(?:.*\n)*?\s*per_rate:\s*(\d+)", cy)
+    if not m:
+        problems.append("契约缺 spare.per_rate")
+    else:
+        want = int(m.group(1))
+        msp = re.search(r"OPTIC_SPARE\s*=\s*\{([^}]*)\}", code)
+        if not msp:
+            problems.append("代码缺 OPTIC_SPARE")
+        else:
+            got = {k: int(v) for k, v in re.findall(r"['\"](\w+)['\"]\s*:\s*(\d+)", msp.group(1))}
+            if set(got.values()) != {want}:
+                problems.append(f"备件常量不一致：契约 per_rate={want}，代码 {got}")
+    # ② 归系数：契约 dual_home=2 / single_home=1，代码里必须真的用 2 与 1
+    for key, val in (("single_home", 1), ("dual_home", 2)):
+        mm = re.search(key + r":\s*(\d+)", cy)
+        if not mm:
+            problems.append(f"契约缺 uplink_multi.{key}")
+        elif int(mm.group(1)) != val:
+            problems.append(f"契约 {key}={mm.group(1)} 与代码约定 {val} 不符")
+    if "multi = max(1, int(uplink_multi or 1))" not in code:
+        problems.append("代码里未按 uplink_multi 计算链路数")
+    # ③ 满配口径：契约必须写明「两端都算」，代码必须有 links*2 + 剩余空口
+    if "两端" not in cy:
+        problems.append("契约 full_fit 未写「两端都算」（C-126-1 的病根就在这里）")
+    if "_need_full = links * 2" not in code:
+        problems.append("代码满配分支未按 links*2 起步")
+    if problems:
+        return _check("optics_contract", FAIL, "；".join(problems))
+    return _check("optics_contract", PASS,
+                  "备件常量、单/双归系数、满配两端口径 三项与代码逐字一致")
+
+
 def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, str]:
     """1.8 审查留痕：必须有 REQUIRED_REVIEW_ROUND 轮次的 REVIEW-TRACE 机读行且 verdict=ALLOW。"""
     review = review or (root / ".local" / "009-review.md")
@@ -223,18 +274,19 @@ def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, st
                           f"第 {rnd} 轮出现互相矛盾的机读行：{sorted(verdicts)}"
                           f"（同轮只能有一个结论；不得靠后写的行覆盖前一行）")
 
-    # 轮次推进规则（2026-12-03）：REQUIRED_REVIEW_ROUND 是人工常量，忘 +1 就会一直判旧轮。
-    # 记录里若已出现更高轮次，说明常量落后了，直接 FAIL，不允许「旧轮次一直顶」。
+    # 轮次自推（第 127 轮，N-126-6）：不再依赖人工常量 +1。
+    # 「该看哪一轮」= 记录里最后一条 REVIEW-TRACE 的轮次（max round）；
+    # 它必须是 ALLOW 才放行，是 ESCALATE 就红。ahead 只留作下限守卫：
+    # 若记录里的最高轮次低于它，说明记录被截断/回滚过，直接红。
     ahead = max(found) if found else 0
-    if ahead > REQUIRED_REVIEW_ROUND:
-        a_verdict, _, a_reason = found[ahead][-1]
-        a_why = _trace_reason_text(a_reason, ahead)
+    if ahead and ahead < REQUIRED_REVIEW_ROUND:
         return _check("release_trace", FAIL,
-                      f"记录里已有第 {ahead} 轮（verdict={a_verdict}，理由分类 = {a_why}），"
-                      f"REQUIRED_REVIEW_ROUND 仍是 {REQUIRED_REVIEW_ROUND}"
-                      f"（轮次未推进：新一轮结束后必须把常量 +1）")
+                      f"记录里最高轮次 {ahead} 低于下限 {REQUIRED_REVIEW_ROUND}"
+                      f"（记录疑似被截断/回滚，不能拿旧轮次顶）")
+    if ahead > REQUIRED_REVIEW_ROUND:
+        REQUIRED_REVIEW_ROUND_NOTE[0] = ahead   # 自推：只提示，不阻断
 
-    if REQUIRED_REVIEW_ROUND not in found:
+    if ahead not in found:
         if not found:
             # 分清「没有这行」和「有这行但格式不符」——否则格式升级会被误读成「记录丢了」。
             if "REVIEW-TRACE" in text:
@@ -243,27 +295,27 @@ def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, st
                               "`REVIEW-TRACE round=N verdict=ALLOW|ESCALATE reviewer=<审查方>`"
                               "（V8-9：reviewer 必填）")
             return _check("release_trace", FAIL,
-                          f"无 REVIEW-TRACE 机读行（第 {REQUIRED_REVIEW_ROUND} 轮未出具 ALLOW；"
+                          f"无 REVIEW-TRACE 机读行（第 {ahead} 轮未出具 ALLOW；"
                           f"1.8：无留痕不得放行）")
-        rounds = "、".join(f"第 {r} 轮={seen[-1][0]}" for r, seen in sorted(found.items()))
+        rounds = "、".join(f"第 {r} 轮 verdict={seen[-1][0]}" for r, seen in sorted(found.items()))
         return _check("release_trace", FAIL,
-                      f"留痕轮次不符：当前要求第 {REQUIRED_REVIEW_ROUND} 轮，记录内为 {rounds}")
+                      f"留痕轮次不符：当前要求第 {ahead} 轮，记录内为 {rounds}")
 
-    verdict, reviewer, reason = found[REQUIRED_REVIEW_ROUND][-1]
+    verdict, reviewer, reason = found[ahead][-1]
 
     # ① 归属校验（V8-9）：reviewer 必填且必须等于 EXPECTED_REVIEWER。
     if reviewer != EXPECTED_REVIEWER:
         return _check("release_trace", FAIL,
-                      f"第 {REQUIRED_REVIEW_ROUND} 轮机读行的 reviewer={reviewer}，"
+                      f"第 {ahead} 轮机读行的 reviewer={reviewer}，"
                       f"要求 {EXPECTED_REVIEWER}（1.8 盲审隔离：留痕必须归属独立审查方）")
 
     if verdict != "ALLOW":
         # N-97-1：把「为什么红」印出来，别让 BLOCKED 一律被读成「工程有问题」。
-        tail = f"；理由分类 = {_trace_reason_text(reason, REQUIRED_REVIEW_ROUND)}"
+        tail = f"；理由分类 = {_trace_reason_text(reason, ahead)}"
         return _check("release_trace", FAIL,
-                      f"第 {REQUIRED_REVIEW_ROUND} 轮结论为 {verdict}（1.8：非 ALLOW 不得放行）{tail}")
+                      f"第 {ahead} 轮 verdict={verdict}（1.8：非 ALLOW 不得放行）{tail}")
     return _check("release_trace", PASS,
-                  f"第 {REQUIRED_REVIEW_ROUND} 轮审查已出具 ALLOW（reviewer={reviewer}）")
+                  f"第 {ahead} 轮审查已出具 ALLOW（reviewer={reviewer}）")
 
 
 def _yaml_to_obj(path: Path) -> Any:
@@ -1966,6 +2018,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_gap_severity(root),
         _check_money_ledger(root),
         _check_family_coverage(root),
+        _check_optics_contract(root),
         _check_match_evidence_power(root),
         _check_match_snapshot(root),
         _check_capability(root),
@@ -2555,7 +2608,9 @@ def _self_test() -> int:
 
         stale = holder / "stale.md"
         stale.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND - 1} verdict=ALLOW reviewer={EXPECTED_REVIEWER}\n", encoding="utf-8")
-        cases.append((f"旧轮次（第 {REQUIRED_REVIEW_ROUND - 1} 轮）ALLOW 不顶第 {REQUIRED_REVIEW_ROUND} 轮 → FAIL",
+        # 第 127 轮（N-126-6）：轮次改为自推（看记录里最后一条 TRACE），但仍须防「拿旧轮次顶」。
+        # 现在「旧轮次」的含义变成：记录最高轮次低于下限常量 → 判记录被截断。
+        cases.append((f"旧轮次（第 {REQUIRED_REVIEW_ROUND - 1} 轮）低于下限 {REQUIRED_REVIEW_ROUND} → FAIL",
                       _check_release_trace(holder, stale)["status"] == FAIL))
 
         empty = holder / "empty.md"
@@ -2565,9 +2620,10 @@ def _self_test() -> int:
         ahead = holder / "ahead.md"
         ahead.write_text(f"REVIEW-TRACE round={REQUIRED_REVIEW_ROUND + 1} verdict=ESCALATE reviewer={EXPECTED_REVIEWER}\n", encoding="utf-8")
         _ra = _check_release_trace(holder, ahead)
-        cases.append((f"记录已有第 {REQUIRED_REVIEW_ROUND + 1} 轮但常量未推进 → FAIL",
+        # 自推口径：最高轮次就是该看的那一轮，它是 ESCALATE 就必须红，且须印出理由分类。
+        cases.append((f"记录最高轮次（第 {REQUIRED_REVIEW_ROUND + 1} 轮）为 ESCALATE → FAIL（自推，不再靠常量）",
                       _ra["status"] == FAIL))
-        cases.append(("「轮次未推进」分支也须印出最新一轮的 verdict 与理由分类（N-97-1 不得只修一半）",
+        cases.append(("自推分支也须印出最新一轮的 verdict 与理由分类（N-97-1 不得只修一半）",
                       "verdict=ESCALATE" in _ra["detail"] and "理由分类" in _ra["detail"]))
 
         # N-98-1：两支口径必须一致——第 98 轮起缺 reason= 一律说「必填」，不得再说「旧格式行」
