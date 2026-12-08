@@ -425,3 +425,27 @@ mod tests {
         assert_eq!(states, vec!["done".to_string(), "done".to_string()]);
     }
 }
+
+/// 每个型号的**最新一条**审计结论（D-412 的消费口径）。
+///
+/// 为什么需要它：B 案把「一行 = 一个型号的最终结论」写死了，但 append-only 表
+/// 在「失败→落库→重试→再落库」之后物理上会有两行，两行都曾是当时的最终结论。
+/// 直查 `SELECT * FROM audit_log` 会拿到历史行，读的人若按行数统计就会重复计入。
+/// 所以取「最新」这件事必须有落点，不能只写在文档里让人自己记得。
+///
+/// 返回 `(sku, audit_id, state, note)`，按 sku 升序。
+pub fn latest_per_sku(conn: &Connection) -> Result<Vec<(String, i64, String, Option<String>)>, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT a.sku, a.audit_id, a.state, a.note
+             FROM audit_log a
+             JOIN (SELECT sku, MAX(audit_id) AS mx FROM audit_log GROUP BY sku) m
+               ON a.sku = m.sku AND a.audit_id = m.mx
+             ORDER BY a.sku",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
+}

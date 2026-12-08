@@ -86,6 +86,15 @@ fn note_segment(note: Option<&str>) -> String {
     }
 }
 
+/// 外部原文段（`last_error`）：只消毒、不断言。抓取器的错误原文带换行是常态，
+/// 断言会把它变成 panic；消毒 + 留痕才是对的（N-170-1）。
+fn external_segment(v: Option<&str>) -> String {
+    match v {
+        None => "-".to_string(),
+        Some(s) => sanitize_segment(s),
+    }
+}
+
 /// 段值消毒：只要发生过替换（` | ` 或换行），就统一追加一个可辨识的痕迹。
 ///
 /// 为什么换行也要留痕（N-166-1）：` | ` 只让值失真，换行会把一条记录在下游纯文本消费
@@ -171,7 +180,10 @@ impl RunReport {
             self.params_written,
             self.attempts,
             self.fetch_calls,
-            self.last_error.as_deref().unwrap_or("-").replace(" | ", " / "),
+            // N-170-1：last_error 也要消毒并留痕（原来只换 ` | `，换行能把行劈两半）。
+            // 但**不能**套 note 的断言：note 是我们自己的常量，带换行是 bug；
+            // last_error 是抓取器的外部原文，带什么都正常，断言会把一次正常失败变成 panic。
+            external_segment(self.last_error.as_deref()),
             note_segment(self.note.as_deref()),
         )
     }
@@ -367,6 +379,11 @@ impl Job {
         let item = &mut self.items[idx];
         item.fetch_calls += 1;
         item.attempts += 1;
+        // N-170-2：落新结论时，上一轮的「为什么」必须一起作废。
+        // 不清的话，先被改判成「时间戳为空」、再直接 apply(Timeout)，审计行就会出现
+        // 「state=failed 却写着原因是时间戳为空」——`apply` 是公开的，换个入口就撒谎。
+        item.note = None;
+        item.last_error = None;
         // 只有「真抓到」的结果才谈「写了几条参数」；其余结果里这个数没有意义，
         // 一律归零，免得审计表出现「结构变化却写了 3 条」（第 133 轮接线自测发现）。
         item.params_written = if matches!(outcome, FetchOutcome::Fetched { .. }) { params_written } else { 0 };
@@ -1591,5 +1608,52 @@ mod tests {
         assert_eq!(back.items[0].note.as_deref(), Some(nasty), "note 必须逐字还原");
         assert_eq!(back.items[0].last_error.as_deref(), Some("-"), "值为 - 与无值必须分得开");
         assert!(job.snapshot().lines().count() == 2, "编码后仍必须是一行一条");
+    }
+    /// N-170-1：`last_error` 与 `note` 必须走同一条消毒路——换行能把审计行劈成两行，
+    /// 而那正是 N-166-1 修过的洞，当时只修了 note 那一半。
+    #[test]
+    fn last_error_with_newline_cannot_split_the_row() {
+        struct Weird;
+        impl Fetcher for Weird {
+            fn fetch_once(&mut self, _req: &SpecRequest) -> FetchOutcome {
+                FetchOutcome::Timeout { ms: 10 }
+            }
+            fn last_error(&self) -> Option<&str> {
+                Some("连接超时\n第二行 | 带分隔符")
+            }
+        }
+        let mut job = Job::new(&["A"], 2);
+        let r = job.run_pending(&mut Weird, "https://x.invalid").expect("A 应被调度");
+        let row = r.audit_row();
+        assert_eq!(row.lines().count(), 1, "审计行物理上只能是一行：{row}");
+        assert!(row.contains("已转义"), "替换过就必须留痕：{row}");
+    }
+
+    /// N-170-2：落新结论时上一轮的说明必须一起作废，否则换入口就撒谎。
+    #[test]
+    fn apply_does_not_inherit_the_previous_note() {
+        let mut job = Job::new(&["A"], 2);
+        let mut f = BySku;
+        // 先造一次「时间戳为空」的改判（note 有原话）
+        struct NoTs;
+        impl Fetcher for NoTs {
+            fn fetch_once(&mut self, _req: &SpecRequest) -> FetchOutcome {
+                FetchOutcome::Fetched {
+                    raw: "{}".into(),
+                    requested_url: "https://x.invalid".into(),
+                    fetched_at: String::new(),
+                }
+            }
+        }
+        let mut g = NoTs;
+        let _ = job.run_pending(&mut g, "https://x.invalid");
+        assert!(job.items[0].note.is_some(), "前置：这一轮确实有话要说");
+
+        // 再直接落一个超时结论（public API，不经过 run_pending）
+        job.apply(0, FetchOutcome::Timeout { ms: 5 }, 0);
+        assert_eq!(job.items[0].note, None, "新结论不得继承上一轮的理由");
+        let row = &job.pending_audit_rows()[0].1;
+        assert!(!row.contains("时间戳为空"), "审计行不许出现上一轮的理由：{row}");
+        let _ = &mut f;
     }
 }

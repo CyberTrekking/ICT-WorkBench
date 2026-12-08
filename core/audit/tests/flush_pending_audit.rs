@@ -126,3 +126,61 @@ fn silent_item_stores_no_note_instead_of_a_fake_one() {
         .unwrap();
     assert_eq!(note, None, "无话可说就是 NULL，不许编");
 }
+
+#[test]
+fn crash_then_resume_then_flush_writes_exactly_the_debt() {
+    // N-169-3 的等价端到端：跑一项 → 快照（模拟进程在这里被杀）→ 换进程 restore
+    // → 补账落库 → 断言「库里行数 == 内存账 == 欠账数」。
+    // 真 SIGKILL 只多验一件事（快照是否落盘），那件事已有 kill9.rs 覆盖；
+    // 这里要验的是「恢复之后补出来的行数对不对」。
+    let db = ictwb_db::Db::open_in_memory(&ictwb_schema::SlotRegistry::new()).unwrap();
+    let mut job = Job::new(&["A", "B", "C"], 2);
+    let mut f = Ok2;
+    let _ = job.run_pending(&mut f, "https://x.invalid"); // A 落结果，未落审计
+    let snap = job.snapshot();
+    drop(job);
+
+    let mut job = Job::restore(&snap).expect("快照必须能恢复");
+    assert_eq!(job.pending_audit().len(), 1, "恢复后知道自己还欠一条");
+    assert_eq!(job.total_fetch_calls(), 1, "已完成的项不得重抓");
+
+    let n = flush_pending_audit(db.connection(), &mut job).unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(audit_rows(&db), 1, "库里必须真的有一行");
+    assert!(job.pending_audit().is_empty(), "补完就销账");
+    // 接着跑完剩下两项，最终库行数应等于三项各一条。
+    run_all(&mut job);
+    assert_eq!(flush_pending_audit(db.connection(), &mut job).unwrap(), 2);
+    assert_eq!(audit_rows(&db), 3);
+    assert_eq!(job.pending_audit().len(), 0);
+}
+
+#[test]
+fn latest_per_sku_collapses_retries() {
+    // D-412 的落点：同一型号「失败落库 → 人工重试 → 成功落库」后物理上两行，
+    // 消费侧取最新只能拿到一行，且是最后一次的结论。
+    let db = ictwb_db::Db::open_in_memory(&ictwb_schema::SlotRegistry::new()).unwrap();
+    let mut job = Job::new(&["A"], 2);
+
+    struct Timeout;
+    impl Fetcher for Timeout {
+        fn fetch_once(&mut self, _req: &SpecRequest) -> FetchOutcome {
+            FetchOutcome::Timeout { ms: 5 }
+        }
+    }
+    let mut t = Timeout;
+    let _ = job.run_pending(&mut t, "https://x.invalid");
+    flush_pending_audit(db.connection(), &mut job).unwrap();
+    assert_eq!(audit_rows(&db), 1, "第一行：失败结论");
+
+    assert!(job.manual_retry("A"));
+    let mut ok = Ok2;
+    let _ = job.run_pending(&mut ok, "https://x.invalid");
+    flush_pending_audit(db.connection(), &mut job).unwrap();
+    assert_eq!(audit_rows(&db), 2, "两行都是各自时刻的最终结论（append-only 不改不删）");
+
+    let latest = ictwb_audit::latest_per_sku(db.connection()).unwrap();
+    assert_eq!(latest.len(), 1, "按型号取最新只能剩一条");
+    assert_eq!(latest[0].0, "A");
+    assert_eq!(latest[0].2, "done", "最新结论应是最后一次的成功");
+}

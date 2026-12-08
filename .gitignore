@@ -64,3 +64,7 @@ tests/**/*.orphan.*
 # 升级前备份与坏备份留证（N-166-3）：库挪进仓库目录时不得污染 DEBRIS 检查
 *.bak-v*
 *.bak-v*.bad-*
+
+# D-416：重要参数字段清单属参数库（R-18），只在本地生成、不入库（名字里带厂商词）
+config/param-field-important.tsv
+.local/param-field-important.tsv

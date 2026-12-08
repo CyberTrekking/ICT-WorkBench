@@ -55,9 +55,12 @@ fn missing_reason_and_error_become_null_not_dashes() {
 #[test]
 fn separator_inside_last_error_cannot_break_the_row() {
     // 自由文本里的 ` | ` 会被 audit_row 换成 ` / `：换来的是「一行一记录」结构不被切开。
+    // 换过就得留痕（N-170-1），所以断言「前半段原样 + 末尾有转义说明」而不是精确相等。
     let row = report(Some("a | b | c")).audit_row();
     let rec = parse_audit_row(&row).expect("解析");
-    assert_eq!(rec.last_error.as_deref(), Some("a / b / c"));
+    let le = rec.last_error.as_deref().expect("必须有值");
+    assert!(le.starts_with("a / b / c"), "分隔符必须被替换掉：{le}");
+    assert!(le.contains("已转义"), "替换过必须留痕：{le}");
 }
 
 #[test]
