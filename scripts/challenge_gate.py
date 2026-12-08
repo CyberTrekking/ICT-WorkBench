@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""反爬（challenge）识别覆盖率门禁（T12 第 132 轮 N-131-3 / 第 138 轮 X1 / 第 139 轮 Y1）。
+"""反爬（challenge）识别门禁 —— fail-closed 口径（用户 2026-12-08 拍板，见 decision-log A-002）。
 
-**判定顺序与代码一致（结构优先）**：能解析出参数行 ⇒ 正常页，永不判反爬；
-只有「非 200 / 非 JSON / 解析失败」才看标记表。这条顺序本身是本次修错的根因。
+**问的问题换了**：不再问「我们见过几种被挡页」（分母是稀有事件，永远凑不够），改问
+「凡拿不到参数表的应答，有没有一份被当成成功抓取」。这是安全性质，能穷举现有语料、今天就能算。
 
-两条门槛（N-131-3）：
-  1. 已标注的被挡页，判为 Blocked{Challenge} 的比例 ≥ 90%
-  2. 正常参数页被误判为 challenge 的比例 = 0
+四条判据（全部要过）：
+  1. **不漏放**：所有「非参数表应答」样本（被挡页 / 接口报错体）判出来都不得是 `Fetched`；
+  2. **不误判**：正常 step2 参数页（能解析出非空 specItems）被误判反爬的比例 = 0；
+  3. **不空转**：两类样本各至少 1 份，否则谓词为空、直接 FAIL（「没法判断」不许当「没问题」）；
+  4. **与实现同源**：status 从 manifest 读，不按扩展名猜；403/401/407/429 这类「状态码已定性」的
+     应答按状态码判（Forbidden/RateLimited），不看文案——门禁与 `fetch_once` 同一顺序。
 
-本脚本**总是打印实测数字**（命中 x/y、误判 a/b），退出码：
-  0 = PASS 达标；2 = SKIP（正样本不足，无法给覆盖率结论）；1 = FAIL（达标线破了，或批量开关已开而未达标）
+另单列 step1 通道统计（型号列表应答）：它不是 step2 参数表，不混进上面的分母。
+
+退出码：0 = PASS；1 = FAIL；2 = 不再使用（口径 (c) 下没有「样本不足所以 SKIP」这种状态）。
 """
 from __future__ import annotations
 
@@ -19,9 +23,10 @@ import sys
 from pathlib import Path
 
 MARKERS = ["captcha", "验证码", "安全验证", "just a moment", "cf-challenge", "access denied", "访问被阻断", "安全威胁"]
-MIN_POSITIVES = 5  # 少于这个数就算不出「≥90%」，只能 SKIP
+STATUS_MAPPED = {401, 403, 407, 429}  # blocked_for_status() 已定性的状态码
 DUMP_DIR = Path(".local/spec-dump")
-ANNOTATED_DIR = DUMP_DIR / "blocked"
+BLOCKED_DIR = DUMP_DIR / "blocked"
+API_ERROR_MANIFEST = DUMP_DIR / "api-error" / "manifest.tsv"
 FIXTURE_BLOCKED = Path("tests/fixtures/step1/malformed.html")
 
 
@@ -43,125 +48,131 @@ def parses_into_params(body: str) -> bool:
 
 
 def judged_challenge(status: int, body: str) -> bool:
-    """复刻 fetch_once 的判定顺序：结构能解析 → 正常；解析失败/非 200 → 才看标记。"""
-    if parses_into_params(body) and status == 200:
+    """复刻 fetch_once 的顺序：状态码已定性 → 非 200 看文案 → 能解析就正常 → 解析失败看文案。"""
+    if status in STATUS_MAPPED:
+        return False  # 走 Blocked{Forbidden/RateLimited}，不是 Challenge
+    if status != 200:
+        return looks_like_challenge(body)
+    if parses_into_params(body):
         return False
     return looks_like_challenge(body)
 
 
-def collect_negatives() -> list[Path]:
-    """负样本 = step2 参数页（`.json`），**不含** `blocked/` 被挡页目录（第 141 轮 N-141-2）。
+def judged_fetched(status: int, body: str) -> bool:
+    """会不会被当成成功抓取（= 漏放）。"""
+    return status == 200 and parses_into_params(body)
 
-    否则将来一旦有 `.json` 形态的被挡页正样本，它会同时进正样本分母与负样本分母，
-    命中率和误判率一起歪。
-    """
+
+def read_manifest(path: Path, base: Path) -> list[tuple[Path, int, str]]:
+    out = []
+    if not path.exists():
+        return out
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) < 2:
+            print(f"  CHALLENGE-GATE 警告 manifest 行缺 status 列：{line}")
+            continue
+        name, status_raw = cols[0].strip(), cols[1].strip()
+        f = base / name
+        if not f.exists():
+            print(f"  CHALLENGE-GATE 警告 manifest 登记了不存在的文件：{name}")
+            continue
+        try:
+            status = int(status_raw)
+        except ValueError:
+            print(f"  CHALLENGE-GATE 警告 status 不是整数：{name} → {status_raw}")
+            continue
+        kind = cols[2].strip() if len(cols) > 2 else ""
+        out.append((f, status, kind))
+    return out
+
+
+def collect_negatives() -> list[Path]:
     out = []
     if DUMP_DIR.exists():
         for p in sorted(DUMP_DIR.rglob("*")):
             if not p.is_file() or p.suffix != ".json":
                 continue
-            if ANNOTATED_DIR in p.parents:
+            if BLOCKED_DIR in p.parents or (DUMP_DIR / "api-error") in p.parents:
                 continue
             out.append(p)
     return out
 
 
-def collect_positives() -> list[tuple[Path, int]]:
-    """正样本 = `blocked/manifest.tsv` 登记过的文件（带真实 status）+ 入仓夹具。
-
-    第 140 轮 R4：只认 manifest 登记过的文件，不认目录里「随便扔进去的文件」。
-    第 141 轮 N-141-1：status **从 manifest 读**，不许按扩展名猜——否则「非 200 时先看
-    文案」这条顺序对 JSON 形态的非 200 应答测不到，门禁与实现会分叉。
-    """
-    out: list[tuple[Path, int]] = []
-    manifest = ANNOTATED_DIR / "manifest.tsv"
-    if manifest.exists():
-        for line in manifest.read_text(encoding="utf-8").splitlines():
-            if not line.strip() or line.lstrip().startswith("#"):
-                continue
-            cols = line.split("\t")
-            if len(cols) < 2:
-                print(f"  CHALLENGE-GATE 警告 manifest 行缺 status 列：{line}")
-                continue
-            name, status_raw = cols[0].strip(), cols[1].strip()
-            f = ANNOTATED_DIR / name
-            if not f.exists():
-                print(f"  CHALLENGE-GATE 警告 manifest 登记了不存在的文件：{name}")
-                continue
-            try:
-                status = int(status_raw)
-            except ValueError:
-                print(f"  CHALLENGE-GATE 警告 manifest 的 status 不是整数：{name} → {status_raw}")
-                continue
-            out.append((f, status))
-    if FIXTURE_BLOCKED.exists():
-        # 入仓夹具是 HTTP 405 的拦截页（抓取记录见 .local/spec-dump/blocked/manifest.tsv）
-        out.append((FIXTURE_BLOCKED, 405))
-    return out
-
-
-def batch_enabled() -> bool:
-    import os
-
-    if os.environ.get("ICTWB_BATCH_FETCH") == "1":
-        return True
-    cfg = Path("config/fetch.yaml")
-    if not cfg.exists():
-        return False
-    m = re.search(r"^batch:\s*$(.*?)(?=^\S|\Z)", cfg.read_text(encoding="utf-8"), re.M | re.S)
-    if not m:
-        return False
-    return re.search(r"enabled:\s*true", m.group(1)) is not None
+def step1_channel_stats() -> tuple[int, dict[int, int]]:
+    probe = Path(".local/probe/141/probe.tsv")
+    if not probe.exists():
+        return 0, {}
+    counts: dict[int, int] = {}
+    total = 0
+    for line in probe.read_text(encoding="utf-8").splitlines():
+        cols = line.split("\t")
+        if len(cols) < 2:
+            continue
+        try:
+            st = int(cols[1])
+        except ValueError:
+            continue
+        total += 1
+        counts[st] = counts.get(st, 0) + 1
+    return total, counts
 
 
 def main() -> int:
-    pos = collect_positives()
-    hit = 0
-    for p, status in pos:
-        body = p.read_text(encoding="utf-8", errors="replace")
-        if judged_challenge(status, body):
-            hit += 1
+    samples: list[tuple[Path, int, str]] = []
+    samples += [(p, s, k or "blocked") for p, s, k in read_manifest(BLOCKED_DIR / "manifest.tsv", BLOCKED_DIR)]
+    samples += [(p, s, k or "api_error") for p, s, k in read_manifest(API_ERROR_MANIFEST, DUMP_DIR / "api-error")]
+    if FIXTURE_BLOCKED.exists():
+        samples.append((FIXTURE_BLOCKED, 405, "blocked"))
 
-    neg = 0
-    miss = 0
-    excluded: list[str] = []
+    leaked = []
+    for p, status, kind in samples:
+        body = p.read_text(encoding="utf-8", errors="replace")
+        if judged_fetched(status, body):
+            leaked.append(f"{p.name}({kind},status={status})")
+
+    neg = miss = 0
+    misjudged = []
+    excluded = []
     for p in collect_negatives():
         body = p.read_text(encoding="utf-8", errors="replace")
         if not parses_into_params(body):
-            # 能解析出参数行的才算「正常页」；step1 的型号列表应答不是页面，必须显式计数，
-            # 否则下一个人看到 338≠340 会怀疑口径（第 140 轮 R2）。
             excluded.append(p.name)
             continue
         neg += 1
         if judged_challenge(200, body):
             miss += 1
+            misjudged.append(p.name)
 
-    rate = (hit / len(pos)) if pos else 0.0
+    kinds: dict[str, int] = {}
+    for _, _, k in samples:
+        kinds[k] = kinds.get(k, 0) + 1
+    s1_total, s1_counts = step1_channel_stats()
+
     print(
-        f"CHALLENGE-GATE 命中 {hit}/{len(pos)}（{rate:.0%}，门槛 ≥90%）"
-        f"、误判 {miss}/{neg}（门槛 =0；负样本只含 step2 参数页，已排除 blocked/）"
+        "CHALLENGE-GATE 非参数表样本 "
+        + "、".join(f"{k} {v} 份" for k, v in sorted(kinds.items()))
+        + (f"（共 {len(samples)} 份）" if samples else "（0 份）")
     )
+    print(f"  不漏放：{len(samples) - len(leaked)}/{len(samples)} 未落入 Fetched" + (f"；漏放 {', '.join(leaked)}" if leaked else ""))
+    print(f"  不误判：{neg - miss}/{neg} 正常参数页未被判反爬" + (f"；误判 {', '.join(misjudged)}" if misjudged else ""))
     if excluded:
-        print(f"  排除 {len(excluded)} 份非页面应答（step1 型号列表等）：{', '.join(sorted(excluded))}")
+        print(f"  排除 {len(excluded)} 份非参数表 json（step1 型号列表等）：{', '.join(sorted(excluded))}")
+    if s1_total:
+        print(f"  step1 通道（型号列表应答，另计不混入）：{s1_total} 份，状态分布 {dict(sorted(s1_counts.items()))}")
 
-    ok = rate >= 0.9 and miss == 0
-    enough = len(pos) >= MIN_POSITIVES
-    # 第 140 轮 Z1：PASS 的谓词必须包含「样本充分」，否则开关一开仍是 SKIP。
-    if batch_enabled() and not (ok and enough):
-        print(
-            f"CHALLENGE-GATE FAIL 批量开关已打开但覆盖率证明不足（正样本 {len(pos)} 份，需 ≥{MIN_POSITIVES}）"
-        )
+    if not samples:
+        print("CHALLENGE-GATE FAIL 没有任何非参数表样本，谓词为空（不许把「没法判断」当「没问题」）")
         return 1
-    if not ok:
-        print("CHALLENGE-GATE FAIL 覆盖率未达标（批量开关未开，先修规则）")
+    if leaked:
+        print("CHALLENGE-GATE FAIL 有应答被当成成功抓取——漏放即不安全")
         return 1
-    if not enough:
-        print(
-            f"CHALLENGE-GATE SKIP 正样本 {len(pos)} 份 < {MIN_POSITIVES}，不足以证明覆盖率；"
-            "批量开关打开前必须补到 5 份以上并转 PASS"
-        )
-        return 2
-    print("CHALLENGE-GATE PASS")
+    if miss:
+        print("CHALLENGE-GATE FAIL 正常参数页被判反爬——误判即丢数据")
+        return 1
+    print("CHALLENGE-GATE PASS（fail-closed：不漏放、不误判、样本非空）")
     return 0
 
 

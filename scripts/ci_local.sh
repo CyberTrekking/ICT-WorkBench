@@ -151,16 +151,15 @@ case $? in
   *) fail "spec-parse scan" ;;
 esac
 
-# 第 139 轮 R1：challenge 门禁必须**打印实测数字**，退出码 0=PASS / 2=SKIP / 1=FAIL。
-# SKIP 只允许用「正样本不足」解释，且必须打在汇总里（不许静默）。
-echo "== challenge 覆盖率门禁 =="
+# 第 142 轮：口径改 fail-closed（用户 2026-12-08 拍板，decision-log A-002）——
+# 不再问「见过几种被挡页」，改问「非参数表应答有没有一份被当成成功」；没有 SKIP 态。
+echo "== challenge 门禁（fail-closed） =="
 out=$(python3 scripts/challenge_gate.py 2>&1)
 rc=$?
 echo "$out"
 case "$rc" in
-  0) pass "challenge 覆盖率门禁" ;;
-  2) skip "challenge 覆盖率门禁（正样本不足，批量开关前必须转 PASS）" ;;
-  *) fail "challenge 覆盖率门禁" ;;
+  0) pass "challenge 门禁（fail-closed）" ;;
+  *) fail "challenge 门禁（fail-closed）" ;;
 esac
 
 echo "== egress 白名单骨架与三桶互斥 =="
