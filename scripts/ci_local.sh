@@ -156,10 +156,19 @@ esac
 echo "== challenge 门禁（fail-closed） =="
 if python3 scripts/challenge_gate.py --self-check >/tmp/challenge_selfcheck.log 2>&1; then
   tail -1 /tmp/challenge_selfcheck.log
-  pass "challenge 门禁自检（8 用例，8 应红）"
+  pass "challenge 门禁自检（11 用例：3 绿 8 红，含 2 个合法分流不许误红）"
 else
   cat /tmp/challenge_selfcheck.log
   fail "challenge 门禁自检"
+fi
+# 第 144 轮 N-144-3：self-check 只喂合成行，证明门槛逻辑；这里真编变异体再跑整链，
+# 证明「门禁在真实语料上有鉴别力」。需要 cargo（会重编 ictwb-fetch 3 次），CI 必须带 Rust 工具链。
+if python3 scripts/challenge_gate.py --mutation-check >/tmp/challenge_mutation.log 2>&1; then
+  tail -1 /tmp/challenge_mutation.log
+  pass "challenge 门禁变异自检（3 变异全红）"
+else
+  cat /tmp/challenge_mutation.log
+  fail "challenge 门禁变异自检"
 fi
 out=$(python3 scripts/challenge_gate.py 2>&1)
 rc=$?

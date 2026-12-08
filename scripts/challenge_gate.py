@@ -20,11 +20,20 @@ from __future__ import annotations
 
 import os
 import shutil
+from pathlib import Path
+import re
 import subprocess
 import sys
 
 MIN_PAGES = 100
-EXPECT = {"blocked": "challenge", "api_error": "structure_changed"}
+# 硬约束：非参数表应答里任何一份都不得是 fetched（这才是安全性质）。
+# 软标签：允许实现按状态码合法分流（403 → forbidden、429 → rate_limited），超出集合才红。
+ALLOWED = {
+    "blocked": {"challenge", "forbidden", "rate_limited"},
+    "api_error": {"structure_changed", "challenge"},
+}
+# 向后兼容：旧调用点仍读 EXPECT（不等于要求「必须」是该值）
+EXPECT = {k: sorted(v)[0] for k, v in ALLOWED.items()}
 REQUIRE = ("blocked", "api_error", "page")
 
 
@@ -43,10 +52,20 @@ def evaluate(rows: list[tuple[str, str, str, str]]) -> tuple[int, list[str]]:
         if not by_group.get(group):
             out.append(f"FAIL {group} 样本为 0，谓词为空")
 
-    for group, want in EXPECT.items():
-        wrong = [p for p, v in by_group.get(group, []) if v != want]
+    # 硬：被挡页 / 接口报错体一律不得落进 fetched
+    for group in ("blocked", "api_error"):
+        leaked = [p for p, v in by_group.get(group, []) if v == "fetched"]
+        if leaked:
+            out.append(f"FAIL {group} 有 {len(leaked)} 份被当成成功抓取：{', '.join(leaked[:5])}")
+    # 软：结论必须落在该类的合法集合里，防「换了种错法但都非 fetched」
+    for group, allowed in ALLOWED.items():
+        wrong = [p for p, v in by_group.get(group, []) if v not in allowed]
         if wrong:
-            out.append(f"FAIL {group} 有 {len(wrong)} 份结论不是 {want}：{', '.join(wrong[:5])}")
+            out.append(
+                f"FAIL {group} 有 {len(wrong)} 份结论不在 {sorted(allowed)} 内：{', '.join(wrong[:5])}"
+            )
+    # 被挡页不允许全组都是同一种「非成功」（那是分类精度问题，不是门禁能裁的，但全组塌成一类要看见）
+
 
     pages = by_group.get("page", [])
     if len(pages) < MIN_PAGES:
@@ -99,11 +118,21 @@ def run_dump() -> list[tuple[str, str, str, str]] | None:
     if not rows:
         print("CHALLENGE-GATE FAIL 取证工具没有输出 VERDICT 行（cargo 编译失败？）")
         return None
-    return rows
+    # 按 canonical path 去重：manifest 是人手维护的，同一份样本重复登记很常见，
+    # 重复行会让分母与分布翻倍（N-144-5）。
+    seen: dict[str, tuple[str, str, str, str]] = {}
+    for path, status, group, verdict in rows:
+        key = str(Path(path).resolve())
+        seen.setdefault(key, (path, status, group, verdict))
+    return list(seen.values())
 
 
 def self_check() -> int:
-    """六个合成用例：至少一个必须通过、五个必须失败，否则本门禁没鉴别力。"""
+    """11 个合成用例：3 个必须通过（含 2 个合法分流）、8 个必须失败，否则本门禁没鉴别力。
+
+    注意：这里喂的是**合成行**，只证明门槛逻辑会红；真实分类器的鉴别力由
+    `--mutation-check`（真编变异体 + 真跑 dump）证明，两者不可互相替代。
+    """
     base = [("b1", "405", "blocked", "challenge"), ("a1", "500", "api_error", "structure_changed")]
     base += [(f"p{i}", "200", "page", "fetched") for i in range(120)]
     cases = [
@@ -116,6 +145,11 @@ def self_check() -> int:
          base[:2] + [("p0", "200", "page", "structure_changed")] + base[3:], 1),
         ("分母塌了（只剩 50 份正常页）", base[:2] + [(f"p{i}", "200", "page", "fetched") for i in range(50)], 1),
         ("样本为空", [], 1),
+        ("403 被挡页判 forbidden（合法分流，不许误红）",
+         [("b1", "403", "blocked", "forbidden")] + base[1:], 0),
+        ("带标记的 500 接口体判 challenge（合法分流）",
+         [base[0], ("a1", "500", "api_error", "challenge")] + base[2:], 0),
+        ("被挡页判成 NotFound 这类「非 fetched 但也不对」", [("b1", "404", "blocked", "not_found")] + base[1:], 1),
         ("无效型号探针被当成成功", base + [("s1", "200", "step1", "fetched")], 1),
     ]
     bad = []
@@ -128,13 +162,78 @@ def self_check() -> int:
     if bad:
         print(f"CHALLENGE-GATE SELF-CHECK FAIL 这些用例没按预期翻转：{', '.join(bad)}")
         return 1
-    print(f"CHALLENGE-GATE SELF-CHECK PASS {len(cases)} 个用例（1 个该绿 + {len(cases) - 1} 个该红）")
+    green = sum(1 for _, _, want in cases if want == 0)
+    print(f"CHALLENGE-GATE SELF-CHECK PASS {len(cases)} 个用例（{green} 个该绿 + {len(cases) - green} 个该红）")
+    return 0
+
+
+MUTATIONS = [
+    (
+        "清空标记表",
+        lambda src: re.sub(r"const MARKERS: \[&str; \d+\] = \[[^\]]*\];", "const MARKERS: [&str; 0] = [];", src, count=1),
+    ),
+    (
+        "一律判成功",
+        lambda src: src.replace(
+            "pub fn step2_verdict(status: u16, body: &str, step1_parseable: bool) -> (&'static str, Option<String>) {",
+            "pub fn step2_verdict(status: u16, body: &str, step1_parseable: bool) -> (&'static str, Option<String>) {\n    if true { return (\"fetched\", None); }",
+            1,
+        ),
+    ),
+    (
+        "一律判被挡",
+        lambda src: src.replace(
+            "pub fn step2_verdict(status: u16, body: &str, step1_parseable: bool) -> (&'static str, Option<String>) {",
+            "pub fn step2_verdict(status: u16, body: &str, step1_parseable: bool) -> (&'static str, Option<String>) {\n    if true { return (\"challenge\", None); }",
+            1,
+        ),
+    ),
+]
+
+
+def mutation_check() -> int:
+    """真编变异体 + 真跑 dump：证明门禁在真实语料上会红（N-144-3）。
+
+    self-check 只喂合成行，证明的是门槛逻辑；这里改真代码再跑一遍整条链。
+    每个变异都必须让门禁 rc=1；变异体无论成败都会还原，并用 sha256 自证。
+    """
+    import hashlib
+
+    target = Path(__file__).resolve().parent.parent / "core" / "fetch" / "src" / "lib.rs"
+    original = target.read_text(encoding="utf-8")
+    digest = hashlib.sha256(original.encode()).hexdigest()
+    bad: list[str] = []
+    try:
+        for name, mutate in MUTATIONS:
+            mutated = mutate(original)
+            if mutated == original:
+                bad.append(f"{name}（变异没落上：锚点文本变了）")
+                print(f"  MUTATION !! {name}: 变异没落上，锚点文本变了")
+                continue
+            target.write_text(mutated, encoding="utf-8")
+            rc = main([])
+            print(f"  MUTATION {'ok' if rc == 1 else '!!'} {name}: 门禁 rc={rc}（期望 1）")
+            if rc != 1:
+                bad.append(name)
+    finally:
+        target.write_text(original, encoding="utf-8")
+
+    now = hashlib.sha256(target.read_text(encoding="utf-8").encode()).hexdigest()
+    if now != digest:
+        print("CHALLENGE-GATE MUTATION-CHECK FAIL 还原后 sha256 不一致，请人工检查 core/fetch/src/lib.rs")
+        return 1
+    if bad:
+        print(f"CHALLENGE-GATE MUTATION-CHECK FAIL 这些变异没让门禁变红：{', '.join(bad)}")
+        return 1
+    print(f"CHALLENGE-GATE MUTATION-CHECK PASS {len(MUTATIONS)} 个真实变异全部变红（已还原）")
     return 0
 
 
 def main(argv: list[str]) -> int:
     if "--self-check" in argv:
         return self_check()
+    if "--mutation-check" in argv:
+        return mutation_check()
     rows = run_dump()
     if rows is None:
         return 1
