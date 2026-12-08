@@ -22,6 +22,7 @@
 
 pub mod slot_map;
 pub mod prefer;
+pub mod rule_text;
 
 use ictwb_evidence::Grade;
 use ictwb_normalize::SpeedTier;
