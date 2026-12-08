@@ -111,6 +111,57 @@ fn main() {
         }
         demand.rules = lib;
     }
+    // 需求侧还缺什么：只问客户答得上的生意问题（D-422），不问参数名。
+    // 判据是「这单里引擎要判的槽位，需求一个字没提」，不是「产品侧哪个字段没值」——
+    // 后者客户答不了，问了也白问。
+    {
+        let flow = ictwb_ingest::ask::AskFlow::builtin();
+        let mut covered: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for l in &demand.lines {
+            for r in &l.hard {
+                covered.insert(r.slot.clone());
+            }
+            for e in &l.expect {
+                covered.insert(e.slot.clone());
+            }
+            if let Some(c) = &l.class {
+                // 品类本身决定了能不能有无线：有 AP 层就等于已声明要 WiFi
+                if c == "ap" {
+                    covered.insert("need_wireless".into());
+                }
+            }
+        }
+        for k in demand.ctx.keys() {
+            covered.insert(k.clone());
+        }
+        let wanted: Vec<&str> = flow
+            .questions
+            .iter()
+            .flat_map(|q| q.fills.iter())
+            .filter(|f| !covered.contains(*f))
+            .map(|f| f.as_str())
+            .collect();
+        let mut qs = flow.plan(&wanted);
+        // plan() 按「这题能补几个槽位」排序（补得多排前）；对客户来说顺序该按重要性来，
+        // 「这里是做什么用的」永远第一问。筛选归 plan，展示顺序归这里。
+        qs.sort_by_key(|q| q.priority);
+        if !qs.is_empty() {
+            println!("\n需求还缺这几项，建议先问客户（一次不超过 3 题）：");
+            for q in qs {
+                let opts: Vec<String> = q
+                    .options
+                    .iter()
+                    .map(|o| o.label.clone())
+                    .collect();
+                if opts.is_empty() {
+                    println!("  · {}", q.text);
+                } else {
+                    println!("  · {}  可选：{}", q.text, opts.join(" / "));
+                }
+            }
+        }
+    }
+
     let subs = ictwb_ingest::plan::load_substitutions(&db);
     if !subs.is_empty() {
         println!("替代表 {} 个原型号", subs.len());
