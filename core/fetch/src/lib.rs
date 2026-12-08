@@ -490,11 +490,12 @@ impl<T: HttpTransport> HttpFetcher<T> {
 
     fn transport_failure(&mut self, err: String) -> FetchOutcome {
         let lowered = err.to_ascii_lowercase();
+        let safe = sanitize_transport_error(&err);
         if lowered.contains("timeout") || lowered.contains("timed out") {
-            return self.timeout_outcome(err);
+            return self.timeout_outcome(safe);
         }
         // 原因留下再返回，不然「断网」与「改版」在结果里长得一模一样。
-        self.last_error = Some(err);
+        self.last_error = Some(safe);
         FetchOutcome::StructureChanged
     }
 }
@@ -553,6 +554,30 @@ fn step1_data_state(raw: &str) -> Step1Data {
     }
 }
 
+/// 传输层错误串脱敏：**外部 transport 完全可以把整个 URL 和 token 塞进错误文本**，
+/// 而这个字段要进审计表（将来还可能出机）。规则：含 `://` 的整段替换为 `<url>`，
+/// 去掉 `token=`/`key=` 之类的查询片段，最后按**字符**截断到 200（不按字节，避免切坏中文）。
+pub fn sanitize_transport_error(err: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for token in err.split_whitespace() {
+        let t_lower = token.to_ascii_lowercase();
+        if token.contains("://") {
+            parts.push("<url>".to_string());
+        } else if t_lower.contains("token=") || t_lower.contains("key=") || t_lower.contains("secret") {
+            parts.push("<redacted>".to_string());
+        } else {
+            parts.push(token.to_string());
+        }
+    }
+    let joined = parts.join(" ");
+    if joined.chars().count() > 200 {
+        let head: String = joined.chars().take(200).collect();
+        format!("{head}…")
+    } else {
+        joined
+    }
+}
+
 /// 超时原因的文案。`ms == 0` 只可能来自「传输层没实现 `timeout_ms`」，
 /// 这时数字不能假装是真的，但分类仍是可重试的 timeout（第 133 轮 Q1）。
 fn timeout_reason(ms: u64, err: &str) -> String {
@@ -589,6 +614,15 @@ fn looks_like_challenge(body: &str) -> bool {
     MARKERS.iter().any(|m| lowered.contains(m))
 }
 
+/// 拦截类型的对外文案：进审计表/人工队列的是给业务和补录员看的，不往里带 Debug 枚举名（第 135 轮 T1）。
+fn block_phrase(kind: BlockKind) -> &'static str {
+    match kind {
+        BlockKind::Forbidden => "被拒绝（无权限）",
+        BlockKind::RateLimited => "被限流",
+        BlockKind::Challenge => "反爬验证页",
+    }
+}
+
 fn blocked_for_status(status: u16) -> Option<BlockKind> {
     match status {
         401 | 403 | 407 => Some(BlockKind::Forbidden),
@@ -618,7 +652,7 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
         if let Some(kind) = blocked_for_status(s1_status) {
             // 只记状态码，**不拼 body / 不拼 URL**：transport 的错误串与响应体都是不可信输入，
             // 将来要出机（R-16 白名单）时这两个字段必须是可控的短句（第 134 轮 G1 / S5）。
-            self.last_error = Some(format!("step1 HTTP {s1_status} → {:?}", kind));
+            self.last_error = Some(format!("step1 HTTP {s1_status} → {}", block_phrase(kind)));
             return FetchOutcome::Blocked { kind };
         }
         if s1_status != 200 {
@@ -631,10 +665,9 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
         }
         match step1_data_state(&s1_body) {
             // 伪造型号实测形态：code=0 且 data=""。**只判 code 会误成功**，所以这里判 data。
-            Step1Data::Empty => {
-                self.last_error = Some("step1 data 为空（接口称无此型号）".to_string());
-                return FetchOutcome::NotFound;
-            }
+            // NotFound 是**正常结论**，不是失败原因：写进 last_error 会让审计表出现
+            // 「失败原因：无此型号」（第 135 轮小账）。原因字段只记「为什么没抓成」。
+            Step1Data::Empty => return FetchOutcome::NotFound,
             // 没有 data 键 / 不是 JSON：拒绝按「没这个型号」处置（第 133 轮 F2）。
             Step1Data::MissingKey => {
                 self.last_error = Some("step1 应答没有 data 键（不是本接口的形态）".to_string());
@@ -665,7 +698,7 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
             Err(err) => return self.transport_failure(err),
         };
         if let Some(kind) = blocked_for_status(s2_status) {
-            self.last_error = Some(format!("step2 HTTP {s2_status} → {:?}", kind));
+            self.last_error = Some(format!("step2 HTTP {s2_status} → {}", block_phrase(kind)));
             return FetchOutcome::Blocked { kind };
         }
         if s2_status != 200 {
@@ -1090,14 +1123,22 @@ mod tests {
 
     #[test]
     fn every_failure_branch_leaves_a_reason() {
-        // 第 134 轮 G1 / P1''：失败分类必须各带一句原因，且不同分支措辞不同。
+        // 第 134 轮 G1 / 第 135 轮软项：分支数要与 HttpFetcher 里写原因的分支对齐（12 条）。
+        let ok1 = r#"{"code":0,"data":[{"software":"V1"}]}"#.to_string();
+        let ok2 = r#"{"code":0,"data":{"specItems":[{"productModel":"PM-1","spec1":"a","spec2":"b","val":"1"}]}}"#.to_string();
         let cases: Vec<(Vec<Result<(u16, String), String>>, &str)> = vec![
             (vec![Ok((200, r#"{"code":404,"message":"err"}"#.to_string()))], "没有 data 键"),
             (vec![Ok((200, "<html>oops</html>".to_string()))], "不是 JSON"),
             (vec![Ok((200, r#"{"code":0,"data":{"x":1}}"#.to_string()))], "取不到 software"),
-            (vec![Ok((200, r#"{"code":0,"data":[{"software":"V1"}]}"#.to_string())), Ok((200, r#"{"code":0,"data":{"specItems":[]}}"#.to_string()))], "无参数节点"),
+            (vec![Ok((200, ok1.clone())), Ok((200, r#"{"code":0,"data":{"specItems":[]}}"#.to_string()))], "无参数节点"),
             (vec![Ok((200, "<html>安全验证</html>".to_string()))], "反爬标记"),
             (vec![Ok((403, String::new()))], "HTTP 403"),
+            (vec![Ok((401, String::new()))], "HTTP 401"),
+            (vec![Ok((407, String::new()))], "HTTP 407"),
+            (vec![Ok((429, String::new()))], "HTTP 429"),
+            (vec![Ok((200, ok1.clone())), Ok((403, String::new()))], "step2 HTTP 403"),
+            (vec![Ok((200, ok1.clone())), Ok((500, String::new()))], "step2 HTTP 500"),
+            (vec![Ok((200, ok1.clone())), Ok((200, "<html>安全验证</html>".to_string()))], "step2 命中反爬"),
         ];
         let mut seen = std::collections::BTreeSet::new();
         for (replies, needle) in cases {
@@ -1110,7 +1151,39 @@ mod tests {
             assert!(reason.contains(needle), "期望原因含「{needle}」，实得「{reason}」");
             seen.insert(reason);
         }
-        assert_eq!(seen.len(), 6, "六个分支的原因不应重复成一句");
+        assert_eq!(seen.len(), 12, "12 个分支的原因不应重复成一句");
+        let _ = ok2;
+    }
+
+    #[test]
+    fn transport_error_is_sanitized_before_storage() {
+        // 第 135 轮 H3 / P3 三撇：外部 transport 可能把 URL 与 token 塞进错误串，
+        // 这些串要进审计表，落库前必须脱敏。
+        let dirty = "SECRET-MARK io error while reading https://intranet.local/api?token=abc123";
+        let mut f = HttpFetcher::new(MockTransport::new(vec![Err(dirty.into())]), "t");
+        assert_eq!(f.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::StructureChanged);
+        let reason = f.last_error().unwrap_or("");
+        assert!(!reason.contains("SECRET"), "错误串里的敏感词不得原样落库：{reason}");
+        assert!(!reason.contains("abc123"), "token 值不得原样落库：{reason}");
+        assert!(!reason.contains("intranet.local"), "URL 不得原样落库：{reason}");
+        assert!(reason.contains("<url>"), "URL 应被替换为占位：{reason}");
+
+        // 超时路径同样要脱敏（它走 timeout_outcome，但入口已 sanitize）
+        let mut f2 = HttpFetcher::new(
+            MockTransport::new(vec![Err("timeout while calling https://x.local/a?key=k1".into())]).with_timeout(900),
+            "t",
+        );
+        assert_eq!(f2.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::Timeout { ms: 900 });
+        let r2 = f2.last_error().unwrap_or("");
+        assert!(!r2.contains("x.local"), "超时原因里也不得留 URL：{r2}");
+        assert!(r2.to_ascii_lowercase().contains("timeout"), "可重试判定要用的关键字不能被抹掉：{r2}");
+    }
+
+    #[test]
+    fn overlong_transport_error_is_truncated_by_chars() {
+        let long = "故障".repeat(300);
+        let out = sanitize_transport_error(&long);
+        assert!(out.chars().count() <= 201, "按字符截断到 200（+省略号），实得 {}", out.chars().count());
     }
 
     #[test]

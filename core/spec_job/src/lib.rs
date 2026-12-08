@@ -8,7 +8,20 @@
 //!
 //! 本 crate 只做状态与不变量，不做抓取、不解析参数（R-01 / R-02）。
 
-use ictwb_fetch::{fetched_at_is_missing, BlockKind, FetchOutcome, Fetcher, SpecRequest};
+use ictwb_fetch::{fetched_at_is_missing, parse_table, BlockKind, FetchOutcome, Fetcher, SpecRequest, Table};
+
+/// rows_only：从应答原文数「有值的参数行」。值通道由 `fetch::parse_table` 定义
+/// （空值行已被滤掉），所以这里数的就是「真能落库的条数」的下界估计。
+/// 不用调用方传数，避免 `|_|1` 这种「反正抓到了」把 0 条参数写成 done（第 135 轮 H1）。
+pub fn params_rows_of(outcome: &FetchOutcome) -> u32 {
+    match outcome {
+        FetchOutcome::Fetched { raw, .. } => match parse_table(raw) {
+            Ok(Table::Params { rows, .. }) => rows.len() as u32,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
 
 /// 一次调度（`run_pending`）的结果回执，供审计表落一行。
 #[derive(Debug, Clone)]
@@ -23,8 +36,9 @@ pub struct RunReport {
     /// 落结果之后的累计抓取次数与尝试次数：审计要回答「这是第几次抓」
     pub attempts: u32,
     pub fetch_calls: u32,
-    /// 被改判时保留已抓到的原文，事后补时间戳不必重新联网
-    pub raw: Option<String>,
+    /// 被改判时保留已抓到的原文（**只用于补时间戳后复核**，不得直接写日志、不得出机；
+    /// 见 egress 开工检查单，第 135 轮 T5）。
+    pub raw_for_reapply: Option<String>,
 }
 
 /// 任务状态（5 个）。
@@ -224,18 +238,16 @@ impl Job {
 
     /// 调度一项：取下一个待跑项 → 真抓一次 → 落结果。
     ///
-    /// **写库前的硬要求**：`Fetched` 的时间戳必须非空。空时间戳不得落 `done`
+    /// 写库前的硬要求：`Fetched` 的时间戳必须非空。空时间戳不得落 `done`
     /// （`sku_param.fetched_at` 会是空串，审计永远说不清什么时候抓的）；这里直接改判为
     /// `manual_required / structure_changed` 并在 `note` 里写明，批量不会因此中断。
     ///
-    /// `params_of` 把抓取结果换算成「目标槽位实际获得值的条数」——解析不在本 crate（R-01/R-02），
-    /// 由调用方注入。返回 `None` 表示没有待跑项。
-    pub fn run_pending<F: Fetcher>(
-        &mut self,
-        fetcher: &mut F,
-        base: &str,
-        mut params_of: impl FnMut(&FetchOutcome) -> u32,
-    ) -> Option<RunReport> {
+    /// 参数条数不由调用方给：用 `fetch::parse_table` 从应答原文里数有值的行
+    /// （第 135 轮 H1——闭包可以被写成 `|_|1`，那就等于「反正抓到了」）。
+    /// 当前口径是 rows_only：数的是「有值的参数行」，还没收到槽位级；
+    /// 槽位映射（`param_field` 注册表）落地后再收紧，届时只换计数函数，不改状态机。
+    /// 返回 `None` 表示没有待跑项。
+    pub fn run_pending<F: Fetcher>(&mut self, fetcher: &mut F, base: &str) -> Option<RunReport> {
         let idx = self.next_pending()?;
         let sku = self.items[idx].sku.clone();
         let req = SpecRequest { sku: sku.clone(), base: base.to_string(), software: None };
@@ -244,7 +256,7 @@ impl Job {
 
         let mut keep_raw = None;
         let (outcome, note) = match outcome {
-            // 比断言更硬：不满足就**改判**，无论 debug / release 都不会写出空时间戳。
+            // 比断言更硬：不满足就改判，无论 debug / release 都不会写出空时间戳。
             // （`debug_assert` 在 release 下会被编译掉，只挡得住开发机，挡不住出货形态。）
             FetchOutcome::Fetched { raw, requested_url, fetched_at } if fetched_at_is_missing(&fetched_at) => {
                 let _ = requested_url;
@@ -258,7 +270,7 @@ impl Job {
             other => (other, None),
         };
 
-        let written = params_of(&outcome);
+        let written = params_rows_of(&outcome);
         self.apply(idx, outcome, written);
         let item = &self.items[idx];
         // G3：抓取器偷懒不写原因时，人工队列里不能出现「进了人工但不知道为什么」的空行。
@@ -278,7 +290,7 @@ impl Job {
             note,
             attempts: item.attempts,
             fetch_calls: item.fetch_calls,
-            raw: keep_raw,
+            raw_for_reapply: keep_raw,
         })
     }
 
@@ -316,17 +328,17 @@ mod tests {
             )
             .with_fetched_at("2026-12-08T00:00:00Z");
         let mut job = Job::new(&["A", "B"], 3);
-        let ra = job.run_pending(&mut f, "https://x.invalid", |_| 1).expect("A 应被调度");
+        let ra = job.run_pending(&mut f, "https://x.invalid").expect("A 应被调度");
         assert_eq!(ra.state, State::Done);
         assert_eq!(ra.sku, "A");
         assert!(ra.note.is_none());
 
-        let rb = job.run_pending(&mut f, "https://x.invalid", |_| 0).expect("B 应被调度");
+        let rb = job.run_pending(&mut f, "https://x.invalid").expect("B 应被调度");
         assert_eq!(rb.state, State::ManualRequired);
         assert_eq!(rb.fail_reason, Some(FailReason::StructureChanged));
         assert_eq!(rb.last_error.as_deref(), Some("no dump for B"), "缺 dump 的原因必须带到回执");
         assert_eq!(job.total_fetch_calls(), 2);
-        assert!(job.run_pending(&mut f, "https://x.invalid", |_| 0).is_none());
+        assert!(job.run_pending(&mut f, "https://x.invalid").is_none());
     }
 
     #[test]
@@ -340,7 +352,7 @@ mod tests {
             r#"{"code":0,"data":{"specItems":[{"productModel":"A","spec1":"端口","spec2":"电口","val":"24"}]}}"#,
         );
         let mut job = Job::new(&["A"], 3);
-        let r = job.run_pending(&mut f, "https://x.invalid", |_| 3).expect("A 应被调度");
+        let r = job.run_pending(&mut f, "https://x.invalid").expect("A 应被调度");
         assert_eq!(r.state, State::ManualRequired, "空时间戳不得落 done");
         assert_eq!(r.fail_reason, Some(FailReason::StructureChanged));
         assert!(r.note.as_deref().unwrap_or("").contains("时间戳为空"));
@@ -357,11 +369,32 @@ mod tests {
             }
         }
         let mut job = Job::new(&["A"], 3);
-        let r = job.run_pending(&mut Silent, "https://x.invalid", |_| 0).expect("A 应被调度");
+        let r = job.run_pending(&mut Silent, "https://x.invalid").expect("A 应被调度");
         assert_eq!(r.state, State::ManualRequired);
         assert!(r.last_error.is_none());
         assert_eq!(r.note.as_deref(), Some("抓取器未提供失败原因"));
         assert_eq!((r.attempts, r.fetch_calls), (1, 1), "回执要能回答「这是第几次抓」");
+    }
+
+    #[test]
+    fn zero_valued_rows_cannot_be_done() {
+        // 第 135 轮 H1：条数来自 payload，不由调用方给。
+        // 构造「抓取器说 Fetched、但参数行全是空值」的应答：run_pending 必须数出 0 条 → params_empty。
+        struct EmptyVals;
+        impl Fetcher for EmptyVals {
+            fn fetch_once(&mut self, _req: &SpecRequest) -> FetchOutcome {
+                FetchOutcome::Fetched {
+                    raw: r#"{"code":0,"data":{"specItems":[{"productModel":"A","spec1":"端口","spec2":"电口","val":""}]}}"#.into(),
+                    requested_url: "https://x.invalid".into(),
+                    fetched_at: "2026-12-08T00:00:00Z".into(),
+                }
+            }
+        }
+        let mut job = Job::new(&["A"], 3);
+        let r = job.run_pending(&mut EmptyVals, "https://x.invalid").expect("A 应被调度");
+        assert_eq!(r.state, State::ManualRequired, "0 条有值参数不得 done");
+        assert_eq!(r.fail_reason, Some(FailReason::ParamsEmpty));
+        assert_eq!(job.items[0].params_written, 0);
     }
 
     #[test]
