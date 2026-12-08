@@ -543,7 +543,11 @@ mod tests {
             {
                 let mut f = fact("poe_in_w", Some(value), grade);
                 f.tier = match kind {
-                    Kind::TierAtLeast(SpeedTier::G10) => Some(SpeedTier::G10),
+                    // 不够方向必须给更低档（N-110-1：原先两向都给 G10，tier 的「不够」从未产出 Violated，
+                    // 哪天 >= 写成 <= 这条测试两向都会过）
+                    Kind::TierAtLeast(SpeedTier::G10) => {
+                        if value >= 10.0 { Some(SpeedTier::G10) } else { Some(SpeedTier::G2_5) }
+                    }
                     _ => None,
                 };
                 let req = Requirement {
@@ -571,6 +575,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn e1_can_veto_on_tier_in_the_short_direction() {
+        // N-110-1：tier 的「不够」方向必须真能判出 Violated
+        let mut f = fact("uplink_media", Some(2.5), Grade::E1);
+        f.tier = Some(SpeedTier::G2_5);
+        let req = Requirement {
+            slot: "uplink_media".into(),
+            kind: Kind::TierAtLeast(SpeedTier::G10),
+        };
+        assert!(matches!(judge(&req, Some(&f)), Verdict::Violated(_)));
+        // E1-s 在同一方向只进人工
+        f.manual_entry = true;
+        assert!(matches!(
+            judge(&req, Some(&f)),
+            Verdict::Unknown(Unknown::NoVeto { .. })
+        ));
     }
 
     #[test]

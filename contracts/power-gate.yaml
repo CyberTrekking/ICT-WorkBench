@@ -140,7 +140,7 @@ evidence_isolation:                      # V5-1：E1 与 E1-s 在闸门里的权
   e1_official_direct:
     source_examples: ["BRAND.com 参数接口", "官网规格参数页（含截图存证）", "厂商手册电源模块表 / 铭牌值"]
     may_block: true                      # 可产生 PSU_OVERFLOW / PSU_NO_REDUNDANCY 等阻断码
-    may_recall: false                    # R-11：仍不得用于过滤 / 召回 / over_penalty
+    may_recall: false                    # R-11 + D-405：不得用于**召回**与 over_penalty；筛除见 scope_clarification
     basis: "R-07 / D-023：方案必须能实际搭建——阻断依据是自洽要求，不是证据等级。D-105 只规定『单源不得判 E0』，从未授予 E1 淘汰权，旧表述援引失真（V7-1，2026-12-03 更正）"
   e1_official_derived:                   # V9-2（2026-12-03 第 10 轮）：派生值不得单独硬阻断
     source_examples: ["机箱页『电源输出 12.5A×12V』换算成额定功率"]

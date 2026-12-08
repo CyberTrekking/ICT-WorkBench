@@ -46,7 +46,8 @@ fn main() {
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| "unknown".into());
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default();
     let mut snapshot: Vec<String> = vec![
         SNAPSHOT_HEADER.to_string(),
         format!("# baseline_commit={baseline}"),
@@ -133,7 +134,7 @@ fn main() {
 
     println!("文件 {files}（页内写了自己型号的 {models}，参数行为空 {no_rows}）");
     println!("两类事实都取不到的页 {no_fact_at_all}");
-    println!("品类分桶：{}", fmt_cat(&category_count));
+    println!("结构线索分桶（非品类，不参与判定）：{}", fmt_cat(&category_count));
     println!("PoE 预算 ≥ 370W（按品类）：");
     for line in fmt_grouped(&power) {
         println!("  {line}");
@@ -151,9 +152,18 @@ fn main() {
             println!("已写快照 {} 行 → {}", snapshot.len(), snap_path.display());
         }
         "--check" => {
+            // B3（第 110 轮）：`# baseline_commit=` 行**不参与等值比对**。
+            // 它记的是「快照生成那一刻的 HEAD」，提交一次就变；让它参与比对，
+            // 这条门禁会在每一次提交上必红——永远红的门禁和永远绿的一样没用。
+            fn comparable(text: &str) -> Vec<String> {
+                text.lines()
+                    .filter(|l| !l.starts_with("# baseline_commit="))
+                    .map(|l| l.to_string())
+                    .collect()
+            }
             let old = std::fs::read_to_string(snap_path).unwrap_or_default();
             let new = snapshot.join("\n") + "\n";
-            if old == new {
+            if comparable(&old) == comparable(&new) {
                 println!("快照一致（{} 行）", snapshot.len());
             } else {
                 let old_lines: Vec<&str> = old.lines().collect();
