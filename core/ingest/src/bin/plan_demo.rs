@@ -50,6 +50,8 @@ fn grade_of(s: &str) -> ictwb_schema::Grade {
 #[derive(Clone)]
 struct Cand {
     sku: String,
+    /// 设备品类（`device-class.tsv` 给的）；`None` = 判不出（不猜，D-415）
+    cls: Option<String>,
     price: f64,
     cost: f64,
     grade: ictwb_schema::Grade,
@@ -62,6 +64,10 @@ struct Cand {
 /// "expect":[{"slot":..,"demand":n}]}`
 struct Demand {
     title: String,
+    /// 要配的是什么设备（switch / gateway / ap / ac / bridge / chassis / board / engine）。
+    /// 不填则不按品类过滤——但那样「8 口路由器」会顶掉「8 口交换机」，只在明确的
+    /// 单品类选型里才该这么做。
+    class: Option<String>,
     hard: Vec<Requirement>,
     expect: Vec<Expectation>,
 }
@@ -69,6 +75,7 @@ struct Demand {
 fn parse_demand(text: &str) -> Result<Demand, String> {
     let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("未命名需求").to_string();
+    let class = v.get("class").and_then(|x| x.as_str()).map(String::from);
     let mut hard = Vec::new();
     for item in v.get("hard").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
         let slot = item.get("slot").and_then(|x| x.as_str()).ok_or("hard 项缺 slot")?.to_string();
@@ -89,7 +96,7 @@ fn parse_demand(text: &str) -> Result<Demand, String> {
         let demand = item.get("demand").and_then(|x| x.as_f64()).unwrap_or(0.0);
         expect.push(Expectation::new(&slot, demand));
     }
-    Ok(Demand { title, hard, expect })
+    Ok(Demand { title, class, hard, expect })
 }
 
 /// 引擎拿不到需求文件时用的两条内置样例（都不是真实型号，只是参数组合）。
@@ -97,6 +104,7 @@ fn demo_demands() -> Vec<Demand> {
     vec![
         Demand {
             title: "24 口全 PoE 接入（办公区）".into(),
+            class: Some("switch".into()),
             hard: vec![
                 Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(24.0) },
                 Requirement { slot: "poe".into(), kind: Kind::AtLeast(24.0) },
@@ -109,6 +117,7 @@ fn demo_demands() -> Vec<Demand> {
         },
         Demand {
             title: "8 口小场景接入（前台 / 小店）".into(),
+            class: Some("switch".into()),
             hard: vec![Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(8.0) }],
             expect: vec![
                 Expectation::new("copper_ports", 8.0),
@@ -118,7 +127,24 @@ fn demo_demands() -> Vec<Demand> {
     ]
 }
 
-fn load(db: &ictwb_db::Db) -> Vec<Cand> {
+/// 读品类旁表（`scripts/gen_device_class.py` 产出）。不放进库：它含真实型号，
+/// 属本地数据（R-18），而且随时可由 dump 重新生成，没有落库的必要。
+fn load_class(path: &str) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        eprintln!("品类表读不到：{path}（不按品类过滤，仅按参数配）");
+        return m;
+    };
+    for line in text.lines().skip(1) {
+        let mut it = line.split('\t');
+        if let (Some(model), Some(cls)) = (it.next(), it.next()) {
+            m.insert(model.to_string(), cls.to_string());
+        }
+    }
+    m
+}
+
+fn load(db: &ictwb_db::Db, classes: &BTreeMap<String, String>) -> Vec<Cand> {
     let conn = db.connection();
     let mut stmt = conn
         .prepare("SELECT sku_id, price, COALESCE(cost, price) FROM sku WHERE role = 'finished'")
@@ -169,7 +195,8 @@ fn load(db: &ictwb_db::Db) -> Vec<Cand> {
                 }
                 facts.push(Fact { slot, value: Some(val), tier: None, grade: to_evidence(grade), manual_entry: manual, verified });
             }
-            Cand { sku, price, cost, grade: worst, supply, facts, review: Vec::new() }
+            let cls = classes.get(&sku).cloned();
+            Cand { sku, cls, price, cost, grade: worst, supply, facts, review: Vec::new() }
         })
         .collect()
 }
@@ -206,15 +233,34 @@ fn triage(d: &Demand, cands: Vec<Cand>) -> Triage {
     let mut unsure = Vec::new();
     let mut blocked = 0;
     for mut c in cands {
+        // 品类先判：端口数对得上但东西不对（路由器顶交换机、AP 顶接入），
+        // 比参数差一点还难发现，所以放在最前面。
+        let mut class_note = None;
+        if let Some(want) = &d.class {
+            match c.cls.as_deref() {
+                Some(have) if have == want => {}
+                Some(have) => {
+                    c.review = vec![format!("品类是 {have}，不是 {want}")];
+                    blocked += 1;
+                    continue;
+                }
+                None => class_note = Some(format!("品类未定（需求要 {want}）")),
+            }
+        }
         let j = judge_all(&d.hard, &c.facts);
         if j.is_blocked() {
             blocked += 1;
             continue;
         }
-        if j.needs_review.is_empty() {
+        let mut notes: Vec<String> =
+            j.needs_review.iter().map(|(s, u)| format!("{s}: {}", describe(u))).collect();
+        if let Some(n) = class_note {
+            notes.push(n);
+        }
+        if notes.is_empty() {
             ok.push(c);
         } else {
-            c.review = j.needs_review.iter().map(|(s, u)| format!("{s}: {}", describe(u))).collect();
+            c.review = notes;
             unsure.push(c);
         }
     }
@@ -289,9 +335,10 @@ fn main() {
         None => demo_demands(),
     };
     let out_path = arg("--out");
+    let classes = load_class(&arg("--class-file").unwrap_or_else(|| ".local/device-class.tsv".into()));
 
     for d in &demands {
-        let cands = load(&db);
+        let cands = load(&db, &classes);
         let total_finished = cands.len();
         let (t, picked) = run(d, cands, &cfg);
         println!("=== {} ===", d.title);
