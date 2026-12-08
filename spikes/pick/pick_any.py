@@ -506,6 +506,26 @@ _WIFI_RF_POS = re.compile(
     r"(?:射频(?!识别|标签|ID)|无线\s*模块|Wi-?Fi\s*模块)", re.I)
 
 
+# 第 154 轮 E-154-1：射频侧的「内置/集成在/焊接」族镜像到无线对象上。
+# 原实现只有「本机/整机/出厂」当主语才中，客户写「无线模块内置」会静默判否。
+_WIFI_WL_BUILTIN = re.compile(
+    r"(?:无线|Wi-?Fi|WLAN)(?:\s*(?:模块|功能|单元|芯片|板卡|射频))?\s*(?:已)?"
+    r"(?:内置|集成在|集成于|焊接|焊在|焊有|作(?:为)?(?:应急|备份|冗余|备用|补充|补盲))"
+    r"|(?:内置|集成|自带|配有|焊有|已内置|出厂自带)\s*(?:了)?\s*(?:无线|Wi-?Fi|WLAN)"
+    r"(?!\s*(?:AP|接入点|控制器|网卡|摄像头|终端|面板|探针))", re.I)
+
+
+def _wifi_wl_builtin(text: str) -> bool:
+    """无线侧「内置/集成/焊接」能力陈述：逐分句过极性，第三方主体分句不绑。"""
+    for c in _WIFI_CLAUSE.split(text or ""):
+        if _WIFI_THIRD.search(c):
+            continue
+        for m in _WIFI_WL_BUILTIN.finditer(c):
+            if not _wifi_polarity(c, m.start()):
+                return True
+    return False
+
+
 def _wifi_rf_polarity(text: str) -> tuple[bool, bool]:
     """返回 (有正向射频陈述, 有明确射频否定)，逐分句过极性。"""
     pos = neg = False
@@ -756,6 +776,9 @@ def gw_wifi_need(text: str):
         # 信号：可能是运营商信号，判不了就不判真，出披露
         return False, True
     self_pos, self_neg, ap_owner, obj_neg = _wifi_clause_flags(t)
+    if not self_pos and not self_neg and _wifi_wl_builtin(t):
+        # 第 154 轮 E-154-1：「无线模块内置」「内置WLAN」等无线侧内置族
+        self_pos = True
     if not self_pos and not self_neg and _wifi_self_rf_explicit(t):
         # 第 153 轮 E-153-1：倒装/弱谓词的显式能力陈述（「无线由本机发射」）
         self_pos = True
