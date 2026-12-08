@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use ictwb_consistency::{check_poe_budget, check_poe_port, check_port_capacity};
 use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
-    load_candidates, load_cases, load_cases_excluding, load_class, parse_demand, plan_all_tiers_full, Demand, LineSpec,
+    count_cases, load_candidates, load_cases, load_cases_excluding, load_class, parse_demand, plan_all_tiers_full, Demand, LineSpec,
 };
 use ictwb_match::{Kind, Requirement};
 use ictwb_scoring::{Config, Expectation};
@@ -111,6 +111,24 @@ fn main() {
         }
         demand.rules = lib;
     }
+    // 客户答了补参问题就把答案落进需求（N-173-5：此前只有"问"，没有"落"）
+    if let Some(path) = arg("--answers") {
+        match ictwb_ingest::ask::apply_answers(&mut demand, &path) {
+            Ok(log) => {
+                if !log.is_empty() {
+                    println!("\n按客户回答补进需求：");
+                    for l in log {
+                        println!("  · {l}");
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("答案文件有问题：{e}");
+                std::process::exit(2);
+            }
+        }
+    }
+
     // 整网要落地就得有出口：客户没提不等于不要，补一层并标明是补的（D-449）
     if std::env::args().all(|a| a != "--no-auto-gateway") {
         if let Some(msg) = ictwb_ingest::plan::ensure_gateway(&mut demand) {
@@ -196,6 +214,16 @@ fn main() {
     } else {
         load_cases_excluding(&db, "golden案例集")
     };
+    // 空转要说出来，不能静默（N-173-2）。库里明明有几百条、这一单却一条都用不上，
+    // 用户看到的应该是这句话，而不是"案例功能好像没生效"的困惑。
+    let total_cases = count_cases(&db);
+    if cases.is_empty() && total_cases > 0 {
+        println!(
+            "案例库 {total_cases} 条，本单可用 0 条：现有案例全部来自 golden 评测集，\n  按规矩不拿考题当参考（想看加 --use-golden-cases）。客户成交案例进来后这里才会有东西。"
+        );
+    } else if !cases.is_empty() {
+        println!("案例库可用 {}/{} 条", cases.len(), total_cases);
+    }
     if !subs.is_empty() {
         println!("替代表 {} 个原型号", subs.len());
     }
@@ -249,7 +277,17 @@ fn main() {
             .lines
             .iter()
             .any(|l| l.class.as_deref() == Some("switch") || l.class.as_deref() == Some("chassis"));
-        if let Some(load) = demand.poe_load_w.filter(|_| has_switch_layer) {
+        // 有交换层、也有要靠网线供电的下游，就必须算这一笔——
+        // **不知道负载不等于够用**（R-11：取不到值即 POWER_UNKNOWN）。
+        // 之前这里是 `if let Some(load)`，负载没写就整段跳过：既不拦也不提示，
+        // 一份 130 台 AP 的方案可以一路绿灯出去。这是静默漏检，本轮修掉（N-173-4）。
+        let powered_downstream: u32 = demand
+            .lines
+            .iter()
+            .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("camera")))
+            .map(|l| l.qty)
+            .sum();
+        if has_switch_layer && powered_downstream > 0 {
             let mut supply = 0.0;
             let mut known = true;
             for r in &set.rows {
@@ -260,15 +298,24 @@ fn main() {
                     known = false;
                 }
             }
-            let f = check_poe_budget(if known { Some(supply) } else { None }, Some(load));
+            let f = check_poe_budget(if known { Some(supply) } else { None }, demand.poe_load_w);
             match f {
                 Some(f) => {
                     println!("  [{}] {}：{}", f.code, if f.severity == ictwb_consistency::Severity::Block { "拦" } else { "提示" }, f.detail);
+                    if f.code == "POWER_UNKNOWN" {
+                        println!(
+                            "    这份方案要给 {} 台设备走网线供电，但你没说它们合计多少瓦。\n    要么补一句「这些设备大概多少瓦」，要么确认它们不走网线供电。",
+                            powered_downstream
+                        );
+                    }
                     if f.severity == ictwb_consistency::Severity::Block {
                         blocked = true;
                     }
                 }
-                None => println!("  PoE 预算够：需求 {load} W ≤ 供给 {supply} W"),
+                None => println!(
+                    "  PoE 预算够：需求 {} W ≤ 供给 {supply} W",
+                    demand.poe_load_w.unwrap_or(0.0)
+                ),
             }
         }
         // 单口 PoE 能力：大功率 AP 挂在只给 15W 的口上，整机预算再够也是起不来
@@ -301,25 +348,31 @@ fn main() {
         }
 
         // 端口账：标称电口数不等于能给下游用的口数（上联要占口）
+        //
+        // 两个修正（N-173-1）：① 不能只拿「方案里第一台交换机」算——那台可能是核心，
+        // 结论会随需求书写顺序翻转（核心 47≥30 通过，实际挂 AP 的接入层 4×8−4=28 不够）。
+        // 所以每一层交换机都按**自己这一层**的台数和口数算，下游取全方案 AP/摄像头
+        // （挂哪层没显式拓扑，取最严的那次判定）；② 上联预留按「各拉各的」算，
+        // 堆叠要另传整组共用口数——代码不替现场赌布线方式。
         {
-            let sw = set
-                .rows
-                .iter()
-                .find(|r| matches!(r.cand.cls.as_deref(), Some("switch") | Some("chassis")));
             let downstream: u32 = set
                 .rows
                 .iter()
                 .filter(|r| matches!(r.cand.cls.as_deref(), Some("ap") | Some("camera")))
                 .map(|r| r.qty)
                 .sum();
-            if let Some(sw) = sw {
-                if downstream > 0 {
-                    let copper = sw.cand.supply.get("copper_ports").copied();
-                    if let Some(f) = check_port_capacity(copper, sw.qty, 1, downstream) {
+            if downstream > 0 {
+                for row in &set.rows {
+                    if !matches!(row.cand.cls.as_deref(), Some("switch") | Some("chassis")) {
+                        continue;
+                    }
+                    let copper = row.cand.supply.get("copper_ports").copied();
+                    if let Some(f) = check_port_capacity(copper, row.qty, 1, downstream) {
                         println!(
-                            "  [{}] {}：{}",
+                            "  [{}] {} · {}：{}",
                             f.code,
                             if f.severity == ictwb_consistency::Severity::Block { "拦" } else { "提示" },
+                            row.label,
                             f.detail
                         );
                         if f.severity == ictwb_consistency::Severity::Block {

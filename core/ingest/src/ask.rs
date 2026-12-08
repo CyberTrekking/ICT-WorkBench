@@ -289,3 +289,127 @@ fn parse_copper(v: Option<&Value>) -> Result<CopperRule, String> {
         headroom: d.get("headroom").and_then(Value::as_f64).unwrap_or(1.2),
     })
 }
+
+// ── 答案落进需求（N-173-5） ────────────────────────────────────────────────
+//
+// 在这之前，「问什么」有了、「答了怎么用」没有：`apply_choice` / `derive_copper_ports`
+// 全仓只有测试在调，生产路径只打印题目。等于一份体检报告，看完不给你药。
+//
+// 这里做最小闭环，只落**能可靠落**的三种：
+//   1. 场景 → 上下文（规则要用它）；
+//   2. 人数 → 每台 AP 带机量（必须除以已知的 AP 台数，绝不把人数直接当带机量）；
+//   3. 要不要网线供电 → 给交换层加一条「必须支持 PoE」。
+// 落不了的（例如"要 WiFi"但没说几台）**宁可报错停下**，也不替客户编台数。
+
+use serde_json::Value as J;
+
+/// 读答案文件并写进需求，返回落档日志。答案格式：
+/// `{"q_place": "hotel", "q_people": "400", "q_poe": "camera"}`
+/// 选项值必须与 `config/ask-flow.json` 里的 `value` 一致（不接受中文标签，避免歧义）。
+pub fn apply_answers(demand: &mut crate::plan::Demand, path: &str) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("读不到 {path}: {e}"))?;
+    let v: J = serde_json::from_str(&text).map_err(|e| format!("不是合法 JSON: {e}"))?;
+    let obj = v.as_object().ok_or("答案必须是一个对象")?;
+    let flow = AskFlow::builtin();
+    let mut log = Vec::new();
+
+    for (qid, val) in obj {
+        let raw = match val {
+            J::String(s) => s.clone(),
+            J::Number(n) => n.to_string(),
+            other => other.to_string(),
+        };
+        let Some(q) = flow.questions.iter().find(|q| &q.id == qid) else {
+            log.push(format!("{qid}：没有这道题，跳过"));
+            continue;
+        };
+        match qid.as_str() {
+            "q_place" => {
+                let picked = flow.apply_choice(qid, &raw);
+                let Some(sv) = picked.iter().find(|s| s.slot == "scene") else {
+                    log.push(format!("{qid}={raw}：不是可选项（可选 {}）", option_values(q)));
+                    continue;
+                };
+                demand.ctx.insert("scene".into(), sv.value.clone());
+                log.push(format!("场景 = {}（客户答的）", sv.value));
+            }
+            "q_people" => {
+                let Ok(people) = raw.parse::<f64>() else {
+                    log.push(format!("{qid}={raw}：不是数字，跳过"));
+                    continue;
+                };
+                let aps: u32 = demand
+                    .lines
+                    .iter()
+                    .filter(|l| l.class.as_deref() == Some("ap"))
+                    .map(|l| l.qty)
+                    .sum();
+                if aps == 0 {
+                    log.push(format!("{qid}={raw}：没有无线层，这条答了也用不上"));
+                    continue;
+                }
+                let per = (people / aps as f64).ceil();
+                for l in demand.lines.iter_mut().filter(|l| l.class.as_deref() == Some("ap")) {
+                    l.hard.push(ictwb_match::Requirement {
+                        slot: "ap_capacity".into(),
+                        kind: ictwb_match::Kind::AtLeast(per),
+                    });
+                }
+                log.push(format!(
+                    "{people:.0} 人 / {aps} 台 AP → 每台按 {per:.0} 个终端（人不是带机量，折算过）"
+                ));
+            }
+            "q_poe" => {
+                if matches!(raw.as_str(), "no" | "none" | "0") {
+                    log.push("不走网线供电（客户确认），不做 PoE 校验".into());
+                    demand.poe_load_w = None;
+                    continue;
+                }
+                let mut any = false;
+                for l in demand.lines.iter_mut() {
+                    if matches!(l.class.as_deref(), Some("switch") | Some("chassis")) {
+                        if !l.hard.iter().any(|r| r.slot == "poe") {
+                            l.hard.push(ictwb_match::Requirement {
+                                slot: "poe".into(),
+                                kind: ictwb_match::Kind::Present,
+                            });
+                        }
+                        any = true;
+                    }
+                }
+                if any {
+                    log.push("交换层要求支持网线供电".into());
+                } else {
+                    log.push(format!("{qid}={raw}：还没有交换层，先定层再加约束"));
+                }
+            }
+            "q_wifi" => {
+                let is_no = matches!(raw.as_str(), "no");
+                let has_ap = demand.lines.iter().any(|l| l.class.as_deref() == Some("ap"));
+                if is_no {
+                    if has_ap {
+                        log.push("客户说不要 WiFi，但需求里已有无线层——请先确认要哪一份".into());
+                    } else {
+                        log.push("不要 WiFi，不配无线".into());
+                    }
+                } else if !has_ap {
+                    return Err(
+                        "客户说要 WiFi，但没说几台/多少个房间。台数不能替客户编，请先问清。".into(),
+                    );
+                } else {
+                    log.push("要 WiFi（需求里已有无线层）".into());
+                }
+            }
+            other => log.push(format!("{other}={raw}：暂时没有落值规则，跳过（不假装落了）")),
+        }
+    }
+    Ok(log)
+}
+
+fn option_values(q: &Question) -> String {
+    q.options
+        .iter()
+        .map(|o| o.value.clone())
+        .collect::<Vec<_>>()
+        .join(" / ")
+}

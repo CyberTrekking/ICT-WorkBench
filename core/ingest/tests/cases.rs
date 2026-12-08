@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use ictwb_ingest::plan::{best_case, load_cases_excluding, CaseRef, CASE_FLOOR};
+use ictwb_ingest::plan::{best_case, load_cases_excluding, CaseRef, CASE_COVER};
 
 fn c(id: &str, scene: &str, demand: &str, sol: &str) -> CaseRef {
     CaseRef {
@@ -23,28 +23,38 @@ fn same_scene_demand_hits() {
         c("001", "连锁酒店客房改造", "酒店客房换墙面AP，住客刷短视频", "A"),
         c("002", "乡镇中学教学楼", "教学楼办公室和教室上网", "B"),
     ];
-    let (sim, hit) = best_case("酒店客房换墙面AP", &cases, CASE_FLOOR).expect("应命中");
+    let (sim, hit) = best_case("酒店客房换墙面AP", &cases, CASE_COVER).expect("应命中");
     assert_eq!(hit.case_id, "001");
-    assert!(sim >= CASE_FLOOR);
+    assert!(sim >= CASE_COVER);
 }
 
 #[test]
 fn unrelated_demand_returns_none() {
     let cases = vec![c("001", "连锁酒店客房改造", "酒店客房换墙面AP", "A")];
     // 机房机柜上架，和酒店客房毫无共同片段
-    assert!(best_case("机房机柜上架要光纤跳线", &cases, CASE_FLOOR).is_none());
+    assert!(best_case("机房机柜上架要光纤跳线", &cases, CASE_COVER).is_none());
 }
 
 #[test]
 fn floor_is_a_floor_not_decoration() {
     let cases = vec![c("001", "连锁酒店客房改造", "酒店客房换墙面AP", "A")];
-    // 相似度不到底线的必须返回 None，而不是"最像的那个"凑数
-    assert!(best_case("机房", &cases, 0.95).is_none());
+    // 覆盖率不到底线的必须返回 None，而不是"最像的那个"凑数
+    assert!(best_case("机房机柜上架", &cases, 0.95).is_none());
+}
+
+#[test]
+fn short_query_is_not_punished_by_length() {
+    // N-173-3 的核心：短查询在旧 Jaccard 下永远够不着阈值。
+    // 换成「查询侧包含度」后，短句只要内容基本都在案例里出现过就该命中。
+    let cases = vec![c("001", "连锁酒店客房改造", "酒店客房换墙面AP 住客刷短视频", "A")];
+    let hit = best_case("酒店客房换墙面AP", &cases, CASE_COVER);
+    assert!(hit.is_some(), "这句话的内容几乎都在案例里，不该因为查询短就被判不像");
+    assert_eq!(hit.unwrap().1.case_id, "001");
 }
 
 #[test]
 fn empty_corpus_is_not_an_error() {
-    assert!(best_case("酒店客房换墙面AP", &[], CASE_FLOOR).is_none());
+    assert!(best_case("酒店客房换墙面AP", &[], CASE_COVER).is_none());
 }
 
 #[test]

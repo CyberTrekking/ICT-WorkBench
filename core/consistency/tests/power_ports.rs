@@ -2,6 +2,7 @@
 //!
 //! 每条断言都对着契约原文，不写「看起来合理」的判断。
 
+use ictwb_consistency::check_port_capacity_stacked;
 use ictwb_consistency::*;
 use ictwb_schema::Grade;
 
@@ -238,8 +239,24 @@ fn twenty_four_ports_cannot_serve_twenty_four_aps() {
 
 #[test]
 fn two_twenty_four_port_switches_serve_24_aps() {
-    // 两台 24 口：48 − 2 = 46 ≥ 24
+    // 两台 24 口：48 − 1（堆叠共用一个上联）= 47 ≥ 24
     assert!(check_port_capacity(Some(24.0), 2, 1, 24).is_none());
+}
+
+#[test]
+fn stacked_pair_is_not_penalised_twice() {
+    // N-173-1 的反例：2×24 堆叠共用 1 根上联，可用 47。
+    // 用「每台各留」的函数会算成 46 而误拦 47 台——所以堆叠必须走 stacked 变体。
+    assert!(check_port_capacity_stacked(Some(24.0), 2, 1, 47).is_none(), "47 台刚好够");
+    assert!(check_port_capacity_stacked(Some(24.0), 2, 1, 48).is_some(), "48 台真不够");
+    assert!(check_port_capacity(Some(24.0), 2, 1, 47).is_some(), "各拉各的时 47 台确实不够");
+}
+
+#[test]
+fn dual_uplink_is_two_ports_not_one() {
+    // 单台 24 口做双上联：可用 22，接 23 台必须拦
+    assert!(check_port_capacity(Some(24.0), 1, 2, 23).is_some());
+    assert!(check_port_capacity(Some(24.0), 1, 2, 22).is_none());
 }
 
 #[test]

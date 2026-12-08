@@ -94,7 +94,8 @@
       ],
       "gates": [
         "copper_ports"
-      ]
+      ],
+      "note": "面积不单独做 gate：客户说了房间数/工位数就够定位规模，面积由同题并问，不另立一题。"
     },
     {
       "id": "q_wifi",
@@ -124,7 +125,8 @@
         }
       ],
       "fills": [
-        "need_wireless"
+        "need_wireless",
+        "wifi_rate_mbps"
       ],
       "gates": [
         "need_wireless"
@@ -161,8 +163,10 @@
         "load_type"
       ],
       "gates": [
-        "poe"
-      ]
+        "poe",
+        "poe_budget_w"
+      ],
+      "note": "只说「有摄像头」不够：整机 PoE 预算够不够，要的是这些设备合计多少瓦。"
     },
     {
       "id": "q_link",
@@ -196,8 +200,10 @@
       ],
       "gates": [
         "fiber_ports",
-        "uplink_media"
-      ]
+        "uplink_media",
+        "uplink_speed"
+      ],
+      "note": "楼栋之间要连，就得知道要多快：百兆/千兆/万兆是不同机型。"
     },
     {
       "id": "q_sites",

@@ -313,11 +313,19 @@ pub fn check_poe_port(port_w: Option<f64>, max_pd_w: Option<f64>) -> Option<Find
 /// 这不是"理论余量"，是现场装第 24 台时才发现的问题。所以按
 /// `可用 = 标称电口 × 台数 − 上联占用 × 台数` 算，再与下游台数比。
 ///
-/// `uplink_reserved` 是每台交换机为上行链路预留的口数（默认 1；堆叠/双上联给 2）。
+/// `uplink_per_unit` 是**每台**给上行预留的口数，默认 1（几台就各占几个，因为各拉一根线回核心）。
+///
+/// 这一点被第三方审查打回过（N-173-1）。原实现「每台各留 1」在**堆叠**场景会误拦：
+/// 2 台 24 口堆起来只拉 1 根上联、可用 47，按每台各留算成 46，接 47 台就被拦了。
+/// 反过来单台做双上联（可用 22）按 1 算成 23，是漏拦。
+///
+/// 结论：预留量是**拓扑量**，代码猜不出来。所以拆成两个函数——
+/// 这个按「各拉各的」算（小型项目常态），堆叠场景用 [`check_port_capacity_stacked`]。
+/// 宁可让调用方多传一个参数，也不要在函数里赌别人怎么布线。
 pub fn check_port_capacity(
     copper_per_unit: Option<f64>,
     units: u32,
-    uplink_reserved: u32,
+    uplink_per_unit: u32,
     downstream: u32,
 ) -> Option<Finding> {
     let Some(per) = copper_per_unit else {
@@ -328,13 +336,45 @@ pub fn check_port_capacity(
         });
     };
     let total = per * units as f64;
-    let usable = total - (uplink_reserved as f64) * (units as f64);
+    let usable = total - (uplink_per_unit as f64) * (units as f64);
     if usable + 1e-9 < downstream as f64 {
         return Some(Finding {
             code: "PORT_SHORT".into(),
             severity: Severity::Block,
             detail: format!(
-                "{units} 台 × {per:.0} 口 = {total:.0} 口，扣掉每台上联 {uplink_reserved} 口，可用 {usable:.0} 口，下游要 {downstream} 台"
+                "{units} 台 × {per:.0} 口 = {total:.0} 口，每台留 {uplink_per_unit} 口上联，可用 {usable:.0} 口，下游要 {downstream} 台"
+            ),
+        });
+    }
+    None
+}
+
+
+/// 堆叠/双上联场景的端口账：整组共用固定几个上联口。
+///
+/// 2×24 堆叠拉 1 根上联 = 可用 47；单台做双上联 = 可用 22。
+/// 与 [`check_port_capacity`] 的差别只有这一处，测试里两边都要钉。
+pub fn check_port_capacity_stacked(
+    copper_per_unit: Option<f64>,
+    units: u32,
+    uplink_total: u32,
+    downstream: u32,
+) -> Option<Finding> {
+    let Some(per) = copper_per_unit else {
+        return Some(Finding {
+            code: "PORT_UNKNOWN".into(),
+            severity: Severity::Flag,
+            detail: "接入交换机电口数取不到，无法核算下游够不够接".into(),
+        });
+    };
+    let total = per * units as f64;
+    let usable = total - uplink_total as f64;
+    if usable + 1e-9 < downstream as f64 {
+        return Some(Finding {
+            code: "PORT_SHORT".into(),
+            severity: Severity::Block,
+            detail: format!(
+                "{units} 台堆叠 × {per:.0} 口 = {total:.0} 口，共用 {uplink_total} 口上联，可用 {usable:.0} 口，下游要 {downstream} 台"
             ),
         });
     }

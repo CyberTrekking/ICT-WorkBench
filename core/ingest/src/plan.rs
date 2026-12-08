@@ -672,14 +672,14 @@ pub fn plan_all_tiers_full(
             // 拿来对「网关层」还是「AP 层」都是瞎猜，猜错比不提示更坏。
             if demand.lines.len() == 1 && !cases.is_empty() {
                 let text = format!("{} {}", demand.title, line.label);
-                if let Some((sim, c)) = best_case(&text, cases, CASE_FLOOR) {
+                if let Some((sim, c)) = best_case(&text, cases, CASE_COVER) {
                     let model = c.solution.trim();
                     if let Some(pos) = names.iter().position(|m| m == model) {
                         if pos > 0 {
                             let m = names.remove(pos);
                             names.insert(0, m);
                             notices.push(format!(
-                                "{}档 · 参考案例 {}（相似度 {:.0}%）：{} → 人工配的是 {}",
+                                "{}档 · 参考案例 {}（这条老案例覆盖了本需求 {:.0}%）：{} → 人工配的是 {}",
                                 tier.label(),
                                 c.case_id,
                                 sim * 100.0,
@@ -751,10 +751,18 @@ pub fn plan_all_tiers_full(
 
 // ── 案例库参考（D-446，原型「规则与案例」页的案例部分） ────────────────────
 
-/// 相似度下限。低于这个值就别说「参考案例」，那只是随便挑一条碰巧字面相近的。
-/// 0.2 的来历：以「酒店 130 间客房换墙面 AP」这类典型需求原文，与同场景案例的
-/// 字符二元组重合度实测在 0.3 以上；跨场景（酒店 vs 机房）普遍低于 0.15。取中间。
-pub const CASE_FLOOR: f64 = 0.2;
+/// 相似度下限：**客户这句话里有多少内容，在这条老案例里出现过**。
+///
+/// 这里换过一次度量（N-173-3）。原先用 Jaccard（交集/并集），被审查打回：
+/// Jaccard 有集合大小上界 `J ≤ |Q|/|C|`，查询侧是「标题+层名」只有十来个二元组、
+/// 案例侧中位四十个，于是 **63/200 在数学上就够不着 0.2**，短句实测最高只有 0.06。
+/// 阈值调多低都救不回来——是度量对长短不对称，不是阈值的事。
+///
+/// 改成查询侧包含度 `|Q∩C| / |Q|`：问的不是「两条有多像」，而是
+/// **「这条老案例覆盖了我这句话的多少」**。短查询不再吃亏，语义也对得上用途。
+/// 0.5 的来历：一半以上的字面片段能在案例里找到，才算同一类活；低于这个值
+/// 通常是只撞了「办公室」「无线」这类高频词。
+pub const CASE_COVER: f64 = 0.5;
 
 /// `case_lib` 的一行（只取能用于参考的字段）。
 #[derive(Clone, Debug)]
@@ -830,10 +838,10 @@ pub fn best_case<'a>(text: &str, cases: &'a [CaseRef], floor: f64) -> Option<(f6
             continue;
         }
         let inter = t.intersection(&cg).count() as f64;
-        let union = t.union(&cg).count() as f64;
-        let j = if union == 0.0 { 0.0 } else { inter / union };
-        if j >= floor && best.as_ref().is_none_or(|(b, _)| j > *b) {
-            best = Some((j, c));
+        // 分母是查询侧自身大小：问「这条案例覆盖了我多少」，不是「两条多像」
+        let cover = inter / t.len() as f64;
+        if cover >= floor && best.as_ref().is_none_or(|(b, _)| cover > *b) {
+            best = Some((cover, c));
         }
     }
     best
@@ -875,11 +883,24 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
         .filter(|l| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
         .map(|l| l.qty)
         .sum();
+    // 没有交换机层时（只有 AP、或 AP + 摄像头），这些设备也要落到网关的口上，
+    // 不能因为"没交换机"就让端口约束消失——那样 4 口家用机会被放行（N-173-6）。
+    let direct_units: u32 = if sw_units > 0 {
+        sw_units
+    } else {
+        demand
+            .lines
+            .iter()
+            .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("camera")))
+            .map(|l| l.qty)
+            .sum()
+    };
+    let want = direct_units + 1;
     let mut hard = Vec::new();
-    if sw_units > 0 {
+    if want > 1 {
         hard.push(Requirement {
             slot: "copper_ports".into(),
-            kind: Kind::AtLeast((sw_units + 1).min(24) as f64),
+            kind: Kind::AtLeast(want.min(24) as f64),
         });
     }
     demand.lines.insert(
@@ -893,5 +914,21 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
             models: Vec::new(),
         },
     );
-    Some("方案里补了出口网关：整网要落地，总得有个出网的口子。这层是补的，不需要可以整层删掉。".into())
+    let mut msg =
+        "方案里补了出口网关：整网要落地，总得有个出网的口子。这层是补的，不需要可以整层删掉。".to_string();
+    // 截断必须说出来。静默按 24 口封顶，等于给 30 台接入配一台 24 口网关，
+    // 用户只会看到"配了台连不下的机器"，却不知道为什么（N-173-6）。
+    if want > 24 {
+        msg.push_str(&format!(
+            "\n  注意：下游 {direct_units} 台，网关只按 24 口约束——多的部分现场要走交换机级联/堆叠，别再往网关上加。"
+        ));
+    }
+    Some(msg)
+}
+
+/// 库里案例总数（含被排除的）。只用于把「空转」说出来，不参与任何判定。
+pub fn count_cases(db: &ictwb_db::Db) -> i64 {
+    db.connection()
+        .query_row("SELECT count(*) FROM case_lib", [], |r| r.get(0))
+        .unwrap_or(0)
 }

@@ -225,4 +225,11 @@ else
   fail "egress 三桶互斥"
 fi
 
+echo "== 补参提问覆盖 =="
+if python3 scripts/check_ask_coverage.py; then
+  pass "补参提问覆盖（每槽位要么能被问到、要么说清为何不必问）"
+else
+  fail "补参提问覆盖"
+fi
+
 exit "$FAIL"

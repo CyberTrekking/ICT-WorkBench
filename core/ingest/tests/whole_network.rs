@@ -65,10 +65,23 @@ fn existing_gateway_is_not_duplicated() {
 }
 
 #[test]
-fn gateway_port_need_is_capped() {
-    // 48 台接入不可能都直连网关，封顶 24 口，让现场走堆叠/级联而不是找一台"48 口网关"
+fn gateway_port_need_is_capped_and_says_so() {
+    // 48 台接入不可能都直连网关，封顶 24 口——但**截断必须说出来**（N-173-6），
+    // 静默封顶等于让用户对着"连不下的机器"发愣。
     let mut d = demand(vec![line("有线接入", "switch", 48), line("无线覆盖", "ap", 10)]);
-    let _ = ensure_gateway(&mut d);
+    let msg = ensure_gateway(&mut d).expect("应补一层");
     let need = d.lines[0].hard.iter().find(|r| r.slot == "copper_ports").unwrap();
     assert_eq!(need.kind, Kind::AtLeast(24.0));
+    assert!(msg.contains("24"), "提示里要说明按 24 口封顶：{msg}");
+    assert!(msg.contains("级联") || msg.contains("堆叠"), "还要说清多余的怎么接：{msg}");
+}
+
+#[test]
+fn no_switch_layer_still_constrains_gateway_ports() {
+    // AP + 摄像头两层、没有交换机：设备直接落到网关口上，端口约束不能消失。
+    // 旧实现只在有交换层时才加约束，于是 4 口家用机被放行（N-173-6）。
+    let mut d = demand(vec![line("无线覆盖", "ap", 12), line("监控", "camera", 6)]);
+    let _ = ensure_gateway(&mut d).expect("两层且含 AP，算整网");
+    let need = d.lines[0].hard.iter().find(|r| r.slot == "copper_ports").unwrap();
+    assert_eq!(need.kind, Kind::AtLeast(19.0), "12 台 AP + 6 台摄像头 + 1 上联 = 19 口");
 }
