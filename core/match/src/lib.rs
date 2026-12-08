@@ -72,6 +72,14 @@ impl Fact {
     }
 }
 
+/// 该槽位是否有资格出判定。
+///
+/// 规则：有 `FieldRule` 且标了 `slot_unregistered` → 无资格；没有 `FieldRule` 的槽位
+/// （如 `copper_ports`）按「有资格」处理——字段规则表只覆盖已确认字段，不代表其余槽位不存在。
+pub fn slot_judgeable(slot: &str) -> bool {
+    rule_for_slot(slot).is_none_or(|r| !r.slot_unregistered)
+}
+
 /// 判定结果。**三值 + 必带原因**：调用方不许只读布尔。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
@@ -104,10 +112,18 @@ pub enum Unknown {
     NoVeto { grade: Grade },
     /// 需要速率档，但事实里没有档（值在、档不在）
     NoTier,
+    /// 该槽位还没进 `slot-registry`（`FieldRule::slot_unregistered`）：
+    /// **没有资格出判定**，只能作诊断（C-107-2）
+    Unregistered,
 }
 
 /// 判定一条约束。顺序即判据顺序，不要重排：**先看有没有值，再看权力，最后比大小**。
 pub fn judge(req: &Requirement, fact: Option<&Fact>) -> Verdict {
+    // 槽位没注册（或已注册为「待注册」）→ 一律不出判定。
+    // 只标记不拦截等于没拦：示例里的 32 条「上联不满足」就是这么被当结论用掉的。
+    if !slot_judgeable(&req.slot) {
+        return Verdict::Unknown(Unknown::Unregistered);
+    }
     let Some(fact) = fact else {
         return Verdict::Unknown(Unknown::Missing);
     };
@@ -184,8 +200,13 @@ impl Judgement {
 /// 这是 `N-85-3`（一 SKU 一槽位一行）落地前的临时口径，写在这里避免静默覆盖。
 pub fn judge_all(reqs: &[Requirement], facts: &[Fact]) -> Judgement {
     let mut out = Judgement::default();
+    // 数据层违约先暴露：E2 按 INV-3 不得带 norm_value
+    debug_assert!(
+        !facts.iter().any(|f| f.grade == Grade::E2 && f.value.is_some()),
+        "E2 行不得携带 value（INV-3）：这是数据层违约，不是匹配问题"
+    );
     for req in reqs {
-        let fact = conservative_fact(&req.slot, facts);
+        let fact = conservative_fact(&req.slot, &req.kind, facts);
         match judge(req, fact) {
             Verdict::Satisfied => out.satisfied += 1,
             Verdict::Violated(v) => out.blocked.push((req.slot.clone(), v)),
@@ -195,11 +216,28 @@ pub fn judge_all(reqs: &[Requirement], facts: &[Fact]) -> Judgement {
     out
 }
 
-/// 同槽位多行时取「最保守」：等级优先取弱，同级再取数值更小。
-/// 保守方向一律指向「证据更弱 / 数值更差」，避免用乐观值掩盖缺口。
-fn conservative_fact<'a>(slot: &str, facts: &'a [Fact]) -> Option<&'a Fact> {
+/// 同槽位多行时的合并：**方向随 `kind` 变**（C-107-1）。
+///
+/// 原先一律「取小值」，在 `AtLeast` 下是保守、在 `AtMost` 下恰好是乐观：
+/// 「单口 ≤30W」遇到同标题两行 25.5W / 60W，取小值就判「满足」，真实能力是 60W —— 假通过。
+/// 所以：
+/// - `AtLeast` / `TierAtLeast`：取**更小**
+/// - `AtMost`：取**更大**
+/// - `Present`：取**更小**（0 = 明确没有，比 1 更差）
+///
+/// 等级永远先取更弱；可读行（`E0/E1/E1s`）优先——一条 `E2` 不该把可读行拖成「无值」（N-107-1）。
+fn conservative_fact<'a>(slot: &str, kind: &Kind, facts: &'a [Fact]) -> Option<&'a Fact> {
+    let in_slot: Vec<&Fact> = facts.iter().filter(|f| f.slot == slot).collect();
+    let readable: Vec<&Fact> = in_slot
+        .iter()
+        .copied()
+        .filter(|f| matches!(f.effective_grade(), Grade::E0 | Grade::E1 | Grade::E1s))
+        .collect();
+    let pool: Vec<&Fact> = if readable.is_empty() { in_slot } else { readable };
+    let take_larger = matches!(kind, Kind::AtMost(_));
+
     let mut best: Option<&Fact> = None;
-    for f in facts.iter().filter(|f| f.slot == slot) {
+    for f in pool {
         best = Some(match best {
             None => f,
             Some(cur) => {
@@ -211,7 +249,8 @@ fn conservative_fact<'a>(slot: &str, facts: &'a [Fact]) -> Option<&'a Fact> {
                     cur
                 } else {
                     match (cur.value, f.value) {
-                        (Some(a), Some(b)) if b < a => f,
+                        (Some(a), Some(b)) if take_larger && b > a => f,
+                        (Some(a), Some(b)) if !take_larger && b < a => f,
                         (None, Some(_)) => f,
                         _ => cur,
                     }
@@ -319,17 +358,33 @@ mod tests {
     }
 
     #[test]
-    fn tier_requirement_uses_tier_not_raw_number() {
-        // 25G 设备能满足 10G 要求；2.5G 设备不能
-        let mut f25 = fact("uplink_speed", Some(25.0), Grade::E1);
-        f25.tier = Some(SpeedTier::G25);
+    fn unregistered_slot_never_produces_a_verdict() {
+        // C-107-2：uplink_speed 还没进 slot-registry，即便事实完美也不得判「不满足」
+        let mut f = fact("uplink_speed", Some(2.5), Grade::E1);
+        f.tier = Some(SpeedTier::G2_5);
         let need10 = Requirement {
             slot: "uplink_speed".into(),
             kind: Kind::TierAtLeast(SpeedTier::G10),
         };
+        assert_eq!(
+            judge(&need10, Some(&f)),
+            Verdict::Unknown(Unknown::Unregistered),
+            "只标记不拦截等于没拦：未注册槽位必须判不出结论"
+        );
+    }
+
+    #[test]
+    fn tier_requirement_uses_tier_not_raw_number() {
+        // 25G 设备能满足 10G 要求；2.5G 设备不能
+        let mut f25 = fact("uplink_port_speed", Some(25.0), Grade::E1);
+        f25.tier = Some(SpeedTier::G25);
+        let need10 = Requirement {
+            slot: "uplink_port_speed".into(),
+            kind: Kind::TierAtLeast(SpeedTier::G10),
+        };
         assert_eq!(judge(&need10, Some(&f25)), Verdict::Satisfied);
 
-        let mut f2 = fact("uplink_speed", Some(2.5), Grade::E1);
+        let mut f2 = fact("uplink_port_speed", Some(2.5), Grade::E1);
         f2.tier = Some(SpeedTier::G2_5);
         assert_eq!(
             judge(&need10, Some(&f2)),
@@ -340,7 +395,7 @@ mod tests {
         );
 
         // 值在、档不在 → 证据不足，不猜档
-        let no_tier = fact("uplink_speed", Some(10.0), Grade::E1);
+        let no_tier = fact("uplink_port_speed", Some(10.0), Grade::E1);
         assert_eq!(
             judge(&need10, Some(&no_tier)),
             Verdict::Unknown(Unknown::NoTier)
@@ -350,12 +405,12 @@ mod tests {
     #[test]
     fn at_most_is_for_port_power_and_total_power() {
         let req = Requirement {
-            slot: "poe_port_w".into(),
+            slot: "poe_out_w".into(),
             kind: Kind::AtMost(30.0),
         };
-        let ok = fact("poe_port_w", Some(25.5), Grade::E1);
+        let ok = fact("poe_out_w", Some(25.5), Grade::E1);
         assert_eq!(judge(&req, Some(&ok)), Verdict::Satisfied);
-        let over = fact("poe_port_w", Some(60.0), Grade::E1);
+        let over = fact("poe_out_w", Some(60.0), Grade::E1);
         assert_eq!(
             judge(&req, Some(&over)),
             Verdict::Violated(Violation::Above {
@@ -404,7 +459,7 @@ mod tests {
 
     #[test]
     fn duplicate_slot_rows_take_the_conservative_one() {
-        // 同一槽位两行（N-85-3 落地前的临时口径）：取更弱的证据 / 更小的值
+        // 同一槽位两行（N-85-3 落地前的临时口径）：AtLeast 取更小值
         let reqs = vec![req_at_least("copper_ports", 24.0)];
         let facts = vec![
             fact("copper_ports", Some(48.0), Grade::E1),
@@ -412,17 +467,36 @@ mod tests {
         ];
         let j = judge_all(&reqs, &facts);
         assert!(j.is_blocked(), "两行冲突时取保守值，不得用 48 掩盖 16");
+    }
 
-        let weak = vec![
+    #[test]
+    fn at_most_multi_row_takes_the_larger_value() {
+        // C-107-1：AtMost 下「取小」是乐观。同标题两行 25.5 / 60，需求 ≤30 → 必须不满足
+        let req = Requirement {
+            slot: "poe_out_w".into(),
+            kind: Kind::AtMost(30.0),
+        };
+        for order in [
+            vec![fact("poe_out_w", Some(25.5), Grade::E1), fact("poe_out_w", Some(60.0), Grade::E1)],
+            vec![fact("poe_out_w", Some(60.0), Grade::E1), fact("poe_out_w", Some(25.5), Grade::E1)],
+        ] {
+            let j = judge_all(std::slice::from_ref(&req), &order);
+            assert_eq!(j.blocked.len(), 1, "AtMost 多行必须按更大值判，否则假通过");
+            assert_eq!(j.satisfied, 0);
+        }
+    }
+
+    #[test]
+    fn unreadable_row_does_not_drag_a_readable_one() {
+        // N-107-1：E2 行不该把可读行拖成「无值」。E2 按 INV-3 不带 value。
+        let reqs = vec![req_at_least("copper_ports", 24.0)];
+        let facts = vec![
             fact("copper_ports", Some(48.0), Grade::E1),
-            fact("copper_ports", Some(48.0), Grade::E2),
+            fact("copper_ports", None, Grade::E2),
         ];
-        let j2 = judge_all(&reqs, &weak);
-        assert_eq!(
-            j2.needs_review.len(),
-            1,
-            "同值但有一条是 E2 → 取弱证据，进人工"
-        );
+        let j = judge_all(&reqs, &facts);
+        assert_eq!(j.satisfied, 1, "有可读行时按可读行判");
+        assert!(j.needs_review.is_empty());
     }
 }
 

@@ -337,8 +337,10 @@ pub fn poe_standards(raw: &str) -> PoeSet {
     // bt 的 Type 是整串级属性（`802.3af/at/bt Type3` 末尾只有一个 Type），
     // 但**每一处出现都要过极性**（N-106-1：`802.3bt Type3，不支持 Type4` 曾被读成两档都支持，
     // 方向是假通过——70W 的 PD 会被判「带得动」）。
-    let bt_type3 = any_unnegated(&lower, &["type3", "type-3", "typeⅲ"]);
-    let bt_type4 = any_unnegated(&lower, &["type4", "type-4", "typeⅳ"]);
+    // 合并口径：**否定优先**（N-107-4）。同一档只要有任一出现被否，该档就丢弃——
+    // 否则「Type3，不支持 Type4，不支持 Type3」会因第一处肯定而给出 60W（高估方向）。
+    let bt_type3 = present_and_unnegated(&lower, &["type3", "type-3", "typeⅲ"]);
+    let bt_type4 = present_and_unnegated(&lower, &["type4", "type-4", "typeⅳ"]);
     let mut saw_bt = false;
 
     // ① `802.3` 后面跟一串 `af/at/bt`
@@ -461,19 +463,24 @@ fn negated_before(compact_lower: &str, pos: usize) -> bool {
     matches!(head.chars().last(), Some('非') | Some('无'))
 }
 
-/// 任一出现位置的 `needle` 没有被否定（用于 Type3 / Type4 这种整串级属性）。
-fn any_unnegated(compact_lower: &str, needles: &[&str]) -> bool {
+/// 该档**出现过、且每一处出现都没有被否定**（用于 Type3 / Type4 这种整串级属性）。
+///
+/// 半路上换成「任一出现未被否定就算支持」是错的：`Type3，不支持 Type4，不支持 Type3`
+/// 会被读成支持 Type3（60W），方向是高估。整串级属性按「否定优先」合并（N-107-4）。
+fn present_and_unnegated(compact_lower: &str, needles: &[&str]) -> bool {
+    let mut seen = false;
     for needle in needles {
         let mut from = 0usize;
         while let Some(rel) = compact_lower[from..].find(needle) {
             let pos = from + rel;
-            if !negated_before(compact_lower, pos) {
-                return true;
+            seen = true;
+            if negated_before(compact_lower, pos) {
+                return false;
             }
             from = pos + needle.len();
         }
     }
-    false
+    seen
 }
 
 /// 解析功率（瓦）：`370W` / `370 W` / `370瓦` / `90.5W` / `整机 370W（PoE 预算）`。
@@ -746,6 +753,16 @@ mod tests {
         let none = poe_standards("802.3bt 不支持 Type3，不支持 Type4");
         assert!(none.bt_unknown);
         assert_eq!(none.max_pse_watts(), None);
+    }
+
+    #[test]
+    fn negation_wins_over_affirmation_within_the_same_tier() {
+        // N-107-4：同一档既有肯定又有否定 → 该档丢弃（高估方向必须堵死）
+        assert_eq!(
+            poe_standards("802.3bt Type3，不支持 Type4，不支持 Type3").max_pse_watts(),
+            None
+        );
+        assert!(poe_standards("802.3bt Type3，不支持 Type4，不支持 Type3").bt_unknown);
     }
 
     #[test]

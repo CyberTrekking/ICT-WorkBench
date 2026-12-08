@@ -36,8 +36,11 @@ fn main() {
     let mut no_rows = 0usize;
     let mut models = 0usize;
     let mut no_fact_at_all = 0usize;
-    let mut power = BTreeMap::<&str, usize>::new();
-    let mut uplink = BTreeMap::<&str, usize>::new();
+    // N-107-2：按品类分桶。拿「交换机 PoE 预算」去判无线设备是品类错配，
+    // 混在一起报会让人以为「证据不足 261」都是数据缺口。
+    let mut power = BTreeMap::<(&str, &str), usize>::new();
+    let mut uplink = BTreeMap::<(&str, &str), usize>::new();
+    let mut category_count = BTreeMap::<&str, usize>::new();
 
     for p in entries {
         files += 1;
@@ -70,6 +73,8 @@ fn main() {
         if power_w.is_none() && tier.is_none() {
             no_fact_at_all += 1;
         }
+        let category = categorize(&rows);
+        *category_count.entry(category).or_default() += 1;
 
         // 网页直读 = E1（单源官网结构化）；verified 由抓取成功决定
         let power_fact = power_w.map(|v| Fact {
@@ -89,18 +94,29 @@ fn main() {
             verified: true,
         });
 
-        *power
-            .entry(bucket(&judge(&need_power, power_fact.as_ref())))
-            .or_default() += 1;
+        // 无线设备是被供电方（PD），本来就没有 PSE 预算，拿这条约束判它是品类错配
+        let power_bucket = if category == "无线设备" {
+            "品类不适用（PD 无 PSE 预算）"
+        } else {
+            bucket(&judge(&need_power, power_fact.as_ref()))
+        };
+        *power.entry((category, power_bucket)).or_default() += 1;
         *uplink
-            .entry(bucket(&judge(&need_uplink, uplink_fact.as_ref())))
+            .entry((category, bucket(&judge(&need_uplink, uplink_fact.as_ref()))))
             .or_default() += 1;
     }
 
     println!("文件 {files}（页内写了自己型号的 {models}，参数行为空 {no_rows}）");
     println!("两类事实都取不到的页 {no_fact_at_all}");
-    println!("PoE 预算 ≥ 370W：{}", fmt(&power));
-    println!("上联速率 ≥ 10G：{}", fmt(&uplink));
+    println!("品类分桶：{}", fmt_cat(&category_count));
+    println!("PoE 预算 ≥ 370W（按品类）：");
+    for line in fmt_grouped(&power) {
+        println!("  {line}");
+    }
+    println!("上联速率 ≥ 10G（按品类）：");
+    for line in fmt_grouped(&uplink) {
+        println!("  {line}");
+    }
 }
 
 /// `poe_budget_watts` 返回 `f32`，这里转 `f64`；顺手挡掉 0 与负数（脏数据）
@@ -116,12 +132,40 @@ fn bucket(v: &Verdict) -> &'static str {
         Verdict::Unknown(Unknown::NoValue) => "证据不足-无可用值",
         Verdict::Unknown(Unknown::NoTier) => "证据不足-无速率档",
         Verdict::Unknown(Unknown::NoVeto { .. }) => "证据不足-无淘汰权",
+        Verdict::Unknown(Unknown::Unregistered) => "不判定-槽位未注册（仅诊断）",
     }
 }
 
-fn fmt(m: &BTreeMap<&str, usize>) -> String {
+/// 粗分品类：只用标题里的结构词，不当精确判定
+fn categorize(rows: &[ictwb_fetch::ParamRow]) -> &'static str {
+    let has = |k: &str| rows.iter().any(|r| r.title.contains(k));
+    if has("无线") || has("射频") || has("天线") || has("Wi-Fi") {
+        "无线设备"
+    } else if has("交换容量") || has("VLAN") || has("以太网端口") || has("端口数") {
+        "交换机类"
+    } else {
+        "其他"
+    }
+}
+
+fn fmt_cat(m: &BTreeMap<&str, usize>) -> String {
     m.iter()
         .map(|(k, v)| format!("{k} {v}"))
         .collect::<Vec<_>>()
         .join(" / ")
+}
+
+fn fmt_grouped(m: &BTreeMap<(&str, &str), usize>) -> Vec<String> {
+    let mut out = Vec::new();
+    for cat in ["交换机类", "无线设备", "其他"] {
+        let parts: Vec<String> = m
+            .iter()
+            .filter(|((c, _), _)| *c == cat)
+            .map(|((_, b), v)| format!("{b} {v}"))
+            .collect();
+        if !parts.is_empty() {
+            out.push(format!("{cat}：{}", parts.join(" / ")));
+        }
+    }
+    out
 }

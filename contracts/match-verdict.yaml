@@ -1,0 +1,64 @@
+contract_id: match-verdict
+schema_version: 1
+# 状态：pending —— 判据已落地在 core/match，但「选型阶段 E1 能否淘汰」这一条的上级
+# 条款（AGENTS.md R-11 边界段 / D-229 / D-230）仍是 pending_review，本契约随其状态走。
+# 依据：第 107 轮 T12 审查 N-107-3（match 判据只写在代码 doc 里，没有冻结规格）。
+status: pending
+decision_ref: [D-105, D-213, D-229, D-230, D-404]
+source: "M1 生成；实现在 core/match/src/lib.rs，本契约与实现逐条对齐（门禁未接入）"
+
+# 一、三值
+verdict:
+  values: [satisfied, violated, unknown]
+  rule: "unknown 必须带原因；不得用布尔替代（把『证据不足』折成任何一极都会污染 R 口径）"
+  unknown_reasons:
+    - {id: missing, meaning: "该槽位没有事实行"}
+    - {id: no_value, meaning: "有事实行但没有可比值（E2 / E3）"}
+    - {id: no_tier, meaning: "需要速率档，但事实只给值不给档"}
+    - {id: no_veto, meaning: "有值但等级无淘汰权（E1-s 人工补录）"}
+    - {id: unregistered, meaning: "槽位未进 slot-registry 或标 slot_unregistered，没有资格出判定"}
+
+# 二、证据权力（判据写死在 Fact::effective_grade，调用方不得自行放宽）
+evidence_power:
+  - {grade: E0,    can_satisfy: true,  can_veto: true}
+  - {grade: E1,    can_satisfy: true,  can_veto: true,  note: "选型阶段能否 veto 取决于 R-11 边界段，该段 pending_review（见 open_questions）"}
+  - {grade: E1-s,  can_satisfy: true,  can_veto: false, note: "人工补录无淘汰权（D-105）"}
+  - {grade: E2,    can_satisfy: false, can_veto: false, note: "INV-3：norm_value 必空，无值可比"}
+  - {grade: E3,    can_satisfy: false, can_veto: false}
+  downgrade_rules:
+    - "manual_entry=true => 一律按 E1-s（即使上游标 E1）"
+    - "verified=false => 一律按 E3"
+  data_layer_assert:
+    - "grade=E2 且 value 非空 => debug_assert 触发（数据层违约，不是匹配问题）"
+
+# 三、多行合并（同一槽位多行，N-85-3 落地前的临时口径）
+merge:
+  order: "等级先取更弱；等级相同再按 kind 定向"
+  readable_first: "存在 E0/E1/E1-s 行时只用这些行；全不可读才用 E2/E3 表达无值"
+  by_kind:
+    AtLeast: "取更小值"
+    AtMost: "取更大值（取小是乐观，会假通过）"
+    TierAtLeast: "取更低档"
+    Present: "取更小值（0 = 明确没有）"
+
+# 四、槽位资格
+slot_eligibility:
+  rule: "FieldRule::slot_unregistered=true 的槽位一律 Unknown(unregistered)，不得出 violated/satisfied"
+  current_unregistered: [poe_port_w, uplink_speed]
+  reason: "两者都还没进 contracts/slot-registry.yaml；登记属口径变更，须 1.3 + 1.5"
+
+# 五、字段规则（哪个标题属于哪个槽位）
+field_rules:
+  precedence: "exclude 优先于 include（顺序不可换）"
+  value_must_parse: "命中标题但值解析不出来（如『支持/不支持』）一律跳过"
+  entries:
+    - {slot: poe_budget_w, include: [整机最大PoE输出功率, PoE供电总功率, 整机PoE功率], exclude: [单口]}
+    - {slot: poe_port_w,   include: [单口最大PoE输出功率, 单端口最大PoE], exclude: []}
+    - {slot: uplink_speed, include: [上联口最大传输速率, 上联光口最大传输速率, 端口速率, 接口速率], exclude: [无线速率, Wi-Fi, WLAN, 限制, 双工，流控]}
+
+open_questions:
+  - id: Q-match-1
+    question: "选型阶段 E1 直读值能否淘汰（C-107-3）"
+    options: ["A 按 R-11 字面：选型层 E1 只 flag 进人工，淘汰留给交付前校验", "B 用户拍板把 D-229/D-230 边界段转 active"]
+    blocked_by: 用户
+    state: 待用户拍板
