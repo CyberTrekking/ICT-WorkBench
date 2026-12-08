@@ -383,6 +383,65 @@ fn main() {
             }
         }
 
+        // 上联通道（D-455）：端口账只保证下游插得下，不保证两层之间接得上。
+        // 只在「两个交换类层」之间判，避免把 AP/网关混进来误报；口数取不到就跳过，不猜。
+        {
+            let sw: Vec<&ictwb_ingest::plan::PlanRow> = set
+                .rows
+                .iter()
+                .filter(|r| matches!(r.cand.cls.as_deref(), Some("switch") | Some("chassis")))
+                .collect();
+            if sw.len() >= 2 {
+                let ap_cam: u32 = set
+                    .rows
+                    .iter()
+                    .filter(|r| matches!(r.cand.cls.as_deref(), Some("ap") | Some("camera")))
+                    .map(|r| r.qty)
+                    .sum();
+                for i in 0..sw.len() - 1 {
+                    let (up, down) = (&sw[i], &sw[i + 1]);
+                    // 上层：下游是下一层；下层：下游是终端设备
+                    let up_dn = down.qty;
+                    let down_dn = ap_cam;
+                    let (Some(up_c), Some(dn_c)) = (
+                        up.cand.supply.get("copper_ports").copied(),
+                        down.cand.supply.get("copper_ports").copied(),
+                    ) else {
+                        continue; // 电口数取不到，不判
+                    };
+                    let up_ports = ictwb_consistency::UplinkPorts {
+                        fiber: up.cand.supply.get("fiber_ports").copied().unwrap_or(0.0)
+                            * f64::from(up.qty),
+                        copper_spare: up_c * f64::from(up.qty)
+                            - f64::from(up_dn)
+                            - f64::from(up.qty),
+                        speed_mbps: up.cand.supply.get("uplink_speed").copied(),
+                    };
+                    let down_ports = ictwb_consistency::UplinkPorts {
+                        fiber: down.cand.supply.get("fiber_ports").copied().unwrap_or(0.0)
+                            * f64::from(down.qty),
+                        copper_spare: dn_c * f64::from(down.qty)
+                            - f64::from(down_dn)
+                            - f64::from(down.qty),
+                        speed_mbps: down.cand.supply.get("uplink_speed").copied(),
+                    };
+                    if let Some(f) = ictwb_consistency::check_uplink_path(up_ports, down_ports) {
+                        println!(
+                            "  [{}] {}：{}↔{} {}",
+                            f.code,
+                            if f.severity == ictwb_consistency::Severity::Block { "拦" } else { "提示" },
+                            up.label,
+                            down.label,
+                            f.detail
+                        );
+                        if f.severity == ictwb_consistency::Severity::Block {
+                            blocked = true;
+                        }
+                    }
+                }
+            }
+        }
+
         let devs: Vec<Deviation> = set
             .rows
             .iter()
@@ -445,8 +504,9 @@ fn main() {
     println!("    · PoE 整网预算（Σ受电 ≤ Σ预算）");
     println!("    · PoE 单口能力（单台要多少 vs 单口给多少）");
     println!("    · 品类准入（品类不符淘汰、判不出品类进待确认池）");
+    println!("    · 上联通道（两层之间有没有共同可用的光口/余电口，D-455）");
     println!("  未做（命中任一，方案不能当成品交付）：");
-    println!("    · 上联链路与光模块配对（端口数够 ≠ 接得上）");
+    println!("    · 光模块型号配对（只判「光口对光口」，没判速率/波长/单多模，那是选配件不是主机）");
     println!("    · 授权 / License 齐套");
     println!("    · 机框电源侧冗余（D-228 默认不要求冗余，故未判）");
     println!("    · 管理网 / 无线控制器纳管可达性");

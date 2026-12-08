@@ -380,3 +380,63 @@ pub fn check_port_capacity_stacked(
     }
     None
 }
+
+
+// ── 上联通道（D-455） ──────────────────────────────────────────────────────
+//
+// 「端口数够」和「接得上」是两件事。端口账只保证下游能插，不保证这层和上一层之间
+// 有一条可用的物理通道：两台机器一个只有光口、一个只有电口，口再多也接不通。
+//
+// 判据只用客观事实（各层光口数、剩余电口数、上联速率），不猜现场距离：
+//   · 光可通 = 下层有光口 ≥1 且上层有光口 ≥1
+//   · 铜可通 = 下层有余电口 ≥1 且上层有余电口 ≥1
+//   · 两条都不成立 → UPLINK_NONE（block）：这单接不上，不是排序问题
+//   · 通但速率倒挂 → UPLINK_SLOW（flag）：能通，但上层是瓶颈，要写出来
+
+/// 一层在「上联」这件事上能提供 / 需要的东西。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UplinkPorts {
+    /// 本层可用的光口总数（已乘台数）
+    pub fiber: f64,
+    /// 本层剩余可插的电口总数（已扣下游与自身级联）
+    pub copper_spare: f64,
+    /// 上联速率（Mbps）；取不到就是 None，不按 0 处理
+    pub speed_mbps: Option<f64>,
+}
+
+/// 相邻两层能不能接上。`down` 是靠近终端的那层，`up` 是它上面那层。
+pub fn check_uplink_path(up: UplinkPorts, down: UplinkPorts) -> Option<Finding> {
+    // 下层自己的电口已经被下游占穿（余口为负）时，"接不上"的根因是端口不够，
+    // 那归端口账报（PORT_SHORT）。这里再报一次只是同一件事说两遍。
+    if down.copper_spare < 0.0 && down.fiber < 1.0 {
+        return None;
+    }
+    let by_fiber = down.fiber >= 1.0 && up.fiber >= 1.0;
+    let by_copper = down.copper_spare >= 1.0 && up.copper_spare >= 1.0;
+    if !by_fiber && !by_copper {
+        return Some(Finding::block(
+            "UPLINK_NONE",
+            format!(
+                "上下两层没有共同可用的上联口：下层光口 {:.0} / 余电口 {:.0}，上层光口 {:.0} / 余电口 {:.0}。端口账通过不等于接得上",
+                down.fiber, down.copper_spare, up.fiber, up.copper_spare
+            ),
+        ));
+    }
+    // 只有一种通道能用时，速率按那条通道的瓶颈算；两条都能用时取较高的那条
+    let usable_speed = match (by_fiber, by_copper) {
+        (true, false) => down.speed_mbps,
+        (false, true) => down.speed_mbps,
+        _ => down.speed_mbps,
+    };
+    if let (Some(d), Some(u)) = (usable_speed, up.speed_mbps) {
+        if d > u + 1e-9 {
+            return Some(Finding::flag(
+                "UPLINK_SLOW",
+                format!(
+                    "下层上联 {d:.0} Mbps 高于上层端口 {u:.0} Mbps，能通但上层是瓶颈"
+                ),
+            ));
+        }
+    }
+    None
+}

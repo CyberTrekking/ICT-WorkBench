@@ -271,3 +271,46 @@ fn unknown_copper_ports_flags_not_blocks() {
     assert_eq!(f.code, "PORT_UNKNOWN");
     assert_eq!(f.severity, Severity::Flag);
 }
+
+// ── 上联通道（D-455） ──────────────────────────────────────────────────────
+
+#[test]
+fn fiber_to_fiber_is_a_path() {
+    let up = UplinkPorts { fiber: 4.0, copper_spare: 20.0, speed_mbps: Some(10000.0) };
+    let down = UplinkPorts { fiber: 2.0, copper_spare: 0.0, speed_mbps: Some(1000.0) };
+    assert_eq!(check_uplink_path(up, down), None);
+}
+
+#[test]
+fn no_common_media_is_blocked() {
+    // 下层只有光口，上层只有电口 —— 口再多也接不上
+    let up = UplinkPorts { fiber: 0.0, copper_spare: 24.0, speed_mbps: Some(1000.0) };
+    let down = UplinkPorts { fiber: 2.0, copper_spare: 0.0, speed_mbps: Some(1000.0) };
+    let f = check_uplink_path(up, down).expect("要拦");
+    assert_eq!(f.code, "UPLINK_NONE");
+    assert_eq!(f.severity, Severity::Block);
+}
+
+#[test]
+fn speed_inversion_is_flagged_not_blocked() {
+    let up = UplinkPorts { fiber: 4.0, copper_spare: 0.0, speed_mbps: Some(1000.0) };
+    let down = UplinkPorts { fiber: 2.0, copper_spare: 0.0, speed_mbps: Some(10000.0) };
+    let f = check_uplink_path(up, down).expect("要提示");
+    assert_eq!(f.code, "UPLINK_SLOW");
+    assert_eq!(f.severity, Severity::Flag);
+}
+
+#[test]
+fn unknown_speed_does_not_invent_a_number() {
+    let up = UplinkPorts { fiber: 4.0, copper_spare: 0.0, speed_mbps: None };
+    let down = UplinkPorts { fiber: 2.0, copper_spare: 0.0, speed_mbps: Some(10000.0) };
+    assert_eq!(check_uplink_path(up, down), None, "取不到速率就不许判倒挂");
+}
+
+#[test]
+fn port_shortage_is_not_reported_twice_as_uplink() {
+    // 余电口为负 = 端口账该报的，不在这里重复报
+    let up = UplinkPorts { fiber: 2.0, copper_spare: 43.0, speed_mbps: Some(1000.0) };
+    let down = UplinkPorts { fiber: 0.0, copper_spare: -2.0, speed_mbps: Some(1000.0) };
+    assert_eq!(check_uplink_path(up, down), None);
+}
