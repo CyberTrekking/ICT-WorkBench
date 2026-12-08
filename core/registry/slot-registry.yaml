@@ -3,8 +3,8 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 16
-planned_note: "demand-schema.yaml 的 16 个槽位中，本轮落 10 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）"
+planned_total: 18
+planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 12 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）"
 
 slots:
   - id: copper_ports
@@ -52,6 +52,16 @@ slots:
     label: 是否需要无线
     demand_key: need_wireless
     reason: "决定是否要 AP；否定域的判定落点"
+  - id: ap_capacity
+    version: 1
+    label: 单台 AP 带机量
+    demand_key: ap_capacity
+    reason: "D-442：官网「推荐无线关联终端数」接入判定，AP 层终于有可比能力，不再三档同型号"
+  - id: wifi_rate_mbps
+    version: 1
+    label: 整机最大无线速率
+    demand_key: wifi_rate_mbps
+    reason: "D-442：官网「整机最大无线速率」，soft 槽位，只用于偏离注明与打分"
   - id: need_ac
     version: 1
     label: 是否需要 AC

@@ -4,7 +4,7 @@ status: pending
 decision_ref: D-106
 source: "M1 生成；权威实现在 core/registry/slot-registry.yaml，本契约与之逐项一致（门禁 slot_registry_parity 互校）"
 coverage: partial
-planned_total: 16
+planned_total: 18
 partial_rule: "partial 下产出的 R / judged_rate / params_empty 必须带 partial-registry 标记，不得作放行依据（第 82 轮 T12 裁定）"
 required_meta_contract: [slot_id, normalization_target_version]
 missing_policy: E3
@@ -19,5 +19,7 @@ slots:
   - {id: load_type, version: 1, demand_key: load_type}
   - {id: need_wireless, version: 1, demand_key: need_wireless}
   - {id: need_ac, version: 1, demand_key: need_ac}
+  - {id: ap_capacity, version: 1, demand_key: ap_capacity}
+  - {id: wifi_rate_mbps, version: 1, demand_key: wifi_rate_mbps}
   - {id: scene, version: 1, demand_key: scene}
   - {id: scene_area_band, version: 1, demand_key: scene_area_band}

@@ -191,10 +191,11 @@ mod tests {
     #[test]
     fn parses_authoritative_file() {
         let r = Registry::parse(AUTHORITATIVE).expect("权威文件必须可解析");
-        // 10 个判定槽位 + 2 个上下文槽位（scene / scene_area_band，D-419）
-        assert_eq!(r.slots.len(), 12, "10 判定 + 2 上下文");
+        // 12 个判定槽位 + 2 个上下文槽位（scene / scene_area_band，D-419）
+        // D-442 起 AP 侧多了 ap_capacity / wifi_rate_mbps 两个判定槽位
+        assert_eq!(r.slots.len(), 14, "12 判定 + 2 上下文");
         let judgeable = r.slots.iter().filter(|s| s.consumer.as_deref() != Some("rule_only")).count();
-        assert_eq!(judgeable, 10, "参与硬约束判定的仍是 10 个");
+        assert_eq!(judgeable, 12, "参与硬约束判定的 12 个");
         assert!(r.is_partial());
         assert!(r.planned_total > 12);
         assert!(r.slots.iter().any(|s| s.id == "poe_in_w"), "T12 建议换入 poe_in_w");
@@ -229,7 +230,7 @@ mod tests {
 
     #[test]
     fn rejects_partial_with_full_count() {
-        let bad = AUTHORITATIVE.replace("planned_total: 16", "planned_total: 12");
+        let bad = AUTHORITATIVE.replace("planned_total: 18", "planned_total: 14");
         let err = Registry::parse(&bad).unwrap_err();
         assert!(err.contains("名不副实"), "partial 却 planned_total == 已落数，必须报错：{err}");
     }

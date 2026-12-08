@@ -93,6 +93,10 @@ pub const REGISTERED_SLOTS: &[&str] = &[
     "load_type",
     "need_wireless",
     "need_ac",
+    // D-442：AP 带机量（hard）与整机速率（soft）。在此之前 AP 层没有任何能比较的能力，
+    // 三档只能给出同一台型号——不是排序错，是没数据可排。
+    "ap_capacity",
+    "wifi_rate_mbps",
 ];
 
 /// 该槽位是否有资格出判定：**必须在册**，且字段规则没把它标成 `slot_unregistered`。

@@ -118,6 +118,27 @@ slots:
       无交叉比对路径（V29-2）。mixed 命中属分频段部分满足，M2 须出偏离注明、
       不得按全满足放行（V29-3）。比对映射：directional←directional/switchable/mixed；
       omni←omni/switchable/mixed；switchable←仅 switchable；mixed←mixed；any/空不判。
+  ap_capacity:
+    label: 单台 AP 需要带的终端数
+    type: int
+    class: hard
+    compare: "≥"
+    product_field: "官网「推荐无线关联终端数」"
+    why_hard: "带机量不够就是小马拉大车：一台标称带 30 个终端的 AP 硬顶 60 个人，卡顿掉线是必然的，不能靠注明偏离交付"
+    note: |
+      这是把 835 个采集目标里真正能进判定的字段接进引擎的第一步（D-442）。
+      取不到就按 E3 转人工（`AP_CAPACITY_UNKNOWN`），**不得当成够用**。
+      户型/人数由需求侧换算：办公按「工位数 × 1.5 终端」，客房按「每间 2 终端」，
+      换算表在 `config/ask-flow.json` 里声明，不写在代码里（D-422）。
+  wifi_rate_mbps:
+    label: 整机最大无线速率（Mbps）
+    type: int
+    class: soft
+    compare: "≥"
+    product_field: "官网「整机最大无线速率」"
+    note: |
+      速率快慢是程度问题不是有无问题，所以归 soft：不满足要写偏离（差多少、
+      对体验的影响），但不淘汰。取不到走人工，不按 0 参与打分（R-11）。
   need_ac:
     label: 是否需要集成 AC 管理 AP
     type: bool

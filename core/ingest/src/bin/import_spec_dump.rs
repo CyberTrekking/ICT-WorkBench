@@ -212,6 +212,14 @@ fn evaluate(rule: &SlotRule, rows: &[Value]) -> Option<(String, String)> {
                 let n = sum_or_max(rule, &hits_rows, |s| first_int(s))?;
                 format!("{}", n as i64)
             }
+            // 「推荐无线关联终端数」这类字段把各频段/各协议的带机量挤在一段文本里
+            // （`12(2.4G) / 36(5G) / 48(同时启用)`），首个数字是单频段的最小数，
+            // 按它判会**系统性低估**带机量。peak = 取文本里最大的那个数字，
+            // 对应「同时启用」那一档，也是厂商标称的整机带机量。
+            "peak" => {
+                let n = sum_or_max(rule, &hits_rows, |s| peak_int(s))?;
+                format!("{}", n as i64)
+            }
             "watts" => {
                 let w = sum_or_max(rule, &hits_rows, watts)?;
                 trim_f(w)
@@ -261,6 +269,57 @@ where
         });
     }
     acc
+}
+
+/// 带机量字段取「括号前的那个数」里的最大值。
+///
+/// 官网把各频段/各协议挤成一段：`12（2.4GHz） / 36（5GHz） / 48（2.4GHz和5GHz同时启用）`。
+/// 规律是**数字紧跟全角括号**，而协议号（802.11ax）、频宽（160MHz）都不跟括号——
+/// 这条规律比「取文本里最大的数」稳，后者会把 802 和 160 当带机量（实测犯过）。
+/// 文本里一个括号都没有时（如单值 `20`）退回取最大整数。
+fn peak_int(s: &str) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    let chars: Vec<char> = s.chars().collect();
+    for i in 0..chars.len() {
+        if chars[i] != '（' {
+            continue;
+        }
+        // 从括号向左跳过空白，收集数字
+        let mut j = i;
+        while j > 0 && (chars[j - 1] == ' ' || chars[j - 1] == '\n' || chars[j - 1] == '\r' || chars[j - 1] == '\t') {
+            j -= 1;
+        }
+        let end = j;
+        while j > 0 && chars[j - 1].is_ascii_digit() {
+            j -= 1;
+        }
+        if j == end {
+            continue;
+        }
+        let num: String = chars[j..end].iter().collect();
+        if let Ok(v) = num.parse::<f64>() {
+            best = Some(best.map_or(v, |b: f64| b.max(v)));
+        }
+    }
+    if best.is_some() {
+        return best;
+    }
+    // 没有括号：取所有整数里最大的
+    let mut cur = String::new();
+    for ch in s.chars() {
+        if ch.is_ascii_digit() {
+            cur.push(ch);
+        } else {
+            if let Ok(v) = cur.parse::<f64>() {
+                best = Some(best.map_or(v, |b: f64| b.max(v)));
+            }
+            cur.clear();
+        }
+    }
+    if let Ok(v) = cur.parse::<f64>() {
+        best = Some(best.map_or(v, |b: f64| b.max(v)));
+    }
+    best
 }
 
 fn first_int(s: &str) -> Option<f64> {
