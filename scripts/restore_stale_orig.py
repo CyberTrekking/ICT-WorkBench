@@ -88,14 +88,29 @@ def restore_one(target: Path, orig: Path) -> str:
     return "restored"
 
 
+def _count_debris(d: Path) -> tuple[int, int]:
+    """返回 (现存 orphan 总数, 崩溃垃圾数)。垃圾 = *.pre-restore.*.tmp 或 0 字节备份。"""
+    orphans = len(list(d.rglob("*.orphan.*")))
+    junk = 0
+    for p in d.rglob("*.pre-restore.*"):
+        if p.name.endswith(".tmp") or p.stat().st_size == 0:
+            junk += 1
+    return orphans, junk
+
+
 def sweep(root: Path) -> int:
     found = 0
     restored = 0
     orphan = 0
+    orphan_total = 0
+    junk_total = 0
     for base in ROOTS:
         d = root / base
         if not d.is_dir():
             continue
+        o_all, j_all = _count_debris(d)
+        orphan_total += o_all
+        junk_total += j_all
         for orig in sorted(d.rglob("*.orig")):
             found += 1
             status = restore_one(orig.with_suffix(""), orig)
@@ -115,6 +130,13 @@ def sweep(root: Path) -> int:
     # 机读出口（第 150 轮 N-150-2）：数由脚本自己数，别让 shell 去 grep 中文句子
     print(f"RESTORED={restored}")
     print(f"ORPHAN={orphan}")
+    # 第 151 轮 §三：orphan 是「留着等人归位」的状态，必须数**积压**，不是数本轮新生——
+    # 已改名的 orphan 下轮扫不到，只数新生等于永远报 0。
+    print(f"ORPHAN_NEW={orphan}")
+    print(f"ORPHAN_TOTAL={orphan_total}")
+    if junk_total:
+        print(f"注意：有 {junk_total} 个崩溃残留（*.pre-restore.*.tmp 或 0 字节备份），sweep 不删，请人工看一眼")
+    print(f"DEBRIS={junk_total}")
     return 0
 
 

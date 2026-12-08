@@ -29,13 +29,18 @@ if python3 scripts/restore_stale_orig.py >/tmp/restore_orig.log 2>&1; then
   cat /tmp/restore_orig.log
   # 机读出口（第 150 轮 N-150-2）：数由脚本给，别 grep 中文句子（那永远 ≤1）
   RESTORED=$(sed -n 's/^RESTORED=//p' /tmp/restore_orig.log | tail -1); RESTORED=${RESTORED:-0}
-  ORPHAN=$(sed -n 's/^ORPHAN=//p' /tmp/restore_orig.log | tail -1); ORPHAN=${ORPHAN:-0}
+  ORPHAN=$(sed -n 's/^ORPHAN_TOTAL=//p' /tmp/restore_orig.log | tail -1); ORPHAN=${ORPHAN:-0}
+  DEBRIS=$(sed -n 's/^DEBRIS=//p' /tmp/restore_orig.log | tail -1); DEBRIS=${DEBRIS:-0}
   NOTE="不覆盖未备份的源码"
   if [ "$RESTORED" -gt 0 ]; then
     NOTE="${NOTE}，换回 ${RESTORED} 批（绿灯不代表你的未提交改动还在）"
   fi
   if [ "$ORPHAN" -gt 0 ]; then
-    NOTE="${NOTE}，${ORPHAN} 个 orphan 待人工归位"
+    # 报**积压**总数（第 151 轮 §三），不是本轮新生
+    NOTE="${NOTE}，孤儿残留待归位 ${ORPHAN} 个"
+  fi
+  if [ "$DEBRIS" -gt 0 ]; then
+    NOTE="${NOTE}，崩溃残留 ${DEBRIS} 个"
   fi
   pass "变异残留恢复（${NOTE}）"
 else
