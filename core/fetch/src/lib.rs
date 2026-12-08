@@ -72,7 +72,12 @@ pub struct ParamRow {
 /// 前者是「页面在但参数节点全 miss」，后者是「一次查询命中多个型号，不猜」（N-80-2）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Table {
-    Params(Vec<ParamRow>),
+    /// `rows` 是值通道；`model` 是这份响应**内部**的 `productModel`（规范化后）。
+    /// 为空 = 这份页面没写自己是谁——「页在」不等于「这行参数属于哪个型号」。
+    Params {
+        rows: Vec<ParamRow>,
+        model: Option<String>,
+    },
     Empty,
     AmbiguousModels(usize),
 }
@@ -157,7 +162,8 @@ pub fn parse_table(raw: &str) -> Result<Table, String> {
     if rows.is_empty() {
         return Ok(Table::Empty);
     }
-    Ok(Table::Params(rows))
+    let model = models.first().map(|m| normalize_model(m)).filter(|m| !m.is_empty());
+    Ok(Table::Params { rows, model })
 }
 
 /// 型号标题的四步规范化（§5.4.3）。**实现顺序与规格文字顺序不同，理由写在这里**：
@@ -191,6 +197,11 @@ fn strip_brackets(s: &str) -> String {
 
 /// 标题是否就是这个型号：**相等 或 页标题以查询串结尾**（§5.4.3 第 4 步的后缀容错）。
 /// 后缀容错是实测逼出来的：报价单里常省掉前缀，只写型号主干。
+///
+/// **用途范围（N-101-1）**：只服务 **HTML 单页形态**（§5.4.4 / M3）——那种页面没有结构化
+/// `productModel`，只能从标题节点拿型号、再和查询串比。**接口形态（A 形态）不用它**：那里有
+/// `specItems[].productModel` 的精确值，身份判定走 `parse_table` 的唯一/多型号分支，比字符串后缀匹配硬。
+/// 因此在 `HttpFetcher` 落地前，它没有生产调用者是**预期的**，不是「写了没接线」；M3 接 HTML 形态时接。
 pub fn model_matches(query: &str, page_title: &str) -> bool {
     let q = normalize_model(query);
     if q.is_empty() {
@@ -210,7 +221,7 @@ pub fn classify(step1_raw: &str, step2_raw: &str, final_url: &str, fetched_at: &
         return FetchOutcome::NotFound;
     }
     match parse_table(step2_raw) {
-        Ok(Table::Params(_)) => FetchOutcome::Fetched {
+        Ok(Table::Params { .. }) => FetchOutcome::Fetched {
             raw: step2_raw.to_string(),
             final_url: final_url.to_string(),
             fetched_at: fetched_at.to_string(),
@@ -264,24 +275,79 @@ pub fn content_fingerprint(rows: &[ParamRow]) -> u64 {
     h.finish()
 }
 
-/// 同批次同内容检测：返回「指纹相同且型号不同」的组，每组是若干 sku（按字典序）。
-/// 返回非空即表示这些 sku 的参数**一律进人工**，只能证明「页存在」。
-pub fn same_content_groups(
-    per_sku: &std::collections::BTreeMap<String, Vec<ParamRow>>,
-) -> Vec<Vec<String>> {
-    let mut by_fp: std::collections::BTreeMap<u64, Vec<String>> = std::collections::BTreeMap::new();
-    for (sku, rows) in per_sku {
+/// 同批次同内容检测的结果。**三类的后果不同，不许合并成一堆**：
+///
+/// - `conflicts`：指纹相同、而**各自页面里写着的型号不是同一个** → 至少有一方被错配，
+///   这些 sku 的参数一律进人工，只能证明「页存在」（规格 §5.4.2 硬约束 3）。
+/// - `no_identity`：指纹相同、但页面里根本没写型号 → 不是「跨型号」，是**不知道这行属于谁**，
+///   比同内容更硬的理由：不得作任何一方的证据。单独列出，别混进 conflicts 充数。
+/// - `duplicate_pages`：指纹相同、型号也确实是同一个 → 同一台设备被用两种写法抓了两遍，
+///   去重即可，**不构成冲突**（不拦，否则正常型号会因为多一个文件名而进人工）。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SameContentReport {
+    pub conflicts: Vec<Vec<String>>,
+    pub no_identity: Vec<Vec<String>>,
+    pub duplicate_pages: Vec<Vec<String>>,
+}
+
+/// 判「是不是不同型号」只看**页面内部**写着的 `productModel`，不看调用方给的 sku 串：
+/// sku 是报价单写法（可能省厂商前缀、可能有别名），用它判会把同一台设备判成两台。
+///
+/// 入参第二元为 `(页面内部型号, 参数行)`；内部型号由 `parse_table` 给出（`None` = 页面没写）。
+pub fn same_content_report(
+    per_sku: &std::collections::BTreeMap<String, (Option<String>, Vec<ParamRow>)>,
+) -> SameContentReport {
+    let mut by_fp: std::collections::BTreeMap<u64, Vec<(String, Option<String>)>> =
+        std::collections::BTreeMap::new();
+    for (sku, (model, rows)) in per_sku {
         if rows.is_empty() {
             continue; // 空参数不参与：那是「没拿到」，不是「拿到了同样的内容」
         }
-        by_fp.entry(content_fingerprint(rows)).or_default().push(sku.clone());
+        let m = model
+            .as_deref()
+            .map(normalize_model)
+            .filter(|m| !m.is_empty());
+        by_fp
+            .entry(content_fingerprint(rows))
+            .or_default()
+            .push((sku.clone(), m));
     }
-    let mut out: Vec<Vec<String>> = by_fp
-        .into_values()
-        .filter(|skus| skus.len() > 1)
-        .collect();
-    out.sort();
-    out
+
+    let mut report = SameContentReport::default();
+    for group in by_fp.into_values() {
+        if group.len() < 2 {
+            continue;
+        }
+        let mut known: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        let mut unknown: Vec<String> = Vec::new();
+        for (sku, model) in group {
+            match model {
+                Some(m) => known.entry(m).or_default().push(sku),
+                None => unknown.push(sku),
+            }
+        }
+        unknown.sort();
+        if !unknown.is_empty() {
+            report.no_identity.push(unknown);
+        }
+        if known.len() > 1 {
+            // 内部型号互不相同却同内容：无法判定谁才是这串参数的主人 → 全体进人工。
+            let mut all: Vec<String> = known.into_values().flatten().collect();
+            all.sort();
+            report.conflicts.push(all);
+        } else if let Some(skus) = known.into_values().next() {
+            if skus.len() > 1 {
+                let mut skus = skus;
+                skus.sort();
+                report.duplicate_pages.push(skus);
+            }
+        }
+    }
+    report.conflicts.sort();
+    report.no_identity.sort();
+    report.duplicate_pages.sort();
+    report
 }
 
 #[cfg(test)]
@@ -316,7 +382,8 @@ mod tests {
     #[test]
     fn table_skips_empty_values_and_maps_group_title() {
         let t = parse_table(STEP2_OK).unwrap();
-        let Table::Params(rows) = t else { panic!("应为参数行") };
+        let Table::Params { rows, model } = t else { panic!("应为参数行") };
+        assert_eq!(model.as_deref(), Some("XXAAAA"), "内部型号要带出来（规范化后）");
         assert_eq!(rows.len(), 2, "空值那行不得进值通道");
         assert_eq!(rows[0].group, "硬件特性");
         assert_eq!(rows[0].title, "接口");
@@ -386,30 +453,62 @@ mod tests {
 
     #[test]
     fn identical_content_across_models_is_flagged() {
-        // 规格 §5.4.2 硬约束 3：三台不同型号拿到完全相同的参数内容，不得各自记成证据。
+        // 规格 §5.4.2 硬约束 3：三台**页面内部写着不同型号**却拿到完全相同的参数内容，
+        // 至少一方被错配 → 一律进人工，不得各自记成证据。
         let rows = vec![
             ParamRow { group: "系列".into(), title: "系列".into(), value: "PM-7X00".into() },
         ];
         let mut per_sku = std::collections::BTreeMap::new();
-        per_sku.insert("PM-0001".to_string(), rows.clone());
-        per_sku.insert("PM-0002".to_string(), rows.clone());
-        per_sku.insert("PM-0003".to_string(), rows.clone());
+        for (sku, model) in [("PM-0001", "PM-0001"), ("PM-0002", "PM-0002"), ("PM-0003", "PM-0003")] {
+            per_sku.insert(sku.to_string(), (Some(model.to_string()), rows.clone()));
+        }
         // 第四台内容不同，不得被卷进去
         per_sku.insert(
             "PM-0004".to_string(),
-            vec![ParamRow { group: "系列".into(), title: "系列".into(), value: "PM-8X00".into() }],
+            (
+                Some("PM-0004".to_string()),
+                vec![ParamRow { group: "系列".into(), title: "系列".into(), value: "PM-8X00".into() }],
+            ),
         );
-        let groups = same_content_groups(&per_sku);
-        assert_eq!(groups.len(), 1, "只有一组同内容");
-        assert_eq!(groups[0], vec!["PM-0001", "PM-0002", "PM-0003"]);
+        let r = same_content_report(&per_sku);
+        assert_eq!(r.conflicts.len(), 1, "只有一组跨型号冲突");
+        assert_eq!(r.conflicts[0], vec!["PM-0001", "PM-0002", "PM-0003"]);
+        assert!(r.no_identity.is_empty());
+        assert!(r.duplicate_pages.is_empty());
+    }
+
+    #[test]
+    fn same_model_two_spellings_is_not_a_conflict() {
+        // C-101-1：两个文件名写法（报价单省了前缀）指向**同一台**，不算冲突；
+        // 否则正常型号会因为多一个文件名而进人工。
+        let rows = vec![ParamRow { group: "系列".into(), title: "系列".into(), value: "PM-7X00".into() }];
+        let mut per_sku = std::collections::BTreeMap::new();
+        per_sku.insert("PM-0101".to_string(), (Some("PM-0101".to_string()), rows.clone()));
+        per_sku.insert("0101".to_string(), (Some("PM-0101".to_string()), rows.clone()));
+        let r = same_content_report(&per_sku);
+        assert!(r.conflicts.is_empty(), "同一型号两种写法不得判为跨型号冲突");
+        assert_eq!(r.duplicate_pages, vec![vec!["0101".to_string(), "PM-0101".to_string()]]);
+    }
+
+    #[test]
+    fn same_content_without_page_identity_is_listed_separately() {
+        // 页面没写自己是谁：理由比「同内容」更硬——不知道这行属于哪台，不得作证据。
+        let rows = vec![ParamRow { group: "系列".into(), title: "系列".into(), value: "PM-7X00".into() }];
+        let mut per_sku = std::collections::BTreeMap::new();
+        per_sku.insert("PM-0201".to_string(), (None, rows.clone()));
+        per_sku.insert("PM-0202".to_string(), (None, rows.clone()));
+        let r = same_content_report(&per_sku);
+        assert!(r.conflicts.is_empty(), "无身份不得混进跨型号冲突");
+        assert_eq!(r.no_identity, vec![vec!["PM-0201".to_string(), "PM-0202".to_string()]]);
     }
 
     #[test]
     fn empty_rows_never_count_as_same_content() {
         // 空参数是「没拿到」，不是「拿到了同样的空」——不能因为都空就把型号判成同内容。
         let mut per_sku = std::collections::BTreeMap::new();
-        per_sku.insert("PM-0001".to_string(), Vec::new());
-        per_sku.insert("PM-0002".to_string(), Vec::new());
-        assert!(same_content_groups(&per_sku).is_empty());
+        per_sku.insert("PM-0001".to_string(), (Some("PM-0001".to_string()), Vec::new()));
+        per_sku.insert("PM-0002".to_string(), (Some("PM-0002".to_string()), Vec::new()));
+        let r = same_content_report(&per_sku);
+        assert!(r.conflicts.is_empty() && r.no_identity.is_empty() && r.duplicate_pages.is_empty());
     }
 }

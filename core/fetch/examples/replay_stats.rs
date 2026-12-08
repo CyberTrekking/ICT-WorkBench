@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use ictwb_fetch::{parse_table, same_content_groups, ParamRow, Table};
+use ictwb_fetch::{parse_table, same_content_report, ParamRow, Table};
 
 fn main() {
     let dir: PathBuf = match std::env::args().nth(1) {
@@ -22,7 +22,7 @@ fn main() {
     let mut bad_json = 0usize;
     let mut ambiguous = 0usize;
     let mut empty_files: Vec<String> = Vec::new();
-    let mut per_sku: std::collections::BTreeMap<String, Vec<ParamRow>> =
+    let mut per_sku: std::collections::BTreeMap<String, (Option<String>, Vec<ParamRow>)> =
         std::collections::BTreeMap::new();
 
     let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
@@ -42,11 +42,11 @@ fn main() {
             }
         };
         match parse_table(&raw) {
-            Ok(Table::Params(rows)) => {
+            Ok(Table::Params { rows, model }) => {
                 params += 1;
                 rows_total += rows.len();
                 let sku = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                per_sku.insert(sku, rows);
+                per_sku.insert(sku, (model, rows));
             }
             Ok(Table::Empty) => {
                 empty += 1;
@@ -62,10 +62,18 @@ fn main() {
     println!("空结构 {empty}");
     println!("非 JSON {bad_json}");
     println!("多型号 {ambiguous}");
-    let dup = same_content_groups(&per_sku);
-    println!("同内容不同型号的组 {}", dup.len());
-    for g in dup.iter().take(5) {
-        println!("  同内容：{} 台 → {:?}", g.len(), g);
+    let r = same_content_report(&per_sku);
+    println!(
+        "同内容：跨型号冲突 {} 组 / 无页面身份 {} 组 / 同型号重复 {} 组",
+        r.conflicts.len(),
+        r.no_identity.len(),
+        r.duplicate_pages.len()
+    );
+    for g in r.conflicts.iter().take(5) {
+        println!("  跨型号同内容：{} 台 → {:?}", g.len(), g);
+    }
+    for g in r.no_identity.iter().take(5) {
+        println!("  无身份同内容：{} 台 → {:?}", g.len(), g);
     }
     if !empty_files.is_empty() {
         println!("空结构清单：{empty_files:?}");
