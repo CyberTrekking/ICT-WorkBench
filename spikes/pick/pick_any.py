@@ -4046,8 +4046,10 @@ def optics_ledger(rows, uplink_multi=1, full=False):
       c) 模块数 ≥ 链路数 × 2；≤ 两端可插口 + 备件常量 OPTIC_SPARE。
     """
     def _num(v):
-        v = re.sub(r"\D", "", str(v or ""))
-        return int(v) if v else 0
+        # 只取开头那段数字：「24（含8个光电复用口）」必须读成 24；
+        # 老写法 re.sub(r"\D","") 会拼成 248，把 24 口的机器算成 248 口（本轮实测踩到）。
+        m = re.match(r"\s*(\d+)", str(v or ""))
+        return int(m.group(1)) if m else 0
 
     chassis_real = {real_of(k) for k in (CHASSIS or {})}
     acc = {"1g": 0, "10g": 0}          # 需上联的接入交换机台数（按上联口型）
@@ -4170,6 +4172,13 @@ def optics_ledger(rows, uplink_multi=1, full=False):
                              used[rate] - (acc_cap[rate] + links),
                              f"[阻断] 满配口径下 {label}模块 {used[rate]} 个 > 两端可插上限 "
                              f"{acc_cap[rate] + links} 个"))
+        elif full and not links:
+            # N-128-1：双光口机型（如 24SFP+4XS）主上联走万兆，千兆侧 links=0 但满配要插满。
+            # 老写法落到「按链路」分支，need=0，于是一插满就被判「多买」——方向是偏严到误判阻断。
+            if used[rate] and acc_cap[rate] and used[rate] != acc_cap[rate]:
+                gaps.append((f"光模块配置·{label}·非主上联满配", abs(used[rate] - acc_cap[rate]),
+                             f"[待核] {label}不是主上联速率（links=0），满配口径应插满 {acc_cap[rate]} 个，"
+                             f"清单 {used[rate]} 个，差 {abs(used[rate] - acc_cap[rate])} 个，需人工核"))
         else:
             spare = OPTIC_SPARE.get(rate, 0)
             need = optic_need(links, acc_cap[rate], full=False, spare=0)   # 备件单独加，不混进 need

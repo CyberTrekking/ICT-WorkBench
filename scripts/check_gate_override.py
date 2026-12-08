@@ -1915,6 +1915,10 @@ def _check_money_ledger(root: Path) -> Dict[str, str]:
             # 按型号比，不按「电源」二字比：缺口文案里写的是子件型号（如 MODEL-0579），
             # 不含「电源」两个字，按词比会漏判（我第一版就是这么漏的）。
             _row_models = {str(x[2]) for x in (_r.get("rows") or [])}
+            try:
+                _row_models |= {P.real_of(str(x[2])) for x in (_r.get("rows") or [])}
+            except Exception:  # noqa: BLE001
+                pass
             for g in _gaps:
                 _txt = str(g[2])
                 if "缺必配子件" not in _txt:
@@ -1925,6 +1929,43 @@ def _check_money_ledger(root: Path) -> Dict[str, str]:
                     break
     except Exception as exc:  # noqa: BLE001
         problems.append(f"1200 人一致性断言异常：{exc}")
+
+    # ⑧ 框式方案必须带「业务槽数待核」：槽位数没有官网出处（N-127-2 / N-128-2），
+    # 不允许在报告里被当成已核实事实静默通过。
+    try:
+        for text in cases:
+            out8 = N.build(text)
+            for tier in ("eco", "mid", "perf"):
+                prof8 = out8["plans"][tier].get("profile") or {}
+                if not prof8.get("frame_fill"):
+                    continue
+                _g8 = out8["plans"][tier]["result"].get("gaps") or []
+                if not any("业务槽" in str(g[2]) for g in _g8):
+                    problems.append(f"{text[:8]}… {tier}：框式方案缺「业务槽数待核」，槽位无出处不得静默")
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"槽位待核断言异常：{exc}")
+
+    # ⑨ 多场景一致性（N-128-4 / T12 第 128 轮的 10 组场景收敛成 4 组代表）：
+    # 只断言「两侧集合同一份真相」+「无 0 价行漏缺口」，不断言那些真阻断对不对（属业务口径）。
+    try:
+        _more = ["30 人的小办公室，2 个 AP",
+                 "学校 600 人，3 栋教学楼，无线全覆盖",
+                 "酒店 120 间客房，走廊无线覆盖，需要上网认证",
+                 "园区 12 栋楼，1200 人，室外覆盖，需要防火墙和双机热备"]
+        for text in _more:
+            out9 = N.build(text)
+            for tier in ("eco", "mid", "perf"):
+                r9 = out9["plans"][tier]["result"]
+                g9 = [g for g in (r9.get("gaps") or []) if P.gap_is_blocking(g)]
+                if [str(x) for x in (r9.get("blocking") or [])] != [str(x) for x in g9]:
+                    problems.append(f"{text[:8]}… {tier}：blocking 与 gaps 不一致")
+                for x in (r9.get("rows") or []):
+                    if (not x[3]) and (not x[4]) and not any(
+                            str(x[2]) in str(g[2]) for g in (r9.get("gaps") or [])):
+                        problems.append(f"{text[:8]}… {tier}：0 价行 {x[2]} 无缺口说明")
+                        break
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"多场景一致性断言异常：{exc}")
 
     if checked == 0:
         return _check("money_ledger", FAIL, "一条方案都没生成（用例或接口失效）")
