@@ -4077,7 +4077,18 @@ def optics_ledger(rows, uplink_multi=1, full=False):
                 return v
             _mm = re.search(r"(\d+)(?:GT|GE|G)(?![a-zA-Z])", str(_model))
             return int(_mm.group(1)) if _mm else 0
-        if not (s_n or x_n):
+        # 先定「这台是什么」，再看口数知不知道（N-129-3 / T12 第 129 轮 P3）：
+        # 老写法先要求 sfp/xs 有值才认机箱/业务板，于是「核心机箱的端口数写在官网
+        # 但形态是一句『根据实际业务卡类型和数量确定个数』」的行被整行当不存在，
+        # core_units 归零 → 3 块板 / 2 台核心这种分不均永远报不出来（少生成一箱还不给缺口）。
+        _is_board = "板" in lbl
+        # 「核心主控」「核心电源」不是一台核心：主控/电源/风扇按子件处理，
+        # 否则 core_units 被撑大（实测 2 机箱 + 2 主控 + 2 电源 → 6 台，
+        # 4 块板被判「无法均分到 6 台核心」，把一份正常方案判成阻断）。
+        _is_chassis = (not _is_board) and (
+            model in chassis_real or "机箱" in lbl
+            or ("核心" in lbl and not re.search(r"主控|电源|风扇|模块", lbl)))
+        if not (s_n or x_n) and not (_is_board or _is_chassis):
             # 规格表两字段为空时的兜底：型号名自己带口数（例：「24GT4SFP」段 → 4 个千兆 SFP）。
             # 型号名是厂商命名的显式文本，不是猜；规格表补上后以规格表为准。
             _m = re.search(r"(\d+)XS", str(model))
@@ -4088,19 +4099,23 @@ def optics_ledger(rows, uplink_multi=1, full=False):
             if _m:
                 s_n = int(_m.group(1))
                 derived_ports.add(model)
+        if _is_board:
+            # 业务板：口算进核心池，但块数要能被核心台数整除（分箱断言 b）。
+            # 口数取不到时按 0 计，后面 per_unit==0 会报「核心口未知」，
+            # 不允许因为「口数未知」把整块板当不存在。
+            core_board["1g"] += s_n * n
+            core_board["10g"] += x_n * n
+            board_qty += n
+            has_core = True
+            continue
+        if _is_chassis:
+            core_builtin["1g"] += s_n * n
+            core_builtin["10g"] += x_n * n
+            core_units += n
+            has_core = True
+            continue
         if s_n or x_n:
-            if "板" in lbl:
-                # 业务板：口算进核心池，但块数要能被核心台数整除（分箱断言 b）
-                core_board["1g"] += s_n * n
-                core_board["10g"] += x_n * n
-                board_qty += n
-                has_core = True
-            elif model in chassis_real or "机箱" in lbl or "核心" in lbl:
-                core_builtin["1g"] += s_n * n
-                core_builtin["10g"] += x_n * n
-                core_units += n
-                has_core = True
-            elif re.search(r"防火墙|路由|网关|出口|审计", lbl):
+            if re.search(r"防火墙|路由|网关|出口|审计", lbl):
                 sec_cap["1g"] += s_n * n
                 sec_cap["10g"] += x_n * n
             else:
