@@ -231,25 +231,20 @@ pub fn model_matches(query: &str, page_title: &str) -> bool {
 /// 注意 `Fetched` 只证明「页在、有参数节点」，**不证明该型号的目标槽位拿到了值**：
 /// 是否 `done` 由上层按「解析后目标槽位实际获得值的条数」判（§5.4.2 硬约束 2）。
 pub fn classify(step1_raw: &str, step2_raw: &str, requested_url: &str, fetched_at: &str) -> FetchOutcome {
-    // C-131-1：NotFound 只认「data 为空」这一条判据，与 `HttpFetcher` 共用同一函数。
-    // 以前这里用 `parse_software().is_none()`，于是 `{}` / `{"software":null}` 在两处给出相反结论。
+    // 三入口共用同一份判定（C-131-1）：这里也走 `step2_verdict()`，不在别处再写一遍顺序。
     match step1_data_state(step1_raw) {
         Step1Data::Empty => return FetchOutcome::NotFound,
-        // 没有 data 键 / 不是 JSON：不是「没这个型号」，是应答形态变了 → 进人工。
         Step1Data::MissingKey | Step1Data::NotJson => return FetchOutcome::StructureChanged,
         Step1Data::Present => {}
     }
-    if parse_software(step1_raw).is_none() {
-        // 有 data 但解析不出可用版本：结构变了，不是「没这个型号」。
-        return FetchOutcome::StructureChanged;
-    }
-    match parse_table(step2_raw) {
-        Ok(Table::Params { .. }) => FetchOutcome::Fetched {
+    let parseable = parse_software(step1_raw).is_some();
+    match step2_verdict(200, step2_raw, parseable).0 {
+        "fetched" => FetchOutcome::Fetched {
             raw: step2_raw.to_string(),
             requested_url: requested_url.to_string(),
             fetched_at: normalize_fetched_at(fetched_at),
         },
-        Ok(Table::Empty) | Ok(Table::AmbiguousModels(_)) | Err(_) => FetchOutcome::StructureChanged,
+        _ => FetchOutcome::StructureChanged,
     }
 }
 
@@ -644,6 +639,51 @@ pub fn fetched_at_is_missing(ts: &str) -> bool {
 }
 
 /// 反爬页面的粗判据。宁可多看两眼（进人工），也不要把它当成「没这个型号」。
+/// step2 应答的**单一判定入口**（第 143 轮 N-142-1）。
+///
+/// `fetch_once` 与取证工具（`tests/verdict_dump.rs`，门禁消费它的输出）都走这一份顺序，
+/// 语义变化只改这里——门禁不再自己复刻一份分类器，避免「一轮一次分叉」。
+/// 返回 `(verdict, 原因)`，verdict ∈ `fetched` / `forbidden` / `rate_limited` / `challenge` /
+/// `structure_changed`；只有 `fetched` 算成功抓取。
+pub fn step2_verdict(status: u16, body: &str, step1_parseable: bool) -> (&'static str, Option<String>) {
+    if let Some(kind) = blocked_for_status(status) {
+        let tag = match kind {
+            BlockKind::Forbidden => "forbidden",
+            BlockKind::RateLimited => "rate_limited",
+            BlockKind::Challenge => "challenge",
+        };
+        return (tag, Some(format!("HTTP {status} → {}", block_phrase(kind))));
+    }
+    if status != 200 {
+        if looks_like_challenge(body) {
+            return (
+                "challenge",
+                Some(format!("HTTP {status} → {}", block_phrase(BlockKind::Challenge))),
+            );
+        }
+        return ("structure_changed", Some(format!("HTTP {status}（非 200）")));
+    }
+    if matches!(parse_table(body), Ok(Table::Params { .. })) {
+        // step1 形状不可用（版本取不到）时不算抓到：参数表可能属于别的型号/版本。
+        if !step1_parseable {
+            return ("structure_changed", Some("step1 有 data 但取不到版本".to_string()));
+        }
+        return ("fetched", None);
+    }
+    if looks_like_challenge(body) {
+        return (
+            "challenge",
+            Some(format!("解析失败，命中反爬标记 → {}", block_phrase(BlockKind::Challenge))),
+        );
+    }
+    let reason = match api_error_code(body) {
+        Some(code) => format!("返回 code={code}（接口报错，非参数表形态）"),
+        None => "无参数节点（参数表结构变了或该型号无参数；也可能是 200 + JSON 错误体形态的拦截页）"
+            .to_string(),
+    };
+    ("structure_changed", Some(reason))
+}
+
 /// 应答是不是「接口报错体」：JSON 且 `code` 存在且非 0。取不到就是 None。
 fn api_error_code(body: &str) -> Option<i64> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
@@ -761,39 +801,23 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
             Ok(v) => v,
             Err(err) => return self.transport_failure(err),
         };
-        if let Some(kind) = blocked_for_status(s2_status) {
-            self.last_error = Some(format!("step2 HTTP {s2_status} → {}", block_phrase(kind)));
-            return FetchOutcome::Blocked { kind };
+        // 判定顺序只在 `step2_verdict()` 里写一次（第 143 轮 N-142-1）。
+        let step1_parseable = parse_software(&s1_body).is_some();
+        let (verdict, reason) = step2_verdict(s2_status, &s2_body, step1_parseable);
+        if let Some(r) = &reason {
+            self.last_error = Some(format!("step2 {r}"));
         }
-        if s2_status != 200 {
-            if looks_like_challenge(&s2_body) {
-                self.last_error = Some(format!("step2 HTTP {s2_status} → {}", block_phrase(BlockKind::Challenge)));
-                return FetchOutcome::Blocked { kind: BlockKind::Challenge };
-            }
-            self.last_error = Some(format!("step2 HTTP {s2_status}（非 200）"));
-            return FetchOutcome::StructureChanged;
+        match verdict {
+            "fetched" => FetchOutcome::Fetched {
+                raw: s2_body,
+                requested_url: step2_url,
+                fetched_at: normalize_fetched_at(&self.fetched_at),
+            },
+            "forbidden" => FetchOutcome::Blocked { kind: BlockKind::Forbidden },
+            "rate_limited" => FetchOutcome::Blocked { kind: BlockKind::RateLimited },
+            "challenge" => FetchOutcome::Blocked { kind: BlockKind::Challenge },
+            _ => FetchOutcome::StructureChanged,
         }
-        // **结构优先**（第 139 轮 Y1）：解析得出参数表就直接 Fetched，绝不因为正文里出现
-        // 「验证码」这类业务词就判成反爬页——真实 537 个 SKU 里有参数写的就是「短信验证码」。
-        let out = classify(&s1_body, &s2_body, &step2_url, &self.fetched_at);
-        if matches!(out, FetchOutcome::StructureChanged)
-            && looks_like_challenge(&s2_body)
-            && self.last_error.is_none()
-        {
-            self.last_error = Some(format!(
-                "step2 解析失败，命中反爬标记 → {}",
-                block_phrase(BlockKind::Challenge)
-            ));
-            return FetchOutcome::Blocked { kind: BlockKind::Challenge };
-        }
-        if matches!(out, FetchOutcome::StructureChanged) && self.last_error.is_none() {
-            // 第 140 轮 Z4：接口报错（JSON + code≠0）不是「页面改版」，按 code 说真话。
-            self.last_error = Some(match api_error_code(&s2_body) {
-                Some(code) => format!("step2 返回 code={code}（接口报错，非参数表形态）"),
-                None => "step2 无参数节点（参数表结构变了或该型号无参数；也可能是 200 + JSON 错误体形态的拦截页）".to_string(),
-            });
-        }
-        out
     }
 }
 
