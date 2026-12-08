@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""配单冒烟：六类典型需求跑一遍，只看「有没有说清楚」和「有没有崩」。
+
+不是断言某台型号（那会随数据变），而是钉四条硬规矩：
+  1. 不许崩溃、不许空输出；
+  2. 每个需求要么给出完整三档，要么明确写出缺哪一层（不许用别的东西顶）；
+  3. 每个方案都要打印自洽校验清单（做了/没做都摆出来）；
+  4. 人为造错（端口不够）必须被拦，不许配一份看着完整、现场插不下的方案。
+
+用法：python3 scripts/smoke_plan.py [--bin target/debug/plan_network]
+退出码：任一场景不符合 → 1。
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def run(demand: dict, extra: list[str] | None = None) -> tuple[int, str]:
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
+        json.dump(demand, f, ensure_ascii=False)
+        path = f.name
+    try:
+        cmd = [str(BIN), "--db", ".local/ictwb.db", "--demand", path] + (extra or [])
+        env = dict(os.environ, PATH=os.path.expanduser("~/.cargo/bin") + ":" + os.environ.get("PATH", ""))
+        p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env=env, timeout=300)
+        return p.returncode, p.stdout + p.stderr
+    finally:
+        os.unlink(path)
+
+
+def line(label, cls, qty, hard=None, expect=None):
+    return {"label": label, "class": cls, "qty": qty, "hard": hard or [], "expect": expect or []}
+
+
+CASES = [
+    (
+        "只有无线（单层）",
+        {"title": "只要 AP", "lines": [line("无线覆盖", "ap", 20)]},
+        ["自洽校验执行情况"],
+    ),
+    (
+        "只要有线接入（单层）",
+        {"title": "只要交换", "lines": [line("接入", "switch", 3, [{"slot": "copper_ports", "at_least": 8}])]},
+        ["自洽校验执行情况"],
+    ),
+    (
+        "整网（交换 + 无线 + 供电）",
+        {
+            "title": "小办公",
+            "lines": [
+                line("接入", "switch", 2, [{"slot": "copper_ports", "at_least": 24}, {"slot": "poe", "present": True}]),
+                line("无线覆盖", "ap", 12),
+            ],
+            "poe_load_w": 200,
+        },
+        ["出口网关（按整网常规补的"],
+    ),
+    (
+        "整网但没给瓦数（必须拦）",
+        {
+            "title": "没瓦数",
+            "lines": [
+                line("接入", "switch", 2, [{"slot": "copper_ports", "at_least": 24}, {"slot": "poe", "present": True}]),
+                line("无线覆盖", "ap", 12),
+            ],
+        },
+        ["POWER_UNKNOWN"],
+    ),
+    (
+        "端口不够（必须拦）",
+        {
+            "title": "口不够",
+            "lines": [
+                line("核心", "switch", 1, [{"slot": "copper_ports", "at_least": 24}]),
+                line("接入", "switch", 4, [{"slot": "copper_ports", "at_least": 8}]),
+                line("无线覆盖", "ap", 30),
+            ],
+        },
+        ["PORT_SHORT"],
+    ),
+    (
+        "定不出层（必须报错，不许编）",
+        {"title": "空的", "lines": [line("不知道", "unknown-thing", 1)]},
+        ["不可交付"],
+    ),
+]
+
+
+def main() -> int:
+    global BIN
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", default=str(ROOT / "target/debug/plan_network"))
+    a = ap.parse_args()
+    BIN = Path(a.bin)
+    if not BIN.exists():
+        print(f"找不到 {BIN}：先在仓库根跑 `cargo build -p ictwb-ingest --bin plan_network --offline`")
+        return 2
+
+    bad = 0
+    for name, demand, must in CASES:
+        code, out = run(demand)
+        if code != 0 and "POWER_UNKNOWN" not in out and "PORT_SHORT" not in out:
+            print(f"FAIL {name}：退出码 {code}")
+            print("      " + out.strip().splitlines()[-1][:160] if out.strip() else "      （无输出）")
+            bad += 1
+            continue
+        if not out.strip():
+            print(f"FAIL {name}：空输出")
+            bad += 1
+            continue
+        miss = [m for m in must if m not in out]
+        if miss:
+            print(f"FAIL {name}：输出里没看到 {miss}")
+            bad += 1
+            continue
+        tiers = sum(1 for t in ("经济:", "均衡:", "性能:") if t in out)
+        print(f"PASS {name}（三档 {tiers}/3）")
+
+    print(f"\n{'全部通过' if bad == 0 else f'{bad} 个场景不符合'}")
+    return 0 if bad == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

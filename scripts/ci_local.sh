@@ -233,6 +233,15 @@ else
   fail "补参提问覆盖"
 fi
 
+echo "== 配单冒烟（六类需求）=="
+if cargo build -q -p ictwb-ingest --bin plan_network --offline >/tmp/smoke_build.log 2>&1 \
+   && python3 scripts/smoke_plan.py; then
+  pass "配单冒烟（单层/整网/缺瓦数/端口不够/定不出层）"
+else
+  cat /tmp/smoke_build.log | tail -5
+  fail "配单冒烟"
+fi
+
 echo "== 审查留痕完整性 =="
 if python3 scripts/check_review_ledger.py; then
   pass "审查留痕（格式/半行/同号冲突/跳号）"
