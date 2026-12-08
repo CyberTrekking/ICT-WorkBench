@@ -28,6 +28,7 @@ audit_check:
   crates:
     uniffi_bindgen: "本机 0.33.0；crates API 403 限流未取到官方 latest，待源可达复核"
     rusqlite: { locked: "0.43.0", features: ["bundled"], locked_at: "2026-12-08", ref: "第 82 轮 T12 裁定 SQLite 选 bundled（system 会让 A/B 两版链不同引擎，违反 D-027）", transitive: { libsqlite3-sys: "0.40.0" } }
+    serde_json: { locked: "1.0.154", locked_at: "2026-12-08", ref: "M1 抓取解析层（core/fetch 离线解析 + 回放）用，只解析不序列化；选精确版本而不是 ^1，避免 lock 自漂；与 ureq 同一 crate 同批锁点" }
     ureq: { locked: "3.1.4", locked_at: "2026-12-08", ref: "C-81-3：版本须与 core/fetch 的 HttpFetcher 同提交钉住；选 ureq 不选 reqwest，因 reqwest 引 tokio → 3.12 黑名单 → 锁要换 tokio::sync" }
   sdk_frameworks_present: [Vision, VisionKit, PDFKit, AppIntents, SwiftUI]
   sdk_symbol_check:

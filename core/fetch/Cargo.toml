@@ -9,3 +9,6 @@ publish.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
+# R-14：精确版本锁点（contracts/tech-baseline.yaml 的 crates.serde_json），
+# 不用 "^1" 让 lock 自己漂——锁点必须写在契约里，不能只靠 Cargo.lock。
+serde_json = "=1.0.154"
