@@ -108,9 +108,6 @@ def sweep(root: Path) -> int:
         d = root / base
         if not d.is_dir():
             continue
-        o_all, j_all = _count_debris(d)
-        orphan_total += o_all
-        junk_total += j_all
         for orig in sorted(d.rglob("*.orig")):
             found += 1
             status = restore_one(orig.with_suffix(""), orig)
@@ -119,6 +116,14 @@ def sweep(root: Path) -> int:
             elif status == "orphan":
                 orphan += 1
             print(f"  {status:<9}{orig}")
+    # 第 152 轮 N-152-1：必须在**处理之后**再数，否则 orphan 出生的那一轮汇总报 0
+    for base in ROOTS:
+        d = root / base
+        if not d.is_dir():
+            continue
+        o_all, j_all = _count_debris(d)
+        orphan_total += o_all
+        junk_total += j_all
     if not found:
         print("变异残留：无（没有 *.orig）")
     if restored:
@@ -129,7 +134,6 @@ def sweep(root: Path) -> int:
         print(f"注意：本次有 {orphan} 个 orphan 待人工归位（*.orphan.*），它们不在 git 里、也不参与编译")
     # 机读出口（第 150 轮 N-150-2）：数由脚本自己数，别让 shell 去 grep 中文句子
     print(f"RESTORED={restored}")
-    print(f"ORPHAN={orphan}")
     # 第 151 轮 §三：orphan 是「留着等人归位」的状态，必须数**积压**，不是数本轮新生——
     # 已改名的 orphan 下轮扫不到，只数新生等于永远报 0。
     print(f"ORPHAN_NEW={orphan}")
