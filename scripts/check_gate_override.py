@@ -146,7 +146,7 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 # §131：第 35 轮 verdict=ALLOW，故本轮常量即「已通过轮次」，release_trace 应转 PASS。按 AGENTS.md L2207「轮次 +1 只在新一轮复审实际结束后做」，
 # 此处置 30 而非 29：29 已是历史 ESCALATE，把它当要求轮次等于要求一个不可再变的旧结论，
 # release_trace 将永久 FAIL、无任何可达的通过路径。下一轮出 ALLOW 后应显式改为下一轮号。
-REQUIRED_REVIEW_ROUND = 120  # 第 112 轮 ESCALATE（brand 维缺口已补、计划已拆档）
+REQUIRED_REVIEW_ROUND = 125  # 第 125 轮 ESCALATE（C-125-1 双归/模块/分箱）；新一轮 ALLOW 后须 +1
 # 推进到 36 的原因：记录里已有 round=36 而常量停在 35，门禁会报「轮次未推进」——那是把一个
 # 结论性事实（最新一轮没通过）说成程序疏漏。常量推进后 FAIL 理由变成「第 36 轮 ESCALATE」，如实。
 # 下一轮出 ALLOW 后推进到 37。
@@ -1815,23 +1815,28 @@ def _check_money_ledger(root: Path) -> Dict[str, str]:
     except Exception as exc:  # noqa: BLE001
         problems.append(f"0 价夹具异常：{exc}")
 
-    # ⑥ 满配/按链路两条路径都必须过（T12 第 124 轮必带 6 后半）：
-    # 光模块数由「FULL 满配」与「每台上联一对」两条路径分别决定，谁覆盖谁过去只能读代码才知道。
-    # 这里用同一个用例把两条路径各跑一遍，只断言「不得出现光模块阻断」——两条都过才算接线正确。
+    # ⑥ 满配 / 双归按链路 两条路径都要真跑，且必须跑出**不同结果**（C-125-1 / N-125-2）。
+    # 老写法只切一个全局开关、两模式数字一模一样，断言恒真等于没断言。
+    # 现在用两句不同需求文本各跑一遍：带「满配」的那句必须比不带的多配模块（接入侧口插满 > 双归 2 条×2）。
     try:
-        for _flag, _label in ((True, "满配"), (False, "按链路")):
-            P.FULL["on"] = _flag
-            try:
-                _o = N.build(cases[1])
-            finally:
-                P.FULL["on"] = False
+        _base = cases[1]
+        _full = _base + "，光口满配"
+        _cnt = {}
+        for _txt, _tag in ((_base, "按链路"), (_full, "满配")):
+            _o = N.build(_txt)
+            _cnt[_tag] = {t: sum(int(x[1]) for x in _o["plans"][t]["result"]["rows"]
+                                 if "光模块" in str(x[0])) for t in ("eco", "mid", "perf")}
             for tier in ("eco", "mid", "perf"):
                 _g = _o["plans"][tier]["result"].get("gaps") or []
                 _bad = [x for x in _g if "光模块配置" in str(x[0]) and "阻断" in str(x[2])]
                 if _bad:
-                    problems.append(f"{_label}模式 {tier}：光模块阻断未消：{_bad[0][2][:40]}")
+                    problems.append(f"{_tag}模式 {tier}：光模块阻断未消：{_bad[0][2][:40]}")
+        if _cnt["满配"]["eco"] <= _cnt["按链路"]["eco"]:
+            problems.append(f"满配模式模块数未高于按链路（{_cnt}）——开关是空转，断言无意义")
+        if _cnt["按链路"]["mid"] != 2 * 29 * 2:
+            problems.append(f"双归口径核对失败：mid 应为 29 台×2 链路×2 端 = 116，实测 {_cnt['按链路']['mid']}")
     except Exception as exc:  # noqa: BLE001
-        problems.append(f"满配/按链路双模式断言异常：{exc}")
+        problems.append(f"满配/双归双路径断言异常：{exc}")
 
     if checked == 0:
         return _check("money_ledger", FAIL, "一条方案都没生成（用例或接口失效）")

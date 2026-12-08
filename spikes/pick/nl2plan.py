@@ -403,22 +403,14 @@ def _lines_for(req, prof, sz):
                       "feat": f"可管理AP数≥{sz['aps'] + 20}台",
                       "qty": "1"})
 
-    # 上联光模块（D-375）：小微场景（带机 ≤100 且下联 ≤6 台，如单栋别墅/小门店/30 人办公）
-    # 一律铜缆上联，不配光模块——单栋内几十米用网线足够，配光纤纯属加价不加能力。
+    # 上联光模块（D-375 / C-125-1）：不在这一层下。这一层只知道「接入几台」，
+    # 不知道每台实际选了什么型号、上联口是千兆 SFP 还是万兆 SFP+——
+    # 凭「PoE 接入只会千兆」这种假设下模块，就是第 125 轮打出「文案说双归、采购按单归买一半」的根。
+    # 现在改为：等选型落地、板卡补齐后，按每台接入交换机的真实口型与归系数生成（见 _emit_uplink_modules）。
     if down and not _tiny:
-        gb = 1 if prof["access"] != "千兆 + 万兆上联" else 2
-        _up = 2 if _real_ha else 1          # 真冗余时接入双归，链路数翻倍（D-376）
-        # 模块速率必须跟接入交换机的上联口一致（C-123-1）：接入是「千兆 + 万兆上联」时，
-        # 上联口只有万兆 SFP+，下千兆模块插不进去；数量也按「每台上联口一对」算，不再乘 gb。
-        _wan = "万兆" in prof["access"]
-        if _wan and ap_poe_sw:
-            # PoE 接入只有千兆 SFP 上联，不能塞万兆模块（C-124-1 第 2 条）
-            lines.append({"name": "千兆单模光模块", "feat": "千兆单模，10km",
-                          "qty": str(ap_poe_sw * 2 * _up)})
-        _n_link = (down - ap_poe_sw) if _wan else down
-        lines.append({"name": "万兆单模光模块" if _wan else "千兆单模光模块",
-                      "feat": "万兆单模，10km" if _wan else "千兆单模，10km",
-                      "qty": str(_n_link * 2 * _up * (1 if _wan else gb))})
+        prof["uplink_multi"] = 2 if (_real_ha or _frame) else 1   # 双归：每台接入各接两个逻辑核心
+    else:
+        prof["uplink_multi"] = 0                                   # 0 = 本档不配光模块（小微铜缆）
     if _real_ha:
         # 两台核心之间的 2 条万兆直连，各两端 = 4 个模块
         lines.append({"name": "万兆单模光模块", "feat": "万兆单模，10km", "qty": "4"})
@@ -454,6 +446,62 @@ def classify_intent(text):
     if net and ex:
         return "unsure", f"同时出现整网信号（{'、'.join(net[:2])}）与单点信号（{'、'.join(ex[:2])}）"
     return "unsure", "既无规模也无单点信号"
+
+
+def _emit_uplink_modules(r, prof):
+    """按选型结果生成上联光模块行（C-125-1）。
+
+    规则：
+      · 只对「接入交换机」（本机有 ≥8 个电口或 ≥8 个光口）配；
+      · 速率按该型号本机口型：有万兆口就上万兆模块，否则千兆——不再按「PoE 就是千兆」猜；
+      · 数量 = 台数 × 归系数（双归 2）× 2（链路两端各一个）；
+      · 满配模式（客户清单写了「满配」）：按本机该速率**全部口**插满；
+      · 备件常量 OPTIC_SPARE：每速率只加 1 个，多出来的由光口账判是否插得进去。
+    """
+    multi = prof.get("uplink_multi") or 0
+    if not multi:
+        return
+    rows = [x for x in (r.get("rows") or []) if "光模块" not in str(x[0])]   # 先摘掉旧的
+    for x in (r.get("rows") or []):
+        if "光模块" in str(x[0]):
+            gap = (str(x[0]), 0, f"[说明] 旧口径按台数估算的光模块 {x[1]} 个已作废，"
+                                 f"改按每台实际口型重算")
+            r.setdefault("gaps", []).append(gap)
+    r["rows"] = rows
+    def _num(v):
+        v = re.sub(r"\D", "", str(v if v is not None else ""))
+        return int(v) if v else 0
+    add = {"10g": 0, "1g": 0}
+    for row in list(r["rows"]):
+        n = int(row[1] or 0)
+        if n <= 0:
+            continue
+        lbl, model = str(row[0]), row[2]
+        if re.search(r"板|机箱|核心|主控|电源|授权|特征库|控制器", lbl):
+            continue
+        sp = P.E.load_specs().get(model) or {}
+        s_n, x_n, g_n = _num(sp.get("sfp")), _num(sp.get("xs")), max(_num(sp.get("ge")),
+                                                                     _num(sp.get("ports")))
+        if not (s_n or x_n) or g_n < 8:
+            continue                                   # AP / 光模块 / 非接入设备
+        rate = "10g" if x_n else "1g"
+        if prof.get("full"):
+            add[rate] += n * (x_n if rate == "10g" else s_n)     # 满配：该速率口插满
+        else:
+            add[rate] += n * multi * 2
+    for rate, label, mdl in (("10g", "万兆单模光模块", "SFP+SM1310"),
+                             ("1g", "千兆单模光模块", "SFP-SM1310")):
+        qty = add[rate]
+        if not qty:
+            continue
+        real = P.real_of(mdl)
+        d = P.RAW.get(real) or {}
+        pr, cs = d.get("price") or 0, d.get("cost") or 0
+        why = (f"每台接入 ×{multi} 条双归链路 × 2 端" if not prof.get("full")
+               else "客户要求满配：按接入侧该速率光口插满")
+        r["rows"].append([label, qty, real, pr, cs, pr * qty, cs * qty, why])
+        if not (pr or cs):
+            r.setdefault("gaps", []).append((label, qty, f"[待确认] 光模块 {real} 在报价单内无价格"))
 
 
 def build(text, tiers=("eco", "mid", "perf")):
@@ -493,11 +541,13 @@ def build(text, tiers=("eco", "mid", "perf")):
     req = parse_nl(text)
     sz = sizing(req)
     out = {"intent": intent, "intent_evidence": _ev, "req": req, "sizing": sz, "plans": {}}
+    _want_full = bool(re.search(r"满配", text))     # 客户清单写「满配」= 光口全插，不按链路配
     for t in tiers:
         # D-373（2026-12-07）：客户**明确说了**无线制式（要 WiFi6 / 要 WiFi7）时，三档都不得低于该制式。
         # 早先经济档一律 Wi-Fi 5，客户说要 WiFi6 也给 WiFi5，等于没满足硬需求。
         # 客户没说时仍按三档默认（经济 WiFi5 / 均衡 WiFi6 / 性能 WiFi7）。
         prof = dict(TIERS[t])
+        prof["full"] = _want_full
         _w = req.get("wifi")
         if _w:
             _order = {"Wi-Fi 5": 5, "Wi-Fi 6": 6, "Wi-Fi 7": 7}
@@ -525,6 +575,11 @@ def build(text, tiers=("eco", "mid", "perf")):
                     f"已去掉 {sum(int(x[1]) for x in _drop)} 个光模块")]
         if prof.get("core_note"):
             r["gaps"] = (r.get("gaps") or []) + [("核心交换机", 0, "[说明] " + prof["core_note"])]
+
+        # 上联光模块要等选型落地后按真实口型生成（C-125-1），三档都要走，不能只挂在框式分支下
+        _emit_uplink_modules(r, prof)
+        r["gaps"] = [g for g in (r.get("gaps") or []) if "光模块配置" not in str(g[0])]
+        r["gaps"] += P.optics_ledger(r["rows"], prof.get("uplink_multi") or 1, full=bool(prof.get("full")))
 
         # D-377：框式核心必配件（主控 + 光口业务板 + 1+1 电源），机箱不配件就是空铁盒（R-07）
         ff = prof.get("frame_fill")
@@ -556,7 +611,7 @@ def build(text, tiers=("eco", "mid", "perf")):
             # 补件后重算光口账（C-124-1）：板卡是这一步才进 rows 的，
             # 早算的话核心侧容量恒为 0，会把每一档都误判成「接不进核心」。
             r["gaps"] = [g for g in (r.get("gaps") or []) if "光模块配置" not in str(g[0])]
-            r["gaps"] += P.optics_ledger(r["rows"])
+            r["gaps"] += P.optics_ledger(r["rows"], prof.get("uplink_multi") or 1, full=bool(prof.get("full")))
             # 补件后重算子件校验（D-388 补丁）：主控/板卡/电源是这一步才写进 rows 的，
             # compute_lines 阶段它们还不存在，沿用旧结论会把「已补齐」误报成缺件。
             # 只替换「缺必配子件」类结论，PoE 等其他阻断原样保留。
