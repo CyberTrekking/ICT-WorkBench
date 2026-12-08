@@ -706,12 +706,56 @@ pub fn import_composition_edges(
         }
     }
 
+    // 组合边引用型号主数据：`composition_edge` 的 parent/child 都带外键指回 `sku`。
+    // 型号没入库时 SQLite 只抛一句「FOREIGN KEY constraint failed」，看不出是「导的顺序错了」
+    // 还是「型号名拼错」——真表 112 行在空库上第一条就撞这个。先查一遍，说清缺哪几个。
+    let recs: Vec<Vec<String>> = records.collect();
+    {
+        let mut missing: Vec<(String, usize)> = Vec::new();
+        let mut seen_sku: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (n, rec) in recs.iter().enumerate() {
+            if rec.len() != header.len() {
+                continue; // 列数不符由主循环带行号报
+            }
+            for k in [0usize, 1usize] {
+                let sku = rec[idx[k]].trim().to_string();
+                if sku.is_empty() || !seen_sku.insert(sku.clone()) {
+                    continue;
+                }
+                let found: Option<i64> = conn
+                    .query_row(
+                        "SELECT 1 FROM sku WHERE sku_id = ?1",
+                        rusqlite::params![sku],
+                        |r| r.get(0),
+                    )
+                    .ok();
+                if found.is_none() {
+                    missing.push((sku, n + 2));
+                }
+            }
+        }
+        if !missing.is_empty() {
+            let head: Vec<String> = missing
+                .iter()
+                .take(5)
+                .map(|(s, _)| format!("{s}"))
+                .collect();
+            let (first_sku, first_line) = &missing[0];
+            return Err(format!(
+                "组合边引用了 {} 个不在 `sku` 表里的型号：{}；首个缺失 `{first_sku}` 出现在第 {first_line} 行。\
+                 请先导型号主数据再导组合边——外键指回 `sku`，顺序反了只会报一句 FOREIGN KEY，看不出缺什么",
+                missing.len(),
+                head.join("、")
+            ));
+        }
+    }
+
     let mut report = CompositionReport::default();
     // 同一份文件里同一条边出现两次：内容一样是重复行、内容不同是「一条边两个说法」。
     // 两种都不能静默合并——后者会让「后一行覆盖前一行」变成没人知道的事实。
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    for (n, rec) in records.enumerate() {
+    for (n, rec) in recs.iter().enumerate() {
         let line = n + 2; // 表头算第 1 行
         if rec.len() == 1 && rec[0].trim().is_empty() {
             continue; // 空行
@@ -1046,6 +1090,21 @@ mod tests {
             )
             .unwrap();
         assert_eq!(grade, "E1-s");
+    }
+
+    #[test]
+    fn composition_import_names_the_missing_skus() {
+        // 空库直接导边：必须说清缺哪几个型号、且提示顺序，而不是一句 FOREIGN KEY。
+        let db = db_with_skus(&[]);
+        let csv = format!(
+            "{COMPOSITION_HEADER}\
+             PM-0009,PM-0001,requires,psu,g1,1,,1,手册第 3 页,E1,\n"
+        );
+        let err = import_composition_edges(db.connection(), &csv).unwrap_err();
+        assert!(err.contains("2 个不在 `sku` 表"), "{err}");
+        assert!(err.contains("PM-0009") && err.contains("PM-0001"), "{err}");
+        assert!(err.contains("先导型号主数据"), "{err}");
+        assert_eq!(count_edges(&db), 0, "报错时一条都不许写");
     }
 
     #[test]
