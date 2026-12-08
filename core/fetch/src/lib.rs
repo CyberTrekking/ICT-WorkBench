@@ -644,6 +644,17 @@ pub fn fetched_at_is_missing(ts: &str) -> bool {
 }
 
 /// 反爬页面的粗判据。宁可多看两眼（进人工），也不要把它当成「没这个型号」。
+/// 应答是不是「接口报错体」：JSON 且 `code` 存在且非 0。取不到就是 None。
+fn api_error_code(body: &str) -> Option<i64> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let code = v.get("code")?.as_i64()?;
+    if code == 0 {
+        None
+    } else {
+        Some(code)
+    }
+}
+
 fn looks_like_challenge(body: &str) -> bool {
     // 第 139 轮 Y1：**本函数只在结构解析失败 / 非 200 / 非 JSON 时才被调用**（顺序见 fetch_once），
     // 所以页面正文里出现「短信验证码」这类业务描述不会误判——正常参数页在解析成功那一刻就归位了。
@@ -769,11 +780,18 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
             && looks_like_challenge(&s2_body)
             && self.last_error.is_none()
         {
-            self.last_error = Some(format!("step2 解析失败且 → {}", block_phrase(BlockKind::Challenge)));
+            self.last_error = Some(format!(
+                "step2 解析失败，命中反爬标记 → {}",
+                block_phrase(BlockKind::Challenge)
+            ));
             return FetchOutcome::Blocked { kind: BlockKind::Challenge };
         }
         if matches!(out, FetchOutcome::StructureChanged) && self.last_error.is_none() {
-            self.last_error = Some("step2 无参数节点（参数表结构变了或该型号无参数）".to_string());
+            // 第 140 轮 Z4：接口报错（JSON + code≠0）不是「页面改版」，按 code 说真话。
+            self.last_error = Some(match api_error_code(&s2_body) {
+                Some(code) => format!("step2 返回 code={code}（接口报错，非参数表形态）"),
+                None => "step2 无参数节点（参数表结构变了或该型号无参数）".to_string(),
+            });
         }
         out
     }
@@ -1200,6 +1218,7 @@ mod tests {
             (vec![Ok((200, ok1.clone())), Ok((403, String::new()))], "step2 HTTP 403"),
             (vec![Ok((200, ok1.clone())), Ok((500, String::new()))], "step2 HTTP 500"),
             (vec![Ok((200, ok1.clone())), Ok((200, "<html>安全验证</html>".to_string()))], "step2 解析失败"),
+            (vec![Ok((200, ok1.clone())), Ok((200, r#"{"code":500,"message":"internal error"}"#.to_string()))], "接口报错"),
         ];
         let mut seen = std::collections::BTreeSet::new();
         for (replies, needle) in cases {
@@ -1212,7 +1231,7 @@ mod tests {
             assert!(reason.contains(needle), "期望原因含「{needle}」，实得「{reason}」");
             seen.insert(reason);
         }
-        assert_eq!(seen.len(), 12, "12 个分支的原因不应重复成一句");
+        assert_eq!(seen.len(), 13, "13 个分支的原因不应重复成一句");
     }
 
     #[test]

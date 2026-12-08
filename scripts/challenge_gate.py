@@ -59,9 +59,23 @@ def collect_negatives() -> list[Path]:
 
 
 def collect_positives() -> list[Path]:
+    """正样本 = `blocked/manifest.tsv` 里登记过的文件 + 入仓夹具。
+
+    第 140 轮 R4：不认目录里「随便扔进去的文件」，必须有 manifest（文件名 / 来源 /
+    抓取时间 / 人工确认人）；否则误把正常页丢进去会让命中率虚高，等于自证。
+    """
     out = []
-    if ANNOTATED_DIR.exists():
-        out += [p for p in sorted(ANNOTATED_DIR.rglob("*")) if p.is_file()]
+    manifest = ANNOTATED_DIR / "manifest.tsv"
+    if manifest.exists():
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            if not line.strip() or line.startswith("#"):
+                continue
+            name = line.split("\t")[0].strip()
+            f = ANNOTATED_DIR / name
+            if not f.exists():
+                print(f"  CHALLENGE-GATE 警告 manifest 登记了不存在的文件：{name}")
+                continue
+            out.append(f)
     if FIXTURE_BLOCKED.exists():
         out.append(FIXTURE_BLOCKED)
     return out
@@ -92,10 +106,14 @@ def main() -> int:
 
     neg = 0
     miss = 0
+    excluded: list[str] = []
     for p in collect_negatives():
         body = p.read_text(encoding="utf-8", errors="replace")
         if not parses_into_params(body):
-            continue  # 能解析出参数行的才算「正常页」样本；解析不了的既不是正样本也不是负样本
+            # 能解析出参数行的才算「正常页」；step1 的型号列表应答不是页面，必须显式计数，
+            # 否则下一个人看到 338≠340 会怀疑口径（第 140 轮 R2）。
+            excluded.append(p.name)
+            continue
         neg += 1
         if judged_challenge(200, body):
             miss += 1
@@ -105,15 +123,21 @@ def main() -> int:
         f"CHALLENGE-GATE 命中 {hit}/{len(pos)}（{rate:.0%}，门槛 ≥90%）"
         f"、误判 {miss}/{neg}（门槛 =0）"
     )
+    if excluded:
+        print(f"  排除 {len(excluded)} 份非页面应答（step1 型号列表等）：{', '.join(sorted(excluded))}")
 
     ok = rate >= 0.9 and miss == 0
-    if batch_enabled() and not ok:
-        print("CHALLENGE-GATE FAIL 批量开关已打开但覆盖率未达标——必须先修规则再开")
+    enough = len(pos) >= MIN_POSITIVES
+    # 第 140 轮 Z1：PASS 的谓词必须包含「样本充分」，否则开关一开仍是 SKIP。
+    if batch_enabled() and not (ok and enough):
+        print(
+            f"CHALLENGE-GATE FAIL 批量开关已打开但覆盖率证明不足（正样本 {len(pos)} 份，需 ≥{MIN_POSITIVES}）"
+        )
         return 1
     if not ok:
         print("CHALLENGE-GATE FAIL 覆盖率未达标（批量开关未开，先修规则）")
         return 1
-    if len(pos) < MIN_POSITIVES:
+    if not enough:
         print(
             f"CHALLENGE-GATE SKIP 正样本 {len(pos)} 份 < {MIN_POSITIVES}，不足以证明覆盖率；"
             "批量开关打开前必须补到 5 份以上并转 PASS"

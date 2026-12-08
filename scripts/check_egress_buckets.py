@@ -15,6 +15,7 @@ from pathlib import Path
 
 PATH = Path("config/egress-allowlist.yaml")
 BUCKETS = ("deny", "sanitize_before_send", "allow")
+FLOW_VIOLATIONS: list[str] = []
 KNOWN_TOP = {"status", "deny", "sanitize_before_send", "allow", "batch"}
 
 
@@ -26,10 +27,17 @@ def parse(text: str) -> dict[str, list[str]]:
         if not line.strip():
             continue
         if not line.startswith(" "):
-            key = line.split(":", 1)[0].strip()
+            key, _, val = line.partition(":")
+            key = key.strip()
             cur = key if key in BUCKETS else None
-            if key in BUCKETS and line.split(":", 1)[1].strip() == "[]":
-                out[cur] = []
+            if key in BUCKETS:
+                flow = val.split("#", 1)[0].strip()
+                if flow == "[]":
+                    out[cur] = []
+                elif flow.startswith("["):
+                    # 第 140 轮 Z2：flow 风格（`allow: [a, b]`）不解析——**直接 FAIL**，
+                    # 否则这道专防「两份真相」的检查会被一种写法整桶绕过。
+                    FLOW_VIOLATIONS.append(f"{key}: {flow}")
             continue
         s = line.strip()
         if cur and s.startswith("- "):
@@ -59,6 +67,10 @@ def main() -> int:
             if dup:
                 print(f"EGRESS-BUCKETS FAIL {a} 与 {b} 同时含：{', '.join(dup)}")
                 bad = True
+    if FLOW_VIOLATIONS:
+        for v in FLOW_VIOLATIONS:
+            print(f"EGRESS-BUCKETS FAIL 用了 flow 列表写法，本检查器不解析，请改 block 风格：{v}")
+        bad = True
     unknown = [k for k in top_keys(text) if k not in KNOWN_TOP]
     if unknown:
         print(f"EGRESS-BUCKETS FAIL 未识别的顶层键：{', '.join(unknown)}")
