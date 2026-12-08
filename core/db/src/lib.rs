@@ -16,6 +16,7 @@ const DDL: &[&str] = &[
     include_str!("../../schema/sql/param_field.sql"),
     include_str!("../../schema/sql/sku_param.sql"),
     include_str!("../../schema/composition.sql"),
+    include_str!("../../schema/sql/audit_log.sql"),
 ];
 
 /// 库结构版本。改 DDL 必须 +1，并在这里补迁移动作。
@@ -27,7 +28,9 @@ const DDL: &[&str] = &[
 /// 为什么要版本号（B-84-3）：`CREATE TABLE IF NOT EXISTS` 对**已存在的表**什么都不做，
 /// 给 `sku_param` 加一列不会让老库多出这一列。没有版本号时，「老库缺列」只能等运行期
 /// 报 `no such column` 才发现，而那一刻用户的数据已经在往里写。
-pub const SCHEMA_VERSION: i32 = 3;
+/// v4（2026-12-08，M1 审计落盘）：新增 `audit_log` + 两条 append-only 触发器
+/// （`audit_log_no_update` / `audit_log_no_delete`）。只增表，不改旧表。
+pub const SCHEMA_VERSION: i32 = 4;
 
 /// 每张表的列数（与 `core/schema/sql/*.sql` 的 DDL 逐表对齐）。
 /// 为什么写死在这里而不是只查 `sku_param`（N-85-4）：
@@ -38,6 +41,7 @@ pub const TABLE_COLUMNS: &[(&str, i64)] = &[
     ("param_field", 5),
     ("sku_param", 13),
     ("composition_edge", 13),
+    ("audit_log", 11),
 ];
 
 /// 库内 DDL 对象的「形态指纹」：type + name + 原始 SQL，按名字排序拼成一行。
@@ -607,11 +611,11 @@ mod tests {
 
         let n: i64 = conn.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN
-             ('quote_file','sku','param_field','sku_param','composition_edge')",
+             ('quote_file','sku','param_field','sku_param','composition_edge','audit_log')",
             [],
             |r| r.get(0),
         )?;
-        assert_eq!(n, 5, "五张表都要建出来");
+        assert_eq!(n, 6, "六张表都要建出来");
 
         // 关键：sku_param 必须与契约 13 字段逐字对齐（T12 第 84 轮点检项）。
         // 少一个字段（此前缺 fetched_at）在 INSERT 显式列名时不会报错，只会静默丢数据。
