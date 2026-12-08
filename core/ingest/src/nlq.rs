@@ -215,6 +215,24 @@ pub fn digest(text: &str) -> Nlq {
             how: "derived",
         });
     }
+    // 「要快」这件事一直没被接进判定：`wifi_rate_mbps` 有 48 个型号有值，
+    // 但需求侧从来没有一条约束会用到它，于是 AP 层只能比价格，三档自然同单。
+    // 这里把客户明确说的「要快」记成一条软期望（expect，加分不淘汰），
+    // 并且只在原话里说了才算——没说不替他猜。
+    const FAST_WORDS: [&str; 8] = [
+        "要快", "高速", "千兆无线", "大带宽", "视频会议", "高清视频", "wifi6", "wifi 6",
+    ];
+    if n.wifi {
+        if let Some(w) = FAST_WORDS.iter().find(|w| t.to_lowercase().contains(*w)) {
+            n.hits.push(Hit {
+                slot: "wifi_rate_mbps".into(),
+                value: "1200".into(),
+                evidence: (*w).to_string(),
+                how: "stated",
+            });
+        }
+    }
+
     if n.scene.is_none() {
         n.unsure.push("没说是什么场所——同一套端口数，酒店和车间要的机型不一样".into());
     }
@@ -272,11 +290,15 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 let per_ap = (p as f64 / aps as f64).ceil() as u32;
                 hard.push(json!({"slot": "ap_capacity", "at_least": per_ap}));
             }
-            let expect = if n.outdoor {
+            let mut expect = if n.outdoor {
                 vec![json!({"slot": "form", "demand": "outdoor"})]
             } else {
                 Vec::new()
             };
+            // 客户明确说了要快，就让它参与打分（软期望）：速率高的加权，但不淘汰。
+            if n.hits.iter().any(|h| h.slot == "wifi_rate_mbps") {
+                expect.push(json!({"slot": "wifi_rate_mbps", "demand": 1200}));
+            }
             lines.push(json!({
                 "label": if n.outdoor { "室外无线覆盖" } else { "无线覆盖" },
                 "class": "ap",

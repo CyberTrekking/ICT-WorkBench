@@ -53,3 +53,26 @@ fn outdoor_words_switch_to_outdoor_expectation() {
     let ap_line = d["lines"].as_array().unwrap().iter().find(|l| l["class"] == "ap").unwrap();
     assert_eq!(ap_line["expect"][0]["slot"], "form");
 }
+
+#[test]
+fn fast_words_become_a_soft_rate_expectation() {
+    // "要快"以前完全不进判定：wifi_rate_mbps 有 48 个型号有值，却没有任何需求约束
+    // 会用到它，AP 层只能比价格，经济档与均衡档必然同单。
+    let n = digest("酒店80间客房，要无线覆盖，视频会议要流畅");
+    let d = to_demand(&n, "t").unwrap();
+    let ap = d["lines"].as_array().unwrap().iter().find(|l| l["class"] == "ap").unwrap();
+    let slots: Vec<&str> = ap["expect"].as_array().unwrap().iter()
+        .filter_map(|e| e["slot"].as_str()).collect();
+    assert!(slots.contains(&"wifi_rate_mbps"), "说了要快就该参与打分：{slots:?}");
+    // 软期望，不进 hard：不能因为型号没标速率就淘汰
+    assert!(ap["hard"].as_array().unwrap().iter().all(|h| h["slot"] != "wifi_rate_mbps"));
+}
+
+#[test]
+fn no_fast_talk_no_rate_guess() {
+    let n = digest("酒店80间客房，要无线覆盖");
+    let d = to_demand(&n, "t").unwrap();
+    let ap = d["lines"].as_array().unwrap().iter().find(|l| l["class"] == "ap").unwrap();
+    assert!(ap["expect"].as_array().unwrap().iter().all(|e| e["slot"] != "wifi_rate_mbps"),
+        "客户没说快，不许自己加：{:?}", ap["expect"]);
+}
