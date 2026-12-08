@@ -530,13 +530,20 @@ def _wifi_polarity_scoped(c: str, idx: int) -> bool:
     return _wifi_polarity(masked, idx)
 
 
+# 第 156 轮 E-156-1：结构/出厂语义词族（「一体化 / 做在 / 做进 / 随整机出厂」）。
+# 与内置族同义：说的是「射频在网关本体里」，不是外置。
+_WIFI_WL_MADE_IN = re.compile(
+    r"(?:无线|Wi-?Fi|WLAN|射频)(?:\s*(?:模块|功能|单元|芯片|板卡))?[^，。；;,]{0,6}?"
+    r"(?:一体化|一体|做在|做进|装在|装进|随[^，。；;,]{0,4}?出厂|跟[^，。；;,]{0,4}?一体)", re.I)
+
+
 # 无对象分句里的谓词样词（承接上一分句的对象）：
 # 「无线不做外挂，用内置模块」第二句不重复「无线」，但说的是同一件事。
 # 第 155 轮 §六 结构性兜底：出现对象词 + 任一谓词样词，而规则最终没判真
 # ⇒ 一律披露。纯名词枚举（「监控、WiFi、广播」）没有谓词样词，仍是 (False, False)。
 _WIFI_PRED_HINT = re.compile(
     r"内置|集成|焊接|焊在|焊有|自带|外置|外挂|外接|发射|提供|配有|另配|板载|实现|作(?:为)?"
-    r"|由|经", re.I)
+    r"|由|经|一体|做在|做进|装在|装进|出厂", re.I)
 
 
 _WIFI_BUILTIN_VERB = re.compile(r"内置|集成在|集成于|焊接|焊在|焊有|自带|配有|已内置")
@@ -553,6 +560,9 @@ def _wifi_wl_builtin(text: str) -> bool:
         if re.search(r"无线|Wi-?Fi|WLAN|射频", c):
             obj_seen = True
             for m in _WIFI_WL_BUILTIN.finditer(c):
+                if not _wifi_polarity_scoped(c, m.start()):
+                    return True
+            for m in _WIFI_WL_MADE_IN.finditer(c):
                 if not _wifi_polarity_scoped(c, m.start()):
                     return True
             continue
