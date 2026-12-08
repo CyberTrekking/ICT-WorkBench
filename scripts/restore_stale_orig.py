@@ -8,7 +8,7 @@
     而且所有检查都是在旧代码上跑绿的——「有人知道，但报的是喜」。
 
 规则（三条分支）：
-    1. 源文件不存在        → 只告警、**不创建**（否则会凭空造出一个源码文件被编译）；
+    1. 源文件不存在        → 只告警、**不创建**，且把 `.orig` 改名 `.orphan.<ts>` 保留内容；
     2. `.orig` 与源文件相同 → 直接删 `.orig`，不动源码；
     3. 两者不同            → 先把当前源码另存 `<target>.pre-restore.<ts>`，
                              打印两者 sha256 + 明确提示「可能有未提交改动」，
@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sys
 import time
 from pathlib import Path
@@ -32,20 +33,41 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _unique_path(base: Path) -> Path:
+    """同秒多次恢复时不许覆盖前一份备份（第 149 轮 N-149-2）。"""
+    for i in range(0, 1000):
+        cand = base if i == 0 else base.with_name(f"{base.name}-{i}")
+        try:
+            fd = os.open(cand, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            continue
+        os.close(fd)
+        return cand
+    raise RuntimeError(f"备份文件名冲突过多：{base}")
+
+
 def restore_one(target: Path, orig: Path) -> str:
-    """返回 'skipped' | 'cleaned' | 'restored'。调用方据此决定要不要报红。"""
+    """返回 'orphan' | 'cleaned' | 'restored' | 'missing'。调用方据此决定要不要报红。"""
     if not orig.is_file():
-        return "skipped"
+        return "missing"
     if not target.is_file():
-        print(f"告警：{orig} 没有对应的源文件 {target}，不创建、只提示（N-148-2）")
+        # 分支 1：不创建源文件，**也不许删掉这唯一的副本**（第 149 轮 N-149-1）。
+        # 上一版这里是 orig.unlink()，等于把「放错位置」升级成「字节消失」。
+        keep = _unique_path(orig.with_name(f"{orig.name}.orphan.{int(time.time())}"))
+        keep.write_bytes(orig.read_bytes())
         orig.unlink()
-        return "skipped"
+        print(
+            f"告警：{orig} 没有对应的源文件 {target}——不创建源文件（N-148-2），"
+            f"内容已原样留下：{keep}（请人工判断它该回到哪）"
+        )
+        return "orphan"
 
     if _sha(target) == _sha(orig):
         orig.unlink()
         return "cleaned"
 
-    backup = target.with_name(f"{target.name}.pre-restore.{int(time.time())}")
+    # 先占位再写：同秒第二次恢复会拿到 -2 / -3，不会吃掉前一份（N-149-2）
+    backup = _unique_path(target.with_name(f"{target.name}.pre-restore.{int(time.time())}"))
     backup.write_bytes(target.read_bytes())
     print(
         f"注意：{orig} 与当前 {target} 内容不同（可能是上一轮变异未还原）。\n"
@@ -60,6 +82,7 @@ def restore_one(target: Path, orig: Path) -> str:
 
 def sweep(root: Path) -> int:
     found = 0
+    restored = 0
     for base in ROOTS:
         d = root / base
         if not d.is_dir():
@@ -67,9 +90,14 @@ def sweep(root: Path) -> int:
         for orig in sorted(d.rglob("*.orig")):
             found += 1
             status = restore_one(orig.with_suffix(""), orig)
+            if status == "restored":
+                restored += 1
             print(f"  {status:<9}{orig}")
     if not found:
         print("变异残留：无（没有 *.orig）")
+    if restored:
+        # 第 149 轮 N-149-3：绿灯不等于「你的未提交改动还在」——这句话必须出现在汇总里
+        print(f"注意：本轮源码曾被换回旧版 {restored} 处（备份见同目录 *.pre-restore.*）；绿灯不代表你的未提交改动还在")
     return 0
 
 
@@ -83,8 +111,14 @@ def self_test() -> int:
         # 分支 1：源文件缺失 → 不创建
         (root / "ghost.rs.orig").write_text("// orig\n")
         st = restore_one(root / "ghost.rs", root / "ghost.rs.orig")
-        ok = st == "skipped" and not (root / "ghost.rs").exists()
-        print(f"  SELF-TEST {'ok' if ok else '!!'} 无源文件：不创建（{st}）")
+        kept = list(root.glob("ghost.rs.orig.orphan.*"))
+        ok = (
+            st == "orphan"
+            and not (root / "ghost.rs").exists()
+            and len(kept) == 1
+            and kept[0].read_text() == "// orig\n"
+        )
+        print(f"  SELF-TEST {'ok' if ok else '!!'} 无源文件：不创建且不丢内容（{st}，留 {len(kept)} 份）")
         if not ok:
             bad.append("无源文件")
 
@@ -112,10 +146,24 @@ def self_test() -> int:
         if not ok:
             bad.append("内容不同")
 
+        # 分支 4：同一秒两次恢复 → 两份备份并存（N-149-2）
+        (root / "twice.rs").write_text("// v1 uncommitted\n")
+        (root / "twice.rs.orig").write_text("// old\n")
+        restore_one(root / "twice.rs", root / "twice.rs.orig")
+        (root / "twice.rs").write_text("// v2 uncommitted\n")
+        (root / "twice.rs.orig").write_text("// old\n")
+        restore_one(root / "twice.rs", root / "twice.rs.orig")
+        backups = sorted(root.glob("twice.rs.pre-restore.*"))
+        contents = sorted(p.read_text().strip() for p in backups)
+        ok = len(backups) == 2 and contents == ["// v1 uncommitted", "// v2 uncommitted"]
+        print(f"  SELF-TEST {'ok' if ok else '!!'} 同秒两次：两份备份并存（{len(backups)} 份）")
+        if not ok:
+            bad.append("同秒覆盖")
+
     if bad:
         print(f"RESTORE-STALE-ORIG SELF-TEST FAIL：{', '.join(bad)}")
         return 1
-    print("RESTORE-STALE-ORIG SELF-TEST PASS 3 个分支（不创建 / 只清残留 / 先备份再还原）")
+    print("RESTORE-STALE-ORIG SELF-TEST PASS 4 个分支（不创建且留内容 / 只清残留 / 先备份再还原 / 同秒不覆盖）")
     return 0
 
 

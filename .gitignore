@@ -57,3 +57,6 @@ core/**/*.orig
 core/**/*.pre-restore.*
 scripts/**/*.orig
 tests/**/*.orig
+core/**/*.orphan.*
+scripts/**/*.orphan.*
+tests/**/*.orphan.*

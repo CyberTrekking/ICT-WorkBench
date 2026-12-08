@@ -20,14 +20,21 @@ skip() { printf 'SKIP  %s\n' "$1"; }
 #   源文件缺失不创建 / 内容相同只清残留 / 内容不同先备份 + 打印双 sha256 再还原。
 if python3 scripts/restore_stale_orig.py --self-test >/tmp/restore_orig_selftest.log 2>&1; then
   tail -1 /tmp/restore_orig_selftest.log
-  pass "变异残留恢复自检（3 分支：不创建 / 只清残留 / 先备份再还原）"
+  pass "变异残留恢复自检（4 分支：不创建且留内容 / 只清残留 / 先备份再还原 / 同秒不覆盖）"
 else
   cat /tmp/restore_orig_selftest.log
   fail "变异残留恢复自检"
 fi
 if python3 scripts/restore_stale_orig.py >/tmp/restore_orig.log 2>&1; then
   cat /tmp/restore_orig.log
-  pass "变异残留恢复（不覆盖未备份的源码）"
+  RESTORED=$(grep -c "曾被换回旧版" /tmp/restore_orig.log || true)
+  RESTORED=${RESTORED:-0}
+  if [ "$RESTORED" -gt 0 ]; then
+    echo "注意：本轮有源码被换回旧版，绿灯不代表你的未提交改动还在（见 *.pre-restore.*）"
+    pass "变异残留恢复（不覆盖未备份的源码，换回 ${RESTORED} 批）"
+  else
+    pass "变异残留恢复（不覆盖未备份的源码）"
+  fi
 else
   cat /tmp/restore_orig.log
   fail "变异残留恢复"

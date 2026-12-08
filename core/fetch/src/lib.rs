@@ -1112,6 +1112,9 @@ mod tests {
     #[test]
     fn blocked_status_table_is_covered_row_by_row() {
         // 第 146 轮 N-146-2：状态码映射改**表驱动**，增删一个码必须同时改这张表。
+        // 注意：本表只看 kind，钉不住「非 200 分支排在 200 分支之前」这个**顺序**；
+        // 顺序的真正守门人是 `every_failure_branch_leaves_a_reason`（第 149 轮 T12 实测：
+        // 短路 `if status != 200` 会让那条红、而本表仍绿）。别把那条的 needle 放宽。
         // 逐条写断言的旧写法漏过 503（141 轮 STATUS_MAPPED 先例），表驱动让漏项立刻红。
         // 顺序也在这里再钉一次：401/403/407 即便带拦截文案也必须 Forbidden。
         let step1 = r#"{"code":0,"data":[{"software":"V1.0","latest":true}]}"#.to_string();
