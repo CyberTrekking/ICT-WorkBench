@@ -1,0 +1,363 @@
+//! 把官网 dump 里的参数按 `config/slot-field-map.json` 折算成**槽位值**，写进本地库。
+//!
+//! 这是 D-420 的最后一公里：规则层早就有了，但库里 `sku_param` 一直是 0 行——
+//! 引擎再聪明也没数可读。这个 bin 只做一件事：跑规则、算值、落库，不做判定。
+//!
+//! 为什么不写成 Python 脚本：匹配语义（先排除再包含）与归一化（速率档位、PoE 瓦数）
+//! 只在 core 实现一次（R-01 / 3.2）。脚本里再写一遍就是第二份真相，必然漂移。
+//!
+//! 用法：
+//! ```text
+//! cargo run -p ictwb-ingest --bin import_spec_dump -- \
+//!   --db .local/ictwb.db --dump .local/spec-dump --report .local/spec-import-report.json
+//! ```
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use ictwb_db::upsert_param;
+use ictwb_match::slot_map::{SlotFieldMap, SlotRule};
+use ictwb_normalize::{poe_standards, speeds_gbps, watts, PoeStandard};
+use ictwb_registry::Registry;
+use ictwb_schema::{Grade, SkuParam};
+use serde_json::Value;
+
+const REGISTRY: &str = "core/registry/slot-registry.yaml";
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut db = PathBuf::from(".local/ictwb.db");
+    let mut dump = PathBuf::from(".local/spec-dump");
+    let mut report: Option<PathBuf> = None;
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--db" => { db = PathBuf::from(&args[i + 1]); i += 2; }
+            "--dump" => { dump = PathBuf::from(&args[i + 1]); i += 2; }
+            "--report" => { report = Some(PathBuf::from(&args[i + 1])); i += 2; }
+            other => return Err(format!("未知参数 {other}").into()),
+        }
+    }
+
+    let reg = Registry::load(REGISTRY)?.to_schema();
+    let map = SlotFieldMap::builtin()?;
+
+    // Db::open 会做 configure → migrate → 启动自检（含参数不变量），比裸 Connection 安全
+    let handle = ictwb_db::Db::open(&db, &reg)?;
+    let conn = handle.connection();
+
+    let skus: BTreeSet<String> = {
+        let mut st = conn.prepare("SELECT sku_id FROM sku")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+
+    let items = load_dump(&dump)?;
+    let models: BTreeSet<String> = items.keys().cloned().collect();
+    let matched: Vec<&String> = models.intersection(&skus).collect();
+
+    let mut written = 0usize;
+    let mut skipped_no_value: BTreeMap<String, usize> = BTreeMap::new();
+    let mut unregistered: BTreeMap<String, usize> = BTreeMap::new();
+    let mut per_slot: BTreeMap<String, usize> = BTreeMap::new();
+    let mut failed: Vec<String> = Vec::new();
+
+    for model in &matched {
+        let rows = &items[*model];
+        for rule in &map.slots {
+            let Some((raw, norm)) = evaluate(rule, rows) else {
+                *skipped_no_value.entry(rule.slot.clone()).or_default() += 1;
+                continue;
+            };
+            // poe_port_w / uplink_speed 按 C-107-2 尚未落槽位编号（`slot_unregistered`），
+            // 不是缺陷、也不在这里补登记——补编号属口径变更，须走 D-117 + 用户确认。
+            let Some(version) = reg.version_of(&rule.slot) else {
+                *unregistered.entry(rule.slot.clone()).or_default() += 1;
+                continue;
+            };
+            let p = SkuParam {
+                sku_model: (*model).clone(),
+                slot_id: Some(rule.slot.clone()),
+                normalization_target_version: Some(version),
+                param_value_raw: Some(raw),
+                norm_value: Some(norm),
+                source_url: None,
+                source_type: "official_field".into(),
+                fetched_at: Some("2026-12-09T00:00:00Z".into()),
+                verified: true,
+                manual_entry: false,
+                evidence_grade: Grade::E1,
+                source_count: 1,
+                source_domains: Vec::new(),
+            };
+            match upsert_param(&conn, &p, &reg) {
+                Ok(()) => {
+                    written += 1;
+                    *per_slot.entry(rule.slot.clone()).or_default() += 1;
+                }
+                Err(e) => failed.push(format!("{model}/{}: {e}", rule.slot)),
+            }
+        }
+    }
+
+    let summary = serde_json::json!({
+        "dump_models": models.len(),
+        "db_skus": skus.len(),
+        "matched_models": matched.len(),
+        "unmatched_dump_models": models.difference(&skus).count(),
+        "params_written": written,
+        "per_slot_models": per_slot,
+        "no_value_models": skipped_no_value,
+        "slot_not_registered": unregistered,
+        "failed": failed,
+    });
+    println!("{}", serde_json::to_string_pretty(&summary)?);
+    if let Some(path) = report {
+        std::fs::write(&path, serde_json::to_string_pretty(&summary)?)?;
+        eprintln!("报告已写 {}", path.display());
+    }
+    Ok(())
+}
+
+/// 读整个 dump 目录，按 `productModel` 归组。兼容两种落盘结构：
+/// `{"code":0,"data":{"specItems":[...]}}` 与裸数组。
+fn load_dump(dir: &Path) -> Result<BTreeMap<String, Vec<Value>>, Box<dyn std::error::Error>> {
+    let mut out: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)?;
+        let v: Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(_) => continue, // 解析失败不静默改判，只是不参与
+        };
+        let items = if v.is_array() {
+            v.as_array().cloned().unwrap_or_default()
+        } else {
+            v.get("data")
+                .and_then(|d| d.get("specItems"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        for it in items {
+            if let Some(m) = it.get("productModel").and_then(Value::as_str) {
+                if !m.is_empty() {
+                    out.entry(m.to_string()).or_default().push(it);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 规则命中：先判排除、再判包含。顺序不可换（见 `slot_map` 模块注释）。
+fn hits(rule: &SlotRule, title: &str) -> bool {
+    if rule.exclude.iter().any(|e| title.contains(e)) {
+        return false;
+    }
+    rule.include.iter().any(|i| title.contains(i))
+}
+
+/// 一个型号在一个槽位上的取值。返回 `(原值, 归一化值)`；取不到返回 `None`，**不造 0**。
+fn evaluate(rule: &SlotRule, rows: &[Value]) -> Option<(String, String)> {
+    let mut hits_rows: Vec<(&str, &str)> = rows
+        .iter()
+        .filter_map(|it| {
+            let title = it.get("title").and_then(Value::as_str)?;
+            let val = it.get("val").and_then(Value::as_str)?;
+            hits(rule, title).then_some((title, val))
+        })
+        .collect();
+    if hits_rows.is_empty() {
+        return None;
+    }
+
+    // 有总计字段就只认总计，避免与分项重复相加
+    if !rule.prefer.is_empty() {
+        let preferred: Vec<(&str, &str)> = hits_rows
+            .iter()
+            .copied()
+            .filter(|(t, _)| rule.prefer.iter().any(|p| *t == p))
+            .collect();
+        if !preferred.is_empty() {
+            hits_rows = preferred;
+        }
+    }
+
+    let raw = hits_rows
+        .iter()
+        .map(|(_, v)| *v)
+        .collect::<Vec<_>>()
+        .join(" | ");
+
+    let norm = if rule.from_standard {
+        // 「PoE 受电标准」给的是标准名，换算成 PD 侧功率上限；`bt` 未写 Type 时取已知下界
+        poe_pd_watts(&raw)?.to_string()
+    } else {
+        match rule.value_kind.as_str() {
+            "count" => {
+                let n = sum_or_max(rule, &hits_rows, |s| first_int(s))?;
+                format!("{}", n as i64)
+            }
+            "watts" => {
+                let w = sum_or_max(rule, &hits_rows, watts)?;
+                trim_f(w)
+            }
+            "enum" => {
+                if rule.aggregate == "max" {
+                    // 速率类：取最高档（G 值），解析不出就退回原值
+                    let mut best: Option<f32> = None;
+                    for (_, v) in &hits_rows {
+                        for g in speeds_gbps(v) {
+                            best = Some(best.map_or(g, |m: f32| m.max(g)));
+                        }
+                    }
+                    match best {
+                        Some(g) => trim_f(g),
+                        None => hits_rows[0].1.to_string(),
+                    }
+                } else {
+                    hits_rows[0].1.to_string()
+                }
+            }
+            "bool" => {
+                let yes = hits_rows
+                    .iter()
+                    .any(|(_, v)| v.contains("支持") || v.contains("是") || v.contains("有"));
+                (if yes { "true" } else { "false" }).to_string()
+            }
+            _ => return None,
+        }
+    };
+    Some((raw, norm))
+}
+
+fn sum_or_max<T, F>(rule: &SlotRule, rows: &[(&str, &str)], parse: F) -> Option<f32>
+where
+    T: Into<f64>,
+    F: Fn(&str) -> Option<T>,
+{
+    let mut acc: Option<f32> = None;
+    for (_, v) in rows {
+        let Some(x) = parse(v) else { continue };
+        let x: f32 = x.into() as f32;
+        acc = Some(match (rule.aggregate.as_str(), acc) {
+            ("sum", Some(a)) => a + x,
+            ("max", Some(a)) => a.max(x),
+            _ => x,
+        });
+    }
+    acc
+}
+
+fn first_int(s: &str) -> Option<f64> {
+    let mut num = String::new();
+    let mut started = false;
+    for ch in s.chars() {
+        if ch.is_ascii_digit() {
+            num.push(ch);
+            started = true;
+        } else if started {
+            break;
+        }
+    }
+    num.parse::<f64>().ok()
+}
+
+fn poe_pd_watts(raw: &str) -> Option<f32> {
+    let set = poe_standards(raw);
+    let mut best: Option<f32> = None;
+    for s in [PoeStandard::Af, PoeStandard::At, PoeStandard::BtType3, PoeStandard::BtType4] {
+        if set.contains(s) {
+            let w = s.pd_watts();
+            best = Some(best.map_or(w, |a: f32| a.max(w)));
+        }
+    }
+    best
+}
+
+fn trim_f(x: f32) -> String {
+    if (x.fract()).abs() < 1e-4 {
+        format!("{}", x as i64)
+    } else {
+        format!("{x}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn rule(slot: &str, kind: &str, agg: &str, inc: &[&str], exc: &[&str]) -> SlotRule {
+        SlotRule {
+            slot: slot.into(),
+            value_kind: kind.into(),
+            aggregate: agg.into(),
+            prefer: Vec::new(),
+            include: inc.iter().map(|s| s.to_string()).collect(),
+            exclude: exc.iter().map(|s| s.to_string()).collect(),
+            from_standard: false,
+            note: String::new(),
+        }
+    }
+
+    fn row(title: &str, val: &str) -> Value {
+        json!({"title": title, "val": val})
+    }
+
+    #[test]
+    fn exclude_wins_over_include() {
+        // 「单口最大PoE输出功率」含 include 的「最大PoE输出功率」，必须被 exclude 挡住
+        let r = rule("poe_budget_w", "watts", "max",
+            &["整机最大PoE输出功率"], &["单口", "单端口"]);
+        assert!(!hits(&r, "单口最大PoE输出功率"));
+        assert!(hits(&r, "整机最大PoE输出功率"));
+    }
+
+    #[test]
+    fn prefer_picks_total_not_parts() {
+        let mut r = rule("copper_ports", "count", "sum", &["总电口数", "百兆电口"], &[]);
+        r.prefer = vec!["总电口数".into()];
+        let rows = [row("总电口数", "26"), row("百兆电口", "24")];
+        let (raw, norm) = evaluate(&r, &rows).unwrap();
+        assert_eq!(norm, "26", "有总计就只认总计，不能 26+24 翻倍");
+        assert_eq!(raw, "26");
+    }
+
+    #[test]
+    fn no_hit_means_no_value_not_zero() {
+        let r = rule("fiber_ports", "count", "sum", &["总光口数"], &[]);
+        assert!(evaluate(&r, &[row("千兆电口", "24")]).is_none(), "没命中就不写，不许造 0");
+    }
+
+    #[test]
+    fn poe_in_w_converts_standard_to_pd_watts() {
+        let mut r = rule("poe_in_w", "watts", "max", &["受电标准"], &[]);
+        r.from_standard = true;
+        // at 档 PD 侧 25.5W（PSE 侧 30W），受电需求按 PD 算
+        let (_, norm) = evaluate(&r, &[row("PoE受电标准", "802.3at")]).unwrap();
+        assert_eq!(norm, "25.5");
+        let (_, norm2) = evaluate(&r, &[row("PoE受电标准", "802.3af")]).unwrap();
+        assert_eq!(norm2, "12.95");
+    }
+
+    #[test]
+    fn uplink_speed_takes_max_tier() {
+        let r = rule("uplink_speed", "enum", "max", &["端口速率"], &[]);
+        let rows = [row("端口速率", "1G"), row("端口速率", "10G")];
+        let (_, norm) = evaluate(&r, &rows).unwrap();
+        assert_eq!(norm, "10");
+    }
+
+    #[test]
+    fn aggregate_sum_adds_parts() {
+        let r = rule("poe", "count", "sum", &["PoE供电接口数"], &[]);
+        let (_, norm) = evaluate(&r, &[row("PoE供电接口数", "8"), row("PoE供电接口数", "16")]).unwrap();
+        assert_eq!(norm, "24");
+    }
+}

@@ -190,9 +190,12 @@ name = "ictwb-ingest"
 version = "0.0.0"
 dependencies = [
  "ictwb-db",
+ "ictwb-match",
+ "ictwb-normalize",
  "ictwb-registry",
  "ictwb-schema",
  "rusqlite",
+ "serde_json",
 ]
 
 [[package]]

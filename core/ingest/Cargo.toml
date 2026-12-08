@@ -8,12 +8,17 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
+[[bin]]
+name = "import_spec_dump"
+path = "src/bin/import_spec_dump.rs"
+
 [dependencies]
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 ictwb-db = { path = "../db" }
 ictwb-schema = { path = "../schema" }
 # D-422：读 config/ask-flow.json；与 core/fetch 同一锁点（R-14）
 serde_json = "=1.0.154"
-
-[dev-dependencies]
+# D-425：dump → 槽位值 → 本地库（bin import_spec_dump）
+ictwb-normalize = { path = "../normalize" }
+ictwb-match = { path = "../match" }
 ictwb-registry = { path = "../registry" }
