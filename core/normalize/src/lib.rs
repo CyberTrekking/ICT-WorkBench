@@ -68,37 +68,71 @@ fn ascii_lower(s: &str) -> String {
     s.chars().map(|c| c.to_ascii_lowercase()).collect()
 }
 
-/// 剥掉频段词：`2.4GHz` / `5GHz` / `5G Hz` 整段删掉（含其前数字与单位）。
+/// 剥掉频段词。规格 §7.2③ 写了三种可剥形态，**三种都要覆盖**：
+/// `2.4GHz` / `5GHz`（可带空格写成 `5G Hz`）、`2.4G/5G 双频`、`5G频段`。
 ///
-/// 只删写死为 `GHz` 的——官网参数里的无线频段只这么写；删宽了会把真实速率（`5Gbps`）也删掉。
+/// 只有在「G 后面接 Hz / 双频 / 频段」时才算频段——`5Gbps`、`1G 电口` 一律不动，
+/// 否则会把真实速率一起删掉。删的时候连同前面的数字与并列表述（`2.4G/`）一起删。
 fn strip_band_words(raw: &str) -> String {
     let mut cur = raw.to_string();
     loop {
         let lower = ascii_lower(&cur);
-        let bytes = lower.as_bytes();
-        let mut found: Option<(usize, usize)> = None;
+        let b = lower.as_bytes();
+        let mut span: Option<(usize, usize)> = None;
         let mut i = 0usize;
-        while i + 3 <= bytes.len() {
-            if &bytes[i..i + 3] == b"ghz" {
-                let mut start = i;
-                while start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.') {
-                    start -= 1;
-                }
-                let mut end = i + 3;
-                while end < bytes.len() && bytes[end] == b' ' {
-                    end += 1;
-                }
-                found = Some((start, end));
+        while i < b.len() {
+            // 形态 A：连写 `ghz`
+            if i + 3 <= b.len() && &b[i..i + 3] == b"ghz" {
+                let start = extend_back_over_band(b, i);
+                span = Some((start, i + 3));
                 break;
+            }
+            // 形态 B：`g` + 可选空格 + `hz` / 双频 / 频段
+            if b[i] == b'g' && i > 0 && (b[i - 1].is_ascii_digit() || b[i - 1] == b'.') {
+                let mut k = i + 1;
+                while k < b.len() && b[k] == b' ' {
+                    k += 1;
+                }
+                let tail = &lower[k..];
+                let len_tail = if tail.starts_with("hz") {
+                    Some(2)
+                } else if tail.starts_with("双频") {
+                    Some("双频".len())
+                } else if tail.starts_with("频段") {
+                    Some("频段".len())
+                } else {
+                    None
+                };
+                if let Some(t) = len_tail {
+                    let start = extend_back_over_band(b, i);
+                    span = Some((start, k + t));
+                    break;
+                }
             }
             i += 1;
         }
-        let Some((start, end)) = found else {
+        let Some((start, end)) = span else {
             return cur;
         };
-        // 数字与 `ghz` 都是 ASCII，start/end 必然落在字符边界上。
         cur = format!("{}{}", &cur[..start], &cur[end..]);
     }
+}
+
+/// 从频段词里的 `g` / `ghz` 往回吃掉数字、点号与并列斜杠（`2.4G/5G` 要整段吃掉）。
+fn extend_back_over_band(b: &[u8], from: usize) -> usize {
+    let mut start = from;
+    while start > 0 && (b[start - 1].is_ascii_digit() || b[start - 1] == b'.' || b[start - 1] == b'/')
+    {
+        start -= 1;
+    }
+    // `2.4G/5G`：走到 `/` 之后还要把前面的 `G` 与 `2.4` 一起吃掉
+    while start > 0 && (b[start - 1] == b'g' || b[start - 1] == b'G') {
+        start -= 1;
+        while start > 0 && (b[start - 1].is_ascii_digit() || b[start - 1] == b'.') {
+            start -= 1;
+        }
+    }
+    start
 }
 
 /// 单元单位解析：返回「以 Gbps 计的数值」。`base-t` / `base-x` 一律按 Mbps 理解。
@@ -124,12 +158,27 @@ fn unit_to_gbps(num: f32, unit: &str) -> Option<f32> {
 
 /// 抽出一段原文里所有速率（Gbps，按出现顺序）。频段词先剥掉。
 ///
-/// `10/100/1000BASE-T` 会抽出 `0.01 / 0.1 / 1` 三个数，调用方取**最大值**作为端口档。
+/// 认两种写法：数字+单位（`1000Mbps` / `2.5G` / `10GBASE-T`），以及**中文档名**
+/// （规格 §7.1 中文词条：`百兆` = 100M、`千兆` = 1G、`万兆` = 10G）。
+/// 中文词条是实测逼出来的：官网写「3 x 千兆电口，2 x 万兆光口」，只认数字单位会把
+/// 10G 上联漏成 2.5G（下批 `core/match` 据此判「有没有 10G 上行」会得出「没有」）。
 pub fn speeds_gbps(raw: &str) -> Vec<f32> {
     let cleaned = strip_band_words(raw);
     let lower = ascii_lower(&cleaned);
+    let mut hits: Vec<(usize, f32)> = Vec::new();
+
+    // ① 中文档名
+    for (word, gbps) in [("千兆", 1.0_f32), ("万兆", 10.0), ("百兆", 0.1)] {
+        let mut from = 0usize;
+        while let Some(rel) = lower[from..].find(word) {
+            let pos = from + rel;
+            hits.push((pos, gbps));
+            from = pos + word.len();
+        }
+    }
+
+    // ② 数字 + 单位
     let bytes = lower.as_bytes();
-    let mut out = Vec::new();
     let mut i = 0usize;
     while i < bytes.len() {
         if !bytes[i].is_ascii_digit() {
@@ -153,10 +202,11 @@ pub fn speeds_gbps(raw: &str) -> Vec<f32> {
             i += 1;
         }
         if let Some(g) = unit_to_gbps(num, &lower[unit_start..i]) {
-            out.push(g);
+            hits.push((num_start, g));
         }
     }
-    out
+    hits.sort_by_key(|(p, _)| *p);
+    hits.into_iter().map(|(_, g)| g).collect()
 }
 
 /// 端口速率档：取一段原文里**最大**的速率档。一个都抽不到返回 `None`——不猜成 1G。
@@ -199,43 +249,80 @@ impl PoeStandard {
     }
 }
 
+/// 供电标准集合。**不是**一个能「随便取最大」的列表——组合写法里若出现 `bt` 但没写 Type，
+/// 就只能知道「至少到 at，且还有一档更高的 bt 没定」，此时**不许**用 at 的 30W 代表整机能力。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PoeSet {
+    pub standards: Vec<PoeStandard>,
+    /// 出现过 `bt` 但没写 Type3/Type4。置真时 `max_pse_watts()` 返回 `None`（不猜）。
+    pub bt_unknown: bool,
+}
+
+impl PoeSet {
+    pub fn is_empty(&self) -> bool {
+        self.standards.is_empty() && !self.bt_unknown
+    }
+
+    pub fn contains(&self, s: PoeStandard) -> bool {
+        self.standards.contains(&s)
+    }
+
+    /// 整机可给的**确定**单口功率上限。`bt_unknown` 置真时返回 `None`：
+    /// 返回 30W 会让下游把「bt 设备」判成「at 设备」，方向是漏配（能带的判成不能带）。
+    pub fn max_pse_watts(&self) -> Option<f32> {
+        if self.bt_unknown {
+            return None;
+        }
+        self.standards
+            .iter()
+            .map(|x| x.pse_watts())
+            .fold(None, |acc: Option<f32>, w| Some(acc.map_or(w, |a| a.max(w))))
+    }
+}
+
 /// 从原文解析供电标准集合（规格 §7.3：组合写法先展开成集合再匹配）。
 ///
 /// 认三种写法：完整 `802.3af` / `802.3at` / `802.3bt Type3`；斜杠组合 `802.3af/at/bt Type3`；
-/// 以及 `PoE af` / `PoE at` 这类短写。`bt` 未写 Type → **不定档**（空集里没有 bt），交给保守路径。
-/// 输出按功率升序、去重。
-pub fn poe_standards(raw: &str) -> Vec<PoeStandard> {
+/// 以及 `PoE af` / `PoE at` 短写。`bt` 未写 Type → `bt_unknown = true`（**不是**静默丢掉）。
+///
+/// 极性（N-104-1）：紧邻前置的 `不支持` / `非` / `无` / `不含` 判定为否定，不计入集合。
+/// 只认**紧邻**，不认「整句里有个无」——`无线` 里的 `无` 不得把后面的 `802.3af` 判成否定。
+pub fn poe_standards(raw: &str) -> PoeSet {
     let lower = ascii_lower(raw).replace(' ', "");
     let bytes = lower.as_bytes();
     let mut out: Vec<PoeStandard> = Vec::new();
+    let mut bt_unknown = false;
     let mut push = |s: PoeStandard| {
         if !out.contains(&s) {
             out.push(s);
         }
     };
 
-    // bt 的 Type 是整串级属性（`802.3af/at/bt Type3` 只有末尾一个 Type）
+    // bt 的 Type 是整串级属性（`802.3af/at/bt Type3` 末尾只有一个 Type）
     let bt_type3 = lower.contains("type3") || lower.contains("type-3") || lower.contains("typeⅲ");
     let bt_type4 = lower.contains("type4") || lower.contains("type-4") || lower.contains("typeⅳ");
     let mut saw_bt = false;
 
-    // ① 完整或斜杠组合：`802.3` 后面跟一串 `af/at/bt`
+    // ① `802.3` 后面跟一串 `af/at/bt`
     let mut i = 0usize;
     while i + 5 <= bytes.len() {
         if &bytes[i..i + 5] == b"802.3" {
-            // 只取紧邻的**两个字母**作为标准代号：`802.3btType3` 去掉空格后是
-            // `802.3bttype3`，若按「连续字母」取会读成 `bttype3`，bt 就丢了。
+            let negated = negated_before(&lower, i);
             let mut j = i + 5;
             loop {
+                // 只取紧邻两个字母：`802.3btType3` 去掉空格后是 `802.3bttype3`，
+                // 按「连续字母」取会读成 `bttype3`，bt 就丢了。
                 let tok_start = j;
                 let mut k = j;
                 while k < bytes.len() && bytes[k].is_ascii_alphabetic() && k - tok_start < 2 {
                     k += 1;
                 }
-                match &lower[tok_start..k] {
-                    "af" => push(PoeStandard::Af),
-                    "at" => push(PoeStandard::At),
-                    "bt" => saw_bt = true,
+                let tok = &lower[tok_start..k];
+                let this_negated = negated || negated_before(&lower, tok_start);
+                match tok {
+                    "af" if !this_negated => push(PoeStandard::Af),
+                    "at" if !this_negated => push(PoeStandard::At),
+                    "bt" if !this_negated => saw_bt = true,
                     _ => {}
                 }
                 j = k;
@@ -252,26 +339,65 @@ pub fn poe_standards(raw: &str) -> Vec<PoeStandard> {
     }
 
     // ② 短写：`poeaf` / `poeat` / `poebt`（没有 `802.3` 前缀的场合）
-    if lower.contains("poeaf") {
-        push(PoeStandard::Af);
+    for (needle, std) in [
+        ("poeaf", Some(PoeStandard::Af)),
+        ("poeat", Some(PoeStandard::At)),
+        ("poebt", None),
+    ] {
+        let mut from = 0usize;
+        while let Some(rel) = lower[from..].find(needle) {
+            let pos = from + rel;
+            // `802.3af` 已处理过，避免重复计数；`poeaf` 自身不会与 `802.3` 重叠
+            if !negated_before(&lower, pos) {
+                match std {
+                    Some(x) => push(x),
+                    None => saw_bt = true,
+                }
+            }
+            from = pos + needle.len();
+        }
     }
-    if lower.contains("poeat") {
-        push(PoeStandard::At);
-    }
-    if lower.contains("poebt") {
-        saw_bt = true;
+
+    // ③ 商业简称：`PoE+` = at（业界定义，非推断）；`PoE++` = bt 类但**Type 不明** → 不敢定档。
+    // 依据：实测 dump 有 13 行含 `PoE++` 且无一写 Type；若只认 `802.3bt` 会把它们读成「无标准」，
+    // 而它们实际是「至少到 bt，具体 60/90W 未写」。
+    for (needle, std) in [("poe++", None), ("poe+", Some(PoeStandard::At))] {
+        let mut from = 0usize;
+        while let Some(rel) = lower[from..].find(needle) {
+            let pos = from + rel;
+            if !negated_before(&lower, pos) {
+                match std {
+                    Some(x) => push(x),
+                    None => saw_bt = true,
+                }
+            }
+            from = pos + needle.len();
+        }
     }
 
     if saw_bt {
         if bt_type3 {
             push(PoeStandard::BtType3);
-        }
-        if bt_type4 {
+        } else if bt_type4 {
             push(PoeStandard::BtType4);
+        } else {
+            bt_unknown = true;
         }
     }
     out.sort_by(|a, b| a.pse_watts().total_cmp(&b.pse_watts()));
-    out
+    PoeSet {
+        standards: out,
+        bt_unknown,
+    }
+}
+
+/// `pos` 之前紧邻的否定词（`不支持` / `非` / `无` / `不含`）。只看紧邻，不看整句。
+fn negated_before(compact_lower: &str, pos: usize) -> bool {
+    let head = &compact_lower[..pos.min(compact_lower.len())];
+    if head.ends_with("不支持") || head.ends_with("不含") {
+        return true;
+    }
+    matches!(head.chars().last(), Some('非') | Some('无'))
 }
 
 /// 解析功率（瓦）：`370W` / `370 W` / `370瓦` / `90.5W` / `整机 370W（PoE 预算）`。
@@ -340,6 +466,8 @@ mod tests {
         assert_eq!(port_speed_tier("10/100/1000BASE-T"), Some(SpeedTier::G1));
         assert_eq!(port_speed_tier("100/1000BASE-T"), Some(SpeedTier::G1));
         assert_eq!(port_speed_tier("100BASE-TX"), Some(SpeedTier::M100));
+        assert_eq!(port_speed_tier("10GBASE-T"), Some(SpeedTier::G10));
+        assert_eq!(port_speed_tier("1000BASE-X"), Some(SpeedTier::G1));
     }
 
     #[test]
@@ -357,12 +485,36 @@ mod tests {
     }
 
     #[test]
-    fn band_words_are_stripped_before_speed() {
-        // 规格 §7.2 第 3、4 条
-        assert_eq!(port_speed_tier("2.4GHz/5GHz 双频"), None);
-        assert_eq!(port_speed_tier("支持 5GHz 频段"), None);
+    fn all_five_band_forms_are_stripped() {
+        // C-104-1：§7.2③ 写了多种形态，五种都必须是 None（都只是频段，不是速率）
+        for text in [
+            "2.4GHz/5GHz 双频",
+            "2.4G/5G 双频",
+            "5G 双频",
+            "5G频段",
+            "5G Hz 双频",
+        ] {
+            assert_eq!(port_speed_tier(text), None, "频段词不得当速率：{text}");
+        }
+        // 而真实速率仍要留
         assert_eq!(port_speed_tier("5GHz 双频，1G 电口"), Some(SpeedTier::G1));
         assert_eq!(port_speed_tier("2.4GHz 与 2.5G 端口"), Some(SpeedTier::G2_5));
+        assert_eq!(port_speed_tier("5Gbps 上行"), Some(SpeedTier::G5));
+    }
+
+    #[test]
+    fn chinese_tier_words_are_recognized() {
+        // C-104-2：官网真实写法「3 x 千兆电口，4 x 2.5G电口，2 x 万兆光口」→ 必须到 10G
+        assert_eq!(
+            port_speed_tier("3 x 千兆电口，4 x 2.5G电口，2 x 万兆光口"),
+            Some(SpeedTier::G10)
+        );
+        assert_eq!(
+            port_speed_tier("4 x 千兆电口，3 x 2.5G电口，2 x 万兆光口"),
+            Some(SpeedTier::G10)
+        );
+        assert_eq!(port_speed_tier("24 个千兆电口"), Some(SpeedTier::G1));
+        assert_eq!(port_speed_tier("8 个百兆电口"), Some(SpeedTier::M100));
     }
 
     #[test]
@@ -375,33 +527,86 @@ mod tests {
     #[test]
     fn poe_af_at_watt_pairs() {
         let af = poe_standards("802.3af");
-        assert_eq!(af, vec![PoeStandard::Af]);
-        assert_eq!(af[0].pse_watts(), 15.4);
-        assert_eq!(af[0].pd_watts(), 12.95);
+        assert_eq!(af.standards, vec![PoeStandard::Af]);
+        assert!(!af.bt_unknown);
+        assert_eq!(PoeStandard::Af.pse_watts(), 15.4);
+        assert_eq!(PoeStandard::Af.pd_watts(), 12.95);
 
         let at = poe_standards("802.3at");
-        assert_eq!(at, vec![PoeStandard::At]);
-        assert_eq!(at[0].pse_watts(), 30.0);
-        assert_eq!(at[0].pd_watts(), 25.5);
+        assert_eq!(at.standards, vec![PoeStandard::At]);
+        assert_eq!(at.max_pse_watts(), Some(30.0));
+        assert_eq!(PoeStandard::At.pd_watts(), 25.5);
     }
 
     #[test]
-    fn poe_bt_requires_type() {
-        assert!(poe_standards("802.3bt").is_empty(), "bt 未写 Type 不得定档");
-        assert_eq!(poe_standards("802.3bt Type3"), vec![PoeStandard::BtType3]);
-        assert_eq!(poe_standards("802.3bt Type4"), vec![PoeStandard::BtType4]);
-        assert_eq!(PoeStandard::BtType3.pse_watts(), 60.0);
+    fn poe_bt_with_type_is_definite() {
+        assert_eq!(poe_standards("802.3bt Type3").standards, vec![PoeStandard::BtType3]);
+        assert_eq!(poe_standards("802.3bt Type4").standards, vec![PoeStandard::BtType4]);
+        assert_eq!(poe_standards("802.3bt Type3").max_pse_watts(), Some(60.0));
         assert_eq!(PoeStandard::BtType4.pse_watts(), 90.0);
     }
 
     #[test]
+    fn poe_bt_without_type_is_never_silently_downgraded() {
+        // C-104-4：单写 bt 无 Type → bt_unknown；**组合**写法也是 bt_unknown，不许只剩 af/at
+        let single = poe_standards("802.3bt");
+        assert!(single.bt_unknown);
+        assert!(single.standards.is_empty());
+        assert_eq!(single.max_pse_watts(), None, "bt 未定档时不得给出下界");
+
+        let combo = poe_standards("802.3af/at/bt");
+        assert!(combo.bt_unknown, "组合里 bt 无 Type 必须留信号");
+        assert_eq!(combo.standards, vec![PoeStandard::Af, PoeStandard::At]);
+        assert_eq!(combo.max_pse_watts(), None, "不得用 at 的 30W 冒充整机能力");
+
+        let long = poe_standards("PoE/PoE+/PoE++（IEEE802.3af/at/bt）");
+        assert!(long.bt_unknown);
+        assert_eq!(long.max_pse_watts(), None);
+    }
+
+    #[test]
     fn poe_combination_expands_to_set() {
-        let s = poe_standards("802.3af/at/bt Type3");
+        let s = poe_standards("802.3af/at");
+        assert_eq!(s.standards, vec![PoeStandard::Af, PoeStandard::At]);
+        assert!(!s.bt_unknown);
+        assert_eq!(s.max_pse_watts(), Some(30.0));
+
+        let with_type = poe_standards("802.3af/at/bt Type3");
         assert_eq!(
-            s,
+            with_type.standards,
             vec![PoeStandard::Af, PoeStandard::At, PoeStandard::BtType3]
         );
-        assert_eq!(poe_standards("802.3at + 802.3at"), vec![PoeStandard::At]);
+        assert_eq!(with_type.max_pse_watts(), Some(60.0));
+
+        assert_eq!(poe_standards("802.3at + 802.3at").standards, vec![PoeStandard::At]);
+    }
+
+    #[test]
+    fn negation_is_not_counted_as_support() {
+        // N-104-1：否定词不得读成「支持」（假通过比假失败危险）
+        assert!(poe_standards("不支持 PoE at").standards.is_empty());
+        assert_eq!(
+            poe_standards("支持 802.3af，不支持 PoE at").standards,
+            vec![PoeStandard::Af]
+        );
+        assert!(poe_standards("不支持802.3at").standards.is_empty());
+        // 但「无线」里的「无」不得误伤后面的标准
+        assert_eq!(
+            poe_standards("支持 802.3af，无线接入").standards,
+            vec![PoeStandard::Af]
+        );
+    }
+
+    #[test]
+    fn commercial_poe_shorthand() {
+        // PoE+ 是 at 的业界写法；PoE++ 是 bt 类但 Type 不明 → 不敢定档
+        let plus = poe_standards("PoE+ 供电");
+        assert_eq!(plus.standards, vec![PoeStandard::At]);
+        assert!(!plus.bt_unknown);
+
+        let plusplus = poe_standards("支持 PoE++ 供电");
+        assert!(plusplus.bt_unknown, "PoE++ 不得读成「无标准」或「at」");
+        assert_eq!(plusplus.max_pse_watts(), None);
     }
 
     #[test]

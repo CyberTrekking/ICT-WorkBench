@@ -58,12 +58,12 @@ fn main() {
             }
             if r.value.contains("802.3") || r.value.to_lowercase().contains("poe") {
                 poe_rows += 1;
-                let std = poe_standards(&r.value);
-                if std.is_empty() {
-                    if r.value.to_lowercase().contains("bt") && !r.value.contains("Type") {
-                        poe_bt_no_type += 1;
-                    }
-                } else {
+                let set = poe_standards(&r.value);
+                // bt 未写 Type 的行单独计数：这是「不敢定档」，与「没有标准」不是一回事。
+                if set.bt_unknown {
+                    poe_bt_no_type += 1;
+                }
+                if !set.standards.is_empty() {
                     poe_ok += 1;
                 }
             }
@@ -83,6 +83,6 @@ fn main() {
     for m in &speed_miss {
         println!("  定不了：{m}");
     }
-    println!("802.3/PoE 行 {poe_rows}（定档 {poe_ok}，其中 bt 未写 Type {poe_bt_no_type}）");
+    println!("802.3/PoE 行 {poe_rows}（有确定标准 {poe_ok}，bt 未写 Type 不敢定档 {poe_bt_no_type}）");
     println!("功率类行 {watt_rows}（解析出数值 {watt_ok}）");
 }
