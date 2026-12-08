@@ -8,7 +8,7 @@
 //! 只依赖 std：发信号走 `kill` 命令，避免为了一个 syscall 引 `libc`（R-01 之外多一个依赖）。
 
 use ictwb_fetch::{FetchOutcome, Fetcher, SpecRequest};
-use ictwb_spec_job::{load_snapshot, save_snapshot, Job, State};
+use ictwb_spec_job::{load_snapshot, save_snapshot, Job, State, SNAPSHOT_VERSION};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -31,8 +31,9 @@ fn tmp(name: &str) -> PathBuf {
     d
 }
 
-/// 等一个文件出现（子进程用它举牌），超时则失败并说明等到什么程度。
-fn wait_for(path: &Path, what: &str) {
+/// 等一个文件出现（子进程用它举牌）。超时时把子进程 stderr 带出来——
+/// 否则失败信息只有「等不到」，而子进程为什么没举牌（panic? 起不来?）一个字都看不到（N-168-3）。
+fn wait_for(path: &Path, what: &str, dir: &Path) {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(20) {
         if path.exists() {
@@ -40,7 +41,12 @@ fn wait_for(path: &Path, what: &str) {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    panic!("等不到子进程举牌（{what}）：{}", path.display());
+    let err = std::fs::read_to_string(dir.join("child.err")).unwrap_or_default();
+    panic!(
+        "等不到子进程举牌（{what}）：{}\n--- 子进程 stderr ---\n{}",
+        path.display(),
+        if err.is_empty() { "（空）".to_string() } else { err }
+    );
 }
 
 /// SIGKILL：不可捕获、不给收尾机会，和真崩一样。
@@ -103,12 +109,13 @@ fn child_entry() {
 }
 
 fn spawn_child(mode: &str, dir: &Path) -> std::process::Child {
+    let err = std::fs::File::create(dir.join("child.err")).expect("建不了 stderr 文件");
     Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "child_entry", "--nocapture"])
         .env("ICTWB_KILL9_MODE", mode)
         .env("ICTWB_KILL9_DIR", dir)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::from(err))
         .spawn()
         .expect("起不来子进程")
 }
@@ -145,7 +152,7 @@ fn kill9_mid_save_never_leaves_a_half_snapshot() {
     }
     let dir = tmp("save");
     let mut child = spawn_child("save_loop", &dir);
-    wait_for(&dir.join("saved"), "至少落盘过一次");
+    wait_for(&dir.join("saved"), "至少落盘过一次", &dir);
     // 让它多转几十圈再开枪，尽量落在「写了一半」的窗口里。
     // 边写边看：观察者每一次看到的文件，都必须是「完整的一版」。
     // 直写实现在这里必被抓——`File::create` 会先把文件截成 0 字节，
@@ -171,7 +178,10 @@ fn kill9_mid_save_never_leaves_a_half_snapshot() {
     assert_eq!(job.items.len(), 8000, "条数不许缩水");
     // 旧版或新版都行，但不许是「头说 3 项、只有 2 项」。
     let raw = std::fs::read_to_string(&snap).unwrap();
-    assert!(raw.starts_with("job | v=2 |"), "{raw}");
+    assert!(
+        raw.starts_with(&format!("job | v={SNAPSHOT_VERSION} |")),
+        "快照版本位不对：{raw}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -182,7 +192,7 @@ fn kill9_after_fetch_before_apply_resumes_without_losing_an_item() {
     }
     let dir = tmp("fetch");
     let mut child = spawn_child("fetch_then_hang", &dir);
-    wait_for(&dir.join("fetched"), "第二项已取走、抓取已发");
+    wait_for(&dir.join("fetched"), "第二项已取走、抓取已发", &dir);
     kill9(&mut child);
 
     let snap = dir.join("snap");

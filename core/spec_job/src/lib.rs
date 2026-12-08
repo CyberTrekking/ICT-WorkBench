@@ -352,6 +352,10 @@ impl Job {
                 && item.attempts < limit
             {
                 item.state = State::Pending;
+                // N-168-4：打回待跑时必须清失败原因，否则快照写出 `pending + timeout`
+                // 这种 restore 自己会拒的文本（进度文件能写、读不回）。「为什么重排」
+                // 由 last_retry 记，那个字段本来就是干这个的。
+                item.fail_reason = None;
                 item.last_retry = Some(RetrySource::AutoResume);
                 requeued.push(item.sku.clone());
             }
@@ -371,6 +375,8 @@ impl Job {
             return false;
         }
         item.state = State::Pending;
+        // 同 auto_resume：重排队 = 这一轮的失败结论作废，原因不能留在项上（N-168-4）。
+        item.fail_reason = None;
         item.last_retry = Some(RetrySource::ManualRetry);
         // B-82-3：游标必须回退到该项之前，否则 next_pending 永远取不到它（D-014 变成死路）
         self.cursor = self.cursor.min(i);
@@ -525,7 +531,7 @@ impl Job {
             );
             out.push('\n');
             out.push_str(&format!(
-                "item | v={SNAPSHOT_VERSION} | sku={} | state={} | fail_reason={} | attempts={} | fetch_calls={} | params_written={} | params_basis={} | audit_emitted={}",
+                "item | v={SNAPSHOT_VERSION} | sku={} | state={} | fail_reason={} | attempts={} | fetch_calls={} | params_written={} | params_basis={} | audit_emitted={} | last_retry={}",
                 i.sku,
                 i.state.as_str(),
                 i.fail_reason.map(|r| r.as_str()).unwrap_or("-"),
@@ -534,6 +540,11 @@ impl Job {
                 i.params_written,
                 i.params_basis.as_str(),
                 if i.audit_emitted { 1 } else { 0 },
+                match i.last_retry {
+                    None => "-",
+                    Some(RetrySource::AutoResume) => "auto",
+                    Some(RetrySource::ManualRetry) => "manual",
+                },
             ));
         }
         out
@@ -573,7 +584,7 @@ impl Job {
                 "item",
                 &[
                     "v", "sku", "state", "fail_reason", "attempts", "fetch_calls",
-                    "params_written", "params_basis", "audit_emitted",
+                    "params_written", "params_basis", "audit_emitted", "last_retry",
                 ],
             )
             .map_err(|e| format!("第 {} 条：{e}", n + 2))?;
@@ -618,6 +629,12 @@ impl Job {
                 "1" => true,
                 x => return Err(format!("第 {} 条：audit_emitted 只能是 0/1（{x}）", n + 2)),
             };
+            let last_retry = match kv.get("last_retry").unwrap().as_str() {
+                "-" => None,
+                "auto" => Some(RetrySource::AutoResume),
+                "manual" => Some(RetrySource::ManualRetry),
+                x => return Err(format!("第 {} 条：未知 last_retry {x}", n + 2)),
+            };
             items.push(Item {
                 sku,
                 state,
@@ -626,7 +643,7 @@ impl Job {
                 fetch_calls: num("fetch_calls")?,
                 params_written: num("params_written")?,
                 params_basis,
-                last_retry: None,
+                last_retry,
                 audit_emitted,
             });
         }
@@ -722,7 +739,7 @@ fn parse_fail_reason(s: &str) -> Option<FailReason> {
 }
 
 /// 快照格式版本（与 `audit_row` 的 `v=` 各自独立演进）。
-pub const SNAPSHOT_VERSION: &str = "2";
+pub const SNAPSHOT_VERSION: &str = "3";
 
 /// 快照落盘：**写同目录临时文件 → fsync → rename**（T12 第 167 轮 N-167-1 / P5）。
 ///
@@ -731,7 +748,25 @@ pub const SNAPSHOT_VERSION: &str = "2";
 /// 事后补救；rename 让「半个新文件」根本不叫那个名字，从源头上不会出现。
 pub fn save_snapshot(job: &Job, path: &std::path::Path) -> std::io::Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    // 用「追加」而不是 with_extension：后者会替换扩展名，`a.snap` 与 `a.json`
+    // 会撞成同一个 `a.tmp-<pid>`（N-168-1）。
+    let tmp = std::path::PathBuf::from(format!("{}.tmp-{}", path.display(), std::process::id()));
+    // N-168-2：上一次被 kill 留下的同前缀临时文件没人清，日积月累会被人误当快照。
+    // 只清「本路径 + 本 pid 前缀」的残留，不碰别人的。
+    if let Some(dir) = tmp.parent() {
+        let prefix = format!(
+            "{}.tmp-",
+            path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+        );
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with(&prefix) && name != tmp.file_name().unwrap().to_string_lossy() {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
     {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(job.snapshot().as_bytes())?;
@@ -937,6 +972,108 @@ mod tests {
         let _ = job.run_pending(&mut f, "https://x.invalid").expect("B 应被调度");
         assert_eq!(job.items[0].fetch_calls, 1, "A 不得重抓");
         assert_conserved(&job, "续跑完");
+    }
+
+    /// 按型号给不同结果的抓取器：一次把所有合法终态都造出来。
+    struct BySku;
+    impl Fetcher for BySku {
+        fn fetch_once(&mut self, req: &SpecRequest) -> FetchOutcome {
+            match req.sku.as_str() {
+                "OK" => FetchOutcome::Fetched {
+                    raw: r#"{"code":0,"data":{"specItems":[{"spec1":"a","val":"1"},{"spec1":"b","val":"2"}]}}"#.into(),
+                    requested_url: "https://x.invalid".into(),
+                    fetched_at: "2026-12-08T00:00:00Z".into(),
+                },
+                "EMPTY" => FetchOutcome::Fetched {
+                    raw: r#"{"code":0,"data":{"specItems":[{"spec1":"a","val":""}]}}"#.into(),
+                    requested_url: "https://x.invalid".into(),
+                    fetched_at: "2026-12-08T00:00:00Z".into(),
+                },
+                "TIMEOUT" => FetchOutcome::Timeout { ms: 1000 },
+                "NOTFOUND" => FetchOutcome::NotFound,
+                "CHALLENGE" => FetchOutcome::Blocked { kind: BlockKind::Challenge },
+                _ => FetchOutcome::StructureChanged,
+            }
+        }
+    }
+
+    /// N-168-4 的正半区：**每个状态都要能存能读且语义一致**。
+    /// 上一轮只验了「不可能的搭配要拒」，没验「可能的搭配都得能过」——洞就卡在这半边。
+    fn assert_roundtrip(job: &Job, tag: &str) {
+        let text = job.snapshot();
+        let back = Job::restore(&text).unwrap_or_else(|e| {
+            panic!("{tag}：自己写出的快照读不回来（{e}）\n{text}")
+        });
+        assert_eq!(back.items.len(), job.items.len(), "{tag}：项数不一致");
+        assert_eq!(back.cursor, job.cursor, "{tag}：游标不一致");
+        assert_eq!(back.max_attempts, job.max_attempts, "{tag}：重试上限不一致");
+        for (a, b) in job.items.iter().zip(back.items.iter()) {
+            let who = format!("{tag}/{}", a.sku);
+            assert_eq!(b.sku, a.sku, "{who}：型号错位");
+            // 在飞项恢复后退回 pending 是设计（否则永远不被再取），单独放行这一种差异。
+            if a.state == State::Running {
+                assert_eq!(b.state, State::Pending, "{who}：在飞项必须退回待跑");
+            } else {
+                assert_eq!(b.state, a.state, "{who}：状态不一致");
+            }
+            assert_eq!(b.fail_reason, a.fail_reason, "{who}：失败原因不一致");
+            assert_eq!(b.attempts, a.attempts, "{who}：尝试次数不一致");
+            assert_eq!(b.fetch_calls, a.fetch_calls, "{who}：抓取次数不一致");
+            assert_eq!(b.params_written, a.params_written, "{who}：参数条数不一致");
+            assert_eq!(b.params_basis, a.params_basis, "{who}：条数口径不一致");
+            assert_eq!(b.audit_emitted, a.audit_emitted, "{who}：审计位不一致");
+            assert_eq!(b.last_retry, a.last_retry, "{who}：重试来源不一致");
+        }
+    }
+
+    #[test]
+    fn every_state_survives_a_save_and_load() {
+        // ① 原始未跑
+        let job = Job::new(&["A", "B"], 3);
+        assert_roundtrip(&job, "原始待跑");
+
+        // ② 在飞（取走但没落结果）
+        let mut job = Job::new(&["A", "B"], 3);
+        job.next_pending().expect("A 应被取走");
+        assert_roundtrip(&job, "在飞");
+
+        // ③ 所有合法终态：done / manual_required(参数空) / failed / not_found / manual_required(挑战) / manual_required(改版)
+        let mut job = Job::new(&["OK", "EMPTY", "TIMEOUT", "NOTFOUND", "CHALLENGE", "STRUCT"], 3);
+        let mut f = BySku;
+        let mut seen = 0;
+        while let Some(r) = job.run_pending(&mut f, "https://x.invalid") {
+            let idx = job.items.iter().position(|i| i.sku == r.sku).unwrap();
+            job.mark_audit_emitted(idx);
+            seen += 1;
+        }
+        assert_eq!(seen, 6);
+        assert_roundtrip(&job, "六种终态");
+
+        // ④ auto_resume 之后（timeout 可自动续跑）：这是上一轮漏掉的那一族
+        let requeued = job.auto_resume();
+        assert_eq!(requeued, vec!["TIMEOUT".to_string()], "只有可自动续跑的才重排");
+        assert_roundtrip(&job, "自动续跑后");
+        // 重排的项必须真的能再跑，且不得带着旧原因
+        let idx = job.items.iter().position(|i| i.sku == "TIMEOUT").unwrap();
+        assert_eq!(job.items[idx].fail_reason, None, "重排后不得留旧原因");
+        assert_eq!(job.items[idx].last_retry, Some(RetrySource::AutoResume));
+
+        // ⑤ manual_retry 之后（含对已 done 项单点重试）
+        let mut job = Job::new(&["OK", "NOTFOUND"], 3);
+        let mut f = BySku;
+        while let Some(r) = job.run_pending(&mut f, "https://x.invalid") {
+            let idx = job.items.iter().position(|i| i.sku == r.sku).unwrap();
+            job.mark_audit_emitted(idx);
+        }
+        assert!(job.manual_retry("NOTFOUND"), "not_found 可人工重试");
+        assert_roundtrip(&job, "人工重试后");
+        let idx = job.items.iter().position(|i| i.sku == "NOTFOUND").unwrap();
+        assert_eq!(job.items[idx].fail_reason, None);
+        assert_eq!(job.items[idx].last_retry, Some(RetrySource::ManualRetry));
+
+        // ⑥ 已 done 项也允许单点重试（D-014），同样要能存能读
+        assert!(job.manual_retry("OK"));
+        assert_roundtrip(&job, "对已完成项重试后");
     }
 
     #[test]

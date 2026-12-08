@@ -245,6 +245,25 @@ pub fn append_audit_row(conn: &Connection, row: &str) -> Result<i64, String> {
     append_audit(conn, &rec)
 }
 
+/// 把任务队列里「欠着的审计行」逐条落库，**落一条才销一条账**。
+///
+/// 顺序是有意的（N-167-2 / N-168-6）：先 `append_audit_row` 成功，再 `mark_audit_emitted`。
+/// 反过来写，一旦库写失败，那条审计就永久消失、而状态显示「已记账」——这正是本项目
+/// 反复防的那类「看起来有」。中途失败时：已写的已销账，没写的不销，重跑只会补剩下的。
+pub fn flush_pending_audit(
+    conn: &Connection,
+    job: &mut ictwb_spec_job::Job,
+) -> Result<usize, String> {
+    let rows = job.pending_audit_rows();
+    let mut written = 0;
+    for (idx, row) in rows {
+        append_audit_row(conn, &row)?;
+        job.mark_audit_emitted(idx);
+        written += 1;
+    }
+    Ok(written)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
