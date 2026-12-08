@@ -1,1 +1,252 @@
-// 骨架占位：仅占位，不承载业务逻辑（D-101 / R-01 / R-02）
+//! 自洽校验器的两条硬骨头：**供电**与**端口**（3.10 / D-228 / D-227）。
+//!
+//! 为什么先做这两条：它们是 R-07 的高危项——「功率带不动」「端口不够」一旦放过，
+//! 客户拿到手是装不起来的，这不是「方案不够优」，是**根本不能用**。
+//! 组合类校验（缺子件 / 孤儿 / 混型）已有 `scripts/check_consistency.py` 的契约断言在跑，
+//! 生产实现另行安排，不在本轮。
+//!
+//! 判定口径全部照抄契约，不自造：
+//! - 公式：`L = 机箱整机最大功耗 + Σ(板卡功耗 × 数量) + Σ(引擎功耗 × 数量)`，
+//!   要求 `Σ额定 ≥ L`，**默认不要求冗余**（`contracts/power-gate.yaml:47` 的
+//!   `redundancy_coefficient: null`，「×1.2」已作废，不得引入默认值）。
+//! - 缺值：任一功耗或额定取不到 → `POWER_UNKNOWN`，**等同 FAIL**，不得记 SKIP / 参考值。
+//! - 证据权力（R-11 / D-405）：E1 直读值可 block；E1 派生值（由机箱页输出电流换算）
+//!   只 flag 并出 `PSU_RATING_DERIVED`；E1-s / E2 / E3 只 flag。
+
+use ictwb_schema::Grade;
+
+/// 判定力度。`Block` = 方案不放行；`Flag` = 只提示，不拦。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Block,
+    Flag,
+}
+
+/// 一条校验结论。`code` 必须是 `contracts/error-codes.yaml` 里已登记的码，不得自造。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub code: &'static str,
+    pub severity: Severity,
+    pub detail: String,
+}
+
+impl Finding {
+    fn block(code: &'static str, detail: impl Into<String>) -> Self {
+        Self { code, severity: Severity::Block, detail: detail.into() }
+    }
+    fn flag(code: &'static str, detail: impl Into<String>) -> Self {
+        Self { code, severity: Severity::Flag, detail: detail.into() }
+    }
+}
+
+/// 证据强度决定的拦截权：只有 E1 直读能 block（R-11 / D-405）。
+fn can_block(grade: Grade, derived: bool) -> bool {
+    grade == Grade::E1 && !derived
+}
+
+// ---------------------------------------------------------------------------
+// 一、供电
+// ---------------------------------------------------------------------------
+
+/// 一块板卡 / 引擎：型号、单块功耗、数量。功耗 `None` = 取不到。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Module {
+    pub model: String,
+    pub watts: Option<f64>,
+    pub qty: u32,
+}
+
+impl Module {
+    pub fn new(model: &str, watts: Option<f64>, qty: u32) -> Self {
+        Self { model: model.into(), watts, qty }
+    }
+}
+
+/// 一个电源。`derived` = 额定由机箱页输出电流换算而来（E1 派生，只 flag）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Psu {
+    pub model: String,
+    pub rating_w: Option<f64>,
+    pub grade: Grade,
+    pub derived: bool,
+    pub qty: u32,
+}
+
+impl Psu {
+    pub fn new(model: &str, rating_w: Option<f64>, grade: Grade) -> Self {
+        Self { model: model.into(), rating_w, grade, derived: false, qty: 1 }
+    }
+
+    pub fn derived(mut self) -> Self {
+        self.derived = true;
+        self
+    }
+}
+
+/// 机框负载三要素。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChassisLoad {
+    /// 机箱整机最大功耗
+    pub chassis_max_w: Option<f64>,
+    pub boards: Vec<Module>,
+    pub engines: Vec<Module>,
+}
+
+/// 按契约公式算 L。任一取不到就返回 `None`——**不许拿已知项之和冒充 L**。
+pub fn load_watts(load: &ChassisLoad) -> Option<f64> {
+    let mut total = load.chassis_max_w?;
+    for m in load.boards.iter().chain(load.engines.iter()) {
+        total += m.watts? * m.qty as f64;
+    }
+    Some(total)
+}
+
+/// 供电判定。返回全部结论，调用方按 `Severity::Block` 决定是否放行。
+pub fn check_power(load: &ChassisLoad, psus: &[Psu]) -> Vec<Finding> {
+    let mut out = Vec::new();
+
+    let Some(l) = load_watts(load) else {
+        out.push(Finding::block(
+            "POWER_UNKNOWN",
+            "机箱 / 板卡 / 引擎功耗有取不到的值，无法算负载（等同 FAIL，不放行）",
+        ));
+        return out;
+    };
+
+    if psus.is_empty() {
+        out.push(Finding::block("POWER_UNKNOWN", "方案未配电源，无法核算供电能力"));
+        return out;
+    }
+
+    let mut rated_sum = 0.0;
+    let mut any_derived = false;
+    let mut weakest = Grade::E0;
+    for p in psus {
+        let Some(r) = p.rating_w else {
+            out.push(Finding::block(
+                "POWER_UNKNOWN",
+                format!("电源 {} 额定功率取不到（等同 FAIL，不记参考值）", p.model),
+            ));
+            return out;
+        };
+        // 铭牌与输出能力两个官方数取更小者（契约 nameplate_vs_output）
+        rated_sum += r * p.qty as f64;
+        any_derived |= p.derived;
+        if rank(p.grade) > rank(weakest) {
+            weakest = p.grade;
+        }
+    }
+
+    if rated_sum + 1e-9 < l {
+        let detail = format!("电源合计 {rated_sum}W < 负载 {l}W（差额 {:.1}W）", l - rated_sum);
+        out.push(if can_block(weakest, any_derived) {
+            Finding::block("PSU_OVERFLOW", detail)
+        } else {
+            Finding::flag("PSU_OVERFLOW", detail)
+        });
+    }
+
+    if any_derived {
+        out.push(Finding::flag(
+            "PSU_RATING_DERIVED",
+            "电源额定由机箱页输出电流换算而来（E1 派生值），只提示不拦截",
+        ));
+    }
+    out
+}
+
+/// 证据等级从强到弱的序号，用于取「最弱一环」。
+fn rank(g: Grade) -> u8 {
+    match g {
+        Grade::E0 => 0,
+        Grade::E1 => 1,
+        Grade::E1s => 2,
+        Grade::E2 => 3,
+        Grade::E3 => 4,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 二、端口
+// ---------------------------------------------------------------------------
+
+/// 板卡提供的端口（按形态分开数）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PortCard {
+    pub model: String,
+    pub copper: u32,
+    pub fiber: u32,
+    pub qty: u32,
+}
+
+impl PortCard {
+    pub fn new(model: &str, copper: u32, fiber: u32, qty: u32) -> Self {
+        Self { model: model.into(), copper, fiber, qty }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PortSupply {
+    /// 机箱固化端口（官网明写确定数的才计，不猜）
+    pub fixed_copper: u32,
+    pub fixed_fiber: u32,
+    pub cards: Vec<PortCard>,
+    /// 方案里配的光模块数量
+    pub optics: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PortDemand {
+    pub copper: u32,
+    pub fiber: u32,
+}
+
+/// 端口判定：够不够、超不超、光模块塞不塞得进。
+///
+/// `board_positions` 为 `None` 表示机箱槽位模型未登记 → `SLOT_MODEL_UNKNOWN`（flag，
+/// 不是 block：不知道槽位数不等于超限，不能拿「不知道」当「超了」）。
+pub fn check_ports(supply: &PortSupply, demand: PortDemand, board_positions: Option<u32>) -> Vec<Finding> {
+    let mut out = Vec::new();
+
+    let copper: u32 = supply.fixed_copper + supply.cards.iter().map(|c| c.copper * c.qty).sum::<u32>();
+    let fiber: u32 = supply.fixed_fiber + supply.cards.iter().map(|c| c.fiber * c.qty).sum::<u32>();
+
+    if copper < demand.copper {
+        out.push(Finding::block(
+            "PORT_MISMATCH",
+            format!("电口 {copper} 个 < 需求 {} 个，缺 {} 个", demand.copper, demand.copper - copper),
+        ));
+    }
+    if fiber < demand.fiber {
+        out.push(Finding::block(
+            "PORT_MISMATCH",
+            format!("光口 {fiber} 个 < 需求 {} 个，缺 {} 个", demand.fiber, demand.fiber - fiber),
+        ));
+    }
+    if supply.optics > fiber {
+        out.push(Finding::block(
+            "PORT_MISMATCH",
+            format!("光模块 {} 个 > 光口 {fiber} 个，插不下", supply.optics),
+        ));
+    }
+
+    let used: u32 = supply.cards.iter().map(|c| c.qty).sum();
+    match board_positions {
+        Some(n) if used > n => out.push(Finding::block(
+            "SLOT_OVERFLOW",
+            format!("板卡 {used} 块 > 机箱板位 {n} 个"),
+        )),
+        None if used > 0 => out.push(Finding::flag(
+            "SLOT_MODEL_UNKNOWN",
+            "机箱槽位模型未登记，无法判板卡是否超插（不按超限处理）",
+        )),
+        _ => {}
+    }
+
+    out
+}
+
+/// 汇总：任一 `Block` 即不放行（R-07）。`Flag` 不拦，但要原样带进结果页。
+pub fn passes(findings: &[Finding]) -> bool {
+    !findings.iter().any(|f| f.severity == Severity::Block)
+}

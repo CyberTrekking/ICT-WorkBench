@@ -149,6 +149,9 @@ dependencies = [
 [[package]]
 name = "ictwb-consistency"
 version = "0.0.0"
+dependencies = [
+ "ictwb-schema",
+]
 
 [[package]]
 name = "ictwb-core"

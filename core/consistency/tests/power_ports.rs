@@ -1,0 +1,167 @@
+//! 供电与端口两条硬校验的护栏（3.10 / D-228 / D-227 / R-07 / R-11）。
+//!
+//! 每条断言都对着契约原文，不写「看起来合理」的判断。
+
+use ictwb_consistency::*;
+use ictwb_schema::Grade;
+
+fn load(chassis: Option<f64>, boards: &[Module], engines: &[Module]) -> ChassisLoad {
+    ChassisLoad { chassis_max_w: chassis, boards: boards.to_vec(), engines: engines.to_vec() }
+}
+
+fn codes(f: &[Finding]) -> Vec<&'static str> {
+    f.iter().map(|x| x.code).collect()
+}
+
+// ------------------------------- 供电 -------------------------------
+
+#[test]
+fn load_formula_matches_contract() {
+    // L = 整机最大功耗 + Σ(板卡功耗×数量) + Σ(引擎功耗×数量)
+    let l = load(
+        Some(150.0),
+        &[Module::new("BD-A", Some(60.0), 2)],
+        &[Module::new("ENG-A", Some(30.0), 1)],
+    );
+    assert_eq!(load_watts(&l), Some(300.0), "150 + 60×2 + 30×1");
+}
+
+#[test]
+fn unknown_power_is_fail_not_skip() {
+    let l = load(Some(150.0), &[Module::new("BD-A", None, 1)], &[]);
+    let f = check_power(&l, &[Psu::new("PSU-A", Some(500.0), Grade::E1)]);
+    assert_eq!(codes(&f), vec!["POWER_UNKNOWN"]);
+    assert_eq!(f[0].severity, Severity::Block, "缺值等同 FAIL（契约 missing_value_policy）");
+    assert!(!passes(&f));
+}
+
+#[test]
+fn one_psu_enough_is_not_a_problem() {
+    // D-228 二条：默认不要求冗余。单电源够就不许报错
+    let l = load(Some(150.0), &[Module::new("BD-A", Some(60.0), 1)], &[]);
+    let f = check_power(&l, &[Psu::new("PSU-A", Some(500.0), Grade::E1)]);
+    assert!(f.is_empty(), "1 个电源够用就是合规，不得要求双电源");
+    assert!(passes(&f));
+}
+
+#[test]
+fn psu_overflow_is_blocked_when_e1_direct() {
+    let l = load(Some(300.0), &[Module::new("BD-A", Some(100.0), 2)], &[]);
+    let f = check_power(&l, &[Psu::new("PSU-A", Some(400.0), Grade::E1)]);
+    assert_eq!(codes(&f), vec!["PSU_OVERFLOW"]);
+    assert_eq!(f[0].severity, Severity::Block);
+    assert!(f[0].detail.contains("100.0W"), "要写清差多少：{}", f[0].detail);
+}
+
+#[test]
+fn exact_equality_passes() {
+    // Σ额定 = L 必须算过（≥ 不是 >）
+    let l = load(Some(200.0), &[], &[]);
+    let f = check_power(&l, &[Psu::new("PSU-A", Some(200.0), Grade::E1)]);
+    assert!(f.is_empty());
+}
+
+#[test]
+fn derived_rating_only_flags_never_blocks() {
+    // R-11 / D-405：E1 派生值只 flag，出 PSU_RATING_DERIVED
+    let l = load(Some(500.0), &[], &[]);
+    let f = check_power(&l, &[Psu::new("PSU-A", Some(300.0), Grade::E1).derived()]);
+    assert!(codes(&f).contains(&"PSU_OVERFLOW"), "不足这件事仍要说");
+    assert!(codes(&f).contains(&"PSU_RATING_DERIVED"), "但要标明是派生值");
+    assert_eq!(
+        f.iter().find(|x| x.code == "PSU_OVERFLOW").unwrap().severity,
+        Severity::Flag,
+        "派生值不得 block"
+    );
+    assert!(passes(&f), "只有 flag 时方案仍可放行");
+}
+
+#[test]
+fn manual_entry_grade_cannot_block() {
+    // E1-s 只 flag（R-11：人工补录无淘汰权，交付前也不得阻断）
+    let l = load(Some(500.0), &[], &[]);
+    let f = check_power(&l, &[Psu::new("PSU-A", Some(300.0), Grade::E1s)]);
+    let over = f.iter().find(|x| x.code == "PSU_OVERFLOW").unwrap();
+    assert_eq!(over.severity, Severity::Flag);
+    assert!(passes(&f));
+}
+
+#[test]
+fn no_psu_at_all_is_caught() {
+    let l = load(Some(100.0), &[], &[]);
+    let f = check_power(&l, &[]);
+    assert_eq!(codes(&f), vec!["POWER_UNKNOWN"]);
+    assert!(!passes(&f), "一台电源都没配就不能放行");
+}
+
+#[test]
+fn multiple_psus_sum_ratings() {
+    let l = load(Some(600.0), &[], &[]);
+    let f = check_power(
+        &l,
+        &[Psu::new("PSU-A", Some(300.0), Grade::E1), Psu::new("PSU-B", Some(300.0), Grade::E1)],
+    );
+    assert!(f.is_empty(), "300 + 300 = 600 恰好够");
+}
+
+// ------------------------------- 端口 -------------------------------
+
+#[test]
+fn aggregate_ports_include_fixed_and_cards() {
+    let s = PortSupply {
+        fixed_copper: 4,
+        fixed_fiber: 0,
+        cards: vec![PortCard::new("BD-A", 24, 4, 2)],
+        optics: 0,
+    };
+    let f = check_ports(&s, PortDemand { copper: 50, fiber: 8 }, Some(6));
+    assert!(f.is_empty(), "4+48=52 ≥ 50，0+8=8 ≥ 8");
+}
+
+#[test]
+fn short_ports_block_with_gap() {
+    let s = PortSupply { fixed_copper: 24, fixed_fiber: 2, cards: vec![], optics: 0 };
+    let f = check_ports(&s, PortDemand { copper: 48, fiber: 2 }, None);
+    assert_eq!(codes(&f), vec!["PORT_MISMATCH"]);
+    assert!(f[0].detail.contains("缺 24 个"), "要写清缺多少：{}", f[0].detail);
+    assert!(!passes(&f));
+}
+
+#[test]
+fn optics_must_fit_in_fiber_ports() {
+    let s = PortSupply { fixed_copper: 24, fixed_fiber: 2, cards: vec![], optics: 4 };
+    let f = check_ports(&s, PortDemand { copper: 24, fiber: 2 }, None);
+    assert_eq!(codes(&f), vec!["PORT_MISMATCH"]);
+    assert!(f[0].detail.contains("插不下"));
+}
+
+#[test]
+fn slot_overflow_blocks() {
+    let s = PortSupply {
+        fixed_copper: 0,
+        fixed_fiber: 0,
+        cards: vec![PortCard::new("BD-A", 24, 0, 7)],
+        optics: 0,
+    };
+    let f = check_ports(&s, PortDemand { copper: 1, fiber: 0 }, Some(6));
+    assert_eq!(codes(&f), vec!["SLOT_OVERFLOW"]);
+    assert!(!passes(&f));
+}
+
+#[test]
+fn unknown_slot_model_flags_not_blocks() {
+    // 「不知道几个槽」不等于「超了」，不能拿不知道当超限
+    let s = PortSupply { fixed_copper: 0, fixed_fiber: 0, cards: vec![PortCard::new("BD-A", 24, 0, 2)], optics: 0 };
+    let f = check_ports(&s, PortDemand { copper: 24, fiber: 0 }, None);
+    assert_eq!(codes(&f), vec!["SLOT_MODEL_UNKNOWN"]);
+    assert_eq!(f[0].severity, Severity::Flag);
+    assert!(passes(&f));
+}
+
+#[test]
+fn no_card_needs_no_slot_model() {
+    // 没配板卡就不该因为「槽位模型没登记」骚扰用户
+    let s = PortSupply { fixed_copper: 24, fixed_fiber: 4, cards: vec![], optics: 0 };
+    let f = check_ports(&s, PortDemand { copper: 24, fiber: 4 }, None);
+    assert!(f.is_empty());
+}
