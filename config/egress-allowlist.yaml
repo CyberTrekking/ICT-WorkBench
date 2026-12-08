@@ -1,0 +1,27 @@
+# 出机白名单（R-16 / D-107）——**骨架，尚未启用**
+#
+# status: pending ⇒ 今天没有任何出机路径，本文件只定义「哪些字段必须被拦/被放行」，
+# 落地时只填规则、不改结构。改动本文件的结构须同步 `contracts/` 里的对应条目与用例。
+#
+# 由 T12 第 134 轮 S5 / 第 135 轮 T5 / 第 138 轮 X1 要求落库（原先只在 plans/ 里登记，不入仓库）。
+
+status: pending
+
+# 明确禁止出机的字段：出现即拦截，不允许「先放行后补规则」
+deny:
+  - last_error          # 抓取失败原因（可能含 transport 塞进来的 URL / 凭据片段）
+  - note                # 运行说明（可能含站点结构线索）
+  - raw_for_reapply     # 已抓取的应答原文
+  - raw                 # 任何未归一化原文
+  - ocr_text            # OCR 全文
+  - file_id             # 文件标识
+  - customer_id         # 客户标识
+  - price               # 报价价格（对外报价单另行组装，不走本通道）
+
+# 允许出机前须先过脱敏的字段
+sanitize_before_send:
+  - last_error          # 只允许经 sanitize_transport_error() 处理后的文本
+  - note
+
+# 允许直接出机的字段（白名单，逐条加，不批量）
+allow: []

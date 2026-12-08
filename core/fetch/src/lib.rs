@@ -495,7 +495,7 @@ impl<T: HttpTransport> HttpFetcher<T> {
         let safe = sanitize_transport_error(&err);
         // 判定看「丢掉 URL / 查询片之后的视图」，落库看清洗后的文本——两者分工不同。
         let probe = timeout_probe_view(&err);
-        if probe.contains("timeout") || probe.contains("timed out") {
+        if TIMEOUT_VARIANTS.iter().any(|v| probe.contains(v)) {
             return self.timeout_outcome(safe);
         }
         // 原因留下再返回，不然「断网」与「改版」在结果里长得一模一样。
@@ -565,6 +565,12 @@ fn step1_data_state(raw: &str) -> Step1Data {
 /// 为什么不是把 `timeout=` 加进脱敏名单：那会把 `timeout=30000 exceeded` 这种真超时
 /// 洗成 `<redacted> exceeded`，真超时被推进人工、永不重试——用一个更严重的错换较轻的错
 /// （第 137 轮 H1 两撇）。
+/// 超时的拼写变体（**只收同一语义的写法，不收模糊语义**）。
+/// 连字符 / 无连字符 / 中文写法都属于「同一个词」，不归一就会把「请求超时」记成「结构变」；
+/// 而 `slow` / `latency` / `重试` 这类是猜，一律不收（第 138 轮 X2）。
+const TIMEOUT_VARIANTS: [&str; 8] =
+    ["timeout", "timed out", "timedout", "timed-out", "time-out", "超时", "逾时", "time out"];
+
 fn timeout_probe_view(err: &str) -> String {
     err.split_whitespace()
         .filter(|t| !t.contains("://") && !t.contains('?'))
@@ -1240,6 +1246,28 @@ mod tests {
             FetchOutcome::Timeout { ms: 1000 },
             "把 timeout= 加进脱敏名单会修坏这条真超时"
         );
+    }
+
+    #[test]
+    fn timeout_spelling_variants_are_not_structure_changes() {
+        // 第 138 轮 X2 / P1 六撇：同一语义的不同拼写必须判超时；同时不能把查询片重新放开。
+        for err in ["request timed-out", "connection timedout", "read time-out", "请求超时（30s）", "逾时 30 秒"] {
+            let mut f = HttpFetcher::new(MockTransport::new(vec![Err(err.into())]).with_timeout(1000), "t");
+            assert_eq!(
+                f.fetch_once(&req("https://x.invalid", "PM-1")),
+                FetchOutcome::Timeout { ms: 1000 },
+                "「{err}」是超时，不该记成结构变化"
+            );
+        }
+        // 反向：模糊语义 / 查询片不许因此被放开
+        for err in ["slow response", "h/api?timeout=60000 io error"] {
+            let mut f = HttpFetcher::new(MockTransport::new(vec![Err(err.into())]).with_timeout(1000), "t");
+            assert_ne!(
+                f.fetch_once(&req("https://x.invalid", "PM-1")),
+                FetchOutcome::Timeout { ms: 1000 },
+                "「{err}」不该判超时"
+            );
+        }
     }
 
     #[test]

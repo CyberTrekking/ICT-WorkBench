@@ -46,17 +46,18 @@ pub fn params_rows_of(outcome: &FetchOutcome) -> u32 {
 impl RunReport {
     /// 审计行（一行一条，key=value，便于 grep 与机检）。
     /// 落盘方接上之前，这条串就是「审计口径」的可机检验收点（第 137 轮 H3 两撇）。
+    /// 格式即契约：分隔符固定 ` | `、值里若含 ` | ` 先换成 `/`，改格式必须同步改用例。
     pub fn audit_row(&self) -> String {
         format!(
-            "sku={} state={:?} fail_reason={} params_basis={} params_written={} attempts={} fetch_calls={} last_error={}",
+            "sku={} | state={} | fail_reason={} | params_basis={} | params_written={} | attempts={} | fetch_calls={} | last_error={}",
             self.sku,
-            self.state,
+            self.state.as_str(),
             self.fail_reason.map(|r| r.as_str()).unwrap_or("-"),
             self.params_basis.as_str(),
             self.params_written,
             self.attempts,
             self.fetch_calls,
-            self.last_error.as_deref().unwrap_or("-"),
+            self.last_error.as_deref().unwrap_or("-").replace(" | ", " / "),
         )
     }
 }
@@ -94,6 +95,20 @@ pub enum State {
     Failed,
 }
 
+impl State {
+    /// 审计行里用的稳定 ASCII 名：`{:?}` 会随 Debug 实现变化，历史行会对不上（第 138 轮 X3）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            State::Pending => "pending",
+            State::Running => "running",
+            State::Done => "done",
+            State::NotFound => "not_found",
+            State::ManualRequired => "manual_required",
+            State::Failed => "failed",
+        }
+    }
+}
+
 /// 失败原因（8 个，与 §9.2 一致）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailReason {
@@ -119,7 +134,6 @@ impl FailReason {
                 | FailReason::Forbidden
                 | FailReason::StructureChanged
                 | FailReason::Timeout
-                | FailReason::Unknown
         )
     }
 
@@ -332,6 +346,7 @@ impl Job {
 
         let written = params_rows_of(&outcome);
         self.apply(idx, outcome, written);
+        debug_assert_eq!(written, self.items[idx].params_written, "params_written 只应有 apply 一个写者");
         let item = &self.items[idx];
         // G3：抓取器偷懒不写原因时，人工队列里不能出现「进了人工但不知道为什么」的空行。
         // 第 136 轮 H2'：按 fail_reason 判定「是不是失败」，不再按 state 名单——
@@ -343,6 +358,10 @@ impl Job {
                 // 参数层结论：抓取器其实成功了，不能贴「失败原因」。
                 Some(FailReason::NotFound) => Some("step1 data 为空（键在、值为空）".to_string()),
                 Some(FailReason::ParamsEmpty) => Some("参数表里没有有值的行".to_string()),
+                // 未分层：既不硬塞进抓取层，也不装作是参数结论。
+                Some(FailReason::Unknown) if last_error.is_none() => {
+                    Some("失败原因不明，需人工判层".to_string())
+                }
                 // 抓取层失败：抓取器没给原因时才显式标一句。
                 Some(r) if r.is_fetch_failure() && last_error.is_none() => {
                     Some("抓取器未提供失败原因".to_string())
@@ -427,6 +446,7 @@ mod tests {
         assert_eq!(r.state, State::ManualRequired, "空时间戳不得落 done");
         assert_eq!(r.fail_reason, Some(FailReason::StructureChanged));
         assert!(r.note.as_deref().unwrap_or("").contains("时间戳为空"));
+        assert!(r.audit_row().contains("last_error=-") || r.audit_row().contains("last_error="));
         assert_eq!(job.items[0].params_written, 0);
     }
 
@@ -480,11 +500,20 @@ mod tests {
         assert!(!FailReason::ParamsEmpty.is_fetch_failure(), "params_empty 属参数层结论");
         assert!(FailReason::StructureChanged.is_fetch_failure());
         assert!(!FailReason::NotFound.is_fetch_failure());
+        // 第 138 轮 W2：Unknown 不进抓取层——「我不知道」不能被贴成「抓取器没说」。
+        assert!(!FailReason::Unknown.is_fetch_failure(), "unknown 属未分层，需人工判层");
 
         let row = r.audit_row();
         assert!(row.contains("params_basis=rows_only"), "审计行必须写出条数口径：{row}");
         assert!(row.contains("fail_reason=params_empty"), "{row}");
         assert!(row.contains("sku=A"), "{row}");
+        // 第 138 轮 X3 / P2 六撇：格式即契约——` | ` 切出 8 段、每段形如 k=v、state 是 snake_case。
+        let parts: Vec<&str> = row.split(" | ").collect();
+        assert_eq!(parts.len(), 8, "字段数变了就要同步改契约：{row}");
+        for p in &parts {
+            assert!(p.contains('='), "每段必须是 k=v：{p}");
+        }
+        assert!(row.contains("state=manual_required"), "state 必须 snake_case：{row}");
     }
 
     #[test]

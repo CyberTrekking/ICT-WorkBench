@@ -151,4 +151,24 @@ case $? in
   *) fail "spec-parse scan" ;;
 esac
 
+# 第 138 轮 X1：机检债必须在仓库里有痕迹，且 SKIP 要显式列出（不许静默）。
+echo "== challenge 覆盖率门禁（占位） =="
+if out=$(python3 scripts/challenge_gate.py 2>&1); then
+  echo "$out"
+  if echo "$out" | grep -q "CHALLENGE-GATE SKIP"; then
+    skip "challenge 覆盖率门禁（规则未定，批量开关前必须转 PASS）"
+  else
+    pass "challenge 覆盖率门禁"
+  fi
+else
+  fail "challenge 覆盖率门禁"
+fi
+
+echo "== egress 白名单骨架 =="
+if [ -f config/egress-allowlist.yaml ] && grep -q "status: pending" config/egress-allowlist.yaml; then
+  pass "egress 白名单骨架（pending，尚无出机路径）"
+else
+  fail "egress 白名单骨架缺失"
+fi
+
 exit "$FAIL"
