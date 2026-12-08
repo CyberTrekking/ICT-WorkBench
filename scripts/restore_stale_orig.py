@@ -68,7 +68,15 @@ def restore_one(target: Path, orig: Path) -> str:
 
     # 先占位再写：同秒第二次恢复会拿到 -2 / -3，不会吃掉前一份（N-149-2）
     backup = _unique_path(target.with_name(f"{target.name}.pre-restore.{int(time.time())}"))
-    backup.write_bytes(target.read_bytes())
+    tmp = backup.with_name(f"{backup.name}.tmp")
+    try:
+        tmp.write_bytes(target.read_bytes())
+        os.replace(tmp, backup)  # 原子替换：不会留下 0 字节「备份」（第 150 轮 残 2）
+    except Exception:
+        for p in (tmp, backup):
+            if p.exists():
+                p.unlink()
+        raise
     print(
         f"注意：{orig} 与当前 {target} 内容不同（可能是上一轮变异未还原）。\n"
         f"      当前源码 sha256={_sha(target)[:16]}… 已另存 {backup}\n"
@@ -83,6 +91,7 @@ def restore_one(target: Path, orig: Path) -> str:
 def sweep(root: Path) -> int:
     found = 0
     restored = 0
+    orphan = 0
     for base in ROOTS:
         d = root / base
         if not d.is_dir():
@@ -92,12 +101,20 @@ def sweep(root: Path) -> int:
             status = restore_one(orig.with_suffix(""), orig)
             if status == "restored":
                 restored += 1
+            elif status == "orphan":
+                orphan += 1
             print(f"  {status:<9}{orig}")
     if not found:
         print("变异残留：无（没有 *.orig）")
     if restored:
         # 第 149 轮 N-149-3：绿灯不等于「你的未提交改动还在」——这句话必须出现在汇总里
         print(f"注意：本轮源码曾被换回旧版 {restored} 处（备份见同目录 *.pre-restore.*）；绿灯不代表你的未提交改动还在")
+    if orphan:
+        # 第 150 轮 N-150-1：orphan 是「源文件不见了、这堆字节不知道该放哪」，必须可见
+        print(f"注意：本次有 {orphan} 个 orphan 待人工归位（*.orphan.*），它们不在 git 里、也不参与编译")
+    # 机读出口（第 150 轮 N-150-2）：数由脚本自己数，别让 shell 去 grep 中文句子
+    print(f"RESTORED={restored}")
+    print(f"ORPHAN={orphan}")
     return 0
 
 

@@ -27,14 +27,17 @@ else
 fi
 if python3 scripts/restore_stale_orig.py >/tmp/restore_orig.log 2>&1; then
   cat /tmp/restore_orig.log
-  RESTORED=$(grep -c "曾被换回旧版" /tmp/restore_orig.log || true)
-  RESTORED=${RESTORED:-0}
+  # 机读出口（第 150 轮 N-150-2）：数由脚本给，别 grep 中文句子（那永远 ≤1）
+  RESTORED=$(sed -n 's/^RESTORED=//p' /tmp/restore_orig.log | tail -1); RESTORED=${RESTORED:-0}
+  ORPHAN=$(sed -n 's/^ORPHAN=//p' /tmp/restore_orig.log | tail -1); ORPHAN=${ORPHAN:-0}
+  NOTE="不覆盖未备份的源码"
   if [ "$RESTORED" -gt 0 ]; then
-    echo "注意：本轮有源码被换回旧版，绿灯不代表你的未提交改动还在（见 *.pre-restore.*）"
-    pass "变异残留恢复（不覆盖未备份的源码，换回 ${RESTORED} 批）"
-  else
-    pass "变异残留恢复（不覆盖未备份的源码）"
+    NOTE="${NOTE}，换回 ${RESTORED} 批（绿灯不代表你的未提交改动还在）"
   fi
+  if [ "$ORPHAN" -gt 0 ]; then
+    NOTE="${NOTE}，${ORPHAN} 个 orphan 待人工归位"
+  fi
+  pass "变异残留恢复（${NOTE}）"
 else
   cat /tmp/restore_orig.log
   fail "变异残留恢复"
