@@ -12,7 +12,7 @@
 
 use std::path::PathBuf;
 
-use ictwb_consistency::{check_poe_budget, check_poe_port};
+use ictwb_consistency::{check_poe_budget, check_poe_port, check_port_capacity};
 use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
     load_candidates, load_class, parse_demand, plan_all_tiers_with_rules, Demand, LineSpec,
@@ -267,6 +267,36 @@ fn main() {
             }
         }
 
+        // 端口账：标称电口数不等于能给下游用的口数（上联要占口）
+        {
+            let sw = set
+                .rows
+                .iter()
+                .find(|r| matches!(r.cand.cls.as_deref(), Some("switch") | Some("chassis")));
+            let downstream: u32 = set
+                .rows
+                .iter()
+                .filter(|r| matches!(r.cand.cls.as_deref(), Some("ap") | Some("camera")))
+                .map(|r| r.qty)
+                .sum();
+            if let Some(sw) = sw {
+                if downstream > 0 {
+                    let copper = sw.cand.supply.get("copper_ports").copied();
+                    if let Some(f) = check_port_capacity(copper, sw.qty, 1, downstream) {
+                        println!(
+                            "  [{}] {}：{}",
+                            f.code,
+                            if f.severity == ictwb_consistency::Severity::Block { "拦" } else { "提示" },
+                            f.detail
+                        );
+                        if f.severity == ictwb_consistency::Severity::Block {
+                            blocked = true;
+                        }
+                    }
+                }
+            }
+        }
+
         let devs: Vec<Deviation> = set
             .rows
             .iter()
@@ -320,9 +350,19 @@ fn main() {
         }
     }
 
-    println!("\n**本次未做的整网校验（不能当成品交付）**：");
-    println!("  - 上联链路与光模块配对（端口数够 ≠ 接得上）");
-    println!("  - 授权 / License 齐套");
-    println!("  - 供电链路的机框电源侧（PoE 端口预算已按整网合计校验）");
-    println!("  - 管理网 / 无线控制器纳管可达性");
+    // 校验清单：做了什么、没做什么，都摆在明面上。
+    // 只写「未做」会让人以为做了的也没做；只写「已做」又会掩盖缺口。
+    println!("\n**自洽校验执行情况**");
+    println!("  已做：");
+    println!("    · 必要子件与角色（组合型整机聚合、孤儿件识别）");
+    println!("    · 端口数（电口 ≥ 需求）与机箱槽位/板卡端口");
+    println!("    · PoE 整网预算（Σ受电 ≤ Σ预算）");
+    println!("    · PoE 单口能力（单台要多少 vs 单口给多少）");
+    println!("    · 品类准入（品类不符淘汰、判不出品类进待确认池）");
+    println!("  未做（命中任一，方案不能当成品交付）：");
+    println!("    · 上联链路与光模块配对（端口数够 ≠ 接得上）");
+    println!("    · 授权 / License 齐套");
+    println!("    · 机框电源侧冗余（D-228 默认不要求冗余，故未判）");
+    println!("    · 管理网 / 无线控制器纳管可达性");
+    println!("    · CAPWAP 隧道与漫游");
 }

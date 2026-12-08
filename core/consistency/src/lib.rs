@@ -306,3 +306,37 @@ pub fn check_poe_port(port_w: Option<f64>, max_pd_w: Option<f64>) -> Option<Find
     }
     None
 }
+
+/// 接入交换机的端口账：**标称电口数不等于能给下游用的口数**。
+///
+/// 一台 24 口交换机，接 24 台 AP 就一定差一个口——上联总得占一个（或两个）。
+/// 这不是"理论余量"，是现场装第 24 台时才发现的问题。所以按
+/// `可用 = 标称电口 × 台数 − 上联占用 × 台数` 算，再与下游台数比。
+///
+/// `uplink_reserved` 是每台交换机为上行链路预留的口数（默认 1；堆叠/双上联给 2）。
+pub fn check_port_capacity(
+    copper_per_unit: Option<f64>,
+    units: u32,
+    uplink_reserved: u32,
+    downstream: u32,
+) -> Option<Finding> {
+    let Some(per) = copper_per_unit else {
+        return Some(Finding {
+            code: "PORT_UNKNOWN".into(),
+            severity: Severity::Flag,
+            detail: "接入交换机电口数取不到，无法核算下游够不够接".into(),
+        });
+    };
+    let total = per * units as f64;
+    let usable = total - (uplink_reserved as f64) * (units as f64);
+    if usable + 1e-9 < downstream as f64 {
+        return Some(Finding {
+            code: "PORT_SHORT".into(),
+            severity: Severity::Block,
+            detail: format!(
+                "{units} 台 × {per:.0} 口 = {total:.0} 口，扣掉每台上联 {uplink_reserved} 口，可用 {usable:.0} 口，下游要 {downstream} 台"
+            ),
+        });
+    }
+    None
+}

@@ -253,6 +253,28 @@ gate_codes:
       applicability: not_applicable
       main_path_note: "汇总码：主路径用 EMPTY_CHASSIS / SLOT_OVERFLOW 等具体码表达同一事实，汇总码不再单独抛"
   power_gate:
+    - code: PORT_SHORT
+      name: 接入端口不够接下游
+      semantics: |
+        接入层的**可用**电口数 < 下游设备台数。
+        可用 = 标称电口 × 台数 − 每台上联预留口 × 台数，不是拿标称口数直接比——
+        24 口交换机接 24 台 AP 现场一定差一个口，因为上联要占。
+        与 POE_BUDGET_SHORT / POE_PORT_SHORT 正交：那两条算电，这条算口。
+      severity: block
+      blocking: true
+      enforced_by: ["core/consistency::check_port_capacity"]
+      pending_impl: false
+      main_path_bound: true
+    - code: PORT_UNKNOWN
+      name: 电口数缺值，端口账算不出
+      semantics: |
+        接入层型号的 copper_ports 取不到，无法判断能不能接得下下游。
+        属补参缺口，只 flag 不 block——不能因为自己没数据就否掉用户的方案。
+      severity: flag
+      blocking: false
+      enforced_by: ["core/consistency::check_port_capacity"]
+      pending_impl: false
+      main_path_bound: true
     - code: POE_PORT_SHORT
       name: 单口 PoE 供电不足
       semantics: |

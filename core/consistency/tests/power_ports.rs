@@ -226,3 +226,31 @@ fn poe_port_no_powered_device_passes() {
     assert!(check_poe_port(None, None).is_none());
     assert!(check_poe_port(Some(15.0), Some(0.0)).is_none());
 }
+
+#[test]
+fn twenty_four_ports_cannot_serve_twenty_four_aps() {
+    // 最经典的现场翻车：24 口接 24 个 AP，上联没口了
+    let f = check_port_capacity(Some(24.0), 1, 1, 24).expect("必须报");
+    assert_eq!(f.code, "PORT_SHORT");
+    assert_eq!(f.severity, Severity::Block);
+    assert!(f.detail.contains("可用 23"));
+}
+
+#[test]
+fn two_twenty_four_port_switches_serve_24_aps() {
+    // 两台 24 口：48 − 2 = 46 ≥ 24
+    assert!(check_port_capacity(Some(24.0), 2, 1, 24).is_none());
+}
+
+#[test]
+fn exact_fit_passes_after_reserving_uplink() {
+    // 23 口可用、接 23 台，正好
+    assert!(check_port_capacity(Some(24.0), 1, 1, 23).is_none());
+}
+
+#[test]
+fn unknown_copper_ports_flags_not_blocks() {
+    let f = check_port_capacity(None, 1, 1, 10).expect("缺值要报");
+    assert_eq!(f.code, "PORT_UNKNOWN");
+    assert_eq!(f.severity, Severity::Flag);
+}
