@@ -183,4 +183,15 @@ fn latest_per_sku_collapses_retries() {
     assert_eq!(latest.len(), 1, "按型号取最新只能剩一条");
     assert_eq!(latest[0].0, "A");
     assert_eq!(latest[0].2, "done", "最新结论应是最后一次的成功");
+    assert_eq!(latest[0].3, None, "成功结论没有失败原因");
+    // N-171-2：失败结论必须自带原因，不必再按 audit_id 回查一次。
+    let failed_only = {
+        let db2 = ictwb_db::Db::open_in_memory(&ictwb_schema::SlotRegistry::new()).unwrap();
+        let mut j = Job::new(&["A"], 2);
+        let mut t2 = Timeout;
+        let _ = j.run_pending(&mut t2, "https://x.invalid");
+        flush_pending_audit(db2.connection(), &mut j).unwrap();
+        ictwb_audit::latest_per_sku(db2.connection()).unwrap()
+    };
+    assert_eq!(failed_only[0].3.as_deref(), Some("timeout"), "失败原因要带上");
 }

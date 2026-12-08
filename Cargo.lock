@@ -236,7 +236,10 @@ version = "0.0.0"
 name = "ictwb-spec-job"
 version = "0.0.0"
 dependencies = [
+ "ictwb-audit",
+ "ictwb-db",
  "ictwb-fetch",
+ "ictwb-schema",
 ]
 
 [[package]]

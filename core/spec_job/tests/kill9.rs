@@ -94,7 +94,14 @@ fn child_entry() {
             let snap = dir.join("snap");
             let mut f = Ok3;
             let _ = job.run_pending(&mut f, "https://x.invalid").expect("A 应被调度");
-            job.mark_audit_emitted(0);
+            // N-171-1：不再是手工 `mark_audit_emitted(0)` 假装落过，而是真开库、真补账。
+            // 这样「SIGKILL 之后库里到底有几行」才是被测出来的，不是被声明出来的。
+            let db = ictwb_db::Db::open(dir.join("kill.db"), &ictwb_schema::SlotRegistry::new())
+                .expect("开不了库");
+            let wrote = ictwb_audit::flush_pending_audit(db.connection(), &mut job)
+                .expect("补账失败");
+            assert_eq!(wrote, 1, "A 一条结论应落一行");
+            drop(db);
             save_snapshot(&job, &snap).expect("落盘失败");
             // 第二项：取走（running）+ 抓取已发，没 apply。举牌后挂住等枪。
             let idx = job.next_pending().expect("B 应被取走");
@@ -201,15 +208,44 @@ fn kill9_after_fetch_before_apply_resumes_without_losing_an_item() {
     assert_eq!(job.items[0].state, State::Done, "崩之前做完的项必须还是 done");
     assert_eq!(job.pending_audit().len(), 0, "A 的审计在崩之前已落，不欠");
 
+    // N-171-1：这条才是端到端——库里真有一行，且就是 A，不是「内存里账平了」。
+    let db = ictwb_db::Db::open(dir.join("kill.db"), &ictwb_schema::SlotRegistry::new())
+        .expect("崩后库必须还能打开（不能是半写坏文件）");
+    let rows: i64 = db
+        .connection()
+        .query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))
+        .expect("数不了行");
+    assert_eq!(rows, 1, "崩前落过一条，就只能是这一条");
+    let sku: String = db
+        .connection()
+        .query_row("SELECT sku FROM audit_log LIMIT 1", [], |r| r.get(0))
+        .expect("读不回那行");
+    assert_eq!(sku, "A");
+
     // 续跑：B（崩时在飞）应退回 pending 并被重新取到，C 也不许被跳过。
     let mut f = Ok3;
     let mut order = Vec::new();
     while let Some(r) = job.run_pending(&mut f, "https://x.invalid") {
         order.push(r.sku.clone());
-        let idx = job.items.iter().position(|i| i.sku == r.sku).unwrap();
-        job.mark_audit_emitted(idx);
+        // 不再手工销账：真补账交给下面的 flush，这样「库里有几行」是被测出来的。
     }
+    let db_w = ictwb_db::Db::open(dir.join("kill.db"), &ictwb_schema::SlotRegistry::new())
+        .expect("开库补账");
+    let wrote = ictwb_audit::flush_pending_audit(db_w.connection(), &mut job).expect("补账");
+    assert_eq!(wrote, 2, "B、C 各一条");
+    drop(db_w);
     assert_eq!(order, vec!["B".to_string(), "C".to_string()], "在飞项与后续项都要跑到");
+    // 续跑补出来的两行也必须真进库，总数 3；且每型号只取一条最新时也是 3。
+    let db = ictwb_db::Db::open(dir.join("kill.db"), &ictwb_schema::SlotRegistry::new())
+        .expect("再开库");
+    let rows: i64 = db
+        .connection()
+        .query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))
+        .expect("数不了行");
+    assert_eq!(rows, 3, "三个型号各一条，合计三行");
+    let latest = ictwb_audit::latest_per_sku(db.connection()).expect("取最新");
+    assert_eq!(latest.len(), 3, "每型号一条");
+    assert!(latest.iter().all(|x| x.2 == "done"), "三型号都应是 done");
     assert_eq!(job.items[0].fetch_calls, 1, "已完成项不得重抓");
     let sum = job.count(State::Pending)
         + job.count(State::Running)

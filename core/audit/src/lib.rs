@@ -433,11 +433,21 @@ mod tests {
 /// 直查 `SELECT * FROM audit_log` 会拿到历史行，读的人若按行数统计就会重复计入。
 /// 所以取「最新」这件事必须有落点，不能只写在文档里让人自己记得。
 ///
-/// 返回 `(sku, audit_id, state, note)`，按 sku 升序。
-pub fn latest_per_sku(conn: &Connection) -> Result<Vec<(String, i64, String, Option<String>)>, String> {
+/// 返回 `(sku, audit_id, state, fail_reason, note)`，按 sku 升序。
+///
+/// **前提假定（R2，2026-12-09 T12 裁定须写死）**：本查询用 `MAX(audit_id)` 当「最后结论」。
+/// 这成立的前提是——单机单进程、`audit_log` 只有一个写者，所以自增 id 序 = 判定顺序。
+/// 将来若允许多进程写同一库，id 序不再等于判定序，必须改成 `(recorded_at, audit_id)` 复合序。
+/// 这个假定不写成代码断言（它取决于部署形态，不是数据不变量），但必须写在这里，不能只留在人脑里。
+///
+/// 为什么带 `fail_reason`（N-171-2）：只回 `state=failed` 分不出 timeout / rate_limited，
+/// 消费方还得按 `audit_id` 再查一次；把原因带上，一次查询就能判事。
+pub fn latest_per_sku(
+    conn: &Connection,
+) -> Result<Vec<(String, i64, String, Option<String>, Option<String>)>, String> {
     let mut st = conn
         .prepare(
-            "SELECT a.sku, a.audit_id, a.state, a.note
+            "SELECT a.sku, a.audit_id, a.state, a.fail_reason, a.note
              FROM audit_log a
              JOIN (SELECT sku, MAX(audit_id) AS mx FROM audit_log GROUP BY sku) m
                ON a.sku = m.sku AND a.audit_id = m.mx
@@ -445,7 +455,7 @@ pub fn latest_per_sku(conn: &Connection) -> Result<Vec<(String, i64, String, Opt
         )
         .map_err(|e| e.to_string())?;
     let rows = st
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
         .map_err(|e| e.to_string())?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
 }

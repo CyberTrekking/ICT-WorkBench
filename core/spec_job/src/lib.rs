@@ -71,7 +71,7 @@ pub const NOTE_TEXTS: &[&str] = &[
 /// 为什么在源头断言而不是在解析侧转义：` | ` 是段分隔符，替换成 ` / ` 之后原文不可恢复
 /// （N-161-3 / N-164-3）。现在安全只是碰巧——note 目前只有四句内部常量；
 /// 哪天把抓取器原文塞进来就会静默失真。断言让「塞原文」这件事当场失败，而不是入库后才发现。
-fn note_segment(note: Option<&str>) -> String {
+fn internal_internal_note_segment(note: Option<&str>) -> String {
     match note {
         None => "-".to_string(),
         Some(s) => {
@@ -88,7 +88,7 @@ fn note_segment(note: Option<&str>) -> String {
 
 /// 外部原文段（`last_error`）：只消毒、不断言。抓取器的错误原文带换行是常态，
 /// 断言会把它变成 panic；消毒 + 留痕才是对的（N-170-1）。
-fn external_segment(v: Option<&str>) -> String {
+fn external_error_segment(v: Option<&str>) -> String {
     match v {
         None => "-".to_string(),
         Some(s) => sanitize_segment(s),
@@ -103,7 +103,14 @@ fn external_segment(v: Option<&str>) -> String {
 fn sanitize_segment(s: &str) -> String {
     let had_sep = s.contains(" | ");
     let had_break = s.contains('\n') || s.contains('\r');
-    let cleaned = s.replace(" | ", " / ").replace(['\n', '\r'], " ");
+    // N-171-3：`\r\n` 会变成两个空格，压成单空格；` | `→` / ` 之后再统一压一次，
+    // 保证下游按空白切分时不会多出空字段。
+    let cleaned = s
+        .replace(" | ", " / ")
+        .replace(['\n', '\r'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if had_sep || had_break {
         format!("{cleaned}（原文含分隔符或换行，已转义）")
     } else {
@@ -183,8 +190,8 @@ impl RunReport {
             // N-170-1：last_error 也要消毒并留痕（原来只换 ` | `，换行能把行劈两半）。
             // 但**不能**套 note 的断言：note 是我们自己的常量，带换行是 bug；
             // last_error 是抓取器的外部原文，带什么都正常，断言会把一次正常失败变成 panic。
-            external_segment(self.last_error.as_deref()),
-            note_segment(self.note.as_deref()),
+            external_error_segment(self.last_error.as_deref()),
+            internal_internal_note_segment(self.note.as_deref()),
         )
     }
 }
@@ -1307,7 +1314,7 @@ mod tests {
         for note in NOTE_TEXTS {
             assert!(!note.contains(" | "), "note 不得含段分隔符：{note}");
             assert!(!note.contains('\n') && !note.contains('\r'), "note 不得含换行：{note}");
-            let row = note_segment(Some(note));
+            let row = internal_internal_note_segment(Some(note));
             assert_eq!(&row, note, "文案本身干净时不得被改写：{note}");
             assert!(
                 !row.contains("（原文含分隔符，已转义）"),
@@ -1655,5 +1662,22 @@ mod tests {
         let row = &job.pending_audit_rows()[0].1;
         assert!(!row.contains("时间戳为空"), "审计行不许出现上一轮的理由：{row}");
         let _ = &mut f;
+    }
+    /// N-171-3：`\r\n` 不得留下两个空格；反向验证——不压的话这条会红。
+    #[test]
+    fn crlf_collapses_to_one_space() {
+        let got = external_error_segment(Some("第一行\r\n第二行"));
+        assert!(!got.contains("  "), "不得出现连续空格：{got:?}");
+        assert!(got.starts_with("第一行 第二行"), "换行应变成单空格：{got:?}");
+    }
+
+    /// 反向验证：若 `last_error` 不消毒，含换行的原文会让审计行物理上 >1 行。
+    /// 这条断言的是「消毒确实发生了」，不是「代码里有个函数叫 external_error_segment」。
+    #[test]
+    fn without_sanitizing_the_row_would_break() {
+        let raw = "连接超时\n第二行";
+        let sanitized = external_error_segment(Some(raw));
+        assert_eq!(sanitized.lines().count(), 1);
+        assert!(raw.lines().count() > 1, "原始串本身必须能劈行，否则这条测试没意义");
     }
 }

@@ -424,7 +424,7 @@ WorkBench/
 | R-28 | **不得**引入 Foundation Models / Core AI / PCC / `/usr/bin/fm` 作为推理依赖（国内未开放）；A 版 macOS 27 新特性适配不得押注系统 AI 框架 | D-026 |
 | R-29 | **不得**照搬旧项目代码 / 架构 / 补丁式修法；不得以「兼容旧行为」为名加兼容层；旧档只取教训与演进轨迹 | D-029 / B-18 |
 | R-30 | **不得**输出 / 落档 / 放行任何未经独立第三方第一性原理对抗审查的结论；不得自审自证；归因不得混淆事实 / 推断 / 假设；卡点不得无可证伪解除判据 | D-030 / 1.8 / 7.28 |
-| R-31 | **M0 未真正通过前不得 push**（含 force push、含推标签）；本地攒多少笔都不构成 push 理由。判定见 D-232：`m0_gate.sh` verdict=PASS **且** `release_trace` 取到当轮 `verdict=ALLOW` 机读行，两条同时满足才算通过 | D-232（PASS 的定义见 D-396：三态门禁 PASS / READY_FOR_REVIEW / BLOCKED，另有 EXEMPT 豁免态不阻塞 PASS） |
+| R-31 | **M0 未真正通过前不得 push**（含 force push、含推标签）；本地攒多少笔都不构成 push 理由。判定见 D-232：`m0_gate.sh` verdict=PASS **且** `release_trace` 取到当轮 `verdict=ALLOW` 机读行，**且** `python3 scripts/check_brand_history.py` 退出码 0（历史里禁止路径不得残留品牌词），三条同时满足才算通过 | D-232（PASS 的定义见 D-396：三态门禁 PASS / READY_FOR_REVIEW / BLOCKED，另有 EXEMPT 豁免态不阻塞 PASS）；第三条由 T12 第 171 轮提出并裁定：`check_brand_neutral.py` 扫的是 `git ls-files`，只看当前索引，**结构上看不到历史**，所以「当前树干净」永远不等于「历史干净」，须单列一条前置 |
 | R-32 | **不得用售价做选型或内部比价**：方案、三档、机箱与盒式取舍、替代型号、中位档基准的排序键一律 `cost`；`price` 只用于对外报价单展示。成本缺失才可兜底并留痕 | D-343 |
 
 ---
