@@ -75,6 +75,8 @@ category_not_a_judging_input:
   history: "第 108 轮 C-108-2 的『品类不适用』桶已于第 109 轮删除——桶一旦生效就在改变『这页算不算数』"
 
 open_questions:
+  # D-406 号段预留给本节 Q-match-2（非对称权力 admitted/provisional/unregistered），未立号
+  
   - id: Q-match-2
     question: "非对称准入（D-406 拟）：E1 判不满足是否还要求槽位 admitted（过 golden 30 条、误配 0）"
     options: ["加（更稳）", "不加（用户已授权 E1 淘汰，且有快照 + 穷举兜底）"]

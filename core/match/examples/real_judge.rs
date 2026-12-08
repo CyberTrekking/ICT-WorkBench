@@ -50,7 +50,8 @@ fn main() {
         .unwrap_or_default();
     let mut snapshot: Vec<String> = vec![
         SNAPSHOT_HEADER.to_string(),
-        format!("# baseline_commit={baseline}"),
+        // N-111-2：这行是**来源记录**，不是校验项（改名如实说明）。N-111-3：比对只跳过这一行。
+        format!("# generated_at_commit={baseline}"),
     ];
 
     let mut files = 0usize;
@@ -152,13 +153,15 @@ fn main() {
             println!("已写快照 {} 行 → {}", snapshot.len(), snap_path.display());
         }
         "--check" => {
-            // B3（第 110 轮）：`# baseline_commit=` 行**不参与等值比对**。
-            // 它记的是「快照生成那一刻的 HEAD」，提交一次就变；让它参与比对，
-            // 这条门禁会在每一次提交上必红——永远红的门禁和永远绿的一样没用。
+            // B3（第 110 轮）：来源记录行**不参与等值比对**（它记的是生成那一刻的 HEAD，
+            // 提交一次就变；参与比对会让这条门禁每次提交必红——永远红等于没用）。
+            // N-111-3：只跳过**第 2 行**，不用前缀通配——否则将来任何一条
+            // 同前缀的注释行都会从两侧一起被滤掉，差异被吞。
             fn comparable(text: &str) -> Vec<String> {
                 text.lines()
-                    .filter(|l| !l.starts_with("# baseline_commit="))
-                    .map(|l| l.to_string())
+                    .enumerate()
+                    .filter(|(i, l)| !(*i == 1 && l.starts_with("# generated_at_commit=")))
+                    .map(|(_, l)| l.to_string())
                     .collect()
             }
             let old = std::fs::read_to_string(snap_path).unwrap_or_default();
@@ -166,15 +169,16 @@ fn main() {
             if comparable(&old) == comparable(&new) {
                 println!("快照一致（{} 行）", snapshot.len());
             } else {
-                let old_lines: Vec<&str> = old.lines().collect();
-                let new_lines: Vec<&str> = new.lines().collect();
+                // N-111-1：差异计数也必须走过滤后的两侧，否则来源记录行被算进「差异 N 处」
+                let old_lines = comparable(&old);
+                let new_lines = comparable(&new);
                 let changed = old_lines
                     .iter()
                     .zip(new_lines.iter())
                     .filter(|(a, b)| a != b)
                     .count();
                 println!(
-                    "快照不同：旧 {} 行 / 新 {} 行 / 逐行差异 {} 处",
+                    "快照不同：比对行数 旧 {} / 新 {} / 逐行差异 {} 处（已排除来源记录行）",
                     old_lines.len(),
                     new_lines.len(),
                     changed
