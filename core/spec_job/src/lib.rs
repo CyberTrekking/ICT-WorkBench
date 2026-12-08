@@ -51,6 +51,10 @@ pub const NOTE_STEP1_DATA_EMPTY: &str = "step1 data 为空（键在、值为空�
 pub const NOTE_PARAMS_EMPTY: &str = "参数表里没有有值的行";
 pub const NOTE_LAYER_UNKNOWN: &str = "失败原因不明，需人工判层";
 pub const NOTE_NO_REASON: &str = "抓取器未提供失败原因";
+/// 崩溃恢复时补出来的审计行用它自报身份（N-167-4）：现场 `last_error` / `note`
+/// 没有随快照走，补出来的行若写 `-`，读起来就像「当时无需说明」。
+pub const NOTE_REBUILT_AFTER_CRASH: &str =
+    "崩溃恢复补记：现场 last_error 与 note 未随快照保存";
 
 /// 实际会被写进审计行的全部 note 文案（上列常量的集合）。
 pub const NOTE_TEXTS: &[&str] = &[
@@ -59,6 +63,7 @@ pub const NOTE_TEXTS: &[&str] = &[
     NOTE_PARAMS_EMPTY,
     NOTE_LAYER_UNKNOWN,
     NOTE_NO_REASON,
+    NOTE_REBUILT_AFTER_CRASH,
 ];
 
 /// `note` 段的取值：缺失用 `-`；值里**不许**有 ` | ` 或换行。
@@ -471,32 +476,33 @@ impl Job {
         self.items[idx].audit_emitted = true;
     }
 
-    /// 把「欠着的审计行」按当前 item 状态补出来，并当场记成已落。
-    /// 续跑入口必须先调它：漏一条就是静默少一条审计（比多一条更难发现）。
-    pub fn take_pending_audit_rows(&mut self) -> Vec<String> {
-        let idxs = self.pending_audit();
-        let mut out = Vec::new();
-        for idx in idxs {
-            let row = {
+    /// 把「欠着的审计行」按当前 item 状态**读**出来。**不销账**（N-167-2）。
+    ///
+    /// 早一版是「读+销账」一步做完，于是「读到 → 落库失败 → 落盘」这条路上，
+    /// 那条审计永久消失、状态还显示「已记账」。销账必须由调用方在真的写进去之后做。
+    pub fn pending_audit_rows(&self) -> Vec<(usize, String)> {
+        self.pending_audit()
+            .into_iter()
+            .map(|idx| {
                 let i = &self.items[idx];
-                RunReport {
+                let row = RunReport {
                     sku: i.sku.clone(),
                     state: i.state,
                     fail_reason: i.fail_reason,
                     last_error: None,
-                    note: None,
+                    // 重建行必须自报身份（N-167-4）：`note=-` 在审计表里读起来是
+                    // 「这一态无需说明」，而真相是「现场那两段没跟着快照走」。
+                    note: Some(NOTE_REBUILT_AFTER_CRASH.to_string()),
                     params_basis: i.params_basis,
                     params_written: i.params_written,
                     attempts: i.attempts,
                     fetch_calls: i.fetch_calls,
                     raw_for_reapply: None,
                 }
-                .audit_row()
-            };
-            self.mark_audit_emitted(idx);
-            out.push(row);
-        }
-        out
+                .audit_row();
+                (idx, row)
+            })
+            .collect()
     }
 
     /// 断点快照：纯文本、一行一条，便于 grep 与人工看（格式即契约，带版本位）。
@@ -505,10 +511,18 @@ impl Job {
     /// 哪一项退回去了；引入 serde 只为存六个字段不值得。
     pub fn snapshot(&self) -> String {
         let mut out = format!(
-            "job | v={SNAPSHOT_VERSION} | cursor={} | max_attempts={}",
-            self.cursor, self.max_attempts
+            "job | v={SNAPSHOT_VERSION} | cursor={} | max_attempts={} | items={}",
+            self.cursor,
+            self.max_attempts,
+            self.items.len()
         );
         for i in &self.items {
+            // 源头断言：sku 来自主数据，不该带分隔符/换行。带了就当场炸，别让
+            // restore 那边报一句看不懂的「段 X 不是 k=v」（N-167-5）。
+            debug_assert!(
+                !i.sku.contains(" | ") && !i.sku.contains('\n') && !i.sku.contains('\r'),
+                "sku 不得含 ` | ` 或换行：快照按 ` | ` 分段、按行分行"
+            );
             out.push('\n');
             out.push_str(&format!(
                 "item | v={SNAPSHOT_VERSION} | sku={} | state={} | fail_reason={} | attempts={} | fetch_calls={} | params_written={} | params_basis={} | audit_emitted={}",
@@ -531,7 +545,7 @@ impl Job {
     pub fn restore(text: &str) -> Result<Job, String> {
         let mut lines = text.lines();
         let head = lines.next().ok_or("快照是空的")?;
-        let head_kv = parse_kv_line(head, "job", &["v", "cursor", "max_attempts"])?;
+        let head_kv = parse_kv_line(head, "job", &["v", "cursor", "max_attempts", "items"])?;
         let v = head_kv.get("v").unwrap();
         if v != SNAPSHOT_VERSION {
             return Err(format!("快照版本 {v} 不是本程序支持的 {SNAPSHOT_VERSION}"));
@@ -542,6 +556,12 @@ impl Job {
             .unwrap()
             .parse()
             .map_err(|_| "max_attempts 不是整数".to_string())?;
+        // N-167-1：没有这条，「少了一整行」和「本来就只有一行」在文件里长得一样。
+        let expect_items: usize = head_kv
+            .get("items")
+            .unwrap()
+            .parse()
+            .map_err(|_| "items 不是整数".to_string())?;
 
         let mut items: Vec<Item> = Vec::new();
         for (n, line) in lines.enumerate() {
@@ -577,6 +597,14 @@ impl Job {
             } else {
                 Some(parse_fail_reason(fail_raw).ok_or(format!("第 {} 条：未知失败原因 {fail_raw}", n + 2))?)
             };
+            if !reason_allowed(state, fail_reason) {
+                return Err(format!(
+                    "第 {} 条：state={} 不可能配 fail_reason={}（状态机不产出这种组合）",
+                    n + 2,
+                    state.as_str(),
+                    fail_raw
+                ));
+            }
             let num = |k: &str| -> Result<u32, String> {
                 kv.get(k).unwrap().parse::<u32>().map_err(|_| format!("第 {} 条：{k} 不是非负整数", n + 2))
             };
@@ -605,6 +633,12 @@ impl Job {
         if items.is_empty() {
             return Err("快照里没有 item".to_string());
         }
+        if items.len() != expect_items {
+            return Err(format!(
+                "快照头声明 items={expect_items}，实际只有 {} 条（文件被截断或写入中断）",
+                items.len()
+            ));
+        }
         if cursor > items.len() {
             return Err(format!("cursor={cursor} 超出项数 {}", items.len()));
         }
@@ -621,7 +655,9 @@ fn parse_kv_line(line: &str, head: &str, keys: &[&str]) -> Result<std::collectio
     }
     let mut kv = std::collections::BTreeMap::new();
     for seg in &parts[1..] {
-        let (k, v) = seg.split_once('=').ok_or(format!("段 `{seg}` 不是 k=v"))?;
+        let (k, v) = seg
+            .split_once('=')
+            .ok_or(format!("段 `{seg}` 不是 k=v（若这是 sku 或备注的尾巴，说明该值本身含 ` | `）"))?;
         if !keys.contains(&k) {
             return Err(format!("未知段 `{k}`"));
         }
@@ -635,6 +671,28 @@ fn parse_kv_line(line: &str, head: &str, keys: &[&str]) -> Result<std::collectio
         }
     }
     Ok(kv)
+}
+
+/// 状态机里**可能**出现的「状态 × 失败原因」组合（N-167-3）。
+/// 不校验这一条，一份手改或半旧的快照就能把 `done + timeout` 喂进审计表；
+/// 审计的价值是「事后不能争辩」，能装下不可能的状态就不配叫审计。
+fn reason_allowed(state: State, reason: Option<FailReason>) -> bool {
+    match state {
+        State::Pending | State::Running | State::Done => reason.is_none(),
+        State::NotFound => reason == Some(FailReason::NotFound),
+        State::ManualRequired => matches!(
+            reason,
+            Some(FailReason::ParamsEmpty)
+                | Some(FailReason::Challenge)
+                | Some(FailReason::Forbidden)
+                | Some(FailReason::StructureChanged)
+                | Some(FailReason::Unknown)
+        ),
+        State::Failed => matches!(
+            reason,
+            Some(FailReason::Timeout) | Some(FailReason::RateLimited) | Some(FailReason::Unknown)
+        ),
+    }
 }
 
 fn parse_state(s: &str) -> Option<State> {
@@ -664,7 +722,39 @@ fn parse_fail_reason(s: &str) -> Option<FailReason> {
 }
 
 /// 快照格式版本（与 `audit_row` 的 `v=` 各自独立演进）。
-pub const SNAPSHOT_VERSION: &str = "1";
+pub const SNAPSHOT_VERSION: &str = "2";
+
+/// 快照落盘：**写同目录临时文件 → fsync → rename**（T12 第 167 轮 N-167-1 / P5）。
+///
+/// 为什么不能直接 `write_all` 到目标文件：进程被 `kill -9` 时，写了一半的文件会被
+/// 读成「只有前几项的快照」，而现在 `items=N` 会拦住它（fail-loud），但那已经是
+/// 事后补救；rename 让「半个新文件」根本不叫那个名字，从源头上不会出现。
+pub fn save_snapshot(job: &Job, path: &std::path::Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(job.snapshot().as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    // 目录项也要落：否则 rename 只活在页缓存里，掉电后名字可能还是旧的。
+    if let Some(dir) = path.parent() {
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
+}
+
+/// 读快照。文件不存在时给一句人话（「没有快照」不等于「快照坏了」，调用方要分得开）。
+pub fn load_snapshot(path: &std::path::Path) -> Result<Job, String> {
+    if !path.exists() {
+        return Err(format!("没有快照文件：{}", path.display()));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("读快照失败（{e}）"))?;
+    Job::restore(&text)
+}
 
 #[cfg(test)]
 mod tests {
@@ -825,17 +915,63 @@ mod tests {
         assert_eq!(job.pending_audit().len(), 1, "恢复后必须知道自己还欠一条审计");
         assert_eq!(job.total_fetch_calls(), 1, "done 的项不得重抓");
 
-        let rows = job.take_pending_audit_rows();
+        let rows = job.pending_audit_rows();
         assert_eq!(rows.len(), 1, "欠一条就补一条");
-        assert!(rows[0].contains("sku=A") && rows[0].contains("state=done"), "{rows:?}");
-        assert!(rows[0].contains("params_written=3"), "补出来的行必须带原始计数：{rows:?}");
-        assert!(job.pending_audit().is_empty(), "补过就该销账");
-        assert!(job.take_pending_audit_rows().is_empty(), "不得重复补");
+        let (idx, row) = rows[0].clone();
+        assert!(row.contains("sku=A") && row.contains("state=done"), "{row}");
+        assert!(row.contains("params_written=3"), "补出来的行必须带原始计数：{row}");
+        // N-167-4：重建行必须自报身份，不能写成 `note=-`（那读起来是「无需说明」）。
+        assert!(row.contains(NOTE_REBUILT_AFTER_CRASH), "{row}");
+
+        // N-167-2：读到 ≠ 销账。没 mark 之前反复读、甚至过一遍快照，账必须还在。
+        assert_eq!(job.pending_audit().len(), 1, "只查不销账");
+        let again = Job::restore(&job.snapshot()).unwrap();
+        assert_eq!(again.pending_audit().len(), 1, "过一遍快照也不得把账弄丢");
+        assert_eq!(job.pending_audit_rows().len(), 1, "读两次也只欠一条");
+
+        job.mark_audit_emitted(idx);
+        assert!(job.pending_audit().is_empty(), "mark 之后才销账");
+        assert!(job.pending_audit_rows().is_empty(), "不得重复补");
 
         // 继续跑：只剩 B，A 的抓取次数不再增长。
         let _ = job.run_pending(&mut f, "https://x.invalid").expect("B 应被调度");
         assert_eq!(job.items[0].fetch_calls, 1, "A 不得重抓");
         assert_conserved(&job, "续跑完");
+    }
+
+    #[test]
+    fn truncated_snapshot_is_rejected_not_silently_shorter() {
+        // N-167-1：快照少一整行时，恢复方必须报错。否则「少一项」与「本来只有一项」
+        // 在文件里长得一样，续跑会静默漏掉一个 SKU。
+        let job = Job::new(&["A", "B", "C"], 2);
+        let full = job.snapshot();
+        let lines: Vec<&str> = full.lines().collect();
+        let cut = lines[..lines.len() - 1].join("\n");
+        let err = Job::restore(&cut).unwrap_err();
+        assert!(err.contains("items=3"), "错误要说出头声明的条数：{err}");
+        assert!(err.contains("实际只有 2 条"), "{err}");
+
+        // 头被改成更大的数也必须报错（否认「只看头」这种实现）。
+        let inflated = full.replace("items=3", "items=4");
+        assert!(Job::restore(&inflated).is_err(), "头与内容不一致必须拒绝");
+        // 原样必须还能恢复（否则上面两条可能是「什么都拒」）。
+        assert_eq!(Job::restore(&full).unwrap().items.len(), 3);
+    }
+
+    #[test]
+    fn impossible_state_reason_pair_is_rejected() {
+        // N-167-3：状态机不产出的组合不许通过恢复，否则审计表会装下「done + timeout」。
+        let job = Job::new(&["A"], 2);
+        let bad = job.snapshot().replace("state=pending | fail_reason=-", "state=done | fail_reason=timeout");
+        let err = Job::restore(&bad).unwrap_err();
+        assert!(err.contains("state=done"), "{err}");
+        assert!(err.contains("fail_reason=timeout"), "{err}");
+
+        // 合法组合必须能过：not_found 配 not_found、failed 配 timeout。
+        let ok_nf = job.snapshot().replace("state=pending | fail_reason=-", "state=not_found | fail_reason=not_found");
+        assert!(Job::restore(&ok_nf).is_ok());
+        let ok_to = job.snapshot().replace("state=pending | fail_reason=-", "state=failed | fail_reason=timeout");
+        assert!(Job::restore(&ok_to).is_ok());
     }
 
     #[test]
