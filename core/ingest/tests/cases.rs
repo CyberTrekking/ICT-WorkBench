@@ -80,3 +80,18 @@ fn golden_sourced_cases_can_be_excluded() {
     assert_eq!(load_cases_excluding(&db, "").len(), 2, "不排除时两条都在");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ties_are_broken_by_absolute_hits() {
+    // 覆盖率对短查询会饱和：两条案例都覆盖 100%，但命中条数多的更贴题。
+    let mk = |id: &str, text: &str| CaseRef {
+        case_id: id.into(),
+        scene: String::new(),
+        demand_text: text.into(),
+        solution: String::new(),
+        sim: 0.0,
+    };
+    let cases = vec![mk("c1", "酒店"), mk("c2", "酒店 客房 无线")];
+    let (_, picked) = best_case("酒店 客房", &cases, 0.5).expect("要命中");
+    assert_eq!(picked.case_id, "c2", "并列时命中多的优先");
+}

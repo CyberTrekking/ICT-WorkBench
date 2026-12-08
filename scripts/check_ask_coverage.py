@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""补参提问的覆盖自检（D-450）。
+"""补参提问的覆盖自检（D-450，D-460 加强）。
 
-查两件事，都是「静默失效」类问题：
+查「静默失效」：一个槽位在册、引擎缺它也没人补，方案就会悄悄做出错的决定。
+判定一个槽位「有人管」必须满足下列**任一**条，且要有可机检的依据——不接受
+「脚本里写了句理由」就算数（那是上一版的问题：一个硬编码白名单能把所有槽位放过）：
 
-1. **登记槽位里谁没人管**：既不在任何题的 gates、也不在任何题的 fills。
-   这种槽位永远问不到，引擎缺它也没人补——N-173-4 就是这么来的。
-2. **只在 fills 里的槽位**：它不会自己触发提问，只能被别的 gate 带出来。
-   逐个点名，逼人确认「这是有意为之」，而不是漏了。
+  A. 有题问它：出现在某题的 `gates` 里（缺了会触发提问）。
+  B. 由选项产出：某题的某个 `option.sets` 里有这个槽位（**从 config 读，不看注释**）。
+  C. 由代码推导：`core/ingest/src` 或 `core/match/src` 里真的出现该槽位名
+     （说明有落值/推导/判定代码在处理它，不是只在白名单里挂个名）。
+  D. 产品侧事实：客户答不上来（如整机功耗），列在 PRODUCT_SIDE 并写明为何。
 
-退出码：发现「没人管」→ 1；只有「只在 fills」→ 0（但要打印，别当没事）。
+退出码：有任何槽位四条都不满足 → 1。
 """
 import json
 import pathlib
@@ -17,20 +20,13 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASK = ROOT / "config/ask-flow.json"
 REG = ROOT / "core/registry/slot-registry.yaml"
+SRC_DIRS = [ROOT / "core/ingest/src", ROOT / "core/match/src"]
+FIELD_MAP = ROOT / "config/slot-field-map.json"
 
-# 由选项直接推导、不需要单独提问的槽位（写明理由，不是白名单摆着好看）
-DERIVED_BY_OPTION = {
-    "load_type": "由「有没有要网线供电的设备」这题的选项推导（摄像头/AP/话机）",
-    "form": "由「楼栋/楼层之间要连吗」「室内还是室外」的选项推导",
-    "scene_area_band": "并入「大概多大」这题一起问，靠 copper_ports 的缺失带动，不单独 gate",
-    "need_ac": "无线台数上去了才需要统一管理，按 AP 台数推，不问客户「要不要 AC」",
-    "wifi_rate_mbps": "跟着「要不要 WiFi」一起问，客户只需要回答「能上网就行 / 要快一点」，不报 Mbps",
-}
-
-# 产品侧参数：客户永远答不上来，问了就是自欺。这些靠补参队列，不靠提问。
+# 产品侧事实：客户答不上来（问「这机器多少瓦」就是自欺）
 PRODUCT_SIDE = {
-    "poe_in_w": "设备整机功耗，是产品事实",
-    "poe_port_w": "单口 PoE 输出，是产品事实",
+    "poe_in_w": "设备整机功耗，是产品事实，客户答不上来",
+    "poe_port_w": "单口 PoE 输出，是产品事实，客户答不上来",
 }
 
 
@@ -43,42 +39,84 @@ def slots_from_registry() -> list[str]:
     return out
 
 
+def option_set_slots(flow) -> set[str]:
+    out = set()
+    for q in flow["questions"]:
+        for o in q.get("options") or []:
+            out.update((o.get("sets") or {}).keys())
+    return out
+
+
+def in_field_map(slot: str) -> bool:
+    """判定槽位在 slot-field-map 里注册了取数规则 = 产品侧真的有值可取。"""
+    try:
+        m = json.loads(FIELD_MAP.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    return slot in (m.get("slots") or {})
+
+
+def mentioned_in_code(slot: str) -> list[str]:
+    hits = []
+    for d in SRC_DIRS:
+        for f in d.rglob("*.rs"):
+            if f.name.endswith("_test.rs"):
+                continue
+            txt = f.read_text(encoding="utf-8", errors="ignore")
+            # REGISTERED_SLOTS 常量本身就是「挂个名」，不能拿来证明有人处理
+            if f.name == "lib.rs" and "REGISTERED_SLOTS" in txt:
+                a = txt.find("pub const REGISTERED_SLOTS")
+                b = txt.find("];", a)
+                if a >= 0 and b > a:
+                    txt = txt[:a] + txt[b + 2:]
+            if slot in txt:
+                hits.append(str(f.relative_to(ROOT)))
+    return hits
+
+
 def main() -> int:
     flow = json.loads(ASK.read_text(encoding="utf-8"))
     gates, fills = set(), set()
     for q in flow["questions"]:
         gates.update(q.get("gates") or [])
         fills.update(q.get("fills") or [])
+    by_option = option_set_slots(flow)
 
     registered = slots_from_registry()
-    orphan = [
-        s
-        for s in registered
-        if s not in gates and s not in fills and s not in PRODUCT_SIDE and s not in DERIVED_BY_OPTION
-    ]
-    fills_only = [s for s in fills if s not in gates]
+    print(
+        f"登记槽位 {len(registered)} 个；gates {len(gates)}；由选项产出 {len(by_option)}"
+        f"（{sorted(by_option)}）；产品侧 {len(PRODUCT_SIDE)}"
+    )
 
-    print(f"登记槽位 {len(registered)} 个；gates 覆盖 {len(gates)} 个；fills 覆盖 {len(fills)} 个")
+    bad = []
+    for s in registered:
+        if s in gates:
+            continue
+        if s in by_option:
+            continue
+        if s in PRODUCT_SIDE:
+            continue
+        if in_field_map(s):
+            print(f"  · {s}：没有题问它，但 slot-field-map 里有取数规则（产品侧有值可判）")
+            continue
+        code = mentioned_in_code(s)
+        if code:
+            print(f"  · {s}：没有题问它，但代码里在处理（{', '.join(code[:2])}）")
+            continue
+        bad.append(s)
 
-    unjudged = [s for s in fills_only if s not in DERIVED_BY_OPTION and s not in PRODUCT_SIDE]
-    if fills_only:
-        print("\n只在 fills（不会自己触发提问）：")
-        for s in fills_only:
-            why = DERIVED_BY_OPTION.get(s, "**没有登记理由**")
-            print(f"  - {s}：{why}")
-
-    if orphan:
-        print("\n没人管（既不在 gates 也不在 fills，也不是产品侧参数）：")
-        for s in orphan:
+    if bad:
+        print("\n没人管（既不问、也不由选项产出、代码里也没有）：")
+        for s in bad:
             print(f"  - {s}")
+        print("\n结论：这些槽位永远拿不到值 → 要么加题，要么让选项产出，要么写明为何不问")
+        return 1
 
-    if orphan:
-        print("\n结论：有槽位没人补 → 视为缺陷，请加题或登记为推导槽位")
-        return 1
-    if unjudged:
-        print(f"\n结论：{len(unjudged)} 个槽位只在 fills 且未登记理由 → 请补理由")
-        return 1
-    print("\n结论：ASK_COVERAGE_OK（没有无人管的槽位）")
+    fills_only = sorted(s for s in fills if s not in gates)
+    if fills_only:
+        print(f"\n只在 fills（不会自己触发提问，但已有其他路径产出）：{fills_only}")
+
+    print("\n结论：ASK_COVERAGE_OK（每个在册槽位都有可机检的来源）")
     return 0
 
 

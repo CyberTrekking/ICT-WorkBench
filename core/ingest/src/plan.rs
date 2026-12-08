@@ -826,6 +826,12 @@ fn bigrams(s: &str) -> std::collections::BTreeSet<String> {
 /// 找最相似的一条案例。比的是「场景 + 需求原文」的并集，
 /// 因为有人把场景写在场景列、有人写进需求正文，只比一列会漏。
 /// 返回 `(相似度, 案例)`：相似度要能显示给用户，不能默默用掉。
+fn inter_of(text: &str, c: &CaseRef) -> usize {
+    let t = bigrams(text);
+    let cg = bigrams(&format!("{} {}", c.scene, c.demand_text));
+    t.intersection(&cg).count()
+}
+
 pub fn best_case<'a>(text: &str, cases: &'a [CaseRef], floor: f64) -> Option<(f64, &'a CaseRef)> {
     let t = bigrams(text);
     if t.is_empty() {
@@ -840,7 +846,20 @@ pub fn best_case<'a>(text: &str, cases: &'a [CaseRef], floor: f64) -> Option<(f6
         let inter = t.intersection(&cg).count() as f64;
         // 分母是查询侧自身大小：问「这条案例覆盖了我多少」，不是「两条多像」
         let cover = inter / t.len() as f64;
-        if cover >= floor && best.as_ref().is_none_or(|(b, _)| cover > *b) {
+        if cover < floor {
+            continue;
+        }
+        // 覆盖率对短查询会饱和（问题只有 3 个二元组时，命中 2 个就是 67%，
+        // 命中 3 个就是 100%，一堆案例并排第一）。并排时按「命中的绝对条数」再排一次，
+        // 命中多的更贴题；再并排按案例 id 固定顺序，保证结果可复现。
+        let better = match &best {
+            None => true,
+            Some((bc, r)) => {
+                let bi = inter_of(text, r) as f64;
+                cover > *bc + 1e-12 || ((cover - *bc).abs() <= 1e-12 && inter > bi)
+            }
+        };
+        if better {
             best = Some((cover, c));
         }
     }

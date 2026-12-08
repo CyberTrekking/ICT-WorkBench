@@ -377,6 +377,26 @@ pub fn apply_answers(demand: &mut crate::plan::Demand, path: &str) -> Result<Vec
                         any = true;
                     }
                 }
+                // 顺便把「供的是什么设备」记进上下文：决定单口功率与整机预算怎么估，
+                // 也是规则匹配要用的条件（此前 load_type 在册却没有任何产出路径）。
+                let low = raw.to_lowercase();
+                let mut kinds: Vec<&str> = Vec::new();
+                if raw.contains("摄像") || low.contains("camera") {
+                    kinds.push("camera");
+                }
+                if raw.contains("电话") || low.contains("phone") {
+                    kinds.push("phone");
+                }
+                if raw.contains("门禁") || low.contains("access") {
+                    kinds.push("access");
+                }
+                if raw.contains("AP") || raw.contains("ap") || raw.contains("无线") {
+                    kinds.push("ap");
+                }
+                if !kinds.is_empty() {
+                    demand.ctx.insert("load_type".into(), kinds.join("/"));
+                    log.push(format!("要供电的设备：{}（客户答的）", kinds.join("、")));
+                }
                 if any {
                     log.push("交换层要求支持网线供电".into());
                 } else {
