@@ -44,10 +44,10 @@ s = data["summary"]
 # 第 143/144 轮 N-143-2 / N-144-4：把「本机专属语料」并进汇总行，只读汇总的人也看得见。
 _local_deps = [
     ("spikes/pick/*.json", ["gap_severity", "money_ledger", "family_coverage", "optics_contract", "export_ports"]),
-    ("plans", ["supersessions"]),
+    ("plans/*.md", ["supersessions"]),
 ]
 _affected = [c for name, checks_ in _local_deps
-             if any(pathlib.Path(".").glob(name)) or pathlib.Path(name).exists()
+             if any(p.is_file() for p in pathlib.Path(".").glob(name))
              for c in checks_]
 _note = f"（其中 {len(_affected)} 项依赖本机 gitignored 文件，非可移植证据：{', '.join(_affected)}）" if _affected else ""
 print(

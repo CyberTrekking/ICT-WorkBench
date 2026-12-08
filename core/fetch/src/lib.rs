@@ -1066,6 +1066,50 @@ mod tests {
     }
 
     #[test]
+    fn status_code_wins_over_marker_text() {
+        // 第 145 轮 N-145-2：这三行把「状态码优先于文案」的顺序钉死。
+        // 关键：**必须让 step1 正常返回**，否则 403 在 step1 阶段就被
+        // `blocked_for_status` 拦下，压根走不到 `step2_verdict()`，这条用例就成了假的
+        // （第 145 轮我自己先写错过一版：门禁与单测都不红，但顺序改了它们也不红）。
+        // 顺序一旦反过来，403/429 会先命中「访问被阻断」变成 Challenge，本用例立刻红。
+        // 门禁看不到这个差别（blocked 的合法集合同时接受 forbidden/challenge），
+        // 所以顺序只由这里守，不要指望 mutation-check。
+        let step1 = r#"{"code":0,"data":[{"software":"V1.0","latest":true}]}"#.to_string();
+        let body = "<html>访问被阻断</html>".to_string();
+
+        let mut f403 = HttpFetcher::new(
+            MockTransport::new(vec![Ok((200, step1.clone())), Ok((403, body.clone()))]),
+            "t",
+        );
+        assert_eq!(
+            f403.fetch_once(&req("https://x.invalid", "PM-1")),
+            FetchOutcome::Blocked { kind: BlockKind::Forbidden },
+            "step2 403 + 拦截文案 必须先按状态码判 Forbidden"
+        );
+
+        let mut f429 = HttpFetcher::new(
+            MockTransport::new(vec![Ok((200, step1.clone())), Ok((429, body.clone()))]),
+            "t",
+        );
+        assert_eq!(
+            f429.fetch_once(&req("https://x.invalid", "PM-1")),
+            FetchOutcome::Blocked { kind: BlockKind::RateLimited },
+            "step2 429 + 拦截文案 必须先按状态码判 RateLimited"
+        );
+
+        // 405 没有状态码定性，回到文案判定 → Challenge
+        let mut f405 = HttpFetcher::new(
+            MockTransport::new(vec![Ok((200, step1)), Ok((405, body))]),
+            "t",
+        );
+        assert_eq!(
+            f405.fetch_once(&req("https://x.invalid", "PM-1")),
+            FetchOutcome::Blocked { kind: BlockKind::Challenge },
+            "step2 405 无状态码定性，按文案判 Challenge"
+        );
+    }
+
+    #[test]
     fn http_challenge_page_is_not_not_found() {
         let body = "<html>安全验证 captcha</html>".to_string();
         let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((200, body))]), "t");

@@ -191,17 +191,69 @@ MUTATIONS = [
 ]
 
 
+def _run_gate_captured() -> tuple[int, str]:
+    """跑一次实门禁，把 stdout 抓回来。"""
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = main([])
+    return rc, buf.getvalue()
+
+
+def _gate_red_for_reason(out: str) -> bool:
+    """红必须是「门禁判错」这种红，不能是「取证工具跑不起来」那种红（N-145-1）。"""
+    if "取证工具" in out or "没有输出 VERDICT" in out:
+        return False
+    return "CHALLENGE-GATE FAIL " in out
+
+
 def mutation_check() -> int:
-    """真编变异体 + 真跑 dump：证明门禁在真实语料上会红（N-144-3）。
+    """真编变异体 + 真跑 dump：证明门禁在真实语料上会红（N-144-3 / N-145-1）。
 
     self-check 只喂合成行，证明的是门槛逻辑；这里改真代码再跑一遍整条链。
-    每个变异都必须让门禁 rc=1；变异体无论成败都会还原，并用 sha256 自证。
+    判红口径：rc=1 **且**输出里有 `CHALLENGE-GATE FAIL ` **且**不含「取证工具跑不起来」
+    / 「没有输出 VERDICT」——否则「变异体编译不过」会被误记成「门禁变红」（假 PASS）。
+
+    自愈：写变异前把原文存 `lib.rs.orig`。脚本启动时若发现该文件残留，先还原并告警；
+    中途被 kill -9 也只会留一个 `.orig`，下次跑自动救回（配 trap 覆盖常规退出信号）。
+
+    边界：`ALLOWED` 是**回归探测器**，不是正确性判据——它拦不住「全都合法但分类全错」，
+    见 `decision-log.md` A-003。另：判定顺序（状态码优先于文案）门禁**看不到**，
+    只由 `status_code_wins_over_marker_text` 单测钉住，不要塞进 MUTATIONS 假装覆盖。
     """
     import hashlib
+    import signal
 
     target = Path(__file__).resolve().parent.parent / "core" / "fetch" / "src" / "lib.rs"
+    sentinel = target.with_suffix(target.suffix + ".orig")
+
+    if sentinel.exists():
+        target.write_text(sentinel.read_text(encoding="utf-8"), encoding="utf-8")
+        sentinel.unlink()
+        print("CHALLENGE-GATE MUTATION-CHECK 注意：发现上次未还原的 .orig，已自动还原 lib.rs")
+
     original = target.read_text(encoding="utf-8")
     digest = hashlib.sha256(original.encode()).hexdigest()
+
+    def restore(*_args) -> None:
+        target.write_text(original, encoding="utf-8")
+        if sentinel.exists():
+            sentinel.unlink()
+
+    def on_signal(signum, _frame) -> None:
+        restore()
+        print(f"CHALLENGE-GATE MUTATION-CHECK 收到信号 {signum}，已还原 lib.rs")
+        raise SystemExit(2)
+
+    previous = {}
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        try:
+            previous[sig] = signal.signal(sig, on_signal)
+        except (ValueError, OSError):
+            pass
+
     bad: list[str] = []
     try:
         for name, mutate in MUTATIONS:
@@ -210,20 +262,33 @@ def mutation_check() -> int:
                 bad.append(f"{name}（变异没落上：锚点文本变了）")
                 print(f"  MUTATION !! {name}: 变异没落上，锚点文本变了")
                 continue
+            sentinel.write_text(original, encoding="utf-8")
             target.write_text(mutated, encoding="utf-8")
-            rc = main([])
-            print(f"  MUTATION {'ok' if rc == 1 else '!!'} {name}: 门禁 rc={rc}（期望 1）")
-            if rc != 1:
+            rc, out = _run_gate_captured()
+            ok = rc == 1 and _gate_red_for_reason(out)
+            if "取证工具" in out or "没有输出 VERDICT" in out:
+                print(f"  MUTATION !! {name}: 门禁 rc={rc}，但输出是「跑不起来」不是「判错」——变异体没编过")
+            else:
+                print(f"  MUTATION {'ok' if ok else '!!'} {name}: 门禁 rc={rc}（期望 1，且须是判错的红）")
+            if not ok:
                 bad.append(name)
+            target.write_text(original, encoding="utf-8")
+            if sentinel.exists():
+                sentinel.unlink()
     finally:
-        target.write_text(original, encoding="utf-8")
+        restore()
+        for sig, handler in previous.items():
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
 
     now = hashlib.sha256(target.read_text(encoding="utf-8").encode()).hexdigest()
     if now != digest:
         print("CHALLENGE-GATE MUTATION-CHECK FAIL 还原后 sha256 不一致，请人工检查 core/fetch/src/lib.rs")
         return 1
     if bad:
-        print(f"CHALLENGE-GATE MUTATION-CHECK FAIL 这些变异没让门禁变红：{', '.join(bad)}")
+        print(f"CHALLENGE-GATE MUTATION-CHECK FAIL 这些变异没让门禁按判错的方式变红：{', '.join(bad)}")
         return 1
     print(f"CHALLENGE-GATE MUTATION-CHECK PASS {len(MUTATIONS)} 个真实变异全部变红（已还原）")
     return 0
