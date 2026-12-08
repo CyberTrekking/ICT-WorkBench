@@ -790,7 +790,7 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
             // 第 140 轮 Z4：接口报错（JSON + code≠0）不是「页面改版」，按 code 说真话。
             self.last_error = Some(match api_error_code(&s2_body) {
                 Some(code) => format!("step2 返回 code={code}（接口报错，非参数表形态）"),
-                None => "step2 无参数节点（参数表结构变了或该型号无参数）".to_string(),
+                None => "step2 无参数节点（参数表结构变了或该型号无参数；也可能是 200 + JSON 错误体形态的拦截页）".to_string(),
             });
         }
         out
@@ -1352,6 +1352,21 @@ mod tests {
         }
         assert!(checked > 0, "没有找到含「验证码」的语料，本用例等于没跑");
         println!("checked {checked} 份含「验证码」的真实参数页，全部 Fetched");
+    }
+
+    /// 第 141 轮 N-141-1 的对偶：JSON 体带拦截文案、HTTP 非 200 且状态码本身不映射成
+    /// Forbidden/RateLimited（这里用 405），必须判被挡——「非 200 先看文案」这条顺序的证。
+    #[test]
+    fn json_error_body_with_marker_on_non_mapped_status_is_challenge() {
+        let body = r#"{"code":405,"message":"访问被阻断，检测到安全威胁"}"#;
+        let mut f = HttpFetcher::new(
+            MockTransport::new(vec![Ok((200, STEP1_OK.to_string())), Ok((405, body.to_string()))]),
+            "t",
+        );
+        assert_eq!(
+            f.fetch_once(&req("https://x.invalid", "PM-1")),
+            FetchOutcome::Blocked { kind: BlockKind::Challenge }
+        );
     }
 
     #[test]

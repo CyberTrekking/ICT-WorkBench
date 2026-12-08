@@ -50,34 +50,53 @@ def judged_challenge(status: int, body: str) -> bool:
 
 
 def collect_negatives() -> list[Path]:
+    """负样本 = step2 参数页（`.json`），**不含** `blocked/` 被挡页目录（第 141 轮 N-141-2）。
+
+    否则将来一旦有 `.json` 形态的被挡页正样本，它会同时进正样本分母与负样本分母，
+    命中率和误判率一起歪。
+    """
     out = []
     if DUMP_DIR.exists():
         for p in sorted(DUMP_DIR.rglob("*")):
-            if p.is_file() and p.suffix == ".json":
-                out.append(p)
+            if not p.is_file() or p.suffix != ".json":
+                continue
+            if ANNOTATED_DIR in p.parents:
+                continue
+            out.append(p)
     return out
 
 
-def collect_positives() -> list[Path]:
-    """正样本 = `blocked/manifest.tsv` 里登记过的文件 + 入仓夹具。
+def collect_positives() -> list[tuple[Path, int]]:
+    """正样本 = `blocked/manifest.tsv` 登记过的文件（带真实 status）+ 入仓夹具。
 
-    第 140 轮 R4：不认目录里「随便扔进去的文件」，必须有 manifest（文件名 / 来源 /
-    抓取时间 / 人工确认人）；否则误把正常页丢进去会让命中率虚高，等于自证。
+    第 140 轮 R4：只认 manifest 登记过的文件，不认目录里「随便扔进去的文件」。
+    第 141 轮 N-141-1：status **从 manifest 读**，不许按扩展名猜——否则「非 200 时先看
+    文案」这条顺序对 JSON 形态的非 200 应答测不到，门禁与实现会分叉。
     """
-    out = []
+    out: list[tuple[Path, int]] = []
     manifest = ANNOTATED_DIR / "manifest.tsv"
     if manifest.exists():
         for line in manifest.read_text(encoding="utf-8").splitlines():
-            if not line.strip() or line.startswith("#"):
+            if not line.strip() or line.lstrip().startswith("#"):
                 continue
-            name = line.split("\t")[0].strip()
+            cols = line.split("\t")
+            if len(cols) < 2:
+                print(f"  CHALLENGE-GATE 警告 manifest 行缺 status 列：{line}")
+                continue
+            name, status_raw = cols[0].strip(), cols[1].strip()
             f = ANNOTATED_DIR / name
             if not f.exists():
                 print(f"  CHALLENGE-GATE 警告 manifest 登记了不存在的文件：{name}")
                 continue
-            out.append(f)
+            try:
+                status = int(status_raw)
+            except ValueError:
+                print(f"  CHALLENGE-GATE 警告 manifest 的 status 不是整数：{name} → {status_raw}")
+                continue
+            out.append((f, status))
     if FIXTURE_BLOCKED.exists():
-        out.append(FIXTURE_BLOCKED)
+        # 入仓夹具是 HTTP 405 的拦截页（抓取记录见 .local/spec-dump/blocked/manifest.tsv）
+        out.append((FIXTURE_BLOCKED, 405))
     return out
 
 
@@ -98,9 +117,8 @@ def batch_enabled() -> bool:
 def main() -> int:
     pos = collect_positives()
     hit = 0
-    for p in pos:
+    for p, status in pos:
         body = p.read_text(encoding="utf-8", errors="replace")
-        status = 405 if p.suffix in {".html", ".htm"} else 200
         if judged_challenge(status, body):
             hit += 1
 
@@ -121,7 +139,7 @@ def main() -> int:
     rate = (hit / len(pos)) if pos else 0.0
     print(
         f"CHALLENGE-GATE 命中 {hit}/{len(pos)}（{rate:.0%}，门槛 ≥90%）"
-        f"、误判 {miss}/{neg}（门槛 =0）"
+        f"、误判 {miss}/{neg}（门槛 =0；负样本只含 step2 参数页，已排除 blocked/）"
     )
     if excluded:
         print(f"  排除 {len(excluded)} 份非页面应答（step1 型号列表等）：{', '.join(sorted(excluded))}")
