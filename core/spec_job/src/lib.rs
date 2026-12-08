@@ -102,6 +102,58 @@ fn sanitize_segment(s: &str) -> String {
     }
 }
 
+/// 快照里的可选文本段（`note` / `last_error`）编码。
+///
+/// 为什么要编码而不是像审计行那样「消毒成 / 」：审计行是**只写不读**的物证，
+/// 换成 `/` 只损失可读性；快照要**读回来继续用**，替换等于把原文弄丢，
+/// 恢复后的审计行又会变成一句转述。所以这里必须可逆：`%` `|` 换行转义，
+/// 有值一律带 `s:` 前缀（否则一个值恰好是 `-` 时与「无值」撞车）。
+fn enc_opt(v: Option<&str>) -> String {
+    match v {
+        None => "-".to_string(),
+        Some(s) => {
+            let mut out = String::with_capacity(s.len() + 2);
+            out.push_str("s:");
+            for ch in s.chars() {
+                match ch {
+                    '%' => out.push_str("%25"),
+                    '|' => out.push_str("%7C"),
+                    '\n' => out.push_str("%0A"),
+                    '\r' => out.push_str("%0D"),
+                    c => out.push(c),
+                }
+            }
+            out
+        }
+    }
+}
+
+fn dec_opt(v: &str) -> Result<Option<String>, String> {
+    if v == "-" {
+        return Ok(None);
+    }
+    let body = v
+        .strip_prefix("s:")
+        .ok_or_else(|| format!("段值既不是 `-` 也不是 `s:` 前缀（{v}）"))?;
+    let mut out = String::with_capacity(body.len());
+    let mut it = body.chars();
+    while let Some(c) = it.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let a = it.next().ok_or("百分号转义不完整")?;
+        let b = it.next().ok_or("百分号转义不完整")?;
+        let hex = format!("{a}{b}");
+        let byte = u8::from_str_radix(&hex, 16).map_err(|_| format!("非法转义 %{hex}"))?;
+        if byte >= 0x80 {
+            return Err(format!("非法转义 %{hex}：只允许转义 ASCII 控制字符与分隔符"));
+        }
+        out.push(byte as char);
+    }
+    Ok(Some(out))
+}
+
 impl RunReport {
     /// 审计行（一行一条，key=value，便于 grep 与机检）。
     /// 落盘方接上之前，这条串就是「审计口径」的可机检验收点（第 137 轮 H3 两撇）。
@@ -240,6 +292,12 @@ pub struct Item {
     /// 上面这个数的口径（现在是 rows_only；槽位映射落地后转 Slots）
     pub params_basis: ParamsBasis,
     pub last_retry: Option<RetrySource>,
+    /// 这一项「为什么判成这一态」的原话（N-169-1）。快照必须带着它走，
+    /// 否则崩溃恢复补出来的审计行只能写一句「现场 note 未随快照保存」——
+    /// 那是假话（正常路径也走同一条 flush 通路），且把真正的理由扔了。
+    pub note: Option<String>,
+    /// 抓取器给的失败原因原文（N-169-1 同族）。理由同上：它是审计行的 `last_error` 段。
+    pub last_error: Option<String>,
     /// 这一项的审计行有没有真的落下去（N-167：kill 在「apply 之后、落审计之前」时，
     /// 只有这个位能告诉续跑方「还欠一条审计行」。没有它就只能靠猜，而猜错是静默少一条。）
     pub audit_emitted: bool,
@@ -256,6 +314,8 @@ impl Item {
             params_written: 0,
             params_basis: ParamsBasis::RowsOnly,
             last_retry: None,
+            note: None,
+            last_error: None,
             audit_emitted: false,
         }
     }
@@ -357,6 +417,10 @@ impl Job {
                 // 由 last_retry 记，那个字段本来就是干这个的。
                 item.fail_reason = None;
                 item.last_retry = Some(RetrySource::AutoResume);
+                // D-412（B 案，每 SKU 最终一条）：重排代表「上一次的结论作废、要重新下结论」。
+                // 旧结论若已落库，那一行留着作历史（append-only 不改不删）；新结论必须能再记
+                // 一行，所以这里复位销账位——不复位就永远补不上新结论，等于丢一条审计。
+                item.audit_emitted = false;
                 requeued.push(item.sku.clone());
             }
         }
@@ -378,6 +442,8 @@ impl Job {
         // 同 auto_resume：重排队 = 这一轮的失败结论作废，原因不能留在项上（N-168-4）。
         item.fail_reason = None;
         item.last_retry = Some(RetrySource::ManualRetry);
+        // 同 auto_resume：重排 = 要重新下结论，新结论得能记一行（D-412）。
+        item.audit_emitted = false;
         // B-82-3：游标必须回退到该项之前，否则 next_pending 永远取不到它（D-014 变成死路）
         self.cursor = self.cursor.min(i);
         true
@@ -443,16 +509,28 @@ impl Job {
             }
         };
 
+        let state = item.state;
+        let fail_reason = item.fail_reason;
+        let params_basis = item.params_basis;
+        let params_written = item.params_written;
+        let attempts = item.attempts;
+        let fetch_calls = item.fetch_calls;
+        // N-169-1：把「为什么判成这一态」的原话存进项里。不存的话，崩溃后重建的审计行
+        // 只能写一句「现场 note 未随快照保存」——而正常路径走同一条 flush 通路，
+        // 那句话在没崩的情况下也是假的，等于每一行都在撒谎。
+        self.items[idx].note = note.clone();
+        self.items[idx].last_error = last_error.clone();
+
         Some(RunReport {
             sku,
-            state: item.state,
-            fail_reason: item.fail_reason,
+            state,
+            fail_reason,
             last_error,
             note,
-            params_basis: item.params_basis,
-            params_written: item.params_written,
-            attempts: item.attempts,
-            fetch_calls: item.fetch_calls,
+            params_basis,
+            params_written,
+            attempts,
+            fetch_calls,
             raw_for_reapply: keep_raw,
         })
     }
@@ -468,6 +546,12 @@ impl Job {
 
     /// 已处理但审计行还欠着的项（kill 在 apply 之后、审计落库之前留下的账）。
     /// 续跑时必须把它们补出来，不许无声跳过（T12 第 167 轮验收口径 1b）。
+    ///
+    /// **口径（D-412 / T12 N-169-2 采 B 案）：一行 = 一个型号的「最终结论」**，
+    /// 中间尝试不留行（`attempts` 字段即尝试证据）。因此这里的过滤式是
+    /// 「终态且未销账」——重排（回到 Pending）等于上一次结论作废，那笔账随之取消，
+    /// 这不是 bug 而是本口径的定义；重排同时会把 `audit_emitted` 复位，
+    /// 保证新结论还能记一行。取「最新一条」由消费侧按 `rowid` 排序完成。
     pub fn pending_audit(&self) -> Vec<usize> {
         self.items
             .iter()
@@ -495,10 +579,12 @@ impl Job {
                     sku: i.sku.clone(),
                     state: i.state,
                     fail_reason: i.fail_reason,
-                    last_error: None,
-                    // 重建行必须自报身份（N-167-4）：`note=-` 在审计表里读起来是
-                    // 「这一态无需说明」，而真相是「现场那两段没跟着快照走」。
-                    note: Some(NOTE_REBUILT_AFTER_CRASH.to_string()),
+                    last_error: i.last_error.clone(),
+                    // N-169-1 / v=4：现场两段原话已随快照保存，照抄即可。
+                    // 两段都为空时 `note=-` 是实话（这一态确实无需说明），不是「丢了」，
+                    // 所以不再贴「崩溃恢复补记」——一旦贴，正常路径的每行都在说
+                    // 「现场未保存」，审计表就从「能复盘」退化成「只能数行数」。
+                    note: i.note.clone(),
                     params_basis: i.params_basis,
                     params_written: i.params_written,
                     attempts: i.attempts,
@@ -531,7 +617,7 @@ impl Job {
             );
             out.push('\n');
             out.push_str(&format!(
-                "item | v={SNAPSHOT_VERSION} | sku={} | state={} | fail_reason={} | attempts={} | fetch_calls={} | params_written={} | params_basis={} | audit_emitted={} | last_retry={}",
+                "item | v={SNAPSHOT_VERSION} | sku={} | state={} | fail_reason={} | attempts={} | fetch_calls={} | params_written={} | params_basis={} | audit_emitted={} | last_retry={} | note={} | last_error={}",
                 i.sku,
                 i.state.as_str(),
                 i.fail_reason.map(|r| r.as_str()).unwrap_or("-"),
@@ -545,6 +631,9 @@ impl Job {
                     Some(RetrySource::AutoResume) => "auto",
                     Some(RetrySource::ManualRetry) => "manual",
                 },
+                // v=4：现场两段原话随快照走（N-169-1）。不带走就只能事后补一句「未保存」。
+                enc_opt(i.note.as_deref()),
+                enc_opt(i.last_error.as_deref()),
             ));
         }
         out
@@ -585,6 +674,7 @@ impl Job {
                 &[
                     "v", "sku", "state", "fail_reason", "attempts", "fetch_calls",
                     "params_written", "params_basis", "audit_emitted", "last_retry",
+                    "note", "last_error",
                 ],
             )
             .map_err(|e| format!("第 {} 条：{e}", n + 2))?;
@@ -635,6 +725,9 @@ impl Job {
                 "manual" => Some(RetrySource::ManualRetry),
                 x => return Err(format!("第 {} 条：未知 last_retry {x}", n + 2)),
             };
+            let note = dec_opt(kv.get("note").unwrap()).map_err(|e| format!("第 {} 条：note {e}", n + 2))?;
+            let last_error =
+                dec_opt(kv.get("last_error").unwrap()).map_err(|e| format!("第 {} 条：last_error {e}", n + 2))?;
             items.push(Item {
                 sku,
                 state,
@@ -644,6 +737,8 @@ impl Job {
                 params_written: num("params_written")?,
                 params_basis,
                 last_retry,
+                note,
+                last_error,
                 audit_emitted,
             });
         }
@@ -739,7 +834,10 @@ fn parse_fail_reason(s: &str) -> Option<FailReason> {
 }
 
 /// 快照格式版本（与 `audit_row` 的 `v=` 各自独立演进）。
-pub const SNAPSHOT_VERSION: &str = "3";
+/// 快照版本。v=3 → v=4：item 行加 `note` / `last_error` 两段（N-169-1）。
+/// **旧版本不向后兼容**：盘上 v=3 文件会被明确拒（版本不匹配），不做静默降级——
+/// 少两段就是「现场理由丢失」，静默读进去等于假装审计还能复盘（N-168-5 同族）。
+pub const SNAPSHOT_VERSION: &str = "4";
 
 /// 快照落盘：**写同目录临时文件 → fsync → rename**（T12 第 167 轮 N-167-1 / P5）。
 ///
@@ -955,8 +1053,10 @@ mod tests {
         let (idx, row) = rows[0].clone();
         assert!(row.contains("sku=A") && row.contains("state=done"), "{row}");
         assert!(row.contains("params_written=3"), "补出来的行必须带原始计数：{row}");
-        // N-167-4：重建行必须自报身份，不能写成 `note=-`（那读起来是「无需说明」）。
-        assert!(row.contains(NOTE_REBUILT_AFTER_CRASH), "{row}");
+        // N-169-1 / v=4：note 与 last_error 已随快照保存，补出来的行必须是**现场原话**。
+        // 这一项 done 且无话可说，所以是 `note=-` —— 那正是实话，不是「丢了」。
+        assert!(row.contains("note=-"), "无话可说就写 `-`，不许贴「崩溃补记」：{row}");
+        assert!(!row.contains(NOTE_REBUILT_AFTER_CRASH), "正常路径不得自称崩溃补记：{row}");
 
         // N-167-2：读到 ≠ 销账。没 mark 之前反复读、甚至过一遍快照，账必须还在。
         assert_eq!(job.pending_audit().len(), 1, "只查不销账");
@@ -1023,6 +1123,9 @@ mod tests {
             assert_eq!(b.params_basis, a.params_basis, "{who}：条数口径不一致");
             assert_eq!(b.audit_emitted, a.audit_emitted, "{who}：审计位不一致");
             assert_eq!(b.last_retry, a.last_retry, "{who}：重试来源不一致");
+            // N-169-1：这两段是审计行的正文，丢了就等于把「为什么」抹掉。
+            assert_eq!(b.note, a.note, "{who}：note 不一致（审计行会因此说谎）");
+            assert_eq!(b.last_error, a.last_error, "{who}：last_error 不一致");
         }
     }
 
@@ -1443,5 +1546,50 @@ mod tests {
                 "状态名必须是 ASCII 小写+下划线：{name}"
             );
         }
+    }
+    /// D-412（B 案）的意图测试：重排**故意**作废上一笔账。
+    /// 这条要挡住「后来者以为是 bug、把它改回 A 案」——改回去就会与用户口径打架。
+    #[test]
+    fn requeue_cancels_the_debt_on_purpose() {
+        let mut job = Job::new(&["TIMEOUT"], 3);
+        let mut f = BySku;
+        let r = job.run_pending(&mut f, "https://x.invalid").expect("TIMEOUT 应被调度");
+        assert_eq!(r.state, State::Failed);
+        assert_eq!(job.pending_audit().len(), 1, "前置：失败结论欠一条审计");
+
+        // 假设这一条已经落库（B 案：一行 = 一个型号的最终结论）
+        job.mark_audit_emitted(0);
+        assert!(job.pending_audit().is_empty(), "落库后就不欠了");
+
+        assert_eq!(job.auto_resume(), vec!["TIMEOUT".to_string()]);
+        // 重排 = 上一次结论作废：那笔账随之取消，不是「被吞掉」。
+        assert!(job.pending_audit().is_empty(), "B 案：重排后不补上一轮的结论");
+        // 但销账位必须复位，否则新一轮结论永远记不上（那才是真丢账）。
+        assert!(!job.items[0].audit_emitted, "重排必须复位销账位");
+        assert_eq!(job.items[0].fail_reason, None);
+        assert_eq!(job.items[0].last_retry, Some(RetrySource::AutoResume));
+
+        // 第二轮跑完，新结论要能再记一行。
+        let _ = job.run_pending(&mut f, "https://x.invalid");
+        assert_eq!(job.pending_audit().len(), 1, "新结论必须欠一条新账");
+        let row = &job.pending_audit_rows()[0].1;
+        assert!(row.contains("attempts=2"), "新行要带累计尝试次数：{row}");
+    }
+
+    /// 快照里 note / last_error 必须**逐字**还回来：它们是审计行的正文，
+    /// 一旦被替换成 ` / `，事后复盘读到的就是转述而不是原话（N-169-1）。
+    #[test]
+    fn snapshot_keeps_note_and_last_error_verbatim() {
+        let mut job = Job::new(&["A"], 2);
+        let nasty = "含分隔符 | 与换行\n以及百分号 100% 和看起来像空值的 -";
+        job.items[0].state = State::ManualRequired;
+        job.items[0].fail_reason = Some(FailReason::StructureChanged);
+        job.items[0].note = Some(nasty.to_string());
+        job.items[0].last_error = Some("-".to_string()); // 值恰好是「-」，不许被当成空
+
+        let back = Job::restore(&job.snapshot()).expect("含特殊字符的快照必须能恢复");
+        assert_eq!(back.items[0].note.as_deref(), Some(nasty), "note 必须逐字还原");
+        assert_eq!(back.items[0].last_error.as_deref(), Some("-"), "值为 - 与无值必须分得开");
+        assert!(job.snapshot().lines().count() == 2, "编码后仍必须是一行一条");
     }
 }

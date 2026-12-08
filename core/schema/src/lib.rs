@@ -148,11 +148,17 @@ pub struct SkuParam {
 }
 
 /// 受控字段注册项。
-#[derive(Debug, Clone)]
+///
+/// `important` 的语义（D-410）：**采集目标 + 引擎可见**，不是「必须有值」。
+/// 命中它的含义是「官网有值就必须落库、引擎按这个字段能取到、详情页可见」；
+/// 漏值不算缺陷（验收按 D-411：需求用到的参数才有值要求）。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParamField {
     pub field_id: String,
     pub target_space_version: u32,
     pub nullable: bool,
+    pub important: bool,
+    pub label: Option<String>,
 }
 
 /// 组合边。

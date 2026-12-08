@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use ictwb_schema::{Grade, SkuParam, SlotRegistry, Violation, check_all};
+use ictwb_schema::{Grade, ParamField, SkuParam, SlotRegistry, Violation, check_all};
 use rusqlite::{Connection, Result as SqlResult, params};
 
 /// DDL 清单。顺序有意义：`composition_edge` 与 `sku_param` 都外键引用 `sku`，
@@ -1170,4 +1170,98 @@ mod tests {
         assert!(v.is_empty(), "两独立域名应满足 INV-2：{v:?}");
         Ok(())
     }
+}
+
+/// 参数注册表整体替换（D-410）：这是**配置镜像**，不是业务数据，所以先清后插、一个事务。
+///
+/// 为什么不做增删改单条：835 条的来源是「用户表 + 官网层级」的合并结果，
+/// 任何一次都是整份重算；单条增删只会让「清单」与「算它的脚本」各说各话。
+pub fn replace_param_fields(conn: &Connection, fields: &[ParamField]) -> SqlResult<usize> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM param_field", [])?;
+    {
+        let mut st = tx.prepare(
+            "INSERT INTO param_field (field_id, target_space_version, nullable, important, label)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for f in fields {
+            st.execute(params![
+                f.field_id,
+                f.target_space_version,
+                f.nullable as i32,
+                f.important as i32,
+                f.label
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(fields.len())
+}
+
+/// 读回注册表（按 important 降序、field_id 升序，便于人工核对时重要的排在前面）。
+pub fn load_param_fields(conn: &Connection) -> SqlResult<Vec<ParamField>> {
+    let mut st = conn.prepare(
+        "SELECT field_id, target_space_version, nullable, important, label
+         FROM param_field ORDER BY important DESC, field_id ASC",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok(ParamField {
+            field_id: r.get(0)?,
+            target_space_version: r.get(1)?,
+            nullable: r.get::<_, i64>(2)? != 0,
+            important: r.get::<_, i64>(3)? != 0,
+            label: r.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// 重要字段条数（验收口径 D-410：应为 835；D-411 明确它不是补参完成度的分母）。
+pub fn count_important_fields(conn: &Connection) -> SqlResult<i64> {
+    conn.query_row("SELECT count(*) FROM param_field WHERE important = 1", [], |r| r.get(0))
+}
+
+/// 解析注册表种子文件（`config/param-field-important.tsv`，D-410 合并结果）。
+///
+/// 7 列：`field_id / label / target_space_version / nullable / important / source / web_level`。
+/// 后两列只用于人工核对来源，不进库；但**要求存在**——少一列就说明文件被改坏了，
+/// 那时候宁可报错，也别让「来源不明」的 835 条静默进库。
+pub fn parse_param_fields_tsv(text: &str) -> Result<Vec<ParamField>, String> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        if n == 0 || line.trim().is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() != 7 {
+            return Err(format!("第 {} 行应为 7 列，实际 {} 列", n + 1, cols.len()));
+        }
+        let v: u32 = cols[2]
+            .parse()
+            .map_err(|_| format!("第 {} 行 target_space_version 不是整数", n + 1))?;
+        let nullable = match cols[3] {
+            "0" => false,
+            "1" => true,
+            x => return Err(format!("第 {} 行 nullable 只能是 0/1（{x}）", n + 1)),
+        };
+        let important = match cols[4] {
+            "0" => false,
+            "1" => true,
+            x => return Err(format!("第 {} 行 important 只能是 0/1（{x}）", n + 1)),
+        };
+        if cols[0].is_empty() {
+            return Err(format!("第 {} 行 field_id 为空", n + 1));
+        }
+        out.push(ParamField {
+            field_id: cols[0].to_string(),
+            target_space_version: v,
+            nullable,
+            important,
+            label: Some(cols[1].to_string()),
+        });
+    }
+    if out.is_empty() {
+        return Err("种子文件里没有数据行".to_string());
+    }
+    Ok(out)
 }

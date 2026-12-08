@@ -80,16 +80,49 @@ fn failed_write_keeps_the_debt() {
     assert!(job.pending_audit().is_empty());
 }
 
+/// 时间戳为空 → 会被改判并写上「为什么」的原话（NOTE_TIMESTAMP_EMPTY）。
+struct NoTimestamp;
+impl Fetcher for NoTimestamp {
+    fn fetch_once(&mut self, _req: &SpecRequest) -> FetchOutcome {
+        FetchOutcome::Fetched {
+            raw: r#"{"code":0,"data":{"specItems":[{"spec1":"a","val":"1"}]}}"#.into(),
+            requested_url: "https://x.invalid".into(),
+            fetched_at: String::new(),
+        }
+    }
+}
+
 #[test]
-fn rebuilt_rows_say_they_are_rebuilt() {
-    // 崩溃恢复补出来的行必须自报身份，否则读者会把 `note=-` 理解成「当时无需说明」。
+fn normal_path_flush_keeps_the_real_note() {
+    // N-169-1（T12 P4 的可证伪预测）：正常路径（没有崩溃）经 flush 落库的行，
+    // `note` 必须是**现场那句原话**，不许被「崩溃恢复补记」盖掉。
     let db = ictwb_db::Db::open_in_memory(&ictwb_schema::SlotRegistry::new()).unwrap();
     let mut job = Job::new(&["A"], 2);
-    run_all(&mut job);
+    let mut f = NoTimestamp;
+    let rep = job.run_pending(&mut f, "https://x.invalid").expect("A 应被调度");
+    let live_note = rep.note.clone().expect("空时间戳必须带一句说明");
+    assert!(live_note.contains("时间戳为空"), "前置：现场确实有话要说：{live_note}");
+
     flush_pending_audit(db.connection(), &mut job).unwrap();
     let note: String = db
         .connection()
         .query_row("SELECT note FROM audit_log WHERE sku = 'A'", [], |r| r.get(0))
         .unwrap();
-    assert!(note.contains("崩溃恢复补记"), "补账行要自报身份：{note}");
+    assert_eq!(note, live_note, "落库的 note 必须与现场一字不差");
+    assert!(!note.contains("崩溃恢复补记"), "正常路径不许自称崩溃补记：{note}");
+}
+
+#[test]
+fn silent_item_stores_no_note_instead_of_a_fake_one() {
+    // 另一头：现场确实无话可说时，库里就写 NULL（读出来是 `-`），
+    // 而不是贴一句「未随快照保存」——那是给没发生的事编理由。
+    let db = ictwb_db::Db::open_in_memory(&ictwb_schema::SlotRegistry::new()).unwrap();
+    let mut job = Job::new(&["A"], 2);
+    run_all(&mut job);
+    flush_pending_audit(db.connection(), &mut job).unwrap();
+    let note: Option<String> = db
+        .connection()
+        .query_row("SELECT note FROM audit_log WHERE sku = 'A'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(note, None, "无话可说就是 NULL，不许编");
 }
