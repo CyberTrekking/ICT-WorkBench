@@ -220,8 +220,14 @@ pub fn model_matches(query: &str, page_title: &str) -> bool {
 /// 注意 `Fetched` 只证明「页在、有参数节点」，**不证明该型号的目标槽位拿到了值**：
 /// 是否 `done` 由上层按「解析后目标槽位实际获得值的条数」判（§5.4.2 硬约束 2）。
 pub fn classify(step1_raw: &str, step2_raw: &str, final_url: &str, fetched_at: &str) -> FetchOutcome {
-    if parse_software(step1_raw).is_none() {
+    // C-131-1：NotFound 只认「data 为空」这一条判据，与 `HttpFetcher` 共用同一函数。
+    // 以前这里用 `parse_software().is_none()`，于是 `{}` / `{"software":null}` 在两处给出相反结论。
+    if step1_data_is_empty(step1_raw) {
         return FetchOutcome::NotFound;
+    }
+    if parse_software(step1_raw).is_none() {
+        // 有 data 但解析不出可用版本：结构变了，不是「没这个型号」。
+        return FetchOutcome::StructureChanged;
     }
     match parse_table(step2_raw) {
         Ok(Table::Params { .. }) => FetchOutcome::Fetched {
@@ -370,11 +376,18 @@ pub fn same_content_report(
 /// 一次 GET 的传输边界。返回 `(HTTP 状态码, 响应体)`；网络层错误用 `Err(说明)`。
 pub trait HttpTransport {
     fn get(&mut self, url: &str) -> Result<(u16, String), String>;
+
+    /// 传输层实际使用的超时（毫秒）。`HttpFetcher` 报 `Timeout{ms}` 时只认这一个来源，
+    /// 免得「传输层 300ms、字段 5000ms」时把假数字报给用户（N-131-1）。
+    fn timeout_ms(&self) -> u64 {
+        0
+    }
 }
 
 /// 对 `ureq` 的薄封装。超时在构造 Agent 时统一设，调用点不再传。
 pub struct UreqTransport {
     agent: ureq::Agent,
+    timeout_ms: u64,
 }
 
 impl UreqTransport {
@@ -384,7 +397,7 @@ impl UreqTransport {
             // 4xx/5xx 要在分类里区分反爬/限流，不能被 ureq 提前折成 Err 丢掉状态码。
             .http_status_as_error(false)
             .build();
-        Self { agent: config.into() }
+        Self { agent: config.into(), timeout_ms }
     }
 }
 
@@ -395,6 +408,10 @@ impl HttpTransport for UreqTransport {
         let body = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
         Ok((status, body))
     }
+
+    fn timeout_ms(&self) -> u64 {
+        self.timeout_ms
+    }
 }
 
 /// 真实抓取器：两步 GET（先 `productSoftware` 取版本，再 `specTable` 取参数表）。
@@ -403,14 +420,37 @@ impl HttpTransport for UreqTransport {
 /// 否则「重试」与「进人工队列」两种处置失去依据。
 pub struct HttpFetcher<T: HttpTransport> {
     pub transport: T,
-    pub timeout_ms: u64,
-    /// 时间戳由调用方给（便于回放与断言），不给就用空串，不在这里读系统时钟。
+    /// 时间戳由调用方给（便于回放与断言）。空串时落一个固定占位，并在
+    /// `fetched_at_missing()` 里能被断言出来——不允许「空着也算填了」（N-131-4）。
     pub fetched_at: String,
+    /// 最近一次失败的原始原因（N-131-2）。结果枚举只有五类，塞不进原因，
+    /// 但「300 个 SKU 一起失败」时运维必须能看出是断网还是改版。
+    pub last_error: Option<String>,
 }
 
 impl<T: HttpTransport> HttpFetcher<T> {
-    pub fn new(transport: T, timeout_ms: u64, fetched_at: impl Into<String>) -> Self {
-        Self { transport, timeout_ms, fetched_at: fetched_at.into() }
+    pub fn new(transport: T, fetched_at: impl Into<String>) -> Self {
+        Self { transport, fetched_at: fetched_at.into(), last_error: None }
+    }
+
+    /// 调用方是否漏传时间戳。`spec_job` 接线处应断言为 false。
+    pub fn fetched_at_missing(&self) -> bool {
+        self.fetched_at.trim().is_empty()
+    }
+
+    fn timeout_outcome(&mut self, err: String) -> FetchOutcome {
+        self.last_error = Some(err);
+        FetchOutcome::Timeout { ms: self.transport.timeout_ms() }
+    }
+
+    fn transport_failure(&mut self, err: String) -> FetchOutcome {
+        let lowered = err.to_ascii_lowercase();
+        if lowered.contains("timeout") || lowered.contains("timed out") {
+            return self.timeout_outcome(err);
+        }
+        // 原因留下再返回，不然「断网」与「改版」在结果里长得一模一样。
+        self.last_error = Some(err);
+        FetchOutcome::StructureChanged
     }
 }
 
@@ -440,6 +480,7 @@ fn step1_data_is_empty(raw: &str) -> bool {
         None | Some(serde_json::Value::Null) => true,
         Some(serde_json::Value::String(s)) => s.trim().is_empty(),
         Some(serde_json::Value::Array(a)) => a.is_empty(),
+        Some(serde_json::Value::Object(o)) => o.is_empty(),
         _ => false,
     }
 }
@@ -474,16 +515,7 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
 
         let step1 = match self.transport.get(&step1_url) {
             Ok(v) => v,
-            Err(err) => {
-                let lowered = err.to_ascii_lowercase();
-                return if lowered.contains("timeout") || lowered.contains("timed out") {
-                    FetchOutcome::Timeout { ms: self.timeout_ms }
-                } else {
-                    // 连不上 / DNS / TLS 失败：既不是「没这个型号」，也不是反爬。
-                    // 按「数据缺失，进人工」处置，与回放抓取器缺 dump 的口径一致。
-                    FetchOutcome::StructureChanged
-                };
-            }
+            Err(err) => return self.transport_failure(err),
         };
         let (s1_status, s1_body) = step1;
         if let Some(kind) = blocked_for_status(s1_status) {
@@ -499,6 +531,8 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
             // 伪造型号实测形态：code=0 且 data=""。**只判 code 会误成功**，所以这里判 data。
             return FetchOutcome::NotFound;
         }
+        // C-131-1（大）：已知版本（续跑）时，**不拿 step1 的解析结果改判 NotFound**。
+        // 否则 step1 轻微变形就会把存在的型号记成不存在，等于从产品库里划掉它。
         let software = match req.software.clone().or_else(|| parse_software(&s1_body)) {
             Some(v) => v,
             None => return FetchOutcome::StructureChanged,
@@ -510,14 +544,7 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
         );
         let (s2_status, s2_body) = match self.transport.get(&step2_url) {
             Ok(v) => v,
-            Err(err) => {
-                let lowered = err.to_ascii_lowercase();
-                return if lowered.contains("timeout") || lowered.contains("timed out") {
-                    FetchOutcome::Timeout { ms: self.timeout_ms }
-                } else {
-                    FetchOutcome::StructureChanged
-                };
-            }
+            Err(err) => return self.transport_failure(err),
         };
         if let Some(kind) = blocked_for_status(s2_status) {
             return FetchOutcome::Blocked { kind };
@@ -712,11 +739,17 @@ mod tests {
     struct MockTransport {
         replies: Vec<Result<(u16, String), String>>,
         pub urls: Vec<String>,
+        timeout_ms: u64,
     }
 
     impl MockTransport {
         fn new(replies: Vec<Result<(u16, String), String>>) -> Self {
-            Self { replies, urls: Vec::new() }
+            Self { replies, urls: Vec::new(), timeout_ms: 0 }
+        }
+
+        fn with_timeout(mut self, ms: u64) -> Self {
+            self.timeout_ms = ms;
+            self
         }
     }
 
@@ -728,6 +761,10 @@ mod tests {
             }
             self.replies.remove(0)
         }
+
+        fn timeout_ms(&self) -> u64 {
+            self.timeout_ms
+        }
     }
 
     fn req(base: &str, sku: &str) -> SpecRequest {
@@ -738,7 +775,7 @@ mod tests {
     fn http_fake_model_is_not_found_not_success() {
         // C-81-2 实测形态：伪造型号 code=0 且 data=""。只判 code 会误成功。
         let fake = r#"{"code":0,"data":"","message":"ok"}"#.to_string();
-        let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((200, fake))]), 1000, "t");
+        let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((200, fake))]), "t");
         assert_eq!(f.fetch_once(&req("https://x.invalid/anno/api", "PM-FAKE")), FetchOutcome::NotFound);
         assert_eq!(f.transport.urls.len(), 1, "NotFound 只该走一步，不该再请求参数表");
     }
@@ -748,7 +785,7 @@ mod tests {
         let step1 = r#"{"code":0,"data":[{"software":"V1.0","latest":true}]}"#.to_string();
         // 字段名按 parse_table 的真实读法：spec1=组、spec2=项、val=值（空 val 不算参数）。
         let step2 = r#"{"code":0,"data":{"specItems":[{"productModel":"PM-1","spec1":"端口","spec2":"电口","val":"24"}]}}"#.to_string();
-        let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((200, step1)), Ok((200, step2))]), 800, "2026-12-08T00:00:00Z");
+        let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((200, step1)), Ok((200, step2))]), "2026-12-08T00:00:00Z");
         let out = f.fetch_once(&req("https://x.invalid/anno/api/", "PM-1"));
         assert!(matches!(out, FetchOutcome::Fetched { .. }), "{out:?}");
         assert_eq!(f.transport.urls.len(), 2);
@@ -759,33 +796,127 @@ mod tests {
 
     #[test]
     fn http_rate_limit_and_forbidden_are_blocked() {
-        let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((429, String::new()))]), 500, "t");
+        let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((429, String::new()))]), "t");
         assert_eq!(f.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::Blocked { kind: BlockKind::RateLimited });
 
-        let mut f2 = HttpFetcher::new(MockTransport::new(vec![Ok((403, String::new()))]), 500, "t");
+        let mut f2 = HttpFetcher::new(MockTransport::new(vec![Ok((403, String::new()))]), "t");
         assert_eq!(f2.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::Blocked { kind: BlockKind::Forbidden });
     }
 
     #[test]
     fn http_challenge_page_is_not_not_found() {
         let body = "<html>安全验证 captcha</html>".to_string();
-        let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((200, body))]), 500, "t");
+        let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((200, body))]), "t");
         assert_eq!(f.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::Blocked { kind: BlockKind::Challenge });
     }
 
     #[test]
-    fn http_timeout_and_transport_error_are_distinct() {
-        let mut f = HttpFetcher::new(MockTransport::new(vec![Err("request timeout".into())]), 1500, "t");
+    fn http_timeout_reports_transport_value_and_keeps_reason() {
+        // N-131-1：Timeout{ms} 必须等于传输层实际值（这里 1500），不能再有第二个数字来源。
+        let mut f = HttpFetcher::new(
+            MockTransport::new(vec![Err("request timeout".into())]).with_timeout(1500),
+            "t",
+        );
         assert_eq!(f.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::Timeout { ms: 1500 });
+        assert!(f.last_error.as_deref().unwrap_or("").contains("timeout"), "失败原因必须留下");
 
-        let mut f2 = HttpFetcher::new(MockTransport::new(vec![Err("dns failure".into())]), 1500, "t");
+        // N-131-2：DNS/连接失败的原文要留住，否则断网和改版在结果里长得一样。
+        let mut f2 = HttpFetcher::new(MockTransport::new(vec![Err("dns failure".into())]), "t");
         assert_eq!(f2.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::StructureChanged);
+        assert_eq!(f2.last_error.as_deref(), Some("dns failure"));
     }
 
     #[test]
     fn http_garbage_step1_is_structure_changed_not_not_found() {
         // 结构变了（不是 JSON）与「真无此型号」必须分开：前者进人工，后者才判 NotFound。
-        let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((200, "<html>oops</html>".into()))]), 500, "t");
+        let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((200, "<html>oops</html>".into()))]), "t");
         assert_eq!(f.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::StructureChanged);
+    }
+
+    #[test]
+    fn empty_definition_is_shared_by_all_three_entry_points() {
+        // C-131-1（T12 第 131 轮给的五行业收口）：
+        // classify / fetch_once(software=None) / fetch_once(software=Some) 三处必须逐格一致。
+        let step2_ok = r#"{"code":0,"data":{"specItems":[{"productModel":"PM-1","spec1":"端口","spec2":"电口","val":"24"}]}}"#.to_string();
+
+        let cases: Vec<(&str, FetchOutcome)> = vec![
+            (r#"{"code":0,"data":null}"#, FetchOutcome::NotFound),
+            (r#"{"code":0,"data":""}"#, FetchOutcome::NotFound),
+            (r#"{"code":0,"data":{}}"#, FetchOutcome::NotFound),
+            (r#"{"code":0,"data":{"software":null}}"#, FetchOutcome::StructureChanged),
+        ];
+        for (step1, want) in cases {
+            assert_eq!(
+                classify(step1, &step2_ok, "https://x.invalid", "t"),
+                want,
+                "classify 与约定不一致：{step1}"
+            );
+            let mut f = HttpFetcher::new(
+                MockTransport::new(vec![Ok((200, step1.to_string())), Ok((200, step2_ok.clone()))]),
+                "t",
+            );
+            assert_eq!(f.fetch_once(&req("https://x.invalid", "PM-1")), want, "software=None 不一致：{step1}");
+
+            let mut f2 = HttpFetcher::new(
+                MockTransport::new(vec![Ok((200, step1.to_string())), Ok((200, step2_ok.clone()))]),
+                "t",
+            );
+            let mut r2 = req("https://x.invalid", "PM-1");
+            r2.software = Some("V9".into());
+            assert_eq!(f2.fetch_once(&r2), want, "software=Some 不一致：{step1}");
+        }
+
+        // 第五行：data 有可用版本 + step2 有效 → 三处都算「抓到了」
+        let step1_ok = r#"{"code":0,"data":[{"software":"V1","latest":true}]}"#;
+        assert!(matches!(
+            classify(step1_ok, &step2_ok, "https://x.invalid", "t"),
+            FetchOutcome::Fetched { .. }
+        ));
+    }
+
+    #[test]
+    fn known_software_never_turns_existing_model_into_not_found() {
+        // C-131-1（大）：续跑时已知版本，step1 变形**不得**把存在的型号判成不存在。
+        // 按 T12 第 131 轮那张矩阵，`{"software":null}` 的正解是 StructureChanged（进人工），
+        // 只要不是 NotFound 就说明「不会从产品库里划掉这台」。
+        let step1 = r#"{"code":0,"data":{"software":null}}"#.to_string();
+        let step2 = r#"{"code":0,"data":{"specItems":[{"productModel":"PM-1","spec1":"端口","spec2":"电口","val":"24"}]}}"#.to_string();
+        let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((200, step1)), Ok((200, step2))]), "t");
+        let mut r = req("https://x.invalid", "PM-1");
+        r.software = Some("V1".into());
+        let out = f.fetch_once(&r);
+        assert_ne!(out, FetchOutcome::NotFound, "已知版本时把存在的型号判成了 NotFound");
+        assert_eq!(out, FetchOutcome::StructureChanged, "矩阵正解是结构变化，进人工");
+    }
+
+    #[test]
+    fn ureq_transport_keeps_status_codes_and_reports_refused() {
+        // 回环服务器（不连外网）：钉住「3xx/4xx 不被折成 Err」与「连接拒绝的原因」。
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定回环端口");
+        let port = listener.local_addr().expect("取端口").port();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut sock, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf);
+                let _ = sock.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 5\r\n\r\nhello");
+            }
+        });
+
+        let mut t = UreqTransport::new(3000);
+        let (status, body) = t.get(&format!("http://127.0.0.1:{port}/x")).expect("回环请求应成功");
+        assert_eq!(status, 403, "状态码必须原样返回，不能被折成 Err");
+        assert_eq!(body, "hello");
+        handle.join().ok();
+
+        // 端口关掉后再连 → 传输层报错，且原因里能看出是连接被拒（不是超时）。
+        let mut t2 = UreqTransport::new(1000);
+        let err = t2
+            .get(&format!("http://127.0.0.1:{port}/y"))
+            .expect_err("端口已关，应当失败");
+        let lowered = err.to_ascii_lowercase();
+        assert!(!lowered.contains("timeout"), "连接拒绝不能被写成超时：{err}");
     }
 }
