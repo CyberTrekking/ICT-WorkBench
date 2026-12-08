@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "decided_by": "D-103",
+  "formula": "Score = base + w_cov·coverage − w_over·over_penalty − w_alt·alt_cost − w_price·price_norm + w_ev·evidence + w_weak·weak_match",
+  "_readme": {
+    "purpose": "D-103 打分公式的权重载体。公式与系数来自 D-103，不得在此静默改值（R-23）。",
+    "tolerance": "容差同样来自 D-103：端口数 max(port_floor, port_ratio×demand)、PoE 功率与 AC 带机量 power_ratio×demand、速率 speed_ratio=0（不允许越级）。",
+    "evidence_strength": "D-103 只给『+5·evidence』，没给等级到分值的映射。这里是执行层选择，M2 用真实案例校准后须走 D-117 落档；在校准前只用于排序，不参与任何门槛判定。",
+    "why_json": "仓库无 yaml 解析依赖，serde_json 已在 Cargo.lock，零新增依赖（R-14）。"
+  },
+  "weights": {
+    "base": 100.0,
+    "coverage": 20.0,
+    "over_penalty": 30.0,
+    "alt_cost": 15.0,
+    "price_norm": 10.0,
+    "evidence": 5.0,
+    "weak_match": 3.0
+  },
+  "tolerance": {
+    "port_floor": 4.0,
+    "port_ratio": 0.2,
+    "power_ratio": 0.3,
+    "speed_ratio": 0.0
+  },
+  "evidence_strength": {
+    "E0": 1.0,
+    "E1": 0.85,
+    "E1-s": 0.5,
+    "E2": 0.25,
+    "E3": 0.0
+  }
+}

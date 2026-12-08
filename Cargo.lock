@@ -235,6 +235,10 @@ version = "0.0.0"
 [[package]]
 name = "ictwb-scoring"
 version = "0.0.0"
+dependencies = [
+ "ictwb-schema",
+ "serde_json",
+]
 
 [[package]]
 name = "ictwb-spec-job"
