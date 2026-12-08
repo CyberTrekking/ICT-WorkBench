@@ -1469,6 +1469,10 @@ def chassis_selfcheck(rows):
         # 6) 缺电源 / 7) 电源混型
         oks = cfg.get("psu")
         oks = oks if isinstance(oks, list) else [oks]
+        if not oks or not oks[0]:
+            # N-117-1（T12 第 117 轮）：电源白名单缺失不能静默通过——与 R-11 的 POWER_UNKNOWN = FAIL 同向，
+            # 但按「证据不足 → 待核」措辞输出，不冒充「已配齐」。
+            out.append((bx, 0, f"[待核] {bx} 电源取证缺失（POWER_UNKNOWN），需人工确认后方可交付"))
         if oks and oks[0]:
             mine = [m for m in b["psu"]]
             if not mine:

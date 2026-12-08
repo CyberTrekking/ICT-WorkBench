@@ -92,6 +92,18 @@ def main():
         _got = " ".join(str(x[2]) for x in P.chassis_selfcheck([_row(*r) for r in _neg_rows]))
         if _kw not in _got:
             bad.append(("机框自洽-" + _name, f"没报出来：{_got[:40] or '（空）'}"))
+    # N-117-1：机框电源白名单缺失必须出声（不能静默通过）；临时改表，跑完复原
+    _save = dict(P.CHASSIS["PM-0037"])
+    try:
+        P.CHASSIS["PM-0037"] = {**_save, "psu": None}
+        _nopsu = P.chassis_selfcheck([
+            _row("框式", 1, "PM-0037"), _row("板卡", 1, "MODEL-0132"), _row("主控", 1, "MODEL-0138"),
+        ])
+        if not any("电源取证缺失" in str(x[2]) for x in _nopsu):
+            bad.append(("机框自洽-电源未取证", f"psu 为空时没出声：{_nopsu[:1]}"))
+    finally:
+        P.CHASSIS["PM-0037"] = _save
+
     # N-116-3：双机框各带各的电源，不得被判成「同一机框混装」（第 116 轮 T12 实测的正例对照）
     _two = P.chassis_selfcheck([
         _row("核", 1, "PM-0031"), _row("板", 1, "MODEL-0119"), _row("电", 2, "PM-0049"),
@@ -514,12 +526,14 @@ def main():
     if _pf_bad:
         bad.append(("端口解析回归", f"{len(_pf_bad)} 条不符（首条：{_pf_bad[0]}）"))
 
+    static_n = len(CASES)   # N-117-2：分母分两种——静态用例数（只许增）与总数（含运行时追记的失败名）
     seen = set(CASES)
     for t, _ in bad:
         if t not in seen:
             CASES.append(t)
     for t, why in bad:
         print(f"  !! {t[:34]} → {why}")
+    print(f"静态用例：{static_n}")
     print(f"自然语言自检：{len(CASES) - len(bad)}/{len(CASES)} 通过")
     return 1 if bad else 0
 
