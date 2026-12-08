@@ -18,7 +18,7 @@ use std::path::PathBuf;
 /// 为什么不入 `tests/fixtures/`：那是一份会写进仓库的文件，里面 337 行型号串会直接违反
 /// R-03（品牌中性）。所以快照落在 `.local/`（不入库），并且只存型号的哈希前缀——
 /// 既能逐页 diff，又不落真名。门禁接入留到 M0 收口时再议（要解决「不入库文件怎么在 CI 里比对」）。
-const SNAPSHOT_HEADER: &str = "# sha256(model)[0..8]\tcategory\tpoe\tuplink";
+const SNAPSHOT_HEADER: &str = "# sha256(model)[0..12]\tcategory\tpoe\tuplink";
 
 fn main() {
     let dir = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| ".local/spec-dump".into()));
@@ -40,7 +40,17 @@ fn main() {
     };
 
     let mode = std::env::args().nth(2).unwrap_or_default();
-    let mut snapshot: Vec<String> = vec![SNAPSHOT_HEADER.to_string()];
+    let baseline = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| "unknown".into());
+    let mut snapshot: Vec<String> = vec![
+        SNAPSHOT_HEADER.to_string(),
+        format!("# baseline_commit={baseline}"),
+    ];
 
     let mut files = 0usize;
     let mut no_rows = 0usize;
@@ -104,17 +114,10 @@ fn main() {
             verified: true,
         });
 
-        // 「不适用」只给**没有 PSE 预算事实**且属于被供电方的页；
-        // 只要页面上有整机 PoE 预算事实，任何品类都必须照常判（C-108-2）。
-        let power_bucket = if power_w.is_none() && category == "无线设备" {
-            "品类不适用（PD 无 PSE 预算）"
-        } else {
-            bucket(&judge(&need_power, power_fact.as_ref()))
-        };
-        debug_assert!(
-            !(power_bucket.starts_with("品类不适用") && power_w.is_some()),
-            "带整机 PoE 预算的页不得进「品类不适用」（C-108-2 的反向断言）"
-        );
+        // 品类**不参与判定**：判定只看事实，桶只用于报告分列（第 109 轮 C1）。
+        // 「品类不适用」这个桶已删除——它一旦对某页生效，就仍然在改变「这一页算不算数」，
+        // 而分类器本身无法被验证（没有 golden 标签）。删桶比修分类器便宜，也更诚实。
+        let power_bucket = bucket(&judge(&need_power, power_fact.as_ref()));
         *power.entry((category, power_bucket)).or_default() += 1;
         let uplink_bucket = bucket(&judge(&need_uplink, uplink_fact.as_ref()));
         *uplink.entry((category, uplink_bucket)).or_default() += 1;

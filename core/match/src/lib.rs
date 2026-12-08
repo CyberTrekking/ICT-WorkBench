@@ -512,6 +512,68 @@ mod tests {
     }
 
     #[test]
+    fn evidence_power_is_exhaustive() {
+        // B1（第 109 轮 T12 解除判据）：5 等级 × 4 形态 × {够, 不够} 全组合，
+        // blocked 非空**仅当** grade ∈ {E0, E1}。抽样证明不了「E1-s 永不淘汰」不是碰巧。
+        let grades = [
+            Grade::E0,
+            Grade::E1,
+            Grade::E1s,
+            Grade::E2,
+            Grade::E3,
+        ];
+        let kinds_enough: [(Kind, f64); 4] = [
+            (Kind::AtLeast(10.0), 20.0),
+            (Kind::AtMost(10.0), 5.0),
+            (Kind::TierAtLeast(SpeedTier::G10), 25.0),
+            (Kind::Present, 1.0),
+        ];
+        let kinds_short: [(Kind, f64); 4] = [
+            (Kind::AtLeast(10.0), 5.0),
+            (Kind::AtMost(10.0), 20.0),
+            (Kind::TierAtLeast(SpeedTier::G10), 2.5),
+            (Kind::Present, 0.0),
+        ];
+        for grade in grades {
+            for (kind, value) in kinds_enough
+                .iter()
+                .chain(kinds_short.iter())
+                .cloned()
+                .collect::<Vec<_>>()
+            {
+                let mut f = fact("poe_in_w", Some(value), grade);
+                f.tier = match kind {
+                    Kind::TierAtLeast(SpeedTier::G10) => Some(SpeedTier::G10),
+                    _ => None,
+                };
+                let req = Requirement {
+                    slot: "poe_in_w".into(),
+                    kind: kind.clone(),
+                };
+                let v = judge(&req, Some(&f));
+                let veto_power = matches!(grade, Grade::E0 | Grade::E1);
+                if matches!(v, Verdict::Violated(_)) {
+                    assert!(
+                        veto_power,
+                        "只有 E0/E1 可以判不满足，实际 {grade:?} 对 {kind:?} 判了 Violated"
+                    );
+                } else if veto_power && !matches!(v, Verdict::Satisfied) {
+                    assert!(
+                        matches!(v, Verdict::Unknown(Unknown::NoTier)),
+                        "E0/E1 有值有档时必须给出 Satisfied 或 Violated，实际 {v:?}"
+                    );
+                }
+                if grade == Grade::E1s {
+                    assert!(
+                        !matches!(v, Verdict::Violated(_)),
+                        "E1-s 永不淘汰（D-105）：{kind:?} 判出了 Violated"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tier_multi_row_compares_on_tier_not_value() {
         // C-108-1：两行 tier 不同、value 都是 None（只给档不给值是合法形态）
         let tier_fact = |t: SpeedTier| Fact {

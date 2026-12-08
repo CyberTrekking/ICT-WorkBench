@@ -134,7 +134,8 @@ chassis_facts_ref: "plans/009 v5 §②-附（板位总数唯一来源）"
 config_catalog: ".local/config-catalog.csv"   # 2697 条，0 条电源不足
 
 evidence_isolation:                      # V5-1：E1 与 E1-s 在闸门里的权力差
-  status: pending_review                 # 推论层；1.8 审查出具 ALLOW 前不得作为放行依据
+  status: active                         # 由 D-405 转正（第 109 轮 1.8 审查）；原文 pending_review 保留于决策日志
+  scope_clarification: "R-11 的『过滤』含筛选与筛除：E1 可用于筛除，但不得用于召回与 over_penalty"
   decision_ref: D-229
   e1_official_direct:
     source_examples: ["BRAND.com 参数接口", "官网规格参数页（含截图存证）", "厂商手册电源模块表 / 铭牌值"]

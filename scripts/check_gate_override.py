@@ -25,6 +25,7 @@ import argparse
 import csv
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -144,7 +145,7 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 # §131：第 35 轮 verdict=ALLOW，故本轮常量即「已通过轮次」，release_trace 应转 PASS。按 AGENTS.md L2207「轮次 +1 只在新一轮复审实际结束后做」，
 # 此处置 30 而非 29：29 已是历史 ESCALATE，把它当要求轮次等于要求一个不可再变的旧结论，
 # release_trace 将永久 FAIL、无任何可达的通过路径。下一轮出 ALLOW 后应显式改为下一轮号。
-REQUIRED_REVIEW_ROUND = 108  # 常量恒等于「已出结论的最新轮次」：第 108 轮 ESCALATE reason=both；C-107-1/2、N-107-1/4 已闭，C-108-1~4 本轮整改
+REQUIRED_REVIEW_ROUND = 109  # 常量恒等于「已出结论的最新轮次」：第 109 轮 ESCALATE reason=both；C-107-3 条款已按 D-405 落档，B1~B4/C1/D1 已绿
 # 推进到 36 的原因：记录里已有 round=36 而常量停在 35，门禁会报「轮次未推进」——那是把一个
 # 结论性事实（最新一轮没通过）说成程序疏漏。常量推进后 FAIL 理由变成「第 36 轮 ESCALATE」，如实。
 # 下一轮出 ALLOW 后推进到 37。
@@ -1556,6 +1557,55 @@ def _check_brand_neutral(root: Path) -> Dict[str, str]:
     return _check("brand_neutral", PASS, out.splitlines()[-1] if out else "无新增")
 
 
+
+def _check_match_evidence_power(root: Path) -> Dict[str, str]:
+    """B2（第 109 轮 T12）：E1-s 行不得产生阻断码。
+
+    AGENTS.md L2130 早就把这条写成解除判据，脚本里一直不存在。
+    这里做静态断言 + 穷举测试存在性双检：
+    ① `can_veto` 的等级集合必须恰好是 `Grade::E0 | Grade::E1`；
+    ② 穷举测试 `evidence_power_is_exhaustive` 必须还在（删了就没执行者）。
+    """
+    lib = root / "core" / "match" / "src" / "lib.rs"
+    if not lib.is_file():
+        return _check("match_evidence_power", FAIL, "core/match/src/lib.rs 缺失")
+    src = lib.read_text(encoding="utf-8")
+    if "let can_veto = matches!(grade, Grade::E0 | Grade::E1);" not in src:
+        return _check("match_evidence_power", FAIL,
+                      "can_veto 不再是 E0|E1：E1-s/E2/E3 可能获得淘汰权（违反 D-105 / D-405）")
+    if "fn evidence_power_is_exhaustive" not in src:
+        return _check("match_evidence_power", FAIL,
+                      "穷举测试 evidence_power_is_exhaustive 不在：断言没有执行者")
+    if "matches!(grade, Grade::E0 | Grade::E1 | Grade::E1s)" not in src:
+        return _check("match_evidence_power", FAIL,
+                      "can_read 等级集合变了：E1-s 必须可读、E2/E3 不可读")
+    return _check("match_evidence_power", PASS, "can_veto=E0|E1；E1-s 只读；穷举测试在")
+
+
+def _check_match_snapshot(root: Path) -> Dict[str, str]:
+    """B3（第 109 轮 T12）：判定快照挂门禁。
+
+    有 dump → PASS/FAIL；**无 dump → EXEMPT，不是 PASS**（否则远端永远绿）。
+    快照与 dump 都在 `.local/`（R-18 业务数据不入库），所以这项在干净 checkout 上必然 EXEMPT。
+    """
+    dump = root / ".local" / "spec-dump"
+    snap = root / ".local" / "match-verdict-snapshot.tsv"
+    if not dump.is_dir() or not snap.is_file():
+        return _check("match_snapshot", EXEMPT, "无 dump 或无快照（R-18 业务数据不入库）：不参与放行")
+    cargo = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
+    if not Path(cargo).is_file():
+        return _check("match_snapshot", EXEMPT, "本机无 cargo：诊断项不参与放行")
+    proc = subprocess.run(
+        [cargo, "run", "-q", "-p", "ictwb-match", "--offline", "--example", "real_judge",
+         "--", ".local/spec-dump", "--check"],
+        cwd=str(root), capture_output=True, text=True,
+    )
+    out = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    if proc.returncode != 0:
+        tail = out.splitlines()[-1] if out else "无输出"
+        return _check("match_snapshot", FAIL, f"判定快照与当前代码不一致：{tail[:180]}")
+    return _check("match_snapshot", PASS, out.splitlines()[-1] if out else "快照一致")
+
 def evaluate_m0(root: Path) -> Dict[str, Any]:
     checks = [
         _check_r(root),
@@ -1578,6 +1628,8 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_slot_registry(root),
         _check_sku_param_fields(root),
         _check_brand_neutral(root),
+        _check_match_evidence_power(root),
+        _check_match_snapshot(root),
         _check_capability(root),
     ]
     return _verdict("m0", checks)
