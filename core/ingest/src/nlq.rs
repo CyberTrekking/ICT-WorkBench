@@ -296,7 +296,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         "lines": lines,
     });
     if let Some(s) = &n.scene {
-        out["ctx"] = json!({"scene": s});
+        out["context"] = json!({"scene": s});
     }
     if n.poe {
         // 摄像头按常见 8W 估：这是假设，不标出来就会被当成客户说的

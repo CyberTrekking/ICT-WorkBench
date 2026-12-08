@@ -207,7 +207,12 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
         rules.push((id, text));
     }
     let mut ctx = BTreeMap::new();
-    if let Some(o) = v.get("context").and_then(|x| x.as_object()) {
+    // `ctx` 是早期样例用的键，`context` 是契约里的键，两个都认，免得换样例就静默丢上下文
+    if let Some(o) = v
+        .get("context")
+        .or_else(|| v.get("ctx"))
+        .and_then(|x| x.as_object())
+    {
         for (k, val) in o {
             if let Some(sv) = val.as_str() {
                 ctx.insert(k.clone(), sv.to_string());

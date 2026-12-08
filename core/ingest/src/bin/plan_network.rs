@@ -137,7 +137,7 @@ fn main() {
         let wanted: Vec<&str> = flow
             .questions
             .iter()
-            .flat_map(|q| q.fills.iter())
+            .flat_map(|q| if q.gates.is_empty() { q.fills.iter() } else { q.gates.iter() })
             .filter(|f| !covered.contains(*f))
             .map(|f| f.as_str())
             .collect();
@@ -154,6 +154,24 @@ fn main() {
                     .map(|o| o.label.clone())
                     .collect();
                 if opts.is_empty() {
+                    // 人数这题要当场把折算关系说清楚，否则客户会以为「400 人」就是要买 400 个终端
+                    if q.id == "q_people" {
+                        let aps: u32 = demand
+                            .lines
+                            .iter()
+                            .filter(|l| l.class.as_deref() == Some("ap"))
+                            .map(|l| l.qty)
+                            .sum();
+                        if aps > 0 {
+                            println!(
+                                "  · {}（答 400 人、这份方案 {} 台 AP → 每台按 {} 个终端算）",
+                                q.text,
+                                aps,
+                                (400 + aps - 1) / aps
+                            );
+                            continue;
+                        }
+                    }
                     println!("  · {}", q.text);
                 } else {
                     println!("  · {}  可选：{}", q.text, opts.join(" / "));

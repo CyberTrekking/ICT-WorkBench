@@ -62,6 +62,10 @@ pub struct Question {
     pub kind: QKind,
     pub options: Vec<Opt>,
     pub fills: Vec<String>,
+    /// 该不该问只看这几个槽位：全都已知就不问。
+    /// `fills` 是「答完能填哪些」，范围比 gates 宽——用它判断会一直问下去
+    /// （「要不要 WiFi」顺带能填整机速率，速率永远没值，就永远问）。
+    pub gates: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +118,11 @@ impl AskFlow {
             } else {
                 QKind::Choice
             };
+            let gates = q
+                .get("gates")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                .unwrap_or_default();
             let options = q
                 .get("options")
                 .and_then(Value::as_array)
@@ -146,6 +155,7 @@ impl AskFlow {
                     .and_then(Value::as_array)
                     .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
                     .unwrap_or_default(),
+                gates,
             });
         }
         questions.sort_by_key(|q| q.priority);
@@ -177,10 +187,16 @@ impl AskFlow {
         let mut scored: Vec<(usize, &Question)> = self
             .questions
             .iter()
-            .map(|q| (q.fills.iter().filter(|f| missing.contains(&f.as_str())).count(), q))
+            .map(|q| {
+                let keys: &[String] = if q.gates.is_empty() { &q.fills } else { &q.gates };
+                (keys.iter().filter(|f| missing.contains(&f.as_str())).count(), q)
+            })
             .filter(|(hits, _)| *hits > 0)
             .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.priority.cmp(&b.1.priority)));
+        // 先按业务重要性（priority），再按「能补几个槽位」。
+        // 反过来排会出现「楼栋之间要连吗」挤掉「这里是做什么用的」——
+        // 前者能补 3 个槽位，后者只补 1 个，但客户答不出场景，后面全是瞎配。
+        scored.sort_by(|a, b| a.1.priority.cmp(&b.1.priority).then(b.0.cmp(&a.0)));
         scored.into_iter().take(self.max_questions).map(|(_, q)| q).collect()
     }
 
