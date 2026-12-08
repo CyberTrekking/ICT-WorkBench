@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut failed: Vec<String> = Vec::new();
 
     for model in &matched {
-        let rows = &items[*model];
+        let (rows, fetched_at) = &items[*model];
         for rule in &map.slots {
             let Some((raw, norm)) = evaluate(rule, rows) else {
                 *skipped_no_value.entry(rule.slot.clone()).or_default() += 1;
@@ -84,7 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 norm_value: Some(norm),
                 source_url: None,
                 source_type: "official_field".into(),
-                fetched_at: Some("2026-12-09T00:00:00Z".into()),
+                fetched_at: Some(fetched_at.clone()),
                 verified: true,
                 manual_entry: false,
                 evidence_grade: Grade::E1,
@@ -122,13 +122,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// 读整个 dump 目录，按 `productModel` 归组。兼容两种落盘结构：
 /// `{"code":0,"data":{"specItems":[...]}}` 与裸数组。
-fn load_dump(dir: &Path) -> Result<BTreeMap<String, Vec<Value>>, Box<dyn std::error::Error>> {
-    let mut out: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+fn load_dump(dir: &Path) -> Result<BTreeMap<String, (Vec<Value>, String)>, Box<dyn std::error::Error>> {
+    // 每个型号带上落盘时刻：`fetched_at` 的全部意义就是「这条是上周的还是去年的」（D-404），
+    // 写死一个常量等于把这个能力废掉。用 dump 文件 mtime 作抓取时刻。
+    let mut out: BTreeMap<String, (Vec<Value>, String)> = BTreeMap::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
         }
+        let mtime = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .map(rfc3339_utc)
+            .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string());
         let text = std::fs::read_to_string(&path)?;
         let v: Value = match serde_json::from_str(&text) {
             Ok(v) => v,
@@ -146,7 +152,10 @@ fn load_dump(dir: &Path) -> Result<BTreeMap<String, Vec<Value>>, Box<dyn std::er
         for it in items {
             if let Some(m) = it.get("productModel").and_then(Value::as_str) {
                 if !m.is_empty() {
-                    out.entry(m.to_string()).or_default().push(it);
+                    out.entry(m.to_string())
+                        .or_insert_with(|| (Vec::new(), mtime.clone()))
+                        .0
+                        .push(it);
                 }
             }
         }
@@ -278,6 +287,37 @@ fn poe_pd_watts(raw: &str) -> Option<f32> {
         }
     }
     best
+}
+
+/// `SystemTime` → `YYYY-MM-DDTHH:MM:SSZ`，不引第三方依赖（R-14）。
+fn rfc3339_utc(t: std::time::SystemTime) -> String {
+    let secs = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// 1970-01-01 起的天数 → 公历年月日（Howard Hinnant 的 civil_from_days）。
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 fn trim_f(x: f32) -> String {
