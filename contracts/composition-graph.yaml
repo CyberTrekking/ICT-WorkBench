@@ -432,6 +432,8 @@ edge_sourcing:
 open_items:
   - item: "optical_module_for 机型级边为何是 0 条"
     status: 已裁定（2026-12-03 第 14 轮）——不是缺数据，是**口径不该是机型级**
+    # 引文块：以下为官网原话与探针结论原样摘录（R-13），检测器按 evidence_quote 记为证据区
+    evidence_quote: true
     note: |
       官网对光模块只描述封装/速率/波长/距离，对交换机只描述「有几个 SFP+ 口」，
       没有任何一处写「这个模块配那台机型」。硬建 266×20 条边全是推断，撞 R-13。

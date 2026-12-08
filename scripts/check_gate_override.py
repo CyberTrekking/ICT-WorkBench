@@ -145,7 +145,7 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 # §131：第 35 轮 verdict=ALLOW，故本轮常量即「已通过轮次」，release_trace 应转 PASS。按 AGENTS.md L2207「轮次 +1 只在新一轮复审实际结束后做」，
 # 此处置 30 而非 29：29 已是历史 ESCALATE，把它当要求轮次等于要求一个不可再变的旧结论，
 # release_trace 将永久 FAIL、无任何可达的通过路径。下一轮出 ALLOW 后应显式改为下一轮号。
-REQUIRED_REVIEW_ROUND = 112  # 第 112 轮 ESCALATE（brand 维缺口已补、计划已拆档）
+REQUIRED_REVIEW_ROUND = 114  # 第 112 轮 ESCALATE（brand 维缺口已补、计划已拆档）
 # 推进到 36 的原因：记录里已有 round=36 而常量停在 35，门禁会报「轮次未推进」——那是把一个
 # 结论性事实（最新一轮没通过）说成程序疏漏。常量推进后 FAIL 理由变成「第 36 轮 ESCALATE」，如实。
 # 下一轮出 ALLOW 后推进到 37。
@@ -1536,6 +1536,23 @@ def _check_sku_param_fields(root: Path) -> Dict[str, str]:
     return _check("sku_param_fields", PASS, out.splitlines()[-1] if out else "一致")
 
 
+def _check_nl_selftest(root: Path) -> Dict[str, str]:
+    """自然语言自检的**棘轮**（第 114 轮 T12 判据 2 重定义）。
+
+    为什么不是 rc=0：rc=0 要等 M2 把 13 个带机量/能力表缺陷修完，那期间门禁只能一直红，
+    「永远红的门禁等于没有门禁」。故：通过数不得低于基线、失败集合不得超出具名清单。
+    """
+    script = root / "scripts" / "check_nl_selftest.py"
+    if not script.is_file():
+        return _check("nl_selftest", FAIL, "scripts/check_nl_selftest.py 缺失：选择链自检无棘轮（N-114 判据 2）")
+    proc = subprocess.run([sys.executable, str(script)], cwd=str(root),
+                          capture_output=True, text=True)
+    out = (proc.stdout or "").strip()
+    if proc.returncode != 0:
+        return _check("nl_selftest", FAIL, (out.splitlines()[-1] if out else "无输出")[:200])
+    return _check("nl_selftest", PASS, out.splitlines()[-1] if out else "OK")
+
+
 def _check_brand_neutral(root: Path) -> Dict[str, str]:
     """R-03 / R-18：已跟踪文件不得出现厂商品牌与真实型号（T12 第 85 轮 B-85-1）。
 
@@ -1628,6 +1645,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_slot_registry(root),
         _check_sku_param_fields(root),
         _check_brand_neutral(root),
+        _check_nl_selftest(root),
         _check_match_evidence_power(root),
         _check_match_snapshot(root),
         _check_capability(root),

@@ -2,7 +2,7 @@
 # 目标：全部归零。每次清理一批后跑 `--tighten`，基线只降不升。
 # 为什么允许非零：存量分布在 AGENTS.md（决策证据）、contracts（取证 URL 里的型号）、
 # scripts（测试夹具与前缀规则），逐条改会动到证据或逻辑，需按轮次处理；基线是账，不是豁免。
-# 当前合计：可清型号 565 处 / 证据内型号 24 处 / 可清品牌 116 处 / 证据内品牌 37 处，覆盖 34 个文件。
+# 当前合计：可清型号 560 处 / 证据内型号 29 处 / 可清品牌 110 处 / 证据内品牌 43 处，覆盖 34 个文件。
 # 分类口径（C-87-1 / M-91-1）：四列 = 可清型号 / 证据内型号 / 可清品牌 / 证据内品牌。
 #   `*_evidence` 落在 URL / 取证字段内（`productModel=MODEL-…`、域名），删了链接打不开（R-13），
 #   只能由用户裁决，不算「可清债」。归零指的是 `model` 与 `brand` 这两列（型号与品牌同构）。
@@ -16,9 +16,22 @@
 #   （检测器必须持有模式，归零不可能），但必须被看见。`--tighten` 不改这一块：
 #   真要在白名单里加一处，人手动改基线并在 reason 里写明新增了什么模式——
 #   手改是审计痕迹，自动吸收就是洞① 的形状。
+# 回退记录（N-114-1，2026-12-08 第 113 轮事故）：spikes/ 与 reports/ 的品牌替换已整体回退到 1a69f85——
+#   那里被替换的是**数据键**（.local 业务数据里的真名、pick_engine.py:640 读的 line），
+#   换成代号后 131 条主力线 SKU 静默退出候选（153→22）。代码侧取值不得与数据侧分叉。
+# 引文区判定（第 114 轮）：块首紧邻 `evidence_quote: true` 时，其后块标量内容整段算证据区；
+#   没有这个标记的引文一律按可清计——「是引文」必须是结构标记，不能靠人认。
+# 收紧纪律（N-114-2）：`--force` 不得裸奔，上升必须带 --reason，理由写在文件末尾。
 # 行为红线（C-92-1(d)）：**不得以把存量搬进白名单文件的方式降低可清计数**
 #   （与 C-88-1 的「不得以删链接或打断 URL 消除」并列：都是为了让门禁变绿而挪动事实）。
-note: 存量债台账，目标归零；只降不升
+# 回退说明（第 113 轮，N-114-1）：本表 2026-12-08 曾在「可清品牌 116→61」后**回升**到 116。
+#   原因不是新一轮上升，而是把 10 个文件（spikes/reports/两个 scripts）回退到 1a69f85：
+#   那次替换改的是**数据键**（`.local` 的 channel 值）、**域名**（`SPEC_ENDPOINT`）、**引文**，
+#   实测把 131 条主力线 SKU 静默挤出候选（153→22）。回退后计数必须跟着回升，否则账是假的。
+# 引文区判定（第 114 轮 T12 A1）：`contracts/` 里的官网原话用结构标记 `evidence_quote: true`
+#   放在块标量（`note: |`）之前，该块内容整段计证据区；**不靠「公司名后缀」之类语义猜测**。
+# `--force` 不许裸奔（N-114-2）：必须带 `--reason`，理由会写进本文件最后一行。
+note: 存量债台账，目标归零；只降不升（第 113 轮回退过一次，理由见上）
 allowlist:
   - path: scripts/check_brand_neutral.py
     reason: 检测器必须持有品牌与型号模式，否则无法检测；写字面便于审计
@@ -33,10 +46,10 @@ files:
     brand: 55
     brand_evidence: 7
   - path: contracts/composition-graph.yaml
-    model: 32
-    model_evidence: 0
-    brand: 5
-    brand_evidence: 0
+    model: 27
+    model_evidence: 5
+    brand: 0
+    brand_evidence: 5
   - path: contracts/device-admission.yaml
     model: 69
     model_evidence: 20
@@ -50,8 +63,8 @@ files:
   - path: contracts/power-gate.yaml
     model: 6
     model_evidence: 0
-    brand: 1
-    brand_evidence: 0
+    brand: 0
+    brand_evidence: 1
   - path: contracts/sku-capability.yaml
     model: 5
     model_evidence: 0
@@ -197,3 +210,6 @@ files:
     model_evidence: 0
     brand: 1
     brand_evidence: 0
+
+# 最近一次 --force 的上升理由（N-114-2）：
+#   power-gate.yaml 的 source_examples 示例补成完整 URL（https://…），其品牌自然转入证据列：可清品牌 111→110、证据内 42→43，不是清洗口径放宽

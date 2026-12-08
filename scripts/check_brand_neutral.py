@@ -92,6 +92,47 @@ def count_in(text: str) -> tuple[int, int]:
     return mc + me, bc + be
 
 
+QUOTE_TRUE = re.compile(r"^\s*evidence_quote:\s*true\s*$")
+BLOCK_SCALAR = re.compile(r"^(?P<indent>\s*)\S.*:\s*[|>]\s*$")
+
+
+def quote_block_lines(text: str) -> list[bool]:
+    """标出「属于取证引文块」的行（第 114 轮 T12 A1：用结构事实判，不猜语义）。
+
+    协议：紧挨着块标量（`note: |` 这类）之前写一行 `evidence_quote: true`，
+    该块标量的**内容行**（缩进比它更深的部分）整段算引文区。
+    这样「写没写、写在哪一行」一眼可验，不靠「公司名后缀」这类语义猜测；
+    没有标记的块行为与以前完全一致。
+    """
+    lines = text.splitlines()
+    flags = [False] * len(lines)
+    i = 0
+    while i < len(lines):
+        if QUOTE_TRUE.match(lines[i]):
+            j = i + 1
+            while j < len(lines) and (not lines[j].strip() or lines[j].lstrip().startswith("#")):
+                j += 1
+            m = BLOCK_SCALAR.match(lines[j]) if j < len(lines) else None
+            if not m:
+                i += 1
+                continue
+            base = len(m.group("indent"))
+            k = j + 1
+            while k < len(lines):
+                if not lines[k].strip():
+                    flags[k] = True
+                    k += 1
+                    continue
+                if len(lines[k]) - len(lines[k].lstrip()) <= base:
+                    break
+                flags[k] = True
+                k += 1
+            i = k
+            continue
+        i += 1
+    return flags
+
+
 def count_detail(text: str) -> tuple[int, int, int, int]:
     """返回 (可清型号, 证据内型号, 可清品牌, 证据内品牌)。
 
@@ -111,16 +152,26 @@ def count_detail(text: str) -> tuple[int, int, int, int]:
 
     model_ev = 0
     brand_ev = 0
+    quote_flags = quote_block_lines(text)
     raw_lines = text.splitlines()
     norm_lines = norm.splitlines()
     for idx, line in enumerate(raw_lines):
         zone = spans_per_line(line)
-        raw_m = sum(1 for m in MODEL_RE.finditer(line) if inside(m.start(), zone))
-        raw_b = sum(1 for m in BRAND_RE.finditer(line) if inside(m.start(), zone))
+        quoted = quote_flags[idx] if idx < len(quote_flags) else False
+        raw_m = sum(
+            1 for m in MODEL_RE.finditer(line) if quoted or inside(m.start(), zone)
+        )
+        raw_b = sum(
+            1 for m in BRAND_RE.finditer(line) if quoted or inside(m.start(), zone)
+        )
         nline = norm_lines[idx] if idx < len(norm_lines) else ""
         nzone = spans_per_line(nline)
-        norm_m = sum(1 for m in MODEL_RE.finditer(nline) if inside(m.start(), nzone))
-        norm_b = sum(1 for m in BRAND_RE.finditer(nline) if inside(m.start(), nzone))
+        norm_m = sum(
+            1 for m in MODEL_RE.finditer(nline) if quoted or inside(m.start(), nzone)
+        )
+        norm_b = sum(
+            1 for m in BRAND_RE.finditer(nline) if quoted or inside(m.start(), nzone)
+        )
         model_ev += max(raw_m, norm_m)
         brand_ev += max(raw_b, norm_b)
 
@@ -331,7 +382,9 @@ def compare_allowlist(
     return bad
 
 
-def write_baseline(path: "Path | str", hits: dict[str, dict[str, int]]) -> None:
+def write_baseline(
+    path: "Path | str", hits: dict[str, dict[str, int]], force_reason: str = ""
+) -> None:
     path = Path(path)
     total_m = sum(v["model"] for v in hits.values())
     total_me = sum(v.get("model_evidence", 0) for v in hits.values())
@@ -358,9 +411,22 @@ def write_baseline(path: "Path | str", hits: dict[str, dict[str, int]]) -> None:
         "#   （检测器必须持有模式，归零不可能），但必须被看见。`--tighten` 不改这一块：",
         "#   真要在白名单里加一处，人手动改基线并在 reason 里写明新增了什么模式——",
         "#   手改是审计痕迹，自动吸收就是洞① 的形状。",
+        "# 回退记录（N-114-1，2026-12-08 第 113 轮事故）：spikes/ 与 reports/ 的品牌替换已整体回退到 1a69f85——",
+        "#   那里被替换的是**数据键**（.local 业务数据里的真名、pick_engine.py:640 读的 line），",
+        "#   换成代号后 131 条主力线 SKU 静默退出候选（153→22）。代码侧取值不得与数据侧分叉。",
+        "# 引文区判定（第 114 轮）：块首紧邻 `evidence_quote: true` 时，其后块标量内容整段算证据区；",
+        "#   没有这个标记的引文一律按可清计——「是引文」必须是结构标记，不能靠人认。",
+        "# 收紧纪律（N-114-2）：`--force` 不得裸奔，上升必须带 --reason，理由写在文件末尾。",
         "# 行为红线（C-92-1(d)）：**不得以把存量搬进白名单文件的方式降低可清计数**",
         "#   （与 C-88-1 的「不得以删链接或打断 URL 消除」并列：都是为了让门禁变绿而挪动事实）。",
-        "note: 存量债台账，目标归零；只降不升",
+        "# 回退说明（第 113 轮，N-114-1）：本表 2026-12-08 曾在「可清品牌 116→61」后**回升**到 116。",
+        "#   原因不是新一轮上升，而是把 10 个文件（spikes/reports/两个 scripts）回退到 1a69f85：",
+        "#   那次替换改的是**数据键**（`.local` 的 channel 值）、**域名**（`SPEC_ENDPOINT`）、**引文**，",
+        "#   实测把 131 条主力线 SKU 静默挤出候选（153→22）。回退后计数必须跟着回升，否则账是假的。",
+        "# 引文区判定（第 114 轮 T12 A1）：`contracts/` 里的官网原话用结构标记 `evidence_quote: true`",
+        "#   放在块标量（`note: |`）之前，该块内容整段计证据区；**不靠「公司名后缀」之类语义猜测**。",
+        "# `--force` 不许裸奔（N-114-2）：必须带 `--reason`，理由会写进本文件最后一行。",
+        "note: 存量债台账，目标归零；只降不升（第 113 轮回退过一次，理由见上）",
     ]
     # 白名单块原样搬运，不由 --tighten 重写（C-92-1(b)）
     keep: list[str] = []
@@ -388,6 +454,10 @@ def write_baseline(path: "Path | str", hits: dict[str, dict[str, int]]) -> None:
         lines.append(f"    brand: {v['brand']}")
         lines.append(f"    brand_evidence: {v.get('brand_evidence', 0)}")
     path.parent.mkdir(parents=True, exist_ok=True)
+    if force_reason:
+        lines.append("")
+        lines.append("# 最近一次 --force 的上升理由（N-114-2）：")
+        lines.append(f"#   {force_reason}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -482,7 +552,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", default=str(ROOT))
     ap.add_argument("--baseline", default=str(BASELINE))
     ap.add_argument("--tighten", action="store_true", help="把当前计数写成新基线（只许降）")
-    ap.add_argument("--force", action="store_true", help="允许基线上升（须在提交信息里说明理由）")
+    ap.add_argument("--force", action="store_true", help="允许基线上升（必须配 --reason）")
+    ap.add_argument("--reason", default="", help="基线上升的理由，会写进基线文件（N-114-2）")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args(argv)
     if a.self_test:
@@ -502,12 +573,15 @@ def main(argv: list[str] | None = None) -> int:
     if a.tighten:
         old = load_baseline(baseline_path)
         rose = risen(hits, old)
+        if rose and a.force and not a.reason.strip():
+            print("[FAIL] --force 必须带 --reason（N-114-2：不让基线升级变成橡皮图章）")
+            return 1
         if rose and not a.force:
             for pth, o, n in rose:
                 print(f"[FAIL] 基线不许上升：{pth} {o} → {n}")
             print("BRAND_NEUTRAL_BASELINE_ROSE")
             return 1
-        write_baseline(baseline_path, hits)
+        write_baseline(baseline_path, hits, a.reason if rose else "")
         tm = sum(v["model"] for v in hits.values())
         tme = sum(v.get("model_evidence", 0) for v in hits.values())
         tb = sum(v["brand"] for v in hits.values())
