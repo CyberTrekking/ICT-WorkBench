@@ -489,7 +489,23 @@ fn main() {
     // 三档实际是不是三套——同单就要说（D-429 TIER_IDENTICAL）
     let uniq: std::collections::BTreeSet<&str> = sigs.iter().map(|(_, s)| s.as_str()).collect();
     if uniq.len() < sigs.len() {
-        println!("\n注意：{} 套签名里有重复——库内合规型号不足以撑开三档。这是数据缺口，不是三档做好了。", sigs.len());
+        // 归因要说准：三档同单有两个完全不同的原因，说错就是误导。
+        // ① 规则把各档都收敛到同一台（规则负责选谁，这是它的正常作用）；
+        // ② 合规候选本来就撑不开（数据缺口）。
+        let rule_rewrites: Vec<&String> = notices.iter().filter(|n| n.contains("换为")).collect();
+        if !rule_rewrites.is_empty() && rule_rewrites.len() >= sigs.len() {
+            println!(
+                "\n注意：三档最后是同一套清单——不是三档没做，是规则把各档都换成了同一台："
+            );
+            for n in &rule_rewrites {
+                println!("  {n}");
+            }
+            println!(
+                "  想让三档拉开：收窄这条规则的适用条件（现在只按场景匹配），或把它停用；引擎本身的淘汰与排序是分开在跑的。"
+            );
+        } else {
+            println!("\n注意：{} 套签名里有重复——库内合规型号不足以撑开三档。这是数据缺口，不是三档做好了。", sigs.len());
+        }
         for (t, s) in &sigs {
             println!("  {t}: {s}");
         }
