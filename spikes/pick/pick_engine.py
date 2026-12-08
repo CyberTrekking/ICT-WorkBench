@@ -427,7 +427,7 @@ def has_poe(desc):
 
 
 def family(model):
-    if re.match(r"MODEL-(EAP|RAP|AP)\d", model) or model.startswith(("PM-0001", "PM-0002")):
+    if re.match(r"MODEL-(?:EAP|RAP|APF|AP)\d", model) or model.startswith(("PM-0001", "PM-0002")):
         return "AP"
     if model.startswith("PM-0023"):
         return "路由器"

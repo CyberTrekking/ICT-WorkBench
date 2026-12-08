@@ -3637,34 +3637,27 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                 return int(v) if v else 0
             _own = max(_pn(_sp.get("xs")), _pn(_sp.get("sfp")))
             n = max(1, min(2, _own)) if _own else 2
-        if re.search(r"SFP\+|万兆|10G", d):
+        # 速率按**本机自己的口**定，不按描述里的字样猜（C-123-1）：
+        # 26 台 MODEL-0203 只有 4 个万兆口、没有千兆 SFP 口，此前按描述里出现「SFP」
+        # 一律下千兆模块，104 个千兆模块插不进任何口，而 104 个万兆口全空着。
+        # 口型优先级：只有万兆口 → 万兆；只有千兆口 → 千兆；两类都有才回退看描述。
+        _sd2 = E.load_specs().get(r[2]) or {}
+        def _pn3(v):
+            v = re.sub(r"\D", "", str(v or ""))
+            return int(v) if v else 0
+        _x_own = _pn3(_sd2.get("xs"))
+        _s_own = _pn3(_sd2.get("sfp"))
+        if _x_own and not _s_own:
+            up_10g += r[1] * n
+        elif _s_own and not _x_own:
+            up_1g += r[1] * n
+        elif re.search(r"SFP\+|万兆|10G", d):
             up_10g += r[1] * n
         elif re.search(r"SFP|光口|Combo", d):
             up_1g += r[1] * n
     # 清单已单列光模块时，不再按上联链路重复推算
     _listed_optics = any(re.search(r"光模块|模块", r[0]) and not re.search(r"交换机|路由|网关", r[0])
                          for r in rows)
-    # 硬校验：模块数不得超过设备可用光口数（插不进去就是配错，D-275）
-    _cap_1g = _cap_10g = 0
-    _sp_map = E.load_specs()
-    for r in rows:
-        sp = _sp_map.get(r[2]) or {}
-        def _n(v):
-            v = re.sub(r"\D", "", str(v or ""))
-            return int(v) if v else 0
-        _cap_10g += _n(sp.get("xs")) * r[1]
-        _cap_1g += _n(sp.get("sfp")) * r[1]
-    if True:
-        _used_10g = sum(r[1] for r in rows if re.search(r"万兆|10G|\+", r[2]) and "SFP" in r[2])
-        _used_1g = sum(r[1] for r in rows if "SFP" in r[2] and not re.search(r"万兆|10G|\+", r[2]))
-        if _cap_10g and _used_10g > _cap_10g:
-            gaps.append(("光模块配置", int(_used_10g - _cap_10g),
-                         f"万兆光模块超出设备可用万兆光口：清单 {_used_10g} 个 > 设备仅 {_cap_10g} 个，"
-                         f"多出的插不进去，须核对清单是否把两端数量混算"))
-        if _cap_1g and _used_1g > _cap_1g:
-            gaps.append(("光模块配置", int(_used_1g - _cap_1g),
-                         f"千兆光模块超出设备可用千兆光口：清单 {_used_1g} 个 > 设备仅 {_cap_1g} 个，"
-                         f"多出的插不进去，须核对"))
     for model, cnt, label in ([] if _listed_optics else
                               [("SFP+SM1310", up_10g, "万兆单模光模块(上联链路,两端各1)"),
                                ("SFP-SM1310", up_1g, "千兆单模光模块(上联链路,两端各1)")]):
@@ -3983,12 +3976,65 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
         gaps.append((f"机箱 {_b}", 0,
                      f"[阻断][DECISION_LOG_INCOMPLETE] 机箱 {_b} 经过配机框但未留下电源判定记录"
                      f"（六字段缺失），供电结论无法追溯"))
+    gaps.extend(optics_ledger(rows))
     _blk = [g for g in gaps if gap_is_blocking(g)]
     return {"rows": rows, "gaps": gaps, "exp": exp, "lines": lines, "blocking": _blk,
             "tc_est": tc_est, "tc_firm": tc_firm, "n_est": len(_est),
             "tp": tp, "tc": tc,
             "ep": sum((v["price"] or 0) * (v["qty"] or 0) for v in exp.values()),
             "ec": sum((v["cost"] or 0) * (v["qty"] or 0) for v in exp.values())}
+
+
+def _opt_rate(model):
+    """只认「光模块」这一种货：型号在规格表里且有口数的是设备/板卡，一律不算模块。
+
+    C-123-1 的老写法按「型号里含 SFP」判模块，把 MODEL-0135 这类板卡也算进分子。
+    """
+    sp = E.load_specs().get(model) or {}
+    if re.sub(r"\D", "", str(sp.get("sfp") or "") + str(sp.get("xs") or "")):
+        return None
+    d = (RAW.get(model, {}) or {}).get("desc") or ""
+    if not re.search(r"光模块|SFP", model + " " + d):
+        return None
+    if model.startswith("SFP+") or re.search(r"万兆|10G", model + " " + d):
+        return "10g"
+    return "1g"
+
+
+def optics_ledger(rows):
+    """光口过账（D-275 / C-123-1）：全部行聚合后再算，分子只数光模块行。
+
+    老实现两处错：① 分母在板卡行入表**之前**就算完了，MODEL-0135 ×2 的 96 个千兆口没进账；
+    ② 分子用 `"SFP" in 型号` 判模块，板卡型号自带 SFP 字样被当成模块。
+    诊断数字错比不报更坏——按错的数字去修会修反方向，所以这段必须只看最终清单。
+    """
+    cap = {"1g": 0, "10g": 0}
+    used = {"1g": 0, "10g": 0}
+    for row in rows:
+        n = int(row[1] or 0)
+        if n <= 0:
+            continue
+        sp = E.load_specs().get(row[2]) or {}
+        s_n = int(re.sub(r"\D", "", str(sp.get("sfp") or "")) or 0)
+        x_n = int(re.sub(r"\D", "", str(sp.get("xs") or "")) or 0)
+        if s_n or x_n:
+            cap["1g"] += s_n * n
+            cap["10g"] += x_n * n
+            continue
+        rate = _opt_rate(row[2])
+        if rate:
+            used[rate] += n
+    gaps = []
+    for rate, label in (("10g", "万兆"), ("1g", "千兆")):
+        if used[rate] and not cap[rate]:
+            gaps.append((f"光模块配置·{label}", used[rate],
+                         f"[阻断] {label}光模块 {used[rate]} 个，但整单没有{label}光口可插"
+                         f"（分子只数光模块行，分母含板卡与机箱，见 C-123-1）"))
+        elif used[rate] > cap[rate]:
+            gaps.append((f"光模块配置·{label}", used[rate] - cap[rate],
+                         f"[阻断] {label}光模块 {used[rate]} 个 > 可用{label}光口 {cap[rate]} 个，"
+                         f"多出 {used[rate] - cap[rate]} 个插不进去，须换端口型号或改模块速率"))
+    return gaps
 
 
 def main(case):

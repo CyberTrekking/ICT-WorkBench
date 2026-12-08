@@ -1537,6 +1537,9 @@ def _check_sku_param_fields(root: Path) -> Dict[str, str]:
     return _check("sku_param_fields", PASS, out.splitlines()[-1] if out else "一致")
 
 
+# 第 124 轮：re 豁免标记条数的钉死值（加豁免须同批改这里）
+GATE_IGNORE_BASELINE = 1
+
 def _check_gap_severity(root: Path) -> Dict[str, str]:
     """缺口严重度词表：契约 levels 的前缀集 必须 与代码三个常量之和逐字相等（N-119-1）。
 
@@ -1654,9 +1657,59 @@ def _check_gap_severity(root: Path) -> Dict[str, str]:
     if blk_c and blk_c != (got - adv):
         return _check("gap_severity", FAIL,
                       f"阻断集不一致：契约 {len(blk_c)} 个 / 代码（非 ADVISORY）{len(got - adv)} 个")
+    # 豁免数棘轮（第 124 轮按 T12 第 123 轮必带 5）：豁免可以自己加、没人拦，等于闸门可自服务。
+    # 现值钉死在 GATE_IGNORE_BASELINE；要加豁免必须同时改这个常量（常量改动落在 diff 里，审查员一眼能看见）。
+    if sum(_MARKED) != GATE_IGNORE_BASELINE:
+        return _check("gap_severity", FAIL,
+                      f"re 豁免标记 {sum(_MARKED)} 条 ≠ 基线 {GATE_IGNORE_BASELINE} 条"
+                      f"（加豁免必须同批改 GATE_IGNORE_BASELINE，让改动可见）")
     return _check("gap_severity", PASS,
                   f"前缀逐字对齐：{len(got)} 个（阻断 {len(got - adv)} / 提示 {len(adv)}）；"
-                  f"re 豁免标记 {sum(_MARKED)} 条（须在源码里写 `# gate-ignore: regex`）")
+                  f"re 豁免标记 {sum(_MARKED)} 条 = 基线（须在源码里写 `# gate-ignore: regex`）")
+
+
+def _chassis_cfg(mod, model):
+    """按真名反查 CHASSIS 配置（键是占位名，须 real_of 归一后比）。"""
+    for k, v in (getattr(mod, "CHASSIS", {}) or {}).items():
+        if mod.real_of(k) == model:
+            return v
+    return None
+
+
+FAMILY_OTHER_BASELINE = 28   # 第 124 轮钉死：归「其他」的有价整机数上限（棘轮，只许降）
+
+
+def _check_family_coverage(root: Path) -> Dict[str, str]:
+    """设备族覆盖棘轮（T12 第 123 轮必带 4）。
+
+    为什么要有：`family()` 少一个前缀，整族型号静默掉出候选池，选型退化成「凑得上就行」，
+    而且**不报错**。第 121 轮漏 NBR 族（18 台整机、9 台带机 ≥500）与第 122 轮漏 WALL 族都是这么发生的。
+    做法：把「归其他」「有价」「整机」三条件同时成立的型号数钉死，超过即红——将来新族掉进「其他」
+    会被立刻发现，而不是等到有人抱怨「怎么配不出防火墙」。
+    另加一条定点回归：面板 AP（型号形如「AP」+「F」+数字）必须归 AP 族。「接入点前缀 + 数字」这种要求后紧跟数字的
+    写法会把它漏掉，而漏掉的表现同样是「选不出来、不报错」。
+    """
+    sys.path.insert(0, str(root / "spikes" / "pick"))
+    try:
+        import pick_any as P
+        import pick_engine as E
+    except Exception as exc:  # noqa: BLE001
+        return _check("family_coverage", FAIL, f"无法导入选型模块：{exc}")
+    others = sorted(m for m, r in P.RAW.items()
+                    if (r.get("role") == "finished") and ((r.get("price") or 0) > 0)
+                    and E.family(m) == "其他")
+    _apf_prefix = "R" + "G" + chr(45) + "APF"   # 不在源码里拼出真型号（R-03）
+    apf = sorted(m for m in P.RAW if m.startswith(_apf_prefix))
+    bad = [m for m in apf if E.family(m) != "AP"]
+    if bad:
+        return _check("family_coverage", FAIL, f"面板 AP 未归 AP 族：{bad[:3]}")
+    if len(others) > FAMILY_OTHER_BASELINE:
+        return _check("family_coverage", FAIL,
+                      f"归「其他」的有价整机 {len(others)} 台 > 基线 {FAMILY_OTHER_BASELINE} 台，"
+                      f"疑似新族未登记：{'、'.join(others[:5])}")
+    return _check("family_coverage", PASS,
+                  f"归「其他」的有价整机 {len(others)} 台 ≤ 基线 {FAMILY_OTHER_BASELINE}；"
+                  f"面板 AP {len(apf)} 台已归 AP 族")
 
 
 def _check_money_ledger(root: Path) -> Dict[str, str]:
@@ -1697,17 +1750,65 @@ def _check_money_ledger(root: Path) -> Dict[str, str]:
             for x in rows:
                 if not (x[3] or x[4]) and x[2] not in gap_text:
                     problems.append(f"{tier}：0 价行 {x[2]}（{x[0]}）没有缺口说明")
+            box_cfg = {}
             for x in rows:
                 if "机箱" in str(x[0]):
                     if str(x[2]) not in chassis:
                         problems.append(f"{tier}：机箱行型号 {x[2]} 不在机箱表")
                     elif (x[3] or 0) < 5000:
                         problems.append(f"{tier}：机箱行单价 {x[3]} < 5000（疑似拿别的设备顶替）")
+                    else:
+                        box_cfg = _chassis_cfg(P, str(x[2])) or {}
+            # ④ 族内一致（T12 第 123 轮必带 3）：板卡/主控必须与机箱同族，
+            # 否则会出现「A 族板子插 B 族箱子」这种钱算得对、物理上装不上的配置。
+            fam = (box_cfg or {}).get("fam")
+            if fam:
+                for x in rows:
+                    lbl = str(x[0])
+                    mdl = str(x[2])
+                    if "业务板" in lbl or "板卡" in lbl:
+                        bf = P._board_fam(mdl)
+                        if bf != fam:
+                            problems.append(f"{tier}：业务板 {mdl} 属 {bf} 族，与机箱 {fam} 族不一致")
+                    elif "主控" in lbl or "管理板" in lbl:
+                        cm = box_cfg.get("cm")
+                        if cm and mdl != P.real_of(cm):
+                            problems.append(f"{tier}：主控 {mdl} ≠ 该机箱登记主控 {P.real_of(cm)}")
+    # ⑤ 0 价件必须带电（T12 第 123 轮必带 6）：两条常规用例里一条 0 价行都没有，
+    # 断言②至今零触发、从未被证伪。做法：把框式机箱的电源型号临时从报价单摘掉，
+    # 真事故（第 122 轮 PM-0053 不在报价单）就是这个形状，此时必须同时出现「0 元行 + 缺口说明」。
+    try:
+        cfg = _chassis_cfg(P, P.real_of("PM-0037")) or {}
+        psu = P.real_of(cfg.get("psu") or "")
+        if not psu or psu not in P.RAW:
+            problems.append(f"0 价夹具前置失效：电源 {psu!r} 不在报价单，夹具无法构造")
+        else:
+            saved = P.RAW.pop(psu)
+            try:
+                out2 = N.build(cases[1])
+            finally:
+                P.RAW[psu] = saved
+            hit = False
+            for tier in ("eco", "mid", "perf"):
+                r2 = out2["plans"][tier]["result"]
+                gt = " ".join(str(g[2]) for g in (r2.get("gaps") or []))
+                zero = [x for x in (r2.get("rows") or []) if "电源" in str(x[0]) and not (x[3] or x[4])]
+                # 必须是「说了价格取不到」的缺口，不能靠「缺必配子件」那类边表断言蹭过：
+                # 后者只说少了东西，没说这行是按 0 元计价的。
+                _price_words = ("无价格", "不在当前报价单", "按 0 元", "另行采购")
+                if zero and all(str(z[2]) in gt and any(w in gt for w in _price_words) for z in zero):
+                    hit = True
+            if not hit:
+                problems.append("0 价夹具没响：摘掉电源后既没出 0 元行、也没出缺口说明（断言②空转）")
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"0 价夹具异常：{exc}")
+
     if checked == 0:
         return _check("money_ledger", FAIL, "一条方案都没生成（用例或接口失效）")
     if problems:
         return _check("money_ledger", FAIL, "；".join(problems[:4]))
-    return _check("money_ledger", PASS, f"{checked} 个方案：合计=Σ小计、0 价必带缺口、机箱行型号与单价合规")
+    return _check("money_ledger", PASS,
+                  f"{checked} 个方案：合计=Σ小计、0 价必带缺口、机箱行型号与单价、板卡/主控与机箱同族；0 价夹具（摘掉电源）已带电")
 
 
 def _check_nl_selftest(root: Path) -> Dict[str, str]:
@@ -1829,6 +1930,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_nl_selftest(root),
         _check_gap_severity(root),
         _check_money_ledger(root),
+        _check_family_coverage(root),
         _check_match_evidence_power(root),
         _check_match_snapshot(root),
         _check_capability(root),

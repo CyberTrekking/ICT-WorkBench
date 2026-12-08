@@ -391,8 +391,12 @@ def _lines_for(req, prof, sz):
     if down and not _tiny:
         gb = 1 if prof["access"] != "千兆 + 万兆上联" else 2
         _up = 2 if _real_ha else 1          # 真冗余时接入双归，链路数翻倍（D-376）
-        lines.append({"name": "千兆单模光模块", "feat": "千兆单模，10km",
-                      "qty": str(down * 2 * gb * _up)})
+        # 模块速率必须跟接入交换机的上联口一致（C-123-1）：接入是「千兆 + 万兆上联」时，
+        # 上联口只有万兆 SFP+，下千兆模块插不进去；数量也按「每台上联口一对」算，不再乘 gb。
+        _wan = "万兆" in prof["access"]
+        lines.append({"name": "万兆单模光模块" if _wan else "千兆单模光模块",
+                      "feat": "万兆单模，10km" if _wan else "千兆单模，10km",
+                      "qty": str(down * 2 * _up * (1 if _wan else gb))})
     if _real_ha:
         # 两台核心之间的 2 条万兆直连，各两端 = 4 个模块
         lines.append({"name": "万兆单模光模块", "feat": "万兆单模，10km", "qty": "4"})
