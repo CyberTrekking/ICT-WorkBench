@@ -21,6 +21,7 @@
 //! 即使上游误标成 `E1`——`R-13` 明写「入表 ≠ 确认」。
 
 pub mod slot_map;
+pub mod prefer;
 
 use ictwb_evidence::Grade;
 use ictwb_normalize::SpeedTier;
