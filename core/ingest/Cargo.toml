@@ -17,8 +17,8 @@ name = "apply_roles"
 path = "src/bin/apply_roles.rs"
 
 [[bin]]
-name = "plan_demo"
-path = "src/bin/plan_demo.rs"
+name = "plan_network"
+path = "src/bin/plan_network.rs"
 
 [dependencies]
 rusqlite = { version = "0.43.0", features = ["bundled"] }

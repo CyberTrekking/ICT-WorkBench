@@ -1,0 +1,411 @@
+//! 配单编排：需求解析、候选装载、三档选型——**两个 bin 共用这一份**。
+//!
+//! 为什么单独成模块：装载/分流/选型曾经在两个 bin 里各写一份，改一处漏一处
+//! （R-01 说的「一处实现」不只是 UI 的事）。现在两个 bin 共用这里的实现。
+//!
+//! 这里只做「编排」，判定/打分/排序仍分别由 `ictwb_match` / `ictwb_scoring` / `ictwb_tier`
+//! 提供，本模块不重新实现其中任何一条规则。
+
+use std::collections::BTreeMap;
+
+use ictwb_delivery::Line;
+use ictwb_match::{judge_all, Fact, Kind, Requirement};
+use ictwb_scoring::{Expectation, Input, Score, Supply};
+use ictwb_tier::{compare, Pick, Tier};
+
+/// 一个候选型号（成品）及其已落库的参数。
+#[derive(Clone)]
+pub struct Cand {
+    pub sku: String,
+    /// 设备品类；`None` = 判不出（不猜，D-415）
+    pub cls: Option<String>,
+    pub price: f64,
+    pub cost: f64,
+    pub grade: ictwb_schema::Grade,
+    pub supply: Supply,
+    pub facts: Vec<Fact>,
+}
+
+/// 方案里的一层：要什么品类、要几台、有什么硬约束与期望项。
+pub struct LineSpec {
+    pub label: String,
+    pub class: Option<String>,
+    pub qty: u32,
+    pub hard: Vec<Requirement>,
+    pub expect: Vec<Expectation>,
+}
+
+pub struct Demand {
+    pub title: String,
+    pub lines: Vec<LineSpec>,
+}
+
+fn parse_kind(item: &serde_json::Value, slot: &str) -> Result<Kind, String> {
+    if let Some(n) = item.get("at_least").and_then(|x| x.as_f64()) {
+        Ok(Kind::AtLeast(n))
+    } else if let Some(n) = item.get("at_most").and_then(|x| x.as_f64()) {
+        Ok(Kind::AtMost(n))
+    } else if item.get("present").and_then(|x| x.as_bool()).unwrap_or(false) {
+        Ok(Kind::Present)
+    } else {
+        Err(format!("hard 项 {slot} 没有可识别的比较方式"))
+    }
+}
+
+fn parse_expect(items: &[serde_json::Value]) -> Result<Vec<Expectation>, String> {
+    let mut out = Vec::new();
+    for item in items {
+        let slot = item.get("slot").and_then(|x| x.as_str()).ok_or("expect 项缺 slot")?;
+        let demand = item.get("demand").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        out.push(Expectation::new(slot, demand));
+    }
+    Ok(out)
+}
+
+/// 需求 JSON。两种写法都认：
+/// - 单品类：顶层给 `class` / `hard` / `expect`，当作只有一层；
+/// - 整网：给 `lines: [{class,label,qty,hard,expect}]`。
+pub fn parse_demand(text: &str) -> Result<Demand, String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("未命名需求").to_string();
+
+    let mut lines = Vec::new();
+    let raw_lines = v.get("lines").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    if raw_lines.is_empty() {
+        let hard = parse_hard(&v)?;
+        let expect = parse_expect(&v.get("expect").and_then(|x| x.as_array()).cloned().unwrap_or_default())?;
+        lines.push(LineSpec {
+            label: title.clone(),
+            class: v.get("class").and_then(|x| x.as_str()).map(String::from),
+            qty: 1,
+            hard,
+            expect,
+        });
+    } else {
+        for (i, item) in raw_lines.iter().enumerate() {
+            let hard = parse_hard(item)?;
+            let expect =
+                parse_expect(&item.get("expect").and_then(|x| x.as_array()).cloned().unwrap_or_default())?;
+            lines.push(LineSpec {
+                label: item
+                    .get("label")
+                    .and_then(|x| x.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("第{}层", i + 1)),
+                class: item.get("class").and_then(|x| x.as_str()).map(String::from),
+                qty: item.get("qty").and_then(|x| x.as_u64()).unwrap_or(1) as u32,
+                hard,
+                expect,
+            });
+        }
+    }
+    if lines.is_empty() {
+        return Err("需求里没有任何一层".into());
+    }
+    Ok(Demand { title, lines })
+}
+
+fn parse_hard(v: &serde_json::Value) -> Result<Vec<Requirement>, String> {
+    let mut hard = Vec::new();
+    for item in v.get("hard").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+        let slot = item.get("slot").and_then(|x| x.as_str()).ok_or("hard 项缺 slot")?.to_string();
+        let kind = parse_kind(&item, &slot)?;
+        hard.push(Requirement { slot, kind });
+    }
+    Ok(hard)
+}
+
+/// 品类旁表（`scripts/gen_device_class.py` 产出）。不入库：含真实型号（R-18），随时可重生成。
+pub fn load_class(path: &str) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        eprintln!("品类表读不到：{path}（不按品类过滤，仅按参数配）");
+        return m;
+    };
+    for line in text.lines().skip(1) {
+        let mut it = line.split('\t');
+        if let (Some(model), Some(cls)) = (it.next(), it.next()) {
+            m.insert(model.to_string(), cls.to_string());
+        }
+    }
+    m
+}
+
+fn grade_of(s: &str) -> ictwb_schema::Grade {
+    match s {
+        "E0" => ictwb_schema::Grade::E0,
+        "E1" => ictwb_schema::Grade::E1,
+        "E1-s" | "E1s" => ictwb_schema::Grade::E1s,
+        "E2" => ictwb_schema::Grade::E2,
+        _ => ictwb_schema::Grade::E3,
+    }
+}
+
+/// `schema::Grade` 与 `evidence::Grade` 是两个独立枚举，显式转换（顺序变动应编译失败）。
+fn to_evidence(g: ictwb_schema::Grade) -> ictwb_evidence::Grade {
+    match g {
+        ictwb_schema::Grade::E0 => ictwb_evidence::Grade::E0,
+        ictwb_schema::Grade::E1 => ictwb_evidence::Grade::E1,
+        ictwb_schema::Grade::E1s => ictwb_evidence::Grade::E1s,
+        ictwb_schema::Grade::E2 => ictwb_evidence::Grade::E2,
+        ictwb_schema::Grade::E3 => ictwb_evidence::Grade::E3,
+    }
+}
+
+/// 从库装载全部成品及参数。
+pub fn load_candidates(db: &ictwb_db::Db, classes: &BTreeMap<String, String>) -> Vec<Cand> {
+    let conn = db.connection();
+    let mut stmt = conn
+        .prepare("SELECT sku_id, price, COALESCE(cost, price) FROM sku WHERE role = 'finished'")
+        .expect("读 sku");
+    let base: Vec<(String, f64, f64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .expect("query sku")
+        .filter_map(Result::ok)
+        .collect();
+
+    let mut pstmt = conn
+        .prepare(
+            "SELECT sku_model, slot_id, norm_value, evidence_grade, verified, manual_entry
+             FROM sku_param WHERE slot_id IS NOT NULL AND norm_value IS NOT NULL",
+        )
+        .expect("读 sku_param");
+    let mut params: BTreeMap<String, Vec<(String, f64, ictwb_schema::Grade, bool, bool)>> =
+        BTreeMap::new();
+    for r in pstmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        })
+        .expect("query param")
+        .filter_map(Result::ok)
+    {
+        if let Ok(val) = r.2.trim().parse::<f64>() {
+            params.entry(r.0).or_default().push((r.1, val, grade_of(&r.3), r.4 != 0, r.5 != 0));
+        }
+    }
+
+    base.into_iter()
+        .map(|(sku, price, cost)| {
+            let rows = params.remove(&sku).unwrap_or_default();
+            let mut supply = Supply::new();
+            let mut facts = Vec::new();
+            // 取**最弱**等级：一个型号的证据强度由它最薄弱的那个参数决定
+            let mut worst = ictwb_schema::Grade::E0;
+            for (slot, val, grade, verified, manual) in rows {
+                supply.entry(slot.clone()).or_insert(val);
+                if grade > worst {
+                    worst = grade;
+                }
+                facts.push(Fact {
+                    slot,
+                    value: Some(val),
+                    tier: None,
+                    grade: to_evidence(grade),
+                    manual_entry: manual,
+                    verified,
+                });
+            }
+            Cand { sku: sku.clone(), cls: classes.get(&sku).cloned(), price, cost, grade: worst, supply, facts }
+        })
+        .collect()
+}
+
+/// 一层内的分流结果。
+pub struct Triage {
+    /// 硬约束全满足且品类明确——可进三档
+    pub ok: Vec<Cand>,
+    /// 没被淘汰但有关键项证据不足 / 品类未定——**不进方案**
+    pub unsure: Vec<(Cand, Vec<String>)>,
+    /// 被可淘汰证据否掉（含品类冲突）
+    pub blocked: usize,
+}
+
+fn describe(u: &ictwb_match::Unknown) -> String {
+    match u {
+        ictwb_match::Unknown::Missing => "官网没写这个参数".into(),
+        ictwb_match::Unknown::NoValue => "有参数行但没有可用值".into(),
+        ictwb_match::Unknown::NoVeto { grade } => format!("证据 {} 无淘汰权，须人工确认", grade.as_str()),
+        ictwb_match::Unknown::NoTier => "有值但没有速率档".into(),
+        ictwb_match::Unknown::Unregistered => "该槽位还没编号，不参与判定".into(),
+    }
+}
+
+/// 一层候选分流。**证据不足不进方案**：D-105 只说不许当不满足淘汰，
+/// 放行会让最便宜、什么数据都没有的机型拿下经济档（实测踩过）。
+pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
+    let mut ok = Vec::new();
+    let mut unsure = Vec::new();
+    let mut blocked = 0;
+    for c in cands {
+        // 品类先判：端口对得上但东西不对，比参数差一点更难被发现
+        let mut class_note = None;
+        if let Some(want) = &line.class {
+            match c.cls.as_deref() {
+                Some(have) if have == want => {}
+                Some(have) => {
+                    blocked += 1;
+                    let _ = have;
+                    continue;
+                }
+                None => class_note = Some(format!("品类未定（需求要 {want}）")),
+            }
+        }
+        let j = judge_all(&line.hard, &c.facts);
+        if j.is_blocked() {
+            blocked += 1;
+            continue;
+        }
+        let mut notes: Vec<String> =
+            j.needs_review.iter().map(|(s, u)| format!("{s}: {}", describe(u))).collect();
+        if let Some(n) = class_note {
+            notes.push(n);
+        }
+        if notes.is_empty() {
+            ok.push(c.clone());
+        } else {
+            unsure.push((c.clone(), notes));
+        }
+    }
+    Triage { ok, unsure, blocked }
+}
+
+pub struct Scored {
+    pub cand: Cand,
+    pub score: f64,
+    pub headroom: Option<f64>,
+}
+
+fn headroom(expect: &[Expectation], supply: &Supply) -> Option<f64> {
+    let mut min: Option<f64> = None;
+    for e in expect {
+        if e.demand <= 0.0 {
+            continue;
+        }
+        let s = *supply.get(&e.slot)?;
+        let h = s / e.demand;
+        min = Some(min.map_or(h, |m: f64| m.min(h)));
+    }
+    min
+}
+
+/// 给一层的合规候选打分（只排不淘汰）。
+pub fn score_line(line: &LineSpec, ok: &[Cand], cfg: &ictwb_scoring::Config) -> Vec<Scored> {
+    let max_price = ok.iter().map(|c| c.price).fold(0.0_f64, f64::max);
+    let mut v: Vec<Scored> = ok
+        .iter()
+        .map(|c| {
+            let inp = Input {
+                expect: &line.expect,
+                supply: &c.supply,
+                price: c.price,
+                max_price,
+                grade: c.grade,
+                alt_cost: 0.0,
+                weak_match: 0.0,
+            };
+            let Score { total, .. } = ictwb_scoring::score(&inp, cfg);
+            Scored { cand: c.clone(), score: total, headroom: headroom(&line.expect, &c.supply) }
+        })
+        .collect();
+    v.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.cand.sku.cmp(&b.cand.sku))
+    });
+    v
+}
+
+/// 按某档的排序键取本层第一名。
+pub fn pick_top(tier: Tier, scored: &[Scored]) -> Option<&Scored> {
+    scored.iter().min_by(|a, b| {
+        let pa = Pick::new(&a.cand.sku, a.score, a.cand.price, a.headroom);
+        let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.headroom);
+        compare(tier, &pa, &pb)
+    })
+}
+
+/// 一套方案里的一行。
+pub struct PlanRow {
+    pub label: String,
+    pub qty: u32,
+    pub cand: Cand,
+    pub score: f64,
+    pub headroom: Option<f64>,
+}
+
+/// 一套方案：要么完整，要么明确缺哪层——**不许用「换一档」掩盖缺口**（R-09）。
+pub struct PlanSet {
+    pub tier: Tier,
+    pub rows: Vec<PlanRow>,
+    /// 缺的层（有值则整套不可交付）
+    pub missing: Vec<String>,
+}
+
+impl PlanSet {
+    pub fn is_complete(&self) -> bool {
+        self.missing.is_empty()
+    }
+
+    /// 转成交付行的同时保序（层顺序 = 需求顺序）。
+    pub fn delivery_lines(&self) -> Vec<Line> {
+        self.rows
+            .iter()
+            .map(|r| {
+                let mut l = Line::new(&r.cand.sku, r.qty, r.cand.price, r.cand.cost, r.cand.grade);
+                l.layer = Some(r.label.clone());
+                l.source = Some("报价单 + 官网参数".into());
+                l
+            })
+            .collect()
+    }
+
+    /// 方案签名（型号×数量），用于判三档是否同单。
+    pub fn signature(&self) -> String {
+        let mut v: Vec<String> = self.rows.iter().map(|r| format!("{}×{}", r.cand.sku, r.qty)).collect();
+        v.sort();
+        v.join("+")
+    }
+}
+
+/// 对全部层跑一遍打分，再按档位组装三套方案。
+pub fn plan_all_tiers(
+    demand: &Demand,
+    cands: &[Cand],
+    cfg: &ictwb_scoring::Config,
+) -> (Vec<Triage>, Vec<PlanSet>) {
+    let triages: Vec<Triage> = demand.lines.iter().map(|l| triage(l, cands)).collect();
+    let scored: Vec<Vec<Scored>> = demand
+        .lines
+        .iter()
+        .zip(triages.iter())
+        .map(|(l, t)| score_line(l, &t.ok, cfg))
+        .collect();
+
+    let mut sets = Vec::new();
+    for tier in Tier::all() {
+        let mut rows = Vec::new();
+        let mut missing = Vec::new();
+        for (i, line) in demand.lines.iter().enumerate() {
+            match pick_top(tier, &scored[i]) {
+                Some(s) => rows.push(PlanRow {
+                    label: line.label.clone(),
+                    qty: line.qty,
+                    cand: s.cand.clone(),
+                    score: s.score,
+                    headroom: s.headroom,
+                }),
+                None => missing.push(line.label.clone()),
+            }
+        }
+        sets.push(PlanSet { tier, rows, missing });
+    }
+    (triages, sets)
+}

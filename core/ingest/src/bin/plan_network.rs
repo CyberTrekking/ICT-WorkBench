@@ -1,0 +1,163 @@
+//! 整网三档：多层（网关 / 接入 / 无线…）各自选型，再按档次拼成三套完整方案。
+//!
+//! 单层需求（只给一层）也走本程序——不再维护第二个入口，避免两份装载与选型逻辑漂移。
+//!
+//! **必须说清的边界（不许含糊）**：本程序跑完的是
+//! 「品类 → 参数判定 → 打分 → 三档 → 合计 → 导出」，
+//! **没有**做链路/光模块配对、授权（License）齐套、供电链、CAPWAP/管理网可达这些整网校验。
+//! 所以输出里固定带一段「未做的校验」，避免把半成品当成品交付。
+//!
+//! 用法：
+//! `cargo run -p ictwb-ingest --bin plan_network -- --db .local/ictwb.db [--demand net.json] [--out prefix]`
+
+use std::path::PathBuf;
+
+use ictwb_delivery::{export_rows, totals, Deviation, Direction};
+use ictwb_ingest::plan::{
+    load_candidates, load_class, parse_demand, plan_all_tiers, Demand, LineSpec,
+};
+use ictwb_match::{Kind, Requirement};
+use ictwb_scoring::{Config, Expectation};
+
+fn arg(flag: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
+}
+
+fn line(label: &str, class: &str, qty: u32, hard: Vec<Requirement>, expect: Vec<Expectation>) -> LineSpec {
+    LineSpec { label: label.into(), class: Some(class.into()), qty, hard, expect }
+}
+
+fn at_least(slot: &str, n: f64) -> Requirement {
+    Requirement { slot: slot.into(), kind: Kind::AtLeast(n) }
+}
+
+/// 内置样例：小型办公整网。**不含任何型号**，只有参数组合（R-03）。
+fn demo() -> Demand {
+    Demand {
+        title: "小型办公整网（示例：1 网关 + 2 台 24 口 PoE 接入 + 6 个 AP）".into(),
+        lines: vec![
+            line(
+                "出口网关",
+                "gateway",
+                1,
+                vec![at_least("copper_ports", 4.0)],
+                vec![Expectation::new("copper_ports", 4.0)],
+            ),
+            line(
+                "24 口 PoE 接入",
+                "switch",
+                2,
+                vec![at_least("copper_ports", 24.0), at_least("poe", 24.0)],
+                vec![
+                    Expectation::new("copper_ports", 24.0),
+                    Expectation::new("poe", 24.0),
+                    Expectation::new("poe_budget_w", 370.0),
+                ],
+            ),
+            line(
+                "无线覆盖",
+                "ap",
+                6,
+                vec![],
+                vec![Expectation::new("copper_ports", 1.0)],
+            ),
+        ],
+    }
+}
+
+fn main() {
+    let db_path = arg("--db").unwrap_or_else(|| ".local/ictwb.db".into());
+    let registry =
+        ictwb_registry::Registry::load(PathBuf::from("core/registry/slot-registry.yaml")).expect("登记表");
+    let db = ictwb_db::Db::open(&db_path, &registry.to_schema()).expect("开库失败");
+    let cfg = Config::default();
+    let classes = load_class(&arg("--class-file").unwrap_or_else(|| ".local/device-class.tsv".into()));
+
+    let demand = match arg("--demand") {
+        Some(p) => parse_demand(&std::fs::read_to_string(&p).expect("需求文件读不到")).expect("需求格式错"),
+        None => demo(),
+    };
+    let out_prefix = arg("--out");
+
+    let cands = load_candidates(&db, &classes);
+    println!("=== {} ===", demand.title);
+    println!("成品候选 {} 个，需求 {} 层\n", cands.len(), demand.lines.len());
+
+    let (triages, sets) = plan_all_tiers(&demand, &cands, &cfg);
+
+    for (i, t) in triages.iter().enumerate() {
+        let l = &demand.lines[i];
+        println!(
+            "· {}（要 {} 台）→ 淘汰 {} / 证据不足 {} / 可选 {}",
+            l.label,
+            l.qty,
+            t.blocked,
+            t.unsure.len(),
+            t.ok.len()
+        );
+        if t.ok.is_empty() {
+            if let Some((c, why)) = t.unsure.first() {
+                println!("    最接近的是 {}，但 {}", c.sku, why.join("；"));
+            }
+        }
+    }
+    println!();
+
+    let mut sigs = Vec::new();
+    for set in &sets {
+        println!("--- {}档 ---", set.tier.label());
+        if !set.is_complete() {
+            // 缺层就是缺层，不许用别的东西顶（R-09）
+            println!("  不可交付：缺 {}", set.missing.join(" / "));
+            continue;
+        }
+        let lines = set.delivery_lines();
+        let tot = totals(&lines);
+        let devs: Vec<Deviation> = set
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let x = r.headroom?;
+                if x <= 1.2 {
+                    return None;
+                }
+                Some(Deviation {
+                    item: format!("{} 能力富余", r.label),
+                    direction: Direction::Above,
+                    magnitude: format!("约 {:.1} 倍需求", x),
+                    basis: format!("综合分 {:.1}", r.score),
+                    impact: "预算偏高，能力有余量".into(),
+                    needs_human: false,
+                })
+            })
+            .collect();
+        let rows = export_rows(&lines, &devs, true).expect("这组输入应当可导出");
+        for r in &rows {
+            println!("  {}", r.join(","));
+        }
+        println!("  合计单价 {:.2} / 合计成本 {:.2}", tot.price, tot.cost);
+        sigs.push((set.tier.label(), set.signature()));
+        if let Some(p) = &out_prefix {
+            let path = format!("{p}-{}.csv", set.tier.key());
+            let csv = rows.iter().map(|r| r.join(",")).collect::<Vec<_>>().join("\n");
+            std::fs::write(&path, csv.as_bytes()).expect("写 CSV 失败");
+            println!("  已写出 {path}");
+        }
+    }
+
+    // 三档实际是不是三套——同单就要说（D-429 TIER_IDENTICAL）
+    let uniq: std::collections::BTreeSet<&str> = sigs.iter().map(|(_, s)| s.as_str()).collect();
+    if uniq.len() < sigs.len() {
+        println!("\n注意：{} 套签名里有重复——库内合规型号不足以撑开三档。这是数据缺口，不是三档做好了。", sigs.len());
+        for (t, s) in &sigs {
+            println!("  {t}: {s}");
+        }
+    }
+
+    println!("\n**本次未做的整网校验（不能当成品交付）**：");
+    println!("  - 上联链路与光模块配对（端口数够 ≠ 接得上）");
+    println!("  - 授权 / License 齐套");
+    println!("  - 供电链路（PoE 预算只校验单机，没算整链）");
+    println!("  - 管理网 / 无线控制器纳管可达性");
+}
