@@ -35,10 +35,8 @@ def tier_of(name, model):
 
 def optics_of(model):
     sp = P.E.load_specs().get(model) or {}
-    def n(k):
-        v = re.sub(r"\D", "", str(sp.get(k) or ""))
-        return int(v) if v else 0
-    return n("xs"), n("sfp")
+    # 规格值只取开头数字（第 129 轮 C-129-1：24 口曾被读成 248）
+    return P.spec_int(sp.get("xs")), P.spec_int(sp.get("sfp"))
 
 
 def main():

@@ -788,9 +788,9 @@ def _gw_wifi_rate(s):
 def spec_int(v):
     """规格值取整数：只认开头那段数字。
 
-    「24（含8个光电复用口）」必须读成 24。老写法 `re.sub(r"\D","")`
-    会把括号里的「8」也拼进去得到 248，24 口的机器被算成 248 口
-    （第 129 轮在 optics_ledger 里实测踩到，同类写法全仓已统一改走这里）。
+    「24（含8个光电复用口）」必须读成 24。老写法把「非数字字符全删」
+    再转整数，会把括号里的「8」也拼进去得到 248，24 口的机器被算成 248 口
+    （第 129 轮 C-129-1 实测：导出表把 24 口印成 248）。
     """
     m = re.match(r"\s*(\d+)", str(v if v is not None else ""))
     return int(m.group(1)) if m else 0
@@ -2034,7 +2034,7 @@ def alt_smaller(ge_need, feat, base_cost):
         if _need_gbps and not E.is_gbps_access(s.desc):
             continue
         v = sp.get(s.model) or {}
-        _n = lambda k: int(re.sub(r"\D", "", str(v.get(k) or "")) or 0)
+        _n = lambda k: spec_int(v.get(k))
         if _n("ge") != ge_need:
             continue
         cap = v.get("cap_g") or s.sw_cap or 0
@@ -2902,7 +2902,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None, uplink_multi=None)
                 _spd = E.load_specs()
                 def _psf(s):
                     _v = (_spd.get(s.model) or {}).get("sfp")
-                    _n = int(re.sub(r"\D", "", str(_v)) or 0) if _v and str(_v) != "不支持" else 0
+                    _n = 0 if (_v in (None, "不支持")) else spec_int(_v)
                     if not _n:
                         _m = re.search(r"(\d+)\s*个[^，。；]{0,6}SFP", s.desc or "")
                         _n = int(_m.group(1)) if _m else 0
@@ -2954,7 +2954,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None, uplink_multi=None)
             _need_xs = ports_from_feat(ln["feat"])["xs"]
             if _need_xs:
                 _sp = E.load_specs()
-                _px = lambda s: int(re.sub(r"\D", "", str((_sp.get(s.model) or {}).get("xs") or "")) or 0)
+                _px = lambda s: spec_int((_sp.get(s.model) or {}).get("xs"))
                 okx = [x for x in cand if _px(x) >= _need_xs]
                 if okx:
                     cand = okx
@@ -4006,7 +4006,7 @@ def _opt_rate(model):
     C-123-1 的老写法按「型号里含 SFP」判模块，把 MODEL-0135 这类板卡也算进分子。
     """
     sp = E.load_specs().get(model) or {}
-    if re.sub(r"\D", "", str(sp.get("sfp") or "") + str(sp.get("xs") or "")):
+    if (spec_int(sp.get("sfp")) or spec_int(sp.get("xs"))):
         return None
     d = (RAW.get(model, {}) or {}).get("desc") or ""
     if not re.search(r"光模块|SFP", model + " " + d):

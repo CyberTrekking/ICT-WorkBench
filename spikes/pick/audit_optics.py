@@ -47,8 +47,8 @@ def main():
             spec = P.E.load_specs().get(model) or {}
             s_ = spec.get("sfp") if spec.get("sfp") not in (None, "不支持") else None
             x_ = spec.get("xs") if spec.get("xs") not in (None, "不支持") else None
-            n_s = int(re.sub(r"\D", "", str(s_)) or 0) if s_ else P._count_ports(desc, "SFP")
-            n_x = int(re.sub(r"\D", "", str(x_)) or 0) if x_ else P._count_ports(desc, "XS")
+            n_s = P.spec_int(s_) if s_ else P._count_ports(desc, "SFP")
+            n_x = P.spec_int(x_) if x_ else P._count_ports(desc, "XS")
             sfp_used += n_s * qty
             xs_used += n_x * qty
             detail.append((name[:14], qty, model, n_s, n_x))

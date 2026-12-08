@@ -17,6 +17,32 @@ import pick_any as A
 import pick_engine as R
 
 
+def ports_sheet(rows, specs=None):
+    """「端口占用」表的纯计算部分（D-280 / C-129-1）。
+
+    返回 (明细行列表, 合计万兆, 合计千兆)。抽成纯函数是为了让门禁能在不写
+    xlsx 的前提下断言导出的口数与规格值一致——只修不打桩，下一处还会漏
+    （第 129 轮 T12 的意见）。
+    """
+    _sp = specs if specs is not None else R.load_specs()
+    detail = []
+    _tot_10g = _tot_1g = 0
+    for r in rows:
+        if "光模块" in r[0] or not str(r[2]).startswith("MODEL-"):
+            continue
+        sp = _sp.get(r[2]) or {}
+        x10, x1, ge = A.spec_int(sp.get("xs")), A.spec_int(sp.get("sfp")), A.spec_int(sp.get("ge_total"))
+        if not (x10 or x1 or ge):
+            continue
+        used = min(1, max(x10, x1)) * r[1] if max(x10, x1) else 0
+        _tot_10g += x10 * r[1]
+        _tot_1g += x1 * r[1]
+        detail.append((r[0][:26], r[2], r[1], x10 * r[1], used if x10 else 0,
+                       x1 * r[1], used if x1 else 0, ge * r[1],
+                       "上行占用按每台 1 个光口估算；本方案暂无逐条链路拓扑，接线须现场按图纸确认"))
+    return detail, _tot_10g, _tot_1g
+
+
 def main(case):
     r = A.compute(case)
     rows, gaps, exp = r["rows"], r["gaps"], r["exp"]
@@ -87,28 +113,9 @@ def main(case):
     ws4 = wb.create_sheet("端口占用")
     ws4.append(["清单项", "型号", "数量", "万兆光口(总)", "万兆已占", "千兆光口(总)",
                 "千兆已占", "电口(总)", "说明"])
-    import re as _re
-    _sp = R.load_specs()
-
-    def _num(v):
-        d = _re.sub(r"\D", "", str(v or ""))
-        return int(d) if d else 0
-
-    _tot_10g = _tot_1g = 0
-    for r in rows:
-        if "光模块" in r[0] or not str(r[2]).startswith("MODEL-"):
-            continue
-        sp = _sp.get(r[2]) or {}
-        x10, x1, ge = _num(sp.get("xs")), _num(sp.get("sfp")), _num(sp.get("ge_total"))
-        if not (x10 or x1 or ge):
-            continue
-        # 已占：本行设备向上联 1 条（双端已在光模块行体现），此处按每台上联 1 个光口计
-        used = min(1, max(x10, x1)) * r[1] if max(x10, x1) else 0
-        _tot_10g += x10 * r[1]
-        _tot_1g += x1 * r[1]
-        ws4.append([r[0][:26], r[2], r[1], x10 * r[1], used if x10 else 0,
-                    x1 * r[1], used if x1 else 0, ge * r[1],
-                    "上行占用按每台 1 个光口估算；本方案暂无逐条链路拓扑，接线须现场按图纸确认"])
+    _detail, _tot_10g, _tot_1g = ports_sheet(rows)
+    for d in _detail:
+        ws4.append(list(d))
     ws4.append([])
     ws4.append(["合计万兆光口", _tot_10g, "合计千兆光口", _tot_1g])
 

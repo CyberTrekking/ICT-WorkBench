@@ -202,6 +202,61 @@ _TRACE_REASON_LABEL = {
 REQUIRED_REVIEW_ROUND_NOTE = [0]
 
 
+def _check_export_ports(root: Path) -> Dict[str, str]:
+    """C-129-1：导出的「端口占用」表数字必须与规格值逐格相等。
+
+    第 129 轮 T12 的证伪：`export_any.py` 用「删掉所有非数字」的方式读规格，
+    基准案例 4/6/8 的导出表把 24 口的机型印成 248 口、8 口印成 88 口——
+    这是用户拿到的 Excel，不是内部日志。只修那一处而不打桩，下一处还会漏，
+    所以这里直接对表格数字下断言，且用**独立实现的解析器**复算，不复用
+    `spec_int`（复用同一函数等于自证）。
+    """
+    pk_dir = root / "spikes" / "pick"
+    if not (pk_dir / "export_any.py").is_file():
+        return _check("export_ports", FAIL, "缺 spikes/pick/export_any.py")
+    try:
+        sys.path.insert(0, str(pk_dir))
+        import export_any as _X  # noqa: PLC0415
+        import pick_any as _P  # noqa: PLC0415
+    except Exception as exc:  # noqa: BLE001
+        return _check("export_ports", FAIL, f"导入失败：{exc}")
+
+    def _leading(v):  # 独立实现：只认开头数字，与 spec_int 无共用代码
+        t = str(v if v is not None else "").strip()
+        out = ""
+        for ch in t:
+            if ch.isdigit():
+                out += ch
+            else:
+                break
+        return int(out) if out else 0
+
+    problems = []
+    checked = 0
+    specs = _P.E.load_specs()
+    for case in ("4", "6", "8"):
+        try:
+            res = _P.compute(case)
+            detail, _t10, _t1 = _X.ports_sheet(res["rows"], specs=specs)
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"案例{case} 计算失败：{exc}")
+            continue
+        for row in detail:
+            name, model, qty, t10, u10, t1, u1, tge = row[:8]
+            sp = specs.get(model) or {}
+            e10, e1, ege = _leading(sp.get("xs")), _leading(sp.get("sfp")), _leading(sp.get("ge_total"))
+            checked += 1
+            if (t10, t1, tge) != (e10 * qty, e1 * qty, ege * qty):
+                problems.append(
+                    f"案例{case} {model}：表内 万兆{t10}/千兆{t1}/电口{tge}，"
+                    f"按规格应为 {e10 * qty}/{e1 * qty}/{ege * qty}")
+    if checked == 0:
+        return _check("export_ports", FAIL, "端口占用表一行都没生成")
+    if problems:
+        return _check("export_ports", FAIL, "；".join(problems[:4]))
+    return _check("export_ports", PASS, f"案例4/6/8 端口占用表 {checked} 行与规格值逐格相等")
+
+
 def _check_optics_contract(root: Path) -> Dict[str, str]:
     """C-126-1 / N-126-1：contracts/optics-ledger.yaml 必须被门禁真读并与代码逐字对校。
 
@@ -2096,6 +2151,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_money_ledger(root),
         _check_family_coverage(root),
         _check_optics_contract(root),
+        _check_export_ports(root),
         _check_match_evidence_power(root),
         _check_match_snapshot(root),
         _check_capability(root),

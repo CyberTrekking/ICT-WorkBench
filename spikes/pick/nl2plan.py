@@ -473,9 +473,7 @@ def _emit_uplink_modules(r, prof):
                                  f"改按每台实际口型重算")
             r.setdefault("gaps", []).append(gap)
     r["rows"] = rows
-    def _num(v):
-        v = re.sub(r"\D", "", str(v if v is not None else ""))
-        return int(v) if v else 0
+    _num = P.spec_int  # 第 129 轮 C-129-1：规格值只取开头数字
     add = {"10g": 0, "1g": 0}
     for row in list(r["rows"]):
         n = int(row[1] or 0)

@@ -92,4 +92,32 @@ else
   skip "gate_override not built yet (plan 002)"
 fi
 
+# 7. 规格值解析收口（C-129-1）：禁止用「删掉所有非数字」的方式读 sfp/xs/ge 规格值。
+#    「24（含8个光电复用口）」这种值会被拼成 248，24 口的机器算成 248 口，
+#    导出表直接印错 10 倍。白名单必须写明保留理由。
+python3 - <<'PYPY'
+import glob
+import re
+
+WHITELIST = {
+    "spikes/pick/audit_decisions.py:52": "解析决策编号 D-xxx 的数字，非设备规格值",
+}
+pat = re.compile(r'r"\\D"')
+bad = []
+for path in sorted(glob.glob("spikes/**/*.py", recursive=True) + glob.glob("scripts/*.py")):
+    for i, line in enumerate(open(path, encoding="utf-8"), 1):
+        if pat.search(line) and "spec_int" not in line:
+            key = f"{path}:{i}"
+            if key not in WHITELIST:
+                bad.append(key)
+if bad:
+    print("规格值解析未收口：", ", ".join(bad))
+    raise SystemExit(1)
+print("spec-parse scan clean")
+PYPY
+case $? in
+  0) pass "spec-parse scan" ;;
+  *) fail "spec-parse scan" ;;
+esac
+
 exit "$FAIL"
