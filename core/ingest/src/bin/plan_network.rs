@@ -111,6 +111,13 @@ fn main() {
         }
         demand.rules = lib;
     }
+    // 整网要落地就得有出口：客户没提不等于不要，补一层并标明是补的（D-449）
+    if std::env::args().all(|a| a != "--no-auto-gateway") {
+        if let Some(msg) = ictwb_ingest::plan::ensure_gateway(&mut demand) {
+            println!("{msg}");
+        }
+    }
+
     // 需求侧还缺什么：只问客户答得上的生意问题（D-422），不问参数名。
     // 判据是「这单里引擎要判的槽位，需求一个字没提」，不是「产品侧哪个字段没值」——
     // 后者客户答不了，问了也白问。

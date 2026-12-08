@@ -838,3 +838,60 @@ pub fn best_case<'a>(text: &str, cases: &'a [CaseRef], floor: f64) -> Option<(f6
     }
     best
 }
+
+// ── 整网补层（D-449） ─────────────────────────────────────────────────────
+
+/// 这个需求算不算「整网」：有交换层或 AP 层、且至少两层。
+///
+/// 单层需求（比如客户只要 20 台 AP）**不是整网**，硬补一个出口网关属于加戏；
+/// 但只要有交换层 + 无线层，客户拿到的就是一套要落地组网的东西，
+/// 这时候缺出口网关就是方案不完整——3.10 的「整网完整性」本来就要拦这一条。
+pub fn looks_like_whole_network(demand: &Demand) -> bool {
+    if demand.lines.len() < 2 {
+        return false;
+    }
+    demand.lines.iter().any(|l| {
+        matches!(l.class.as_deref(), Some("switch") | Some("ap") | Some("chassis"))
+    })
+}
+
+/// 补出口网关层：只在整网且需求里没提网关时补，且**必须标明是补的**。
+///
+/// 不标就是偷偷改客户的单——客户没要网关，方案里多一台，报价里多一笔，
+/// 现场还得解释。所以这一层的 label 自带「按整网常规补的」，用户可以整层删掉。
+pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
+    let has_gw = demand
+        .lines
+        .iter()
+        .any(|l| matches!(l.class.as_deref(), Some("gateway") | Some("router")));
+    if has_gw || !looks_like_whole_network(demand) {
+        return None;
+    }
+    // 网关的 LAN 口得接得下所有接入交换机，否则就是「网关门数不够」——
+    // 实测不约束的话会给 130 间客房的酒店配一台 4 口家用级路由，那是方案错，不是排序错。
+    let sw_units: u32 = demand
+        .lines
+        .iter()
+        .filter(|l| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
+        .map(|l| l.qty)
+        .sum();
+    let mut hard = Vec::new();
+    if sw_units > 0 {
+        hard.push(Requirement {
+            slot: "copper_ports".into(),
+            kind: Kind::AtLeast((sw_units + 1).min(24) as f64),
+        });
+    }
+    demand.lines.insert(
+        0,
+        LineSpec {
+            label: "出口网关（按整网常规补的，不需要可删）".into(),
+            class: Some("gateway".into()),
+            qty: 1,
+            hard,
+            expect: Vec::new(),
+            models: Vec::new(),
+        },
+    );
+    Some("方案里补了出口网关：整网要落地，总得有个出网的口子。这层是补的，不需要可以整层删掉。".into())
+}
