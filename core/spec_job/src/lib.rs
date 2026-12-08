@@ -8,7 +8,19 @@
 //!
 //! 本 crate 只做状态与不变量，不做抓取、不解析参数（R-01 / R-02）。
 
-use ictwb_fetch::{BlockKind, FetchOutcome};
+use ictwb_fetch::{BlockKind, FetchOutcome, Fetcher, SpecRequest};
+
+/// 一次调度（`run_pending`）的结果回执，供审计表落一行。
+#[derive(Debug, Clone)]
+pub struct RunReport {
+    pub sku: String,
+    pub state: State,
+    pub fail_reason: Option<FailReason>,
+    /// 抓取器给的失败原因原文（断网 / 改版 / 缺 dump 才分得开）
+    pub last_error: Option<String>,
+    /// 本次被改判的说明（例如「抓到但时间戳为空」），没有就 None
+    pub note: Option<String>,
+}
 
 /// 任务状态（5 个）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +147,9 @@ impl Job {
         let item = &mut self.items[idx];
         item.fetch_calls += 1;
         item.attempts += 1;
-        item.params_written = params_written;
+        // 只有「真抓到」的结果才谈「写了几条参数」；其余结果里这个数没有意义，
+        // 一律归零，免得审计表出现「结构变化却写了 3 条」（第 133 轮接线自测发现）。
+        item.params_written = if matches!(outcome, FetchOutcome::Fetched { .. }) { params_written } else { 0 };
 
         let (state, reason) = match outcome {
             FetchOutcome::Fetched { .. } => {
@@ -203,6 +217,51 @@ impl Job {
         true
     }
 
+    /// 调度一项：取下一个待跑项 → 真抓一次 → 落结果。
+    ///
+    /// **写库前的硬要求**：`Fetched` 的时间戳必须非空。空时间戳不得落 `done`
+    /// （`sku_param.fetched_at` 会是空串，审计永远说不清什么时候抓的）；这里直接改判为
+    /// `manual_required / structure_changed` 并在 `note` 里写明，批量不会因此中断。
+    ///
+    /// `params_of` 把抓取结果换算成「目标槽位实际获得值的条数」——解析不在本 crate（R-01/R-02），
+    /// 由调用方注入。返回 `None` 表示没有待跑项。
+    pub fn run_pending<F: Fetcher>(
+        &mut self,
+        fetcher: &mut F,
+        base: &str,
+        mut params_of: impl FnMut(&FetchOutcome) -> u32,
+    ) -> Option<RunReport> {
+        let idx = self.next_pending()?;
+        let sku = self.items[idx].sku.clone();
+        let req = SpecRequest { sku: sku.clone(), base: base.to_string(), software: None };
+        let outcome = fetcher.fetch_once(&req);
+        let last_error = fetcher.last_error().map(|s| s.to_string());
+
+        let (outcome, note) = match outcome {
+            // 比断言更硬：不满足就**改判**，无论 debug / release 都不会写出空时间戳。
+            // （`debug_assert` 在 release 下会被编译掉，只挡得住开发机，挡不住出货形态。）
+            FetchOutcome::Fetched { raw, final_url, fetched_at } if fetched_at.trim().is_empty() => {
+                let _ = (raw, final_url);
+                (
+                    FetchOutcome::StructureChanged,
+                    Some("抓到参数但时间戳为空，改判 structure_changed（不得以空时间写库）".to_string()),
+                )
+            }
+            other => (other, None),
+        };
+
+        let written = params_of(&outcome);
+        self.apply(idx, outcome, written);
+        let item = &self.items[idx];
+        Some(RunReport {
+            sku,
+            state: item.state,
+            fail_reason: item.fail_reason,
+            last_error,
+            note,
+        })
+    }
+
     /// 测试与门禁用：抓取总次数（已完成项不重抓 ⇒ 该值不变）。
     pub fn total_fetch_calls(&self) -> u32 {
         self.items.iter().map(|i| i.fetch_calls).sum()
@@ -223,6 +282,49 @@ mod tests {
             final_url: "https://a.example/p/1".into(),
             fetched_at: "2026-12-08T00:00:00Z".into(),
         }
+    }
+
+    #[test]
+    fn run_pending_uses_fetcher_and_surfaces_reason() {
+        use ictwb_fetch::ReplayFetcher;
+
+        let mut f = ReplayFetcher::default()
+            .with_page(
+                "A",
+                r#"{"code":0,"data":[{"software":"V1"}]}"#,
+                r#"{"code":0,"data":{"specItems":[{"productModel":"A","spec1":"端口","spec2":"电口","val":"24"}]}}"#,
+            )
+            .with_fetched_at("2026-12-08T00:00:00Z");
+        let mut job = Job::new(&["A", "B"], 3);
+        let ra = job.run_pending(&mut f, "https://x.invalid", |_| 1).expect("A 应被调度");
+        assert_eq!(ra.state, State::Done);
+        assert_eq!(ra.sku, "A");
+        assert!(ra.note.is_none());
+
+        let rb = job.run_pending(&mut f, "https://x.invalid", |_| 0).expect("B 应被调度");
+        assert_eq!(rb.state, State::ManualRequired);
+        assert_eq!(rb.fail_reason, Some(FailReason::StructureChanged));
+        assert_eq!(rb.last_error.as_deref(), Some("no dump for B"), "缺 dump 的原因必须带到回执");
+        assert_eq!(job.total_fetch_calls(), 2);
+        assert!(job.run_pending(&mut f, "https://x.invalid", |_| 0).is_none());
+    }
+
+    #[test]
+    fn empty_fetched_at_must_not_be_done() {
+        // 第 133 轮接线约束：回放默认空时间戳，run_pending 必须拒绝把它写成 done。
+        use ictwb_fetch::ReplayFetcher;
+
+        let mut f = ReplayFetcher::default().with_page(
+            "A",
+            r#"{"code":0,"data":[{"software":"V1"}]}"#,
+            r#"{"code":0,"data":{"specItems":[{"productModel":"A","spec1":"端口","spec2":"电口","val":"24"}]}}"#,
+        );
+        let mut job = Job::new(&["A"], 3);
+        let r = job.run_pending(&mut f, "https://x.invalid", |_| 3).expect("A 应被调度");
+        assert_eq!(r.state, State::ManualRequired, "空时间戳不得落 done");
+        assert_eq!(r.fail_reason, Some(FailReason::StructureChanged));
+        assert!(r.note.as_deref().unwrap_or("").contains("时间戳为空"));
+        assert_eq!(job.items[0].params_written, 0);
     }
 
     #[test]

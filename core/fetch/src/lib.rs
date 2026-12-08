@@ -58,6 +58,12 @@ pub struct SpecRequest {
 /// 实现只能硬凑一个 URL，等于把版本解析藏进调用方。
 pub trait Fetcher {
     fn fetch_once(&mut self, req: &SpecRequest) -> FetchOutcome;
+
+    /// 最近一次 `fetch_once` 的失败原因原文。两个实现都要有，否则「断网」与「改版」
+    /// 在上层看起来一模一样（第 131 轮 R1 / 第 133 轮 Q2、Q3）。
+    fn last_error(&self) -> Option<&str> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------- 离线解析层
@@ -225,8 +231,11 @@ pub fn model_matches(query: &str, page_title: &str) -> bool {
 pub fn classify(step1_raw: &str, step2_raw: &str, final_url: &str, fetched_at: &str) -> FetchOutcome {
     // C-131-1：NotFound 只认「data 为空」这一条判据，与 `HttpFetcher` 共用同一函数。
     // 以前这里用 `parse_software().is_none()`，于是 `{}` / `{"software":null}` 在两处给出相反结论。
-    if step1_data_is_empty(step1_raw) {
-        return FetchOutcome::NotFound;
+    match step1_data_state(step1_raw) {
+        Step1Data::Empty => return FetchOutcome::NotFound,
+        // 没有 data 键 / 不是 JSON：不是「没这个型号」，是应答形态变了 → 进人工。
+        Step1Data::MissingKey | Step1Data::NotJson => return FetchOutcome::StructureChanged,
+        Step1Data::Present => {}
     }
     if parse_software(step1_raw).is_none() {
         // 有 data 但解析不出可用版本：结构变了，不是「没这个型号」。
@@ -236,7 +245,7 @@ pub fn classify(step1_raw: &str, step2_raw: &str, final_url: &str, fetched_at: &
         Ok(Table::Params { .. }) => FetchOutcome::Fetched {
             raw: step2_raw.to_string(),
             final_url: final_url.to_string(),
-            fetched_at: fetched_at.to_string(),
+            fetched_at: normalize_fetched_at(fetched_at),
         },
         Ok(Table::Empty) | Ok(Table::AmbiguousModels(_)) | Err(_) => FetchOutcome::StructureChanged,
     }
@@ -252,6 +261,11 @@ pub struct ReplayFetcher {
     pub pages: std::collections::BTreeMap<String, (String, String)>,
     /// 每次 `fetch_once` 的记录（sku + step1 是否命中），供 DoD 观测量用。
     pub calls: Vec<String>,
+    /// 回放结果的时间戳。默认空串——**不得用 1970-01-01 冒充**，
+    /// 假时间一旦入库比空串更坏（第 133 轮 F1）。
+    pub fetched_at: String,
+    /// 最近一次的失败原因（缺 dump / 结构变化），与 `HttpFetcher` 同能力。
+    pub last_error: Option<String>,
 }
 
 impl ReplayFetcher {
@@ -260,15 +274,37 @@ impl ReplayFetcher {
             .insert(sku.to_string(), (step1.to_string(), step2.to_string()));
         self
     }
+
+    /// 给回放结果注入时间戳（不传就留空串，由上层决定补什么）。
+    pub fn with_fetched_at(mut self, ts: &str) -> Self {
+        self.fetched_at = ts.to_string();
+        self
+    }
 }
 
 impl Fetcher for ReplayFetcher {
     fn fetch_once(&mut self, req: &SpecRequest) -> FetchOutcome {
+        self.last_error = None;
         self.calls.push(req.sku.clone());
         match self.pages.get(&req.sku) {
-            None => FetchOutcome::StructureChanged, // 没有 dump ≠ 真无此型号；按「结构/数据缺失」进人工
-            Some((s1, s2)) => classify(s1, s2, &format!("{}/{}", req.base, req.sku), "1970-01-01T00:00:00Z"),
+            None => {
+                // 没有 dump ≠ 真无此型号；按「结构/数据缺失」进人工，并留下原因。
+                self.last_error = Some(format!("no dump for {}", req.sku));
+                FetchOutcome::StructureChanged
+            }
+            Some((s1, s2)) => {
+                let ts = self.fetched_at.clone();
+                let out = classify(s1, s2, &format!("{}/{}", req.base, req.sku), &ts);
+                if matches!(out, FetchOutcome::StructureChanged) {
+                    self.last_error = Some("replay: 结构变化（step1 形态异常或 step2 无参数节点）".into());
+                }
+                out
+            }
         }
+    }
+
+    fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
     }
 }
 
@@ -442,9 +478,11 @@ impl<T: HttpTransport> HttpFetcher<T> {
     }
 
     fn timeout_outcome(&mut self, err: String) -> FetchOutcome {
-        self.last_error = Some(err);
         let ms = self.transport.timeout_ms();
+        // debug 下直接炸；release 下不能沉默——数字不能假装是真的，但分类仍保持「可重试」，
+        // 否则真超时会被误路由进人工（第 133 轮 Q1）。
         debug_assert!(ms > 0, "Timeout{{ms}} 不得为 0：传输层必须给真实超时值");
+        self.last_error = Some(timeout_reason(ms, &err));
         FetchOutcome::Timeout { ms }
     }
 
@@ -477,17 +515,60 @@ fn encode_query_component(raw: &str) -> String {
 ///
 /// 不能用 `parse_software().is_none()` 代替：解析失败（结构变了）与「data 为空」是两件事，
 /// 前者要进人工、后者是真无；混成一个会让「结构变化」被记成「没这个型号」。
-fn step1_data_is_empty(raw: &str) -> bool {
+/// step1 响应里 `data` 的四种形态。**「键都没有」不是「值为空」**：
+/// 接口表达「没有此型号」的实测形态是 `{"code":0,"data":""}`（键在、值为空）；
+/// 而 `{"code":404,"message":"err"}` 这种没有 `data` 键的响应，根本不是这个接口的应答，
+/// 只能按「结构变了、进人工」处置——按 NotFound 处置等于把型号从产品库里划掉（第 133 轮 F2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step1Data {
+    /// 键在、值为 null / 空串 / 空对象 / 空数组
+    Empty,
+    /// 键在、有内容
+    Present,
+    /// 响应里压根没有 `data` 键
+    MissingKey,
+    /// 压根不是 JSON
+    NotJson,
+}
+
+fn step1_data_state(raw: &str) -> Step1Data {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return false;
+        return Step1Data::NotJson;
     };
     match v.get("data") {
-        None | Some(serde_json::Value::Null) => true,
-        Some(serde_json::Value::String(s)) => s.trim().is_empty(),
-        Some(serde_json::Value::Array(a)) => a.is_empty(),
-        Some(serde_json::Value::Object(o)) => o.is_empty(),
-        _ => false,
+        None => Step1Data::MissingKey,
+        Some(serde_json::Value::Null) => Step1Data::Empty,
+        Some(serde_json::Value::String(s)) => {
+            if s.trim().is_empty() { Step1Data::Empty } else { Step1Data::Present }
+        }
+        Some(serde_json::Value::Array(a)) => {
+            if a.is_empty() { Step1Data::Empty } else { Step1Data::Present }
+        }
+        Some(serde_json::Value::Object(o)) => {
+            if o.is_empty() { Step1Data::Empty } else { Step1Data::Present }
+        }
+        Some(_) => Step1Data::Present,
     }
+}
+
+fn step1_data_is_empty(raw: &str) -> bool {
+    step1_data_state(raw) == Step1Data::Empty
+}
+
+/// 超时原因的文案。`ms == 0` 只可能来自「传输层没实现 `timeout_ms`」，
+/// 这时数字不能假装是真的，但分类仍是可重试的 timeout（第 133 轮 Q1）。
+fn timeout_reason(ms: u64, err: &str) -> String {
+    if ms == 0 {
+        format!("timeout_ms=0（传输层未报超时值）；原始错误：{err}")
+    } else {
+        err.to_string()
+    }
+}
+
+/// 时间戳归一：`trim` 后为空就存空串。
+/// 判定口径只在这里写一次，下游不必区分 `is_empty()` 与 `trim().is_empty()`（第 133 轮 F3）。
+fn normalize_fetched_at(raw: &str) -> String {
+    raw.trim().to_string()
 }
 
 /// 反爬页面的粗判据。宁可多看两眼（进人工），也不要把它当成「没这个型号」。
@@ -513,6 +594,10 @@ fn blocked_for_status(status: u16) -> Option<BlockKind> {
 }
 
 impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
+    fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
     fn fetch_once(&mut self, req: &SpecRequest) -> FetchOutcome {
         // 每次调用都从干净状态开始：否则「先失败后成功」的结果会挂着上一条失败原因，
         // 审计表里出现「抓取成功但原因是 DNS 失败」这种自相矛盾的记录（第 132 轮 R3）。
@@ -535,9 +620,12 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
         if looks_like_challenge(&s1_body) {
             return FetchOutcome::Blocked { kind: BlockKind::Challenge };
         }
-        if step1_data_is_empty(&s1_body) {
+        match step1_data_state(&s1_body) {
             // 伪造型号实测形态：code=0 且 data=""。**只判 code 会误成功**，所以这里判 data。
-            return FetchOutcome::NotFound;
+            Step1Data::Empty => return FetchOutcome::NotFound,
+            // 没有 data 键 / 不是 JSON：拒绝按「没这个型号」处置（第 133 轮 F2）。
+            Step1Data::MissingKey | Step1Data::NotJson => return FetchOutcome::StructureChanged,
+            Step1Data::Present => {}
         }
         // C-131-1（大）：已知版本（续跑）时，**不拿 step1 的解析结果改判 NotFound**。
         // 否则 step1 轻微变形就会把存在的型号记成不存在，等于从产品库里划掉它。
@@ -913,6 +1001,62 @@ mod tests {
         let out = f.fetch_once(&r);
         assert_ne!(out, FetchOutcome::NotFound, "已知版本时把存在的型号判成了 NotFound");
         assert_eq!(out, FetchOutcome::StructureChanged, "矩阵正解是结构变化，进人工");
+    }
+
+    #[test]
+    fn missing_data_key_is_structure_changed_not_not_found() {
+        // 第 133 轮 F2 / P1'：`data` 键都没有 ≠ 值为空。NotFound 是删库级结论，不得由它触发。
+        let no_key = r#"{"code":404,"message":"err"}"#;
+        assert_eq!(classify(no_key, r#"{"code":0,"data":{}}"#, "u", "t"), FetchOutcome::StructureChanged);
+        let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((200, no_key.to_string()))]), "t");
+        assert_eq!(f.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::StructureChanged);
+        // 对照组：键在、值为空，仍是 NotFound
+        let empty = r#"{"code":0,"data":""}"#;
+        let mut f2 = HttpFetcher::new(MockTransport::new(vec![Ok((200, empty.to_string()))]), "t");
+        assert_eq!(f2.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::NotFound);
+    }
+
+    #[test]
+    fn fetched_at_is_normalized_to_empty_string() {
+        // 第 133 轮 F3：空白时间戳在构造处就归一成空串，下游只需判 is_empty()。
+        match classify(r#"{"code":0,"data":[{"software":"V1"}]}"#, r#"{"code":0,"data":{"specItems":[{"productModel":"PM-1","spec1":"a","spec2":"b","val":"1"}]}}"#, "u", "   ") {
+            FetchOutcome::Fetched { fetched_at, .. } => assert_eq!(fetched_at, ""),
+            other => panic!("期望 Fetched，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn replay_never_stamps_1970_and_reports_reason() {
+        // 第 133 轮 F1 / P3' + Q3 / P2'：回放不得冒充时间；缺 dump 必须给原因。
+        let mut r = ReplayFetcher::default().with_page(
+            "PM-1",
+            r#"{"code":0,"data":[{"software":"V1"}]}"#,
+            r#"{"code":0,"data":{"specItems":[{"productModel":"PM-1","spec1":"a","spec2":"b","val":"1"}]}}"#,
+        );
+        match r.fetch_once(&req("https://x.invalid", "PM-1")) {
+            FetchOutcome::Fetched { fetched_at, .. } => {
+                assert_eq!(fetched_at, "", "回放默认不得写任何时间戳");
+                assert!(!fetched_at.contains("1970"), "1970 冒充时间被禁止");
+            }
+            other => panic!("期望 Fetched，实得 {other:?}"),
+        }
+        assert!(r.last_error().is_none(), "成功回放不该有失败原因");
+
+        assert_eq!(r.fetch_once(&req("https://x.invalid", "PM-NODUMP")), FetchOutcome::StructureChanged);
+        assert_eq!(r.last_error(), Some("no dump for PM-NODUMP"), "缺 dump 必须留下原因");
+
+        let mut r2 = ReplayFetcher::default()
+            .with_page("PM-1", r#"{"code":0,"data":[{"software":"V1"}]}"#, r#"{"code":0,"data":{"specItems":[]}}"#)
+            .with_fetched_at("2026-12-08T00:00:00Z");
+        assert!(matches!(r2.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::StructureChanged));
+    }
+
+    #[test]
+    fn zero_timeout_does_not_pass_as_real_number() {
+        // 第 133 轮 Q1：transport 未报超时值时，分类仍可重试，但原因里必须写明 0 是假的。
+        // debug 构建下 `timeout_outcome` 的 debug_assert 会先炸，所以这里直接钉文案函数。
+        assert!(timeout_reason(0, "request timeout").contains("timeout_ms=0"));
+        assert_eq!(timeout_reason(1500, "request timeout"), "request timeout");
     }
 
     #[test]
