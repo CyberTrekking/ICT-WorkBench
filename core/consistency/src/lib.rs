@@ -250,3 +250,33 @@ pub fn check_ports(supply: &PortSupply, demand: PortDemand, board_positions: Opt
 pub fn passes(findings: &[Finding]) -> bool {
     !findings.iter().any(|f| f.severity == Severity::Block)
 }
+
+/// PoE 端口侧供电预算校验（3.10「Σ(PD 需求功率) ≤ PoE 供电预算」）。
+///
+/// 与 [`check_power`] 的分工：那条算**机框电源额定 vs 整机负载**，这条算
+/// **交换机给受电设备供电的能力**。一台 24 口 PoE 交换机可能电源够、端口预算不够，
+/// 也可能反过来——两件事不能合成一条判。
+///
+/// 任一侧没值就报 `POWER_UNKNOWN`：取不到值不等于值满足（与机框口径一致）。
+pub fn check_poe_budget(supply_w: Option<f64>, demand_w: Option<f64>) -> Option<Finding> {
+    // 没有受电设备就没什么可算的——这条排在取数之前，否则「0 台要供电 + 预算没写」
+    // 会被误报成取不到值
+    if demand_w == Some(0.0) {
+        return None;
+    }
+    let (Some(s), Some(d)) = (supply_w, demand_w) else {
+        return Some(Finding {
+            code: "POWER_UNKNOWN".into(),
+            severity: Severity::Block,
+            detail: "PoE 预算或受电需求取不到值，无法判断带不带得动".into(),
+        });
+    };
+    if s + 1e-9 < d {
+        return Some(Finding {
+            code: "POE_BUDGET_SHORT".into(),
+            severity: Severity::Block,
+            detail: format!("受电需求 {d} W 超过所选交换机的 PoE 预算 {s} W"),
+        });
+    }
+    None
+}

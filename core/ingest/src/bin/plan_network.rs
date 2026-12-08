@@ -12,6 +12,7 @@
 
 use std::path::PathBuf;
 
+use ictwb_consistency::check_poe_budget;
 use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
     load_candidates, load_class, parse_demand, plan_all_tiers_with_rules, Demand, LineSpec,
@@ -38,6 +39,8 @@ fn demo() -> Demand {
         title: "小型办公整网（示例：1 网关 + 2 台 24 口 PoE 接入 + 6 个 AP）".into(),
         rules: Vec::new(),
         ctx: Default::default(),
+        // 6 个 AP 按每台 15W 算：与 ask-flow 的推导表同口径
+        poe_load_w: Some(90.0),
         lines: vec![
             line(
                 "出口网关",
@@ -130,6 +133,32 @@ fn main() {
         }
         let lines = set.delivery_lines();
         let tot = totals(&lines);
+        let mut blocked = false;
+
+        // PoE 预算跨层校验：供给 = 各台交换机的 PoE 预算 × 台数；需求 = 需求侧声明的受电总功率。
+        // 取不到就不放行（POWER_UNKNOWN），不默认当作够用。
+        if let Some(load) = demand.poe_load_w {
+            let mut supply = 0.0;
+            let mut known = true;
+            for r in &set.rows {
+                if let Some(w) = r.cand.supply.get("poe_budget_w") {
+                    supply += w * r.qty as f64;
+                } else if r.cand.supply.contains_key("poe") {
+                    // 会 PoE 但预算没写：算不出来，按未知处理
+                    known = false;
+                }
+            }
+            let f = check_poe_budget(if known { Some(supply) } else { None }, Some(load));
+            match f {
+                Some(f) => {
+                    println!("  [{}] {}：{}", f.code, if f.severity == ictwb_consistency::Severity::Block { "拦" } else { "提示" }, f.detail);
+                    if f.severity == ictwb_consistency::Severity::Block {
+                        blocked = true;
+                    }
+                }
+                None => println!("  PoE 预算够：需求 {load} W ≤ 供给 {supply} W"),
+            }
+        }
         let devs: Vec<Deviation> = set
             .rows
             .iter()
@@ -148,7 +177,14 @@ fn main() {
                 })
             })
             .collect();
-        let rows = export_rows(&lines, &devs, true).expect("这组输入应当可导出");
+        // 自洽没过就不导出——UI 侧也没有绕过的口子（R-07 / D-430）
+        let rows = match export_rows(&lines, &devs, !blocked) {
+            Ok(r) => r,
+            Err(e) => {
+                println!("  不可交付（自洽校验未过）：{e:?}");
+                continue;
+            }
+        };
         for r in &rows {
             println!("  {}", r.join(","));
         }
@@ -174,6 +210,6 @@ fn main() {
     println!("\n**本次未做的整网校验（不能当成品交付）**：");
     println!("  - 上联链路与光模块配对（端口数够 ≠ 接得上）");
     println!("  - 授权 / License 齐套");
-    println!("  - 供电链路（PoE 预算只校验单机，没算整链）");
+    println!("  - 供电链路的机框电源侧（PoE 端口预算已按整网合计校验）");
     println!("  - 管理网 / 无线控制器纳管可达性");
 }

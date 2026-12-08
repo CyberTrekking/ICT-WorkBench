@@ -34,3 +34,4 @@ ictwb-scoring = { path = "../scoring" }
 ictwb-tier = { path = "../tier" }
 ictwb-delivery = { path = "../delivery" }
 ictwb-evidence = { path = "../evidence" }
+ictwb-consistency = { path = "../consistency" }

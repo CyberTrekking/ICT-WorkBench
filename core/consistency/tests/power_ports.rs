@@ -165,3 +165,41 @@ fn no_card_needs_no_slot_model() {
     let f = check_ports(&s, PortDemand { copper: 24, fiber: 4 }, None);
     assert!(f.is_empty());
 }
+
+#[test]
+fn poe_budget_short_is_blocked() {
+    // 6 台 AP × 15W = 90W，交换机只给 60W → 带不动
+    let f = check_poe_budget(Some(60.0), Some(90.0)).expect("必须报");
+    assert_eq!(f.code, "POE_BUDGET_SHORT");
+    assert_eq!(f.severity, Severity::Block);
+    assert!(f.detail.contains("90"));
+}
+
+#[test]
+fn poe_budget_enough_passes_without_finding() {
+    assert!(check_poe_budget(Some(370.0), Some(90.0)).is_none());
+}
+
+#[test]
+fn poe_budget_exact_boundary_passes() {
+    // 等于不算超：Σ额定 = L 在机框口径里也是过
+    assert!(check_poe_budget(Some(90.0), Some(90.0)).is_none());
+}
+
+#[test]
+fn poe_budget_missing_value_is_block_not_skip() {
+    assert_eq!(
+        check_poe_budget(None, Some(90.0)).unwrap().code,
+        "POWER_UNKNOWN"
+    );
+    assert_eq!(
+        check_poe_budget(Some(370.0), None).unwrap().code,
+        "POWER_UNKNOWN"
+    );
+}
+
+#[test]
+fn no_powered_device_needs_no_budget() {
+    assert!(check_poe_budget(Some(0.0), Some(0.0)).is_none());
+    assert!(check_poe_budget(None, Some(0.0)).is_none(), "没有受电设备时缺预算不算错");
+}

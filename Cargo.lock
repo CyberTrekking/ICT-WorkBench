@@ -201,6 +201,7 @@ dependencies = [
 name = "ictwb-ingest"
 version = "0.0.0"
 dependencies = [
+ "ictwb-consistency",
  "ictwb-db",
  "ictwb-delivery",
  "ictwb-evidence",

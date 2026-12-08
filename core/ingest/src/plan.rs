@@ -43,6 +43,8 @@ pub struct Demand {
     pub rules: Vec<(String, String)>,
     /// 规则条件用的上下文（如 `scene=residential`）。来自需求侧，不由引擎猜。
     pub ctx: BTreeMap<String, String>,
+    /// 整网受电需求总功率（W）。不填就不做 PoE 预算校验——**不默认当作摄像头场景**。
+    pub poe_load_w: Option<f64>,
 }
 
 fn parse_kind(item: &serde_json::Value, slot: &str) -> Result<Kind, String> {
@@ -121,7 +123,8 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
             }
         }
     }
-    Ok(Demand { title, lines, rules, ctx })
+    let poe_load_w = v.get("poe_load_w").and_then(|x| x.as_f64());
+    Ok(Demand { title, lines, rules, ctx, poe_load_w })
 }
 
 fn parse_hard(v: &serde_json::Value) -> Result<Vec<Requirement>, String> {

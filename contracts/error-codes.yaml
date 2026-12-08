@@ -253,6 +253,21 @@ gate_codes:
       applicability: not_applicable
       main_path_note: "汇总码：主路径用 EMPTY_CHASSIS / SLOT_OVERFLOW 等具体码表达同一事实，汇总码不再单独抛"
   power_gate:
+    - code: POE_BUDGET_SHORT
+      name: PoE 供电预算不足
+      semantics: |
+        3.10 自洽校验「Σ(PD 需求功率) ≤ PoE 供电预算」的实现码。方案内全部受电设备
+        （AP / 摄像头 / 话机 / 门禁…）的需求功率合计超过所配交换机的 PoE 输出预算合计。
+        与 PSU_OVERFLOW（机框电源额定 < 整机负载）不是一回事：那条算的是机箱电源，
+        这条算的是**端口侧给受电设备供电的能力**，两者同时可能都满足或都不满足。
+        判据：Σ(单台受电功率 × 台数) > Σ(PoE 预算 × 台数) 即 block；任一侧取不到值
+        报 POWER_UNKNOWN（取不到值不等于值满足）。
+      severity: block
+      blocking: true
+      enforced_by: ["core/consistency::check_poe_budget", "core/ingest::plan::check_poe_across_layers"]
+      pending_impl: false
+      main_path_bound: true
+      main_path_note: "整网输出前校验；需求未声明受电负载时不判（不默认当作摄像头场景）"
     - code: POWER_UNKNOWN
       name: 功耗值缺失
       semantics: "机箱/板卡/引擎功耗或电源额定任一取不到；等同 FAIL，不放行，不得记 SKIP / REFERENCE / 参考值"
