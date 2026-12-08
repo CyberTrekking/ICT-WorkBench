@@ -77,16 +77,28 @@ items:
     page: 出方案
     feature: 完备度进度条与前置条件提示
     source_line: 1044
-    semantic_map: "未满足前置条件时提示并阻止真实配单，清单仅为预览"
+    semantic_map: "未满足前置条件时提示并阻止真实配单，清单仅为预览；D-422 起缺口清单的粒度是「引擎缺哪个槽位」，不按参数名逐项列"
     classification: must
-    deprecated_note: "无"
+    decision_ref: D-422
+    deprecated_note: "原型按参数名逐项列缺的写法作废（客户看不懂、也不该答）"
     parity: "A=B"
   - id: UI-P04
     page: 出方案
-    feature: 完善需求补填
+    feature: 完善需求补填（D-422 业务化改造）
     source_line: 1052
-    semantic_map: "终端规模 / 覆盖面积 / 无线层级 / 偏好；保存后重新评估完备度"
+    semantic_map: "按引擎实际缺哪个槽位动态出题，一次最多 3 题（config/ask-flow.json 的 max_questions）；问题文案只说需求、不出现任何参数名（端口数 / PoE / 上联 / 光纤 / 预算 / 带宽 / 介质 / 电口 / 光口 / 速率），由 core/ingest/tests/ask_flow.rs 逐题扫描守死；能由「场所 + 规模」推导的不问（derive.*）；客户答不出的走 Assumed 并在结果页显示「这是按常见情况假设的，可改」，不得冒充客户答的。每个槽位值带 Basis（Answered / Derived / Assumed）"
     classification: must
+    decision_ref: D-422
+    deprecated_note: "原型 L1045-L1060 的三个写死输入（终端规模 / 覆盖面积 / 无线层级）与 L1870-L1910 的演示算法（基准 46 / 每项 18）作废，仅作历史留痕"
+    parity: "A=B（两版共用同一套问题表与同一套推导，问题表由 core 提供，UI 只渲染）"
+    open_item: "原型本体同步须用户授权豁免 R-19（禁止改动 prototype/index.html 本体）；未授权前只立契约不动本体"
+  - id: UI-P04b
+    page: 出方案
+    feature: 假设标注与偏离提示（D-422 / D-417）
+    source_line: 1052
+    semantic_map: "结果页对每个「按常见情况假设」的槽位显示可改标注；对规则择优的异常结果分别提示：规则 R-xxx 无法执行（指定型号不在可选范围）/ 为控预算偏离规则 R-xxx / 规则 A 与 B 冲突需人工裁决。提示文案由 core/match/src/prefer.rs 的 Why::notice 产出，UI 不自造措辞"
+    classification: must
+    decision_ref: D-423
     deprecated_note: "无"
     parity: "A=B"
   - id: UI-P05
