@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 import openpyxl
 
@@ -1094,7 +1095,9 @@ def _with_power_gate(box, parts, gapstr):
     if verdict == "FAIL":
         return None, ((gapstr + "；") if gapstr else "") + f"[电源] {msg}；本行不放行"
     if verdict == "FLAG":
-        return parts, ((gapstr + "；") if gapstr else "") + f"[电源] {msg}"
+        # FLAG（PSU_RATING_DERIVED 等派生值）：只标记不阻断（R-11），与 FAIL 必须用不同词，
+        # 否则同一串既说「不阻断」又被判阻断（第 120 轮 T12 C-120-1）。
+        return parts, ((gapstr + "；") if gapstr else "") + f"[电源提示] {msg}"
     return parts, gapstr
 
 
@@ -1389,8 +1392,40 @@ def _psu_list(bx):
 # 缺口严重度词表（N-118-3 / contracts/gap-severity.yaml）：三个前缀，两类消费者共用同一判据，
 # 不许再写 `"阻断" in text` 这种子串匹配——同一行会在两条路径上得到相反待遇。
 # 全部已知前缀（N-119-1：与 contracts/gap-severity.yaml 的 levels 必须逐字相等，门禁有断言）
-GAP_PREFIX_BLOCKING = ("[阻断]", "[待核]", "[准入]", "[配套]", "[电源]", "[待确认]", "[子件]", "[缺口]")
-GAP_PREFIX_ADVISORY = ("[负偏离]", "[概算]", "[告警]", "[说明]")
+GAP_PREFIX_BLOCKING = ("[阻断]", "[待核]", "[准入]", "[配套]", "[电源]", "[待确认]", "[缺口]")
+GAP_PREFIX_ADVISORY = ("[负偏离]", "[概算]", "[告警]", "[说明]", "[子件]", "[电源提示]")
+# 第 120 轮 T12 C-120-1：[子件] 是 E1-s 软边专用标记（本函数上方注释即写「只提示不阻断」），
+# R-11 明写 E1-s 只 flag、无淘汰权 → 归 ADVISORY。[电源] 一词拆两半：FAIL 用 [电源]，
+# FLAG（派生值 PSU_RATING_DERIVED）改用 [电源提示]，否则同一串同时宣称「不阻断」和「阻断」。
+
+# 标签统一识别（门禁 _check_gate_severity 用同一套规则，不许两边再各写一份正则）：
+# 取全部 [...]，丢掉正则字符类等噪声，只留「全汉字」或「全大写字母/下划线/空格」两种形态，
+# 这样 5 个汉字以上（[待人工确认]）与 ASCII（[POWER]）都逃不掉。
+_TAG_RE = re.compile(r"\[([^\[\]]{1,16})\]")
+_TAG_CJK = re.compile(r"^[\u4e00-\u9fff]+$")
+_TAG_ASCII = re.compile(r"^[A-Z][A-Z0-9_ ]*$")
+
+
+def _load_error_code_tags() -> frozenset:
+    """[CODE] 形态的伴随标签：契约里登记过的错误码不算缺口严重度（如 [SLOT_MODEL_UNKNOWN]）。"""
+    fp = Path(__file__).resolve().parents[2] / "contracts" / "error-codes.yaml"
+    try:
+        txt = fp.read_text(encoding="utf-8")
+    except OSError:
+        return frozenset()
+    return frozenset("[" + c + "]" for c in re.findall(r"^\s*- code: (\S+)\s*$", txt, re.M))
+
+
+ERROR_CODE_TAGS = _load_error_code_tags()
+
+
+def gap_tags(text) -> list:
+    """从一段缺口文本里取出全部标签 token（含 error-codes 里的伴随标签，由调用方决定怎么处理）。"""
+    out = []
+    for tok in _TAG_RE.findall(str(text)):
+        if _TAG_CJK.match(tok) or _TAG_ASCII.match(tok):
+            out.append("[" + tok + "]")
+    return out
 GAP_PREFIX_RESERVED = ("[告警]",)   # 契约标 reserved：语义保留、当前无发射点
 
 
@@ -1409,7 +1444,7 @@ def gap_is_blocking(g) -> bool:
     # 用「；」拼成一整串（gapstr + "；" + "[电源] …"），只看开头的话，
     # 串首是 [说明]/[负偏离] 就会把串尾的「本行不放行」吞掉——这就是新的 fail-open。
     # 规则：扫出串内所有「[2~4 汉字]」标签，只要有一个不在 ADVISORY 里（含完全没标签）→ 阻断。
-    tags = re.findall(r"\[[\u4e00-\u9fff]{2,4}\]", text)
+    tags = [t for t in gap_tags(text) if t not in ERROR_CODE_TAGS]
     if not tags:
         return True
     return any(t not in GAP_PREFIX_ADVISORY for t in tags)

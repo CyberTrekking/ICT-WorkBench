@@ -29,8 +29,13 @@ levels:
     meaning: 清单未给关键参数、暂按最低价凑整机，须人工确认后方可交付
     signer: 方案确认人
   - prefix: "[子件]"
-    blocking: true
-    meaning: 必配子件缺失或未核实（与 [阻断] 同一族，历史写入点用的短标记）
+    blocking: false
+    meaning: E1-s 软边缺件提示（pick_any.chassis 里 `"[阻断]" if hard else "[子件]"` 的软边分支）；
+      R-11 明写 E1-s 只 flag、无淘汰权，故只提示不阻断
+    signer: null
+  - prefix: "[电源提示]"
+    blocking: false
+    meaning: power_gate 返回 FLAG（如 PSU_RATING_DERIVED 派生额定值）时的提示；只有 FAIL 用 [电源]
     signer: null
   - prefix: "[缺口]"
     blocking: true
@@ -53,6 +58,13 @@ levels:
     status: reserved        # 语义保留，当前无字面量发射点；一旦启用须先去掉 reserved
     meaning: 提示性信息，不影响交付
     signer: null
+semantics_note: |
+  blocking: true 的语义 = 「不得作为可直接对外报价的成品交付，须先整改/人工确认」，
+  不是「程序拒绝生成文件」。M0 的 spike 产物本来就是给人看的（第 120 轮 T12 N-120-4 要求
+  契约与实现必须同一句话，二选一，本档选「改措辞」）：实现侧 nl2plan.render_xlsx 在 blocking
+  非空时首行渲染「⚠ 交付前置条件未满足…须整改后才可对外报价」，并正常出文件。
+  若将来要求硬拒绝出文件，须改实现并同步改本行，不得只改一边。
+
 predicate: "spikes/pick/pick_any.py:gap_is_blocking —— 唯一判据；默认拒绝（只放行 ADVISORY 白名单）"
 alignment: "scripts/check_gate_override.py:_check_gap_severity —— 断言本文件 levels 的前缀集 == 代码里三个常量之和"
 consumers:

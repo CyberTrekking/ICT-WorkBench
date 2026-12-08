@@ -73,11 +73,11 @@ def main():
         if q == 0 or re.search(r"^(监控|综合布线|网络|安防|智能化).{0,4}系统$", n):
             continue   # 分部标题行，不是设备
         if re.search(r"半球|枪机|摄像机", n):
-            gaps.append(f"{n}：监控摄像机，产品库无此品类（库外物料）"); continue
+            gaps.append(f"[说明] {n}：监控摄像机，产品库无此品类（库外物料，D-024 不算不自洽）"); continue
         if re.search(r"硬盘录像机|硬盘|存储", n):
-            gaps.append(f"{n}：存储设备，产品库无此品类（库外物料）"); continue
+            gaps.append(f"[说明] {n}：存储设备，产品库无此品类（库外物料，D-024 不算不自洽）"); continue
         if re.search(r"机柜|弱电箱|配线|网线|双绞|配管", n):
-            gaps.append(f"{n}：综合布线/机柜，库外物料"); continue
+            gaps.append(f"[说明] {n}：综合布线/机柜，库外物料（D-024 不算不自洽）"); continue
 
         if "AP" in n.upper():
             panel = "面板" in n or "墙面" in n

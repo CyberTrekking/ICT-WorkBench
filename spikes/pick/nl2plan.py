@@ -627,8 +627,10 @@ def render_xlsx(out, path):
         s[s.max_row][1].font = bold
         s[s.max_row][5].font = bold
         s[s.max_row][7].font = bold
-        real_gaps = [g for g in r["gaps"] if not str(g[2]).startswith("[说明]")]
-        notes = [g for g in r["gaps"] if str(g[2]).startswith("[说明]")]
+        # 第 120 轮 T12 §三.3：分流必须走判据，不能再靠 startswith("[说明]")——
+        # 否则 "[说明] a；[电源] b" 在 Excel 里被当纯说明、在 blocking 里却是阻断，两套解释。
+        real_gaps = [g for g in r["gaps"] if P.gap_is_blocking(g)]
+        notes = [g for g in r["gaps"] if not P.gap_is_blocking(g)]
         if notes:
             s.append([])
             s.append(["方案说明", ""])

@@ -145,7 +145,7 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
 # §131：第 35 轮 verdict=ALLOW，故本轮常量即「已通过轮次」，release_trace 应转 PASS。按 AGENTS.md L2207「轮次 +1 只在新一轮复审实际结束后做」，
 # 此处置 30 而非 29：29 已是历史 ESCALATE，把它当要求轮次等于要求一个不可再变的旧结论，
 # release_trace 将永久 FAIL、无任何可达的通过路径。下一轮出 ALLOW 后应显式改为下一轮号。
-REQUIRED_REVIEW_ROUND = 119  # 第 112 轮 ESCALATE（brand 维缺口已补、计划已拆档）
+REQUIRED_REVIEW_ROUND = 120  # 第 112 轮 ESCALATE（brand 维缺口已补、计划已拆档）
 # 推进到 36 的原因：记录里已有 round=36 而常量停在 35，门禁会报「轮次未推进」——那是把一个
 # 结论性事实（最新一轮没通过）说成程序疏漏。常量推进后 FAIL 理由变成「第 36 轮 ESCALATE」，如实。
 # 下一轮出 ALLOW 后推进到 37。
@@ -1557,16 +1557,46 @@ def _check_gap_severity(root: Path) -> Dict[str, str]:
         got |= set(re.findall(r'"(\[[^"]+\])"', m.group(1)))
     if not want:
         return _check("gap_severity", FAIL, "契约 levels 没解析出任何前缀（格式变了？）")
-    # 光对常量还不够：真正发射缺口的是字面量。扫生产模块里所有「以 [xx] 开头的字符串字面量」，
-    # 任何一个不在契约里 → 就是「加了新词没登记」（第 119 轮 T12 的可证伪预测）。
+    # 光对常量还不够：真正发射缺口的是字面量。扫所有「往 gaps 里写」的模块里的标签 token，
+    # 任何一个既不在契约、也不是 error-codes 里登记过的伴随标签 → FAIL。
+    # 第 120 轮 T12 C-120-2：原来只扫 3 个文件、只认 2~4 汉字，5 字标签与 [POWER] 在两侧同时逃逸。
+    sys.path.insert(0, str(root / "spikes" / "pick"))
+    try:
+        import pick_any as _pa  # 与运行时共用同一套 gap_tags，禁止两边各写一份正则
+        _tags = _pa.gap_tags
+        _skip = set(_pa.ERROR_CODE_TAGS)
+    except Exception as exc:  # noqa: BLE001  - 真空失败要红，不能当通过
+        return _check("gap_severity", FAIL, f"无法导入 pick_any.gap_tags：{exc}")
+    _TAG_AT_LIT = re.compile(r'(?<=["\'；])[\[［][^\[\]］]{1,16}[\]］]')
+    _SKIP_LINE = ('"""', "'''")
+
+    def _src_tags(body: str) -> list:
+        """源码里的缺口标签：只认「紧跟在引号或『；』之后」的 [...]。
+
+        排除三类噪声，而不是靠字符数猜：注释行、文档串行、含 `re.` 的行
+        （正则字符类 [个口] / [GM] / [不非没未无别勿] 都不是缺口标签）。
+        f"[新词] …" 这类真实发射点照样被抓。
+        """
+        keep = []
+        for line in body.splitlines():
+            st = line.strip()
+            if st.startswith("#") or st.startswith(_SKIP_LINE):
+                continue
+            if "re." in line:
+                continue
+            keep.extend(_TAG_AT_LIT.findall(line))
+        return _tags("\n".join(keep))
+
     emitted: set[str] = set()
-    for rel in ("pick_any.py", "nl2plan.py", "pick_bom.py"):
-        fp = root / "spikes" / "pick" / rel
-        if not fp.is_file():
+    scanned = []
+    for fp in sorted((root / "spikes" / "pick").glob("*.py")):
+        body = fp.read_text(encoding="utf-8")
+        if "gaps.append(" not in body and "gap_is_blocking(" not in body:
             continue
-        # 只认「[2~4 个汉字]」且紧贴引号的形态，避开正则字符类 [^，,；] 这类噪声
-        for lit in re.findall(r'["\'](\[[\u4e00-\u9fff]{2,4}\])', fp.read_text(encoding="utf-8")):
-            emitted.add(lit)
+        scanned.append(fp.name)
+        emitted |= set(_src_tags(body)) - _skip
+    if not scanned:
+        return _check("gap_severity", FAIL, "没扫到任何写缺口的模块（扫描条件失效？）")
     extra = sorted(emitted - want)
     if extra:
         return _check("gap_severity", FAIL, "代码里出现契约未登记的前缀：" + " ".join(extra))
