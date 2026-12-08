@@ -128,6 +128,9 @@ pub struct Db {
 #[derive(Debug)]
 pub enum DbError {
     Sql(rusqlite::Error),
+    /// 升级前备份失败。**中止打开**而不是继续：没有退路的原地升级比不升级更贵
+    /// （N-164-4：v3 真实库里有 537 型号 + 112 条边，删库重导不是零成本）。
+    Backup(String),
     /// 库结构问题（版本过新 / 迁移表与 DDL 脱节）。**不是**可忽略的警告：
     /// 让它继续跑，等于用旧代码写新库，或让缺列的库带着数据往下走。
     Schema(String),
@@ -139,6 +142,7 @@ impl std::fmt::Display for DbError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DbError::Sql(e) => write!(f, "{e}"),
+            DbError::Backup(m) => write!(f, "升级前备份失败：{m}"),
             DbError::Schema(m) => write!(f, "库结构不合格：{m}"),
             DbError::Invariants(v) => {
                 let codes: Vec<&str> = v.iter().map(|x| x.code).collect();
@@ -156,13 +160,48 @@ impl From<rusqlite::Error> for DbError {
     }
 }
 
+/// 旧库升级前先留一份 `{file}.bak-v{found}`（已存在就不覆盖）。
+///
+/// 为什么现在做：`migrate` 是原地改文件库；v5 之后任何一次「加列」都只能删库重导，
+/// 而真实库里有型号与组合边（N-164-4）。备份是唯一零成本的退路。
+///
+/// 只在 `0 < found < SCHEMA_VERSION` 时做：全新库、同版本库、以及「未来库」都不备份
+/// （后者本来就要被拒，备份等于给垃圾文件）。
+fn backup_before_upgrade(path: &Path, conn: &Connection) -> Result<(), DbError> {
+    let found: i32 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(DbError::Sql)?;
+    if found <= 0 || found >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    let bak = path.with_file_name(format!(
+        "{}.bak-v{found}",
+        path.file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "db".to_string())
+    ));
+    if bak.exists() {
+        return Ok(()); // 同一代旧库只留一份，不覆盖（旧备份可能才是唯一的原始态）
+    }
+    std::fs::copy(path, &bak).map_err(|e| {
+        DbError::Backup(format!(
+            "无法把 {path:?} 复制到 {bak:?}（{e}）；已中止打开，避免把老库原地改成新版却无退路"
+        ))
+    })?;
+    Ok(())
+}
+
 impl Db {
     /// 打开（必要时创建）并完成 配置 → 迁移 → 启动自检。
     ///
     /// `foreign_keys` 必须显式打开：SQLite 默认**不**强制外键，不打开等于 DDL 里的
     /// `REFERENCES` 全成注释。
     pub fn open(path: impl AsRef<Path>, registry: &SlotRegistry) -> Result<Db, DbError> {
+        let path = path.as_ref();
         let conn = Connection::open(path)?;
+        if path.exists() {
+            backup_before_upgrade(path, &conn)?;
+        }
         Self::finish(conn, registry)
     }
 
@@ -829,6 +868,49 @@ mod tests {
         assert!(msg.contains("sku_param"), "错误要指名是哪张表：{msg}");
         assert!(msg.contains("13"), "错误要给期望列数：{msg}");
         let _ = std::fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[test]
+    fn opens_old_db_only_after_taking_a_backup() -> Result<(), Box<dyn std::error::Error>> {
+        // N-164-4：v3 库升级到当前版本前必须先留下 .bak-v3；内容要真的是升级前的库。
+        let path = std::env::temp_dir().join(format!(
+            "ictwb-bak-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let old = Connection::open(&path)?;
+            old.execute_batch(DDL.join("\n").as_str())?;
+            old.pragma_update(None, "user_version", 3)?;
+        }
+        let db = Db::open(&path, &registry())?;
+        let v: i32 = db
+            .connection()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(v, SCHEMA_VERSION, "前置：升级已发生");
+
+        let bak = path.with_file_name(format!(
+            "{}.bak-v3",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        assert!(bak.exists(), "升级前必须留下 {bak:?}");
+
+        // 备份是升级前的形态：它自己的 user_version 仍是 3。
+        let old_copy = Connection::open(&bak)?;
+        let bak_v: i32 = old_copy.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(bak_v, 3, "备份必须是升级前的库，不是升级后的");
+
+        // 同版本再开一次：不得再产生第二份备份，也不得覆盖已有备份。
+        let before = std::fs::metadata(&bak)?.modified()?;
+        let _ = Db::open(&path, &registry())?;
+        assert_eq!(std::fs::metadata(&bak)?.modified()?, before, "已有备份不得被覆盖");
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&bak);
         Ok(())
     }
 

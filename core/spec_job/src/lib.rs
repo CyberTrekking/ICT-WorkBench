@@ -43,6 +43,29 @@ pub fn params_rows_of(outcome: &FetchOutcome) -> u32 {
     }
 }
 
+/// `note` 段的取值：缺失用 `-`；值里**不许**有 ` | ` 或换行。
+///
+/// 为什么在源头断言而不是在解析侧转义：` | ` 是段分隔符，替换成 ` / ` 之后原文不可恢复
+/// （N-161-3 / N-164-3）。现在安全只是碰巧——note 目前只有四句内部常量；
+/// 哪天把抓取器原文塞进来就会静默失真。断言让「塞原文」这件事当场失败，而不是入库后才发现。
+fn note_segment(note: Option<&str>) -> String {
+    match note {
+        None => "-".to_string(),
+        Some(s) => {
+            debug_assert!(
+                !s.contains(" | "),
+                "note 不得含 ` | `：审计行按 ` | ` 分段，替换会让原文不可恢复"
+            );
+            debug_assert!(
+                !s.contains('\n') && !s.contains('\r'),
+                "note 不得含换行：审计行是「一行一记录」"
+            );
+            s.replace(" | ", " / ")
+                .replace(['\n', '\r'], " ")
+        }
+    }
+}
+
 impl RunReport {
     /// 审计行（一行一条，key=value，便于 grep 与机检）。
     /// 落盘方接上之前，这条串就是「审计口径」的可机检验收点（第 137 轮 H3 两撇）。
@@ -61,7 +84,7 @@ impl RunReport {
             self.attempts,
             self.fetch_calls,
             self.last_error.as_deref().unwrap_or("-").replace(" | ", " / "),
-            self.note.as_deref().unwrap_or("-").replace(" | ", " / "),
+            note_segment(self.note.as_deref()),
         )
     }
 }
@@ -482,6 +505,26 @@ mod tests {
         let mut job2 = Job::new(&["B"], 3);
         let r2 = job2.run_pending(&mut Silent, "https://x.invalid").expect("B 应被调度");
         assert_eq!(r2.note.as_deref(), Some("抓取器未提供失败原因"));
+    }
+
+    #[test]
+    #[should_panic(expected = "note 不得含 ` | `")]
+    fn note_with_separator_is_caught_at_the_source() {
+        // N-164-3：允许它被「替换后入库」等于默认失真可接受。这里要求当场炸。
+        let mut r = RunReport {
+            sku: "A".into(),
+            state: State::Failed,
+            fail_reason: Some(FailReason::Challenge),
+            last_error: None,
+            note: Some("抓到 | 但时间戳为空".into()),
+            params_basis: ParamsBasis::RowsOnly,
+            params_written: 0,
+            attempts: 1,
+            fetch_calls: 1,
+            raw_for_reapply: None,
+        };
+        let _ = r.audit_row();
+        r.note = None;
     }
 
     #[test]

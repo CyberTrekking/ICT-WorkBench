@@ -16,8 +16,46 @@ use rusqlite::{Connection, params};
 /// v2 = v1 + `note`（第 163 轮 N-163-3：`RunReport.note` 此前从不入行，
 /// 审计表只留枚举化的 `fail_reason`，复盘「为什么判成这一态」时缺一层原话）。
 pub const AUDIT_ROW_VERSION: i64 = 2;
-/// 仍可解析的最旧版本。
+/// 仍可解析的最旧版本。**真的接在解析上**（`allowed_segments` 用它判下界）。
+///
+/// 抬它的判据（不是承诺）：`SELECT count(*) FROM audit_log WHERE schema_v < N` 连续为 0，
+/// 且 `.local/` 没有该版本的文本归档，即可把下界抬到 N 并删掉对应臂（N-164-1）。
 pub const AUDIT_ROW_VERSION_MIN: i64 = 1;
+
+/// 版本 → 合法段集合。表驱动，是为了让 `MIN` / `MAX` 两个常量真的决定行为，
+/// 而不是「声明了一个开关、代码里却硬编码 v1/v2」（N-164-1：零影响旋钮）。
+const SEGMENTS: &[(i64, &[&str])] = &[
+    (
+        1,
+        &[
+            "v", "sku", "state", "fail_reason", "params_basis",
+            "params_written", "attempts", "fetch_calls", "last_error",
+        ],
+    ),
+    (
+        2,
+        &[
+            "v", "sku", "state", "fail_reason", "params_basis",
+            "params_written", "attempts", "fetch_calls", "last_error", "note",
+        ],
+    ),
+];
+
+/// 按版本取合法段集合。`min` 由调用方传入（生产用 [`AUDIT_ROW_VERSION_MIN`]），
+/// 测试可以直接传更大的下界来证明「抬下界会让旧版本被拒」。
+fn allowed_segments(v: i64, min: i64) -> Result<&'static [&'static str], String> {
+    if v < min {
+        return Err(format!(
+            "审计行版本 v={v} 低于本程序保留的最旧版本 v={min}（更旧的行不再解析）"
+        ));
+    }
+    match SEGMENTS.iter().find(|(ver, _)| *ver == v) {
+        Some((_, segs)) => Ok(segs),
+        None => Err(format!(
+            "审计行版本 v={v} 不是本程序支持的 v={min}..={AUDIT_ROW_VERSION}（旧代码不猜新格式）"
+        )),
+    }
+}
 
 /// 一行审计的字段集，字段名与 `audit_log` 列一一对应。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,21 +110,7 @@ pub fn parse_audit_row(row: &str) -> Result<AuditRecord, String> {
         }
     }
     let v = v.ok_or_else(|| "审计行缺少版本段 `v=`".to_string())?;
-    let allowed: &[&str] = match v {
-        1 => &[
-            "v", "sku", "state", "fail_reason", "params_basis",
-            "params_written", "attempts", "fetch_calls", "last_error",
-        ],
-        2 => &[
-            "v", "sku", "state", "fail_reason", "params_basis",
-            "params_written", "attempts", "fetch_calls", "last_error", "note",
-        ],
-        other => {
-            return Err(format!(
-                "审计行版本 v={other} 不是本程序支持的 v=1/v={AUDIT_ROW_VERSION}（旧代码不猜新格式）"
-            ))
-        }
-    };
+    let allowed = allowed_segments(v, AUDIT_ROW_VERSION_MIN)?;
 
     let mut sku: Option<String> = None;
     let mut state: Option<String> = None;
@@ -138,6 +162,17 @@ pub fn parse_audit_row(row: &str) -> Result<AuditRecord, String> {
             "last_error" => once(&mut last_error, "last_error", val)?,
             "note" => once(&mut note, "note", val)?,
             _ => unreachable!("allowed 已覆盖"),
+        }
+    }
+
+    // 段必须齐全：可选段的值可以是 `-`，但**段本身必须出现**。
+    // 只查「必需段」不够——生产方哪天把 note 段整个删掉而版本号还是 2，
+    // 解析会静默补 None，和 N-163-3 修掉的那个 bug 长得一模一样（N-164-2）。
+    for k in allowed {
+        if !segs.iter().any(|(kk, _)| kk == k) {
+            return Err(format!(
+                "审计行(v={v})缺少段 `{k}`：可选段的值可以是 `-`，但段本身必须出现（缺段=格式漂移，不许静默补 None）"
+            ));
         }
     }
 
@@ -284,6 +319,17 @@ mod tests {
     }
 
     #[test]
+    fn min_version_constant_is_wired_not_decorative() {
+        // N-164-1：`AUDIT_ROW_VERSION_MIN` 必须真的决定下界。
+        // 传 min=2 时 v1 必须被拒；若仍 Ok，说明常量只是摆设。
+        assert!(allowed_segments(1, 2).is_err(), "抬下界后 v1 必须被拒");
+        assert!(allowed_segments(2, 2).is_ok());
+        assert!(allowed_segments(1, AUDIT_ROW_VERSION_MIN).is_ok(), "默认下界仍保留 v1");
+        let err = allowed_segments(0, 1).unwrap_err();
+        assert!(err.contains("最旧版本"), "{err}");
+    }
+
+    #[test]
     fn newer_version_is_rejected() {
         let err = parse_audit_row(&row().replace("v=2", "v=3")).unwrap_err();
         assert!(err.contains("版本"), "更高版本必须拒收：{err}");
@@ -294,7 +340,13 @@ mod tests {
         let dup = format!("{} | sku=PM-0002", row());
         assert!(parse_audit_row(&dup).unwrap_err().contains("重复"));
         let missing = "v=2 | sku=PM-0001 | state=done".to_string();
-        assert!(parse_audit_row(&missing).unwrap_err().contains("params_basis"));
+        let err = parse_audit_row(&missing).unwrap_err();
+        assert!(err.contains("缺少段"), "缺段必须点名：{err}");
+
+        // 缺「可选段」也必须报：值可以是 `-`，但段本身不许消失（N-164-2）。
+        let no_note = row().replace(" | note=-", "");
+        let err = parse_audit_row(&no_note).unwrap_err();
+        assert!(err.contains("缺少段 `note`"), "缺 note 段不得静默补 None：{err}");
     }
 
     #[test]
