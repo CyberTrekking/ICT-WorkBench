@@ -688,4 +688,41 @@ mod tests {
         assert_eq!(job.items[a].fetch_calls, 1);
         assert_eq!(job.total_fetch_calls(), 2);
     }
+
+    /// 状态名是落库契约（`audit_log.state` 存的就是 `as_str()`），加一个态就等于放宽
+    /// 审计表里那一列的取值域。冻结清单逼着加态的人在本测试改一次、并去想审计表要不要同步
+    /// （第 160 轮 N-160-2：不把状态名写进 SQL CHECK，把收口放在这里）。
+    #[test]
+    fn state_names_are_a_closed_frozen_set() {
+        const FROZEN: &[&str] = &[
+            "pending",
+            "running",
+            "done",
+            "not_found",
+            "manual_required",
+            "failed",
+        ];
+        let all = [
+            State::Pending,
+            State::Running,
+            State::Done,
+            State::NotFound,
+            State::ManualRequired,
+            State::Failed,
+        ];
+        let got: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
+        assert_eq!(got, FROZEN, "状态名变动会让历史审计行的语义漂移，必须同步本清单");
+        // 顺带挡住「两个态映射到同一个字串」这种会让审计行无法反解的错误。
+        let mut uniq = got.clone();
+        uniq.sort_unstable();
+        uniq.dedup();
+        assert_eq!(uniq.len(), got.len(), "状态名必须两两不重复");
+        // 落库侧只接受 ASCII 小写 + 下划线，避免中文/空格让 ` | ` 行格式被切开。
+        for name in got {
+            assert!(
+                name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "状态名必须是 ASCII 小写+下划线：{name}"
+            );
+        }
+    }
 }

@@ -18,8 +18,9 @@ CREATE TABLE IF NOT EXISTS audit_log (
     last_error     TEXT
 );
 
--- append-only 必须由库自己保证：应用层「我们不会 UPDATE」是一句承诺，
--- 不是约束。与 decision_log 同口径（1.3 / D-106）。
+-- append-only 由库层挡「应用层误改」：UPDATE / DELETE / INSERT OR REPLACE 一律 ABORT。
+-- 边界说死：触发器只能挡 DML，**不防** DROP TABLE / ALTER TABLE / 直接改 .db 文件
+-- （本地单机库「有文件写权限的人最大」，那层不归这里管）。
 CREATE TRIGGER IF NOT EXISTS audit_log_no_update
 BEFORE UPDATE ON audit_log
 BEGIN
@@ -30,6 +31,15 @@ CREATE TRIGGER IF NOT EXISTS audit_log_no_delete
 BEFORE DELETE ON audit_log
 BEGIN
     SELECT RAISE(ABORT, 'audit_log 只允许追加，不得删除历史行');
+END;
+
+-- REPLACE 冲突解决默认不走 DELETE 触发器（recursive_triggers=0 时隐式删除静默进行），
+-- 只靠上面两条会漏掉「同 id 覆盖」这一路，所以再挡一次显式已存在 id 的插入。
+CREATE TRIGGER IF NOT EXISTS audit_log_no_replace
+BEFORE INSERT ON audit_log
+WHEN EXISTS (SELECT 1 FROM audit_log WHERE audit_id = NEW.audit_id)
+BEGIN
+    SELECT RAISE(ABORT, 'audit_log 行已存在：append-only 不允许覆盖（REPLACE 也不允许）');
 END;
 
 CREATE INDEX IF NOT EXISTS idx_audit_sku_time ON audit_log (sku, recorded_at);

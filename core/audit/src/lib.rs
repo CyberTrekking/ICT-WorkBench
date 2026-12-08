@@ -242,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn append_then_update_and_delete_are_aborted() {
+    fn append_then_update_delete_and_replace_are_aborted() {
         let conn = mem();
         let id = append_audit_row(&conn, &row()).unwrap();
         assert!(id > 0);
@@ -256,9 +256,39 @@ mod tests {
         let del = conn.execute("DELETE FROM audit_log WHERE audit_id=?1", params![id]);
         assert!(del.is_err(), "audit_log 必须拒绝 DELETE");
 
+        // REPLACE 冲突解决默认不走 DELETE 触发器（recursive_triggers=0 时隐式删除静默进行），
+        // 所以单独一条审计触发器挡「同 id 覆盖」。
+        let rep = conn.execute(
+            "INSERT OR REPLACE INTO audit_log \
+             (audit_id, schema_v, recorded_at, sku, state, fail_reason, params_basis, \
+              params_written, attempts, fetch_calls, last_error) \
+             VALUES (?1, 1, '2026-12-08 00:00:00', 'PM-0001', 'failed', NULL, 'rows_only', 0, 1, 1, NULL)",
+            params![id],
+        );
+        assert!(rep.is_err(), "audit_log 必须拒绝 INSERT OR REPLACE 覆盖历史行");
+
         let state: String = conn
             .query_row("SELECT state FROM audit_log WHERE audit_id=?1", params![id], |r| r.get(0))
             .unwrap();
         assert_eq!(state, "done", "历史行不得被改动");
+    }
+
+    #[test]
+    fn replace_guard_does_not_block_normal_appends() {
+        // 守卫写成 `WHEN NEW.audit_id IS NOT NULL` 会把所有正常插入挡掉（BEFORE INSERT 里
+        // SQLite 已把 rowid 填进 NEW.audit_id）。这里固定「只挡已存在 id」这一语义。
+        let conn = mem();
+        let a = append_audit_row(&conn, &row()).unwrap();
+        let b = append_audit_row(&conn, &row()).unwrap();
+        assert!(b > a, "正常追加必须继续可用，且 id 递增");
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM audit_log", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 2);
+        let states: Vec<String> = {
+            let mut st = conn.prepare("SELECT state FROM audit_log ORDER BY audit_id").unwrap();
+            st.query_map([], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect()
+        };
+        assert_eq!(states, vec!["done".to_string(), "done".to_string()]);
     }
 }

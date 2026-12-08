@@ -28,11 +28,14 @@ const DDL: &[&str] = &[
 /// 为什么要版本号（B-84-3）：`CREATE TABLE IF NOT EXISTS` 对**已存在的表**什么都不做，
 /// 给 `sku_param` 加一列不会让老库多出这一列。没有版本号时，「老库缺列」只能等运行期
 /// 报 `no such column` 才发现，而那一刻用户的数据已经在往里写。
-/// v4（2026-12-08，M1 审计落盘）：新增 `audit_log` + 两条 append-only 触发器
-/// （`audit_log_no_update` / `audit_log_no_delete`）。只增表，不改旧表。
+/// v4（2026-12-08，M1 审计落盘）：新增 `audit_log` + 三条 append-only 触发器
+/// （`audit_log_no_update` / `audit_log_no_delete` / `audit_log_no_replace`）。只增表，不改旧表。
+/// DDL 每轮 `migrate` 都按 `IF NOT EXISTS` 重放，所以后补的触发器在下次打开旧 v4 库时也会建上
+/// （只要 `user_version <= SCHEMA_VERSION`），不必为「加触发器」单独升版本号。
 pub const SCHEMA_VERSION: i32 = 4;
 
-/// 每张表的列数（与 `core/schema/sql/*.sql` 的 DDL 逐表对齐）。
+/// 每张表**含主键在内的全部列**数（与 `core/schema/sql/*.sql` 的 DDL 逐表对齐，
+/// 数的是 `pragma_table_info` 的行数，主键列也算一列）。
 /// 为什么写死在这里而不是只查 `sku_param`（N-85-4）：
 ///   只验一张表，别的表被旧 DDL 建窄了照样放行——那正是"局部绿灯"。
 pub const TABLE_COLUMNS: &[(&str, i64)] = &[
