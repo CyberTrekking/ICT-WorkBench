@@ -11,6 +11,8 @@ path = "src/lib.rs"
 [dependencies]
 ictwb-evidence = { path = "../evidence" }
 ictwb-normalize = { path = "../normalize" }
+# D-420：读 config/slot-field-map.json；版本与 core/fetch 同一锁点（R-14）
+serde_json = "=1.0.154"
 
 [dev-dependencies]
 ictwb-fetch = { path = "../fetch" }

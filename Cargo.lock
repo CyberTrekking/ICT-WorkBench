@@ -203,6 +203,7 @@ dependencies = [
  "ictwb-fetch",
  "ictwb-normalize",
  "ictwb-registry",
+ "serde_json",
 ]
 
 [[package]]

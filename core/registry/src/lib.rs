@@ -14,6 +14,9 @@ pub struct SlotEntry {
     pub id: String,
     pub version: u32,
     pub demand_key: Option<String>,
+    /// `rule_only` = 只供规则 / 案例匹配（D-419），不参与硬约束判定。
+    /// 判定白名单（`match::REGISTERED_SLOTS`）必须排除这类槽位。
+    pub consumer: Option<String>,
 }
 
 /// 注册表整体。
@@ -69,7 +72,7 @@ impl Registry {
                 if k != "id" {
                     return Err(format!("第 {} 行槽位项必须以 id 开头，实际 {k}", ln + 1));
                 }
-                cur = Some(SlotEntry { id: unquote(v).to_string(), version: 0, demand_key: None });
+                cur = Some(SlotEntry { id: unquote(v).to_string(), version: 0, demand_key: None, consumer: None });
                 continue;
             }
             if indent == 0 && !t.starts_with('-') {
@@ -94,6 +97,10 @@ impl Registry {
                 "demand_key" => {
                     cur_ref.demand_key = if v == "null" { None } else { Some(unquote(v).to_string()) };
                 }
+                "consumer" => {
+                    cur_ref.consumer = Some(unquote(v).to_string());
+                }
+                // label / reason 是纯描述，不参与一致性与判定，读入即弃。
                 "label" | "reason" => {}
                 other => return Err(format!("第 {} 行槽位项未知键 {other}", ln + 1)),
             }
@@ -184,9 +191,12 @@ mod tests {
     #[test]
     fn parses_authoritative_file() {
         let r = Registry::parse(AUTHORITATIVE).expect("权威文件必须可解析");
-        assert_eq!(r.slots.len(), 10, "第 82 轮裁定先做 10 个槽位");
+        // 10 个判定槽位 + 2 个上下文槽位（scene / scene_area_band，D-419）
+        assert_eq!(r.slots.len(), 12, "10 判定 + 2 上下文");
+        let judgeable = r.slots.iter().filter(|s| s.consumer.as_deref() != Some("rule_only")).count();
+        assert_eq!(judgeable, 10, "参与硬约束判定的仍是 10 个");
         assert!(r.is_partial());
-        assert!(r.planned_total > 10);
+        assert!(r.planned_total > 12);
         assert!(r.slots.iter().any(|s| s.id == "poe_in_w"), "T12 建议换入 poe_in_w");
         assert!(!r.slots.iter().any(|s| s.id == "need_sdwan"), "零消费槽位不落");
         assert_eq!(r.slots[0].version, 1);
@@ -219,7 +229,7 @@ mod tests {
 
     #[test]
     fn rejects_partial_with_full_count() {
-        let bad = AUTHORITATIVE.replace("planned_total: 14", "planned_total: 10");
+        let bad = AUTHORITATIVE.replace("planned_total: 16", "planned_total: 12");
         let err = Registry::parse(&bad).unwrap_err();
         assert!(err.contains("名不副实"), "partial 却 planned_total == 已落数，必须报错：{err}");
     }

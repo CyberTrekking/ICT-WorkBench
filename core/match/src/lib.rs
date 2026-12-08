@@ -20,6 +20,8 @@
 //! 另有一条与「过滤」无关但必须在这里守的：**`manual_entry=true` 一律按 `E1-s` 处理**，
 //! 即使上游误标成 `E1`——`R-13` 明写「入表 ≠ 确认」。
 
+pub mod slot_map;
+
 use ictwb_evidence::Grade;
 use ictwb_normalize::SpeedTier;
 
@@ -643,7 +645,13 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../registry/slot-registry.yaml");
         let reg = ictwb_registry::Registry::load(&path).expect("注册表加载失败");
-        let mut from_file: Vec<&str> = reg.slots.iter().map(|s| s.id.as_str()).collect();
+        // consumer=rule_only 的上下文槽位（D-419）不进判定白名单，须排除后再比对
+        let mut from_file: Vec<&str> = reg
+            .slots
+            .iter()
+            .filter(|s| s.consumer.as_deref() != Some("rule_only"))
+            .map(|s| s.id.as_str())
+            .collect();
         let mut from_const: Vec<&str> = REGISTERED_SLOTS.to_vec();
         from_file.sort_unstable();
         from_const.sort_unstable();
@@ -687,7 +695,8 @@ pub struct FieldRule {
     pub slot_unregistered: bool,
 }
 
-/// 当前已确认的字段规则。**这是过渡载体**：正式答案是 `param_field` 注册表，
+/// 当前已确认的字段规则。**这是过渡载体**：正式答案见 `slot_map`（`config/slot-field-map.json`，D-420）
+/// 与 `param_field` 注册表；本常量表保留只为不打断既有调用方，新代码请用 `SlotFieldMap`。
 /// 但注册表要为 `poe_port_w` / `uplink_speed` 两个槽位先落槽位编号（属口径变更），
 /// 在那之前用这张常量表把已经踩出来的坑固定住，避免同一个错重复犯。
 pub const FIELD_RULES: &[FieldRule] = &[
