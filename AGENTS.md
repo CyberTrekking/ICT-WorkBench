@@ -1082,6 +1082,8 @@ graph LR
 
 | D-431 | 2026-12-09 | **组合聚合落成代码 `core/aggregation_check`**（3.6.3 / D-112 / R-06）。组合型整机（机箱 + 引擎 + 板卡 + 电源）在方案里**折成单行**，客户看到的是一台机箱而不是空箱加四块板；子件价格不逐项可见，但**子件行不从校验输入里删除**（D-112：参数内部可见且必须参与校验），聚合只动展示。反向职责：子件在方案、其**全部候选父**都不在 → 孤儿，按 `part_kind` 出 `ORPHAN_PSU / ORPHAN_BOARD / ORPHAN_ENGINE / ORPHAN_COMPONENT`，**码取自 `composition-graph.yaml` 的 `code_by_part_kind`，不从 relation 反推**（契约 174 行明令）。任一候选父在即不算孤儿（契约 189 行）。**方向不许混**：父在但没配齐子件，本模块不报——那是 `MISSING_REQUIRED_CHILD` 的活，两个方向混判会同一件事报两次。孤儿一律 Block（R-06 子件不得单独交付）。`tests/aggregate.rs` 8 条。 | Agent 执行（用户 2026-12-09「接着干，不干预就不要停」） | 执行层；错误码全部复用已登记项，未新增码 | 已落档 |
 
+| D-432 | 2026-12-09 | **出机白名单落成代码 `core/egress`**（R-16 / D-107），**core 全部 crate 至此无空骨架**。判定铁律：**默认拒绝**——字段不在 `allow` 里一律不出机，包括从未见过的字段名；写成「列了黑名单才拦」等于新增字段自动放行，那就是没有白名单。三桶互斥（`deny` / `sanitize_before_send` / `allow`），同字段落两桶即报错、不依赖查表顺序；`deny` 里的字段即便声明「已脱敏」也照拦（否则一眼就破）。出机**原子**：任一字段被拦整体拒绝，不存在先发一部分；通过时保持入参顺序以便复现。九类禁止出机字段（last_error / note / raw_for_reapply / requested_url / raw / ocr_text / file_id / customer_id / price）与 `config/egress-allowlist.yaml` 一字不差，由 `scripts/check_egress_parity.py` 两边对账（当前 EGRESS_PARITY_OK 9/0/0）。**本模块只做政策判定、不打通任何网络**：yaml 的 `status` 仍是 `pending`，今日无出机路径，就位的是「将来有出机路径时先过这道」；`allow` 与 `sanitize_before_send` 两桶当前为空。`tests/policy.rs` 10 条。 | Agent 执行（用户 2026-12-09「接着干，不干预就不要停」） | 执行层；未启用任何出机路径，未改 R-15 / R-16 语义 | 已落档；策略生效仍以 yaml `status` 转正为前提 |
+
 ## 附录 C · 第三方对抗审查记录（append-only，2026-12-02 首次实跑）
 
 > 本附录是 **1.8 / R-30 的可机检留痕**；审查记录只追加、不覆盖。审查员为**独立子代理**，与被审方案提出者无共享上下文、不读取其草稿 / 工作日志 / 历史对话，目标函数为**证伪**。以下发现均为**第三方产出，未经用户确认，不构成现行决策**（1.6）；需转成现行条款时按 1.3 落档并标取代关系。
