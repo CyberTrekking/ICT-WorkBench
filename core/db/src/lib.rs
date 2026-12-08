@@ -183,11 +183,50 @@ fn backup_before_upgrade(path: &Path, conn: &Connection) -> Result<(), DbError> 
     if bak.exists() {
         return Ok(()); // 同一代旧库只留一份，不覆盖（旧备份可能才是唯一的原始态）
     }
+
+    // 扫描不是「拷个文件」这一步：库一直是 WAL（`configure()` 每次打开都设），
+    // 已提交但还没回写主文件的事务躺在 `-wal` 里。只 `fs::copy` 主文件 = 拷到一份
+    // 「版本号对、内容是旧的甚至空的」备份，而它唯一的作用就是出事时救场（N-165-1）。
+    // 先 TRUNCATE checkpoint 把 `-wal` 收口进主文件；被别的进程占着就中止，不给半成品。
+    let busy: i64 = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+        .map_err(DbError::Sql)?;
+    if busy != 0 {
+        return Err(DbError::Backup(format!(
+            "库正被其它进程写入（{path:?}），拿不到一致快照；请先关闭其它打开它的程序再试"
+        )));
+    }
+
     std::fs::copy(path, &bak).map_err(|e| {
         DbError::Backup(format!(
             "无法把 {path:?} 复制到 {bak:?}（{e}）；已中止打开，避免把老库原地改成新版却无退路"
         ))
     })?;
+
+    // 备份自检：能打开、版本对、完整性 ok。任何一条不过就删掉副本并报错——
+    // 留一份「看起来正常」的坏备份比没有备份更危险（N-165-3）。
+    let verdict: Result<(), String> = (|| {
+        let c = Connection::open(&bak).map_err(|e| e.to_string())?;
+        let v: i32 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if v != found {
+            return Err(format!("副本 user_version={v}，应为 {found}"));
+        }
+        let ok: String = c
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if ok != "ok" {
+            return Err(format!("副本完整性检查未通过：{ok}"));
+        }
+        Ok(())
+    })();
+    if let Err(why) = verdict {
+        let _ = std::fs::remove_file(&bak);
+        return Err(DbError::Backup(format!(
+            "备份自检失败（{why}）→ 已删除 {bak:?}；不升级"
+        )));
+    }
     Ok(())
 }
 
@@ -909,6 +948,98 @@ mod tests {
         let _ = Db::open(&path, &registry())?;
         assert_eq!(std::fs::metadata(&bak)?.modified()?, before, "已有备份不得被覆盖");
 
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&bak);
+        Ok(())
+    }
+
+    fn temp_db_path(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "ictwb-{tag}-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn backup_includes_rows_still_sitting_in_wal() -> Result<(), Box<dyn std::error::Error>> {
+        // N-165-1：库是 WAL，已提交但没回写主文件的事务在 `-wal` 里。
+        // 只 fs::copy 主文件会拷到「版本号对、内容空」的备份——它唯一的作用是救场。
+        let path = temp_db_path("walbak");
+        let writer = {
+            let c = Connection::open(&path)?;
+            c.pragma_update(None, "journal_mode", "WAL")?;
+            // 只用 schema 里已有的表：migrate 会拒绝「多出对象」（指纹比对），
+            // 自造表会让这条测试测到别的失败上去。
+            c.execute_batch(DDL.join("\n").as_str())?;
+            c.pragma_update(None, "user_version", 3)?;
+            c.execute_batch(
+                "INSERT INTO quote_file (quote_file_id, brand, file_sha256, column_map_json)
+                 VALUES ('q1','PM','h1','{}'),('q2','PM','h2','{}'),('q3','PM','h3','{}'),
+                        ('q4','PM','h4','{}'),('q5','PM','h5','{}');",
+            )?;
+            c // 故意不关：已提交事务留在 -wal
+        };
+        let wal = path.with_file_name(format!(
+            "{}-wal",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        assert!(wal.exists(), "前置：应当有 -wal 残留（否则这条测不到目标路径）");
+
+        let db = Db::open(&path, &registry())?;
+        let live: i64 = db
+            .connection()
+            .query_row("SELECT count(*) FROM quote_file", [], |r| r.get(0))?;
+        assert_eq!(live, 5, "前置：活库看得到 5 行");
+
+        let bak = path.with_file_name(format!(
+            "{}.bak-v3",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        let copy = Connection::open(&bak)?;
+        let n: i64 = copy.query_row("SELECT count(*) FROM quote_file", [], |r| r.get(0))?;
+        assert_eq!(n, 5, "备份必须和活库一样新（-wal 里的已提交行不许丢）");
+        let v: i32 = copy.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(v, 3, "备份仍是升级前的版本");
+
+        drop(copy);
+        drop(writer);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&bak);
+        Ok(())
+    }
+
+    #[test]
+    fn backup_refuses_when_another_writer_holds_the_db() -> Result<(), Box<dyn std::error::Error>> {
+        // 拿不到一致快照就中止，且**不许留下半成品备份**（N-165-1 / N-165-3）。
+        let path = temp_db_path("walbusy");
+        let holder = {
+            let c = Connection::open(&path)?;
+            c.pragma_update(None, "journal_mode", "WAL")?;
+            c.execute_batch(DDL.join("\n").as_str())?;
+            c.pragma_update(None, "user_version", 3)?;
+            c.execute_batch(
+                "BEGIN IMMEDIATE;
+                 INSERT INTO quote_file (quote_file_id, brand, file_sha256, column_map_json)
+                 VALUES ('q1','PM','h1','{}');",
+            )?;
+            c
+        };
+        // 实测 `PRAGMA wal_checkpoint(TRUNCATE)` 在「另一连接持有写事务」时返回 busy=1，
+        // 所以这里可以严格断言 Err，而不是「两种都行」——那等于不判。
+        let err = Db::open(&path, &registry()).expect_err("有其它写事务时必须中止，不得拿半成品升级");
+        let msg = format!("{err}");
+        assert!(msg.contains("一致快照") || msg.contains("其它进程"), "{msg}");
+        assert!(matches!(err, DbError::Backup(_)), "必须是 Backup 变体：{msg}");
+        let bak = path.with_file_name(format!(
+            "{}.bak-v3",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        assert!(!bak.exists(), "中止时不得留下半成品备份");
+        drop(holder);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&bak);
         Ok(())

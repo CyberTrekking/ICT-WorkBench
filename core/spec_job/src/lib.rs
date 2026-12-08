@@ -43,6 +43,24 @@ pub fn params_rows_of(outcome: &FetchOutcome) -> u32 {
     }
 }
 
+/// 所有会进审计行的 `note` 文案。集中在这里，是为了让「文案本身干净」可被测试遍历检查
+/// （N-165-2：`debug_assert` 在 release 会被编译掉，光靠它挡不住出货形态）。
+pub const NOTE_TIMESTAMP_EMPTY: &str =
+    "抓到参数但时间戳为空，改判 structure_changed（不得以空时间写库）";
+pub const NOTE_STEP1_DATA_EMPTY: &str = "step1 data 为空（键在、值为空）";
+pub const NOTE_PARAMS_EMPTY: &str = "参数表里没有有值的行";
+pub const NOTE_LAYER_UNKNOWN: &str = "失败原因不明，需人工判层";
+pub const NOTE_NO_REASON: &str = "抓取器未提供失败原因";
+
+/// 实际会被写进审计行的全部 note 文案（上列常量的集合）。
+pub const NOTE_TEXTS: &[&str] = &[
+    NOTE_TIMESTAMP_EMPTY,
+    NOTE_STEP1_DATA_EMPTY,
+    NOTE_PARAMS_EMPTY,
+    NOTE_LAYER_UNKNOWN,
+    NOTE_NO_REASON,
+];
+
 /// `note` 段的取值：缺失用 `-`；值里**不许**有 ` | ` 或换行。
 ///
 /// 为什么在源头断言而不是在解析侧转义：` | ` 是段分隔符，替换成 ` / ` 之后原文不可恢复
@@ -60,8 +78,16 @@ fn note_segment(note: Option<&str>) -> String {
                 !s.contains('\n') && !s.contains('\r'),
                 "note 不得含换行：审计行是「一行一记录」"
             );
-            s.replace(" | ", " / ")
-                .replace(['\n', '\r'], " ")
+            if s.contains(" | ") {
+                // release 下 debug_assert 已被编译掉；这里再留一道**可辨识**的痕迹，
+                // 别让「原文被替换」这件事无声发生（N-165-2）。
+                format!(
+                    "{}（原文含分隔符，已转义）",
+                    s.replace(" | ", " / ").replace(['\n', '\r'], " ")
+                )
+            } else {
+                s.replace(['\n', '\r'], " ")
+            }
         }
     }
 }
@@ -365,7 +391,7 @@ impl Job {
                 keep_raw = Some(raw);
                 (
                     FetchOutcome::StructureChanged,
-                    Some("抓到参数但时间戳为空，改判 structure_changed（不得以空时间写库）".to_string()),
+                    Some(NOTE_TIMESTAMP_EMPTY.to_string()),
                 )
             }
             other => (other, None),
@@ -383,15 +409,15 @@ impl Job {
         } else {
             match item.fail_reason {
                 // 参数层结论：抓取器其实成功了，不能贴「失败原因」。
-                Some(FailReason::NotFound) => Some("step1 data 为空（键在、值为空）".to_string()),
-                Some(FailReason::ParamsEmpty) => Some("参数表里没有有值的行".to_string()),
+                Some(FailReason::NotFound) => Some(NOTE_STEP1_DATA_EMPTY.to_string()),
+                Some(FailReason::ParamsEmpty) => Some(NOTE_PARAMS_EMPTY.to_string()),
                 // 未分层：既不硬塞进抓取层，也不装作是参数结论。
                 Some(FailReason::Unknown) if last_error.is_none() => {
-                    Some("失败原因不明，需人工判层".to_string())
+                    Some(NOTE_LAYER_UNKNOWN.to_string())
                 }
                 // 抓取层失败：抓取器没给原因时才显式标一句。
                 Some(r) if r.is_fetch_failure() && last_error.is_none() => {
-                    Some("抓取器未提供失败原因".to_string())
+                    Some(NOTE_NO_REASON.to_string())
                 }
                 _ => None,
             }
@@ -525,6 +551,22 @@ mod tests {
         };
         let _ = r.audit_row();
         r.note = None;
+    }
+
+    #[test]
+    fn every_note_text_is_row_safe() {
+        // N-165-2：不依赖 debug/release——直接遍历常量集合，挨个断言「放进审计行也不破行」。
+        // 往 NOTE_TEXTS 里塞一条 `a | b` 或带换行的，这条必须红。
+        for note in NOTE_TEXTS {
+            assert!(!note.contains(" | "), "note 不得含段分隔符：{note}");
+            assert!(!note.contains('\n') && !note.contains('\r'), "note 不得含换行：{note}");
+            let row = note_segment(Some(note));
+            assert_eq!(&row, note, "文案本身干净时不得被改写：{note}");
+            assert!(
+                !row.contains("（原文含分隔符，已转义）"),
+                "干净文案不该带转义痕迹：{row}"
+            );
+        }
     }
 
     #[test]
