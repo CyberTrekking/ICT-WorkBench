@@ -510,19 +510,56 @@ _WIFI_RF_POS = re.compile(
 # 原实现只有「本机/整机/出厂」当主语才中，客户写「无线模块内置」会静默判否。
 _WIFI_WL_BUILTIN = re.compile(
     r"(?:无线|Wi-?Fi|WLAN)(?:\s*(?:模块|功能|单元|芯片|板卡|射频))?\s*(?:已)?"
+    r"(?:用|采用|使用|要|配|带|选)?\s*"
     r"(?:内置|集成在|集成于|焊接|焊在|焊有|作(?:为)?(?:应急|备份|冗余|备用|补充|补盲))"
     r"|(?:内置|集成|自带|配有|焊有|已内置|出厂自带)\s*(?:了)?\s*(?:无线|Wi-?Fi|WLAN)"
     r"(?!\s*(?:AP|接入点|控制器|网卡|摄像头|终端|面板|探针))", re.I)
 
 
+# 第 155 轮 E-155-1：否定作用域——「不要外置/不外挂/别外接」否定的是外置那个选项，
+# 不是「内置」这项能力。做等长遮盖后再判极性，下标不变。
+_WIFI_EXT_NEG = re.compile(
+    r"(?:不|别|无|勿|不需要|不用|不做|不含)\s*(?:要|用|做|配|带|再)?\s*"
+    r"(?:外置|外挂|外接|另配|外加|外挂式)", re.I)
+
+
+def _wifi_polarity_scoped(c: str, idx: int) -> bool:
+    if not _wifi_polarity(c, idx):
+        return False
+    masked = _WIFI_EXT_NEG.sub(lambda m: " " * len(m.group()), c)
+    return _wifi_polarity(masked, idx)
+
+
+# 无对象分句里的谓词样词（承接上一分句的对象）：
+# 「无线不做外挂，用内置模块」第二句不重复「无线」，但说的是同一件事。
+# 第 155 轮 §六 结构性兜底：出现对象词 + 任一谓词样词，而规则最终没判真
+# ⇒ 一律披露。纯名词枚举（「监控、WiFi、广播」）没有谓词样词，仍是 (False, False)。
+_WIFI_PRED_HINT = re.compile(
+    r"内置|集成|焊接|焊在|焊有|自带|外置|外挂|外接|发射|提供|配有|另配|板载|实现|作(?:为)?"
+    r"|由|经", re.I)
+
+
+_WIFI_BUILTIN_VERB = re.compile(r"内置|集成在|集成于|焊接|焊在|焊有|自带|配有|已内置")
+
+
 def _wifi_wl_builtin(text: str) -> bool:
-    """无线侧「内置/集成/焊接」能力陈述：逐分句过极性，第三方主体分句不绑。"""
+    """无线侧「内置/集成/焊接」能力陈述：逐分句过极性，第三方主体分句不绑。
+    第 155 轮 E-155-1：对象可跨分句承接——「无线不做外挂，用内置模块」。"""
+    obj_seen = False
     for c in _WIFI_CLAUSE.split(text or ""):
         if _WIFI_THIRD.search(c):
+            obj_seen = False          # 第三方主体的分句不向后承接
             continue
-        for m in _WIFI_WL_BUILTIN.finditer(c):
-            if not _wifi_polarity(c, m.start()):
-                return True
+        if re.search(r"无线|Wi-?Fi|WLAN|射频", c):
+            obj_seen = True
+            for m in _WIFI_WL_BUILTIN.finditer(c):
+                if not _wifi_polarity_scoped(c, m.start()):
+                    return True
+            continue
+        if obj_seen:
+            for m in _WIFI_BUILTIN_VERB.finditer(c):
+                if not _wifi_polarity_scoped(c, m.start()):
+                    return True
     return False
 
 
@@ -544,7 +581,7 @@ def _wifi_self_rf_explicit(text: str) -> bool:
     """显式能力陈述的**唯一**入口：命中且分句内无否定 → True。"""
     for c in _WIFI_CLAUSE.split(text or ""):
         for m in _WIFI_SELF_RF_EXPLICIT.finditer(c):
-            if not _wifi_polarity(c, m.start()):
+            if not _wifi_polarity_scoped(c, m.start()):
                 return True
     return False
 
@@ -664,7 +701,7 @@ def _wifi_clause_flags(text: str):
         # 且必须过否定极性，避免「射频模块不在网关里」被判真。
         if (_WIFI_RF_OBJ.search(c) or re.search(r"双频\s*射频|射频", c)) and not _WIFI_THIRD.search(c):
             for _rm in _WIFI_RF_SELF.finditer(c):
-                if not _wifi_polarity(c, _rm.start()):
+                if not _wifi_polarity_scoped(c, _rm.start()):
                     self_pos = True
                     break
         # 「本机是/即/作为 AP」：网关本身就是无线 AP，属射频能力（第 62 轮 B-62-3 风险 3）。
@@ -817,6 +854,10 @@ def gw_wifi_need(text: str):
     # 「无线由底座提供」「本机无线作为管理通道」：对象词后接来源/角色词，
     # 三元组绑不上，但也不能当作「不需要」——走披露（第 153 轮 E-153-1 同类）。
     if not need and not _WIFI_NEG.search(t) and _WIFI_WEAK_RF.search(t):
+        return False, True
+    # 第 155 轮 §六：结构性止损——对象词 + 谓词样词却没判真，一律「去看一眼」。
+    # 判据只认「有谓词」，纯名词枚举不触发，所以既有 (False, False) 口径不动。
+    if not need and _WIFI_RF_ANY.search(t) and _WIFI_PRED_HINT.search(t):
         return False, True
     return need, False
 
