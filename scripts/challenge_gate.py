@@ -235,9 +235,13 @@ def mutation_check() -> int:
     sentinel = target.with_suffix(target.suffix + ".orig")
 
     if sentinel.exists():
-        target.write_text(sentinel.read_text(encoding="utf-8"), encoding="utf-8")
-        sentinel.unlink()
-        print("CHALLENGE-GATE MUTATION-CHECK 注意：发现上次未还原的 .orig，已自动还原 lib.rs")
+        # 第 148 轮 E-1 / N-148-1：不许盲覆盖——走同一份恢复逻辑
+        # （内容不同会先备份当前源码并打印双 sha256，源文件缺失则不创建）。
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from restore_stale_orig import restore_one
+
+        status = restore_one(target, sentinel)
+        print(f"CHALLENGE-GATE MUTATION-CHECK 发现上次未还原的 .orig，恢复结果：{status}")
 
     original = target.read_text(encoding="utf-8")
     digest = hashlib.sha256(original.encode()).hexdigest()

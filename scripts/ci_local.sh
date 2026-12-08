@@ -10,21 +10,28 @@ cd "$ROOT" || exit 2
 
 FAIL=0
 pass() { printf 'PASS  %s\n' "$1"; }
-
-# 0. 变异残留哨兵（第 146 轮 N-146-1）。
-# `--mutation-check` 会原地改 core/fetch/src/lib.rs 再还原；若上次被 kill -9 打断，
-# 源码会停在变异态，于是**第 83 行的 cargo test 会先红**——而且红的是 5 个跟变异
-# 毫无关系的用例，归因全错。这里在一切之前先把残留还原，并如实说一句。
-# 扫全仓 *.orig（第 147 轮 N-147-2）：不写死某个脚本的路径——将来别处加类变异脚本也不用改这里。
-while IFS= read -r orig; do
-  [ -n "$orig" ] || continue
-  target="${orig%.orig}"
-  cp "$orig" "$target" && rm -f "$orig"
-  echo "注意：检测到上一轮变异未还原的 ${orig}，已还原 ${target}（否则本轮测试会栽赃）"
-done < <(find core scripts tests -name '*.orig' -type f 2>/dev/null)
-
 fail() { printf 'FAIL  %s\n' "$1"; FAIL=1; }
 skip() { printf 'SKIP  %s\n' "$1"; }
+
+# 0. 变异残留恢复（第 146 轮 N-146-1 / 第 148 轮 E-1）。
+# `--mutation-check` 会原地改 core/fetch/src/lib.rs 再还原；被 kill -9 会留下 *.orig，
+# 若不先处理，第 83 行 `cargo test` 会拿变异态源码跑，红的 5 个用例全是栽赃。
+# **不许在这里 `cp` 覆盖源码**——交给 restore_stale_orig.py，它保证：
+#   源文件缺失不创建 / 内容相同只清残留 / 内容不同先备份 + 打印双 sha256 再还原。
+if python3 scripts/restore_stale_orig.py --self-test >/tmp/restore_orig_selftest.log 2>&1; then
+  tail -1 /tmp/restore_orig_selftest.log
+  pass "变异残留恢复自检（3 分支：不创建 / 只清残留 / 先备份再还原）"
+else
+  cat /tmp/restore_orig_selftest.log
+  fail "变异残留恢复自检"
+fi
+if python3 scripts/restore_stale_orig.py >/tmp/restore_orig.log 2>&1; then
+  cat /tmp/restore_orig.log
+  pass "变异残留恢复（不覆盖未备份的源码）"
+else
+  cat /tmp/restore_orig.log
+  fail "变异残留恢复"
+fi
 
 # 1. 契约可解析（真解析器）。缺 pyyaml 记 SKIP，绝不记 PASS。
 python3 - <<'PY'
