@@ -1,1 +1,176 @@
-// 骨架占位：仅占位，不承载业务逻辑（D-101 / R-01 / R-02）
+//! 交付：合计、偏离完整性、导出表格（3.9 / D-019 / M4 验收项）。
+//!
+//! 三条不能含糊的：
+//! 1. **自洽没过的方案不许导出**（R-07 / 3.10「自洽校验不得被 UI 绕过」）——导出函数直接返回 `Err`。
+//! 2. **导出必须保序**，且每行带来源与置信度：客户拿着表去谈价，得能追溯这个数哪来的。
+//! 3. **偏离六要素缺一条就不算注明**（D-019）：偏离项 / 方向 / 幅度 / 依据 / 影响 / 是否需人工确认。
+//!
+//! 为什么导出不直接写 xlsx：仓库没有 xlsx 依赖（R-14 不得引入未锁点依赖），
+//! 而 3.3 已定「报价单 / 方案文档由 SwiftUI 文档 API 直接读写」。所以本模块只产出
+//! **二维表格数据**，落盘格式交给 UI 层决定——业务逻辑仍然只在这里一份。
+
+use ictwb_schema::Grade;
+
+/// 方案表的一行。`layer` 是拓扑层级（网关 / 核心 / 接入……），可空。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub layer: Option<String>,
+    pub sku: String,
+    pub qty: u32,
+    pub unit_price: f64,
+    pub unit_cost: f64,
+    /// 来源（官网 URL 或「报价单」等），导出时必须带上
+    pub source: Option<String>,
+    pub grade: Grade,
+}
+
+impl Line {
+    pub fn new(sku: &str, qty: u32, unit_price: f64, unit_cost: f64, grade: Grade) -> Self {
+        Self {
+            layer: None,
+            sku: sku.into(),
+            qty,
+            unit_price,
+            unit_cost,
+            source: None,
+            grade,
+        }
+    }
+
+    pub fn subtotal_price(&self) -> f64 {
+        self.unit_price * self.qty as f64
+    }
+
+    pub fn subtotal_cost(&self) -> f64 {
+        self.unit_cost * self.qty as f64
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Totals {
+    pub price: f64,
+    pub cost: f64,
+    pub qty: u32,
+}
+
+/// 合计。**价格口径不可改**（D-008/009）：单价 = 用户参考价，成本价 = 工程商 / 普通渠道参考价。
+pub fn totals(lines: &[Line]) -> Totals {
+    let mut t = Totals { price: 0.0, cost: 0.0, qty: 0 };
+    for l in lines {
+        t.price += l.subtotal_price();
+        t.cost += l.subtotal_cost();
+        t.qty += l.qty;
+    }
+    t
+}
+
+/// 偏离方向。D-019 要求写「高于还是低于需求」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Above,
+    Below,
+}
+
+impl Direction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Direction::Above => "高于需求",
+            Direction::Below => "低于需求",
+        }
+    }
+}
+
+/// 一条偏离。六要素齐全才算「注明」，缺一条就不是（D-019）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Deviation {
+    pub item: String,
+    pub direction: Direction,
+    pub magnitude: String,
+    pub basis: String,
+    pub impact: String,
+    pub needs_human: bool,
+}
+
+/// 检查偏离是否注明完整。返回缺失的要素名；空 vec = 合格。
+///
+/// 返回要素名而不是错误码：错误码表里没有偏离类码，凭空增码属口径变更（R-23）。
+pub fn missing_elements(d: &Deviation) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if d.item.trim().is_empty() {
+        out.push("偏离项");
+    }
+    if d.magnitude.trim().is_empty() {
+        out.push("幅度");
+    }
+    if d.basis.trim().is_empty() {
+        out.push("依据");
+    }
+    if d.impact.trim().is_empty() {
+        out.push("影响");
+    }
+    out
+}
+
+/// 导出失败的原因。**自洽未过就导出**是最严重的一类，单列。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportError {
+    /// 方案没通过自洽校验（R-07）
+    NotSelfConsistent,
+    /// 没有行可导
+    Empty,
+    /// 有偏离没注明完整
+    IncompleteDeviation { item: String, missing: Vec<&'static str> },
+}
+
+/// 产出可直接落盘的二维表（第一行为表头）。
+///
+/// 列：层 / 型号 / 数量 / 单价 / 成本价 / 小计单价 / 小计成本 / 来源 / 置信度
+pub fn export_rows(
+    lines: &[Line],
+    deviations: &[Deviation],
+    self_consistent: bool,
+) -> Result<Vec<Vec<String>>, ExportError> {
+    if !self_consistent {
+        return Err(ExportError::NotSelfConsistent);
+    }
+    if lines.is_empty() {
+        return Err(ExportError::Empty);
+    }
+    for d in deviations {
+        let missing = missing_elements(d);
+        if !missing.is_empty() {
+            return Err(ExportError::IncompleteDeviation {
+                item: d.item.clone(),
+                missing,
+            });
+        }
+    }
+
+    let mut rows = Vec::with_capacity(lines.len() + 1);
+    rows.push(
+        ["层", "型号", "数量", "单价", "成本价", "小计单价", "小计成本", "来源", "置信度"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    );
+    // 保序：按传入顺序输出，不重排（M4 验收项）
+    for l in lines {
+        rows.push(vec![
+            l.layer.clone().unwrap_or_default(),
+            l.sku.clone(),
+            l.qty.to_string(),
+            money(l.unit_price),
+            money(l.unit_cost),
+            money(l.subtotal_price()),
+            money(l.subtotal_cost()),
+            l.source.clone().unwrap_or_else(|| "未标注".into()),
+            l.grade.as_str().to_string(),
+        ]);
+    }
+    Ok(rows)
+}
+
+/// 金额保留两位，避免 `1150.1999999999998` 这种浮点尾巴出现在报价单上。
+fn money(v: f64) -> String {
+    format!("{v:.2}")
+}
