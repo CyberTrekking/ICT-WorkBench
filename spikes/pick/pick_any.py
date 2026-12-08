@@ -4013,6 +4013,20 @@ def _opt_rate(model):
     return "1g"
 
 
+def optic_need(links, acc_cap, full=False, spare=1):
+    """一条链路两端各一个模块是**不分分支**的物理约束（C-126-1）。
+
+    按链路：需要 = links × 2，允许 +spare 个备件。
+    满配：  需要 = links × 2（两端） + 接入侧剩余空口（acc_cap - links），不允许备件外溢。
+    单独抽成纯函数，是为了让门禁能拿固定数字直接断言，而不是去比源码里的字符串。
+    """
+    links = max(0, int(links or 0))
+    acc_cap = max(0, int(acc_cap or 0))
+    if full:
+        return links * 2 + max(0, acc_cap - links)
+    return links * 2 + (max(0, int(spare or 0)) if links else 0)
+
+
 def optics_ledger(rows, uplink_multi=1, full=False):
     """链级光口过账（D-275 / C-123-1 / C-124-1 / C-125-1）。
 
@@ -4043,6 +4057,7 @@ def optics_ledger(rows, uplink_multi=1, full=False):
     core_board = {"1g": 0, "10g": 0}    # 核心业务板口
     core_units = 0                     # 核心台数（机箱或盒式核心）
     board_qty = 0
+    derived_ports = set()   # 口数来自型号名解析（derived），不是规格表原值
     sec_cap = {"1g": 0, "10g": 0}
     used = {"1g": 0, "10g": 0}
     bundle_opt = {"1g": 0, "10g": 0}   # 成套行内含的模块数
@@ -4067,9 +4082,11 @@ def optics_ledger(rows, uplink_multi=1, full=False):
             _m = re.search(r"(\d+)XS", str(model))
             if _m:
                 x_n = int(_m.group(1))
+                derived_ports.add(model)
             _m = re.search(r"(\d+)SFP(?:\b|-)", str(model)) or re.search(r"(\d+)GT4?SFP", str(model))
             if _m:
                 s_n = int(_m.group(1))
+                derived_ports.add(model)
         if s_n or x_n:
             if "板" in lbl:
                 # 业务板：口算进核心池，但块数要能被核心台数整除（分箱断言 b）
@@ -4141,7 +4158,7 @@ def optics_ledger(rows, uplink_multi=1, full=False):
             # 满配模式（C-126-1）：一条链路两端各一个模块这条物理约束**不分分支**。
             # 满配 = 每条链路两端各 1（links×2） + 接入侧剩余空口也插满（acc_cap - links）。
             # 老写法只比 used 与 acc_cap，等于把核心侧那半丢给空气，账上全绿但一根光纤都不通。
-            _need_full = links * 2 + max(0, acc_cap[rate] - links)
+            _need_full = optic_need(links, acc_cap[rate], full=True)
             if used[rate] < _need_full:
                 gaps.append((f"光模块配置·{label}·满配不足",
                              _need_full - used[rate],
@@ -4154,8 +4171,8 @@ def optics_ledger(rows, uplink_multi=1, full=False):
                              f"[阻断] 满配口径下 {label}模块 {used[rate]} 个 > 两端可插上限 "
                              f"{acc_cap[rate] + links} 个"))
         else:
-            need = links * 2
             spare = OPTIC_SPARE.get(rate, 0)
+            need = optic_need(links, acc_cap[rate], full=False, spare=0)   # 备件单独加，不混进 need
             if used[rate] < need:
                 gaps.append((f"光模块配置·{label}·模块不足",
                              need - used[rate],
@@ -4187,6 +4204,12 @@ def optics_ledger(rows, uplink_multi=1, full=False):
                          f"[阻断] {label}要接 {_links_known} 条链路（已知口数的接入机），"
                          f"接入侧只有 {acc_cap[rate]} 个{label}口，缺 {_links_known - acc_cap[rate]} 个口；"
                          f"根因是接入型号{label}上行口不够，应改选上行口更多的型号，不是加减模块"))
+    if derived_ports and (acc["1g"] or acc["10g"]):
+        gaps.append(("光口数·derived", len(derived_ports),
+                     f"[待核] 以下 {len(derived_ports)} 个型号的光口/电口数是按型号名解析的"
+                     f"（derived，规格表该字段为空），不是官网原值："
+                     f"{'、'.join(sorted(derived_ports)[:6])}"
+                     f"{'…' if len(derived_ports) > 6 else ''}；须补规格表后复核"))
     return gaps
 
 

@@ -239,11 +239,21 @@ def _check_optics_contract(root: Path) -> Dict[str, str]:
             problems.append(f"契约 {key}={mm.group(1)} 与代码约定 {val} 不符")
     if "multi = max(1, int(uplink_multi or 1))" not in code:
         problems.append("代码里未按 uplink_multi 计算链路数")
-    # ③ 满配口径：契约必须写明「两端都算」，代码必须有 links*2 + 剩余空口
+    # ③ 满配口径：不再比字面量，直接跑纯函数拿固定数字断言（N-127-1）
     if "两端" not in cy:
         problems.append("契约 full_fit 未写「两端都算」（C-126-1 的病根就在这里）")
-    if "_need_full = links * 2" not in code:
-        problems.append("代码满配分支未按 links*2 起步")
+    try:
+        sys.path.insert(0, str(root / "spikes" / "pick"))
+        import pick_any as _P  # noqa: PLC0415
+        _tab = {(52, 104): 156, (58, 116): 174, (29, 64): 93}
+        for (_lk, _cap), _want in _tab.items():
+            _got = _P.optic_need(_lk, _cap, full=True)
+            if _got != _want:
+                problems.append(f"满配公式错：(links={_lk}, acc_cap={_cap}) 应 {_want}，实 {_got}")
+        if _P.optic_need(29, 116, full=False) < 58:
+            problems.append("按链路公式错：29 条链路至少要 58 个模块")
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"满配公式跑不起来（纯函数缺失或导入失败）：{exc}")
     if problems:
         return _check("optics_contract", FAIL, "；".join(problems))
     return _check("optics_contract", PASS,
@@ -1889,6 +1899,32 @@ def _check_money_ledger(root: Path) -> Dict[str, str]:
             problems.append(f"双归口径核对失败：mid 应为 29 台×2 链路×2 端 = 116，实测 {_cnt['按链路']['mid']}")
     except Exception as exc:  # noqa: BLE001
         problems.append(f"满配/双归双路径断言异常：{exc}")
+
+    # ⑦ 大规模用例一致性（C-127-1 / N-127-3）：blocking 必须恒等于 gaps 过滤后的集合；
+    # 且清单里明明有电源时不得残留「缺必配子件」假阻断。
+    try:
+        _big = "园区 12 栋楼，1200 人，室外覆盖，需要防火墙和冗余"
+        _ob = N.build(_big)
+        for tier in ("eco", "mid", "perf"):
+            _r = _ob["plans"][tier]["result"]
+            _gaps = _r.get("gaps") or []
+            _blk = _r.get("blocking") or []
+            _from_gaps = [g for g in _gaps if P.gap_is_blocking(g)]
+            if [str(x) for x in _blk] != [str(x) for x in _from_gaps]:
+                problems.append(f"1200 人 {tier}：blocking 与 gaps 过滤结果不一致（两份真相）")
+            # 按型号比，不按「电源」二字比：缺口文案里写的是子件型号（如 MODEL-0579），
+            # 不含「电源」两个字，按词比会漏判（我第一版就是这么漏的）。
+            _row_models = {str(x[2]) for x in (_r.get("rows") or [])}
+            for g in _gaps:
+                _txt = str(g[2])
+                if "缺必配子件" not in _txt:
+                    continue
+                _hit = [m for m in re.findall(r"[A-Za-z][A-Za-z0-9\-]{3,}", _txt) if m in _row_models]
+                if _hit:
+                    problems.append(f"1200 人 {tier}：清单里已有 {_hit[0]}，gaps 仍写「缺必配子件」（假阻断）")
+                    break
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"1200 人一致性断言异常：{exc}")
 
     if checked == 0:
         return _check("money_ledger", FAIL, "一条方案都没生成（用例或接口失效）")

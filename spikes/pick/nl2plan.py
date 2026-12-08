@@ -294,6 +294,11 @@ def _lines_for(req, prof, sz):
         # 过去一律按「全千兆 SFP 板（48 口 + 2 个万兆）」选，26 台接入 × 1 条万兆上联要 26 个万兆口，
         # 而每箱只有 2 个 —— 整单 4 个万兆口，链路一条都接不通，模块却按链路全买了。
         # 现在按「每逻辑核心要接全部接入各 1 条」算万兆口数，PoE 接入（只会千兆 SFP）另配一块千兆板。
+        # N-127-2：框式「6 个业务槽」目前只有代码注释这一处依据，官网参数里槽位数写作
+        # 「根据实际业务卡类型和数量确定个数」，没有确定值；主控是否占业务槽也未核实。
+        # 这里按 6 槽算，同时挂 [待核]，不允许把它当成已验证事实。
+        prof["slot_pending"] = ("[待核] 框式业务槽数按 6 个计（官网参数未给确定值，"
+                                "主控是否占用业务槽未核实），装箱方案需人工复核")
         _wan_up = "万兆" in prof["access"]
         if _wan_up:
             n16 = int(-(-down // 16))                 # 每逻辑核心需要的 16 口万兆板数
@@ -486,8 +491,11 @@ def _emit_uplink_modules(r, prof):
             continue                                   # AP / 光模块 / 非接入设备
         rate = "10g" if x_n else "1g"
         if prof.get("full"):
-            # 满配 = 接入侧该速率口全插满 + 每条链路的核心侧那一个（C-126-1：两端都算）
-            add[rate] += n * (x_n if rate == "10g" else s_n) + n * multi
+            # 满配 = 接入侧两个速率的口都插满（C-127-5：双光口机型不能只算主速率）
+            # + 每条链路在核心侧的那一个（C-126-1：两端都算）
+            add["10g"] += n * x_n
+            add["1g"] += n * s_n
+            add[rate] += n * multi
         else:
             add[rate] += n * multi * 2
     for rate, label, mdl in (("10g", "万兆单模光模块", "SFP+SM1310"),
@@ -574,6 +582,8 @@ def build(text, tiers=("eco", "mid", "perf")):
                     "上联光模块", 0,
                     f"[说明] 属小微场景（带机 ≤100、下联 ≤6 台），接入交换机全部网线铜缆上联，"
                     f"已去掉 {sum(int(x[1]) for x in _drop)} 个光模块")]
+        if prof.get("slot_pending"):
+            r["gaps"] = (r.get("gaps") or []) + [("框式核心机箱", 0, prof["slot_pending"])]
         if prof.get("core_note"):
             r["gaps"] = (r.get("gaps") or []) + [("核心交换机", 0, "[说明] " + prof["core_note"])]
 
@@ -617,20 +627,28 @@ def build(text, tiers=("eco", "mid", "perf")):
             # compute_lines 阶段它们还不存在，沿用旧结论会把「已补齐」误报成缺件。
             # 只替换「缺必配子件」类结论，PoE 等其他阻断原样保留。
             try:
-                # blocking 元素与 compute_lines 统一为 (行名, 0, 说明) 三元组；判据在 x[2]
+                # C-127-1：过去这里只重写 r["blocking"]，r["gaps"] 原封不动——
+                # 于是导出报表（读 gaps）一边列着 4 个电源、一边写「缺电源、不得交付」。
+                # 现在两个列表都按同一份判据重算：先把旧的「子件类」结论从**两个列表**里摘掉，
+                # 再把新结论同时加进去，最后 blocking 由 gaps 派生（唯一真相）。
                 _CH_ASSERT = ("缺必配子件", "属空机箱", "族属不符", "槽位", "未配电源",
                               "电源混型", "需主控")
-                _old = [x for x in (r.get("blocking") or [])
-                        if not any(k in str(x[2]) for k in _CH_ASSERT)]
+                def _is_child_gap(x):
+                    return any(k in str(x[2]) for k in _CH_ASSERT)
+                r["gaps"] = [x for x in (r.get("gaps") or []) if not _is_child_gap(x)]
                 _new = [(c[0], 0, str(c[1])) for c in P.check_required_children(r["rows"])]
                 _new += [
                     (c[0], 0, str(c[1]))
                     for c in P.chassis_selfcheck(r["rows"])
                     if P.gap_is_blocking((c[0], 0, str(c[1])))
                 ]
-                r["blocking"] = _old + _new
+                r["gaps"] += _new
+                # 唯一真相：blocking 一律由 gaps 派生，不再单独维护
+                r["blocking"] = [g for g in r["gaps"] if P.gap_is_blocking(g)]
             except Exception:
                 pass
+        # C-127-1 唯一真相：三档一律由 gaps 派生 blocking，谁再单独维护一份就会再次两份打架
+        r["blocking"] = [g for g in (r.get("gaps") or []) if P.gap_is_blocking(g)]
         r["tp"] = sum(x[5] for x in r["rows"])
         r["tc"] = sum(x[6] for x in r["rows"])
         out["plans"][t] = {"profile": prof, "lines": lines, "result": r, "notes": notes}
