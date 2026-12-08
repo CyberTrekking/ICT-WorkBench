@@ -7,3 +7,8 @@ publish.workspace = true
 
 [lib]
 path = "src/lib.rs"
+
+# 只用来说明「这一层在真数据上有没有用」的样例程序（`examples/`），不是生产依赖。
+[dev-dependencies]
+ictwb-fetch = { path = "../fetch" }
+serde_json = "=1.0.154"
