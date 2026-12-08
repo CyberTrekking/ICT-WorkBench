@@ -489,8 +489,11 @@ impl<T: HttpTransport> HttpFetcher<T> {
     }
 
     fn transport_failure(&mut self, err: String) -> FetchOutcome {
-        let lowered = err.to_ascii_lowercase();
+        // 第 136 轮 H1'：**先清洗再判定**。用原文判定时，`...?timeout=60000 failed: io error`
+        // 这种 URL 带 timeout 的 io 错误会被判成「超时可重试」，而存下的原因却写着 io error，
+        // 同一行记录两个字段互相打脸。
         let safe = sanitize_transport_error(&err);
+        let lowered = safe.to_ascii_lowercase();
         if lowered.contains("timeout") || lowered.contains("timed out") {
             return self.timeout_outcome(safe);
         }
@@ -1125,7 +1128,6 @@ mod tests {
     fn every_failure_branch_leaves_a_reason() {
         // 第 134 轮 G1 / 第 135 轮软项：分支数要与 HttpFetcher 里写原因的分支对齐（12 条）。
         let ok1 = r#"{"code":0,"data":[{"software":"V1"}]}"#.to_string();
-        let ok2 = r#"{"code":0,"data":{"specItems":[{"productModel":"PM-1","spec1":"a","spec2":"b","val":"1"}]}}"#.to_string();
         let cases: Vec<(Vec<Result<(u16, String), String>>, &str)> = vec![
             (vec![Ok((200, r#"{"code":404,"message":"err"}"#.to_string()))], "没有 data 键"),
             (vec![Ok((200, "<html>oops</html>".to_string()))], "不是 JSON"),
@@ -1152,7 +1154,6 @@ mod tests {
             seen.insert(reason);
         }
         assert_eq!(seen.len(), 12, "12 个分支的原因不应重复成一句");
-        let _ = ok2;
     }
 
     #[test]
@@ -1177,6 +1178,27 @@ mod tests {
         let r2 = f2.last_error().unwrap_or("");
         assert!(!r2.contains("x.local"), "超时原因里也不得留 URL：{r2}");
         assert!(r2.to_ascii_lowercase().contains("timeout"), "可重试判定要用的关键字不能被抹掉：{r2}");
+    }
+
+    #[test]
+    fn timeout_is_decided_after_sanitizing() {
+        // 第 136 轮 H1' / P1 四撇：一真一假放同一用例里，只测一边会把另一边修坏。
+        // 假：URL 里带 timeout=60000 的 io 错误，不是超时。
+        let fake_timeout = "GET https://h.invalid/api?timeout=60000 failed: io error";
+        let mut f = HttpFetcher::new(MockTransport::new(vec![Err(fake_timeout.into())]).with_timeout(1000), "t");
+        assert_eq!(
+            f.fetch_once(&req("https://x.invalid", "PM-1")),
+            FetchOutcome::StructureChanged,
+            "URL 里带 timeout= 的 io 错误不得被判成超时"
+        );
+        assert!(!f.last_error().unwrap_or("").contains("timeout=60000"));
+
+        // 真：清洗后仍含 timeout 关键字，必须照旧判超时（可重试）。
+        let mut f2 = HttpFetcher::new(
+            MockTransport::new(vec![Err("timed out after 60s".into())]).with_timeout(1000),
+            "t",
+        );
+        assert_eq!(f2.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::Timeout { ms: 1000 });
     }
 
     #[test]

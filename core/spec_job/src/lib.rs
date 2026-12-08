@@ -10,6 +10,26 @@
 
 use ictwb_fetch::{fetched_at_is_missing, parse_table, BlockKind, FetchOutcome, Fetcher, SpecRequest, Table};
 
+/// 一次调度用过哪一级「参数条数」口径。**必须写进审计行**：
+/// `contracts/slot-registry.yaml` 的 partial_rule 要求比 partial 更弱的产出也要留标记，
+/// 否则将来收紧到槽位级后，历史 done 与新 done 在库里长得一样（第 136 轮 U1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamsBasis {
+    /// 只数「有值的参数行」，未做槽位映射
+    RowsOnly,
+    /// 已按 `param_field` 注册表映射到目标槽位
+    Slots,
+}
+
+impl ParamsBasis {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ParamsBasis::RowsOnly => "rows_only",
+            ParamsBasis::Slots => "slots",
+        }
+    }
+}
+
 /// rows_only：从应答原文数「有值的参数行」。值通道由 `fetch::parse_table` 定义
 /// （空值行已被滤掉），所以这里数的就是「真能落库的条数」的下界估计。
 /// 不用调用方传数，避免 `|_|1` 这种「反正抓到了」把 0 条参数写成 done（第 135 轮 H1）。
@@ -33,6 +53,8 @@ pub struct RunReport {
     pub last_error: Option<String>,
     /// 本次被改判的说明（例如「抓到但时间戳为空」），没有就 None
     pub note: Option<String>,
+    /// 本次参数条数的口径，审计行必须写出来
+    pub params_basis: ParamsBasis,
     /// 落结果之后的累计抓取次数与尝试次数：审计要回答「这是第几次抓」
     pub attempts: u32,
     pub fetch_calls: u32,
@@ -101,8 +123,10 @@ pub struct Item {
     pub attempts: u32,
     /// 真实抓取次数（DoD 的观测量：已完成项不得增长）
     pub fetch_calls: u32,
-    /// 本次写入的目标槽位参数条数（0 = 没拿到可用参数）
+    /// 本次写入的参数条数（0 = 没拿到可用参数）
     pub params_written: u32,
+    /// 上面这个数的口径（现在是 rows_only；槽位映射落地后转 Slots）
+    pub params_basis: ParamsBasis,
     pub last_retry: Option<RetrySource>,
 }
 
@@ -115,6 +139,7 @@ impl Item {
             attempts: 0,
             fetch_calls: 0,
             params_written: 0,
+            params_basis: ParamsBasis::RowsOnly,
             last_retry: None,
         }
     }
@@ -274,20 +299,25 @@ impl Job {
         self.apply(idx, outcome, written);
         let item = &self.items[idx];
         // G3：抓取器偷懒不写原因时，人工队列里不能出现「进了人工但不知道为什么」的空行。
-        let note = match (&note, &last_error) {
-            (None, None)
-                if !matches!(item.state, State::Done | State::Pending | State::Running) =>
-            {
-                Some("抓取器未提供失败原因".to_string())
+        // 第 136 轮 H2'：按 fail_reason 判定「是不是失败」，不再按 state 名单——
+        // NotFound 是正常结论，不能贴「抓取器未提供失败原因」（实测会写出假话）。
+        let note = if note.is_some() {
+            note
+        } else {
+            match item.fail_reason {
+                Some(FailReason::NotFound) => Some("step1 data 为空（键在、值为空）".to_string()),
+                Some(_) if last_error.is_none() => Some("抓取器未提供失败原因".to_string()),
+                _ => None,
             }
-            _ => note,
         };
+
         Some(RunReport {
             sku,
             state: item.state,
             fail_reason: item.fail_reason,
             last_error,
             note,
+            params_basis: item.params_basis,
             attempts: item.attempts,
             fetch_calls: item.fetch_calls,
             raw_for_reapply: keep_raw,
@@ -357,6 +387,36 @@ mod tests {
         assert_eq!(r.fail_reason, Some(FailReason::StructureChanged));
         assert!(r.note.as_deref().unwrap_or("").contains("时间戳为空"));
         assert_eq!(job.items[0].params_written, 0);
+    }
+
+    #[test]
+    fn not_found_gets_explanation_not_failure_note() {
+        // 第 136 轮 H2' / P2 四撇：两条放同一用例——
+        // NotFound 是正常结论，note 解释「data 为空」，不能贴「抓取器未提供失败原因」；
+        // 真正静默的第三方抓取器仍必须拿到那句提示。
+        struct NoSuch;
+        impl Fetcher for NoSuch {
+            fn fetch_once(&mut self, _req: &SpecRequest) -> FetchOutcome {
+                FetchOutcome::NotFound
+            }
+        }
+        let mut job = Job::new(&["A"], 3);
+        let r = job.run_pending(&mut NoSuch, "https://x.invalid").expect("A 应被调度");
+        assert_eq!(r.state, State::NotFound);
+        assert_eq!(r.note.as_deref(), Some("step1 data 为空（键在、值为空）"));
+        assert_ne!(r.note.as_deref(), Some("抓取器未提供失败原因"), "NotFound 不得被贴上失败说明");
+        assert_eq!(r.params_basis, ParamsBasis::RowsOnly);
+        assert_eq!(r.params_basis.as_str(), "rows_only", "审计行要能用字符串写出这个口径");
+
+        struct Silent;
+        impl Fetcher for Silent {
+            fn fetch_once(&mut self, _req: &SpecRequest) -> FetchOutcome {
+                FetchOutcome::Blocked { kind: BlockKind::Challenge }
+            }
+        }
+        let mut job2 = Job::new(&["B"], 3);
+        let r2 = job2.run_pending(&mut Silent, "https://x.invalid").expect("B 应被调度");
+        assert_eq!(r2.note.as_deref(), Some("抓取器未提供失败原因"));
     }
 
     #[test]
