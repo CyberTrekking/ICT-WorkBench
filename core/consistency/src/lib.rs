@@ -280,3 +280,29 @@ pub fn check_poe_budget(supply_w: Option<f64>, demand_w: Option<f64>) -> Option<
     }
     None
 }
+
+/// 单口 PoE 供电能力校验：受电设备要的电比交换机单口能给的多，就带不起来。
+///
+/// 与 [`check_poe_budget`] 是两层：预算是**整机总共能给多少**（6 台 AP 合计够不够），
+/// 这条是**每个口能给多少**（一台大功率 AP 挂上去会不会被限流/起不来）。
+/// 整机预算够但单口不够，现场表现就是「有的 AP 上电、有的反复重启」。
+pub fn check_poe_port(port_w: Option<f64>, max_pd_w: Option<f64>) -> Option<Finding> {
+    if max_pd_w.is_none() || max_pd_w == Some(0.0) {
+        return None; // 没有要供电的设备，单口功率就不用谈
+    }
+    let (Some(port), Some(pd)) = (port_w, max_pd_w) else {
+        return Some(Finding {
+            code: "POWER_UNKNOWN".into(),
+            severity: Severity::Flag,
+            detail: "单口 PoE 输出功率或受电设备功率取不到值，无法判断单口带不带得动".into(),
+        });
+    };
+    if port + 1e-9 < pd {
+        return Some(Finding {
+            code: "POE_PORT_SHORT".into(),
+            severity: Severity::Block,
+            detail: format!("单台受电设备要 {pd} W，交换机单口只给 {port} W"),
+        });
+    }
+    None
+}

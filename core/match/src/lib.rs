@@ -97,6 +97,9 @@ pub const REGISTERED_SLOTS: &[&str] = &[
     // 三档只能给出同一台型号——不是排序错，是没数据可排。
     "ap_capacity",
     "wifi_rate_mbps",
+    // D-444：C-107-2 挂账的两个漏登记槽位补齐（字段早就解析好，只是没登记）
+    "poe_port_w",
+    "uplink_speed",
 ];
 
 /// 该槽位是否有资格出判定：**必须在册**，且字段规则没把它标成 `slot_unregistered`。

@@ -203,3 +203,26 @@ fn no_powered_device_needs_no_budget() {
     assert!(check_poe_budget(Some(0.0), Some(0.0)).is_none());
     assert!(check_poe_budget(None, Some(0.0)).is_none(), "没有受电设备时缺预算不算错");
 }
+
+#[test]
+fn poe_port_short_blocks_even_when_budget_enough() {
+    // 整机 370W 够、6 台共 90W 也够，但单口只给 15W，而一台要 30W
+    assert!(check_poe_budget(Some(370.0), Some(180.0)).is_none());
+    let f = check_poe_port(Some(15.0), Some(30.0)).expect("单口带不动必须报");
+    assert_eq!(f.code, "POE_PORT_SHORT");
+    assert_eq!(f.severity, Severity::Block);
+}
+
+#[test]
+fn poe_port_unknown_flags_not_blocks() {
+    // 单口功率是产品侧补参项，缺值时先把话说出来，不直接判死方案
+    let f = check_poe_port(None, Some(30.0)).expect("缺值要报");
+    assert_eq!(f.code, "POWER_UNKNOWN");
+    assert_eq!(f.severity, Severity::Flag);
+}
+
+#[test]
+fn poe_port_no_powered_device_passes() {
+    assert!(check_poe_port(None, None).is_none());
+    assert!(check_poe_port(Some(15.0), Some(0.0)).is_none());
+}

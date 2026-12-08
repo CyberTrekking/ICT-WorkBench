@@ -3,7 +3,7 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 18
+planned_total: 20
 planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 12 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）"
 
 slots:
@@ -52,6 +52,16 @@ slots:
     label: 是否需要无线
     demand_key: need_wireless
     reason: "决定是否要 AP；否定域的判定落点"
+  - id: poe_port_w
+    version: 1
+    label: 单口 PoE 输出功率
+    demand_key: null
+    reason: "D-444：C-107-2 挂账的漏登记槽位，字段早已解析好（75 个型号）；决定高功率 AP/摄像头能不能被带起来"
+  - id: uplink_speed
+    version: 1
+    label: 上联口速率
+    demand_key: null
+    reason: "D-444：同上，54 个型号已有值；上联链路校验的输入（端口够≠接得上）"
   - id: ap_capacity
     version: 1
     label: 单台 AP 带机量

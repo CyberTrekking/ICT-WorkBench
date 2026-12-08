@@ -12,7 +12,7 @@
 
 use std::path::PathBuf;
 
-use ictwb_consistency::check_poe_budget;
+use ictwb_consistency::{check_poe_budget, check_poe_port};
 use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
     load_candidates, load_class, parse_demand, plan_all_tiers_with_rules, Demand, LineSpec,
@@ -238,6 +238,35 @@ fn main() {
                 None => println!("  PoE 预算够：需求 {load} W ≤ 供给 {supply} W"),
             }
         }
+        // 单口 PoE 能力：大功率 AP 挂在只给 15W 的口上，整机预算再够也是起不来
+        {
+            let max_pd = set
+                .rows
+                .iter()
+                .filter(|r| r.cand.cls.as_deref() == Some("ap"))
+                .filter_map(|r| r.cand.supply.get("poe_in_w").copied())
+                .fold(None::<f64>, |m, v| Some(m.map_or(v, |x: f64| x.max(v))));
+            let min_port = set
+                .rows
+                .iter()
+                .filter(|r| matches!(r.cand.cls.as_deref(), Some("switch") | Some("chassis")))
+                .filter_map(|r| r.cand.supply.get("poe_port_w").copied())
+                .fold(None::<f64>, |m, v| Some(m.map_or(v, |x: f64| x.min(v))));
+            if max_pd.is_some() {
+                if let Some(f) = check_poe_port(min_port, max_pd) {
+                    println!(
+                        "  [{}] {}：{}",
+                        f.code,
+                        if f.severity == ictwb_consistency::Severity::Block { "拦" } else { "提示" },
+                        f.detail
+                    );
+                    if f.severity == ictwb_consistency::Severity::Block {
+                        blocked = true;
+                    }
+                }
+            }
+        }
+
         let devs: Vec<Deviation> = set
             .rows
             .iter()
