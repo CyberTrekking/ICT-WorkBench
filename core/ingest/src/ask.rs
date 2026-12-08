@@ -400,6 +400,21 @@ pub fn apply_answers(demand: &mut crate::plan::Demand, path: &str) -> Result<Vec
                     log.push("要 WiFi（需求里已有无线层）".into());
                 }
             }
+            // 「要不要统一管理」：客户答了就要记住，但引擎现在没有 AC 选型能力
+            // （库里 137 个 license 全是安全特征库授权，没有 AC 这类设备），
+            // 所以只落到上下文、不写判定约束——不假装会配。
+            "q_mgmt" => {
+                let ac = matches!(raw.as_str(), "ac" | "yes" | "true");
+                demand.ctx.insert("need_ac".into(), if ac { "true".into() } else { "false".into() });
+                if ac {
+                    log.push(
+                        "记下要统一管理；但当前不会自动配 AC/无线控制器（库里没有这类设备），需人工加"
+                            .into(),
+                    );
+                } else {
+                    log.push("不需要统一管理，各台独立配置".into());
+                }
+            }
             other => log.push(format!("{other}={raw}：暂时没有落值规则，跳过（不假装落了）")),
         }
     }

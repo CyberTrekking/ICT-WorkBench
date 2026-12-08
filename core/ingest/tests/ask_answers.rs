@@ -78,3 +78,15 @@ fn unknown_answer_is_reported_not_silently_dropped() {
     let log = apply_answers(&mut d, &f).unwrap();
     assert!(log[0].contains("跳过"), "要如实说没落：{log:?}");
 }
+
+#[test]
+fn management_answer_is_recorded_but_not_faked() {
+    let mut d = demand(vec![line("ap", 20)]);
+    let f = write("ans-mgmt.json", r#"{"q_mgmt":"ac"}"#);
+    let log = apply_answers(&mut d, &f).unwrap();
+    assert_eq!(d.ctx.get("need_ac").map(String::as_str), Some("true"), "要记住答案，别再重复问");
+    assert!(log[0].contains("不会自动配"), "不会做就明说：{log:?}");
+    // 不许因为答了「要统一管」就给 AP 加 need_ac 硬约束——产品侧没有这个字段，会全灭
+    let ap = d.lines.iter().find(|l| l.class.as_deref() == Some("ap")).unwrap();
+    assert!(ap.hard.iter().all(|r| r.slot != "need_ac"));
+}
