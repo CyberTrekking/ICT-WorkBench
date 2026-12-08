@@ -9,6 +9,7 @@
 //! 或中性语义名，业务取值只来自用户提供的报价单文件。
 
 pub mod ask;
+pub mod nlq;
 pub mod plan;
 
 use std::fmt;
