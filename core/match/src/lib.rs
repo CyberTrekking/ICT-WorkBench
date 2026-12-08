@@ -72,12 +72,28 @@ impl Fact {
     }
 }
 
-/// 该槽位是否有资格出判定。
+/// `core/registry/slot-registry.yaml` 里在册的槽位 id（**白名单来源**）。
 ///
-/// 规则：有 `FieldRule` 且标了 `slot_unregistered` → 无资格；没有 `FieldRule` 的槽位
-/// （如 `copper_ports`）按「有资格」处理——字段规则表只覆盖已确认字段，不代表其余槽位不存在。
+/// 为什么必须是白名单而不是「没有 FieldRule 就放行」（C-108-3）：
+/// 反着写是 fail-open —— 槽位名少打一个 `_w`、或拼错一个字符，判定照出，
+/// 而没有任何东西会红。判定权只能发给在册槽位。
+/// 本常量与权威 YAML 的一致性由 `registered_slots_match_authoritative_file` 机检。
+pub const REGISTERED_SLOTS: &[&str] = &[
+    "copper_ports",
+    "fiber_ports",
+    "form",
+    "poe",
+    "poe_budget_w",
+    "poe_in_w",
+    "uplink_media",
+    "load_type",
+    "need_wireless",
+    "need_ac",
+];
+
+/// 该槽位是否有资格出判定：**必须在册**，且字段规则没把它标成 `slot_unregistered`。
 pub fn slot_judgeable(slot: &str) -> bool {
-    rule_for_slot(slot).is_none_or(|r| !r.slot_unregistered)
+    REGISTERED_SLOTS.contains(&slot) && rule_for_slot(slot).is_none_or(|r| !r.slot_unregistered)
 }
 
 /// 判定结果。**三值 + 必带原因**：调用方不许只读布尔。
@@ -247,6 +263,15 @@ fn conservative_fact<'a>(slot: &str, kind: &Kind, facts: &'a [Fact]) -> Option<&
                     f
                 } else if new_rank > cur_rank {
                     cur
+                } else if matches!(kind, Kind::TierAtLeast(_)) {
+                    // C-108-1：tier 与 value 是分离的（可能只给档不给值），
+                    // 只看 value 会退化成「第一行胜」，行序一换结论就变。
+                    match (cur.tier, f.tier) {
+                        (Some(a), Some(b)) if b < a => f,
+                        (None, Some(_)) => f,
+                        (Some(_), None) => cur,
+                        _ => cur,
+                    }
                 } else {
                     match (cur.value, f.value) {
                         (Some(a), Some(b)) if take_larger && b > a => f,
@@ -376,15 +401,15 @@ mod tests {
     #[test]
     fn tier_requirement_uses_tier_not_raw_number() {
         // 25G 设备能满足 10G 要求；2.5G 设备不能
-        let mut f25 = fact("uplink_port_speed", Some(25.0), Grade::E1);
+        let mut f25 = fact("uplink_media", Some(25.0), Grade::E1);
         f25.tier = Some(SpeedTier::G25);
         let need10 = Requirement {
-            slot: "uplink_port_speed".into(),
+            slot: "uplink_media".into(),
             kind: Kind::TierAtLeast(SpeedTier::G10),
         };
         assert_eq!(judge(&need10, Some(&f25)), Verdict::Satisfied);
 
-        let mut f2 = fact("uplink_port_speed", Some(2.5), Grade::E1);
+        let mut f2 = fact("uplink_media", Some(2.5), Grade::E1);
         f2.tier = Some(SpeedTier::G2_5);
         assert_eq!(
             judge(&need10, Some(&f2)),
@@ -395,7 +420,7 @@ mod tests {
         );
 
         // 值在、档不在 → 证据不足，不猜档
-        let no_tier = fact("uplink_port_speed", Some(10.0), Grade::E1);
+        let no_tier = fact("uplink_media", Some(10.0), Grade::E1);
         assert_eq!(
             judge(&need10, Some(&no_tier)),
             Verdict::Unknown(Unknown::NoTier)
@@ -405,12 +430,12 @@ mod tests {
     #[test]
     fn at_most_is_for_port_power_and_total_power() {
         let req = Requirement {
-            slot: "poe_out_w".into(),
+            slot: "poe_in_w".into(),
             kind: Kind::AtMost(30.0),
         };
-        let ok = fact("poe_out_w", Some(25.5), Grade::E1);
+        let ok = fact("poe_in_w", Some(25.5), Grade::E1);
         assert_eq!(judge(&req, Some(&ok)), Verdict::Satisfied);
-        let over = fact("poe_out_w", Some(60.0), Grade::E1);
+        let over = fact("poe_in_w", Some(60.0), Grade::E1);
         assert_eq!(
             judge(&req, Some(&over)),
             Verdict::Violated(Violation::Above {
@@ -473,17 +498,72 @@ mod tests {
     fn at_most_multi_row_takes_the_larger_value() {
         // C-107-1：AtMost 下「取小」是乐观。同标题两行 25.5 / 60，需求 ≤30 → 必须不满足
         let req = Requirement {
-            slot: "poe_out_w".into(),
+            slot: "poe_in_w".into(),
             kind: Kind::AtMost(30.0),
         };
         for order in [
-            vec![fact("poe_out_w", Some(25.5), Grade::E1), fact("poe_out_w", Some(60.0), Grade::E1)],
-            vec![fact("poe_out_w", Some(60.0), Grade::E1), fact("poe_out_w", Some(25.5), Grade::E1)],
+            vec![fact("poe_in_w", Some(25.5), Grade::E1), fact("poe_in_w", Some(60.0), Grade::E1)],
+            vec![fact("poe_in_w", Some(60.0), Grade::E1), fact("poe_in_w", Some(25.5), Grade::E1)],
         ] {
             let j = judge_all(std::slice::from_ref(&req), &order);
             assert_eq!(j.blocked.len(), 1, "AtMost 多行必须按更大值判，否则假通过");
             assert_eq!(j.satisfied, 0);
         }
+    }
+
+    #[test]
+    fn tier_multi_row_compares_on_tier_not_value() {
+        // C-108-1：两行 tier 不同、value 都是 None（只给档不给值是合法形态）
+        let tier_fact = |t: SpeedTier| Fact {
+            slot: "uplink_media".into(),
+            value: None,
+            tier: Some(t),
+            grade: Grade::E1,
+            manual_entry: false,
+            verified: true,
+        };
+        let req = Requirement {
+            slot: "uplink_media".into(),
+            kind: Kind::TierAtLeast(SpeedTier::G10),
+        };
+        for order in [
+            vec![tier_fact(SpeedTier::G2_5), tier_fact(SpeedTier::G10)],
+            vec![tier_fact(SpeedTier::G10), tier_fact(SpeedTier::G2_5)],
+        ] {
+            let j = judge_all(std::slice::from_ref(&req), &order);
+            assert_eq!(j.blocked.len(), 1, "行序不得改变结论（取更低档）");
+            assert_eq!(j.satisfied, 0);
+        }
+    }
+
+    #[test]
+    fn misspelled_slot_is_unregistered_not_judged() {
+        // C-108-3：fail-open 的典型场景——少打一个 _w
+        for slot in ["poe_budget", "copper_port", "no_such_slot"] {
+            let req = Requirement {
+                slot: slot.into(),
+                kind: Kind::AtLeast(370.0),
+            };
+            let f = fact(slot, Some(54.0), Grade::E1);
+            assert_eq!(
+                judge(&req, Some(&f)),
+                Verdict::Unknown(Unknown::Unregistered),
+                "不在册槽位一律不出判定：{slot}"
+            );
+        }
+    }
+
+    #[test]
+    fn registered_slots_match_authoritative_file() {
+        // 常量与权威 YAML 必须逐项相同，否则白名单又变成一份手抄清单
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../registry/slot-registry.yaml");
+        let reg = ictwb_registry::Registry::load(&path).expect("注册表加载失败");
+        let mut from_file: Vec<&str> = reg.slots.iter().map(|s| s.id.as_str()).collect();
+        let mut from_const: Vec<&str> = REGISTERED_SLOTS.to_vec();
+        from_file.sort_unstable();
+        from_const.sort_unstable();
+        assert_eq!(from_const, from_file, "REGISTERED_SLOTS 与权威文件不一致");
     }
 
     #[test]

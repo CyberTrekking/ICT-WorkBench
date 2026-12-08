@@ -123,6 +123,7 @@ dependencies = [
  "ictwb-evidence",
  "ictwb-fetch",
  "ictwb-normalize",
+ "ictwb-registry",
 ]
 
 [[package]]

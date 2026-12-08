@@ -438,12 +438,32 @@ pub fn poe_standards(raw: &str) -> PoeSet {
     }
 }
 
-/// `pos` 之前紧邻的否定词。只看紧邻，不看整句。
+/// `pos` 之前是否被否定。判据分两层：
 ///
-/// 先剥掉紧邻的**修饰词**（`标准` / `规范` / `的` / `任何`），再判否定：
-/// `不支持标准PoE+` 剥成 `不支持` → 否定；`非标准PoE+` 剥成 `非` → 否定（N-106-2）。
+/// 1. **同分句**（C-108-4）：先看 `pos` 之前、最近一个 `，,；;。.` 之后的那一段里有没有
+///    `不支持` / `不含`。这条管并列枚举——`不支持 Type3 和 Type4` 里的 `Type4`
+///    与否定词之间隔了「Type3 和」，紧邻窗口看不见它，会给出 90W（高估）。
+/// 2. **紧邻**（N-106-2）：剥掉紧邻修饰词（`标准` / `规范` / `的` / `任何`）后，
+///    看是否以 `不支持` / `不含` 结尾，或末字是 `非` / `无`。
+///
+/// 为什么 `非`/`无` 不做分句级：`无线` 里也有「无」，分句级会把 `2.4G 无线，支持PoE+`
+/// 整句误判成否定。
 fn negated_before(compact_lower: &str, pos: usize) -> bool {
-    let mut head = &compact_lower[..pos.min(compact_lower.len())];
+    let upto = pos.min(compact_lower.len());
+    let head_all = &compact_lower[..upto];
+    // 注意用 char_indices 按字符推进：中文标点占 3 字节，`i + 1` 会切在字符中间 panic
+    let clause_start = head_all
+        .char_indices()
+        .rev()
+        .find(|(_, c)| matches!(c, '，' | ',' | '；' | ';' | '。' | '.' | '\n'))
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    let clause = &head_all[clause_start..];
+    if clause.contains("不支持") || clause.contains("不含") {
+        return true;
+    }
+
+    let mut head = head_all;
     loop {
         let mut trimmed = head;
         for suf in ["标准", "规范", "的", "任何"] {
@@ -753,6 +773,31 @@ mod tests {
         let none = poe_standards("802.3bt 不支持 Type3，不支持 Type4");
         assert!(none.bt_unknown);
         assert_eq!(none.max_pse_watts(), None);
+    }
+
+    #[test]
+    fn negation_covers_parallel_enumeration() {
+        // C-108-4：否定词与第二个档之间隔了并列连接词，仍须判否定（否则 90W 高估）
+        for text in [
+            "802.3bt 不支持 Type3 和 Type4",
+            "802.3bt 不支持Type3、Type4",
+            "802.3bt 不支持 Type3 与 Type4",
+        ] {
+            let set = poe_standards(text);
+            assert_eq!(set.max_pse_watts(), None, "并列枚举必须一并否定：{text}");
+            assert!(set.bt_unknown);
+        }
+        // 分句边界要挡住：前一句的否定不得管到后一句
+        assert_eq!(
+            poe_standards("802.3bt 不支持 Type3，支持 Type4").max_pse_watts(),
+            Some(90.0),
+            "分句边界必须挡住：前一句的否定不得管到后一句"
+        );
+        // `无线` 里的「无」不得被当否定
+        assert_eq!(
+            poe_standards("2.4G 无线，支持PoE+").standards,
+            vec![PoeStandard::At]
+        );
     }
 
     #[test]

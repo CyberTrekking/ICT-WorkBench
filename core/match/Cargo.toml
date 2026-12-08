@@ -14,3 +14,6 @@ ictwb-normalize = { path = "../normalize" }
 
 [dev-dependencies]
 ictwb-fetch = { path = "../fetch" }
+
+[dev-dependencies.ictwb-registry]
+path = "../registry"

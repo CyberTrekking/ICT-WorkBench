@@ -13,6 +13,13 @@ use ictwb_normalize::{poe_budget_watts, port_speed_tier, SpeedTier};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+/// 判定快照：`sha256(型号)[0..8] \t 品类 \t PoE判定 \t 速率判定`。
+///
+/// 为什么不入 `tests/fixtures/`：那是一份会写进仓库的文件，里面 337 行型号串会直接违反
+/// R-03（品牌中性）。所以快照落在 `.local/`（不入库），并且只存型号的哈希前缀——
+/// 既能逐页 diff，又不落真名。门禁接入留到 M0 收口时再议（要解决「不入库文件怎么在 CI 里比对」）。
+const SNAPSHOT_HEADER: &str = "# sha256(model)[0..8]\tcategory\tpoe\tuplink";
+
 fn main() {
     let dir = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| ".local/spec-dump".into()));
     let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
@@ -31,6 +38,9 @@ fn main() {
         slot: "uplink_speed".into(),
         kind: Kind::TierAtLeast(SpeedTier::G10),
     };
+
+    let mode = std::env::args().nth(2).unwrap_or_default();
+    let mut snapshot: Vec<String> = vec![SNAPSHOT_HEADER.to_string()];
 
     let mut files = 0usize;
     let mut no_rows = 0usize;
@@ -94,16 +104,28 @@ fn main() {
             verified: true,
         });
 
-        // 无线设备是被供电方（PD），本来就没有 PSE 预算，拿这条约束判它是品类错配
-        let power_bucket = if category == "无线设备" {
+        // 「不适用」只给**没有 PSE 预算事实**且属于被供电方的页；
+        // 只要页面上有整机 PoE 预算事实，任何品类都必须照常判（C-108-2）。
+        let power_bucket = if power_w.is_none() && category == "无线设备" {
             "品类不适用（PD 无 PSE 预算）"
         } else {
             bucket(&judge(&need_power, power_fact.as_ref()))
         };
+        debug_assert!(
+            !(power_bucket.starts_with("品类不适用") && power_w.is_some()),
+            "带整机 PoE 预算的页不得进「品类不适用」（C-108-2 的反向断言）"
+        );
         *power.entry((category, power_bucket)).or_default() += 1;
-        *uplink
-            .entry((category, bucket(&judge(&need_uplink, uplink_fact.as_ref()))))
-            .or_default() += 1;
+        let uplink_bucket = bucket(&judge(&need_uplink, uplink_fact.as_ref()));
+        *uplink.entry((category, uplink_bucket)).or_default() += 1;
+
+        snapshot.push(format!(
+            "{}\t{}\t{}\t{}",
+            short_hash(model.as_deref().unwrap_or("")),
+            category,
+            power_bucket,
+            uplink_bucket
+        ));
     }
 
     println!("文件 {files}（页内写了自己型号的 {models}，参数行为空 {no_rows}）");
@@ -117,6 +139,48 @@ fn main() {
     for line in fmt_grouped(&uplink) {
         println!("  {line}");
     }
+
+    // 判定快照：任何规则改动都必须让它变，变了必须解释差额来源
+    let snap_path = std::path::Path::new(".local/match-verdict-snapshot.tsv");
+    match mode.as_str() {
+        "--snapshot" => {
+            std::fs::write(snap_path, snapshot.join("\n") + "\n").expect("快照写不进去");
+            println!("已写快照 {} 行 → {}", snapshot.len(), snap_path.display());
+        }
+        "--check" => {
+            let old = std::fs::read_to_string(snap_path).unwrap_or_default();
+            let new = snapshot.join("\n") + "\n";
+            if old == new {
+                println!("快照一致（{} 行）", snapshot.len());
+            } else {
+                let old_lines: Vec<&str> = old.lines().collect();
+                let new_lines: Vec<&str> = new.lines().collect();
+                let changed = old_lines
+                    .iter()
+                    .zip(new_lines.iter())
+                    .filter(|(a, b)| a != b)
+                    .count();
+                println!(
+                    "快照不同：旧 {} 行 / 新 {} 行 / 逐行差异 {} 处",
+                    old_lines.len(),
+                    new_lines.len(),
+                    changed
+                );
+                std::process::exit(1);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 型号的短哈希（不落真名，满足 R-03）
+fn short_hash(model: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in model.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")[..12].to_string()
 }
 
 /// `poe_budget_watts` 返回 `f32`，这里转 `f64`；顺手挡掉 0 与负数（脏数据）
@@ -136,13 +200,21 @@ fn bucket(v: &Verdict) -> &'static str {
     }
 }
 
-/// 粗分品类：只用标题里的结构词，不当精确判定
+/// 粗分品类：**只看结构性字段**，不看「功能项」。
+///
+/// 踩过的坑（第 108 轮 C-108-2）：原先判据是「任一标题含 无线/射频/天线/Wi-Fi」，
+/// 而某款出口网关有一行「WLAN | AP管理 | 无线流量控制(WQoS)」——
+/// 它是**管 AP 的**，不是 AP。一行功能项就把整台设备改判成「无线设备」，
+/// 于是 6 台真有整机 PoE 预算（60–120W）的网关被塞进「品类不适用」，7 条真不满足被抹掉。
 fn categorize(rows: &[ictwb_fetch::ParamRow]) -> &'static str {
     let has = |k: &str| rows.iter().any(|r| r.title.contains(k));
-    if has("无线") || has("射频") || has("天线") || has("Wi-Fi") {
-        "无线设备"
-    } else if has("交换容量") || has("VLAN") || has("以太网端口") || has("端口数") {
+    // 结构性判定优先：有交换容量 / 电口数 → 交换机；有 NAT / 路由 / 出口 → 网关
+    if has("交换容量") || has("以太网端口") || has("端口数量") || has("SFP") {
         "交换机类"
+    } else if has("NAT") || has("路由") || has("AP管理") || has("出口带宽") {
+        "网关类"
+    } else if has("射频") || has("天线增益") || has("Wi-Fi 标准") || has("空间流") {
+        "无线设备"
     } else {
         "其他"
     }
@@ -157,7 +229,7 @@ fn fmt_cat(m: &BTreeMap<&str, usize>) -> String {
 
 fn fmt_grouped(m: &BTreeMap<(&str, &str), usize>) -> Vec<String> {
     let mut out = Vec::new();
-    for cat in ["交换机类", "无线设备", "其他"] {
+    for cat in ["交换机类", "网关类", "无线设备", "其他"] {
         let parts: Vec<String> = m
             .iter()
             .filter(|((c, _), _)| *c == cat)
