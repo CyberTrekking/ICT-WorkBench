@@ -43,6 +43,24 @@ pub fn params_rows_of(outcome: &FetchOutcome) -> u32 {
     }
 }
 
+impl RunReport {
+    /// 审计行（一行一条，key=value，便于 grep 与机检）。
+    /// 落盘方接上之前，这条串就是「审计口径」的可机检验收点（第 137 轮 H3 两撇）。
+    pub fn audit_row(&self) -> String {
+        format!(
+            "sku={} state={:?} fail_reason={} params_basis={} params_written={} attempts={} fetch_calls={} last_error={}",
+            self.sku,
+            self.state,
+            self.fail_reason.map(|r| r.as_str()).unwrap_or("-"),
+            self.params_basis.as_str(),
+            self.params_written,
+            self.attempts,
+            self.fetch_calls,
+            self.last_error.as_deref().unwrap_or("-"),
+        )
+    }
+}
+
 /// 一次调度（`run_pending`）的结果回执，供审计表落一行。
 #[derive(Debug, Clone)]
 pub struct RunReport {
@@ -55,6 +73,8 @@ pub struct RunReport {
     pub note: Option<String>,
     /// 本次参数条数的口径，审计行必须写出来
     pub params_basis: ParamsBasis,
+    /// 本次计入的参数条数（`rows_only` 口径下 = 有值行数）
+    pub params_written: u32,
     /// 落结果之后的累计抓取次数与尝试次数：审计要回答「这是第几次抓」
     pub attempts: u32,
     pub fetch_calls: u32,
@@ -88,6 +108,21 @@ pub enum FailReason {
 }
 
 impl FailReason {
+    /// 这个原因属于「抓取层失败」还是「参数层结论」。
+    /// **判断写进枚举自己**，不要在 `run_pending` 里维护排除名单——
+    /// 第 136/137 轮连续两次栽在同一处：名单式排除永远差一格。
+    pub fn is_fetch_failure(self) -> bool {
+        matches!(
+            self,
+            FailReason::RateLimited
+                | FailReason::Challenge
+                | FailReason::Forbidden
+                | FailReason::StructureChanged
+                | FailReason::Timeout
+                | FailReason::Unknown
+        )
+    }
+
     /// 只有这两类允许自动续跑（过滤键是 fail_reason，不是 state）。
     pub fn auto_resumable(self) -> bool {
         matches!(self, FailReason::Timeout | FailReason::RateLimited)
@@ -305,8 +340,13 @@ impl Job {
             note
         } else {
             match item.fail_reason {
+                // 参数层结论：抓取器其实成功了，不能贴「失败原因」。
                 Some(FailReason::NotFound) => Some("step1 data 为空（键在、值为空）".to_string()),
-                Some(_) if last_error.is_none() => Some("抓取器未提供失败原因".to_string()),
+                Some(FailReason::ParamsEmpty) => Some("参数表里没有有值的行".to_string()),
+                // 抓取层失败：抓取器没给原因时才显式标一句。
+                Some(r) if r.is_fetch_failure() && last_error.is_none() => {
+                    Some("抓取器未提供失败原因".to_string())
+                }
                 _ => None,
             }
         };
@@ -318,6 +358,7 @@ impl Job {
             last_error,
             note,
             params_basis: item.params_basis,
+            params_written: item.params_written,
             attempts: item.attempts,
             fetch_calls: item.fetch_calls,
             raw_for_reapply: keep_raw,
@@ -417,6 +458,33 @@ mod tests {
         let mut job2 = Job::new(&["B"], 3);
         let r2 = job2.run_pending(&mut Silent, "https://x.invalid").expect("B 应被调度");
         assert_eq!(r2.note.as_deref(), Some("抓取器未提供失败原因"));
+    }
+
+    #[test]
+    fn params_empty_gets_its_own_note_and_audit_row() {
+        // 第 137 轮 H2 两撇 / H3 两撇：参数层结论不得贴抓取失败文案；审计行必须带口径。
+        struct EmptyVals;
+        impl Fetcher for EmptyVals {
+            fn fetch_once(&mut self, _req: &SpecRequest) -> FetchOutcome {
+                FetchOutcome::Fetched {
+                    raw: r#"{"code":0,"data":{"specItems":[{"productModel":"A","spec1":"a","spec2":"b","val":""}]}}"#.into(),
+                    requested_url: "https://x.invalid".into(),
+                    fetched_at: "2026-12-08T00:00:00Z".into(),
+                }
+            }
+        }
+        let mut job = Job::new(&["A"], 3);
+        let r = job.run_pending(&mut EmptyVals, "https://x.invalid").expect("A 应被调度");
+        assert_eq!(r.fail_reason, Some(FailReason::ParamsEmpty));
+        assert_eq!(r.note.as_deref(), Some("参数表里没有有值的行"));
+        assert!(!FailReason::ParamsEmpty.is_fetch_failure(), "params_empty 属参数层结论");
+        assert!(FailReason::StructureChanged.is_fetch_failure());
+        assert!(!FailReason::NotFound.is_fetch_failure());
+
+        let row = r.audit_row();
+        assert!(row.contains("params_basis=rows_only"), "审计行必须写出条数口径：{row}");
+        assert!(row.contains("fail_reason=params_empty"), "{row}");
+        assert!(row.contains("sku=A"), "{row}");
     }
 
     #[test]

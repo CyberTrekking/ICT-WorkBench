@@ -493,8 +493,9 @@ impl<T: HttpTransport> HttpFetcher<T> {
         // 这种 URL 带 timeout 的 io 错误会被判成「超时可重试」，而存下的原因却写着 io error，
         // 同一行记录两个字段互相打脸。
         let safe = sanitize_transport_error(&err);
-        let lowered = safe.to_ascii_lowercase();
-        if lowered.contains("timeout") || lowered.contains("timed out") {
+        // 判定看「丢掉 URL / 查询片之后的视图」，落库看清洗后的文本——两者分工不同。
+        let probe = timeout_probe_view(&err);
+        if probe.contains("timeout") || probe.contains("timed out") {
             return self.timeout_outcome(safe);
         }
         // 原因留下再返回，不然「断网」与「改版」在结果里长得一模一样。
@@ -560,11 +561,24 @@ fn step1_data_state(raw: &str) -> Step1Data {
 /// 传输层错误串脱敏：**外部 transport 完全可以把整个 URL 和 token 塞进错误文本**，
 /// 而这个字段要进审计表（将来还可能出机）。规则：含 `://` 的整段替换为 `<url>`，
 /// 去掉 `token=`/`key=` 之类的查询片段，最后按**字符**截断到 200（不按字节，避免切坏中文）。
+/// 判定输入：把「含 `://` 或 `?` 的整词」整段丢掉再做关键字匹配。
+/// 为什么不是把 `timeout=` 加进脱敏名单：那会把 `timeout=30000 exceeded` 这种真超时
+/// 洗成 `<redacted> exceeded`，真超时被推进人工、永不重试——用一个更严重的错换较轻的错
+/// （第 137 轮 H1 两撇）。
+fn timeout_probe_view(err: &str) -> String {
+    err.split_whitespace()
+        .filter(|t| !t.contains("://") && !t.contains('?'))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
 pub fn sanitize_transport_error(err: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     for token in err.split_whitespace() {
         let t_lower = token.to_ascii_lowercase();
-        if token.contains("://") {
+        // 含查询片的词也整段替掉：`h/api?timeout=60000` 既不该进审计，也不该被当成超时信号。
+        if token.contains("://") || token.contains('?') {
             parts.push("<url>".to_string());
         } else if t_lower.contains("token=") || t_lower.contains("key=") || t_lower.contains("secret") {
             parts.push("<redacted>".to_string());
@@ -1199,6 +1213,33 @@ mod tests {
             "t",
         );
         assert_eq!(f2.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::Timeout { ms: 1000 });
+    }
+
+    #[test]
+    fn query_fragment_cannot_fake_a_timeout() {
+        // 第 137 轮 H1 两撇 / P1 五撇：一真一假同用例。
+        // 假：无协议头、靠查询片冒充的「timeout」不得判超时。
+        let mut f = HttpFetcher::new(
+            MockTransport::new(vec![Err("h/api?timeout=60000 io error".into())]).with_timeout(1000),
+            "t",
+        );
+        assert_eq!(
+            f.fetch_once(&req("https://x.invalid", "PM-1")),
+            FetchOutcome::StructureChanged,
+            "查询片里的 timeout 不得让 io 错误变成超时"
+        );
+        assert!(!f.last_error().unwrap_or("").contains("timeout=60000"), "查询片不该进审计原因");
+
+        // 真：`timeout=30000 exceeded` 没有 `?`，关键字必须保留 → 仍判超时。
+        let mut f2 = HttpFetcher::new(
+            MockTransport::new(vec![Err("timeout=30000 exceeded".into())]).with_timeout(1000),
+            "t",
+        );
+        assert_eq!(
+            f2.fetch_once(&req("https://x.invalid", "PM-1")),
+            FetchOutcome::Timeout { ms: 1000 },
+            "把 timeout= 加进脱敏名单会修坏这条真超时"
+        );
     }
 
     #[test]
