@@ -334,9 +334,11 @@ pub fn poe_standards(raw: &str) -> PoeSet {
         }
     };
 
-    // bt 的 Type 是整串级属性（`802.3af/at/bt Type3` 末尾只有一个 Type）
-    let bt_type3 = lower.contains("type3") || lower.contains("type-3") || lower.contains("typeⅲ");
-    let bt_type4 = lower.contains("type4") || lower.contains("type-4") || lower.contains("typeⅳ");
+    // bt 的 Type 是整串级属性（`802.3af/at/bt Type3` 末尾只有一个 Type），
+    // 但**每一处出现都要过极性**（N-106-1：`802.3bt Type3，不支持 Type4` 曾被读成两档都支持，
+    // 方向是假通过——70W 的 PD 会被判「带得动」）。
+    let bt_type3 = any_unnegated(&lower, &["type3", "type-3", "typeⅲ"]);
+    let bt_type4 = any_unnegated(&lower, &["type4", "type-4", "typeⅳ"]);
     let mut saw_bt = false;
 
     // ① `802.3` 后面跟一串 `af/at/bt`
@@ -434,13 +436,44 @@ pub fn poe_standards(raw: &str) -> PoeSet {
     }
 }
 
-/// `pos` 之前紧邻的否定词（`不支持` / `非` / `无` / `不含`）。只看紧邻，不看整句。
+/// `pos` 之前紧邻的否定词。只看紧邻，不看整句。
+///
+/// 先剥掉紧邻的**修饰词**（`标准` / `规范` / `的` / `任何`），再判否定：
+/// `不支持标准PoE+` 剥成 `不支持` → 否定；`非标准PoE+` 剥成 `非` → 否定（N-106-2）。
 fn negated_before(compact_lower: &str, pos: usize) -> bool {
-    let head = &compact_lower[..pos.min(compact_lower.len())];
-    if head.ends_with("不支持") || head.ends_with("不含") || head.ends_with("非标准") {
+    let mut head = &compact_lower[..pos.min(compact_lower.len())];
+    loop {
+        let mut trimmed = head;
+        for suf in ["标准", "规范", "的", "任何"] {
+            if let Some(stripped) = head.strip_suffix(suf) {
+                trimmed = stripped;
+                break;
+            }
+        }
+        if trimmed.len() == head.len() {
+            break;
+        }
+        head = trimmed;
+    }
+    if head.ends_with("不支持") || head.ends_with("不含") {
         return true;
     }
     matches!(head.chars().last(), Some('非') | Some('无'))
+}
+
+/// 任一出现位置的 `needle` 没有被否定（用于 Type3 / Type4 这种整串级属性）。
+fn any_unnegated(compact_lower: &str, needles: &[&str]) -> bool {
+    for needle in needles {
+        let mut from = 0usize;
+        while let Some(rel) = compact_lower[from..].find(needle) {
+            let pos = from + rel;
+            if !negated_before(compact_lower, pos) {
+                return true;
+            }
+            from = pos + needle.len();
+        }
+    }
+    false
 }
 
 /// 解析功率（瓦）：`370W` / `370 W` / `370瓦` / `90.5W` / `整机 370W（PoE 预算）`。
@@ -697,6 +730,30 @@ mod tests {
 
         // 「非标准PoE+」是复合否定词，不得读成 at
         assert!(poe_standards("非标准PoE+ 供电").standards.is_empty());
+    }
+
+    #[test]
+    fn type_polarity_is_judged_per_occurrence() {
+        // N-106-1：支持 Type3、不支持 Type4 → 只能给 60W（70W 的 PD 不得被判带得动）
+        assert_eq!(
+            poe_standards("802.3bt Type3，不支持 Type4").max_pse_watts(),
+            Some(60.0)
+        );
+        assert_eq!(
+            poe_standards("802.3bt Type4，不支持 Type3").max_pse_watts(),
+            Some(90.0)
+        );
+        let none = poe_standards("802.3bt 不支持 Type3，不支持 Type4");
+        assert!(none.bt_unknown);
+        assert_eq!(none.max_pse_watts(), None);
+    }
+
+    #[test]
+    fn compound_negation_with_modifier_is_recognized() {
+        // N-106-2：否定词后面缀修饰语（标准/规范）也要判否定
+        assert!(poe_standards("不支持标准PoE+ 供电").standards.is_empty());
+        assert!(poe_standards("非规范 PoE+ 供电").standards.is_empty());
+        assert_eq!(poe_standards("支持标准PoE+ 供电").standards, vec![PoeStandard::At]);
     }
 
     #[test]
