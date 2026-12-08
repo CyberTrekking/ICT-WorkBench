@@ -290,20 +290,37 @@ def _lines_for(req, prof, sz):
         # 逻辑核心两台，每台要接全部接入各 1 条上联，单台 7006 有 6 个业务槽（每板 24 光口），
         # 一箱装不下就两箱堆叠成一个逻辑核心。机箱/主控/板卡/电源由 build 统一追加（R-07 不许空铁盒）。
         # 光口板 24 口 / 48 口两条路，按总成本取低者（用户口径：内部比价一律成本，R-32）
-        def _plan(model, ports):
-            per = int(-(-down // ports))              # 每个逻辑核心需要几块
-            boxes = 2 * int(-(-per // 6))             # 每箱 6 个业务槽，装不下就两箱堆叠
-            d = P.RAW.get(model) or {}
-            return per * 2 * (d.get("cost") or 0), per, boxes, model
-        _p24 = _plan("MODEL-0133", 24)
-        _p48 = _plan("MODEL-0135", 48)
-        _sel = _p48 if _p48[0] < _p24[0] else _p24
-        _cost, _per, _box, _board = _sel
-        prof["frame_fill"] = {"box_qty": _box, "mgmt": _box, "boards": 2 * _per,
-                              "psu": _box * 2, "board": _board}
+        # T12 第 124 轮 C-124-1：接入是万兆上联时，下行板必须真带万兆口。
+        # 过去一律按「全千兆 SFP 板（48 口 + 2 个万兆）」选，26 台接入 × 1 条万兆上联要 26 个万兆口，
+        # 而每箱只有 2 个 —— 整单 4 个万兆口，链路一条都接不通，模块却按链路全买了。
+        # 现在按「每逻辑核心要接全部接入各 1 条」算万兆口数，PoE 接入（只会千兆 SFP）另配一块千兆板。
+        _wan_up = "万兆" in prof["access"]
+        if _wan_up:
+            n16 = int(-(-down // 16))                 # 每逻辑核心需要的 16 口万兆板数
+            # 每逻辑核心的板数 = n16（万兆）+ 1（千兆，如有 PoE 接入）；机箱按「两逻辑核心各一箱」起算
+            _per_core = n16 + (1 if ap_poe_sw else 0)
+            _box = 2 * int(-(-_per_core // 6))
+            prof["frame_fill"] = {"box_qty": _box, "mgmt": _box, "boards": 2 * n16,
+                                  "psu": _box * 2, "board": "MODEL-0130",
+                                  "board_extra": [("MODEL-0135", 2)] if ap_poe_sw else []}
+        else:
+            def _plan(model, ports):
+                per = int(-(-down // ports))              # 每个逻辑核心需要几块
+                boxes = 2 * int(-(-per // 6))             # 每箱 6 个业务槽，装不下就两箱堆叠
+                d = P.RAW.get(model) or {}
+                return per * 2 * (d.get("cost") or 0), per, boxes, model
+            _p24 = _plan("MODEL-0133", 24)
+            _p48 = _plan("MODEL-0135", 48)
+            _sel = _p48 if _p48[0] < _p24[0] else _p24
+            _cost, _per, _box, _board = _sel
+            prof["frame_fill"] = {"box_qty": _box, "mgmt": _box, "boards": 2 * _per,
+                                  "psu": _box * 2, "board": _board}
         _box_model = P.real_of("PM-0037")
-        prof["core_rule"] = (f"框式核心 1+1 主备：{_box} 台 {_box_model}，"
-                             f"每逻辑核心 {_per} 块 {_board}，接入双归上联")
+        _ff = prof["frame_fill"]
+        _bdesc = "、".join([f"{_ff['board']} ×{_ff['boards'] // 2}"]
+                           + [f"{b[0]} ×{b[1] // 2}" for b in (_ff.get("board_extra") or [])])
+        prof["core_rule"] = (f"框式核心 1+1 主备：{_ff['box_qty']} 台 {_box_model}，"
+                             f"每逻辑核心 {_bdesc}，接入按各自上联口型对接")
         prof["cores"] = 2
         # 第 122 轮 T12 C-122-1：这里过去写 "feat": "PM-0037"——把占位名当需求文本去撞库，
         # 库里没有这个型号，兜底就选了最便宜的 24 口接入交换机（520 元）当机箱，少算 3.4 万。
@@ -394,9 +411,14 @@ def _lines_for(req, prof, sz):
         # 模块速率必须跟接入交换机的上联口一致（C-123-1）：接入是「千兆 + 万兆上联」时，
         # 上联口只有万兆 SFP+，下千兆模块插不进去；数量也按「每台上联口一对」算，不再乘 gb。
         _wan = "万兆" in prof["access"]
+        if _wan and ap_poe_sw:
+            # PoE 接入只有千兆 SFP 上联，不能塞万兆模块（C-124-1 第 2 条）
+            lines.append({"name": "千兆单模光模块", "feat": "千兆单模，10km",
+                          "qty": str(ap_poe_sw * 2 * _up)})
+        _n_link = (down - ap_poe_sw) if _wan else down
         lines.append({"name": "万兆单模光模块" if _wan else "千兆单模光模块",
                       "feat": "万兆单模，10km" if _wan else "千兆单模，10km",
-                      "qty": str(down * 2 * _up * (1 if _wan else gb))})
+                      "qty": str(_n_link * 2 * _up * (1 if _wan else gb))})
     if _real_ha:
         # 两台核心之间的 2 条万兆直连，各两端 = 4 个模块
         lines.append({"name": "万兆单模光模块", "feat": "万兆单模，10km", "qty": "4"})
@@ -520,6 +542,21 @@ def build(text, tiers=("eco", "mid", "perf")):
                     r["gaps"] = (r.get("gaps") or []) + [
                         (nm, q, f"[待确认] 子件 {real} ×{q} 在报价单内无价格（或不在报价单），"
                                 f"需另行采购报价，本行暂按 0 元计")]
+            for _bm, _bn in (ff.get("board_extra") or []):
+                real = P.real_of(_bm)
+                d = P.RAW.get(real) or {}
+                pr, cs = d.get("price") or 0, d.get("cost") or 0
+                r["rows"].append(["核心下行千兆光口业务板", _bn, real, pr, cs,
+                                  pr * _bn, cs * _bn, "PoE 接入只会千兆 SFP 上联，另配一块千兆板"])
+                if not (pr or cs):
+                    r["gaps"] = (r.get("gaps") or []) + [
+                        ("核心下行千兆光口业务板", _bn,
+                         f"[待确认] 子件 {real} ×{_bn} 在报价单内无价格（或不在报价单），"
+                         f"需另行采购报价，本行暂按 0 元计")]
+            # 补件后重算光口账（C-124-1）：板卡是这一步才进 rows 的，
+            # 早算的话核心侧容量恒为 0，会把每一档都误判成「接不进核心」。
+            r["gaps"] = [g for g in (r.get("gaps") or []) if "光模块配置" not in str(g[0])]
+            r["gaps"] += P.optics_ledger(r["rows"])
             # 补件后重算子件校验（D-388 补丁）：主控/板卡/电源是这一步才写进 rows 的，
             # compute_lines 阶段它们还不存在，沿用旧结论会把「已补齐」误报成缺件。
             # 只替换「缺必配子件」类结论，PoE 等其他阻断原样保留。

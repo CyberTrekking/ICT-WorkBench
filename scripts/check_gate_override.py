@@ -1677,6 +1677,9 @@ def _chassis_cfg(mod, model):
 
 
 FAMILY_OTHER_BASELINE = 28   # 第 124 轮钉死：归「其他」的有价整机数上限（棘轮，只许降）
+# 第 125 轮（T12 必带 6 前半）：role 分布一起钉。只数 finished 的话，把一台整机错标成
+# accessory 就能从分母里消失，棘轮形同虚设。任何一个角色的数量变动都必须同批改这里。
+ROLE_BASELINE = {"finished": 266, "license": 137, "subassembly": 75, "bundle": 37, "accessory": 22}
 
 
 def _check_family_coverage(root: Path) -> Dict[str, str]:
@@ -1703,13 +1706,22 @@ def _check_family_coverage(root: Path) -> Dict[str, str]:
     bad = [m for m in apf if E.family(m) != "AP"]
     if bad:
         return _check("family_coverage", FAIL, f"面板 AP 未归 AP 族：{bad[:3]}")
+    role_cnt: dict[str, int] = {}
+    for r in P.RAW.values():
+        role_cnt[r.get("role") or "none"] = role_cnt.get(r.get("role") or "none", 0) + 1
+    if role_cnt != ROLE_BASELINE:
+        diff = {k: (ROLE_BASELINE.get(k, 0), role_cnt.get(k, 0))
+                for k in set(ROLE_BASELINE) | set(role_cnt)
+                if ROLE_BASELINE.get(k, 0) != role_cnt.get(k, 0)}
+        return _check("family_coverage", FAIL,
+                      f"角色分布变了（基线→现）：{diff}；错标 role 能让整机从分母里消失，必须同批改 ROLE_BASELINE")
     if len(others) > FAMILY_OTHER_BASELINE:
         return _check("family_coverage", FAIL,
                       f"归「其他」的有价整机 {len(others)} 台 > 基线 {FAMILY_OTHER_BASELINE} 台，"
                       f"疑似新族未登记：{'、'.join(others[:5])}")
     return _check("family_coverage", PASS,
                   f"归「其他」的有价整机 {len(others)} 台 ≤ 基线 {FAMILY_OTHER_BASELINE}；"
-                  f"面板 AP {len(apf)} 台已归 AP 族")
+                  f"面板 AP {len(apf)} 台已归 AP 族；角色分布 = 基线（整机 266）")
 
 
 def _check_money_ledger(root: Path) -> Dict[str, str]:
@@ -1802,6 +1814,24 @@ def _check_money_ledger(root: Path) -> Dict[str, str]:
                 problems.append("0 价夹具没响：摘掉电源后既没出 0 元行、也没出缺口说明（断言②空转）")
     except Exception as exc:  # noqa: BLE001
         problems.append(f"0 价夹具异常：{exc}")
+
+    # ⑥ 满配/按链路两条路径都必须过（T12 第 124 轮必带 6 后半）：
+    # 光模块数由「FULL 满配」与「每台上联一对」两条路径分别决定，谁覆盖谁过去只能读代码才知道。
+    # 这里用同一个用例把两条路径各跑一遍，只断言「不得出现光模块阻断」——两条都过才算接线正确。
+    try:
+        for _flag, _label in ((True, "满配"), (False, "按链路")):
+            P.FULL["on"] = _flag
+            try:
+                _o = N.build(cases[1])
+            finally:
+                P.FULL["on"] = False
+            for tier in ("eco", "mid", "perf"):
+                _g = _o["plans"][tier]["result"].get("gaps") or []
+                _bad = [x for x in _g if "光模块配置" in str(x[0]) and "阻断" in str(x[2])]
+                if _bad:
+                    problems.append(f"{_label}模式 {tier}：光模块阻断未消：{_bad[0][2][:40]}")
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"满配/按链路双模式断言异常：{exc}")
 
     if checked == 0:
         return _check("money_ledger", FAIL, "一条方案都没生成（用例或接口失效）")

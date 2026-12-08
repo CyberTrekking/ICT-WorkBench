@@ -4002,38 +4002,99 @@ def _opt_rate(model):
 
 
 def optics_ledger(rows):
-    """光口过账（D-275 / C-123-1）：全部行聚合后再算，分子只数光模块行。
+    """链级光口过账（D-275 / C-123-1 / C-124-1）。
 
-    老实现两处错：① 分母在板卡行入表**之前**就算完了，MODEL-0135 ×2 的 96 个千兆口没进账；
-    ② 分子用 `"SFP" in 型号` 判模块，板卡型号自带 SFP 字样被当成模块。
-    诊断数字错比不报更坏——按错的数字去修会修反方向，所以这段必须只看最终清单。
+    三代口径的演进，每一步都是被真事故逼出来的：
+      ① 原版按「型号含 SFP」数分子、分母在板卡入表前算完 → 数字全错（C-123-1）。
+      ② 第 124 轮改成全行聚合 + 按口型定速率，数字对了，但**两端加进同一个池子比大小**：
+         26 台只有万兆口的接入 + 4 个核心万兆口，池子合计 108，模块 58 < 108 就放行，
+         实际上一条链路都接不通（C-124-1）。
+      ③ 现在按链路过账，且分池：接入侧只看接入交换机的口，核心侧只看机箱与板卡的口，
+         安全设备（防火墙/网关/路由）单独一池、不并进接入池。
+    三条断言：
+      a) 每个速率的**核心侧**可用口 ≥ 该速率的上联链路数（否则接入接不进核心）；
+      b) 模块数 ≥ 链路数 × 2（一条链路两端各一个）；
+      c) 模块数 ≤ 两端可用口之和（插不进去就是配错）。
     """
-    cap = {"1g": 0, "10g": 0}
-    used = {"1g": 0, "10g": 0}
+    def _num(v):
+        v = re.sub(r"\D", "", str(v or ""))
+        return int(v) if v else 0
+
+    chassis_real = {real_of(k) for k in (CHASSIS or {})}
+    acc = {"1g": 0, "10g": 0}      # 上联链路数（按速率）
+    cap = {"1g": 0, "10g": 0}      # 可用口：接入侧 + 核心侧分开累计
+    acc_cap = {"1g": 0, "10g": 0}
+    core_cap = {"1g": 0, "10g": 0}
+    sec_cap = {"1g": 0, "10g": 0}
+    used = {"1g": 0, "10g": 0}     # 下单的光模块数
+    has_core = False
     for row in rows:
         n = int(row[1] or 0)
         if n <= 0:
             continue
-        sp = E.load_specs().get(row[2]) or {}
-        s_n = int(re.sub(r"\D", "", str(sp.get("sfp") or "")) or 0)
-        x_n = int(re.sub(r"\D", "", str(sp.get("xs") or "")) or 0)
+        model = row[2]
+        lbl = str(row[0])
+        sp = E.load_specs().get(model) or {}
+        s_n, x_n = _num(sp.get("sfp")), _num(sp.get("xs"))
         if s_n or x_n:
-            cap["1g"] += s_n * n
-            cap["10g"] += x_n * n
+            if model in chassis_real or "机箱" in lbl or "板" in lbl or "核心" in lbl:
+                core_cap["1g"] += s_n * n
+                core_cap["10g"] += x_n * n
+                has_core = True
+            elif re.search(r"防火墙|路由|网关|出口|审计", lbl):
+                sec_cap["1g"] += s_n * n
+                sec_cap["10g"] += x_n * n
+            else:
+                acc_cap["1g"] += s_n * n
+                acc_cap["10g"] += x_n * n
+                # 接入交换机的上联链路数：有自己的以太口才算接入（AP、摄像头不算）
+                if _num(sp.get("ge")) >= 8 or _num(sp.get("ports")) >= 8:
+                    rate = "10g" if (x_n and not s_n) else ("1g" if s_n and not x_n else
+                                                           ("10g" if x_n else "1g"))
+                    acc[rate] += n
             continue
-        rate = _opt_rate(row[2])
+        rate = _opt_rate(model)
         if rate:
             used[rate] += n
     gaps = []
     for rate, label in (("10g", "万兆"), ("1g", "千兆")):
-        if used[rate] and not cap[rate]:
-            gaps.append((f"光模块配置·{label}", used[rate],
-                         f"[阻断] {label}光模块 {used[rate]} 个，但整单没有{label}光口可插"
-                         f"（分子只数光模块行，分母含板卡与机箱，见 C-123-1）"))
-        elif used[rate] > cap[rate]:
-            gaps.append((f"光模块配置·{label}", used[rate] - cap[rate],
-                         f"[阻断] {label}光模块 {used[rate]} 个 > 可用{label}光口 {cap[rate]} 个，"
-                         f"多出 {used[rate] - cap[rate]} 个插不进去，须换端口型号或改模块速率"))
+        links = acc[rate]
+        if not links and not used[rate]:
+            continue
+        if links and core_cap[rate] < links and core_cap[rate] == 0 and not has_core:
+            # 网关直连架构（案例1）：没有核心交换机时，上联链路靠接入之间堆叠或直连网关，
+            # 库内没有「汇聚点」可判，给告警交人工，不判阻断（否则每一例网关直连都会被误拦）。
+            gaps.append((f"光模块配置·{label}·无汇聚", 0,
+                         f"[告警] {label}上联链路 {links} 条，但方案里没有核心交换机可汇聚，"
+                         f"需人工确认接入间堆叠/直连网关的接法"))
+        elif links and core_cap[rate] == 0 and has_core:
+            # 有核心行但光口数取不到：不能当「0 口」判死，交人工补参数
+            gaps.append((f"光模块配置·{label}·核心口未知", 0,
+                         f"[待核] {label}上联链路 {links} 条，但核心设备的光口数取不到，"
+                         f"无法判是否接得下，须人工补参数或核对型号"))
+        elif links and core_cap[rate] < links:
+            gaps.append((f"光模块配置·{label}·核心口不够",
+                         links - core_cap[rate],
+                         f"[阻断] {label}上联链路 {links} 条 > 核心侧可用{label}光口 {core_cap[rate]} 个，"
+                         f"接入交换机接不进核心（口数按机箱与板卡实配计，分池，不含安全设备）"))
+        need = links * 2
+        if used[rate] < need:
+            gaps.append((f"光模块配置·{label}·模块不足",
+                         need - used[rate],
+                         f"[阻断] {label}上联需要模块 {need} 个（{links} 条链路两端各 1），"
+                         f"清单只有 {used[rate]} 个，缺 {need - used[rate]} 个"))
+        if links and used[rate] and not acc_cap[rate]:
+            gaps.append((f"光模块配置·{label}·端口不足", used[rate],
+                         f"[阻断] {label}光模块 {used[rate]} 个，但接入侧没有{label}光口可插"))
+        elif links and used[rate] > acc_cap[rate] and (used[rate] - acc_cap[rate]) <= 2:
+            # 差额 ≤2 按备件计（案例1：14 条链路 ×4 口 = 56，专家下 57，多 1 个备件）
+            gaps.append((f"光模块配置·{label}·备件", used[rate] - acc_cap[rate],
+                         f"[告警] {label}光模块 {used[rate]} 个 > 接入侧{label}光口 {acc_cap[rate]} 个，"
+                         f"多出 {used[rate] - acc_cap[rate]} 个按备件计，须确认是否需要备件"))
+        elif links and used[rate] > acc_cap[rate]:
+            gaps.append((f"光模块配置·{label}·超出端口", used[rate] - acc_cap[rate],
+                         f"[阻断] {label}光模块 {used[rate]} 个 > 接入侧{label}光口 {acc_cap[rate]} 个，"
+                         f"多出 {used[rate] - acc_cap[rate]} 个插不进去"))
     return gaps
 
 

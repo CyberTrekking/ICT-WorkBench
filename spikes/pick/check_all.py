@@ -25,7 +25,7 @@ BASE_NINE = ["714,956", "10,195", "166,400", "75,309", "79,757",
 
 # 注意：BASE_NINE 自 44db8ed 设定后未随引擎更新，而该提交的 sku.json 未入库、无法复现当时输入，
 # 故当前 9 例有 5 例低于基线（含框式的几例被换成真价后总额反而更小，说明基线不是同一输入的产物）。
-# 不擅自改基线（等于把当前输出当真理），见 plans/029；该项保持红，等可复现快照或专家成品口径。
+# 不擅自改基线（等于把当前输出当真理），见 plans/030；该项按 REFERENCE 处理（不计红绿），等可复现快照或专家成品口径。
 # (名称, 脚本, 判定为通过的输出特征)
 CHECKS = [
     ("九案例金额回归", None, None),
@@ -53,8 +53,13 @@ def main():
                 import pick_any as P
                 got = [f"{P.compute(c)['tp']:,.0f}" for c in "123456789"]
                 ok = got == BASE_NINE
-                rows.append((name, "PASS" if ok else "失败",
-                             "九个金额不变" if ok else "变了：" + " / ".join(got)))
+                if ok:
+                    rows.append((name, "PASS", "九个金额不变"))
+                else:
+                    # 第 125 轮按 T12 第 124 轮必带 4：基线不可复现时不装作有判据，也不留常红噪声。
+                    # 机读原因写死，Σ小计=合计 那条恒等由 m0_gate 的 money_ledger 守着（不依赖基线）。
+                    rows.append((name, "REFERENCE",
+                                 "基线不可复现(44db8ed 无 sku.json)；当前：" + " / ".join(got)))
             except Exception as e:  # noqa: BLE001
                 rows.append((name, "失败", str(e)[:80]))
             continue
