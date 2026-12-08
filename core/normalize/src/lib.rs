@@ -11,6 +11,8 @@
 //!
 //! 不认厂商前缀、不认品牌词：型号身份归 `core/fetch`，这里只处理单位。
 
+pub mod rules;
+
 /// 端口速率档位。用枚举而不是裸 `f32`，让档位比较不必依赖浮点相等。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SpeedTier {
@@ -28,8 +30,29 @@ pub enum SpeedTier {
 }
 
 impl SpeedTier {
-    /// 档位名义速率（Gbps）。用 `f32` 只为表示 2.5，不用于判等。
+    /// 枚举名 → 配置里的键名（D-421）。
+    pub fn config_name(self) -> &'static str {
+        match self {
+            SpeedTier::M100 => "M100",
+            SpeedTier::G1 => "G1",
+            SpeedTier::G2_5 => "G2_5",
+            SpeedTier::G5 => "G5",
+            SpeedTier::G10 => "G10",
+            SpeedTier::G25 => "G25",
+            SpeedTier::G40 => "G40",
+            SpeedTier::G100 => "G100",
+        }
+    }
+
+    /// 档位名义速率（Gbps）。数值的权威是 `rules.json`（D-421），这里只留兜底。
+    /// 用 `f32` 只为表示 2.5，不用于判等。
     pub fn gbps(self) -> f32 {
+        rules::rules()
+            .speed(self.config_name())
+            .map_or_else(|| self.gbps_fallback(), |x| x.gbps)
+    }
+
+    fn gbps_fallback(self) -> f32 {
         match self {
             SpeedTier::M100 => 0.1,
             SpeedTier::G1 => 1.0,
@@ -40,6 +63,13 @@ impl SpeedTier {
             SpeedTier::G40 => 40.0,
             SpeedTier::G100 => 100.0,
         }
+    }
+
+    /// 配置在册的全部档位，按速率升序。`ALL_TIERS` 由它派生，避免两处各写一遍。
+    pub fn all() -> Vec<SpeedTier> {
+        let mut v = ALL_TIERS.to_vec();
+        v.sort_by(|a, b| a.gbps_fallback().partial_cmp(&b.gbps_fallback()).unwrap_or(std::cmp::Ordering::Equal));
+        v
     }
 }
 
@@ -254,8 +284,31 @@ pub enum PoeStandard {
 }
 
 impl PoeStandard {
-    /// 供电端（PSE）单口功率上限。
+    /// 枚举名 → 配置里的键名（D-421）。
+    pub fn config_name(self) -> &'static str {
+        match self {
+            PoeStandard::Af => "af",
+            PoeStandard::At => "at",
+            PoeStandard::BtType3 => "bt_type3",
+            PoeStandard::BtType4 => "bt_type4",
+        }
+    }
+
+    /// 供电端（PSE）单口功率上限。数值权威是 `rules.json`（D-421）。
     pub fn pse_watts(self) -> f32 {
+        rules::rules()
+            .poe(self.config_name())
+            .map_or_else(|| self.pse_watts_fallback(), |x| x.pse_watts)
+    }
+
+    /// 受电端（PD）可用功率——与 PSE 侧不是同一个数，别混用。
+    pub fn pd_watts(self) -> f32 {
+        rules::rules()
+            .poe(self.config_name())
+            .map_or_else(|| self.pd_watts_fallback(), |x| x.pd_watts)
+    }
+
+    fn pse_watts_fallback(self) -> f32 {
         match self {
             PoeStandard::Af => 15.4,
             PoeStandard::At => 30.0,
@@ -264,8 +317,7 @@ impl PoeStandard {
         }
     }
 
-    /// 受电端（PD）可用功率——与 PSE 侧不是同一个数，别混用。
-    pub fn pd_watts(self) -> f32 {
+    fn pd_watts_fallback(self) -> f32 {
         match self {
             PoeStandard::Af => 12.95,
             PoeStandard::At => 25.5,

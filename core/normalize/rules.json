@@ -1,0 +1,25 @@
+{
+  "_readme": {
+    "purpose": "归一化规则表（M1 产物 core/normalize/rules）。数值的**唯一权威**在这里，Rust 侧只做类型标签。",
+    "why_json": "仓库无 yaml 解析依赖，serde_json 已在 Cargo.lock（1.0.154）。用 JSON 可零新增依赖（R-14）；解析失败时回落到编译期常量，不 panic。",
+    "speed_rule": "2.5G / 5G 必须独立成档，不与相邻档合并；两档之间（如 2G）返回 None，不硬塞。",
+    "poe_rule": "PSE 与 PD 不是同一个数：af 15.4/12.95、at 30/25.5、bt Type3 60/50、bt Type4 90/70。bt 未写 Type 时不得用 at 的 30W 代表整机能力。"
+  },
+  "version": 1,
+  "speed_tiers": [
+    { "name": "M100", "gbps": 0.1, "aliases": ["100M", "100Mbps", "百兆"] },
+    { "name": "G1", "gbps": 1.0, "aliases": ["1000M", "1000Mbps", "1G", "千兆"] },
+    { "name": "G2_5", "gbps": 2.5, "aliases": ["2.5G", "2.5Gbps", "2500M"] },
+    { "name": "G5", "gbps": 5.0, "aliases": ["5G", "5Gbps", "5000M"] },
+    { "name": "G10", "gbps": 10.0, "aliases": ["10G", "10Gbps", "万兆"] },
+    { "name": "G25", "gbps": 25.0, "aliases": ["25G", "25Gbps"] },
+    { "name": "G40", "gbps": 40.0, "aliases": ["40G", "40Gbps"] },
+    { "name": "G100", "gbps": 100.0, "aliases": ["100G", "100Gbps"] }
+  ],
+  "poe_standards": [
+    { "name": "af", "pse_watts": 15.4, "pd_watts": 12.95, "aliases": ["802.3af", "PoE af"] },
+    { "name": "at", "pse_watts": 30.0, "pd_watts": 25.5, "aliases": ["802.3at", "PoE at"] },
+    { "name": "bt_type3", "pse_watts": 60.0, "pd_watts": 50.0, "aliases": ["802.3bt Type3", "bt Type3"] },
+    { "name": "bt_type4", "pse_watts": 90.0, "pd_watts": 70.0, "aliases": ["802.3bt Type4", "bt Type4"] }
+  ]
+}

@@ -389,7 +389,8 @@ WorkBench/
     schema/ db/ evidence/ normalize/ registry/
     ingest/ match/ scoring/ aggregation_check/ consistency/   ← 自洽校验器
     tier/ delivery/ audit/ egress/ model/minimal/ spec_job/
-  config/   weights.yaml  tiers.yaml  normalize/rules.yaml  egress-allowlist.yaml
+  config/   weights.yaml  tiers.yaml  slot-field-map.json  egress-allowlist.yaml
+  core/normalize/rules.json   ← D-421：归一化数值（速率档位 / PoE 瓦数）
   ui-swift/                 ← A 自用版：仅 UI 状态与渲染
   ui-tauri/                 ← B 开源版：仅 UI 状态与渲染
   fixtures/  models/  tests/golden/  scripts/  reports/  spikes/
@@ -900,7 +901,7 @@ graph LR
 #### M1 — 数据底座 + 参数补全子系统
 
 - **目标**：建全部数据结构与存储，实现统一证据裁决点与可续跑的参数补全。
-- **生成内容**：`core/schema/`、`core/db/`（不变量断言）、`core/evidence/grade.rs`、`core/registry/slot-registry.yaml`、`core/normalize/rules.yaml`（`1000Mbps→1G`、`2.5G/5G` 独立成档、`802.3af→15.4W(PSE)/12.95W(PD)`、`802.3at→30W(PSE)/25.5W(PD)`、`802.3bt Type3→60W`、`Type4→90W`、整机 PoE 预算与单口功率分列）、`core/spec_job/`、官网抓取器、`composition` / `compat_rule` 建表与导入。
+- **生成内容**：`core/schema/`、`core/db/`（不变量断言）、`core/evidence/grade.rs`、`core/registry/slot-registry.yaml`、`core/normalize/rules.json`（`1000Mbps→1G`、`2.5G/5G` 独立成档、`802.3af→15.4W(PSE)/12.95W(PD)`、`802.3at→30W(PSE)/25.5W(PD)`、`802.3bt Type3→60W`、`Type4→90W`、整机 PoE 预算与单口功率分列）、`core/spec_job/`、官网抓取器、`composition` / `compat_rule` 建表与导入。
 - **验收命令**：`. scripts/env.sh && cargo test -p ictwb-evidence`（五等级各 ≥1 用例）；注入手打单源断言判 E1-s；`. scripts/env.sh && cargo test -p ictwb-spec-job -- --ignored resume`（模拟进程中断后续跑，断言已完成项不重抓、单型号重试不影响他项）；`scripts/check_r_strict.py` 断言补录行不计入 R。
 - **P1 风险**：单源显式文本误判 E0；元契约锚点缺失；列映射错位（7.17）。缓解：E0 强制 ≥2 独立来源断言、锚点缺失即 E3、按表头映射单测覆盖 7 列与 8 列两种报价单。
 
@@ -1064,6 +1065,7 @@ graph LR
 | D-418 | 2026-12-09 | **规则在三档中的生效方式：三档都优先规则指定候选，预算撑不住时该档可以让**。默认规则压过引擎排序（合规集合内），三档各自置顶；若某档因这条规则导致成本明显脱离该档定位（经济档尤其），该档退回引擎排序，并在结果页标注「为控预算偏离规则 R-xxx」，不得静默偏离。「明显超出预算」的判定阈值 M2 走 D-117 定。 | 用户 2026-12-09 当场选择（选项「三档都顶 B，但预算撑不住时可以让」） | 用户直接确认（事实层）；阈值属推论层，M2 落定时另审 |
 | D-419 | 2026-12-09 | **规则要按场景命中，需求侧必须有场景落点**。现有 14 槽位无「场景 / 建筑类型」，`contracts/intent.yaml` 只有意图关键词（整网 / 大楼 / 园区 / 办公区 / 宿舍 / 教室 / 车间），且只服务意图判定、不进结构化槽位。因此：① 规则条件**不得写自由文本场景名**（「别墅」「独栋」「小洋楼」同义不同字，无法机检），须写成**槽位表达式**；② 为此新增 `scene`（枚举：住宅 / 办公 / 学校 / 酒店 / 商场 / 工厂 / 园区 / 其他）与 `scene_area_band`（面积段）两个槽位，14 → 16；枚举值与面积段边界走 D-117 定；③ `match::judge` 是数据驱动（`Requirement` + `Fact` → `Verdict`），新增槽位不改判定算法，只扩 `REGISTERED_SLOTS` 与 `param_field` 注册表。 | 用户 2026-12-09 指令「确认这部分内容及原型内其它都能不影响现有引擎的设计就继续推动，如果影响就调整」+ Agent 实测（14 槽位无场景、judge 数据驱动） | 用户授权范围内（推论层，待第 173 轮送审）；枚举值与面积段边界属阈值，M1 落定时另走 D-117 |
 | D-420 | 2026-12-09 | **槽位 → 参数字段映射外置为配置，835 的接法定了**。`config/slot-field-map.json` 登记 9 个取数槽位（copper_ports / fiber_ports / poe / poe_budget_w / poe_port_w / poe_in_w / uplink_media / uplink_speed / form），每槽 include / exclude / value_kind / aggregate / prefer；代码侧 `core/match/src/slot_map.rs` 读它，内置默认值随包、可运行时覆盖。**835 不是全接**：按 D-410「采集目标 + 引擎可见」，实测约 140 个参数名能被判定槽位消费，其余 690+ 属功能特性（ARP / ACL / VLAN / APP 等）只作详情展示；`not_from_param_field` 显式声明 load_type / need_wireless / need_ac / scene / scene_area_band 不走本表。**零行为漂移**：新表是旧 `FIELD_RULES` 的超集，`tests/slot_map_parity.rs` 逐条对拍 include / exclude / 判定结果。实测覆盖率（dump 323 型号）：copper 283 / fiber 179 / poe 141 / budget 138 / port 138 / in_w 30 / uplink_media 30 / uplink_speed 54 / form 116；`poe_in_w` 官网无瓦数字段、只有受电标准，走标准换算（`from_standard: true`）。 | Agent 实测 + 用户 2026-12-09 指令「今晚把耗时的、835 接引擎这些解决掉」 | 执行层（用户已授权自主推进）；「约 140 个参与判定」为实测值，非阈值 |
+| D-421 | 2026-12-09 | **归一化数值外置为 `core/normalize/rules.json`**（原 `rules.yaml`，改 JSON：仓库无 yaml 解析依赖，serde_json 已在 Cargo.lock 1.0.154，零新增依赖符合 R-14）。内容：8 个速率档位（M100 / G1 / G2_5 / G5 / G10 / G25 / G40 / G100）+ 4 个 PoE 标准（af 15.4/12.95、at 30/25.5、bt_type3 60/50、bt_type4 90/70，PSE 与 PD 分列）。代码侧 `core/normalize/src/rules.rs` 提供 `rules()` 单例与 `from_json`；`SpeedTier::gbps` / `PoeStandard::pse_watts` / `pd_watts` 改为查配置，配置缺失或损坏时回落编译期常量（**不 panic**）。`tests/rules_parity.rs` 断言：每个枚举变体在配置里有同名项、数值逐项相等、改配置能生效、坏配置返回 Err。 | Agent 执行（用户 2026-12-09 授权夜间推进；M1 产物清单原项） | 执行层；数值本身沿用既有实测值，未改任何阈值 |
 
 ## 附录 C · 第三方对抗审查记录（append-only，2026-12-02 首次实跑）
 
