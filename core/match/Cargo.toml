@@ -7,3 +7,10 @@ publish.workspace = true
 
 [lib]
 path = "src/lib.rs"
+
+[dependencies]
+ictwb-evidence = { path = "../evidence" }
+ictwb-normalize = { path = "../normalize" }
+
+[dev-dependencies]
+ictwb-fetch = { path = "../fetch" }

@@ -1,1 +1,590 @@
-// 骨架占位：仅占位，不承载业务逻辑（D-101 / R-01 / R-02）
+//! 硬约束判定：**三值**，不是二值。
+//!
+//! 这一层只回答一个问题：**「这台设备满足这条硬约束吗」**——`满足` / `不满足` / `证据不足`。
+//! 它不打分、不排序、不生成三档、不做自洽校验（那些是 `scoring` / `tier` / `consistency`）。
+//!
+//! 为什么必须三值（D-105 / R-11 的直接后果）：
+//! - 把「证据不足」当「不满足」→ 会把官网没写清楚的设备全淘汰，R 门禁口径被污染；
+//! - 把「证据不足」当「满足」→ 会把没验证的设备推荐出去，比漏配更贵的错。
+//! 所以第三条腿必须存在，而且**必须带原因**，否则下游没法分辨「进人工」还是「直接淘汰」。
+//!
+//! 证据权力（判据写死在这里，不散落到调用方）：
+//! | 等级 | 能判「满足」 | 能判「不满足」 | 依据 |
+//! |---|---|---|---|
+//! | `E0` | 能 | 能 | 多源直读 |
+//! | `E1` | 能 | 能 | 单源官网结构化直读（R-11：E1 直读值可 block） |
+//! | `E1-s` | 能 | **不能** | 人工补录无淘汰权（D-105 / 旧 ADR-046） |
+//! | `E2` | 不能 | 不能 | `INV-3`：E2 的 `norm_value` 必为空，没有可比的值 |
+//! | `E3` | 不能 | 不能 | 锚点缺失即 E3 |
+//!
+//! 另有一条与「过滤」无关但必须在这里守的：**`manual_entry=true` 一律按 `E1-s` 处理**，
+//! 即使上游误标成 `E1`——`R-13` 明写「入表 ≠ 确认」。
+
+use ictwb_evidence::Grade;
+use ictwb_normalize::SpeedTier;
+
+/// 一条需求侧约束。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Requirement {
+    /// 槽位 id（与 `slot-registry` 对齐）。仅用于回读与日志，不参与判定。
+    pub slot: String,
+    pub kind: Kind,
+}
+
+/// 约束形态。数值一律 `f64`：端口数、功率、端口速率都在这个量级内。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    /// 至少 N（端口数、PoE 预算瓦数…）
+    AtLeast(f64),
+    /// 至多 N（单口功率、整机功耗…）
+    AtMost(f64),
+    /// 端口速率档至少到某档（`2.5G` / `10G` / `25G` 是不同档，见 `core/normalize`）
+    TierAtLeast(SpeedTier),
+    /// 需要该能力存在（不看数值，只看有没有）
+    Present,
+}
+
+/// 设备侧的一条事实（来自 `sku_param`，已归一）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fact {
+    pub slot: String,
+    /// 归一后的数值；`None` = 这个槽位没有可用数值
+    pub value: Option<f64>,
+    /// 归一后的速率档；只有速率类槽位会填
+    pub tier: Option<SpeedTier>,
+    pub grade: Grade,
+    /// 人工补录标记。**置真时无条件按 `E1-s` 处理**（R-13）
+    pub manual_entry: bool,
+    /// 落库时的 `verified` 列
+    pub verified: bool,
+}
+
+impl Fact {
+    /// 判级之后的实际权力：人工补录一律降为 `E1-s`，未验证一律降为 `E3`。
+    pub fn effective_grade(&self) -> Grade {
+        if self.manual_entry {
+            return Grade::E1s;
+        }
+        if !self.verified {
+            return Grade::E3;
+        }
+        self.grade
+    }
+}
+
+/// 判定结果。**三值 + 必带原因**：调用方不许只读布尔。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Verdict {
+    Satisfied,
+    Violated(Violation),
+    Unknown(Unknown),
+}
+
+/// 判「不满足」的具体原因（要能直接进偏离清单 / 人工队列）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Violation {
+    /// 数值不够：`have < need`
+    Below { have: f64, need: f64 },
+    /// 数值超了：`have > limit`
+    Above { have: f64, limit: f64 },
+    /// 速率档不够（`have` 低于 `need`）
+    TierBelow { have: SpeedTier, need: SpeedTier },
+    /// 要求能力存在，但设备明确写「不支持」
+    Absent,
+}
+
+/// 判「证据不足」的具体原因——决定下游是进人工还是补数据。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unknown {
+    /// 槽位没有事实行（官网没写 / 还没抓）
+    Missing,
+    /// 有事实行但没有可比的值（`E2` / `E3`）
+    NoValue,
+    /// 有值、等级却没有淘汰权（`E1-s`：人工补录）。**不得淘汰**，只能进人工确认
+    NoVeto { grade: Grade },
+    /// 需要速率档，但事实里没有档（值在、档不在）
+    NoTier,
+}
+
+/// 判定一条约束。顺序即判据顺序，不要重排：**先看有没有值，再看权力，最后比大小**。
+pub fn judge(req: &Requirement, fact: Option<&Fact>) -> Verdict {
+    let Some(fact) = fact else {
+        return Verdict::Unknown(Unknown::Missing);
+    };
+    let grade = fact.effective_grade();
+
+    // 没有可用证据：直接「证据不足」，不要拿空值比大小（那会变成「0 个端口」式的假淘汰）
+    let can_read = matches!(grade, Grade::E0 | Grade::E1 | Grade::E1s);
+    if !can_read {
+        return Verdict::Unknown(Unknown::NoValue);
+    }
+    let can_veto = matches!(grade, Grade::E0 | Grade::E1);
+
+    // 「不满足」只有在有淘汰权时才允许返回；否则一律 Unknown(NoVeto)
+    let violate = |v: Violation| {
+        if can_veto {
+            Verdict::Violated(v)
+        } else {
+            Verdict::Unknown(Unknown::NoVeto { grade })
+        }
+    };
+
+    match &req.kind {
+        Kind::AtLeast(need) => match fact.value {
+            None => Verdict::Unknown(Unknown::NoValue),
+            Some(have) if have >= *need => Verdict::Satisfied,
+            Some(have) => violate(Violation::Below { have, need: *need }),
+        },
+        Kind::AtMost(limit) => match fact.value {
+            None => Verdict::Unknown(Unknown::NoValue),
+            Some(have) if have <= *limit => Verdict::Satisfied,
+            Some(have) => violate(Violation::Above { have, limit: *limit }),
+        },
+        Kind::TierAtLeast(need) => match fact.tier {
+            None => Verdict::Unknown(Unknown::NoTier),
+            Some(have) if have >= *need => Verdict::Satisfied,
+            Some(have) => violate(Violation::TierBelow {
+                have,
+                need: *need,
+            }),
+        },
+        Kind::Present => {
+            // 「存在」用 value 表达：`Some(1.0)` = 有，`Some(0.0)` = 明确没有
+            match fact.value {
+                None => Verdict::Unknown(Unknown::NoValue),
+                Some(v) if v > 0.0 => Verdict::Satisfied,
+                Some(_) => violate(Violation::Absent),
+            }
+        }
+    }
+}
+
+/// 一批约束的判定汇总。`blocked` 才是「可以淘汰」，`needs_review` 只能进人工。
+#[derive(Debug, Default, PartialEq)]
+pub struct Judgement {
+    pub satisfied: usize,
+    pub blocked: Vec<(String, Violation)>,
+    pub needs_review: Vec<(String, Unknown)>,
+}
+
+impl Judgement {
+    /// 是否可进入下一轮（打分 / 三档）。**有 `needs_review` 不算通过**：
+    /// 交付前要么补齐证据，要么由人工确认（D-023 自洽校验同样不得跳过）。
+    pub fn is_clean(&self) -> bool {
+        self.blocked.is_empty() && self.needs_review.is_empty()
+    }
+
+    /// 是否已被**可淘汰**的证据否掉。
+    pub fn is_blocked(&self) -> bool {
+        !self.blocked.is_empty()
+    }
+}
+
+/// 对一台设备跑一批约束。同槽位多行按「最保守」取——
+/// 这是 `N-85-3`（一 SKU 一槽位一行）落地前的临时口径，写在这里避免静默覆盖。
+pub fn judge_all(reqs: &[Requirement], facts: &[Fact]) -> Judgement {
+    let mut out = Judgement::default();
+    for req in reqs {
+        let fact = conservative_fact(&req.slot, facts);
+        match judge(req, fact) {
+            Verdict::Satisfied => out.satisfied += 1,
+            Verdict::Violated(v) => out.blocked.push((req.slot.clone(), v)),
+            Verdict::Unknown(u) => out.needs_review.push((req.slot.clone(), u)),
+        }
+    }
+    out
+}
+
+/// 同槽位多行时取「最保守」：等级优先取弱，同级再取数值更小。
+/// 保守方向一律指向「证据更弱 / 数值更差」，避免用乐观值掩盖缺口。
+fn conservative_fact<'a>(slot: &str, facts: &'a [Fact]) -> Option<&'a Fact> {
+    let mut best: Option<&Fact> = None;
+    for f in facts.iter().filter(|f| f.slot == slot) {
+        best = Some(match best {
+            None => f,
+            Some(cur) => {
+                let cur_rank = grade_rank(cur.effective_grade());
+                let new_rank = grade_rank(f.effective_grade());
+                if new_rank < cur_rank {
+                    f
+                } else if new_rank > cur_rank {
+                    cur
+                } else {
+                    match (cur.value, f.value) {
+                        (Some(a), Some(b)) if b < a => f,
+                        (None, Some(_)) => f,
+                        _ => cur,
+                    }
+                }
+            }
+        });
+    }
+    best
+}
+
+/// 等级强弱：数字越大越强（用于「取最保守」）。
+fn grade_rank(g: Grade) -> u8 {
+    match g {
+        Grade::E0 => 5,
+        Grade::E1 => 4,
+        Grade::E1s => 2,
+        Grade::E2 => 1,
+        Grade::E3 => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req_at_least(slot: &str, need: f64) -> Requirement {
+        Requirement {
+            slot: slot.into(),
+            kind: Kind::AtLeast(need),
+        }
+    }
+
+    fn fact(slot: &str, value: Option<f64>, grade: Grade) -> Fact {
+        Fact {
+            slot: slot.into(),
+            value,
+            tier: None,
+            grade,
+            manual_entry: false,
+            verified: true,
+        }
+    }
+
+    #[test]
+    fn missing_fact_is_unknown_not_violation() {
+        let v = judge(&req_at_least("copper_ports", 24.0), None);
+        assert_eq!(v, Verdict::Unknown(Unknown::Missing));
+    }
+
+    #[test]
+    fn e1_can_both_satisfy_and_block() {
+        let ok = fact("copper_ports", Some(24.0), Grade::E1);
+        assert_eq!(
+            judge(&req_at_least("copper_ports", 24.0), Some(&ok)),
+            Verdict::Satisfied
+        );
+        let short = fact("copper_ports", Some(16.0), Grade::E1);
+        assert_eq!(
+            judge(&req_at_least("copper_ports", 24.0), Some(&short)),
+            Verdict::Violated(Violation::Below {
+                have: 16.0,
+                need: 24.0
+            })
+        );
+    }
+
+    #[test]
+    fn manual_entry_never_has_veto() {
+        // D-105 / R-13：人工补录无淘汰权，即便标成 E1 也要降为 E1-s
+        let mut f = fact("copper_ports", Some(8.0), Grade::E1);
+        f.manual_entry = true;
+        assert_eq!(f.effective_grade(), Grade::E1s);
+        assert_eq!(
+            judge(&req_at_least("copper_ports", 24.0), Some(&f)),
+            Verdict::Unknown(Unknown::NoVeto {
+                grade: Grade::E1s
+            }),
+            "人工补录不得淘汰，只能进人工"
+        );
+        // 但人工补录可以判「满足」（方向保守）
+        let mut good = fact("copper_ports", Some(48.0), Grade::E1);
+        good.manual_entry = true;
+        assert_eq!(
+            judge(&req_at_least("copper_ports", 24.0), Some(&good)),
+            Verdict::Satisfied
+        );
+    }
+
+    #[test]
+    fn unverified_or_e2_is_not_usable() {
+        let mut unverified = fact("copper_ports", Some(48.0), Grade::E1);
+        unverified.verified = false;
+        assert_eq!(unverified.effective_grade(), Grade::E3);
+        assert_eq!(
+            judge(&req_at_least("copper_ports", 24.0), Some(&unverified)),
+            Verdict::Unknown(Unknown::NoValue)
+        );
+
+        let e2 = fact("copper_ports", Some(48.0), Grade::E2);
+        assert_eq!(
+            judge(&req_at_least("copper_ports", 24.0), Some(&e2)),
+            Verdict::Unknown(Unknown::NoValue),
+            "E2 的 norm_value 必为空（INV-3），不得拿来比大小"
+        );
+    }
+
+    #[test]
+    fn tier_requirement_uses_tier_not_raw_number() {
+        // 25G 设备能满足 10G 要求；2.5G 设备不能
+        let mut f25 = fact("uplink_speed", Some(25.0), Grade::E1);
+        f25.tier = Some(SpeedTier::G25);
+        let need10 = Requirement {
+            slot: "uplink_speed".into(),
+            kind: Kind::TierAtLeast(SpeedTier::G10),
+        };
+        assert_eq!(judge(&need10, Some(&f25)), Verdict::Satisfied);
+
+        let mut f2 = fact("uplink_speed", Some(2.5), Grade::E1);
+        f2.tier = Some(SpeedTier::G2_5);
+        assert_eq!(
+            judge(&need10, Some(&f2)),
+            Verdict::Violated(Violation::TierBelow {
+                have: SpeedTier::G2_5,
+                need: SpeedTier::G10
+            })
+        );
+
+        // 值在、档不在 → 证据不足，不猜档
+        let no_tier = fact("uplink_speed", Some(10.0), Grade::E1);
+        assert_eq!(
+            judge(&need10, Some(&no_tier)),
+            Verdict::Unknown(Unknown::NoTier)
+        );
+    }
+
+    #[test]
+    fn at_most_is_for_port_power_and_total_power() {
+        let req = Requirement {
+            slot: "poe_port_w".into(),
+            kind: Kind::AtMost(30.0),
+        };
+        let ok = fact("poe_port_w", Some(25.5), Grade::E1);
+        assert_eq!(judge(&req, Some(&ok)), Verdict::Satisfied);
+        let over = fact("poe_port_w", Some(60.0), Grade::E1);
+        assert_eq!(
+            judge(&req, Some(&over)),
+            Verdict::Violated(Violation::Above {
+                have: 60.0,
+                limit: 30.0
+            })
+        );
+    }
+
+    #[test]
+    fn present_requirement_reads_zero_as_absent() {
+        let req = Requirement {
+            slot: "need_wireless".into(),
+            kind: Kind::Present,
+        };
+        assert_eq!(
+            judge(&req, Some(&fact("need_wireless", Some(1.0), Grade::E1))),
+            Verdict::Satisfied
+        );
+        assert_eq!(
+            judge(&req, Some(&fact("need_wireless", Some(0.0), Grade::E1))),
+            Verdict::Violated(Violation::Absent)
+        );
+        assert_eq!(
+            judge(&req, Some(&fact("need_wireless", None, Grade::E1))),
+            Verdict::Unknown(Unknown::NoValue)
+        );
+    }
+
+    #[test]
+    fn batch_reports_blocked_and_review_separately() {
+        let reqs = vec![
+            req_at_least("copper_ports", 24.0),
+            req_at_least("poe_budget_w", 370.0),
+        ];
+        let mut manual = fact("poe_budget_w", Some(200.0), Grade::E1);
+        manual.manual_entry = true;
+        let facts = vec![fact("copper_ports", Some(16.0), Grade::E1), manual];
+        let j = judge_all(&reqs, &facts);
+        assert_eq!(j.satisfied, 0);
+        assert!(j.is_blocked());
+        assert_eq!(j.blocked.len(), 1, "端口不足是可淘汰的");
+        assert_eq!(j.needs_review.len(), 1, "功率是人工补录 → 只能进人工");
+        assert!(!j.is_clean());
+    }
+
+    #[test]
+    fn duplicate_slot_rows_take_the_conservative_one() {
+        // 同一槽位两行（N-85-3 落地前的临时口径）：取更弱的证据 / 更小的值
+        let reqs = vec![req_at_least("copper_ports", 24.0)];
+        let facts = vec![
+            fact("copper_ports", Some(48.0), Grade::E1),
+            fact("copper_ports", Some(16.0), Grade::E1),
+        ];
+        let j = judge_all(&reqs, &facts);
+        assert!(j.is_blocked(), "两行冲突时取保守值，不得用 48 掩盖 16");
+
+        let weak = vec![
+            fact("copper_ports", Some(48.0), Grade::E1),
+            fact("copper_ports", Some(48.0), Grade::E2),
+        ];
+        let j2 = judge_all(&reqs, &weak);
+        assert_eq!(
+            j2.needs_review.len(),
+            1,
+            "同值但有一条是 E2 → 取弱证据，进人工"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 字段规则：**哪个字段是哪个槽位**的临时唯一答案来源
+// ---------------------------------------------------------------------------
+
+/// 一条字段规则：标题同时满足 `include` 且不命中 `exclude` 才算这个槽位。
+///
+/// 为什么需要 `exclude` 而不是只写 `include`（真实数据换来的）：
+/// 实测 337 份页里，「单口最大PoE输出功率 = 30W」有 76 份，「整机最大PoE输出功率」也有 76 份。
+/// 只按「标题含 PoE 且值带 W」去取，第一行通常就是**单口**，于是把 30W 当整机预算，
+/// 判出「81 台设备都不满足 370W」这种**假淘汰**——方向是错的，比漏配更伤 R 口径。
+/// 排除项必须比包含项优先，这条顺序写进 `field_matches` 的实现里，不靠调用方自觉。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FieldRule {
+    /// 目标槽位 id
+    pub slot: &'static str,
+    /// 标题须含其一
+    pub include: &'static [&'static str],
+    /// 标题含其一即否决（优先于 `include`）
+    pub exclude: &'static [&'static str],
+    /// 这类标题目前**还没有注册槽位**（`true` 时只作诊断，不得作判定依据）
+    pub slot_unregistered: bool,
+}
+
+/// 当前已确认的字段规则。**这是过渡载体**：正式答案是 `param_field` 注册表，
+/// 但注册表要为 `poe_port_w` / `uplink_speed` 两个槽位先落槽位编号（属口径变更），
+/// 在那之前用这张常量表把已经踩出来的坑固定住，避免同一个错重复犯。
+pub const FIELD_RULES: &[FieldRule] = &[
+    FieldRule {
+        slot: "poe_budget_w",
+        include: &["整机最大PoE输出功率", "PoE供电总功率", "整机PoE功率"],
+        exclude: &["单口"],
+        slot_unregistered: false,
+    },
+    FieldRule {
+        slot: "poe_port_w",
+        include: &["单口最大PoE输出功率", "单端口最大PoE"],
+        exclude: &[],
+        slot_unregistered: true,
+    },
+    FieldRule {
+        slot: "uplink_speed",
+        // 实测教训：只写「速率」会把 UI 功能项（「配置端口速率，双工，流控 = 不支持」）
+        // 当成端口速率——命中 63 份页，全是布尔值。这里必须写**语义完整**的字段名。
+        include: &[
+            "上联口最大传输速率",
+            "上联光口最大传输速率",
+            "端口速率",
+            "接口速率",
+        ],
+        exclude: &["无线速率", "Wi-Fi", "WLAN", "限制", "双工，流控"],
+        slot_unregistered: true,
+    },
+];
+
+/// 标题是否命中某条规则。**先判排除、再判包含**——顺序不可换。
+pub fn field_matches(rule: &FieldRule, title: &str) -> bool {
+    if rule.exclude.iter().any(|x| title.contains(x)) {
+        return false;
+    }
+    rule.include.iter().any(|x| title.contains(x))
+}
+
+/// 按槽位取第一条命中的规则。
+pub fn rule_for_slot(slot: &str) -> Option<&'static FieldRule> {
+    FIELD_RULES.iter().find(|r| r.slot == slot)
+}
+
+/// 一段参数文本里，按规则取该槽位的原始值（未解析）。
+pub fn raw_value_for_slot<'a, I>(slot: &str, rows: I) -> Option<&'a str>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let rule = rule_for_slot(slot)?;
+    rows.into_iter()
+        .find(|(title, _)| field_matches(rule, title))
+        .map(|(_, value)| value)
+}
+
+/// 同上，但**要求值真的能被解析**：命中标题但值是「支持 / 不支持」的，跳过。
+/// 这条是真实数据逼出来的——只按标题取第一行，会稳定拿到布尔值。
+pub fn raw_value_parsed<'a, I, T, F>(slot: &str, rows: I, parse: F) -> Option<T>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+    F: Fn(&str) -> Option<T>,
+{
+    let rule = rule_for_slot(slot)?;
+    rows.into_iter()
+        .filter(|(title, _)| field_matches(rule, title))
+        .find_map(|(_, value)| parse(value))
+}
+
+#[cfg(test)]
+mod field_rule_tests {
+    use super::*;
+
+    #[test]
+    fn per_port_power_is_never_the_budget() {
+        let budget = rule_for_slot("poe_budget_w").unwrap();
+        assert!(
+            !field_matches(budget, "单口最大PoE输出功率"),
+            "单口功率不得当整机预算（真实数据里两者同页并存）"
+        );
+        assert!(field_matches(budget, "整机最大PoE输出功率"));
+    }
+
+    #[test]
+    fn exclusion_wins_over_inclusion() {
+        // 即使包含项也命中，排除项一律优先
+        let r = FieldRule {
+            slot: "x",
+            include: &["PoE输出功率"],
+            exclude: &["单口"],
+            slot_unregistered: false,
+        };
+        assert!(!field_matches(&r, "单口PoE输出功率"));
+        assert!(field_matches(&r, "整机PoE输出功率"));
+    }
+
+    #[test]
+    fn wireless_rate_and_ui_toggles_are_not_port_rates() {
+        let r = rule_for_slot("uplink_speed").unwrap();
+        assert!(!field_matches(r, "无线速率"));
+        assert!(!field_matches(r, "5 GHz_2无线速率"));
+        // 实测 63 份页的 UI 功能项，值是布尔，不是速率
+        assert!(!field_matches(r, "配置端口速率，双工，流控"));
+        assert!(!field_matches(r, "上行报文速率限制"));
+        assert!(field_matches(r, "上联口最大传输速率"));
+        assert!(field_matches(r, "端口速率"));
+    }
+
+    #[test]
+    fn unregistered_slot_is_marked_so_it_cannot_be_used_as_verdict() {
+        // 这两个槽位还没进 slot-registry，标出来防止静默当判据
+        assert!(rule_for_slot("uplink_speed").unwrap().slot_unregistered);
+        assert!(rule_for_slot("poe_port_w").unwrap().slot_unregistered);
+        assert!(!rule_for_slot("poe_budget_w").unwrap().slot_unregistered);
+    }
+
+    #[test]
+    fn raw_value_lookup_follows_rules() {
+        let rows = [
+            ("单口最大PoE输出功率", "≤30W"),
+            ("整机最大PoE输出功率", "370W"),
+        ];
+        assert_eq!(
+            raw_value_for_slot("poe_budget_w", rows.iter().copied()),
+            Some("370W")
+        );
+    }
+
+    #[test]
+    fn title_hit_with_bool_value_is_skipped() {
+        let rows = [
+            ("端口速率", "支持端口速率切换"),
+            ("上联口最大传输速率", "1Gbps"),
+        ];
+        let got = raw_value_parsed("uplink_speed", rows.iter().copied(), |v| {
+            v.contains("Gbps").then_some(v.len())
+        });
+        assert_eq!(got, Some(5), "命中标题但值是布尔时必须跳过，不能当速率");
+    }
+}
