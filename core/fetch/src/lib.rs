@@ -1110,6 +1110,35 @@ mod tests {
     }
 
     #[test]
+    fn blocked_status_table_is_covered_row_by_row() {
+        // 第 146 轮 N-146-2：状态码映射改**表驱动**，增删一个码必须同时改这张表。
+        // 逐条写断言的旧写法漏过 503（141 轮 STATUS_MAPPED 先例），表驱动让漏项立刻红。
+        // 顺序也在这里再钉一次：401/403/407 即便带拦截文案也必须 Forbidden。
+        let step1 = r#"{"code":0,"data":[{"software":"V1.0","latest":true}]}"#.to_string();
+        let body = "<html>访问被阻断</html>".to_string();
+        let table: [(u16, BlockKind); 7] = [
+            (401, BlockKind::Forbidden),
+            (403, BlockKind::Forbidden),
+            (407, BlockKind::Forbidden),
+            (429, BlockKind::RateLimited),
+            (503, BlockKind::RateLimited),
+            (405, BlockKind::Challenge),
+            (500, BlockKind::Challenge),
+        ];
+        for (status, want) in table {
+            let mut f = HttpFetcher::new(
+                MockTransport::new(vec![Ok((200, step1.clone())), Ok((status, body.clone()))]),
+                "t",
+            );
+            assert_eq!(
+                f.fetch_once(&req("https://x.invalid", "PM-1")),
+                FetchOutcome::Blocked { kind: want },
+                "HTTP {status} 应判 {want:?}"
+            );
+        }
+    }
+
+    #[test]
     fn http_challenge_page_is_not_not_found() {
         let body = "<html>安全验证 captcha</html>".to_string();
         let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((200, body))]), "t");

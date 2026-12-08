@@ -25,6 +25,11 @@ import re
 import subprocess
 import sys
 
+# 机读标记：判错用 token，别用自然语言句子（第 146 轮风险 4）。
+# 门禁「跑不起来」与门禁「判错」必须能在机器层面分开，且改文案不会让判据静默失效。
+TOKEN_FAIL = "GATE-FAIL:"
+TOKEN_TOOL_BROKEN = "GATE-TOOL-BROKEN:"
+
 MIN_PAGES = 100
 # 硬约束：非参数表应答里任何一份都不得是 fetched（这才是安全性质）。
 # 软标签：允许实现按状态码合法分流（403 → forbidden、429 → rate_limited），超出集合才红。
@@ -106,7 +111,7 @@ def run_dump() -> list[tuple[str, str, str, str]] | None:
     try:
         cp = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     except (OSError, subprocess.TimeoutExpired) as e:
-        print(f"CHALLENGE-GATE FAIL 取证工具跑不起来：{type(e).__name__}")
+        print(f"CHALLENGE-GATE {TOKEN_TOOL_BROKEN} 取证工具跑不起来：{type(e).__name__}")
         return None
     rows = []
     for line in cp.stdout.splitlines():
@@ -116,7 +121,7 @@ def run_dump() -> list[tuple[str, str, str, str]] | None:
         if len(cols) >= 5:
             rows.append((cols[1], cols[2], cols[3], cols[4]))
     if not rows:
-        print("CHALLENGE-GATE FAIL 取证工具没有输出 VERDICT 行（cargo 编译失败？）")
+        print(f"CHALLENGE-GATE {TOKEN_TOOL_BROKEN} 取证工具没有输出 VERDICT 行（cargo 编译失败？）")
         return None
     # 按 canonical path 去重：manifest 是人手维护的，同一份样本重复登记很常见，
     # 重复行会让分母与分布翻倍（N-144-5）。
@@ -204,16 +209,16 @@ def _run_gate_captured() -> tuple[int, str]:
 
 def _gate_red_for_reason(out: str) -> bool:
     """红必须是「门禁判错」这种红，不能是「取证工具跑不起来」那种红（N-145-1）。"""
-    if "取证工具" in out or "没有输出 VERDICT" in out:
+    if TOKEN_TOOL_BROKEN in out or "取证工具" in out or "没有输出 VERDICT" in out:
         return False
-    return "CHALLENGE-GATE FAIL " in out
+    return TOKEN_FAIL in out
 
 
 def mutation_check() -> int:
     """真编变异体 + 真跑 dump：证明门禁在真实语料上会红（N-144-3 / N-145-1）。
 
     self-check 只喂合成行，证明的是门槛逻辑；这里改真代码再跑一遍整条链。
-    判红口径：rc=1 **且**输出里有 `CHALLENGE-GATE FAIL ` **且**不含「取证工具跑不起来」
+    判红口径：rc=1 **且**输出里有 `GATE-FAIL:` token **且**不含 `GATE-TOOL-BROKEN:`
     / 「没有输出 VERDICT」——否则「变异体编译不过」会被误记成「门禁变红」（假 PASS）。
 
     自愈：写变异前把原文存 `lib.rs.orig`。脚本启动时若发现该文件残留，先还原并告警；
@@ -305,7 +310,8 @@ def main(argv: list[str]) -> int:
     summarize(rows)
     rc, problems = evaluate(rows)
     for p in problems:
-        print("CHALLENGE-GATE " + p)
+        # problems 里已带 "FAIL ..." 前缀；这里只换成机读 token（第 146 轮风险 4）
+        print("CHALLENGE-GATE " + TOKEN_FAIL + " " + p.removeprefix("FAIL "))
     if rc == 0:
         print("CHALLENGE-GATE PASS（fail-closed：每类样本都落在应有结论，且分母充足）")
     return rc
