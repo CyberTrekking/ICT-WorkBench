@@ -8,7 +8,7 @@
 //!
 //! 本 crate 只做状态与不变量，不做抓取、不解析参数（R-01 / R-02）。
 
-use ictwb_fetch::{BlockKind, FetchOutcome, Fetcher, SpecRequest};
+use ictwb_fetch::{fetched_at_is_missing, BlockKind, FetchOutcome, Fetcher, SpecRequest};
 
 /// 一次调度（`run_pending`）的结果回执，供审计表落一行。
 #[derive(Debug, Clone)]
@@ -20,6 +20,11 @@ pub struct RunReport {
     pub last_error: Option<String>,
     /// 本次被改判的说明（例如「抓到但时间戳为空」），没有就 None
     pub note: Option<String>,
+    /// 落结果之后的累计抓取次数与尝试次数：审计要回答「这是第几次抓」
+    pub attempts: u32,
+    pub fetch_calls: u32,
+    /// 被改判时保留已抓到的原文，事后补时间戳不必重新联网
+    pub raw: Option<String>,
 }
 
 /// 任务状态（5 个）。
@@ -237,11 +242,14 @@ impl Job {
         let outcome = fetcher.fetch_once(&req);
         let last_error = fetcher.last_error().map(|s| s.to_string());
 
+        let mut keep_raw = None;
         let (outcome, note) = match outcome {
             // 比断言更硬：不满足就**改判**，无论 debug / release 都不会写出空时间戳。
             // （`debug_assert` 在 release 下会被编译掉，只挡得住开发机，挡不住出货形态。）
-            FetchOutcome::Fetched { raw, final_url, fetched_at } if fetched_at.trim().is_empty() => {
-                let _ = (raw, final_url);
+            FetchOutcome::Fetched { raw, requested_url, fetched_at } if fetched_at_is_missing(&fetched_at) => {
+                let _ = requested_url;
+                // 已经抓到的原文留下来：补个时间戳就能复核，不必按 2 qps 再联网跑一遍。
+                keep_raw = Some(raw);
                 (
                     FetchOutcome::StructureChanged,
                     Some("抓到参数但时间戳为空，改判 structure_changed（不得以空时间写库）".to_string()),
@@ -253,12 +261,24 @@ impl Job {
         let written = params_of(&outcome);
         self.apply(idx, outcome, written);
         let item = &self.items[idx];
+        // G3：抓取器偷懒不写原因时，人工队列里不能出现「进了人工但不知道为什么」的空行。
+        let note = match (&note, &last_error) {
+            (None, None)
+                if !matches!(item.state, State::Done | State::Pending | State::Running) =>
+            {
+                Some("抓取器未提供失败原因".to_string())
+            }
+            _ => note,
+        };
         Some(RunReport {
             sku,
             state: item.state,
             fail_reason: item.fail_reason,
             last_error,
             note,
+            attempts: item.attempts,
+            fetch_calls: item.fetch_calls,
+            raw: keep_raw,
         })
     }
 
@@ -279,7 +299,7 @@ mod tests {
     fn fetched() -> FetchOutcome {
         FetchOutcome::Fetched {
             raw: "{}".into(),
-            final_url: "https://a.example/p/1".into(),
+            requested_url: "https://a.example/p/1".into(),
             fetched_at: "2026-12-08T00:00:00Z".into(),
         }
     }
@@ -325,6 +345,23 @@ mod tests {
         assert_eq!(r.fail_reason, Some(FailReason::StructureChanged));
         assert!(r.note.as_deref().unwrap_or("").contains("时间戳为空"));
         assert_eq!(job.items[0].params_written, 0);
+    }
+
+    #[test]
+    fn silent_fetcher_gets_explicit_note() {
+        // 第 134 轮 G3 / P2''：第三方抓取器不实现 last_error 时，人工队列不得出现无解释的空行。
+        struct Silent;
+        impl Fetcher for Silent {
+            fn fetch_once(&mut self, _req: &SpecRequest) -> FetchOutcome {
+                FetchOutcome::Blocked { kind: BlockKind::Challenge }
+            }
+        }
+        let mut job = Job::new(&["A"], 3);
+        let r = job.run_pending(&mut Silent, "https://x.invalid", |_| 0).expect("A 应被调度");
+        assert_eq!(r.state, State::ManualRequired);
+        assert!(r.last_error.is_none());
+        assert_eq!(r.note.as_deref(), Some("抓取器未提供失败原因"));
+        assert_eq!((r.attempts, r.fetch_calls), (1, 1), "回执要能回答「这是第几次抓」");
     }
 
     #[test]

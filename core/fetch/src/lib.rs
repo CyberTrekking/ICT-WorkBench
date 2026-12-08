@@ -21,7 +21,9 @@ pub enum FetchOutcome {
     /// 取到了页面内容
     Fetched {
         raw: String,
-        final_url: String,
+        /// **请求时用的地址**，不是跟随重定向后的最终地址（transport 不回传真实 URI）。
+        /// 字段名必须说实话，否则有人会拿它当「最终落地页」做去重或审计（第 133 轮软项）。
+        requested_url: String,
         fetched_at: String,
     },
     /// 真无此型号。
@@ -228,7 +230,7 @@ pub fn model_matches(query: &str, page_title: &str) -> bool {
 ///
 /// 注意 `Fetched` 只证明「页在、有参数节点」，**不证明该型号的目标槽位拿到了值**：
 /// 是否 `done` 由上层按「解析后目标槽位实际获得值的条数」判（§5.4.2 硬约束 2）。
-pub fn classify(step1_raw: &str, step2_raw: &str, final_url: &str, fetched_at: &str) -> FetchOutcome {
+pub fn classify(step1_raw: &str, step2_raw: &str, requested_url: &str, fetched_at: &str) -> FetchOutcome {
     // C-131-1：NotFound 只认「data 为空」这一条判据，与 `HttpFetcher` 共用同一函数。
     // 以前这里用 `parse_software().is_none()`，于是 `{}` / `{"software":null}` 在两处给出相反结论。
     match step1_data_state(step1_raw) {
@@ -244,7 +246,7 @@ pub fn classify(step1_raw: &str, step2_raw: &str, final_url: &str, fetched_at: &
     match parse_table(step2_raw) {
         Ok(Table::Params { .. }) => FetchOutcome::Fetched {
             raw: step2_raw.to_string(),
-            final_url: final_url.to_string(),
+            requested_url: requested_url.to_string(),
             fetched_at: normalize_fetched_at(fetched_at),
         },
         Ok(Table::Empty) | Ok(Table::AmbiguousModels(_)) | Err(_) => FetchOutcome::StructureChanged,
@@ -474,7 +476,7 @@ impl<T: HttpTransport> HttpFetcher<T> {
 
     /// 调用方是否漏传时间戳。`spec_job` 接线处应断言为 false。
     pub fn fetched_at_missing(&self) -> bool {
-        self.fetched_at.trim().is_empty()
+        fetched_at_is_missing(&self.fetched_at)
     }
 
     fn timeout_outcome(&mut self, err: String) -> FetchOutcome {
@@ -551,10 +553,6 @@ fn step1_data_state(raw: &str) -> Step1Data {
     }
 }
 
-fn step1_data_is_empty(raw: &str) -> bool {
-    step1_data_state(raw) == Step1Data::Empty
-}
-
 /// 超时原因的文案。`ms == 0` 只可能来自「传输层没实现 `timeout_ms`」，
 /// 这时数字不能假装是真的，但分类仍是可重试的 timeout（第 133 轮 Q1）。
 fn timeout_reason(ms: u64, err: &str) -> String {
@@ -568,7 +566,13 @@ fn timeout_reason(ms: u64, err: &str) -> String {
 /// 时间戳归一：`trim` 后为空就存空串。
 /// 判定口径只在这里写一次，下游不必区分 `is_empty()` 与 `trim().is_empty()`（第 133 轮 F3）。
 fn normalize_fetched_at(raw: &str) -> String {
-    raw.trim().to_string()
+    if fetched_at_is_missing(raw) { String::new() } else { raw.trim().to_string() }
+}
+
+/// 时间戳是否算「没填」。**只在这里定义一次**，Fetcher 与上层都调它，
+/// 免得一处 `is_empty()`、一处 `trim().is_empty()` 慢慢分叉（第 134 轮软项）。
+pub fn fetched_at_is_missing(ts: &str) -> bool {
+    ts.trim().is_empty()
 }
 
 /// 反爬页面的粗判据。宁可多看两眼（进人工），也不要把它当成「没这个型号」。
@@ -612,26 +616,44 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
         };
         let (s1_status, s1_body) = step1;
         if let Some(kind) = blocked_for_status(s1_status) {
+            // 只记状态码，**不拼 body / 不拼 URL**：transport 的错误串与响应体都是不可信输入，
+            // 将来要出机（R-16 白名单）时这两个字段必须是可控的短句（第 134 轮 G1 / S5）。
+            self.last_error = Some(format!("step1 HTTP {s1_status} → {:?}", kind));
             return FetchOutcome::Blocked { kind };
         }
         if s1_status != 200 {
+            self.last_error = Some(format!("step1 HTTP {s1_status}（非 200）"));
             return FetchOutcome::StructureChanged;
         }
         if looks_like_challenge(&s1_body) {
+            self.last_error = Some("step1 命中反爬标记".to_string());
             return FetchOutcome::Blocked { kind: BlockKind::Challenge };
         }
         match step1_data_state(&s1_body) {
             // 伪造型号实测形态：code=0 且 data=""。**只判 code 会误成功**，所以这里判 data。
-            Step1Data::Empty => return FetchOutcome::NotFound,
+            Step1Data::Empty => {
+                self.last_error = Some("step1 data 为空（接口称无此型号）".to_string());
+                return FetchOutcome::NotFound;
+            }
             // 没有 data 键 / 不是 JSON：拒绝按「没这个型号」处置（第 133 轮 F2）。
-            Step1Data::MissingKey | Step1Data::NotJson => return FetchOutcome::StructureChanged,
+            Step1Data::MissingKey => {
+                self.last_error = Some("step1 应答没有 data 键（不是本接口的形态）".to_string());
+                return FetchOutcome::StructureChanged;
+            }
+            Step1Data::NotJson => {
+                self.last_error = Some("step1 应答不是 JSON".to_string());
+                return FetchOutcome::StructureChanged;
+            }
             Step1Data::Present => {}
         }
         // C-131-1（大）：已知版本（续跑）时，**不拿 step1 的解析结果改判 NotFound**。
         // 否则 step1 轻微变形就会把存在的型号记成不存在，等于从产品库里划掉它。
         let software = match req.software.clone().or_else(|| parse_software(&s1_body)) {
             Some(v) => v,
-            None => return FetchOutcome::StructureChanged,
+            None => {
+                self.last_error = Some("step1 有 data 但取不到 software 版本".to_string());
+                return FetchOutcome::StructureChanged;
+            }
         };
 
         let step2_url = format!(
@@ -643,15 +665,22 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
             Err(err) => return self.transport_failure(err),
         };
         if let Some(kind) = blocked_for_status(s2_status) {
+            self.last_error = Some(format!("step2 HTTP {s2_status} → {:?}", kind));
             return FetchOutcome::Blocked { kind };
         }
         if s2_status != 200 {
+            self.last_error = Some(format!("step2 HTTP {s2_status}（非 200）"));
             return FetchOutcome::StructureChanged;
         }
         if looks_like_challenge(&s2_body) {
+            self.last_error = Some("step2 命中反爬标记".to_string());
             return FetchOutcome::Blocked { kind: BlockKind::Challenge };
         }
-        classify(&s1_body, &s2_body, &step2_url, &self.fetched_at)
+        let out = classify(&s1_body, &s2_body, &step2_url, &self.fetched_at);
+        if matches!(out, FetchOutcome::StructureChanged) && self.last_error.is_none() {
+            self.last_error = Some("step2 无参数节点（参数表结构变了或该型号无参数）".to_string());
+        }
+        out
     }
 }
 
@@ -1057,6 +1086,31 @@ mod tests {
         // debug 构建下 `timeout_outcome` 的 debug_assert 会先炸，所以这里直接钉文案函数。
         assert!(timeout_reason(0, "request timeout").contains("timeout_ms=0"));
         assert_eq!(timeout_reason(1500, "request timeout"), "request timeout");
+    }
+
+    #[test]
+    fn every_failure_branch_leaves_a_reason() {
+        // 第 134 轮 G1 / P1''：失败分类必须各带一句原因，且不同分支措辞不同。
+        let cases: Vec<(Vec<Result<(u16, String), String>>, &str)> = vec![
+            (vec![Ok((200, r#"{"code":404,"message":"err"}"#.to_string()))], "没有 data 键"),
+            (vec![Ok((200, "<html>oops</html>".to_string()))], "不是 JSON"),
+            (vec![Ok((200, r#"{"code":0,"data":{"x":1}}"#.to_string()))], "取不到 software"),
+            (vec![Ok((200, r#"{"code":0,"data":[{"software":"V1"}]}"#.to_string())), Ok((200, r#"{"code":0,"data":{"specItems":[]}}"#.to_string()))], "无参数节点"),
+            (vec![Ok((200, "<html>安全验证</html>".to_string()))], "反爬标记"),
+            (vec![Ok((403, String::new()))], "HTTP 403"),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for (replies, needle) in cases {
+            let mut f = HttpFetcher::new(MockTransport::new(replies), "t");
+            let out = f.fetch_once(&req("https://x.invalid", "PM-1"));
+            let reason = f
+                .last_error()
+                .unwrap_or_else(|| panic!("{out:?} 没有留下原因"))
+                .to_string();
+            assert!(reason.contains(needle), "期望原因含「{needle}」，实得「{reason}」");
+            seen.insert(reason);
+        }
+        assert_eq!(seen.len(), 6, "六个分支的原因不应重复成一句");
     }
 
     #[test]
