@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import subprocess
 import sys
@@ -31,6 +32,8 @@ FAIL_LINE = re.compile(r"^\s*!!\s*(?P<case>.+?)\s*(?:→|$)")
 
 BASELINE_PASSED = 3  # 通过数下限：只许升（修好一条 +1，写进提交信息）
 BASELINE_STATIC = 13  # 静态用例数下限：只许增（N-117-2：不能拿总数当分母，修好会让总数回落）
+# N-118-1：静态用例原文的哈希。一加一删会把分母对冲掉，靠哈希让「删了什么」变成一次被看见的提交。
+BASELINE_CASES_SHA = "f96394a94041394afda73263e17df1e9c94b397324c305f00748b976ed2b04ec"  # `--print-sha` 可复算；改用例必须同一笔提交改这里
 
 
 def load_rows() -> list[dict[str, str]]:
@@ -63,6 +66,19 @@ def current_round() -> int:
         return 0
 
 
+def static_cases_sha() -> str:
+    """从 nl_selftest 导入 STATIC_CASES 并算 sha256（缺业务数据时返回空串）。"""
+    sys.path.insert(0, str(ROOT / "spikes" / "pick"))
+    try:
+        import importlib
+
+        mod = importlib.import_module("nl_selftest")
+        cases = tuple(getattr(mod, "STATIC_CASES", ()))
+        return hashlib.sha256("\n".join(cases).encode("utf-8")).hexdigest()
+    except Exception:  # noqa: BLE001 —— 缺业务数据 / 语法错都按「取不到」处理，由条数下限兜底
+        return ""
+
+
 def find_all(out: str) -> list[str]:
     got: list[str] = []
     for line in out.splitlines():
@@ -86,6 +102,7 @@ def run() -> tuple[int, int, int, list[str], int]:
 
 def judge(
     static: int,
+    static_sha: str,
     passed: int,
     fails: list[str],
     known: set[str],
@@ -99,6 +116,11 @@ def judge(
         problems.append("自检脚本没有输出通过数（可能崩了）")
     if static < BASELINE_STATIC:
         problems.append(f"静态用例数 {static} 低于基线 {BASELINE_STATIC}（删用例不得当作修好）")
+    if BASELINE_CASES_SHA and static_sha and static_sha != BASELINE_CASES_SHA:
+        problems.append(
+            f"静态用例原文哈希变了（{static_sha[:12]} ≠ {BASELINE_CASES_SHA[:12]}）："
+            "加删改用例必须同一笔提交改基线哈希"
+        )
     if passed < BASELINE_PASSED:
         problems.append(f"通过数 {passed} 低于基线 {BASELINE_PASSED}（棘轮只许升）")
     unknown = [c for c in fails if c not in known]
@@ -180,30 +202,34 @@ def self_test() -> int:
     # N-117-3：六组输入直接喂 judge()，断言返回串——删掉任何一个判定分支，这里必红
     known = {"甲", "乙"}
     due = {"甲": "120", "乙": "130"}
-    expect("全一致 → 无问题", judge(13, 3, ["甲", "乙"], known, due, 118) == [])
+    expect("全一致 → 无问题", judge(13, "", 3, ["甲", "乙"], known, due, 118) == [])
     expect(
         "静态用例低于基线 → 报",
-        any("静态用例数 12" in x for x in judge(12, 3, ["甲", "乙"], known, due, 118)),
+        any("静态用例数 12" in x for x in judge(12, "", 3, ["甲", "乙"], known, due, 118)),
     )
     expect(
         "通过数低于基线 → 报",
-        any("通过数 2" in x for x in judge(13, 2, ["甲", "乙"], known, due, 118)),
+        any("通过数 2" in x for x in judge(13, "", 2, ["甲", "乙"], known, due, 118)),
     )
     expect(
         "清单外的新失败 → 报",
-        any("新出现的失败" in x and "丙" in x for x in judge(13, 3, ["甲", "乙", "丙"], known, due, 118)),
+        any("新出现的失败" in x and "丙" in x for x in judge(13, "", 3, ["甲", "乙", "丙"], known, due, 118)),
     )
     expect(
         "清单里已不红的行 → 报",
-        any("已不再红" in x and "乙" in x for x in judge(13, 4, ["甲"], known, due, 118)),
+        any("已不再红" in x and "乙" in x for x in judge(13, "", 4, ["甲"], known, due, 118)),
     )
     expect(
         "到期仍红 → 报",
-        any("已到期" in x and "乙" in x for x in judge(13, 3, ["甲", "乙"], known, due, 130)),
+        any("已到期" in x and "乙" in x for x in judge(13, "", 3, ["甲", "乙"], known, due, 130)),
+    )
+    expect(
+        "用例原文哈希变了 → 报（N-118-1）",
+        any("原文哈希变了" in x for x in judge(13, "0" * 64, 3, ["甲", "乙"], known, due, 118)),
     )
     expect(
         "没有输出（崩了）→ 报且不静默",
-        any("没有输出通过数" in x for x in judge(0, 0, [], known, due, 118, crashed=True)),
+        any("没有输出通过数" in x for x in judge(0, "", 0, [], known, due, 118, crashed=True)),
     )
 
     total = ok + fails
@@ -217,14 +243,19 @@ def self_test() -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--print-sha", action="store_true", help="打印静态用例原文哈希，用于改用例后刷新基线")
     a = ap.parse_args(argv)
     if a.self_test:
         return self_test()
+    if a.print_sha:
+        print(static_cases_sha())
+        return 0
 
     passed, total, static, fails, _rc = run()
     rows = load_rows()
     problems = judge(
         static,
+        static_cases_sha(),
         passed,
         fails,
         load_known(),

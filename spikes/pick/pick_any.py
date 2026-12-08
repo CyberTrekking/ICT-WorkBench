@@ -1386,6 +1386,23 @@ def _psu_list(bx):
     return ok if isinstance(ok, list) else [ok]
 
 
+# 缺口严重度词表（N-118-3 / contracts/gap-severity.yaml）：三个前缀，两类消费者共用同一判据，
+# 不许再写 `"阻断" in text` 这种子串匹配——同一行会在两条路径上得到相反待遇。
+GAP_PREFIX_BLOCKING = ("[阻断]", "[待核]")
+GAP_PREFIX_ADVISORY = ("[负偏离]", "[告警]")
+
+
+def gap_is_blocking(g) -> bool:
+    """这条缺口是否阻断交付：`[阻断]`（硬约束不满足）与 `[待核]`（证据不足、须人工签字）都阻断。"""
+    if isinstance(g, dict):
+        text = str(g.get("note") or g.get("why") or g.get("detail") or "")
+    elif isinstance(g, (list, tuple)):
+        text = str(g[2]) if len(g) > 2 else (str(g[-1]) if g else "")
+    else:
+        text = str(g)
+    return any(text.lstrip().startswith(x) for x in GAP_PREFIX_BLOCKING)
+
+
 def chassis_selfcheck(rows):
     """机框自洽独立断言（D-389）：空机箱 / 超槽位 / 板卡族属不符 / 缺主控 / 缺电源 / 电源混型。
 
@@ -3860,7 +3877,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
         gaps.append((f"机箱 {_b}", 0,
                      f"[阻断][DECISION_LOG_INCOMPLETE] 机箱 {_b} 经过配机框但未留下电源判定记录"
                      f"（六字段缺失），供电结论无法追溯"))
-    _blk = [g for g in gaps if "阻断" in str(g[2] or "")]
+    _blk = [g for g in gaps if gap_is_blocking(g)]
     return {"rows": rows, "gaps": gaps, "exp": exp, "lines": lines, "blocking": _blk,
             "tc_est": tc_est, "tc_firm": tc_firm, "n_est": len(_est),
             "tp": tp, "tc": tc,

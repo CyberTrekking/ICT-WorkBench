@@ -1,0 +1,26 @@
+contract_id: gap-severity
+# 缺口严重度词表（N-118-3，2026-12-08 第 118 轮 T12 裁定后落地）
+# 背景：`[待核]` 一度在两条路径上得到相反待遇——pick_any.compute 用 `"阻断" in text` 判（不阻断），
+#       nl2plan 把 chassis_selfcheck 的输出整表塞进 blocking（阻断）。同一个词两种解释。
+status: active
+levels:
+  - prefix: "[阻断]"
+    blocking: true
+    meaning: 硬约束不满足（缺必配子件 / 超槽位 / 族属不符 / 功率不足 / 未配电源 / 电源混型…）
+    signer: null            # 无人工签字通道，只能改方案
+  - prefix: "[待核]"
+    blocking: true          # 证据不足时按不放行处理（与 R-11 的 POWER_UNKNOWN = FAIL 同向）
+    meaning: 证据缺失或无法判定（如电源白名单未取证），须人工核实后补证据
+    signer: 方案确认人        # 签字记录进 audit_log，字段：who / at / what / 补了什么证据
+  - prefix: "[负偏离]"
+    blocking: false
+    meaning: 非硬约束项未满足，允许交付但必须在方案里注明方向与幅度（D-019）
+    signer: null
+  - prefix: "[告警]"
+    blocking: false
+    meaning: 提示性信息，不影响交付
+    signer: null
+predicate: "spikes/pick/pick_any.py:gap_is_blocking —— 唯一判据；两条消费路径都调它"
+consumers:
+  - spikes/pick/pick_any.py:compute        # gaps 里筛 blocking
+  - spikes/pick/nl2plan.py:build           # chassis_selfcheck 结果并入 blocking

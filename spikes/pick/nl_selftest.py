@@ -28,6 +28,9 @@ CASES = [
     "1000 平方米的办公室，50 平米一个 AP",
 ]
 
+# N-118-1：checker import 这个 tuple，核对条数与 sha256——防「一加一删」对冲掉分母
+STATIC_CASES: tuple[str, ...] = tuple(CASES)
+
 
 def main():
     bad = []
@@ -57,9 +60,31 @@ def main():
     # D-388 / 盲审 C8：天线方向能力必须真的被读到（以前全库零读取，等于能力不存在）；
     # 且解析异常不得静默返回空字典。
     import pick_engine as _E
-    _sw = [m for m, v in _E.antenna_pattern_map().items() if v == "switchable"]
-    if "PM-0059(H)" not in _sw:
-        bad.append(("天线能力", f"能力表未读到 RAP7361 的 switchable（读到 {len(_sw)} 台）"))
+
+    def _real_of(ph):
+        """占位符 → 数据侧真名（.local/pseudo-model-map.csv；业务数据不入库，故测试里只写占位符）。"""
+        import os as _os
+        p_map = _os.path.normpath(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                                                "..", "..", ".local", "pseudo-model-map.csv"))
+        try:
+            with open(p_map, encoding="utf-8") as f:
+                for line in f:
+                    parts = [x.strip() for x in line.split(",")]
+                    if len(parts) >= 2 and parts[1] == ph:
+                        return parts[0]
+        except OSError:
+            return ""
+        return ""
+
+    _ant = _E.antenna_pattern_map()
+    _sw = [m for m, v in _ant.items() if v == "switchable"]
+    _real = _real_of("PM-0059")   # 映射表按母型号登记（占位符不带 (H) 后缀）
+    # 族内变体（如带 (H) 后缀）与母型号同族：认真名本身、或真名后紧跟括号/连字符/结尾的键
+    import re as _re
+    _fam = _re.compile(r"^" + _re.escape(_real) + r"(?:$|[(-])") if _real else None
+    _hit = bool(_fam) and any(_fam.match(k) for k in _sw)
+    if not _hit:
+        bad.append(("天线能力", f"能力表未读到 PM-0059 族（真名 {_real or '映射缺失'}）的 switchable（读到 {len(_sw)} 台）"))
     if "__parse_error__" in _E.antenna_pattern_map():
         bad.append(("天线能力", "能力表解析失败：" + _E.antenna_pattern_map()["__parse_error__"]))
     o1 = N.build("要一台天线可定向/全向切换的无线 AP")
@@ -103,6 +128,12 @@ def main():
             bad.append(("机框自洽-电源未取证", f"psu 为空时没出声：{_nopsu[:1]}"))
     finally:
         P.CHASSIS["PM-0037"] = _save
+
+    # N-118-3：缺口严重度只有一套判据（阻断 / 待核 都阻断，负偏离 / 告警 不阻断）
+    for _g, _want in ((("[x]", 0, "[阻断] 缺必配子件"), True), (("[x]", 0, "[待核] 电源取证缺失"), True),
+                      (("[x]", 0, "[负偏离] 端口差 4 个"), False), (("[x]", 0, "[告警] 热卖"), False)):
+        if P.gap_is_blocking(_g) is not _want:
+            bad.append(("缺口词表", f"{_g[2][:12]} 应为 {'阻断' if _want else '不阻断'}"))
 
     # N-116-3：双机框各带各的电源，不得被判成「同一机框混装」（第 116 轮 T12 实测的正例对照）
     _two = P.chassis_selfcheck([

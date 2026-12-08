@@ -517,7 +517,11 @@ def build(text, tiers=("eco", "mid", "perf")):
                 _old = [x for x in (r.get("blocking") or [])
                         if not any(k in str(x[2]) for k in _CH_ASSERT)]
                 _new = [(c[0], 0, str(c[1])) for c in P.check_required_children(r["rows"])]
-                _new += [(c[0], 0, str(c[1])) for c in P.chassis_selfcheck(r["rows"])]
+                _new += [
+                    (c[0], 0, str(c[1]))
+                    for c in P.chassis_selfcheck(r["rows"])
+                    if P.gap_is_blocking((c[0], 0, str(c[1])))
+                ]
                 r["blocking"] = _old + _new
             except Exception:
                 pass
