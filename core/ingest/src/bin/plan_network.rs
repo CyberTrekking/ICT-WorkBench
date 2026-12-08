@@ -45,7 +45,8 @@ fn demo() -> Demand {
     Demand {
         title: "小型办公整网（示例：1 网关 + 2 台 24 口 PoE 接入 + 6 个 AP）".into(),
         rules: Vec::new(),
-        ctx: Default::default(),
+        // 样例是「小型办公」，场景上下文要跟着写：规则按场景命中，不给场景等于规则永远不触发
+        ctx: [("scene".to_string(), "office".to_string())].into_iter().collect(),
         // 6 个 AP 按每台 15W 算：与 ask-flow 的推导表同口径
         poe_load_w: Some(90.0),
         lines: vec![
@@ -102,6 +103,14 @@ fn main() {
     // 不能用判定白名单 REGISTERED_SLOTS，那里面刻意排除了 rule_only 槽位（D-419）。
     let slots: Vec<String> = registry.slots.iter().map(|s| s.id.clone()).collect();
     let known = ictwb_match::rule_text::Known { slots: &slots, models: &models };
+    let mut demand = demand;
+    if demand.rules.is_empty() {
+        let lib = ictwb_ingest::plan::load_rules(&db);
+        if !lib.is_empty() {
+            println!("从库里取生效规则 {} 条", lib.len());
+        }
+        demand.rules = lib;
+    }
     let subs = ictwb_ingest::plan::load_substitutions(&db);
     if !subs.is_empty() {
         println!("替代表 {} 个原型号", subs.len());

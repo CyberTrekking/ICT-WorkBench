@@ -408,6 +408,19 @@ fn headroom(expect: &[Expectation], supply: &Supply) -> Option<f64> {
     min
 }
 
+/// 从库里读生效中的规则（D-441）。需求 JSON 里显式带 `rules` 时以需求为准——
+/// 那是这一次性的临时调整，不该被库里的长期规则覆盖掉。
+pub fn load_rules(db: &ictwb_db::Db) -> Vec<(String, String)> {
+    let conn = db.connection();
+    let mut stmt = conn
+        .prepare("SELECT rule_id, text FROM rule WHERE enabled = 1 AND status = 'active' ORDER BY rule_id")
+        .expect("读 rule");
+    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .expect("query")
+        .filter_map(Result::ok)
+        .collect()
+}
+
 /// 需求里点名的型号：`models: ["X","Y"]` 或单个 `model: "X"` 两种写法都认。
 fn models_for(v: &serde_json::Value) -> Vec<String> {
     if let Some(arr) = v.get("models").and_then(|x| x.as_array()) {
@@ -650,6 +663,29 @@ pub fn plan_all_tiers_with_rules(
                 }
             }
             let head = after.first().cloned().unwrap_or_default();
+            // 规则换掉了榜首就明说：换了谁、贵多少。用户要知道自己那条规则的代价，
+            // 而不是打开方案发现价格变了却不知道为什么（D-418 的预算取舍也靠这条看得见）。
+            if let Some(engine_first) = names.first() {
+                if &head != engine_first {
+                    let price = |m: &str| {
+                        cands.iter().find(|c| c.sku == m).map(|c| c.price).unwrap_or(0.0)
+                    };
+                    let delta = price(&head) - price(engine_first);
+                    let rid = log
+                        .iter()
+                        .find(|d| d.why == ictwb_match::prefer::Why::Hit)
+                        .map(|d| d.rule_id.clone())
+                        .unwrap_or_else(|| "（未知）".into());
+                    notices.push(format!(
+                        "{}档 · 规则 {} 把 {} 换为 {}（单价 {:+.2} 元/台）",
+                        tier.label(),
+                        rid,
+                        engine_first,
+                        head,
+                        delta
+                    ));
+                }
+            }
             let s = scored[i]
                 .iter()
                 .find(|x| x.cand.sku == head)
