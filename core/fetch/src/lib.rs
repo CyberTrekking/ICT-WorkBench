@@ -28,6 +28,9 @@ pub enum FetchOutcome {
     ///
     /// 接口形态的判据是**单一条件**：step1 `productSoftware` 的 `data` 为空（规格 v7 §5.6）。
     /// HTML 形态才要「换 URL 变体 + 站内搜索」二次核对（§5.4.4，M3）。两种形态判据不共用（§5.7）。
+    /// 本次请求的事实：接口返回的 `data` 为空 —— **不代表该型号历史上不存在**。
+    /// 删除既有型号必须由上层按历史状态决定，不得凭单次 NotFound 删库
+    /// （接口退化一次就会批量消失；第 132 轮 §三）。
     NotFound,
     /// 反爬 / 403 / 验证页
     Blocked { kind: BlockKind },
@@ -379,9 +382,8 @@ pub trait HttpTransport {
 
     /// 传输层实际使用的超时（毫秒）。`HttpFetcher` 报 `Timeout{ms}` 时只认这一个来源，
     /// 免得「传输层 300ms、字段 5000ms」时把假数字报给用户（N-131-1）。
-    fn timeout_ms(&self) -> u64 {
-        0
-    }
+    /// **故意不给默认实现**：漏实现必须编译失败，不能静默退化成 0（第 132 轮 R4）。
+    fn timeout_ms(&self) -> u64;
 }
 
 /// 对 `ureq` 的薄封装。超时在构造 Agent 时统一设，调用点不再传。
@@ -420,8 +422,9 @@ impl HttpTransport for UreqTransport {
 /// 否则「重试」与「进人工队列」两种处置失去依据。
 pub struct HttpFetcher<T: HttpTransport> {
     pub transport: T,
-    /// 时间戳由调用方给（便于回放与断言）。空串时落一个固定占位，并在
-    /// `fetched_at_missing()` 里能被断言出来——不允许「空着也算填了」（N-131-4）。
+    /// 时间戳由调用方给（便于回放与断言），**原样保存，不做占位替换**：
+    /// 假时间（如 1970-01-01）一旦入库比空串更坏。空串就保持空串，
+    /// 由 `fetched_at_missing()` 供接线处断言——不允许「空着也算填了」（N-131-4）。
     pub fetched_at: String,
     /// 最近一次失败的原始原因（N-131-2）。结果枚举只有五类，塞不进原因，
     /// 但「300 个 SKU 一起失败」时运维必须能看出是断网还是改版。
@@ -440,7 +443,9 @@ impl<T: HttpTransport> HttpFetcher<T> {
 
     fn timeout_outcome(&mut self, err: String) -> FetchOutcome {
         self.last_error = Some(err);
-        FetchOutcome::Timeout { ms: self.transport.timeout_ms() }
+        let ms = self.transport.timeout_ms();
+        debug_assert!(ms > 0, "Timeout{{ms}} 不得为 0：传输层必须给真实超时值");
+        FetchOutcome::Timeout { ms }
     }
 
     fn transport_failure(&mut self, err: String) -> FetchOutcome {
@@ -509,6 +514,9 @@ fn blocked_for_status(status: u16) -> Option<BlockKind> {
 
 impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
     fn fetch_once(&mut self, req: &SpecRequest) -> FetchOutcome {
+        // 每次调用都从干净状态开始：否则「先失败后成功」的结果会挂着上一条失败原因，
+        // 审计表里出现「抓取成功但原因是 DNS 失败」这种自相矛盾的记录（第 132 轮 R3）。
+        self.last_error = None;
         let base = req.base.trim_end_matches('/');
         let sku = encode_query_component(&req.sku);
         let step1_url = format!("{base}/spec/productSoftware?productModel={sku}");
@@ -866,12 +874,30 @@ mod tests {
             assert_eq!(f2.fetch_once(&r2), want, "software=Some 不一致：{step1}");
         }
 
-        // 第五行：data 有可用版本 + step2 有效 → 三处都算「抓到了」
+        // 第五行：data 有可用版本 + step2 有效 → 三处都算「抓到了」（第 132 轮软项 4：补齐后两格）
         let step1_ok = r#"{"code":0,"data":[{"software":"V1","latest":true}]}"#;
-        assert!(matches!(
-            classify(step1_ok, &step2_ok, "https://x.invalid", "t"),
-            FetchOutcome::Fetched { .. }
-        ));
+        assert!(
+            matches!(classify(step1_ok, &step2_ok, "https://x.invalid", "t"), FetchOutcome::Fetched { .. }),
+            "classify 第五行应为 Fetched"
+        );
+        let mut f = HttpFetcher::new(
+            MockTransport::new(vec![Ok((200, step1_ok.to_string())), Ok((200, step2_ok.clone()))]),
+            "t",
+        );
+        assert!(
+            matches!(f.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::Fetched { .. }),
+            "software=None 第五行应为 Fetched"
+        );
+        let mut f2 = HttpFetcher::new(
+            MockTransport::new(vec![Ok((200, step1_ok.to_string())), Ok((200, step2_ok.clone()))]),
+            "t",
+        );
+        let mut r2 = req("https://x.invalid", "PM-1");
+        r2.software = Some("V1".into());
+        assert!(
+            matches!(f2.fetch_once(&r2), FetchOutcome::Fetched { .. }),
+            "software=Some 第五行应为 Fetched"
+        );
     }
 
     #[test]
@@ -887,6 +913,35 @@ mod tests {
         let out = f.fetch_once(&r);
         assert_ne!(out, FetchOutcome::NotFound, "已知版本时把存在的型号判成了 NotFound");
         assert_eq!(out, FetchOutcome::StructureChanged, "矩阵正解是结构变化，进人工");
+    }
+
+    #[test]
+    fn last_error_is_cleared_on_success() {
+        // 第 132 轮 R3 / P1：失败→成功后，成功那次不得再挂着上一条失败原因。
+        let fail_then_ok = MockTransport::new(vec![
+            Err("dns failure".into()),
+            Ok((200, r#"{"code":0,"data":[{"software":"V1"}]}"#.to_string())),
+            Ok((200, r#"{"code":0,"data":{"specItems":[{"productModel":"PM-1","spec1":"端口","spec2":"电口","val":"24"}]}}"#.to_string())),
+        ]);
+        let mut f = HttpFetcher::new(fail_then_ok, "2026-12-08T00:00:00Z");
+        assert_eq!(f.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::StructureChanged);
+        assert_eq!(f.last_error.as_deref(), Some("dns failure"));
+        assert!(matches!(f.fetch_once(&req("https://x.invalid", "PM-1")), FetchOutcome::Fetched { .. }));
+        assert!(f.last_error.is_none(), "成功之后不得残留上一条失败原因：{:?}", f.last_error);
+    }
+
+    #[test]
+    fn fetched_at_missing_flags_empty_string_only() {
+        // N-131-4：空串不做占位替换，只由调用方断言。
+        let f = HttpFetcher::new(MockTransport::new(vec![]), "");
+        assert!(f.fetched_at_missing());
+        assert_eq!(f.fetched_at, "", "空串必须保持空串，不得替换成假时间");
+
+        let f2 = HttpFetcher::new(MockTransport::new(vec![]), "2026-12-08T00:00:00Z");
+        assert!(!f2.fetched_at_missing());
+
+        let f3 = HttpFetcher::new(MockTransport::new(vec![]), "   ");
+        assert!(f3.fetched_at_missing(), "纯空白也算漏传");
     }
 
     #[test]
@@ -911,10 +966,16 @@ mod tests {
         assert_eq!(body, "hello");
         handle.join().ok();
 
-        // 端口关掉后再连 → 传输层报错，且原因里能看出是连接被拒（不是超时）。
+        // 另取一个端口，绑上立刻释放 → 连它必然拒绝；不依赖上一次连接用过的端口（第 132 轮 R5）。
+        let closed_port = {
+            let tmp = TcpListener::bind("127.0.0.1:0").expect("绑临时端口");
+            let p = tmp.local_addr().expect("取临时端口").port();
+            drop(tmp);
+            p
+        };
         let mut t2 = UreqTransport::new(1000);
         let err = t2
-            .get(&format!("http://127.0.0.1:{port}/y"))
+            .get(&format!("http://127.0.0.1:{closed_port}/y"))
             .expect_err("端口已关，应当失败");
         let lowered = err.to_ascii_lowercase();
         assert!(!lowered.contains("timeout"), "连接拒绝不能被写成超时：{err}");
