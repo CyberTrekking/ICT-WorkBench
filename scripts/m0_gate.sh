@@ -23,6 +23,7 @@ rc=$?
 
 python3 - "$OUT" <<'PY'
 import json
+import pathlib
 import sys
 
 try:
@@ -49,6 +50,21 @@ if counted != total:
     print(f"m0_gate: 汇总计数 {counted} 与检查项 {total} 不一致", file=sys.stderr)
     sys.exit(3)
 print("提示：R 达标、UI 冻结、技术基线锁定均不构成 M0 放行；放行仍须 1.8 审查 + 1.3 落档 + 标取代。")
+# 第 143 轮 N-143-2：显式披露「本机专属语料」。这些检查 pass/FAIL 取决于 gitignored 文件，
+# 干净检出会变成 FAIL —— 不许让 PASS=28 读起来像「任何机器都能复现」。
+_local_deps = [
+    ("spikes/pick/*.json", ["gap_severity", "money_ledger", "family_coverage", "optics_contract", "export_ports"]),
+    ("plans/（本机计划目录）", ["supersessions"]),
+]
+_present = [name for name, _ in _local_deps if any(pathlib.Path(".").glob(name)) or pathlib.Path("plans").exists()]
+_missing = [name for name, _ in _local_deps if name not in _present]
+if _present:
+    print("披露：以下检查依赖 gitignored 的本机文件，他机 clone 后可能 FAIL（可移植性待办见 plans/036）")
+    for name, checks_ in _local_deps:
+        if name in _present:
+            print(f"  - {name} → 影响 {', '.join(checks_)}（本机判定，非可移植证据）")
+if _missing:
+    print(f"  - 缺失：{', '.join(_missing)}")
 PY
 
 exit "$rc"

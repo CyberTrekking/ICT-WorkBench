@@ -154,6 +154,13 @@ esac
 # 第 142 轮：口径改 fail-closed（用户 2026-12-08 拍板，decision-log A-002）——
 # 不再问「见过几种被挡页」，改问「非参数表应答有没有一份被当成成功」；没有 SKIP 态。
 echo "== challenge 门禁（fail-closed） =="
+if python3 scripts/challenge_gate.py --self-check >/tmp/challenge_selfcheck.log 2>&1; then
+  tail -1 /tmp/challenge_selfcheck.log
+  pass "challenge 门禁自检（8 用例，8 应红）"
+else
+  cat /tmp/challenge_selfcheck.log
+  fail "challenge 门禁自检"
+fi
 out=$(python3 scripts/challenge_gate.py 2>&1)
 rc=$?
 echo "$out"

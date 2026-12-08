@@ -26,9 +26,15 @@ fn verdict_dump() {
     }
 
     // 入仓夹具（脱敏后的 405 拦截页）也一起判，免得门禁只信 .local。
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/step1/malformed.html");
-    if fixture.exists() {
-        samples.push((fixture, 405, "blocked".to_string()));
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/step1");
+    let fixture_405 = fixtures.join("malformed.html");
+    if fixture_405.exists() {
+        samples.push((fixture_405, 405, "blocked".to_string()));
+    }
+    // 200 + 拦截正文：唯一危险的形态（形似成功）。正文是真实 405 页，只回放了状态码。
+    let fixture_200 = fixtures.join("challenge-200.html");
+    if fixture_200.exists() {
+        samples.push((fixture_200, 200, "blocked".to_string()));
     }
 
     // 其余 .json 一律当「页面」逐份判；step1 目录单独分组（型号列表应答不是参数表）。
