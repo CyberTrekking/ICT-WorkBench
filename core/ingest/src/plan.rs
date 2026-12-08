@@ -38,6 +38,11 @@ pub struct LineSpec {
 pub struct Demand {
     pub title: String,
     pub lines: Vec<LineSpec>,
+    /// 自然语言规则：`(rule_id, 原话)`。解析放在选型时做（需要知道库里有哪些型号），
+    /// 解析失败的规则不参与择优，但要在结果里说出来。
+    pub rules: Vec<(String, String)>,
+    /// 规则条件用的上下文（如 `scene=residential`）。来自需求侧，不由引擎猜。
+    pub ctx: BTreeMap<String, String>,
 }
 
 fn parse_kind(item: &serde_json::Value, slot: &str) -> Result<Kind, String> {
@@ -102,7 +107,21 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
     if lines.is_empty() {
         return Err("需求里没有任何一层".into());
     }
-    Ok(Demand { title, lines })
+    let mut rules = Vec::new();
+    for item in v.get("rules").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+        let id = item.get("id").and_then(|x| x.as_str()).unwrap_or("R-?").to_string();
+        let text = item.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        rules.push((id, text));
+    }
+    let mut ctx = BTreeMap::new();
+    if let Some(o) = v.get("context").and_then(|x| x.as_object()) {
+        for (k, val) in o {
+            if let Some(sv) = val.as_str() {
+                ctx.insert(k.clone(), sv.to_string());
+            }
+        }
+    }
+    Ok(Demand { title, lines, rules, ctx })
 }
 
 fn parse_hard(v: &serde_json::Value) -> Result<Vec<Requirement>, String> {
@@ -408,4 +427,98 @@ pub fn plan_all_tiers(
         sets.push(PlanSet { tier, rows, missing });
     }
     (triages, sets)
+}
+
+/// 带规则择优的三档组装。规则只**换位**，不增不减不淘汰——被硬约束淘汰的型号
+/// 根本不在 `scored` 里，规则碰不到它（D-417 的分层就在这里兑现）。
+pub fn plan_all_tiers_with_rules(
+    demand: &Demand,
+    cands: &[Cand],
+    cfg: &ictwb_scoring::Config,
+    known: &ictwb_match::rule_text::Known<'_>,
+) -> (Vec<Triage>, Vec<PlanSet>, Vec<String>) {
+    // 规则先解析：解析不了的直接说原因，不进择优（D-415 不猜）
+    let mut prefs = Vec::new();
+    let mut notices = Vec::new();
+    for (id, text) in &demand.rules {
+        match ictwb_match::rule_text::parse(text, known) {
+            Ok(mut p) => {
+                p.rule_id = id.clone();
+                prefs.push(p);
+            }
+            Err(e) => notices.push(format!("规则 {id} 未采用：{}", e.message())),
+        }
+    }
+    // 同条件不同偏好的规则：报冲突，**不静默取其一**
+    for (i, p) in prefs.iter().enumerate() {
+        if let Some((other, model)) = ictwb_match::rule_text::conflict(p, &prefs[i + 1..]) {
+            notices.push(format!(
+                "规则 {} 与 {other} 条件相同但偏好不同（{model}）——本单不执行规则，请先裁决",
+                p.rule_id
+            ));
+        }
+    }
+
+    let triages: Vec<Triage> = demand.lines.iter().map(|l| triage(l, cands)).collect();
+    let scored: Vec<Vec<Scored>> = demand
+        .lines
+        .iter()
+        .zip(triages.iter())
+        .map(|(l, t)| score_line(l, &t.ok, cfg))
+        .collect();
+
+    // 规则的偏好型号属于哪个品类：用来判断「这条规则是不是给这一层的」。
+    // 不做这一步，一条网关规则会在 AP 层报「无法执行」——那是假警报，比不提示更糟。
+    let cls_of: BTreeMap<&str, Option<&str>> =
+        cands.iter().map(|c| (c.sku.as_str(), c.cls.as_deref())).collect();
+
+    let mut sets = Vec::new();
+    for tier in Tier::all() {
+        let mut rows = Vec::new();
+        let mut missing = Vec::new();
+        for (i, line) in demand.lines.iter().enumerate() {
+            if scored[i].is_empty() {
+                missing.push(line.label.clone());
+                continue;
+            }
+            // 先按档位排序键排好，再让规则在合规集合内换位
+            let mut ordered: Vec<&Scored> = scored[i].iter().collect();
+            ordered.sort_by(|a, b| {
+                let pa = Pick::new(&a.cand.sku, a.score, a.cand.price, a.headroom);
+                let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.headroom);
+                compare(tier, &pa, &pb)
+            });
+            let names: Vec<String> = ordered.iter().map(|s| s.cand.sku.clone()).collect();
+            // 只把「管这一层」的规则交给本层：型号品类与层级品类不同的规则直接跳过
+            let layer_prefs: Vec<ictwb_match::prefer::Preference> = prefs
+                .iter()
+                .filter(|p| match (line.class.as_deref(), cls_of.get(p.prefer.as_str()).copied().flatten()) {
+                    (Some(want), Some(have)) => want == have,
+                    _ => true, // 任一侧判不出就不排除，交给 rank 如实报告
+                })
+                .cloned()
+                .collect();
+            let (after, log) = ictwb_match::prefer::rank(&names, &layer_prefs, &demand.ctx);
+            for d in &log {
+                if let Some(msg) = d.why.notice(&d.rule_id) {
+                    notices.push(format!("{}档 · {}", tier.label(), msg));
+                }
+            }
+            let head = after.first().cloned().unwrap_or_default();
+            let s = scored[i]
+                .iter()
+                .find(|x| x.cand.sku == head)
+                .or_else(|| ordered.first().map(|x| &**x))
+                .expect("至少一个候选");
+            rows.push(PlanRow {
+                label: line.label.clone(),
+                qty: line.qty,
+                cand: s.cand.clone(),
+                score: s.score,
+                headroom: s.headroom,
+            });
+        }
+        sets.push(PlanSet { tier, rows, missing });
+    }
+    (triages, sets, notices)
 }

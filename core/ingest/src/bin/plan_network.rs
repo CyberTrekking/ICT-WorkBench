@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
-    load_candidates, load_class, parse_demand, plan_all_tiers, Demand, LineSpec,
+    load_candidates, load_class, parse_demand, plan_all_tiers_with_rules, Demand, LineSpec,
 };
 use ictwb_match::{Kind, Requirement};
 use ictwb_scoring::{Config, Expectation};
@@ -36,6 +36,8 @@ fn at_least(slot: &str, n: f64) -> Requirement {
 fn demo() -> Demand {
     Demand {
         title: "小型办公整网（示例：1 网关 + 2 台 24 口 PoE 接入 + 6 个 AP）".into(),
+        rules: Vec::new(),
+        ctx: Default::default(),
         lines: vec![
             line(
                 "出口网关",
@@ -84,7 +86,13 @@ fn main() {
     println!("=== {} ===", demand.title);
     println!("成品候选 {} 个，需求 {} 层\n", cands.len(), demand.lines.len());
 
-    let (triages, sets) = plan_all_tiers(&demand, &cands, &cfg);
+    // 规则要校验型号是否在库，所以把「已知事实」传进去
+    let models: Vec<String> = cands.iter().map(|c| c.sku.clone()).collect();
+    // 规则条件认**全部登记槽位**（含只给规则用的 scene / scene_area_band）——
+    // 不能用判定白名单 REGISTERED_SLOTS，那里面刻意排除了 rule_only 槽位（D-419）。
+    let slots: Vec<String> = registry.slots.iter().map(|s| s.id.clone()).collect();
+    let known = ictwb_match::rule_text::Known { slots: &slots, models: &models };
+    let (triages, sets, notices) = plan_all_tiers_with_rules(&demand, &cands, &cfg, &known);
 
     for (i, t) in triages.iter().enumerate() {
         let l = &demand.lines[i];
@@ -103,6 +111,14 @@ fn main() {
         }
     }
     println!();
+
+    if !notices.is_empty() {
+        println!("规则情况：");
+        for n in &notices {
+            println!("  - {n}");
+        }
+        println!();
+    }
 
     let mut sigs = Vec::new();
     for set in &sets {
