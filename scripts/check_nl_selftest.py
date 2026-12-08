@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "spikes" / "pick" / "nl_selftest.py"
 KNOWN = ROOT / "tests" / "holdout" / "nl-selftest-known-failures.tsv"
 BASELINE_PASSED = 3  # 棘轮基线：只许升（修好一条就改这里 +1，并在提交信息写明）
+BASELINE_CASES = 14  # 用例总数基线：只许增（N-116-5：删一条红用例同样能降分母，必须被看见）
 SUMMARY = re.compile(r"自然语言自检：(\d+)/(\d+) 通过")
 FAIL_LINE = re.compile(r"^\s*!!\s*(?P<case>.+?)\s*(?:→|$)")
 
@@ -127,6 +128,8 @@ def self_test() -> int:
     m = SUMMARY.search(sample)
     expect("能读到通过数", bool(m) and m.group(1) == "3" and m.group(2) == "16")
     expect("能列出失败用例", FIND_ALL(sample) == ["用例甲", "用例乙"])
+    expect("用例数低于基线 → 报（N-116-5）", 13 < BASELINE_CASES)
+    expect("清单里已不红的行 → 判 stale（N-116-5）", bool({"甲", "乙"} - {"甲"}))
     expect("清单能加载（含 NL-01）", "200 人的办公楼，3 层，200 个网络信息点，20 个监控摄像头" in load_known())
     ok_line, detail = line_reduction_regression()
     if ok_line is None:
@@ -154,11 +157,17 @@ def main(argv: list[str] | None = None) -> int:
     problems: list[str] = []
     if total == 0:
         problems.append("自检脚本没有输出通过数（可能崩了），rc=%d" % rc)
+    if total < BASELINE_CASES:
+        problems.append(f"用例总数 {total} 低于基线 {BASELINE_CASES}（删用例不得当作修好）")
     if passed < BASELINE_PASSED:
         problems.append(f"通过数 {passed} 低于基线 {BASELINE_PASSED}（棘轮只许升）")
     unknown = [c for c in fails if c not in known]
     if unknown:
         problems.append("新出现的失败（不在具名清单里）：" + "；".join(unknown))
+    # N-116-5 双向：清单里记 FAIL 的，必须仍在当前红集合里；修好就要删行并把 BASELINE_PASSED +1
+    stale = sorted(known - set(fails))
+    if stale:
+        problems.append("清单里的 FAIL 行已不再红（修好须删行并 +1 基线）：" + "；".join(stale[:3]))
     rnd = current_round()
     due_map = {r["case"]: r.get("due", "") for r in load_rows()}
     expired = []

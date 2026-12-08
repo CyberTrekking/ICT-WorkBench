@@ -96,6 +96,10 @@ QUOTE_TRUE = re.compile(r"^\s*evidence_quote:\s*true\s*$")
 BLOCK_SCALAR = re.compile(r"^(?P<indent>\s*)\S.*:\s*[|>]\s*$")
 
 
+DOMAIN_RE = re.compile(r"[a-z0-9][a-z0-9.-]*\.(?:com|cn|net|org)(?:\.cn)?(?:/|\b)", re.I)
+SOURCE_RE = re.compile(r"^\s*(?:-\s*)?source(?:__url)?\s*:", re.M)
+
+
 def quote_block_lines(text: str) -> list[bool]:
     """标出「属于取证引文块」的行（第 114 轮 T12 A1：用结构事实判，不猜语义）。
 
@@ -118,15 +122,24 @@ def quote_block_lines(text: str) -> list[bool]:
                 continue
             base = len(m.group("indent"))
             k = j + 1
+            body: list[int] = []
             while k < len(lines):
                 if not lines[k].strip():
-                    flags[k] = True
+                    body.append(k)
                     k += 1
                     continue
                 if len(lines[k]) - len(lines[k].lstrip()) <= base:
                     break
-                flags[k] = True
+                body.append(k)
                 k += 1
+            # N-116-1：光有标记不算引文——块内必须见到取证锚（域名形态或 source 字段），
+            # 否则任何人都能靠加一行标记把任意文字洗进「证据区」。
+            blob = "\n".join(lines[x] for x in body)
+            if not (DOMAIN_RE.search(blob) or SOURCE_RE.search(blob)):
+                i = k
+                continue
+            for x in body:
+                flags[x] = True
             i = k
             continue
         i += 1
@@ -508,6 +521,13 @@ def self_test() -> int:
         print(f"  [FAIL] 证据区判定对拍导入失败：{exc}")
         same = False
     expect("证据区判定两脚本一致（N-88-2）", same)
+
+    # N-116-1：标记必须配取证锚
+    bf = brand_fix
+    no_anchor = f"evidence_quote: true\nnote: |\n  {bf} 自述一段\n"
+    with_anchor = f"evidence_quote: true\nnote: |\n  见 https://www.{bf}.com.cn/cp/a 官网\n"
+    expect("标记无锚 → 不算证据（N-116-1）", count_detail(no_anchor)[2] == 1)
+    expect("标记有锚 → 算证据（N-116-1）", count_detail(with_anchor)[2] == 0)
 
     base = {"a.py": {"model": 2, "model_evidence": 0, "brand": 0, "brand_evidence": 0}}
     expect("计数上升 → 报", bool(compare({"a.py": {"model": 3}}, base)))

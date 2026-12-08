@@ -92,6 +92,13 @@ def main():
         _got = " ".join(str(x[2]) for x in P.chassis_selfcheck([_row(*r) for r in _neg_rows]))
         if _kw not in _got:
             bad.append(("机框自洽-" + _name, f"没报出来：{_got[:40] or '（空）'}"))
+    # N-116-3：双机框各带各的电源，不得被判成「同一机框混装」（第 116 轮 T12 实测的正例对照）
+    _two = P.chassis_selfcheck([
+        _row("核", 1, "PM-0031"), _row("板", 1, "MODEL-0119"), _row("电", 2, "PM-0049"),
+        _row("汇", 1, "PM-0034"), _row("板", 1, "MODEL-0119"), _row("电", 2, "PM-0051"),
+    ])
+    if _two:
+        bad.append(("机框自洽-双机框", f"两台机框各带各的电源被误报 {len(_two)} 条：{_two[0][2][:30]}"))
     # 正向：正常组合行（子件写在说明里）不得误报
     _ok = P.chassis_selfcheck([_row("框式核心", 2, "PM-0037 组合",
                                     "机箱PM-0037+主控MODEL-0138×2+电源PM-0053×4+线卡MODEL-0133×8")])

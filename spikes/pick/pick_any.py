@@ -1380,6 +1380,12 @@ def drop_underspec(rows, gaps):
                                 f"（原判定：{why[:60]}），本类设备须另配满足档位"))
     return len(dead)
 
+def _psu_list(bx):
+    """某机框允许的电源型号（统一成 list）。"""
+    ok = CHASSIS.get(bx, {}).get("psu")
+    return ok if isinstance(ok, list) else [ok]
+
+
 def chassis_selfcheck(rows):
     """机框自洽独立断言（D-389）：空机箱 / 超槽位 / 板卡族属不符 / 缺主控 / 缺电源 / 电源混型。
 
@@ -1424,8 +1430,12 @@ def chassis_selfcheck(rows):
                 b["cm"][mdl] = b["cm"].get(mdl, 0) + _qty(r[1])
         elif re.match(r"PM-\d{4}", mdl) and base not in CHASSIS:
             # 电源按型号收，不按型号前缀猜（第 115 轮 T12 实测：原正则 PM-0054?\d 漏掉 PM-0047，
-            # 「电源混型」这条负例因此永远静默；族属/型号是否配套留到下面按机箱判）
-            for bx, b in boxes.items():
+            # 「电源混型」这条负例因此永远静默）。
+            # 归属（N-116-3）：型号落在某机框 psu 白名单里 → 只归它；落不进任何白名单 → 归全部机框，
+            # 由下面的「型号不符」逐框报。这样「两台机框各带各的电源」不会被误判成同一机框混装。
+            owner = [bx for bx in boxes if mdl in _psu_list(bx)]
+            for bx in owner or list(boxes):
+                b = boxes[bx]
                 b["psu"][mdl] = b["psu"].get(mdl, 0) + _qty(r[1])
 
     out = []
