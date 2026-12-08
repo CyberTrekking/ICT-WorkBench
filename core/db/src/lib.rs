@@ -19,6 +19,7 @@ const DDL: &[&str] = &[
     include_str!("../../schema/sql/audit_log.sql"),
     include_str!("../../schema/sql/substitution_graph.sql"),
     include_str!("../../schema/sql/rule.sql"),
+    include_str!("../../schema/sql/case_lib.sql"),
 ];
 
 /// 库结构版本。改 DDL 必须 +1，并在这里补迁移动作。
@@ -38,7 +39,7 @@ const DDL: &[&str] = &[
 /// （只要 `user_version <= SCHEMA_VERSION`），不必为「加触发器」单独升版本号。
 /// v6（2026-12-09，D-440）：新增 `substitution_graph`（替代关系图）与 `rule`（自然语言规则），
 /// 两张都是 M2 主链要用而库里一直缺的表。只增表，不改旧表，旧库按备份流程升。
-pub const SCHEMA_VERSION: i32 = 6;
+pub const SCHEMA_VERSION: i32 = 7;
 
 /// 每张表**含主键在内的全部列**数（与 `core/schema/sql/*.sql` 的 DDL 逐表对齐，
 /// 数的是 `pragma_table_info` 的行数，主键列也算一列）。
@@ -53,6 +54,7 @@ pub const TABLE_COLUMNS: &[(&str, i64)] = &[
     ("audit_log", 12),
     ("substitution_graph", 9),
     ("rule", 9),
+    ("case_lib", 10),
 ];
 
 /// 库内 DDL 对象的「形态指纹」：type + name + 原始 SQL，按名字排序拼成一行。

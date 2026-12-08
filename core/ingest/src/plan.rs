@@ -577,6 +577,22 @@ pub fn plan_all_tiers_with_rules(
     known: &ictwb_match::rule_text::Known<'_>,
     subs: Option<&BTreeMap<String, Vec<Sub>>>,
 ) -> (Vec<Triage>, Vec<PlanSet>, Vec<String>) {
+    plan_all_tiers_full(demand, cands, cfg, known, subs, &[])
+}
+
+/// 带案例参考的完整入口（D-446）。
+///
+/// 案例是**旁证**，力度明确弱于规则：排序顺序是「引擎分 → 案例置顶 → 规则置顶」。
+/// 规则能把案例挤下去，案例挤不动规则——因为规则是用户显式表达过的偏好，
+/// 案例只是「以前这么配过」的历史。这一条别反过来，反了就等于拿旧方案压用户的嘴。
+pub fn plan_all_tiers_full(
+    demand: &Demand,
+    cands: &[Cand],
+    cfg: &ictwb_scoring::Config,
+    known: &ictwb_match::rule_text::Known<'_>,
+    subs: Option<&BTreeMap<String, Vec<Sub>>>,
+    cases: &[CaseRef],
+) -> (Vec<Triage>, Vec<PlanSet>, Vec<String>) {
     // 规则先解析：解析不了的直接说原因，不进择优（D-415 不猜）
     let mut prefs = Vec::new();
     let mut notices = Vec::new();
@@ -646,7 +662,29 @@ pub fn plan_all_tiers_with_rules(
                 let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.headroom);
                 compare(tier, &pa, &pb)
             });
-            let names: Vec<String> = ordered.iter().map(|s| s.cand.sku.clone()).collect();
+            let mut names: Vec<String> = ordered.iter().map(|s| s.cand.sku.clone()).collect();
+            // 案例参考：只在单层需求里用。整网案例里记的是一个型号，
+            // 拿来对「网关层」还是「AP 层」都是瞎猜，猜错比不提示更坏。
+            if demand.lines.len() == 1 && !cases.is_empty() {
+                let text = format!("{} {}", demand.title, line.label);
+                if let Some((sim, c)) = best_case(&text, cases, CASE_FLOOR) {
+                    let model = c.solution.trim();
+                    if let Some(pos) = names.iter().position(|m| m == model) {
+                        if pos > 0 {
+                            let m = names.remove(pos);
+                            names.insert(0, m);
+                            notices.push(format!(
+                                "{}档 · 参考案例 {}（相似度 {:.0}%）：{} → 人工配的是 {}",
+                                tier.label(),
+                                c.case_id,
+                                sim * 100.0,
+                                if c.scene.is_empty() { c.demand_text.as_str() } else { c.scene.as_str() },
+                                model
+                            ));
+                        }
+                    }
+                }
+            }
             // 只把「管这一层」的规则交给本层：型号品类与层级品类不同的规则直接跳过
             let layer_prefs: Vec<ictwb_match::prefer::Preference> = prefs
                 .iter()
@@ -703,4 +741,95 @@ pub fn plan_all_tiers_with_rules(
         sets.push(PlanSet { tier, rows, missing });
     }
     (triages, sets, notices)
+}
+
+
+// ── 案例库参考（D-446，原型「规则与案例」页的案例部分） ────────────────────
+
+/// 相似度下限。低于这个值就别说「参考案例」，那只是随便挑一条碰巧字面相近的。
+/// 0.2 的来历：以「酒店 130 间客房换墙面 AP」这类典型需求原文，与同场景案例的
+/// 字符二元组重合度实测在 0.3 以上；跨场景（酒店 vs 机房）普遍低于 0.15。取中间。
+pub const CASE_FLOOR: f64 = 0.2;
+
+/// `case_lib` 的一行（只取能用于参考的字段）。
+#[derive(Clone, Debug)]
+pub struct CaseRef {
+    pub case_id: String,
+    pub scene: String,
+    pub demand_text: String,
+    pub solution: String,
+    pub sim: f64,
+}
+
+/// 取可作参考的案例：verified + level ≥ 1。weak / audit 不进这里——
+/// 它们在库里有留存价值，但没到能拿来影响排序的程度。
+pub fn load_cases(db: &ictwb_db::Db) -> Vec<CaseRef> {
+    load_cases_excluding(db, "")
+}
+
+/// 同 `load_cases`，但排除 `source` 里含指定字样的案例。
+///
+/// 存在的理由很实在：**当前案例库唯一的来源就是 golden 评测集**。
+/// 拿来做「参考」等于把考题答案贴在考场上——引擎选中它不代表它会配，
+/// 只代表它读过答案。所以默认调用要传 `"golden案例集"` 把它排掉，
+/// 只有明确想复现某条历史裁定时才放行（见 `--use-golden-cases`）。
+pub fn load_cases_excluding(db: &ictwb_db::Db, exclude_source: &str) -> Vec<CaseRef> {
+    let conn = db.connection();
+    let mut stmt = match conn.prepare(
+        "SELECT case_id, scene, demand_text, solution
+           FROM case_lib
+          WHERE channel = 'verified' AND level >= 1
+            AND solution IS NOT NULL AND solution <> ''
+            AND (?1 = '' OR source IS NULL OR instr(source, ?1) = 0)",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let it = stmt.query_map([exclude_source], |r| {
+        Ok(CaseRef {
+            case_id: r.get::<_, String>(0)?,
+            scene: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            demand_text: r.get::<_, String>(2)?,
+            solution: r.get::<_, String>(3)?,
+            sim: 0.0,
+        })
+    });
+    match it {
+        Ok(rows) => rows.filter_map(Result::ok).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// 字符二元组。中文没空格可分，"酒店130间客房" 与 "酒店130间" 的二元组重合度
+/// 天然比字符级 Jaccard 稳定，也比整串相等宽松——不需要分词器。
+fn bigrams(s: &str) -> std::collections::BTreeSet<String> {
+    let cs: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
+    if cs.len() < 2 {
+        return cs.iter().map(|c| c.to_string()).collect();
+    }
+    cs.windows(2).map(|w| w.iter().collect()).collect()
+}
+
+/// 找最相似的一条案例。比的是「场景 + 需求原文」的并集，
+/// 因为有人把场景写在场景列、有人写进需求正文，只比一列会漏。
+/// 返回 `(相似度, 案例)`：相似度要能显示给用户，不能默默用掉。
+pub fn best_case<'a>(text: &str, cases: &'a [CaseRef], floor: f64) -> Option<(f64, &'a CaseRef)> {
+    let t = bigrams(text);
+    if t.is_empty() {
+        return None;
+    }
+    let mut best: Option<(f64, &CaseRef)> = None;
+    for c in cases {
+        let cg = bigrams(&format!("{} {}", c.scene, c.demand_text));
+        if cg.is_empty() {
+            continue;
+        }
+        let inter = t.intersection(&cg).count() as f64;
+        let union = t.union(&cg).count() as f64;
+        let j = if union == 0.0 { 0.0 } else { inter / union };
+        if j >= floor && best.as_ref().is_none_or(|(b, _)| j > *b) {
+            best = Some((j, c));
+        }
+    }
+    best
 }

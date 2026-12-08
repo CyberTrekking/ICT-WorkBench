@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use ictwb_consistency::{check_poe_budget, check_poe_port, check_port_capacity};
 use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
-    load_candidates, load_class, parse_demand, plan_all_tiers_with_rules, Demand, LineSpec,
+    load_candidates, load_cases, load_cases_excluding, load_class, parse_demand, plan_all_tiers_full, Demand, LineSpec,
 };
 use ictwb_match::{Kind, Requirement};
 use ictwb_scoring::{Config, Expectation};
@@ -163,11 +163,19 @@ fn main() {
     }
 
     let subs = ictwb_ingest::plan::load_substitutions(&db);
+    // 案例库现在唯一的来源是 golden 评测集，默认拿它做参考等于把答案贴在考场上。
+    // 所以默认排掉，要看历史裁定得显式开开关（D-446）。
+    let want_golden = std::env::args().any(|a| a == "--use-golden-cases");
+    let cases = if want_golden {
+        load_cases(&db)
+    } else {
+        load_cases_excluding(&db, "golden案例集")
+    };
     if !subs.is_empty() {
         println!("替代表 {} 个原型号", subs.len());
     }
     let (triages, sets, notices) =
-        plan_all_tiers_with_rules(&demand, &cands, &cfg, &known, Some(&subs));
+        plan_all_tiers_full(&demand, &cands, &cfg, &known, Some(&subs), &cases);
 
     for (i, t) in triages.iter().enumerate() {
         let l = &demand.lines[i];
