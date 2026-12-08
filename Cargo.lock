@@ -256,6 +256,9 @@ dependencies = [
 [[package]]
 name = "ictwb-tier"
 version = "0.0.0"
+dependencies = [
+ "ictwb-consistency",
+]
 
 [[package]]
 name = "itoa"
