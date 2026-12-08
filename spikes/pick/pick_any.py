@@ -1401,7 +1401,7 @@ def chassis_selfcheck(rows):
         present.add(base)
         note = str(r[7] if len(r) > 7 else "")
         # 说明里点到的型号也算「在」（组合型整机把子件写进说明，D-112）
-        for m in re.findall(r"(?:MODEL-)?[A-Z]{1,3}\d{3,4}[A-Z0-9-]*", note):
+        for m in re.findall(r"(?:MODEL-)?[A-Z]{1,3}-?\d{3,4}[A-Z0-9-]*", note):
             present.add(m)
         if base in CHASSIS:
             b = boxes.setdefault(base, {"qty": 0, "boards": {}, "cm": {}, "psu": {}})
@@ -1410,6 +1410,7 @@ def chassis_selfcheck(rows):
         return []
     for r in rows:
         mdl = str(r[2]).strip()
+        base = mdl.replace(" 组合", "").strip()   # 本循环自己算，不能复用上一循环的残留变量
         fam = _board_fam(mdl)
         if fam:
             # 先按族属找归属机箱；一块板找不到同族机箱时归给现有全部机箱，
@@ -1421,12 +1422,11 @@ def chassis_selfcheck(rows):
         elif mdl.endswith("-CM"):
             for bx, b in boxes.items():
                 b["cm"][mdl] = b["cm"].get(mdl, 0) + _qty(r[1])
-        elif re.match(r"PM-0054?\d", mdl):
+        elif re.match(r"PM-\d{4}", mdl) and base not in CHASSIS:
+            # 电源按型号收，不按型号前缀猜（第 115 轮 T12 实测：原正则 PM-0054?\d 漏掉 PM-0047，
+            # 「电源混型」这条负例因此永远静默；族属/型号是否配套留到下面按机箱判）
             for bx, b in boxes.items():
-                ok = CHASSIS[bx].get("psu")
-                ok = ok if isinstance(ok, list) else [ok]
-                if mdl in ok:
-                    b["psu"][mdl] = b["psu"].get(mdl, 0) + _qty(r[1])
+                b["psu"][mdl] = b["psu"].get(mdl, 0) + _qty(r[1])
 
     out = []
     for bx, cfg in CHASSIS.items():
@@ -1468,6 +1468,9 @@ def chassis_selfcheck(rows):
             elif len(set(mine)) > 1:
                 out.append((bx, 0, f"[阻断] {bx} 电源混型：{' / '.join(sorted(set(mine)))}，"
                                   f"同一机框不得混装不同型号电源"))
+            elif mine[0] not in oks:
+                out.append((bx, 0, f"[阻断] {bx} 电源型号不符：{mine[0]}，本机框可用 "
+                                  f"{' / '.join(oks)}"))
     return out
 
 

@@ -28,15 +28,34 @@ SUMMARY = re.compile(r"自然语言自检：(\d+)/(\d+) 通过")
 FAIL_LINE = re.compile(r"^\s*!!\s*(?P<case>.+?)\s*(?:→|$)")
 
 
-def load_known() -> set[str]:
-    cases: set[str] = set()
+def load_rows() -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
     if not KNOWN.is_file():
-        return cases
-    for line in KNOWN.read_text(encoding="utf-8").splitlines()[1:]:
-        parts = line.split("\t")
-        if len(parts) >= 3 and parts[2].strip().upper() == "FAIL":
-            cases.add(parts[1].strip())
-    return cases
+        return rows
+    lines = KNOWN.read_text(encoding="utf-8").splitlines()
+    if not lines:
+        return rows
+    head = [h.strip() for h in lines[0].split("\t")]
+    for line in lines[1:]:
+        parts = [x.strip() for x in line.split("\t")]
+        if len(parts) < len(head):
+            parts += [""] * (len(head) - len(parts))
+        rows.append(dict(zip(head, parts)))
+    return rows
+
+
+def load_known() -> set[str]:
+    return {r["case"] for r in load_rows() if r.get("status", "").upper() == "FAIL"}
+
+
+def current_round() -> int:
+    """当前轮次 = gate 的 REQUIRED_REVIEW_ROUND（单一真相源，不另立常量）。"""
+    try:
+        src = (ROOT / "scripts" / "check_gate_override.py").read_text(encoding="utf-8")
+        m = re.search(r"^REQUIRED_REVIEW_ROUND\s*=\s*(\d+)", src, re.M)
+        return int(m.group(1)) if m else 0
+    except OSError:
+        return 0
 
 
 def run() -> tuple[int, int, list[str], int]:
@@ -68,7 +87,10 @@ def line_reduction_regression() -> tuple[bool, str]:
     sys.path.insert(0, str(ROOT / "spikes" / "pick"))
     from types import SimpleNamespace
 
-    import pick_any  # noqa: PLC0415
+    try:
+        import pick_any  # noqa: PLC0415
+    except (FileNotFoundError, OSError) as exc:  # N-115-3：缺业务数据时给人话，不出 traceback
+        return None, f"缺业务数据，本检查不可用（{exc}）"
 
     # 业务真名一律用码点拼（源码里不留字面，连转义也不留——检测器会解码 \uXXXX）
     def cp(*codes: int) -> str:
@@ -107,6 +129,10 @@ def self_test() -> int:
     expect("能列出失败用例", FIND_ALL(sample) == ["用例甲", "用例乙"])
     expect("清单能加载（含 NL-01）", "200 人的办公楼，3 层，200 个网络信息点，20 个监控摄像头" in load_known())
     ok_line, detail = line_reduction_regression()
+    if ok_line is None:
+        print(f"  [UNAVAILABLE] 线收窄回归（判据 3）：{detail}")
+        print("SELF_TEST_UNAVAILABLE: 缺 spikes/pick 业务数据")
+        return 2
     expect(f"线收窄回归（判据 3）：{detail}", ok_line)
     total = ok + fails
     if fails:
@@ -129,16 +155,26 @@ def main(argv: list[str] | None = None) -> int:
     if total == 0:
         problems.append("自检脚本没有输出通过数（可能崩了），rc=%d" % rc)
     if passed < BASELINE_PASSED:
-        problems.append(f"通过数 {passed} 低于基线 3（棘轮只许升）")
+        problems.append(f"通过数 {passed} 低于基线 {BASELINE_PASSED}（棘轮只许升）")
     unknown = [c for c in fails if c not in known]
     if unknown:
         problems.append("新出现的失败（不在具名清单里）：" + "；".join(unknown))
+    rnd = current_round()
+    due_map = {r["case"]: r.get("due", "") for r in load_rows()}
+    expired = []
+    for c in fails:
+        due = due_map.get(c, "")
+        if due.isdigit() and rnd >= int(due):
+            expired.append(f"{c}（到期轮次 {due}，当前 {rnd}）")
+    if expired:
+        problems.append("已知失败已到期，仍红：" + "；".join(expired))
     if problem_note := ("；".join(problems) if problems else ""):
         print(f"NL_SELFTEST_FAIL: {problem_note}")
         return 1
+    nearest = min((int(d) for d in due_map.values() if d.isdigit() and d.isdigit()), default=0)
     print(
         f"NL_SELFTEST_OK: {passed}/{total} 通过（基线 {BASELINE_PASSED}）；失败 {len(fails)} 例全部在具名清单内"
-        f"（清单 {len(known)} 条）；holdout 见脚本首行"
+        f"（清单 {len(known)} 条）；最早到期轮次 {nearest}（当前 {rnd}）"
     )
     return 0
 

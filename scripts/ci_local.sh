@@ -72,7 +72,7 @@ else
 fi
 
 # 6. Python 自测
-for s in measure_r check_golden_adjudication eval_top1; do
+for s in measure_r check_golden_adjudication eval_top1 check_nl_selftest; do
   if python3 "scripts/${s}.py" --self-test >/tmp/ci-"$s".log 2>&1; then
     pass "$s self-test"
   else
