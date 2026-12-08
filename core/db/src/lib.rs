@@ -30,9 +30,11 @@ const DDL: &[&str] = &[
 /// 报 `no such column` 才发现，而那一刻用户的数据已经在往里写。
 /// v4（2026-12-08，M1 审计落盘）：新增 `audit_log` + 三条 append-only 触发器
 /// （`audit_log_no_update` / `audit_log_no_delete` / `audit_log_no_replace`）。只增表，不改旧表。
+/// v5（2026-12-08，N-163-3）：`audit_log` 增 `note` 列，接住审计行 v2 的 `note` 段
+/// （`RunReport.note` 是改判理由原话，此前只活在内存里、报告完就丢）。
 /// DDL 每轮 `migrate` 都按 `IF NOT EXISTS` 重放，所以后补的触发器在下次打开旧 v4 库时也会建上
 /// （只要 `user_version <= SCHEMA_VERSION`），不必为「加触发器」单独升版本号。
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 5;
 
 /// 每张表**含主键在内的全部列**数（与 `core/schema/sql/*.sql` 的 DDL 逐表对齐，
 /// 数的是 `pragma_table_info` 的行数，主键列也算一列）。
@@ -44,7 +46,7 @@ pub const TABLE_COLUMNS: &[(&str, i64)] = &[
     ("param_field", 5),
     ("sku_param", 13),
     ("composition_edge", 13),
-    ("audit_log", 11),
+    ("audit_log", 12),
 ];
 
 /// 库内 DDL 对象的「形态指纹」：type + name + 原始 SQL，按名字排序拼成一行。

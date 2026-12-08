@@ -49,8 +49,10 @@ impl RunReport {
     /// 格式即契约（第 138 轮 X3 / 第 139 轮 Y3）：行首 `v=1` 是版本位，分隔符固定 ` | `，
     /// 值里若含 ` | ` 先换成 `/`。**允许加段**，加段必须同时升 `v` 并同步本用例与读取方。
     pub fn audit_row(&self) -> String {
+        // v2 = v1 + `note`。note 是「为什么判成这一态」的原话，不进审计行就只剩枚举化的
+        // fail_reason，复盘时只能猜（第 163 轮 N-163-3）。
         format!(
-            "v=1 | sku={} | state={} | fail_reason={} | params_basis={} | params_written={} | attempts={} | fetch_calls={} | last_error={}",
+            "v=2 | sku={} | state={} | fail_reason={} | params_basis={} | params_written={} | attempts={} | fetch_calls={} | last_error={} | note={}",
             self.sku,
             self.state.as_str(),
             self.fail_reason.map(|r| r.as_str()).unwrap_or("-"),
@@ -59,6 +61,7 @@ impl RunReport {
             self.attempts,
             self.fetch_calls,
             self.last_error.as_deref().unwrap_or("-").replace(" | ", " / "),
+            self.note.as_deref().unwrap_or("-").replace(" | ", " / "),
         )
     }
 }
@@ -508,9 +511,13 @@ mod tests {
         assert!(row.contains("params_basis=rows_only"), "审计行必须写出条数口径：{row}");
         assert!(row.contains("fail_reason=params_empty"), "{row}");
         assert!(row.contains("sku=A"), "{row}");
-        // 第 138 轮 X3 / 第 139 轮 Y3：`v=1` 版本位 + 允许加段（加段必升 v）但不许改已有字段名。
+        // 缺失占位符是 spec_job 自己的决定（第 163 轮 N-163-1：这条断言原在 audit 的测试里，
+        // 等于消费者替生产者拍板；搬回生产方这边）。
+        assert!(row.contains("last_error=-"), "无 last_error 时用 `-` 占位：{row}");
+        assert!(row.contains("note=参数表里没有有值的行"), "note 必须入行（v2）：{row}");
+        // 第 138 轮 X3 / 第 139 轮 Y3：版本位 + 允许加段（加段必升 v）但不许改已有字段名。
         let parts: Vec<&str> = row.split(" | ").collect();
-        assert_eq!(parts[0], "v=1", "行首必须是版本位：{row}");
+        assert_eq!(parts[0], "v=2", "行首必须是当前版本位：{row}");
         assert!(parts.len() >= 8, "字段退化：{row}");
         let keys: Vec<&str> = parts
             .iter()
@@ -518,7 +525,7 @@ mod tests {
             .collect();
         for k in [
             "v", "sku", "state", "fail_reason", "params_basis", "params_written", "attempts", "fetch_calls",
-            "last_error",
+            "last_error", "note",
         ] {
             assert!(keys.contains(&k), "缺字段 {k}：{row}");
         }

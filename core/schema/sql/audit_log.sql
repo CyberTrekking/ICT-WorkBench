@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS audit_log (
     params_written INTEGER NOT NULL CHECK (params_written >= 0),
     attempts       INTEGER NOT NULL CHECK (attempts >= 0),
     fetch_calls    INTEGER NOT NULL CHECK (fetch_calls >= 0),
-    last_error     TEXT
+    last_error     TEXT,
+    note           TEXT      -- v2 行起：改判说明原话（「为什么判成这一态」），v1 行为 NULL
 );
 
 -- append-only 由库层挡「应用层误改」：UPDATE / DELETE / INSERT OR REPLACE 一律 ABORT。

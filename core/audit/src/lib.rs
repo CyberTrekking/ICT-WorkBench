@@ -1,4 +1,4 @@
-//! 审计落库（M1）：把 `spec_job::RunReport::audit_row()` 产出的 v=1 行写进 `audit_log`。
+//! 审计落库（M1）：把 `spec_job::RunReport::audit_row()` 产出的审计行写进 `audit_log`。
 //!
 //! 边界（D-101 / R-01 / R-02）：本 crate 只做「一行字符串 → 一次 INSERT」，
 //! 不判级、不打分、不决定该不该抓。append-only 由库里的触发器兜底（不是靠这里自觉）。
@@ -10,8 +10,14 @@
 
 use rusqlite::{Connection, params};
 
-/// 审计行版本。与 `spec_job::RunReport::audit_row()` 的 `v=` 必须一致。
-pub const AUDIT_ROW_VERSION: i64 = 1;
+/// 当前审计行版本。与 `spec_job::RunReport::audit_row()` 的 `v=` 必须一致。
+///
+/// v1（9 段，无 `note`）已冻结：历史文本还能读，但新行一律出 v2。
+/// v2 = v1 + `note`（第 163 轮 N-163-3：`RunReport.note` 此前从不入行，
+/// 审计表只留枚举化的 `fail_reason`，复盘「为什么判成这一态」时缺一层原话）。
+pub const AUDIT_ROW_VERSION: i64 = 2;
+/// 仍可解析的最旧版本。
+pub const AUDIT_ROW_VERSION_MIN: i64 = 1;
 
 /// 一行审计的字段集，字段名与 `audit_log` 列一一对应。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,18 +31,63 @@ pub struct AuditRecord {
     pub attempts: i64,
     pub fetch_calls: i64,
     pub last_error: Option<String>,
+    /// 改判说明（v2 起入行）。v1 行没有这一段，读出来是 `None`。
+    pub note: Option<String>,
 }
 
-/// 解析 `v=1 | sku=… | state=… | …` 形式的审计行。
+/// 解析 `v=2 | sku=… | state=… | … | note=…` 形式的审计行（v1 旧行仍可读）。
 ///
 /// 严格点（全部 fail-loud，不做「猜一下」）：
 /// - 段分隔符固定 ` | `；段内 `key=value` 只按**第一个** `=` 切，值里允许再有 `=`（URL/错误串常见）；
-/// - `v` 必须存在且等于 [`AUDIT_ROW_VERSION`]，更高版本报错（旧代码不猜新格式）；
-/// - 未知 key / 重复 key / 缺 key 一律报错；
+/// - `v` 必须存在且等于 1 或 2；更高版本报错（旧代码不猜新格式）；
+/// - 段集合**按版本**校验：v1 只许 9 段，v2 多一个 `note`；未知 key / 重复 key / 缺 key 一律报错；
 /// - 数字段必须是不带符号的十进制整数；
 /// - `-` 视为空值（与 `audit_row()` 的占位一致），但 `sku` / `state` / `params_basis` 不许为空。
 pub fn parse_audit_row(row: &str) -> Result<AuditRecord, String> {
+    // 先切段：版本决定「哪些段合法」，所以不能边切边判。
+    let mut segs: Vec<(&str, &str)> = Vec::new();
+    for seg in row.split(" | ") {
+        let seg = seg.trim();
+        if seg.is_empty() {
+            return Err(format!("审计行出现空段：`{row}`"));
+        }
+        match seg.split_once('=') {
+            Some((k, val)) => segs.push((k.trim(), val.trim())),
+            None => return Err(format!("审计段 `{seg}` 不是 key=value 形式")),
+        }
+    }
+
+    let num = |name: &str, val: &str| -> Result<i64, String> {
+        val.parse::<i64>()
+            .map_err(|_| format!("审计段 `{name}` 的值 `{val}` 不是整数"))
+    };
+
     let mut v: Option<i64> = None;
+    for (k, val) in &segs {
+        if *k == "v" {
+            if v.is_some() {
+                return Err("审计段 `v` 重复出现".into());
+            }
+            v = Some(num("v", val)?);
+        }
+    }
+    let v = v.ok_or_else(|| "审计行缺少版本段 `v=`".to_string())?;
+    let allowed: &[&str] = match v {
+        1 => &[
+            "v", "sku", "state", "fail_reason", "params_basis",
+            "params_written", "attempts", "fetch_calls", "last_error",
+        ],
+        2 => &[
+            "v", "sku", "state", "fail_reason", "params_basis",
+            "params_written", "attempts", "fetch_calls", "last_error", "note",
+        ],
+        other => {
+            return Err(format!(
+                "审计行版本 v={other} 不是本程序支持的 v=1/v={AUDIT_ROW_VERSION}（旧代码不猜新格式）"
+            ))
+        }
+    };
+
     let mut sku: Option<String> = None;
     let mut state: Option<String> = None;
     let mut fail_reason: Option<String> = None;
@@ -45,16 +96,14 @@ pub fn parse_audit_row(row: &str) -> Result<AuditRecord, String> {
     let mut attempts: Option<i64> = None;
     let mut fetch_calls: Option<i64> = None;
     let mut last_error: Option<String> = None;
+    let mut note: Option<String> = None;
 
-    for seg in row.split(" | ") {
-        let seg = seg.trim();
-        if seg.is_empty() {
-            return Err(format!("审计行出现空段：`{row}`"));
+    for (k, val) in &segs {
+        if !allowed.contains(k) {
+            return Err(format!(
+                "审计行(第 v={v})出现未知段 `{k}`：加段必须同时升 v 并同步本解析器"
+            ));
         }
-        let (k, val) = match seg.split_once('=') {
-            Some((k, val)) => (k.trim(), val.trim()),
-            None => return Err(format!("审计段 `{seg}` 不是 key=value 形式")),
-        };
         let once = |slot: &mut Option<String>, name: &str, val: &str| -> Result<(), String> {
             if slot.is_some() {
                 return Err(format!("审计段 `{name}` 重复出现"));
@@ -62,23 +111,8 @@ pub fn parse_audit_row(row: &str) -> Result<AuditRecord, String> {
             *slot = Some(val.to_string());
             Ok(())
         };
-        let num = |name: &str, val: &str| -> Result<i64, String> {
-            val.parse::<i64>()
-                .map_err(|_| format!("审计段 `{name}` 的值 `{val}` 不是整数"))
-        };
-        match k {
-            "v" => {
-                if v.is_some() {
-                    return Err("审计段 `v` 重复出现".into());
-                }
-                let got = num("v", val)?;
-                if got != AUDIT_ROW_VERSION {
-                    return Err(format!(
-                        "审计行版本 v={got} 不是本程序支持的 v={AUDIT_ROW_VERSION}（旧代码不猜新格式）"
-                    ));
-                }
-                v = Some(got);
-            }
+        match *k {
+            "v" => {} // 上面已取
             "sku" => once(&mut sku, "sku", val)?,
             "state" => once(&mut state, "state", val)?,
             "fail_reason" => once(&mut fail_reason, "fail_reason", val)?,
@@ -102,15 +136,11 @@ pub fn parse_audit_row(row: &str) -> Result<AuditRecord, String> {
                 fetch_calls = Some(num("fetch_calls", val)?);
             }
             "last_error" => once(&mut last_error, "last_error", val)?,
-            other => {
-                return Err(format!(
-                    "审计行出现未知段 `{other}`：加段必须同时升 v 并同步本解析器"
-                ))
-            }
+            "note" => once(&mut note, "note", val)?,
+            _ => unreachable!("allowed 已覆盖"),
         }
     }
 
-    let v = v.ok_or_else(|| "审计行缺少版本段 `v=`".to_string())?;
     let required = |slot: Option<String>, name: &str| -> Result<String, String> {
         match slot {
             Some(s) if !s.is_empty() && s != "-" => Ok(s),
@@ -143,6 +173,7 @@ pub fn parse_audit_row(row: &str) -> Result<AuditRecord, String> {
         attempts,
         fetch_calls,
         last_error: dash(last_error),
+        note: dash(note),
     })
 }
 
@@ -154,8 +185,8 @@ pub fn append_audit(conn: &Connection, rec: &AuditRecord) -> Result<i64, String>
     conn.execute(
         "INSERT INTO audit_log
             (schema_v, sku, state, fail_reason, params_basis,
-             params_written, attempts, fetch_calls, last_error)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             params_written, attempts, fetch_calls, last_error, note)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             rec.schema_v,
             rec.sku,
@@ -166,6 +197,7 @@ pub fn append_audit(conn: &Connection, rec: &AuditRecord) -> Result<i64, String>
             rec.attempts,
             rec.fetch_calls,
             rec.last_error,
+            rec.note,
         ],
     )
     .map_err(|e| format!("audit_log 写入失败：{e}"))?;
@@ -183,6 +215,14 @@ mod tests {
     use super::*;
 
     fn row() -> String {
+        format!(
+            "v=2 | sku=PM-0001 | state=done | fail_reason=- | params_basis=rows_only \
+             | params_written=12 | attempts=1 | fetch_calls=2 | last_error=- | note=-"
+        )
+    }
+
+    /// v1 旧行（9 段、无 `note`）：历史文本还会被回放，必须继续可读。
+    fn legacy_v1_row() -> String {
         "v=1 | sku=PM-0001 | state=done | fail_reason=- | params_basis=rows_only \
          | params_written=12 | attempts=1 | fetch_calls=2 | last_error=-"
             .to_string()
@@ -196,9 +236,9 @@ mod tests {
     }
 
     #[test]
-    fn parses_the_frozen_v1_row() {
+    fn parses_the_current_v2_row() {
         let r = parse_audit_row(&row()).unwrap();
-        assert_eq!(r.schema_v, 1);
+        assert_eq!(r.schema_v, 2);
         assert_eq!(r.sku, "PM-0001");
         assert_eq!(r.state, "done");
         assert_eq!(r.fail_reason, None);
@@ -207,6 +247,28 @@ mod tests {
         assert_eq!(r.attempts, 1);
         assert_eq!(r.fetch_calls, 2);
         assert_eq!(r.last_error, None);
+        assert_eq!(r.note, None);
+    }
+
+    #[test]
+    fn legacy_v1_row_still_parses_without_note() {
+        let r = parse_audit_row(&legacy_v1_row()).unwrap();
+        assert_eq!(r.schema_v, 1);
+        assert_eq!(r.note, None, "v1 没有 note 段，只能读成 None，不能编一个");
+        assert_eq!(r.params_written, 12);
+    }
+
+    #[test]
+    fn note_carries_the_reason_in_v2() {
+        let r = parse_audit_row(&row().replace("note=-", "note=参数表里没有有值的行")).unwrap();
+        assert_eq!(r.note.as_deref(), Some("参数表里没有有值的行"));
+    }
+
+    #[test]
+    fn note_is_only_allowed_from_v2_on() {
+        // v1 行里塞 note 段 = 用旧版本号写新格式，必须拒（否则「加段不升 v」会溜进来）。
+        let err = parse_audit_row(&format!("{} | note=x", legacy_v1_row())).unwrap_err();
+        assert!(err.contains("未知段"), "v1 不得带 note：{err}");
     }
 
     #[test]
@@ -223,7 +285,7 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected() {
-        let err = parse_audit_row(&row().replace("v=1", "v=2")).unwrap_err();
+        let err = parse_audit_row(&row().replace("v=2", "v=3")).unwrap_err();
         assert!(err.contains("版本"), "更高版本必须拒收：{err}");
     }
 
@@ -231,7 +293,7 @@ mod tests {
     fn duplicate_and_missing_segments_are_rejected() {
         let dup = format!("{} | sku=PM-0002", row());
         assert!(parse_audit_row(&dup).unwrap_err().contains("重复"));
-        let missing = "v=1 | sku=PM-0001 | state=done".to_string();
+        let missing = "v=2 | sku=PM-0001 | state=done".to_string();
         assert!(parse_audit_row(&missing).unwrap_err().contains("params_basis"));
     }
 
@@ -261,8 +323,8 @@ mod tests {
         let rep = conn.execute(
             "INSERT OR REPLACE INTO audit_log \
              (audit_id, schema_v, recorded_at, sku, state, fail_reason, params_basis, \
-              params_written, attempts, fetch_calls, last_error) \
-             VALUES (?1, 1, '2026-12-08 00:00:00', 'PM-0001', 'failed', NULL, 'rows_only', 0, 1, 1, NULL)",
+              params_written, attempts, fetch_calls, last_error, note) \
+             VALUES (?1, 2, '2026-12-08 00:00:00', 'PM-0001', 'failed', NULL, 'rows_only', 0, 1, 1, NULL, NULL)",
             params![id],
         );
         assert!(rep.is_err(), "audit_log 必须拒绝 INSERT OR REPLACE 覆盖历史行");
