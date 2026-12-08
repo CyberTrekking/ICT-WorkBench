@@ -12,6 +12,7 @@ FAIL=0
 pass() { printf 'PASS  %s\n' "$1"; }
 fail() { printf 'FAIL  %s\n' "$1"; FAIL=1; }
 skip() { printf 'SKIP  %s\n' "$1"; }
+note() { printf 'NOTE  %s\n' "$1"; }
 
 # 0. 变异残留恢复（第 146 轮 N-146-1 / 第 148 轮 E-1）。
 # `--mutation-check` 会原地改 core/fetch/src/lib.rs 再还原；被 kill -9 会留下 *.orig，
@@ -230,6 +231,21 @@ if python3 scripts/check_ask_coverage.py; then
   pass "补参提问覆盖（每槽位要么能被问到、要么说清为何不必问）"
 else
   fail "补参提问覆盖"
+fi
+
+echo "== 审查留痕完整性 =="
+if python3 scripts/check_review_ledger.py; then
+  pass "审查留痕（格式/半行/同号冲突/跳号）"
+else
+  fail "审查留痕（门禁会读错轮次）"
+fi
+
+echo "== 推送前置（不阻塞本地 CI，只提示）=="
+if python3 scripts/check_brand_history.py >/tmp/brand_history.log 2>&1; then
+  pass "品牌历史（推送前置，已通过）"
+else
+  note "品牌历史（推送前置，未通过；本地 CI 不因此失败）"
+  sed -n '1,3p' /tmp/brand_history.log | sed 's/^/      /'
 fi
 
 exit "$FAIL"
