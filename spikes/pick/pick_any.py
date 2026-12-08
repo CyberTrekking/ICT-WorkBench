@@ -785,6 +785,17 @@ def _gw_wifi_rate(s):
     return v if 100 <= v <= 20000 else 0
 
 
+def spec_int(v):
+    """规格值取整数：只认开头那段数字。
+
+    「24（含8个光电复用口）」必须读成 24。老写法 `re.sub(r"\D","")`
+    会把括号里的「8」也拼进去得到 248，24 口的机器被算成 248 口
+    （第 129 轮在 optics_ledger 里实测踩到，同类写法全仓已统一改走这里）。
+    """
+    m = re.match(r"\s*(\d+)", str(v if v is not None else ""))
+    return int(m.group(1)) if m else 0
+
+
 def _count_ports(desc, kind):
     """从描述里数某类端口个数：XS=万兆SFP+，SFP=千兆光。仅作筛选线索。"""
     d = desc or ""
@@ -3068,8 +3079,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None, uplink_multi=None)
 
             def _op(s):
                 d = _spm.get(s.model) or {}
-                _pn = lambda v: int(re.sub(r"\D", "", str(v or "")) or 0)
-                return _pn(d.get("sfp")), _pn(d.get("xs"))
+                return spec_int(d.get("sfp")), spec_int(d.get("xs"))
 
             # 容量 / 包转发率必须硬校验，且排在端口之前：案例8 要 672G/120Mpps，
             # 旧逻辑只按「4 个千兆光口」筛，把 336G/92Mpps 的 3000 选了上来，
@@ -3630,28 +3640,21 @@ def compute_lines(lines, case=None, exp=None, line_want=None, uplink_multi=None)
         if FULL["on"]:
             # 清单要求「满配光模块」：该行光口全部插满（案例3：4 个 SFP+ × 16 台 = 64 个）
             _sd = E.load_specs().get(r[2]) or {}
-            _pn2 = lambda v: int(re.sub(r"\D", "", str(v or "")) or 0)
-            n = max(_pn2(_sd.get("xs")), _pn2(_sd.get("sfp")), 1)
+            n = max(spec_int(_sd.get("xs")), spec_int(_sd.get("sfp")), 1)
         else:
             # 链路是点对点的：本机 1 个 + 上级设备对应端口 1 个 = 2 个（D-275）。
             # 原先只算 1 个，接入侧模块整体少一半，链路搭不起来。
             # 但不得突破该型号自身的可用光口数（算出来插不进去等于没算）。
             _sp = E.load_specs().get(r[2]) or {}
-            def _pn(v):
-                v = re.sub(r"\D", "", str(v or ""))
-                return int(v) if v else 0
-            _own = max(_pn(_sp.get("xs")), _pn(_sp.get("sfp")))
+            _own = max(spec_int(_sp.get("xs")), spec_int(_sp.get("sfp")))
             n = max(1, min(2, _own)) if _own else 2
         # 速率按**本机自己的口**定，不按描述里的字样猜（C-123-1）：
         # 26 台 MODEL-0203 只有 4 个万兆口、没有千兆 SFP 口，此前按描述里出现「SFP」
         # 一律下千兆模块，104 个千兆模块插不进任何口，而 104 个万兆口全空着。
         # 口型优先级：只有万兆口 → 万兆；只有千兆口 → 千兆；两类都有才回退看描述。
         _sd2 = E.load_specs().get(r[2]) or {}
-        def _pn3(v):
-            v = re.sub(r"\D", "", str(v or ""))
-            return int(v) if v else 0
-        _x_own = _pn3(_sd2.get("xs"))
-        _s_own = _pn3(_sd2.get("sfp"))
+        _x_own = spec_int(_sd2.get("xs"))
+        _s_own = spec_int(_sd2.get("sfp"))
         if _x_own and not _s_own:
             up_10g += r[1] * n
         elif _s_own and not _x_own:
@@ -4045,11 +4048,7 @@ def optics_ledger(rows, uplink_multi=1, full=False):
       b) 板卡块数必须能被核心台数整除（否则有一箱空着或一箱塞两块）；
       c) 模块数 ≥ 链路数 × 2；≤ 两端可插口 + 备件常量 OPTIC_SPARE。
     """
-    def _num(v):
-        # 只取开头那段数字：「24（含8个光电复用口）」必须读成 24；
-        # 老写法 re.sub(r"\D","") 会拼成 248，把 24 口的机器算成 248 口（本轮实测踩到）。
-        m = re.match(r"\s*(\d+)", str(v or ""))
-        return int(m.group(1)) if m else 0
+    _num = spec_int
 
     chassis_real = {real_of(k) for k in (CHASSIS or {})}
     acc = {"1g": 0, "10g": 0}          # 需上联的接入交换机台数（按上联口型）
