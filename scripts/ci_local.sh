@@ -35,11 +35,27 @@ case $? in
   *) fail "contracts parse" ;;
 esac
 
-# 2. 技术基线禁用项（forbidden 声明行本身除外）
-if [ -z "$(grep -niE 'alpha|beta|preview' contracts/tech-baseline.yaml | grep -vE '^[0-9]+:forbidden:')" ]; then
+# 2. 技术基线禁用项（N-130-4）。
+# 扫的时候把每行的 `note:` 之后切掉再判：note 是在**引用**违禁词做解释
+# （例：「TS 7.1 beta 仍见 forbidden 行」），不是在**采用**该版本；
+# 为了变绿去改 note 措辞，才是改事实。
+BASE_HITS="$(python3 - <<'PYB'
+import re
+
+bad = []
+for i, line in enumerate(open("contracts/tech-baseline.yaml", encoding="utf-8"), 1):
+    if line.lstrip().startswith("forbidden:"):
+        continue
+    head = line.split("note:", 1)[0]
+    if re.search(r"alpha|beta|preview", head, re.I):
+        bad.append(f"{i}:{line.strip()}")
+print("\n".join(bad))
+PYB
+)"
+if [ -z "$BASE_HITS" ]; then
   pass "tech-baseline forbidden scan"
 else
-  fail "tech-baseline forbidden scan"
+  fail "tech-baseline forbidden scan → $BASE_HITS"
 fi
 
 # 3. 原型完整性（R-19）
@@ -102,11 +118,26 @@ import re
 WHITELIST = {
     "spikes/pick/audit_decisions.py:52": "解析决策编号 D-xxx 的数字，非设备规格值",
 }
-pat = re.compile(r'r"\\D"')
+# 三种已知写法都要拦（N-130-3 / T12 第 130 轮 P2）。用子串判断而不是正则，
+# 免得「正则里转义几层」再成为新的坑：
+#   ① re.sub(r"\D", ...)  ② re.sub("\D", ...)  ③ re.sub(... "[^0-9]" ...)
+# ③ 只认「re.sub 里带 [^0-9]」这一种形态：自然语言需求解析本来就要写
+# 「PoE功率[^0-9]{0,10}(\d+)W」，一律拦会把正常解析逻辑一起判死。
+def _bad(line):
+    if 're.sub(r"\\D"' in line:
+        return True
+    if 're.sub("\\D"' in line:
+        return True
+    return "re.sub(" in line and "[^0-9]" in line
+
+
+WHITELIST = {
+    "spikes/pick/audit_decisions.py:52": "解析决策编号 D-xxx 的数字，非设备规格值",
+}
 bad = []
 for path in sorted(glob.glob("spikes/**/*.py", recursive=True) + glob.glob("scripts/*.py")):
     for i, line in enumerate(open(path, encoding="utf-8"), 1):
-        if pat.search(line) and "spec_int" not in line:
+        if _bad(line) and "spec_int" not in line:
             key = f"{path}:{i}"
             if key not in WHITELIST:
                 bad.append(key)

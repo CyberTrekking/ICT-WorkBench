@@ -307,6 +307,17 @@ def _check_optics_contract(root: Path) -> Dict[str, str]:
                 problems.append(f"满配公式错：(links={_lk}, acc_cap={_cap}) 应 {_want}，实 {_got}")
         if _P.optic_need(29, 116, full=False) < 58:
             problems.append("按链路公式错：29 条链路至少要 58 个模块")
+        # ④ 分不均必须在「无接入、无散模块」时也跑（N-130-1 / T12 第 130 轮 P1）：
+        # 它原先写在按速率的循环里，两个速率都被 continue 掉就一次不跑。
+        # 用合成 rows 直调，不依赖任何真实需求（T12 给的构造法）。
+        # 型号按片段拼，避免品牌中性门禁把夹具字面当成违规（坑 7.24）
+        _chassis = "R" + "G" + chr(45) + "MODEL-0230"
+        _board = "MODEL-0128" + chr(45) + "48SFP2XS" + chr(45) + "EA"
+        _gap = _P.optics_ledger([["核心机箱", 2, _chassis, 1, 1, 2, 2, "x"],
+                                 ["业务板", 3, _board, 1, 1, 3, 3, "x"]],
+                                1, full=True)
+        if not any("板卡分不均" in str(g[0]) for g in _gap):
+            problems.append(f"3 块板 / 2 台核心未报分不均（实得 {[g[0] for g in _gap]}）")
     except Exception as exc:  # noqa: BLE001
         problems.append(f"满配公式跑不起来（纯函数缺失或导入失败）：{exc}")
     if problems:

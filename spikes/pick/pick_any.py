@@ -4081,7 +4081,10 @@ def optics_ledger(rows, uplink_multi=1, full=False):
         # 老写法先要求 sfp/xs 有值才认机箱/业务板，于是「核心机箱的端口数写在官网
         # 但形态是一句『根据实际业务卡类型和数量确定个数』」的行被整行当不存在，
         # core_units 归零 → 3 块板 / 2 台核心这种分不均永远报不出来（少生成一箱还不给缺口）。
-        _is_board = "板" in lbl
+        # N-130-2：框式「核心主控/管理板」（MODEL-0138）也带「板」字，会被当成业务板
+        # 计进 board_qty。现在主控恒配 2 块才没炸，单主控或补一块就会凭空多出
+        # 一条「分不均」假阻断。所以先排除主控/管理/电源/风扇/模块，再认「板」。
+        _is_board = ("板" in lbl) and not re.search(r"主控|管理|电源|风扇|模块", lbl)
         # 「核心主控」「核心电源」不是一台核心：主控/电源/风扇按子件处理，
         # 否则 core_units 被撑大（实测 2 机箱 + 2 主控 + 2 电源 → 6 台，
         # 4 块板被判「无法均分到 6 台核心」，把一份正常方案判成阻断）。
@@ -4143,6 +4146,15 @@ def optics_ledger(rows, uplink_multi=1, full=False):
         core_units = board_qty   # 只有板、没有机箱行：按板数当台数，不静默除零
     gaps = []
     multi = max(1, int(uplink_multi or 1))
+    # 分不均必须与「有没有链路/模块」无关（N-130-1 / T12 第 130 轮 P1）：
+    # 原先写在下面的 rate 循环里，而循环开头 `if not links and not used[rate]: continue`
+    # 会把「只有板 + 机箱、没有接入也没有散模块」的场景两个速率都跳过，
+    # 断言一次不跑——那正是 N-129-3 想堵的静默场景，只是换了触发条件。
+    # 分不均要不要报只取决于「板数能不能被核心台数整除」，与速率无关，故提到循环前。
+    if board_qty and core_units and board_qty % core_units:
+        gaps.append(("光模块配置·板卡分不均", board_qty,
+                     f"[阻断] 核心业务板 {board_qty} 块无法均分到 {core_units} 台核心，"
+                     f"必有一箱多塞/一箱空着，接法不成立"))
     for rate, label in (("10g", "万兆"), ("1g", "千兆")):
         links = acc[rate] * multi
         if not links and not used[rate]:
@@ -4151,10 +4163,6 @@ def optics_ledger(rows, uplink_multi=1, full=False):
         per_unit = 0
         if core_units:
             per_unit = (core_builtin[rate] + core_board[rate]) // core_units
-        if board_qty and core_units and board_qty % core_units:
-            gaps.append((f"光模块配置·{label}·板卡分不均", board_qty,
-                         f"[阻断] 核心业务板 {board_qty} 块无法均分到 {core_units} 台核心，"
-                         f"必有一箱多塞/一箱空着，接法不成立"))
         if links and not has_core:
             gaps.append((f"光模块配置·{label}·无汇聚", 0,
                          f"[告警] {label}上联链路 {links} 条，但方案里没有核心交换机可汇聚，"
