@@ -12,16 +12,17 @@ deny:
   - last_error          # 抓取失败原因（可能含 transport 塞进来的 URL / 凭据片段）
   - note                # 运行说明（可能含站点结构线索）
   - raw_for_reapply     # 已抓取的应答原文
+  - requested_url       # 请求 URL（含 software 查询串，属站点内部形状）
   - raw                 # 任何未归一化原文
   - ocr_text            # OCR 全文
   - file_id             # 文件标识
   - customer_id         # 客户标识
   - price               # 报价价格（对外报价单另行组装，不走本通道）
 
-# 允许出机前须先过脱敏的字段
-sanitize_before_send:
-  - last_error          # 只允许经 sanitize_transport_error() 处理后的文本
-  - note
+# 允许出机前须先过脱敏的字段（**与 deny 互斥**：一个字段只能在一个桶里）
+# last_error / note 目前在 deny——它们只有经 sanitize_transport_error() 处理后才有资格谈出机，
+# 那时由 egress 落地时把它们从 deny 移到本桶，并同时加出机用例（不允许两处并存）。
+sanitize_before_send: []
 
 # 允许直接出机的字段（白名单，逐条加，不批量）
 allow: []

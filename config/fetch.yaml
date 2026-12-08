@@ -20,3 +20,8 @@ timeout:
   budget_ms: 1800000
 
 fail_reason_auto_resume: [timeout, rate_limited]
+
+batch:
+  # 批量 / 全量抓取开关（并发、一次跑完 537 个 SKU）。打开前 challenge 覆盖率门禁必须 PASS
+  # （scripts/challenge_gate.py，N-131-3）。2026-12-08 现状：未开。
+  enabled: false

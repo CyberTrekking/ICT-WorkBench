@@ -46,10 +46,11 @@ pub fn params_rows_of(outcome: &FetchOutcome) -> u32 {
 impl RunReport {
     /// 审计行（一行一条，key=value，便于 grep 与机检）。
     /// 落盘方接上之前，这条串就是「审计口径」的可机检验收点（第 137 轮 H3 两撇）。
-    /// 格式即契约：分隔符固定 ` | `、值里若含 ` | ` 先换成 `/`，改格式必须同步改用例。
+    /// 格式即契约（第 138 轮 X3 / 第 139 轮 Y3）：行首 `v=1` 是版本位，分隔符固定 ` | `，
+    /// 值里若含 ` | ` 先换成 `/`。**允许加段**，加段必须同时升 `v` 并同步本用例与读取方。
     pub fn audit_row(&self) -> String {
         format!(
-            "sku={} | state={} | fail_reason={} | params_basis={} | params_written={} | attempts={} | fetch_calls={} | last_error={}",
+            "v=1 | sku={} | state={} | fail_reason={} | params_basis={} | params_written={} | attempts={} | fetch_calls={} | last_error={}",
             self.sku,
             self.state.as_str(),
             self.fail_reason.map(|r| r.as_str()).unwrap_or("-"),
@@ -507,11 +508,19 @@ mod tests {
         assert!(row.contains("params_basis=rows_only"), "审计行必须写出条数口径：{row}");
         assert!(row.contains("fail_reason=params_empty"), "{row}");
         assert!(row.contains("sku=A"), "{row}");
-        // 第 138 轮 X3 / P2 六撇：格式即契约——` | ` 切出 8 段、每段形如 k=v、state 是 snake_case。
+        // 第 138 轮 X3 / 第 139 轮 Y3：`v=1` 版本位 + 允许加段（加段必升 v）但不许改已有字段名。
         let parts: Vec<&str> = row.split(" | ").collect();
-        assert_eq!(parts.len(), 8, "字段数变了就要同步改契约：{row}");
-        for p in &parts {
-            assert!(p.contains('='), "每段必须是 k=v：{p}");
+        assert_eq!(parts[0], "v=1", "行首必须是版本位：{row}");
+        assert!(parts.len() >= 8, "字段退化：{row}");
+        let keys: Vec<&str> = parts
+            .iter()
+            .map(|p| p.split('=').next().unwrap_or(""))
+            .collect();
+        for k in [
+            "v", "sku", "state", "fail_reason", "params_basis", "params_written", "attempts", "fetch_calls",
+            "last_error",
+        ] {
+            assert!(keys.contains(&k), "缺字段 {k}：{row}");
         }
         assert!(row.contains("state=manual_required"), "state 必须 snake_case：{row}");
     }

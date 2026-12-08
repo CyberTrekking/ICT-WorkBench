@@ -1,33 +1,125 @@
 #!/usr/bin/env python3
-"""反爬（challenge）识别覆盖率门禁 —— **占位版**（T12 第 132 轮裁定 / 第 138 轮 X1）。
+"""反爬（challenge）识别覆盖率门禁（T12 第 132 轮 N-131-3 / 第 138 轮 X1 / 第 139 轮 Y1）。
 
-正式门槛（两条，均可机检）：
-  1. 337 份 dump 里被判「被挡」的页面，命中 6 个标记的比例 ≥ 90%；
-  2. 正常参数页被误判为 challenge 的比例 = 0。
+**判定顺序与代码一致（结构优先）**：能解析出参数行 ⇒ 正常页，永不判反爬；
+只有「非 200 / 非 JSON / 解析失败」才看标记表。这条顺序本身是本次修错的根因。
 
-现状：`6 个标记` 尚未用真实被挡语料回归，规则未定，所以本脚本**只输出 SKIP**。
-要求（第 138 轮 X1）：SKIP 必须在汇总里显式列出，不允许静默通过。
-批量开关（并发 / 全量抓取）打开前，本脚本必须转 PASS，否则不得开。
+两条门槛（N-131-3）：
+  1. 已标注的被挡页，判为 Blocked{Challenge} 的比例 ≥ 90%
+  2. 正常参数页被误判为 challenge 的比例 = 0
+
+本脚本**总是打印实测数字**（命中 x/y、误判 a/b），退出码：
+  0 = PASS 达标；2 = SKIP（正样本不足，无法给覆盖率结论）；1 = FAIL（达标线破了，或批量开关已开而未达标）
 """
-
 from __future__ import annotations
 
+import json
+import re
 import sys
 from pathlib import Path
 
-MARKERS = ["captcha", "验证码", "安全验证", "just a moment", "cf-challenge", "access denied"]
+MARKERS = ["captcha", "验证码", "安全验证", "just a moment", "cf-challenge", "access denied", "访问被阻断", "安全威胁"]
+MIN_POSITIVES = 5  # 少于这个数就算不出「≥90%」，只能 SKIP
 DUMP_DIR = Path(".local/spec-dump")
+ANNOTATED_DIR = DUMP_DIR / "blocked"
+FIXTURE_BLOCKED = Path("tests/fixtures/step1/malformed.html")
+
+
+def looks_like_challenge(body: str) -> bool:
+    low = body.lower()
+    return any(m.lower() in low for m in MARKERS)
+
+
+def parses_into_params(body: str) -> bool:
+    try:
+        v = json.loads(body)
+    except Exception:
+        return False
+    data = v.get("data") if isinstance(v, dict) else None
+    items = data.get("specItems") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return False
+    return any(str(i.get("val", "")).strip() for i in items if isinstance(i, dict))
+
+
+def judged_challenge(status: int, body: str) -> bool:
+    """复刻 fetch_once 的判定顺序：结构能解析 → 正常；解析失败/非 200 → 才看标记。"""
+    if parses_into_params(body) and status == 200:
+        return False
+    return looks_like_challenge(body)
+
+
+def collect_negatives() -> list[Path]:
+    out = []
+    if DUMP_DIR.exists():
+        for p in sorted(DUMP_DIR.rglob("*")):
+            if p.is_file() and p.suffix == ".json":
+                out.append(p)
+    return out
+
+
+def collect_positives() -> list[Path]:
+    out = []
+    if ANNOTATED_DIR.exists():
+        out += [p for p in sorted(ANNOTATED_DIR.rglob("*")) if p.is_file()]
+    if FIXTURE_BLOCKED.exists():
+        out.append(FIXTURE_BLOCKED)
+    return out
+
+
+def batch_enabled() -> bool:
+    import os
+
+    if os.environ.get("ICTWB_BATCH_FETCH") == "1":
+        return True
+    cfg = Path("config/fetch.yaml")
+    if not cfg.exists():
+        return False
+    m = re.search(r"^batch:\s*$(.*?)(?=^\S|\Z)", cfg.read_text(encoding="utf-8"), re.M | re.S)
+    if not m:
+        return False
+    return re.search(r"enabled:\s*true", m.group(1)) is not None
 
 
 def main() -> int:
-    pages = 0
-    if DUMP_DIR.exists():
-        pages = sum(1 for _ in DUMP_DIR.rglob("*") if _.is_file())
+    pos = collect_positives()
+    hit = 0
+    for p in pos:
+        body = p.read_text(encoding="utf-8", errors="replace")
+        status = 405 if p.suffix in {".html", ".htm"} else 200
+        if judged_challenge(status, body):
+            hit += 1
+
+    neg = 0
+    miss = 0
+    for p in collect_negatives():
+        body = p.read_text(encoding="utf-8", errors="replace")
+        if not parses_into_params(body):
+            continue  # 能解析出参数行的才算「正常页」样本；解析不了的既不是正样本也不是负样本
+        neg += 1
+        if judged_challenge(200, body):
+            miss += 1
+
+    rate = (hit / len(pos)) if pos else 0.0
     print(
-        "CHALLENGE-GATE SKIP 规则未定（6 个标记未经被挡语料回归；"
-        f"当前可见 dump {pages} 份，含 step1 / step2 / probe，未做被挡页标注）"
+        f"CHALLENGE-GATE 命中 {hit}/{len(pos)}（{rate:.0%}，门槛 ≥90%）"
+        f"、误判 {miss}/{neg}（门槛 =0）"
     )
-    print("  → 批量开关打开前必须转 PASS：被挡页命中 ≥90% 且正常页误判 =0")
+
+    ok = rate >= 0.9 and miss == 0
+    if batch_enabled() and not ok:
+        print("CHALLENGE-GATE FAIL 批量开关已打开但覆盖率未达标——必须先修规则再开")
+        return 1
+    if not ok:
+        print("CHALLENGE-GATE FAIL 覆盖率未达标（批量开关未开，先修规则）")
+        return 1
+    if len(pos) < MIN_POSITIVES:
+        print(
+            f"CHALLENGE-GATE SKIP 正样本 {len(pos)} 份 < {MIN_POSITIVES}，不足以证明覆盖率；"
+            "批量开关打开前必须补到 5 份以上并转 PASS"
+        )
+        return 2
+    print("CHALLENGE-GATE PASS")
     return 0
 
 

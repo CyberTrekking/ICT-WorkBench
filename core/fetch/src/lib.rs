@@ -494,8 +494,7 @@ impl<T: HttpTransport> HttpFetcher<T> {
         // 同一行记录两个字段互相打脸。
         let safe = sanitize_transport_error(&err);
         // 判定看「丢掉 URL / 查询片之后的视图」，落库看清洗后的文本——两者分工不同。
-        let probe = timeout_probe_view(&err);
-        if TIMEOUT_VARIANTS.iter().any(|v| probe.contains(v)) {
+        if looks_like_timeout(&err) {
             return self.timeout_outcome(safe);
         }
         // 原因留下再返回，不然「断网」与「改版」在结果里长得一模一样。
@@ -568,15 +567,36 @@ fn step1_data_state(raw: &str) -> Step1Data {
 /// 超时的拼写变体（**只收同一语义的写法，不收模糊语义**）。
 /// 连字符 / 无连字符 / 中文写法都属于「同一个词」，不归一就会把「请求超时」记成「结构变」；
 /// 而 `slow` / `latency` / `重试` 这类是猜，一律不收（第 138 轮 X2）。
-const TIMEOUT_VARIANTS: [&str; 8] =
-    ["timeout", "timed out", "timedout", "timed-out", "time-out", "超时", "逾时", "time out"];
+/// 词级归一（第 139 轮 R2）：整串 substring 会把 `/timeout-config`、`timeout_waiting` 误判成超时。
+/// 规则：① 丢掉含 `://` / `?` / `/` 的整词（路径段不是错误信号）；② 每个词再按标点切词；
+/// ③ 逐词比对变体（`_` 视作词内字符，所以 `timeout_waiting…` 不算）。
+fn timeout_probe_words(err: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for token in err.split_whitespace() {
+        if token.contains("://") || token.contains('?') || token.contains('/') {
+            continue;
+        }
+        let lowered = token.to_lowercase();
+        for w in lowered.split(|c: char| "-=,:;()[]{}<>\"\'。，、：；！？".contains(c)) {
+            if !w.is_empty() {
+                words.push(w.to_string());
+            }
+        }
+    }
+    words
+}
 
-fn timeout_probe_view(err: &str) -> String {
-    err.split_whitespace()
-        .filter(|t| !t.contains("://") && !t.contains('?'))
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase()
+/// 超时判定本身：词级变体 + `timed out` / `time out` 两词组合。
+fn looks_like_timeout(err: &str) -> bool {
+    let words = timeout_probe_words(err);
+    for w in &words {
+        if w == "timeout" || w == "timedout" || w.contains("超时") || w.contains("逾时") {
+            return true;
+        }
+    }
+    words
+        .windows(2)
+        .any(|p| (p[0] == "timed" || p[0] == "time") && p[1] == "out")
 }
 
 pub fn sanitize_transport_error(err: &str) -> String {
@@ -625,13 +645,17 @@ pub fn fetched_at_is_missing(ts: &str) -> bool {
 
 /// 反爬页面的粗判据。宁可多看两眼（进人工），也不要把它当成「没这个型号」。
 fn looks_like_challenge(body: &str) -> bool {
-    const MARKERS: [&str; 6] = [
+    // 第 139 轮 Y1：**本函数只在结构解析失败 / 非 200 / 非 JSON 时才被调用**（顺序见 fetch_once），
+    // 所以页面正文里出现「短信验证码」这类业务描述不会误判——正常参数页在解析成功那一刻就归位了。
+    const MARKERS: [&str; 8] = [
         "captcha",
         "验证码",
         "安全验证",
         "just a moment",
         "cf-challenge",
         "access denied",
+        "访问被阻断",
+        "安全威胁",
     ];
     let lowered = body.to_ascii_lowercase();
     MARKERS.iter().any(|m| lowered.contains(m))
@@ -679,12 +703,13 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
             return FetchOutcome::Blocked { kind };
         }
         if s1_status != 200 {
+            // 非 200 的正文若是拦截页（405 + 中文拦截文案），先判被挡，不要记成「结构变了」。
+            if looks_like_challenge(&s1_body) {
+                self.last_error = Some(format!("step1 HTTP {s1_status} → {}", block_phrase(BlockKind::Challenge)));
+                return FetchOutcome::Blocked { kind: BlockKind::Challenge };
+            }
             self.last_error = Some(format!("step1 HTTP {s1_status}（非 200）"));
             return FetchOutcome::StructureChanged;
-        }
-        if looks_like_challenge(&s1_body) {
-            self.last_error = Some("step1 命中反爬标记".to_string());
-            return FetchOutcome::Blocked { kind: BlockKind::Challenge };
         }
         match step1_data_state(&s1_body) {
             // 伪造型号实测形态：code=0 且 data=""。**只判 code 会误成功**，所以这里判 data。
@@ -697,6 +722,11 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
                 return FetchOutcome::StructureChanged;
             }
             Step1Data::NotJson => {
+                // 结构优先的反面：解析不了才允许看文案（Y1）。
+                if looks_like_challenge(&s1_body) {
+                    self.last_error = Some(format!("step1 非 JSON → {}", block_phrase(BlockKind::Challenge)));
+                    return FetchOutcome::Blocked { kind: BlockKind::Challenge };
+                }
                 self.last_error = Some("step1 应答不是 JSON".to_string());
                 return FetchOutcome::StructureChanged;
             }
@@ -725,14 +755,23 @@ impl<T: HttpTransport> Fetcher for HttpFetcher<T> {
             return FetchOutcome::Blocked { kind };
         }
         if s2_status != 200 {
+            if looks_like_challenge(&s2_body) {
+                self.last_error = Some(format!("step2 HTTP {s2_status} → {}", block_phrase(BlockKind::Challenge)));
+                return FetchOutcome::Blocked { kind: BlockKind::Challenge };
+            }
             self.last_error = Some(format!("step2 HTTP {s2_status}（非 200）"));
             return FetchOutcome::StructureChanged;
         }
-        if looks_like_challenge(&s2_body) {
-            self.last_error = Some("step2 命中反爬标记".to_string());
+        // **结构优先**（第 139 轮 Y1）：解析得出参数表就直接 Fetched，绝不因为正文里出现
+        // 「验证码」这类业务词就判成反爬页——真实 537 个 SKU 里有参数写的就是「短信验证码」。
+        let out = classify(&s1_body, &s2_body, &step2_url, &self.fetched_at);
+        if matches!(out, FetchOutcome::StructureChanged)
+            && looks_like_challenge(&s2_body)
+            && self.last_error.is_none()
+        {
+            self.last_error = Some(format!("step2 解析失败且 → {}", block_phrase(BlockKind::Challenge)));
             return FetchOutcome::Blocked { kind: BlockKind::Challenge };
         }
-        let out = classify(&s1_body, &s2_body, &step2_url, &self.fetched_at);
         if matches!(out, FetchOutcome::StructureChanged) && self.last_error.is_none() {
             self.last_error = Some("step2 无参数节点（参数表结构变了或该型号无参数）".to_string());
         }
@@ -1153,14 +1192,14 @@ mod tests {
             (vec![Ok((200, "<html>oops</html>".to_string()))], "不是 JSON"),
             (vec![Ok((200, r#"{"code":0,"data":{"x":1}}"#.to_string()))], "取不到 software"),
             (vec![Ok((200, ok1.clone())), Ok((200, r#"{"code":0,"data":{"specItems":[]}}"#.to_string()))], "无参数节点"),
-            (vec![Ok((200, "<html>安全验证</html>".to_string()))], "反爬标记"),
+            (vec![Ok((200, "<html>安全验证</html>".to_string()))], "反爬验证页"),
             (vec![Ok((403, String::new()))], "HTTP 403"),
             (vec![Ok((401, String::new()))], "HTTP 401"),
             (vec![Ok((407, String::new()))], "HTTP 407"),
             (vec![Ok((429, String::new()))], "HTTP 429"),
             (vec![Ok((200, ok1.clone())), Ok((403, String::new()))], "step2 HTTP 403"),
             (vec![Ok((200, ok1.clone())), Ok((500, String::new()))], "step2 HTTP 500"),
-            (vec![Ok((200, ok1.clone())), Ok((200, "<html>安全验证</html>".to_string()))], "step2 命中反爬"),
+            (vec![Ok((200, ok1.clone())), Ok((200, "<html>安全验证</html>".to_string()))], "step2 解析失败"),
         ];
         let mut seen = std::collections::BTreeSet::new();
         for (replies, needle) in cases {
@@ -1248,6 +1287,67 @@ mod tests {
         );
     }
 
+    /// 第 139 轮 Y1 / P1 七撇：真实参数页里出现「短信验证码」这类业务词，必须仍然 Fetched。
+    #[test]
+    fn params_page_mentioning_captcha_is_still_fetched() {
+        let step2 = r#"{"code":0,"data":{"specItems":[
+            {"spec1":"安全","spec2":"登录","title":"登录","val":"支持","description":"身份认证通过后向用户发送短信验证码，短信验证码校验通过后才认为成功登录","productModel":"XX-AAAA"}
+        ]}}"#;
+        let mut f = HttpFetcher::new(
+            MockTransport::new(vec![Ok((200, STEP1_OK.to_string())), Ok((200, step2.to_string()))]),
+            "t",
+        );
+        match f.fetch_once(&req("https://x.invalid", "PM-1")) {
+            FetchOutcome::Fetched { .. } => {}
+            other => panic!("正文里出现「验证码」的业务页被误判成反爬：{other:?}"),
+        }
+    }
+
+    /// 第 139 轮 Y1 / P1 七撇另一半：真被挡页（HTTP 405 + 拦截文案）必须判被挡，不能 Fetched。
+    /// Y1 的真实语料复核（默认不跑：读 `.local/spec-dump/*.json`，不入库）。
+    /// `cargo test -p ictwb-fetch --offline -- --ignored local_dumps` 可复现：
+    /// 正文里带「验证码」的正常参数页必须被判 Fetched（工单口径：误判 0）。
+    #[test]
+    #[ignore = "读本地 .local dump（不入库），供审查员现场复核"]
+    fn local_dumps_with_captcha_text_are_fetched() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/spec-dump");
+        if !dir.exists() {
+            return;
+        }
+        let mut checked = 0usize;
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = e.path();
+            if path.extension().and_then(|x| x.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(body) = std::fs::read_to_string(&path) else { continue };
+            if !body.contains("验证码") {
+                continue;
+            }
+            checked += 1;
+            assert!(
+                matches!(classify(STEP1_OK, &body, "u", "t"), FetchOutcome::Fetched { .. }),
+                "{} 含「验证码」但解析成功，应判 Fetched",
+                path.display()
+            );
+        }
+        assert!(checked > 0, "没有找到含「验证码」的语料，本用例等于没跑");
+        println!("checked {checked} 份含「验证码」的真实参数页，全部 Fetched");
+    }
+
+    #[test]
+    fn blocked_page_is_challenge_even_on_non_200() {
+        let blocked = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/step1/malformed.html"
+        ));
+        let mut f = HttpFetcher::new(MockTransport::new(vec![Ok((405, blocked.to_string()))]), "t");
+        assert_eq!(
+            f.fetch_once(&req("https://x.invalid", "PM-1")),
+            FetchOutcome::Blocked { kind: BlockKind::Challenge }
+        );
+    }
+
     #[test]
     fn timeout_spelling_variants_are_not_structure_changes() {
         // 第 138 轮 X2 / P1 六撇：同一语义的不同拼写必须判超时；同时不能把查询片重新放开。
@@ -1260,7 +1360,7 @@ mod tests {
             );
         }
         // 反向：模糊语义 / 查询片不许因此被放开
-        for err in ["slow response", "h/api?timeout=60000 io error"] {
+        for err in ["slow response", "h/api?timeout=60000 io error", "read /timeout-config failed", "timeout_waiting_forever_but_not_timeout"] {
             let mut f = HttpFetcher::new(MockTransport::new(vec![Err(err.into())]).with_timeout(1000), "t");
             assert_ne!(
                 f.fetch_once(&req("https://x.invalid", "PM-1")),

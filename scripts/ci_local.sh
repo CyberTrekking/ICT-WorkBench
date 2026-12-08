@@ -151,24 +151,28 @@ case $? in
   *) fail "spec-parse scan" ;;
 esac
 
-# 第 138 轮 X1：机检债必须在仓库里有痕迹，且 SKIP 要显式列出（不许静默）。
-echo "== challenge 覆盖率门禁（占位） =="
-if out=$(python3 scripts/challenge_gate.py 2>&1); then
-  echo "$out"
-  if echo "$out" | grep -q "CHALLENGE-GATE SKIP"; then
-    skip "challenge 覆盖率门禁（规则未定，批量开关前必须转 PASS）"
-  else
-    pass "challenge 覆盖率门禁"
-  fi
-else
-  fail "challenge 覆盖率门禁"
-fi
+# 第 139 轮 R1：challenge 门禁必须**打印实测数字**，退出码 0=PASS / 2=SKIP / 1=FAIL。
+# SKIP 只允许用「正样本不足」解释，且必须打在汇总里（不许静默）。
+echo "== challenge 覆盖率门禁 =="
+out=$(python3 scripts/challenge_gate.py 2>&1)
+rc=$?
+echo "$out"
+case "$rc" in
+  0) pass "challenge 覆盖率门禁" ;;
+  2) skip "challenge 覆盖率门禁（正样本不足，批量开关前必须转 PASS）" ;;
+  *) fail "challenge 覆盖率门禁" ;;
+esac
 
-echo "== egress 白名单骨架 =="
+echo "== egress 白名单骨架与三桶互斥 =="
 if [ -f config/egress-allowlist.yaml ] && grep -q "status: pending" config/egress-allowlist.yaml; then
   pass "egress 白名单骨架（pending，尚无出机路径）"
 else
   fail "egress 白名单骨架缺失"
+fi
+if python3 scripts/check_egress_buckets.py; then
+  pass "egress 三桶互斥"
+else
+  fail "egress 三桶互斥"
 fi
 
 exit "$FAIL"
