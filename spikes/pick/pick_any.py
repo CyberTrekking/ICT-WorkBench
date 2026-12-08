@@ -383,7 +383,11 @@ _WIFI_SELF = re.compile(r"本机|整机|本网关")
 # 谓词集（= T12 给的封闭集）。「做」排除 只做路由/转发/NAT/三层/出口 —— 那是明说不承担。
 _WIFI_PRED_RE = re.compile(
     r"提供|负责|承担|覆盖|自带|内置|支持|具备|配有|带(?!机)"
-    r"|做(?!\s*(?:路由|转发|NAT|三层|出口))")
+    r"|做(?!\s*(?:路由|转发|NAT|三层|出口))"
+    # 第 153 轮 E-153-1：「无线由本机发射」「射频模块集成在本机」是同义谓词，
+    # 不进谓词集就被静默判成「不需要」。
+    r"|发射|集成出|集成在|集成于|焊接"
+    r"|作(?=\s*(?:应急|备份|冗余|备用|补充|补盲))")
 _WIFI_NEG_CH = re.compile(r"[不非没未无别勿]")
 # 翻转词：这些词里的「不/非」属于内容，不是对责任方的否定（未来/不仅/不但/不影响/不限于/不低于）。
 _WIFI_FLIP_ANY = re.compile(r"不仅|不但|不只|而是|改由|未来|后续|不影响|不限于|不低于|不妨")
@@ -470,6 +474,35 @@ def _wifi_obj_hit(clause: str) -> bool:
     return _wifi_obj_start(clause) >= 0
 
 
+# 第 153 轮 E-153-1：射频类同义对象。原对象集只有「无线/Wi-Fi」，
+# 「自带双频射频」「射频模块集成在网关里」整句无对象可绑 ⇒ 静默判否。
+_WIFI_RF_OBJ = re.compile(r"射频(?!识别|标签|ID)|无线\s*模块|Wi-?Fi\s*模块", re.I)
+# 射频落在网关自己身上（无「本机」主语时的能力陈述）：
+# 只认与「网关/整机/机箱」同分句共现的 集成/内置/自带，不泛化到裸「网关负责…」
+_WIFI_RF_SELF = re.compile(
+    r"(?:整机|本网关|网关|机箱|设备)[^，。；;,]{0,6}?(?:集成|内置|自带|配有|焊有)"
+    r"|(?:集成|内置|自带|配有)[^，。；;,]{0,8}?(?:网关|整机|机箱)(?![^，。；;,]{0,4}(?:以外|之外|外部))"
+    r"|(?:自带|内置|配有|集成)\s*(?:双频|三频)?\s*射频(?!识别|标签|ID)", re.I)
+_WIFI_RF_ANY = re.compile(r"射频|无线|Wi-?Fi|WLAN", re.I)
+# 第 153 轮 E-153-1：语序倒装 / 弱谓词的显式能力陈述。
+# 「无线由本机发射」「本机无线仅作应急备份」的对象词后面跟的是「由」「仅」，
+# 不满足对象白名单的右边界，三元组绑不上 ⇒ 这两类走独立入口，但仍逐分句过否定极性。
+_WIFI_SELF_RF_EXPLICIT = re.compile(
+    r"(?:无线|Wi-?Fi|WLAN|射频)[^，。；;,]{0,4}?(?:由|经)\s*(?:本机|整机|本网关)[^，。；;,]{0,6}?(?:发射|发出|提供|承担|实现|输出|产生)"
+    r"|(?:本机|整机|本网关)\s*(?:的)?\s*(?:无线|Wi-?Fi|WLAN|射频)[^，。；;,]{0,6}?(?:作为|充当|作|做)[^，。；;,]{0,4}?(?:应急|备份|备用|冗余|补充|补盲)"
+    r"|(?:本机|整机|本网关)\s*(?:的)?\s*(?:无线|Wi-?Fi|WLAN|射频)[^，。；;,]{0,6}?(?:供|用于|用来|专供|用于)",
+    re.I)
+
+
+def _wifi_self_rf_explicit(text: str) -> bool:
+    """显式能力陈述的**唯一**入口：命中且分句内无否定 → True。"""
+    for c in _WIFI_CLAUSE.split(text or ""):
+        for m in _WIFI_SELF_RF_EXPLICIT.finditer(c):
+            if not _wifi_polarity(c, m.start()):
+                return True
+    return False
+
+
 _WIFI_THIRD = re.compile(r"(?:AP|AC|甲方|业主|总包|第三方|施工|运营商|交换机|路由器|防火墙|服务器)", re.I)
 
 
@@ -549,6 +582,7 @@ def _wifi_clause_flags(text: str):
     for c in _WIFI_CLAUSE.split(_t):
         if not c:
             continue
+        # 第 153 轮 E-153-1：射频类同义对象也参与「责任方–谓词–对象」绑定
         _has_obj = _wifi_obj_hit(c)
         # 宾语可跨分句继承：仅限「而是由本机… / 改由本机… / 由本机…」这类回指分句
         # （「无线覆盖不是由AP负责，而是由本机提供」）。其余分句（如「本机提供电源」）不继承。
@@ -579,6 +613,14 @@ def _wifi_clause_flags(text: str):
             # 翻转词 + 本机、但后面没有谓词（不限于本机 / 不低于本机配置）→ 本机可做
             if not self_pos and not self_neg and re.search(r"不限于|不低于|不妨", c):
                 self_pos = True
+        # 第 153 轮 E-153-1：无「本机」主语的射频能力陈述（「射频模块集成在网关里」
+        # 「要求自带双频射频」）——绑定靠 网关/整机 与 集成/内置 的同分句共现，
+        # 且必须过否定极性，避免「射频模块不在网关里」被判真。
+        if (_WIFI_RF_OBJ.search(c) or re.search(r"双频\s*射频|射频", c)) and not _WIFI_THIRD.search(c):
+            for _rm in _WIFI_RF_SELF.finditer(c):
+                if not _wifi_polarity(c, _rm.start()):
+                    self_pos = True
+                    break
         # 「本机是/即/作为 AP」：网关本身就是无线 AP，属射频能力（第 62 轮 B-62-3 风险 3）。
         # 这条自身就是能力陈述，不受「对象词共现」约束（"无线AP" 里的无线是设备定语）。
         if re.search(r"(?:本机|整机|本网关|网关)\s*(?:本身)?\s*(?:是|即|作为|充当)"
@@ -688,6 +730,9 @@ def gw_wifi_need(text: str):
         # 信号：可能是运营商信号，判不了就不判真，出披露
         return False, True
     self_pos, self_neg, ap_owner, obj_neg = _wifi_clause_flags(t)
+    if not self_pos and not self_neg and _wifi_self_rf_explicit(t):
+        # 第 153 轮 E-153-1：倒装/弱谓词的显式能力陈述（「无线由本机发射」）
+        self_pos = True
     if ap_owner and self_pos:
         # 归属方（AP/AC/甲方/总包…）优先于本机正向：同句两头都写时按他人承担 + 披露
         return False, True
@@ -709,6 +754,14 @@ def gw_wifi_need(text: str):
     need = bool(_WIFI_POS.search(t_no_cover)) or _wifi_band_need(t)
     if _WIFI_COVER.search(t) and _WIFI_COVER_DEV.search(t):
         need = True
+    # 第 153 轮 E-153-1 兜底（T12 口径：宁可不配、也要让人看见）：
+    # 全文提到射频/无线/WLAN，但所有规则都没判出「要」——这是「我没看懂」，
+    # 不是「客户不需要」。必须走披露，绝不许 (False, False) 静默放过。
+    # 兜底只对「射频」开：裸「无线」「WiFi」在既有矩阵里是明确的「不是需求」，
+    # 对它开披露会把这批既有口径整体翻面（第 153 轮实测 5 条静态用例翻红）。
+    if (not need and re.search(r"射频(?!识别|标签|ID)", t) and not _WIFI_NEG.search(t)
+            and not _WIFI_THIRD.search(t)):
+        return False, True
     return need, False
 
 
