@@ -328,10 +328,19 @@ pub fn same_content_report(
             }
         }
         unknown.sort();
+        let mixed = !unknown.is_empty() && !known.is_empty();
         if !unknown.is_empty() {
-            report.no_identity.push(unknown);
+            report.no_identity.push(unknown.clone());
         }
-        if known.len() > 1 {
+        if mixed {
+            // N-102-2：一组里「有身份的型号」与「没身份的页面」内容完全相同 → 那一台不能因为
+            // 自己带了型号头就被无条件信任（模板页 + 带型号头的模板页会让它带着假参数过关）。
+            // 保守处置：**整组进人工**，名单含双方。
+            let mut all: Vec<String> = known.into_values().flatten().collect();
+            all.extend(unknown);
+            all.sort();
+            report.conflicts.push(all);
+        } else if known.len() > 1 {
             // 内部型号互不相同却同内容：无法判定谁才是这串参数的主人 → 全体进人工。
             let mut all: Vec<String> = known.into_values().flatten().collect();
             all.sort();
@@ -500,6 +509,19 @@ mod tests {
         let r = same_content_report(&per_sku);
         assert!(r.conflicts.is_empty(), "无身份不得混进跨型号冲突");
         assert_eq!(r.no_identity, vec![vec!["PM-0201".to_string(), "PM-0202".to_string()]]);
+    }
+
+    #[test]
+    fn one_identified_page_plus_anonymous_pages_is_conservative() {
+        // N-102-2：模板页（无身份）+ 带型号头的模板页（有身份）内容相同 → 有身份那台也不能信。
+        let rows = vec![ParamRow { group: "系列".into(), title: "系列".into(), value: "PM-7X00".into() }];
+        let mut per_sku = std::collections::BTreeMap::new();
+        per_sku.insert("PM-0301".to_string(), (Some("PM-0301".to_string()), rows.clone()));
+        per_sku.insert("PM-0302".to_string(), (None, rows.clone()));
+        let r = same_content_report(&per_sku);
+        assert_eq!(r.conflicts.len(), 1, "混合组整组进人工");
+        assert_eq!(r.conflicts[0], vec!["PM-0301".to_string(), "PM-0302".to_string()]);
+        assert_eq!(r.no_identity, vec![vec!["PM-0302".to_string()]], "无身份单列仍保留");
     }
 
     #[test]
