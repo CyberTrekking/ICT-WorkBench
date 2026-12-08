@@ -140,7 +140,7 @@ def match_switch(skus, spec, poe_required, high_end=False, cam_poe=False):
     """按端口数 / 交换容量 / SFP+ 上行 三条硬约束筛，取最便宜。
 
     high_end=True 时排除「小易」「家用」线：整网是双主控大核心的高端项目，
-    接入层用入门线会拉低整网档次（产品线分级：小易 < 厂商甲·线二 < 睿网络）。
+    接入层用入门线会拉低整网档次（产品线分级：小易 < BRAND < 睿网络）。
     """
     cand = [s for s in skus if s.fam == "交换机" and s.ports and s.gbps and s.in_quote]
     # 默认不配低功率 PoE（-LP）：总功率不足以让端口满载，满载会掉线

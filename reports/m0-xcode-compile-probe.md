@@ -426,7 +426,7 @@ try req.supportedRecognitionLanguages()
 
 | 设置 | 结果 |
 |---|---|
-| **不设 `recognitionLanguages`**（用默认 `["en_US"]`） | 检出 **7** 个文本框（**段数随图片与系统版本波动，复跑曾得 5，非定值**），**正确中文 0 字**。输出是乱码与西里尔字符混杂：`Ruifie \| #ReyeE`、`È[xJ*€`、`** V1.2`、`厂商甲 Reyee PM-0008 PFIT`、`06--11` |
+| **不设 `recognitionLanguages`**（用默认 `["en_US"]`） | 检出 **7** 个文本框（**段数随图片与系统版本波动，复跑曾得 5，非定值**），**正确中文 0 字**。输出是乱码与西里尔字符混杂：`Ruifie \| #ReyeE`、`È[xJ*€`、`** V1.2`、`BRAND Reyee PM-0008 PFIT`、`06--11` |
 | **显式设 `["zh-Hans", "en-US"]`** | **8 段**，主体正确；其中 2 段低置信 / 乱码（见 8.1） |
 
 归档件：`ocr-default-lang.out`（默认语言对照组 stdout 原文）、`ocrdefault.swift` / `ocrdefault_bin`（对照组探针，仅去掉 `recognitionLanguages` 一行）。复算：`./ocrdefault_bin page1.png`。

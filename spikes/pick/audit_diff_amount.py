@@ -193,9 +193,9 @@ _COST = None
 
 
 PRICE_BOOK = [
-    "/Users/CyberTrek/Documents/厂商甲/2、价格、销量及库存/2026/261123厂商甲·线二价格表.xlsx",
-    "/Users/CyberTrek/Documents/厂商甲/2、价格、销量及库存/2026/261123厂商甲·线一价格表.xlsx",
-    "/Users/CyberTrek/Documents/厂商甲/2、价格、销量及库存/2026/261123厂商甲·线一普渠价格表.xlsx",
+    "/Users/CyberTrek/Documents/BRAND/2、价格、销量及库存/2026/261123BRAND价格表.xlsx",
+    "/Users/CyberTrek/Documents/BRAND/2、价格、销量及库存/2026/261123BRAND价格表.xlsx",
+    "/Users/CyberTrek/Documents/BRAND/2、价格、销量及库存/2026/261123BRAND普渠价格表.xlsx",
 ]
 
 

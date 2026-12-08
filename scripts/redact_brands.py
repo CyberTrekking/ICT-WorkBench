@@ -87,6 +87,18 @@ def tracked(root: Path, scopes: list[str] | None) -> list[str]:
     return [f for f in files if any(f == s or f.startswith(s.rstrip("/") + "/") for s in scopes)]
 
 
+_DOMAIN_TAIL = re.compile(r"^\.(?:com|cn|net|org)\b", re.IGNORECASE)
+
+
+def _looks_like_domain(line: str, end: int) -> bool:
+    """N-113-1：品牌作为**主机名**出现时，即便没有 scheme 也算证据区。
+
+    `SPEC_ENDPOINT = "search.<brand>.com.cn/..."` 这类写法没有 `https://`，
+    `_evidence_zone` 抓不到，清理器会直接改坏接口地址（第 113 轮实测事故）。
+    """
+    return bool(_DOMAIN_TAIL.match(line[end:]))
+
+
 def rewrite(text: str, allow_damage: bool) -> tuple[str, int, int]:
     """按行替换，证据区间内跳过；返回 (新文本, 替换数, 跳过数)。"""
     out: list[str] = []
@@ -96,7 +108,7 @@ def rewrite(text: str, allow_damage: bool) -> tuple[str, int, int]:
         pieces: list[str] = []
         last = 0
         for m in BRAND_RE.finditer(line):
-            if inside(m.start(), spans) and not allow_damage:
+            if not allow_damage and (inside(m.start(), spans) or _looks_like_domain(line, m.end())):
                 skipped += 1
                 continue
             pieces.append(line[last : m.start()])
@@ -126,6 +138,9 @@ def self_test() -> int:
     expect("关系保留：子品牌带母品牌前缀", (_MID + _SEP + _L1) in new)
 
     ev = f"  source_url: https://www.{mother}.com.cn/a?x=1\n"
+    ep = f"ENDPOINT = \"search.{mother}.com.cn/anno/api/\"\n"
+    new_ep, n_ep, sk_ep = rewrite(ep, allow_damage=False)
+    expect("无 scheme 的域名也当证据（N-113-1）", n_ep == 0 and sk_ep == 1 and mother in new_ep)
     new2, n2, sk2 = rewrite(ev, allow_damage=False)
     expect("证据 URL 内不动", n2 == 0 and sk2 == 1 and mother in new2)
 

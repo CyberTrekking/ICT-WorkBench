@@ -465,7 +465,7 @@ class Sku:
     fw_gbps: float | None = None  # 防火墙吞吐 Gbps
     fw_clients: int | None = None  # 防火墙带机终端数
     ac_cap: int | None = None      # AC 可管理台数
-    line: str = ""                 # 产品线：小易 / 厂商甲·线二 / 睿网络 / 易光 / 家用
+    line: str = ""                 # 产品线：小易 / BRAND / 睿网络 / 易光 / 家用
     managed: bool | None = None    # 是否可网管（None=描述未写，不当作可网管）
     sfp_ports: int = 0             # 千兆及以下光口数（官网口径，D-267）
     xs_ports: int = 0              # 万兆及以上光口数（官网口径，D-267）

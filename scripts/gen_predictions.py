@@ -99,7 +99,7 @@ def main(argv=None) -> int:
         rid = str(item["编号"]).strip()
         demand = item["需求原文"] or ""
         kind = classify(demand)
-        # D-395：单点选型按需求线索定产品线（强线索→睿网络、弱线索→厂商甲·线二、无线索→厂商甲·线二优先）
+        # D-395：单点选型按需求线索定产品线（强线索→睿网络、弱线索→BRAND、无线索→BRAND优先）
         result = P.compute_lines([{"name": kind, "feat": demand, "qty": "1"}], case="G", exp={},
                                  line_want=(P.line_hint(demand) or "__auto__"))
         picked = (result.get("rows") or [])

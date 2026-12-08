@@ -830,7 +830,7 @@ OLT_PSU = {
     "PM-0021": "PM-0057",
 }
 
-# D-246 企业级项目档次准入：SMB 系列（厂商甲·线二 ES / 无线 EAP / 网关 EG / 小易 YS）
+# D-246 企业级项目档次准入：SMB 系列（BRAND ES / 无线 EAP / 网关 EG / 小易 YS）
 SMB_PREFIX = ("MODEL-0326", "PM-0004", "MODEL-0304", "MODEL-0623")
 
 
@@ -1643,8 +1643,8 @@ def wants_management(feat):
 
 
 # D-395（用户 2026-12-07 当场确认）：单点选型按需求线索定产品线。
-# 强线索 → 睿网络（企业线）；弱线索 → 厂商甲·线二/小易（入门线）；
-# 无线索 → 厂商甲·线二优先、睿网络兜底，并在结果里注明可升级。
+# 强线索 → 睿网络（企业线）；弱线索 → BRAND/小易（入门线）；
+# 无线索 → BRAND优先、睿网络兜底，并在结果里注明可升级。
 # 否定说法（非关键 / 不重要 / 非生产）不算强线索。
 _LINE_STRONG = re.compile(
     r"等保|不能断|不容中断|不中断|不宕机|关键业务|7×24|7x24|双机|冗余|高可靠|生产网|"
@@ -1654,42 +1654,42 @@ _LINE_NEG = re.compile(r"非关键|不关键|不重要|非生产|无需高可靠
 
 
 def line_hint(text):
-    """从需求原文推产品线偏好：睿网络 / 厂商甲·线二 / None（无线索）。"""
+    """从需求原文推产品线偏好：睿网络 / BRAND / None（无线索）。"""
     t = text or ""
     if _LINE_NEG.search(t):
         return None
     if _LINE_STRONG.search(t):
         return "睿网络"
     if _LINE_WEAK.search(t):
-        return "厂商甲·线二"
+        return "BRAND"
     return None
 
 
 def line_filter(cand, feat, want_hint=None):
-    """按产品线收窄候选（D-357：经济档厂商甲·线二+小易、性能档睿网络；D-395：单点按线索）。
+    """按产品线收窄候选（D-357：经济档BRAND+小易、性能档睿网络；D-395：单点按线索）。
 
-    feat 里写明「小易 / 厂商甲·线二 / 睿网络 / 易光」时以写明的为准；
+    feat 里写明「小易 / BRAND / 睿网络 / 易光」时以写明的为准；
     没写时才用 want_hint（单点路径由 line_hint 推出来，整网路径为 None，行为不变）。
-    `__auto__` = 无线索时的默认：厂商甲·线二优先、睿网络兜底。
+    `__auto__` = 无线索时的默认：BRAND优先、睿网络兜底。
     收窄后为空则回退原候选——宁可配得上、备注说明，也不能因为口径过严配不出来。
     """
     f = feat or ""
-    want = {L for L in ("小易", "厂商甲·线二", "睿网络", "易光") if L in f}
+    want = {L for L in ("小易", "BRAND", "睿网络", "易光") if L in f}
     if not want:
         if want_hint == "睿网络":
             want = {"睿网络"}
-        elif want_hint == "厂商甲·线二":
-            want = {"厂商甲·线二", "小易", "家用"}
+        elif want_hint == "BRAND":
+            want = {"BRAND", "小易", "家用"}
         elif want_hint == "__auto__":
-            want = {"厂商甲·线二", "小易", "家用", "睿网络"}
+            want = {"BRAND", "小易", "家用", "睿网络"}
     if not want:
         return cand
     sub = [s for s in cand if s.line in want]
     if sub:
-        # 「厂商甲·线二为主，可混少量睿网络」：只要厂商甲·线二/小易有满足口径的，就先用它们，
+        # 「BRAND为主，可混少量睿网络」：只要BRAND/小易有满足口径的，就先用它们，
         # 睿网络只在口径不够时兜底——否则按成本最低会反客为主，全变成睿网络。
-        if "睿网络" in want and ({"厂商甲·线二", "小易"} & want):
-            prim = [x for x in sub if x.line in ("厂商甲·线二", "小易")]
+        if "睿网络" in want and ({"BRAND", "小易"} & want):
+            prim = [x for x in sub if x.line in ("BRAND", "小易")]
             if prim:
                 return prim
     return sub or cand
@@ -1787,7 +1787,7 @@ def kind_of(name, feat):
     n, t = _despace(name), _despace(feat or "")
     # 程控交换机是电话交换设备（PBX），不是网络交换机：案例5 名称写「程控交换机」、
     # 规格写「按系统配置」，曾被当成普通交换机配了台 219 元的 8 口网络交换机。
-    # 厂商甲·线一报价单内没有 PBX，必须归到非网络设备、由弱电/语音分包提供。
+    # BRAND报价单内没有 PBX，必须归到非网络设备、由弱电/语音分包提供。
     if re.search(r"程控交换机|电话交换机|PBX|语音交换机|集团电话|语音网关|语音接入|IPPBX", n, re.I):
         return None
     # NBF 前缀既有 OLT（MODEL-0181 / MODEL-0175…，型号带 M）又有 ONU（MODEL-0168），
@@ -2078,7 +2078,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                              f"建议单列为外购项，按检测吞吐 ≥8Gbit/s、并发 ≥1000 万、"
                              f"2×GE WAN+8×GE Combo+2×10GE SFP+ 的接口要求向厂家询价，"
                              f"本表不列价；不得用防火墙自带 IPS 功能冒充")); continue
-            # 网管平台 + PON/AP 管理许可：厂商甲·线一体系由 MACC（诺客云）+ PM-0016 控制器覆盖，
+            # 网管平台 + PON/AP 管理许可：BRAND体系由 MACC（诺客云）+ PM-0016 控制器覆盖，
             # 官方口径「免 License 授权，无需单独授权，无二次消费」，报价单内也没有对应授权 SKU。
             # 不能按「库外软件需采购」处理——那样会让客户以为还要另买一套网管。
             # 多链路负载均衡设备：库内无专业负载均衡（MODEL-0325 系列不在报价单），
@@ -2089,7 +2089,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                              "NBR/EG 系列路由器支持多链路负载功能，需确认能否以路由器替代")) ; continue
             if re.search(r"网络管理|网管|PON管理|AP管理|管理许可", _t):
                 gaps.append((rn, q,
-                             "网管平台与 PON/AP 管理许可：厂商甲·线一体系由 MACC（诺客云）+ PM-0016 控制器覆盖，"
+                             "网管平台与 PON/AP 管理许可：BRAND体系由 MACC（诺客云）+ PM-0016 控制器覆盖，"
                              "官方为免 License 授权、无二次消费，报价单内亦无对应授权型号，本行不计硬件与许可费；"
                              "若客户要求独立网管服务器实体，需另行采购")); continue
             if re.search(r"程控交换机|电话交换机|PBX|语音交换机|集团电话", _t, re.I):
@@ -2279,7 +2279,7 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                                "直流方案需向厂家确认")
                 if spec.get("slots_biz") and slots < spec["slots_biz"]:
                     _gp.append(f"[负偏离] 清单要求业务板槽位 {spec['slots_biz']} 个，"
-                               f"实配 {slots} 个（厂商甲·线一机框最大 7006M 为 6 槽）")
+                               f"实配 {slots} 个（BRAND机框最大 7006M 为 6 槽）")
                 if _gp:
                     _note += "；" + "；".join(_gp)
                 # 型号列只放型号，缺口说明放说明列：此前型号列被塞进整段说明，
@@ -3075,8 +3075,16 @@ def compute_lines(lines, case=None, exp=None, line_want=None):
                     # 早先写「库内最高 7.0G」是假陈述），只如实说本档不足。
                     ranked = sorted(pool, key=lambda _s: -(_s.fw_gbps or 0))
                     best = ranked[0] if ranked else None
-                    note = (f"[负偏离]清单要求吞吐≥{need:.0f}G，本方案 {best.fw_gbps or 0}G"
-                            f"（{best.model}）不足，升档加授权也达不到，需改方案或外购高配")
+                    # N-113-2（第 113 轮 T12）：候选池为空时 best 是 None，原先直接取
+                    # best.fw_gbps 会 AttributeError——选择链自检因此一直是崩的（既有债）。
+                    if best is None:
+                        note = (
+                            f"[负偏离]清单要求吞吐≥{need:.0f}G，候选池为空，本档无法满足，"
+                            "需改方案或外购高配"
+                        )
+                    else:
+                        note = (f"[负偏离]清单要求吞吐≥{need:.0f}G，本方案 {best.fw_gbps or 0}G"
+                                f"（{best.model}）不足，升档加授权也达不到，需改方案或外购高配")
                 else:
                     # 清单没写吞吐要求时，取中位档而不是最高档：按最高档选会系统性过配
                     by_cost = sorted(pool, key=lambda _s: (_s.cost or _s.price or 0))

@@ -57,9 +57,13 @@ SCOPE_DIRS = ("contracts", "scripts", "spikes", "reports", "docs", "core", "conf
 
 
 def tracked(root: Path, scopes: list[str] | None) -> list[str]:
-    out = subprocess.run(
-        ["git", "ls-files"], cwd=str(root), capture_output=True, text=True, check=True
-    ).stdout
+    """无 `.git` 时退化为遍历（N-112-4：解包 tarball 场景不能直接崩）。"""
+    proc = subprocess.run(["git", "ls-files"], cwd=str(root), capture_output=True, text=True)
+    out = (
+        proc.stdout
+        if proc.returncode == 0
+        else "\n".join(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+    )
     files = [f for f in out.splitlines() if f]
     if not scopes:
         return files
@@ -162,7 +166,7 @@ def self_test() -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=str(ROOT))
-    ap.add_argument("--map", default=str(MAP_PATH))
+    ap.add_argument("--map", default=None, help="缺省落在 --root/.local 下（N-112-2）")
     ap.add_argument("--scope", action="append", help="目录或文件，可多次；缺省=全仓已跟踪")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
@@ -179,7 +183,8 @@ def main(argv: list[str] | None = None) -> int:
         return self_test()
 
     root = Path(a.root).resolve()
-    map_path = Path(a.map)
+    # N-112-2：映射表默认落在 --root 下，从 vendored 副本跑不许回写本仓
+    map_path = Path(a.map) if a.map else root / ".local" / "pseudo-model-map.csv"
     mapping = load_map(map_path)
     files = tracked(root, a.scope)
 

@@ -34,7 +34,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT = ROOT / ".local" / "evidence.jsonl"
-SPEC_ENDPOINT = "search.厂商甲.com.cn/anno/api/spec/specTable"
+SPEC_ENDPOINT = "BRAND.com/anno/api/spec/specTable"
 
 
 def classify(row: dict) -> str | None:
