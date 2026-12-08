@@ -152,9 +152,9 @@ SCENE = {
 
 TIERS = {
     # D-357：三档按产品线 + 无线制式 + 冗余度区分（用户 2026-12-07 拍板）
-    "eco":  {"label": "经济", "line": "BRAND", "ap": "Wi-Fi 5", "access": "千兆非网管",
+    "eco":  {"label": "经济", "line": "厂商甲·线二", "ap": "Wi-Fi 5", "access": "千兆非网管",
              "core_switch": "盒式", "cores": 0, "core_rule": "带机 300 以上必加核心，300 以下不配"},
-    "mid":  {"label": "均衡", "line": "BRAND", "ap": "Wi-Fi 6", "access": "千兆网管",
+    "mid":  {"label": "均衡", "line": "厂商甲·线二", "ap": "Wi-Fi 6", "access": "千兆网管",
              "core_switch": "盒式", "cores": 1, "core_rule": "300 带机以下可不配核心，以上单核心"},
     "perf": {"label": "性能", "line": "睿网络", "ap": "Wi-Fi 7", "access": "千兆 + 万兆上联",
              "core_switch": "盒式", "cores": 1,
@@ -307,7 +307,7 @@ def _lines_for(req, prof, sz):
         lines.append({"name": "框式核心机箱", "feat": "PM-0037", "qty": str(_box)})
     elif need_core:
         core_qty = max(core_qty, 1)
-        core_line = "睿网络" if prof["line"] == "睿网络" else "BRAND"
+        core_line = "睿网络" if prof["line"] == "睿网络" else "厂商甲·线二"
         if prof["access"] == "千兆非网管":
             core_feat = (f"交换容量≥336Gbps，{sfp_req}个千兆SFP光口，2个万兆SFP+光口，"
                          f"电口≥8，{core_line}")
@@ -318,14 +318,14 @@ def _lines_for(req, prof, sz):
 
     if sz["access_sw"]:
         if prof["access"] == "千兆非网管":
-            feat = "24个千兆电口，2个千兆SFP光口，非网管，小易 BRAND"
+            feat = "24个千兆电口，2个千兆SFP光口，非网管，小易 厂商甲·线二"
         elif prof["access"] == "千兆网管":
-            # 均衡档：BRAND为主；小易用于明确非网管/要性价比的低成本场景；
-            # 睿网络只在BRAND口径达不到时才上（用户 2026-12-07 定稿，D-363）。
-            # 三条线同时进候选，line_filter 保证BRAND/小易优先、睿网络兜底。
-            feat = "24个千兆电口，4个千兆SFP光口，支持网管，小易 BRAND 睿网络"
+            # 均衡档：厂商甲·线二为主；小易用于明确非网管/要性价比的低成本场景；
+            # 睿网络只在厂商甲·线二口径达不到时才上（用户 2026-12-07 定稿，D-363）。
+            # 三条线同时进候选，line_filter 保证厂商甲·线二/小易优先、睿网络兜底。
+            feat = "24个千兆电口，4个千兆SFP光口，支持网管，小易 厂商甲·线二 睿网络"
         else:
-            feat = "24个千兆电口，4个万兆SFP+光口，支持网管，BRAND"
+            feat = "24个千兆电口，4个万兆SFP+光口，支持网管，厂商甲·线二"
         lines.append({"name": "24口接入交换机", "feat": feat, "qty": str(sz["access_sw"])})
 
     # AP 供电：监控 16 路以内与 AP 同组；超过 16 路时单独一台供摄像头（D-359）。
@@ -333,7 +333,7 @@ def _lines_for(req, prof, sz):
     # 由 build 单独跑一次同一引擎再合并——仍是同一套选型逻辑，不另写规则。
     extras = []
     if sz["aps"]:
-        ap_line = "BRAND" if prof["access"] == "千兆 + 万兆上联" else "小易 BRAND 睿网络"
+        ap_line = "厂商甲·线二" if prof["access"] == "千兆 + 万兆上联" else "小易 厂商甲·线二 睿网络"
         # D-381（用户 2026-12-07 追问"4 个 AP 为什么配 24 口"）：按 AP 数选口数。
         # AP 单台按 20W 估算（WiFi6/7 实际 12~18W，802.3at 上限 30W），再留 20% 余量：
         #   4~5 台 ≤120W → 8 口 125W 机（MODEL-0196 V2，2,628）；再多就上 24 口 370W。
@@ -369,11 +369,11 @@ def _lines_for(req, prof, sz):
         if prof["ap"] == "Wi-Fi 5":
             feat_ap = "Wi-Fi 5 双频，整机最大接入速率≥1.2Gbps，支持1个千兆以太网口"
         elif prof["ap"] == "Wi-Fi 7":
-            # 性能档 AP 属接入层，按 D-357 用BRAND（EAP172/EAP272 均为BRAND Wi-Fi 7、2.5G 上联），
+            # 性能档 AP 属接入层，按 D-357 用厂商甲·线二（EAP172/EAP272 均为厂商甲·线二 Wi-Fi 7、2.5G 上联），
             # 不用睿网络 RAP，避免同一档内接入侧又贵一截。
-            feat_ap = "Wi-Fi 7 双频，整机最大接入速率≥3.6Gbps，支持1个2.5G以太网口，BRAND"
+            feat_ap = "Wi-Fi 7 双频，整机最大接入速率≥3.6Gbps，支持1个2.5G以太网口，厂商甲·线二"
         else:
-            feat_ap = "Wi-Fi 6 双频，整机最大接入速率≥2.976Gbps，支持1个千兆以太网口，BRAND"
+            feat_ap = "Wi-Fi 6 双频，整机最大接入速率≥2.976Gbps，支持1个千兆以太网口，厂商甲·线二"
         lines.append({"name": "无线AP", "feat": feat_ap, "qty": str(sz["aps"])})
 
     # 无线控制器：AP 到 100 台才单独配（D-358）
@@ -442,14 +442,14 @@ def build(text, tiers=("eco", "mid", "perf")):
             _ORDER = ["无线控制器", "AC控制器", "控制器", "防火墙", "上网行为", "审计", "网关",
                       "路由器", "交换机", "无线接入点", "OLT", "ONU", "光模块", "板卡", "电源", "机箱", "AP"]
             _nm = next((k for k in _ORDER if k.lower() in text.lower()), text[:20])
-            # D-395：按需求线索定产品线（强线索→睿网络、弱线索→BRAND、无线索→BRAND优先）
+            # D-395：按需求线索定产品线（强线索→睿网络、弱线索→厂商甲·线二、无线索→厂商甲·线二优先）
             _lh = P.line_hint(text)
             _single = P.compute_lines(
                 [{"name": _nm, "feat": text, "qty": "1"}], case="EXACT", exp={},
                 line_want=(_lh or "__auto__"))
             if not _lh:
                 _single["line_note"] = ("需求里没写明等保 / 不能断 / 关键行业这类可靠性要求，"
-                                        "按BRAND（入门线）给出；如需企业级高可靠，可升级到睿网络，成本会上浮。")
+                                        "按厂商甲·线二（入门线）给出；如需企业级高可靠，可升级到睿网络，成本会上浮。")
         _note = ""
         if intent == "exact_match":
             if not (_single or {}).get("rows"):

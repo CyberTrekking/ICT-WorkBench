@@ -1,7 +1,7 @@
 """把报价单 + 角色表合成一张 SKU 宽表，供配单算法使用（spike，非 core 实现）。
 
 数据来源（只读，不改动）：
-  报价单 /Users/CyberTrek/Documents/BRAND/2、价格、销量及库存/2026/261123*.xlsx
+  报价单 /Users/CyberTrek/Documents/厂商甲/2、价格、销量及库存/2026/261123*.xlsx
   角色表 .local/sku-roles-rows.yaml
 
 口径：
@@ -19,7 +19,7 @@ import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pick_engine import ports_of, managed_of
 
-QUOTE_GLOB = "/Users/CyberTrek/Documents/BRAND/2、价格、销量及库存/2026/261123*.xlsx"
+QUOTE_GLOB = "/Users/CyberTrek/Documents/厂商甲/2、价格、销量及库存/2026/261123*.xlsx"
 ROLE_FILE = ".local/sku-roles-rows.yaml"
 OUT_FILE = "spikes/pick/sku.json"
 
