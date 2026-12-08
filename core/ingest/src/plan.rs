@@ -33,6 +33,95 @@ pub struct LineSpec {
     pub qty: u32,
     pub hard: Vec<Requirement>,
     pub expect: Vec<Expectation>,
+    /// 需求里点名要的型号（可空）。点名了就**只在这几个型号里选**，
+    /// 除非替代表里标了自动替换——那样就把点名型号换成替代目标（D-440）。
+    pub models: Vec<String>,
+}
+
+/// 一条替代关系（`substitution_graph` 的一行）。
+#[derive(Clone, Debug)]
+pub struct Sub {
+    pub from: String,
+    pub to: String,
+    pub relation: String,
+    /// `auto` = 直接换；`ask` = 只提示、不自动换
+    pub scope: String,
+    pub note: Option<String>,
+}
+
+/// 读全表，按 `from_model` 归组。表中行数很少（几十条），一次读完比每层查一次省事。
+pub fn load_substitutions(db: &ictwb_db::Db) -> BTreeMap<String, Vec<Sub>> {
+    let conn = db.connection();
+    let mut stmt = conn
+        .prepare("SELECT from_model, to_model, relation, scope, note FROM substitution_graph")
+        .expect("读 substitution_graph");
+    let rows: Vec<Sub> = stmt
+        .query_map([], |r| {
+            Ok(Sub {
+                from: r.get(0)?,
+                to: r.get(1)?,
+                relation: r.get(2)?,
+                scope: r.get(3)?,
+                note: r.get(4)?,
+            })
+        })
+        .expect("query")
+        .filter_map(Result::ok)
+        .collect();
+    let mut out: BTreeMap<String, Vec<Sub>> = BTreeMap::new();
+    for s in rows {
+        out.entry(s.from.to_ascii_uppercase()).or_default().push(s);
+    }
+    out
+}
+
+/// 按「需求点名的型号 + 替代表」筛本层候选。
+///
+/// 返回 `(候选, 说明)`。说明只在这一层真的发生了替换/落空时才有值，用来在结果里
+/// 把「你点的是 A，给你的是 B」写清楚——不能悄悄换掉还不吭声。
+pub fn layer_pool<'a>(
+    line: &LineSpec,
+    cands: &'a [Cand],
+    subs: &BTreeMap<String, Vec<Sub>>,
+) -> (Vec<Cand>, Option<String>) {
+    if line.models.is_empty() {
+        return (cands.to_vec(), None);
+    }
+    let mut want: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    for m in &line.models {
+        match subs.get(&m.to_ascii_uppercase()).and_then(|v| {
+            v.iter().find(|s| s.scope == "auto").or_else(|| v.first())
+        }) {
+            Some(s) if s.scope == "auto" => {
+                want.push(s.to.clone());
+                notes.push(format!(
+                    "{} 按替代表换为 {}{}",
+                    m,
+                    s.to,
+                    s.note.as_deref().map(|n| format!("（{n}）")).unwrap_or_default()
+                ));
+            }
+            Some(s) => {
+                // 只是「可替代」，不能替用户拍板：原样保留点名型号，另附提示
+                want.push(m.clone());
+                notes.push(format!(
+                    "{} 另有可替代型号 {}，差异：{}（未自动替换）",
+                    m,
+                    s.to,
+                    s.note.as_deref().unwrap_or("未注明")
+                ));
+            }
+            None => want.push(m.clone()),
+        }
+    }
+    let pool: Vec<Cand> = cands
+        .iter()
+        .filter(|c| want.iter().any(|w| w.eq_ignore_ascii_case(&c.sku)))
+        .cloned()
+        .collect();
+    let note = if notes.is_empty() { None } else { Some(notes.join("；")) };
+    (pool, note)
 }
 
 pub struct Demand {
@@ -87,6 +176,7 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
             qty: 1,
             hard,
             expect,
+            models: models_for(&v),
         });
     } else {
         for (i, item) in raw_lines.iter().enumerate() {
@@ -103,6 +193,7 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
                 qty: item.get("qty").and_then(|x| x.as_u64()).unwrap_or(1) as u32,
                 hard,
                 expect,
+                models: models_for(item),
             });
         }
     }
@@ -317,6 +408,17 @@ fn headroom(expect: &[Expectation], supply: &Supply) -> Option<f64> {
     min
 }
 
+/// 需求里点名的型号：`models: ["X","Y"]` 或单个 `model: "X"` 两种写法都认。
+fn models_for(v: &serde_json::Value) -> Vec<String> {
+    if let Some(arr) = v.get("models").and_then(|x| x.as_array()) {
+        return arr.iter().filter_map(|m| m.as_str()).map(String::from).collect();
+    }
+    v.get("model")
+        .and_then(|x| x.as_str())
+        .map(|m| vec![m.to_string()])
+        .unwrap_or_default()
+}
+
 /// 给一层的合规候选打分（只排不淘汰）。
 pub fn score_line(line: &LineSpec, ok: &[Cand], cfg: &ictwb_scoring::Config) -> Vec<Scored> {
     let max_price = ok.iter().map(|c| c.price).fold(0.0_f64, f64::max);
@@ -361,6 +463,8 @@ pub struct PlanRow {
     pub cand: Cand,
     pub score: f64,
     pub headroom: Option<f64>,
+    /// 替代说明（点名型号被换掉 / 有可替代型号未换）。空表示没发生替代。
+    pub note: Option<String>,
 }
 
 /// 一套方案：要么完整，要么明确缺哪层——**不许用「换一档」掩盖缺口**（R-09）。
@@ -403,7 +507,25 @@ pub fn plan_all_tiers(
     cands: &[Cand],
     cfg: &ictwb_scoring::Config,
 ) -> (Vec<Triage>, Vec<PlanSet>) {
-    let triages: Vec<Triage> = demand.lines.iter().map(|l| triage(l, cands)).collect();
+    // 本函数不带替代表（测试从简）：点名型号照样生效，但不会被自动换掉。
+    // 生产路径走 `plan_all_tiers_with_rules`，那里才注入 `substitution_graph`。
+    let no_subs: BTreeMap<String, Vec<Sub>> = BTreeMap::new();
+    let pools: Vec<Vec<Cand>> = demand
+        .lines
+        .iter()
+        .map(|l| layer_pool(l, cands, &no_subs).0)
+        .collect();
+    let notes_for: Vec<Option<String>> = demand
+        .lines
+        .iter()
+        .map(|l| layer_pool(l, cands, &no_subs).1)
+        .collect();
+    let triages: Vec<Triage> = demand
+        .lines
+        .iter()
+        .zip(pools.iter())
+        .map(|(l, p)| triage(l, p))
+        .collect();
     let scored: Vec<Vec<Scored>> = demand
         .lines
         .iter()
@@ -423,6 +545,7 @@ pub fn plan_all_tiers(
                     cand: s.cand.clone(),
                     score: s.score,
                     headroom: s.headroom,
+                    note: notes_for[i].clone(),
                 }),
                 None => missing.push(line.label.clone()),
             }
@@ -439,6 +562,7 @@ pub fn plan_all_tiers_with_rules(
     cands: &[Cand],
     cfg: &ictwb_scoring::Config,
     known: &ictwb_match::rule_text::Known<'_>,
+    subs: Option<&BTreeMap<String, Vec<Sub>>>,
 ) -> (Vec<Triage>, Vec<PlanSet>, Vec<String>) {
     // 规则先解析：解析不了的直接说原因，不进择优（D-415 不猜）
     let mut prefs = Vec::new();
@@ -462,7 +586,25 @@ pub fn plan_all_tiers_with_rules(
         }
     }
 
-    let triages: Vec<Triage> = demand.lines.iter().map(|l| triage(l, cands)).collect();
+    // 需求点名型号时先过一遍替代表：能自动换的直接换，不能换的只提示
+    let empty_subs = BTreeMap::new();
+    let subs = subs.unwrap_or(&empty_subs);
+    let pools: Vec<Vec<Cand>> = demand
+        .lines
+        .iter()
+        .map(|l| layer_pool(l, cands, subs).0)
+        .collect();
+    let notes_for: Vec<Option<String>> = demand
+        .lines
+        .iter()
+        .map(|l| layer_pool(l, cands, subs).1)
+        .collect();
+    let triages: Vec<Triage> = demand
+        .lines
+        .iter()
+        .zip(pools.iter())
+        .map(|(l, p)| triage(l, p))
+        .collect();
     let scored: Vec<Vec<Scored>> = demand
         .lines
         .iter()
@@ -519,6 +661,7 @@ pub fn plan_all_tiers_with_rules(
                 cand: s.cand.clone(),
                 score: s.score,
                 headroom: s.headroom,
+                note: notes_for[i].clone(),
             });
         }
         sets.push(PlanSet { tier, rows, missing });

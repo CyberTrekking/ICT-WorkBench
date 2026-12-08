@@ -26,7 +26,14 @@ fn arg(flag: &str) -> Option<String> {
 }
 
 fn line(label: &str, class: &str, qty: u32, hard: Vec<Requirement>, expect: Vec<Expectation>) -> LineSpec {
-    LineSpec { label: label.into(), class: Some(class.into()), qty, hard, expect }
+    LineSpec {
+        label: label.into(),
+        class: Some(class.into()),
+        qty,
+        hard,
+        expect,
+        models: Vec::new(),
+    }
 }
 
 fn at_least(slot: &str, n: f64) -> Requirement {
@@ -95,7 +102,12 @@ fn main() {
     // 不能用判定白名单 REGISTERED_SLOTS，那里面刻意排除了 rule_only 槽位（D-419）。
     let slots: Vec<String> = registry.slots.iter().map(|s| s.id.clone()).collect();
     let known = ictwb_match::rule_text::Known { slots: &slots, models: &models };
-    let (triages, sets, notices) = plan_all_tiers_with_rules(&demand, &cands, &cfg, &known);
+    let subs = ictwb_ingest::plan::load_substitutions(&db);
+    if !subs.is_empty() {
+        println!("替代表 {} 个原型号", subs.len());
+    }
+    let (triages, sets, notices) =
+        plan_all_tiers_with_rules(&demand, &cands, &cfg, &known, Some(&subs));
 
     for (i, t) in triages.iter().enumerate() {
         let l = &demand.lines[i];
@@ -137,7 +149,14 @@ fn main() {
 
         // PoE 预算跨层校验：供给 = 各台交换机的 PoE 预算 × 台数；需求 = 需求侧声明的受电总功率。
         // 取不到就不放行（POWER_UNKNOWN），不默认当作够用。
-        if let Some(load) = demand.poe_load_w {
+        // 只有整单里有交换机层，才谈「谁给谁供电」。
+        // 单层需求（只要 AP、只要交换机）不做这条：客户没要供电设备，硬按整网判
+        // 会把一份局部选型打成不可交付——那不是严谨，是把范围搞错了。
+        let has_switch_layer = demand
+            .lines
+            .iter()
+            .any(|l| l.class.as_deref() == Some("switch") || l.class.as_deref() == Some("chassis"));
+        if let Some(load) = demand.poe_load_w.filter(|_| has_switch_layer) {
             let mut supply = 0.0;
             let mut known = true;
             for r in &set.rows {
@@ -187,6 +206,11 @@ fn main() {
         };
         for r in &rows {
             println!("  {}", r.join(","));
+        }
+        for row in &set.rows {
+            if let Some(n) = &row.note {
+                println!("  [替代] {n}");
+            }
         }
         println!("  合计单价 {:.2} / 合计成本 {:.2}", tot.price, tot.cost);
         sigs.push((set.tier.label(), set.signature()));
