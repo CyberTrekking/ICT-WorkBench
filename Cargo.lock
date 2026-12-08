@@ -134,6 +134,9 @@ checksum = "7d71d3574edd2771538b901e6549113b4006ece66150fb69c0fb6d9a2adae946"
 [[package]]
 name = "ictwb-aggregation-check"
 version = "0.0.0"
+dependencies = [
+ "ictwb-consistency",
+]
 
 [[package]]
 name = "ictwb-audit"
