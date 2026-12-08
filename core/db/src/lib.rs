@@ -167,6 +167,45 @@ impl From<rusqlite::Error> for DbError {
 ///
 /// 只在 `0 < found < SCHEMA_VERSION` 时做：全新库、同版本库、以及「未来库」都不备份
 /// （后者本来就要被拒，备份等于给垃圾文件）。
+/// 备份自检：能打开、版本等于升级前、`integrity_check == ok`。
+/// 不达标就返回原因，由调用方决定「删掉」还是「改名留证」。
+fn verify_backup(bak: &Path, expect_v: i32, live: &Connection) -> Result<(), String> {
+    let c = Connection::open(bak).map_err(|e| e.to_string())?;
+    let v: i32 = c
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if v != expect_v {
+        return Err(format!("副本 user_version={v}，应为 {expect_v}"));
+    }
+    let ok: String = c
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if ok != "ok" {
+        return Err(format!("副本完整性检查未通过：{ok}"));
+    }
+    // 「版本对、完整性 ok」还不足：上一版只拷主文件时，产出过「版本 3、结构完好、内容 0 行」
+    // 的空壳备份（N-165-1 / N-166-2）。所以再比对每张表的行数——这是最便宜的「内容一样新」判据。
+    for (table, _) in TABLE_COLUMNS {
+        let count = |conn: &Connection| -> Option<i64> {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .ok()
+        };
+        match (count(live), count(&c)) {
+            (Some(a), Some(b)) if a == b => {}
+            (Some(a), Some(b)) => {
+                return Err(format!(
+                    "副本 `{table}` 有 {b} 行，活库有 {a} 行（备份不是最新态）"
+                ))
+            }
+            (Some(a), None) => {
+                return Err(format!("副本缺表 `{table}`（活库有 {a} 行）"));
+            }
+            (None, _) => {} // 活库里没有这张表：不判
+        }
+    }
+    Ok(())
+}
+
 fn backup_before_upgrade(path: &Path, conn: &Connection) -> Result<(), DbError> {
     let found: i32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -181,7 +220,26 @@ fn backup_before_upgrade(path: &Path, conn: &Connection) -> Result<(), DbError> 
             .unwrap_or_else(|| "db".to_string())
     ));
     if bak.exists() {
-        return Ok(()); // 同一代旧库只留一份，不覆盖（旧备份可能才是唯一的原始态）
+        // 已存在就「不覆盖」——但旧一份可能是上一版代码留下的空壳（N-166-2）。
+        // 所以不覆盖 ≠ 不检查：自检不过就改名留证据，再重做一份。
+        match verify_backup(&bak, found, conn) {
+            Ok(()) => return Ok(()),
+            Err(why) => {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let bad = bak.with_file_name(format!(
+                    "{}.bad-{stamp}",
+                    bak.file_name().unwrap().to_string_lossy()
+                ));
+                std::fs::rename(&bak, &bad).map_err(|e| {
+                    DbError::Backup(format!(
+                        "旧备份 {bak:?} 自检不过（{why}），又无法改名留证（{e}）；已中止打开"
+                    ))
+                })?;
+            }
+        }
     }
 
     // 扫描不是「拷个文件」这一步：库一直是 WAL（`configure()` 每次打开都设），
@@ -203,25 +261,8 @@ fn backup_before_upgrade(path: &Path, conn: &Connection) -> Result<(), DbError> 
         ))
     })?;
 
-    // 备份自检：能打开、版本对、完整性 ok。任何一条不过就删掉副本并报错——
-    // 留一份「看起来正常」的坏备份比没有备份更危险（N-165-3）。
-    let verdict: Result<(), String> = (|| {
-        let c = Connection::open(&bak).map_err(|e| e.to_string())?;
-        let v: i32 = c
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .map_err(|e| e.to_string())?;
-        if v != found {
-            return Err(format!("副本 user_version={v}，应为 {found}"));
-        }
-        let ok: String = c
-            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
-            .map_err(|e| e.to_string())?;
-        if ok != "ok" {
-            return Err(format!("副本完整性检查未通过：{ok}"));
-        }
-        Ok(())
-    })();
-    if let Err(why) = verdict {
+    // 新备份也必须过同一套自检：留一份「看起来正常」的坏备份比没有更危险。
+    if let Err(why) = verify_backup(&bak, found, conn) {
         let _ = std::fs::remove_file(&bak);
         return Err(DbError::Backup(format!(
             "备份自检失败（{why}）→ 已删除 {bak:?}；不升级"
@@ -950,6 +991,53 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&bak);
+        Ok(())
+    }
+
+    #[test]
+    fn stale_empty_backup_is_renamed_and_redone() -> Result<(), Box<dyn std::error::Error>> {
+        // N-166-2：上一版代码曾留下「版本对、结构完好、内容 0 行」的 .bak-v3。
+        // 不覆盖是对的，但「不覆盖」不能等于「不检查」——坏备份改名留证，再重做一份。
+        let path = temp_db_path("bak-stale");
+        {
+            let old = Connection::open(&path)?;
+            old.execute_batch(DDL.join("\n").as_str())?;
+            old.execute(
+                "INSERT INTO quote_file (quote_file_id, brand, file_sha256, column_map_json, row_count)
+                 VALUES ('q1', 'X', 'sha1', '{}', 1)",
+                [],
+            )?;
+            old.pragma_update(None, "user_version", 3)?;
+        }
+        let bak = path.with_file_name(format!(
+            "{}.bak-v3",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        // 造一个空壳：结构齐、版本 3、0 行。
+        {
+            let fake = Connection::open(&bak)?;
+            fake.execute_batch(DDL.join("\n").as_str())?;
+            fake.pragma_update(None, "user_version", 3)?;
+        }
+
+        let _db = Db::open(&path, &registry())?;
+
+        let bad: Vec<_> = std::fs::read_dir(std::env::temp_dir())?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("bak-stale") && n.contains(".bak-v3.bad-"))
+            .collect();
+        assert_eq!(bad.len(), 1, "坏备份必须改名留证，而不是被静静沿用：{bad:?}");
+
+        let fresh = Connection::open(&bak)?;
+        let rows: i64 = fresh.query_row("SELECT count(*) FROM quote_file", [], |r| r.get(0))?;
+        assert_eq!(rows, 1, "重做的备份必须和活库一样新");
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&bak);
+        for n in bad {
+            let _ = std::fs::remove_file(std::env::temp_dir().join(n));
+        }
         Ok(())
     }
 

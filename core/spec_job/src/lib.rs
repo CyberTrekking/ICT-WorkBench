@@ -70,25 +70,30 @@ fn note_segment(note: Option<&str>) -> String {
     match note {
         None => "-".to_string(),
         Some(s) => {
+            // 源头断言（debug 生效）：生产方不该把含分隔符/换行的文案塞进来。
             debug_assert!(
-                !s.contains(" | "),
-                "note 不得含 ` | `：审计行按 ` | ` 分段，替换会让原文不可恢复"
+                !s.contains(" | ") && !s.contains('\n') && !s.contains('\r'),
+                "段值不得含 ` | ` 或换行：审计行按 ` | ` 分段、按行分行，替换会让原文不可恢复"
             );
-            debug_assert!(
-                !s.contains('\n') && !s.contains('\r'),
-                "note 不得含换行：审计行是「一行一记录」"
-            );
-            if s.contains(" | ") {
-                // release 下 debug_assert 已被编译掉；这里再留一道**可辨识**的痕迹，
-                // 别让「原文被替换」这件事无声发生（N-165-2）。
-                format!(
-                    "{}（原文含分隔符，已转义）",
-                    s.replace(" | ", " / ").replace(['\n', '\r'], " ")
-                )
-            } else {
-                s.replace(['\n', '\r'], " ")
-            }
+            // release 下断言被编译掉，但消毒仍会留痕（见 sanitize_segment）。
+            sanitize_segment(s)
         }
+    }
+}
+
+/// 段值消毒：只要发生过替换（` | ` 或换行），就统一追加一个可辨识的痕迹。
+///
+/// 为什么换行也要留痕（N-166-1）：` | ` 只让值失真，换行会把一条记录在下游纯文本消费
+/// （ledger / grep / `while read`）里劈成两半——比失真更危险。之前只有 ` | ` 分支留痕、
+/// 换行分支在 release 下无声，等于门只装了一半。
+fn sanitize_segment(s: &str) -> String {
+    let had_sep = s.contains(" | ");
+    let had_break = s.contains('\n') || s.contains('\r');
+    let cleaned = s.replace(" | ", " / ").replace(['\n', '\r'], " ");
+    if had_sep || had_break {
+        format!("{cleaned}（原文含分隔符或换行，已转义）")
+    } else {
+        cleaned
     }
 }
 
@@ -230,6 +235,9 @@ pub struct Item {
     /// 上面这个数的口径（现在是 rows_only；槽位映射落地后转 Slots）
     pub params_basis: ParamsBasis,
     pub last_retry: Option<RetrySource>,
+    /// 这一项的审计行有没有真的落下去（N-167：kill 在「apply 之后、落审计之前」时，
+    /// 只有这个位能告诉续跑方「还欠一条审计行」。没有它就只能靠猜，而猜错是静默少一条。）
+    pub audit_emitted: bool,
 }
 
 impl Item {
@@ -243,6 +251,7 @@ impl Item {
             params_written: 0,
             params_basis: ParamsBasis::RowsOnly,
             last_retry: None,
+            audit_emitted: false,
         }
     }
 }
@@ -445,7 +454,217 @@ impl Job {
     pub fn count(&self, state: State) -> usize {
         self.items.iter().filter(|i| i.state == state).count()
     }
+
+    /// 已处理但审计行还欠着的项（kill 在 apply 之后、审计落库之前留下的账）。
+    /// 续跑时必须把它们补出来，不许无声跳过（T12 第 167 轮验收口径 1b）。
+    pub fn pending_audit(&self) -> Vec<usize> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.state != State::Pending && i.state != State::Running && !i.audit_emitted)
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    /// 标记「这一项的审计行已落库」。只改这一位，不动状态与计数。
+    pub fn mark_audit_emitted(&mut self, idx: usize) {
+        self.items[idx].audit_emitted = true;
+    }
+
+    /// 把「欠着的审计行」按当前 item 状态补出来，并当场记成已落。
+    /// 续跑入口必须先调它：漏一条就是静默少一条审计（比多一条更难发现）。
+    pub fn take_pending_audit_rows(&mut self) -> Vec<String> {
+        let idxs = self.pending_audit();
+        let mut out = Vec::new();
+        for idx in idxs {
+            let row = {
+                let i = &self.items[idx];
+                RunReport {
+                    sku: i.sku.clone(),
+                    state: i.state,
+                    fail_reason: i.fail_reason,
+                    last_error: None,
+                    note: None,
+                    params_basis: i.params_basis,
+                    params_written: i.params_written,
+                    attempts: i.attempts,
+                    fetch_calls: i.fetch_calls,
+                    raw_for_reapply: None,
+                }
+                .audit_row()
+            };
+            self.mark_audit_emitted(idx);
+            out.push(row);
+        }
+        out
+    }
+
+    /// 断点快照：纯文本、一行一条，便于 grep 与人工看（格式即契约，带版本位）。
+    ///
+    /// 为什么是纯文本而不是序列化框架：这份东西要能在 `cat` 下读懂、在 `diff` 下看出
+    /// 哪一项退回去了；引入 serde 只为存六个字段不值得。
+    pub fn snapshot(&self) -> String {
+        let mut out = format!(
+            "job | v={SNAPSHOT_VERSION} | cursor={} | max_attempts={}",
+            self.cursor, self.max_attempts
+        );
+        for i in &self.items {
+            out.push('\n');
+            out.push_str(&format!(
+                "item | v={SNAPSHOT_VERSION} | sku={} | state={} | fail_reason={} | attempts={} | fetch_calls={} | params_written={} | params_basis={} | audit_emitted={}",
+                i.sku,
+                i.state.as_str(),
+                i.fail_reason.map(|r| r.as_str()).unwrap_or("-"),
+                i.attempts,
+                i.fetch_calls,
+                i.params_written,
+                i.params_basis.as_str(),
+                if i.audit_emitted { 1 } else { 0 },
+            ));
+        }
+        out
+    }
+
+    /// 从快照恢复。**恢复后 `Running` 一律退回 `Pending`**：崩溃时这一项正跑到一半，
+    /// 既没落结果也没写审计，留着 Running 会让它永远不被再取（等于静默跳过一项）。
+    /// 退回 Pending 后最多多抓一次，但不会重复写库（apply 没跑过，params_written 还是 0）。
+    pub fn restore(text: &str) -> Result<Job, String> {
+        let mut lines = text.lines();
+        let head = lines.next().ok_or("快照是空的")?;
+        let head_kv = parse_kv_line(head, "job", &["v", "cursor", "max_attempts"])?;
+        let v = head_kv.get("v").unwrap();
+        if v != SNAPSHOT_VERSION {
+            return Err(format!("快照版本 {v} 不是本程序支持的 {SNAPSHOT_VERSION}"));
+        }
+        let cursor: usize = head_kv.get("cursor").unwrap().parse().map_err(|_| "cursor 不是整数".to_string())?;
+        let max_attempts: u32 = head_kv
+            .get("max_attempts")
+            .unwrap()
+            .parse()
+            .map_err(|_| "max_attempts 不是整数".to_string())?;
+
+        let mut items: Vec<Item> = Vec::new();
+        for (n, line) in lines.enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let kv = parse_kv_line(
+                line,
+                "item",
+                &[
+                    "v", "sku", "state", "fail_reason", "attempts", "fetch_calls",
+                    "params_written", "params_basis", "audit_emitted",
+                ],
+            )
+            .map_err(|e| format!("第 {} 条：{e}", n + 2))?;
+            if kv.get("v").unwrap() != SNAPSHOT_VERSION {
+                return Err(format!("第 {} 条：版本不一致", n + 2));
+            }
+            let sku = kv.get("sku").unwrap().clone();
+            if sku.is_empty() || sku == "-" {
+                return Err(format!("第 {} 条：sku 为空", n + 2));
+            }
+            if items.iter().any(|i: &Item| i.sku == sku) {
+                return Err(format!("第 {} 条：sku 重复（{sku}）", n + 2));
+            }
+            let state_raw = kv.get("state").unwrap();
+            let state = parse_state(state_raw)
+                .ok_or(format!("第 {} 条：未知状态 {state_raw}", n + 2))?;
+            let state = if state == State::Running { State::Pending } else { state };
+            let fail_raw = kv.get("fail_reason").unwrap();
+            let fail_reason = if fail_raw == "-" {
+                None
+            } else {
+                Some(parse_fail_reason(fail_raw).ok_or(format!("第 {} 条：未知失败原因 {fail_raw}", n + 2))?)
+            };
+            let num = |k: &str| -> Result<u32, String> {
+                kv.get(k).unwrap().parse::<u32>().map_err(|_| format!("第 {} 条：{k} 不是非负整数", n + 2))
+            };
+            let params_basis = match kv.get("params_basis").unwrap().as_str() {
+                "rows_only" => ParamsBasis::RowsOnly,
+                "slots" => ParamsBasis::Slots,
+                x => return Err(format!("第 {} 条：未知参数口径 {x}", n + 2)),
+            };
+            let audit_emitted = match kv.get("audit_emitted").unwrap().as_str() {
+                "0" => false,
+                "1" => true,
+                x => return Err(format!("第 {} 条：audit_emitted 只能是 0/1（{x}）", n + 2)),
+            };
+            items.push(Item {
+                sku,
+                state,
+                fail_reason,
+                attempts: num("attempts")?,
+                fetch_calls: num("fetch_calls")?,
+                params_written: num("params_written")?,
+                params_basis,
+                last_retry: None,
+                audit_emitted,
+            });
+        }
+        if items.is_empty() {
+            return Err("快照里没有 item".to_string());
+        }
+        if cursor > items.len() {
+            return Err(format!("cursor={cursor} 超出项数 {}", items.len()));
+        }
+        Ok(Job { items, cursor, max_attempts })
+    }
 }
+
+/// 快照行解析：`head | v=1 | k=v …`，段集合必须与 `keys` 完全一致。
+/// 少段、多段、重复段都报错——快照是恢复的唯一依据，容错等于让缺口静默扩散。
+fn parse_kv_line(line: &str, head: &str, keys: &[&str]) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let parts: Vec<&str> = line.split(" | ").collect();
+    if parts[0] != head {
+        return Err(format!("行首应为 `{head}`，实际 `{}`", parts[0]));
+    }
+    let mut kv = std::collections::BTreeMap::new();
+    for seg in &parts[1..] {
+        let (k, v) = seg.split_once('=').ok_or(format!("段 `{seg}` 不是 k=v"))?;
+        if !keys.contains(&k) {
+            return Err(format!("未知段 `{k}`"));
+        }
+        if kv.insert(k.to_string(), v.to_string()).is_some() {
+            return Err(format!("段 `{k}` 重复"));
+        }
+    }
+    for k in keys {
+        if !kv.contains_key(*k) {
+            return Err(format!("缺段 `{k}`"));
+        }
+    }
+    Ok(kv)
+}
+
+fn parse_state(s: &str) -> Option<State> {
+    Some(match s {
+        "pending" => State::Pending,
+        "running" => State::Running,
+        "done" => State::Done,
+        "not_found" => State::NotFound,
+        "manual_required" => State::ManualRequired,
+        "failed" => State::Failed,
+        _ => return None,
+    })
+}
+
+fn parse_fail_reason(s: &str) -> Option<FailReason> {
+    Some(match s {
+        "rate_limited" => FailReason::RateLimited,
+        "challenge" => FailReason::Challenge,
+        "forbidden" => FailReason::Forbidden,
+        "structure_changed" => FailReason::StructureChanged,
+        "timeout" => FailReason::Timeout,
+        "not_found" => FailReason::NotFound,
+        "params_empty" => FailReason::ParamsEmpty,
+        "unknown" => FailReason::Unknown,
+        _ => return None,
+    })
+}
+
+/// 快照格式版本（与 `audit_row` 的 `v=` 各自独立演进）。
+pub const SNAPSHOT_VERSION: &str = "1";
 
 #[cfg(test)]
 mod tests {
@@ -533,10 +752,130 @@ mod tests {
         assert_eq!(r2.note.as_deref(), Some("抓取器未提供失败原因"));
     }
 
+
+    // ---- 第 167 轮：kill 中途恢复 ----
+    // T12 口径：三处 kill 点各一例；每例带反向验证；总数守恒。
+
+    /// 返回「有 3 条有值参数行」的应答，让 done 与 params_written=3 可断言。
+    struct ThreeParams;
+    impl Fetcher for ThreeParams {
+        fn fetch_once(&mut self, _req: &SpecRequest) -> FetchOutcome {
+            FetchOutcome::Fetched {
+                raw: r#"{"code":0,"data":{"specItems":[{"spec1":"a","spec2":"b","val":"1"},{"spec1":"c","spec2":"d","val":"2"},{"spec1":"e","spec2":"f","val":"3"}]}}"#.into(),
+                requested_url: "https://x.invalid".into(),
+                fetched_at: "2026-12-08T00:00:00Z".into(),
+            }
+        }
+    }
+
+    /// 守恒断言：六态之和必须等于项数（任何 kill 点恢复后都成立）。
+    fn assert_conserved(j: &Job, tag: &str) {
+        let sum = j.count(State::Pending)
+            + j.count(State::Running)
+            + j.count(State::Done)
+            + j.count(State::NotFound)
+            + j.count(State::ManualRequired)
+            + j.count(State::Failed);
+        assert_eq!(sum, j.items.len(), "{tag}：六态之和必须等于项数");
+    }
+
     #[test]
-    #[should_panic(expected = "note 不得含 ` | `")]
+    fn kill_after_fetch_before_apply_does_not_double_write() {
+        // 场景：A 已被取走（running）、抓取已发出，apply 还没跑就崩了。
+        let mut job = Job::new(&["A", "B"], 2);
+        let i = job.next_pending().expect("A 应被取走");
+        assert_eq!(job.items[i].state, State::Running);
+        assert_eq!(job.items[i].fetch_calls, 0, "抓取计数只在 apply 里加，崩溃时还是 0");
+        let snap = job.snapshot();
+        drop(job);
+
+        let mut job = Job::restore(&snap).expect("快照必须能恢复");
+        assert_eq!(
+            job.items[0].state,
+            State::Pending,
+            "在飞项恢复后必须退回 pending——否则它永远等不到第二次调度（等于静默跳过一项）"
+        );
+        assert_conserved(&job, "恢复后");
+
+        // 续跑：A 允许再抓一次（上一次没写库），但写出来的参数只能一份。
+        let mut f = ThreeParams;
+        let mut rows = Vec::new();
+        while let Some(r) = job.run_pending(&mut f, "https://x.invalid") {
+            rows.push(r.audit_row());
+            let idx = job.items.iter().position(|it| it.sku == r.sku).unwrap();
+            job.mark_audit_emitted(idx);
+        }
+        assert_eq!(job.items[0].params_written, 3, "重抓一次不得把参数条数翻倍");
+        assert_eq!(rows.len(), 2, "两个 SKU 各一条审计行");
+        assert!(rows.iter().filter(|r| r.contains("sku=A")).count() == 1, "同意图不得出现两条：{rows:?}");
+        assert_conserved(&job, "续跑完");
+    }
+
+    #[test]
+    fn kill_after_apply_before_audit_owes_exactly_one_row() {
+        // 场景：A 已 done，审计行还没落库就崩了。
+        let mut job = Job::new(&["A", "B"], 2);
+        let mut f = ThreeParams;
+        let r = job.run_pending(&mut f, "https://x.invalid").expect("A 应被调度");
+        assert_eq!(r.state, State::Done);
+        let snap = job.snapshot();
+        drop(job);
+
+        let mut job = Job::restore(&snap).expect("快照必须能恢复");
+        assert_eq!(job.pending_audit().len(), 1, "恢复后必须知道自己还欠一条审计");
+        assert_eq!(job.total_fetch_calls(), 1, "done 的项不得重抓");
+
+        let rows = job.take_pending_audit_rows();
+        assert_eq!(rows.len(), 1, "欠一条就补一条");
+        assert!(rows[0].contains("sku=A") && rows[0].contains("state=done"), "{rows:?}");
+        assert!(rows[0].contains("params_written=3"), "补出来的行必须带原始计数：{rows:?}");
+        assert!(job.pending_audit().is_empty(), "补过就该销账");
+        assert!(job.take_pending_audit_rows().is_empty(), "不得重复补");
+
+        // 继续跑：只剩 B，A 的抓取次数不再增长。
+        let _ = job.run_pending(&mut f, "https://x.invalid").expect("B 应被调度");
+        assert_eq!(job.items[0].fetch_calls, 1, "A 不得重抓");
+        assert_conserved(&job, "续跑完");
+    }
+
+    #[test]
+    fn kill_after_cursor_advance_before_persist_reprocesses_but_does_not_corrupt() {
+        // 场景：A 已处理、游标已推进，但快照是处理前写的（落盘前崩）。
+        let mut job = Job::new(&["A", "B"], 2);
+        let stale = job.snapshot();
+        let mut f = ThreeParams;
+        let _ = job.run_pending(&mut f, "https://x.invalid").expect("A 应被调度");
+        assert_eq!(job.items[0].params_written, 3);
+        drop(job);
+
+        let mut job = Job::restore(&stale).expect("快照必须能恢复");
+        assert_conserved(&job, "回退到旧快照后");
+        // 续跑：A 会被再抓一次（快照里它还没做），但结果覆盖而不是累加。
+        let mut f2 = ThreeParams;
+        let mut seen: Vec<String> = Vec::new();
+        while let Some(r) = job.run_pending(&mut f2, "https://x.invalid") {
+            let idx = job.items.iter().position(|it| it.sku == r.sku).unwrap();
+            job.mark_audit_emitted(idx);
+            seen.push(r.sku);
+        }
+        assert_eq!(seen, vec!["A".to_string(), "B".to_string()], "不得跳过任何一项");
+        assert_eq!(job.items[0].params_written, 3, "重放只能覆盖，不能累加");
+        assert_eq!(job.items[0].fetch_calls, 1, "旧快照里 A 是 0 次，重放后也只记 1 次");
+        assert_conserved(&job, "续跑完");
+
+        // 同一项再 apply 一次（模型：apply 落完、快照还没写就又崩，续跑重放）。
+        // 计数可以涨（那是一次真抓），但参数条数只能覆盖，不能累加——否则重放 N 次
+        // 就能把「写了 3 条」吹成「写了 3N 条」，而审计行会一本正经地记着这个假数。
+        job.apply(0, ThreeParams.fetch_once(&SpecRequest { sku: "A".into(), base: "https://x.invalid".into(), software: None }), 3);
+        assert_eq!(job.items[0].params_written, 3, "重放只能覆盖，不能累加");
+        assert_eq!(job.items[0].fetch_calls, 2, "抓取次数按实际发生计");
+    }
+
+    #[test]
+    #[should_panic(expected = "段值不得含 ` | ` 或换行")]
     fn note_with_separator_is_caught_at_the_source() {
         // N-164-3：允许它被「替换后入库」等于默认失真可接受。这里要求当场炸。
+        // N-166-1：换行同罪，且 release 下也必须留痕（见 sanitize_segment）。
         let mut r = RunReport {
             sku: "A".into(),
             state: State::Failed,
@@ -551,6 +890,21 @@ mod tests {
         };
         let _ = r.audit_row();
         r.note = None;
+    }
+
+    #[test]
+    fn sanitize_marks_both_separator_and_newline() {
+        // N-166-1：两组替换都必须留下痕迹，且痕迹文案统一，下游一眼能看出「原文被改过」。
+        for raw in ["a | b", "a\nb", "a\r\nb"] {
+            let out = sanitize_segment(raw);
+            assert!(
+                out.contains("（原文含分隔符或换行，已转义）"),
+                "替换过就必须留痕：{raw:?} → {out:?}"
+            );
+            assert!(!out.contains('\n'), "换行必须被消掉：{out:?}");
+        }
+        // 干净值不得被改写（否则每次审计都带一句假话）。
+        assert_eq!(sanitize_segment("参数表里没有有值的行"), "参数表里没有有值的行");
     }
 
     #[test]

@@ -60,3 +60,7 @@ tests/**/*.orig
 core/**/*.orphan.*
 scripts/**/*.orphan.*
 tests/**/*.orphan.*
+
+# 升级前备份与坏备份留证（N-166-3）：库挪进仓库目录时不得污染 DEBRIS 检查
+*.bak-v*
+*.bak-v*.bad-*
