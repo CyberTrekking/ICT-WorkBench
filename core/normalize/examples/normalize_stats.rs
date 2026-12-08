@@ -16,7 +16,10 @@ fn main() {
     let mut speed_miss: Vec<String> = Vec::new();
     let mut value_hits = 0usize;
     let mut poe_rows = 0usize;
-    let mut poe_ok = 0usize;
+    let mut poe_definite = 0usize;
+    let mut poe_set_unknown = 0usize;
+    let mut poe_bt_only = 0usize;
+    let mut poe_none = 0usize;
     let mut poe_bt_no_type = 0usize;
     let mut watt_rows = 0usize;
     let mut watt_ok = 0usize;
@@ -60,11 +63,18 @@ fn main() {
                 poe_rows += 1;
                 let set = poe_standards(&r.value);
                 // bt 未写 Type 的行单独计数：这是「不敢定档」，与「没有标准」不是一回事。
+                // N-105-3：四桶分开数，别再报含混的「有确定标准」
                 if set.bt_unknown {
                     poe_bt_no_type += 1;
-                }
-                if !set.standards.is_empty() {
-                    poe_ok += 1;
+                    if set.standards.is_empty() {
+                        poe_bt_only += 1;
+                    } else {
+                        poe_set_unknown += 1;
+                    }
+                } else if set.standards.is_empty() {
+                    poe_none += 1;
+                } else {
+                    poe_definite += 1;
                 }
             }
             if r.value.contains('W') || r.value.contains('瓦') {
@@ -83,6 +93,8 @@ fn main() {
     for m in &speed_miss {
         println!("  定不了：{m}");
     }
-    println!("802.3/PoE 行 {poe_rows}（有确定标准 {poe_ok}，bt 未写 Type 不敢定档 {poe_bt_no_type}）");
+    println!(
+        "802.3/PoE 行 {poe_rows}：确定 {poe_definite} / 有集合但 bt 未定档 {poe_set_unknown} / 只有 bt 未定档 {poe_bt_only} / 无标准 {poe_none}（bt 未写 Type 合计 {poe_bt_no_type}）"
+    );
     println!("功率类行 {watt_rows}（解析出数值 {watt_ok}）");
 }

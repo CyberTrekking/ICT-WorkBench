@@ -68,11 +68,12 @@ fn ascii_lower(s: &str) -> String {
     s.chars().map(|c| c.to_ascii_lowercase()).collect()
 }
 
-/// 剥掉频段词。规格 §7.2③ 写了三种可剥形态，**三种都要覆盖**：
-/// `2.4GHz` / `5GHz`（可带空格写成 `5G Hz`）、`2.4G/5G 双频`、`5G频段`。
+/// 剥掉频段词。规格 §7.2③ 覆盖五种写法：`2.4GHz` / `5GHz`（可带空格 `5G Hz`）、
+/// `2.4G/5G 双频`、`5G频段`，以及并列斜杠形态。
 ///
-/// 只有在「G 后面接 Hz / 双频 / 频段」时才算频段——`5Gbps`、`1G 电口` 一律不动，
-/// 否则会把真实速率一起删掉。删的时候连同前面的数字与并列表述（`2.4G/`）一起删。
+/// **只剥已知频段数字**（2.4 / 5 / 5.8 / 6）。这条边界是 N-105-1 逼出来的：
+/// 「任何 `G` 后接 双频/频段 就连前面数字一起删」会把 `2.5G 双频`、`10G 频段` 这类真实速率
+/// 误剥成「无结论」。所以 `2.5G` / `1G` / `10G` / `25G` 后面接频段词时**原样保留**。
 fn strip_band_words(raw: &str) -> String {
     let mut cur = raw.to_string();
     loop {
@@ -83,9 +84,10 @@ fn strip_band_words(raw: &str) -> String {
         while i < b.len() {
             // 形态 A：连写 `ghz`
             if i + 3 <= b.len() && &b[i..i + 3] == b"ghz" {
-                let start = extend_back_over_band(b, i);
-                span = Some((start, i + 3));
-                break;
+                if let Some(sp) = band_span(&lower, i) {
+                    span = Some((sp, i + 3));
+                    break;
+                }
             }
             // 形态 B：`g` + 可选空格 + `hz` / 双频 / 频段
             if b[i] == b'g' && i > 0 && (b[i - 1].is_ascii_digit() || b[i - 1] == b'.') {
@@ -94,7 +96,7 @@ fn strip_band_words(raw: &str) -> String {
                     k += 1;
                 }
                 let tail = &lower[k..];
-                let len_tail = if tail.starts_with("hz") {
+                let t = if tail.starts_with("hz") {
                     Some(2)
                 } else if tail.starts_with("双频") {
                     Some("双频".len())
@@ -103,10 +105,11 @@ fn strip_band_words(raw: &str) -> String {
                 } else {
                     None
                 };
-                if let Some(t) = len_tail {
-                    let start = extend_back_over_band(b, i);
-                    span = Some((start, k + t));
-                    break;
+                if let Some(t) = t {
+                    if let Some(sp) = band_span(&lower, i) {
+                        span = Some((sp, k + t));
+                        break;
+                    }
                 }
             }
             i += 1;
@@ -118,21 +121,44 @@ fn strip_band_words(raw: &str) -> String {
     }
 }
 
-/// 从频段词里的 `g` / `ghz` 往回吃掉数字、点号与并列斜杠（`2.4G/5G` 要整段吃掉）。
-fn extend_back_over_band(b: &[u8], from: usize) -> usize {
-    let mut start = from;
-    while start > 0 && (b[start - 1].is_ascii_digit() || b[start - 1] == b'.' || b[start - 1] == b'/')
-    {
-        start -= 1;
+/// 已知频段数字。只这几个进频段白名单——其余数字后接「双频/频段」一律视为真实速率。
+fn is_band_number(text: &str) -> bool {
+    matches!(text.parse::<f32>(), Ok(v) if [2.4, 5.0, 5.8, 6.0].iter().any(|x| (*x - v).abs() < 0.001))
+}
+
+/// 给定频段词标记（`g` / `ghz` 的起点），返回要删除的起始下标；`None` 表示**不是频段词**，原样保留。
+fn band_span(lower: &str, marker: usize) -> Option<usize> {
+    let b = lower.as_bytes();
+    // 紧邻数字必须本身是已知频段数字
+    let mut num_start = marker;
+    while num_start > 0 && (b[num_start - 1].is_ascii_digit() || b[num_start - 1] == b'.') {
+        num_start -= 1;
     }
-    // `2.4G/5G`：走到 `/` 之后还要把前面的 `G` 与 `2.4` 一起吃掉
-    while start > 0 && (b[start - 1] == b'g' || b[start - 1] == b'G') {
-        start -= 1;
-        while start > 0 && (b[start - 1].is_ascii_digit() || b[start - 1] == b'.') {
-            start -= 1;
+    let num_text = &lower[num_start..marker];
+    if !is_band_number(num_text) {
+        return None;
+    }
+    // 再往前看有没有并列表述（`2.4G/`）：整段都必须是已知频段数字才一起删
+    let mut start = num_start;
+    let mut extended = false;
+    while start > 0 && b[start - 1] == b'/' {
+        // `/` 前应是 `G` 结尾的数字段
+        let mut j = start - 1; // 指向 `/`
+        if j > 0 && (b[j - 1] == b'g' || b[j - 1] == b'G') {
+            j -= 1;
         }
+        let mut ok_start = j;
+        while ok_start > 0 && (b[ok_start - 1].is_ascii_digit() || b[ok_start - 1] == b'.') {
+            ok_start -= 1;
+        }
+        if ok_start == j || !is_band_number(&lower[ok_start..j.min(lower.len())]) {
+            break;
+        }
+        start = ok_start;
+        extended = true;
     }
-    start
+    let _ = extended;
+    Some(start)
 }
 
 /// 单元单位解析：返回「以 Gbps 计的数值」。`base-t` / `base-x` 一律按 Mbps 理解。
@@ -267,6 +293,16 @@ impl PoeSet {
         self.standards.contains(&s)
     }
 
+    /// **可证明的下界**：集合里已知标准的最大值（`bt_unknown` 时也返回）。
+    /// 用途（N-105-2）：PD 功率 ≤ 下界 → 直接可判「带得动」，不必进人工；
+    /// PD 功率 > 下界且 `bt_unknown` → 才进人工。它**不是**上限，别拿它当上限用。
+    pub fn lower_bound_pse_watts(&self) -> Option<f32> {
+        self.standards
+            .iter()
+            .map(|x| x.pse_watts())
+            .fold(None, |acc: Option<f32>, w| Some(acc.map_or(w, |a| a.max(w))))
+    }
+
     /// 整机可给的**确定**单口功率上限。`bt_unknown` 置真时返回 `None`：
     /// 返回 30W 会让下游把「bt 设备」判成「at 设备」，方向是漏配（能带的判成不能带）。
     pub fn max_pse_watts(&self) -> Option<f32> {
@@ -365,7 +401,10 @@ pub fn poe_standards(raw: &str) -> PoeSet {
         let mut from = 0usize;
         while let Some(rel) = lower[from..].find(needle) {
             let pos = from + rel;
-            if !negated_before(&lower, pos) {
+            // C-105-2：`poe++` 里也含 `poe+`，此时**不得**顺手塞一个 at 进来。
+            // 规格只授权「PoE++ = bt 类、Type 不明」，没有授权它同时蕴含 at。
+            let is_part_of_plusplus = needle == "poe+" && lower[pos + needle.len()..].starts_with('+');
+            if !is_part_of_plusplus && !negated_before(&lower, pos) {
                 match std {
                     Some(x) => push(x),
                     None => saw_bt = true,
@@ -376,11 +415,15 @@ pub fn poe_standards(raw: &str) -> PoeSet {
     }
 
     if saw_bt {
+        // C-105-1（回归修正）：`Type3/Type4` 两种都写时**两档都要进集合**，
+        // 上一版写成 `else if` 只留 Type3，把 90W 压成 60W（方向是漏配）。
         if bt_type3 {
             push(PoeStandard::BtType3);
-        } else if bt_type4 {
+        }
+        if bt_type4 {
             push(PoeStandard::BtType4);
-        } else {
+        }
+        if !bt_type3 && !bt_type4 {
             bt_unknown = true;
         }
     }
@@ -394,7 +437,7 @@ pub fn poe_standards(raw: &str) -> PoeSet {
 /// `pos` 之前紧邻的否定词（`不支持` / `非` / `无` / `不含`）。只看紧邻，不看整句。
 fn negated_before(compact_lower: &str, pos: usize) -> bool {
     let head = &compact_lower[..pos.min(compact_lower.len())];
-    if head.ends_with("不支持") || head.ends_with("不含") {
+    if head.ends_with("不支持") || head.ends_with("不含") || head.ends_with("非标准") {
         return true;
     }
     matches!(head.chars().last(), Some('非') | Some('无'))
@@ -607,6 +650,63 @@ mod tests {
         let plusplus = poe_standards("支持 PoE++ 供电");
         assert!(plusplus.bt_unknown, "PoE++ 不得读成「无标准」或「at」");
         assert_eq!(plusplus.max_pse_watts(), None);
+    }
+
+    #[test]
+    fn band_whitelist_keeps_real_speeds() {
+        // N-105-1：只有 2.4 / 5 / 5.8 / 6 才是频段；2.5G、10G 后接频段词时是真实速率，不得剥
+        for text in ["2.5G 双频", "2.5G双频", "10G 频段", "1G 频段", "25G 双频"] {
+            assert!(
+                port_speed_tier(text).is_some(),
+                "真实速率不得被频段规则剥掉：{text}"
+            );
+        }
+        assert_eq!(port_speed_tier("2.5G双频"), Some(SpeedTier::G2_5));
+        assert_eq!(port_speed_tier("10G 频段"), Some(SpeedTier::G10));
+        // 并列里混着真实速率时，只剥频段那一段，真实速率留下
+        assert_eq!(port_speed_tier("1G/2.4GHz 双频"), Some(SpeedTier::G1));
+        // 纯频段仍是 None
+        assert_eq!(port_speed_tier("2.4GHz/5GHz 双频"), None);
+        assert_eq!(port_speed_tier("5.8GHz 频段"), None);
+    }
+
+    #[test]
+    fn bt_type3_and_type4_together_keep_the_higher_tier() {
+        // C-105-1（回归）：两种都写时必须两档都在，max 取 90W，不得被压成 60W
+        let both = poe_standards("802.3bt Type3/Type4");
+        assert_eq!(
+            both.standards,
+            vec![PoeStandard::BtType3, PoeStandard::BtType4]
+        );
+        assert_eq!(both.max_pse_watts(), Some(90.0));
+
+        let rev = poe_standards("802.3bt Type4/Type3");
+        assert_eq!(rev.max_pse_watts(), Some(90.0));
+
+        let both_cn = poe_standards("802.3bt Type3 与 Type4");
+        assert_eq!(both_cn.max_pse_watts(), Some(90.0));
+    }
+
+    #[test]
+    fn poe_plusplus_does_not_imply_at() {
+        // C-105-2：PoE++ 只代表「bt 类、Type 不明」，不得顺手塞 at
+        let pp = poe_standards("支持 PoE++ 供电");
+        assert!(pp.standards.is_empty(), "PoE++ 不得读成 at：{:?}", pp.standards);
+        assert!(pp.bt_unknown);
+        assert_eq!(pp.max_pse_watts(), None);
+
+        // 「非标准PoE+」是复合否定词，不得读成 at
+        assert!(poe_standards("非标准PoE+ 供电").standards.is_empty());
+    }
+
+    #[test]
+    fn bt_unknown_still_reports_a_lower_bound() {
+        // N-105-2：下界（at = 30W）是可证明的，别因「上限不确定」把能带的 PD 也推进人工
+        let s = poe_standards("802.3af/at/bt");
+        assert_eq!(s.max_pse_watts(), None, "上限不得猜");
+        assert_eq!(s.lower_bound_pse_watts(), Some(30.0), "下界可给");
+        // 一个 25W 的 PD 在下界之内 → 可直接判带得动
+        assert!(25.0 <= s.lower_bound_pse_watts().unwrap());
     }
 
     #[test]
