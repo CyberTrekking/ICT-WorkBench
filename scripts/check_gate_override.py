@@ -1568,6 +1568,9 @@ def _check_gap_severity(root: Path) -> Dict[str, str]:
         _skip = set(_pa.ERROR_CODE_TAGS)
     except Exception as exc:  # noqa: BLE001  - 真空失败要红，不能当通过
         return _check("gap_severity", FAIL, f"无法导入 pick_any.gap_tags：{exc}")
+    _MARKED: list = []
+    GATE_IGNORE = "# gate-ignore: regex"
+
     def _src_tags(body: str) -> list:
         """源码里会真正发射的缺口标签：ast 取字符串常量，只跳过两类不可能发射的位置。
 
@@ -1599,13 +1602,27 @@ def _check_gap_severity(root: Path) -> Dict[str, str]:
                     for arg in node.args:
                         if isinstance(arg, ast.Constant):
                             skip_ids.add(id(arg))
-        # 还有一种：正则片段被拆成多个常量再用 + 拼（如 r"|(?<![没所])有\s*"），
-        # ast 里它既不是 re.* 的实参、也不在 docstring，只能按「内容像不像模式」排掉。
-        # 判据是正则元语法，不是行；缺口文案里不会出现 `(?<` / `\s` / `[^` / `|`。
+        # 正则片段被拆成多个常量再用 + 拼（如 r"|(?<![没所])有\s*"）时，ast 里它既不是
+        # re.* 的实参也不在 docstring。第 123 轮按 T12 N-122-1 改：**不再按内容猜**——
+        # 内容是模式还是缺口文案，由源码作者在该行写 `# gate-ignore: regex` 显式声明；
+        # 没写的，即使含 `|` / `[^` 也一律当缺口文案去查标签。这样豁免都落在 diff 里，
+        # 而「带 | 的缺口文案」不会自己消失。
         _PAT = re.compile(r"\(\?<|\(\?:|\\[sdwSDWbB]|\[\^|\\\.|\\\(|\|")
-        keep = [n.value for n in ast.walk(tree)
-                if isinstance(n, ast.Constant) and isinstance(n.value, str)
-                and id(n) not in skip_ids and not _PAT.search(n.value)]
+        lines = body.splitlines()
+        keep = []
+        marked = 0
+        for n in ast.walk(tree):
+            if not (isinstance(n, ast.Constant) and isinstance(n.value, str)):
+                continue
+            if id(n) in skip_ids:
+                continue
+            if _PAT.search(n.value):
+                ln = lines[n.lineno - 1] if 0 < n.lineno <= len(lines) else ""
+                if GATE_IGNORE in ln:
+                    marked += 1
+                    continue
+            keep.append(n.value)
+        _MARKED.append(marked)
         return _tags("\n".join(keep))
 
     emitted: set[str] = set()
@@ -1637,7 +1654,60 @@ def _check_gap_severity(root: Path) -> Dict[str, str]:
     if blk_c and blk_c != (got - adv):
         return _check("gap_severity", FAIL,
                       f"阻断集不一致：契约 {len(blk_c)} 个 / 代码（非 ADVISORY）{len(got - adv)} 个")
-    return _check("gap_severity", PASS, f"7 前缀逐字对齐：{len(got)} 个（阻断 {len(got - adv)} / 提示 {len(adv)}）")
+    return _check("gap_severity", PASS,
+                  f"前缀逐字对齐：{len(got)} 个（阻断 {len(got - adv)} / 提示 {len(adv)}）；"
+                  f"re 豁免标记 {sum(_MARKED)} 条（须在源码里写 `# gate-ignore: regex`）")
+
+
+def _check_money_ledger(root: Path) -> Dict[str, str]:
+    """钱账自洽（第 123 轮按 T12 第 122 轮必带 6 新增）。
+
+    为什么单独一项：24 项门禁里没有一项管钱。审的都是词表、契约、品牌、快照，
+    金额、型号-部件匹配、0 价件全靠人眼。第 122 轮活体：框式核心机箱解析成 520 元的
+    24 口交换机（真机箱 17,550），每档少算 3.4 万；电源 PM-0053 不在报价单、0 元出价且无缺口。
+    三条断言（可证伪：把错型号塞回去，本项必红）：
+      ① 合计 = Σ小计（行后追加/改价必须重算合计）
+      ② 0 价行必须带缺口说明，不许白送
+      ③ 机箱行型号必须是机箱表里的真型号，且单价 ≥ 5000（防「拿交换机当机箱」）
+    """
+    sys.path.insert(0, str(root / "spikes" / "pick"))
+    try:
+        import nl2plan as N
+        import pick_any as P
+    except Exception as exc:  # noqa: BLE001
+        return _check("money_ledger", FAIL, f"无法导入选型模块：{exc}")
+    chassis = {P.real_of(k) for k in getattr(P, "CHASSIS", {})}
+    problems: list[str] = []
+    cases = [
+        "200 人的办公楼，3 层，200 个网络信息点，20 个监控摄像头",
+        "园区 3 栋楼，500 人，室外覆盖，需要防火墙和冗余",
+    ]
+    checked = 0
+    for text in cases:
+        out = N.build(text)
+        for tier in ("eco", "mid", "perf"):
+            r = out["plans"][tier]["result"]
+            rows = r.get("rows") or []
+            checked += 1
+            tp = round(sum((x[5] or 0) for x in rows), 2)
+            tc = round(sum((x[6] or 0) for x in rows), 2)
+            if abs(tp - round(r.get("tp") or 0, 2)) > 0.01 or abs(tc - round(r.get("tc") or 0, 2)) > 0.01:
+                problems.append(f"{tier}：合计 {r.get('tp')}/{r.get('tc')} ≠ Σ小计 {tp}/{tc}")
+            gap_text = " ".join(str(g[2]) for g in (r.get("gaps") or []))
+            for x in rows:
+                if not (x[3] or x[4]) and x[2] not in gap_text:
+                    problems.append(f"{tier}：0 价行 {x[2]}（{x[0]}）没有缺口说明")
+            for x in rows:
+                if "机箱" in str(x[0]):
+                    if str(x[2]) not in chassis:
+                        problems.append(f"{tier}：机箱行型号 {x[2]} 不在机箱表")
+                    elif (x[3] or 0) < 5000:
+                        problems.append(f"{tier}：机箱行单价 {x[3]} < 5000（疑似拿别的设备顶替）")
+    if checked == 0:
+        return _check("money_ledger", FAIL, "一条方案都没生成（用例或接口失效）")
+    if problems:
+        return _check("money_ledger", FAIL, "；".join(problems[:4]))
+    return _check("money_ledger", PASS, f"{checked} 个方案：合计=Σ小计、0 价必带缺口、机箱行型号与单价合规")
 
 
 def _check_nl_selftest(root: Path) -> Dict[str, str]:
@@ -1758,6 +1828,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_brand_neutral(root),
         _check_nl_selftest(root),
         _check_gap_severity(root),
+        _check_money_ledger(root),
         _check_match_evidence_power(root),
         _check_match_snapshot(root),
         _check_capability(root),

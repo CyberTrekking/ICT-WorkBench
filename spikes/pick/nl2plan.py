@@ -301,10 +301,14 @@ def _lines_for(req, prof, sz):
         _cost, _per, _box, _board = _sel
         prof["frame_fill"] = {"box_qty": _box, "mgmt": _box, "boards": 2 * _per,
                               "psu": _box * 2, "board": _board}
-        prof["core_rule"] = (f"框式核心 1+1 主备：{_box} 台 PM-0037，"
+        _box_model = P.real_of("PM-0037")
+        prof["core_rule"] = (f"框式核心 1+1 主备：{_box} 台 {_box_model}，"
                              f"每逻辑核心 {_per} 块 {_board}，接入双归上联")
         prof["cores"] = 2
-        lines.append({"name": "框式核心机箱", "feat": "PM-0037", "qty": str(_box)})
+        # 第 122 轮 T12 C-122-1：这里过去写 "feat": "PM-0037"——把占位名当需求文本去撞库，
+        # 库里没有这个型号，兜底就选了最便宜的 24 口接入交换机（520 元）当机箱，少算 3.4 万。
+        # 占位名只用于源码里不写品牌，撞库前必须换成真名。
+        lines.append({"name": "框式核心机箱", "feat": _box_model, "qty": str(_box)})
     elif need_core:
         core_qty = max(core_qty, 1)
         core_line = "睿网络" if prof["line"] == "睿网络" else "BRAND"
@@ -504,9 +508,14 @@ def build(text, tiers=("eco", "mid", "perf")):
                     ("核心下行光口业务板", ff.get("board", "MODEL-0133"), ff["boards"],
                      "每块接全部接入交换机双归上联（24/48 口按总成本择优）"),
                     ("框式核心电源模块", "PM-0053", ff["psu"], "每机箱 1+1 冗余")):
-                d = P.RAW.get(mdl) or {}
+                real = P.real_of(mdl)          # 占位名 → 报价单真名，否则查不到价、静默 0 元
+                d = P.RAW.get(real) or {}
                 pr, cs = d.get("price") or 0, d.get("cost") or 0
-                r["rows"].append([nm, q, mdl, pr, cs, pr * q, cs * q, why])
+                r["rows"].append([nm, q, real, pr, cs, pr * q, cs * q, why])
+                if not (pr or cs):
+                    r["gaps"] = (r.get("gaps") or []) + [
+                        (nm, q, f"[待确认] 子件 {real} ×{q} 在报价单内无价格（或不在报价单），"
+                                f"需另行采购报价，本行暂按 0 元计")]
             # 补件后重算子件校验（D-388 补丁）：主控/板卡/电源是这一步才写进 rows 的，
             # compute_lines 阶段它们还不存在，沿用旧结论会把「已补齐」误报成缺件。
             # 只替换「缺必配子件」类结论，PoE 等其他阻断原样保留。

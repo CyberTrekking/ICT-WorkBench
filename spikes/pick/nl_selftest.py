@@ -57,6 +57,17 @@ def main():
         if any("未识别" in str(g[2]) for g in o["plans"][tr]["result"]["gaps"]):
             bad.append(("小办公 30 人", f"{tr} 档出现自造假缺口（说明行被当需求）"))
 
+    # 第 123 轮 T12 N-122-2：含「需要防火墙」的用例必须真的选出防火墙，而不是出一句
+    # 「未识别的设备类型（分类=firewall）」就过——family() 漏登记那 WALL 族时，三档全出这句话，
+    # 而用例照样「通过」，因为断言只查了自洽六项、没查这一类设备到底有没有落行。
+    _fw = N.build("园区 3 栋楼，500 人，室外覆盖，需要防火墙和冗余")
+    for tr in ("eco", "mid", "perf"):
+        _rr = _fw["plans"][tr]["result"]
+        if not any("防火墙" == str(r[0]) for r in _rr["rows"]):
+            bad.append(("需要防火墙", f"{tr} 档没有防火墙行（家族未登记或规则缺失）"))
+        if any("分类=firewall" in str(g[2]) for g in _rr["gaps"]):
+            bad.append(("需要防火墙", f"{tr} 档仍报「未识别的设备类型（分类=firewall）」"))
+
     # D-388 / 盲审 C8：天线方向能力必须真的被读到（以前全库零读取，等于能力不存在）；
     # 且解析异常不得静默返回空字典。
     import pick_engine as _E

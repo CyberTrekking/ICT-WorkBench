@@ -368,7 +368,7 @@ _WIFI_NEG = re.compile(
 # 正向：需求动词 / 具备 / 带 / 有（排除「没有 / 所有」）/ 无线网关类 / 无线速率类
 _WIFI_POS = re.compile(
     r"带\s*" + _WIFI_OBJ + r"|(?:需要|需|要|支持|具有|含有|含)\s*" + _WIFI_OBJ
-    + r"|(?<![没所])有\s*" + _WIFI_OBJ
+    + r"|(?<![没所])有\s*" + _WIFI_OBJ  # gate-ignore: regex
     + r"|无线网关|无线\s*一体|Wi-?Fi\s*[456]|无线速率|无线接入(?=[，。；;,、]|$|(?:速率|功能|能力|带宽))|无线上网"
     # 只认「5GHz / 5G无线 / 双频 / 三频」：裸「支持5G」不是射频（可能是 5G 上行/模组/专网），
     # 第 63 轮 B-63-1 实测四句被判真，且绕过披露。
@@ -1084,6 +1084,22 @@ def pick_board_by_req(desc, fam_boards, nblk=1):
     return best[0], ("[负偏离] " + "；".join(gap) if gap else "")
 
 
+def _missing_parts(parts) -> list:
+    """子件不在报价单 / 价格为 0 → 必须出缺口（第 122 轮 T12 C-122-2，D-024 同向）。
+
+    PM-0053 这类电源在配置表里登记了、但当前报价单没有它的价格行，过去会静默按 0 元出价，
+    客户看不出要另买。规则：取不到价就报，不许白送。
+    """
+    out = []
+    for m, n in parts or []:
+        d = RAW.get(m)
+        if d is None:
+            out.append(f"[待确认] 子件 {m} ×{n} 不在当前报价单（库外物料），需另行采购报价，本行暂按 0 元计")
+        elif not (d.get("price") or d.get("cost")):
+            out.append(f"[待确认] 子件 {m} ×{n} 报价单内无有效价格，需另行确认，本行暂按 0 元计")
+    return out
+
+
 def _with_power_gate(box, parts, gapstr):
     """机框成整机后按 contracts/power-gate.yaml 判电源负载（Σ额定 ≥ L）。
 
@@ -1091,6 +1107,9 @@ def _with_power_gate(box, parts, gapstr):
     FLAG（电源额定为派生值）→ 出价但写进缺口，不阻断（R-11 边界段）；
     PASS → 不写缺口，避免方案里塞噪声。
     """
+    _miss = _missing_parts(parts)
+    if _miss:
+        gapstr = "；".join(_miss + ([gapstr] if gapstr else []))
     verdict, code, msg = E.power_gate(box, parts)
     if verdict == "FAIL":
         return None, ((gapstr + "；") if gapstr else "") + f"[电源] {msg}；本行不放行"
@@ -1111,9 +1130,19 @@ def build_chassis(box_model, need_sfp, need_ge, need_xs, board_reqs=None):
     否则退回端口需求穷举：机箱绝不能只报空壳（R-07）；板卡组合取总价最低——
     「电光合一板」看着省槽，实际常比两块单板贵，必须比总价而不是拍脑袋。
     """
-    cfg = CHASSIS.get(box_model)
+    # 配置表按占位名登记（PM-0037），而选型拿到的是报价单真名（MODEL-0540）——
+    # 两个键都要能命中，否则机箱整行解析成「未登记」（第 122 轮 C-122-1 的连带坑）。
+    cfg = CHASSIS.get(box_model) or CHASSIS.get(PSEUDO_OF.get(str(box_model), ""))
     if not cfg:
         return None, f"[SLOT_MODEL_UNKNOWN] 机箱 {box_model} 未登记配套板卡/电源，无法配成整机"
+    # 配置表用占位名登记子件（源码不写品牌），撞库/计价必须换真名——
+    # 否则 RAW 里查不到，电源静默按 0 元出价（第 122 轮 T12 C-122-2）。
+    cfg = dict(cfg)
+    _psu = cfg.get("psu")
+    if isinstance(_psu, str):
+        cfg["psu"] = real_of(_psu)
+    elif isinstance(_psu, list):
+        cfg["psu"] = [real_of(x) for x in _psu]
     if not cfg.get("psu"):
         return None, f"报价单内无 {box_model} 配套电源型号，无法配成整机"
     # 同一机箱可能有多种电源可选（如 MODEL-0232 的 MODEL-0264 与 MODEL-0251），取成本最低的一种
@@ -1417,6 +1446,34 @@ def _load_error_code_tags() -> frozenset:
 
 
 ERROR_CODE_TAGS = _load_error_code_tags()
+
+
+def _load_real_of() -> dict:
+    """占位名 → 真名（.local/pseudo-model-map.csv）。生产代码只写占位符（R-03），
+    但选型必须拿真名去撞库——第 122 轮 T12 C-122-1 的根因就是把占位符当 feat 文本。"""
+    fp = Path(__file__).resolve().parents[2] / ".local" / "pseudo-model-map.csv"
+    try:
+        rows = fp.read_text(encoding="utf-8").splitlines()[1:]
+    except OSError:
+        return {}
+    out = {}
+    for ln in rows:
+        f = ln.split(",")
+        if len(f) >= 2 and f[0].strip() and f[1].strip():
+            out[f[1].strip()] = f[0].strip()
+    return out
+
+
+REAL_OF = _load_real_of()
+
+
+PSEUDO_OF = {v: k for k, v in REAL_OF.items()}
+
+
+def real_of(model) -> str:
+    """占位名换成报价单里的真型号；真名原样返回。"""
+    m = str(model or "")
+    return REAL_OF.get(m, m)
 
 
 def gap_tags(text) -> list:

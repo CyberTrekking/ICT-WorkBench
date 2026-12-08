@@ -435,9 +435,12 @@ def family(model):
         # MODEL-0446 是盒式企业路由器族：库里 18 台整机、9 台带机 ≥500。
         # 不登记这一族，所有中大型项目的网关候选池里就没有一台够用的，
         # pick_gateway 只能「退到最大带机 350」并在偏离里写一句了事（第 121 轮 T12 实证：
-        # 加这一行 nl_selftest 从 3/13 变 13/13）。族表另见 contracts/model-family.yaml。
+        # 加这一行 nl_selftest 从 3/13 变 13/13）。族表化（把这张 switch 表搬进契约、由门禁守着）
+        # 已登记为 M1 前置，见 contracts/pending-reviews.yaml P-06——注释不再指向不存在的文件。
         return "网关"
-    if model.startswith("PM-0063"):
+    if model.startswith(("PM-0063", "MODEL-0617")):
+        # 第 122 轮 T12 N-122-2：防火墙族一直漏登记，fam=防火墙 实际为 0 台，
+        # 「需要防火墙」的需求三档全出「未识别的设备类型」。
         return "防火墙"
     if model.startswith("PM-0062"):
         return "行为审计"

@@ -2,7 +2,7 @@
 # 目标：全部归零。每次清理一批后跑 `--tighten`，基线只降不升。
 # 为什么允许非零：存量分布在 AGENTS.md（决策证据）、contracts（取证 URL 里的型号）、
 # scripts（测试夹具与前缀规则），逐条改会动到证据或逻辑，需按轮次处理；基线是账，不是豁免。
-# 当前合计：可清型号 563 处 / 证据内型号 29 处 / 可清品牌 110 处 / 证据内品牌 43 处，覆盖 35 个文件。
+# 当前合计：可清型号 564 处 / 证据内型号 29 处 / 可清品牌 110 处 / 证据内品牌 43 处，覆盖 34 个文件。
 # 分类口径（C-87-1 / M-91-1）：四列 = 可清型号 / 证据内型号 / 可清品牌 / 证据内品牌。
 #   `*_evidence` 落在 URL / 取证字段内（`productModel=MODEL-…`、域名），删了链接打不开（R-13），
 #   只能由用户裁决，不算「可清债」。归零指的是 `model` 与 `brand` 这两列（型号与品牌同构）。
@@ -45,11 +45,6 @@ files:
     model_evidence: 4
     brand: 55
     brand_evidence: 7
-  - path: config/brand-neutral-baseline.yaml
-    model: 1
-    model_evidence: 0
-    brand: 0
-    brand_evidence: 0
   - path: contracts/composition-graph.yaml
     model: 27
     model_evidence: 5
@@ -201,7 +196,7 @@ files:
     brand: 18
     brand_evidence: 0
   - path: spikes/pick/pick_any.py
-    model: 0
+    model: 1
     model_evidence: 0
     brand: 20
     brand_evidence: 0
@@ -211,10 +206,10 @@ files:
     brand: 1
     brand_evidence: 0
   - path: spikes/pick/pick_engine.py
-    model: 2
+    model: 3
     model_evidence: 0
     brand: 1
     brand_evidence: 0
 
 # 最近一次 --force 的上升理由（N-114-2）：
-#   第122轮：family() 补一条路由器族前缀（命中型号 +2），属族表登记缺失修复；该族 18 台整机、9 台带机500以上，不登记则网关候选池无可用型号。T12 第121轮实证补此行后 nl_selftest 3/13→13/13。品牌/型号清理留待 B-85-1 第1步统一执行。
+#   第123轮：family() 补防火墙族前缀（+1 处型号命中），修 T12 N-122-2「防火墙整类不可选」；同批已登记 P-06 覆盖盲区。品牌型号清理仍待 B-85-1 第1步统一执行。
