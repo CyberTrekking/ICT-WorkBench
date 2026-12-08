@@ -494,6 +494,32 @@ _WIFI_SELF_RF_EXPLICIT = re.compile(
     re.I)
 
 
+# 射频口径的否定/正向（第 153 轮，别复用 _WIFI_NEG：它只认「无线」，
+# 「含射频模块，不用射频识别」会被它判成否定）
+_WIFI_RF_NEG = re.compile(
+    r"(?:不|没|未|无|非|无需|不含|不带)\s*(?:需要|需|含|带|用|配|支持|具备|自带|内置|集成|要求)?\s*"
+    r"(?:射频(?!识别|标签|ID)|无线\s*模块|Wi-?Fi\s*模块)", re.I)
+_WIFI_WEAK_RF = re.compile(
+    r"(?:无线|Wi-?Fi|WLAN|射频)[^，。；;,]{0,4}?(?:由|经|作为|用作|当作|仅供|专供|仅用于|专门用于)", re.I)
+_WIFI_RF_POS = re.compile(
+    r"(?:含|带|有|支持|具备|内置|自带|集成|配有|焊有)\s*"
+    r"(?:射频(?!识别|标签|ID)|无线\s*模块|Wi-?Fi\s*模块)", re.I)
+
+
+def _wifi_rf_polarity(text: str) -> tuple[bool, bool]:
+    """返回 (有正向射频陈述, 有明确射频否定)，逐分句过极性。"""
+    pos = neg = False
+    for c in _WIFI_CLAUSE.split(text or ""):
+        for m in _WIFI_RF_POS.finditer(c):
+            if _wifi_polarity(c, m.start()):
+                neg = True
+            else:
+                pos = True
+        if _WIFI_RF_NEG.search(c):
+            neg = True
+    return pos, neg
+
+
 def _wifi_self_rf_explicit(text: str) -> bool:
     """显式能力陈述的**唯一**入口：命中且分句内无否定 → True。"""
     for c in _WIFI_CLAUSE.split(text or ""):
@@ -759,8 +785,15 @@ def gw_wifi_need(text: str):
     # 不是「客户不需要」。必须走披露，绝不许 (False, False) 静默放过。
     # 兜底只对「射频」开：裸「无线」「WiFi」在既有矩阵里是明确的「不是需求」，
     # 对它开披露会把这批既有口径整体翻面（第 153 轮实测 5 条静态用例翻红）。
-    if (not need and re.search(r"射频(?!识别|标签|ID)", t) and not _WIFI_NEG.search(t)
-            and not _WIFI_THIRD.search(t)):
+    _rf_pos, _rf_neg = _wifi_rf_polarity(t)
+    if _rf_pos:
+        return True, False
+    if not need and re.search(r"射频(?!识别|标签|ID)", t) and not _rf_neg:
+        # 提到射频但规则都没判出「要」：这是「我没看懂」，走披露，不许静默判否
+        return False, True
+    # 「无线由底座提供」「本机无线作为管理通道」：对象词后接来源/角色词，
+    # 三元组绑不上，但也不能当作「不需要」——走披露（第 153 轮 E-153-1 同类）。
+    if not need and not _WIFI_NEG.search(t) and _WIFI_WEAK_RF.search(t):
         return False, True
     return need, False
 
