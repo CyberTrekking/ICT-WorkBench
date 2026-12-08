@@ -722,15 +722,20 @@ pub fn import_composition_edges(
                 if sku.is_empty() || !seen_sku.insert(sku.clone()) {
                     continue;
                 }
-                let found: Option<i64> = conn
-                    .query_row(
-                        "SELECT 1 FROM sku WHERE sku_id = ?1",
-                        rusqlite::params![sku],
-                        |r| r.get(0),
-                    )
-                    .ok();
-                if found.is_none() {
-                    missing.push((sku, n + 2));
+                // 只把「查无此行」当缺失。表不存在 / 库损坏 / 类型不符必须原样报出来，
+                // 否则用户会看到「型号不在 sku 表里」这种指错方向的诊断（N-162-4）。
+                match conn.query_row(
+                    "SELECT 1 FROM sku WHERE sku_id = ?1",
+                    rusqlite::params![sku],
+                    |r| r.get::<_, i64>(0),
+                ) {
+                    Ok(_) => {}
+                    Err(rusqlite::Error::QueryReturnedNoRows) => missing.push((sku, n + 2)),
+                    Err(e) => {
+                        return Err(format!(
+                            "查 `sku` 表失败（{e}）——这是库结构/连接问题，不是型号缺失，别照着「补型号」去改"
+                        ))
+                    }
                 }
             }
         }
@@ -1105,6 +1110,17 @@ mod tests {
         assert!(err.contains("PM-0009") && err.contains("PM-0001"), "{err}");
         assert!(err.contains("先导型号主数据"), "{err}");
         assert_eq!(count_edges(&db), 0, "报错时一条都不许写");
+    }
+
+    #[test]
+    fn composition_import_does_not_missay_a_broken_db_as_missing_skus() {
+        // N-162-4：`sku` 表本身不在时，不能报「型号不在 sku 表」——那会把人引去补型号。
+        let db = db_with_skus(&["PM-0001", "PM-0002"]);
+        db.connection().execute("DROP TABLE sku", []).unwrap();
+        let csv = format!("{COMPOSITION_HEADER}PM-0001,PM-0002,requires,psu,,1,,1,手册,E1,\n");
+        let err = import_composition_edges(db.connection(), &csv).unwrap_err();
+        assert!(err.contains("查 `sku` 表失败"), "{err}");
+        assert!(!err.contains("不在 `sku` 表里的型号"), "不得误诊成缺型号：{err}");
     }
 
     #[test]

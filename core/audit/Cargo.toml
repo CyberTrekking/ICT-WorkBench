@@ -10,3 +10,8 @@ path = "src/lib.rs"
 
 [dependencies]
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+
+[dev-dependencies]
+ictwb-spec-job = { path = "../spec_job" }
+ictwb-db = { path = "../db" }
+ictwb-schema = { path = "../schema" }
