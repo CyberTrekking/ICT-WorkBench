@@ -24,6 +24,7 @@ slots:
   - {id: fw_throughput_gbps, version: 1, demand_key: fw_throughput_gbps}
   - {id: layer3, version: 1, demand_key: layer3}
   - {id: fiber_10g_ports, version: 1, demand_key: fiber_10g_ports}
+  - {id: fiber_40g_ports, version: 1, demand_key: null}
   - {id: poe_port_w, version: 1, demand_key: null}
   - {id: uplink_speed, version: 1, demand_key: null}
   - {id: ap_capacity, version: 1, demand_key: ap_capacity}

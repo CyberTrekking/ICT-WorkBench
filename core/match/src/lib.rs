@@ -85,6 +85,7 @@ impl Fact {
 pub const REGISTERED_SLOTS: &[&str] = &[
     "copper_ports",
     "fiber_ports",
+    "fiber_40g_ports",
     "form",
     "poe",
     "poe_budget_w",

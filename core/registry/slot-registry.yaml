@@ -120,6 +120,11 @@ slots:
     label: 万兆光口数
     demand_key: fiber_10g_ports
     reason: "D-478：需求写「4万兆」时，光口数够不代表速率够——MODEL-0207 有 4 个 1G 光口也能过 fiber_ports≥4，但它不是万兆。官网「万兆SFP+光口」116 台出现 / 76 台有数字，是可靠值"
+  - id: fiber_40g_ports
+    version: 1
+    label: 40G 光口数
+    demand_key: null
+    reason: "D-528：40G 口向下可拆 4×10G。案例8 的核心机型只有 24 万兆 + 2 个 40G、千兆光口 0，靠它才既满足「4 万兆上联」又满足「24 千兆光」，否则只能退回 672Gbps 的二层机"
   - id: scene
     version: 1
     label: 建筑类型 / 使用场景

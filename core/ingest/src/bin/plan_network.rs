@@ -890,6 +890,41 @@ fn main() {
                 })
             })
             .collect();
+        // D-528（用户 2026-12-09 定「算，交付页标注」）：千兆光口靠万兆口插千兆模块顶上。
+        // 这不是缺陷（万兆口速率向下兼容），但客户清单里「千兆光口 24」和实物口型不一致，
+        // 不标出来就是让人到货才发现插的是降速模块。
+        for row in &set.rows {
+            let Some(n) = row.cand.supply.get("gig_via_10g").copied().filter(|v| *v > 0.0) else {
+                continue;
+            };
+            let n40 = row.cand.supply.get("gig_via_40g").copied().unwrap_or(0.0);
+            if n40 > 0.0 {
+                println!(
+                    "  [降速] {} 千兆光口不足：{:.0} 个用万兆口插千兆模块、{:.0} 个用 40G 口拆 4×10G 再降速——端口数是够的，但高速口被占用，且需额外配 40G 转 4×10G 拆分线",
+                    row.label, n - n40, n40
+                );
+            } else {
+                println!(
+                    "  [降速] {} 千兆光口不足，其中 {:.0} 个靠万兆口插千兆模块承担——端口数是够的，但实际是降速使用，接线与选模块时按万兆口算",
+                    row.label, n
+                );
+            }
+            devs.push(Deviation {
+                item: format!("{} 千兆光口降速使用", row.label),
+                direction: Direction::Below,
+                magnitude: {
+                    let n40 = row.cand.supply.get("gig_via_40g").copied().unwrap_or(0.0);
+                    if n40 > 0.0 {
+                        format!("{:.0} 个千兆光口由万兆口降速承担，另有 {:.0} 个由 40G 口拆 4×10G 承担", n - n40, n40)
+                    } else {
+                        format!("{n:.0} 个千兆光口由万兆口降速承担")
+                    }
+                },
+                basis: "官网该机型千兆 SFP 光口数不足，万兆口向下兼容千兆模块；40G 口可按 4×10G 拆分".into(),
+                impact: "端口满足但占用万兆口；后续要上万兆链路时这些口已被占用".into(),
+                needs_human: false,
+            });
+        }
         // D-525：容量 / 转发率排第三，不进淘汰线，但缺口必须记账。
         // 用户拍板的口径：差 2 倍以内直接配、写偏离；超过 2 倍仍配盒式（不自动换框式），
         // 但要醒目提示「性能缺口大，建议改框式求确认」。

@@ -657,7 +657,78 @@ pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
                 None => class_note = Some(format!("品类未定（需求要 {want}）")),
             }
         }
-        let j = judge_all(&line.hard, &c.facts);
+        // D-528（用户 2026-12-09 定「万兆口插千兆模块降速顶千兆光，算，交付页标注」）：
+        // 高速口向下兼容，按 40G → 万兆 → 千兆 三级补缺口，只补缺口、不重复占用：
+        //   ① 万兆不够时，富余 40G 拆 4×10G（整口拆，多出来的闲置）；
+        //   ② 千兆不够时，先用满足万兆要求后的富余万兆口顶；
+        //   ③ 还不够，再从富余 40G 拆一组出来顶千兆。
+        // 官网写「千兆SFP光口 0」不等于接不了千兆——是没写，不是没有。但这是降速使用，
+        // 占用的是高速口，必须把被顶上的数量带出去（supply: gig_via_10g / gig_via_40g），
+        // 结果页据此标注，不许静默。
+        let mut facts = c.facts.clone();
+        let mut gig_via_10g = 0.0f64;
+        let mut gig_via_40g = 0.0f64;
+        {
+            let need_of = |slot: &str| {
+                line.hard.iter().find(|r| r.slot == slot).and_then(|r| match r.kind {
+                    Kind::AtLeast(v) => Some(v),
+                    _ => None,
+                })
+            };
+            let fact_of = |facts: &[ictwb_match::Fact], slot: &str| -> Option<f64> {
+                facts.iter().find(|f| f.slot == slot).and_then(|f| f.value)
+            };
+            let need1 = need_of("fiber_ports");
+            let need10 = need_of("fiber_10g_ports");
+            if need1.is_some() || need10.is_some() {
+                let mut have40 = fact_of(&facts, "fiber_40g_ports").unwrap_or(0.0);
+                let need40 = need_of("fiber_40g_ports").unwrap_or(0.0);
+                let mut have10 = fact_of(&facts, "fiber_10g_ports").unwrap_or(0.0);
+                let mut have1 = fact_of(&facts, "fiber_ports").unwrap_or(0.0);
+
+                // ① 40G 拆 10G 补万兆缺口
+                if let Some(n10) = need10 {
+                    if have10 + 1e-9 < n10 {
+                        let short = n10 - have10;
+                        let spare40 = (have40 - need40).max(0.0);
+                        let use40 = (short / 4.0).ceil().min(spare40);
+                        if use40 > 0.0 {
+                            let add = (use40 * 4.0).min(short);
+                            have10 += add;
+                            have40 -= use40;
+                        }
+                    }
+                }
+                // ② 富余万兆顶千兆
+                if let Some(n1) = need1 {
+                    if have1 + 1e-9 < n1 {
+                        let spare10 = (have10 - need10.unwrap_or(0.0)).max(0.0);
+                        let add = (n1 - have1).min(spare10);
+                        if add > 0.0 {
+                            have1 += add;
+                            gig_via_10g = add;
+                        }
+                    }
+                    // ③ 千兆还缺，再从富余 40G 拆整口（一口出 4 个 10G）
+                    while have1 + 1e-9 < n1 && have40 - need40 >= 1.0 {
+                        have40 -= 1.0;
+                        let add = (n1 - have1).min(4.0);
+                        have1 += add;
+                        gig_via_40g += add;
+                    }
+                }
+
+                for f in facts.iter_mut() {
+                    match f.slot.as_str() {
+                        "fiber_40g_ports" => f.value = Some(have40),
+                        "fiber_10g_ports" => f.value = Some(have10),
+                        "fiber_ports" => f.value = Some(have1),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let j = judge_all(&line.hard, &facts);
         if j.is_blocked() {
             blocked += 1;
             continue;
@@ -667,10 +738,17 @@ pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
         if let Some(n) = class_note {
             notes.push(n);
         }
+        let mut cc = c.clone();
+        if gig_via_10g > 0.0 {
+            cc.supply.insert("gig_via_10g".to_string(), gig_via_10g);
+        }
+        if gig_via_40g > 0.0 {
+            cc.supply.insert("gig_via_40g".to_string(), gig_via_40g);
+        }
         if notes.is_empty() {
-            ok.push(c.clone());
+            ok.push(cc);
         } else {
-            unsure.push((c.clone(), notes));
+            unsure.push((cc, notes));
         }
     }
     Triage { ok, unsure, blocked }
@@ -1838,6 +1916,71 @@ mod tests {
             expect: vec![],
             models: vec![],
         }
+    }
+
+    fn f(slot: &str, v: Option<f64>) -> ictwb_match::Fact {
+        ictwb_match::Fact {
+            slot: slot.into(),
+            value: v,
+            tier: None,
+            grade: ictwb_evidence::Grade::E1,
+            manual_entry: false,
+            verified: true,
+        }
+    }
+
+    fn fiber_line(gig: f64, ten: f64) -> LineSpec {
+        LineSpec {
+            label: "核心".into(),
+            class: Some("switch".into()),
+            qty: 1,
+            hard: vec![
+                Requirement { slot: "fiber_ports".into(), kind: Kind::AtLeast(gig) },
+                Requirement { slot: "fiber_10g_ports".into(), kind: Kind::AtLeast(ten) },
+            ],
+            expect: vec![],
+            models: vec![],
+        }
+    }
+
+    fn fiber_cand(sku: &str, gig: f64, ten: f64, f40: f64) -> Cand {
+        let mut c = cand(sku, 100.0, 0.0, 0.0);
+        c.facts = vec![
+            f("fiber_ports", Some(gig)),
+            f("fiber_10g_ports", Some(ten)),
+            f("fiber_40g_ports", Some(f40)),
+        ];
+        c
+    }
+
+    /// D-528：官网「千兆SFP光口 0」的机型不是接不了千兆——万兆口插千兆模块就是千兆口。
+    /// 案例8 的 6100：24 万兆 + 2 个 40G、千兆口 0，需求「24 千兆光 + 4 万兆」。
+    /// 20 个由富余万兆顶（24−4），4 个由 40G 拆 4×10G 顶；两笔都要能查出来，且不许静默。
+    #[test]
+    fn ten_gig_and_40g_can_cover_gigabit_fiber() {
+        let t = triage(&fiber_line(24.0, 4.0), &[fiber_cand("BIG", 0.0, 24.0, 2.0)]);
+        assert_eq!(t.ok.len(), 1, "端口是够的（靠降速），不该被淘汰");
+        let c = &t.ok[0];
+        assert_eq!(c.supply.get("gig_via_10g").copied(), Some(20.0));
+        assert_eq!(c.supply.get("gig_via_40g").copied(), Some(4.0));
+    }
+
+    /// 反证：万兆口只够满足万兆要求时，一个都不能拿来顶千兆——否则等于拿上联口充数。
+    /// 24 万兆但要求 24 万兆 → 富余 0；只有一个 40G 也只能补 4 个，凑不齐 24 千兆。
+    #[test]
+    fn no_spare_ten_gig_means_no_covering() {
+        let t = triage(&fiber_line(24.0, 24.0), &[fiber_cand("TIGHT", 0.0, 24.0, 1.0)]);
+        assert!(t.ok.is_empty(), "万兆全被占满、40G 只够补 4 个，就不能算满足 24 千兆");
+        assert_eq!(t.blocked, 1);
+    }
+
+    /// 有真千兆光口的机型不该被打上降速标记——那是凭空造缺口。
+    #[test]
+    fn real_gig_fiber_ports_are_not_marked_downgraded() {
+        let t = triage(&fiber_line(24.0, 4.0), &[fiber_cand("REAL", 28.0, 4.0, 0.0)]);
+        assert_eq!(t.ok.len(), 1);
+        assert!(t.ok[0].supply.get("gig_via_10g").is_none(), "有 28 个真千兆口，不该记降速");
+        assert!(t.ok[0].supply.get("gig_via_40g").is_none());
     }
 
     /// D-520：8 口需求下，8 口机 = 1 倍、16 口机 = 2 倍（不判超配）、24 口机 = 3 倍（判超配）。
