@@ -651,7 +651,7 @@ fn main() {
             }
         }
 
-        let devs: Vec<Deviation> = set
+        let mut devs: Vec<Deviation> = set
             .rows
             .iter()
             .filter_map(|r| {
@@ -669,6 +669,31 @@ fn main() {
                 })
             })
             .collect();
+        // D-496：**端口规格超出需求，必须注明**（D-019 / R-10）。
+        // p6b 实测：需求写「8 口接入交换机」，30 台 AP 用 4 台 8 口机装不下（28 口 < 30），
+        // 引擎换成 16 口机解决了容量——这个做法本身没错，但**它比客户写的规格大了一档**，
+        // 招标里「8 口」往往是写死的，不注明就等于偷偷改了客户的规格书。
+        for row in &set.rows {
+            let Some(l) = demand.lines.iter().find(|l| l.label == row.label) else { continue };
+            let need = l.hard.iter().find_map(|r| match r.kind {
+                Kind::AtLeast(v) if r.slot == "copper_ports" => Some(v),
+                _ => None,
+            });
+            let (Some(need), Some(sup)) = (need, row.cand.supply.get("copper_ports").copied())
+            else {
+                continue;
+            };
+            if need > 0.0 && sup / need > 1.5 {
+                devs.push(Deviation {
+                    item: format!("{} 端口规格", row.label),
+                    direction: Direction::Above,
+                    magnitude: format!("{:.1} 倍（需求 {need:.0} 口，配 {sup:.0} 口）", sup / need),
+                    basis: "选型结论：硬约束只要求 ≥N 口，引擎按下游容量选了更大的机型".into(),
+                    impact: "口数用不满、价格偏高；若招标/清单写死了口数，这属于偏离规格".into(),
+                    needs_human: true,
+                });
+            }
+        }
         // 自洽没过就不导出——UI 侧也没有绕过的口子（R-07 / D-430）
         let rows = match export_rows(&lines, &devs, !blocked) {
             Ok(r) => r,
@@ -687,6 +712,17 @@ fn main() {
         }
         for n in &mod_notes {
             println!("  [光模块] {n}");
+        }
+        // D-496：偏离不打印就等于没注明——用户看不到，导出表里也只有列名没有值
+        for d in &devs {
+            println!(
+                "  [偏离] {}：{}（依据：{}）。影响：{}{}",
+                d.item,
+                d.magnitude,
+                d.basis,
+                d.impact,
+                if d.needs_human { "【需人工确认】" } else { "" }
+            );
         }
         println!("  合计单价 {:.2} / 合计成本 {:.2}", tot.price, tot.cost);
         sigs.push((set.tier.label(), set.signature()));
