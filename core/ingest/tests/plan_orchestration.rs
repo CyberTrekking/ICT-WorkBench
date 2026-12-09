@@ -385,6 +385,8 @@ fn part_without_its_chassis_blocks_the_tier() {
         rules: vec![],
         ctx: Default::default(),
         poe_load_w: None,
+
+        optical_ok: false,
     };
     // 只有子件能过（父整机被硬约束淘汰的极端情形）
     let only_psu = vec![cand("PSU-1", Some("switch"), 100.0, None)];
@@ -426,6 +428,8 @@ fn part_with_its_chassis_is_not_an_orphan() {
         rules: vec![],
         ctx: Default::default(),
         poe_load_w: None,
+
+        optical_ok: false,
     };
     let both = vec![cand("CHASSIS-1", Some("switch"), 100.0, None), cand("PSU-1", Some("switch"), 10.0, None)];
     let (_, sets, _) = ictwb_ingest::plan::plan_all_tiers_full(

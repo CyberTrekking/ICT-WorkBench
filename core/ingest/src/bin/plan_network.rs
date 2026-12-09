@@ -15,7 +15,8 @@ use std::path::PathBuf;
 use ictwb_consistency::{check_poe_budget, check_poe_port};
 use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
-    count_cases, economy_cost_tolerance, load_candidates, load_cases, load_cases_excluding, load_class,
+    count_cases, economy_cost_tolerance, is_optical_family, load_candidates, load_cases, load_cases_excluding, load_class,
+    optical_filtered_count,
     parse_demand, pd_watts, plan_all_tiers_full, Cand, Demand, LineSpec,
 };
 use ictwb_match::{Kind, Requirement};
@@ -51,6 +52,7 @@ fn demo() -> Demand {
         ctx: [("scene".to_string(), "office".to_string())].into_iter().collect(),
         // 6 个 AP 按每台 15W 算：与 ask-flow 的推导表同口径
         poe_load_w: Some(90.0),
+        optical_ok: false,
         lines: vec![
             line(
                 "出口网关",
@@ -270,7 +272,16 @@ fn main() {
         println!();
     }
 
-    let cands = load_candidates(&db, &classes);
+    let cands = load_candidates(&db, &classes, demand.optical_ok);
+    // D-544：族隔离不许静默。以太网单挡掉的易光整机必须说出来，否则用户以为库里没这些货。
+    if !demand.optical_ok {
+        let n = optical_filtered_count(&db);
+        if n > 0 {
+            println!(
+                "· 按「以太网配单不使用易光产品」的口径，本次已排除 {n} 台易光/PON 整机（要出全光方案请在需求里写 optical: true）"
+            );
+        }
+    }
     // 机框装配材料：子件池 + 组合边。只在一层成品全灭时才会被用到（D-501）
     let rig = ictwb_ingest::plan::Rig::load(&db, &classes);
     println!("组合边 {} 条，子件 {} 个", rig.edges.len(), rig.parts.len());
@@ -1204,6 +1215,7 @@ fn main() {
             rules: demand.rules.clone(),
             ctx: demand.ctx.clone(),
             poe_load_w: demand.poe_load_w,
+            optical_ok: demand.optical_ok,
         };
         let (_, loosesets, _) =
             plan_all_tiers_full(&loose, &cands, &cfg, &known, Some(&subs), &cases, &rig);
@@ -1315,6 +1327,7 @@ fn main() {
             rules: demand.rules.clone(),
             ctx: demand.ctx.clone(),
             poe_load_w: demand.poe_load_w,
+            optical_ok: demand.optical_ok,
         };
         let (_, nfsets, _) =
             plan_all_tiers_full(&no_fiber, &cands, &cfg, &known, Some(&subs), &cases, &rig);

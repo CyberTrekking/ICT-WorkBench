@@ -25,6 +25,8 @@ fn demand(lines: Vec<LineSpec>) -> Demand {
         rules: Vec::new(),
         ctx: Default::default(),
         poe_load_w: None,
+
+        optical_ok: false,
     }
 }
 

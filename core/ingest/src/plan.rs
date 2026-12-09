@@ -196,6 +196,10 @@ pub struct Demand {
     pub ctx: BTreeMap<String, String>,
     /// 整网受电需求总功率（W）。不填就不做 PoE 预算校验——**不默认当作摄像头场景**。
     pub poe_load_w: Option<f64>,
+    /// 本单是否要 PON/易光（全光）方案。**默认 false**——用户口径：以太网配单默认不兼容易光产品、
+    /// 不使用易光产品（D-544）。只有需求里明写 `optical: true`（将来由解析层从「易光/PON/全光」等
+    /// 关键词置真）才放易光整机进候选池。
+    pub optical_ok: bool,
 }
 
 fn parse_kind(item: &serde_json::Value, slot: &str) -> Result<Kind, String> {
@@ -284,7 +288,8 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
         }
     }
     let poe_load_w = v.get("poe_load_w").and_then(|x| x.as_f64());
-    Ok(Demand { title, lines, rules, ctx, poe_load_w })
+    let optical_ok = v.get("optical").and_then(|x| x.as_bool()).unwrap_or(false);
+    Ok(Demand { title, lines, rules, ctx, poe_load_w, optical_ok })
 }
 
 fn parse_hard(v: &serde_json::Value) -> Result<Vec<Requirement>, String> {
@@ -437,20 +442,57 @@ impl Rig {
     }
 }
 
-pub fn load_candidates(db: &ictwb_db::Db, classes: &BTreeMap<String, String>) -> Vec<Cand> {
+/// 判断一个报价单「产品系列」是不是易光（PON/全光线）。
+///
+/// D-544（用户 2026-12-09 当面纠正）：**易光产品兼容以太网产品，但以太网产品一般不兼容易光
+/// （个别兼容）；以太网配单时默认不兼容、不使用易光产品**。所以以太网单里易光整机不进候选池，
+/// 需要 PON 方案时由需求显式声明 `optical: true` 才放行。
+///
+/// 判据只认报价单的「产品系列」列（`sku.series`）——那是厂商自己给的分线，不是型号名猜测。
+/// 实测：`SMB易光产品` 56 台（finished 35 / subassembly 20 / bundle 1）。
+pub fn is_optical_family(series: &str) -> bool {
+    let s = series.trim();
+    s.contains("易光") || s.contains("全光") || s.contains("PON")
+}
+
+/// 以太网单被族隔离挡掉的整机数（供结果页/日志报出来，不许静默）。
+pub fn optical_filtered_count(db: &ictwb_db::Db) -> usize {
+    db.connection()
+        .query_row(
+            "SELECT COUNT(*) FROM sku WHERE role = 'finished' AND series LIKE '%易光%'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n as usize)
+        .unwrap_or(0)
+}
+
+pub fn load_candidates(
+    db: &ictwb_db::Db,
+    classes: &BTreeMap<String, String>,
+    optical_ok: bool,
+) -> Vec<Cand> {
     let conn = db.connection();
     let mut stmt = conn
-        .prepare("SELECT sku_id, price, cost FROM sku WHERE role = 'finished'")
+        .prepare("SELECT sku_id, price, cost, series FROM sku WHERE role = 'finished'")
         .expect("读 sku");
     let base: Vec<(String, f64, f64)> = stmt
         .query_map([], |r| {
             // 同上：成本列缺失 → 0.0（未知），不许拿售价补
             let price: f64 = r.get(1)?;
             let cost: Option<f64> = r.get(2)?;
-            Ok((r.get(0)?, price, cost.unwrap_or(0.0)))
+            let series: Option<String> = r.get(3).ok();
+            Ok((r.get(0)?, price, cost.unwrap_or(0.0), series))
         })
         .expect("query sku")
         .filter_map(Result::ok)
+        // 族隔离（D-544）：以太网单里不放易光整机进候选池。
+        // 放在数据入口而不是某几层筛选里——否则又会像 D-543 那样只挡住 AP 层，
+        // 交换机、出口网关兜底、替代推荐三条路各漏一次。
+        .filter(|(_, _, _, series)| {
+            optical_ok || !series.as_deref().map(is_optical_family).unwrap_or(false)
+        })
+        .map(|(sku, price, cost, _)| (sku, price, cost))
         .collect();
 
     let mut pstmt = conn
@@ -1812,16 +1854,45 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
     }
     // 网关的 LAN 口得接得下所有接入交换机，否则就是「网关门数不够」——
     // 实测不约束的话会给 130 间客房的酒店配一台 4 口家用级路由，那是方案错，不是排序错。
+    // 先分清「核心/汇聚层」和「接入层」：判据与 mark_poe_budget_required 同口径
+    // （光口 ≥24，或有万兆上联且电口不多于 4 个）。
+    //
+    // D-544 连带修（族隔离后暴露）：原来把**所有**交换机台数都当网关的 LAN 口需求，
+    // 案例 11 合计 24 台接入 → 网关要电口 ≥24 → 真网关（EG 系列 10 口）全被淘汰，
+    // 结果由易光的 24 口 PON 设备 MODEL-0170 顶上——**这才是那台假网关能进来的通道**。
+    // 有核心层时网关只上联核心，不接每台接入，端口需求按核心台数算才对。
+    let is_core_layer = |l: &LineSpec| -> bool {
+        let num = |slot: &str| -> Option<f64> {
+            l.hard.iter().find(|r| r.slot == slot).and_then(|r| match r.kind {
+                Kind::AtLeast(v) => Some(v),
+                _ => None,
+            })
+        };
+        let fi = num("fiber_ports").unwrap_or(0.0);
+        let cu = num("copper_ports").unwrap_or(0.0);
+        fi >= 24.0 || (num("fiber_10g_ports").is_some() && cu <= 4.0)
+    };
     let sw_units: u32 = demand
         .lines
         .iter()
         .filter(|l| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
         .map(|l| l.qty)
         .sum();
+    let core_units: u32 = demand
+        .lines
+        .iter()
+        .filter(|l| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
+        .filter(|l| is_core_layer(l))
+        .map(|l| l.qty)
+        .sum();
+    let access_units = sw_units.saturating_sub(core_units);
     // 没有交换机层时（只有 AP、或 AP + 摄像头），这些设备也要落到网关的口上，
     // 不能因为"没交换机"就让端口约束消失——那样 4 口家用机会被放行（N-173-6）。
-    let direct_units: u32 = if sw_units > 0 {
-        sw_units
+    let direct_units: u32 = if core_units > 0 {
+        // 有核心/汇聚：网关只接核心，接入都在核心后面
+        core_units
+    } else if access_units > 0 {
+        access_units
     } else {
         demand
             .lines
@@ -2430,6 +2501,7 @@ mod tests {
             rules: Vec::new(),
             ctx: BTreeMap::new(),
             poe_load_w: None,
+            optical_ok: false,
         };
         let rig = Rig {
             parts: Default::default(),
@@ -2467,6 +2539,7 @@ mod tests {
             rules: Vec::new(),
             ctx: BTreeMap::new(),
             poe_load_w: None,
+            optical_ok: false,
         };
         let rig = Rig {
             parts: Default::default(),
@@ -2526,6 +2599,7 @@ mod tests {
             rules: Vec::new(),
             ctx: BTreeMap::new(),
             poe_load_w: None,
+            optical_ok: false,
         };
         let (_, sets, _) = plan_all_tiers_full(
             &access,
@@ -2548,6 +2622,7 @@ mod tests {
             rules: Vec::new(),
             ctx: BTreeMap::new(),
             poe_load_w: None,
+            optical_ok: false,
         };
         let (_, sets2, _) = plan_all_tiers_full(
             &core,
@@ -2710,6 +2785,19 @@ mod poe_admission_tests {
         assert!(!kept.contains(&"KNOW-NOTHING"), "两者都取不到才是真不知道，这时才淘汰");
         // 取到的值要能被受电功率函数读到（预算计算走的就是它）
         assert_eq!(pd_watts(&t.ok[0].supply), Some(18.0));
+    }
+
+    /// D-544（用户 2026-12-09：「以太网配单默认不兼容、不使用易光产品」）：
+    /// 族判据只认报价单「产品系列」列，不许按型号名猜（型号名类推已被第 14 轮否过）。
+    #[test]
+    fn optical_family_is_judged_by_series_only() {
+        assert!(is_optical_family("SMB易光产品"));
+        assert!(is_optical_family("全光线产品"));
+        assert!(is_optical_family("PON接入"));
+        assert!(!is_optical_family("SMB交换机产品"));
+        assert!(!is_optical_family("SMB无线产品"));
+        // 型号名里带 APF/NBF 不在本函数管辖范围：判据只看系列，不猜名字
+        assert!(!is_optical_family(""));
     }
 
     /// D-543（用户 2026-12-09：「为什么会使用光 AP？」）：上联是**分光口**的 AP 是 PON 侧光 AP，
