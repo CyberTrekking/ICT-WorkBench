@@ -197,9 +197,11 @@ mod tests {
         // D-482 再补 switch_capacity_gbps / forwarding_mpps（招标资质线）
         // D-508 再补 mesh_managed_devices（官网自组网带机量）
         // D-528 再补 fiber_40g_ports（40G 口拆 4×10G 顶万兆/千兆，案例8 逼出来的）
-        assert_eq!(r.slots.len(), 25, "23 判定 + 2 上下文");
+        // D-541 再补 power_max_w（整机最大功耗，AP 受电功率的同义来源）
+        // 新增槽位时这两个数要同步改——它们是「注册表没被偷偷加塞」的守卫，不是估算值
+        assert_eq!(r.slots.len(), 26, "24 判定 + 2 上下文");
         let judgeable = r.slots.iter().filter(|s| s.consumer.as_deref() != Some("rule_only")).count();
-        assert_eq!(judgeable, 23, "参与硬约束判定的 23 个");
+        assert_eq!(judgeable, 24, "参与硬约束判定的 24 个");
         assert!(r.is_partial());
         assert!(r.planned_total > 12);
         assert!(r.slots.iter().any(|s| s.id == "poe_in_w"), "T12 建议换入 poe_in_w");
@@ -224,7 +226,9 @@ mod tests {
 
     #[test]
     fn rejects_duplicate_id() {
-        let bad = AUTHORITATIVE.replace(
+        // 先把 planned_total 抬到「插完之后仍严格大于」（D-541 加过一个槽位后 27 会撞上限）
+        let base = AUTHORITATIVE.replace("planned_total: 27", "planned_total: 28");
+        let bad = base.replace(
             "  - id: need_ac\n    version: 1\n    label: 是否需要 AC\n    demand_key: need_ac\n    reason: \"AC 与 AP 组的区分（不把 ap_group 当 AC 用）\"",
             "  - id: need_ac\n    version: 1\n    label: 是否需要 AC\n    demand_key: need_ac\n    reason: \"x\"\n  - id: need_ac\n    version: 1\n    label: 重复\n    demand_key: need_ac\n    reason: \"y\"",
         );

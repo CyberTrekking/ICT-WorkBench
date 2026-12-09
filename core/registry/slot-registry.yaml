@@ -37,6 +37,11 @@ slots:
     label: 自身受电功率
     demand_key: null
     reason: "D-227/D-228 的输入侧（受电设备功耗），方向与 poe 相反；第 82 轮 T12 建议换入"
+  - id: power_max_w
+    version: 1
+    label: 整机最大功耗
+    demand_key: null
+    reason: "D-541：用户口头纠正「AP 不会缺受电功率，没这个参数就看整机最大功耗，同义不同名」；AP/摄像头受电功率缺失时的等价来源，不作为交换机的受电口径"
   - id: uplink_media
     version: 1
     label: 上联介质

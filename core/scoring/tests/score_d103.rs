@@ -17,17 +17,15 @@ fn input<'a>(expect: &'a [Expectation], sup: &'a Supply) -> Input<'a> {
     Input {
         expect,
         supply: sup,
-        price: 1000.0,
-        max_price: 2000.0,
         grade: Grade::E1,
         alt_cost: 0.0,
         weak_match: 0.0,
     }
 }
 
-/// D-103 七项系数：六项逐字一致，`price_norm` 已被 D-538 归零。
-/// 用户 2026-12-09 拍板「去掉，只按成本和端口/性能排」——售价不再进综合分；
-/// 同轮拍板「PoE 缺功率的机型直接淘汰」作为前置，堵住置 0 后暴露的准入洞。
+/// D-103 六项系数逐字一致。**售价项已彻底删除，不是置 0**（D-542）：
+/// 用户口径「售价只做展示、辅助使用，所有涉及价格估算、对比的全部以成本价」。
+/// 留一个恒为 0 的项等于留后门——有人调回非 0 就悄悄复活，故整项移除。
 #[test]
 fn coefficients_match_d103_verbatim() {
     let c = cfg();
@@ -35,7 +33,6 @@ fn coefficients_match_d103_verbatim() {
     assert_eq!(c.weights.coverage, 20.0);
     assert_eq!(c.weights.over_penalty, 30.0);
     assert_eq!(c.weights.alt_cost, 15.0);
-    assert_eq!(c.weights.price_norm, 0.0, "D-538：售价不进综合分");
     assert_eq!(c.weights.evidence, 5.0);
     assert_eq!(c.weights.weak_match, 3.0);
 }
@@ -61,7 +58,7 @@ fn exact_fit_is_not_over_provision() {
     let r = score(&input(&e, &s), &cfg());
     assert!(r.over.is_empty(), "供给等于需求不得计过配");
     assert!(r.unmet.is_empty());
-    // D-538：price_norm 归零，售价不再扣分也不加分
+    // D-542：公式里没有售价项，分只由能力与证据决定
     assert_eq!(r.total, 100.0 + 20.0 + 5.0 * 0.85, "base + coverage + evidence");
 }
 
@@ -105,7 +102,12 @@ fn total_equals_sum_of_terms() {
     let r = score(&input(&e, &s), &cfg());
     let sum: f64 = r.terms.iter().map(|t| t.contribution).sum();
     assert!((sum - r.total).abs() < 1e-9, "可解释性：分项之和必须等于总分");
-    assert_eq!(r.terms.len(), 7, "七项一个不少");
+    // D-542：售价项已删除，剩 base / coverage / over_penalty / alt_cost / evidence / weak_match 六项
+    assert_eq!(r.terms.len(), 6, "六项一个不少");
+    assert!(
+        r.terms.iter().all(|t| t.name != "price_norm"),
+        "售价不得出现在分项里——它不是能力也不是证据"
+    );
 }
 
 #[test]

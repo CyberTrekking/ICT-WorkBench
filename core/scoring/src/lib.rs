@@ -5,7 +5,9 @@
 //! 这个分工是 R-01 / 3.2 的要求：一处实现，别在 UI 里再算一遍。
 //!
 //! 公式（D-103，系数在 `config/weights.json`，改值走 D-117，不得静默改）：
-//! `Score = 100 + 20·coverage − 30·over_penalty − 15·alt_cost − 10·price_norm + 5·evidence + 3·weak_match`
+//! `Score = 100 + 20·coverage − 30·over_penalty − 15·alt_cost + 5·evidence + 3·weak_match`
+//! **售价项已彻底删除**（D-542）：售价只用于展示，不参与打分、排序、成本核算；
+//! 一切钱的口径以成本价为准。留一个恒为 0 的项等于留一条后门，故整项移除。
 //!
 //! 三项口径 D-103 给了名称、但「怎么落到一个数」没给，本模块的取法如下
 //! （执行层选择，可复核、可校准，M2 用真实案例校准后须走 D-117 落档）：
@@ -28,7 +30,6 @@ pub struct Weights {
     pub coverage: f64,
     pub over_penalty: f64,
     pub alt_cost: f64,
-    pub price_norm: f64,
     pub evidence: f64,
     pub weak_match: f64,
 }
@@ -122,7 +123,6 @@ impl Config {
                 coverage: num(w, "coverage")?,
                 over_penalty: num(w, "over_penalty")?,
                 alt_cost: num(w, "alt_cost")?,
-                price_norm: num(w, "price_norm")?,
                 evidence: num(w, "evidence")?,
                 weak_match: num(w, "weak_match")?,
             },
@@ -198,9 +198,6 @@ pub type Supply = BTreeMap<String, f64>;
 pub struct Input<'a> {
     pub expect: &'a [Expectation],
     pub supply: &'a Supply,
-    pub price: f64,
-    /// 同组最高价，用于价格归一化；为 0 时价格项按 0 计（不除零）
-    pub max_price: f64,
     pub grade: Grade,
     /// 0 = 原型号，1 = 差异最大
     pub alt_cost: f64,
@@ -260,11 +257,6 @@ pub fn score(input: &Input<'_>, cfg: &Config) -> Score {
     } else {
         0.0
     };
-    let price_norm = if input.max_price > 0.0 {
-        (input.price / input.max_price).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
     let evidence = cfg.evidence.of(input.grade);
     let alt = input.alt_cost.clamp(0.0, 1.0);
     let weak = input.weak_match.clamp(0.0, 1.0);
@@ -280,12 +272,6 @@ pub fn score(input: &Input<'_>, cfg: &Config) -> Score {
             contribution: -w.over_penalty * over_penalty,
         },
         Term { name: "alt_cost", raw: alt, weight: w.alt_cost, contribution: -w.alt_cost * alt },
-        Term {
-            name: "price_norm",
-            raw: price_norm,
-            weight: w.price_norm,
-            contribution: -w.price_norm * price_norm,
-        },
         Term { name: "evidence", raw: evidence, weight: w.evidence, contribution: w.evidence * evidence },
         Term { name: "weak_match", raw: weak, weight: w.weak_match, contribution: w.weak_match * weak },
     ];

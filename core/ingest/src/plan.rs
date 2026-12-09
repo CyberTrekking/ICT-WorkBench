@@ -770,17 +770,20 @@ pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
         // `poe_budget_w`，缺这一项会让整单判 POWER_UNKNOWN（不可交付），
         // 等于先选中一台、再交出一份带不动的方案。缺功率的候选在这里直接淘汰。
         if line.need_poe_budget {
-            // 供电侧：会 PoE 但没写总功率 → 整网预算算不出 → 淘汰
-            if c.supply.contains_key("poe")
+            // 供电侧：会 PoE 但没写总功率 → 整网预算算不出 → 淘汰。
+            // **判据必须是 `poe > 0`，不能是「有这个键」**（round 188 P2）：库里明确「不带 PoE」的
+            // 交换机也会写 `poe=0`，用 contains_key 就会把不碰 PoE 的机型当「缺预算」误杀。
+            if c.supply.get("poe").copied().unwrap_or(0.0) > 0.0
                 && c.supply.get("poe_budget_w").copied().unwrap_or(0.0) <= 0.0
             {
                 blocked += 1;
                 continue;
             }
-            // 受电侧（AP / 摄像头）：没写受电功率 → 整网需求算不出 → 同样淘汰。
-            // 案例 11 均衡档实测：选中一台缺 `poe_in_w` 的 AP，整单就只剩 POWER_UNKNOWN。
+            // 受电侧（AP / 摄像头）：**受电功率与整机最大功耗同义不同名**（D-541，
+            // 用户 2026-12-09 口头纠正）。官网写受电标准就用它，没写就用整机最大功耗，
+            // 两者都取不到才算「真不知道」，此时才淘汰（整网需求算不出，会判 POWER_UNKNOWN）。
             if matches!(c.cls.as_deref(), Some("ap") | Some("camera"))
-                && c.supply.get("poe_in_w").copied().unwrap_or(0.0) <= 0.0
+                && pd_watts(&c.supply).is_none()
             {
                 blocked += 1;
                 continue;
@@ -940,15 +943,12 @@ fn models_for(v: &serde_json::Value) -> Vec<String> {
 
 /// 给一层的合规候选打分（只排不淘汰）。
 pub fn score_line(line: &LineSpec, ok: &[Cand], cfg: &ictwb_scoring::Config) -> Vec<Scored> {
-    let max_price = ok.iter().map(|c| c.price).fold(0.0_f64, f64::max);
     let mut v: Vec<Scored> = ok
         .iter()
         .map(|c| {
             let inp = Input {
                 expect: &line.expect,
                 supply: &c.supply,
-                price: c.price,
-                max_price,
                 grade: c.grade,
                 alt_cost: 0.0,
                 weak_match: 0.0,
@@ -981,6 +981,19 @@ pub fn score_line(line: &LineSpec, ok: &[Cand], cfg: &ictwb_scoring::Config) -> 
 /// **代码里不再有魔法数**。0.05 只是配置初值，未经第一性原理校准；改值走 D-117 + 决策编号。
 pub fn economy_cost_tolerance(cfg: &Config) -> f64 {
     cfg.tolerance.economy_cost_tolerance
+}
+
+/// 受电功率（D-541，用户 2026-12-09 口头纠正）：
+/// **AP 不存在「缺受电功率」**——官网没给受电标准时，「整机最大功耗」就是它，同义不同名。
+/// 取 `poe_in_w`（受电标准换算），取不到回落 `power_max_w`（整机最大功耗）；
+/// 两者都取不到才算「真的不知道」，此时才允许判不可知。
+/// 只对受电设备（AP / 摄像头）有意义：交换机的 `power_max_w` 是它自己耗多少电，不是受电需求。
+pub fn pd_watts(supply: &Supply) -> Option<f64> {
+    supply
+        .get("poe_in_w")
+        .copied()
+        .filter(|w| *w > 0.0)
+        .or_else(|| supply.get("power_max_w").copied().filter(|w| *w > 0.0))
 }
 
 /// 排序用的「成本」。**成本缺失时不许拿售价顶**（round 187 抓到 `COALESCE(cost, price)`）：
@@ -2625,5 +2638,82 @@ mod poe_admission_tests {
         assert!(t.blocked >= 1, "缺预算被淘汰要计数，实际 {}", t.blocked);
         // 剩下的候选只能是有预算那台
         assert_eq!(kept, vec!["HAS-BUDGET"]);
+    }
+
+    fn ap(sku: &str, poe_in: Option<f64>, max_w: Option<f64>) -> Cand {
+        let mut supply = Supply::new();
+        if let Some(w) = poe_in {
+            supply.insert("poe_in_w".into(), w);
+        }
+        if let Some(w) = max_w {
+            supply.insert("power_max_w".into(), w);
+        }
+        let facts: Vec<ictwb_match::Fact> = supply
+            .iter()
+            .map(|(slot, v)| ictwb_match::Fact {
+                slot: slot.clone(),
+                value: Some(*v),
+                tier: None,
+                grade: to_evidence(ictwb_schema::Grade::E1),
+                manual_entry: false,
+                verified: true,
+            })
+            .collect();
+        Cand {
+            sku: sku.into(),
+            cls: Some("ap".into()),
+            price: 700.0,
+            cost: 300.0,
+            grade: Grade::E1,
+            supply,
+            facts,
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+        }
+    }
+
+    /// D-541（用户 2026-12-09 口头纠正「AP 不会缺受电功率，没有这个参数就看整机最大功耗，
+    /// 同义不同名」）：只有整机最大功耗、没有受电标准换算值的 AP **不许淘汰**。
+    /// 实测依据：33 台 AP 里 5 台如此，官网都写了「整机最大功耗」（12.95 / 12 / 18 / 18 / 7.5W）。
+    #[test]
+    fn ap_with_max_power_instead_of_poe_in_is_kept() {
+        // AP 层不写「poe present」——那是交换机的供电能力约束；AP 这边只要求整单要 PoE
+        let line = LineSpec {
+            label: "无线".into(),
+            class: Some("ap".into()),
+            qty: 1,
+            hard: Vec::new(),
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: true,
+        };
+        let max_only = ap("MAX-ONLY", None, Some(18.0));
+        let both_none = ap("KNOW-NOTHING", None, None);
+        let t = triage(&line, &[max_only, both_none]);
+        let kept: Vec<&str> = t.ok.iter().map(|c| c.sku.as_str()).collect();
+        assert!(kept.contains(&"MAX-ONLY"), "整机最大功耗就是受电功率，不许淘汰");
+        assert!(!kept.contains(&"KNOW-NOTHING"), "两者都取不到才是真不知道，这时才淘汰");
+        // 取到的值要能被受电功率函数读到（预算计算走的就是它）
+        assert_eq!(pd_watts(&t.ok[0].supply), Some(18.0));
+    }
+
+    /// round 188 P2：明确「不带 PoE」的交换机（`poe=0`）不该被 PoE 预算规则误杀——
+    /// 判据是「会 PoE 且缺预算」，不是「有这个键且预算为 0」。
+    #[test]
+    fn non_poe_switch_is_not_killed_by_budget_rule() {
+        let line = LineSpec {
+            label: "汇聚".into(),
+            class: Some("switch".into()),
+            qty: 1,
+            hard: Vec::new(),
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: true,
+        };
+        let mut no_poe = cand("NO-POE-SW", false, None);
+        no_poe.supply.insert("poe".into(), 0.0);
+        let t = triage(&line, &[no_poe]);
+        assert_eq!(t.ok.len(), 1, "明确不带 PoE 的交换机不碰 PoE，不该被预算规则淘汰");
     }
 }

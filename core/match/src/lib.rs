@@ -90,6 +90,8 @@ pub const REGISTERED_SLOTS: &[&str] = &[
     "poe",
     "poe_budget_w",
     "poe_in_w",
+    // D-541：整机最大功耗（与受电功率同义不同名，用户口径）；AP/摄像头受电功率的回落来源
+    "power_max_w",
     "uplink_media",
     "load_type",
     "need_wireless",

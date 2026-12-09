@@ -16,7 +16,7 @@ use ictwb_consistency::{check_poe_budget, check_poe_port};
 use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
     count_cases, economy_cost_tolerance, load_candidates, load_cases, load_cases_excluding, load_class,
-    parse_demand, plan_all_tiers_full, Cand, Demand, LineSpec,
+    parse_demand, pd_watts, plan_all_tiers_full, Cand, Demand, LineSpec,
 };
 use ictwb_match::{Kind, Requirement};
 use ictwb_scoring::{Config, Expectation};
@@ -603,12 +603,13 @@ fn main() {
             if !matches!(r.cand.cls.as_deref(), Some("ap") | Some("camera")) {
                 continue;
             }
-            match r.cand.supply.get("poe_in_w") {
-                Some(w) if *w > 0.0 => {
+            // D-541：受电功率与整机最大功耗同义不同名，缺前者用后者，两者都无才算不知道
+            match pd_watts(&r.cand.supply) {
+                Some(w) => {
                     fact_load += w * f64::from(r.qty);
                     has_power_fact = true;
                 }
-                _ => fact_all_known = false,
+                None => fact_all_known = false,
             }
         }
         let wants_poe = demand
@@ -671,6 +672,26 @@ fn main() {
             } else {
                 (None, "型号参数里没有受电功率".to_string())
             };
+            // D-541：受电功率取不到时用的是整机最大功耗（同义不同名），必须让看结果的人知道数是怎么来的
+            let fallback_models: Vec<String> = {
+                let mut v: Vec<String> = set
+                    .rows
+                    .iter()
+                    .filter(|r| matches!(r.cand.cls.as_deref(), Some("ap") | Some("camera")))
+                    .filter(|r| r.cand.supply.get("poe_in_w").copied().unwrap_or(0.0) <= 0.0)
+                    .filter(|r| r.cand.supply.get("power_max_w").copied().unwrap_or(0.0) > 0.0)
+                    .map(|r| r.cand.sku.clone())
+                    .collect();
+                v.sort();
+                v.dedup();
+                v
+            };
+            if !fallback_models.is_empty() {
+                println!(
+                    "  （受电功率按整机最大功耗计：{}。这些机型官网没写受电标准，\n    整机最大功耗就是它的受电需求——同义不同名，不是猜的）",
+                    fallback_models.join("、")
+                );
+            }
             let f = check_poe_budget(if supplied { Some(supply) } else { None }, need);
             match f {
                 Some(f) => {
@@ -723,7 +744,7 @@ fn main() {
                 .rows
                 .iter()
                 .filter(|r| r.cand.cls.as_deref() == Some("ap"))
-                .filter_map(|r| r.cand.supply.get("poe_in_w").copied())
+                .filter_map(|r| pd_watts(&r.cand.supply))
                 .fold(None::<f64>, |m, v| Some(m.map_or(v, |x: f64| x.max(v))));
             let min_port = set
                 .rows
@@ -1551,7 +1572,8 @@ fn append_modules(
     }
 }
 
-/// 挑模块：只按速率（万兆/千兆）+ 单模筛，取最便宜的一个。
+/// 挑模块：只按速率（万兆/千兆）+ 单模筛，取**成本**最低的一个。
+/// 售价只展示、不参与比较（D-542，用户口径）；成本缺失的项排最后，不许拿售价顶。
 /// 排除「分光 / ONU / OLT」——那些是无源分光系统里的模块，不是两端互换的通用光模块。
 fn pick_module(db: &ictwb_db::Db, ten_gig: bool) -> Option<(String, f64, f64)> {
     let pat = if ten_gig { "%万兆单模%" } else { "%千兆单模%" };
@@ -1562,7 +1584,7 @@ fn pick_module(db: &ictwb_db::Db, ten_gig: bool) -> Option<(String, f64, f64)> {
              where role in ('subassembly','accessory') \
                and note like ?1 \
                and note not like '%分光%' and note not like '%ONU%' and note not like '%OLT%' \
-             order by price asc limit 1",
+             order by (case when cost is null or cost <= 0 then 1 else 0 end), cost asc, sku_id asc limit 1",
         )
         .ok()?;
     st.query_row([pat], |r| {
