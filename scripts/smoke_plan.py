@@ -122,6 +122,55 @@ CASES = [
         ["点名了型号"],
     ),
     (
+        # D-493：客户写了「满配光模块」，就必须按光口数把模块配出来并计价。
+        # 原来这句话被当废话丢掉，案例 3 的 64 个模块（6.4 万，占整单 38%）一分未算。
+        "满配光模块（必须配齐并计价）",
+        {
+            "title": "满配模块",
+            "context": {"modules": "full"},
+            "lines": [
+                line(
+                    "接入",
+                    "switch",
+                    16,
+                    [
+                        {"slot": "copper_ports", "at_least": 24},
+                        {"slot": "fiber_10g_ports", "at_least": 4},
+                    ],
+                )
+            ],
+        },
+        ["光模块（万兆", "按每个光口一个满配"],
+    ),
+    (
+        # D-494：9 层招标清单不许被并成 1 层，也不许把「网络控制器里的 60 个 AP」当成 AP 台数
+        "九层招标整网（层数不许丢）",
+        {
+            "title": "九层",
+            "lines": [
+                line("出口", "switch", 1, [{"slot": "copper_ports", "at_least": 8}]),
+                line("防火墙", "gateway", 1, [{"slot": "fw_throughput_gbps", "present": True}]),
+                line("控制器", "ac", 1, []),
+                line(
+                    "核心",
+                    "switch",
+                    2,
+                    [
+                        {"slot": "copper_ports", "at_least": 4},
+                        {"slot": "fiber_ports", "at_least": 24},
+                        {"slot": "fiber_10g_ports", "at_least": 4},
+                    ],
+                ),
+                line("汇聚", "switch", 2, [{"slot": "fiber_ports", "at_least": 24}]),
+                line("接入24", "switch", 1, [{"slot": "copper_ports", "at_least": 24}]),
+                line("接入8PoE", "switch", 1, [{"slot": "copper_ports", "at_least": 8}, {"slot": "poe", "present": True}]),
+                line("接入24PoE", "switch", 1, [{"slot": "copper_ports", "at_least": 24}, {"slot": "poe", "present": True}]),
+                line("无线覆盖", "ap", 20),
+            ],
+        },
+        ["需求 9 层"],
+    ),
+    (
         "定不出层（必须报错，不许编）",
         {"title": "空的", "lines": [line("不知道", "unknown-thing", 1)]},
         ["不可交付"],
