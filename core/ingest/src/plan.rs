@@ -812,8 +812,8 @@ pub fn score_line(line: &LineSpec, ok: &[Cand], cfg: &ictwb_scoring::Config) -> 
 /// 按某档的排序键取本层第一名。
 pub fn pick_top(tier: Tier, scored: &[Scored]) -> Option<&Scored> {
     scored.iter().min_by(|a, b| {
-        let pa = Pick::new(&a.cand.sku, a.score, a.cand.price, a.headroom);
-        let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.headroom);
+        let pa = Pick::new(&a.cand.sku, a.score, a.cand.price, a.cand.cost, a.headroom);
+        let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.cand.cost, b.headroom);
         compare(tier, &pa, &pb)
     })
 }
@@ -1117,8 +1117,8 @@ let mut sets = Vec::new();
             // 先按档位排序键排好，再让规则在合规集合内换位
             let mut ordered: Vec<&Scored> = scored[i].iter().collect();
             ordered.sort_by(|a, b| {
-                let pa = Pick::new(&a.cand.sku, a.score, a.cand.price, a.headroom);
-                let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.headroom);
+                let pa = Pick::new(&a.cand.sku, a.score, a.cand.price, a.cand.cost, a.headroom);
+                let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.cand.cost, b.headroom);
                 compare(tier, &pa, &pb)
             });
             // D-492：接入层的 PoE 预算要够带下游。这是**选型期**的判据，事后校验用的是

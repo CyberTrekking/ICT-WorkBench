@@ -47,15 +47,17 @@ pub struct Pick {
     pub sku: String,
     /// D-103 综合分
     pub score: f64,
-    /// 单价（合计）
+    /// 单价（合计）：客户看到的报价
     pub price: f64,
+    /// 成本（合计）：工程商/渠道价。D-522 起经济档按它排序（用户口径：成本价是唯一计价口径）
+    pub cost: f64,
     /// 能力富余度；拿不到就是 `None`，按「无信息」处理，不按 0
     pub headroom: Option<f64>,
 }
 
 impl Pick {
-    pub fn new(sku: &str, score: f64, price: f64, headroom: Option<f64>) -> Self {
-        Self { sku: sku.into(), score, price, headroom }
+    pub fn new(sku: &str, score: f64, price: f64, cost: f64, headroom: Option<f64>) -> Self {
+        Self { sku: sku.into(), score, price, cost, headroom }
     }
 }
 
@@ -63,7 +65,9 @@ impl Pick {
 pub const HEADROOM_CAP: f64 = 1.5;
 
 /// 三档各自的排序键。**这是执行层选择**（D-020 只说「目标函数预设」没给算式）：
-/// - 经济：先看价（便宜优先），同价再看综合分；
+/// - 经济：先看**成本**（D-522，用户口径「成本价是唯一计价口径」），同成本再看报价、再看综合分；
+///   案例 3 实测：按报价挑，选到单价 5,945 / 成本 1,442 的机型，人工挑的是 6,400 / 1,216，
+///   报价省 7,280 但成本多花 3,616——经济档要的是公司少花钱，不是报价看着低。
 /// - 均衡：看综合分；
 /// - 性能：先看富余度（越宽裕越靠前），同富余再看综合分；富余度缺失排在同分之后。
 ///
@@ -75,9 +79,10 @@ pub fn compare(tier: Tier, a: &Pick, b: &Pick) -> std::cmp::Ordering {
     let by_score = b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal);
     let ord = match tier {
         Tier::Economy => a
-            .price
-            .partial_cmp(&b.price)
+            .cost
+            .partial_cmp(&b.cost)
             .unwrap_or(Ordering::Equal)
+            .then_with(|| a.price.partial_cmp(&b.price).unwrap_or(Ordering::Equal))
             .then(by_score),
         Tier::Balanced => by_score,
         Tier::Performance => match (a.headroom, b.headroom) {
