@@ -27,15 +27,42 @@ fn main() {
     // 先看是不是「按层列的清单」。真实案例里这种写法很常见（案例10 就是），
     // 场景解析对它只会抓第一个数字，把几层压成一层。
     if let Some((lines, notes)) = nlq::bom_layers(&text) {
-        println!("【识别为按层清单】{} 层（每层按端口数与介质选型）", lines.len());
+        // D-487：把「库外物料」占位层抽出来单列，不参与选型
+        let (skip, keep): (Vec<_>, Vec<_>) = lines
+            .into_iter()
+            .partition(|l| l.get("class").and_then(|v| v.as_str()) == Some("out_of_scope"));
+        let mut os: Vec<String> = Vec::new();
+        let mut parts: Vec<String> = Vec::new();
+        for l in &skip {
+            let label = l.get("label").and_then(|v| v.as_str()).unwrap_or("");
+            let qty = l.get("qty").and_then(|v| v.as_u64()).unwrap_or(1);
+            let item = format!("{label} × {qty}");
+            // 电源模块/板卡/引擎是**随主机配套**的配件，不是要另买的东西（R-06 配件不单独推荐）
+            if ["电源模块", "电源", "板卡", "引擎", "模块", "授权"].iter().any(|k| label.contains(k)) {
+                parts.push(item);
+            } else {
+                os.push(item);
+            }
+        }
+        println!("【识别为按层清单】{} 层（每层按端口数与介质选型）", keep.len());
+        if !parts.is_empty() {
+            println!("  · 随主机配套的配件（不单独计价）：{}", parts.join("、"));
+        }
+        if !os.is_empty() {
+            println!("  · 另需采购（库里没有）：{}", os.join("、"));
+        }
         for n in &notes {
             println!("  · {n}");
         }
-        let body = serde_json::to_string_pretty(&serde_json::json!({
-            "title": text.trim(),
-            "lines": lines,
-        }))
-        .expect("序列化失败");
+        let mut obj = serde_json::json!({"title": text.trim(), "lines": keep});
+        let mut oos = os.clone();
+        if !parts.is_empty() {
+            oos.extend(parts.iter().map(|p| format!("（配件，随主机配）{p}")));
+        }
+        if !oos.is_empty() {
+            obj["out_of_scope"] = serde_json::json!(oos);
+        }
+        let body = serde_json::to_string_pretty(&obj).expect("序列化失败");
         println!("\n【需求 JSON】");
         println!("{body}");
         if let Some(out) = arg("--out") {

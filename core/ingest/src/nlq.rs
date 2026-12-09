@@ -58,6 +58,22 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         if cu == 0 && fi == 0 {
             // 「防火墙 1 台」这种：没有端口数，但它是真需求，不能静默丢掉。
             // 只放行出口类（网关/路由/防火墙），其余（摄像机等）仍交给 out_of_scope 那条路。
+            // D-487：网桥 2 对、机柜 2 台、硬盘 20 块、电源模块 1 块这类没有端口数的行，
+            // 原来直接 continue 丢掉；一旦丢掉的行多了，整单会被判定「不足 2 层」退回自由文本解析，
+            // 于是连核心交换机那层的分号分层也白做了。现在统一记成 out_of_scope 占位层，
+            // 由 bin 抽出来单列「另需采购」，不参与选型。
+            // 网桥是库内有的品类（bridge），不能当库外物料
+            if seg.contains("网桥") {
+                let label: String = seg.chars().take(18).collect();
+                lines.push(json!({"label": label, "class": "bridge", "qty": qty, "hard": []}));
+                notes.push(format!("「{label}」按网桥品类配，一台对装算一对，请核配对数量"));
+                continue;
+            }
+            if !(seg.contains("防火墙") || seg.contains("路由器") || seg.contains("网关")) {
+                let label: String = seg.chars().take(18).collect();
+                lines.push(json!({"label": label, "class": "out_of_scope", "qty": qty, "hard": []}));
+                continue;
+            }
             if seg.contains("防火墙") || seg.contains("路由器") || seg.contains("网关") {
                 let label: String = seg.chars().take(16).collect();
                 let mut hard = Vec::new();
@@ -197,7 +213,10 @@ fn ten_gig_count(seg: &str) -> Option<u32> {
 fn qty_of(seg: &str) -> Option<u32> {
     let chars: Vec<char> = seg.chars().collect();
     for i in 0..chars.len() {
-        if chars[i] != '台' {
+        // D-487：量词不止「台」——网桥按「对」、硬盘按「块」、线缆按「条」、机柜按「台」。
+        // 只认「台」会把这些行整条丢掉（qty 抽不到 → 段被跳过）。
+        // **刻意不含「个」**：招标里「24 个千兆 SFP」的「个」是端口，不是整机台数。
+        if !matches!(chars[i], '台' | '套' | '对' | '块' | '条' | '根' | '箱' | '只' | '张' | '片') {
             continue;
         }
         let mut j = i;
@@ -483,7 +502,9 @@ pub fn digest(text: &str) -> Nlq {
             break;
         }
     }
-    for kw in ["poe", "PoE", "POE", "网线供电", "摄像头", "监控"] {
+    // 「监控」两个字不等于要 PoE：「监控核心三层交换机」是核心设备，不用网线供电。
+    // 真正决定要不要 PoE 的是「摄像头/摄像机」这类受电终端。
+    for kw in ["poe", "PoE", "POE", "网线供电", "摄像头", "摄像机"] {
         if t.contains(kw) {
             n.poe = true;
             break;
