@@ -994,7 +994,9 @@ fn main() {
             }
             devs.push(Deviation {
                 item: format!("{} 免独立主控", row.label),
-                direction: Direction::Above,
+                // round 184 P2-3：这是**少配**（低于常规配置），不是「高于需求」。
+                // 方向标错会让审阅人以为这一项是能力富余，恰好把风险看反。
+                direction: Direction::Below,
                 magnitude: "少配 1 块主控（管理功能由业务板承担，官网参数无独立管理槽）".into(),
                 basis: "机箱官网「模块插槽」原值只有电源与业务板槽".into(),
                 impact: "省一块主控的钱；代价是业务板故障时整台设备失管，现场要有备板".into(),

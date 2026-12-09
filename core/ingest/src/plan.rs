@@ -912,7 +912,46 @@ pub fn score_line(line: &LineSpec, ok: &[Cand], cfg: &ictwb_scoring::Config) -> 
 }
 
 /// 按某档的排序键取本层第一名。
+/// 经济档的「售价护栏」容差（D-529，用户 2026-12-09 拍板）。
+///
+/// 事情起因：经济档只看成本，会挑到「成本 1,598 / 报价 8,000」而不是「成本 1,672 / 报价 6,688」，
+/// 成本确实低了 4.4%，但客户看到的经济档比均衡档还贵——经济档在最贵的位置，没法解释。
+///
+/// 口径：**成本仍是主键**（成本高出 5% 以上的候选直接不参与），在容差内改按**报价**取最低。
+/// 成本优先没有被推翻，只是在「成本几乎一样」的那一小撮候选里，选客户实付低的那个。
+pub const ECONOMY_COST_TOLERANCE: f64 = 0.05;
+
+fn eff_cost(c: &Cand) -> f64 {
+    if c.cost > 0.0 { c.cost } else { c.price }
+}
+
+/// 经济档：成本容差内取报价最低。返回 `None` 表示没有落在容差内的候选（交给正常排序）。
+fn pick_economy_guarded(scored: &[Scored]) -> Option<&Scored> {
+    let min_cost = scored
+        .iter()
+        .map(|s| eff_cost(&s.cand))
+        .filter(|c| *c > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    if !min_cost.is_finite() {
+        return None;
+    }
+    let cap = min_cost * (1.0 + ECONOMY_COST_TOLERANCE);
+    scored
+        .iter()
+        .filter(|s| {
+            let c = eff_cost(&s.cand);
+            c > 0.0 && c <= cap
+        })
+        .min_by(|a, b| a.cand.price.total_cmp(&b.cand.price))
+}
+
 pub fn pick_top(tier: Tier, scored: &[Scored]) -> Option<&Scored> {
+    // D-529：经济档先按售价护栏挑一次；挑不出来（例如成本全为 0 的脏数据）再走正常排序。
+    if tier == Tier::Economy {
+        if let Some(s) = pick_economy_guarded(scored) {
+            return Some(s);
+        }
+    }
     scored.iter().min_by(|a, b| {
         let pa = Pick::new(&a.cand.sku, a.score, a.cand.price, a.cand.cost, a.headroom);
         let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.cand.cost, b.headroom);
@@ -1246,6 +1285,31 @@ let mut sets = Vec::new();
                 let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.cand.cost, b.headroom);
                 compare(tier, &pa, &pb)
             });
+            // D-529（用户 2026-12-09 拍板「给经济档加售价护栏」）：经济档不能是「成本最省但
+            // 客户最贵」的那一档。成本高出最低成本 5% 以上的候选排到容差外；容差内改按
+            // **报价升序**——成本仍是第一道闸，只是不为 4% 的成本差让客户多付 20% 的钱。
+            if tier == Tier::Economy {
+                let min_cost = ordered
+                    .iter()
+                    .map(|s| eff_cost(&s.cand))
+                    .filter(|c| *c > 0.0)
+                    .fold(f64::INFINITY, f64::min);
+                if min_cost.is_finite() {
+                    let cap = min_cost * (1.0 + ECONOMY_COST_TOLERANCE);
+                    ordered.sort_by(|a, b| {
+                        let over_a = eff_cost(&a.cand) > cap;
+                        let over_b = eff_cost(&b.cand) > cap;
+                        over_a
+                            .cmp(&over_b)
+                            .then(a.cand.price.total_cmp(&b.cand.price))
+                            .then_with(|| {
+                                let pa = Pick::new(&a.cand.sku, a.score, a.cand.price, a.cand.cost, a.headroom);
+                                let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.cand.cost, b.headroom);
+                                compare(tier, &pa, &pb)
+                            })
+                    });
+                }
+            }
             // D-492：接入层的 PoE 预算要够带下游。这是**选型期**的判据，事后校验用的是
             // 型号真值（见 plan_network）。这里只把"预算够的"排到前面，不淘汰——
             // 因为一台差 20W 的机型仍然可能通得过事后校验（真值比预留低），
@@ -1834,16 +1898,23 @@ fn perf_split<'a>(ordered: Vec<&'a Scored>, line: &LineSpec) -> Vec<Vec<&'a Scor
     // 还贵 1.5 倍以上，就让位给后者（容量差多少照旧写偏离）。
     // 核心 / 汇聚层不适用：用户明确要求「核心就算降档也要降到最接近的档位」，
     // 案例 8 的 6100 比 432Gbps 那台贵 2.8 倍，这里若也让位就退回接入级机型了。
-    let is_access = line.label.contains("接入")
-        && !line.label.contains("核心")
-        && !line.label.contains("汇聚");
+    // round 184 P2-2：原来只看 label 有没有「接入」两个字，标签不规范（比如整句需求原文
+    // 当 label、或者写成「接入层-监控」之外的叫法）时规则会**静默失效**，谁也发现不了。
+    // 现在双判据：label 说不含核心/汇聚，且这层本身就是交换机（class=switch）；
+    // 判不出来就不启用让位——宁可保守按满足优先，也不在不确定的层上擅自降配。
+    let label_says_access = !line.label.contains("核心") && !line.label.contains("汇聚");
+    let is_switch = line.class.as_deref() == Some("switch");
+    let is_access = line.label.contains("接入") && label_says_access && is_switch;
     if is_access && !meets.is_empty() && !falls.is_empty() {
         // 成本价是唯一计价口径（用户 2026-12-09 当场重申「严厉禁止以售价核算」）。
         // 成本缺失（<=0）才回落到报价，且回落本身不该发生——缺成本的行由 D-522 的数据体检覆盖。
         let unit = |s: &Scored| if s.cand.cost > 0.0 { s.cand.cost } else { s.cand.price };
         let cheapest = |v: &[&Scored]| v.iter().map(|s| unit(s)).fold(f64::INFINITY, f64::min);
         let pm = cheapest(&meets);
-        let pn = cheapest(&falls);
+        // round 184 P1-1：比较基准必须是**缺口最接近的那台**，不是不达标组里最便宜的。
+        // falls 在上面已经按 headroom 从近到远排好（第一台就是最近的），直接取它；
+        // 取最便宜那台等于让「便宜但差 90 倍」的机型代表整组，会触发错误让位。
+        let pn = falls.first().map(|s| unit(s)).unwrap_or(f64::INFINITY);
         if pn > 0.0 && pm > 1.5 * pn {
             return vec![falls, meets];
         }
@@ -1951,6 +2022,89 @@ mod tests {
             f("fiber_40g_ports", Some(f40)),
         ];
         c
+    }
+
+    fn cap_cand(sku: &str, cost: f64, cap: f64, head: f64) -> Scored {
+        let mut supply = Supply::new();
+        supply.insert("switch_capacity_gbps".into(), cap);
+        Scored {
+            cand: Cand { sku: sku.into(), cls: Some("switch".into()), price: cost, cost,
+                grade: ictwb_schema::Grade::E1, supply, facts: vec![], assembly: None,
+                over: Vec::new(), no_engine: false },
+            score: 100.0, headroom: Some(head),
+        }
+    }
+
+    fn cap_line() -> LineSpec {
+        LineSpec { label: "12口接入交换机".into(), class: Some("switch".into()), qty: 1,
+            hard: vec![], expect: vec![ictwb_scoring::Expectation::new("switch_capacity_gbps", 100.0)],
+            models: vec![] }
+    }
+
+    /// round 184 P1-1（审查）：「贵到 1.5 倍就让位」的比较基准必须是**缺口最接近的那台**。
+    /// 反例构造：不达标组里有一台便宜但差 90 倍的机器（1,000 元），另一台只差 1.2 倍（9,000 元）；
+    /// 达标机 3,000 元。按「最便宜那台」比，3,000 > 1.5×1,000 会让位，把差 90 倍的机器配进方案；
+    /// 按「最接近那台」比，3,000 < 1.5×9,000，不让位——这才是对的。
+    #[test]
+    fn yield_compares_against_nearest_shortfall_not_cheapest() {
+        let m = cap_cand("MEETS", 3000.0, 120.0, 1.2);
+        let near = cap_cand("NEAR", 9000.0, 83.0, 0.83);
+        let far = cap_cand("FAR", 1000.0, 1.1, 0.011);
+        let v = vec![m, near, far];
+        let groups = perf_split(v.iter().collect(), &cap_line());
+        assert_eq!(groups[0][0].cand.sku, "MEETS", "基准取最近缺口，不该让位给差 90 倍的便宜机");
+    }
+
+    /// 正例：达标机比最近缺口机贵 2 倍以上，确实该让位——否则这条规则等于没写。
+    #[test]
+    fn yield_still_fires_when_meets_is_far_pricier_than_nearest() {
+        let m = cap_cand("MEETS", 20000.0, 120.0, 1.2);
+        let near = cap_cand("NEAR", 9000.0, 83.0, 0.83);
+        let v = vec![m, near];
+        let groups = perf_split(v.iter().collect(), &cap_line());
+        assert_eq!(groups[0][0].cand.sku, "NEAR", "贵 2.2 倍就该让位");
+    }
+
+    /// D-529（用户 2026-12-09 拍板）：经济档不能是「成本最省但客户最贵」的一档。
+    /// 实例就是案例11 的 3120（成本 1,598 / 报价 8,000）vs 3100（成本 1,672 / 报价 6,688）：
+    /// 成本只差 4.4%，落在 5% 容差内，所以选报价低的 3100。
+    #[test]
+    fn economy_prefers_lower_price_inside_cost_tolerance() {
+        let cheap_cost_pricy = Scored {
+            cand: Cand { sku: "A".into(), cls: Some("switch".into()), price: 8000.0, cost: 1598.0,
+                grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
+                assembly: None, over: Vec::new(), no_engine: false },
+            score: 100.0, headroom: None,
+        };
+        let dearer_cost_cheaper_price = Scored {
+            cand: Cand { sku: "B".into(), cls: Some("switch".into()), price: 6688.0, cost: 1672.0,
+                grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
+                assembly: None, over: Vec::new(), no_engine: false },
+            score: 100.0, headroom: None,
+        };
+        let v = vec![cheap_cost_pricy, dearer_cost_cheaper_price];
+        assert_eq!(pick_top(Tier::Economy, &v).map(|s| s.cand.sku.as_str()), Some("B"),
+            "容差内要挑报价低的");
+    }
+
+    /// 反证：成本差超出容差，护栏不许插手——成本便宜的仍然胜出，否则经济档就不经济了。
+    #[test]
+    fn economy_keeps_cheapest_cost_when_gap_exceeds_tolerance() {
+        let a = Scored {
+            cand: Cand { sku: "A".into(), cls: Some("switch".into()), price: 8000.0, cost: 1598.0,
+                grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
+                assembly: None, over: Vec::new(), no_engine: false },
+            score: 100.0, headroom: None,
+        };
+        let b = Scored {
+            cand: Cand { sku: "B".into(), cls: Some("switch".into()), price: 6000.0, cost: 3000.0,
+                grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
+                assembly: None, over: Vec::new(), no_engine: false },
+            score: 100.0, headroom: None,
+        };
+        let v = vec![b, a];
+        assert_eq!(pick_top(Tier::Economy, &v).map(|s| s.cand.sku.as_str()), Some("A"),
+            "成本高 87%，护栏不能把经济档推去选它");
     }
 
     /// D-528：官网「千兆SFP光口 0」的机型不是接不了千兆——万兆口插千兆模块就是千兆口。
