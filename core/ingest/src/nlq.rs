@@ -136,26 +136,36 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             }
             if seg.contains("防火墙") || seg.contains("路由器") || seg.contains("网关") {
                 let label: String = seg.chars().take(16).collect();
-                let mut hard = Vec::new();
+                let mut hard: Vec<serde_json::Value> = Vec::new();
                 // D-486：防火墙必须按吞吐量卡，否则 189 元的家用无线路由器也能"满足"
+                // 防火墙的吞吐**不进硬约束**（D-503）。理由是可机检的事实：
+                // 厂商官网规格接口里没有「网络层吞吐量」这一项（实测 1,556 条字段里只有
+                // 各类 VPN/SSL 代理吞吐），库内 `fw_throughput_gbps` 的 18 个值全是**网关类**
+                // 路由器的「极速模式吞吐」。拿它当硬约束等于用一个不存在的证据淘汰候选，
+                // 或者让路由器冒充防火墙。改成软期望：结果页必须把这句要求原文打出来，
+                // 由人核对该型号彩页/彩页以外的吞吐是否够。
+                let mut expect: Vec<serde_json::Value> = Vec::new();
                 if seg.contains("防火墙") {
                     match value_after(seg, "吞吐量") {
                         Some(t) => {
-                            hard.push(json!({"slot": "fw_throughput_gbps", "at_least": t}));
-                            notes.push(format!("防火墙按整机吞吐 ≥ {t} Gbps 卡（只认「吞吐量」这一项，不含各类 VPN 隧道吞吐）"));
+                            expect.push(json!({"slot": "fw_throughput_gbps", "demand": t}));
+                            notes.push(format!(
+                                "防火墙要求整机吞吐 ≥ {t} Gbps：官网规格接口没有这一项，库里无可信值，**下单前必须按该型号彩页人工核对**"
+                            ));
                         }
                         None => {
-                            // D-488：只写「防火墙」、不写吞吐量时，**不能什么条件都不加**——
-                            // 那样 189 元的家用无线路由器和它同属 gateway 品类，会直接胜出。
-                            // 退一步：要求这台机器**有**整机吞吐数据（能证明它是安全设备），
-                            // 家用路由没有这个参数，自然进不了候选。
-                            hard.push(json!({"slot": "fw_throughput_gbps", "present": true}));
-                            notes.push("防火墙没写吞吐量要求：按「有整机吞吐数据的安全设备」筛，家用/企业路由会被排除；具体档位请人工确认".to_string());
+                            notes.push("防火墙没写吞吐量：按防火墙品类配，吞吐档位请人工确认".to_string());
                         }
                     }
                 }
-                lines.push(json!({"label": label, "class": "gateway", "qty": qty, "hard": hard}));
-                notes.push(format!("「{label}」没写端口要求，按出口网关这一类配，请核型号"));
+                // 防火墙必须自己成类（D-503）。原来和路由器/网关同归 gateway，
+                // 结果是「防火墙」这一层配出一台 682 元的 PoE 路由器——端口对得上、东西不对，
+                // 客户拿不到安全设备。库里防火墙系列归 firewall 后才会被选中。
+                let cls = if seg.contains("防火墙") { "firewall" } else { "gateway" };
+                lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect}));
+                if cls == "gateway" {
+                    notes.push(format!("「{label}」没写端口要求，按出口网关这一类配，请核型号"));
+                }
             }
             continue;
         }
@@ -204,7 +214,9 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // 否则会拿一台普通 24 口 PoE 交换机去顶人家的光网络单元。
         // D-486：路由器/防火墙不是交换机。原来一律 class=switch，
         // 「路由器 6 个千兆电口」会配一台交换机过去，端口对得上、东西不对。
-        let cls = if seg.contains("路由器") || seg.contains("防火墙") || seg.contains("网关") {
+        let cls = if seg.contains("防火墙") {
+            "firewall"
+        } else if seg.contains("路由器") || seg.contains("网关") {
             "gateway"
         } else if ["GPON", "gpon", "EPON", "epon", "光单元", "ONU", "OLT"]
             .iter()
@@ -244,7 +256,12 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         .filter(|l| {
             matches!(
                 l.get("class").and_then(|v| v.as_str()),
-                Some("switch") | Some("gateway") | Some("bridge") | Some("ap") | Some("chassis")
+                Some("switch")
+                    | Some("gateway")
+                    | Some("firewall")
+                    | Some("bridge")
+                    | Some("ap")
+                    | Some("chassis")
             )
         })
         .count();

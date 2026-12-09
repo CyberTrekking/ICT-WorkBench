@@ -307,7 +307,7 @@ fn main() {
                 if let Some(l) = demand.lines.iter().find(|l| &l.label == miss) {
                     // D-484：需求写的是库内根本没有的品类（GPON 光单元、监控摄像机这类外购设备）时，
                     // 别说成「硬约束筛空」——那会让人去改参数、白折腾一圈。直接说清楚要外购。
-                    let known = ["switch", "ap", "gateway", "chassis", "bridge", "ac", "board"];
+                    let known = ["switch", "ap", "gateway", "firewall", "chassis", "bridge", "ac", "board"];
                     if let Some(cls) = l.class.as_deref().filter(|c| !known.contains(c)) {
                         println!(
                             "    这层要的是「{}」品类，库里没有这个东西（当前只有交换机/AP/网关/机框/网桥/无线控制器/板卡），属于要另行采购的物料，不是配单能给出来的",
