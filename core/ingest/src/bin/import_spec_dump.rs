@@ -281,6 +281,14 @@ fn evaluate(rule: &SlotRule, rows: &[Value]) -> Option<(String, String)> {
             // （`12(2.4G) / 36(5G) / 48(同时启用)`），首个数字是单频段的最小数，
             // 按它判会**系统性低估**带机量。peak = 取文本里最大的那个数字，
             // 对应「同时启用」那一档，也是厂商标称的整机带机量。
+            // D-513：机箱业务接口板槽位数。官网把三类槽写在同一格：
+            //   `2个系统电源模块插槽 / 1个主控引擎插槽 / 2个业务接口板插槽`
+            // 直接 first_int 会拿到电源槽数（2），对 6 槽机箱正好蒙对、对 3 槽机箱全错。
+            // 只认含「业务接口板插槽」的那一句。
+            "slot_count" => {
+                let n = sum_or_max(rule, &hits_rows, slots_for_board)?;
+                format!("{}", n as i64)
+            }
             "peak" => {
                 let n = sum_or_max(rule, &hits_rows, |s| peak_int(s))?;
                 format!("{}", n as i64)
@@ -380,6 +388,26 @@ fn count_media_ports(rule: &SlotRule, rows: &[(&str, &str)]) -> Option<f64> {
         }
     }
     any.then_some(total)
+}
+
+/// 从「模块插槽」那一格里只抽**业务接口板**的槽位数。
+///
+/// 同一格里还有电源槽、主控引擎槽、风扇槽，句式固定为「N个XX插槽」。
+/// 分句后只认同时含「业务接口板」的那一句；句中带「个」按 `N个` 抽，
+/// 不带「个」的写法（`业务接口板插槽：2`）退回该句首个整数。
+fn slots_for_board(s: &str) -> Option<f64> {
+    for seg in s.split(['\n', '；', ';', '、', ',', '，', '/']) {
+        if !(seg.contains("业务接口板") || seg.contains("业务板")) {
+            continue;
+        }
+        if let Some(n) = int_before_ge(seg) {
+            return Some(f64::from(n));
+        }
+        if let Some(n) = first_int(seg) {
+            return Some(f64::from(n));
+        }
+    }
+    None
 }
 
 /// 取「N个」里的 N。**不能用 first_int**：`10/100/1000BASE-T` 的首个整数是 10。
@@ -717,5 +745,23 @@ mod tests {
         let r = rule("poe", "count", "sum", &["PoE供电接口数"], &[]);
         let (_, norm) = evaluate(&r, &[row("PoE供电接口数", "8"), row("PoE供电接口数", "16")]).unwrap();
         assert_eq!(norm, "24");
+    }
+}
+
+#[cfg(test)]
+mod card_slot_tests {
+    use super::slots_for_board;
+
+    #[test]
+    fn slots_for_board_reads_board_slots_only() {
+        // 同一格里三类槽并列：只能认业务接口板那一段
+        let v = "2个系统电源模块插槽\n1个主控引擎插槽\n2个业务接口板插槽";
+        assert_eq!(slots_for_board(v), Some(2.0));
+        let v6 = "4个系统电源模块插槽 / 2个主控引擎插槽 / 6个业务接口板插槽";
+        assert_eq!(slots_for_board(v6), Some(6.0));
+        // 只写电源槽的机器不是机框，不许凭空给槽位
+        assert_eq!(slots_for_board("2个系统电源模块插槽"), None);
+        // 「不支持」不是 0 槽，是没这个能力项
+        assert_eq!(slots_for_board("不支持"), None);
     }
 }

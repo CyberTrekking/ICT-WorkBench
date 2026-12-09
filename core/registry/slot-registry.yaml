@@ -3,7 +3,7 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 25
+planned_total: 26
 planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 14 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；D-477 补 layer3（三层路由）；D-478 补 fiber_10g_ports（万兆光口数）——都由案例10 逼出来；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）"
 
 slots:
@@ -99,6 +99,11 @@ slots:
     label: 最大可管理设备数量（自组网）
     demand_key: null
     reason: "D-508：官网原字段名与层级原样保留（WLAN / 自组网 / 最大可管理设备数量）。AP 与 AC 页都有，含义是该设备作为自组网/管理节点最多能带多少台设备；不是 AP 带机量（ap_capacity 另管）。"
+  - id: card_slots
+    version: 1
+    label: 业务接口板槽位数
+    demand_key: null
+    reason: "D-513：机框装配必须校验「板卡数 ≤ 槽位数」（3.10 已有条款，缺的只是数据）。官网「模块插槽」逐台写明：2 槽 / 3 槽 / 6 槽；不看这个就会给出「6 槽机箱塞 82 块线卡」的方案"
   - id: layer3
     version: 1
     label: 三层路由能力

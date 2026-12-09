@@ -197,6 +197,17 @@ pub fn assemble_line(
             cheapest(&cands).map(|p| p.sku.clone())
         };
 
+        // D-513：3.10 端口校验里的「Σ板卡数量 ≤ 机箱槽位数」，一直没数据、也就一直没判。
+        // 现在官网「模块插槽」采到了（2 / 3 / 6 槽）。插不下就换下一台机箱——
+        // 之前放行过「6 槽机箱塞 82 块线卡、报 300 万」的方案，客户拿到手装不起来。
+        let slots = c.supply.get("card_slots").copied();
+        let n_boards: u32 = boards.iter().map(|(_, q)| *q).sum();
+        if let Some(sl) = slots {
+            if f64::from(n_boards) > sl + 1e-9 {
+                continue;
+            }
+        }
+
         let mut price = c.price;
         let mut cost = c.cost;
         let mut supply = c.supply.clone();
@@ -243,7 +254,11 @@ pub fn assemble_line(
             continue;
         }
         let mut note = format!("组合型整机：{}", names.join(" + "));
-        note.push_str("；端口数按线卡官网参数现算；**槽位数未校验**（库里没有这个参数，下单前请人工确认板卡插得下）");
+        note.push_str("；端口数按线卡官网参数现算");
+        match slots {
+            Some(sl) => note.push_str(&format!("；板卡 {n_boards} 块 / 业务板槽位 {} 个（官网「模块插槽」，已校验插得下）", sl as i64)),
+            None => note.push_str("；**槽位数未校验**（官网没这一项，下单前请人工确认板卡插得下）"),
+        }
         if psu.is_none() {
             note.push_str("；**未找到配套电源**，请人工确认");
         }

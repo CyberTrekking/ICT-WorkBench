@@ -196,9 +196,9 @@ mod tests {
         // D-477 补 layer3（三层路由，案例10 逼出来的）
         // D-482 再补 switch_capacity_gbps / forwarding_mpps（招标资质线）
         // D-508 再补 mesh_managed_devices（官网自组网带机量）
-        assert_eq!(r.slots.len(), 22, "20 判定 + 2 上下文");
+        assert_eq!(r.slots.len(), 23, "21 判定 + 2 上下文");
         let judgeable = r.slots.iter().filter(|s| s.consumer.as_deref() != Some("rule_only")).count();
-        assert_eq!(judgeable, 20, "参与硬约束判定的 20 个");
+        assert_eq!(judgeable, 21, "参与硬约束判定的 21 个");
         assert!(r.is_partial());
         assert!(r.planned_total > 12);
         assert!(r.slots.iter().any(|s| s.id == "poe_in_w"), "T12 建议换入 poe_in_w");
