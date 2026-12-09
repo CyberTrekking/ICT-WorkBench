@@ -779,6 +779,16 @@ pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
                 blocked += 1;
                 continue;
             }
+            // 接法不匹配（D-543）：上联是**分光口**的 AP 是光 AP（PON 侧），
+            // 它需要分光器/ONU 上联 + 本地 DC 电源，不能挂在 PoE 交换机下走网线。
+            // 本单要的是「AP 挂在 PoE 交换机下面」，这类机型即使参数齐全也接不上，
+            // 属形态/接法层面的不符（第 1 优先级），必须判死，不能靠「参数不缺」混过去。
+            if matches!(c.cls.as_deref(), Some("ap"))
+                && c.supply.get("uplink_split").copied().unwrap_or(0.0) > 0.0
+            {
+                blocked += 1;
+                continue;
+            }
             // 受电侧（AP / 摄像头）：**受电功率与整机最大功耗同义不同名**（D-541，
             // 用户 2026-12-09 口头纠正）。官网写受电标准就用它，没写就用整机最大功耗，
             // 两者都取不到才算「真不知道」，此时才淘汰（整网需求算不出，会判 POWER_UNKNOWN）。
@@ -989,11 +999,15 @@ pub fn economy_cost_tolerance(cfg: &Config) -> f64 {
 /// 两者都取不到才算「真的不知道」，此时才允许判不可知。
 /// 只对受电设备（AP / 摄像头）有意义：交换机的 `power_max_w` 是它自己耗多少电，不是受电需求。
 pub fn pd_watts(supply: &Supply) -> Option<f64> {
+    // 顺序很重要（D-543）：**整机最大功耗优先**，它是设备实际能吃到多少电；
+    // `poe_in_w` 是「受电标准」换算出的上限（af=15.4 / at=30），拿它当需求会系统性高估
+    // （实测：一台 7.5 W 的 AP 会被按 15.4 W 记账，预算平白多一倍）。
+    // 只有官网没写整机功耗时，才退到标准上限兜底。
     supply
-        .get("poe_in_w")
+        .get("power_max_w")
         .copied()
         .filter(|w| *w > 0.0)
-        .or_else(|| supply.get("power_max_w").copied().filter(|w| *w > 0.0))
+        .or_else(|| supply.get("poe_in_w").copied().filter(|w| *w > 0.0))
 }
 
 /// 排序用的「成本」。**成本缺失时不许拿售价顶**（round 187 抓到 `COALESCE(cost, price)`）：
@@ -2696,6 +2710,53 @@ mod poe_admission_tests {
         assert!(!kept.contains(&"KNOW-NOTHING"), "两者都取不到才是真不知道，这时才淘汰");
         // 取到的值要能被受电功率函数读到（预算计算走的就是它）
         assert_eq!(pd_watts(&t.ok[0].supply), Some(18.0));
+    }
+
+    /// D-543（用户 2026-12-09：「为什么会使用光 AP？」）：上联是**分光口**的 AP 是 PON 侧光 AP，
+    /// 需要分光器/ONU + 本地 DC 电源，不能挂在 PoE 交换机下走网线。
+    /// 参数再全也必须判死——这是接法层面不符（第 1 优先级），不是「缺值」。
+    /// 实测依据：案例 11 曾把一台「上联 1 x 2.5G/千兆 SC 分光口」的 AP 选进方案。
+    #[test]
+    fn optical_uplink_ap_is_rejected_even_with_full_power() {
+        let line = LineSpec {
+            label: "无线".into(),
+            class: Some("ap".into()),
+            qty: 1,
+            hard: Vec::new(),
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: true,
+        };
+        let mut fiber = ap("FIBER-AP", Some(15.4), Some(12.95));
+        fiber.supply.insert("uplink_split".into(), 1.0);
+        let mut copper = ap("COPPER-AP", None, Some(12.95));
+        // 铜口机型没有 uplink_split 这个键，也必须是「可留」
+        copper.supply.remove("uplink_split");
+        let mut copper_false = ap("COPPER-AP-FALSE", None, Some(18.0));
+        copper_false.supply.insert("uplink_split".into(), 0.0);
+
+        let t = triage(&line, &[fiber, copper, copper_false]);
+        let kept: Vec<&str> = t.ok.iter().map(|c| c.sku.as_str()).collect();
+        assert!(!kept.contains(&"FIBER-AP"), "光 AP 不能挂在 PoE 交换机下，必须淘汰");
+        assert!(kept.contains(&"COPPER-AP"), "没这个键的按网线 AP 处理，不许误杀");
+        assert!(kept.contains(&"COPPER-AP-FALSE"), "明确不是分光口的必须留");
+        assert!(t.blocked >= 1, "光 AP 淘汰要计数，实际 {}", t.blocked);
+    }
+
+    /// D-543：受电功率**整机最大功耗优先**。`poe_in_w` 是受电标准上限（at=30），
+    /// 拿它当需求会把 7.5 W 的 AP 记成 15.4 W，预算系统性虚高。
+    #[test]
+    fn pd_watts_prefers_max_power_over_standard_cap() {
+        let mut a = Supply::new();
+        a.insert("poe_in_w".into(), 15.4);
+        a.insert("power_max_w".into(), 7.5);
+        assert_eq!(pd_watts(&a), Some(7.5), "有整机功耗就用整机功耗，别用标准上限");
+
+        let mut b = Supply::new();
+        b.insert("poe_in_w".into(), 30.0);
+        assert_eq!(pd_watts(&b), Some(30.0), "没有整机功耗才退到标准上限");
+
+        assert_eq!(pd_watts(&Supply::new()), None, "两者都取不到才是真不知道");
     }
 
     /// round 188 P2：明确「不带 PoE」的交换机（`poe=0`）不该被 PoE 预算规则误杀——

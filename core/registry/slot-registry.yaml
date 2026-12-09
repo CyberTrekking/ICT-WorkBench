@@ -3,7 +3,7 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 27
+planned_total: 28
 planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 14 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；D-477 补 layer3（三层路由）；D-478 补 fiber_10g_ports（万兆光口数）——都由案例10 逼出来；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）"
 
 slots:
@@ -42,6 +42,11 @@ slots:
     label: 整机最大功耗
     demand_key: null
     reason: "D-541：用户口头纠正「AP 不会缺受电功率，没这个参数就看整机最大功耗，同义不同名」；AP/摄像头受电功率缺失时的等价来源，不作为交换机的受电口径"
+  - id: uplink_split
+    version: 1
+    label: 上联是否分光口
+    demand_key: null
+    reason: "D-543：光 AP（如 SC 分光口上联）需要分光/ONU + 本地电源，接法与网线 PoE AP 不同；判死前必须能识别"
   - id: uplink_media
     version: 1
     label: 上联介质

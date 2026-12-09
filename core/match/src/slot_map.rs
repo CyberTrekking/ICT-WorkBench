@@ -33,6 +33,10 @@ pub struct SlotRule {
     pub exclude: Vec<String>,
     /// 取到的是标准名而非瓦数，须经 `normalize::poe_standards` 换算
     pub from_standard: bool,
+    /// `value_kind = "has"` 时的关键词表：原文里出现任一即判真（D-543）。
+    /// 用于「上联口 = 1 x 2.5G SC分光口」这类**靠原文关键字定性质**的槽位，
+    /// 布尔解析只认「支持/不支持」，认不出「分光」这种物理介质名。
+    pub has: Vec<String>,
     pub note: String,
 }
 
@@ -69,6 +73,7 @@ impl SlotFieldMap {
                     .get("from_standard")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                has: str_list(rule, "has"),
                 note: rule
                     .get("note")
                     .and_then(Value::as_str)

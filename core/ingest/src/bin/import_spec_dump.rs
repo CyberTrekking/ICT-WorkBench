@@ -329,6 +329,18 @@ fn evaluate(rule: &SlotRule, rows: &[Value]) -> Option<(String, String)> {
                     hits_rows[0].1.to_string()
                 }
             }
+            // 关键字命中（D-543）：「上联口 = 1 x 2.5G SC分光口」这类靠物理介质名定性质的字段，
+            // bool 只认「支持/不支持」，认不出「分光」。命中任一关键字即真，全不命中即假；
+            // 没有命中行则返回 None（不猜）。
+            "has" => {
+                if rule.has.is_empty() || hits_rows.is_empty() {
+                    return None;
+                }
+                let hit = hits_rows
+                    .iter()
+                    .any(|(_, v)| rule.has.iter().any(|k| v.contains(k)));
+                (if hit { "true" } else { "false" }).to_string()
+            }
             // 布尔：**先认「不支持」再认「支持」**。
             // 旧写法 `v.contains("支持")` 把「不支持」也判成支持（子串），一直没人发现是因为
             // 产品侧此前没有 bool 槽位。D-477 的 layer3 是第一个，必须先把这处修掉。
@@ -610,6 +622,7 @@ mod tests {
             include: inc.iter().map(|s| s.to_string()).collect(),
             exclude: exc.iter().map(|s| s.to_string()).collect(),
             from_standard: false,
+            has: Vec::new(),
             note: String::new(),
         }
     }
@@ -720,7 +733,7 @@ mod tests {
         // 电口 8 个 + 光口 2 个；Console 不算业务口
         let v = "8个10/100/1000BASE-T接口\n2个1000BASE-X SFP接口\n1个RJ45的Console接口";
         let rows = vec![("固化业务接口", v)];
-        let cu = SlotRule { slot: "copper_ports".into(), value_kind: "count".into(), aggregate: "sum".into(), prefer: vec![], include: vec![], exclude: vec![], from_standard: false, note: String::new() };
+        let cu = SlotRule { slot: "copper_ports".into(), value_kind: "count".into(), aggregate: "sum".into(), prefer: vec![], include: vec![], exclude: vec![], from_standard: false, has: Vec::new(), note: String::new() };
         let fi = SlotRule { slot: "fiber_ports".into(), ..cu.clone() };
         // Console 那句虽然也含 RJ45，但按管理口排除
         assert_eq!(count_media_ports(&cu, &rows), Some(8.0));
@@ -730,7 +743,7 @@ mod tests {
     #[test]
     fn console_line_is_not_a_business_port() {
         let rows = vec![("固化业务接口", "1个RJ45的Console接口")];
-        let cu = SlotRule { slot: "copper_ports".into(), value_kind: "count".into(), aggregate: "sum".into(), prefer: vec![], include: vec![], exclude: vec![], from_standard: false, note: String::new() };
+        let cu = SlotRule { slot: "copper_ports".into(), value_kind: "count".into(), aggregate: "sum".into(), prefer: vec![], include: vec![], exclude: vec![], from_standard: false, has: Vec::new(), note: String::new() };
         assert_eq!(count_media_ports(&cu, &rows), None, "Console 不是业务口");
     }
 

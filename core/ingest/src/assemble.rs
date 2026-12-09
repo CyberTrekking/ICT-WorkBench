@@ -141,15 +141,29 @@ fn pick_boards(line: &LineSpec, chassis: &str, parts: &BTreeMap<String, Cand>, e
                 }
             }
         }
-        // 价格取不到（0）的不参与比价，免得拿「没价」的板当最便宜
-        if ok && n > 0 && b.price > 0.0 {
+        // D-542：**只按成本价比**。售价只做展示，不参与任何估算与对比。
+        // 两个价都取不到的板不参与比价，免得拿「没价」的板当最便宜。
+        if ok && n > 0 && (b.cost > 0.0 || b.price > 0.0) {
             singles.push((*b, n));
         }
     }
-    if let Some((b, n)) = singles.into_iter().min_by(|x, y| {
-        let (px, py) = (x.0.price * f64::from(x.1), y.0.price * f64::from(y.1));
-        px.partial_cmp(&py).unwrap_or(std::cmp::Ordering::Equal)
-    }) {
+    // 排序键：(成本是否缺失, 合计成本)。成本缺失的一律排最后；只有库内所有候选都没有
+    // 成本价时才退到售价做兜底排序（此时价格对比本就无法按成本算，不静默挑最贵）。
+    // 之所以把「缺失」提到第一位而不是用 0 参与比较：用 0 会让没价的板被当成最便宜。
+    let cost_key = |b: &Cand, n: u32| -> (bool, f64) {
+        let k = f64::from(n);
+        if b.cost > 0.0 {
+            (false, b.cost * k)
+        } else if b.price > 0.0 {
+            (true, b.price * k)
+        } else {
+            (true, f64::MAX)
+        }
+    };
+    if let Some((b, n)) = singles
+        .into_iter()
+        .min_by(|x, y| cost_key(x.0, x.1).partial_cmp(&cost_key(y.0, y.1)).unwrap_or(std::cmp::Ordering::Equal))
+    {
         return Some(vec![(b.sku.clone(), n)]);
     }
 
