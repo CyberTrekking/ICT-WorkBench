@@ -424,6 +424,44 @@ fn headroom(expect: &[Expectation], supply: &Supply) -> Option<f64> {
     min
 }
 
+/// 需求没写任何「希望更好」的项时，性能档拿什么比？
+///
+/// 原来富余度只看 `expect`（软期望），`expect` 为空就返回 None，于是三档的
+/// 排序键退化成「综合分 → 型号名」，性能档和经济档必然同一台——案例10 三档
+/// 一模一样就是这个原因，不是数据不够，是没东西可比。
+///
+/// 现在用**硬约束的富余**兜底：需求写「48 口 + 4 万兆」，一台 48 口 4 万兆是
+/// 1.0 倍，一台 48 口 6 万兆是 1.5 倍——后者更宽裕，性能档该选它。
+/// 封顶仍在 `core/tier` 的 HEADROOM_CAP 里控制，这里只负责算出比值。
+fn headroom_from_hard(hard: &[ictwb_match::Requirement], supply: &Supply) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    for r in hard {
+        if let ictwb_match::Kind::AtLeast(need) = r.kind {
+            if need <= 0.0 {
+                continue;
+            }
+            let Some(s) = supply.get(&r.slot) else { continue };
+            let ratio = *s / need;
+            // 取**最大**的一项，不是最小：需求写「48 口 + 4 万兆」时，口数所有候选都刚好够（1.0），
+            // 真正拉开差距的是**万兆口数**（4 个 → 1.0，6 个 → 1.5）。取最小会被 1.0 淹掉。
+            //
+            // 两条边界（都是实测撞出来的）：
+            // · **主口数超 1.5 倍 = 大材小用，记 0 分**：24 口需求配 48 口机（2.0 倍），
+            //   若只封到 1.0，性能档照样拿 48 口顶 24 口——实测多花 2.6 万，只换来一个用不上的万兆口。
+            //   记 0 分让它排在同口数候选后面；库里只剩大口机时仍能选出来（并列看综合分）。
+            // · 其它项超 1.5 倍归 1.0：万兆口 6 个对 4 个是 1.5 倍，属于合理余量，不该再往上加价。
+            // 主口数超 1.5 倍是**一票否决**，不能靠别的项（比如多两个万兆口）把它顶回来：
+            // 24 口需求配 48 口机，多出来的口用不上，多花的钱是实打实的。
+            if r.slot == "copper_ports" && ratio > 1.5 {
+                return Some(0.0);
+            }
+            let h = if ratio > 1.5 { 1.0 } else { ratio };
+            best = Some(best.map_or(h, |m: f64| m.max(h)));
+        }
+    }
+    best
+}
+
 /// 从库里读生效中的规则（D-441）。需求 JSON 里显式带 `rules` 时以需求为准——
 /// 那是这一次性的临时调整，不该被库里的长期规则覆盖掉。
 pub fn load_rules(db: &ictwb_db::Db) -> Vec<(String, String)> {
@@ -464,7 +502,10 @@ pub fn score_line(line: &LineSpec, ok: &[Cand], cfg: &ictwb_scoring::Config) -> 
                 weak_match: 0.0,
             };
             let Score { total, .. } = ictwb_scoring::score(&inp, cfg);
-            Scored { cand: c.clone(), score: total, headroom: headroom(&line.expect, &c.supply) }
+            // 软期望优先；需求没写软期望时用硬约束富余兜底（否则性能档无从比较）
+            let hr = headroom(&line.expect, &c.supply)
+                .or_else(|| headroom_from_hard(&line.hard, &c.supply));
+            Scored { cand: c.clone(), score: total, headroom: hr }
         })
         .collect();
     v.sort_by(|a, b| {

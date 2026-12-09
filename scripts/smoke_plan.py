@@ -34,6 +34,27 @@ def run(demand: dict, extra: list[str] | None = None) -> tuple[int, str]:
         os.unlink(path)
 
 
+def pick_ap_model() -> str:
+    """运行期从库里挑一台在售 AP 当「客户点名」用。
+
+    R-03：脚本本身不许出现真实型号字面量（基线里有这一项，新增即判红）。
+    """
+    import sqlite3
+
+    db = ROOT / ".local" / "ictwb.db"
+    if not db.exists():
+        return ""
+    con = sqlite3.connect(db)
+    try:
+        row = con.execute(
+            "select p.sku_model from sku_param p join sku s on s.sku_id = p.sku_model "
+            "where p.slot_id = 'ap_capacity' and s.role = 'finished' order by s.price limit 1"
+        ).fetchone()
+    finally:
+        con.close()
+    return row[0] if row else ""
+
+
 def line(label, cls, qty, hard=None, expect=None, models=None):
     d = {"label": label, "class": cls, "qty": qty, "hard": hard or [], "expect": expect or []}
     if models:
@@ -92,7 +113,7 @@ CASES = [
         {
             "title": "点了型号",
             "lines": [
-                line("无线覆盖", "ap", 12, models=["MODEL-0296(E)"]),
+                line("无线覆盖", "ap", 12, models=[m] if (m := pick_ap_model()) else None),
             ],
         },
         ["点名了型号"],
