@@ -62,7 +62,13 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // 原来的做法是把两段相加（12+24+4=40 口），选型跳两档；
         // 而人工成品对这两行选的是 16 口 / 8 口机型——**以名称为准**，规格那段是抄模板的。
         // 所以：名称段有口数就用名称段，名称段没写才用规格段，并保留冲突提示。
-        let split_at = seg.find("规格").or_else(|| seg.find("参数"));
+        // 「|」是需求表的分段符：名称 | 二层 | Web管理 | 交换容量… | 下行24个GE电口。
+        // 名称写 12 口、规格写 24 口时（客户模板没改全，案例 11 有两处这种矛盾），
+        // 人工成品按名称配（D-489 同一口径：12 口配 16 口机、48 口配 48 口机，偏离表里注明矛盾）。
+        let split_at = seg
+            .find("规格")
+            .or_else(|| seg.find("参数"))
+            .or_else(|| seg.find('|'));
         let ((name_cu, name_fi), (spec_cu, spec_fi)) = match split_at {
             Some(p) => (sum_ports(&seg[..p]), sum_ports(&seg[p..])),
             None => (sum_ports(seg), (0, 0)),
@@ -99,7 +105,10 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             // 「24个千兆电口 + 机框式」更直接配了 24 口光板。改成按段内「万兆」的份数拆：
             // 万兆 = min(万兆数, 光口合计)，剩下的是千兆光；有速率词才算万兆。
             let ten_hint = ten_gig_count(seg).unwrap_or(0).min(fi);
-            let (mut b_gig, mut b_ten) = (fi.saturating_sub(ten_hint), ten_hint);
+            let (mut b_gig, mut b_ten) = (
+                fi.saturating_sub(ten_hint),
+                ten_hint + sum_ten_ports(seg),
+            );
             if b_gig == 0 && b_ten == 0 {
                 if let Some(board) = segs[seg_i + 1..]
                     .iter()
@@ -287,13 +296,13 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             // 光口下限已经在上面并进 `fiber_ports` 了，这里只补提示，避免同一个约束写两遍
             notes.push(format!("「{n} 个千兆 SFP」是光口，已按光口数卡（不是电口）"));
         }
-        if let Some(n) = ten {
-            // 与下面 ten_gig_count(seg) 是同一件事的两种写法（「N个万兆SFP+」/「N万兆」）。
-            // 两边都 push 会把同一条硬约束写两遍——只在下面解析不到时补一次。
-            if ten_gig_count(seg).is_none() {
-                hard.push(json!({"slot": "fiber_10g_ports", "at_least": n}));
-            }
-        }
+        // D-531：万兆需求三路候选（「N个万兆」/「N个万兆SFP+」/「N个10GE光口」），
+        // 取能解析到的最大值，只 push 一次——同一个口不能既算千兆又算万兆，
+        // 否则「24 电 + 4×1G/10G SFP+」会被读成 4 千兆 + 4 万兆，逼出贵好几倍的机型。
+        let ten_from_prefix = sum_ten_ports(seg);
+        let ten_n = ten_gig_count(seg)
+            .or_else(|| (ten_from_prefix > 0).then_some(ten_from_prefix))
+            .or(ten);
         // D-477：需求明确写「三层」就真的当硬条件筛，不再只写一行提示。
         // 只有需求侧要求才加，「二层网管」不会被误判（判据是含「三层」，不是含「网管」）。
         if seg.contains("三层") || seg.contains("OSPF") || seg.contains("静态路由") {
@@ -316,7 +325,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             notes.push(format!("包转发率写的是 {m} Mpps，按「可降项」处理（同上）"));
         }
         // D-478：「4万兆」不只是「4 个光口」，还得是万兆。光看 fiber_ports 会把 1G 光口放进来。
-        if let Some(n) = ten_gig_count(seg) {
+        if let Some(n) = ten_n {
             hard.push(json!({"slot": "fiber_10g_ports", "at_least": n}));
             notes.push(format!(
                 "「{}」要 {} 个万兆口，已按官网「万兆SFP+光口」数筛；没写这个字段的型号会进人工核",
@@ -404,6 +413,9 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
 enum Media {
     Copper,
     Fiber,
+    /// 万兆光口（`10GE` / `1G/10G SFP+` 这类速率前缀带 10G 的写法）。
+    /// 单独一档：它既不该记成电口，也不该记成千兆光口——万兆口径由 `fiber_10g_ports` 单独记账。
+    TenG,
     Ambiguous,
 }
 
@@ -644,6 +656,7 @@ fn sum_ports(seg: &str) -> (u32, u32) {
     let mut cu_seen: Vec<u32> = Vec::new();
     for (n, kind) in ports_in(seg) {
         match kind {
+            Media::TenG => {}
             Media::Fiber => fi += n,
             Media::Copper => {
                 if !cu_seen.contains(&n) {
@@ -663,6 +676,15 @@ fn sum_ports(seg: &str) -> (u32, u32) {
     (cu, fi)
 }
 
+/// 段内「速率前缀带 10G」的口数（`4个10GE光口` / `4个1G/10G SFP+端口`）。
+fn sum_ten_ports(seg: &str) -> u32 {
+    ports_in(seg)
+        .iter()
+        .filter(|(_, k)| matches!(k, Media::TenG))
+        .map(|(n, _)| *n)
+        .sum()
+}
+
 fn ports_in(seg: &str) -> Vec<(u32, Media)> {
     let chars: Vec<char> = seg.chars().collect();
     let mut out = Vec::new();
@@ -673,8 +695,48 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
             continue;
         }
         let start = i;
-        while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
+        // 速率串整体跳过：「1G/10G」「10/100/1000」拆成数字会凭空多出 1、10、100、1000 个端口。
+        {
+            let mut j = i;
+            let mut saw_rate = false;
+            loop {
+                let s0 = j;
+                while j < chars.len() && chars[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if j == s0 {
+                    break;
+                }
+                if j < chars.len() && matches!(chars[j], 'G' | 'M' | 'K') {
+                    j += 1;
+                }
+                if j < chars.len() && chars[j] == '/' {
+                    j += 1;
+                    saw_rate = true;
+                    continue;
+                }
+                break;
+            }
+            if saw_rate {
+                i = j;
+                continue;
+            }
+        }
+        // 斜杠也要吞进来：「10/100/1000BASE-T」是速率列表，拆开会得到 10、100、1000 三个假端口。
+        while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.' || chars[i] == '/') {
             i += 1;
+        }
+        let raw_num: String = chars[start..i].iter().collect();
+        // D-531：带小数点的数字是**速率/容量**，不是端口数——
+        // 「4个2.5GE光口」里的 2.5 被读成 25 个光口，整层需求变 29 个光口。
+        // 「10/100/1000BASE-T」是速率列表，斜杠只出现在这里，端口数不会写斜杠。
+        if raw_num.contains('.') || raw_num.contains('/') {
+            continue;
+        }
+        // 数字与字母直连（「4个10GE光口」里的 10）是速率前缀，不是端口数——
+        // 端口数后面跟的是「个」或直接介质词。
+        if i < chars.len() && chars[i].is_ascii_alphabetic() {
+            continue;
         }
         let num: String = chars[start..i].iter().filter(|c| c.is_ascii_digit()).collect();
         // 数字后面允许跟 " 个" 或直接 "口"
@@ -713,7 +775,67 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
         } else {
             None
         };
-        let is_port = direct_media.is_some()
+        // D-531：「24个GE电口」「4个2.5GE光口」——数字和介质词之间夹着速率前缀，
+        // 旧逻辑只认「个」后面紧跟 1/2/4/8/S/万/千/电/光，遇到 G 直接判「不是端口」，
+        // 于是 24 被丢掉；紧接着的 4 又因为窗口截断回退到前一子句的「电口」被算成电口，
+        // 整层需求变成「4 个电口」——案例11 那 20 层接入机全是这么错的。
+        let speed_media = {
+            let tail: String = chars[k..(k + 32).min(chars.len())].iter().collect();
+            let t = tail.trim_start_matches(['个', ' ']);
+            let mut idx = 0usize;
+            for ch in t.chars() {
+                if ch.is_ascii_alphanumeric() || ch == '.' || ch == '/' {
+                    idx += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            // 速率前缀后面可能还跟着别的词（「1G/10G BASE-X SFP+端口」），
+            // 只要这一小段里出现介质词就算本数字的介质，别再回退到前一子句。
+            let rest = t[idx..].trim_start();
+            let head: String = rest.chars().take(20).collect();
+            // 两种可信情形：
+            //  ① 速率前缀后**紧跟**介质词 → 归本数字（「24个GE电口」「4个2.5GE光口」）；
+            //  ② 前缀与介质词间还夹着接口标准（「4个1G/10G BASE-X SFP+端口」）→ 只要这段没再出现数字
+            //    （出现数字即已跨到下一字段，如「电口+上行4个2.5GE光口」），也归本数字。
+            let starts_media =
+                rest.starts_with("电口") || rest.starts_with("光口") || rest.starts_with("端口");
+            // 只检查首个介质词**之前**有没有数字：台数写在后面（「…端口 1台」）不影响归属。
+            let first_media = ["电口", "光口", "端口"]
+                .iter()
+                .filter_map(|w| head.find(w).map(|p| (p, *w)))
+                .min_by_key(|(p, _)| *p);
+            let near_media = match first_media {
+                Some((p, _)) => !head[..p].chars().any(|c| c.is_ascii_digit()),
+                None => false,
+            };
+            // 速率前缀里带 10G（`1G/10G SFP+`、`10GE 光口`）：这是万兆口，
+            // 交给万兆口径计一次就够；这里再算一遍千兆，等于同一个口要两遍（案例 1 因此把
+            // 24 电 + 4 万兆的层逼到「4 千兆 + 4 万兆」，配成 3.7 万的机型）。
+            let prefix: String = t[..idx].to_uppercase();
+            if prefix.contains("10G") {
+                Some(Media::TenG)
+            } else if idx > 0 && (starts_media || near_media) {
+                // 按**最近的那个介质词**判，不能整段找「光口」——
+                // 「…BASE-T电口 4个SFP+光口」里 24 的介质是「电口」，扫全段会把光口算到它头上。
+                let fiber = if starts_media {
+                    rest.starts_with("光口")
+                } else {
+                    match first_media {
+                        Some((_, "光口")) => true,
+                        Some((_, "端口")) => {
+                            head.to_uppercase().contains("SFP") || starts_media
+                        }
+                        _ => false,
+                    }
+                };
+                Some(if fiber { Media::Fiber } else { Media::Copper })
+            } else {
+                None
+            }
+        };
+        let is_port = speed_media.is_some()
+            || direct_media.is_some()
             || pre_media.is_some()
             || unit == Some('口')
             || (unit == Some('个')
@@ -774,7 +896,10 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
                 None
             }
         };
-        let media = if let Some(m) = pre_media {
+        let media = if let Some(m) = speed_media {
+            // 「个GE电口 / 个2.5GE光口」：介质词与数字之间只有速率前缀，归属最确定
+            m
+        } else if let Some(m) = pre_media {
             m // 紧邻数字的介质词最可信（「光口≥24」），优先于后面可能属于下一字段的词
         } else if let Some(m) = direct_media {
             m

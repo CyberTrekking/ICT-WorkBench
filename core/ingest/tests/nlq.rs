@@ -323,3 +323,75 @@ fn gig_and_ten_gig_fiber_split_not_summed() {
         "不许把万兆并进千兆凑 28：{hard:?}"
     );
 }
+
+#[test]
+fn speed_prefix_before_media_is_read_as_ports() {
+    // D-531：案例 11 的写法「下行24个GE电口+上行4个2.5GE光口」。
+    // 旧逻辑只认「个」后紧跟 1/2/4/8/S/万/千/电/光，遇到 G 判「不是端口」，
+    // 24 被丢、4 因窗口回退算成电口，整层需求变成 4 个电口。
+    let (lines, _) = bom_layers("交换机 下行24个GE电口+上行4个2.5GE光口 5台；").expect("要成层");
+    let hard = hard_pairs(&lines[0]);
+    assert!(hard.iter().any(|(s, n)| s == "copper_ports" && *n == 24.0), "24 个 GE 电口：{hard:?}");
+    assert!(hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 4.0), "4 个光口：{hard:?}");
+    assert!(!hard.iter().any(|(_, n)| *n == 29.0), "2.5 里的 2 不许变成端口：{hard:?}");
+}
+
+#[test]
+fn rate_list_is_not_counted_as_ports() {
+    // 「10/100/1000BASE-T」是速率列表，拆成数字会凭空多出 10+100+1000 个电口；
+    // 「1G/10G BASE-X SFP+」同理会多出 1+10 个光口。案例 3 就是这种写法。
+    let (lines, _) = bom_layers("交换机 24个10/100/1000BASE-T电口 4个1G/10G BASE-X SFP+端口 1台；")
+        .expect("要成层");
+    let hard = hard_pairs(&lines[0]);
+    assert!(hard.iter().any(|(s, n)| s == "copper_ports" && *n == 24.0), "电口只算 24：{hard:?}");
+    assert!(
+        !hard.iter().any(|(_, n)| *n > 30.0),
+        "速率列表不许变端口：{hard:?}"
+    );
+}
+
+#[test]
+fn media_word_after_rate_belongs_to_nearest_number() {
+    // 「…BASE-T电口 4个SFP+光口」：24 的介质是紧邻的电口，不许把后面的光口算到它头上。
+    let (lines, _) = bom_layers("交换机 24个10/100/1000BASE-T电口 4个SFP+光口 1台；").expect("要成层");
+    let hard = hard_pairs(&lines[0]);
+    assert!(hard.iter().any(|(s, n)| s == "copper_ports" && *n == 24.0), "24 电口：{hard:?}");
+    assert!(hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 4.0), "4 光口：{hard:?}");
+    assert!(!hard.iter().any(|(_, n)| *n == 28.0), "不许凑 28：{hard:?}");
+}
+
+fn hard_pairs(line: &serde_json::Value) -> Vec<(String, f64)> {
+    line["hard"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| Some((r["slot"].as_str()?.to_string(), r["at_least"].as_f64()?)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn ten_g_prefix_counts_as_ten_gig_once() {
+    // 「4 个 1G/10G BASE-X SFP+」/「4 个 10GE 光口」是**同一个万兆口**，
+    // 既不能算成 4 个千兆光口（多要一份、逼出贵机型），也不能滑回电口。
+    for text in [
+        "交换机 24个10/100/1000BASE-T电口 4个1G/10G BASE-X SFP+端口 1台；",
+        "交换机 8个GE电口 4个10GE光口 1台；",
+    ] {
+        let (lines, _) = bom_layers(text).expect("要成层");
+        let hard = hard_pairs(&lines[0]);
+        assert!(
+            hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n == 4.0),
+            "万兆 4 个：{text} → {hard:?}"
+        );
+        assert!(
+            !hard.iter().any(|(s, _)| s == "fiber_ports"),
+            "不许再记一份千兆光：{text} → {hard:?}"
+        );
+        assert!(
+            !hard.iter().any(|(s, n)| s == "copper_ports" && *n > 30.0),
+            "速率串不许变电口：{text} → {hard:?}"
+        );
+    }
+}
