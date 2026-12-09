@@ -1608,6 +1608,40 @@ pub fn plan_all_tiers_full(
         }
     }
 
+    // D-563（round 193 Q1，P1 机制）：一层选不出机器时，**原因必须分开说**。
+    // 原来所有情况都落成一句「缺 X 层」，客户看到会以为「库里没有这种货」，
+    // 于是去改需求（降配置 / 换形态），而真正的原因可能是「有 30 台候选，参数缺证据」。
+    // 三种情况分开点名：
+    //   ① 有候选但全被硬约束淘汰 → 需求超出现有供货能力，应改需求或确认参数；
+    //   ② 有候选但参数缺证据 → 该补参，不该改需求；
+    //   ③ 池子里一台同品类都没有 → 才是真的「库里没有这个品类」。
+    for (i, line) in demand.lines.iter().enumerate() {
+        if !triages[i].ok.is_empty() {
+            continue;
+        }
+        let unsure = triages[i].unsure.len();
+        let blocked = triages[i].blocked;
+        let reason = {
+            let mut parts: Vec<String> = Vec::new();
+            if blocked > 0 {
+                parts.push(format!(
+                    "{blocked} 台被硬约束淘汰（容量 / 端口 / 形态不够，或参数与需求冲突）"
+                ));
+            }
+            if unsure > 0 {
+                parts.push(format!(
+                    "{unsure} 台参数缺证据（未验证 / 品类未定），不能进方案——这一类应补参或人工确认，不用改需求"
+                ));
+            }
+            if parts.is_empty() {
+                "库里没有这个品类的成品".to_string()
+            } else {
+                parts.join("；")
+            }
+        };
+        notices.push(format!("{}：{}", line.label, reason));
+    }
+
     // 机框装配兜底（D-501）：一层的成品候选被硬约束全淘汰（或根本没有成品能满足）时，
     // 试一次「机箱 + 线卡 + 引擎 + 电源」。只在全灭时试——正常单子一个字节都不受影响。
     // D-553（round 195 审查 P1，我自己上一轮引入的回归）：这里原来只收 `cls=="chassis"`，
