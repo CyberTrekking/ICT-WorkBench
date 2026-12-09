@@ -488,3 +488,53 @@ fn adaptive_copper_with_rate_list_is_read() {
         "应读出 24 个电口，实际 {pairs:?}"
     );
 }
+
+#[test]
+fn high_speed_fiber_is_not_counted_as_gigabit() {
+    // D-539：库里没有 25G/40G/100G 槽位。原来这类口被归成「千兆光口」，
+    // 「4 个 25G 光口」等于「4 个千兆光口已满足」——结果页显示已配齐，实际配的是千兆。
+    // 现在既不进千兆、也不进万兆，必须只剩一条明示缺口。
+    // 只写高速口、没有任何有槽位的端口 → 直接拒绝，且错误信息要说到速率上
+    for text in ["4个25G光口", "2个40G光口", "8个100G光口", "4个25GE光口"] {
+        let n = digest(text);
+        let err = to_demand(&n, "t").expect_err(&format!("{text}：只写高速口不该凑出方案"));
+        assert!(
+            err.contains("没有能配") || err.contains("可用万兆替代"),
+            "{text} 的拒绝理由要说到点子上（不能只说「没说端口」）：{err}"
+        );
+        assert!(!n.high_speed.is_empty(), "{text} 要记账");
+    }
+    // 混写有槽位的口：成层，高速那部分既不进千兆也不进万兆，且必须明示。
+    // (文本, 期望的千兆光口, 期望的万兆光口) —— 有槽位的那部分照常记，不能被高速口吃掉
+    for (text, want_gig, want_ten) in [
+        ("24个GE电口，4个25G光口", 0.0, 0.0),
+        ("2个40G光口 24个千兆光口", 24.0, 0.0),
+        ("4个25G光口，2个40G光口，24个GE电口", 0.0, 0.0),
+    ] {
+        let n = digest(text);
+        let d = to_demand(&n, "t").expect("有正常端口应当成层");
+        let hard = hard_pairs(&d["lines"][0]);
+        let gig = hard.iter().find(|(s, _)| s == "fiber_ports").map(|(_, v)| *v).unwrap_or(0.0);
+        let ten = hard.iter().find(|(s, _)| s == "fiber_10g_ports").map(|(_, v)| *v).unwrap_or(0.0);
+        assert_eq!((gig, ten), (want_gig, want_ten), "{text} 的千兆/万兆账不对：{hard:?}");
+        let notes: Vec<String> = d["parse_notes"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        assert!(
+            notes.iter().any(|s| s.contains("光口") && s.contains("没有能配")),
+            "{text} 必须明示配不出来，不能静默：{notes:?}"
+        );
+    }
+}
+
+#[test]
+fn high_speed_fiber_does_not_eat_neighbouring_gigabit() {
+    // 混写时只吃掉自己的那份：「24 个千兆光口 + 4 个 25G 光口」= 千兆 24、高速 4 另记
+    let n = digest("24个千兆光口，4个25G光口");
+    let d = to_demand(&n, "t").expect("应当成层");
+    let hard = hard_pairs(&d["lines"][0]);
+    let gig = hard.iter().find(|(s, _)| s == "fiber_ports").map(|(_, v)| *v).unwrap_or(0.0);
+    assert_eq!(gig, 24.0, "千兆那 24 个不能被高速口挤掉：{hard:?}");
+    assert!(n.high_speed.iter().any(|(r, c)| r == "25G" && *c == 4), "{:?}", n.high_speed);
+}

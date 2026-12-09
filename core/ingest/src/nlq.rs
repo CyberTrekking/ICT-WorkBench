@@ -300,6 +300,14 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             hard.push(json!({"slot": "fiber_ports", "at_least": gig_fi}));
         }
         // D-483：招标写「≥24 个千兆 SFP」是光口要求，不能当电口。
+        // D-539：25G / 40G / 100G 光口在库里没有槽位。原来它被算成「千兆光口已满足」，
+        // 客户按方案施工才发现要的是 25G——静默降级比明说不配更危险。这里只记账并写进结果页。
+        for (rate, cnt) in high_speed_fiber_count(seg) {
+            notes.push(format!(
+                "「{}」写了 {cnt} 个 {rate} 光口：产品库里没有能配 {rate} 光口的机型（无该速率槽位，或库内无货），这 {cnt} 个口没配、也没建约束，请确认是否接受降到万兆",
+                seg.chars().take(16).collect::<String>()
+            ));
+        }
         let (gig, ten) = sfp_ports(seg);
         if let Some(n) = gig {
             // 光口下限已经在上面并进 `fiber_ports` 了，这里只补提示，避免同一个约束写两遍
@@ -425,6 +433,10 @@ enum Media {
     /// 万兆光口（`10GE` / `1G/10G SFP+` 这类速率前缀带 10G 的写法）。
     /// 单独一档：它既不该记成电口，也不该记成千兆光口——万兆口径由 `fiber_10g_ports` 单独记账。
     TenG,
+    /// D-539：25G / 40G / 100G 光口。库里没有对应槽位，**不计入千兆光口**——
+    /// 原来它被归成 `Fiber`，「4 个 25G 光口」就等于「4 个千兆光口」，
+    /// 结果页显示「光口 4/4 已满足」，客户以为配了 25G，实际配的是千兆。
+    HighSpeed,
     Ambiguous,
 }
 
@@ -666,6 +678,7 @@ fn sum_ports(seg: &str) -> (u32, u32) {
     for (n, kind) in ports_in(seg) {
         match kind {
             Media::TenG => {}
+            Media::HighSpeed => {}
             Media::Fiber => fi += n,
             Media::Copper => {
                 if !cu_seen.contains(&n) {
@@ -768,6 +781,64 @@ fn copper_count_with_rate(t: &str) -> Option<u32> {
 ///
 /// 只认「数字 + 个? + 光口」，并且**数字与「光口」之间、以及数字前面**不许出现速率词——
 /// 否则「4 个万兆光口」「24 个千兆光口」会被当成通用总数重复计一遍。
+fn high_speed_fiber_count(t: &str) -> Vec<(String, u32)> {
+    // 返回 [(速率, 口数)]，速率归一到 `25G` / `40G` / `100G`。
+    // 骨架与 `bare_fiber_count` 相同，差别是这里**只挑 25G 及以上**——
+    // 千兆、万兆走的是有槽位的那两条路，混进来会重复记账。
+    let b: Vec<char> = t.chars().collect();
+    let rates = ["25GE", "25G", "25g", "40GE", "40G", "40g", "100GE", "100G", "100g"];
+    let mut out: Vec<(String, u32)> = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i < b.len() && b[i] == '.' {
+            continue;
+        }
+        if start > 0 && b[start - 1] == '.' {
+            continue;
+        }
+        let n: u32 = b[start..i].iter().collect::<String>().parse().unwrap_or(0);
+        if n == 0 {
+            continue;
+        }
+        let mut j = i;
+        while j < b.len() && (b[j] == ' ' || b[j] == '个') {
+            j += 1;
+        }
+        let rest: String = b[j..].iter().collect();
+        let mut hit: Option<&str> = None;
+        for r in rates {
+            if rest.starts_with(r) {
+                hit = Some(r);
+                j += r.chars().count();
+                break;
+            }
+        }
+        let Some(rate) = hit else { continue };
+        while j < b.len() && (b[j] == ' ' || b[j] == '个') {
+            j += 1;
+        }
+        let tail: String = b[j..(j + 2).min(b.len())].iter().collect();
+        if tail != "光口" {
+            continue;
+        }
+        let norm = rate.to_uppercase().replace("GE", "G");
+        if let Some(e) = out.iter_mut().find(|(r, _)| *r == norm) {
+            e.1 = e.1.max(n);
+        } else {
+            out.push((norm, n));
+        }
+    }
+    out
+}
+
 fn bare_fiber_count(t: &str) -> Option<(u32, u32)> {
     // 返回 (通用光口总数, 明确写了「千兆 / 2.5GE / SFP」这类等速或更低速的光口数)。
     // 前者要扣掉其中说好的万兆（「48 个光口，其中 4 个万兆」= 44+4），
@@ -794,6 +865,13 @@ fn bare_fiber_count(t: &str) -> Option<(u32, u32)> {
             continue; // 小数点后面那一段（2.5 里的 5）也不是口数
         }
         let n: u32 = b[start..i].iter().collect::<String>().parse().unwrap_or(0);
+        // D-539：数字后面紧跟 G/GE/Gbps 说明它是**速率**（「4个25GE光口」里的 25），
+        // 不是口数。原来 25 被当成「25 个千兆光口」，一张 4 口 25G 的单子被配成 25 口机。
+        let unit_head: String = b[i..(i + 3).min(b.len())].iter().collect();
+        let uh = unit_head.to_uppercase();
+        if uh.starts_with('G') || uh.starts_with("TB") {
+            continue;
+        }
         let mut j = i;
         while j < b.len() && (b[j] == ' ' || b[j] == '个') {
             j += 1;
@@ -815,7 +893,16 @@ fn bare_fiber_count(t: &str) -> Option<(u32, u32)> {
             continue;
         }
         let bridge: String = b[i..j].iter().collect();
-        let before: String = b[start.saturating_sub(6)..start].iter().collect();
+        // D-539：`before` 原来固定回看 6 个字，会把**上一个字段**的速率词算进来：
+        // 「2个40G光口 24个千兆光口」里 24 的回看窗口是「40G光口」，命中 fast 词「40G」
+        // 于是 24 个千兆光口整段被跳过。回看必须有边界：遇到介质词 / 标点就从那里切开。
+        let before_chars: Vec<char> = b[start.saturating_sub(6)..start].to_vec();
+        let before: String = match before_chars.iter().rposition(|c| {
+            matches!(c, '光' | '电' | '端' | '口' | '，' | ',' | '、' | '；' | ';')
+        }) {
+            Some(p) => before_chars[p + 1..].iter().collect(),
+            None => before_chars.iter().collect(),
+        };
         if fast.iter().any(|k| bridge.contains(k) || before.contains(k)) {
             continue; // 万兆及以上单独记 fiber_10g，别混进千兆
         }
@@ -996,7 +1083,10 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
             // 交给万兆口径计一次就够；这里再算一遍千兆，等于同一个口要两遍（案例 1 因此把
             // 24 电 + 4 万兆的层逼到「4 千兆 + 4 万兆」，配成 3.7 万的机型）。
             let prefix: String = t[..idx].to_uppercase();
-            if prefix.contains("10G") {
+            // D-539：25G/40G/100G 单独一档，既不进千兆光也不进万兆光
+            if ["25G", "40G", "100G"].iter().any(|k| prefix.contains(k)) {
+                Some(Media::HighSpeed)
+            } else if prefix.contains("10G") {
                 Some(Media::TenG)
             } else if idx > 0 && (starts_media || near_media) {
                 // 按**最近的那个介质词**判，不能整段找「光口」——
@@ -1135,6 +1225,12 @@ pub struct Nlq {
     /// 这个词决定光模块是**每个光口都配**（案例 3：16 台 × 4 个万兆口 = 64 个模块），
     /// 还是只按实际链路人工确认（案例 8 只配了 5 个）。两种口径差十几万，不能猜。
     pub modules_full: bool,
+    /// D-539：需求里写的 25G / 40G / 100G 光口数。库里只有千兆（`fiber_ports`）
+    /// 与万兆（`fiber_10g_ports`）两个光口槽位，25G 及以上**没有槽位**。
+    /// 解析层原来按「万兆及以上一律跳过」处理，于是「4 个 25G 光口」整段消失、
+    /// 结果页一个字不提——客户以为配了，实际没配。这里只**记账**、不建硬约束：
+    /// 建了会把所有候选全淘汰（库里没有能配的机型），整单直接不可交付，比明示缺口更糟。
+    pub high_speed: Vec<(String, u32)>,
 }
 
 fn grab_num(text: &str, tails: &[&str]) -> Option<(u32, String)> {
@@ -1353,6 +1449,13 @@ pub fn digest(text: &str) -> Nlq {
     n.pon = ["GPON", "gpon", "EPON", "epon", "光单元", "ONU", "OLT"]
         .iter()
         .any(|k| t.contains(k));
+    // D-539：25G/40G/100G 光口没有槽位，先记账并明示，不许静默丢
+    n.high_speed = high_speed_fiber_count(t);
+    for (rate, cnt) in n.high_speed.clone() {
+        n.unsure.push(format!(
+            "需求写了 {cnt} 个 {rate} 光口，产品库里没有能配 {rate} 光口的机型（无该速率槽位，或库内无货）——这 {cnt} 个口配不出来（不是漏读，是没货）；若要按万兆顶，请明说「{rate} 可用万兆替代」"
+        ));
+    }
     let (gsfp, tsfp) = sfp_ports(t);
     n.fiber_min = gsfp;
     if n.ten_gig.is_none() {
@@ -1592,6 +1695,21 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     }
 
     if lines.is_empty() {
+        // D-539：只写「4 个 25G 光口」这种，原话报「既没说端口也没说无线」——
+        // 客户明明说了光口，只是库里没有那个速率，报错要说到点子上，否则他会以为是自己没说清。
+        if !n.high_speed.is_empty() {
+            let what: Vec<String> = n
+                .high_speed
+                .iter()
+                .map(|(r, c)| format!("{c} 个 {r} 光口"))
+                .collect();
+            return Err(format!(
+                "这段话只写了 {}，产品库里没有能配的机型（无该速率槽位，或库内无货）。\
+                 请补一句电口/千兆光口数，或明确说「{} 可用万兆替代」",
+                what.join("、"),
+                n.high_speed[0].0
+            ));
+        }
         return Err("没能从这段话里定出要配什么（既没说端口，也没说无线）".into());
     }
 
@@ -1621,6 +1739,17 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     if !out_of_scope.is_empty() {
         // 库外物料单列，不参与选型、不参与自洽判定（D-024），但必须出现在结果里
         out["out_of_scope"] = json!(out_of_scope);
+    }
+    if !n.high_speed.is_empty() {
+        // D-539：解析窗口的提示原来进不了结果页（D-523 同一个坑）。
+        // 高速光口配不出来必须写在交付页上，否则客户按方案施工会当场缺口。
+        let mut notes: Vec<String> = Vec::new();
+        for (rate, cnt) in &n.high_speed {
+            notes.push(format!(
+                "{cnt} 个 {rate} 光口：产品库里没有能配的机型（无该速率槽位，或库内无货），未建约束、未配；已计入缺口，请确认是否接受降到万兆"
+            ));
+        }
+        out["parse_notes"] = json!(notes);
     }
     if n.poe {
         // 摄像头按常见 8W 估：这是假设，必须标出来，否则会被当成客户说的。
