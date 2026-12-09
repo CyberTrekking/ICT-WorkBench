@@ -691,14 +691,27 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
             Some((p, c)) => before_raw[p + c.len_utf8()..].to_string(),
             None => before_raw,
         };
-        let after: String = chars[(k + 1).min(chars.len())..(k + 17).min(chars.len())]
+        // 窗口必须先按「口」截断，否则会串到下一项去：
+        // 「8个千兆POE端口 2个1G SFP光口」里 8 的 16 字符窗口能看到下一项的 SFP，
+        // 于是 8 个电口被算成 8 个光口，需求变成「10 个光口」——案例 8 的 8 口 POE 层
+        // 就是这么被整层淘汰的（用户指出库里 3100-8GT2SFP-P V2 明明够用）。
+        let after_raw: String = chars[(k + 1).min(chars.len())..(k + 17).min(chars.len())]
             .iter()
             .collect();
+        let after: String = match after_raw.char_indices().find(|(_, c)| *c == '口') {
+            Some((p, c)) => after_raw[..p + c.len_utf8()].to_string(),
+            None => after_raw,
+        };
         let judge = |w: &str| -> Option<Media> {
             let up = w.to_uppercase();
             if up.contains("SFP") || w.contains('光') {
                 Some(Media::Fiber)
-            } else if w.contains('电') || up.contains("BASE-T") || up.contains("RJ45") {
+            } else if w.contains('电')
+                || up.contains("BASE-T")
+                || up.contains("RJ45")
+                || up.contains("POE")
+            {
+                // 「8个千兆POE端口」：PoE 只做在电口上，是铜口不是光口
                 Some(Media::Copper)
             } else {
                 None
