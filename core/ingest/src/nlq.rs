@@ -469,6 +469,9 @@ pub struct Nlq {
     pub fiber_min: Option<u32>,
     /// D-484：这段要的是 GPON/EPON 光单元（ONU/OLT），库里没有这个品类
     pub pon: bool,
+    /// D-490：客户明说「非POE / 不走网线供电」。这是**声明**，用来关掉 PoE 校验，
+    /// 与「客户没提」完全不同——没提不能当成不用电。
+    pub no_poe: bool,
     /// D-485：监控摄像机这类库外物料的台数（写进方案的"另需采购"，不参与选型）
     pub cameras: Option<u32>,
     /// D-484：客户明写「12 台」时的整机台数。原先把 12 台报成 1 台，
@@ -631,9 +634,22 @@ pub fn digest(text: &str) -> Nlq {
     }
     // 「监控」两个字不等于要 PoE：「监控核心三层交换机」是核心设备，不用网线供电。
     // 真正决定要不要 PoE 的是「摄像头/摄像机」这类受电终端。
+    // D-490：「非POE / 不支持POE」是否定，不能当成要 PoE——真实清单里
+    // 「24口网络交换机 24口(非POE)」这种写法很常见，看漏一个"非"就把非 PoE 机判成 PoE 机。
     for kw in ["poe", "PoE", "POE", "网线供电", "摄像头", "摄像机"] {
-        if t.contains(kw) {
+        if let Some(p) = t.find(kw) {
+            let pre: String = t[..p].chars().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect();
+            if pre.contains('非') || pre.contains('不') {
+                continue;
+            }
             n.poe = true;
+            break;
+        }
+    }
+    for kw in ["非poe", "非POE", "非PoE", "不支持poe", "不支持POE", "不走poe", "不走POE", "不供电"] {
+        if t.contains(kw) {
+            n.no_poe = true;
+            n.poe = false;
             break;
         }
     }
@@ -825,15 +841,31 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     if let Some(s) = &n.scene {
         out["context"] = json!({"scene": s});
     }
+    if n.no_poe {
+        let mut ctx = out["context"].clone();
+        if !ctx.is_object() {
+            ctx = json!({});
+        }
+        ctx["poe"] = json!("false");
+        out["context"] = ctx;
+    }
     if !out_of_scope.is_empty() {
         // 库外物料单列，不参与选型、不参与自洽判定（D-024），但必须出现在结果里
         out["out_of_scope"] = json!(out_of_scope);
     }
     if n.poe {
-        // 摄像头按常见 8W 估：这是假设，不标出来就会被当成客户说的
-        let cams = n.ports.unwrap_or(0) as f64;
+        // 摄像头按常见 8W 估：这是假设，必须标出来，否则会被当成客户说的。
+        // D-490：原来用 `n.ports`（端口数）当摄像头台数，语义完全不同——
+        // 「60 个网口」会算成 60 台摄像头。现在只认真正的摄像头台数。
+        let cams = n.cameras.unwrap_or(0) as f64;
         if cams > 0.0 {
             out["poe_load_w"] = json!(cams * 8.0);
+            let mut ctx = out["context"].clone();
+            if !ctx.is_object() {
+                ctx = json!({});
+            }
+            ctx["poe_load_basis"] = json!("assumed_8w_per_camera");
+            out["context"] = ctx;
         }
     }
     Ok(out)

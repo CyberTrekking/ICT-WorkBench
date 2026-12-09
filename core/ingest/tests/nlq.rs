@@ -119,3 +119,22 @@ fn layer3_words_become_a_hard_rule() {
     // 注意：层的名字里就有「三层」，所以只查那句「没有判定槽位」的措辞有没有点到三层路由
     assert!(notes.iter().all(|n| !n.contains("三层路由")), "三层仍被当没槽位：{notes:?}");
 }
+
+#[test]
+fn non_poe_is_not_poe() {
+    // D-490：真实清单写「24口网络交换机 24口(非POE)」，看漏一个"非"就会把非 PoE 机当 PoE 机
+    let n = digest("机房 24口网络交换机 24口 非POE 1台");
+    assert!(!n.poe, "「非POE」被当成要 PoE 了");
+    assert!(n.no_poe, "「非POE」没有记成声明");
+}
+
+#[test]
+fn camera_load_uses_camera_count_not_port_count() {
+    // D-490：原来用 ports（端口数）当摄像头台数，「60 个网口」会算成 60 台摄像头
+    let t = "办公楼 24口交换机 2台，监控 60 个网口，摄像机 8 台";
+    let n = digest(t);
+    assert_eq!(n.cameras, Some(8), "摄像头台数应取「摄像机 8 台」");
+    let d = to_demand(&n, "t").unwrap();
+    let load = d["poe_load_w"].as_f64().expect("有摄像头就该有负载估计");
+    assert!((load - 64.0).abs() < 0.1, "应按 8 台×8W=64，实际 {load}");
+}

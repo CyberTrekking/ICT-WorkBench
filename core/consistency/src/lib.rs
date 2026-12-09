@@ -322,6 +322,11 @@ pub fn check_poe_port(port_w: Option<f64>, max_pd_w: Option<f64>) -> Option<Find
 /// 结论：预留量是**拓扑量**，代码猜不出来。所以拆成两个函数——
 /// 这个按「各拉各的」算（小型项目常态），堆叠场景用 [`check_port_capacity_stacked`]。
 /// 宁可让调用方多传一个参数，也不要在函数里赌别人怎么布线。
+///
+/// 生产调用现状（D-490）：**两者目前都没有生产调用**。`plan_network` 里的端口账要
+/// 同时看「多个交换层各自的台数/口数」和「下游挂哪层」，函数级签名表达不了，
+/// 所以那段是内联实现的（判据见 `plan_network.rs` 的「落点 + 接入合计」双判）。
+/// 这两个函数保留为库 API 与单测基线，接拓扑功能时再统一。
 pub fn check_port_capacity(
     copper_per_unit: Option<f64>,
     units: u32,

@@ -151,6 +151,11 @@ fn main() {
         }
     }
 
+    // D-490：有 AP/摄像头就要求交换机带 PoE（事实层约束，客户写「非POE」可关掉）
+    if let Some(msg) = ictwb_ingest::plan::ensure_poe_need(&mut demand) {
+        println!("{msg}");
+    }
+
     // 需求侧还缺什么：只问客户答得上的生意问题（D-422），不问参数名。
     // 判据是「这单里引擎要判的槽位，需求一个字没提」，不是「产品侧哪个字段没值」——
     // 后者客户答不了，问了也白问。
@@ -333,38 +338,101 @@ fn main() {
             .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("camera")))
             .map(|l| l.qty)
             .sum();
-        // 「有下游」不等于「这些下游要走网线供电」。客户只说「130 个 AP」时，
-        // 引擎不能替他认定走 PoE，否则每一张多层单都必然 POWER_UNKNOWN 不可交付
-        // （N-174-3 的另一半：硬拦要留给出声明的单子）。
+        // D-490（N-174-1/2）：三件事必须分开。
+        //   ① 这些下游**要不要电**：是产品事实，不是客户偏好的表达——AP/摄像头
+        //      有 `poe_in_w` 就说明它靠网线供电。客户只说"30 台 AP"时没提 PoE，
+        //      不等于这些 AP 不用电（把"信息缺失"读成"事实为假"就是上一版的毛病）。
+        //   ② **用多少瓦**：优先取方案里选中型号的 `poe_in_w × 台数`（真值），
+        //      取不到才退回客户声明的总功率、再退回摄像头的 8W 估计，并把依据打出来。
+        //   ③ 客户**明说不走 PoE**（需求里的"非POE"）时才按声明跳过校验，留一个出口。
+        let explicitly_no_poe = demand
+            .ctx
+            .get("poe")
+            .map(|v| v == "false")
+            .unwrap_or(false);
+        let mut fact_load = 0.0f64;
+        let mut fact_all_known = true;
+        let mut has_power_fact = false;
+        for r in &set.rows {
+            if !matches!(r.cand.cls.as_deref(), Some("ap") | Some("camera")) {
+                continue;
+            }
+            match r.cand.supply.get("poe_in_w") {
+                Some(w) if *w > 0.0 => {
+                    fact_load += w * f64::from(r.qty);
+                    has_power_fact = true;
+                }
+                _ => fact_all_known = false,
+            }
+        }
         let wants_poe = demand
             .lines
             .iter()
             .any(|l| l.hard.iter().any(|r| r.slot == "poe"))
             || demand.ctx.contains_key("load_type");
-        if has_switch_layer && powered_downstream > 0 && !wants_poe && demand.poe_load_w.is_none() {
+        if has_switch_layer
+            && powered_downstream > 0
+            && !wants_poe
+            && !has_power_fact
+            && demand.poe_load_w.is_none()
+        {
             println!(
                 "  提示：这单有 {powered_downstream} 台无线/摄像头，但没说要不要网线供电。按不供电算；要走 PoE 就补一句合计多少瓦"
             );
         }
-        if has_switch_layer && powered_downstream > 0 && wants_poe {
+        if has_switch_layer
+            && powered_downstream > 0
+            && (has_power_fact || wants_poe || demand.poe_load_w.is_some())
+            && !explicitly_no_poe
+        {
             let mut supply = 0.0;
-            let mut known = true;
+            let mut supplied = true;
             for r in &set.rows {
+                if !matches!(r.cand.cls.as_deref(), Some("switch") | Some("chassis")) {
+                    continue;
+                }
                 if let Some(w) = r.cand.supply.get("poe_budget_w") {
-                    supply += w * r.qty as f64;
+                    supply += w * f64::from(r.qty);
                 } else if r.cand.supply.contains_key("poe") {
                     // 会 PoE 但预算没写：算不出来，按未知处理
-                    known = false;
+                    supplied = false;
                 }
             }
-            let f = check_poe_budget(if known { Some(supply) } else { None }, demand.poe_load_w);
+            // 需求侧取数顺序：型号真值 → 客户声明 → 都没有就报未知
+            let (need, basis) = if has_power_fact && fact_all_known {
+                (Some(fact_load), format!("按所选型号参数合计 {fact_load:.0} W"))
+            } else if let Some(w) = demand.poe_load_w {
+                let b = if demand
+                    .ctx
+                    .get("poe_load_basis")
+                    .map(|x| x == "assumed_8w_per_camera")
+                    .unwrap_or(false)
+                {
+                    format!("按摄像头 {w:.0} W 估（假设，可改）")
+                } else {
+                    format!("按你给的合计 {w:.0} W")
+                };
+                (Some(w), b)
+            } else if has_power_fact {
+                (
+                    Some(fact_load),
+                    format!("部分型号取不到功率，按已知部分 {fact_load:.0} W 算（偏低，请核）"),
+                )
+            } else {
+                (None, "型号参数里没有受电功率".to_string())
+            };
+            let f = check_poe_budget(if supplied { Some(supply) } else { None }, need);
             match f {
                 Some(f) => {
-                    println!("  [{}] {}：{}", f.code, if f.severity == ictwb_consistency::Severity::Block { "拦" } else { "提示" }, f.detail);
+                    println!(
+                        "  [{}] {}：{}",
+                        f.code,
+                        if f.severity == ictwb_consistency::Severity::Block { "拦" } else { "提示" },
+                        f.detail
+                    );
                     if f.code == "POWER_UNKNOWN" {
                         println!(
-                            "    这份方案要给 {} 台设备走网线供电，但你没说它们合计多少瓦。\n    要么补一句「这些设备大概多少瓦」，要么确认它们不走网线供电。",
-                            powered_downstream
+                            "    这份方案要给 {powered_downstream} 台设备走网线供电（{basis}），但供电侧算不出来。\n    要么换一台带 PoE 的接入交换机，要么确认这些设备不走网线供电。"
                         );
                     }
                     if f.severity == ictwb_consistency::Severity::Block {
@@ -372,11 +440,11 @@ fn main() {
                     }
                 }
                 None => println!(
-                    "  PoE 预算够：需求 {} W ≤ 供给 {supply} W",
-                    demand.poe_load_w.unwrap_or(0.0)
+                    "  PoE 预算够：{basis} ≤ 供给 {supply:.0} W"
                 ),
             }
         }
+
         // 单口 PoE 能力：大功率 AP 挂在只给 15W 的口上，整机预算再够也是起不来
         {
             let max_pd = set
@@ -406,13 +474,17 @@ fn main() {
             }
         }
 
-        // 端口账：标称电口数不等于能给下游用的口数（上联要占口）
+        // 端口账：标称电口数不等于能给下游用的口数（上联要占口）。
         //
-        // 两个修正（N-173-1）：① 不能只拿「方案里第一台交换机」算——那台可能是核心，
-        // 结论会随需求书写顺序翻转（核心 47≥30 通过，实际挂 AP 的接入层 4×8−4=28 不够）。
-        // 所以每一层交换机都按**自己这一层**的台数和口数算，下游取全方案 AP/摄像头
-        // （挂哪层没显式拓扑，取最严的那次判定）；② 上联预留按「各拉各的」算，
-        // 堆叠要另传整组共用口数——代码不替现场赌布线方式。
+        // D-490（N-174-1）：判据改成「落点 + 接入合计」双判，两条都成立才放行。
+        // 引擎没有拓扑，所以按**台数最少的交换层**近似核心/汇聚（现场就是一两台核心、
+        // 若干台接入），其余层当接入层，下游（AP/摄像头）挂在接入层上。
+        //   · 落点：端口最多的那一层要能独自装下全部下游（保证这单有个能直挂的层）；
+        //   · 接入合计：所有接入层（非核心层）的可用口合计 ≥ 下游台数。
+        // 只看「最大层」会放过「48 口核心 + 4×8 接入 + 30 台 AP」——核心 47≥30 通过，
+        // 可 AP 实际只能挂接入层，28 口装 30 台，现场插不下（p6b）。
+        // 只看「逐层都判」会把「48 口核心 + 6×24 接入 + 130 台 AP」拦死——核心不挂终端（p1）。
+        // 单层需求时两种写法退化成同一条：这一层自己必须装得下。
         {
             let downstream: u32 = set
                 .rows
@@ -421,37 +493,54 @@ fn main() {
                 .map(|r| r.qty)
                 .sum();
             if downstream > 0 {
-                // N-174-1（T12 实测）：上一版把「全方案 AP 总数」当分母逐层判，于是
-                // 「48 口核心×1 + 24 口接入×6 + 130 AP」这种**放得下**的单子被判
-                // 「核心 48 口装不下 130 台」直接拦死。错在引擎根本没有拓扑：
-                // 它不知道哪台 AP 挂在哪一层，就不该逐层断言。
-                //
-                // 现在按**整网总口数**核算：Σ(交换层电口×台数) ≥ 下游台数 + 上联占口。
-                // 上联按每台交换机占 1 口算（各拉各的，不赌堆叠）。单层时它与原来的
-                // 逐层判等价；多层时不再因书写顺序翻转结论。
-                // 判据：**容量最大的那一层**要能独自装下全部下游。
-                // · 为什么不用「各层合计」：8 口×4 接入只能挂 28 台，核心那 24 口不挂 AP，
-                //   合计 56 会放过一份现场插不下的方案（冒烟场景 4 就是造的这个错）。
-                // · 为什么不用「逐层都判」：核心层也会被要求装 130 台 AP，把放得下的单子拦死。
-                // · 为什么取最大层：下游都挂接入层，接入层的可用口就是天花板；
-                //   单层时它自然退化成这一层自己。
-                let mut best: Option<(f64, String)> = None;
+                // (台数, 可用口, 电口合计, 标签)
+                let mut sw_layers: Vec<(u32, f64, f64, String)> = Vec::new();
                 for row in &set.rows {
                     if !matches!(row.cand.cls.as_deref(), Some("switch") | Some("chassis")) {
                         continue;
                     }
                     if let Some(c) = row.cand.supply.get("copper_ports") {
-                        let usable = c * f64::from(row.qty) - f64::from(row.qty);
-                        if best.as_ref().is_none_or(|(b, _)| usable > *b) {
-                            best = Some((usable, row.label.clone()));
-                        }
+                        let total = c * f64::from(row.qty);
+                        let usable = total - f64::from(row.qty);
+                        sw_layers.push((row.qty, usable, total, row.label.clone()));
                     }
                 }
-                if let Some((usable, label)) = best {
-                    if usable + 1e-9 < f64::from(downstream) {
+                if !sw_layers.is_empty() {
+                    // 核心 = 台数最少的层；台数并列时取口数多的那层当核心
+                    let mut order: Vec<usize> = (0..sw_layers.len()).collect();
+                    order.sort_by(|&a, &b| {
+                        sw_layers[a]
+                            .0
+                            .cmp(&sw_layers[b].0)
+                            .then_with(|| sw_layers[b].2.partial_cmp(&sw_layers[a].2).unwrap_or(std::cmp::Ordering::Equal))
+                    });
+                    let core = order[0];
+                    let core_usable = sw_layers[core].1;
+                    let core_label = &sw_layers[core].3;
+                    // 接入层合计：只有一层时就是它自己
+                    let access_total: f64 = if sw_layers.len() == 1 {
+                        core_usable
+                    } else {
+                        order[1..].iter().map(|&i| sw_layers[i].1).sum()
+                    };
+                    let best_usable = sw_layers.iter().map(|x| x.1).fold(f64::MIN, f64::max);
+                    let d = f64::from(downstream);
+                    if best_usable + 1e-9 < d {
+                        // 没有任何一层能独自装下：连落点都没有，这条优先报
                         println!(
-                            "  [PORT_SHORT] 拦 · 端口账：「{label}」可用 {usable:.0} 口（已扣每台 1 口上联），下游要 {downstream} 台，差 {:.0} 口",
-                            f64::from(downstream) - usable
+                            "  [PORT_SHORT] 拦 · 端口账：最大的一层「{core_label}」可用 {best_usable:.0} 口（已扣每台 1 口上联），下游要 {downstream} 台"
+                        );
+                        blocked = true;
+                    } else if access_total + 1e-9 < d {
+                        let access_names: Vec<&str> = if sw_layers.len() == 1 {
+                            vec![core_label.as_str()]
+                        } else {
+                            order[1..].iter().map(|&i| sw_layers[i].3.as_str()).collect()
+                        };
+                        println!(
+                            "  [PORT_SHORT] 拦 · 端口账：下游要挂接入层（{}），可用 {access_total:.0} 口（已扣上联），要 {downstream} 台，差 {:.0} 口——核心层口再多也替不了",
+                            access_names.join(" / "),
+                            d - access_total
                         );
                         blocked = true;
                     }

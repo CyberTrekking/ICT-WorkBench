@@ -956,6 +956,66 @@ pub fn looks_like_whole_network(demand: &Demand) -> bool {
 ///
 /// 不标就是偷偷改客户的单——客户没要网关，方案里多一台，报价里多一笔，
 /// 现场还得解释。所以这一层的 label 自带「按整网常规补的」，用户可以整层删掉。
+/// D-490：有要靠网线供电的下游（AP / 摄像头），交换机层就必须带 PoE。
+///
+/// 为什么是**硬约束**而不是软偏好：这些设备有没有电是产品事实，不是客户的偏好。
+/// 实测过一份单子：20 台要 25.5W 的 AP 配上不带 PoE 的交换机，三档里两档事后被
+/// POE_BUDGET_SHORT / POWER_UNKNOWN 拦死，客户看到的是"配不出来"，
+/// 而不是"这里必须买带 PoE 的交换机"。软偏好也压不住价格权重（实测照样选最便宜的非 PoE 机）。
+///
+/// 出口：客户明说「非POE / 不走网线供电」时（`ctx.poe == "false"`）不加这条硬约束，
+/// 由用户声明负责；没有声明就按事实加，宁可加钱也不能交出上不了电的方案。
+pub fn ensure_poe_need(demand: &mut Demand) -> Option<String> {
+    if demand
+        .ctx
+        .get("poe")
+        .map(|v| v == "false")
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let powered: u32 = demand
+        .lines
+        .iter()
+        .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("camera")))
+        .map(|l| l.qty)
+        .sum();
+    if powered == 0 {
+        return None;
+    }
+    let has_sw = demand
+        .lines
+        .iter()
+        .any(|l| matches!(l.class.as_deref(), Some("switch") | Some("chassis")));
+    if !has_sw {
+        return None;
+    }
+    if demand
+        .lines
+        .iter()
+        .any(|l| l.hard.iter().any(|r| r.slot == "poe"))
+    {
+        return None; // 客户已经明说要 PoE，硬约束在那儿，不用再补
+    }
+    let mut touched = 0;
+    for l in demand.lines.iter_mut() {
+        if matches!(l.class.as_deref(), Some("switch") | Some("chassis"))
+            && !l.hard.iter().any(|r| r.slot == "poe")
+        {
+            l.hard.push(Requirement {
+                slot: "poe".into(),
+                kind: Kind::Present,
+            });
+            touched += 1;
+        }
+    }
+    (touched > 0).then(|| {
+        format!(
+            "这单有 {powered} 台无线/摄像头要靠网线供电，交换机层已按「必须带 PoE」筛（这些设备不走网线供电的话，说一句「非POE」即可）"
+        )
+    })
+}
+
 pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
     let has_gw = demand
         .lines
