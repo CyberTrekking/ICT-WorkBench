@@ -70,6 +70,57 @@ def check_keywords(contract: dict) -> None:
             )
 
 
+
+def block_after(text: str, key: str, indent: int = 2) -> str | None:
+    """取 key 这一段（缩进 indent）到下一个同级或更浅的 key 之前。"""
+    m = re.search(rf"^\s{{{indent}}}{key}:\s*$", text, re.M)
+    if not m:
+        return None
+    start = m.end()
+    out = []
+    for line in text[start:].splitlines():
+        if line.strip() and not line.startswith(" " * (indent + 1)):
+            break
+        out.append(line)
+    return "\n".join(out)
+
+
+def check_direction() -> None:
+    """方向断言（D-547）：全光是容器、以太网是纯净方。
+
+    这条是用户当场纠正过的、且 v1/v2 真写反过一次 —— 只靠人读 yaml 拦不住，
+    所以必须让「写反」直接变红：契约两个 allowed 值 + 引擎过滤式必须同向。
+    """
+    text = CONTRACT.read_text(encoding="utf-8")
+    checks = [
+        ("optical_in_ethernet", "false", "以太网网里不许出现光族"),
+        ("ethernet_in_optical", "true", "全光网里允许出现以太网产品"),
+    ]
+    for key, want, why in checks:
+        blk = block_after(text, key)
+        if blk is None:
+            failures.append(f"契约缺少 compat.{key}（{why}）")
+            continue
+        m = re.search(r"allowed:\s*(true|false)", blk)
+        if not m:
+            failures.append(f"compat.{key} 没写 allowed（{why}）")
+            continue
+        if m.group(1) != want:
+            failures.append(
+                f"compat.{key}.allowed={m.group(1)} 与用户口径相反（应为 {want}：{why}）——"
+                "「全光可以掺以太网、以太网不许掺光」，写反过一次"
+            )
+
+    # 引擎侧：过滤式必须只在 optical_ok=false 时排除光族（即全光单放行全部）
+    src = PLAN_RS.read_text(encoding="utf-8")
+    m = re.search(r"\.filter\(\|c\|\s*optical_ok\s*\|\|\s*!c\.is_optical\(\)\)", src)
+    if not m:
+        failures.append(
+            "plan.rs 的 load_candidates 过滤式不是 `optical_ok || !c.is_optical()`——"
+            "若改成反方向（全光单里排除以太网），就与「全光网可含以太网产品」冲突"
+        )
+
+
 def check_enforcement(contract: dict) -> None:
     for where in contract.get("enforcement", []):
         # 形如 "core/ingest/src/plan.rs::load_candidates"
@@ -121,6 +172,7 @@ def main() -> int:
         return 1
     contract = load_contract()
     check_keywords(contract)
+    check_direction()
     check_enforcement(contract)
     check_no_scattered_literals()
 

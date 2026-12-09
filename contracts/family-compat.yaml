@@ -12,11 +12,11 @@
 # `scripts/check_family_compat.py` 会逐字比对下面两个关键词列表与 Rust 常量
 # （`core/ingest/src/plan.rs` 的 `OPTICAL_SERIES_KEYWORDS` / `OPTICAL_DEMAND_KEYWORDS`），
 # 单边改动即失败。写在契约里、代码里没接，等于没做 —— 项目里已经有 5 份契约是这么烂掉的。
-version: 2
-decided_by: D-546
+version: 3
+decided_by: D-547
 decided_at: 2026-12-09
 status: active
-supersedes: "D-545 的 exception.status=pending_user（当时等用户认定例外名单）"
+supersedes: "D-545 的 exception.status=pending_user；D-546 v2 的 topology.no_mix（把互操作方向写反了，D-547 纠正）"
 
 # ---- 1. 族枚举 ------------------------------------------------------------
 families:
@@ -44,14 +44,21 @@ families:
   #     属数据缺口（D-545 未做项），不得用型号名相似外推补（第 14 轮已否过这种推法）。
 
 # ---- 3. 兼容方向（本条是规则本体）----------------------------------------
+# D-547（2026-12-09 用户当场纠正）：v1 / v2 把方向写反了。
+# 用户原话：「全光网可以加入以太网产品，但以太网不能加入全光/易光系列产品」。
+#
+# 记忆法：**全光是包容方（一个更大的容器），以太网是纯净方（不许掺光）**。
+# 同一个物理网络里，光可以向下兼容电；电不肯向上兼容光。
+# 所以 `optical_ok=true`（全光单）时，候选池**什么族都放**；
+# `optical_ok=false`（以太网单，默认）时，光族整机一台都不进。
 compat:
-  optical_to_ethernet:
-    allowed: true
-    note: 易光产品兼容以太网产品（可在以太网网络中出现）
-  ethernet_to_optical:
+  optical_in_ethernet:
     allowed: false
     default: deny
-    note: 以太网产品一般不容且易光（个别兼容）。**以太网配单默认不兼容、不使用易光产品**
+    note: "以太网网里不能出现任何全光/易光系列产品（OLT / 分光器 / ONU / 光 AP 一律不进），任何层都不行"
+  ethernet_in_optical:
+    allowed: true
+    note: "全光网里可以出现以太网产品：出口路由器、上联的以太网核心、ONU 电口下挂的以太网交换机 / AP / 摄像头都行"
   exception:
     # D-546（2026-12-09 用户当场定）：个别兼容的例外**不做了**。
     # 用户原话：「个别兼容以太网的例外还是不做了，我怕你做了又在不该出现的时候出现越来越复杂」。
@@ -98,9 +105,30 @@ topology:
     - "有光 AP/ONU 就必须有分光器 —— OLT 分光口不能直连 32 台 ONU，一拖 32 是分光器的事"
     - "OLT 分光口总数 ≥ 分光器台数 —— 否则有分光器没处插"
     - "分光器下联口总数 ≥ 光 AP/ONU 台数 —— 否则挂不下"
-  # 混合边界
-  no_mix:
-    - "全光单不混用以太网交换机（用户口径：除路由器外全部是易光产品）"
+  # 混合边界（2026-12-09 用户当场纠正，v3：原 v2 写的「全光单不混用以太网交换机」是错的）
+  #
+  # 纠正原话：「全光网可以加入以太网交换机，但以太网不能加入全光交换机」。
+  # 也就是**单向**：光族往下兼容以太网，以太网不认光族。方向与 §3 的 compat 完全一致，
+  # v2 在拓扑段把这条写反了（写成了"全光单也不许有以太网交换机"）。
+  interop:
+    # 允许：全光网里出现以太网设备——以太网交换机/AP/摄像头挂在 ONU 的电口下，
+    # 或 OLT 的上联口接以太网核心。这是现场最常见的接法，不该拦。
+    optical_net_may_include:
+      - ethernet_switch
+      - ethernet_ap
+      - camera
+      - ethernet_gateway
+    # 禁止：以太网网里出现光族设备（与 §3 compat.ethernet_to_optical.allowed=false 同源）
+    ethernet_net_must_not_include:
+      - optical_olt
+      - optical_splitter
+      - optical_onu
+      - optical_ap
+    # 位置约束：以太网交换机在全光网里只能作为**下游**（ONU 电口之后），
+    # 不能顶替 OLT / 分光器那一级（那两级必须是光族）。
+    positions:
+      ethernet_switch_in_optical_net: "只能挂在 ONU 的电口之后，不得替代 OLT 或分光器"
+    # 未判（缺口）：位置约束目前没有落引擎，只登记；见 known_gaps
   enforcement:
     - "core/ingest/src/plan.rs::expand_optical"
     - "core/ingest/src/plan.rs::check_optical_topo"
@@ -135,3 +163,5 @@ known_gaps:
   - "分光器 / 光跳线等配件被 `role` 判成成品的 7 台，族隔离挡不住（role 层问题，另案）"
   - "个别兼容的例外：用户 2026-12-09 明确不做（exception.status=declined），不再是缺口"
   - "全光单的出口路由器带机量没有判定槽位（库里无网关带机量字段）：物理端口够就可能选到家用级产品，需人工核"
+  - "interop.positions（以太网交换机只能挂在 ONU 电口之后）目前只登记未落引擎：全光单里若把以太网交换机写成与 OLT 平级的一层，不会被拦"
+  - "全光单里 AP 层统一改判 optical_ap（expand_optical）：若客户同一单里既有光 AP 又有网线 AP，会全部按光上联选，需人工核"

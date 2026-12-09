@@ -1978,7 +1978,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         },
     );
     Some(format!(
-        "这单按全光拓扑补了两级：OLT 1 台 + 分光器 {splitter_n} 台（点位 {points} 个，单台分光器最多 {max_downlink:.0} 个下联口，每台按 {per_splitter:.0} 个点位算）。全光单不混用以太网交换机；路由器仍可用以太网产品。"
+        "这单按全光拓扑补了两级：OLT 1 台 + 分光器 {splitter_n} 台（点位 {points} 个，单台分光器最多 {max_downlink:.0} 个下联口，每台按 {per_splitter:.0} 个点位算）。全光网**可以**带以太网设备（路由器、ONU 电口下挂的以太网交换机/AP/摄像头都行），但 OLT 与分光器这两级必须是易光产品。"
     ))
 }
 
@@ -3208,6 +3208,22 @@ mod optical_line_tests {
             .find(|r| r.slot == "pon_split_ports")
             .unwrap();
         assert!(matches!(need.kind, Kind::AtLeast(v) if (v - 2.0).abs() < 1e-9));
+    }
+
+    #[test]
+    fn 全光单里的以太网交换机层原样保留() {
+        // D-547（用户 2026-12-09 纠正）：全光网**可以**带以太网交换机——
+        // 以太网交换机挂在 ONU 电口下是常规接法。expand_optical 只动光那一侧，
+        // 不许把 switch 层改掉、删掉或拦掉（v2 曾写反成"全光单不混用以太网交换机"）。
+        let mut d = demand(true, 32);
+        d.lines.insert(0, mk("switch", 4));
+        let msg = expand_optical(&mut d, &[splitter_cand(32.0)]).unwrap();
+        assert!(msg.contains("可以"), "{msg}");
+        assert_eq!(d.lines[0].class.as_deref(), Some("switch"), "以太网交换机层必须原样保留");
+        assert_eq!(d.lines[0].qty, 4);
+        assert_eq!(d.lines[1].class.as_deref(), Some("olt"));
+        assert_eq!(d.lines[2].class.as_deref(), Some("splitter"));
+        assert_eq!(d.lines[3].class.as_deref(), Some("optical_ap"));
     }
 
     #[test]
