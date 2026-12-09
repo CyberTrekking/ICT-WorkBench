@@ -15,7 +15,8 @@ use std::path::PathBuf;
 use ictwb_consistency::{check_poe_budget, check_poe_port};
 use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
-    count_cases, load_candidates, load_cases, load_cases_excluding, load_class, parse_demand, plan_all_tiers_full, Demand, LineSpec,
+    count_cases, load_candidates, load_cases, load_cases_excluding, load_class, parse_demand, plan_all_tiers_full, Cand, Demand,
+    LineSpec,
 };
 use ictwb_match::{Kind, Requirement};
 use ictwb_scoring::{Config, Expectation};
@@ -77,6 +78,100 @@ fn demo() -> Demand {
             ),
         ],
     }
+}
+
+/// 差得最少的几台：只统计「被硬约束否掉」的（证据不足的另有出口），
+/// 差超过 3 项的不算「接近」，列出来只会干扰判断。
+///
+/// 排序**不能按价格**：第一版就踩了——「1392Gbps 的汇聚」筛空后，
+/// 排在最前的是 42 元的 5 口小交换机（差 2 项、最便宜），等于把最没用的推荐摆在第一位。
+/// 按「差几项 → 差距多大（缺额/需求的比例）」排，缺一半和缺一千倍不是一回事。
+fn nearest<'a>(line: &LineSpec, cands: &'a [Cand]) -> Vec<(&'a Cand, Vec<String>, f64)> {
+    let mut v: Vec<(&Cand, Vec<String>, f64)> = cands
+        .iter()
+        .filter(|c| match (&line.class, &c.cls) {
+            (Some(w), Some(h)) => w == h,
+            (Some(_), None) => false,
+            _ => true,
+        })
+        .filter_map(|c| {
+            let j = ictwb_match::judge_all(&line.hard, &c.facts);
+            if j.blocked.is_empty() || j.blocked.len() > 3 {
+                return None;
+            }
+            let mut worst = 0.0_f64;
+            for (_, vio) in &j.blocked {
+                worst = worst.max(gap_ratio(vio));
+            }
+            Some((
+                c,
+                j.blocked.iter().map(|(s, v)| slot_diff(s, v)).collect(),
+                worst,
+            ))
+        })
+        .collect();
+    v.sort_by(|a, b| {
+        a.1.len()
+            .cmp(&b.1.len())
+            .then(a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.0.price.partial_cmp(&b.0.price).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    v.truncate(3);
+    v
+}
+
+/// 差多远：缺额相对需求的比例。`Below` 差 1 倍就是 0.5，差 1000 倍接近 1。
+fn gap_ratio(v: &ictwb_match::Violation) -> f64 {
+    match v {
+        ictwb_match::Violation::Below { have, need } if *need > 0.0 => {
+            ((need - have) / need).max(0.0)
+        }
+        ictwb_match::Violation::Above { have, limit } if *limit > 0.0 => {
+            ((have - limit) / limit).max(0.0)
+        }
+        _ => 1.0,
+    }
+}
+
+/// 数值按人看的方式打：1392.6400146484375 该写成 1392.64，0.75 就是 0.75。
+fn num(v: f64) -> String {
+    let s = format!("{v:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() { "0".into() } else { s.to_string() }
+}
+
+/// 槽位名翻成人话——结果页给客户看，不能直接甩 `switch_capacity_gbps`。
+fn slot_cn(s: &str) -> &str {
+    match s {
+        "copper_ports" => "电口数",
+        "fiber_ports" => "光口数",
+        "fiber_10g_ports" => "万兆光口数",
+        "switch_capacity_gbps" => "交换容量(Gbps)",
+        "forwarding_mpps" => "包转发率(Mpps)",
+        "poe_budget_w" => "PoE 总功率(W)",
+        "poe_port_w" => "单口 PoE(W)",
+        "poe" => "PoE 供电",
+        "layer3" => "三层能力",
+        other => other,
+    }
+}
+
+fn slot_diff(slot: &str, v: &ictwb_match::Violation) -> String {
+    let n = slot_cn(slot);
+    match v {
+        ictwb_match::Violation::Below { have, need } => {
+            format!("{n} 要 ≥{}，它只有 {}", num(*need), num(*have))
+        }
+        ictwb_match::Violation::Above { have, limit } => {
+            format!("{n} 要 ≤{}，它是 {}", num(*limit), num(*have))
+        }
+        ictwb_match::Violation::TierBelow { .. } => format!("{n} 速率档不够"),
+        ictwb_match::Violation::Absent => format!("{n} 明确写着不支持"),
+    }
+}
+
+fn line_of<'a>(label: &str, d: &'a Demand) -> &'a LineSpec {
+    d.lines.iter().find(|l| l.label == label).expect("缺层必须能在需求里找到对应行")
 }
 
 fn main() {
@@ -320,6 +415,17 @@ fn main() {
                             "    这层没点名型号、是硬约束把它筛空了：要么放宽约束（如{}），要么确认库里有没有这个品类",
                             l.hard.first().map(|r| r.slot.as_str()).unwrap_or("端口/供电")
                         );
+                        // 只说「筛空了」等于让人自己回去翻 537 个型号。把「最接近的几台、各差在哪」
+                        // 直接摆出来——差一项和差五项是两种完全不同的处境（D-506）。
+                        for (c, diffs, _) in nearest(line_of(miss, &demand), &cands) {
+                            println!(
+                                "      · {}（{:.0} 元/台）差 {}：{}",
+                                c.sku,
+                                c.price,
+                                diffs.len(),
+                                diffs.join("；")
+                            );
+                        }
                     } else {
                         println!(
                             "    这层点名了 {}：不在库里的话，写进替代表就能自动换掉（见 docs/替代关系怎么加.md），不用改代码",
