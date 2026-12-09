@@ -39,12 +39,26 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     let mut notes: Vec<String> = Vec::new();
     for seg in segs {
         let Some(qty) = qty_of(seg) else { continue };
-        let (mut cu, mut fi) = (0u32, 0u32);
+        // D-488：真实清单会重复写同一个数——「24口网络交换机 24口(非POE)」，
+        // 直接相加会变成 48 口，选型就选大了一档。相同数值只算一次，不同的才相加。
+        let mut cu: u32 = 0;
+        let mut fi: u32 = 0;
+        let mut cu_seen: Vec<u32> = Vec::new();
         for (n, kind) in ports_in(seg) {
             match kind {
                 Media::Fiber => fi += n,
-                Media::Copper => cu += n,
-                Media::Ambiguous if n >= 8 => cu += n,
+                Media::Copper => {
+                    if !cu_seen.contains(&n) {
+                        cu_seen.push(n);
+                        cu += n;
+                    }
+                }
+                Media::Ambiguous if n >= 8 => {
+                    if !cu_seen.contains(&n) {
+                        cu_seen.push(n);
+                        cu += n;
+                    }
+                }
                 Media::Ambiguous => {}
             }
         }
@@ -62,6 +76,23 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             // 原来直接 continue 丢掉；一旦丢掉的行多了，整单会被判定「不足 2 层」退回自由文本解析，
             // 于是连核心交换机那层的分号分层也白做了。现在统一记成 out_of_scope 占位层，
             // 由 bin 抽出来单列「另需采购」，不参与选型。
+            // D-488：AP 行通常只有「型号/速率/台数」，没有网口数。原来一律落进「另需采购」，
+            // 库里 33 台 AP 一台都用不上。这里按 AP 品类成层。
+            if seg.contains("AP")
+                || seg.contains("ap")
+                || seg.contains("无线接入点")
+                || seg.contains("吸顶")
+                || seg.contains("面板")
+            {
+                let label: String = seg.chars().take(18).collect();
+                let mut hard = Vec::new();
+                if let Some(m) = mbps_after(seg, "速率") {
+                    hard.push(json!({"slot": "wifi_rate_mbps", "at_least": m}));
+                    notes.push(format!("「{label}」按整机速率 ≥ {m} Mbps 卡"));
+                }
+                lines.push(json!({"label": label, "class": "ap", "qty": qty, "hard": hard}));
+                continue;
+            }
             // 网桥是库内有的品类（bridge），不能当库外物料
             if seg.contains("网桥") {
                 let label: String = seg.chars().take(18).collect();
@@ -79,9 +110,19 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 let mut hard = Vec::new();
                 // D-486：防火墙必须按吞吐量卡，否则 189 元的家用无线路由器也能"满足"
                 if seg.contains("防火墙") {
-                    if let Some(t) = value_after(seg, "吞吐量") {
-                        hard.push(json!({"slot": "fw_throughput_gbps", "at_least": t}));
-                        notes.push(format!("防火墙按整机吞吐 ≥ {t} Gbps 卡（只认「吞吐量」这一项，不含各类 VPN 隧道吞吐）"));
+                    match value_after(seg, "吞吐量") {
+                        Some(t) => {
+                            hard.push(json!({"slot": "fw_throughput_gbps", "at_least": t}));
+                            notes.push(format!("防火墙按整机吞吐 ≥ {t} Gbps 卡（只认「吞吐量」这一项，不含各类 VPN 隧道吞吐）"));
+                        }
+                        None => {
+                            // D-488：只写「防火墙」、不写吞吐量时，**不能什么条件都不加**——
+                            // 那样 189 元的家用无线路由器和它同属 gateway 品类，会直接胜出。
+                            // 退一步：要求这台机器**有**整机吞吐数据（能证明它是安全设备），
+                            // 家用路由没有这个参数，自然进不了候选。
+                            hard.push(json!({"slot": "fw_throughput_gbps", "present": true}));
+                            notes.push("防火墙没写吞吐量要求：按「有整机吞吐数据的安全设备」筛，家用/企业路由会被排除；具体档位请人工确认".to_string());
+                        }
                     }
                 }
                 lines.push(json!({"label": label, "class": "gateway", "qty": qty, "hard": hard}));
@@ -166,7 +207,19 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             ));
         }
     }
-    if lines.len() < 2 {
+    // D-488：原来要求「至少 2 层」才算按层清单，于是「防火墙 1 台」这种**单行**需求
+    // 会被退回自由文本解析，而自由文本通道不认识防火墙，直接报「配不出来」。
+    // 改成：只要有一层是能选型的品类就认，单层也走这条通道。
+    let real = lines
+        .iter()
+        .filter(|l| {
+            matches!(
+                l.get("class").and_then(|v| v.as_str()),
+                Some("switch") | Some("gateway") | Some("bridge") | Some("ap") | Some("chassis")
+            )
+        })
+        .count();
+    if real == 0 {
         return None;
     }
     Some((lines, notes))
@@ -872,4 +925,35 @@ fn num_after(text: &str, key: &str) -> Option<u32> {
         i += 1;
     }
     hit.then_some(sum)
+}
+
+/// 抽「速率 1775Mbps」这类以 Mbps 计的指标（WiFi 整机速率）。
+/// 与 `value_after` 不同：这里单位就是 Mbps，不要换算成 Gbps；写成 Gbps 时才乘 1000。
+fn mbps_after(seg: &str, key: &str) -> Option<u32> {
+    let pos = seg.find(key)?;
+    let tail: Vec<char> = seg[pos + key.len()..].chars().collect();
+    let mut i = 0usize;
+    while i < tail.len() && i < 12 {
+        if tail[i].is_ascii_digit() {
+            break;
+        }
+        if !matches!(tail[i], '≥' | '>' | '=' | ':' | '：' | ' ' | '\u{3000}' | '约') {
+            return None;
+        }
+        i += 1;
+    }
+    if i >= tail.len() || !tail[i].is_ascii_digit() {
+        return None;
+    }
+    let mut num = String::new();
+    while i < tail.len() && (tail[i].is_ascii_digit() || tail[i] == '.') {
+        num.push(tail[i]);
+        i += 1;
+    }
+    let mut v: f32 = num.parse().ok()?;
+    let unit: String = tail[i.min(tail.len())..(i + 4).min(tail.len())].iter().collect();
+    if unit.to_ascii_lowercase().starts_with('g') {
+        v *= 1000.0;
+    }
+    (v > 0.0).then_some(v.round() as u32)
 }
