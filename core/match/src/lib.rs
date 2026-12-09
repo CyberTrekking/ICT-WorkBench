@@ -106,6 +106,7 @@ pub const REGISTERED_SLOTS: &[&str] = &[
     "uplink_split",
     "pon_split_ports",
     "pon_ethernet_adaptive",
+    "uplink_sfp_ports",
     "poe_in_ports",
     "splitter_downlink_ports",
     // D-477：三层路由能力。案例10 里五层有三层要求，引擎原先读得到却筛不了。

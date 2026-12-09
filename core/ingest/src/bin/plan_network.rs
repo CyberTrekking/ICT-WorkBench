@@ -54,6 +54,7 @@ fn demo() -> Demand {
         poe_load_w: Some(90.0),
         optical_ok: false,
         legacy_ethernet: false,
+            uplink_ports_reserved: None,
         lines: vec![
             line(
                 "出口网关",
@@ -584,6 +585,10 @@ fn main() {
         // 任一条件不满足，这一档不能当成品交付——分光口不够/下联口不够，
         // 现场就是插不上，跟参数差一点不是一个性质。
         if demand.optical_ok {
+            let reserved = demand.uplink_ports_reserved.unwrap_or(2.0);
+            if let Some(n) = ictwb_ingest::plan::optical_uplink_note(&set, reserved) {
+                println!("  {n}");
+            }
             let topo = ictwb_ingest::plan::check_optical_topo(&set);
             if !topo.is_empty() {
                 for t in &topo {
@@ -1236,6 +1241,7 @@ fn main() {
             poe_load_w: demand.poe_load_w,
             optical_ok: demand.optical_ok,
             legacy_ethernet: demand.legacy_ethernet,
+            uplink_ports_reserved: demand.uplink_ports_reserved,
         };
         let (_, loosesets, _) =
             plan_all_tiers_full(&loose, &cands, &cfg, &known, Some(&subs), &cases, &rig);
@@ -1349,6 +1355,7 @@ fn main() {
             poe_load_w: demand.poe_load_w,
             optical_ok: demand.optical_ok,
             legacy_ethernet: demand.legacy_ethernet,
+            uplink_ports_reserved: demand.uplink_ports_reserved,
         };
         let (_, nfsets, _) =
             plan_all_tiers_full(&no_fiber, &cands, &cfg, &known, Some(&subs), &cases, &rig);

@@ -33,7 +33,13 @@ impl Edge {
 }
 
 /// 端口类槽位——装配只解决「这一层要多少口」。
-const PORT_SLOTS: [&str; 3] = ["copper_ports", "fiber_ports", "fiber_10g_ports"];
+///
+/// D-551（round 194 审查 P1）：原来只有三类以太网口，**分光口不在其中**。
+/// 后果不是小事：全光单的 OLT 层，`port_needs` 返回空 → 装配整个跳过 →
+/// 机框按「自己写的整机最大分光口数」当成品参与比价，200 点位单经济档
+/// 报出的是一台没插业务卡、没配电源的空机框（2,330 元），实际要配卡+电源
+/// 是 6,330 元，比整机 3,360 贵一倍——空壳价赢了比价，选型结论是反的。
+const PORT_SLOTS: [&str; 4] = ["copper_ports", "fiber_ports", "fiber_10g_ports", "pon_split_ports"];
 
 /// 装配出来的一台整机。
 struct Build {
@@ -336,6 +342,7 @@ pub fn assemble_line(
                 "copper_ports" => "电口",
                 "fiber_ports" => "千兆光口",
                 "fiber_10g_ports" => "万兆光口",
+                "pon_split_ports" => "分光口",
                 other => other,
             };
             note.push_str(&format!(

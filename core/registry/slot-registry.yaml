@@ -3,7 +3,7 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 32
+planned_total: 33
 planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 14 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；D-477 补 layer3（三层路由）；D-478 补 fiber_10g_ports（万兆光口数）——都由案例10 逼出来；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）"
 
 slots:
@@ -134,6 +134,11 @@ slots:
     label: PON/以太光模块自适应
     demand_key: null
     reason: "D-550：OLT 的千兆 SFP 口是 SFP/PON 复用口——插普通 SFP 光模块就是以太网口（可下挂交换机/AP），插 PON 模块就是分光口。官网「PON/以太光模块自适应」是这条能力的唯一证据（6 台 OLT 实测全部=支持）；缺这条证据只能当分光口用，不许假设"
+  - id: uplink_sfp_ports
+    version: 1
+    label: 上联光口数
+    demand_key: null
+    reason: "D-552（用户拍板「加一个上联留几个的输入」）：万兆 SFP+ 是官网定义的**上联位**，只有上联还有富余才允许接下挂。判「富余」必须知道这台机器有几个上联口——官网「上联口 = N x 10G SFP+ 全光口」，盒式 3 台实测 2/4/4；机框写「根据实际业务卡类型和数量确定个数」，取不到就空着，不当 0 也不猜"
   - id: splitter_downlink_ports
     version: 1
     label: 分光器下联口数

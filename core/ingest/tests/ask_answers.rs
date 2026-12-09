@@ -28,6 +28,7 @@ fn demand(lines: Vec<LineSpec>) -> Demand {
 
         optical_ok: false,
     legacy_ethernet: false,
+        uplink_ports_reserved: None,
     }
 }
 

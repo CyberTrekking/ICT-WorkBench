@@ -220,6 +220,13 @@ fn evaluate(rule: &SlotRule, rows: &[Value]) -> Option<(String, String)> {
             if is_pointer_text(val) {
                 return None;
             }
+            // D-552：标题同名不同义时靠**值**区分（「上联口」OLT 写 `2 x 10G SFP+ 全光口`，
+            // AP 写 `1 x 千兆SC分光口` / `1000Mbps`）。给了 val_include 就必须命中其一。
+            if !rule.val_include.is_empty()
+                && !rule.val_include.iter().any(|k| val.contains(k.as_str()))
+            {
+                return None;
+            }
             hits(rule, title).then_some((title, val))
         })
         .collect();
@@ -631,6 +638,7 @@ mod tests {
             exclude: exc.iter().map(|s| s.to_string()).collect(),
             from_standard: false,
             has: Vec::new(),
+            val_include: Vec::new(),
             note: String::new(),
         }
     }
@@ -741,7 +749,7 @@ mod tests {
         // 电口 8 个 + 光口 2 个；Console 不算业务口
         let v = "8个10/100/1000BASE-T接口\n2个1000BASE-X SFP接口\n1个RJ45的Console接口";
         let rows = vec![("固化业务接口", v)];
-        let cu = SlotRule { slot: "copper_ports".into(), value_kind: "count".into(), aggregate: "sum".into(), prefer: vec![], include: vec![], exclude: vec![], from_standard: false, has: Vec::new(), note: String::new() };
+        let cu = SlotRule { slot: "copper_ports".into(), value_kind: "count".into(), aggregate: "sum".into(), prefer: vec![], include: vec![], exclude: vec![], from_standard: false, has: Vec::new(), val_include: Vec::new(), note: String::new() };
         let fi = SlotRule { slot: "fiber_ports".into(), ..cu.clone() };
         // Console 那句虽然也含 RJ45，但按管理口排除
         assert_eq!(count_media_ports(&cu, &rows), Some(8.0));
@@ -751,7 +759,7 @@ mod tests {
     #[test]
     fn console_line_is_not_a_business_port() {
         let rows = vec![("固化业务接口", "1个RJ45的Console接口")];
-        let cu = SlotRule { slot: "copper_ports".into(), value_kind: "count".into(), aggregate: "sum".into(), prefer: vec![], include: vec![], exclude: vec![], from_standard: false, has: Vec::new(), note: String::new() };
+        let cu = SlotRule { slot: "copper_ports".into(), value_kind: "count".into(), aggregate: "sum".into(), prefer: vec![], include: vec![], exclude: vec![], from_standard: false, has: Vec::new(), val_include: Vec::new(), note: String::new() };
         assert_eq!(count_media_ports(&cu, &rows), None, "Console 不是业务口");
     }
 

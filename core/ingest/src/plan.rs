@@ -268,6 +268,10 @@ pub struct Demand {
     /// 默认 false —— 全光单默认全部用易光产品，以太网设备只作备选。
     /// 置真才允许以太网产品在易光有货的层里参与竞争。
     pub legacy_ethernet: bool,
+    /// 这单要在 OLT 上**留几个上联口不用**（D-552，用户拍板「加一个上联留几个的输入」）。
+    /// `None` = 没声明，按 2 算（双上联是最小冗余）。万兆 SFP+ 是上联位，
+    /// 只有 `上联口数 − 预留 ≥ 接下挂台数` 才允许拿来接下挂，否则就是占上行。
+    pub uplink_ports_reserved: Option<f64>,
 }
 
 fn parse_kind(item: &serde_json::Value, slot: &str) -> Result<Kind, String> {
@@ -359,7 +363,8 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
     let optical_ok = v.get("optical").and_then(|x| x.as_bool()).unwrap_or(false);
     // 利旧（D-549）：只有需求侧明确说要沿用现有以太网设备时才置真。
     let legacy_ethernet = v.get("legacy_ethernet").and_then(|x| x.as_bool()).unwrap_or(false);
-    Ok(Demand { title, lines, rules, ctx, poe_load_w, optical_ok, legacy_ethernet })
+    let uplink_ports_reserved = v.get("uplink_ports_reserved").and_then(|x| x.as_f64());
+    Ok(Demand { title, lines, rules, ctx, poe_load_w, optical_ok, legacy_ethernet, uplink_ports_reserved })
 }
 
 fn parse_hard(v: &serde_json::Value) -> Result<Vec<Requirement>, String> {
@@ -1471,7 +1476,13 @@ pub fn plan_all_tiers_full(
     let pools: Vec<Vec<Cand>> = demand
         .lines
         .iter()
-        .map(|l| layer_pool(l, cands, subs).0)
+        .map(|l| {
+            layer_pool(l, cands, subs)
+                .0
+                .into_iter()
+                .filter(|c| !is_chassis_form(c, &rig.edges))
+                .collect()
+        })
         .collect();
     let mut notes_for: Vec<Option<String>> = demand
         .lines
@@ -1509,7 +1520,10 @@ pub fn plan_all_tiers_full(
             // 并且必须打上「形态与需求不符」的标记，让结果页置顶提示、由客户明确同意才可交付。
             let is_chassis_line = line.class.as_deref() == Some("chassis");
             let is_box_line = line.class.as_deref() == Some("switch");
-            if !is_chassis_line && !is_box_line {
+            // D-551：全光的 OLT 层也要能装配。机框 OLT 的口全在业务卡上，
+            // 不让它走装配，它就只能靠「整机最大分光口数」裸选——那是空壳价。
+            let is_olt_line = line.class.as_deref() == Some("olt");
+            if !is_chassis_line && !is_box_line && !is_olt_line {
                 continue;
             }
             let Some(a) = crate::assemble::assemble_line(line, &chassis_pool, &rig.parts, &rig.edges)
@@ -2115,6 +2129,34 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
     ))
 }
 
+/// 这一档选中的 OLT，上联到底还剩几个口能接下挂（D-552）。纯提示，不拦截。
+///
+/// 为什么单列一条：`positions.conditional` 写了「上联有富余才允许接下挂」，但富余
+/// 得看具体选中的是哪台机器才知道。文案里写死「上联没富余时不要接」等于让客户自己算，
+/// 而客户手里没有「这台机器几个上联口」的数据。这里替客户算出来：
+/// 上联口数 − 本单预留（没声明按 2）＝ 还能接下挂几个。
+pub fn optical_uplink_note(set: &PlanSet, reserved: f64) -> Option<String> {
+    let olt = set.rows.iter().find(|r| r.cand.cls.as_deref() == Some("olt"))?;
+    let total = olt.cand.supply.get("uplink_sfp_ports").copied();
+    let role = pon_sfp_role(&olt.cand);
+    let role_txt = match role {
+        PonSfpRole::Adaptive => "SFP/PON 复用口可插普通模块当以太网口用",
+        PonSfpRole::EthernetOnly => "它的 SFP 口本来就是以太网口，直接可接下挂",
+        PonSfpRole::None => "没有可接以太网设备的 SFP 口",
+    };
+    Some(match (total, uplink_spare(&olt.cand, reserved)) {
+        (Some(t), Some(s)) if s >= 1.0 => format!(
+            "上联预留：这台 OLT 上联光口 {t:.0} 个，本单留 {reserved:.0} 个做上行，还剩 {s:.0} 个可接下挂以太网设备；{role_txt}"
+        ),
+        (Some(t), Some(_)) => format!(
+            "上联已占满：这台 OLT 上联光口 {t:.0} 个，本单留 {reserved:.0} 个做上行，已无富余——不要再拿上联口接下挂，否则占用上行与冗余；{role_txt}"
+        ),
+        _ => format!(
+            "上联富余算不出来：这台 OLT 官网写「上联口按实际业务卡类型和数量确定」，没有具体口数。接下挂前请人工确认上联够不够（本单预留 {reserved:.0} 个）；{role_txt}"
+        ),
+    })
+}
+
 /// D-546 拓扑自洽校验：全光方案的四级链必须接得上。
 ///
 /// 逐条可证伪（任一命中即该档不能当成品交付）：
@@ -2304,6 +2346,59 @@ fn effective_whitelist(
     out
 }
 
+
+/// OLT 上那个「SFP/PON 光口」到底是哪一种身份（D-552）。
+///
+/// D-550 把「自适应=支持」当成「能接以太网设备」的唯一判据，round 194 审出这不够：
+/// 有些卡是**纯以太网接入卡**（48 口千兆 SFP，插普通模块接交换机就是设计用途），
+/// 官网「PON/以太光模块自适应」写的是「不支持」——它不需要自适应，因为它本来就是以太网口。
+/// 把 false 一律当「不许接下挂」，会把最该接下挂的卡挡掉。所以分三种，不用新增槽位。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PonSfpRole {
+    /// 复用口：插 PON 模块是分光口，插普通模块就是以太网口（官网写自适应=支持）
+    Adaptive,
+    /// 本来就是以太网口：有千兆 SFP 口、没有 PON 能力，天生能接下挂
+    EthernetOnly,
+    /// 不是可接以太网设备的 SFP 口
+    None,
+}
+
+pub fn pon_sfp_role(c: &Cand) -> PonSfpRole {
+    let has = |slot: &str| c.supply.get(slot).copied().unwrap_or(0.0);
+    if has("pon_ethernet_adaptive") >= 1.0 {
+        return PonSfpRole::Adaptive;
+    }
+    if has("fiber_ports") > 0.0 && has("pon_split_ports") <= 0.0 {
+        return PonSfpRole::EthernetOnly;
+    }
+    PonSfpRole::None
+}
+
+/// 这台机器的上联还富余几个口（D-552）。`None` = 官网没给出上联口数，**判不了**，
+/// 不许当成 0（当成 0 会把能接下挂的说成不能），也不许当成无限。
+pub fn uplink_spare(c: &Cand, reserved: f64) -> Option<f64> {
+    let total = c.supply.get("uplink_sfp_ports").copied()?;
+    if total <= 0.0 {
+        return None;
+    }
+    Some((total - reserved).max(0.0))
+}
+
+/// 这台候选是不是「必须插业务卡才算整机」的机框（D-551）。
+///
+/// 判据两条同时成立：自己写了业务卡槽位（`card_slots ≥ 1`），且库里确实有板卡
+/// 按 `fits_chassis` 边插它。只看第一条会误杀「槽位字段填了但其实是整机」的机型；
+/// 只看边会漏掉「槽位数没采到」的机框。两条都靠数据，不看型号名。
+///
+/// 为什么要从普通候选池里剔出去：机框官网写的是**整机最大能力**（插满卡才有那么多口），
+/// 拿它当成品比价等于报空壳。剔除后这一层如果没有盒式成品，会自然落到装配路径。
+fn is_chassis_form(c: &Cand, edges: &[crate::assemble::Edge]) -> bool {
+    let has_slot = c.supply.get("card_slots").copied().unwrap_or(0.0) >= 1.0;
+    has_slot
+        && edges
+            .iter()
+            .any(|e| e.relation == "fits_chassis" && e.child == c.sku)
+}
 
 fn mark_no_engine_ok(pool: &mut [Cand], with_engine_slot: &std::collections::BTreeSet<String>) {
     let Ok(text) = std::fs::read_to_string(NO_ENGINE_LIST) else {
@@ -2828,6 +2923,7 @@ cls: Some("switch".into()),
             poe_load_w: None,
             optical_ok: false,
         legacy_ethernet: false,
+            uplink_ports_reserved: None,
         };
         let rig = Rig {
             parts: Default::default(),
@@ -2867,6 +2963,7 @@ cls: Some("switch".into()),
             poe_load_w: None,
             optical_ok: false,
         legacy_ethernet: false,
+            uplink_ports_reserved: None,
         };
         let rig = Rig {
             parts: Default::default(),
@@ -2928,6 +3025,7 @@ cls: Some("switch".into()),
             poe_load_w: None,
             optical_ok: false,
         legacy_ethernet: false,
+            uplink_ports_reserved: None,
         };
         let (_, sets, _) = plan_all_tiers_full(
             &access,
@@ -2952,6 +3050,7 @@ cls: Some("switch".into()),
             poe_load_w: None,
             optical_ok: false,
         legacy_ethernet: false,
+            uplink_ports_reserved: None,
         };
         let (_, sets2, _) = plan_all_tiers_full(
             &core,
@@ -3284,6 +3383,55 @@ mod optical_line_tests {
         }
     }
 
+    fn opt_cand(sku: &str, kv: &[(&str, f64)]) -> Cand {
+        let mut supply = Supply::new();
+        for (k, v) in kv {
+            supply.insert((*k).to_string(), *v);
+        }
+        Cand {
+            sku: sku.into(),
+            series: None,
+            cls: Some("olt".into()),
+            price: 1.0,
+            cost: 1.0,
+            grade: ictwb_schema::Grade::E1,
+            supply,
+            facts: vec![],
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+        }
+    }
+
+    #[test]
+    fn 光口身份分三态_纯以太网卡不许被自适应判假挡掉() {
+        // 复用口：官网写自适应=支持
+        let adaptive = opt_cand("A", &[("pon_ethernet_adaptive", 1.0), ("fiber_ports", 12.0), ("pon_split_ports", 12.0)]);
+        assert_eq!(pon_sfp_role(&adaptive), PonSfpRole::Adaptive);
+        // 纯以太网接入卡：48 口千兆 SFP、没有 PON 能力、官网「自适应=不支持」
+        // ——它本来就能插普通模块接交换机，不需要自适应，不许判成「不能接下挂」
+        let eth_only = opt_cand("B", &[("pon_ethernet_adaptive", 0.0), ("fiber_ports", 48.0)]);
+        assert_eq!(pon_sfp_role(&eth_only), PonSfpRole::EthernetOnly);
+        // 只有分光口、没有自适应：不能当以太网口
+        let pon_only = opt_cand("C", &[("fiber_ports", 4.0), ("pon_split_ports", 4.0)]);
+        assert_eq!(pon_sfp_role(&pon_only), PonSfpRole::None);
+        // 连光口都没有
+        let none = opt_cand("D", &[("copper_ports", 24.0)]);
+        assert_eq!(pon_sfp_role(&none), PonSfpRole::None);
+    }
+
+    #[test]
+    fn 上联富余按预留口数算_没有口数就如实说算不出来() {
+        let four = opt_cand("E", &[("uplink_sfp_ports", 4.0)]);
+        assert_eq!(uplink_spare(&four, 2.0), Some(2.0));
+        // 预留比口数还多：富余按 0，不许算成负数
+        let two = opt_cand("F", &[("uplink_sfp_ports", 2.0)]);
+        assert_eq!(uplink_spare(&two, 3.0), Some(0.0));
+        // 机框「根据实际业务卡类型和数量确定个数」→ 抽不到值 = 判不了
+        let chassis = opt_cand("G", &[]);
+        assert_eq!(uplink_spare(&chassis, 2.0), None);
+    }
+
     fn splitter_cand(downlink: f64) -> Cand {
         let mut supply = Supply::new();
         supply.insert("splitter_downlink_ports".into(), downlink);
@@ -3311,6 +3459,7 @@ mod optical_line_tests {
             poe_load_w: None,
             optical_ok: optical,
             legacy_ethernet: false,
+            uplink_ports_reserved: None,
             lines: vec![mk("ap", points)],
         }
     }

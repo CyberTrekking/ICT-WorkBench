@@ -13,7 +13,7 @@
 # （`core/ingest/src/plan.rs` 的 `OPTICAL_SERIES_KEYWORDS` / `OPTICAL_DEMAND_KEYWORDS`），
 # 单边改动即失败。写在契约里、代码里没接，等于没做 —— 项目里已经有 5 份契约是这么烂掉的。
 version: 6
-decided_by: D-550
+decided_by: D-552
 decided_at: 2026-12-09
 status: active
 supersedes: "D-545 的 exception.status=pending_user；D-546 v2 的 topology.no_mix（方向写反，D-547 纠正）；D-547 v3 的 topology.interop.positions（位置约束写窄了，D-548 纠正）；v4 只规定「允许谁进池」，没规定「谁优先」，D-549 补 preference 段；D-550 把 v4/v5 的 `olt_sfp_port` 说精确——OLT 的千兆 SFP 口是 SFP/PON **复用口**（官网「PON/以太光模块自适应=支持」），万兆 SFP+ 是上联位"
@@ -154,6 +154,18 @@ topology:
           - "官网字段「PON/以太光模块自适应」是复用能力的唯一证据：6 台 OLT 实测全部=支持，6 台 ONU 全部=不支持（槽位 pon_ethernet_adaptive，D-550 落库）"
           - "官网「上联口 = N x 10G SFP+ 全光口」证明万兆 SFP+ 是上联位，不是下挂位"
           - "round192-F 曾据「SFP 口只有 PON 分光/上联两种身份」判 olt_sfp_port 为假——该判定不成立：它漏看了「PON/以太光模块自适应」字段，复用口是可插以太网模块的"
+          - "光口身份必须分三态（D-552，round 194 审查 P2）：`adaptive`（官网自适应=支持，复用口）/ `ethernet_only`（有千兆 SFP 口、没有 PON 能力——**本来就是以太网口，不需要自适应**）/ `none`。被测机型：一批 48 口千兆 SFP 的纯以太网接入卡官网「自适应=不支持」，它们正是最该接下挂的卡；把 false 一律当「不许接下挂」会误伤"
+        uplink_budget:
+          decided_by: D-552
+          rule: "上联还能接下挂的台数 = 上联光口数 − 本单预留；只有 ≥ 要接下挂的台数，才允许把万兆 SFP+ 当以太网下挂口用"
+          slot: uplink_sfp_ports
+          reserved_key: uplink_ports_reserved
+          reserved_default: 2
+          source: "官网「上联口 = N x 10G SFP+ 全光口」的 N"
+          unknown_policy: "机框整机写「根据实际业务卡类型和数量确定个数」→ 抽不到口数，引擎返回「算不出来」，交付页写「请人工确认上联够不够」；**不许当 0**（会把能接的说成不能），也**不许当无限**"
+          evidence:
+            - "盒式实测 2 / 4 / 4（4FS16GT2XS / 8FS16GT4XS / 12MFS12MG4XS）；业务卡 2；16 口万兆卡 16"
+            - "D-552 用户拍板「加一个上联留几个的输入」，未声明按 2（双上联冗余）"
     # 未判（缺口）：allowed_attach 的三种挂法尚未落引擎——引擎没有"谁接谁"的连接模型，
     # 只知道层与参数；见 known_gaps
   enforcement:

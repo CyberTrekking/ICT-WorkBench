@@ -155,6 +155,19 @@ def check_positions() -> None:
             "位置约束没把 SFP/PON 复用口绑到 `pon_ethernet_adaptive` 证据上——"
             "没有这条证据就只能当分光口用"
         )
+    # D-552：光口身份必须写成三态。只写「自适应=支持才可接」会把纯以太网卡（官网自适应=不支持、
+    # 但它本来就是以太网口）误判成不许接下挂——那类卡正是最该接下挂的。
+    for item in ("ethernet_only", "adaptive", "none"):
+        if item not in blk:
+            failures.append(
+                f"位置约束缺少光口身份 `{item}`（D-552 三态）——只按自适应真假两分会误伤纯以太网卡"
+            )
+    # D-552：上联「富余」必须有分母（上联光口数）与预留口径，否则 conditional 是空话
+    if "uplink_budget:" not in blk:
+        failures.append("位置约束缺少 `uplink_budget`（上联富余怎么算：上联口数 − 预留）")
+    for item in ("uplink_sfp_ports", "uplink_ports_reserved", "reserved_default"):
+        if item not in blk:
+            failures.append(f"位置约束的上联预算缺少 `{item}`——没有这条「富余」就算不出来")
 
 
 def check_no_forbidden_overlap() -> None:

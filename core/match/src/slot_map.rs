@@ -37,6 +37,10 @@ pub struct SlotRule {
     /// 用于「上联口 = 1 x 2.5G SC分光口」这类**靠原文关键字定性质**的槽位，
     /// 布尔解析只认「支持/不支持」，认不出「分光」这种物理介质名。
     pub has: Vec<String>,
+    /// 值的过滤词（D-552）：标题命中还不够，**原文值**里必须含其中之一才算。
+    /// 用于「上联口」这类同名不同义的标题——OLT 写 `2 x 10G SFP+ 全光口`，
+    /// AP 写 `1 x 千兆SC分光口`、`1000Mbps`，标题完全一样，只能靠值区分。
+    pub val_include: Vec<String>,
     pub note: String,
 }
 
@@ -74,6 +78,7 @@ impl SlotFieldMap {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 has: str_list(rule, "has"),
+                val_include: str_list(rule, "val_include"),
                 note: rule
                     .get("note")
                     .and_then(Value::as_str)
