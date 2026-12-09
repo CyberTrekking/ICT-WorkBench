@@ -475,9 +475,76 @@ fn ten_gig_count(seg: &str) -> Option<u32> {
     let b: Vec<char> = seg.chars().collect();
     let key: Vec<char> = "万兆".chars().collect();
     let mut i = 0;
+    // D-539（第二轮）：两种写法都要认，且**后置优先**。
+    // ① 后置「万兆光口 4 个」「万兆 SFP+ 4 口」：数字紧跟介质词，归属最确定。
+    //   先认它，是因为「电口 24个 万兆光口 4个」这种句子里，往前找会取到 24（前一个字段的电口数），
+    //   把 24 个电口当成 24 个万兆——配出来贵十倍，这是实测踩到的。
     while i + 1 < b.len() {
         if b[i] == key[0] && b[i + 1] == key[1] {
-            // 往前找最近的数字，中间只允许「个/口/×/*」
+            let mut j = i + 2;
+            let mut guard = 0;
+            // 必须真的跳过一个**介质词**（光/口/端/SFP+），否则「4个万兆 2台」里
+            // 那个 2 是台数，会被当成 2 个万兆口——实测把三档都算歪了。
+            let mut crossed_media = false;
+            while j < b.len() && guard < 10 {
+                let c = b[j];
+                if matches!(c, '光' | '口' | '端' | '+') {
+                    crossed_media = true;
+                    j += 1;
+                    guard += 1;
+                    continue;
+                }
+                if c == ' ' || c == '个' {
+                    j += 1;
+                    guard += 1;
+                    continue;
+                }
+                let up: String = b[j..(j + 3).min(b.len())]
+                    .iter()
+                    .collect::<String>()
+                    .to_uppercase();
+                if up.starts_with("SFP") {
+                    crossed_media = true;
+                    j += 3;
+                    guard += 3;
+                    continue;
+                }
+                break;
+            }
+            if !crossed_media {
+                j = b.len(); // 不算后置写法，交给前置规则
+            }
+            if j < b.len() && b[j].is_ascii_digit() {
+                let st = j;
+                while j < b.len() && b[j].is_ascii_digit() {
+                    j += 1;
+                }
+                // 「万兆光口 2.5G」这类小数不是口数；
+                // 「万兆光口 1台」里的 1 是**整机台数**，不是口数——实测它把
+                // 「24 千兆 + 4 万兆 1 台」读成「4 千兆 + 1 万兆」，整层配额塌掉。
+                let after_unit = b.get(j).copied();
+                let counting_unit = matches!(
+                    after_unit,
+                    Some('台') | Some('块') | Some('套') | Some('条') | Some('人') | Some('间') | Some('层')
+                );
+                // 「万兆SFP+光口 8个电口」：这个 8 属于**后面的电口字段**，不是万兆口数。
+                // 判据：数字后是「个」且再后面紧跟「电」——那就交给电口统计，别抢。
+                let looks_like_copper = b.get(j) == Some(&'个') && b.get(j + 1) == Some(&'电');
+                if !(j < b.len() && b[j] == '.') && !counting_unit && !looks_like_copper {
+                    let n: u32 = b[st..j].iter().collect::<String>().parse().unwrap_or(0);
+                    if n > 0 {
+                        return Some(n);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    // ② 前置「4 个万兆光口」：往前找最近的数字，中间只允许「个/口/×/*/空格」。
+    //   遇到介质词（电口/光口/端口）就停——数字属于前一个字段，不能拿过来。
+    i = 0;
+    while i + 1 < b.len() {
+        if b[i] == key[0] && b[i + 1] == key[1] {
             let mut j = i;
             while j > 0 {
                 j -= 1;
@@ -490,7 +557,15 @@ fn ten_gig_count(seg: &str) -> Option<u32> {
                     let num: String = b[k..=j].iter().collect();
                     return num.parse::<u32>().ok().filter(|n| *n > 0);
                 }
-                if !matches!(c, '个' | '口' | '×' | '*' | ' ') {
+                if c == '口' {
+                    // 「电口 / 光口 / 端口」的「口」是介质词尾，数字不属于「万兆」；
+                    // 「4口万兆」的「口」紧挨数字，属于本字段。
+                    if j > 0 && matches!(b[j - 1], '电' | '光' | '端') {
+                        break;
+                    }
+                    continue;
+                }
+                if !matches!(c, '个' | '×' | '*' | ' ') {
                     break;
                 }
             }
@@ -870,6 +945,15 @@ fn bare_fiber_count(t: &str) -> Option<(u32, u32)> {
         let unit_head: String = b[i..(i + 3).min(b.len())].iter().collect();
         let uh = unit_head.to_uppercase();
         if uh.starts_with('G') || uh.starts_with("TB") {
+            continue;
+        }
+        // 「SFP28」「SFP+」里的 28 是型号代次，不是口数（「24 个 25G SFP28 光口」）。
+        // 判据看**数字前面**：紧邻 SFP/QSFP 时，这个数字属于型号而不是口数。
+        let prev: String = b[start.saturating_sub(4)..start]
+            .iter()
+            .collect::<String>()
+            .to_uppercase();
+        if prev.ends_with("SFP") || prev.ends_with("QSFP") || uh.starts_with("SFP") {
             continue;
         }
         let mut j = i;
