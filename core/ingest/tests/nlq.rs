@@ -477,3 +477,14 @@ fn single_unit_does_not_get_capped_at_24_ports() {
         "单台至少要 48 口，实际 {pairs:?}"
     );
 }
+
+#[test]
+fn adaptive_copper_with_rate_list_is_read() {
+    // round 187：「24 个 10/100/1000M 自适应电口」卡在「自适应」上，整句识别不出。
+    let out = to_demand(&digest("24个10/100/1000M自适应电口"), "t").expect("应能出方案骨架");
+    let pairs = hard_pairs(&out["lines"][0]);
+    assert!(
+        pairs.iter().any(|(s, v)| s == "copper_ports" && *v == 24.0),
+        "应读出 24 个电口，实际 {pairs:?}"
+    );
+}

@@ -697,22 +697,23 @@ fn copper_count_with_rate(t: &str) -> Option<u32> {
         if b[i] == '电' && b[i + 1] == '口' {
             // ① 先找「个」：「24 个 2.5G 电口」的口数是 **个前面的 24**，
             //    2.5 只是速率，不是口数（round 187：原来读到 5）。
+            // 往前最多看 16 个字，找离得最近的「个」——中间允许夹速率、自协商、自适应这类修饰词
+            // （「24 个 10/100/1000M 自适应电口」原来卡在「自适应」上整句识别不出）。
+            // 碰到句读就停，避免跨到上一个分句去借数字。
             let mut j = i;
             let mut seen_ge = false;
-            while j > 0 {
+            let mut seen = 0usize;
+            while j > 0 && seen < 16 {
                 let c = b[j - 1];
                 if c == '个' {
                     seen_ge = true;
                     break;
                 }
-                // 只允许中间夹速率词/空格/斜杠/点，碰到别的字就停，避免跨字段
-                if c == ' ' || c == '/' || c == '-' || c == '.' || c.is_ascii_alphabetic()
-                    || c.is_ascii_digit() || c == '兆' || c == '千' || c == '百'
-                {
-                    j -= 1;
-                    continue;
+                if c == '，' || c == '。' || c == '；' || c == '、' || c == ',' || c == ';' || c == '|' {
+                    break;
                 }
-                break;
+                j -= 1;
+                seen += 1;
             }
             if seen_ge {
                 let mut e = j - 1; // j 已越过「个」，回退一格指向「个」本身
