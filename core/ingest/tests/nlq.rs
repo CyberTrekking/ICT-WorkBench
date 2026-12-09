@@ -215,9 +215,16 @@ fn copper_after_fiber_is_not_read_as_fiber() {
         hard.iter().any(|(s, n)| s == "copper_ports" && *n == 8.0),
         "8 个电口要进 copper_ports：{hard:?}"
     );
+    // D-528 改了口径：fiber_ports 只表示**千兆**光口（库里也只数千兆 SFP），
+    // 万兆口单独进 fiber_10g_ports。所以「4 个万兆SFP+光口」不该再写进 fiber_ports，
+    // 否则等于凭空多要求 4 个千兆口——案例3 的「24 千兆 + 4 万兆」会被读成 28 个千兆。
     assert!(
-        hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 4.0),
-        "4 个万兆光口要进 fiber：{hard:?}"
+        !hard.iter().any(|(s, _)| s == "fiber_ports"),
+        "万兆口不能再算进千兆光口数：{hard:?}"
+    );
+    assert!(
+        hard.iter().filter(|(s, n)| s == "fiber_10g_ports" && *n == 4.0).count() == 1,
+        "4 个万兆口只写一次 fiber_10g_ports，不许重复：{hard:?}"
     );
 }
 
@@ -290,4 +297,29 @@ fn chassis_title_line_scopes_next_detail_line() {
             "否定句不能被原样印成层名：{neg}"
         );
     }
+}
+
+#[test]
+fn gig_and_ten_gig_fiber_split_not_summed() {
+    // 案例3 的写法：「24 个千兆光口 + 4 个万兆光口」。D-521 只修了框式那一侧，
+    // 普通交换机仍把两者累加成 28 个千兆光口，等于凭空多要 4 个千兆口。
+    let (lines, _) = bom_layers("接入交换机 24个千兆光口 4个万兆光口 1台；").expect("要成层");
+    let hard: Vec<(String, f64)> = lines[0]["hard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| Some((r["slot"].as_str()?.to_string(), r["at_least"].as_f64()?)))
+        .collect();
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 24.0),
+        "千兆光只算 24 个：{hard:?}"
+    );
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n == 4.0),
+        "万兆单独 4 个：{hard:?}"
+    );
+    assert!(
+        !hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 28.0),
+        "不许把万兆并进千兆凑 28：{hard:?}"
+    );
 }

@@ -272,8 +272,14 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         if cu > 0 {
             hard.push(json!({"slot": "copper_ports", "at_least": cu}));
         }
-        if fi > 0 {
-            hard.push(json!({"slot": "fiber_ports", "at_least": fi}));
+        // D-530：与框式分支同一个坑（D-521 当时只修了框式那侧，普通交换机漏了）。
+        // 「24 个千兆光口 + 4 个万兆光口」原来 fi 直接累加成 28，而库里 fiber_ports 只数千兆口，
+        // 等于凭空多要 4 个千兆口——案例3 这种写法会因此把 26 口机型判成不够。
+        // 按段内「万兆」份数拆出去，剩下的才是千兆光需求。
+        let ten_hint = ten_gig_count(seg).unwrap_or(0).min(fi);
+        let gig_fi = fi.saturating_sub(ten_hint);
+        if gig_fi > 0 {
+            hard.push(json!({"slot": "fiber_ports", "at_least": gig_fi}));
         }
         // D-483：招标写「≥24 个千兆 SFP」是光口要求，不能当电口。
         let (gig, ten) = sfp_ports(seg);
@@ -282,7 +288,11 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             notes.push(format!("「{n} 个千兆 SFP」是光口，已按光口数卡（不是电口）"));
         }
         if let Some(n) = ten {
-            hard.push(json!({"slot": "fiber_10g_ports", "at_least": n}));
+            // 与下面 ten_gig_count(seg) 是同一件事的两种写法（「N个万兆SFP+」/「N万兆」）。
+            // 两边都 push 会把同一条硬约束写两遍——只在下面解析不到时补一次。
+            if ten_gig_count(seg).is_none() {
+                hard.push(json!({"slot": "fiber_10g_ports", "at_least": n}));
+            }
         }
         // D-477：需求明确写「三层」就真的当硬条件筛，不再只写一行提示。
         // 只有需求侧要求才加，「二层网管」不会被误判（判据是含「三层」，不是含「网管」）。
