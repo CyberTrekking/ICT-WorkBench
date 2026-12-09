@@ -718,7 +718,15 @@ pub fn plan_all_tiers_full(
         }
     }
 
-    let mut sets = Vec::new();
+        // D-492：全方案受电设备台数（AP / 摄像头），选型期摊 PoE 预算用
+    let downstream_units: u32 = demand
+        .lines
+        .iter()
+        .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("camera")))
+        .map(|l| l.qty)
+        .sum();
+
+let mut sets = Vec::new();
     for tier in Tier::all() {
         let mut rows = Vec::new();
         let mut missing = Vec::new();
@@ -734,6 +742,28 @@ pub fn plan_all_tiers_full(
                 let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.headroom);
                 compare(tier, &pa, &pb)
             });
+            // D-492：接入层的 PoE 预算要够带下游。这是**选型期**的判据，事后校验用的是
+            // 型号真值（见 plan_network）。这里只把"预算够的"排到前面，不淘汰——
+            // 因为一台差 20W 的机型仍然可能通得过事后校验（真值比预留低），
+            // 直接淘汰会把本来能用的方案筛掉。
+            // 预留口径：按每台受电设备 25.5 W（巴掌大的吸顶 AP 的常见值）摊到本层每台交换机。
+            // 这是**假设**，结果页会说清楚「接入层按每台 X W 预留」。
+            if is_switch_line(line) && downstream_units > 0 && line.qty > 0 {
+                let per_unit_need =
+                    f64::from(downstream_units) * POE_RESERVE_W / f64::from(line.qty);
+                let (fits, rest): (Vec<&Scored>, Vec<&Scored>) = ordered
+                    .iter()
+                    .partition(|s| {
+                        s.cand
+                            .supply
+                            .get("poe_budget_w")
+                            .map(|w| *w + 1e-9 >= per_unit_need)
+                            .unwrap_or(false)
+                    });
+                if !fits.is_empty() && !rest.is_empty() {
+                    ordered = fits.into_iter().chain(rest).collect();
+                }
+            }
             let mut names: Vec<String> = ordered.iter().map(|s| s.cand.sku.clone()).collect();
             // 案例参考：只在单层需求里用。整网案例里记的是一个型号，
             // 拿来对「网关层」还是「AP 层」都是瞎猜，猜错比不提示更坏。
@@ -1080,4 +1110,12 @@ pub fn count_cases(db: &ictwb_db::Db) -> i64 {
     db.connection()
         .query_row("SELECT count(*) FROM case_lib", [], |r| r.get(0))
         .unwrap_or(0)
+}
+
+/// D-492：选型期给每台受电设备预留的 PoE 功率（W）。
+/// 取吸顶 AP 的常见值；只用于"优先选预算够的机型"，最终判定仍按型号真值。
+const POE_RESERVE_W: f64 = 25.5;
+
+fn is_switch_line(l: &LineSpec) -> bool {
+    matches!(l.class.as_deref(), Some("switch") | Some("chassis"))
 }
