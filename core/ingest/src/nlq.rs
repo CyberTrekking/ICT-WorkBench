@@ -1000,7 +1000,9 @@ fn value_after(seg: &str, key: &str) -> Option<f32> {
     // 单位必须精确判断：`Mpps` 是包转发率（包/秒），不是 Mbps；
     // 用 starts_with('m') 会把「222Mpps」除成 0.222，等于把要求降低了 1000 倍。
     if unit_l.starts_with("tbps") || unit_l.starts_with("tb/") {
-        v *= 1024.0;
+        // 1Tbps = 1000Gbps（厂商按十进制标）；用 1024 会和机箱侧差出 2.4%，
+        // 让「76.8Tbps 的机箱」满足不了「76.8Tbps 的需求」
+        v *= 1000.0;
     } else if unit_l.starts_with("mbps") || unit_l.starts_with("mb/") {
         v /= 1000.0;
     }

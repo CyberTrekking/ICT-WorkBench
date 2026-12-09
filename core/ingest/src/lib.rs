@@ -8,6 +8,7 @@
 //! R-03：本模块不含任何厂商品牌 / 域名 / 具体型号字面；别名均为通用列名
 //! 或中性语义名，业务取值只来自用户提供的报价单文件。
 
+pub mod assemble;
 pub mod ask;
 pub mod nlq;
 pub mod plan;

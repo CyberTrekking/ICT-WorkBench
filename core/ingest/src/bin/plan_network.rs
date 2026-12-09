@@ -103,6 +103,9 @@ fn main() {
         .unwrap_or_default();
 
     let cands = load_candidates(&db, &classes);
+    // 机框装配材料：子件池 + 组合边。只在一层成品全灭时才会被用到（D-501）
+    let rig = ictwb_ingest::plan::Rig::load(&db, &classes);
+    println!("组合边 {} 条，子件 {} 个", rig.edges.len(), rig.parts.len());
     println!("=== {} ===", demand.title);
     println!("成品候选 {} 个，需求 {} 层\n", cands.len(), demand.lines.len());
     if !out_of_scope.is_empty() {
@@ -248,7 +251,7 @@ fn main() {
         println!("替代表 {} 个原型号", subs.len());
     }
     let (triages, sets, notices) =
-        plan_all_tiers_full(&demand, &cands, &cfg, &known, Some(&subs), &cases);
+        plan_all_tiers_full(&demand, &cands, &cfg, &known, Some(&subs), &cases, &rig);
 
     for (i, t) in triages.iter().enumerate() {
         let l = &demand.lines[i];
@@ -707,7 +710,9 @@ fn main() {
         }
         for row in &set.rows {
             if let Some(n) = &row.note {
-                println!("  [替代] {n}");
+                // 组合型整机与「替代表换过型号」是两码事，别混成一个标签
+                let tag = if n.contains("组合型整机") { "[装配]" } else { "[替代]" };
+                println!("  {tag} {n}");
             }
         }
         for n in &mod_notes {

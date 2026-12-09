@@ -195,8 +195,12 @@ fn band_span(lower: &str, marker: usize) -> Option<usize> {
 fn unit_to_gbps(num: f32, unit: &str) -> Option<f32> {
     // Tbps 原先没有分支：招标单上「交换容量 ≥ 1.2Tbps」会整条抽不出来，
     // 于是这个型号在这项上变成「没数据」，被当证据不足而不是不够。
+    // 1 Tbps = 1000 Gbps。早先写的是 1024（把「T」当二进制前缀），
+    // 于是「76.8Tbps」被算成 78643.2Gbps，而同一台机器的机箱页也按 1024 存，
+    // 两个数会在第四位小数上错开（78643.2 vs 78643.203125）、把本来够的机箱判成不够。
+    // 交换容量是厂商按十进制标的，统一用 1000。
     if unit.starts_with("tbps") || unit.starts_with("tb/s") {
-        return Some(num * 1024.0);
+        return Some(num * 1000.0);
     }
     if unit.starts_with("gbps") || unit.starts_with("gb/s") {
         return Some(num);
@@ -624,8 +628,10 @@ mod tests {
         assert_eq!(speeds_gbps("1000Mbps"), vec![1.0]);
         assert_eq!(speeds_gbps("2500Mbps"), vec![2.5]);
         assert_eq!(speeds_gbps("10Gbps"), vec![10.0]);
-        // 交换容量常写 Tbps：1.2Tbps 要换算成 1228.8G，不能抽不出来
-        assert_eq!(speeds_gbps("1.2Tbps"), vec![1228.8]);
+        // 交换容量常写 Tbps：1.2Tbps = 1200G（十进制，厂商口径）
+        assert_eq!(speeds_gbps("1.2Tbps"), vec![1200.0]);
+        // 76.8Tbps 必须和机箱页的 76.8Tbps 算成同一个数，否则「够」会被判成「不够」
+        assert_eq!(speeds_gbps("76.8Tbps"), vec![76800.0]);
         assert_eq!(port_speed_tier("1000Mbps 电口"), Some(SpeedTier::G1));
     }
 

@@ -1,0 +1,425 @@
+//! 机框装配：把「机箱 + 线卡 + 引擎 + 电源」拼成一台可交付整机（D-501）。
+//!
+//! 为什么需要它：库里 6 槽机箱 + 3 块 16 口万兆线卡就能满足「48 个万兆口」，
+//! 但选型只从 `role='finished'` 的整机里挑，机箱本身没有端口、板卡又不能当成品
+//! （R-06），于是这类需求永远报「缺机框式核心」——**是能力缺口，不是数据缺口**。
+//!
+//! 边界（审查 T13 定的）：
+//! - 能力值**现算**：端口数取线卡自己的官网参数（D-498 已入库），不许手填、不许抄型号名；
+//! - 关系取 `composition_edge`（fits_chassis / engine_for / requires），不靠型号前缀猜；
+//! - 缺槽位数就**明说没校验**，不拿一个假设值冒充事实；
+//! - 只在普通整机候选被硬约束全部淘汰时才尝试，正常单子不受影响。
+
+use std::collections::BTreeMap;
+
+use ictwb_match::Kind;
+use ictwb_schema::Grade;
+use ictwb_scoring::Supply;
+
+use crate::plan::{Cand, LineSpec};
+
+/// 一条组合边（从 `composition_edge` 读出的最小投影）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edge {
+    pub parent: String,
+    pub child: String,
+    pub relation: String,
+}
+
+impl Edge {
+    pub fn new(parent: &str, child: &str, relation: &str) -> Self {
+        Self { parent: parent.into(), child: child.into(), relation: relation.into() }
+    }
+}
+
+/// 端口类槽位——装配只解决「这一层要多少口」。
+const PORT_SLOTS: [&str; 3] = ["copper_ports", "fiber_ports", "fiber_10g_ports"];
+
+/// 装配出来的一台整机。
+struct Build {
+    boards: Vec<(String, u32)>,
+    engine: Option<String>,
+    psu: Option<String>,
+    price: f64,
+    cost: f64,
+    supply: Supply,
+    note: String,
+}
+
+/// 需求里这一层要的端口数（槽位 → 下限）。没有端口需求就返回空，不装配。
+fn port_needs(line: &LineSpec) -> BTreeMap<String, f64> {
+    let mut m = BTreeMap::new();
+    for r in &line.hard {
+        if !PORT_SLOTS.contains(&r.slot.as_str()) {
+            continue;
+        }
+        if let Kind::AtLeast(n) = r.kind {
+            if n > 0.0 {
+                m.insert(r.slot.clone(), n);
+            }
+        }
+    }
+    m
+}
+
+fn qty_for(need: f64, per: f64) -> Option<u32> {
+    if per <= 0.0 {
+        return None;
+    }
+    Some((need / per).ceil() as u32)
+}
+
+/// 取某机箱在某种关系下的**对端**型号。
+///
+/// 实测（2026-12-09，112 条边）两个方向都存在：
+/// - `fits_chassis` 写成「板卡 → 机箱」（parent 是板卡，child 是机箱）；
+/// - `engine_for` / `requires` 写成「机箱 → 子件」（parent 是机箱）。
+/// 所以按对端取，不假定方向；机箱自己在两端任一端都能对上。
+fn peers<'a>(chassis: &str, relation: &str, edges: &'a [Edge]) -> Vec<&'a str> {
+    edges
+        .iter()
+        .filter(|e| e.relation == relation)
+        .filter_map(|e| {
+            if e.parent == chassis {
+                Some(e.child.as_str())
+            } else if e.child == chassis {
+                Some(e.parent.as_str())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// 按端口需求挑板卡组合。
+///
+/// 贪心：每个槽位挑「单板该槽位最大」的那块，按 `ceil(需求/单板)` 定块数。
+/// 同一块板被两个槽位选中时取较大的块数（不是相加：一块板同时提供电口和光口）。
+fn pick_boards(line: &LineSpec, chassis: &str, parts: &BTreeMap<String, Cand>, edges: &[Edge]) -> Option<Vec<(String, u32)>> {
+    let needs = port_needs(line);
+    if needs.is_empty() {
+        return None;
+    }
+    let boards: Vec<&Cand> = peers(chassis, "fits_chassis", edges)
+        .into_iter()
+        .filter_map(|m| parts.get(m))
+        .collect();
+    if boards.is_empty() {
+        return None;
+    }
+
+    let mut acc: BTreeMap<String, u32> = BTreeMap::new();
+    for (slot, need) in &needs {
+        let best = boards
+            .iter()
+            .map(|b| (*b, b.supply.get(slot).copied().unwrap_or(0.0)))
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))?;
+        let n = qty_for(*need, best.1)?;
+        if n == 0 {
+            continue;
+        }
+        let e = acc.entry(best.0.sku.clone()).or_insert(0);
+        *e = (*e).max(n);
+    }
+    if acc.is_empty() {
+        return None;
+    }
+
+    // 复核：这些板卡加起来，每个要的槽位都得够，否则这个机箱配不出来
+    for (slot, need) in &needs {
+        let total: f64 = acc
+            .iter()
+            .map(|(sku, q)| {
+                parts
+                    .get(sku)
+                    .and_then(|c| c.supply.get(slot).copied())
+                    .unwrap_or(0.0)
+                    * f64::from(*q)
+            })
+            .sum();
+        if total + 1e-9 < *need {
+            return None;
+        }
+    }
+    Some(acc.into_iter().collect())
+}
+
+/// 机箱自带的容量/转发类硬约束够不够。
+fn chassis_fits(line: &LineSpec, c: &Cand) -> bool {
+    for r in &line.hard {
+        if PORT_SLOTS.contains(&r.slot.as_str()) {
+            continue; // 端口由板卡给，不由机箱给
+        }
+        let have = c.supply.get(&r.slot).copied();
+        let ok = match (&r.kind, have) {
+            (Kind::AtLeast(n), Some(v)) => v + 1e-9 >= *n,
+            (Kind::AtMost(n), Some(v)) => v <= *n + 1e-9,
+            (Kind::Present, Some(v)) => v > 0.0,
+            // 取不到值：交给下游证据门禁如实报，不在这里假装通过
+            _ => true,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+fn cheapest<'a>(cands: &[&'a Cand]) -> Option<&'a Cand> {
+    cands.iter().copied().min_by(|a, b| a.price.partial_cmp(&b.price).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// 对一层需求做装配。返回合成的一台整机；配不出返回 `None`（不猜、不硬凑）。
+pub fn assemble_line(
+    line: &LineSpec,
+    chassis_pool: &[Cand],
+    parts: &BTreeMap<String, Cand>,
+    edges: &[Edge],
+) -> Option<Cand> {
+    if port_needs(line).is_empty() {
+        return None;
+    }
+    let mut built: Vec<Build> = Vec::new();
+    for c in chassis_pool.iter().filter(|c| chassis_fits(line, c)) {
+        let Some(boards) = pick_boards(line, &c.sku, parts, edges) else {
+            continue;
+        };
+        let engine = peers(&c.sku, "engine_for", edges)
+            .into_iter()
+            .filter_map(|m| parts.get(m))
+            .min_by(|a, b| a.price.partial_cmp(&b.price).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|p| p.sku.clone());
+        let psu = {
+            let cands: Vec<&Cand> = peers(&c.sku, "requires", edges)
+                .into_iter()
+                .filter_map(|m| parts.get(m))
+                .collect();
+            cheapest(&cands).map(|p| p.sku.clone())
+        };
+
+        let mut price = c.price;
+        let mut cost = c.cost;
+        let mut supply = c.supply.clone();
+        let mut names: Vec<String> = vec![format!("{}×1", c.sku)];
+        for (slot, need) in port_needs(line) {
+            let total: f64 = boards
+                .iter()
+                .map(|(sku, q)| {
+                    parts
+                        .get(sku)
+                        .and_then(|p| p.supply.get(&slot).copied())
+                        .unwrap_or(0.0)
+                        * f64::from(*q)
+                })
+                .sum();
+            supply.insert(slot, total.max(need));
+        }
+        for (sku, q) in &boards {
+            if let Some(p) = parts.get(sku) {
+                price += p.price * f64::from(*q);
+                cost += p.cost * f64::from(*q);
+            }
+            names.push(format!("{sku}×{q}"));
+        }
+        if let Some(e) = &engine {
+            if let Some(p) = parts.get(e) {
+                price += p.price;
+                cost += p.cost;
+            }
+            names.push(format!("{e}×1"));
+        }
+        if let Some(s) = &psu {
+            if let Some(p) = parts.get(s) {
+                price += p.price;
+                cost += p.cost;
+            }
+            names.push(format!("{s}×1"));
+        }
+
+        // 模块化机箱必须插主控引擎才是一台整机（D-254 的「必须配齐」）。
+        // 库里没有这台机箱的 engine_for 边 = 不知道自己该配哪块主控，
+        // 这时候给出价格等于报一台装不起来的机器——跳过，别硬凑。
+        if engine.is_none() {
+            continue;
+        }
+        let mut note = format!("组合型整机：{}", names.join(" + "));
+        note.push_str("；端口数按线卡官网参数现算；**槽位数未校验**（库里没有这个参数，下单前请人工确认板卡插得下）");
+        if psu.is_none() {
+            note.push_str("；**未找到配套电源**，请人工确认");
+        }
+        built.push(Build { boards, engine, psu, price, cost, supply, note });
+    }
+    let best = built
+        .into_iter()
+        .min_by(|a, b| a.price.partial_cmp(&b.price).unwrap_or(std::cmp::Ordering::Equal))?;
+    let head = chassis_pool
+        .iter()
+        .find(|c| {
+            // 挑回那台价格 + 件价等于 best.price 的机箱：少见价格完全相等时取第一台，
+            // 只影响展示、不影响可用性。
+            let mut p = c.price;
+            for (sku, q) in &best.boards {
+                if let Some(x) = parts.get(sku) {
+                    p += x.price * f64::from(*q);
+                }
+            }
+            if let Some(e) = &best.engine {
+                if let Some(x) = parts.get(e) {
+                    p += x.price;
+                }
+            }
+            if let Some(s) = &best.psu {
+                if let Some(x) = parts.get(s) {
+                    p += x.price;
+                }
+            }
+            (p - best.price).abs() < 0.005
+        })
+        .cloned()?;
+    // 能力值必须同时出现在 `facts` 里：门禁看的是 facts，不是 supply。
+    // 只塞 supply 会得到「有值但无证据」→ 进「证据不足」池，方案照样出不来（实测踩过）。
+    // 这些值来自线卡自己的官网参数（D-498 已带 source_url 入库），等级按 E1 直读。
+    let mut facts = head.facts.clone();
+    for (slot, v) in &best.supply {
+        let from_board = PORT_SLOTS.contains(&slot.as_str());
+        if from_board {
+            facts.push(ictwb_match::Fact {
+                slot: slot.clone(),
+                value: Some(*v),
+                tier: None,
+                grade: ictwb_evidence::Grade::E1,
+                manual_entry: false,
+                verified: true,
+            });
+        }
+    }
+    Some(Cand {
+        sku: head.sku.clone(),
+        // 装配后它就是一台交换机整机；层品类比对靠这个字段
+        cls: Some("switch".into()),
+        price: best.price,
+        cost: best.cost,
+        grade: Grade::E1,
+        supply: best.supply,
+        facts,
+        assembly: Some(best.note),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::LineSpec;
+    use ictwb_match::Requirement;
+
+    fn cand(sku: &str, price: f64, kv: &[(&str, f64)]) -> Cand {
+        let mut supply = Supply::new();
+        for (k, v) in kv {
+            supply.insert((*k).into(), *v);
+        }
+        Cand {
+            sku: sku.into(),
+            cls: None,
+            price,
+            cost: price,
+            grade: Grade::E1,
+            supply,
+            facts: Vec::new(),
+            assembly: None,
+        }
+    }
+
+    fn line_with(ports: &[(&str, f64)]) -> LineSpec {
+        LineSpec {
+            label: "核心".into(),
+            class: Some("switch".into()),
+            qty: 1,
+            hard: ports
+                .iter()
+                .map(|(slot, n)| Requirement { slot: (*slot).into(), kind: Kind::AtLeast(*n) })
+                .collect(),
+            expect: Vec::new(),
+            models: Vec::new(),
+        }
+    }
+
+    fn parts() -> BTreeMap<String, Cand> {
+        let mut m = BTreeMap::new();
+        m.insert("B16".to_string(), cand("B16", 30000.0, &[("fiber_10g_ports", 16.0), ("fiber_ports", 16.0)]));
+        m.insert("B8".to_string(), cand("B8", 20000.0, &[("fiber_10g_ports", 8.0), ("fiber_ports", 8.0)]));
+        m.insert("EN".to_string(), cand("EN", 13000.0, &[]));
+        m.insert("PS".to_string(), cand("PS", 7000.0, &[]));
+        m
+    }
+
+    fn edges() -> Vec<Edge> {
+        vec![
+            Edge::new("BOX", "B16", "fits_chassis"),
+            Edge::new("BOX", "B8", "fits_chassis"),
+            Edge::new("BOX", "EN", "engine_for"),
+            Edge::new("BOX", "PS", "requires"),
+        ]
+    }
+
+    #[test]
+    fn forty_eight_ten_gig_needs_three_sixteen_port_cards() {
+        let ch = vec![cand("BOX", 17000.0, &[("switch_capacity_gbps", 76800.0)])];
+        let got = assemble_line(
+            &line_with(&[("fiber_10g_ports", 48.0)]),
+            &ch,
+            &parts(),
+            &edges(),
+        )
+        .expect("应能装配出 48 万兆");
+        assert_eq!(got.sku, "BOX");
+        assert_eq!(got.supply["fiber_10g_ports"], 48.0);
+        // 3×30000 + 13000 + 7000 + 17000
+        assert_eq!(got.price, 127000.0);
+        assert!(got.assembly.unwrap().contains("B16×3"));
+    }
+
+    #[test]
+    fn no_port_need_means_no_assembly() {
+        let ch = vec![cand("BOX", 17000.0, &[("switch_capacity_gbps", 76800.0)])];
+        assert!(assemble_line(&line_with(&[]), &ch, &parts(), &edges()).is_none());
+    }
+
+    #[test]
+    fn chassis_not_meeting_capacity_is_skipped() {
+        let ch = vec![cand("SMALL", 9000.0, &[("switch_capacity_gbps", 1000.0)])];
+        let l = LineSpec {
+            label: "核心".into(),
+            class: Some("switch".into()),
+            qty: 1,
+            hard: vec![
+                Requirement { slot: "fiber_10g_ports".into(), kind: Kind::AtLeast(16.0) },
+                Requirement { slot: "switch_capacity_gbps".into(), kind: Kind::AtLeast(40000.0) },
+            ],
+            expect: Vec::new(),
+            models: Vec::new(),
+        };
+        assert!(assemble_line(&l, &ch, &parts(), &edges()).is_none(), "容量不够的机箱不许拿板卡硬凑");
+    }
+
+    #[test]
+    fn chassis_without_engine_edge_is_not_built() {
+        // 查不到主控就不出价：模块化机箱没有主控是装不起来的，
+        // 报个价等于让客户买一台拼不上的设备（D-254）
+        let ch = vec![cand("BOX", 17000.0, &[("switch_capacity_gbps", 76800.0)])];
+        let edges_no_engine: Vec<Edge> = vec![
+            Edge::new("BOX", "B16", "fits_chassis"),
+            Edge::new("BOX", "PS", "requires"),
+        ];
+        assert!(
+            assemble_line(&line_with(&[("fiber_10g_ports", 8.0)]), &ch, &parts(), &edges_no_engine).is_none(),
+            "没有主控边就不许装配出价"
+        );
+    }
+
+    #[test]
+    fn note_says_slots_not_verified() {
+        let ch = vec![cand("BOX", 17000.0, &[("switch_capacity_gbps", 76800.0)])];
+        let got = assemble_line(&line_with(&[("fiber_10g_ports", 8.0)]), &ch, &parts(), &edges()).unwrap();
+        assert!(got.assembly.unwrap().contains("槽位数未校验"), "查不到就明说，不许假装校验过");
+    }
+}

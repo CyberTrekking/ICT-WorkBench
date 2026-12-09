@@ -26,6 +26,7 @@ fn cand(sku: &str, cls: Option<&str>, price: f64, ports: Option<f64>) -> Cand {
         grade: ictwb_schema::Grade::E1,
         supply,
         facts,
+        assembly: None,
     }
 }
 
@@ -173,6 +174,7 @@ fn cand_model(m: &str) -> Cand {
         grade: ictwb_schema::Grade::E1,
         supply: Default::default(),
         facts: Default::default(),
+        assembly: None,
     }
 }
 

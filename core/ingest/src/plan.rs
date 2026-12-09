@@ -24,6 +24,8 @@ pub struct Cand {
     pub grade: ictwb_schema::Grade,
     pub supply: Supply,
     pub facts: Vec<Fact>,
+    /// 机框装配出来的整机：这里放「含哪些子件」的说明（D-501）。普通整机为 `None`。
+    pub assembly: Option<String>,
 }
 
 /// 方案里的一层：要什么品类、要几台、有什么硬约束与期望项。
@@ -271,6 +273,86 @@ fn to_evidence(g: ictwb_schema::Grade) -> ictwb_evidence::Grade {
 }
 
 /// 从库装载全部成品及参数。
+/// 机框装配的运行时材料：子件池 + 组合边（D-501）。
+///
+/// 子件（线卡/引擎/电源）都不是 `role='finished'`，不在成品候选池里；
+/// 它们只按组合边被引用，所以单独装一份。空 `Rig` = 不做装配（旧调用方默认）。
+pub struct Rig {
+    pub parts: BTreeMap<String, Cand>,
+    pub edges: Vec<crate::assemble::Edge>,
+}
+
+impl Rig {
+    pub fn none() -> Self {
+        Self { parts: BTreeMap::new(), edges: Vec::new() }
+    }
+
+    /// 从库里装子件与组合边。子件允许是 `subassembly` / `bundle` 两种角色——
+    /// 套包在依赖图里也可以是父，但它的价与件价口径不同，这里只当子件池用。
+    pub fn load(db: &ictwb_db::Db, classes: &BTreeMap<String, String>) -> Self {
+        let conn = db.connection();
+        let mut edges = Vec::new();
+        if let Ok(mut st) = conn.prepare("SELECT parent_sku, child_sku, relation FROM composition_edge") {
+            if let Ok(rows) = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            }) {
+                for r in rows.flatten() {
+                    edges.push(crate::assemble::Edge::new(&r.0, &r.1, &r.2));
+                }
+            }
+        }
+        let mut parts = BTreeMap::new();
+        if let Ok(mut st) = conn.prepare(
+            "SELECT sku_id, price, COALESCE(cost, price) FROM sku WHERE role IN ('subassembly','bundle')",
+        ) {
+            if let Ok(rows) = st.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))
+            }) {
+                for (sku, price, cost) in rows.flatten() {
+                    parts.insert(
+                        sku.clone(),
+                        Cand {
+                            sku,
+                            cls: classes.get("__part__").cloned(),
+                            price,
+                            cost,
+                            grade: ictwb_schema::Grade::E1,
+                            supply: Supply::new(),
+                            facts: Vec::new(),
+                            assembly: None,
+                        },
+                    );
+                }
+            }
+        }
+        // 子件自己的端口/功率参数：装配算能力全靠它，缺了就等于「没这个能力」
+        if let Ok(mut st) = conn.prepare(
+            "SELECT sku_model, slot_id, norm_value FROM sku_param \
+             WHERE slot_id IS NOT NULL AND norm_value IS NOT NULL",
+        ) {
+            if let Ok(rows) = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            }) {
+                for (model, slot, raw) in rows.flatten() {
+                    let Some(c) = parts.get_mut(&model) else { continue };
+                    if let Ok(v) = raw.trim().parse::<f64>() {
+                        c.supply.insert(slot, v);
+                    }
+                }
+            }
+        }
+        Self { parts, edges }
+    }
+}
+
 pub fn load_candidates(db: &ictwb_db::Db, classes: &BTreeMap<String, String>) -> Vec<Cand> {
     let conn = db.connection();
     let mut stmt = conn
@@ -341,7 +423,7 @@ pub fn load_candidates(db: &ictwb_db::Db, classes: &BTreeMap<String, String>) ->
                     verified,
                 });
             }
-            Cand { sku: sku.clone(), cls: classes.get(&sku).cloned(), price, cost, grade: worst, supply, facts }
+            Cand { sku: sku.clone(), cls: classes.get(&sku).cloned(), price, cost, grade: worst, supply, facts, assembly: None }
         })
         .collect()
 }
@@ -363,6 +445,16 @@ fn describe(u: &ictwb_match::Unknown) -> String {
         ictwb_match::Unknown::NoVeto { grade } => format!("证据 {} 无淘汰权，须人工确认", grade.as_str()),
         ictwb_match::Unknown::NoTier => "有值但没有速率档".into(),
         ictwb_match::Unknown::Unregistered => "该槽位还没编号，不参与判定".into(),
+    }
+}
+
+/// 把装配明细并进这一行的备注：组合型整机必须让客户看见里面装了什么，
+/// 否则结果表只显示机箱型号与整机价，等于藏了一张报价单（D-112 的可读性一面）。
+fn with_assembly(base: Option<String>, cand: &Cand) -> Option<String> {
+    match (base, cand.assembly.as_ref()) {
+        (Some(b), Some(a)) => Some(format!("{b}；{a}")),
+        (None, Some(a)) => Some(a.clone()),
+        (b, None) => b,
     }
 }
 
@@ -590,12 +682,13 @@ pub fn plan_all_tiers(
         .iter()
         .map(|l| layer_pool(l, cands, &no_subs).1)
         .collect();
-    let triages: Vec<Triage> = demand
+    let mut triages: Vec<Triage> = demand
         .lines
         .iter()
         .zip(pools.iter())
         .map(|(l, p)| triage(l, p))
         .collect();
+
     let scored: Vec<Vec<Scored>> = demand
         .lines
         .iter()
@@ -615,7 +708,7 @@ pub fn plan_all_tiers(
                     cand: s.cand.clone(),
                     score: s.score,
                     headroom: s.headroom,
-                    note: notes_for[i].clone(),
+                    note: with_assembly(notes_for[i].clone(), &s.cand),
                 }),
                 None => missing.push(line.label.clone()),
             }
@@ -634,7 +727,7 @@ pub fn plan_all_tiers_with_rules(
     known: &ictwb_match::rule_text::Known<'_>,
     subs: Option<&BTreeMap<String, Vec<Sub>>>,
 ) -> (Vec<Triage>, Vec<PlanSet>, Vec<String>) {
-    plan_all_tiers_full(demand, cands, cfg, known, subs, &[])
+    plan_all_tiers_full(demand, cands, cfg, known, subs, &[], &Rig::none())
 }
 
 /// 带案例参考的完整入口（D-446）。
@@ -649,6 +742,7 @@ pub fn plan_all_tiers_full(
     known: &ictwb_match::rule_text::Known<'_>,
     subs: Option<&BTreeMap<String, Vec<Sub>>>,
     cases: &[CaseRef],
+    rig: &Rig,
 ) -> (Vec<Triage>, Vec<PlanSet>, Vec<String>) {
     // 规则先解析：解析不了的直接说原因，不进择优（D-415 不猜）
     let mut prefs = Vec::new();
@@ -685,12 +779,37 @@ pub fn plan_all_tiers_full(
         .iter()
         .map(|l| layer_pool(l, cands, subs).1)
         .collect();
-    let triages: Vec<Triage> = demand
+    let mut triages: Vec<Triage> = demand
         .lines
         .iter()
         .zip(pools.iter())
         .map(|(l, p)| triage(l, p))
         .collect();
+
+    // 机框装配兜底（D-501）：一层的成品候选被硬约束全淘汰（或根本没有成品能满足）时，
+    // 试一次「机箱 + 线卡 + 引擎 + 电源」。只在全灭时试——正常单子一个字节都不受影响。
+    let chassis_pool: Vec<Cand> = cands
+        .iter()
+        .filter(|c| c.cls.as_deref() == Some("chassis"))
+        .cloned()
+        .collect();
+    if !rig.edges.is_empty() && !chassis_pool.is_empty() {
+        for (i, line) in demand.lines.iter().enumerate() {
+            if !triages[i].ok.is_empty() {
+                continue;
+            }
+            let Some(a) = crate::assemble::assemble_line(line, &chassis_pool, &rig.parts, &rig.edges)
+            else {
+                continue;
+            };
+            let label = line.label.clone();
+            if let Some(note) = a.assembly.clone() {
+                notices.push(format!("{label}：库里没有单机能满足的成品，已按机框装配——{note}"));
+            }
+            triages[i] = triage(line, std::slice::from_ref(&a));
+        }
+    }
+
     let scored: Vec<Vec<Scored>> = demand
         .lines
         .iter()
@@ -837,7 +956,7 @@ let mut sets = Vec::new();
                 cand: s.cand.clone(),
                 score: s.score,
                 headroom: s.headroom,
-                note: notes_for[i].clone(),
+                note: with_assembly(notes_for[i].clone(), &s.cand),
             });
         }
         sets.push(PlanSet { tier, rows, missing });

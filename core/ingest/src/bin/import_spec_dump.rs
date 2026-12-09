@@ -263,6 +263,14 @@ fn evaluate(rule: &SlotRule, rows: &[Value]) -> Option<(String, String)> {
                 // 所以这类标题必须按介质分句抽（见 count_media）。
                 if let Some(n) = count_media_ports(rule, &hits_rows) {
                     format!("{}", n as i64)
+                } else if rule.aggregate == "max" {
+                    // `aggregate=max` 的计数类（整机包转发率）官网会把两档写在一格里：
+                    // `8640Mpps/57600Mpps`、`76.8Tbps/336Tbps` 的转发侧同理。
+                    // 用 first_int 只读第一档 = 拿「空载/单主控」当整机上限，合格的机箱会被
+                    // 判成不够（实测：6 槽机箱被读成 8640Mpps，57600 的需求直接淘汰）。
+                    // 取格内最大那个数，对应满配能力；跨格仍取 max。
+                    let n = sum_or_max(rule, &hits_rows, |s| max_decimal(s))?;
+                    trim_f(n as f32)
                 } else {
                     let n = sum_or_max(rule, &hits_rows, |s| first_int(s))?;
                     format!("{}", n as i64)
@@ -417,6 +425,38 @@ where
 /// 规律是**数字紧跟全角括号**，而协议号（802.11ax）、频宽（160MHz）都不跟括号——
 /// 这条规律比「取文本里最大的数」稳，后者会把 802 和 160 当带机量（实测犯过）。
 /// 文本里一个括号都没有时（如单值 `20`）退回取最大整数。
+/// 取一段文本里**所有完整小数**的最大值，用来读「8640Mpps/57600Mpps」这类双档写法。
+///
+/// 不能用 `peak_int`：它只认整数、且把 `0.75` 拼成 `075`→75（实测把百兆小交换机
+/// 的 0.75Mpps 读成 75Mpps，凭空放大 100 倍）。这里按小数扫描，跨 token 取最大。
+fn max_decimal(s: &str) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    let mut cur = String::new();
+    let bytes: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        if ch.is_ascii_digit() {
+            cur.push(ch);
+            // 紧跟一个小数点时连上
+            if i + 1 < bytes.len() && bytes[i + 1] == '.' {
+                cur.push('.');
+                i += 1;
+            }
+        } else {
+            if let Ok(v) = cur.trim_end_matches('.').parse::<f64>() {
+                best = Some(best.map_or(v, |b: f64| b.max(v)));
+            }
+            cur.clear();
+        }
+        i += 1;
+    }
+    if let Ok(v) = cur.trim_end_matches('.').parse::<f64>() {
+        best = Some(best.map_or(v, |b: f64| b.max(v)));
+    }
+    best
+}
+
 fn peak_int(s: &str) -> Option<f64> {
     let mut best: Option<f64> = None;
     let chars: Vec<char> = s.chars().collect();
@@ -566,6 +606,31 @@ mod tests {
         let (raw, norm) = evaluate(&r, &rows).unwrap();
         assert_eq!(norm, "26", "有总计就只认总计，不能 26+24 翻倍");
         assert_eq!(raw, "26");
+    }
+
+    #[test]
+    fn forwarding_reads_the_full_config_figure_not_the_bare_chassis() {
+        // 官网原文 `8640Mpps/57600Mpps` 是空载/满配两档。第一档是裸机箱，
+        // 拿它去比 57600 的需求会把能配的机箱判死。`aggregate=max` 的计数类取格内最大。
+        let r = rule("forwarding_mpps", "count", "max", &["整机包转发率"], &[]);
+        assert_eq!(
+            evaluate(&r, &[row("整机包转发率", "8640Mpps/57600Mpps")]).unwrap().1,
+            "57600"
+        );
+        // 单值机型不受影响
+        assert_eq!(
+            evaluate(&r, &[row("整机包转发率", "336Mpps")]).unwrap().1,
+            "336"
+        );
+        // 小数不许被拼成整数：0.75 不能读成 75（放大 100 倍会让百兆小交换机过关）
+        assert_eq!(
+            evaluate(&r, &[row("整机包转发率", "0.75 Mpps")]).unwrap().1,
+            "0.75"
+        );
+        assert_eq!(
+            evaluate(&r, &[row("整机包转发率", "65.472Mpps")]).unwrap().1,
+            "65.472"
+        );
     }
 
     #[test]
