@@ -265,14 +265,87 @@ pub fn assemble_line(
     }
     let mut built: Vec<Build> = Vec::new();
     for c in chassis_pool.iter().filter(|c| chassis_fits(line, c)) {
-        let Some(boards) = pick_boards(line, &c.sku, parts, edges) else {
+        let Some(mut boards) = pick_boards(line, &c.sku, parts, edges) else {
             continue;
         };
-        let engine = peers(&c.sku, "engine_for", edges)
+        // D-554（round 196 审查 Q1 第二层）：口够 ≠ 带得动。
+        // 整机上限已经在需求侧当硬约束淘汰过了；这里判**单卡**上限——
+        // 388 点位只插 1 块 24 口卡，口数够（24 ≥ 13 台分光器），但单卡上限 320 < 388，
+        // 交付出去就是「装得下、带不动」。超过就多插一块同样的分光卡，
+        // 插到插槽上限仍不够就换下一台机箱（后面的槽位校验会挡）。
+        let onu_points = line
+            .hard
+            .iter()
+            .find(|r| r.slot == "onu_access_max")
+            .and_then(|r| match r.kind {
+                Kind::AtLeast(v) => Some(v),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        let card_cap = |boards: &Vec<(String, u32)>| -> (f64, bool) {
+            let mut total = 0.0;
+            let mut known = false;
+            for (sku, q) in boards {
+                let Some(p) = parts.get(sku) else { continue };
+                if p.supply.get("pon_split_ports").copied().unwrap_or(0.0) <= 0.0 {
+                    continue;
+                }
+                if let Some(cap) = p.supply.get("onu_card_max").copied() {
+                    if cap > 0.0 {
+                        known = true;
+                        total += cap * f64::from(*q);
+                    }
+                }
+            }
+            (total, known)
+        };
+        if onu_points > 0.0 {
+            let (mut cap, known) = card_cap(&boards);
+            if known && cap + 1e-9 < onu_points {
+                let split_sku = boards
+                    .iter()
+                    .find(|(sku, _)| {
+                        parts
+                            .get(sku)
+                            .map(|p| p.supply.get("pon_split_ports").copied().unwrap_or(0.0) > 0.0)
+                            .unwrap_or(false)
+                    })
+                    .map(|(s, _)| s.clone());
+                if let Some(sku) = split_sku {
+                    while cap + 1e-9 < onu_points {
+                        if let Some(e) = boards.iter_mut().find(|(s, _)| *s == sku) {
+                            e.1 += 1;
+                        } else {
+                            boards.push((sku.clone(), 1));
+                        }
+                        let (next, _) = card_cap(&boards);
+                        if next <= cap + 1e-9 {
+                            break; // 加了不长，防死循环
+                        }
+                        cap = next;
+                    }
+                }
+            }
+        }
+        let mut engine = peers(&c.sku, "engine_for", edges)
             .into_iter()
             .filter_map(|m| parts.get(m))
             .min_by(|a, b| cost_key(a).total_cmp(&cost_key(b)))
             .map(|p| p.sku.clone());
+        // D-554：主控引擎槽「由业务板兼任」的机箱（官网：slot1 为主控槽，任意业务接口板插进去
+        // 就是主控）。这类机箱库里没有独立主控 SKU，engine_for 边为空，原来被判成「配不出」，
+        // 只剩最贵的那台能装配——round 196 实测 388 点位因此多花一万。
+        // 处理方式：**不额外买主控卡**，本单要插的业务板里那块插在 slot1 的就兼作主控；
+        // 代价是槽位预算多一个（业务槽 + 主控槽）。官网原话是「任意业务接口板插入此槽位
+        // 均可作为主控引擎」，所以那块板的口照常算，不重复计钱。
+        let shared_engine = c.supply.get("engine_shared_slot").copied().unwrap_or(0.0) >= 1.0;
+        let mut engine_is_board = false;
+        if engine.is_none() && shared_engine {
+            if let Some((sku, _)) = boards.first() {
+                engine = Some(sku.clone());
+                engine_is_board = true;
+            }
+        }
         let psu = {
             let cands: Vec<&Cand> = peers(&c.sku, "requires", edges)
                 .into_iter()
@@ -285,8 +358,10 @@ pub fn assemble_line(
         // 现在官网「模块插槽」采到了（2 / 3 / 6 槽）。插不下就换下一台机箱——
         // 之前放行过「6 槽机箱塞 82 块线卡、报 300 万」的方案，客户拿到手装不起来。
         let slots = c.supply.get("card_slots").copied();
+        // 业务板槽位 + （业务板兼任主控时）那 1 个主控槽
+        let slot_budget = slots.map(|sl| sl + if shared_engine { 1.0 } else { 0.0 });
         let n_boards: u32 = boards.iter().map(|(_, q)| *q).sum();
-        if let Some(sl) = slots {
+        if let Some(sl) = slot_budget {
             if f64::from(n_boards) > sl + 1e-9 {
                 continue;
             }
@@ -324,11 +399,14 @@ pub fn assemble_line(
             names.push(format!("{sku}×{q}"));
         }
         if let Some(e) = &engine {
-            if let Some(p) = parts.get(e) {
-                price += p.price;
-                cost += p.cost;
+            // 业务板兼任主控时不重复计钱、也不重复列一遍型号——那块板已经在 boards 里了
+            if !engine_is_board {
+                if let Some(p) = parts.get(e) {
+                    price += p.price;
+                    cost += p.cost;
+                }
+                names.push(format!("{e}×1"));
             }
-            names.push(format!("{e}×1"));
         }
         if let Some(s) = &psu {
             if let Some(p) = parts.get(s) {
@@ -364,14 +442,44 @@ pub fn assemble_line(
             ));
         }
         match slots {
-            Some(sl) => note.push_str(&format!("；板卡 {n_boards} 块 / 业务板槽位 {} 个（官网「模块插槽」，已校验插得下）", sl as i64)),
+            Some(sl) => {
+                note.push_str(&format!(
+                    "；板卡 {n_boards} 块 / 业务板槽位 {} 个（官网「模块插槽」，已校验插得下）",
+                    sl as i64
+                ));
+                // D-554（round 196 审查 P3）：只写「6 槽插 1 块」客户会以为配错了，
+                // 得说清楚为什么选大槽位机箱、空槽是留给什么的。
+                if sl as i64 > i64::from(n_boards) {
+                    note.push_str(&format!(
+                        "；空着 {} 个槽位——这台机箱是按整机容量/分光口选中的，空槽留给后续扩容，不用现在插满",
+                        sl as i64 - i64::from(n_boards)
+                    ));
+                }
+            }
             None => note.push_str("；**槽位数未校验**（官网没这一项，下单前请人工确认板卡插得下）"),
+        }
+        // D-554：单卡 ONU 容量要么给个数、要么明说没取到——不许静默。
+        if onu_points > 0.0 {
+            let (cap, known) = card_cap(&boards);
+            if known {
+                note.push_str(&format!(
+                    "；单卡容量：分光卡合计最多带 {cap:.0} 台 ONU ≥ 本单 {onu_points:.0} 台（官网「单线卡 ONU 接入数」）"
+                ));
+            } else {
+                note.push_str(&format!(
+                    "；**单卡 ONU 容量未取到**（官网没写单线卡接入数），本单 {onu_points:.0} 台，下单前请确认一块卡带得动"
+                ));
+            }
         }
         if psu.is_none() {
             note.push_str("；**未找到配套电源**，请人工确认");
         }
         if engine.is_none() {
             note.push_str("；**免独立主控**（这台机箱的管理功能由业务板承担，官网无独立管理槽）——下单前请确认");
+        } else if engine_is_board {
+            note.push_str(
+                "；**主控槽由业务板兼任**（官网：slot1 为主控引擎槽，任意业务接口板插入即可作主控）——本单这块板插 slot1 兼作主控，不另买主控卡",
+            );
         }
         // 可降项相差几项：0 表示这台机箱把 expect 全满足了，优先选它。
         // 只影响装配内部挑哪台机箱，不改变交付时的偏离判定（那边仍是 hard 优先、expect 注明）。

@@ -1,523 +1,569 @@
 {
-  "version": 1,
-  "decided_by": "D-420",
-  "_readme": {
-    "purpose": "槽位 → 官网参数字段映射。取代 core/match 里硬编码的 FIELD_RULES（3 条过渡载体）。",
-    "why_not_835": "D-410 已定 835 = 采集目标 + 引擎可见，不等于引擎全用。实测 835 个重要参数名中约 140 个能被判定槽位消费，其余 690+ 是功能特性（ARP/ACL/VLAN/APP 等），只作详情展示。本文件只登记判定要用的字段。",
-    "match_semantics": "hit = (title 含 include 任一项) 且 (title 不含 exclude 任一项)；子串匹配，非正则。",
-    "value_kind": "count 数量 / watts 瓦数 / enum 枚举 / bool 支持与否",
-    "aggregate": "sum 相加 / max 取最大 / first 取首个命中",
-    "from_standard": "true 表示该槽位取到的是标准名而非瓦数，须经 normalize::poe_standards 换算",
-    "backward_compat": "本表是旧 FIELD_RULES（3 条）的超集；tests/slot_map_parity.rs 断言旧规则逐条仍被覆盖，保证零行为漂移"
+ "version": 1,
+ "decided_by": "D-554",
+ "_readme": {
+  "purpose": "槽位 → 官网参数字段映射。取代 core/match 里硬编码的 FIELD_RULES（3 条过渡载体）。",
+  "why_not_835": "D-410 已定 835 = 采集目标 + 引擎可见，不等于引擎全用。实测 835 个重要参数名中约 140 个能被判定槽位消费，其余 690+ 是功能特性（ARP/ACL/VLAN/APP 等），只作详情展示。本文件只登记判定要用的字段。",
+  "match_semantics": "hit = (title 含 include 任一项) 且 (title 不含 exclude 任一项)；子串匹配，非正则。",
+  "value_kind": "count 数量 / watts 瓦数 / enum 枚举 / bool 支持与否",
+  "aggregate": "sum 相加 / max 取最大 / first 取首个命中",
+  "from_standard": "true 表示该槽位取到的是标准名而非瓦数，须经 normalize::poe_standards 换算",
+  "backward_compat": "本表是旧 FIELD_RULES（3 条）的超集；tests/slot_map_parity.rs 断言旧规则逐条仍被覆盖，保证零行为漂移"
+ },
+ "slots": {
+  "copper_ports": {
+   "value_kind": "count",
+   "aggregate": "sum",
+   "prefer": [
+    "总电口数"
+   ],
+   "include": [
+    "总电口数",
+    "千兆电口",
+    "百兆电口",
+    "万兆电口",
+    "2.5G电口",
+    "10G电口",
+    "电口数量",
+    "固化业务接口"
+   ],
+   "exclude": [
+    "受电",
+    "光",
+    "PoE",
+    "支持",
+    "是否"
+   ],
+   "note": "受电口不计入供电口数；「支持 25G 接口」这类能力项不是数量；「固化业务接口」按介质分句抽，只数 BASE-T/电口/RJ45"
   },
-  "slots": {
-    "copper_ports": {
-      "value_kind": "count",
-      "aggregate": "sum",
-      "prefer": [
-        "总电口数"
-      ],
-      "include": [
-        "总电口数",
-        "千兆电口",
-        "百兆电口",
-        "万兆电口",
-        "2.5G电口",
-        "10G电口",
-        "电口数量",
-        "固化业务接口"
-      ],
-      "exclude": [
-        "受电",
-        "光",
-        "PoE",
-        "支持",
-        "是否"
-      ],
-      "note": "受电口不计入供电口数；「支持 25G 接口」这类能力项不是数量；「固化业务接口」按介质分句抽，只数 BASE-T/电口/RJ45"
-    },
-    "fiber_ports": {
-      "value_kind": "count",
-      "aggregate": "sum",
-      "prefer": [
-        "千兆SFP光口"
-      ],
-      "include": [
-        "千兆SFP光口",
-        "SFP光口",
-        "分光口数",
-        "SC光口",
-        "上联光口",
-        "光口数量",
-        "固化业务接口"
-      ],
-      "exclude": [
-        "发送功率",
-        "接收功率",
-        "工作波长",
-        "类型",
-        "兼容速率",
-        "最大传输速率",
-        "支持",
-        "是否",
-        "切换",
-        "万兆",
-        "40G",
-        "25G",
-        "100G",
-        "总光口",
-        "光口数",
-        "SFP+"
-      ],
-      "note": "D-528：千兆光口只认「千兆SFP光口」，绝不取「总光口数」——后者是千兆+万兆+40G 的合计，案例 8 的核心机型官网千兆光口 0 个，却因为取合计被记成 26 个。万兆/40G 另算 fiber_10g_ports；功率/波长/类型不是数量；「固化业务接口」按介质分句抽，只数 SFP/BASE-X/光口。"
-    },
-    "poe": {
-      "value_kind": "count",
-      "aggregate": "sum",
-      "prefer": [
-        "PoE供电接口数",
-        "PoE/PoE+供电接口数"
-      ],
-      "include": [
-        "PoE供电接口数",
-        "PoE/PoE+供电接口数",
-        "最大支持PoE端口数"
-      ],
-      "exclude": [
-        "PPPoE",
-        "受电",
-        "功率",
-        "标准",
-        "线对",
-        "线序",
-        "适配器",
-        "合路器",
-        "Watchdog",
-        "永久"
-      ],
-      "note": "PPPoE 是拨号协议，与 PoE 供电无关，必须排除"
-    },
-    "poe_budget_w": {
-      "value_kind": "watts",
-      "aggregate": "max",
-      "include": [
-        "整机最大PoE输出功率",
-        "PoE供电总功率",
-        "整机PoE功率",
-        "整机最大PoE供电功率"
-      ],
-      "exclude": [
-        "单口",
-        "单端口"
-      ],
-      "note": "整机预算。exclude 必须同时含「单口」和「单端口」：官网两种写法都有，漏一个就会把单口功率当整机预算（假淘汰）"
-    },
-    "poe_port_w": {
-      "value_kind": "watts",
-      "aggregate": "max",
-      "include": [
-        "单口最大PoE输出功率",
-        "单端口最大PoE供电功率",
-        "单端口最大PoE输出功率",
-        "单端口最大PoE"
-      ],
-      "exclude": [],
-      "note": "单口供电能力；旧 FIELD_RULES 已有此条"
-    },
-    "poe_in_w": {
-      "value_kind": "watts",
-      "aggregate": "max",
-      "from_standard": true,
-      "include": [
-        "PoE受电标准",
-        "受电标准"
-      ],
-      "exclude": [
-        "接口数量",
-        "线对"
-      ],
-      "note": "官网无受电瓦数字段，只有受电标准（802.3af/at/bt，值里带 ● 前缀与换行注释需清洗）；按 PD 瓦数换算（D-227）"
-    },
-    "uplink_media": {
-      "value_kind": "enum",
-      "aggregate": "first",
-      "include": [
-        "上联分光接口类型",
-        "上联光纤接口的兼容速率",
-        "上联口"
-      ],
-      "exclude": [
-        "最大传输速率",
-        "数量"
-      ],
-      "note": "上联介质；速率走 uplink_speed"
-    },
-    "uplink_speed": {
-      "value_kind": "enum",
-      "aggregate": "max",
-      "include": [
-        "上联口最大传输速率",
-        "上联光口最大传输速率",
-        "端口速率",
-        "接口速率"
-      ],
-      "exclude": [
-        "无线速率",
-        "Wi-Fi",
-        "WLAN",
-        "限制",
-        "双工，流控"
-      ],
-      "note": "旧 FIELD_RULES 已有此条"
-    },
-    "form": {
-      "value_kind": "enum",
-      "aggregate": "first",
-      "include": [
-        "产品类型",
-        "设备形态",
-        "形态"
-      ],
-      "exclude": [
-        "光口类型",
-        "接口类型",
-        "网线类型",
-        "受电类型"
-      ],
-      "note": "盒式/机框分叉依据；官网值域未统一，M1 只登记+覆盖率统计，不据此淘汰，形态仍以 sku-roles 人工标注为准"
-    },
-    "ap_capacity": {
-      "value_kind": "peak",
-      "aggregate": "max",
-      "prefer": [
-        "推荐无线关联终端数"
-      ],
-      "include": [
-        "推荐无线关联终端数",
-        "推荐带机量",
-        "建议接入终端数",
-        "最大接入终端数"
-      ],
-      "exclude": [
-        "是否",
-        "支持"
-      ],
-      "note": "D-442：官网「推荐无线关联终端数」把各频段/各协议挤在一段文本里（12/36/48），取最大值=「同时启用」档，也就是厂商标称整机带机量；取首个数字会系统性低估"
-    },
-    "wifi_rate_mbps": {
-      "value_kind": "count",
-      "aggregate": "first",
-      "prefer": [
-        "整机最大无线速率"
-      ],
-      "include": [
-        "整机最大无线速率",
-        "最大无线速率"
-      ],
-      "exclude": [
-        "2.4G",
-        "5G",
-        "单频",
-        "是否"
-      ],
-      "note": "D-442：取整机合计值，不取单频段（单频段加总会被双频机型重复计算）"
-    },
-    "layer3": {
-      "value_kind": "bool",
-      "aggregate": "first",
-      "prefer": [],
-      "from_standard": false,
-      "include": [
-        "IPv4静态路由",
-        "静态路由",
-        "OSPFv2",
-        "OSPF",
-        "RIP"
-      ],
-      "exclude": [
-        "容量",
-        "数量",
-        "表项",
-        "邻居",
-        "GR",
-        "同步",
-        "组播",
-        "策略",
-        "过滤",
-        "引入",
-        "重分发",
-        "v3",
-        "v6",
-        "NAT",
-        "VPN",
-        "隧道",
-        "MPLS",
-        "BGP",
-        "ISIS",
-        "IS-IS"
-      ],
-      "note": "D-477：只要官网对 IPv4静态路由 / OSPFv2 / RIP 任一项写「支持」，就认为这台能做三层；写「不支持」则判否。容量类字段（IPv4静态路由容量）是数字，必须排除，否则会被当成布尔值"
-    },
-    "fiber_10g_ports": {
-      "value_kind": "count",
-      "aggregate": "first",
-      "prefer": [],
-      "from_standard": false,
-      "include": [
-        "万兆SFP+光口"
-      ],
-      "exclude": [
-        "自适应",
-        "模块",
-        "链路",
-        "扩展",
-        "支持将",
-        "PoE"
-      ],
-      "note": "D-478：只认官网「万兆SFP+光口」这一项的数量。别的万兆字段（万兆电口/光电复用/模块自适应）不是光口数，混进来会把 1G 光口算成万兆"
-    },
-    "switch_capacity_gbps": {
-      "value_kind": "rate_gbps",
-      "aggregate": "max",
-      "prefer": [
-        "整机交换容量"
-      ],
-      "from_standard": false,
-      "include": [
-        "整机交换容量"
-      ],
-      "exclude": [
-        "参考",
-        "机箱",
-        "板卡",
-        "是否",
-        "槽位"
-      ],
-      "note": "D-482：招标文件写「交换容量≥598Gbps」。官网值是「336Gbps(bit/s)」这类带单位文本，必须按单位换算后取最大（1.2Tbps=1228.8G）；`参考整机XX` 是子件页的指向文字，没有数值，直接排除"
-    },
-    "forwarding_mpps": {
-      "value_kind": "count",
-      "aggregate": "max",
-      "prefer": [
-        "整机包转发率"
-      ],
-      "from_standard": false,
-      "include": [
-        "整机包转发率"
-      ],
-      "exclude": [
-        "参考",
-        "机箱",
-        "板卡",
-        "是否"
-      ],
-      "note": "D-482：招标文件写「包转发率≥222Mpps」。官网原文就是「222Mpps」，取数字部分即 Mpps；`参考整机XX` 无值，排除"
-    },
-    "fw_throughput_gbps": {
-      "value_kind": "rate_gbps",
-      "aggregate": "first",
-      "prefer": [
-        "吞吐量"
-      ],
-      "from_standard": false,
-      "include": [
-        "吞吐量"
-      ],
-      "exclude": [
-        "SSL",
-        "IPSec",
-        "VPN",
-        "PPTP",
-        "L2TP",
-        "WireGuard",
-        "代理",
-        "IPS",
-        "AV",
-        "应用识别",
-        "参考"
-      ],
-      "note": "D-486：只认「吞吐量」这一项整机防火墙吞吐。SSL/IPSec/VPN 各类隧道吞吐是别的口径（通常小一个数量级），混进来会把 300Mbps 的机器当成 4Gbps"
-    },
-    "mesh_managed_devices": {
-      "value_kind": "count",
-      "aggregate": "max",
-      "include": [
-        "最大可管理设备数量"
-      ],
-      "exclude": [],
-      "note": "按官网原样：官网路径是「WLAN / 自组网 / 最大可管理设备数量」，AP 与 AC 页都有这一项，含义是「作为自组网/管理节点最多能带多少台设备」。不是「AP 带机量」——带机量另有 ap_capacity 槽位。判定时要配合品类：需求要「管理平台」时只该由 AC 类命中，AP 上的这个值是它自己当自组网主节点的能力"
-    },
-    "card_slots": {
-      "value_kind": "slot_count",
-      "aggregate": "max",
-      "include": [
-        "模块插槽"
-      ],
-      "exclude": [],
-      "note": "机箱的「N个业务接口板插槽」。官网把电源槽/主控槽/业务板槽写在同一格里（「2个系统电源模块插槽 / 1个主控引擎插槽 / 2个业务接口板插槽」），必须按分句只认业务接口板那一段；直接取首个整数会拿到电源槽数（实测踩过）"
-    },
-    "copper_gige_ports": {
-      "value_kind": "count",
-      "aggregate": "max",
-      "include": [
-        "千兆电口"
-      ],
-      "exclude": [
-        "百兆",
-        "光",
-        "PoE",
-        "支持",
-        "是否"
-      ],
-      "note": "千兆电口数。单独成槽的理由：`copper_ports` 把千兆与百兆相加，速率信息被丢掉——实测放开容量/转发后，引擎给「12 口千兆」层选了 16 个百兆口 + 1 个千兆口的机型（容量 7.2Gbps），插上去是百兆网。官网「千兆电口 / 百兆电口」是分列写的，可以区分"
-    },
-    "fiber_40g_ports": {
-      "prefer": [],
-      "include": [
-        "40G SFP光口",
-        "40G QSFP光口",
-        "40G QSFP+光口",
-        "40G QSFP28光口"
-      ],
-      "exclude": [
-        "不支持",
-        "是否",
-        "支持将",
-        "支持",
-        "功率",
-        "波长",
-        "模块"
-      ],
-      "note": "D-528：40G 光口数，用于「40G 拆 4×10G」补万兆缺口；与千兆/万兆口径一致，只数数量不数功率/波长。",
-      "value_kind": "count",
-      "aggregate": "first",
-      "from_standard": false
-    },
-    "power_max_w": {
-      "value_kind": "watts",
-      "aggregate": "max",
-      "include": [
-        "整机最大功耗",
-        "最大功耗"
-      ],
-      "exclude": [
-        "发射功率",
-        "接收功率",
-        "发送功率",
-        "单口",
-        "PoE输出",
-        "单端口"
-      ],
-      "note": "D-541：整机最大功耗与受电功率同义不同名（用户口径）。只对受电设备（AP/摄像头）当受电功率用；交换机即便有值也不得当受电口径"
-    },
-    "uplink_split": {
-      "value_kind": "has",
-      "aggregate": "first",
-      "has": [
-        "分光"
-      ],
-      "include": [
-        "上联口",
-        "千兆SC上联分光口",
-        "2.5G SC上联分光口",
-        "上联分光接口类型"
-      ],
-      "exclude": [
-        "不支持"
-      ],
-      "note": "D-543：上联口原文含「分光」即光 AP（PON 侧）。这类机型要分光器/ONU + 本地电源，不能当网线 PoE AP 配"
-    },
-    "pon_split_ports": {
-      "value_kind": "count",
-      "aggregate": "sum",
-      "include": [
-        "千兆分光端口",
-        "2.5G分光端口",
-        "万兆分光端口",
-        "XGSPON分光端口",
-        "分光端口"
-      ],
-      "exclude": [
-        "单端口",
-        "整机",
-        "ONU接入数",
-        "不支持",
-        "测距"
-      ],
-      "note": "D-545：分光端口数 >0 即 PON 局端（OLT）。实测一台 PON 局端系列写「SMB交换机产品」、品类被判机框，官网却写 8 个千兆分光口 + 8 个 2.5G 分光口——按系列列判不出族，只能靠这条证据。这是「系列 ∪ 证据」判据的证据面"
-    },
-    "poe_in_ports": {
-      "value_kind": "count",
-      "aggregate": "max",
-      "include": [
-        "PoE受电接口数量",
-        "PoE 受电接口数量",
-        "受电接口数量"
-      ],
-      "exclude": [
-        "PoE供电",
-        "供电端口",
-        "不支持绑"
-      ],
-      "note": "D-545：判「这台能不能用 PoE 供电」。round 189 抓到 APF2261 是网线/光纤双模机（PoE 受电口数=1、受电类型含 PoE/PoE+），只按 uplink_split>0 判死会误杀"
-    },
-    "splitter_downlink_ports": {
-      "value_kind": "count",
-      "aggregate": "max",
-      "include": [
-        "分光器下联口数",
-        "下联口数",
-        "分光比"
-      ],
-      "exclude": [
-        "上联",
-        "不支持"
-      ],
-      "note": "D-546：分光器一拖几。全光拓扑 路由器-OLT-分光器-ONU 里，分光器下联口数决定「几个分光器够挂 N 台 ONU」，也决定 OLT 要几个分光口"
-    },
-    "pon_ethernet_adaptive": {
-      "value_kind": "has",
-      "aggregate": "first",
-      "has": [
-        "支持"
-      ],
-      "include": [
-        "PON/以太光模块自适应"
-      ],
-      "exclude": [
-        "不支持"
-      ],
-      "note": "D-550：OLT 的千兆 SFP 口是 SFP/PON 复用口——插普通 SFP 光模块就是以太网口（可下挂交换机/AP），插 PON 模块就是分光口。官网「PON/以太光模块自适应=支持」是这条能力的唯一证据；没有该字段只能当分光口用，不许假设可插以太网模块"
-    },
-    "uplink_sfp_ports": {
-      "value_kind": "count",
-      "aggregate": "sum",
-      "prefer": [
-        "上联口"
-      ],
-      "include": [
-        "上联口"
-      ],
-      "exclude": [
-        "最大传输速率",
-        "速率",
-        "兼容",
-        "不支持"
-      ],
-      "val_include": [
-        "10G SFP+",
-        "10G SFP",
-        "万兆 SFP+",
-        "万兆 SFP"
-      ],
-      "note": "D-552：官网「上联口 = N x 10G SFP+ 全光口」，取第一个整数就是上联口数（盒式实测 2/4/4）。三个限制都是踩出来的：① exclude 速率类标题——AP 也有「上联口最大传输速率」，子串匹配会拿到 100；② val_include 只认含 10G/万兆 SFP 的值——AP 的「上联口 = 1 x 千兆SC分光口」标题一模一样；D-553 把 10G SFP+ / 10G SFP / 万兆 SFP+ / 万兆 SFP 四种写法都收进来，避免写成「4 x 万兆 SFP+」的机型被静默丢掉；③ 机框整机写「根据实际业务卡类型和数量确定个数」，抽不到数字就留空，不当 0、不猜"
-    }
+  "fiber_ports": {
+   "value_kind": "count",
+   "aggregate": "sum",
+   "prefer": [
+    "千兆SFP光口"
+   ],
+   "include": [
+    "千兆SFP光口",
+    "SFP光口",
+    "分光口数",
+    "SC光口",
+    "上联光口",
+    "光口数量",
+    "固化业务接口"
+   ],
+   "exclude": [
+    "发送功率",
+    "接收功率",
+    "工作波长",
+    "类型",
+    "兼容速率",
+    "最大传输速率",
+    "支持",
+    "是否",
+    "切换",
+    "万兆",
+    "40G",
+    "25G",
+    "100G",
+    "总光口",
+    "光口数",
+    "SFP+"
+   ],
+   "note": "D-528：千兆光口只认「千兆SFP光口」，绝不取「总光口数」——后者是千兆+万兆+40G 的合计，案例 8 的核心机型官网千兆光口 0 个，却因为取合计被记成 26 个。万兆/40G 另算 fiber_10g_ports；功率/波长/类型不是数量；「固化业务接口」按介质分句抽，只数 SFP/BASE-X/光口。"
   },
-  "not_from_param_field": {
-    "load_type": "承载类型是需求侧输入（办公/监控），产品侧无对应参数；走 device-admission",
-    "need_wireless": "能力类，走 sku-capability.yaml；param_field 只作证据",
-    "need_ac": "能力类，走 sku-capability.yaml（最大可管理 AP 数）",
-    "scene": "上下文槽位（D-419），仅规则匹配用",
-    "scene_area_band": "同 scene"
+  "poe": {
+   "value_kind": "count",
+   "aggregate": "sum",
+   "prefer": [
+    "PoE供电接口数",
+    "PoE/PoE+供电接口数"
+   ],
+   "include": [
+    "PoE供电接口数",
+    "PoE/PoE+供电接口数",
+    "最大支持PoE端口数"
+   ],
+   "exclude": [
+    "PPPoE",
+    "受电",
+    "功率",
+    "标准",
+    "线对",
+    "线序",
+    "适配器",
+    "合路器",
+    "Watchdog",
+    "永久"
+   ],
+   "note": "PPPoE 是拨号协议，与 PoE 供电无关，必须排除"
+  },
+  "poe_budget_w": {
+   "value_kind": "watts",
+   "aggregate": "max",
+   "include": [
+    "整机最大PoE输出功率",
+    "PoE供电总功率",
+    "整机PoE功率",
+    "整机最大PoE供电功率"
+   ],
+   "exclude": [
+    "单口",
+    "单端口"
+   ],
+   "note": "整机预算。exclude 必须同时含「单口」和「单端口」：官网两种写法都有，漏一个就会把单口功率当整机预算（假淘汰）"
+  },
+  "poe_port_w": {
+   "value_kind": "watts",
+   "aggregate": "max",
+   "include": [
+    "单口最大PoE输出功率",
+    "单端口最大PoE供电功率",
+    "单端口最大PoE输出功率",
+    "单端口最大PoE"
+   ],
+   "exclude": [],
+   "note": "单口供电能力；旧 FIELD_RULES 已有此条"
+  },
+  "poe_in_w": {
+   "value_kind": "watts",
+   "aggregate": "max",
+   "from_standard": true,
+   "include": [
+    "PoE受电标准",
+    "受电标准"
+   ],
+   "exclude": [
+    "接口数量",
+    "线对"
+   ],
+   "note": "官网无受电瓦数字段，只有受电标准（802.3af/at/bt，值里带 ● 前缀与换行注释需清洗）；按 PD 瓦数换算（D-227）"
+  },
+  "uplink_media": {
+   "value_kind": "enum",
+   "aggregate": "first",
+   "include": [
+    "上联分光接口类型",
+    "上联光纤接口的兼容速率",
+    "上联口"
+   ],
+   "exclude": [
+    "最大传输速率",
+    "数量"
+   ],
+   "note": "上联介质；速率走 uplink_speed"
+  },
+  "uplink_speed": {
+   "value_kind": "enum",
+   "aggregate": "max",
+   "include": [
+    "上联口最大传输速率",
+    "上联光口最大传输速率",
+    "端口速率",
+    "接口速率"
+   ],
+   "exclude": [
+    "无线速率",
+    "Wi-Fi",
+    "WLAN",
+    "限制",
+    "双工，流控"
+   ],
+   "note": "旧 FIELD_RULES 已有此条"
+  },
+  "form": {
+   "value_kind": "enum",
+   "aggregate": "first",
+   "include": [
+    "产品类型",
+    "设备形态",
+    "形态"
+   ],
+   "exclude": [
+    "光口类型",
+    "接口类型",
+    "网线类型",
+    "受电类型"
+   ],
+   "note": "盒式/机框分叉依据；官网值域未统一，M1 只登记+覆盖率统计，不据此淘汰，形态仍以 sku-roles 人工标注为准"
+  },
+  "ap_capacity": {
+   "value_kind": "peak",
+   "aggregate": "max",
+   "prefer": [
+    "推荐无线关联终端数"
+   ],
+   "include": [
+    "推荐无线关联终端数",
+    "推荐带机量",
+    "建议接入终端数",
+    "最大接入终端数"
+   ],
+   "exclude": [
+    "是否",
+    "支持"
+   ],
+   "note": "D-442：官网「推荐无线关联终端数」把各频段/各协议挤在一段文本里（12/36/48），取最大值=「同时启用」档，也就是厂商标称整机带机量；取首个数字会系统性低估"
+  },
+  "wifi_rate_mbps": {
+   "value_kind": "count",
+   "aggregate": "first",
+   "prefer": [
+    "整机最大无线速率"
+   ],
+   "include": [
+    "整机最大无线速率",
+    "最大无线速率"
+   ],
+   "exclude": [
+    "2.4G",
+    "5G",
+    "单频",
+    "是否"
+   ],
+   "note": "D-442：取整机合计值，不取单频段（单频段加总会被双频机型重复计算）"
+  },
+  "layer3": {
+   "value_kind": "bool",
+   "aggregate": "first",
+   "prefer": [],
+   "from_standard": false,
+   "include": [
+    "IPv4静态路由",
+    "静态路由",
+    "OSPFv2",
+    "OSPF",
+    "RIP"
+   ],
+   "exclude": [
+    "容量",
+    "数量",
+    "表项",
+    "邻居",
+    "GR",
+    "同步",
+    "组播",
+    "策略",
+    "过滤",
+    "引入",
+    "重分发",
+    "v3",
+    "v6",
+    "NAT",
+    "VPN",
+    "隧道",
+    "MPLS",
+    "BGP",
+    "ISIS",
+    "IS-IS"
+   ],
+   "note": "D-477：只要官网对 IPv4静态路由 / OSPFv2 / RIP 任一项写「支持」，就认为这台能做三层；写「不支持」则判否。容量类字段（IPv4静态路由容量）是数字，必须排除，否则会被当成布尔值"
+  },
+  "fiber_10g_ports": {
+   "value_kind": "count",
+   "aggregate": "first",
+   "prefer": [],
+   "from_standard": false,
+   "include": [
+    "万兆SFP+光口"
+   ],
+   "exclude": [
+    "自适应",
+    "模块",
+    "链路",
+    "扩展",
+    "支持将",
+    "PoE"
+   ],
+   "note": "D-478：只认官网「万兆SFP+光口」这一项的数量。别的万兆字段（万兆电口/光电复用/模块自适应）不是光口数，混进来会把 1G 光口算成万兆"
+  },
+  "switch_capacity_gbps": {
+   "value_kind": "rate_gbps",
+   "aggregate": "max",
+   "prefer": [
+    "整机交换容量"
+   ],
+   "from_standard": false,
+   "include": [
+    "整机交换容量"
+   ],
+   "exclude": [
+    "参考",
+    "机箱",
+    "板卡",
+    "是否",
+    "槽位"
+   ],
+   "note": "D-482：招标文件写「交换容量≥598Gbps」。官网值是「336Gbps(bit/s)」这类带单位文本，必须按单位换算后取最大（1.2Tbps=1228.8G）；`参考整机XX` 是子件页的指向文字，没有数值，直接排除"
+  },
+  "forwarding_mpps": {
+   "value_kind": "count",
+   "aggregate": "max",
+   "prefer": [
+    "整机包转发率"
+   ],
+   "from_standard": false,
+   "include": [
+    "整机包转发率"
+   ],
+   "exclude": [
+    "参考",
+    "机箱",
+    "板卡",
+    "是否"
+   ],
+   "note": "D-482：招标文件写「包转发率≥222Mpps」。官网原文就是「222Mpps」，取数字部分即 Mpps；`参考整机XX` 无值，排除"
+  },
+  "fw_throughput_gbps": {
+   "value_kind": "rate_gbps",
+   "aggregate": "first",
+   "prefer": [
+    "吞吐量"
+   ],
+   "from_standard": false,
+   "include": [
+    "吞吐量"
+   ],
+   "exclude": [
+    "SSL",
+    "IPSec",
+    "VPN",
+    "PPTP",
+    "L2TP",
+    "WireGuard",
+    "代理",
+    "IPS",
+    "AV",
+    "应用识别",
+    "参考"
+   ],
+   "note": "D-486：只认「吞吐量」这一项整机防火墙吞吐。SSL/IPSec/VPN 各类隧道吞吐是别的口径（通常小一个数量级），混进来会把 300Mbps 的机器当成 4Gbps"
+  },
+  "mesh_managed_devices": {
+   "value_kind": "count",
+   "aggregate": "max",
+   "include": [
+    "最大可管理设备数量"
+   ],
+   "exclude": [],
+   "note": "按官网原样：官网路径是「WLAN / 自组网 / 最大可管理设备数量」，AP 与 AC 页都有这一项，含义是「作为自组网/管理节点最多能带多少台设备」。不是「AP 带机量」——带机量另有 ap_capacity 槽位。判定时要配合品类：需求要「管理平台」时只该由 AC 类命中，AP 上的这个值是它自己当自组网主节点的能力"
+  },
+  "card_slots": {
+   "value_kind": "slot_count",
+   "aggregate": "max",
+   "include": [
+    "模块插槽"
+   ],
+   "exclude": [],
+   "note": "机箱的「N个业务接口板插槽」。官网把电源槽/主控槽/业务板槽写在同一格里（「2个系统电源模块插槽 / 1个主控引擎插槽 / 2个业务接口板插槽」），必须按分句只认业务接口板那一段；直接取首个整数会拿到电源槽数（实测踩过）"
+  },
+  "copper_gige_ports": {
+   "value_kind": "count",
+   "aggregate": "max",
+   "include": [
+    "千兆电口"
+   ],
+   "exclude": [
+    "百兆",
+    "光",
+    "PoE",
+    "支持",
+    "是否"
+   ],
+   "note": "千兆电口数。单独成槽的理由：`copper_ports` 把千兆与百兆相加，速率信息被丢掉——实测放开容量/转发后，引擎给「12 口千兆」层选了 16 个百兆口 + 1 个千兆口的机型（容量 7.2Gbps），插上去是百兆网。官网「千兆电口 / 百兆电口」是分列写的，可以区分"
+  },
+  "fiber_40g_ports": {
+   "prefer": [],
+   "include": [
+    "40G SFP光口",
+    "40G QSFP光口",
+    "40G QSFP+光口",
+    "40G QSFP28光口"
+   ],
+   "exclude": [
+    "不支持",
+    "是否",
+    "支持将",
+    "支持",
+    "功率",
+    "波长",
+    "模块"
+   ],
+   "note": "D-528：40G 光口数，用于「40G 拆 4×10G」补万兆缺口；与千兆/万兆口径一致，只数数量不数功率/波长。",
+   "value_kind": "count",
+   "aggregate": "first",
+   "from_standard": false
+  },
+  "power_max_w": {
+   "value_kind": "watts",
+   "aggregate": "max",
+   "include": [
+    "整机最大功耗",
+    "最大功耗"
+   ],
+   "exclude": [
+    "发射功率",
+    "接收功率",
+    "发送功率",
+    "单口",
+    "PoE输出",
+    "单端口"
+   ],
+   "note": "D-541：整机最大功耗与受电功率同义不同名（用户口径）。只对受电设备（AP/摄像头）当受电功率用；交换机即便有值也不得当受电口径"
+  },
+  "uplink_split": {
+   "value_kind": "has",
+   "aggregate": "first",
+   "has": [
+    "分光"
+   ],
+   "include": [
+    "上联口",
+    "千兆SC上联分光口",
+    "2.5G SC上联分光口",
+    "上联分光接口类型"
+   ],
+   "exclude": [
+    "不支持"
+   ],
+   "note": "D-543：上联口原文含「分光」即光 AP（PON 侧）。这类机型要分光器/ONU + 本地电源，不能当网线 PoE AP 配"
+  },
+  "pon_split_ports": {
+   "value_kind": "count",
+   "aggregate": "sum",
+   "include": [
+    "千兆分光端口",
+    "2.5G分光端口",
+    "万兆分光端口",
+    "XGSPON分光端口",
+    "分光端口"
+   ],
+   "exclude": [
+    "单端口",
+    "整机",
+    "ONU接入数",
+    "不支持",
+    "测距"
+   ],
+   "note": "D-545：分光端口数 >0 即 PON 局端（OLT）。实测一台 PON 局端系列写「SMB交换机产品」、品类被判机框，官网却写 8 个千兆分光口 + 8 个 2.5G 分光口——按系列列判不出族，只能靠这条证据。这是「系列 ∪ 证据」判据的证据面"
+  },
+  "poe_in_ports": {
+   "value_kind": "count",
+   "aggregate": "max",
+   "include": [
+    "PoE受电接口数量",
+    "PoE 受电接口数量",
+    "受电接口数量"
+   ],
+   "exclude": [
+    "PoE供电",
+    "供电端口",
+    "不支持绑"
+   ],
+   "note": "D-545：判「这台能不能用 PoE 供电」。round 189 抓到 APF2261 是网线/光纤双模机（PoE 受电口数=1、受电类型含 PoE/PoE+），只按 uplink_split>0 判死会误杀"
+  },
+  "splitter_downlink_ports": {
+   "value_kind": "count",
+   "aggregate": "max",
+   "include": [
+    "分光器下联口数",
+    "下联口数",
+    "分光比"
+   ],
+   "exclude": [
+    "上联",
+    "不支持"
+   ],
+   "note": "D-546：分光器一拖几。全光拓扑 路由器-OLT-分光器-ONU 里，分光器下联口数决定「几个分光器够挂 N 台 ONU」，也决定 OLT 要几个分光口"
+  },
+  "pon_ethernet_adaptive": {
+   "value_kind": "has",
+   "aggregate": "first",
+   "has": [
+    "支持"
+   ],
+   "include": [
+    "PON/以太光模块自适应"
+   ],
+   "exclude": [
+    "不支持"
+   ],
+   "note": "D-550：OLT 的千兆 SFP 口是 SFP/PON 复用口——插普通 SFP 光模块就是以太网口（可下挂交换机/AP），插 PON 模块就是分光口。官网「PON/以太光模块自适应=支持」是这条能力的唯一证据；没有该字段只能当分光口用，不许假设可插以太网模块"
+  },
+  "uplink_sfp_ports": {
+   "value_kind": "count",
+   "aggregate": "sum",
+   "prefer": [
+    "上联口"
+   ],
+   "include": [
+    "上联口"
+   ],
+   "exclude": [
+    "最大传输速率",
+    "速率",
+    "兼容",
+    "不支持"
+   ],
+   "val_include": [
+    "10G SFP+",
+    "10G SFP",
+    "万兆 SFP+",
+    "万兆 SFP"
+   ],
+   "note": "D-552：官网「上联口 = N x 10G SFP+ 全光口」，取第一个整数就是上联口数（盒式实测 2/4/4）。三个限制都是踩出来的：① exclude 速率类标题——AP 也有「上联口最大传输速率」，子串匹配会拿到 100；② val_include 只认含 10G/万兆 SFP 的值——AP 的「上联口 = 1 x 千兆SC分光口」标题一模一样；D-553 把 10G SFP+ / 10G SFP / 万兆 SFP+ / 万兆 SFP 四种写法都收进来，避免写成「4 x 万兆 SFP+」的机型被静默丢掉；③ 机框整机写「根据实际业务卡类型和数量确定个数」，抽不到数字就留空，不当 0、不猜"
+  },
+  "onu_port_max": {
+   "value_kind": "count",
+   "aggregate": "first",
+   "include": [
+    "千兆分光单端口ONU接入数",
+    "2.5G分光单端口ONU接入数",
+    "10G分光单端口ONU接入数"
+   ],
+   "exclude": [
+    "不支持",
+    "整机",
+    "单线卡"
+   ],
+   "note": "D-554（round 196 审查 Q1）：一个分光口最多带几台 ONU。官网实测 32（各代 PON 都写 32）。判「点位塞不塞得进一个口」用它——500 点位 16 台分光器是 31.25 台/口，刚好不过线；再少一台分光器就超"
+  },
+  "onu_card_max": {
+   "value_kind": "count",
+   "aggregate": "first",
+   "include": [
+    "千兆分光单线卡ONU接入数",
+    "2.5G分光单线卡ONU接入数",
+    "10G分光单线卡ONU接入数"
+   ],
+   "exclude": [
+    "不支持",
+    "整机",
+    "单端口"
+   ],
+   "note": "D-554：一块业务卡最多带几台 ONU。实测 320——388 点位只插 1 块 24 口卡，口够、容量不够（320<388），必须插第二块卡。只看整机上限会漏掉这条"
+  },
+  "onu_access_max": {
+   "value_kind": "count",
+   "aggregate": "first",
+   "include": [
+    "千兆分光整机ONU接入数",
+    "2.5G分光整机ONU接入数",
+    "10G分光整机ONU接入数"
+   ],
+   "exclude": [
+    "不支持",
+    "单端口",
+    "单线卡",
+    "接入控制"
+   ],
+   "note": "D-554：整机最多带几台 ONU。盒式实测 128/256/320，机框 400（官网同时写「配套专用网关可到 500/800」，本表只取第一个数=产品自身能力，配套网关的加成没有建模）。取不到数字=判不了，不许当无限"
   }
+ },
+ "not_from_param_field": {
+  "load_type": "承载类型是需求侧输入（办公/监控），产品侧无对应参数；走 device-admission",
+  "need_wireless": "能力类，走 sku-capability.yaml；param_field 只作证据",
+  "need_ac": "能力类，走 sku-capability.yaml（最大可管理 AP 数）",
+  "scene": "上下文槽位（D-419），仅规则匹配用",
+  "scene_area_band": "同 scene"
+ }
 }

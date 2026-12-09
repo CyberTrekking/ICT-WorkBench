@@ -3,7 +3,7 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 33
+planned_total: 36
 planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 14 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；D-477 补 layer3（三层路由）；D-478 补 fiber_10g_ports（万兆光口数）——都由案例10 逼出来；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）"
 
 slots:
@@ -144,6 +144,24 @@ slots:
     label: 分光器下联口数
     demand_key: null
     reason: "D-546：全光拓扑（路由器-OLT-分光器-ONU）里，分光器下联口数决定「几个分光器够挂 N 台 ONU」；官网「分光器下联口数」=16/32 实测有值"
+  # ---- PON 容量三档（D-554）：口够不等于带得动 ----
+  # round 196 审查抓到的实况：500 点位单交付了一台整机上限 400 的 OLT，一个字不说；
+  # 388 点位单只插 1 块 24 口卡，卡片上限 320，也超了。原来引擎里 grep「ONU接入」零命中。
+  - id: onu_port_max
+    version: 1
+    label: 单端口ONU接入上限
+    demand_key: null
+    reason: "D-554：一个分光口最多带几台 ONU（官网实测 32）。分光器台数一少，每口就要多带，这条是分母"
+  - id: onu_card_max
+    version: 1
+    label: 单线卡ONU接入上限
+    demand_key: null
+    reason: "D-554：一块业务卡最多带几台 ONU（实测 320）。机框口够、卡不够时要插第二块卡，只看整机上限会漏"
+  - id: onu_access_max
+    version: 1
+    label: 整机ONU接入上限
+    demand_key: null
+    reason: "D-554：整机最多带几台 ONU（盒式 128/256/320、机框 400）。取不到数字=判不了，不许当无限；配套专用网关的加成没有建模"
   - id: poe_in_ports
     version: 1
     label: PoE受电口数

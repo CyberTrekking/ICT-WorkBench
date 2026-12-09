@@ -1483,7 +1483,11 @@ pub fn plan_all_tiers_full(
             layer_pool(l, cands, subs)
                 .0
                 .into_iter()
-                .filter(|c| !is_chassis_form(c, &rig.edges))
+                // D-554（round 196 审查 Q2）：没有装配路径的品类不许按机框剔。
+                // 实测一台带 2 张扩展卡的防火墙被这条判成机框剔出普通池，而装配只认
+                // chassis/switch/olt，它两条路都不在——防火墙层可选从 6 台变 5 台，
+                // 客户要那个形态就直接缺货。宁可保留整机，也别让它消失。
+                .filter(|c| !(is_chassis_form(c, &rig.edges) && class_has_assembly_path(c.cls.as_deref())))
                 .collect()
         })
         .collect();
@@ -1508,7 +1512,10 @@ pub fn plan_all_tiers_full(
     // 现在按同一套数据判据收：class 写 chassis 的 + 被 `is_chassis_form` 认出是机框的。
     let mut chassis_pool: Vec<Cand> = cands
         .iter()
-        .filter(|c| c.cls.as_deref() == Some("chassis") || is_chassis_form(c, &rig.edges))
+        .filter(|c| {
+            c.cls.as_deref() == Some("chassis")
+                || (is_chassis_form(c, &rig.edges) && class_has_assembly_path(c.cls.as_deref()))
+        })
         .cloned()
         .collect();
     // D-524：框式不是「一定带独立主控的大机箱」——库里的 1U 双槽机箱（6002）和
@@ -2126,7 +2133,14 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             label: "OLT 局端（全光拓扑：路由器 → OLT → 分光器）".into(),
             class: Some("olt".into()),
             qty: 1,
-            hard: vec![Requirement { slot: "pon_split_ports".into(), kind: Kind::AtLeast(splitter_n as f64) }],
+            // D-554（round 196 审查 Q1）：口够 ≠ 带得动。原来只判「分光口 ≥ 分光器台数」，
+            // 500 点位单就这么交付了一台整机上限 400 的局端，一个字提示都没有。
+            // 整机 ONU 上限放进硬约束：选型阶段就淘汰带不动的机器（含机框）。
+            // 单卡上限在装配里判（要等选定插几块卡），单端口上限在收口校验里判（要等下联分配）。
+            hard: vec![
+                Requirement { slot: "pon_split_ports".into(), kind: Kind::AtLeast(splitter_n as f64) },
+                Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(points as f64) },
+            ],
             expect: Vec::new(),
             models: Vec::new(),
             need_poe_budget: false,
@@ -2212,6 +2226,39 @@ pub fn check_optical_topo(set: &PlanSet) -> Vec<String> {
         out.push(format!(
             "分光器下联口不够：{terminals} 台 ONU/光 AP，分光器合计只有 {splitter_ports:.0} 个下联口"
         ));
+    }
+    // D-554（round 196 审查 Q1）：容量三档的收口。整机上限在需求侧是硬约束、单卡上限在装配里判，
+    // 单端口上限只能到这里判——它要等「几台分光器」定下来才知道每个口分到几台。
+    // 三档都是「装得下、带不动」的典型：口数够，ONU 上不去。
+    if olt_units > 0 && splitter_units > 0 && terminals > 0 {
+        let per_port = (terminals as f64 / splitter_units as f64).ceil();
+        let cap_port = set
+            .rows
+            .iter()
+            .filter(|r| r.cand.cls.as_deref() == Some("olt"))
+            .filter_map(|r| r.cand.supply.get("onu_port_max").copied())
+            .filter(|v| *v > 0.0)
+            .fold(f64::INFINITY, f64::min);
+        if cap_port.is_finite() && per_port > cap_port + 1e-9 {
+            out.push(format!(
+                "分光口带不动：{terminals} 台 ONU/光 AP 分到 {splitter_units} 台分光器，每个口 {per_port:.0} 台，超过单口上限 {cap_port:.0}——加一台分光器把点位摊开"
+            ));
+        }
+    }
+    if olt_units > 0 && terminals > 0 {
+        let (cap_total, known) = set
+            .rows
+            .iter()
+            .filter(|r| r.cand.cls.as_deref() == Some("olt"))
+            .fold((0.0, false), |(acc, known), r| match r.cand.supply.get("onu_access_max").copied() {
+                Some(v) if v > 0.0 => (acc + v * f64::from(r.qty), true),
+                _ => (acc, known),
+            });
+        if known && cap_total + 1e-9 < terminals as f64 {
+            out.push(format!(
+                "OLT 带不动：整机 ONU 接入上限 {cap_total:.0} 台，本单 {terminals} 台——需要第二台局端或更高档机型"
+            ));
+        }
     }
     out
 }
@@ -2440,24 +2487,70 @@ fn is_chassis_form(c: &Cand, edges: &[crate::assemble::Edge]) -> bool {
     boards.len() >= 2
 }
 
-fn mark_no_engine_ok(pool: &mut [Cand], with_engine_slot: &std::collections::BTreeSet<String>) {
-    let Ok(text) = std::fs::read_to_string(NO_ENGINE_LIST) else {
-        // 名单不存在就是「一台都不放行」——但必须说出来，
-        // 否则这批框式会悄悄涨回 5.3 万，输出里一个字都不提。
-        eprintln!(
-            "  提示：没读到免主控名单（{}），所有机箱都按「必须配主控」处理",
-            NO_ENGINE_LIST
-        );
-        return;
-    };
-    let wl = effective_whitelist(&text, with_engine_slot);
-    if wl.is_empty() {
-        return;
+/// 这个品类有没有「装配」这条路径（D-554）。
+///
+/// 与 `assemble_line` 被调用的那三个品类必须一致：`chassis` / `switch` / `olt`。
+/// 没有装配路径的品类（防火墙、无线控制器…）不能按机框从普通池剔掉——剔了也不会走装配，
+/// 等于在那一层凭空消失，而且一个字提示都没有。
+fn class_has_assembly_path(cls: Option<&str>) -> bool {
+    matches!(cls, Some("chassis") | Some("switch") | Some("olt"))
+}
+
+/// 「主控槽由业务板兼任」名单（D-554）。与免主控名单是两件事：
+/// · 免主控 = 官网根本没有主控槽，管理靠业务板；
+/// · 业务板兼任 = 官网有主控槽，但槽里插任意业务板都能当主控（不用买独立主控 SKU）。
+/// 后者必须**多插一块业务板**，插槽预算按「业务槽 + 主控槽」算。
+/// 名单同样放 `.local/`（真实型号不进代码，R-03）：
+///   `.local/chassis-shared-engine.tsv`
+/// 交叉校验反过来做：名单里的机型官网参数**必须**写着「主控引擎插槽」，
+/// 否则就是拿「免主控」当「兼任」，那等于少配一块板。
+const SHARED_ENGINE_LIST: &str = ".local/chassis-shared-engine.tsv";
+
+fn effective_shared(
+    text: &str,
+    with_engine_slot: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    let slot_norm: std::collections::BTreeSet<String> = with_engine_slot
+        .iter()
+        .map(|m| m.split_whitespace().collect::<String>().to_uppercase())
+        .collect();
+    let mut out = std::collections::BTreeSet::new();
+    for name in parse_whitelist(text) {
+        if !slot_norm.contains(&name) {
+            eprintln!(
+                "[拦] {name} 的官网参数里没有「主控引擎插槽」，不属于「业务板兼任主控」，名单里这条已忽略"
+            );
+            continue;
+        }
+        out.insert(name);
     }
+    out
+}
+
+fn mark_no_engine_ok(pool: &mut [Cand], with_engine_slot: &std::collections::BTreeSet<String>) {
+    let wl = match std::fs::read_to_string(NO_ENGINE_LIST) {
+        Ok(text) => effective_whitelist(&text, with_engine_slot),
+        Err(_) => {
+            // 名单不存在就是「一台都不放行」——但必须说出来，
+            // 否则这批框式会悄悄涨回 5.3 万，输出里一个字都不提。
+            eprintln!(
+                "  提示：没读到免主控名单（{}），所有机箱都按「必须配主控」处理",
+                NO_ENGINE_LIST
+            );
+            Default::default()
+        }
+    };
+    let shared = match std::fs::read_to_string(SHARED_ENGINE_LIST) {
+        Ok(text) => effective_shared(&text, with_engine_slot),
+        Err(_) => Default::default(),
+    };
     for c in pool.iter_mut() {
         let k = c.sku.split_whitespace().collect::<String>().to_uppercase();
         if wl.contains(&k) {
             c.supply.insert("no_engine_ok".to_string(), 1.0);
+        }
+        if shared.contains(&k) {
+            c.supply.insert("engine_shared_slot".to_string(), 1.0);
         }
     }
 }
@@ -3731,5 +3824,110 @@ mod optical_line_tests {
         assert!(!family_cls_equivalent("onu", "switch"), "反向不认，避免语义被反过来用");
         assert!(!family_cls_equivalent("switch", "optical_ap"), "光 AP 不是交换机");
         assert!(!family_cls_equivalent("gateway", "olt"));
+    }
+}
+
+/// D-554：PON 容量三档的判据（round 196 审查 Q1）。单独成模块，避免再往 3 千行的
+/// `optical_line_tests` 里塞——那块的构造器都是 OLT 口径，这里要分角色造。
+#[cfg(test)]
+mod onu_capacity_tests {
+    use super::*;
+
+    fn cand(cls: &str, sku: &str, kv: &[(&str, f64)]) -> Cand {
+        let mut supply = Supply::new();
+        for (k, v) in kv {
+            supply.insert((*k).to_string(), *v);
+        }
+        Cand {
+            sku: sku.into(),
+            series: None,
+            cls: Some(cls.into()),
+            price: 1.0,
+            cost: 1.0,
+            grade: ictwb_schema::Grade::E1,
+            supply,
+            facts: vec![],
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+        }
+    }
+
+    fn set(rows: Vec<(Cand, u32)>) -> PlanSet {
+        PlanSet {
+            tier: Tier::Balanced,
+            rows: rows
+                .into_iter()
+                .map(|(c, q)| PlanRow {
+                    label: c.sku.clone(),
+                    qty: q,
+                    cand: c,
+                    score: 1.0,
+                    headroom: None,
+                    note: None,
+                })
+                .collect(),
+            missing: vec![],
+            orphans: vec![],
+        }
+    }
+
+    #[test]
+    fn 整机容量不够不许静默通过_500点位配400上限的局端要拦() {
+        // 官网原文：机框「千兆分光整机ONU接入数 = 400（产品自身能力）」。500 台光 AP 超了。
+        let s = set(vec![
+            (cand("olt", "OLT-400", &[("pon_split_ports", 16.0), ("onu_access_max", 400.0), ("onu_port_max", 32.0)]), 1),
+            (cand("splitter", "SPL-32", &[("splitter_downlink_ports", 32.0)]), 16),
+            (cand("optical_ap", "OPT-AP", &[("copper_ports", 1.0)]), 500),
+        ]);
+        let v = check_optical_topo(&s);
+        assert!(
+            v.iter().any(|m| m.contains("整机 ONU 接入上限") && m.contains("500")),
+            "500 台必须撞整机上限：{v:?}"
+        );
+        // 388 台没超（400 够），不该报这条
+        let s2 = set(vec![
+            (cand("olt", "OLT-400", &[("pon_split_ports", 13.0), ("onu_access_max", 400.0), ("onu_port_max", 32.0)]), 1),
+            (cand("splitter", "SPL-32", &[("splitter_downlink_ports", 32.0)]), 13),
+            (cand("optical_ap", "OPT-AP", &[("copper_ports", 1.0)]), 388),
+        ]);
+        let v2 = check_optical_topo(&s2);
+        assert!(!v2.iter().any(|m| m.contains("整机 ONU 接入上限")), "{v2:?}");
+    }
+
+    #[test]
+    fn 单口带不动要说清楚_每口35台超过32的口上限() {
+        // 分光器下联 64 口（下联够），但每个分光口挂 35 台 ONU，超过官网单口 32 台
+        let s = set(vec![
+            (cand("olt", "OLT-P32", &[("pon_split_ports", 10.0), ("onu_access_max", 1000.0), ("onu_port_max", 32.0)]), 1),
+            (cand("splitter", "SPL-64", &[("splitter_downlink_ports", 64.0)]), 10),
+            (cand("optical_ap", "OPT-AP", &[("copper_ports", 1.0)]), 350),
+        ]);
+        let v = check_optical_topo(&s);
+        assert!(
+            v.iter().any(|m| m.contains("单口上限") && m.contains("35")),
+            "每口 35 台必须撞单口 32 台：{v:?}"
+        );
+    }
+
+    #[test]
+    fn 没有装配路径的品类不许按机框剔出去_否则那一层会凭空少一台() {
+        // 实测一台带 2 张扩展卡的防火墙被当成机框剔出普通池，而装配只认这三个品类
+        assert!(class_has_assembly_path(Some("chassis")));
+        assert!(class_has_assembly_path(Some("switch")));
+        assert!(class_has_assembly_path(Some("olt")));
+        assert!(!class_has_assembly_path(Some("firewall")));
+        assert!(!class_has_assembly_path(Some("wireless_controller")));
+        assert!(!class_has_assembly_path(None));
+    }
+
+    #[test]
+    fn 业务板兼任主控名单要求官网真写着主控槽_否则等于少配一块板() {
+        let mut slot_hit = std::collections::BTreeSet::new();
+        slot_hit.insert("BOX-A".to_string());
+        let text = "model\tsource\nBOX-A\t官网：1个主控引擎插槽（任意业务板可作主控）\nBOX-B\t官网：2个业务板插槽\n";
+        let got = effective_shared(text, &slot_hit);
+        assert!(got.contains("BOX-A"));
+        assert!(!got.contains("BOX-B"), "官网没有主控槽的机型不许进兼任名单：{got:?}");
     }
 }

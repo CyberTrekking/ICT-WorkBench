@@ -19,6 +19,13 @@ from pathlib import Path
 
 KNOWN = ["10G SFP+", "10G SFP", "万兆 SFP+", "万兆 SFP"]
 
+# D-554（round 196 审查 Q3）：另一条取数盲区。有些机型把上联口写在「固化业务接口」里
+# （值形如「4个SFP+接口」），标题不含「上联口」，所以既进不了白名单、也不会被上面那道闸拦住。
+# 实测 16 台都写在路由/防火墙上（那些口本来就是业务口，不进上联预算），今天不产生错单。
+# 但同一份官网模板完全可能把 OLT 的上联写进这一栏，届时预算会静默变成「算不出来」。
+# 所以这一栏**只列清单、不硬红**——对路由/防火墙来说那些口确实是业务口。
+OTHER_TITLES = ("固化业务接口",)
+
 
 def main() -> int:
     dump = Path(".local/spec-dump")
@@ -29,6 +36,7 @@ def main() -> int:
         print(f"UPLINK_WORDING_SKIP: 没有 {dump}（CI 环境无 dump 副本）")
         return 0
     unknown: dict[str, list[str]] = {}
+    unclassified: dict[str, list[str]] = {}
     seen = 0
     for f in sorted(dump.glob("*.json")):
         try:
@@ -38,6 +46,10 @@ def main() -> int:
         for it in data.get("data", {}).get("specItems", []):
             title = it.get("title") or ""
             val = it.get("val") or ""
+            if any(t in title for t in OTHER_TITLES):
+                if "SFP+" in val or "万兆 SFP" in val or "10G SFP" in val:
+                    unclassified.setdefault(val.strip().replace("\n", " / ")[:60], []).append(f.stem)
+                continue
             if "上联口" not in title:
                 continue
             # 速率/标准类不是端口描述；「根据实际业务卡」是机框的未定值，按设计不取
@@ -58,6 +70,14 @@ def main() -> int:
         print("  处置：加进 config/slot-field-map.json 的 slots.uplink_sfp_ports.val_include，再重导该槽位")
         return 1
     print(f"UPLINK_WORDING_OK: 上联口写法共 {seen} 条，全部在 {len(KNOWN)} 种已知写法内")
+    if unclassified:
+        n = sum(len(v) for v in unclassified.values())
+        print(
+            f"UPLINK_WORDING_NOTE: 另有 {n} 条把 SFP+ 口写在「固化业务接口」里（不进上联预算）。"
+            "今天全是路由/防火墙的业务口，不拦；若哪天 OLT 也这么写，上联预算会变成「算不出来」："
+        )
+        for val, models in list(unclassified.items())[:8]:
+            print(f"  - `{val}`  ← {', '.join(models[:3])}{' 等' if len(models) > 3 else ''}")
     return 0
 
 
