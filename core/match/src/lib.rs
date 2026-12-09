@@ -715,7 +715,7 @@ pub struct FieldRule {
 
 /// 当前已确认的字段规则。**这是过渡载体**：正式答案见 `slot_map`（`config/slot-field-map.json`，D-420）
 /// 与 `param_field` 注册表；本常量表保留只为不打断既有调用方，新代码请用 `SlotFieldMap`。
-/// 但注册表要为 `poe_port_w` / `uplink_speed` 两个槽位先落槽位编号（属口径变更），
+/// `poe_port_w` 已于 D-507 落编号（用户当场拍板）；`uplink_speed` 仍挂账未落，
 /// 在那之前用这张常量表把已经踩出来的坑固定住，避免同一个错重复犯。
 pub const FIELD_RULES: &[FieldRule] = &[
     FieldRule {
@@ -727,8 +727,12 @@ pub const FIELD_RULES: &[FieldRule] = &[
     FieldRule {
         slot: "poe_port_w",
         include: &["单口最大PoE输出功率", "单端口最大PoE"],
+        // D-507（2026-12-09 用户当场拍板）：编号已落，出判定。
+        // 依据是数据本身——库内 75 个 PoE 机型**全部**有这一项（75/75），
+        // 等级 E1、已验证、非人工补录；其中 74 台 30W、1 台 90W。
+        // 放开后「单口 ≥30W」这类要求能正常筛，不再整层判不出。
         exclude: &[],
-        slot_unregistered: true,
+        slot_unregistered: false,
     },
     FieldRule {
         slot: "uplink_speed",
@@ -823,10 +827,32 @@ mod field_rule_tests {
 
     #[test]
     fn unregistered_slot_is_marked_so_it_cannot_be_used_as_verdict() {
-        // 这两个槽位还没进 slot-registry，标出来防止静默当判据
+        // `uplink_speed` 还没落编号，标出来防止静默当判据
         assert!(rule_for_slot("uplink_speed").unwrap().slot_unregistered);
-        assert!(rule_for_slot("poe_port_w").unwrap().slot_unregistered);
+        // D-507：`poe_port_w` 已落编号，必须能出判定——同时给它留了下面的行为回归
+        assert!(!rule_for_slot("poe_port_w").unwrap().slot_unregistered);
         assert!(!rule_for_slot("poe_budget_w").unwrap().slot_unregistered);
+    }
+
+    #[test]
+    fn per_port_power_now_can_veto() {
+        // D-507：编号落了就得真判。30W 的设备过 30W 要求、15W 的过不了，
+        // 且「整机 370W」不许被当成单口能力（同页并存，是踩过的坑）。
+        assert!(slot_judgeable("poe_port_w"));
+        let f = |v: f64| Fact {
+            slot: "poe_port_w".into(),
+            value: Some(v),
+            tier: None,
+            grade: Grade::E1,
+            manual_entry: false,
+            verified: true,
+        };
+        let need = Requirement {
+            slot: "poe_port_w".into(),
+            kind: Kind::AtLeast(30.0),
+        };
+        assert!(judge_all(&[need.clone()], &[f(30.0)]).is_clean());
+        assert!(judge_all(&[need.clone()], &[f(15.0)]).is_blocked());
     }
 
     #[test]

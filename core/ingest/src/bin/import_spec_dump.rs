@@ -80,8 +80,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 continue;
             };
-            // poe_port_w / uplink_speed 按 C-107-2 尚未落槽位编号（`slot_unregistered`），
-            // 不是缺陷、也不在这里补登记——补编号属口径变更，须走 D-117 + 用户确认。
+            // `uplink_speed` 按 C-107-2 仍未落槽位编号（`slot_unregistered`），不是缺陷、
+            // 也不在这里补登记——补编号属口径变更，须走 D-117 + 用户确认。
+            // （`poe_port_w` 已于 D-507 落编号，这里能正常取到 version=1。）
             let Some(version) = reg.version_of(&rule.slot) else {
                 *unregistered.entry(rule.slot.clone()).or_default() += 1;
                 continue;
