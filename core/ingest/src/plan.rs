@@ -842,6 +842,41 @@ pub fn family_cls_equivalent(want: &str, have: &str) -> bool {
     matches!((want, have), ("switch", "onu") | ("ap", "optical_ap"))
 }
 
+/// D-557（round 193 Q2，P1）：ONU 只能顶**最后一层接入**，不能顶「汇聚 / 核心」——
+/// ONU 的以太网口全是给终端的下行口，上联只有一个 PON 口（要接分光器），
+/// 它没法给下游交换机供以太网上联。上一版只看品类映射 `switch←onu`，
+/// 结果「汇聚 1 台 + 接入 2 台」那单把汇聚也选成 ONU，三台并列挂同一分光器，
+/// 名义上的汇聚层物理上不存在，交付页零提示。
+///
+/// 三条都满足才允许（审查建议的三条限定，均可机检）：
+/// ① 这单里有 OLT 和分光器（没有的话 ONU 本来就无上联，`expand_optical` 也会早退）；
+/// ② 这行之后不再有 switch / chassis / olt 行（必须是最后一个交换层）；
+/// ③ 这层硬约束里没有「独立光口台数」要求——ONU 那几个光口是 SFP/PON 复用口，
+///    按 D-552 三态口径算的是上联位，不是给下游供以太网上联的口。
+fn onu_may_fill_switch(line: &LineSpec, idx: usize, lines: &[LineSpec]) -> bool {
+    if line.class.as_deref() != Some("switch") {
+        return true;
+    }
+    let has_olt = lines.iter().any(|l| l.class.as_deref() == Some("olt"));
+    let has_splitter = lines.iter().any(|l| l.class.as_deref() == Some("splitter"));
+    if !(has_olt && has_splitter) {
+        return false;
+    }
+    // OLT 是上游，层序上常写在交换机之前，不能算「后面还有交换层」；
+    // 只按 switch / chassis 判——这才是「下面还要往下挂交换机」的标志。
+    let later_switch = lines.iter().skip(idx + 1).any(|l| {
+        matches!(l.class.as_deref(), Some("switch") | Some("chassis"))
+    });
+    if later_switch {
+        return false;
+    }
+    let wants_uplink_ports = line.hard.iter().any(|r| {
+        matches!(r.kind, Kind::AtLeast(_))
+            && matches!(r.slot.as_str(), "fiber_ports" | "fiber_10g_ports")
+    });
+    !wants_uplink_ports
+}
+
 /// 一层候选分流。**证据不足不进方案**：D-105 只说不许当不满足淘汰，
 /// 放行会让最便宜、什么数据都没有的机型拿下经济档（实测踩过）。
 pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
@@ -1532,6 +1567,27 @@ pub fn plan_all_tiers_full(
         .zip(pools.iter())
         .map(|(l, p)| triage(l, p))
         .collect();
+    // D-557（round 193 Q2，P1）：ONU 不许顶「汇聚 / 核心」这种还要给下游供上联的层。
+    // 只在光族候选上动刀，以太网单一个字节都不受影响。
+    for (i, line) in demand.lines.iter().enumerate() {
+        if onu_may_fill_switch(line, i, &demand.lines) {
+            continue;
+        }
+        let is_onu = |c: &Cand| c.is_optical() && c.cls.as_deref() == Some("onu");
+        let before = triages[i].ok.len() + triages[i].unsure.len();
+        triages[i].ok.retain(|c| !is_onu(c));
+        triages[i].unsure.retain(|(c, _)| !is_onu(c));
+        let after = triages[i].ok.len() + triages[i].unsure.len();
+        if after < before {
+            notices.push(format!(
+                "【族】{}：ONU 只能当最后一层接入，本层下面还有交换层（或本层要求独立光口），\
+                 不能拿 ONU 顶——已剔除 {} 个候选",
+                line.label,
+                before - after
+            ));
+        }
+    }
+
     // 机框装配兜底（D-501）：一层的成品候选被硬约束全淘汰（或根本没有成品能满足）时，
     // 试一次「机箱 + 线卡 + 引擎 + 电源」。只在全灭时试——正常单子一个字节都不受影响。
     // D-553（round 195 审查 P1，我自己上一轮引入的回归）：这里原来只收 `cls=="chassis"`，
@@ -3922,6 +3978,45 @@ mod optical_line_tests {
         let notes = apply_optical_preference(&mut ts, std::slice::from_ref(&line));
         assert_eq!(ts[0].ok.len(), 1, "回退是允许的，方案不能因此变成不可交付");
         assert!(notes.iter().any(|n| n.contains("易光没有能满足")), "{notes:?}");
+    }
+
+    #[test]
+    fn onu_只能顶最后一层接入_不许顶汇聚核心() {
+        let mk = |cls: &str, label: &str| LineSpec {
+            label: label.into(),
+            class: Some(cls.into()),
+            hard: vec![],
+            qty: 1,
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+        };
+        // 汇聚（前面）+ 接入（后面）+ OLT + 分光器：汇聚那层不许 ONU 顶
+        let lines = vec![
+            mk("switch", "汇聚"),
+            mk("switch", "接入"),
+            mk("olt", "OLT"),
+            mk("splitter", "分光器"),
+        ];
+        assert!(!onu_may_fill_switch(&lines[0], 0, &lines), "后面还有交换层，汇聚不许 ONU 顶");
+        assert!(onu_may_fill_switch(&lines[1], 1, &lines), "最后一层接入可以 ONU 顶");
+
+        // 没有 OLT / 分光器：ONU 无上联，任何层都不许
+        let bare = vec![mk("switch", "接入")];
+        assert!(!onu_may_fill_switch(&bare[0], 0, &bare));
+
+        // 最后一层但要求独立光口台数：ONU 的光口是 SFP/PON 复用口，不算以太网上联
+        let mut uplink = mk("switch", "接入");
+        uplink.hard.push(ictwb_match::Requirement {
+            slot: "fiber_10g_ports".into(),
+            kind: Kind::AtLeast(2.0),
+        });
+        let lines2 = vec![uplink, mk("olt", "OLT"), mk("splitter", "分光器")];
+        assert!(!onu_may_fill_switch(&lines2[0], 0, &lines2));
+
+        // 不是 switch 层就别管（OLT / AP 层原样）
+        let lines3 = vec![mk("olt", "OLT"), mk("switch", "接入"), mk("splitter", "分光器")];
+        assert!(onu_may_fill_switch(&lines3[0], 0, &lines3));
     }
 
     #[test]
