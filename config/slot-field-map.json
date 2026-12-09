@@ -1,225 +1,227 @@
 {
-  "version": 1,
-  "decided_by": "D-420",
-  "_readme": {
-    "purpose": "槽位 → 官网参数字段映射。取代 core/match 里硬编码的 FIELD_RULES（3 条过渡载体）。",
-    "why_not_835": "D-410 已定 835 = 采集目标 + 引擎可见，不等于引擎全用。实测 835 个重要参数名中约 140 个能被判定槽位消费，其余 690+ 是功能特性（ARP/ACL/VLAN/APP 等），只作详情展示。本文件只登记判定要用的字段。",
-    "match_semantics": "hit = (title 含 include 任一项) 且 (title 不含 exclude 任一项)；子串匹配，非正则。",
-    "value_kind": "count 数量 / watts 瓦数 / enum 枚举 / bool 支持与否",
-    "aggregate": "sum 相加 / max 取最大 / first 取首个命中",
-    "from_standard": "true 表示该槽位取到的是标准名而非瓦数，须经 normalize::poe_standards 换算",
-    "backward_compat": "本表是旧 FIELD_RULES（3 条）的超集；tests/slot_map_parity.rs 断言旧规则逐条仍被覆盖，保证零行为漂移"
+ "version": 1,
+ "decided_by": "D-420",
+ "_readme": {
+  "purpose": "槽位 → 官网参数字段映射。取代 core/match 里硬编码的 FIELD_RULES（3 条过渡载体）。",
+  "why_not_835": "D-410 已定 835 = 采集目标 + 引擎可见，不等于引擎全用。实测 835 个重要参数名中约 140 个能被判定槽位消费，其余 690+ 是功能特性（ARP/ACL/VLAN/APP 等），只作详情展示。本文件只登记判定要用的字段。",
+  "match_semantics": "hit = (title 含 include 任一项) 且 (title 不含 exclude 任一项)；子串匹配，非正则。",
+  "value_kind": "count 数量 / watts 瓦数 / enum 枚举 / bool 支持与否",
+  "aggregate": "sum 相加 / max 取最大 / first 取首个命中",
+  "from_standard": "true 表示该槽位取到的是标准名而非瓦数，须经 normalize::poe_standards 换算",
+  "backward_compat": "本表是旧 FIELD_RULES（3 条）的超集；tests/slot_map_parity.rs 断言旧规则逐条仍被覆盖，保证零行为漂移"
+ },
+ "slots": {
+  "copper_ports": {
+   "value_kind": "count",
+   "aggregate": "sum",
+   "prefer": [
+    "总电口数"
+   ],
+   "include": [
+    "总电口数",
+    "千兆电口",
+    "百兆电口",
+    "万兆电口",
+    "2.5G电口",
+    "10G电口",
+    "电口数量",
+    "固化业务接口"
+   ],
+   "exclude": [
+    "受电",
+    "光",
+    "PoE",
+    "支持",
+    "是否"
+   ],
+   "note": "受电口不计入供电口数；「支持 25G 接口」这类能力项不是数量；「固化业务接口」按介质分句抽，只数 BASE-T/电口/RJ45"
   },
-  "slots": {
-    "copper_ports": {
-      "value_kind": "count",
-      "aggregate": "sum",
-      "prefer": [
-        "总电口数"
-      ],
-      "include": [
-        "总电口数",
-        "千兆电口",
-        "百兆电口",
-        "万兆电口",
-        "2.5G电口",
-        "10G电口",
-        "电口数量"
-      ],
-      "exclude": [
-        "受电",
-        "光",
-        "PoE",
-        "支持",
-        "是否"
-      ],
-      "note": "受电口不计入供电口数；「支持 25G 接口」这类能力项不是数量"
-    },
-    "fiber_ports": {
-      "value_kind": "count",
-      "aggregate": "sum",
-      "prefer": [
-        "总光口数"
-      ],
-      "include": [
-        "总光口数",
-        "光口数",
-        "分光口数",
-        "SFP光口",
-        "SC光口",
-        "上联光口",
-        "光口数量"
-      ],
-      "exclude": [
-        "发送功率",
-        "接收功率",
-        "工作波长",
-        "类型",
-        "兼容速率",
-        "最大传输速率",
-        "支持",
-        "是否",
-        "切换"
-      ],
-      "note": "上联光口也计入总光口；功率/波长/类型不是数量"
-    },
-    "poe": {
-      "value_kind": "count",
-      "aggregate": "sum",
-      "prefer": [
-        "PoE供电接口数",
-        "PoE/PoE+供电接口数"
-      ],
-      "include": [
-        "PoE供电接口数",
-        "PoE/PoE+供电接口数",
-        "最大支持PoE端口数"
-      ],
-      "exclude": [
-        "PPPoE",
-        "受电",
-        "功率",
-        "标准",
-        "线对",
-        "线序",
-        "适配器",
-        "合路器",
-        "Watchdog",
-        "永久"
-      ],
-      "note": "PPPoE 是拨号协议，与 PoE 供电无关，必须排除"
-    },
-    "poe_budget_w": {
-      "value_kind": "watts",
-      "aggregate": "max",
-      "include": [
-        "整机最大PoE输出功率",
-        "PoE供电总功率",
-        "整机PoE功率",
-        "整机最大PoE供电功率"
-      ],
-      "exclude": [
-        "单口",
-        "单端口"
-      ],
-      "note": "整机预算。exclude 必须同时含「单口」和「单端口」：官网两种写法都有，漏一个就会把单口功率当整机预算（假淘汰）"
-    },
-    "poe_port_w": {
-      "value_kind": "watts",
-      "aggregate": "max",
-      "include": [
-        "单口最大PoE输出功率",
-        "单端口最大PoE供电功率",
-        "单端口最大PoE输出功率",
-        "单端口最大PoE"
-      ],
-      "exclude": [],
-      "note": "单口供电能力；旧 FIELD_RULES 已有此条"
-    },
-    "poe_in_w": {
-      "value_kind": "watts",
-      "aggregate": "max",
-      "from_standard": true,
-      "include": [
-        "PoE受电标准",
-        "受电标准"
-      ],
-      "exclude": [
-        "接口数量",
-        "线对"
-      ],
-      "note": "官网无受电瓦数字段，只有受电标准（802.3af/at/bt，值里带 ● 前缀与换行注释需清洗）；按 PD 瓦数换算（D-227）"
-    },
-    "uplink_media": {
-      "value_kind": "enum",
-      "aggregate": "first",
-      "include": [
-        "上联分光接口类型",
-        "上联光纤接口的兼容速率",
-        "上联口"
-      ],
-      "exclude": [
-        "最大传输速率",
-        "数量"
-      ],
-      "note": "上联介质；速率走 uplink_speed"
-    },
-    "uplink_speed": {
-      "value_kind": "enum",
-      "aggregate": "max",
-      "include": [
-        "上联口最大传输速率",
-        "上联光口最大传输速率",
-        "端口速率",
-        "接口速率"
-      ],
-      "exclude": [
-        "无线速率",
-        "Wi-Fi",
-        "WLAN",
-        "限制",
-        "双工，流控"
-      ],
-      "note": "旧 FIELD_RULES 已有此条"
-    },
-    "form": {
-      "value_kind": "enum",
-      "aggregate": "first",
-      "include": [
-        "产品类型",
-        "设备形态",
-        "形态"
-      ],
-      "exclude": [
-        "光口类型",
-        "接口类型",
-        "网线类型",
-        "受电类型"
-      ],
-      "note": "盒式/机框分叉依据；官网值域未统一，M1 只登记+覆盖率统计，不据此淘汰，形态仍以 sku-roles 人工标注为准"
-    },
-    "ap_capacity": {
-      "value_kind": "peak",
-      "aggregate": "max",
-      "prefer": [
-        "推荐无线关联终端数"
-      ],
-      "include": [
-        "推荐无线关联终端数",
-        "推荐带机量",
-        "建议接入终端数",
-        "最大接入终端数"
-      ],
-      "exclude": [
-        "是否",
-        "支持"
-      ],
-      "note": "D-442：官网「推荐无线关联终端数」把各频段/各协议挤在一段文本里（12/36/48），取最大值=「同时启用」档，也就是厂商标称整机带机量；取首个数字会系统性低估"
-    },
-    "wifi_rate_mbps": {
-      "value_kind": "count",
-      "aggregate": "first",
-      "prefer": [
-        "整机最大无线速率"
-      ],
-      "include": [
-        "整机最大无线速率",
-        "最大无线速率"
-      ],
-      "exclude": [
-        "2.4G",
-        "5G",
-        "单频",
-        "是否"
-      ],
-      "note": "D-442：取整机合计值，不取单频段（单频段加总会被双频机型重复计算）"
-    }
+  "fiber_ports": {
+   "value_kind": "count",
+   "aggregate": "sum",
+   "prefer": [
+    "总光口数"
+   ],
+   "include": [
+    "总光口数",
+    "光口数",
+    "分光口数",
+    "SFP光口",
+    "SC光口",
+    "上联光口",
+    "光口数量",
+    "固化业务接口"
+   ],
+   "exclude": [
+    "发送功率",
+    "接收功率",
+    "工作波长",
+    "类型",
+    "兼容速率",
+    "最大传输速率",
+    "支持",
+    "是否",
+    "切换"
+   ],
+   "note": "上联光口也计入总光口；功率/波长/类型不是数量；「固化业务接口」按介质分句抽，只数 SFP/BASE-X/光口"
   },
-  "not_from_param_field": {
-    "load_type": "承载类型是需求侧输入（办公/监控），产品侧无对应参数；走 device-admission",
-    "need_wireless": "能力类，走 sku-capability.yaml；param_field 只作证据",
-    "need_ac": "能力类，走 sku-capability.yaml（最大可管理 AP 数）",
-    "scene": "上下文槽位（D-419），仅规则匹配用",
-    "scene_area_band": "同 scene"
+  "poe": {
+   "value_kind": "count",
+   "aggregate": "sum",
+   "prefer": [
+    "PoE供电接口数",
+    "PoE/PoE+供电接口数"
+   ],
+   "include": [
+    "PoE供电接口数",
+    "PoE/PoE+供电接口数",
+    "最大支持PoE端口数"
+   ],
+   "exclude": [
+    "PPPoE",
+    "受电",
+    "功率",
+    "标准",
+    "线对",
+    "线序",
+    "适配器",
+    "合路器",
+    "Watchdog",
+    "永久"
+   ],
+   "note": "PPPoE 是拨号协议，与 PoE 供电无关，必须排除"
+  },
+  "poe_budget_w": {
+   "value_kind": "watts",
+   "aggregate": "max",
+   "include": [
+    "整机最大PoE输出功率",
+    "PoE供电总功率",
+    "整机PoE功率",
+    "整机最大PoE供电功率"
+   ],
+   "exclude": [
+    "单口",
+    "单端口"
+   ],
+   "note": "整机预算。exclude 必须同时含「单口」和「单端口」：官网两种写法都有，漏一个就会把单口功率当整机预算（假淘汰）"
+  },
+  "poe_port_w": {
+   "value_kind": "watts",
+   "aggregate": "max",
+   "include": [
+    "单口最大PoE输出功率",
+    "单端口最大PoE供电功率",
+    "单端口最大PoE输出功率",
+    "单端口最大PoE"
+   ],
+   "exclude": [],
+   "note": "单口供电能力；旧 FIELD_RULES 已有此条"
+  },
+  "poe_in_w": {
+   "value_kind": "watts",
+   "aggregate": "max",
+   "from_standard": true,
+   "include": [
+    "PoE受电标准",
+    "受电标准"
+   ],
+   "exclude": [
+    "接口数量",
+    "线对"
+   ],
+   "note": "官网无受电瓦数字段，只有受电标准（802.3af/at/bt，值里带 ● 前缀与换行注释需清洗）；按 PD 瓦数换算（D-227）"
+  },
+  "uplink_media": {
+   "value_kind": "enum",
+   "aggregate": "first",
+   "include": [
+    "上联分光接口类型",
+    "上联光纤接口的兼容速率",
+    "上联口"
+   ],
+   "exclude": [
+    "最大传输速率",
+    "数量"
+   ],
+   "note": "上联介质；速率走 uplink_speed"
+  },
+  "uplink_speed": {
+   "value_kind": "enum",
+   "aggregate": "max",
+   "include": [
+    "上联口最大传输速率",
+    "上联光口最大传输速率",
+    "端口速率",
+    "接口速率"
+   ],
+   "exclude": [
+    "无线速率",
+    "Wi-Fi",
+    "WLAN",
+    "限制",
+    "双工，流控"
+   ],
+   "note": "旧 FIELD_RULES 已有此条"
+  },
+  "form": {
+   "value_kind": "enum",
+   "aggregate": "first",
+   "include": [
+    "产品类型",
+    "设备形态",
+    "形态"
+   ],
+   "exclude": [
+    "光口类型",
+    "接口类型",
+    "网线类型",
+    "受电类型"
+   ],
+   "note": "盒式/机框分叉依据；官网值域未统一，M1 只登记+覆盖率统计，不据此淘汰，形态仍以 sku-roles 人工标注为准"
+  },
+  "ap_capacity": {
+   "value_kind": "peak",
+   "aggregate": "max",
+   "prefer": [
+    "推荐无线关联终端数"
+   ],
+   "include": [
+    "推荐无线关联终端数",
+    "推荐带机量",
+    "建议接入终端数",
+    "最大接入终端数"
+   ],
+   "exclude": [
+    "是否",
+    "支持"
+   ],
+   "note": "D-442：官网「推荐无线关联终端数」把各频段/各协议挤在一段文本里（12/36/48），取最大值=「同时启用」档，也就是厂商标称整机带机量；取首个数字会系统性低估"
+  },
+  "wifi_rate_mbps": {
+   "value_kind": "count",
+   "aggregate": "first",
+   "prefer": [
+    "整机最大无线速率"
+   ],
+   "include": [
+    "整机最大无线速率",
+    "最大无线速率"
+   ],
+   "exclude": [
+    "2.4G",
+    "5G",
+    "单频",
+    "是否"
+   ],
+   "note": "D-442：取整机合计值，不取单频段（单频段加总会被双频机型重复计算）"
   }
+ },
+ "not_from_param_field": {
+  "load_type": "承载类型是需求侧输入（办公/监控），产品侧无对应参数；走 device-admission",
+  "need_wireless": "能力类，走 sku-capability.yaml；param_field 只作证据",
+  "need_ac": "能力类，走 sku-capability.yaml（最大可管理 AP 数）",
+  "scene": "上下文槽位（D-419），仅规则匹配用",
+  "scene_area_band": "同 scene"
+ }
 }

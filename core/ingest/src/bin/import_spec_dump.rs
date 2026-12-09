@@ -209,8 +209,16 @@ fn evaluate(rule: &SlotRule, rows: &[Value]) -> Option<(String, String)> {
     } else {
         match rule.value_kind.as_str() {
             "count" => {
-                let n = sum_or_max(rule, &hits_rows, |s| first_int(s))?;
-                format!("{}", n as i64)
+                // 「固化业务接口」把几种介质挤在一段话里：
+                //   `8个10/100/1000BASE-T接口\n2个1000BASE-X SFP接口`
+                // 直接取第一个整数会得到 8（铜口对，光口错），取全加会得到 10（两个都错）。
+                // 所以这类标题必须按介质分句抽（见 count_media）。
+                if let Some(n) = count_media_ports(rule, &hits_rows) {
+                    format!("{}", n as i64)
+                } else {
+                    let n = sum_or_max(rule, &hits_rows, |s| first_int(s))?;
+                    format!("{}", n as i64)
+                }
             }
             // 「推荐无线关联终端数」这类字段把各频段/各协议的带机量挤在一段文本里
             // （`12(2.4G) / 36(5G) / 48(同时启用)`），首个数字是单频段的最小数，
@@ -251,6 +259,58 @@ fn evaluate(rule: &SlotRule, rows: &[Value]) -> Option<(String, String)> {
         }
     };
     Some((raw, norm))
+}
+
+/// 「固化业务接口」这类自由文本里的端口计数：按介质分句抽，只数自己这一种。
+///
+/// 句子里必须先出现介质线索才算数——`5个10/100/1000BASE-T接口` 数铜口，
+/// `2个1000BASE-X SFP接口` 数光口；两种线索都没有的句子（如 `1个Console接口`）
+/// 直接跳过，否则 Console/USB 会被算成业务口。
+fn count_media_ports(rule: &SlotRule, rows: &[(&str, &str)]) -> Option<f64> {
+    let fiber = rule.slot.contains("fiber");
+    let mut total = 0.0;
+    let mut any = false;
+    for (title, v) in rows {
+        if !(title.contains("业务接口") || title.contains("固化接口")) {
+            continue;
+        }
+        for seg in v.split(['\n', '；', ';', '、', ',', '，']) {
+            let Some(n) = int_before_ge(seg) else { continue };
+            let up = seg.to_uppercase();
+            let is_fiber = up.contains("SFP") || up.contains("BASE-X") || seg.contains("光口");
+            let is_console = up.contains("CONSOLE") || up.contains("MGMT") || up.contains("管理口");
+            let is_copper = up.contains("BASE-T") || seg.contains("电口") || up.contains("RJ45");
+            if is_console {
+                continue;
+            }
+            let hit = if fiber { is_fiber } else { is_copper && !is_fiber };
+            if hit {
+                total += n as f64;
+                any = true;
+            }
+        }
+    }
+    any.then_some(total)
+}
+
+/// 取「N个」里的 N。**不能用 first_int**：`10/100/1000BASE-T` 的首个整数是 10。
+fn int_before_ge(seg: &str) -> Option<u32> {
+    let chars: Vec<char> = seg.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        if *c != '个' {
+            continue;
+        }
+        let mut j = i;
+        let mut digits = String::new();
+        while j > 0 && chars[j - 1].is_ascii_digit() {
+            j -= 1;
+            digits.insert(0, chars[j]);
+        }
+        if let Ok(n) = digits.parse::<u32>() {
+            return Some(n);
+        }
+    }
+    None
 }
 
 fn sum_or_max<T, F>(rule: &SlotRule, rows: &[(&str, &str)], parse: F) -> Option<f32>
@@ -454,6 +514,32 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn media_split_counts_only_its_own_kind() {
+        // 电口 8 个 + 光口 2 个；Console 不算业务口
+        let v = "8个10/100/1000BASE-T接口\n2个1000BASE-X SFP接口\n1个RJ45的Console接口";
+        let rows = vec![("固化业务接口", v)];
+        let cu = SlotRule { slot: "copper_ports".into(), value_kind: "count".into(), aggregate: "sum".into(), prefer: vec![], include: vec![], exclude: vec![], from_standard: false, note: String::new() };
+        let fi = SlotRule { slot: "fiber_ports".into(), ..cu.clone() };
+        // Console 那句虽然也含 RJ45，但按管理口排除
+        assert_eq!(count_media_ports(&cu, &rows), Some(8.0));
+        assert_eq!(count_media_ports(&fi, &rows), Some(2.0));
+    }
+
+    #[test]
+    fn console_line_is_not_a_business_port() {
+        let rows = vec![("固化业务接口", "1个RJ45的Console接口")];
+        let cu = SlotRule { slot: "copper_ports".into(), value_kind: "count".into(), aggregate: "sum".into(), prefer: vec![], include: vec![], exclude: vec![], from_standard: false, note: String::new() };
+        assert_eq!(count_media_ports(&cu, &rows), None, "Console 不是业务口");
+    }
+
+    #[test]
+    fn first_int_would_have_read_the_speed_not_the_count() {
+        // 这是不用 first_int 的原因
+        assert_eq!(first_int("10/100/1000BASE-T"), Some(10.0));
+        assert_eq!(int_before_ge("8个10/100/1000BASE-T接口"), Some(8));
+    }
+
     fn aggregate_sum_adds_parts() {
         let r = rule("poe", "count", "sum", &["PoE供电接口数"], &[]);
         let (_, norm) = evaluate(&r, &[row("PoE供电接口数", "8"), row("PoE供电接口数", "16")]).unwrap();
