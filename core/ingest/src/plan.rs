@@ -1179,28 +1179,28 @@ let mut sets = Vec::new();
             // 结果 8 口机（便宜不到哪去、PoE 只有 240W）被顶到 24 口机（370W）前面，
             // 带 12 个 AP 时整单直接不可交付——能带的机器就在候选里躺着。
             // 现在先按「预算够 / 预算不够」切成两组，口数贴合只在**每组内部**排，不跨线。
-            let groups = budget_port_split(&ordered, line, downstream_units);
-            // D-520：口数给到需求的 2 倍以上，算「大马拉小车」，排到贴合机型之后。
-            // 只在本组内插队（组内两段都非空才动）：全组只有超配机型时仍要出方案，不能筛空。
-            // 三档同一把尺子：性能档的余量偏好已由 D-433 封顶 1.5 倍，不靠超配实现。
-            // 框式层（客户写「框式 / 机框 / 主机箱」）不走 D-520：机箱本来就有几十个口，
-            // 按「4 口需求配 48 口板 = 12 倍」降档，会把客户要的机框换成一台 1U 交换机
-            // （案例 11 少 6.5 万、案例 1 少 6.5 万，正是这个回归）。
+            // D-526：容量满足的优先，都不满足时缺口小的优先（降档降到最接近的档位）
+            let perf_groups = perf_split(ordered, line);
             let apply_fit = line.class.as_deref() != Some("chassis");
-            ordered = groups
+            let ordered: Vec<&Scored> = perf_groups
                 .into_iter()
-                .flat_map(|g| {
-                    if !apply_fit {
-                        return g;
-                    }
-                    let (fit_port, over_port): (Vec<&Scored>, Vec<&Scored>) = g
-                        .iter()
-                        .partition(|s| port_over_ratio(line, &s.cand) <= 2.0);
-                    if fit_port.is_empty() || over_port.is_empty() {
-                        g
-                    } else {
-                        fit_port.into_iter().chain(over_port).collect()
-                    }
+                .flat_map(|pg| {
+                    budget_port_split(&pg, line, downstream_units)
+                        .into_iter()
+                        .flat_map(|g| {
+                            if !apply_fit {
+                                return g;
+                            }
+                            let (fit_port, over_port): (Vec<&Scored>, Vec<&Scored>) = g
+                                .iter()
+                                .partition(|s| port_over_ratio(line, &s.cand) <= 2.0);
+                            if fit_port.is_empty() || over_port.is_empty() {
+                                g
+                            } else {
+                                fit_port.into_iter().chain(over_port).collect()
+                            }
+                        })
+                        .collect::<Vec<_>>()
                 })
                 .collect();
             let mut names: Vec<String> = ordered.iter().map(|s| s.cand.sku.clone()).collect();
@@ -1706,6 +1706,52 @@ fn is_switch_line(l: &LineSpec) -> bool {
 /// 这两条是**不可跨越的线**：口数贴合（D-520）只能在这两组内部排，不能跨线。
 /// 抽成独立函数是为了能单测——round 181 指出这套分组一条用例都没有，
 /// smoke 的「端口不够」场景在修之前和修之后都拦，抓不到回归。
+/// D-526：容量 / 转发率不淘汰，但**降档要降到最接近的档位**。
+///
+/// 用户当场指出：案例 8 的核心层要 1.36Tbps，引擎给了 432Gbps 的接入级机型——
+/// 那不是「降一档」，是一步跳到底。根因是 D-525 把容量放进 `expect` 之后，
+/// 它只参与记账、完全不参与排序，经济档按成本挑，最便宜的那台就赢了。
+///
+/// 这里按「容量是否满足」切两组：满足的**全体**优先（组内仍按档位键挑最省的）；
+/// 一台都不满足时，按缺口从小到大排，最接近的在前，而不是最便宜的在前。
+/// 端口与形态仍在前面判：这个分区只作用在已经通过硬约束的候选里。
+fn perf_split<'a>(ordered: Vec<&'a Scored>, line: &LineSpec) -> Vec<Vec<&'a Scored>> {
+    let mut meets: Vec<&Scored> = Vec::new();
+    let mut falls: Vec<&Scored> = Vec::new();
+    for s in ordered {
+        let mut ok = true;
+        for e in &line.expect {
+            if e.slot != "switch_capacity_gbps" && e.slot != "forwarding_mpps" {
+                continue;
+            }
+            match s.cand.supply.get(&e.slot) {
+                Some(have) if *have + 1e-9 >= e.demand => {}
+                Some(_) => {
+                    ok = false;
+                    break;
+                }
+                // 库内没这项数据：不能当成「满足」，也不能当成「差多少」——排在不满足组末尾
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            meets.push(s);
+        } else {
+            falls.push(s);
+        }
+    }
+    // 都不满足时，缺口小的在前（headroom 是 expect 的最小比值，越小越差）
+    falls.sort_by(|a, b| {
+        let ha = a.headroom.unwrap_or(0.0);
+        let hb = b.headroom.unwrap_or(0.0);
+        hb.partial_cmp(&ha).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    vec![meets, falls]
+}
+
 fn budget_port_split<'a>(
     ordered: &[&'a Scored],
     line: &LineSpec,
@@ -1917,6 +1963,58 @@ mod tests {
             "盒式有货时不许拿框式装配顶上"
         );
         assert!(sets[0].rows.iter().all(|r| !r.cand.supply.contains_key("form_ref_only")));
+    }
+
+    #[test]
+    fn capacity_meeting_candidate_beats_a_cheaper_shortfall() {
+        // 用户当场指正（D-526）：案例 8 核心层要 1.36Tbps，引擎给了 432Gbps 的接入级机型——
+        // 那不是降一档，是一步跳到底。容量满足的候选必须排在更便宜但不满足的前面；
+        // 只有一台满足的都没有时，才按缺口从小到大退档。
+        let mut l = line_copper(8.0);
+        l.expect.push(Expectation { slot: "switch_capacity_gbps".into(), demand: 1360.0 });
+        let cheap = box_cand("CHEAP-432", 5000.0, 8.0, Some(432.0));
+        let meet = box_cand("MEET-2560", 37000.0, 8.0, Some(2560.0));
+        let demand = Demand {
+            title: "t".into(),
+            lines: vec![{
+                let mut l2 = line_copper(8.0);
+                l2.expect.push(Expectation { slot: "switch_capacity_gbps".into(), demand: 1360.0 });
+                l2
+            }],
+            rules: Vec::new(),
+            ctx: BTreeMap::new(),
+            poe_load_w: None,
+        };
+        let rig = Rig {
+            parts: Default::default(),
+            edges: Vec::new(),
+            with_engine_slot: Default::default(),
+        };
+        let cfg = ictwb_scoring::Config::default();
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let (_, sets, _) =
+            plan_all_tiers_full(&demand, &[cheap, meet], &cfg, &known, None, &[], &rig);
+        for s in &sets {
+            assert_eq!(
+                s.rows[0].cand.sku, "MEET-2560",
+                "{}档：容量满足的机型必须优先，不能因为便宜就降到不满足的档位",
+                s.tier.label()
+            );
+        }
+
+        // 反例：一台满足的都没有时，选缺口最小的，而不是最便宜的。
+        let worst = box_cand("WORST-108", 1000.0, 8.0, Some(108.0));
+        let near = box_cand("NEAR-672", 9000.0, 8.0, Some(672.0));
+        let (_, sets2, _) = plan_all_tiers_full(
+            &demand,
+            &[worst, near],
+            &cfg,
+            &known,
+            None,
+            &[],
+            &rig,
+        );
+        assert_eq!(sets2[0].rows[0].cand.sku, "NEAR-672", "都不满足时要取最接近的档位");
     }
 
     // ---------- round 183 P0：名单 ∩「有主控槽」= 空 ----------
