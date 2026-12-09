@@ -1645,7 +1645,7 @@ pub fn plan_all_tiers_full(
             }
             if unsure > 0 {
                 parts.push(format!(
-                    "{unsure} 台参数缺证据（未验证 / 品类未定），不能进方案——这一类应补参或人工确认，不用改需求"
+                    "{unsure} 台参数缺证据（未验证 / 品类未定），不能进方案——先补参核实：参数确实不支持才需要改需求"
                 ));
             }
             if parts.is_empty() {
@@ -1658,7 +1658,7 @@ pub fn plan_all_tiers_full(
     }
     if !hidden_gaps.is_empty() {
         notices.push(format!(
-            "另有候选因参数缺证据没参与比较（{}）——补参后可能更合适或更便宜，不影响本方案",
+            "另有候选因参数缺证据没参与比较（{}）——这些机型没进本方案，补参后可能更合适或更便宜",
             hidden_gaps.join(" / ")
         ));
     }
