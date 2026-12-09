@@ -41,26 +41,23 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         let Some(qty) = qty_of(seg) else { continue };
         // D-488：真实清单会重复写同一个数——「24口网络交换机 24口(非POE)」，
         // 直接相加会变成 48 口，选型就选大了一档。相同数值只算一次，不同的才相加。
-        let mut cu: u32 = 0;
-        let mut fi: u32 = 0;
-        let mut cu_seen: Vec<u32> = Vec::new();
-        for (n, kind) in ports_in(seg) {
-            match kind {
-                Media::Fiber => fi += n,
-                Media::Copper => {
-                    if !cu_seen.contains(&n) {
-                        cu_seen.push(n);
-                        cu += n;
-                    }
-                }
-                Media::Ambiguous if n >= 8 => {
-                    if !cu_seen.contains(&n) {
-                        cu_seen.push(n);
-                        cu += n;
-                    }
-                }
-                Media::Ambiguous => {}
-            }
+        // D-489：工程量清单是「名称 + 规格、型号」两段，两段会各写一遍端口数：
+        // 「12口接入层交换机POE / 规格:…支持24个电口…4个SFP+」。
+        // 原来的做法是把两段相加（12+24+4=40 口），选型跳两档；
+        // 而人工成品对这两行选的是 16 口 / 8 口机型——**以名称为准**，规格那段是抄模板的。
+        // 所以：名称段有口数就用名称段，名称段没写才用规格段，并保留冲突提示。
+        let split_at = seg.find("规格").or_else(|| seg.find("参数"));
+        let ((name_cu, name_fi), (spec_cu, spec_fi)) = match split_at {
+            Some(p) => (sum_ports(&seg[..p]), sum_ports(&seg[p..])),
+            None => (sum_ports(seg), (0, 0)),
+        };
+        let cu = if name_cu > 0 { name_cu } else { spec_cu };
+        let mut fi = if name_fi > 0 { name_fi } else { spec_fi };
+        if name_cu > 0 && spec_cu > 0 && name_cu != spec_cu {
+            let label: String = seg.chars().take(18).collect();
+            notes.push(format!(
+                "「{label}」名称写 {name_cu} 口、规格写 {spec_cu} 口，已按名称配，规格疑为抄模板，请核"
+            ));
         }
         // D-486：招标写「24 个千兆 SFP + 8 个万兆 SFP+」时，`ports_in` 会把两段**相加**成 32，
         // 但万兆口本身就是 SFP 口，正确要求是「总光口 ≥ 24，其中万兆 ≥ 8」。
@@ -265,20 +262,55 @@ fn ten_gig_count(seg: &str) -> Option<u32> {
 /// 抽「K 台」。认 `9台` / `9 台` / `×9` / `*9`。没有就不算层。
 fn qty_of(seg: &str) -> Option<u32> {
     let chars: Vec<char> = seg.chars().collect();
+    // D-489：整机优先按「台」认。清单里「配置3块48万兆板卡…1台」会先撞上「3块」，
+    // 把板卡数当成台数。
+    for want in [true, false] {
+        if let Some(n) = qty_of_with(&chars, want) {
+            return Some(n);
+        }
+    }
+    let _ = &chars;
+    for (sym, _) in [('×', 0), ('*', 0)] {
+        if let Some(i) = chars.iter().position(|c| *c == sym) {
+            let digits: String = chars[i + 1..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(n) = digits.parse::<u32>() {
+                if n > 0 {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn qty_of_with(chars: &[char], only_tai: bool) -> Option<u32> {
     for i in 0..chars.len() {
         // D-487：量词不止「台」——网桥按「对」、硬盘按「块」、线缆按「条」、机柜按「台」。
         // 只认「台」会把这些行整条丢掉（qty 抽不到 → 段被跳过）。
         // **刻意不含「个」**：招标里「24 个千兆 SFP」的「个」是端口，不是整机台数。
-        if !matches!(chars[i], '台' | '套' | '对' | '块' | '条' | '根' | '箱' | '只' | '张' | '片') {
+        if only_tai {
+            if chars[i] != '台' {
+                continue;
+            }
+        } else if !matches!(
+            chars[i],
+            '套' | '对' | '块' | '条' | '根' | '箱' | '只' | '张' | '片'
+        ) {
             continue;
         }
+        // D-489：数字必须紧贴量词。原来允许跨空格回退，
+        // 「600*600*600 3台」会拼成 6003 台。
         let mut j = i;
-        let mut digits = String::new();
-        while j > 0 && (chars[j - 1].is_ascii_digit() || chars[j - 1] == '.' || chars[j - 1] == ' ') {
+        while j > 0 && chars[j - 1] == ' ' {
             j -= 1;
-            if chars[j].is_ascii_digit() {
-                digits.insert(0, chars[j]);
-            }
+        }
+        let mut digits = String::new();
+        while j > 0 && chars[j - 1].is_ascii_digit() {
+            j -= 1;
+            digits.insert(0, chars[j]);
         }
         if let Ok(n) = digits.parse::<u32>() {
             if n > 0 {
@@ -303,6 +335,34 @@ fn qty_of(seg: &str) -> Option<u32> {
 }
 
 /// 抽「N 口 / N 个」。介质看数字前后一小段窗口里的词。
+
+/// 一段文字里的「电口下限 / 光口下限」：相同数值只算一次（清单会重复写同一个数），
+/// 不同数值相加（"24 电口 + 4 光口"）。
+fn sum_ports(seg: &str) -> (u32, u32) {
+    let mut cu = 0u32;
+    let mut fi = 0u32;
+    let mut cu_seen: Vec<u32> = Vec::new();
+    for (n, kind) in ports_in(seg) {
+        match kind {
+            Media::Fiber => fi += n,
+            Media::Copper => {
+                if !cu_seen.contains(&n) {
+                    cu_seen.push(n);
+                    cu += n;
+                }
+            }
+            Media::Ambiguous if n >= 8 => {
+                if !cu_seen.contains(&n) {
+                    cu_seen.push(n);
+                    cu += n;
+                }
+            }
+            Media::Ambiguous => {}
+        }
+    }
+    (cu, fi)
+}
+
 fn ports_in(seg: &str) -> Vec<(u32, Media)> {
     let chars: Vec<char> = seg.chars().collect();
     let mut out = Vec::new();
@@ -346,8 +406,22 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
         let Some(n) = num.parse::<u32>().ok().filter(|n| *n > 0) else { continue };
         // 介质词的归属：单位是「口」时，介质只能写在数字之前（"48口" 后面的 "+4光口" 是另一项）；
         // 单位是「个」时，介质通常跟在后面（"4个SFP光口"），找不到再看前面。
-        let before: String = chars[start.saturating_sub(8)..start].iter().collect();
-        let after: String = chars[(k + 1).min(chars.len())..(k + 1 + 8).min(chars.len())].iter().collect();
+        // D-489：「4个1G/10G BASE-X SFP+端口」这种写法，SFP 距离数字有 12 个字符，
+        // 8 字符窗口看不到，于是回退看前面、"支持24个10/100/1000BASE-T电口,支持" 里的「电口」
+        // 把 4 判成了电口（24+4=28）。这里：after 放大到 16 字符；
+        // before 先按分隔符截断，只留紧邻本数字的那一小段，避免前一子句串味。
+        let before_raw: String = chars[start.saturating_sub(10)..start].iter().collect();
+        let before: String = match before_raw
+            .char_indices()
+            .rev()
+            .find(|(_, c)| matches!(c, ',' | '，' | '、' | ';' | '；'))
+        {
+            Some((p, c)) => before_raw[p + c.len_utf8()..].to_string(),
+            None => before_raw,
+        };
+        let after: String = chars[(k + 1).min(chars.len())..(k + 17).min(chars.len())]
+            .iter()
+            .collect();
         let judge = |w: &str| -> Option<Media> {
             let up = w.to_uppercase();
             if up.contains("SFP") || w.contains('光') {
@@ -841,15 +915,26 @@ fn sfp_ports(seg: &str) -> (Option<u32>, Option<u32>) {
     while i + 2 < b.len() {
         if b[i] == 'S' && b[i + 1] == 'F' && b[i + 2] == 'P' {
             // 往前找数字，中间只跳过符号与「个/口/≥」
+            // D-489：真实招标写「4个1G/10G BASE-X SFP+端口」——SFP 前面隔着速率、模式、
+            // 型号字母，原实现遇到字母就 break，光口数取不到（4 个 SFP+ 悄悄丢了）。
+            // 现在往前扫最多 24 字符：字母/符号/「个口千兆」照跳，但遇到「10G」「1G」这类
+            // 速率数字要跳过整个数字（否则会把 10G 的 10 当成光口数）。
             let mut j = i;
             let mut num: Option<u32> = None;
-            while j > 0 {
+            let mut steps = 0usize;
+            while j > 0 && steps < 24 {
                 j -= 1;
                 let c = b[j];
                 if c.is_ascii_digit() {
                     let mut k = j;
                     while k > 0 && b[k - 1].is_ascii_digit() {
                         k -= 1;
+                    }
+                    let nxt: String = b[(j + 1).min(b.len())..(j + 3).min(b.len())].iter().collect();
+                    if matches!(nxt.chars().next(), Some('G') | Some('M') | Some('g') | Some('m')) {
+                        steps += 1;
+                        j = k;
+                        continue;
                     }
                     num = b[k..=j].iter().collect::<String>().parse::<u32>().ok();
                     // 数字前面是不是「万兆」
@@ -863,9 +948,15 @@ fn sfp_ports(seg: &str) -> (Option<u32>, Option<u32>) {
                     }
                     break;
                 }
-                if !matches!(c, '个' | '口' | '≥' | '>' | '=' | ' ' | '+' | '×' | '*' | '兆' | '千') {
+                if !matches!(
+                    c,
+                    '个' | '口' | '≥' | '>' | '=' | ' ' | '+' | '×' | '*' | '兆' | '千' | '/' | '-'
+                        | '、' | '，' | ','
+                ) && !c.is_ascii_alphabetic()
+                {
                     break;
                 }
+                steps += 1;
             }
             i += 3;
             continue;
