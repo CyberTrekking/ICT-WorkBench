@@ -1226,6 +1226,124 @@ fn main() {
         }
     }
 
+    // D-532（2026-12-09 用户当场拍板「引擎不改，另列便宜机型+差价」）：
+    // 小交换机写的「上行 4 个 2.5GE 光口」多半是设备规格抄来的——人工成品按电口配、
+    // 光口不够只在偏离表里写一句（案例 11 十几层都是这么做的）。引擎仍按字面卡，
+    // 但必须把「只按电口能换哪台、差几个光口、差多少钱」摆出来，别让人自己回去翻 537 个型号。
+    let has_fiber_hard = demand.lines.iter().any(|l| {
+        l.hard
+            .iter()
+            .any(|r| r.slot == "fiber_ports" || r.slot == "fiber_10g_ports")
+    });
+    if has_fiber_hard && sets[0].is_complete() && sets[0].rows.len() == demand.lines.len() {
+        let no_fiber_lines: Vec<LineSpec> = demand
+            .lines
+            .iter()
+            .map(|l| LineSpec {
+                label: l.label.clone(),
+                class: l.class.clone(),
+                qty: l.qty,
+                hard: l
+                    .hard
+                    .iter()
+                    .filter(|r| r.slot != "fiber_ports" && r.slot != "fiber_10g_ports")
+                    .cloned()
+                    .collect(),
+                expect: l.expect.clone(),
+                models: l.models.clone(),
+            })
+            .collect();
+        let no_fiber = Demand {
+            title: demand.title.clone(),
+            lines: no_fiber_lines,
+            rules: demand.rules.clone(),
+            ctx: demand.ctx.clone(),
+            poe_load_w: demand.poe_load_w,
+        };
+        let (_, nfsets, _) =
+            plan_all_tiers_full(&no_fiber, &cands, &cfg, &known, Some(&subs), &cases, &rig);
+        if nfsets[0].rows.len() == sets[0].rows.len() {
+            let mut sum_strict = 0.0;
+            let mut sum_loose = 0.0;
+            let mut items: Vec<String> = Vec::new();
+            for (idx, (a, b)) in sets[0]
+                .rows
+                .iter()
+                .zip(nfsets[0].rows.iter())
+                .enumerate()
+            {
+                if a.cand.sku == b.cand.sku {
+                    continue;
+                }
+                let strict = a.cand.price * f64::from(a.qty);
+                let loose_p = b.cand.price * f64::from(b.qty);
+                let gap = strict - loose_p;
+                if gap < 1000.0 {
+                    continue;
+                }
+                // 该层必须真有电口需求（≥8）：只有光口、没有电口的层，去掉光口就
+                // 没有任何端口约束，会换出 42 元的 5 口小机（案例 1 实测）。
+                let has_copper_need = demand
+                    .lines
+                    .get(idx)
+                    .is_some_and(|l| {
+                        l.hard.iter().any(|r| {
+                            r.slot == "copper_ports"
+                                && matches!(r.kind, ictwb_match::Kind::AtLeast(n) if n >= 8.0)
+                        })
+                    });
+                // 只对**接入层小交换机**给这个选项：核心/汇聚的光口是主线需求，
+                // 去掉光口比价毫无意义（框式机箱还会被拿去和盒式机比，差出几十万）。
+                let is_edge_switch = a.cand.cls.as_deref() == Some("switch")
+                    && !a.label.contains("核心")
+                    && !a.label.contains("汇聚");
+                // 差几个光口：需求（千兆 + 万兆，取该层 hard 里的下限）减去这台实配的对应口数
+                let want_fiber: f64 = demand
+                    .lines
+                    .get(idx)
+                    .map(|l| {
+                        l.hard
+                            .iter()
+                            .filter(|r| {
+                                r.slot == "fiber_ports" || r.slot == "fiber_10g_ports"
+                            })
+                            .map(|r| match r.kind {
+                                ictwb_match::Kind::AtLeast(n) => n,
+                                _ => 0.0,
+                            })
+                            .sum()
+                    })
+                    .unwrap_or(0.0);
+                let got_fiber = b.cand.supply.get("fiber_ports").copied().unwrap_or(0.0)
+                    + b.cand.supply.get("fiber_10g_ports").copied().unwrap_or(0.0);
+                let short_n = (want_fiber - got_fiber).max(0.0);
+                if !is_edge_switch || !has_copper_need || short_n < 1.0 {
+                    continue;
+                }
+                let short = format!("差 {:.0} 个光口", short_n);
+                sum_strict += strict;
+                sum_loose += loose_p;
+                items.push(format!(
+                    "{}：现按光口选 {}（{:.0} 元/台）；只按电口可换 {}（{:.0} 元/台，{}，{} 台省 {:.0}）",
+                    a.label, a.cand.sku, a.cand.price, b.cand.sku, b.cand.price, short, a.qty, gap
+                ));
+            }
+            if !items.is_empty() {
+                println!("\n[可省] 这几层的「上行光口」如果是设备规格抄来的、实际只要电口，可以换更便宜的（差的光口要自己认）：");
+                for i in &items {
+                    println!("  · {i}");
+                }
+                println!(
+                    "  这 {} 层合计 {:.0} → {:.0}，省 {:.0} 元。引擎不会替你放宽——要按这个配，就把该层的光口要求从需求里去掉或改成「上联 ≥2 口」",
+                    items.len(),
+                    sum_strict,
+                    sum_loose,
+                    sum_strict - sum_loose
+                );
+            }
+        }
+    }
+
     // 三档实际是不是三套——同单就要说（D-429 TIER_IDENTICAL）
     let uniq: std::collections::BTreeSet<&str> = sigs.iter().map(|(_, s)| s.as_str()).collect();
     if uniq.len() < sigs.len() {
