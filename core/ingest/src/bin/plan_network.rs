@@ -262,7 +262,7 @@ fn main() {
         );
         if t.ok.is_empty() {
             // D-495：优先挑**同品类**的候选来说。
-            // 原来取 unsure 里的第一个，于是交换机层报「最接近的是 MODEL-0307 V2（一台网关）」，
+            // 原来取 unsure 里的第一个，于是交换机层报「最接近的是某台网关」，
             // 用户照着这条去找型号会彻底走错门——那台网关连一个光口都没有。
             let same: Vec<&(ictwb_ingest::plan::Cand, Vec<String>)> = t
                 .unsure
