@@ -651,6 +651,21 @@ pub fn plan_all_tiers_full(
     let cls_of: BTreeMap<&str, Option<&str>> =
         cands.iter().map(|c| (c.sku.as_str(), c.cls.as_deref())).collect();
 
+    // 整网（多层）案例：**不按层硬套**。案例里记的是一串型号，层与型号的对应顺序
+    // 依赖人工清单的书写顺序，拿去对「网关层用哪个」就是瞎猜，猜错比不提示更坏。
+    // 所以只把整条案例摆出来供人看，一个字都不参与排序（D-446 的边界仍在：只提示不淘汰）。
+    if demand.lines.len() > 1 && !cases.is_empty() {
+        if let Some((sim, c)) = best_case(&demand.title, cases, CASE_COVER) {
+            notices.push(format!(
+                "参考案例 {}（覆盖本需求 {:.0}%）：当时的原始需求「{}」，人工配的是「{}」——整网案例只供对照，不参与淘汰，也不替你改选型",
+                c.case_id,
+                sim * 100.0,
+                c.demand_text,
+                c.solution
+            ));
+        }
+    }
+
     let mut sets = Vec::new();
     for tier in Tier::all() {
         let mut rows = Vec::new();
@@ -791,7 +806,10 @@ pub fn load_cases_excluding(db: &ictwb_db::Db, exclude_source: &str) -> Vec<Case
     let mut stmt = match conn.prepare(
         "SELECT case_id, scene, demand_text, solution
            FROM case_lib
-          WHERE channel = 'verified' AND level >= 1
+          -- verified（逐单核过）与 audit（抽检核过）都能当参考；weak 只是记了一笔，不作参考。
+          -- 真实成交案例绝大多数只能做到 audit，只认 verified 等于把真实案例全挡在门外
+          -- （案例10 实测：导进去了 1 条，配单时仍报「可用 0 条」）。
+          WHERE channel IN ('verified', 'audit') AND level >= 1
             AND solution IS NOT NULL AND solution <> ''
             AND (?1 = '' OR source IS NULL OR instr(source, ?1) = 0)",
     ) {

@@ -20,6 +20,187 @@ pub struct Hit {
     pub how: &'static str,
 }
 
+/// 按层列出来的设备清单（BOM）→ 需求层。
+///
+/// 真实案例里客户常常不是描述场景，而是直接给一张清单：
+/// 「二层网管交换机 48口+4光口 9台；24口+2光口 11台；16口+2光口 8台」。
+/// 这种文本**没有场景、没有人数**，场景解析只会抓到第一个数字，把 5 层压成 1 层——
+/// 案例10 实测就是这么错的（9+11+8+3+4 台被读成「2 台 24 口」）。
+///
+/// 判据很硬：一段话里必须同时有「N 口」和「K 台」才算一层；一层都没有就返回 `None`，
+/// 交回场景解析，不抢活。识别到 ≥2 层才认为这是清单，避免把普通一句话需求误判成清单。
+pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
+    let segs: Vec<&str> = text
+        .split(['；', ';', '\n', '。'])
+        .map(str::trim)
+        .filter(|s| s.chars().count() >= 4)
+        .collect();
+    let mut lines: Vec<Value> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    for seg in segs {
+        let Some(qty) = qty_of(seg) else { continue };
+        let (mut cu, mut fi) = (0u32, 0u32);
+        for (n, kind) in ports_in(seg) {
+            match kind {
+                Media::Fiber => fi += n,
+                Media::Copper => cu += n,
+                Media::Ambiguous if n >= 8 => cu += n,
+                Media::Ambiguous => {}
+            }
+        }
+        if cu == 0 && fi == 0 {
+            continue;
+        }
+        let mut hard = Vec::new();
+        if cu > 0 {
+            hard.push(json!({"slot": "copper_ports", "at_least": cu}));
+        }
+        if fi > 0 {
+            hard.push(json!({"slot": "fiber_ports", "at_least": fi}));
+        }
+        let label: String = seg.chars().take(16).collect();
+        lines.push(json!({"label": label, "class": "switch", "qty": qty, "hard": hard}));
+
+        // 功能要求只提示、不判定：这几个词在库里没有对应槽位，硬套会误杀。
+        let mut wants: Vec<&str> = Vec::new();
+        if seg.contains("三层") || seg.contains("OSPF") || seg.contains("静态路由") {
+            wants.push("三层路由（OSPF/静态路由）");
+        }
+        if seg.contains("环网") || seg.contains("G.8032") {
+            wants.push("环网保护（G.8032）");
+        }
+        if seg.contains("网管") || seg.contains("管理") {
+            wants.push("可管理");
+        }
+        if seg.contains("万兆") || seg.contains("SFP+") || seg.contains("10G") {
+            wants.push("万兆上联");
+        }
+        if !wants.is_empty() {
+            notes.push(format!(
+                "「{}」还要求 {}——这几项目前没有判定槽位，选型只按端口数与介质，请人工核",
+                label,
+                wants.join("、")
+            ));
+        }
+    }
+    if lines.len() < 2 {
+        return None;
+    }
+    Some((lines, notes))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Media {
+    Copper,
+    Fiber,
+    Ambiguous,
+}
+
+/// 抽「K 台」。认 `9台` / `9 台` / `×9` / `*9`。没有就不算层。
+fn qty_of(seg: &str) -> Option<u32> {
+    let chars: Vec<char> = seg.chars().collect();
+    for i in 0..chars.len() {
+        if chars[i] != '台' {
+            continue;
+        }
+        let mut j = i;
+        let mut digits = String::new();
+        while j > 0 && (chars[j - 1].is_ascii_digit() || chars[j - 1] == '.' || chars[j - 1] == ' ') {
+            j -= 1;
+            if chars[j].is_ascii_digit() {
+                digits.insert(0, chars[j]);
+            }
+        }
+        if let Ok(n) = digits.parse::<u32>() {
+            if n > 0 {
+                return Some(n);
+            }
+        }
+    }
+    for (sym, _) in [('×', 0), ('*', 0)] {
+        if let Some(i) = chars.iter().position(|c| *c == sym) {
+            let digits: String = chars[i + 1..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(n) = digits.parse::<u32>() {
+                if n > 0 {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 抽「N 口 / N 个」。介质看数字前后一小段窗口里的词。
+fn ports_in(seg: &str) -> Vec<(u32, Media)> {
+    let chars: Vec<char> = seg.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
+            i += 1;
+        }
+        let num: String = chars[start..i].iter().filter(|c| c.is_ascii_digit()).collect();
+        // 数字后面允许跟 " 个" 或直接 "口"
+        let mut k = i;
+        while k < chars.len() && (chars[k] == ' ' || chars[k] == '≥' || chars[k] == '>') {
+            k += 1;
+        }
+        // 「4光口 / 2电口」这种数字直接跟介质的写法（真实需求里最常见）
+        let suffix3: String = chars[k..(k + 3).min(chars.len())].iter().collect();
+        let direct_media = if suffix3.starts_with("光口") || suffix3.starts_with("万兆") {
+            Some(Media::Fiber)
+        } else if suffix3.starts_with("电口") {
+            Some(Media::Copper)
+        } else {
+            None
+        };
+        let unit = chars.get(k).copied();
+        let is_port = direct_media.is_some()
+            || unit == Some('口')
+            || (unit == Some('个')
+                && matches!(
+                    chars.get(k + 1),
+                    Some('1') | Some('2') | Some('4') | Some('8') | Some('S') | Some('s') | Some('万') | Some('千')
+                ));
+        if !is_port {
+            // "≤50ms"、"1000Mbps" 之类不是端口
+            continue;
+        }
+        let Some(n) = num.parse::<u32>().ok().filter(|n| *n > 0) else { continue };
+        // 介质词的归属：单位是「口」时，介质只能写在数字之前（"48口" 后面的 "+4光口" 是另一项）；
+        // 单位是「个」时，介质通常跟在后面（"4个SFP光口"），找不到再看前面。
+        let before: String = chars[start.saturating_sub(8)..start].iter().collect();
+        let after: String = chars[(k + 1).min(chars.len())..(k + 1 + 8).min(chars.len())].iter().collect();
+        let judge = |w: &str| -> Option<Media> {
+            let up = w.to_uppercase();
+            if up.contains("SFP") || w.contains('光') {
+                Some(Media::Fiber)
+            } else if w.contains('电') || up.contains("BASE-T") || up.contains("RJ45") {
+                Some(Media::Copper)
+            } else {
+                None
+            }
+        };
+        let media = if let Some(m) = direct_media {
+            m
+        } else if unit == Some('个') {
+            judge(&after).or_else(|| judge(&before)).unwrap_or(Media::Ambiguous)
+        } else {
+            judge(&before).unwrap_or(Media::Ambiguous)
+        };
+        out.push((n, media));
+    }
+    out
+}
+
 /// 解析出的需求画像。字段全为 `Option` 是刻意的：没提到就是没提到。
 #[derive(Clone, Debug, Default)]
 pub struct Nlq {

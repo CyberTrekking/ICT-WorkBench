@@ -3,7 +3,7 @@
 //! 钉的是「有依据才说」这条：能推的要标 derived，推不出的要进 unsure，
 //! 定不出层要直接 Err，而不是配一个客户没要的方案。
 
-use ictwb_ingest::nlq::{digest, to_demand};
+use ictwb_ingest::nlq::{bom_layers, digest, to_demand};
 
 #[test]
 fn hotel_rooms_derives_one_ap_per_room() {
@@ -75,4 +75,29 @@ fn no_fast_talk_no_rate_guess() {
     let ap = d["lines"].as_array().unwrap().iter().find(|l| l["class"] == "ap").unwrap();
     assert!(ap["expect"].as_array().unwrap().iter().all(|e| e["slot"] != "wifi_rate_mbps"),
         "客户没说快，不许自己加：{:?}", ap["expect"]);
+}
+
+#[test]
+fn bom_list_is_read_layer_by_layer() {
+    let text = "机房改造：48口+4光口 9台；24口+2光口 11台；16口+2光口 8台；48口+4万兆 3台；24口+4万兆 4台";
+    let (lines, _notes) = bom_layers(text).expect("这是按层清单");
+    assert_eq!(lines.len(), 5);
+    let qty: Vec<u64> = lines.iter().map(|l| l["qty"].as_u64().unwrap()).collect();
+    assert_eq!(qty, vec![9, 11, 8, 3, 4]);
+    let first = &lines[0]["hard"];
+    let pairs: Vec<(String, u64)> = first
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| (h["slot"].as_str().unwrap().to_string(), h["at_least"].as_u64().unwrap()))
+        .collect();
+    assert!(pairs.contains(&("copper_ports".to_string(), 48)), "{pairs:?}");
+    assert!(pairs.contains(&("fiber_ports".to_string(), 4)), "{pairs:?}");
+}
+
+#[test]
+fn a_plain_sentence_is_not_treated_as_bom() {
+    // 一句话需求里也有「口」和「台」，但没有分行分层，不能抢场景解析的活
+    let text = "酒店130间客房要无线覆盖，另外60个网口给摄像头";
+    assert!(bom_layers(text).is_none(), "一句话需求不该被当成清单");
 }

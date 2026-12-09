@@ -24,6 +24,27 @@ fn main() {
         }
     };
 
+    // 先看是不是「按层列的清单」。真实案例里这种写法很常见（案例10 就是），
+    // 场景解析对它只会抓第一个数字，把几层压成一层。
+    if let Some((lines, notes)) = nlq::bom_layers(&text) {
+        println!("【识别为按层清单】{} 层（每层按端口数与介质选型）", lines.len());
+        for n in &notes {
+            println!("  · {n}");
+        }
+        let body = serde_json::to_string_pretty(&serde_json::json!({
+            "title": text.trim(),
+            "lines": lines,
+        }))
+        .expect("序列化失败");
+        println!("\n【需求 JSON】");
+        println!("{body}");
+        if let Some(out) = arg("--out") {
+            std::fs::write(&out, &body).expect("写文件失败");
+            println!("\n已写入 {out}");
+        }
+        return;
+    }
+
     let n = nlq::digest(&text);
     println!("【读到了什么】");
     print!("{}", nlq::explain(&n));
