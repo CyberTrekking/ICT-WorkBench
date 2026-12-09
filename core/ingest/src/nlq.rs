@@ -58,6 +58,15 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         if fi > 0 {
             hard.push(json!({"slot": "fiber_ports", "at_least": fi}));
         }
+        // D-483：招标写「≥24 个千兆 SFP」是光口要求，不能当电口。
+        let (gig, ten) = sfp_ports(seg);
+        if let Some(n) = gig {
+            hard.push(json!({"slot": "fiber_ports", "at_least": n}));
+            notes.push(format!("「{n} 个千兆 SFP」是光口，已按光口数卡（不是电口）"));
+        }
+        if let Some(n) = ten {
+            hard.push(json!({"slot": "fiber_10g_ports", "at_least": n}));
+        }
         // D-477：需求明确写「三层」就真的当硬条件筛，不再只写一行提示。
         // 只有需求侧要求才加，「二层网管」不会被误判（判据是含「三层」，不是含「网管」）。
         if seg.contains("三层") || seg.contains("OSPF") || seg.contains("静态路由") {
@@ -274,6 +283,8 @@ pub struct Nlq {
     pub forward_mpps: Option<f32>,
     /// D-478 的万兆口数，同样两条路径都要有
     pub ten_gig: Option<u32>,
+    /// D-483：招标写「24 个千兆 SFP」时的光口下限
+    pub fiber_min: Option<u32>,
 }
 
 fn grab_num(text: &str, tails: &[&str]) -> Option<(u32, String)> {
@@ -398,6 +409,11 @@ pub fn digest(text: &str) -> Nlq {
     n.capacity_gbps = value_after(t, "交换容量");
     n.forward_mpps = value_after(t, "包转发率");
     n.ten_gig = ten_gig_count(t);
+    let (gsfp, tsfp) = sfp_ports(t);
+    n.fiber_min = gsfp;
+    if n.ten_gig.is_none() {
+        n.ten_gig = tsfp;
+    }
     if n.capacity_gbps.is_some() {
         n.hits.push(Hit { slot: "switch_capacity_gbps".into(), value: format!("{}", n.capacity_gbps.unwrap()), evidence: "交换容量".into(), how: "stated" });
     }
@@ -511,7 +527,10 @@ fn ceil_div(a: u32, b: u32) -> u32 {
 pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     let mut lines: Vec<Value> = Vec::new();
 
-    if let Some(ports) = n.ports {
+    // D-483：招标单可能只写光口（「24 个千兆 SFP」），一个字电口都不提。
+    // 原来这里以电口为门槛，于是这种单子连"层"都生不出来，只能报「配不出来」。
+    if n.ports.is_some() || n.fiber_min.is_some() || n.ten_gig.is_some() {
+        let ports = n.ports.unwrap_or(0);
         // 客户说的「60 个网口」通常是给电脑/摄像头的点位，**AP 上联还要另外占口**。
         // 不加上这部分，130 台 AP 配 3 台 24 口交换机会被端口账直接拦掉，
         // 而客户看着会莫名其妙——他明明说了 60 个口。所以这里并入并标注是推的。
@@ -520,8 +539,11 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // 每台按 24 口算台数；单台至少要能容纳 min(需求, 24) 口，
         // 否则 96 个点会被推成「4 台 8 口交换机」这种能通过校验但现场没法用的方案。
         let per = 24u32;
-        let qty = ceil_div(total, per);
-        let mut hard = vec![json!({"slot": "copper_ports", "at_least": total.min(per)})];
+        let qty = if total == 0 { 1 } else { ceil_div(total, per) };
+        let mut hard: Vec<serde_json::Value> = Vec::new();
+        if ports > 0 {
+            hard.push(json!({"slot": "copper_ports", "at_least": total.min(per)}));
+        }
         if n.poe {
             hard.push(json!({"slot": "poe", "present": true}));
         }
@@ -534,6 +556,9 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         }
         if let Some(k) = n.ten_gig {
             hard.push(json!({"slot": "fiber_10g_ports", "at_least": k}));
+        }
+        if let Some(f) = n.fiber_min {
+            hard.push(json!({"slot": "fiber_ports", "at_least": f}));
         }
         lines.push(json!({
             "label": "有线接入",
@@ -650,4 +675,50 @@ fn value_after(seg: &str, key: &str) -> Option<f32> {
         v *= 1024.0;
     }
     (v > 0.0).then_some(v)
+}
+
+/// D-483：招标单的「≥24 个千兆 SFP，≥8 个万兆 SFP+」。
+/// 这两项都是**光口**，而 `digest` 原来只认「个口」，把 24 个 SFP 当成 24 个电口，
+/// 于是要求 24 个光口的核心交换机被塞进一台 24 电口的接入机。
+/// 返回 (千兆光口下限, 万兆光口下限)。
+fn sfp_ports(seg: &str) -> (Option<u32>, Option<u32>) {
+    let b: Vec<char> = seg.chars().collect();
+    let mut gig: Option<u32> = None;
+    let mut ten: Option<u32> = None;
+    let mut i = 0usize;
+    while i + 2 < b.len() {
+        if b[i] == 'S' && b[i + 1] == 'F' && b[i + 2] == 'P' {
+            // 往前找数字，中间只跳过符号与「个/口/≥」
+            let mut j = i;
+            let mut num: Option<u32> = None;
+            while j > 0 {
+                j -= 1;
+                let c = b[j];
+                if c.is_ascii_digit() {
+                    let mut k = j;
+                    while k > 0 && b[k - 1].is_ascii_digit() {
+                        k -= 1;
+                    }
+                    num = b[k..=j].iter().collect::<String>().parse::<u32>().ok();
+                    // 数字前面是不是「万兆」
+                    let pre: String = b[k.saturating_sub(2)..k].iter().collect();
+                    if let Some(n) = num.filter(|n| *n > 0) {
+                        if pre.contains('万') {
+                            ten = Some(ten.map_or(n, |m: u32| m.max(n)));
+                        } else {
+                            gig = Some(gig.map_or(n, |m: u32| m.max(n)));
+                        }
+                    }
+                    break;
+                }
+                if !matches!(c, '个' | '口' | '≥' | '>' | '=' | ' ' | '+' | '×' | '*' | '兆' | '千') {
+                    break;
+                }
+            }
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
+    (gig, ten)
 }
