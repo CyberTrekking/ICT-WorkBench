@@ -92,7 +92,17 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             ));
         }
         let label: String = seg.chars().take(16).collect();
-        lines.push(json!({"label": label, "class": "switch", "qty": qty, "hard": hard}));
+        // D-484：GPON/EPON 光单元不是交换机，标成 pon 让品类准入直接挡掉，
+        // 否则会拿一台普通 24 口 PoE 交换机去顶人家的光网络单元。
+        let cls = if ["GPON", "gpon", "EPON", "epon", "光单元", "ONU", "OLT"]
+            .iter()
+            .any(|k| seg.contains(k))
+        {
+            "pon"
+        } else {
+            "switch"
+        };
+        lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard}));
 
         // 剩下的功能要求只提示、不判定：这几个词在库里还没有对应槽位，硬套会误杀。
         // （三层路由已升为 hard 判定，见上面 D-477。）
@@ -285,6 +295,11 @@ pub struct Nlq {
     pub ten_gig: Option<u32>,
     /// D-483：招标写「24 个千兆 SFP」时的光口下限
     pub fiber_min: Option<u32>,
+    /// D-484：这段要的是 GPON/EPON 光单元（ONU/OLT），库里没有这个品类
+    pub pon: bool,
+    /// D-484：客户明写「12 台」时的整机台数。原先把 12 台报成 1 台，
+    /// 因为只按端口数推台数——「12 台 24 口」被推成 ceil(24/24)=1。
+    pub units: Option<u32>,
 }
 
 fn grab_num(text: &str, tails: &[&str]) -> Option<(u32, String)> {
@@ -409,6 +424,12 @@ pub fn digest(text: &str) -> Nlq {
     n.capacity_gbps = value_after(t, "交换容量");
     n.forward_mpps = value_after(t, "包转发率");
     n.ten_gig = ten_gig_count(t);
+    if n.aps.is_none() {
+        n.units = grab_num(t, &["台"]).map(|x| x.0);
+    }
+    n.pon = ["GPON", "gpon", "EPON", "epon", "光单元", "ONU", "OLT"]
+        .iter()
+        .any(|k| t.contains(k));
     let (gsfp, tsfp) = sfp_ports(t);
     n.fiber_min = gsfp;
     if n.ten_gig.is_none() {
@@ -539,7 +560,12 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // 每台按 24 口算台数；单台至少要能容纳 min(需求, 24) 口，
         // 否则 96 个点会被推成「4 台 8 口交换机」这种能通过校验但现场没法用的方案。
         let per = 24u32;
-        let qty = if total == 0 { 1 } else { ceil_div(total, per) };
+        // 客户写明了「12 台」就按 12 台，不再拿端口数反推（反推会把 12 台 24 口压成 1 台）
+        let qty = match n.units {
+            Some(u) if u > 0 => u,
+            _ if total == 0 => 1,
+            _ => ceil_div(total, per),
+        };
         let mut hard: Vec<serde_json::Value> = Vec::new();
         if ports > 0 {
             hard.push(json!({"slot": "copper_ports", "at_least": total.min(per)}));
@@ -562,7 +588,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         }
         lines.push(json!({
             "label": "有线接入",
-            "class": "switch",
+            "class": if n.pon { "pon" } else { "switch" },
             "qty": qty,
             "hard": hard,
             "expect": [{"slot": "copper_ports", "demand": total}]
