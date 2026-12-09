@@ -363,10 +363,15 @@ impl Rig {
         }
         let mut parts = BTreeMap::new();
         if let Ok(mut st) = conn.prepare(
-            "SELECT sku_id, price, COALESCE(cost, price) FROM sku WHERE role IN ('subassembly','bundle')",
+            "SELECT sku_id, price, cost FROM sku WHERE role IN ('subassembly','bundle')",
         ) {
             if let Ok(rows) = st.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))
+                // cost 缺失读成 0.0 = 「未知」，绝不回落到 price
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, Option<f64>>(2)?.unwrap_or(0.0),
+                ))
             }) {
                 for (sku, price, cost) in rows.flatten() {
                     parts.insert(
@@ -414,10 +419,15 @@ impl Rig {
 pub fn load_candidates(db: &ictwb_db::Db, classes: &BTreeMap<String, String>) -> Vec<Cand> {
     let conn = db.connection();
     let mut stmt = conn
-        .prepare("SELECT sku_id, price, COALESCE(cost, price) FROM sku WHERE role = 'finished'")
+        .prepare("SELECT sku_id, price, cost FROM sku WHERE role = 'finished'")
         .expect("读 sku");
     let base: Vec<(String, f64, f64)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_map([], |r| {
+            // 同上：成本列缺失 → 0.0（未知），不许拿售价补
+            let price: f64 = r.get(1)?;
+            let cost: Option<f64> = r.get(2)?;
+            Ok((r.get(0)?, price, cost.unwrap_or(0.0)))
+        })
         .expect("query sku")
         .filter_map(Result::ok)
         .collect();
@@ -925,8 +935,12 @@ pub fn economy_cost_tolerance(cfg: &Config) -> f64 {
     cfg.tolerance.economy_cost_tolerance
 }
 
+/// 排序用的「成本」。**成本缺失时不许拿售价顶**（round 187 抓到 `COALESCE(cost, price)`）：
+/// 售价顶成本等于让报价混进成本口径，和 R-32 / D-257 / D-343 直接冲突，而且静默无痕。
+/// 缺成本返回 `INFINITY`——经济档的 `within_cost_cap` 会把它判到带外排最后，
+/// 效果是「成本不知道就不许当经济档首选」，而不是「用报价假装便宜」。
 fn eff_cost(c: &Cand) -> f64 {
-    if c.cost > 0.0 { c.cost } else { c.price }
+    if c.cost > 0.0 { c.cost } else { f64::INFINITY }
 }
 
 /// 经济档：成本容差内取报价最低。返回 `None` 表示没有落在容差内的候选（交给正常排序）。

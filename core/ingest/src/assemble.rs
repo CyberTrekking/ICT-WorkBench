@@ -37,6 +37,9 @@ const PORT_SLOTS: [&str; 3] = ["copper_ports", "fiber_ports", "fiber_10g_ports"]
 
 /// 装配出来的一台整机。
 struct Build {
+    /// 这组装配对应的机箱型号。原来靠「价格相加等于 best.price」反查，
+    /// 改成按成本排序后价格不再唯一，反查会挑错机箱（round 187 同族问题），故直接记录。
+    chassis: String,
     boards: Vec<(String, u32)>,
     engine: Option<String>,
     psu: Option<String>,
@@ -207,8 +210,14 @@ fn chassis_fits(line: &LineSpec, c: &Cand) -> bool {
     true
 }
 
+/// 选件用的成本键。**按成本挑件，不按报价**（D-534 / D-535）：整机成本是件成本累加，
+/// 按报价挑件会让组合机的成本不是最低。成本缺失按「无穷大」排最后，不用报价顶。
+fn cost_key(c: &Cand) -> f64 {
+    if c.cost > 0.0 { c.cost } else { f64::INFINITY }
+}
+
 fn cheapest<'a>(cands: &[&'a Cand]) -> Option<&'a Cand> {
-    cands.iter().copied().min_by(|a, b| a.price.partial_cmp(&b.price).unwrap_or(std::cmp::Ordering::Equal))
+    cands.iter().copied().min_by(|a, b| cost_key(a).total_cmp(&cost_key(b)))
 }
 
 /// 对一层需求做装配。返回合成的一台整机；配不出返回 `None`（不猜、不硬凑）。
@@ -229,7 +238,7 @@ pub fn assemble_line(
         let engine = peers(&c.sku, "engine_for", edges)
             .into_iter()
             .filter_map(|m| parts.get(m))
-            .min_by(|a, b| a.price.partial_cmp(&b.price).unwrap_or(std::cmp::Ordering::Equal))
+            .min_by(|a, b| cost_key(a).total_cmp(&cost_key(b)))
             .map(|p| p.sku.clone());
         let psu = {
             let cands: Vec<&Cand> = peers(&c.sku, "requires", edges)
@@ -340,38 +349,25 @@ pub fn assemble_line(
                 !matches!(have, Some(v) if v + 1e-9 >= e.demand)
             })
             .count();
-        built.push(Build { boards, engine, psu, price, cost, supply, note, over: board_over.clone(), expect_miss });
+        built.push(Build { chassis: c.sku.clone(), boards, engine, psu, price, cost, supply, note, over: board_over.clone(), expect_miss });
     }
-    // D-524：先比「可降项满足度」，再比价格。差 90 倍容量的便宜机箱不能靠低价挤掉
+    // D-524：先比「可降项满足度」，再比**成本**。差 90 倍容量的便宜机箱不能靠低价挤掉
     // 能满足的那台——那是把过配换成了不达标，方向更错。
+    // D-535（round 187）：第二键由 price 改 cost——组合机要的是公司少花钱，不是报价看着低。
     let best = built.into_iter().min_by(|a, b| {
         a.expect_miss
             .cmp(&b.expect_miss)
-            .then_with(|| a.price.partial_cmp(&b.price).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| {
+                let (ka, kb) = (
+                    if a.cost > 0.0 { a.cost } else { f64::INFINITY },
+                    if b.cost > 0.0 { b.cost } else { f64::INFINITY },
+                );
+                ka.total_cmp(&kb)
+            })
     })?;
     let head = chassis_pool
         .iter()
-        .find(|c| {
-            // 挑回那台价格 + 件价等于 best.price 的机箱：少见价格完全相等时取第一台，
-            // 只影响展示、不影响可用性。
-            let mut p = c.price;
-            for (sku, q) in &best.boards {
-                if let Some(x) = parts.get(sku) {
-                    p += x.price * f64::from(*q);
-                }
-            }
-            if let Some(e) = &best.engine {
-                if let Some(x) = parts.get(e) {
-                    p += x.price;
-                }
-            }
-            if let Some(s) = &best.psu {
-                if let Some(x) = parts.get(s) {
-                    p += x.price;
-                }
-            }
-            (p - best.price).abs() < 0.005
-        })
+        .find(|c| c.sku == best.chassis)
         .cloned()?;
     // 能力值必须同时出现在 `facts` 里：门禁看的是 facts，不是 supply。
     // 只塞 supply 会得到「有值但无证据」→ 进「证据不足」池，方案照样出不来（实测踩过）。

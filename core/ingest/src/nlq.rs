@@ -695,24 +695,57 @@ fn copper_count_with_rate(t: &str) -> Option<u32> {
     let mut i = 0usize;
     while i + 1 < b.len() {
         if b[i] == '电' && b[i + 1] == '口' {
-            // 往前跳过「个 / 空格 / GE / 千兆 / 百兆 / 10 / 100 / 1000 / 斜杠 / BASE-T」
+            // ① 先找「个」：「24 个 2.5G 电口」的口数是 **个前面的 24**，
+            //    2.5 只是速率，不是口数（round 187：原来读到 5）。
             let mut j = i;
+            let mut seen_ge = false;
             while j > 0 {
                 let c = b[j - 1];
-                // 注意**不跳过数字**——跳过了就没法再取「速率词前那个数字」
-                if c == ' ' || c == '个' || c == '/' || c == '-' || c.is_ascii_alphabetic() || c == '兆' || c == '千' || c == '百' {
-                    j -= 1;
-                } else {
+                if c == '个' {
+                    seen_ge = true;
                     break;
                 }
+                // 只允许中间夹速率词/空格/斜杠/点，碰到别的字就停，避免跨字段
+                if c == ' ' || c == '/' || c == '-' || c == '.' || c.is_ascii_alphabetic()
+                    || c.is_ascii_digit() || c == '兆' || c == '千' || c == '百'
+                {
+                    j -= 1;
+                    continue;
+                }
+                break;
             }
-            // j..i 全是速率/量词；再往前必须是纯数字串
-            let mut k = j;
-            while k > 0 && b[k - 1].is_ascii_digit() {
+            if seen_ge {
+                let mut e = j - 1; // j 已越过「个」，回退一格指向「个」本身
+                while e > 0 && b[e - 1] == ' ' {
+                    e -= 1;
+                }
+                let mut k = e;
+                while k > 0 && (b[k - 1].is_ascii_digit() || b[k - 1] == ' ') {
+                    k -= 1;
+                }
+                let n: u32 = b[k..e]
+                    .iter()
+                    .collect::<String>()
+                    .trim()
+                    .parse()
+                    .unwrap_or(0);
+                if n > 0 {
+                    best = Some(best.map_or(n, |x: u32| x.max(n)));
+                }
+                i += 2;
+                continue;
+            }
+            // ② 没有「个」：退化为「紧邻数字」，如「GE电口 24」
+            let mut k = i;
+            while k > 0 && (b[k - 1] == ' ' || b[k - 1].is_ascii_alphabetic()) {
                 k -= 1;
             }
-            if k < j {
-                let n: u32 = b[k..j].iter().collect::<String>().parse().unwrap_or(0);
+            let mut m = k;
+            while m > 0 && b[m - 1].is_ascii_digit() {
+                m -= 1;
+            }
+            if m < k {
+                let n: u32 = b[m..k].iter().collect::<String>().parse().unwrap_or(0);
                 if n > 0 {
                     best = Some(best.map_or(n, |x: u32| x.max(n)));
                 }
@@ -770,6 +803,10 @@ fn bare_fiber_count(t: &str) -> Option<(u32, u32)> {
                 explicit_gig = true;
                 break;
             }
+        }
+        // 「4 个 2.5GE 光口」速率词与介质词之间可能还有空格，漏跳这一步整句就识别不出来
+        while j < b.len() && (b[j] == ' ' || b[j] == '个') {
+            j += 1;
         }
         let tail: String = b[j..(j + 2).min(b.len())].iter().collect();
         if tail != "光口" {
@@ -1791,4 +1828,17 @@ fn mbps_after(seg: &str, key: &str) -> Option<u32> {
         v *= 1000.0;
     }
     (v > 0.0).then_some(v.round() as u32)
+}
+
+#[cfg(test)]
+mod rate_word_probes {
+    use super::*;
+
+    /// round 187 对抗探针抓到的两条：速率词与介质词之间有空格、以及小数速率被当成口数。
+    #[test]
+    fn spaced_rate_word_and_decimal_rate_are_handled() {
+        assert_eq!(bare_fiber_count("4 个 2.5GE 光口"), Some((0, 4)), "2.5GE 是速率，口数 4");
+        assert_eq!(copper_count_with_rate("24 个 2.5G 电口"), Some(24), "2.5G 是速率，口数 24");
+        assert_eq!(copper_count_with_rate("24个GE电口"), Some(24));
+    }
 }
