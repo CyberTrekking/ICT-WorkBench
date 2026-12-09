@@ -232,6 +232,21 @@ fn evaluate(rule: &SlotRule, rows: &[Value]) -> Option<(String, String)> {
                 let w = sum_or_max(rule, &hits_rows, watts)?;
                 trim_f(w)
             }
+            // 容量类（Gbps）：一段文本里可能同时出现「336Gbps」和「1.2Tbps」，
+            // 用 first_int 会得到 336 / 1，单位丢失。走 speeds_gbps 统一换成 Gbps 再取最大。
+            "rate_gbps" => {
+                // 同一格里可能并列两种口径（「758Gbps/7.58Tbps」是同一个机器的两种写法，
+                // 而 7.58Tbps≠758Gbps 说明厂商自己也写错），取最大会放大 10 倍。
+                // 规矩：**每格取第一个**（主口径写在最前），跨格取最大。
+                let mut best: Option<f32> = None;
+                for (_, v) in &hits_rows {
+                    if let Some(g) = speeds_gbps(v).into_iter().next() {
+                        best = Some(best.map_or(g, |m: f32| m.max(g)));
+                    }
+                }
+                // 抽不出就当没值（「不支持」「参考整机XX」这类），不猜
+                trim_f(best?)
+            }
             "enum" => {
                 if rule.aggregate == "max" {
                     // 速率类：取最高档（G 值），解析不出就退回原值

@@ -3,7 +3,7 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 20
+planned_total: 22
 planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 14 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；D-477 补 layer3（三层路由）；D-478 补 fiber_10g_ports（万兆光口数）——都由案例10 逼出来；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）"
 
 slots:
@@ -77,6 +77,17 @@ slots:
     label: 是否需要 AC
     demand_key: need_ac
     reason: "AC 与 AP 组的区分（不把 ap_group 当 AC 用）"
+  - id: switch_capacity_gbps
+    version: 1
+    label: 整机交换容量（Gbps）
+    demand_key: switch_capacity_gbps
+    reason: "D-482：招标单普遍写「交换容量≥598Gbps」，达不到直接废标，是最硬的资质线。官网「整机交换容量」195 台出现 / 191 台有值，属可靠值"
+  - id: forwarding_mpps
+    version: 1
+    label: 整机包转发率（Mpps）
+    demand_key: forwarding_mpps
+    reason: "D-482：招标单写「包转发率≥222Mpps」。官网「整机包转发率」216 台出现 / 212 台有值；和容量一起构成交换机的资质门槛"
+
   - id: layer3
     version: 1
     label: 三层路由能力

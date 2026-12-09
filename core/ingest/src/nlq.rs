@@ -63,6 +63,16 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         if seg.contains("三层") || seg.contains("OSPF") || seg.contains("静态路由") {
             hard.push(json!({"slot": "layer3", "present": true}));
         }
+        // D-482：招标单把「交换容量≥598Gbps / 包转发率≥222Mpps」写成废标线。
+        // 这不是"建议性能"，达不到直接不合格，因此按硬约束处理。
+        if let Some(g) = value_after(seg, "交换容量") {
+            hard.push(json!({"slot": "switch_capacity_gbps", "at_least": g}));
+            notes.push(format!("交换容量按 {g} Gbps 卡（招标文件写法通常是「≥xxGbps」）"));
+        }
+        if let Some(m) = value_after(seg, "包转发率") {
+            hard.push(json!({"slot": "forwarding_mpps", "at_least": m}));
+            notes.push(format!("包转发率按 {m} Mpps 卡"));
+        }
         // D-478：「4万兆」不只是「4 个光口」，还得是万兆。光看 fiber_ports 会把 1G 光口放进来。
         if let Some(n) = ten_gig_count(seg) {
             hard.push(json!({"slot": "fiber_10g_ports", "at_least": n}));
@@ -257,6 +267,13 @@ pub struct Nlq {
     pub auth: bool,
     pub hits: Vec<Hit>,
     pub unsure: Vec<String>,
+    /// D-482：招标单写死的资质线（交换容量 Gbps / 包转发率 Mpps）。
+    /// 这两项在"分号分层"和"自由文本"两条解析路径上都要能被抽到，
+    /// 否则同一句话加不加分号，结果一个卡一个不卡。
+    pub capacity_gbps: Option<f32>,
+    pub forward_mpps: Option<f32>,
+    /// D-478 的万兆口数，同样两条路径都要有
+    pub ten_gig: Option<u32>,
 }
 
 fn grab_num(text: &str, tails: &[&str]) -> Option<(u32, String)> {
@@ -374,6 +391,18 @@ pub fn digest(text: &str) -> Nlq {
             how: "stated",
         });
         n.people = Some(v);
+    }
+
+    // D-482：招标资质线。digest 这条路径原来只有端口/AP/人数几个槽位，
+    // 招标单里最硬的「交换容量≥598Gbps」被整句忽略，于是引擎选了个 520 元的接入交换机交差。
+    n.capacity_gbps = value_after(t, "交换容量");
+    n.forward_mpps = value_after(t, "包转发率");
+    n.ten_gig = ten_gig_count(t);
+    if n.capacity_gbps.is_some() {
+        n.hits.push(Hit { slot: "switch_capacity_gbps".into(), value: format!("{}", n.capacity_gbps.unwrap()), evidence: "交换容量".into(), how: "stated" });
+    }
+    if n.forward_mpps.is_some() {
+        n.hits.push(Hit { slot: "forwarding_mpps".into(), value: format!("{}", n.forward_mpps.unwrap()), evidence: "包转发率".into(), how: "stated" });
     }
 
     for kw in ["无线", "wifi", "WiFi", "WIFI", "Wi-Fi", "wi-fi"] {
@@ -496,6 +525,16 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         if n.poe {
             hard.push(json!({"slot": "poe", "present": true}));
         }
+        // D-482：招标资质线跟着这一层走
+        if let Some(g) = n.capacity_gbps {
+            hard.push(json!({"slot": "switch_capacity_gbps", "at_least": g}));
+        }
+        if let Some(m) = n.forward_mpps {
+            hard.push(json!({"slot": "forwarding_mpps", "at_least": m}));
+        }
+        if let Some(k) = n.ten_gig {
+            hard.push(json!({"slot": "fiber_10g_ports", "at_least": k}));
+        }
         lines.push(json!({
             "label": "有线接入",
             "class": "switch",
@@ -575,4 +614,40 @@ pub fn explain(n: &Nlq) -> String {
         }
     }
     s
+}
+
+/// 抽「关键词后面紧跟的那个数」，用于招标单写死的资质指标：
+///   `交换容量≥598Gbps` / `包转发率≥222Mpps` / `交换容量：1.2Tbps`
+/// 中间只允许符号与空白（≥ > = : 空格），夹了别的字就认为不是这个写法，返回 None——
+/// 宁可不出约束，也不许把「支持 100 条静态路由」这种描述当成容量。
+fn value_after(seg: &str, key: &str) -> Option<f32> {
+    let pos = seg.find(key)?;
+    let tail: Vec<char> = seg[pos + key.len()..].chars().collect();
+    let mut i = 0usize;
+    while i < tail.len() && i < 8 {
+        let c = tail[i];
+        if c.is_ascii_digit() {
+            break;
+        }
+        if !matches!(c, '≥' | '>' | '=' | ':' | '：' | ' ' | '\u{3000}' | '约' | '不' | '小' | '低' | '于') {
+            return None;
+        }
+        i += 1;
+    }
+    if i >= tail.len() || !tail[i].is_ascii_digit() {
+        return None;
+    }
+    let mut num = String::new();
+    while i < tail.len() && (tail[i].is_ascii_digit() || tail[i] == '.') {
+        num.push(tail[i]);
+        i += 1;
+    }
+    let mut v: f32 = num.parse().ok()?;
+    // 单位：紧跟 t/T 开头就是 Tbps，换算成 Gbps
+    let unit: String = tail[i.min(tail.len())..(i + 4).min(tail.len())].iter().collect();
+    let unit_l = unit.to_ascii_lowercase();
+    if unit_l.starts_with('t') {
+        v *= 1024.0;
+    }
+    (v > 0.0).then_some(v)
 }

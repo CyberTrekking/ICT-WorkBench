@@ -194,9 +194,10 @@ mod tests {
         // 15 个判定槽位 + 2 个上下文槽位（scene / scene_area_band，D-419）
         // D-442 起 AP 侧多了 ap_capacity / wifi_rate_mbps；D-444 补登 poe_port_w / uplink_speed；
         // D-477 补 layer3（三层路由，案例10 逼出来的）
-        assert_eq!(r.slots.len(), 18, "16 判定 + 2 上下文");
+        // D-482 再补 switch_capacity_gbps / forwarding_mpps（招标资质线）
+        assert_eq!(r.slots.len(), 20, "18 判定 + 2 上下文");
         let judgeable = r.slots.iter().filter(|s| s.consumer.as_deref() != Some("rule_only")).count();
-        assert_eq!(judgeable, 16, "参与硬约束判定的 16 个");
+        assert_eq!(judgeable, 18, "参与硬约束判定的 18 个");
         assert!(r.is_partial());
         assert!(r.planned_total > 12);
         assert!(r.slots.iter().any(|s| s.id == "poe_in_w"), "T12 建议换入 poe_in_w");
@@ -231,7 +232,20 @@ mod tests {
 
     #[test]
     fn rejects_partial_with_full_count() {
-        let bad = AUTHORITATIVE.replace("planned_total: 20", "planned_total: 16");
+        // 已落槽位数会随版本变（D-477/478/482 各加过），不能写死一个数字：
+        // 直接按权威文件实际的槽位数把 planned_total 压成同一个值
+        let n = AUTHORITATIVE.matches("\n  - id: ").count();
+        let bad: String = AUTHORITATIVE
+            .lines()
+            .map(|l| {
+                if l.starts_with("planned_total:") {
+                    format!("planned_total: {n}")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         let err = Registry::parse(&bad).unwrap_err();
         assert!(err.contains("名不副实"), "partial 却 planned_total == 已落数，必须报错：{err}");
     }

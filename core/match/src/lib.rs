@@ -102,6 +102,9 @@ pub const REGISTERED_SLOTS: &[&str] = &[
     "uplink_speed",
     // D-477：三层路由能力。案例10 里五层有三层要求，引擎原先读得到却筛不了。
     "layer3",
+    // D-482：招标资质线——交换容量与包转发率。招标文件把这两项写成废标条件。
+    "switch_capacity_gbps",
+    "forwarding_mpps",
     // D-478：万兆光口数。「有 4 个光口」和「有 4 个万兆光口」是两回事。
     "fiber_10g_ports",
 ];

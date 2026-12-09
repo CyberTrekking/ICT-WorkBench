@@ -193,6 +193,11 @@ fn band_span(lower: &str, marker: usize) -> Option<usize> {
 
 /// 单元单位解析：返回「以 Gbps 计的数值」。`base-t` / `base-x` 一律按 Mbps 理解。
 fn unit_to_gbps(num: f32, unit: &str) -> Option<f32> {
+    // Tbps 原先没有分支：招标单上「交换容量 ≥ 1.2Tbps」会整条抽不出来，
+    // 于是这个型号在这项上变成「没数据」，被当证据不足而不是不够。
+    if unit.starts_with("tbps") || unit.starts_with("tb/s") {
+        return Some(num * 1024.0);
+    }
     if unit.starts_with("gbps") || unit.starts_with("gb/s") {
         return Some(num);
     }
@@ -251,6 +256,12 @@ pub fn speeds_gbps(raw: &str) -> Vec<f32> {
         let Ok(num) = lower[num_start..i].parse::<f32>() else {
             continue;
         };
+        // 数字与单位之间允许空格：「336 Gbps(bit/s)」这种写法占容量类字段的一半，
+        // 不跳空格会把整个值当解析失败，于是这台机器在容量这项上「没数据」。
+        let sp = i;
+        while i < bytes.len() && bytes[i] == b' ' && i - sp < 2 {
+            i += 1;
+        }
         let unit_start = i;
         while i < bytes.len()
             && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'/' || bytes[i] == b'-')
@@ -613,6 +624,8 @@ mod tests {
         assert_eq!(speeds_gbps("1000Mbps"), vec![1.0]);
         assert_eq!(speeds_gbps("2500Mbps"), vec![2.5]);
         assert_eq!(speeds_gbps("10Gbps"), vec![10.0]);
+        // 交换容量常写 Tbps：1.2Tbps 要换算成 1228.8G，不能抽不出来
+        assert_eq!(speeds_gbps("1.2Tbps"), vec![1228.8]);
         assert_eq!(port_speed_tier("1000Mbps 电口"), Some(SpeedTier::G1));
     }
 
