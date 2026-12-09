@@ -226,6 +226,13 @@ else
   fail "egress 三桶互斥"
 fi
 
+echo "== 族兼容契约 ↔ 引擎一致性 =="
+if python3 scripts/check_family_compat.py; then
+  pass "族兼容契约（关键词逐字一致 / 落点存在 / 无散落字面量）"
+else
+  fail "族兼容契约一致性"
+fi
+
 echo "== 补参提问覆盖 =="
 if python3 scripts/check_ask_coverage.py; then
   pass "补参提问覆盖（每槽位要么能被问到、要么说清为何不必问）"

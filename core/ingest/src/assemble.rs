@@ -402,6 +402,8 @@ pub fn assemble_line(
     }
     Some(Cand {
         sku: head.sku.clone(),
+        // 装配件继承主机箱的系列（机框是易光还是以太网，决定了这台装配整机的族）
+        series: head.series.clone(),
         // 装配后它就是一台交换机整机；层品类比对靠这个字段
         cls: Some("switch".into()),
         price: best.price,
@@ -429,7 +431,9 @@ mod tests {
         }
         Cand {
             sku: sku.into(),
-            cls: None,
+            
+            series: None,
+cls: None,
             price,
             cost: price,
             grade: Grade::E1,

@@ -426,6 +426,40 @@
         "不支持"
       ],
       "note": "D-543：上联口原文含「分光」即光 AP（PON 侧）。这类机型要分光器/ONU + 本地电源，不能当网线 PoE AP 配"
+    },
+    "pon_split_ports": {
+      "value_kind": "count",
+      "aggregate": "sum",
+      "include": [
+        "千兆分光端口",
+        "2.5G分光端口",
+        "万兆分光端口",
+        "XGSPON分光端口",
+        "分光端口"
+      ],
+      "exclude": [
+        "单端口",
+        "整机",
+        "ONU接入数",
+        "不支持",
+        "测距"
+      ],
+      "note": "D-545：分光端口数 >0 即 PON 局端（OLT）。实测一台 PON 局端系列写「SMB交换机产品」、品类被判机框，官网却写 8 个千兆分光口 + 8 个 2.5G 分光口——按系列列判不出族，只能靠这条证据。这是「系列 ∪ 证据」判据的证据面"
+    },
+    "poe_in_ports": {
+      "value_kind": "count",
+      "aggregate": "max",
+      "include": [
+        "PoE受电接口数量",
+        "PoE 受电接口数量",
+        "受电接口数量"
+      ],
+      "exclude": [
+        "PoE供电",
+        "供电端口",
+        "不支持绑"
+      ],
+      "note": "D-545：判「这台能不能用 PoE 供电」。round 189 抓到 APF2261 是网线/光纤双模机（PoE 受电口数=1、受电类型含 PoE/PoE+），只按 uplink_split>0 判死会误杀"
     }
   },
   "not_from_param_field": {

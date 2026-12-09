@@ -3,7 +3,7 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 28
+planned_total: 30
 planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 14 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；D-477 补 layer3（三层路由）；D-478 补 fiber_10g_ports（万兆光口数）——都由案例10 逼出来；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）"
 
 slots:
@@ -124,6 +124,16 @@ slots:
     label: 三层路由能力
     demand_key: layer3
     reason: "D-477：案例10 逼出来的能力槽位。官网「IPv4静态路由 / OSPFv2 / RIP」支持与否，168/254 台有明确值（80 支持 / 88 不支持）；只在需求明确写了「三层」时加约束，不影响其他单"
+  - id: pon_split_ports
+    version: 1
+    label: 分光端口数
+    demand_key: null
+    reason: "D-545：族判据的证据面。只按报价单「产品系列」列判族会漏——实测一台 PON 局端系列写的是「SMB交换机产品」、品类被判机框，官网却写 8 个千兆分光口 + 8 个 2.5G 分光口。分光端口数 >0 ⇒ 族=光，以太网单不得使用"
+  - id: poe_in_ports
+    version: 1
+    label: PoE受电口数
+    demand_key: null
+    reason: "D-545：判「这台能不能用 PoE 供电」。round 189 抓到一台网线/光纤双模 AP（PoE 受电口数=1、受电类型含 PoE/PoE+），只按 uplink_split>0 判死会把它误杀"
   # ---- 上下文槽位（D-419）：不参与 ① 判定，只供规则 / 案例按场景匹配 ----
   - id: fiber_10g_ports
     version: 1

@@ -1,0 +1,84 @@
+# contracts/family-compat.yaml
+#
+# 族兼容方向契约（D-545，2026-12-09）
+#
+# 为什么有这份文件：用户当面纠正过 ——「易光网络产品对标友商全光/GPON/PON/XGPON；
+# 易光产品兼容以太网产品，但以太网产品一般不兼容易光（个别兼容）；
+# 以太网配单时默认不兼容、不使用易光产品」。
+# 查证结果：这条口径在 23 份契约里一个字都没有（round 190 逐份判定），引擎里
+# `sku.series` 也只落库、零消费。于是同一类错在 AP / 网关 / 接入 / 省钱提示上各犯一次。
+#
+# 本契约的作用不是「记一笔」，是给这条规则找一个**会红的门禁**：
+# `scripts/check_family_compat.py` 会逐字比对下面两个关键词列表与 Rust 常量
+# （`core/ingest/src/plan.rs` 的 `OPTICAL_SERIES_KEYWORDS` / `OPTICAL_DEMAND_KEYWORDS`），
+# 单边改动即失败。写在契约里、代码里没接，等于没做 —— 项目里已经有 5 份契约是这么烂掉的。
+version: 1
+decided_by: D-545
+decided_at: 2026-12-09
+status: active
+
+# ---- 1. 族枚举 ------------------------------------------------------------
+families:
+  ethernet:
+    label: 以太网产品族
+    note: 常规以太网交换机 / 网关 / AP，走网线（或标准光口插模块）接续
+  optical:
+    label: 易光 / PON（全光）产品族
+    note: 对标友商全光 / GPON / PON / XGPON；含 OLT 局端、ONU 远端、光 AP、分光器
+
+# ---- 2. 族判定：系列 ∪ 证据 ----------------------------------------------
+# 只看报价单「产品系列」列会漏：round 190 实测一台 PON 局端（OLT）在报价单里写的是
+# 「SMB交换机产品」、品类被判机框，官网却写 8 个千兆分光口 + 8 个 2.5G 分光口、
+# 单口接 32 台 ONU、整机 256 台 —— 按系列判不出族，它就以太网核心的身份进单。
+判定:
+  # 2.1 系列名（报价单「产品系列」列原值，`sku.series`）
+  series_keywords: ["易光", "全光", "PON"]
+  # 2.2 证据面（官网参数，任一条命中即判光族）
+  evidence:
+    - slot: pon_split_ports
+      rule: "> 0 即有分光端口 ⇒ 局端 / OLT"
+    - slot: uplink_split
+      rule: "> 0 即上联是分光口 ⇒ 光终端（光 AP / ONU 形态）"
+  # 2.3 证据缺失不算族——不猜。系列列写错且无任何 PON 字段的机型仍会漏，
+  #     属数据缺口（D-545 未做项），不得用型号名相似外推补（第 14 轮已否过这种推法）。
+
+# ---- 3. 兼容方向（本条是规则本体）----------------------------------------
+compat:
+  optical_to_ethernet:
+    allowed: true
+    note: 易光产品兼容以太网产品（可在以太网网络中出现）
+  ethernet_to_optical:
+    allowed: false
+    default: deny
+    note: 以太网产品一般不容且易光（个别兼容）。**以太网配单默认不兼容、不使用易光产品**
+  exception:
+    # 用户口径里的「个别也兼容」——例外必须逐台认定，不得按系列批量放行
+    list: []
+    rule: "新增例外须逐台写明：型号 / 允许出现在哪一层 / 依据（官网字段或用户确认）/ 确认人 / 日期"
+    status: pending_user
+
+# ---- 4. 需求侧反向入口 ---------------------------------------------------
+# 不做这条，族隔离就是单向的：以太网单挡住了易光，全光单却一台也配不出来
+# （round 190 实测：标题写「全光PON组网：OLT 1 台、ONU 32 台」的需求，OLT 层「可选 0」）。
+demand_keywords: ["全光", "易光", "分光", "PON", "ONU"]
+demand_flag: optical
+demand_flag_default: false
+
+# ---- 5. 落点（引擎里的唯一收口处）---------------------------------------
+enforcement:
+  - where: "core/ingest/src/plan.rs::load_candidates"
+    what: "候选池入口按 `is_optical()` 过滤；`optical_ok=false`（默认）时易光整机不进池"
+  - where: "core/ingest/src/plan.rs::Cand::is_optical"
+    what: "系列 ∪ 证据判族"
+  - where: "core/ingest/src/plan.rs::triage"
+    what: "光 AP 判死要「上联分光口 且 无 PoE 受电口」两个条件同时成立（双模机不误杀）"
+  - where: "core/ingest/src/nlq.rs::to_demand"
+    what: "需求关键词置 `optical: true`（反向入口）"
+  - where: "core/ingest/src/bin/plan_network.rs"
+    what: "被排除台数必须打印，不许静默"
+
+# ---- 6. 已登记的数据缺口（不靠猜补）-------------------------------------
+known_gaps:
+  - "系列列缺失或写错、且官网无任何 PON 字段的机型，族判不出（round 190 量化：19 台 PON/OLT 形态成品里 1 台系列列判不出）"
+  - "分光器 / 光跳线等配件被 `role` 判成成品的 7 台，族隔离挡不住（role 层问题，另案）"
+  - "个别兼容的例外名单为空，等用户逐台认定"

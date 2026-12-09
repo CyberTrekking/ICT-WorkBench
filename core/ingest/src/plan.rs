@@ -17,6 +17,8 @@ use ictwb_tier::{compare, Pick, Tier};
 #[derive(Clone)]
 pub struct Cand {
     pub sku: String,
+    /// 报价单「产品系列」列原值（如 `SMB易光产品`）。族判据的第一路；`None` = 报价单没写。
+    pub series: Option<String>,
     /// 设备品类；`None` = 判不出（不猜，D-415）
     pub cls: Option<String>,
     pub price: f64,
@@ -404,6 +406,9 @@ impl Rig {
                         sku.clone(),
                         Cand {
                             sku,
+                            // 子件池的系列先不读（子件按主机箱关系选，不按族选）；
+                            // 族隔离在整机池收口，子件是否跨族由装配关系（fits_chassis）保证
+                            series: None,
                             cls: classes.get("__part__").cloned(),
                             price,
                             cost,
@@ -450,9 +455,41 @@ impl Rig {
 ///
 /// 判据只认报价单的「产品系列」列（`sku.series`）——那是厂商自己给的分线，不是型号名猜测。
 /// 实测：`SMB易光产品` 56 台（finished 35 / subassembly 20 / bundle 1）。
+/// 族判据的关键词（契约 `contracts/family-compat.yaml` 必须逐字一致，
+/// `scripts/check_family_compat.py` 会做单边改动即失败的门禁）。
+pub const OPTICAL_SERIES_KEYWORDS: &[&str] = &["易光", "全光", "PON"];
+
+/// 需求侧「要全光方案」的关键词（反向入口用；同样受契约门禁校验）。
+pub const OPTICAL_DEMAND_KEYWORDS: &[&str] = &["全光", "易光", "分光", "PON", "ONU"];
+
 pub fn is_optical_family(series: &str) -> bool {
     let s = series.trim();
-    s.contains("易光") || s.contains("全光") || s.contains("PON")
+    OPTICAL_SERIES_KEYWORDS.iter().any(|k| s.contains(k))
+}
+
+/// 族判定的**证据面**：不看系列，只看这台设备是否带 PON/分光的能力特征。
+///
+/// D-545：round 190 抓到的决定性反例——一台 PON 局端（OLT）在报价单里系列写的是
+/// 「SMB交换机产品」、品类被判机框，官网却写 8 个千兆分光口 + 8 个 2.5G 分光口、
+/// 单口接 32 台 ONU、整机 256 台。**只按系列列判族，它就以核心交换机的身份进以太网单。**
+/// 所以族要「系列 ∪ 证据」判：
+/// - `pon_split_ports > 0`：有分光口 ⇒ 局端/OLT；
+/// - `uplink_split > 0`：上联是分光口 ⇒ 光终端（光 AP / ONU 形态）；
+/// - 系列名含 易光/全光/PON。
+///
+/// 证据缺失不算族——不猜。这也意味着「系列列写错但没有任何 PON 字段」的机型仍会漏，
+/// 属数据缺口（已登记在 D-545 未做项），不靠猜补。
+pub fn is_optical_by_evidence(supply: &Supply) -> bool {
+    supply.get("pon_split_ports").copied().unwrap_or(0.0) > 0.0
+        || supply.get("uplink_split").copied().unwrap_or(0.0) > 0.0
+}
+
+impl Cand {
+    /// 这台是不是易光/PON 族（系列 ∪ 证据）。
+    pub fn is_optical(&self) -> bool {
+        self.series.as_deref().map(is_optical_family).unwrap_or(false)
+            || is_optical_by_evidence(&self.supply)
+    }
 }
 
 /// 以太网单被族隔离挡掉的整机数（供结果页/日志报出来，不许静默）。
@@ -476,7 +513,7 @@ pub fn load_candidates(
     let mut stmt = conn
         .prepare("SELECT sku_id, price, cost, series FROM sku WHERE role = 'finished'")
         .expect("读 sku");
-    let base: Vec<(String, f64, f64)> = stmt
+    let base: Vec<(String, f64, f64, Option<String>)> = stmt
         .query_map([], |r| {
             // 同上：成本列缺失 → 0.0（未知），不许拿售价补
             let price: f64 = r.get(1)?;
@@ -489,10 +526,7 @@ pub fn load_candidates(
         // 族隔离（D-544）：以太网单里不放易光整机进候选池。
         // 放在数据入口而不是某几层筛选里——否则又会像 D-543 那样只挡住 AP 层，
         // 交换机、出口网关兜底、替代推荐三条路各漏一次。
-        .filter(|(_, _, _, series)| {
-            optical_ok || !series.as_deref().map(is_optical_family).unwrap_or(false)
-        })
-        .map(|(sku, price, cost, _)| (sku, price, cost))
+        .map(|(sku, price, cost, series)| (sku, price, cost, series))
         .collect();
 
     let mut pstmt = conn
@@ -534,7 +568,7 @@ pub fn load_candidates(
     }
 
     base.into_iter()
-        .map(|(sku, price, cost)| {
+        .map(|(sku, price, cost, series)| {
             let rows = params.remove(&sku).unwrap_or_default();
             let mut supply = Supply::new();
             let mut facts = Vec::new();
@@ -560,8 +594,12 @@ pub fn load_candidates(
                     verified,
                 });
             }
-            Cand { sku: sku.clone(), cls: classes.get(&sku).cloned(), price, cost, grade: worst, supply, facts, assembly: None, over: Vec::new(), no_engine: false }
+            Cand { sku: sku.clone(), series, cls: classes.get(&sku).cloned(), price, cost, grade: worst, supply, facts, assembly: None, over: Vec::new(), no_engine: false }
         })
+        // 族隔离（D-544 / D-545）：以太网单不放易光整机进候选池，判据是「系列 ∪ 证据」。
+        // 放在组装完成之后，因为证据面（分光口数 / 分光上联）要靠参数才能读到。
+        // 放在**唯一收口处**，而不是某一层：D-543 只挡 AP 层，网关、接入、省钱提示三层各漏一次。
+        .filter(|c| optical_ok || !c.is_optical())
         .collect()
 }
 
@@ -825,8 +863,13 @@ pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
             // 它需要分光器/ONU 上联 + 本地 DC 电源，不能挂在 PoE 交换机下走网线。
             // 本单要的是「AP 挂在 PoE 交换机下面」，这类机型即使参数齐全也接不上，
             // 属形态/接法层面的不符（第 1 优先级），必须判死，不能靠「参数不缺」混过去。
+            // round 189 P1-2：只按「上联是分光口」判死会误杀**网线/光纤双模机**——
+            // 实测那台双模 AP 官网写「PoE 受电接口数量 = 1」「受电类型含 PoE/PoE+」，
+            // 它光纤能上、网线也能上，挂在 PoE 交换机下是合法接法。
+            // 所以判死要两个条件同时成立：上联是分光口 **且** 没有 PoE 受电口。
             if matches!(c.cls.as_deref(), Some("ap"))
                 && c.supply.get("uplink_split").copied().unwrap_or(0.0) > 0.0
+                && c.supply.get("poe_in_ports").copied().unwrap_or(0.0) <= 0.0
             {
                 blocked += 1;
                 continue;
@@ -1804,7 +1847,10 @@ pub fn ensure_poe_need(demand: &mut Demand) -> Option<String> {
         // 可真实核心里常写「电口≥4（管理/带外）+ 光口≥24」，4 个电口就把核心拉回接入层，
         // PoE 补到核心上 → 核心层 0 可选、整单不可交付。改成按「光口为主」判：
         // 光口 ≥24，或有万兆上联且电口不多于 4 个，就是上联层。
-        let uplink_like = fi >= 24.0 || (has_10g && (!has_copper || cu <= 4.0));
+        // D-545（round 190 P2）：原来 `fi >= 24` 单条就判上联层，会把「24 光口 + 24 电口」
+        // 的接入机认成核心层，PoE 约束被丢到它身上 → 三档被 POE_BUDGET_SHORT 拦死。
+        // 核心/汇聚的特征是「大量光口 + 极少电口」，所以光口条件也要带电口上限。
+        let uplink_like = (fi >= 24.0 && cu <= 4.0) || (has_10g && (!has_copper || cu <= 4.0));
         sw.push((i, l.qty, cu, uplink_like));
     }
     let access: Vec<&(usize, u32, f64, bool)> = sw.iter().filter(|x| !x.3).collect();
@@ -1870,7 +1916,8 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
         };
         let fi = num("fiber_ports").unwrap_or(0.0);
         let cu = num("copper_ports").unwrap_or(0.0);
-        fi >= 24.0 || (num("fiber_10g_ports").is_some() && cu <= 4.0)
+        // 与 mark_poe_budget_required 同口径：核心是「大量光口 + 极少电口」
+        (fi >= 24.0 && cu <= 4.0) || (num("fiber_10g_ports").is_some() && cu <= 4.0)
     };
     let sw_units: u32 = demand
         .lines
@@ -2143,7 +2190,9 @@ mod tests {
         supply.insert("poe".into(), poe);
         Cand {
             sku: sku.into(),
-            cls: Some("switch".into()),
+            
+            series: None,
+cls: Some("switch".into()),
             price,
             cost: price * 0.2,
             grade: ictwb_schema::Grade::E1,
@@ -2210,7 +2259,7 @@ mod tests {
         let mut supply = Supply::new();
         supply.insert("switch_capacity_gbps".into(), cap);
         Scored {
-            cand: Cand { sku: sku.into(), cls: Some("switch".into()), price: cost, cost,
+            cand: Cand { sku: sku.into(), series: None, cls: Some("switch".into()), price: cost, cost,
                 grade: ictwb_schema::Grade::E1, supply, facts: vec![], assembly: None,
                 over: Vec::new(), no_engine: false },
             score: 100.0, headroom: Some(head),
@@ -2253,13 +2302,13 @@ mod tests {
     #[test]
     fn economy_prefers_lower_cost_inside_tolerance() {
         let cheap_cost_pricy = Scored {
-            cand: Cand { sku: "A".into(), cls: Some("switch".into()), price: 8000.0, cost: 1598.0,
+            cand: Cand { sku: "A".into(), series: None, cls: Some("switch".into()), price: 8000.0, cost: 1598.0,
                 grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
                 assembly: None, over: Vec::new(), no_engine: false },
             score: 100.0, headroom: None,
         };
         let dearer_cost_cheaper_price = Scored {
-            cand: Cand { sku: "B".into(), cls: Some("switch".into()), price: 6688.0, cost: 1672.0,
+            cand: Cand { sku: "B".into(), series: None, cls: Some("switch".into()), price: 6688.0, cost: 1672.0,
                 grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
                 assembly: None, over: Vec::new(), no_engine: false },
             score: 100.0, headroom: None,
@@ -2282,7 +2331,9 @@ mod tests {
         let mk = |sku: &str, price: f64, cost: f64| Scored {
             cand: Cand {
                 sku: sku.into(),
-                cls: Some("switch".into()),
+                
+                series: None,
+cls: Some("switch".into()),
                 price,
                 cost,
                 grade: ictwb_schema::Grade::E1,
@@ -2309,7 +2360,7 @@ mod tests {
     #[test]
     fn economy_tolerance_prefers_better_fit_within_band() {
         let mk = |sku: &str, cost: f64, score: f64| Scored {
-            cand: Cand { sku: sku.into(), cls: Some("switch".into()), price: 9000.0, cost,
+            cand: Cand { sku: sku.into(), series: None, cls: Some("switch".into()), price: 9000.0, cost,
                 grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
                 assembly: None, over: Vec::new(), no_engine: false },
             score, headroom: None,
@@ -2326,13 +2377,13 @@ mod tests {
     #[test]
     fn economy_keeps_cheapest_cost_when_gap_exceeds_tolerance() {
         let a = Scored {
-            cand: Cand { sku: "A".into(), cls: Some("switch".into()), price: 8000.0, cost: 1598.0,
+            cand: Cand { sku: "A".into(), series: None, cls: Some("switch".into()), price: 8000.0, cost: 1598.0,
                 grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
                 assembly: None, over: Vec::new(), no_engine: false },
             score: 100.0, headroom: None,
         };
         let b = Scored {
-            cand: Cand { sku: "B".into(), cls: Some("switch".into()), price: 6000.0, cost: 3000.0,
+            cand: Cand { sku: "B".into(), series: None, cls: Some("switch".into()), price: 6000.0, cost: 3000.0,
                 grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
                 assembly: None, over: Vec::new(), no_engine: false },
             score: 100.0, headroom: None,
@@ -2441,7 +2492,9 @@ mod tests {
         }
         Cand {
             sku: sku.into(),
-            cls: Some("switch".into()),
+            
+            series: None,
+cls: Some("switch".into()),
             price,
             cost: price * 0.2,
             grade: ictwb_schema::Grade::E1,
@@ -2689,7 +2742,9 @@ mod poe_admission_tests {
             .collect();
         Cand {
             sku: sku.into(),
-            cls: Some("switch".into()),
+            
+            series: None,
+cls: Some("switch".into()),
             price: 1000.0,
             cost: 800.0,
             grade: Grade::E1,
@@ -2750,7 +2805,9 @@ mod poe_admission_tests {
             .collect();
         Cand {
             sku: sku.into(),
-            cls: Some("ap".into()),
+            
+            series: None,
+cls: Some("ap".into()),
             price: 700.0,
             cost: 300.0,
             grade: Grade::E1,
@@ -2785,6 +2842,72 @@ mod poe_admission_tests {
         assert!(!kept.contains(&"KNOW-NOTHING"), "两者都取不到才是真不知道，这时才淘汰");
         // 取到的值要能被受电功率函数读到（预算计算走的就是它）
         assert_eq!(pd_watts(&t.ok[0].supply), Some(18.0));
+    }
+
+    /// D-545：族判据的**证据面**——系列列写「SMB交换机产品」、但官网写着分光端口的，
+    /// 照样判光族。round 190 的实机反例：一台 PON 局端（OLT）系列列写的是交换机产品、
+    /// 品类被判机框，官网写 8 个千兆分光口 + 8 个 2.5G 分光口，只在「核心机框要 8 个万兆光口」
+    /// 的单子里被选中过——当时挡住它的是品类，不是族。
+    #[test]
+    fn olt_is_optical_by_evidence_even_if_series_says_switch() {
+        let mut supply = Supply::new();
+        supply.insert("pon_split_ports".into(), 16.0);
+        let c = Cand {
+            sku: "OLT-LOOKALIKE".into(),
+            series: Some("普通交换机产品".into()),
+            cls: Some("chassis".into()),
+            price: 12297.0,
+            cost: 4211.0,
+            grade: Grade::E1,
+            supply,
+            facts: Vec::new(),
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+        };
+        assert!(c.is_optical(), "有分光端口就是 PON 局端，系列列写什么都改不了事实");
+
+        // 反例：普通交换机不该被判光族
+        let plain = Cand {
+            sku: "PLAIN-SW".into(),
+            series: Some("普通交换机产品".into()),
+            cls: Some("switch".into()),
+            price: 8000.0,
+            cost: 1598.0,
+            grade: Grade::E1,
+            supply: Supply::new(),
+            facts: Vec::new(),
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+        };
+        assert!(!plain.is_optical(), "没有任何 PON 证据的以太网交换机不许被判光族");
+    }
+
+    /// D-545（round 189 P1-2 的收口）：上联是分光口但**有 PoE 受电口**的双模 AP
+    /// 不判死——它光纤能上、网线也能上，挂在 PoE 交换机下是合法接法。
+    #[test]
+    fn dual_mode_ap_with_poe_in_ports_is_not_killed() {
+        let line = LineSpec {
+            label: "无线".into(),
+            class: Some("ap".into()),
+            qty: 1,
+            hard: Vec::new(),
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: true,
+        };
+        let mut dual = ap("DUAL-MODE", Some(15.4), Some(12.95));
+        dual.supply.insert("uplink_split".into(), 1.0);
+        dual.supply.insert("poe_in_ports".into(), 1.0);
+        let mut pure = ap("FIBER-ONLY", None, Some(18.0));
+        pure.supply.insert("uplink_split".into(), 1.0);
+        // 纯光 AP 没有 PoE 受电口（字段缺失）
+
+        let t = triage(&line, &[dual, pure]);
+        let kept: Vec<&str> = t.ok.iter().map(|c| c.sku.as_str()).collect();
+        assert!(kept.contains(&"DUAL-MODE"), "有 PoE 受电口的双模 AP 不许误杀");
+        assert!(!kept.contains(&"FIBER-ONLY"), "纯光 AP（无受电口）仍要判死");
     }
 
     /// D-544（用户 2026-12-09：「以太网配单默认不兼容、不使用易光产品」）：

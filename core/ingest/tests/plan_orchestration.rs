@@ -20,7 +20,9 @@ fn cand(sku: &str, cls: Option<&str>, price: f64, ports: Option<f64>) -> Cand {
     }
     Cand {
         sku: sku.into(),
-        cls: cls.map(String::from),
+        
+        series: None,
+cls: cls.map(String::from),
         price,
         cost: price * 0.5,
         grade: ictwb_schema::Grade::E1,
@@ -172,7 +174,9 @@ fn delivery_lines_keep_quantity_and_order() {
 fn cand_model(m: &str) -> Cand {
     Cand {
         sku: m.into(),
-        cls: Some("ap".into()),
+        
+        series: None,
+cls: Some("ap".into()),
         price: 100.0,
         cost: 80.0,
         grade: ictwb_schema::Grade::E1,
@@ -510,7 +514,9 @@ fn cand_supply(sku: &str, price: f64, supply: &[(&str, f64)]) -> Cand {
     }
     Cand {
         sku: sku.into(),
-        cls: Some("subassembly".into()),
+        
+        series: None,
+cls: Some("subassembly".into()),
         price,
         cost: price * 0.5,
         grade: ictwb_schema::Grade::E1,

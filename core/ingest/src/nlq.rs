@@ -1839,6 +1839,18 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // 摄像头按常见 8W 估：这是假设，必须标出来，否则会被当成客户说的。
         // D-490：原来用 `n.ports`（端口数）当摄像头台数，语义完全不同——
         // 「60 个网口」会算成 60 台摄像头。现在只认真正的摄像头台数。
+        // D-545：反向入口。需求里明说要全光/PON/易光，就把它标出来，让引擎放易光族进候选池。
+        // 不做这条，族隔离就是单向的：以太网单挡住了易光，全光单却一台也配不出来
+        // （round 190 实测：一份标题写「全光PON组网：OLT 1 台、ONU 32 台」的需求，OLT 层「可选 0」）。
+        // 原文在 `Nlq` 里不留全文，所以按「识别结果 + 标题」判：PON 词命中、或标题/命中词里有
+        // 全光 / 易光 / 分光。宁可这里宽一点——放宽的只是「允许易光族参与」，易光本身仍要过
+        // 全部硬约束和自洽校验，不会因为宽判而乱配。
+        let kw = crate::plan::OPTICAL_DEMAND_KEYWORDS;
+        let optical_word = kw.iter().any(|k| title.contains(k))
+            || n.hits.iter().any(|h| kw.iter().any(|k| h.value.contains(k)));
+        if n.pon || optical_word {
+            out["optical"] = json!(true);
+        }
         let cams = n.cameras.unwrap_or(0) as f64;
         if cams > 0.0 {
             out["poe_load_w"] = json!(cams * 8.0);
