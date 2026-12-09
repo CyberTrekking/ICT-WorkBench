@@ -336,9 +336,17 @@ fn evaluate(rule: &SlotRule, rows: &[Value]) -> Option<(String, String)> {
                 if rule.has.is_empty() || hits_rows.is_empty() {
                     return None;
                 }
-                let hit = hits_rows
-                    .iter()
-                    .any(|(_, v)| rule.has.iter().any(|k| v.contains(k)));
+                // D-550：先认否定，再认命中。原来纯子串判定，`has: ["支持"]` 会把
+                // 「不支持」也判成真——实测一份新槽位一导就落 291 行「支持」，其中
+                // 6 台远端官网明写「不支持」。这与下面 bool 分支踩的是同一个坑，
+                // 只是先踩在 bool 上、晚踩在 has 上。
+                let hit = hits_rows.iter().any(|(_, v)| {
+                    let t = v.trim();
+                    if t.starts_with("不支持") || t.starts_with("不") || t == "否" || t == "无" {
+                        return false;
+                    }
+                    rule.has.iter().any(|k| t.contains(k))
+                });
                 (if hit { "true" } else { "false" }).to_string()
             }
             // 布尔：**先认「不支持」再认「支持」**。
@@ -758,6 +766,18 @@ mod tests {
         let r = rule("poe", "count", "sum", &["PoE供电接口数"], &[]);
         let (_, norm) = evaluate(&r, &[row("PoE供电接口数", "8"), row("PoE供电接口数", "16")]).unwrap();
         assert_eq!(norm, "24");
+    }
+
+    #[test]
+    fn has_keyword_must_not_read_bu_zhi_chi_as_zhi_chi() {
+        // D-550：`has: ["支持"]` 用纯子串会把「不支持」判成真——实测新槽位一导就落 291 行
+        // 误值，其中 6 台远端官网明写「不支持」。这条和 bool 分支踩的是同一个坑。
+        let mut r = rule("pon_ethernet_adaptive", "has", "first", &["PON/以太光模块自适应"], &[]);
+        r.has = vec!["支持".into()];
+        let no = [row("PON/以太光模块自适应", "不支持")];
+        assert_eq!(evaluate(&r, &no).unwrap().1, "false");
+        let yes = [row("PON/以太光模块自适应", "支持")];
+        assert_eq!(evaluate(&r, &yes).unwrap().1, "true");
     }
 }
 

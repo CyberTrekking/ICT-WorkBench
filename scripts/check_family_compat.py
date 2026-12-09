@@ -134,16 +134,27 @@ def check_positions() -> None:
     if blk is None:
         failures.append("契约缺少 topology.interop.positions.ethernet_switch_in_optical_net")
         return
-    need = ["olt_copper_port", "olt_sfp_port", "onu_copper_port"]
+    need = ["olt_copper_port", "olt_sfp_combo_port", "onu_copper_port"]
     for item in need:
         if item not in blk:
             failures.append(
-                f"位置约束缺少挂法 `{item}`——OLT 自带以太网电口/SFP 光口可直连，"
+                f"位置约束缺少挂法 `{item}`——OLT 自带以太网电口、SFP/PON 复用口都能直连，"
                 "写成「只能挂 ONU 之后」会与用户口径相反"
             )
     for item in ("replace_olt", "replace_splitter"):
         if item not in blk:
             failures.append(f"位置约束缺少禁止项 `{item}`（以太网设备不得顶替 OLT / 分光器）")
+    # D-550：万兆 SFP+ 是上联位，必须单列成条件挂法，不能混在「SFP/SFP+ 都行」里
+    if "olt_uplink_sfp_port" not in blk:
+        failures.append(
+            "位置约束缺少 `olt_uplink_sfp_port`（万兆 SFP+ 是上联位，只能在上联有富余时接下挂）"
+        )
+    # D-550：复用口的资格必须绑在证据槽位上，不能靠「库内有没有实例」这种易变事实
+    if "pon_ethernet_adaptive" not in blk:
+        failures.append(
+            "位置约束没把 SFP/PON 复用口绑到 `pon_ethernet_adaptive` 证据上——"
+            "没有这条证据就只能当分光口用"
+        )
 
 
 def check_no_forbidden_overlap() -> None:
@@ -221,6 +232,21 @@ def check_preference() -> None:
         failures.append(f"legacy_keywords 与 nlq 的 legacy_kw 不一致：契约={want} 代码={got}")
 
 
+def check_delivery_wording() -> None:
+    """D-550：交付页不许再写「接 OLT 的 SFP/SFP+ 光口」这种笼统说法。
+
+    round192-F 实测：这行文案会让客户把接入层插到 OLT 的上联 SFP+ 口上。
+    口径改成三段（电口 / SFP-PON 复用口 / ONU 电口）+ 一句上联提醒，
+    这里断言那三段与提醒都在，且旧的笼统说法没了。
+    """
+    src = PLAN_RS.read_text(encoding="utf-8")
+    for frag in ("SFP/PON 复用口", "PON/以太网自适应", "上联口"):
+        if frag not in src:
+            failures.append(f"交付文案缺少「{frag}」——D-550 的三段说法没落进结果页")
+    if "以太网电口或 SFP/SFP+ 光口的交换机" in src:
+        failures.append("交付文案仍是旧说法「以太网电口或 SFP/SFP+ 光口」——会把接入层引到上联口")
+
+
 def check_enforcement(contract: dict) -> None:
     for where in contract.get("enforcement", []):
         # 形如 "core/ingest/src/plan.rs::load_candidates"
@@ -276,6 +302,7 @@ def main() -> int:
     check_positions()
     check_no_forbidden_overlap()
     check_preference()
+    check_delivery_wording()
     check_enforcement(contract)
     check_no_scattered_literals()
 

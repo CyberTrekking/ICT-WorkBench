@@ -474,6 +474,20 @@
         "不支持"
       ],
       "note": "D-546：分光器一拖几。全光拓扑 路由器-OLT-分光器-ONU 里，分光器下联口数决定「几个分光器够挂 N 台 ONU」，也决定 OLT 要几个分光口"
+    },
+    "pon_ethernet_adaptive": {
+      "value_kind": "has",
+      "aggregate": "first",
+      "has": [
+        "支持"
+      ],
+      "include": [
+        "PON/以太光模块自适应"
+      ],
+      "exclude": [
+        "不支持"
+      ],
+      "note": "D-550：OLT 的千兆 SFP 口是 SFP/PON 复用口——插普通 SFP 光模块就是以太网口（可下挂交换机/AP），插 PON 模块就是分光口。官网「PON/以太光模块自适应=支持」是这条能力的唯一证据；没有该字段只能当分光口用，不许假设可插以太网模块"
     }
   },
   "not_from_param_field": {

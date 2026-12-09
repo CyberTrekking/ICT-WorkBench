@@ -12,11 +12,11 @@
 # `scripts/check_family_compat.py` 会逐字比对下面两个关键词列表与 Rust 常量
 # （`core/ingest/src/plan.rs` 的 `OPTICAL_SERIES_KEYWORDS` / `OPTICAL_DEMAND_KEYWORDS`），
 # 单边改动即失败。写在契约里、代码里没接，等于没做 —— 项目里已经有 5 份契约是这么烂掉的。
-version: 5
-decided_by: D-549
+version: 6
+decided_by: D-550
 decided_at: 2026-12-09
 status: active
-supersedes: "D-545 的 exception.status=pending_user；D-546 v2 的 topology.no_mix（方向写反，D-547 纠正）；D-547 v3 的 topology.interop.positions（位置约束写窄了，D-548 纠正）；v4 只规定「允许谁进池」，没规定「谁优先」，D-549 补 preference 段"
+supersedes: "D-545 的 exception.status=pending_user；D-546 v2 的 topology.no_mix（方向写反，D-547 纠正）；D-547 v3 的 topology.interop.positions（位置约束写窄了，D-548 纠正）；v4 只规定「允许谁进池」，没规定「谁优先」，D-549 补 preference 段；D-550 把 v4/v5 的 `olt_sfp_port` 说精确——OLT 的千兆 SFP 口是 SFP/PON **复用口**（官网「PON/以太光模块自适应=支持」），万兆 SFP+ 是上联位"
 
 # ---- 1. 族枚举 ------------------------------------------------------------
 families:
@@ -136,13 +136,24 @@ topology:
     positions:
       ethernet_switch_in_optical_net:
         allowed_attach:
-          - olt_copper_port     # OLT 自带以太网电口（RJ45）
-          - olt_sfp_port        # OLT 自带 SFP/SFP+ 光口，插以太网光模块
+          - olt_copper_port     # OLT 自带以太网电口（含 2.5G 电口），接以太网设备
+          - olt_sfp_combo_port  # OLT 的 SFP/PON 复用口：插普通 SFP 光模块＝以太网口；
+                                # 前提是该机型官网写明「PON/以太光模块自适应=支持」，
+                                # 没写就当分光口用，不许插以太网模块
           - onu_copper_port     # ONU 电口下挂
+        conditional:
+          - olt_uplink_sfp_port # 万兆 SFP+ 上联口：插普通万兆模块也能接以太网设备，
+                                # 但官方把它定义为上联位（「上联口 = N x 10G SFP+ 全光口」），
+                                # 只有上联口仍有富余时才允许接下挂，否则等于把接入插到上联
         forbidden:
           - replace_olt         # 以太网交换机不能顶替 OLT 这一级
           - replace_splitter    # 也不能顶替分光器
         constraint: "接 OLT 必须该 OLT 真有以太网口（盒式看实测值；机框未配业务卡视为无口，不得假设）。OLT 与 ONU 两个位置都允许接以太网设备"
+        evidence:
+          - "D-550 用户举例：一台 12 口 SFP/PON 复用 + 12 口 2.5G 电口 + 4 口万兆 SFP+ 的盒式 OLT——复用口插普通千兆 SFP 模块就是以太网口、插分光模块就是 PON 口；2.5G 电口接以太网设备；万兆 SFP+ 接普通万兆模块"
+          - "官网字段「PON/以太光模块自适应」是复用能力的唯一证据：6 台 OLT 实测全部=支持，6 台 ONU 全部=不支持（槽位 pon_ethernet_adaptive，D-550 落库）"
+          - "官网「上联口 = N x 10G SFP+ 全光口」证明万兆 SFP+ 是上联位，不是下挂位"
+          - "round192-F 曾据「SFP 口只有 PON 分光/上联两种身份」判 olt_sfp_port 为假——该判定不成立：它漏看了「PON/以太光模块自适应」字段，复用口是可插以太网模块的"
     # 未判（缺口）：allowed_attach 的三种挂法尚未落引擎——引擎没有"谁接谁"的连接模型，
     # 只知道层与参数；见 known_gaps
   enforcement:
