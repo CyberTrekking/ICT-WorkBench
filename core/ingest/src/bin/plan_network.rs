@@ -440,7 +440,15 @@ fn main() {
         println!("--- {}档 ---", set.tier.label());
         if !set.is_complete() {
             // 缺层就是缺层，不许用别的东西顶（R-09）
-            println!("  不可交付：缺 {}", set.missing.join(" / "));
+            if set.missing.is_empty() {
+                println!("  不可交付：方案里有配件/子件但没有对应整机");
+            } else {
+                println!("  不可交付：缺 {}", set.missing.join(" / "));
+            }
+            // D-512：孤儿（子件在、父整机不在）是**另一类**不可交付，不能混进「缺层」里说
+            for o in &set.orphans {
+                println!("    {o}");
+            }
             // 缺层最常见的原因藏在需求里：点名的型号不在库 / 被硬约束全刷掉。
             // 只报「缺」不给下一步，用户只能干瞪眼——把能做的两条路直接写出来。
             for miss in set.missing.iter().filter(|_| !hint_shown) {

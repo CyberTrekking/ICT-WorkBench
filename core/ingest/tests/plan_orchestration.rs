@@ -126,7 +126,7 @@ fn incomplete_tier_reports_missing_layer() {
 fn signature_ignores_row_order() {
     let c1 = cand("A", Some("switch"), 100.0, Some(8.0));
     let c2 = cand("B", Some("switch"), 200.0, Some(8.0));
-    let mk = |rows: Vec<PlanRow>| PlanSet { tier: ictwb_tier::Tier::Economy, rows, missing: vec![] };
+    let mk = |rows: Vec<PlanRow>| PlanSet { tier: ictwb_tier::Tier::Economy, rows, missing: vec![], orphans: vec![] };
     let r = |c: &Cand, q: u32| PlanRow {
             note: None,
         label: "x".into(),
@@ -154,6 +154,7 @@ fn delivery_lines_keep_quantity_and_order() {
             note: None,
         }],
         missing: vec![],
+        orphans: vec![],
     };
     let lines = set.delivery_lines();
     assert_eq!(lines.len(), 1);
@@ -348,4 +349,86 @@ fn in_library_model_is_never_called_missing() {
     );
     assert_eq!(pool.len(), 1);
     assert!(note.is_none(), "库内有就不该有任何替代说明");
+}
+
+// ---------- D-512 孤儿守卫：子件在、父整机不在 ----------
+
+fn rig_with(parent: &str, child: &str, relation: &str) -> ictwb_ingest::plan::Rig {
+    ictwb_ingest::plan::Rig {
+        parts: Default::default(),
+        edges: vec![ictwb_ingest::assemble::Edge::new(parent, child, relation)],
+    }
+}
+
+#[test]
+fn part_without_its_chassis_blocks_the_tier() {
+    // 方案里只有电源、机箱不在——客户拿到手就是「有电源没机箱」，必须拦（R-06）
+    let line = LineSpec {
+        label: "核心".into(),
+        class: Some("switch".into()),
+        qty: 1,
+        hard: vec![],
+        expect: vec![],
+        models: vec![],
+    };
+    let demand = Demand {
+        title: "孤儿".into(),
+        lines: vec![line],
+        rules: vec![],
+        ctx: Default::default(),
+        poe_load_w: None,
+    };
+    // 只有子件能过（父整机被硬约束淘汰的极端情形）
+    let only_psu = vec![cand("PSU-1", Some("switch"), 100.0, None)];
+    let (_, sets, _) = ictwb_ingest::plan::plan_all_tiers_full(
+        &demand,
+        &only_psu,
+        &ictwb_scoring::Config::default(),
+        &ictwb_match::rule_text::Known { slots: &[], models: &[] },
+        None,
+        &[],
+        &rig_with("CHASSIS-1", "PSU-1", "requires"),
+    );
+    for s in &sets {
+        assert!(!s.is_complete(), "{}档不该完整", s.tier.label());
+        assert!(
+            s.orphans.iter().any(|o| o.contains("ORPHAN_PSU")),
+            "{}档要报孤儿码，实际 {:?}",
+            s.tier.label(),
+            s.orphans
+        );
+    }
+}
+
+#[test]
+fn part_with_its_chassis_is_not_an_orphan() {
+    // 机箱与电源都选了 → 有父有子，不算孤儿（两层需求，各点名一台）
+    let mk = |label: &str, model: &str| LineSpec {
+        label: label.into(),
+        class: Some("switch".into()),
+        qty: 1,
+        hard: vec![],
+        expect: vec![],
+        models: vec![model.into()],
+    };
+    let demand = Demand {
+        title: "不孤儿".into(),
+        lines: vec![mk("核心", "CHASSIS-1"), mk("电源", "PSU-1")],
+        rules: vec![],
+        ctx: Default::default(),
+        poe_load_w: None,
+    };
+    let both = vec![cand("CHASSIS-1", Some("switch"), 100.0, None), cand("PSU-1", Some("switch"), 10.0, None)];
+    let (_, sets, _) = ictwb_ingest::plan::plan_all_tiers_full(
+        &demand,
+        &both,
+        &ictwb_scoring::Config::default(),
+        &ictwb_match::rule_text::Known { slots: &[], models: &[] },
+        None,
+        &[],
+        &rig_with("CHASSIS-1", "PSU-1", "requires"),
+    );
+    for s in &sets {
+        assert!(s.orphans.is_empty(), "{}档误报孤儿 {:?}", s.tier.label(), s.orphans);
+    }
 }

@@ -790,11 +790,13 @@ pub struct PlanSet {
     pub rows: Vec<PlanRow>,
     /// 缺的层（有值则整套不可交付）
     pub missing: Vec<String>,
+    /// 孤儿（子件在、父整机不在，D-512）。有值同样整套不可交付——R-06 不许子件单列当成品。
+    pub orphans: Vec<String>,
 }
 
 impl PlanSet {
     pub fn is_complete(&self) -> bool {
-        self.missing.is_empty()
+        self.missing.is_empty() && self.orphans.is_empty()
     }
 
     /// 转成交付行的同时保序（层顺序 = 需求顺序）。
@@ -816,6 +818,52 @@ impl PlanSet {
         v.sort();
         v.join("+")
     }
+}
+
+/// 交付前的孤儿守卫（D-512 / R-06）。
+///
+/// 与 `assemble.rs` 的分工说清楚，免得两份逻辑打架：
+/// - `assemble.rs` 负责**把子件折进机箱行**（机箱 + 线卡 + 引擎 + 电源 → 一台整机）；
+/// - 这里负责**没折进去的单列子件**——方案里出现一块板卡、一个电源、一个授权，
+///   而它可配的整机一台都不在，客户拿到手就是「有电源没机箱」。
+///
+/// `ictwb_aggregation_check` 早就写好了，一直没人调用（T13 点名的待做项）。
+/// 只取它的 `findings` 做拦截，**不用它折行**：光模块现行口径是单独一行、注明「随交换机配」
+/// （D-493），折叠会改掉这个展示口径与合计口径，那是另一件事。
+fn orphan_guard(rows: &[PlanRow], rig: &Rig) -> Vec<String> {
+    use ictwb_aggregation_check as agg;
+    if rig.edges.is_empty() || rows.is_empty() {
+        return Vec::new();
+    }
+    let rs: Vec<agg::Row> = rows.iter().map(|r| agg::Row::new(&r.cand.sku, r.qty)).collect();
+    // 方向混用是既有事实（112 条边实测）：`fits_chassis` 写成「板卡 → 机箱」、
+    // `license_for` 写成「授权 → 设备」，其余写成「设备 → 子件」。
+    // 按 relation 逐条摆正，**不靠型号前缀猜**。
+    let es: Vec<agg::Edge> = rig
+        .edges
+        .iter()
+        .map(|e| {
+            let kind = match e.relation.as_str() {
+                "fits_chassis" => agg::PartKind::Board,
+                "engine_for" => agg::PartKind::Engine,
+                "power_for" | "requires" => agg::PartKind::Psu,
+                "license_for" => agg::PartKind::License,
+                "optical_module_for" => agg::PartKind::Module,
+                _ => agg::PartKind::Other,
+            };
+            if matches!(e.relation.as_str(), "fits_chassis" | "license_for") {
+                agg::Edge::new(&e.child, &e.parent, kind)
+            } else {
+                agg::Edge::new(&e.parent, &e.child, kind)
+            }
+        })
+        .collect();
+    agg::aggregate(&rs, &es)
+        .findings
+        .into_iter()
+        .filter(|f| f.severity == ictwb_consistency::Severity::Block)
+        .map(|f| format!("{}：{}", f.code, f.detail))
+        .collect()
 }
 
 /// 对全部层跑一遍打分，再按档位组装三套方案。
@@ -868,7 +916,8 @@ pub fn plan_all_tiers(
                 None => missing.push(line.label.clone()),
             }
         }
-        sets.push(PlanSet { tier, rows, missing });
+        let orphans = orphan_guard(&rows, &Rig::none());
+        sets.push(PlanSet { tier, rows, missing, orphans });
     }
     (triages, sets)
 }
@@ -1114,7 +1163,8 @@ let mut sets = Vec::new();
                 note: with_evidence(notes_for[i].clone(), line, &s.cand),
             });
         }
-        sets.push(PlanSet { tier, rows, missing });
+        let orphans = orphan_guard(&rows, rig);
+        sets.push(PlanSet { tier, rows, missing, orphans });
     }
     (triages, sets, notices)
 }
