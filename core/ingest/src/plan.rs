@@ -1000,6 +1000,31 @@ pub(crate) fn within_cost_cap(cost: f64, min_cost: f64, tol: f64) -> bool {
     cost > 0.0 && cost <= min_cost * (1.0 + tol)
 }
 
+/// 经济档排序（D-540，用户 2026-12-09 拍板「恢复容差本意」）：
+/// **容差带内按综合分降序挑更贴合的机型**（分数相同再按成本升序），带外按成本升序垫后。
+/// 报价（price）不参与任何比较——R-32 / D-257 / D-343 三条红线原样成立，
+/// 所以「按分数挑」不会把贵的报价挑出来，只会把**同样成本带里更贴合需求**的挑出来。
+/// 容差取 0 时退化为纯成本升序（即 D-534 的行为），可作证伪对照。
+fn sort_economy(ordered: &mut [&Scored], tol: f64) {
+    let min_cost = ordered
+        .iter()
+        .map(|s| eff_cost(&s.cand))
+        .filter(|c| *c > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    if !min_cost.is_finite() {
+        return;
+    }
+    ordered.sort_by(|a, b| {
+        let over_a = !within_cost_cap(eff_cost(&a.cand), min_cost, tol);
+        let over_b = !within_cost_cap(eff_cost(&b.cand), min_cost, tol);
+        over_a
+            .cmp(&over_b)
+            .then_with(|| b.score.total_cmp(&a.score))
+            .then_with(|| eff_cost(&a.cand).total_cmp(&eff_cost(&b.cand)))
+    });
+}
+
+/// 经济档单点挑选（`pick_top` 用）。与整单路径共用 `sort_economy`，避免两处规则分叉。
 fn pick_economy_guarded(scored: &[Scored], tol: f64) -> Option<&Scored> {
     let min_cost = scored
         .iter()
@@ -1009,13 +1034,9 @@ fn pick_economy_guarded(scored: &[Scored], tol: f64) -> Option<&Scored> {
     if !min_cost.is_finite() {
         return None;
     }
-    // D-534（用户 2026-12-09 拍板「取消报价参与，退回按成本挑」）：
-    // 容差带内也不许用报价排序——R-32 / D-257 / D-343 三条红线原样成立，
-    // 售价只在结果页展示，不进任何比较。容差的作用只剩「把成本明显更贵的排到后面」。
-    scored
-        .iter()
-        .filter(|s| within_cost_cap(eff_cost(&s.cand), min_cost, tol))
-        .min_by(|a, b| eff_cost(&a.cand).total_cmp(&eff_cost(&b.cand)))
+    let mut v: Vec<&Scored> = scored.iter().collect();
+    sort_economy(&mut v, tol);
+    v.first().copied()
 }
 
 pub fn pick_top(tier: Tier, scored: &[Scored]) -> Option<&Scored> {
@@ -1363,30 +1384,12 @@ let mut sets = Vec::new();
                 let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.cand.cost, b.headroom);
                 compare(tier, &pa, &pb)
             });
-            // D-534（用户 2026-12-09 拍板，取代 D-529 的「容差内按报价」）：经济档的排序键
-            // **只有成本**。成本高出最低成本超过容差的候选排到后面；容差内也按成本升序，
-            // 报价不参与——R-32 / D-257 / D-343 红线的字面含义保持不变。
+            // D-540（用户 2026-12-09 拍板「恢复容差本意」，取代 D-534 的「容差内也只按成本」）：
+            // 成本容差带内按**综合分**挑更贴合的机型，分数相同按成本升序；带外按成本升序垫后。
+            // 报价不参与任何比较（R-32 / D-257 / D-343 原样成立）。
             if tier == Tier::Economy {
-                let min_cost = ordered
-                    .iter()
-                    .map(|s| eff_cost(&s.cand))
-                    .filter(|c| *c > 0.0)
-                    .fold(f64::INFINITY, f64::min);
-                if min_cost.is_finite() {
-                    let tol_here = economy_cost_tolerance(cfg);
-                    ordered.sort_by(|a, b| {
-                        let over_a = !within_cost_cap(eff_cost(&a.cand), min_cost, tol_here);
-                        let over_b = !within_cost_cap(eff_cost(&b.cand), min_cost, tol_here);
-                        over_a
-                            .cmp(&over_b)
-                            .then(eff_cost(&a.cand).total_cmp(&eff_cost(&b.cand)))
-                            .then_with(|| {
-                                let pa = Pick::new(&a.cand.sku, a.score, a.cand.price, a.cand.cost, a.headroom);
-                                let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.cand.cost, b.headroom);
-                                compare(tier, &pa, &pb)
-                            })
-                    });
-                }
+                let tol_here = economy_cost_tolerance(cfg);
+                sort_economy(&mut ordered, tol_here);
             }
             // D-492：接入层的 PoE 预算要够带下游。这是**选型期**的判据，事后校验用的是
             // 型号真值（见 plan_network）。这里只把"预算够的"排到前面，不淘汰——
@@ -2200,6 +2203,25 @@ mod tests {
             Some("COST_LOW"),
             "两个都在带内时按成本挑，报价低的那个不许因为报价而胜出"
         );
+    }
+
+    /// D-540（用户 2026-12-09 拍板「恢复容差本意」）：容差带内按**综合分**挑，不再死按成本。
+    /// 场景就是这一条的来历：一台便宜 40 元但端口差一档，一台贵 40 元（+4%，在 5% 带内）却完全贴合。
+    /// 带内挑贴合的那台；出了带子（反证那条）仍只认便宜。
+    #[test]
+    fn economy_tolerance_prefers_better_fit_within_band() {
+        let mk = |sku: &str, cost: f64, score: f64| Scored {
+            cand: Cand { sku: sku.into(), cls: Some("switch".into()), price: 9000.0, cost,
+                grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
+                assembly: None, over: Vec::new(), no_engine: false },
+            score, headroom: None,
+        };
+        let v = vec![mk("CHEAP", 1000.0, 90.0), mk("FIT", 1040.0, 100.0)];
+        assert_eq!(pick_top_with(Tier::Economy, &v, 0.05).map(|s| s.cand.sku.as_str()), Some("FIT"),
+            "带内要挑更贴合的：贵 4% 换来完全贴合，正是 5% 容差存在的理由");
+        // 带子收窄到 2% 时 1040 已在带外，应回到便宜的
+        assert_eq!(pick_top_with(Tier::Economy, &v, 0.02).map(|s| s.cand.sku.as_str()), Some("CHEAP"),
+            "容差收紧后同一组候选应回到成本优先，证明分带真的在起作用");
     }
 
     /// 反证：成本差超出容差，护栏不许插手——成本便宜的仍然胜出，否则经济档就不经济了。
