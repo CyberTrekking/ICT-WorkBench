@@ -12,11 +12,11 @@
 # `scripts/check_family_compat.py` 会逐字比对下面两个关键词列表与 Rust 常量
 # （`core/ingest/src/plan.rs` 的 `OPTICAL_SERIES_KEYWORDS` / `OPTICAL_DEMAND_KEYWORDS`），
 # 单边改动即失败。写在契约里、代码里没接，等于没做 —— 项目里已经有 5 份契约是这么烂掉的。
-version: 3
-decided_by: D-547
+version: 4
+decided_by: D-548
 decided_at: 2026-12-09
 status: active
-supersedes: "D-545 的 exception.status=pending_user；D-546 v2 的 topology.no_mix（把互操作方向写反了，D-547 纠正）"
+supersedes: "D-545 的 exception.status=pending_user；D-546 v2 的 topology.no_mix（方向写反，D-547 纠正）；D-547 v3 的 topology.interop.positions（位置约束写窄了，D-548 纠正）"
 
 # ---- 1. 族枚举 ------------------------------------------------------------
 families:
@@ -111,8 +111,8 @@ topology:
   # 也就是**单向**：光族往下兼容以太网，以太网不认光族。方向与 §3 的 compat 完全一致，
   # v2 在拓扑段把这条写反了（写成了"全光单也不许有以太网交换机"）。
   interop:
-    # 允许：全光网里出现以太网设备——以太网交换机/AP/摄像头挂在 ONU 的电口下，
-    # 或 OLT 的上联口接以太网核心。这是现场最常见的接法，不该拦。
+    # 允许：全光网里出现以太网设备——以太网交换机/AP/摄像头可以挂在 ONU 的电口下，
+    # **也可以直接接 OLT 自带的以太网电口或 SFP/SFP+ 光口**（D-548 用户纠正）。
     optical_net_may_include:
       - ethernet_switch
       - ethernet_ap
@@ -124,11 +124,27 @@ topology:
       - optical_splitter
       - optical_onu
       - optical_ap
-    # 位置约束：以太网交换机在全光网里只能作为**下游**（ONU 电口之后），
-    # 不能顶替 OLT / 分光器那一级（那两级必须是光族）。
+    # 位置约束（D-548，2026-12-09 用户两次纠正后定稿）
+    # 第一次纠正：「OLT 本身带有以太网的电口和接以太网的光口（接 SFP/SFP+ 光模块）」
+    # 第二次确认：「就是说以太网设备可以接在 OLT 设备和 ONU 设备下面，两个位置都可以」
+    # ——所以 v3 写的「只能挂 ONU 电口之后、不得替代 OLT」是错的：OLT 与 ONU 两个位置都能接。
+    #
+    # 事实层（官网实测，可复核）：
+    #   · 盒式 OLT：千兆电口 16 / 千兆 SFP 光口 4 / 万兆 SFP+ 光口 2 / 上联 2×10G SFP+；
+    #   · 机框式 OLT：电口/光口数由业务卡决定（官网写「根据实际业务卡类型和数量确定个数」），
+    #     不配卡时不得假设有口——取不到值就不能当"有以太网口"用。
     positions:
-      ethernet_switch_in_optical_net: "只能挂在 ONU 的电口之后，不得替代 OLT 或分光器"
-    # 未判（缺口）：位置约束目前没有落引擎，只登记；见 known_gaps
+      ethernet_switch_in_optical_net:
+        allowed_attach:
+          - olt_copper_port     # OLT 自带以太网电口（RJ45）
+          - olt_sfp_port        # OLT 自带 SFP/SFP+ 光口，插以太网光模块
+          - onu_copper_port     # ONU 电口下挂
+        forbidden:
+          - replace_olt         # 以太网交换机不能顶替 OLT 这一级
+          - replace_splitter    # 也不能顶替分光器
+        constraint: "接 OLT 必须该 OLT 真有以太网口（盒式看实测值；机框未配业务卡视为无口，不得假设）。OLT 与 ONU 两个位置都允许接以太网设备"
+    # 未判（缺口）：allowed_attach 的三种挂法尚未落引擎——引擎没有"谁接谁"的连接模型，
+    # 只知道层与参数；见 known_gaps
   enforcement:
     - "core/ingest/src/plan.rs::expand_optical"
     - "core/ingest/src/plan.rs::check_optical_topo"
@@ -163,5 +179,5 @@ known_gaps:
   - "分光器 / 光跳线等配件被 `role` 判成成品的 7 台，族隔离挡不住（role 层问题，另案）"
   - "个别兼容的例外：用户 2026-12-09 明确不做（exception.status=declined），不再是缺口"
   - "全光单的出口路由器带机量没有判定槽位（库里无网关带机量字段）：物理端口够就可能选到家用级产品，需人工核"
-  - "interop.positions（以太网交换机只能挂在 ONU 电口之后）目前只登记未落引擎：全光单里若把以太网交换机写成与 OLT 平级的一层，不会被拦"
+  - "interop.positions 的三种挂法（OLT 电口 / OLT SFP 口 / ONU 电口）尚未落引擎：引擎没有\"谁接谁\"的连接模型，只能按层与参数判，接法对不对要人工核"
   - "全光单里 AP 层统一改判 optical_ap（expand_optical）：若客户同一单里既有光 AP 又有网线 AP，会全部按光上联选，需人工核"

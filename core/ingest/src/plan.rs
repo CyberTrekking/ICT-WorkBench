@@ -1978,7 +1978,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         },
     );
     Some(format!(
-        "这单按全光拓扑补了两级：OLT 1 台 + 分光器 {splitter_n} 台（点位 {points} 个，单台分光器最多 {max_downlink:.0} 个下联口，每台按 {per_splitter:.0} 个点位算）。全光网**可以**带以太网设备（路由器、ONU 电口下挂的以太网交换机/AP/摄像头都行），但 OLT 与分光器这两级必须是易光产品。"
+        "这单按全光拓扑补了两级：OLT 1 台 + 分光器 {splitter_n} 台（点位 {points} 个，单台分光器最多 {max_downlink:.0} 个下联口，每台按 {per_splitter:.0} 个点位算）。全光网**可以**带以太网设备：出口路由器、**直接接 OLT 自带以太网电口或 SFP/SFP+ 光口的交换机/AP**、ONU 电口下挂的交换机/AP/摄像头都行；只有 OLT 与分光器这两级必须是易光产品。"
     ))
 }
 

@@ -121,6 +121,46 @@ def check_direction() -> None:
         )
 
 
+
+def check_positions() -> None:
+    """位置约束断言（D-548）：以太网设备接 OLT 的两种口 + ONU 电口，三种都必须允许。
+
+    v3 曾把这条写成「只能挂 ONU 电口之后、不得替代 OLT」——用户纠正：OLT 自带
+    以太网电口与 SFP/SFP+ 光口，以太网交换机可以直接接 OLT。写窄一次，
+    所以现在把「三种挂法齐不齐」做成机检。
+    """
+    text = CONTRACT.read_text(encoding="utf-8")
+    blk = block_after(text, "ethernet_switch_in_optical_net", indent=6)
+    if blk is None:
+        failures.append("契约缺少 topology.interop.positions.ethernet_switch_in_optical_net")
+        return
+    need = ["olt_copper_port", "olt_sfp_port", "onu_copper_port"]
+    for item in need:
+        if item not in blk:
+            failures.append(
+                f"位置约束缺少挂法 `{item}`——OLT 自带以太网电口/SFP 光口可直连，"
+                "写成「只能挂 ONU 之后」会与用户口径相反"
+            )
+    for item in ("replace_olt", "replace_splitter"):
+        if item not in blk:
+            failures.append(f"位置约束缺少禁止项 `{item}`（以太网设备不得顶替 OLT / 分光器）")
+
+
+def check_no_forbidden_overlap() -> None:
+    blk = block_after(CONTRACT.read_text(encoding="utf-8"), "ethernet_switch_in_optical_net", indent=6)
+    if not blk:
+        return
+    m_all = re.search(r"allowed_attach:\s*\n((?:\s+-\s*\w+.*\n)+)", blk)
+    m_no = re.search(r"forbidden:\s*\n((?:\s+-\s*\w+.*\n)+)", blk)
+    if not m_all or not m_no:
+        return
+    a = set(re.findall(r"-\s*(\w+)", m_all.group(1)))
+    n = set(re.findall(r"-\s*(\w+)", m_no.group(1)))
+    both = a & n
+    if both:
+        failures.append(f"位置约束同时允许并禁止：{sorted(both)}")
+
+
 def check_enforcement(contract: dict) -> None:
     for where in contract.get("enforcement", []):
         # 形如 "core/ingest/src/plan.rs::load_candidates"
@@ -173,6 +213,8 @@ def main() -> int:
     contract = load_contract()
     check_keywords(contract)
     check_direction()
+    check_positions()
+    check_no_forbidden_overlap()
     check_enforcement(contract)
     check_no_scattered_literals()
 
