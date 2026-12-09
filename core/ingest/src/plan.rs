@@ -438,16 +438,19 @@ impl Rig {
     pub fn load(db: &ictwb_db::Db, classes: &BTreeMap<String, String>) -> Self {
         let conn = db.connection();
         let mut edges = Vec::new();
-        if let Ok(mut st) = conn.prepare("SELECT parent_sku, child_sku, relation FROM composition_edge") {
+        if let Ok(mut st) =
+            conn.prepare("SELECT parent_sku, child_sku, relation, part_kind FROM composition_edge")
+        {
             if let Ok(rows) = st.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
                 ))
             }) {
                 for r in rows.flatten() {
-                    edges.push(crate::assemble::Edge::new(&r.0, &r.1, &r.2));
+                    edges.push(crate::assemble::Edge::with_kind(&r.0, &r.1, &r.2, &r.3));
                 }
             }
         }
@@ -1497,9 +1500,15 @@ pub fn plan_all_tiers_full(
         .collect();
     // 机框装配兜底（D-501）：一层的成品候选被硬约束全淘汰（或根本没有成品能满足）时，
     // 试一次「机箱 + 线卡 + 引擎 + 电源」。只在全灭时试——正常单子一个字节都不受影响。
+    // D-553（round 195 审查 P1，我自己上一轮引入的回归）：这里原来只收 `cls=="chassis"`，
+    // 但易光的三台机框在品类文件里是 `class=olt`。D-551 把**行级**装配门槛放开到了 OLT 层，
+    // 这一行却没跟着改；同时 `is_chassis_form` 又把机框从普通池剔掉——**两头都不在**。
+    // 后果：盒式 OLT 最多带 12 个分光口，约 385 点位以上的全光单必报「OLT 可选 0、整单不可交付」，
+    // 而那正是机框唯一的用武之地（388 点位 13 台分光器、500 点位 16 台，实测都是 0）。
+    // 现在按同一套数据判据收：class 写 chassis 的 + 被 `is_chassis_form` 认出是机框的。
     let mut chassis_pool: Vec<Cand> = cands
         .iter()
-        .filter(|c| c.cls.as_deref() == Some("chassis"))
+        .filter(|c| c.cls.as_deref() == Some("chassis") || is_chassis_form(c, &rig.edges))
         .cloned()
         .collect();
     // D-524：框式不是「一定带独立主控的大机箱」——库里的 1U 双槽机箱（6002）和
@@ -1532,7 +1541,10 @@ pub fn plan_all_tiers_full(
             };
             let label = line.label.clone();
             let mut a = a;
-            if !is_chassis_line {
+            // D-553：这句只对**盒式层**成立。OLT 层从来不是「盒式需求」——全光这一级本来
+            // 就有盒式和机框两种形态，用机框装配是正常方案，打「形态与需求不符」会吓客户
+            // 以为方案违规（round 195 实测：装配成功后就是这么打的）。
+            if is_box_line {
                 a.supply.insert("form_ref_only".to_string(), 1.0);
                 notices.push(format!(
                     "【形态与需求不符】{label}：库里没有能配的盒式机，下面这台是框式装配，只能当参考——\
@@ -2368,10 +2380,26 @@ pub fn pon_sfp_role(c: &Cand) -> PonSfpRole {
     if has("pon_ethernet_adaptive") >= 1.0 {
         return PonSfpRole::Adaptive;
     }
-    if has("fiber_ports") > 0.0 && has("pon_split_ports") <= 0.0 {
-        return PonSfpRole::EthernetOnly;
+    // D-553（round 195 审查 Q4）：这两道限定都是拿实测机型踩出来的，缺一条就会
+    // 主动教客户干 D-550 明令禁止的事。
+    // ① 光口全是万兆上联位：`fiber_ports == fiber_10g_ports` 且确实有上联口数
+    //    （实测一台 24 电 + 2 万兆上联的机型：fiber=2、fiber_10g=2、分光口缺失，
+    //    原来会被判成「本来就是以太网口，直接可接下挂」——那两个口正是上联位）。
+    // ② 千兆光口数必须**多于**万兆口数，才算「另有千兆以太网光口」。
+    //    48 口千兆 SFP、只有 2 个万兆的那类卡才留在这里；2 光口全是万兆的不算。
+    let fiber = has("fiber_ports");
+    let ten_g = has("fiber_10g_ports");
+    let uplink = has("uplink_sfp_ports");
+    // ③ 千兆光口与分光口同值 = 这批口全是 PON 口（盒式 OLT 的 4/4、8/8、12/12 都是这样），
+    //    不能算「另有千兆以太网光口」。
+    let pon = c.supply.get("pon_split_ports").copied();
+    let all_pon = matches!(pon, Some(v) if v > 0.0 && v >= fiber - 1e-9);
+    let all_uplink = fiber > 0.0 && (fiber - ten_g).abs() < 1e-9 && uplink > 0.0;
+    if fiber > ten_g + 1e-9 && !all_uplink && !all_pon {
+        PonSfpRole::EthernetOnly
+    } else {
+        PonSfpRole::None
     }
-    PonSfpRole::None
 }
 
 /// 这台机器的上联还富余几个口（D-552）。`None` = 官网没给出上联口数，**判不了**，
@@ -2393,11 +2421,23 @@ pub fn uplink_spare(c: &Cand, reserved: f64) -> Option<f64> {
 /// 为什么要从普通候选池里剔出去：机框官网写的是**整机最大能力**（插满卡才有那么多口），
 /// 拿它当成品比价等于报空壳。剔除后这一层如果没有盒式成品，会自然落到装配路径。
 fn is_chassis_form(c: &Cand, edges: &[crate::assemble::Edge]) -> bool {
-    let has_slot = c.supply.get("card_slots").copied().unwrap_or(0.0) >= 1.0;
-    has_slot
-        && edges
-            .iter()
-            .any(|e| e.relation == "fits_chassis" && e.child == c.sku)
+    let boards: Vec<&crate::assemble::Edge> = edges
+        .iter()
+        .filter(|e| e.relation == "fits_chassis" && e.child == c.sku)
+        // D-553：种类必须是板卡。库里有 5 条方向写反的边（把一台 6 槽局端当成
+        // 4 口卡的「板」），不看种类会把方向错的数据当真。老构造（种类为空）放行。
+        .filter(|e| e.part_kind.is_empty() || e.part_kind == "board")
+        .collect();
+    // D-553（round 195 审查 Q1）：这条判据改成**只看板卡边数**，不再看 `card_slots`。
+    // 两个实测构造说明为什么：
+    // · 漏剔——删掉一台机框的 `card_slots`（官网没采到「模块插槽」），原来会立刻放行，
+    //   200 点位单退回空壳机框中标（56,590）；
+    // · 误杀——给盒式机补一个 `card_slots=1` 加一条板卡边，原来会把它当成机框剔掉，
+    //   这层从 57,620 涨到 62,660（+8.7%）。
+    // 库内 9 台机框的板卡边最少 2 条（2/3/4/5/7），所以「≥2 条板卡边」既挡得住漏剔、
+    // 又不会把只加了 1 个扩展槽的盒式机误杀。`card_slots` 仍用于装配时的插槽校验，不参与剔除。
+    // 已知缺口：若将来出现**单槽机框**（只有 1 张卡可选），这条会漏判，届时按 card_slots 兜底。
+    boards.len() >= 2
 }
 
 fn mark_no_engine_ok(pool: &mut [Cand], with_engine_slot: &std::collections::BTreeSet<String>) {
@@ -3415,6 +3455,12 @@ mod optical_line_tests {
         // 只有分光口、没有自适应：不能当以太网口
         let pon_only = opt_cand("C", &[("fiber_ports", 4.0), ("pon_split_ports", 4.0)]);
         assert_eq!(pon_sfp_role(&pon_only), PonSfpRole::None);
+        // D-553：光口全是万兆上联位（2 电口 + 2 万兆上联）——不许说成「本来就是以太网口」
+        let uplink_only = opt_cand("C2", &[("copper_ports", 24.0), ("fiber_ports", 2.0), ("fiber_10g_ports", 2.0), ("uplink_sfp_ports", 2.0)]);
+        assert_eq!(pon_sfp_role(&uplink_only), PonSfpRole::None);
+        // 48 口千兆 SFP + 2 个万兆：千兆多于万兆，这类才是真正的纯以太网接入卡
+        let sfp48 = opt_cand("C3", &[("fiber_ports", 48.0), ("fiber_10g_ports", 2.0), ("uplink_sfp_ports", 2.0)]);
+        assert_eq!(pon_sfp_role(&sfp48), PonSfpRole::EthernetOnly);
         // 连光口都没有
         let none = opt_cand("D", &[("copper_ports", 24.0)]);
         assert_eq!(pon_sfp_role(&none), PonSfpRole::None);
@@ -3430,6 +3476,32 @@ mod optical_line_tests {
         // 机框「根据实际业务卡类型和数量确定个数」→ 抽不到值 = 判不了
         let chassis = opt_cand("G", &[]);
         assert_eq!(uplink_spare(&chassis, 2.0), None);
+    }
+
+    #[test]
+    fn 机框判据只看板卡边数_单条边不许把盒式机剔掉() {
+        // D-553：两个方向都要挡住——漏剔是空壳价，误杀是这层贵 8.7%
+        let boxy = opt_cand("BOX", &[("card_slots", 1.0)]);
+        let one = [crate::assemble::Edge::with_kind("B1", "BOX", "fits_chassis", "board")];
+        assert!(!is_chassis_form(&boxy, &one), "盒式机加了 1 个扩展槽 + 1 条边，不许判成机框");
+        let two = [
+            crate::assemble::Edge::with_kind("B1", "BOX", "fits_chassis", "board"),
+            crate::assemble::Edge::with_kind("B2", "BOX", "fits_chassis", "board"),
+        ];
+        assert!(is_chassis_form(&boxy, &two));
+        // 槽位没采到（官网漏「模块插槽」）但有多张卡能插：仍是机框，不许放行成空壳
+        let no_slot = opt_cand("CHS", &[]);
+        let two_for_chs = [
+            crate::assemble::Edge::with_kind("B1", "CHS", "fits_chassis", "board"),
+            crate::assemble::Edge::with_kind("B2", "CHS", "fits_chassis", "board"),
+        ];
+        assert!(is_chassis_form(&no_slot, &two_for_chs));
+        // 方向写反的边（child 是自己、parent 才是机箱）不算
+        let wrong_dir = [
+            crate::assemble::Edge::with_kind("BOX", "X", "fits_chassis", "board"),
+            crate::assemble::Edge::with_kind("BOX", "Y", "fits_chassis", "board"),
+        ];
+        assert!(!is_chassis_form(&boxy, &wrong_dir));
     }
 
     fn splitter_cand(downlink: f64) -> Cand {

@@ -233,6 +233,13 @@ else
   fail "族兼容契约一致性"
 fi
 
+echo "== 上联口写法覆盖 =="
+if python3 scripts/check_uplink_wording.py; then
+  pass "上联口写法覆盖（新写法不许被 val_include 静默丢掉）"
+else
+  fail "上联口写法覆盖"
+fi
+
 echo "== 补参提问覆盖 =="
 if python3 scripts/check_ask_coverage.py; then
   pass "补参提问覆盖（每槽位要么能被问到、要么说清为何不必问）"

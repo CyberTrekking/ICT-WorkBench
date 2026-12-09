@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "contracts" / "family-compat.yaml"
 PLAN_RS = ROOT / "core" / "ingest" / "src" / "plan.rs"
+PLAN_NETWORK_RS = ROOT / "core" / "ingest" / "src" / "bin" / "plan_network.rs"
 NLQ_RS = ROOT / "core" / "ingest" / "src" / "nlq.rs"
 
 failures: list[str] = []
@@ -168,6 +169,18 @@ def check_positions() -> None:
     for item in ("uplink_sfp_ports", "uplink_ports_reserved", "reserved_default"):
         if item not in blk:
             failures.append(f"位置约束的上联预算缺少 `{item}`——没有这条「富余」就算不出来")
+    # D-553（round 195 审查收尾）：契约写 0、引擎按 2 算，这种「文档一套代码一套」
+    # 光看 YAML 发现不了（实测把 reserved_default 改成 0 仍然 rc=0）。所以把契约值
+    # 和引擎里的字面量直接比对。
+    m_contract = re.search(r"reserved_default:\s*([0-9.]+)", blk)
+    src_engine = PLAN_NETWORK_RS.read_text(encoding="utf-8") + PLAN_RS.read_text(encoding="utf-8")
+    m_engine = re.search(r"uplink_ports_reserved\s*\.unwrap_or\(([0-9.]+)\)", src_engine)
+    if not m_engine:
+        failures.append("引擎里找不到 `uplink_ports_reserved.unwrap_or(N)`——默认预留口数没有唯一出处")
+    elif m_contract and float(m_contract.group(1)) != float(m_engine.group(1)):
+        failures.append(
+            f"上联预留默认值不一致：契约写 {m_contract.group(1)}、引擎按 {m_engine.group(1)} 算"
+        )
 
 
 def check_no_forbidden_overlap() -> None:

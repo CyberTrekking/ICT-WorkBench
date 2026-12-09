@@ -24,11 +24,24 @@ pub struct Edge {
     pub parent: String,
     pub child: String,
     pub relation: String,
+    /// 子件的种类（`board` / `psu` / `engine` / 空）。
+    /// D-553：判「谁是机框」时要用它——库里有 5 条方向写反的 `fits_chassis` 边
+    /// （把一台 6 槽局端当成 4 口卡的「板」），只看关系不看种类会把方向错的数据当真。
+    pub part_kind: String,
 }
 
 impl Edge {
     pub fn new(parent: &str, child: &str, relation: &str) -> Self {
-        Self { parent: parent.into(), child: child.into(), relation: relation.into() }
+        Self { parent: parent.into(), child: child.into(), relation: relation.into(), part_kind: String::new() }
+    }
+
+    pub fn with_kind(parent: &str, child: &str, relation: &str, part_kind: &str) -> Self {
+        Self {
+            parent: parent.into(),
+            child: child.into(),
+            relation: relation.into(),
+            part_kind: part_kind.into(),
+        }
     }
 }
 
