@@ -65,7 +65,8 @@ impl Pick {
 pub const HEADROOM_CAP: f64 = 1.5;
 
 /// 三档各自的排序键。**这是执行层选择**（D-020 只说「目标函数预设」没给算式）：
-/// - 经济：先看**成本**（D-522，用户口径「成本价是唯一计价口径」），同成本再看报价、再看综合分；
+/// - 经济：只看**成本**（D-522 / D-534，用户口径「成本价是唯一计价口径」），同成本看综合分；
+///   报价**完全退出排序**（round 187 抓到的残留 `then(price)` 已删）；
 ///   案例 3 实测：按报价挑，选到单价 5,945 / 成本 1,442 的机型，人工挑的是 6,400 / 1,216，
 ///   报价省 7,280 但成本多花 3,616——经济档要的是公司少花钱，不是报价看着低。
 /// - 均衡：看综合分；
@@ -82,7 +83,6 @@ pub fn compare(tier: Tier, a: &Pick, b: &Pick) -> std::cmp::Ordering {
             .cost
             .partial_cmp(&b.cost)
             .unwrap_or(Ordering::Equal)
-            .then_with(|| a.price.partial_cmp(&b.price).unwrap_or(Ordering::Equal))
             .then(by_score),
         Tier::Balanced => by_score,
         Tier::Performance => match (a.headroom, b.headroom) {

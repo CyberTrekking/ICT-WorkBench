@@ -31,12 +31,17 @@ fn economy_picks_lower_cost_when_price_disagrees() {
     ];
     assert_eq!(rank(Tier::Economy, &ps)[0].sku, "SKU-CHEAP-COST", "经济档按成本挑，不按报价");
 
-    // 成本相同时，报价仍是次键：报价低的在前
+    // D-535：成本相同时报价也**不再是次键**——改看综合分，同分按型号名兜底。
+    // 原来这里断言「报价低的 B 在前」，那正是 round 187 判为残留的那条 then(price)。
     let ps2 = vec![
         Pick::new("SKU-A", 110.0, 7000.0, 1000.0, Some(1.0)),
         Pick::new("SKU-B", 110.0, 6000.0, 1000.0, Some(1.0)),
     ];
-    assert_eq!(rank(Tier::Economy, &ps2)[0].sku, "SKU-B", "同成本再看报价");
+    assert_eq!(
+        rank(Tier::Economy, &ps2)[0].sku,
+        "SKU-A",
+        "同成本同分按型号名兜底；报价低的 B 不许因为报价上位"
+    );
 }
 
 #[test]

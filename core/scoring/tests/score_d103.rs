@@ -25,6 +25,9 @@ fn input<'a>(expect: &'a [Expectation], sup: &'a Supply) -> Input<'a> {
     }
 }
 
+/// D-103 七项系数逐字一致。
+/// **待办**：`price_norm=10` 意味着售价仍影响综合分，与 D-534「售价不参与比较」有张力；
+/// 置 0 实测会让均衡档选到 PoE 参数缺失的机型（不可交付），需先解决可交付性再动权重。
 #[test]
 fn coefficients_match_d103_verbatim() {
     let c = cfg();
