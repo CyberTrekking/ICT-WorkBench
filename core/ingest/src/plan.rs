@@ -1615,8 +1615,23 @@ pub fn plan_all_tiers_full(
     //   ① 有候选但全被硬约束淘汰 → 需求超出现有供货能力，应改需求或确认参数；
     //   ② 有候选但参数缺证据 → 该补参，不该改需求；
     //   ③ 池子里一台同品类都没有 → 才是真的「库里没有这个品类」。
+    // D-565（round 204 Q3）：本层选出了机型，但还有一批因「参数缺证据」没进比较——
+    // 这批机器是**隐性缺口**：客户看不到它们的存在，也就想不到去补参。
+    // 每层各报一句会把输出刷成噪音（实测四个层各一句），所以汇总成一句，只点名层和台数。
+    let mut hidden_gaps: Vec<String> = Vec::new();
     for (i, line) in demand.lines.iter().enumerate() {
         if !triages[i].ok.is_empty() {
+            let unsure = triages[i].unsure.len();
+            if unsure > 0 {
+                let short = line
+                    .label
+                    .split(['（', '(', '：'])
+                    .next()
+                    .unwrap_or(&line.label)
+                    .trim()
+                    .to_string();
+                hidden_gaps.push(format!("{short} {unsure} 台"));
+            }
             continue;
         }
         let unsure = triages[i].unsure.len();
@@ -1640,6 +1655,12 @@ pub fn plan_all_tiers_full(
             }
         };
         notices.push(format!("{}：{}", line.label, reason));
+    }
+    if !hidden_gaps.is_empty() {
+        notices.push(format!(
+            "另有候选因参数缺证据没参与比较（{}）——补参后可能更合适或更便宜，不影响本方案",
+            hidden_gaps.join(" / ")
+        ));
     }
 
     // 机框装配兜底（D-501）：一层的成品候选被硬约束全淘汰（或根本没有成品能满足）时，
@@ -2231,6 +2252,33 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
     // D-549：全光单里「接入交换机」这一层默认由 ONU 承担（ONU 就是全光网的接入设备），
     // 一台 ONU 占一个分光口，所以这层台数要计入下联口需求，否则会少配分光器，
     // 交付闸当场判「下联口不够」。利旧单（客户沿用现有以太网交换机）不计。
+    // D-564（round 193 Q3）：只有「这层真的能落成 ONU」时才把它算进分光口需求。
+    // 原来一律把接入层台数加进去，于是「光 AP 32 + 1 台 48 口交换机」按 33 个点位配了 2 台分光器
+    // （32+1 超了单台 32 口），可那台 48 口交换机在易光里没有对应机型，最后落成以太网交换机、
+    // 根本不占分光口——多买一台 565 元的分光器，交付页也不提。
+    // 判据只看「库里有 ONU 能顶这层」：电口数够、且这层没要求独立光口台数。
+    let onu_can_serve = |line: &LineSpec| -> bool {
+        let need_copper = line
+            .hard
+            .iter()
+            .filter(|r| r.slot == "copper_ports")
+            .filter_map(|r| match r.kind {
+                Kind::AtLeast(v) => Some(v),
+                _ => None,
+            })
+            .fold(0.0f64, f64::max);
+        let wants_fiber = line.hard.iter().any(|r| {
+            matches!(r.kind, Kind::AtLeast(_))
+                && matches!(r.slot.as_str(), "fiber_ports" | "fiber_10g_ports")
+        });
+        if wants_fiber {
+            return false;
+        }
+        cands.iter().any(|c| {
+            c.cls.as_deref() == Some("onu")
+                && c.supply.get("copper_ports").copied().unwrap_or(0.0) + 1e-9 >= need_copper
+        })
+    };
     let access_units: u32 = if demand.legacy_ethernet {
         0
     } else {
@@ -2238,6 +2286,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             .lines
             .iter()
             .filter(|l| l.class.as_deref() == Some("switch"))
+            .filter(|l| onu_can_serve(l))
             .map(|l| l.qty)
             .sum()
     };

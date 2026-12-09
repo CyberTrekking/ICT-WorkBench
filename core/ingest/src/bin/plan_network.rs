@@ -508,7 +508,9 @@ fn main() {
             if set.missing.is_empty() {
                 println!("  不可交付：方案里有配件/子件但没有对应整机");
             } else {
-                println!("  不可交付：缺 {}", set.missing.join(" / "));
+                // D-563 之后，缺层的真原因在下面分项里说（被淘汰 / 缺证据 / 库里没这类）。
+                // 这一行不能再说「缺」——客户会读成「库里没货」，与下面自相矛盾。
+                println!("  不可交付：{} 这 {} 层没选出机型（原因见下）", set.missing.join(" / "), set.missing.len());
             }
             // D-512：孤儿（子件在、父整机不在）是**另一类**不可交付，不能混进「缺层」里说
             for o in &set.orphans {
