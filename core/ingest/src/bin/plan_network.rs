@@ -261,8 +261,23 @@ fn main() {
             t.ok.len()
         );
         if t.ok.is_empty() {
-            if let Some((c, why)) = t.unsure.first() {
-                println!("    最接近的是 {}，但 {}", c.sku, why.join("；"));
+            // D-495：优先挑**同品类**的候选来说。
+            // 原来取 unsure 里的第一个，于是交换机层报「最接近的是 MODEL-0307 V2（一台网关）」，
+            // 用户照着这条去找型号会彻底走错门——那台网关连一个光口都没有。
+            let same: Vec<&(ictwb_ingest::plan::Cand, Vec<String>)> = t
+                .unsure
+                .iter()
+                .filter(|(c, _)| c.cls.as_deref() == l.class.as_deref())
+                .collect();
+            let undecided = t.unsure.iter().find(|(c, _)| c.cls.is_none());
+            let pick: Option<&(ictwb_ingest::plan::Cand, Vec<String>)> =
+                same.first().copied().or(undecided).or_else(|| t.unsure.first());
+            match pick {
+                Some((c, why)) => println!("    最接近的是 {}，但 {}", c.sku, why.join("；")),
+                None => println!(
+                    "    库里**没有 {} 品类的成品**——不是参数差一点，是这个品类没货（配件/授权不能单独当成品，R-06）",
+                    l.class.as_deref().unwrap_or("这个")
+                ),
             }
         }
     }

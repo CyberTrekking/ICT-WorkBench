@@ -1027,11 +1027,42 @@ pub fn ensure_poe_need(demand: &mut Demand) -> Option<String> {
     {
         return None; // 客户已经明说要 PoE，硬约束在那儿，不用再补
     }
+    // D-495：只给**接入层**补 PoE，不能给所有交换层都补。
+    // 案例 8（9 层整网）里，核心/汇聚是纯光口交换、根本不接终端，
+    // 给它们也加「必须有 PoE」等于把全库能当核心的机型全淘汰掉——
+    // 实测核心层直接 0 可选，报出来的原因是「poe: 官网没写这个参数」。
+    // 接入层的近似判法：台数最多的那一层（现场就是一堆接入、一两台核心）；
+    // 台数并列时取电口少的那层（接入机口少台多）。
+    let mut sw: Vec<(usize, u32, f64)> = Vec::new();
+    for (i, l) in demand.lines.iter().enumerate() {
+        if !matches!(l.class.as_deref(), Some("switch") | Some("chassis")) {
+            continue;
+        }
+        let cu = l
+            .hard
+            .iter()
+            .find(|r| r.slot == "copper_ports")
+            .and_then(|r| match r.kind {
+                Kind::AtLeast(v) => Some(v),
+                _ => None,
+            })
+            .unwrap_or(f64::MAX);
+        sw.push((i, l.qty, cu));
+    }
+    let target = if sw.len() == 1 {
+        Some(sw[0].0)
+    } else {
+        sw.iter()
+            .max_by(|a, b| {
+                a.1.cmp(&b.1)
+                    .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
+            })
+            .map(|x| x.0)
+    };
     let mut touched = 0;
-    for l in demand.lines.iter_mut() {
-        if matches!(l.class.as_deref(), Some("switch") | Some("chassis"))
-            && !l.hard.iter().any(|r| r.slot == "poe")
-        {
+    if let Some(i) = target {
+        let l = &mut demand.lines[i];
+        if !l.hard.iter().any(|r| r.slot == "poe") {
             l.hard.push(Requirement {
                 slot: "poe".into(),
                 kind: Kind::Present,

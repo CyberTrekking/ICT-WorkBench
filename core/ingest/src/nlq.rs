@@ -30,14 +30,27 @@ pub struct Hit {
 /// 判据很硬：一段话里必须同时有「N 口」和「K 台」才算一层；一层都没有就返回 `None`，
 /// 交回场景解析，不抢活。识别到 ≥2 层才认为这是清单，避免把普通一句话需求误判成清单。
 pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
-    let segs: Vec<&str> = text
-        .split(['；', ';', '\n', '。'])
-        .map(str::trim)
-        .filter(|s| s.chars().count() >= 4)
-        .collect();
+    // D-494：只写了数量的段（「1台」「2 台」）是上一段的尾巴，要并回去，不能丢。
+    // 真实清单按行写时就是「名称 规格」换行「1台」——丢掉尾巴，整行就没有台数，
+    // 等于整行没写，9 行的整网清单会被判成「只有 1 层」。
+    let mut segs: Vec<String> = Vec::new();
+    for raw in text.split(['；', ';', '\n', '。']) {
+        let t = raw.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.chars().count() < 4 {
+            if let Some(last) = segs.last_mut() {
+                last.push(' ');
+                last.push_str(t);
+            }
+            continue;
+        }
+        segs.push(t.to_string());
+    }
     let mut lines: Vec<Value> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
-    for seg in segs {
+    for seg in &segs {
         let Some(qty) = qty_of(seg) else { continue };
         // D-488：真实清单会重复写同一个数——「24口网络交换机 24口(非POE)」，
         // 直接相加会变成 48 口，选型就选大了一档。相同数值只算一次，不同的才相加。
@@ -75,6 +88,25 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             // 由 bin 抽出来单列「另需采购」，不参与选型。
             // D-488：AP 行通常只有「型号/速率/台数」，没有网口数。原来一律落进「另需采购」，
             // 库里 33 台 AP 一台都用不上。这里按 AP 品类成层。
+            // D-495：网络控制器 / 无线控制器 / 管理平台是**管理和授权**设备，不是 AP。
+            // 原来因为段里有「AP」二字，一整台控制器被当成 30 台 AP 配出去。
+            if seg.contains("网络控制器")
+                || seg.contains("无线控制器")
+                || seg.contains("管理平台")
+                || seg.contains("AC控制器")
+            {
+                let label: String = seg.chars().take(18).collect();
+                let mut hard = Vec::new();
+                if let Some(k) = num_after(seg, "管理").or_else(|| num_after(seg, "授权")) {
+                    hard.push(json!({"slot": "ap_capacity", "at_least": k}));
+                }
+                lines.push(json!({"label": label, "class": "ac", "qty": 1, "hard": hard}));
+                notes.push(format!(
+                    "「{label}」按无线控制器（AC）配 1 台；里面提到的「管理 60 个 AP / 30 台交换机」是**授权数量**，\
+                     要按控制器实际支持的授权规格逐项核对（License 齐套目前没有校验）"
+                ));
+                continue;
+            }
             if seg.contains("AP")
                 || seg.contains("ap")
                 || seg.contains("无线接入点")
@@ -392,7 +424,29 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
             None
         };
         let unit = chars.get(k).copied();
+        // D-495：介质词也可能写在数字**前面**——「千兆SFP光口≥24 电口≥4」。
+        // 这不是少见写法，是招标文件的标准写法：几十个字段用空格排开，每个都是「口径≥数字」。
+        // 只看数字后面时，24 后面的「电口≥4」会被当成 24 的介质，于是
+        // 「24 个千兆光口 + 4 个电口」被读成「24 个电口」——核心交换机就此选错档。
+        let pre_raw: String = chars[start.saturating_sub(8)..start].iter().collect();
+        // 只有「口径≥数字」这种带比较符的才算是**同一字段**（「电口≥8」）；
+        // 纯空格隔开的「…电口 4个SFP光口」里的「电口」属于上一个字段，认了就把 4 算成电口。
+        let same_field = pre_raw.trim_end().ends_with(['≥', '>', '=', ':']);
+        let pre_trim = pre_raw.trim_end_matches(['≥', '>', '=', ':', ' ', '\u{3000}', '个']);
+        let pre_media = if !same_field {
+            None
+        } else if pre_trim.ends_with("电口") {
+            Some(Media::Copper)
+        } else if pre_trim.ends_with("光口")
+            || pre_trim.ends_with("SFP")
+            || pre_trim.ends_with("SFP+")
+        {
+            Some(Media::Fiber)
+        } else {
+            None
+        };
         let is_port = direct_media.is_some()
+            || pre_media.is_some()
             || unit == Some('口')
             || (unit == Some('个')
                 && matches!(
@@ -432,7 +486,9 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
                 None
             }
         };
-        let media = if let Some(m) = direct_media {
+        let media = if let Some(m) = pre_media {
+            m // 紧邻数字的介质词最可信（「光口≥24」），优先于后面可能属于下一字段的词
+        } else if let Some(m) = direct_media {
             m
         } else if unit == Some('个') {
             judge(&after).or_else(|| judge(&before)).unwrap_or(Media::Ambiguous)
@@ -1008,7 +1064,9 @@ fn sfp_ports(seg: &str) -> (Option<u32>, Option<u32>) {
             // 速率判定：SFP+ 是万兆；前面窗口里有 10G/万兆 也是万兆；
             // 从前面扫到的沿用原口径（数字前面带「万」）。
             let plus = b.get(i + 3) == Some(&'+');
-            let win: String = b[i.saturating_sub(20)..i].iter().collect();
+            // D-495：窗口从 20 收到 8——「10G上行1G下行 千兆SFP光口≥24」里的 10G 是
+            // **上联链路速率**，不是这个光口的速率；窗口放宽到 20 会把它判成万兆。
+            let win: String = b[i.saturating_sub(8)..i].iter().collect();
             let is_ten = plus
                 || win.contains("10G")
                 || win.contains("10g")
