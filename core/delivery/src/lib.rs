@@ -154,15 +154,24 @@ pub fn export_rows(
             .collect(),
     );
     // 保序：按传入顺序输出，不重排（M4 验收项）
+    // round 187 P1：成本价为 0 = 报价单里没有这一列，**不等于免费**。
+    // 原来直接打 0.00，方案合计就变成「0 元成本」，没有任何标记，等于把未知当已知（R-32）。
+    let cost_cell = |c: f64| {
+        if c > 0.0 {
+            money(c)
+        } else {
+            "未知（报价单无成本价）".to_string()
+        }
+    };
     for l in lines {
         rows.push(vec![
             l.layer.clone().unwrap_or_default(),
             l.sku.clone(),
             l.qty.to_string(),
             money(l.unit_price),
-            money(l.unit_cost),
+            cost_cell(l.unit_cost),
             money(l.subtotal_price()),
-            money(l.subtotal_cost()),
+            cost_cell(l.subtotal_cost()),
             l.source.clone().unwrap_or_else(|| "未标注".into()),
             l.grade.as_str().to_string(),
         ]);

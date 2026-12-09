@@ -96,3 +96,13 @@ fn deviation_direction_is_readable() {
     assert_eq!(Direction::Above.as_str(), "高于需求");
     assert_eq!(Direction::Below.as_str(), "低于需求");
 }
+
+#[test]
+fn unknown_cost_is_not_written_as_zero() {
+    // round 187 P1：成本缺失原来打成 0.00，等于把「未知」当「免费」。
+    let rows = export_rows(&[line("SKU-A", 2, 100.0, 0.0)], &[], true).unwrap();
+    let row = &rows[1];
+    assert_eq!(row[4], "未知（报价单无成本价）", "单台成本列不能是 0.00");
+    assert_eq!(row[6], "未知（报价单无成本价）", "小计成本列不能是 0.00");
+    assert_eq!(row[3], "100.00", "单价照旧");
+}

@@ -475,8 +475,14 @@ pub fn load_candidates(db: &ictwb_db::Db, classes: &BTreeMap<String, String>) ->
             let rows = params.remove(&sku).unwrap_or_default();
             let mut supply = Supply::new();
             let mut facts = Vec::new();
-            // 取**最弱**等级：一个型号的证据强度由它最薄弱的那个参数决定
-            let mut worst = ictwb_schema::Grade::E0;
+            // 取**最弱**等级：一个型号的证据强度由它最薄弱的那个参数决定。
+            // round 187 P1：参数条数为 0 时原来停在初始值 E0 —— 等于「一条参数都没有」拿到最强证据，
+            // 于是 0 参数、型号带 `*` 的组合件能靠低价挤掉有参数的机型。0 条参数一律 E3。
+            let mut worst = if rows.is_empty() {
+                ictwb_schema::Grade::E3
+            } else {
+                ictwb_schema::Grade::E0
+            };
             for (slot, val, grade, verified, manual) in rows {
                 supply.entry(slot.clone()).or_insert(val);
                 if grade > worst {

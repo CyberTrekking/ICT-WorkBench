@@ -1107,7 +1107,26 @@ fn main() {
                 if d.needs_human { "【需人工确认】" } else { "" }
             );
         }
-        println!("  合计单价 {:.2} / 合计成本 {:.2}", tot.price, tot.cost);
+        // round 187 P1：成本未知的层不能静默按 0 混进合计——那等于把未知当已知。
+        let cost_unknown: Vec<&str> = lines
+            .iter()
+            .filter(|l| l.unit_cost <= 0.0)
+            .map(|l| l.layer.as_deref().unwrap_or("（未命名层）"))
+            .collect();
+        if cost_unknown.is_empty() {
+            println!("  合计单价 {:.2} / 合计成本 {:.2}", tot.price, tot.cost);
+        } else {
+            println!(
+                "  合计单价 {:.2} / 合计成本 {:.2}（另有 {} 层成本未知、未计入：{}）",
+                tot.price,
+                tot.cost,
+                cost_unknown.len(),
+                cost_unknown.join("、")
+            );
+            println!(
+                "  ⚠ 这些层在报价单里没有成本价，合计成本**不含**它们——不能拿这个合计当成交价依据；补上成本价再重跑"
+            );
+        }
         // D-522：经济档换了口径，不写这句就等着被问「为什么没挑最便宜的」
         if set.tier == ictwb_tier::Tier::Economy {
             // D-533（round 185 P1）：阈值不是硬编码的「已校准值」——数值来自 config，
