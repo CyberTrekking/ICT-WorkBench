@@ -257,11 +257,32 @@ fn main() {
     }
 
     let mut sigs = Vec::new();
+    let mut hint_shown = false;
     for set in &sets {
         println!("--- {}档 ---", set.tier.label());
         if !set.is_complete() {
             // 缺层就是缺层，不许用别的东西顶（R-09）
             println!("  不可交付：缺 {}", set.missing.join(" / "));
+            // 缺层最常见的原因藏在需求里：点名的型号不在库 / 被硬约束全刷掉。
+            // 只报「缺」不给下一步，用户只能干瞪眼——把能做的两条路直接写出来。
+            for miss in set.missing.iter().filter(|_| !hint_shown) {
+                if let Some(l) = demand.lines.iter().find(|l| &l.label == miss) {
+                    if l.models.is_empty() {
+                        println!(
+                            "    这层没点名型号、是硬约束把它筛空了：要么放宽约束（如{}），要么确认库里有没有这个品类",
+                            l.hard.first().map(|r| r.slot.as_str()).unwrap_or("端口/供电")
+                        );
+                    } else {
+                        println!(
+                            "    这层点名了 {}：不在库里的话，写进替代表就能自动换掉（见 docs/替代关系怎么加.md），不用改代码",
+                            l.models.join(" / ")
+                        );
+                    }
+                }
+            }
+            if !set.missing.is_empty() {
+                hint_shown = true; // 三档原因相同，说一遍就够，不必刷三遍
+            }
             continue;
         }
         let lines = set.delivery_lines();
