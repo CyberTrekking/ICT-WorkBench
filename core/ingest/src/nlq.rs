@@ -85,8 +85,13 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             && !seg.contains("非机框")
             && !seg.contains("不用框式");
         if chassis_word {
-            // 端口先看本段（同句写法），本段没有再看紧跟着的板卡行
-            let (mut b_gig, mut b_ten) = (cu, fi);
+            // 端口先看本段（同句写法），本段没有再看紧跟着的板卡行。
+            // D-521（round 179 ③）：原来把「电口数」当千兆光口、把「光口合计」全当万兆：
+            // 「24个千兆光口 4个万兆光口」被读成 28 个万兆，装配 2 块万兆板（多花 7.2 万），
+            // 「24个千兆电口 + 机框式」更直接配了 24 口光板。改成按段内「万兆」的份数拆：
+            // 万兆 = min(万兆数, 光口合计)，剩下的是千兆光；有速率词才算万兆。
+            let ten_hint = ten_gig_count(seg).unwrap_or(0).min(fi);
+            let (mut b_gig, mut b_ten) = (fi.saturating_sub(ten_hint), ten_hint);
             if b_gig == 0 && b_ten == 0 {
                 if let Some(board) = segs[seg_i + 1..]
                     .iter()
@@ -667,10 +672,10 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
             || pre_media.is_some()
             || unit == Some('口')
             || (unit == Some('个')
-                && matches!(
+                && (matches!(
                     chars.get(k + 1),
                     Some('1') | Some('2') | Some('4') | Some('8') | Some('S') | Some('s') | Some('万') | Some('千')
-                ));
+                ) || matches!(chars.get(k + 1), Some('电') | Some('光'))));
         if !is_port {
             // "≤50ms"、"1000Mbps" 之类不是端口
             continue;
@@ -698,9 +703,16 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
         let after_raw: String = chars[(k + 1).min(chars.len())..(k + 17).min(chars.len())]
             .iter()
             .collect();
-        let after: String = match after_raw.char_indices().find(|(_, c)| *c == '口') {
-            Some((p, c)) => after_raw[..p + c.len_utf8()].to_string(),
-            None => after_raw,
+        // 截断点取「第一个口」和「第一个数字」中更靠前的那个：
+        // 「48口+4光口」若只按「口」截，会把下一项的「4光」当成 48 的介质，
+        // 于是 48 个电口变成 48 个光口（bom 清单用例实测 52 个光口）。
+        let after: String = {
+            let cut = after_raw
+                .char_indices()
+                .find(|(_, c)| *c == '口' || c.is_ascii_digit())
+                .map(|(p, c)| p + c.len_utf8())
+                .unwrap_or(after_raw.len());
+            after_raw[..cut].to_string()
         };
         let judge = |w: &str| -> Option<Media> {
             let up = w.to_uppercase();
@@ -721,7 +733,9 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
             m // 紧邻数字的介质词最可信（「光口≥24」），优先于后面可能属于下一字段的词
         } else if let Some(m) = direct_media {
             m
-        } else if unit == Some('个') {
+        } else if unit == Some('个') || unit == Some('口') {
+            // D-521：「48口全光」的介质写在数字后面（「口」之后），只看前面会当铜口。
+            // 「24口网络交换机」后面没有介质词，仍回落到 Ambiguous，不影响原判。
             judge(&after).or_else(|| judge(&before)).unwrap_or(Media::Ambiguous)
         } else {
             judge(&before).unwrap_or(Media::Ambiguous)
@@ -1282,8 +1296,8 @@ fn sfp_ports(seg: &str) -> (Option<u32>, Option<u32>) {
             }
             if !matches!(
                 c,
-                '个' | '口' | '≥' | '>' | '=' | ' ' | '+' | '×' | '*' | '兆' | '千' | '/' | '-'
-                    | '、' | '，' | ','
+                '个' | '口' | '≥' | '>' | '=' | ' ' | '+' | '×' | '*' | '兆' | '千' | '万'
+                    | '/' | '-' | '、' | '，' | ','
             ) && !c.is_ascii_alphabetic()
             {
                 break; // 中间夹着实词就不是「数量 SFP」的写法

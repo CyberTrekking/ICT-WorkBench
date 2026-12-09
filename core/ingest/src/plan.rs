@@ -676,16 +676,41 @@ fn headroom(expect: &[Expectation], supply: &Supply) -> Option<f64> {
 /// 只看 `copper_ports` 与 `poe`：上联光口留富余是合理的，不能按同一把尺子卡。
 fn port_over_ratio(line: &LineSpec, c: &Cand) -> f64 {
     let mut worst = 0.0_f64;
+    let (mut cu_need, mut fi_need) = (0.0_f64, 0.0_f64);
     for r in &line.hard {
         let need = match r.kind {
             ictwb_match::Kind::AtLeast(n) => n,
             _ => continue,
         };
-        if need <= 0.0 || !matches!(r.slot.as_str(), "copper_ports" | "poe") {
+        if need <= 0.0 {
             continue;
         }
-        if let Some(have) = c.supply.get(&r.slot) {
-            worst = worst.max(have / need);
+        match r.slot.as_str() {
+            "copper_ports" => {
+                cu_need = need;
+                if let Some(have) = c.supply.get(&r.slot) {
+                    worst = worst.max(have / need);
+                }
+            }
+            "poe" => {
+                if let Some(have) = c.supply.get(&r.slot) {
+                    worst = worst.max(have / need);
+                }
+            }
+            "fiber_ports" => fi_need = need,
+            _ => {}
+        }
+    }
+    // D-521（round 180）：只看电口会让「8 电 + 28 光」的机器冒充贴合——
+    // 它电口一个不多、光口堆一堆，案例 1 因此多花 7,230。总端口也要算一笔：
+    // 「电口 + 光口」的合计对需求的合计，超过 2 倍一样算超配。
+    // 拿不到端口值（机框装配产物没有 fiber 行）就跳过，宁可漏判也不误伤。
+    let need_all = cu_need + fi_need;
+    if need_all > 0.0 {
+        if let (Some(cu_have), Some(fi_have)) =
+            (c.supply.get("copper_ports"), c.supply.get("fiber_ports"))
+        {
+            worst = worst.max((cu_have + fi_have) / need_all);
         }
     }
     worst
@@ -1102,32 +1127,60 @@ let mut sets = Vec::new();
             // 直接淘汰会把本来能用的方案筛掉。
             // 预留口径：按每台受电设备 25.5 W（巴掌大的吸顶 AP 的常见值）摊到本层每台交换机。
             // 这是**假设**，结果页会说清楚「接入层按每台 X W 预留」。
+            // D-521（round 180 判否的返工）：预算够不够是**不可跨越的线**。
+            // 原实现把「口数贴合」的分区放在预算分区之后、覆盖整张有序表，
+            // 结果 8 口机（便宜不到哪去、PoE 只有 240W）被顶到 24 口机（370W）前面，
+            // 带 12 个 AP 时整单直接不可交付——能带的机器就在候选里躺着。
+            // 现在先按「预算够 / 预算不够」切成两组，口数贴合只在**每组内部**排，不跨线。
+            let mut groups: Vec<Vec<&Scored>> = vec![ordered.clone()];
             if is_switch_line(line) && downstream_units > 0 && line.qty > 0 {
                 let per_unit_need =
                     f64::from(downstream_units) * POE_RESERVE_W / f64::from(line.qty);
-                let (fits, rest): (Vec<&Scored>, Vec<&Scored>) = ordered
-                    .iter()
-                    .partition(|s| {
-                        s.cand
-                            .supply
-                            .get("poe_budget_w")
-                            .map(|w| *w + 1e-9 >= per_unit_need)
-                            .unwrap_or(false)
-                    });
+                let budget_ok = |s: &Scored| {
+                    s.cand
+                        .supply
+                        .get("poe_budget_w")
+                        .map(|w| *w + 1e-9 >= per_unit_need)
+                        .unwrap_or(false)
+                };
+                // 第二条不可跨越的线：**端口够不够带下游**。
+                // 8 口机 × 4 台只腾得出 28 个口，挂不上 30 个 AP——把 16 口机（18/8=2.25 倍）
+                // 按 D-520 降走，方案就从「能交付」变成「差 2 口」（p6b 实测）。
+                // 所以要按「预算够 且 端口够」一起分组，D-520 只在达标组内部排。
+                let ports_ok = |s: &Scored| {
+                    let cu = s.cand.supply.get("copper_ports").copied().unwrap_or(0.0);
+                    (cu - 1.0).max(0.0) * f64::from(line.qty) + 1e-9
+                        >= f64::from(downstream_units)
+                };
+                let (fits, rest): (Vec<&Scored>, Vec<&Scored>) =
+                    ordered.iter().partition(|s| budget_ok(s) && ports_ok(s));
                 if !fits.is_empty() && !rest.is_empty() {
-                    ordered = fits.into_iter().chain(rest).collect();
+                    groups = vec![fits, rest];
                 }
             }
             // D-520：口数给到需求的 2 倍以上，算「大马拉小车」，排到贴合机型之后。
-            // 放在 PoE 预算之后，让「口数贴合」压过「预算更宽」——否则又会被 24 口机顶回去。
-            // 只在两个集合都非空时插队：全层只有超配机型可选时仍要出方案，不能筛空。
+            // 只在本组内插队（组内两段都非空才动）：全组只有超配机型时仍要出方案，不能筛空。
             // 三档同一把尺子：性能档的余量偏好已由 D-433 封顶 1.5 倍，不靠超配实现。
-            let (fit_port, over_port): (Vec<&Scored>, Vec<&Scored>) = ordered
-                .iter()
-                .partition(|s| port_over_ratio(line, &s.cand) <= 2.0);
-            if !fit_port.is_empty() && !over_port.is_empty() {
-                ordered = fit_port.into_iter().chain(over_port).collect();
-            }
+            // 框式层（客户写「框式 / 机框 / 主机箱」）不走 D-520：机箱本来就有几十个口，
+            // 按「4 口需求配 48 口板 = 12 倍」降档，会把客户要的机框换成一台 1U 交换机
+            // （案例 11 少 6.5 万、案例 1 少 6.5 万，正是这个回归）。
+            let apply_fit = line.class.as_deref() != Some("chassis");
+            ordered = groups
+                .into_iter()
+                .flat_map(|g| {
+                    if !apply_fit {
+                        return g;
+                    }
+                    let (fit_port, over_port): (Vec<&Scored>, Vec<&Scored>) = g
+                        .iter()
+                        .partition(|s| port_over_ratio(line, &s.cand) <= 2.0);
+                    if fit_port.is_empty() || over_port.is_empty() {
+                        g
+                    } else {
+                        fit_port.into_iter().chain(over_port).collect()
+                    }
+                })
+                .collect();
             let mut names: Vec<String> = ordered.iter().map(|s| s.cand.sku.clone()).collect();
             // 案例参考：只在单层需求里用。整网案例里记的是一个型号，
             // 拿来对「网关层」还是「AP 层」都是瞎猜，猜错比不提示更坏。
@@ -1423,12 +1476,21 @@ pub fn ensure_poe_need(demand: &mut Demand) -> Option<String> {
         // 案例 1 的四个接入层全是这个写法，结果 PoE 一条都没补到它们身上，
         // 反而补到了防火墙那一段（审查 T16 抓的）。
         let has_copper = l.hard.iter().any(|r| r.slot == "copper_ports");
-        let uplink_like = !has_copper
-            && (l.hard.iter().any(|r| r.slot == "fiber_10g_ports")
-                || l
-                    .hard
-                    .iter()
-                    .any(|r| r.slot == "fiber_ports" && matches!(r.kind, Kind::AtLeast(v) if v >= 24.0)));
+        let fi = l
+            .hard
+            .iter()
+            .find(|r| r.slot == "fiber_ports")
+            .and_then(|r| match r.kind {
+                Kind::AtLeast(v) => Some(v),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        let has_10g = l.hard.iter().any(|r| r.slot == "fiber_10g_ports");
+        // D-521（round 179 ②判否的返工）：原判据要求「完全没有电口需求」才算上联层，
+        // 可真实核心里常写「电口≥4（管理/带外）+ 光口≥24」，4 个电口就把核心拉回接入层，
+        // PoE 补到核心上 → 核心层 0 可选、整单不可交付。改成按「光口为主」判：
+        // 光口 ≥24，或有万兆上联且电口不多于 4 个，就是上联层。
+        let uplink_like = fi >= 24.0 || (has_10g && (!has_copper || cu <= 4.0));
         sw.push((i, l.qty, cu, uplink_like));
     }
     let access: Vec<&(usize, u32, f64, bool)> = sw.iter().filter(|x| !x.3).collect();
@@ -1585,13 +1647,18 @@ mod tests {
         assert!((port_over_ratio(&l, &cand("C-24", 80.0, 24.0, 24.0)) - 3.0).abs() < 1e-9);
     }
 
-    /// 光口富余不算超配：上联留端口是常态，不能按电口那把尺子卡。
+    /// 光口堆太多也算超配：8 电 + 24 光 对 8 电 + 2 光，合计 32/10 = 3.2。
+    /// 案例 1 的「8 口层配 8 电 + 28 光、多花 7,230」就是只看电口漏掉的（round 180）。
     #[test]
-    fn fiber_headroom_is_not_over_provision() {
+    fn stacked_fiber_ports_count_as_over_provision() {
         let mut l = line8();
         l.hard.push(Requirement { slot: "fiber_ports".into(), kind: Kind::AtLeast(2.0) });
         let mut c = cand("D-8", 100.0, 8.0, 8.0);
         c.supply.insert("fiber_ports".into(), 24.0);
-        assert!((port_over_ratio(&l, &c) - 1.0).abs() < 1e-9, "光口 24 对需求 2 不能算超配");
+        assert!(
+            (port_over_ratio(&l, &c) - 3.2).abs() < 1e-9,
+            "8 电 + 24 光 对 8 电 + 2 光要算 3.2 倍，实际 {}",
+            port_over_ratio(&l, &c)
+        );
     }
 }

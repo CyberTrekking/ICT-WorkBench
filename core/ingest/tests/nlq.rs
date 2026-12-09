@@ -173,3 +173,66 @@ fn no_full_modules_flag_when_not_said() {
     let n = digest("机房 24口交换机 2台");
     assert!(!n.modules_full);
 }
+
+// ---------- D-521：千兆光 / 万兆光 / 介质写在「口」后面 ----------
+
+#[test]
+fn gigabit_and_ten_gig_fiber_are_split_not_summed() {
+    // 「24个千兆光口 4个万兆光口」曾被读成 28 个万兆 → 装配 2 块万兆板，多花 7.2 万
+    let (lines, _) = bom_layers("框式核心 24个千兆光口 4个万兆光口 2台；").expect("要成层");
+    let l = &lines[0];
+    let hard: Vec<(String, f64)> = l["hard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| Some((r["slot"].as_str()?.to_string(), r["at_least"].as_f64()?)))
+        .collect();
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 24.0),
+        "24 个千兆光口必须进 fiber_ports：{hard:?}"
+    );
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n == 4.0),
+        "只有 4 个万兆口进 fiber_10g_ports：{hard:?}"
+    );
+    assert!(
+        !hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n > 4.0),
+        "不能把千兆光并进万兆：{hard:?}"
+    );
+}
+
+#[test]
+fn copper_after_fiber_is_not_read_as_fiber() {
+    // 「4个万兆SFP+光口 8个电口」：8 曾被前窗「SFP+光口」带成万兆，电口整层丢失
+    let (lines, _) = bom_layers("接入交换机 4个万兆SFP+光口 8个电口 1台；").expect("要成层");
+    let hard: Vec<(String, f64)> = lines[0]["hard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| Some((r["slot"].as_str()?.to_string(), r["at_least"].as_f64()?)))
+        .collect();
+    assert!(
+        hard.iter().any(|(s, n)| s == "copper_ports" && *n == 8.0),
+        "8 个电口要进 copper_ports：{hard:?}"
+    );
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 4.0),
+        "4 个万兆光口要进 fiber：{hard:?}"
+    );
+}
+
+#[test]
+fn all_optical_keyword_after_kou_is_fiber() {
+    // 「48口全光」的介质词写在「口」后面，只看前面会当铜口
+    let (lines, _) = bom_layers("交换机 48口全光 1台；").expect("要成层");
+    let hard: Vec<(String, f64)> = lines[0]["hard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| Some((r["slot"].as_str()?.to_string(), r["at_least"].as_f64()?)))
+        .collect();
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 48.0),
+        "48 口全光要进 fiber_ports：{hard:?}"
+    );
+}
