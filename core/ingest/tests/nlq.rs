@@ -275,4 +275,19 @@ fn chassis_title_line_scopes_next_detail_line() {
     let neg = "非框式核心交换机：\n24个千兆电口 1台";
     let (lines3, _) = bom_layers(neg).expect("应能按层解析");
     assert_ne!(lines3[0]["class"], "chassis", "「非框式」不能当框式");
+
+    // round 183 P1：原来只认「非框式 / 非机框 / 不用框式」三个定串，
+    // 「不是框式交换机：」会被判成 chassis，否定句还被原样印成层名。
+    for neg in [
+        "不是框式交换机：\n48个电口 1台",
+        "本项目不采用框式：\n24个千兆电口 2台",
+        "无需机框，按盒式买：\n24口接入 1台",
+    ] {
+        let (ls, _) = bom_layers(neg).expect("应能按层解析");
+        assert_ne!(ls[0]["class"], "chassis", "否定写法不能当框式：{neg}");
+        assert!(
+            !ls[0]["label"].as_str().unwrap_or("").starts_with("不是"),
+            "否定句不能被原样印成层名：{neg}"
+        );
+    }
 }

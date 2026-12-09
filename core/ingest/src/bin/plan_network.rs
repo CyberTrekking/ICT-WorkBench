@@ -881,6 +881,11 @@ fn main() {
         // 引擎换成 16 口机解决了容量——这个做法本身没错，但**它比客户写的规格大了一档**，
         // 招标里「8 口」往往是写死的，不注明就等于偷偷改了客户的规格书。
         for row in &set.rows {
+            // D-525 / round 183 P2：装配产物的「端口规格」偏离由「板卡超配」负责，
+            // 两条同时出就是同一件事报两遍（案例 8 同一层出了两条 12.0 倍）。
+            if row.cand.assembly.is_some() {
+                continue;
+            }
             let Some(l) = demand.lines.iter().find(|l| l.label == row.label) else { continue };
             let need = l.hard.iter().find_map(|r| match r.kind {
                 Kind::AtLeast(v) if r.slot == "copper_ports" => Some(v),
@@ -900,6 +905,22 @@ fn main() {
                     needs_human: true,
                 });
             }
+        }
+        // D-525 / round 183 P2：免主控原来只在装配说明里写一句，不进偏离、不进门禁。
+        // 反过来「多买 24 个电口」却要【需人工确认】——轻重倒了。
+        // 免主控是拿「业务板兼管理」换价钱，业务板坏了整机失管，必须让客户看见并签字。
+        for row in &set.rows {
+            if !row.cand.no_engine {
+                continue;
+            }
+            devs.push(Deviation {
+                item: format!("{} 免独立主控", row.label),
+                direction: Direction::Above,
+                magnitude: "少配 1 块主控（管理功能由业务板承担，官网参数无独立管理槽）".into(),
+                basis: "机箱官网「模块插槽」原值只有电源与业务板槽".into(),
+                impact: "省一块主控的钱；代价是业务板故障时整台设备失管，现场要有备板".into(),
+                needs_human: true,
+            });
         }
         // D-524（round 182 P1）：板卡超配原来是装配说明里的一句话——同一次输出里
         // 「板卡超配 6.5 倍」出现 4 次，`[偏离]` 0 条、`需人工确认` 0 条；

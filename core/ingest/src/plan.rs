@@ -29,6 +29,10 @@ pub struct Cand {
     /// 板卡超配的槽位（槽位 / 需求 / 板卡合计）。D-524：和「端口规格超配」一样要进偏离清单，
     /// 否则同一份输出里「超配」有两套登记方式——一边是正规偏离、一边只有一句提示。
     pub over: Vec<(String, f64, f64)>,
+    /// 这台整机是「机箱 + 板卡 + 电源」装配出来的，且**没有配独立主控**（D-525）。
+    /// 免主控是设计允许的（官网参数无主控槽），但必须进偏离清单让客户看见——
+    /// 业务板兼管理时，业务板坏了整机就失管，这不是一句装配说明能带过的。
+    pub no_engine: bool,
 }
 
 /// 方案里的一层：要什么品类、要几台、有什么硬约束与期望项。
@@ -317,11 +321,15 @@ fn to_evidence(g: ictwb_schema::Grade) -> ictwb_evidence::Grade {
 pub struct Rig {
     pub parts: BTreeMap<String, Cand>,
     pub edges: Vec<crate::assemble::Edge>,
+    /// 官网参数原值里写了「主控引擎插槽」的机型（D-525 / round 183 P0）。
+    /// 免主控名单加载时必须拿这个集合做交叉校验：有主控槽却没配主控，
+    /// 等于把「库里缺主控 SKU」当成了「物理上没有槽」——案例 8 的 4 台 4U 就是这么少配了 4 块主控。
+    pub with_engine_slot: std::collections::BTreeSet<String>,
 }
 
 impl Rig {
     pub fn none() -> Self {
-        Self { parts: BTreeMap::new(), edges: Vec::new() }
+        Self { parts: BTreeMap::new(), edges: Vec::new(), with_engine_slot: Default::default() }
     }
 
     /// 从库里装子件与组合边。子件允许是 `subassembly` / `bundle` 两种角色——
@@ -339,6 +347,17 @@ impl Rig {
             }) {
                 for r in rows.flatten() {
                     edges.push(crate::assemble::Edge::new(&r.0, &r.1, &r.2));
+                }
+            }
+        }
+        let mut with_engine_slot = std::collections::BTreeSet::new();
+        if let Ok(mut st) = conn.prepare(
+            "SELECT DISTINCT sku_model FROM sku_param \
+             WHERE slot_id = 'card_slots' AND param_value_raw LIKE '%主控引擎插槽%'",
+        ) {
+            if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
+                for m in rows.flatten() {
+                    with_engine_slot.insert(m);
                 }
             }
         }
@@ -362,6 +381,7 @@ impl Rig {
                             facts: Vec::new(),
                             assembly: None,
                             over: Vec::new(),
+                            no_engine: false,
                         },
                     );
                 }
@@ -387,7 +407,7 @@ impl Rig {
                 }
             }
         }
-        Self { parts, edges }
+        Self { parts, edges, with_engine_slot }
     }
 }
 
@@ -461,7 +481,7 @@ pub fn load_candidates(db: &ictwb_db::Db, classes: &BTreeMap<String, String>) ->
                     verified,
                 });
             }
-            Cand { sku: sku.clone(), cls: classes.get(&sku).cloned(), price, cost, grade: worst, supply, facts, assembly: None, over: Vec::new() }
+            Cand { sku: sku.clone(), cls: classes.get(&sku).cloned(), price, cost, grade: worst, supply, facts, assembly: None, over: Vec::new(), no_engine: false }
         })
         .collect()
 }
@@ -1050,7 +1070,7 @@ pub fn plan_all_tiers_full(
     // `assemble_line` 的「没有主控就不出价」一律跳过，只剩 9U 那台能装配，
     // 于是 24 口框式需求被报成 5.3 万。白名单里的机箱允许免独立主控装配，
     // 装配说明会写明「免独立主控、下单前确认」。
-    mark_no_engine_ok(&mut chassis_pool);
+    mark_no_engine_ok(&mut chassis_pool, &rig.with_engine_slot);
     if !rig.edges.is_empty() && !chassis_pool.is_empty() {
         for (i, line) in demand.lines.iter().enumerate() {
             if !triages[i].ok.is_empty() {
@@ -1587,23 +1607,63 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
 /// 描述没写清槽位结构的机箱**暂不登记**，等补到证据再加。
 const NO_ENGINE_LIST: &str = ".local/chassis-no-engine.tsv";
 
-fn no_engine_whitelist() -> std::collections::BTreeSet<String> {
-    let Ok(text) = std::fs::read_to_string(NO_ENGINE_LIST) else { return Default::default() };
+/// 解析免主控名单正文（D-524 / round 183 P0）。
+///
+/// 名单本身放 `.local/`：里面是真实型号，按 R-03 不能进仓库与单测。
+/// 型号按「去掉所有空白、统一大写」比对——原来精确串匹配，名单里多一个空格
+/// 或写小写，这台机箱就被静默当成「不在名单」，不报错也不提示。
+fn parse_whitelist(text: &str) -> std::collections::BTreeSet<String> {
     text.lines()
         .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
         .filter_map(|l| l.split('\t').next())
-        .map(|m| m.trim().to_string())
-        .filter(|m| !m.is_empty() && m != "model")
+        .map(|m| m.split_whitespace().collect::<String>().to_uppercase())
+        .filter(|m| !m.is_empty() && m != "MODEL")
         .collect()
 }
 
-fn mark_no_engine_ok(pool: &mut [Cand]) {
-    let wl = no_engine_whitelist();
+/// 名单 ∩「官网 card_slots 原值含主控引擎插槽」必须为空（round 183 P0 判据）。
+///
+/// 名单的原依据是报价单「产品描述」，而 D-010 / R-04 明定描述不作标准参数；
+/// 一旦官网原值写着有主控槽，这台机箱就必须配主控，名单里出现即视为写错、剔除。
+fn effective_whitelist(
+    text: &str,
+    with_engine_slot: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    let slot_norm: std::collections::BTreeSet<String> = with_engine_slot
+        .iter()
+        .map(|m| m.split_whitespace().collect::<String>().to_uppercase())
+        .collect();
+    let mut out = std::collections::BTreeSet::new();
+    for name in parse_whitelist(text) {
+        if slot_norm.contains(&name) {
+            eprintln!(
+                "[拦] {name} 的官网参数写着「主控引擎插槽」，不属于免主控机型，名单里这条已忽略"
+            );
+            continue;
+        }
+        out.insert(name);
+    }
+    out
+}
+
+
+fn mark_no_engine_ok(pool: &mut [Cand], with_engine_slot: &std::collections::BTreeSet<String>) {
+    let Ok(text) = std::fs::read_to_string(NO_ENGINE_LIST) else {
+        // 名单不存在就是「一台都不放行」——但必须说出来，
+        // 否则这批框式会悄悄涨回 5.3 万，输出里一个字都不提。
+        eprintln!(
+            "  提示：没读到免主控名单（{}），所有机箱都按「必须配主控」处理",
+            NO_ENGINE_LIST
+        );
+        return;
+    };
+    let wl = effective_whitelist(&text, with_engine_slot);
     if wl.is_empty() {
         return;
     }
     for c in pool.iter_mut() {
-        if wl.contains(&c.sku) {
+        let k = c.sku.split_whitespace().collect::<String>().to_uppercase();
+        if wl.contains(&k) {
             c.supply.insert("no_engine_ok".to_string(), 1.0);
         }
     }
@@ -1678,6 +1738,7 @@ mod tests {
             facts: vec![],
             assembly: None,
             over: Vec::new(),
+            no_engine: false,
         }
     }
 
@@ -1750,5 +1811,27 @@ mod tests {
             "8 电 + 24 光 对 8 电 + 2 光要算 3.2 倍，实际 {}",
             port_over_ratio(&l, &c)
         );
+    }
+
+    // ---------- round 183 P0：名单 ∩「有主控槽」= 空 ----------
+
+    #[test]
+    fn whitelist_drops_chassis_whose_official_slots_have_engine() {
+        // 名单是人工维护的，型号大小写、首尾空格都可能和库里不一样；
+        // 官网原值写着有主控槽的，一律不算免主控（D-010：产品描述不作参数）
+        let text = "model\tsource\nAAAA-1\t描述里说没有\n bbbb-2 \t描述里说没有\n";
+        let mut slots = std::collections::BTreeSet::new();
+        slots.insert("aaaa-1".to_string());
+        let wl = effective_whitelist(text, &slots);
+        assert!(!wl.contains("AAAA-1"), "官网有主控槽的机型不得留在名单");
+        assert!(wl.contains("BBBB-2"), "没主控槽的机型要保留，且首尾空格不挡");
+    }
+
+    #[test]
+    fn whitelist_without_slot_evidence_keeps_everything() {
+        // 库读不到 card_slots 时不能反过来把人写好的名单全清空——那会让框式凭空涨 5 万
+        let text = "model\tsource\nAAAA-1\tx\n";
+        let wl = effective_whitelist(text, &Default::default());
+        assert_eq!(wl.len(), 1);
     }
 }

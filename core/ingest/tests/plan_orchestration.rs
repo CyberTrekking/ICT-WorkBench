@@ -28,6 +28,7 @@ fn cand(sku: &str, cls: Option<&str>, price: f64, ports: Option<f64>) -> Cand {
         facts,
         assembly: None,
         over: Vec::new(),
+        no_engine: false,
     }
 }
 
@@ -178,6 +179,7 @@ fn cand_model(m: &str) -> Cand {
         facts: Default::default(),
         assembly: None,
         over: Vec::new(),
+        no_engine: false,
     }
 }
 
@@ -359,6 +361,7 @@ fn rig_with(parent: &str, child: &str, relation: &str) -> ictwb_ingest::plan::Ri
     ictwb_ingest::plan::Rig {
         parts: Default::default(),
         edges: vec![ictwb_ingest::assemble::Edge::new(parent, child, relation)],
+        with_engine_slot: Default::default(),
     }
 }
 
@@ -507,6 +510,7 @@ fn cand_supply(sku: &str, price: f64, supply: &[(&str, f64)]) -> Cand {
         facts,
         assembly: None,
         over: Vec::new(),
+        no_engine: false,
     }
 }
 

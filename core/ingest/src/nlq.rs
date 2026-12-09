@@ -87,12 +87,9 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // 结果配成 1.1 万的 1U 机、零提示。这里沿用 D-518「上一段是短标题行」的做法：
         // 上一段是框式标题（无台数）时，本段按框式层处理，层名取标题那一段。
         let chassis_title_of = |p: &str| {
-            (p.contains("框式") || p.contains("机框") || p.contains("主机箱"))
-                && !p.contains("非框式")
-                && !p.contains("非机框")
-                && !p.contains("不用框式")
+            (p.contains("框式") || p.contains("机框") || p.contains("主机箱")) && !chassis_negated(p)
         };
-        let negate = seg.contains("非框式") || seg.contains("非机框") || seg.contains("不用框式");
+        let negate = chassis_negated(seg);
         let prev_chassis_title = prev_seg.is_some_and(|p| chassis_title_of(p) && qty_of(p).is_none());
         let chassis_word = (chassis_title_of(seg) || prev_chassis_title) && !negate;
         if chassis_word {
@@ -416,6 +413,36 @@ enum Media {
 }
 
 /// 抽「N 万兆」里的 N。认 `4万兆` / `4 个万兆` / `4×万兆`；`万兆上联` 这种没数字的不算。
+/// D-525 / round 183 P1：说「不要框式」不能被当成要框式。
+///
+/// 原来只排「非框式 / 非机框 / 不用框式」三个定串，实测「不是框式交换机：」「本项目不采用框式：」
+/// 都判成了 chassis，否定句还被原样印成层名。这里把常见的否定组合列全：
+/// 判据是「框式/机框」前后出现这套说法之一，就按**不是框式**处理。
+/// 不写单字「不」，是因为「不超过 24 口的框式机箱」里的「不」是修饰口数，不是否定形态。
+fn chassis_negated(p: &str) -> bool {
+    const NEG: [&str; 18] = [
+        "不是框式",
+        "不是机框",
+        "不采用框式",
+        "不采用机框",
+        "不要框式",
+        "不要机框",
+        "不用框式",
+        "不用机框",
+        "无需框式",
+        "无需机框",
+        "非框式",
+        "非机框",
+        "不选框式",
+        "不选机框",
+        "不配框式",
+        "不配机框",
+        "取消框式",
+        "不要主机箱",
+    ];
+    NEG.iter().any(|k| p.contains(k))
+}
+
 fn ten_gig_count(seg: &str) -> Option<u32> {
     let b: Vec<char> = seg.chars().collect();
     let key: Vec<char> = "万兆".chars().collect();

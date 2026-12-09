@@ -401,6 +401,7 @@ pub fn assemble_line(
         facts,
         assembly: Some(best.note),
         over: best.over.clone(),
+        no_engine: best.engine.is_none(),
     })
 }
 
@@ -426,6 +427,7 @@ mod tests {
             facts: Vec::new(),
             assembly: None,
             over: Vec::new(),
+            no_engine: false,
         }
     }
 
