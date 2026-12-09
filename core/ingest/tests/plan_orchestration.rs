@@ -27,6 +27,7 @@ fn cand(sku: &str, cls: Option<&str>, price: f64, ports: Option<f64>) -> Cand {
         supply,
         facts,
         assembly: None,
+        over: Vec::new(),
     }
 }
 
@@ -176,6 +177,7 @@ fn cand_model(m: &str) -> Cand {
         supply: Default::default(),
         facts: Default::default(),
         assembly: None,
+        over: Vec::new(),
     }
 }
 
@@ -504,6 +506,7 @@ fn cand_supply(sku: &str, price: f64, supply: &[(&str, f64)]) -> Cand {
         supply: s,
         facts,
         assembly: None,
+        over: Vec::new(),
     }
 }
 

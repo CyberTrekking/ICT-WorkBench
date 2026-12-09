@@ -80,10 +80,21 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         //  ① 框式和端口写在同一句 → 老条件要求 cu==0，于是漏判成普通交换机，配成 1U；
         //  ② 「非框式交换机」也命中「框式」→ 否定词必须排掉；
         //  ③ 24 口接入层写「机框式」→ 会配 16 倍价钱的机箱，至少要留一句提示。
-        let chassis_word = (seg.contains("框式") || seg.contains("机框") || seg.contains("主机箱"))
-            && !seg.contains("非框式")
-            && !seg.contains("非机框")
-            && !seg.contains("不用框式");
+        // D-524（round 182 P1）：招标清单和工程量清单的标准版式是「标题行 + 明细行」——
+        //   `框式核心交换机：`
+        //   `48个千兆电口，4个万兆光口，1台`
+        // 标题行没有台数、被 qty_of 跳过；明细行有台数却没有框式字样。原来两边都不建 chassis 层，
+        // 结果配成 1.1 万的 1U 机、零提示。这里沿用 D-518「上一段是短标题行」的做法：
+        // 上一段是框式标题（无台数）时，本段按框式层处理，层名取标题那一段。
+        let chassis_title_of = |p: &str| {
+            (p.contains("框式") || p.contains("机框") || p.contains("主机箱"))
+                && !p.contains("非框式")
+                && !p.contains("非机框")
+                && !p.contains("不用框式")
+        };
+        let negate = seg.contains("非框式") || seg.contains("非机框") || seg.contains("不用框式");
+        let prev_chassis_title = prev_seg.is_some_and(|p| chassis_title_of(p) && qty_of(p).is_none());
+        let chassis_word = (chassis_title_of(seg) || prev_chassis_title) && !negate;
         if chassis_word {
             // 端口先看本段（同句写法），本段没有再看紧跟着的板卡行。
             // D-521（round 179 ③）：原来把「电口数」当千兆光口、把「光口合计」全当万兆：
@@ -108,7 +119,11 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 // 只写电口的写法 b_gig/b_ten 全 0，整段跳过框式分支，最后配成 520 元的桌面非管理机，
                 // 交付页一个字不提框式——静默产出误导性方案。现在电口也算需求。
                 if b_gig > 0 || b_ten > 0 || cu > 0 {
-                    let label: String = seg.chars().take(18).collect();
+                    // 层名优先用标题行（「框式核心交换机」），明细行开头是端口数，当层名不好认。
+                    let label: String = match prev_seg {
+                        Some(p) if prev_chassis_title => p.trim_end_matches(['：', ':', ' ', '\u{3000}']).chars().take(18).collect(),
+                        _ => seg.chars().take(18).collect(),
+                    };
                     let mut hard: Vec<serde_json::Value> = Vec::new();
                     let mut expect: Vec<serde_json::Value> = Vec::new();
                     if cu > 0 {
@@ -151,13 +166,14 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                         let cu_txt = if cu > 0 { format!("电口 {cu} / ") } else { String::new() };
                         notes.push(format!(
                             "「{label}」按框式/机框处理（客户写的就是框式）：端口按本段取（{cu_txt}千兆光口 {b_gig} / 万兆光口 {b_ten}），\
-                             整机按机箱 + 线卡 + 主控 + 电源装配"
+                             整机按机箱 + 线卡 + 电源装配（要不要独立主控看机箱有没有独立管理槽，1U 双槽和「业务板兼管理」的机箱不需要）"
                         ));
                     }
                     // 反例③：小口数却写「机框式」，会配出十几倍价钱的机箱。不拦，但必须让人看见。
                     if b_gig + b_ten + cu <= 26 && !seg.contains("三层") {
                         notes.push(format!(
-                            "「{label}」只有 {} 个口却写了框式/机框：机框的单口成本通常是 1U 的十几倍，\
+                            "「{label}」只有 {} 个口却写了框式/机框：框式机箱按「机箱 + 线卡 + 电源」整装配，\
+                             同口数下通常比一台 1U 成品交换机贵（贵的幅度按机箱型号从几倍到上百倍不等，1U 双槽的框式机箱也有），\
                              确认是不是确实要机框——不是的话说一句「这台按 1U」即可",
                             b_gig + b_ten + cu
                         ));

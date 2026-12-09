@@ -26,6 +26,9 @@ pub struct Cand {
     pub facts: Vec<Fact>,
     /// 机框装配出来的整机：这里放「含哪些子件」的说明（D-501）。普通整机为 `None`。
     pub assembly: Option<String>,
+    /// 板卡超配的槽位（槽位 / 需求 / 板卡合计）。D-524：和「端口规格超配」一样要进偏离清单，
+    /// 否则同一份输出里「超配」有两套登记方式——一边是正规偏离、一边只有一句提示。
+    pub over: Vec<(String, f64, f64)>,
 }
 
 /// 方案里的一层：要什么品类、要几台、有什么硬约束与期望项。
@@ -358,6 +361,7 @@ impl Rig {
                             supply: Supply::new(),
                             facts: Vec::new(),
                             assembly: None,
+                            over: Vec::new(),
                         },
                     );
                 }
@@ -457,7 +461,7 @@ pub fn load_candidates(db: &ictwb_db::Db, classes: &BTreeMap<String, String>) ->
                     verified,
                 });
             }
-            Cand { sku: sku.clone(), cls: classes.get(&sku).cloned(), price, cost, grade: worst, supply, facts, assembly: None }
+            Cand { sku: sku.clone(), cls: classes.get(&sku).cloned(), price, cost, grade: worst, supply, facts, assembly: None, over: Vec::new() }
         })
         .collect()
 }
@@ -1036,11 +1040,17 @@ pub fn plan_all_tiers_full(
         .collect();
     // 机框装配兜底（D-501）：一层的成品候选被硬约束全淘汰（或根本没有成品能满足）时，
     // 试一次「机箱 + 线卡 + 引擎 + 电源」。只在全灭时试——正常单子一个字节都不受影响。
-    let chassis_pool: Vec<Cand> = cands
+    let mut chassis_pool: Vec<Cand> = cands
         .iter()
         .filter(|c| c.cls.as_deref() == Some("chassis"))
         .cloned()
         .collect();
+    // D-524：框式不是「一定带独立主控的大机箱」——库里的 1U 双槽机箱（6002）和
+    // 「1 槽业务兼管理」的 4U 机箱（7003）都没有 engine_for 边，原来被
+    // `assemble_line` 的「没有主控就不出价」一律跳过，只剩 9U 那台能装配，
+    // 于是 24 口框式需求被报成 5.3 万。白名单里的机箱允许免独立主控装配，
+    // 装配说明会写明「免独立主控、下单前确认」。
+    mark_no_engine_ok(&mut chassis_pool);
     if !rig.edges.is_empty() && !chassis_pool.is_empty() {
         for (i, line) in demand.lines.iter().enumerate() {
             if !triages[i].ok.is_empty() {
@@ -1564,6 +1574,41 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
     Some(msg)
 }
 
+/// D-524：哪些机箱可以**不配独立主控**直接装配。
+///
+/// 判据是官网产品描述里的**槽位结构**，不是「有没有 engine_for 边」：
+/// 没有独立管理槽、管理功能由业务板承担的机箱，就不该为它硬配一块主控，更不该
+/// 因为「没有主控边」被判成配不出来（只写电口的框式需求曾因此被配成桌面机）。
+///
+/// 名单**不写在代码里**（R-03：代码里出现真实型号即 CI 不通过），放在本地数据文件，
+/// 由人工按官网描述逐台判定后登记，第一列型号、第二列依据：
+///   `.local/chassis-no-engine.tsv`
+/// 文件不存在 = 一台都不放行（安全默认：宁可多配一块主控，也不静默少配）。
+/// 描述没写清槽位结构的机箱**暂不登记**，等补到证据再加。
+const NO_ENGINE_LIST: &str = ".local/chassis-no-engine.tsv";
+
+fn no_engine_whitelist() -> std::collections::BTreeSet<String> {
+    let Ok(text) = std::fs::read_to_string(NO_ENGINE_LIST) else { return Default::default() };
+    text.lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split('\t').next())
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty() && m != "model")
+        .collect()
+}
+
+fn mark_no_engine_ok(pool: &mut [Cand]) {
+    let wl = no_engine_whitelist();
+    if wl.is_empty() {
+        return;
+    }
+    for c in pool.iter_mut() {
+        if wl.contains(&c.sku) {
+            c.supply.insert("no_engine_ok".to_string(), 1.0);
+        }
+    }
+}
+
 /// 库里案例总数（含被排除的）。只用于把「空转」说出来，不参与任何判定。
 pub fn count_cases(db: &ictwb_db::Db) -> i64 {
     db.connection()
@@ -1632,6 +1677,7 @@ mod tests {
             supply,
             facts: vec![],
             assembly: None,
+            over: Vec::new(),
         }
     }
 

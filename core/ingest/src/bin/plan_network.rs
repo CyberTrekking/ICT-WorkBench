@@ -249,6 +249,17 @@ fn main() {
         .and_then(|v| v.get("parse_notes").cloned())
         .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
         .unwrap_or_default();
+    if parse_notes.is_empty() {
+        // D-524：字段缺失与「确实没有提示」要能分开读。旧格式 demand 没有这个字段，
+        // 不能让它冒充「解析没问题」。
+        let has_field = arg("--demand")
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .is_some_and(|v| v.get("parse_notes").is_some());
+        if !has_field {
+            println!("解析提示：（这份需求是旧格式 / 手工 JSON，没有解析提示字段——不代表解析没有问题）\n");
+        }
+    }
     if !parse_notes.is_empty() {
         println!("解析提示：");
         for n in &parse_notes {
@@ -885,6 +896,31 @@ fn main() {
                     direction: Direction::Above,
                     magnitude: format!("{:.1} 倍（需求 {need:.0} 口，配 {sup:.0} 口）", sup / need),
                     basis: "选型结论：硬约束只要求 ≥N 口，引擎按下游容量选了更大的机型".into(),
+                    impact: "口数用不满、价格偏高；若招标/清单写死了口数，这属于偏离规格".into(),
+                    needs_human: true,
+                });
+            }
+        }
+        // D-524（round 182 P1）：板卡超配原来是装配说明里的一句话——同一次输出里
+        // 「板卡超配 6.5 倍」出现 4 次，`[偏离]` 0 条、`需人工确认` 0 条；
+        // 而 2 倍端口超配是正规偏离。同一个「超配」不能有两套登记方式：
+        // 板卡按整块买、降不了档，客户清单若写死口数这就是偏离规格，必须走同一条路。
+        for row in &set.rows {
+            for (slot, need, total) in &row.cand.over {
+                let cn = match slot.as_str() {
+                    "copper_ports" => "电口",
+                    "fiber_ports" => "千兆光口",
+                    "fiber_10g_ports" => "万兆光口",
+                    other => other,
+                };
+                devs.push(Deviation {
+                    item: format!("{} 板卡超配", row.label),
+                    direction: Direction::Above,
+                    magnitude: format!(
+                        "{:.1} 倍（{cn}：需求 {need:.0} 口，板卡合计 {total:.0} 口）",
+                        total / need
+                    ),
+                    basis: "线卡按整块出货，没有更小规格的板可选".into(),
                     impact: "口数用不满、价格偏高；若招标/清单写死了口数，这属于偏离规格".into(),
                     needs_human: true,
                 });

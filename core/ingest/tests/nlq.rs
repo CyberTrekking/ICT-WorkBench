@@ -251,3 +251,28 @@ fn chassis_keyword_with_only_copper_ports_stays_chassis() {
         "24 个电口要作为硬约束带下去，实际 {hard:?}"
     );
 }
+
+/// D-524（round 182 P1）：招标清单的标准版式是「标题行 + 明细行」。
+/// 原来标题行没台数被跳过、明细行没框式字样，整层降成普通 switch（配 1.1 万的 1U 机、零提示）。
+#[test]
+fn chassis_title_line_scopes_next_detail_line() {
+    let text = "框式核心交换机：\n48个千兆电口，4个万兆光口，1台";
+    let (lines, notes) = bom_layers(text).expect("应能按层解析");
+    assert_eq!(lines.len(), 1, "一层就是一层，标题行不能自己再成一层");
+    assert_eq!(lines[0]["class"], "chassis", "标题行写了框式，明细行必须按框式装配");
+    assert_eq!(lines[0]["label"], "框式核心交换机", "层名取标题行，不取明细行的端口串");
+    let hard = lines[0]["hard"].as_array().unwrap();
+    assert!(hard.iter().any(|r| r["slot"] == "copper_ports" && r["at_least"] == 48), "{hard:?}");
+    assert!(hard.iter().any(|r| r["slot"] == "fiber_10g_ports" && r["at_least"] == 4), "{hard:?}");
+    assert!(!notes.is_empty(), "按框式处理要留提示");
+
+    // 反例：标题行自己带台数 → 不继承给下一行，避免把两条独立需求并成一条。
+    let two = "框式核心交换机 1台；\n48口接入交换机 2台；";
+    let (lines2, _) = bom_layers(two).expect("应能按层解析");
+    assert_eq!(lines2.len(), 2, "两条各有台数的需求不能被继承合并");
+
+    // 反例：否定写法不能触发继承。
+    let neg = "非框式核心交换机：\n24个千兆电口 1台";
+    let (lines3, _) = bom_layers(neg).expect("应能按层解析");
+    assert_ne!(lines3[0]["class"], "chassis", "「非框式」不能当框式");
+}

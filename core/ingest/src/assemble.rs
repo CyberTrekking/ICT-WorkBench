@@ -44,6 +44,13 @@ struct Build {
     cost: f64,
     supply: Supply,
     note: String,
+    /// 板卡超配的槽位（槽位 / 需求 / 板卡合计），交给结果页生成偏离。
+    over: Vec<(String, f64, f64)>,
+    /// 这台机箱在**可降项（expect）**上差几项（D-524）。
+    /// 装配不能只按便宜挑：案例 11 的核心要求容量 68.2Tbps（可降项），
+    /// 1U 双槽机箱只有 758Gbps，差 90 倍——放开 1U 机箱后它比大机箱便宜，
+    /// 只按价格挑就会把「能满足」的方案换成「差 90 倍但不吭声」的方案。
+    expect_miss: usize,
 }
 
 /// 需求里这一层要的端口数（槽位 → 下限）。没有端口需求就返回空，不装配。
@@ -292,7 +299,11 @@ pub fn assemble_line(
         // 模块化机箱必须插主控引擎才是一台整机（D-254 的「必须配齐」）。
         // 库里没有这台机箱的 engine_for 边 = 不知道自己该配哪块主控，
         // 这时候给出价格等于报一台装不起来的机器——跳过，别硬凑。
-        if engine.is_none() {
+        // D-524：没有独立主控边不等于装不起来——1U 双槽机箱和「业务板兼管理」的机箱
+        // 本来就不需要独立引擎卡。白名单由 plan 注入 supply（`no_engine_ok`），
+        // 允许装配但在说明里写明，让人下单前确认；不在白名单的仍按 D-254 跳过。
+        let no_engine_ok = c.supply.get("no_engine_ok").copied().unwrap_or(0.0) >= 1.0;
+        if engine.is_none() && !no_engine_ok {
             continue;
         }
         let mut note = format!("组合型整机：{}", names.join(" + "));
@@ -316,11 +327,28 @@ pub fn assemble_line(
         if psu.is_none() {
             note.push_str("；**未找到配套电源**，请人工确认");
         }
-        built.push(Build { boards, engine, psu, price, cost, supply, note });
+        if engine.is_none() {
+            note.push_str("；**免独立主控**（这台机箱的管理功能由业务板承担，官网无独立管理槽）——下单前请确认");
+        }
+        // 可降项相差几项：0 表示这台机箱把 expect 全满足了，优先选它。
+        // 只影响装配内部挑哪台机箱，不改变交付时的偏离判定（那边仍是 hard 优先、expect 注明）。
+        let expect_miss = line
+            .expect
+            .iter()
+            .filter(|e| {
+                let have = supply.get(&e.slot).copied().or_else(|| c.supply.get(&e.slot).copied());
+                !matches!(have, Some(v) if v + 1e-9 >= e.demand)
+            })
+            .count();
+        built.push(Build { boards, engine, psu, price, cost, supply, note, over: board_over.clone(), expect_miss });
     }
-    let best = built
-        .into_iter()
-        .min_by(|a, b| a.price.partial_cmp(&b.price).unwrap_or(std::cmp::Ordering::Equal))?;
+    // D-524：先比「可降项满足度」，再比价格。差 90 倍容量的便宜机箱不能靠低价挤掉
+    // 能满足的那台——那是把过配换成了不达标，方向更错。
+    let best = built.into_iter().min_by(|a, b| {
+        a.expect_miss
+            .cmp(&b.expect_miss)
+            .then_with(|| a.price.partial_cmp(&b.price).unwrap_or(std::cmp::Ordering::Equal))
+    })?;
     let head = chassis_pool
         .iter()
         .find(|c| {
@@ -372,6 +400,7 @@ pub fn assemble_line(
         supply: best.supply,
         facts,
         assembly: Some(best.note),
+        over: best.over.clone(),
     })
 }
 
@@ -380,6 +409,7 @@ mod tests {
     use super::*;
     use crate::plan::LineSpec;
     use ictwb_match::Requirement;
+    use ictwb_scoring::Expectation;
 
     fn cand(sku: &str, price: f64, kv: &[(&str, f64)]) -> Cand {
         let mut supply = Supply::new();
@@ -395,6 +425,7 @@ mod tests {
             supply,
             facts: Vec::new(),
             assembly: None,
+            over: Vec::new(),
         }
     }
 
@@ -514,5 +545,40 @@ mod tests {
         let ch = vec![cand("BOX", 17000.0, &[("switch_capacity_gbps", 76800.0)])];
         let got = assemble_line(&line_with(&[("fiber_10g_ports", 8.0)]), &ch, &parts(), &edges()).unwrap();
         assert!(got.assembly.unwrap().contains("槽位数未校验"), "查不到就明说，不许假装校验过");
+    }
+
+    #[test]
+    fn whitelisted_chassis_is_built_without_engine_and_says_so() {
+        // D-524：只有「业务板兼管理」的白名单机箱能免主控；说明里必须写出来。
+        let mut small = cand("SMALL", 5000.0, &[]);
+        small.supply.insert("no_engine_ok".into(), 1.0);
+        let e = vec![Edge::new("SMALL", "B8", "fits_chassis"), Edge::new("SMALL", "PS", "requires")];
+        let got = assemble_line(&line_with(&[("fiber_ports", 8.0)]), &[small], &parts(), &e);
+        let got = got.expect("白名单机箱应当配得出来");
+        assert!(got.assembly.as_deref().unwrap_or("").contains("免独立主控"), "{:?}", got.assembly);
+
+        // 同一台机箱去掉标记就不再放行——白名单是显式授权，不是「没有主控就默认可以」。
+        let plain = cand("SMALL", 5000.0, &[]);
+        assert!(assemble_line(&line_with(&[("fiber_ports", 8.0)]), &[plain], &parts(), &e).is_none());
+    }
+
+    #[test]
+    fn cheaper_chassis_losing_expected_capacity_does_not_win() {
+        // D-524：便宜但差一大截可降项的机箱，不能靠低价挤掉能满足的那台。
+        // 案例 11 原型：68.2Tbps（可降项）要求下，758Gbps 的 1U 箱比 9U 箱便宜 3 万多。
+        let cheap = cand("CHEAP", 5000.0, &[("switch_capacity_gbps", 758.0)]);
+        let big = cand("BIG", 40000.0, &[("switch_capacity_gbps", 76800.0)]);
+        let mut line = line_with(&[("fiber_ports", 8.0)]);
+        line.expect = vec![Expectation { slot: "switch_capacity_gbps".into(), demand: 68200.0 }];
+        let e = vec![
+            Edge::new("CHEAP", "B8", "fits_chassis"),
+            Edge::new("CHEAP", "EN", "engine_for"),
+            Edge::new("CHEAP", "PS", "requires"),
+            Edge::new("BIG", "B8", "fits_chassis"),
+            Edge::new("BIG", "EN", "engine_for"),
+            Edge::new("BIG", "PS", "requires"),
+        ];
+        let got = assemble_line(&line, &[cheap, big], &parts(), &e).expect("应配出大机箱");
+        assert_eq!(got.price, 40000.0 + 20000.0 + 13000.0 + 7000.0);
     }
 }

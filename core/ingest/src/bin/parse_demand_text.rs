@@ -69,9 +69,10 @@ fn main() {
         // D-523：解析阶段的提示（框式按机框处理、小口数写框式、板卡规格取自下一段……）
         // 原来只在解析窗口打屏，进不了 plan_network 的结果页——交付时等于没说。
         // 写进 demand JSON 带下去，由结果页原样打印。
-        if !notes.is_empty() {
-            obj["parse_notes"] = serde_json::json!(notes);
-        }
+        // D-524（round 182 P2）：没有提示也要写空数组。原来无提示就整个字段不写，
+        // plan_network 读不到就静默跳过——旧文件/手工 JSON 一跑，「解析提示 0 条」
+        // 分不清是「本来没提示」还是「提示在这一步丢了」。
+        obj["parse_notes"] = serde_json::json!(notes);
         let mut oos = os.clone();
         if !parts.is_empty() {
             oos.extend(parts.iter().map(|p| format!("（配件，随主机配）{p}")));
