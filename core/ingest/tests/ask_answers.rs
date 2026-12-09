@@ -74,9 +74,9 @@ fn bad_option_says_what_was_acceptable() {
 #[test]
 fn unknown_answer_is_reported_not_silently_dropped() {
     let mut d = demand(vec![line("ap", 10)]);
-    let f = write("ans-unknown.json", r#"{"q_sites":"yes"}"#);
+    let f = write("ans-unknown.json", r#"{"q_不存在":"yes"}"#);
     let log = apply_answers(&mut d, &f).unwrap();
-    assert!(log[0].contains("跳过"), "要如实说没落：{log:?}");
+    assert!(log[0].contains("没有这道题"), "要如实说没落：{log:?}");
 }
 
 #[test]
@@ -89,4 +89,34 @@ fn management_answer_is_recorded_but_not_faked() {
     // 不许因为答了「要统一管」就给 AP 加 need_ac 硬约束——产品侧没有这个字段，会全灭
     let ap = d.lines.iter().find(|l| l.class.as_deref() == Some("ap")).unwrap();
     assert!(ap.hard.iter().all(|r| r.slot != "need_ac"));
+}
+
+#[test]
+fn area_is_not_converted_to_port_count() {
+    let mut d = demand(vec![line("switch", 2)]);
+    let f = write("ans-area.json", r#"{"q_size":"300平米"}"#);
+    let log = apply_answers(&mut d, &f).unwrap();
+    assert!(log[0].contains("面积不能直接当"), "{log:?}");
+    let sw = d.lines.iter().find(|l| l.class.as_deref() == Some("switch")).unwrap();
+    assert!(sw.hard.iter().all(|r| r.slot != "copper_ports"), "面积不许换算成口数");
+}
+
+#[test]
+fn room_count_becomes_a_port_floor() {
+    let mut d = demand(vec![line("switch", 2)]);
+    let f = write("ans-size.json", r#"{"q_size":"20"}"#);
+    let log = apply_answers(&mut d, &f).unwrap();
+    let sw = d.lines.iter().find(|l| l.class.as_deref() == Some("switch")).unwrap();
+    let r = sw.hard.iter().find(|r| r.slot == "copper_ports").expect("要落口数下限");
+    assert_eq!(r.kind, Kind::AtLeast(20.0));
+    assert!(log[0].contains("按每个位置 1 个口推的"), "{log:?}");
+}
+
+#[test]
+fn multi_site_is_recorded_without_faking_sdwan() {
+    let mut d = demand(vec![line("switch", 2)]);
+    let f = write("ans-sites.json", r#"{"q_sites":"有"}"#);
+    let log = apply_answers(&mut d, &f).unwrap();
+    assert_eq!(d.ctx.get("need_sdwan").map(String::as_str), Some("true"));
+    assert!(log[0].contains("不会自动配"), "{log:?}");
 }

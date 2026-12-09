@@ -435,6 +435,49 @@ pub fn apply_answers(demand: &mut crate::plan::Demand, path: &str) -> Result<Vec
                     log.push("不需要统一管理，各台独立配置".into());
                 }
             }
+            // 规模题：只认「房间数 / 工位数 / 点位数」这类能直接换算的答案。
+            // 面积不换算——多少平米对应几个网口取决于工位密度，那是猜（D-415）。
+            "q_size" => {
+                let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+                let looks_area = raw.contains('平') || raw.contains('㎡') || raw.to_lowercase().contains("m2");
+                if looks_area {
+                    log.push(format!(
+                        "{qid}={raw}：面积不能直接当网口数（多少平米配几个口取决于工位密度），这条不落，请直接给房间数/工位数"
+                    ));
+                    continue;
+                }
+                let Some(n) = digits.parse::<u32>().ok().filter(|n| *n > 0) else {
+                    log.push(format!("{qid}={raw}：没读出数量，跳过"));
+                    continue;
+                };
+                match demand.lines.iter_mut().find(|l| {
+                    matches!(l.class.as_deref(), Some("switch") | Some("chassis") | Some("gateway"))
+                }) {
+                    Some(l) => {
+                        l.hard.push(ictwb_match::Requirement {
+                            slot: "copper_ports".into(),
+                            kind: ictwb_match::Kind::AtLeast(n as f64),
+                        });
+                        log.push(format!(
+                            "{n} 个房间/工位 → 至少 {n} 个网口（按每个位置 1 个口推的，现场有富余再改）"
+                        ));
+                    }
+                    None => log.push(format!("{qid}={raw}：还没有有线层，这条先记下不落")),
+                }
+            }
+            // 多办公点互通：记下来，但不自动配 SD-WAN 设备（库里有网关，没有专线/组网设备类）
+            "q_sites" => {
+                let yes = matches!(raw.as_str(), "yes" | "true" | "有");
+                demand.ctx.insert("need_sdwan".into(), if yes { "true".into() } else { "false".into() });
+                if yes {
+                    log.push(
+                        "记下要多点互通；当前不会自动配 SD-WAN/专线设备，按普通出口网关出，跨点组网需人工确认"
+                            .into(),
+                    );
+                } else {
+                    log.push("单一办公点，不做跨点组网".into());
+                }
+            }
             other => log.push(format!("{other}={raw}：暂时没有落值规则，跳过（不假装落了）")),
         }
     }
