@@ -215,6 +215,60 @@
     "是否"
    ],
    "note": "D-442：取整机合计值，不取单频段（单频段加总会被双频机型重复计算）"
+  },
+  "layer3": {
+   "value_kind": "bool",
+   "aggregate": "first",
+   "prefer": [],
+   "from_standard": false,
+   "include": [
+    "IPv4静态路由",
+    "静态路由",
+    "OSPFv2",
+    "OSPF",
+    "RIP"
+   ],
+   "exclude": [
+    "容量",
+    "数量",
+    "表项",
+    "邻居",
+    "GR",
+    "同步",
+    "组播",
+    "策略",
+    "过滤",
+    "引入",
+    "重分发",
+    "v3",
+    "v6",
+    "NAT",
+    "VPN",
+    "隧道",
+    "MPLS",
+    "BGP",
+    "ISIS",
+    "IS-IS"
+   ],
+   "note": "D-477：只要官网对 IPv4静态路由 / OSPFv2 / RIP 任一项写「支持」，就认为这台能做三层；写「不支持」则判否。容量类字段（IPv4静态路由容量）是数字，必须排除，否则会被当成布尔值"
+  },
+  "fiber_10g_ports": {
+   "value_kind": "count",
+   "aggregate": "first",
+   "prefer": [],
+   "from_standard": false,
+   "include": [
+    "万兆SFP+光口"
+   ],
+   "exclude": [
+    "自适应",
+    "模块",
+    "链路",
+    "扩展",
+    "支持将",
+    "PoE"
+   ],
+   "note": "D-478：只认官网「万兆SFP+光口」这一项的数量。别的万兆字段（万兆电口/光电复用/模块自适应）不是光口数，混进来会把 1G 光口算成万兆"
   }
  },
  "not_from_param_field": {

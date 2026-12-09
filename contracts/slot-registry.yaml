@@ -19,6 +19,8 @@ slots:
   - {id: load_type, version: 1, demand_key: load_type}
   - {id: need_wireless, version: 1, demand_key: need_wireless}
   - {id: need_ac, version: 1, demand_key: need_ac}
+  - {id: layer3, version: 1, demand_key: layer3}
+  - {id: fiber_10g_ports, version: 1, demand_key: fiber_10g_ports}
   - {id: poe_port_w, version: 1, demand_key: null}
   - {id: uplink_speed, version: 1, demand_key: null}
   - {id: ap_capacity, version: 1, demand_key: ap_capacity}

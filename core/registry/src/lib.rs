@@ -191,11 +191,12 @@ mod tests {
     #[test]
     fn parses_authoritative_file() {
         let r = Registry::parse(AUTHORITATIVE).expect("权威文件必须可解析");
-        // 14 个判定槽位 + 2 个上下文槽位（scene / scene_area_band，D-419）
-        // D-442 起 AP 侧多了 ap_capacity / wifi_rate_mbps；D-444 补登 poe_port_w / uplink_speed
-        assert_eq!(r.slots.len(), 16, "14 判定 + 2 上下文");
+        // 15 个判定槽位 + 2 个上下文槽位（scene / scene_area_band，D-419）
+        // D-442 起 AP 侧多了 ap_capacity / wifi_rate_mbps；D-444 补登 poe_port_w / uplink_speed；
+        // D-477 补 layer3（三层路由，案例10 逼出来的）
+        assert_eq!(r.slots.len(), 18, "16 判定 + 2 上下文");
         let judgeable = r.slots.iter().filter(|s| s.consumer.as_deref() != Some("rule_only")).count();
-        assert_eq!(judgeable, 14, "参与硬约束判定的 14 个");
+        assert_eq!(judgeable, 16, "参与硬约束判定的 16 个");
         assert!(r.is_partial());
         assert!(r.planned_total > 12);
         assert!(r.slots.iter().any(|s| s.id == "poe_in_w"), "T12 建议换入 poe_in_w");

@@ -304,7 +304,18 @@ pub fn load_candidates(db: &ictwb_db::Db, classes: &BTreeMap<String, String>) ->
         .expect("query param")
         .filter_map(Result::ok)
     {
-        if let Ok(val) = r.2.trim().parse::<f64>() {
+        // 布尔槽位落库是 "true"/"false"，直接 parse::<f64> 会失败而整行被静默丢弃，
+        // 结果是「有这个参数但引擎读不到」——D-477 的 layer3 一开始就是这样被吃掉的。
+        // 布尔在这里折成 1.0 / 0.0，`Kind::Present` 正好认这两个值。
+        let raw = r.2.trim();
+        let parsed = raw.parse::<f64>().ok().or_else(|| {
+            match raw.to_ascii_lowercase().as_str() {
+                "true" | "yes" | "是" | "有" | "支持" => Some(1.0),
+                "false" | "no" | "否" | "无" | "不支持" => Some(0.0),
+                _ => None,
+            }
+        });
+        if let Some(val) = parsed {
             params.entry(r.0).or_default().push((r.1, val, grade_of(&r.3), r.4 != 0, r.5 != 0));
         }
     }

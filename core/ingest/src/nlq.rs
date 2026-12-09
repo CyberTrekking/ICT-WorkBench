@@ -58,14 +58,26 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         if fi > 0 {
             hard.push(json!({"slot": "fiber_ports", "at_least": fi}));
         }
+        // D-477：需求明确写「三层」就真的当硬条件筛，不再只写一行提示。
+        // 只有需求侧要求才加，「二层网管」不会被误判（判据是含「三层」，不是含「网管」）。
+        if seg.contains("三层") || seg.contains("OSPF") || seg.contains("静态路由") {
+            hard.push(json!({"slot": "layer3", "present": true}));
+        }
+        // D-478：「4万兆」不只是「4 个光口」，还得是万兆。光看 fiber_ports 会把 1G 光口放进来。
+        if let Some(n) = ten_gig_count(seg) {
+            hard.push(json!({"slot": "fiber_10g_ports", "at_least": n}));
+            notes.push(format!(
+                "「{}」要 {} 个万兆口，已按官网「万兆SFP+光口」数筛；没写这个字段的型号会进人工核",
+                seg.chars().take(16).collect::<String>(),
+                n
+            ));
+        }
         let label: String = seg.chars().take(16).collect();
         lines.push(json!({"label": label, "class": "switch", "qty": qty, "hard": hard}));
 
-        // 功能要求只提示、不判定：这几个词在库里没有对应槽位，硬套会误杀。
+        // 剩下的功能要求只提示、不判定：这几个词在库里还没有对应槽位，硬套会误杀。
+        // （三层路由已升为 hard 判定，见上面 D-477。）
         let mut wants: Vec<&str> = Vec::new();
-        if seg.contains("三层") || seg.contains("OSPF") || seg.contains("静态路由") {
-            wants.push("三层路由（OSPF/静态路由）");
-        }
         if seg.contains("环网") || seg.contains("G.8032") {
             wants.push("环网保护（G.8032）");
         }
@@ -94,6 +106,36 @@ enum Media {
     Copper,
     Fiber,
     Ambiguous,
+}
+
+/// 抽「N 万兆」里的 N。认 `4万兆` / `4 个万兆` / `4×万兆`；`万兆上联` 这种没数字的不算。
+fn ten_gig_count(seg: &str) -> Option<u32> {
+    let b: Vec<char> = seg.chars().collect();
+    let key: Vec<char> = "万兆".chars().collect();
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if b[i] == key[0] && b[i + 1] == key[1] {
+            // 往前找最近的数字，中间只允许「个/口/×/*」
+            let mut j = i;
+            while j > 0 {
+                j -= 1;
+                let c = b[j];
+                if c.is_ascii_digit() {
+                    let mut k = j;
+                    while k > 0 && b[k - 1].is_ascii_digit() {
+                        k -= 1;
+                    }
+                    let num: String = b[k..=j].iter().collect();
+                    return num.parse::<u32>().ok().filter(|n| *n > 0);
+                }
+                if !matches!(c, '个' | '口' | '×' | '*' | ' ') {
+                    break;
+                }
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 /// 抽「K 台」。认 `9台` / `9 台` / `×9` / `*9`。没有就不算层。

@@ -101,3 +101,21 @@ fn a_plain_sentence_is_not_treated_as_bom() {
     let text = "酒店130间客房要无线覆盖，另外60个网口给摄像头";
     assert!(bom_layers(text).is_none(), "一句话需求不该被当成清单");
 }
+
+#[test]
+fn layer3_words_become_a_hard_rule() {
+    // D-477：需求写了「三层」，就必须真筛，不能只写一行提示。
+    let text = "机房改造：二层网管交换机 48口+4光口 9台；三层交换机 24口+4万兆 4台";
+    let (lines, notes) = bom_layers(text).expect("这是按层清单");
+    let l3 = &lines[1];
+    let has = l3["hard"].as_array().unwrap().iter().any(|h| {
+        h["slot"] == "layer3" && h["present"] == true
+    });
+    assert!(has, "三层层没有落下 layer3 硬约束：{:?}", l3["hard"]);
+    // 二层那层不许被误判成三层
+    assert!(lines[0]["hard"].as_array().unwrap().iter().all(|h| h["slot"] != "layer3"),
+        "二层网管被当成三层了：{:?}", lines[0]["hard"]);
+    // 已经能判的项不该再出现在「没有判定槽位」的提示里
+    // 注意：层的名字里就有「三层」，所以只查那句「没有判定槽位」的措辞有没有点到三层路由
+    assert!(notes.iter().all(|n| !n.contains("三层路由")), "三层仍被当没槽位：{notes:?}");
+}

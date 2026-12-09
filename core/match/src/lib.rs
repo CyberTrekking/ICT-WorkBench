@@ -100,6 +100,10 @@ pub const REGISTERED_SLOTS: &[&str] = &[
     // D-444：C-107-2 挂账的两个漏登记槽位补齐（字段早就解析好，只是没登记）
     "poe_port_w",
     "uplink_speed",
+    // D-477：三层路由能力。案例10 里五层有三层要求，引擎原先读得到却筛不了。
+    "layer3",
+    // D-478：万兆光口数。「有 4 个光口」和「有 4 个万兆光口」是两回事。
+    "fiber_10g_ports",
 ];
 
 /// 该槽位是否有资格出判定：**必须在册**，且字段规则没把它标成 `slot_unregistered`。
@@ -842,5 +846,31 @@ mod field_rule_tests {
             v.contains("Gbps").then_some(v.len())
         });
         assert_eq!(got, Some(5), "命中标题但值是布尔时必须跳过，不能当速率");
+    }
+}
+
+#[cfg(test)]
+mod layer3_tests {
+    use super::*;
+
+    // D-477：布尔槽位落库是 true/false，plan 层折成 1.0/0.0 之后，
+    // Kind::Present 必须能据此判「有 / 明确没有」，不能一律 Unknown。
+    #[test]
+    fn present_reads_boolean_fact() {
+        let has = Fact {
+            slot: "layer3".into(),
+            value: Some(1.0),
+            tier: None,
+            grade: Grade::E1,
+            manual_entry: false,
+            // 未验证会被降成 E3，等于「没证据」——这里要测的是判定本身，所以标已验证
+            verified: true,
+        };
+        let mut none = has.clone();
+        none.value = Some(0.0);
+        let req = Requirement { slot: "layer3".into(), kind: Kind::Present };
+        assert_eq!(judge(&req, Some(&has)), Verdict::Satisfied);
+        assert!(matches!(judge(&req, Some(&none)), Verdict::Violated(Violation::Absent)));
+        assert!(matches!(judge(&req, None), Verdict::Unknown(Unknown::Missing)));
     }
 }

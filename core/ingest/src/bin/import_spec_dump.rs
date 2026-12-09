@@ -249,11 +249,28 @@ fn evaluate(rule: &SlotRule, rows: &[Value]) -> Option<(String, String)> {
                     hits_rows[0].1.to_string()
                 }
             }
+            // 布尔：**先认「不支持」再认「支持」**。
+            // 旧写法 `v.contains("支持")` 把「不支持」也判成支持（子串），一直没人发现是因为
+            // 产品侧此前没有 bool 槽位。D-477 的 layer3 是第一个，必须先把这处修掉。
+            // 取值是数字/「—」这类无信息内容时不据此判否，宁可返回 None 让型号进「证据不足」。
             "bool" => {
-                let yes = hits_rows
-                    .iter()
-                    .any(|(_, v)| v.contains("支持") || v.contains("是") || v.contains("有"));
-                (if yes { "true" } else { "false" }).to_string()
+                let mut saw_any = false;
+                let mut saw_support = false;
+                for (_, v) in &hits_rows {
+                    let t = v.trim();
+                    if t.starts_with("不支持") || t.starts_with("不") || t == "否" || t == "无" {
+                        saw_any = true;
+                        continue;
+                    }
+                    if t.contains("支持") || t == "是" || t.starts_with("有") {
+                        saw_any = true;
+                        saw_support = true;
+                    }
+                }
+                if !saw_any {
+                    return None;
+                }
+                (if saw_support { "true" } else { "false" }).to_string()
             }
             _ => return None,
         }
