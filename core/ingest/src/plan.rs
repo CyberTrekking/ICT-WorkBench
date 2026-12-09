@@ -1749,6 +1749,27 @@ fn perf_split<'a>(ordered: Vec<&'a Scored>, line: &LineSpec) -> Vec<Vec<&'a Scor
         let hb = b.headroom.unwrap_or(0.0);
         hb.partial_cmp(&ha).unwrap_or(std::cmp::Ordering::Equal)
     });
+    // D-527（用户 2026-12-09 拍板「贵到 1.5 倍以上就让位」）：
+    // 接入层需求里的「交换容量 396Gbps / 包转发率 110Mpps」绝大多数是抄模板抄来的，
+    // 为了满足这个数换贵一档的机型不划算——案例 11 会因此从 52.3 万涨到 74.6 万。
+    // 所以**接入层**额外加一道价格容忍：达标组最便宜的机型若比不达标组最接近的那台
+    // 还贵 1.5 倍以上，就让位给后者（容量差多少照旧写偏离）。
+    // 核心 / 汇聚层不适用：用户明确要求「核心就算降档也要降到最接近的档位」，
+    // 案例 8 的 6100 比 432Gbps 那台贵 2.8 倍，这里若也让位就退回接入级机型了。
+    let is_access = line.label.contains("接入")
+        && !line.label.contains("核心")
+        && !line.label.contains("汇聚");
+    if is_access && !meets.is_empty() && !falls.is_empty() {
+        // 成本价是唯一计价口径（用户 2026-12-09 当场重申「严厉禁止以售价核算」）。
+        // 成本缺失（<=0）才回落到报价，且回落本身不该发生——缺成本的行由 D-522 的数据体检覆盖。
+        let unit = |s: &Scored| if s.cand.cost > 0.0 { s.cand.cost } else { s.cand.price };
+        let cheapest = |v: &[&Scored]| v.iter().map(|s| unit(s)).fold(f64::INFINITY, f64::min);
+        let pm = cheapest(&meets);
+        let pn = cheapest(&falls);
+        if pn > 0.0 && pm > 1.5 * pn {
+            return vec![falls, meets];
+        }
+    }
     vec![meets, falls]
 }
 
@@ -2015,6 +2036,70 @@ mod tests {
             &rig,
         );
         assert_eq!(sets2[0].rows[0].cand.sku, "NEAR-672", "都不满足时要取最接近的档位");
+    }
+
+    #[test]
+    fn access_layer_yields_capacity_when_the_meeting_model_is_way_pricier() {
+        // D-527（用户拍板）：接入层的容量指标常是模板值。达标机型比不达标那台贵 1.5 倍以上时，
+        // 让位给不达标但更接近客户实际规模的那台；核心层不适用（见上一条）。
+        let mk = |label: &str| {
+            let mut l = line_copper(8.0);
+            l.label = label.to_string();
+            l.expect.push(Expectation { slot: "switch_capacity_gbps".into(), demand: 396.0 });
+            l
+        };
+        let cheap = box_cand("CHEAP-336", 5100.0, 8.0, Some(336.0));
+        let meet = box_cand("MEET-432", 15800.0, 8.0, Some(432.0));
+        let cfg = ictwb_scoring::Config::default();
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let rig = Rig {
+            parts: Default::default(),
+            edges: Vec::new(),
+            with_engine_slot: Default::default(),
+        };
+
+        let access = Demand {
+            title: "t".into(),
+            lines: vec![mk("12口监控交换机 接入交换机")],
+            rules: Vec::new(),
+            ctx: BTreeMap::new(),
+            poe_load_w: None,
+        };
+        let (_, sets, _) = plan_all_tiers_full(
+            &access,
+            &[cheap, meet],
+            &cfg,
+            &known,
+            None,
+            &[],
+            &rig,
+        );
+        assert_eq!(
+            sets[0].rows[0].cand.sku, "CHEAP-336",
+            "接入层：达标机型贵 3 倍时要让位给便宜的"
+        );
+
+        // 核心层同一组候选：必须选达标的，不许退回接入级机型
+        let core = Demand {
+            title: "t".into(),
+            lines: vec![mk("核心交换机")],
+            rules: Vec::new(),
+            ctx: BTreeMap::new(),
+            poe_load_w: None,
+        };
+        let (_, sets2, _) = plan_all_tiers_full(
+            &core,
+            &[box_cand("CHEAP-336", 5100.0, 8.0, Some(336.0)), box_cand("MEET-432", 15800.0, 8.0, Some(432.0))],
+            &cfg,
+            &known,
+            None,
+            &[],
+            &rig,
+        );
+        assert_eq!(
+            sets2[0].rows[0].cand.sku, "MEET-432",
+            "核心层：再贵也要满足容量，不许降到接入级"
+        );
     }
 
     // ---------- round 183 P0：名单 ∩「有主控槽」= 空 ----------
