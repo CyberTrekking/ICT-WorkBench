@@ -936,6 +936,10 @@ fn main() {
             );
         }
         println!("  合计单价 {:.2} / 合计成本 {:.2}", tot.price, tot.cost);
+        // D-522：经济档换了口径，不写这句就等着被问「为什么没挑最便宜的」
+        if set.tier == ictwb_tier::Tier::Economy {
+            println!("  （经济档按成本优选：先比成本、同成本再比报价，不保证报价最低）");
+        }
         sigs.push((set.tier.label(), set.signature()));
         if let Some(p) = &out_prefix {
             let path = format!("{p}-{}.csv", set.tier.key());
