@@ -45,6 +45,25 @@ pub struct LineSpec {
     /// 需求里点名要的型号（可空）。点名了就**只在这几个型号里选**，
     /// 除非替代表里标了自动替换——那样就把点名型号换成替代目标（D-440）。
     pub models: Vec<String>,
+    /// D-538：整单要 PoE 供电时由执行层置真——这层若选中「会 PoE 但没写总功率」的机型，
+    /// 整网供电账就算不出来（POWER_UNKNOWN），所以直接在准入这里淘汰。
+    /// 由 `mark_poe_budget_required` 统一设，不从需求 JSON 读。
+    pub need_poe_budget: bool,
+}
+
+/// 整单有任一「要 PoE」的层时，所有层都要求「会 PoE 的机型必须写得出总功率」。
+/// 因为任何一台交换机都可能被算进供电池；缺预算的机型一旦被选中，
+/// 整单就只剩 `POWER_UNKNOWN` 一条路（D-538 用户拍板：直接淘汰）。
+pub fn mark_poe_budget_required(demand: &mut Demand) {
+    let any_poe = demand
+        .lines
+        .iter()
+        .any(|l| l.hard.iter().any(|r| r.slot == "poe"));
+    if any_poe {
+        for l in &mut demand.lines {
+            l.need_poe_budget = true;
+        }
+    }
 }
 
 /// 一条替代关系（`substitution_graph` 的一行）。
@@ -220,6 +239,7 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
             hard,
             expect,
             models: models_for(&v),
+            need_poe_budget: false,
         });
     } else {
         for (i, item) in raw_lines.iter().enumerate() {
@@ -237,6 +257,7 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
                 hard,
                 expect,
                 models: models_for(item),
+                need_poe_budget: false,
             });
         }
     }
@@ -742,6 +763,27 @@ pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
                         _ => {}
                     }
                 }
+            }
+        }
+        // D-538（2026-12-09 用户拍板「直接淘汰，不进方案」）：需求要 PoE 供电时，
+        // 型号必须写得出 PoE 总功率。只判「支持 PoE」（poe=1）不够——整网预算算的是
+        // `poe_budget_w`，缺这一项会让整单判 POWER_UNKNOWN（不可交付），
+        // 等于先选中一台、再交出一份带不动的方案。缺功率的候选在这里直接淘汰。
+        if line.need_poe_budget {
+            // 供电侧：会 PoE 但没写总功率 → 整网预算算不出 → 淘汰
+            if c.supply.contains_key("poe")
+                && c.supply.get("poe_budget_w").copied().unwrap_or(0.0) <= 0.0
+            {
+                blocked += 1;
+                continue;
+            }
+            // 受电侧（AP / 摄像头）：没写受电功率 → 整网需求算不出 → 同样淘汰。
+            // 案例 11 均衡档实测：选中一台缺 `poe_in_w` 的 AP，整单就只剩 POWER_UNKNOWN。
+            if matches!(c.cls.as_deref(), Some("ap") | Some("camera"))
+                && c.supply.get("poe_in_w").copied().unwrap_or(0.0) <= 0.0
+            {
+                blocked += 1;
+                continue;
             }
         }
         let j = judge_all(&line.hard, &facts);
@@ -1775,6 +1817,7 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
             hard,
             expect: Vec::new(),
             models: Vec::new(),
+            need_poe_budget: false,
         },
     );
     let mut msg =
@@ -2022,6 +2065,7 @@ mod tests {
             ],
             expect: vec![],
             models: vec![],
+            need_poe_budget: false,
         }
     }
 
@@ -2047,6 +2091,7 @@ mod tests {
             ],
             expect: vec![],
             models: vec![],
+            need_poe_budget: false,
         }
     }
 
@@ -2074,7 +2119,7 @@ mod tests {
     fn cap_line() -> LineSpec {
         LineSpec { label: "12口接入交换机".into(), class: Some("switch".into()), qty: 1,
             hard: vec![], expect: vec![ictwb_scoring::Expectation::new("switch_capacity_gbps", 100.0)],
-            models: vec![] }
+            models: vec![], need_poe_budget: false }
     }
 
     /// round 184 P1-1（审查）：「贵到 1.5 倍就让位」的比较基准必须是**缺口最接近的那台**。
@@ -2303,6 +2348,7 @@ mod tests {
             hard: vec![Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(n) }],
             expect: Vec::new(),
             models: Vec::new(),
+            need_poe_budget: false,
         }
     }
 
@@ -2489,5 +2535,73 @@ mod tests {
         let text = "model\tsource\nAAAA-1\tx\n";
         let wl = effective_whitelist(text, &Default::default());
         assert_eq!(wl.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod poe_admission_tests {
+    use super::*;
+    use ictwb_schema::Grade;
+
+    fn cand(sku: &str, poe: bool, budget: Option<f64>) -> Cand {
+        let mut supply = Supply::new();
+        if poe {
+            supply.insert("poe".into(), 1.0);
+        }
+        if let Some(b) = budget {
+            supply.insert("poe_budget_w".into(), b);
+        }
+        // 门禁看的是 facts 不是 supply（只塞 supply 会判成「有值但无证据」）
+        let facts: Vec<ictwb_match::Fact> = supply
+            .iter()
+            .map(|(slot, v)| ictwb_match::Fact {
+                slot: slot.clone(),
+                value: Some(*v),
+                tier: None,
+                grade: to_evidence(ictwb_schema::Grade::E1),
+                manual_entry: false,
+                verified: true,
+            })
+            .collect();
+        Cand {
+            sku: sku.into(),
+            cls: Some("switch".into()),
+            price: 1000.0,
+            cost: 800.0,
+            grade: Grade::E1,
+            supply,
+            facts,
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+
+        }
+    }
+
+    /// D-538（用户 2026-12-09 拍板「直接淘汰，不进方案」）：
+    /// 整单要 PoE 时，「会 PoE 但没写总功率」的机型不得进候选——
+    /// 它一旦被选中，整网供电账只能判 POWER_UNKNOWN。
+    #[test]
+    fn poe_without_budget_is_dropped_when_network_needs_poe() {
+        let line = LineSpec {
+            label: "接入".into(),
+            class: Some("switch".into()),
+            qty: 1,
+            hard: vec![Requirement { slot: "poe".into(), kind: Kind::Present }],
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: true,
+        };
+        let ok = cand("HAS-BUDGET", true, Some(400.0));
+        let missing = cand("NO-BUDGET", true, None);
+        let no_poe = cand("NO-POE", false, None);
+        let t = triage(&line, &[ok, missing, no_poe]);
+        let kept: Vec<&str> = t.ok.iter().map(|c| c.sku.as_str()).collect();
+        assert!(kept.contains(&"HAS-BUDGET"), "有预算的必须留");
+        assert!(!kept.contains(&"NO-BUDGET"), "有 PoE 没预算的必须淘汰");
+        assert!(!kept.contains(&"NO-POE"), "根本不会 PoE 的也满足不了 poe 约束");
+        assert!(t.blocked >= 1, "缺预算被淘汰要计数，实际 {}", t.blocked);
+        // 剩下的候选只能是有预算那台
+        assert_eq!(kept, vec!["HAS-BUDGET"]);
     }
 }

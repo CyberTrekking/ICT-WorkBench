@@ -34,6 +34,7 @@ fn line(label: &str, class: &str, qty: u32, hard: Vec<Requirement>, expect: Vec<
         hard,
         expect,
         models: Vec::new(),
+        need_poe_budget: false,
     }
 }
 
@@ -291,6 +292,9 @@ fn main() {
     let slots: Vec<String> = registry.slots.iter().map(|s| s.id.clone()).collect();
     let known = ictwb_match::rule_text::Known { slots: &slots, models: &models };
     let mut demand = demand;
+    // D-538：整单要 PoE 供电时，所有层都要求「会 PoE 的机型必须写得出总功率」，
+    // 否则整网供电账算不出来、只能判不可交付（用户 2026-12-09 拍板：直接淘汰）。
+    ictwb_ingest::plan::mark_poe_budget_required(&mut demand);
     if demand.rules.is_empty() {
         let lib = ictwb_ingest::plan::load_rules(&db);
         if !lib.is_empty() {
@@ -1170,6 +1174,7 @@ fn main() {
                     .collect(),
                 expect: l.expect.clone(),
                 models: l.models.clone(),
+                need_poe_budget: false,
             })
             .collect();
         let loose = Demand {
@@ -1280,6 +1285,7 @@ fn main() {
                     .collect(),
                 expect: l.expect.clone(),
                 models: l.models.clone(),
+                need_poe_budget: false,
             })
             .collect();
         let no_fiber = Demand {

@@ -14,6 +14,7 @@ fn line(class: &str, qty: u32) -> LineSpec {
         hard: Vec::new(),
         expect: Vec::new(),
         models: Vec::new(),
+        need_poe_budget: false,
     }
 }
 

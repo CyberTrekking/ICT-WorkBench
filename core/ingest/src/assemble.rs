@@ -438,6 +438,7 @@ mod tests {
                 .collect(),
             expect: Vec::new(),
             models: Vec::new(),
+            need_poe_budget: false,
         }
     }
 
@@ -495,6 +496,7 @@ mod tests {
             ],
             expect: Vec::new(),
             models: Vec::new(),
+            need_poe_budget: false,
         };
         assert!(assemble_line(&l, &ch, &parts(), &edges()).is_none(), "容量不够的机箱不许拿板卡硬凑");
     }

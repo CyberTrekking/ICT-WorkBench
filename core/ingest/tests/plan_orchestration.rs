@@ -40,6 +40,7 @@ fn line_needing_ports(n: f64) -> LineSpec {
         hard: vec![Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(n) }],
         expect: vec![ictwb_scoring::Expectation::new("copper_ports", n)],
         models: Vec::new(),
+        need_poe_budget: false,
     }
 }
 
@@ -191,6 +192,7 @@ fn line_with_models(ms: &[&str]) -> LineSpec {
         hard: vec![],
         expect: vec![],
         models: ms.iter().map(|s| s.to_string()).collect(),
+        need_poe_budget: false,
     }
 }
 
@@ -375,6 +377,7 @@ fn part_without_its_chassis_blocks_the_tier() {
         hard: vec![],
         expect: vec![],
         models: vec![],
+        need_poe_budget: false,
     };
     let demand = Demand {
         title: "孤儿".into(),
@@ -415,6 +418,7 @@ fn part_with_its_chassis_is_not_an_orphan() {
         hard: vec![],
         expect: vec![],
         models: vec![model.into()],
+        need_poe_budget: false,
     };
     let demand = Demand {
         title: "不孤儿".into(),
@@ -548,6 +552,7 @@ fn one_board_covering_all_port_needs_beats_two_specialised_boards() {
         ],
         expect: vec![],
         models: vec![],
+        need_poe_budget: false,
     };
     let built = ictwb_ingest::assemble::assemble_line(&line, std::slice::from_ref(&chassis), &map, &edges)
         .expect("配得出");
