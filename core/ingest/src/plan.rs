@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use ictwb_delivery::Line;
 use ictwb_match::{judge_all, Fact, Kind, Requirement};
-use ictwb_scoring::{Expectation, Input, Score, Supply};
+use ictwb_scoring::{Config, Expectation, Input, Score, Supply};
 use ictwb_tier::{compare, Pick, Tier};
 
 /// 一个候选型号（成品）及其已落库的参数。
@@ -919,14 +919,18 @@ pub fn score_line(line: &LineSpec, ok: &[Cand], cfg: &ictwb_scoring::Config) -> 
 ///
 /// 口径：**成本仍是主键**（成本高出 5% 以上的候选直接不参与），在容差内改按**报价**取最低。
 /// 成本优先没有被推翻，只是在「成本几乎一样」的那一小撮候选里，选客户实付低的那个。
-pub const ECONOMY_COST_TOLERANCE: f64 = 0.05;
+/// D-533（round 185 P1）：容差从 `config/weights.json` 的 `tolerance.economy_cost_tolerance` 读，
+/// **代码里不再有魔法数**。0.05 只是配置初值，未经第一性原理校准；改值走 D-117 + 决策编号。
+pub fn economy_cost_tolerance(cfg: &Config) -> f64 {
+    cfg.tolerance.economy_cost_tolerance
+}
 
 fn eff_cost(c: &Cand) -> f64 {
     if c.cost > 0.0 { c.cost } else { c.price }
 }
 
 /// 经济档：成本容差内取报价最低。返回 `None` 表示没有落在容差内的候选（交给正常排序）。
-fn pick_economy_guarded(scored: &[Scored]) -> Option<&Scored> {
+fn pick_economy_guarded(scored: &[Scored], tol: f64) -> Option<&Scored> {
     let min_cost = scored
         .iter()
         .map(|s| eff_cost(&s.cand))
@@ -935,7 +939,7 @@ fn pick_economy_guarded(scored: &[Scored]) -> Option<&Scored> {
     if !min_cost.is_finite() {
         return None;
     }
-    let cap = min_cost * (1.0 + ECONOMY_COST_TOLERANCE);
+    let cap = min_cost * (1.0 + tol);
     scored
         .iter()
         .filter(|s| {
@@ -946,9 +950,14 @@ fn pick_economy_guarded(scored: &[Scored]) -> Option<&Scored> {
 }
 
 pub fn pick_top(tier: Tier, scored: &[Scored]) -> Option<&Scored> {
+    pick_top_with(tier, scored, economy_cost_tolerance(&Config::default()))
+}
+
+/// 带容差参数的版本：正式路径一律走这个（容差来自加载进来的 config，不是默认值）。
+pub fn pick_top_with(tier: Tier, scored: &[Scored], tol: f64) -> Option<&Scored> {
     // D-529：经济档先按售价护栏挑一次；挑不出来（例如成本全为 0 的脏数据）再走正常排序。
     if tier == Tier::Economy {
-        if let Some(s) = pick_economy_guarded(scored) {
+        if let Some(s) = pick_economy_guarded(scored, tol) {
             return Some(s);
         }
     }
@@ -1090,7 +1099,7 @@ pub fn plan_all_tiers(
         let mut rows = Vec::new();
         let mut missing = Vec::new();
         for (i, line) in demand.lines.iter().enumerate() {
-            match pick_top(tier, &scored[i]) {
+            match pick_top_with(tier, &scored[i], economy_cost_tolerance(cfg)) {
                 Some(s) => rows.push(PlanRow {
                     label: line.label.clone(),
                     qty: line.qty,
@@ -1295,7 +1304,7 @@ let mut sets = Vec::new();
                     .filter(|c| *c > 0.0)
                     .fold(f64::INFINITY, f64::min);
                 if min_cost.is_finite() {
-                    let cap = min_cost * (1.0 + ECONOMY_COST_TOLERANCE);
+                    let cap = min_cost * (1.0 + economy_cost_tolerance(cfg));
                     ordered.sort_by(|a, b| {
                         let over_a = eff_cost(&a.cand) > cap;
                         let over_b = eff_cost(&b.cand) > cap;
@@ -2085,6 +2094,42 @@ mod tests {
         let v = vec![cheap_cost_pricy, dearer_cost_cheaper_price];
         assert_eq!(pick_top(Tier::Economy, &v).map(|s| s.cand.sku.as_str()), Some("B"),
             "容差内要挑报价低的");
+    }
+
+    /// round 185 P3：容差是**含等号**的（`成本 ≤ 最低成本 ×（1+容差）`），
+    /// 恰好在边界上要算「在内」，差一点点才排到外面。这两个用例把边界钉住。
+    #[test]
+    fn economy_tolerance_boundary_is_inclusive() {
+        let mk = |sku: &str, price: f64, cost: f64| Scored {
+            cand: Cand {
+                sku: sku.into(),
+                cls: Some("switch".into()),
+                price,
+                cost,
+                grade: ictwb_schema::Grade::E1,
+                supply: Supply::new(),
+                facts: vec![],
+                assembly: None,
+                over: Vec::new(),
+                no_engine: false,
+            },
+            score: 100.0,
+            headroom: None,
+        };
+        // 恰好 +5.000%：在内，按报价挑便宜的（哪怕它成本更高）
+        let v = vec![mk("COST_LOW", 9000.0, 1000.0), mk("AT_CAP", 6000.0, 1050.0)];
+        assert_eq!(
+            pick_top_with(Tier::Economy, &v, 0.05).map(|s| s.cand.sku.as_str()),
+            Some("AT_CAP"),
+            "恰好在容差上要算在内"
+        );
+        // +5.01%：在外，成本低的胜出（报价高也认）
+        let v = vec![mk("COST_LOW", 9000.0, 1000.0), mk("OVER_CAP", 6000.0, 1050.1)];
+        assert_eq!(
+            pick_top_with(Tier::Economy, &v, 0.05).map(|s| s.cand.sku.as_str()),
+            Some("COST_LOW"),
+            "超过容差 0.01% 就要排出去"
+        );
     }
 
     /// 反证：成本差超出容差，护栏不许插手——成本便宜的仍然胜出，否则经济档就不经济了。

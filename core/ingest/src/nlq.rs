@@ -286,7 +286,16 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // 等于凭空多要 4 个千兆口——案例3 这种写法会因此把 26 口机型判成不够。
         // 按段内「万兆」份数拆出去，剩下的才是千兆光需求。
         let ten_hint = ten_gig_count(seg).unwrap_or(0).min(fi);
-        let gig_fi = fi.saturating_sub(ten_hint);
+        let mut gig_fi = fi.saturating_sub(ten_hint);
+        // round 185 P2：「48 个光口，其中 4 个万兆」是**合计 + 分项**的写法，
+        // 分项已经在合计里了；fi 若把两段都累加就是 52，再扣 4 得 48，多算 4 个千兆。
+        // 遇到「其中 / 内含 / 含」时以合计为准：千兆 = 合计 − 万兆。
+        if seg.contains("其中") || seg.contains("内含") || seg.contains("（含") || seg.contains("(含") {
+            let total = total_fiber_count(seg);
+            if total > 0 && ten_hint > 0 && total >= ten_hint {
+                gig_fi = total - ten_hint;
+            }
+        }
         if gig_fi > 0 {
             hard.push(json!({"slot": "fiber_ports", "at_least": gig_fi}));
         }
@@ -674,6 +683,34 @@ fn sum_ports(seg: &str) -> (u32, u32) {
         }
     }
     (cu, fi)
+}
+
+/// 「48 个光口，其中 4 个万兆」里的**合计** 48。
+/// 只认「数字 + 个? + 光口」，且取段内最大的那个——分项写法是「4 个万兆光口」，数值更小。
+fn total_fiber_count(seg: &str) -> u32 {
+    let b: Vec<char> = seg.chars().collect();
+    let mut best = 0u32;
+    let mut i = 0usize;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        let n: u32 = b[start..i].iter().collect::<String>().parse().unwrap_or(0);
+        let mut j = i;
+        while j < b.len() && (b[j] == ' ' || b[j] == '个') {
+            j += 1;
+        }
+        let tail: String = b[j..(j + 2).min(b.len())].iter().collect();
+        if tail == "光口" && n > best {
+            best = n;
+        }
+    }
+    best
 }
 
 /// 段内「速率前缀带 10G」的口数（`4个10GE光口` / `4个1G/10G SFP+端口`）。

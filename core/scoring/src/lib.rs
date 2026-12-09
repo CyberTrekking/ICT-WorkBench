@@ -39,6 +39,9 @@ pub struct Tolerance {
     pub port_ratio: f64,
     pub power_ratio: f64,
     pub speed_ratio: f64,
+    /// D-533：经济档的**成本容差**（成本高出最低成本这个比例就排到容差外）。
+    /// 来源 D-529 的方向 + 本项把它变成配置值，代码里不再出现魔法数。
+    pub economy_cost_tolerance: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +105,7 @@ impl Config {
                 port_ratio: num(t, "port_ratio")?,
                 power_ratio: num(t, "power_ratio")?,
                 speed_ratio: num(t, "speed_ratio")?,
+                economy_cost_tolerance: num(t, "economy_cost_tolerance")?,
             },
             evidence: EvidenceStrength {
                 e0: num(e, "E0")?,

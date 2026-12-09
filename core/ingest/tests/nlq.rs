@@ -395,3 +395,25 @@ fn ten_g_prefix_counts_as_ten_gig_once() {
         );
     }
 }
+
+#[test]
+fn total_then_breakdown_fiber_is_not_double_counted() {
+    // round 185 P2：「48 个光口，其中 4 个万兆」是合计 + 分项。
+    // 分项已经在合计里，旧逻辑把两段都累加，千兆变成 48（应 44），多要 4 个千兆口。
+    for text in [
+        "交换机 48个光口，其中4个万兆 2台；",
+        "交换机 48个光口 其中 4 个万兆光口 2台；",
+        "交换机 48个光口，其中4个万兆光口 1台；",
+    ] {
+        let (lines, _) = bom_layers(text).expect("要成层");
+        let hard = hard_pairs(&lines[0]);
+        assert!(
+            hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 44.0),
+            "千兆应是 48−4=44：{text} → {hard:?}"
+        );
+        assert!(
+            hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n == 4.0),
+            "万兆 4 个：{text} → {hard:?}"
+        );
+    }
+}

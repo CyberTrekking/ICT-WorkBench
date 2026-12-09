@@ -15,8 +15,8 @@ use std::path::PathBuf;
 use ictwb_consistency::{check_poe_budget, check_poe_port};
 use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
-    count_cases, load_candidates, load_cases, load_cases_excluding, load_class, parse_demand, plan_all_tiers_full, Cand, Demand,
-    LineSpec,
+    count_cases, economy_cost_tolerance, load_candidates, load_cases, load_cases_excluding, load_class,
+    parse_demand, plan_all_tiers_full, Cand, Demand, LineSpec,
 };
 use ictwb_match::{Kind, Requirement};
 use ictwb_scoring::{Config, Expectation};
@@ -1107,7 +1107,13 @@ fn main() {
         println!("  合计单价 {:.2} / 合计成本 {:.2}", tot.price, tot.cost);
         // D-522：经济档换了口径，不写这句就等着被问「为什么没挑最便宜的」
         if set.tier == ictwb_tier::Tier::Economy {
-            println!("  （经济档按成本优选：先比成本、同成本再比报价，不保证报价最低）");
+            // D-533（round 185 P1）：阈值不是硬编码的「已校准值」——数值来自 config，
+            // 且必须把「报价只用于同成本带内排序、不参与成本核算」写明白。
+            let tol_pct = economy_cost_tolerance(&cfg) * 100.0;
+            println!(
+                "  （经济档按成本优选：成本高出最低成本 {tol_pct:.1}% 以上排到容差外；容差内按报价取最低——\
+                 报价只用于同成本带内决定次序，不参与成本核算。容差取自 config/weights.json，改值走 D-117）"
+            );
         }
         sigs.push((set.tier.label(), set.signature()));
         if let Some(p) = &out_prefix {
