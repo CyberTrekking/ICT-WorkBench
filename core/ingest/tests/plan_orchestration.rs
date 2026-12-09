@@ -432,3 +432,121 @@ fn part_with_its_chassis_is_not_an_orphan() {
         assert!(s.orphans.is_empty(), "{}档误报孤儿 {:?}", s.tier.label(), s.orphans);
     }
 }
+
+// ---------- D-515 机框的端口在后面的板卡段里 ----------
+
+#[test]
+fn frame_chassis_takes_ports_from_the_board_line_after_it() {
+    // 真实清单写法：机框那一行只写「三层 / 容量 / 转发 / 1 台」，
+    // 端口写在紧跟着的分号段「S770-5 主控处理单元,支持2*10GE(SFP+)+24*GE(SFP),或8*10GE(SFP+)」里。
+    // 只认本段时端口是 0，整层被当「另需采购」丢掉——案例 11 因此漏了 4 台框式核心。
+    let text = "核心外网交换机 框式核心交换机 | 三层 | 全管理 | 交换容量68.2Tbps/307.2Tbps | \
+                包转发率51200Mpps 1台；\
+                S770-5 主控处理单元,支持2*10GE(SFP+)+24*GE(SFP),或8*10GE(SFP+)业务端口 1个；";
+    let (lines, notes) = ictwb_ingest::nlq::bom_layers(text).expect("机框层要成层，不能丢");
+    let core = lines
+        .iter()
+        .find(|l| l["class"] == "switch")
+        .expect("框式核心必须成 switch 层");
+    let hard: Vec<(String, f64)> = core["hard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| {
+            let s = r["slot"].as_str()?.to_string();
+            let n = r["at_least"].as_f64().unwrap_or(1.0);
+            Some((s, n))
+        })
+        .collect();
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 24.0),
+        "24 个千兆光口要成硬约束，实际 {hard:?}"
+    );
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n == 2.0),
+        "2 个万兆口要成硬约束，实际 {hard:?}"
+    );
+    // 「或 8*10GE」是二选一，取第一支，不能相加成 10 个万兆
+    assert!(
+        !hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n > 2.0),
+        "「或」是二选一，不能把两支相加：{hard:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("按紧随其后那段的板卡规格取需求")),
+        "必须说清端口是从哪来的：{notes:?}"
+    );
+}
+
+// ---------- D-516 单板能通吃就别拆两块 ----------
+
+fn cand_supply(sku: &str, price: f64, supply: &[(&str, f64)]) -> Cand {
+    let mut s = ictwb_scoring::Supply::new();
+    let mut facts = Vec::new();
+    for (slot, v) in supply {
+        s.insert((*slot).into(), *v);
+        facts.push(ictwb_match::Fact {
+            slot: (*slot).into(),
+            value: Some(*v),
+            tier: None,
+            grade: ictwb_evidence::Grade::E1,
+            manual_entry: false,
+            verified: true,
+        });
+    }
+    Cand {
+        sku: sku.into(),
+        cls: Some("subassembly".into()),
+        price,
+        cost: price * 0.5,
+        grade: ictwb_schema::Grade::E1,
+        supply: s,
+        facts,
+        assembly: None,
+    }
+}
+
+#[test]
+fn one_board_covering_all_port_needs_beats_two_specialised_boards() {
+    // 需求「24 个千兆光 + 2 个万兆」
+    // 板 A 只有 48 光口（22,680）、板 B 只有 16 万兆（36,150），
+    // 板 C 24 电 + 26 光 + 2 万兆（21,230）——一块就够，且比 A+B 便宜。
+    // 原来对每个槽位各挑一块最充足的板，于是必配 A+B 两块（案例 11 实测）。
+    let chassis = cand_supply("CHS", 5000.0, &[("card_slots", 6.0)]);
+    let parts = [
+        cand_supply("BOARD-A", 22680.0, &[("fiber_ports", 48.0)]),
+        cand_supply("BOARD-B", 36150.0, &[("fiber_10g_ports", 16.0)]),
+        cand_supply("BOARD-C", 21230.0, &[("copper_ports", 24.0), ("fiber_ports", 26.0), ("fiber_10g_ports", 2.0)]),
+        // 模块化机箱必须配主控才是一台整机（D-254），所以引擎是前提条件
+        cand_supply("ENGINE", 4615.0, &[]),
+    ];
+    let mut map = std::collections::BTreeMap::new();
+    for p in &parts {
+        map.insert(p.sku.clone(), p.clone());
+    }
+    let edges = vec![
+        ictwb_ingest::assemble::Edge::new("CHS", "BOARD-A", "fits_chassis"),
+        ictwb_ingest::assemble::Edge::new("CHS", "BOARD-B", "fits_chassis"),
+        ictwb_ingest::assemble::Edge::new("CHS", "BOARD-C", "fits_chassis"),
+        ictwb_ingest::assemble::Edge::new("CHS", "ENGINE", "engine_for"),
+    ];
+    let line = LineSpec {
+        label: "框式核心".into(),
+        class: Some("switch".into()),
+        qty: 1,
+        hard: vec![
+            Requirement { slot: "fiber_ports".into(), kind: Kind::AtLeast(24.0) },
+            Requirement { slot: "fiber_10g_ports".into(), kind: Kind::AtLeast(2.0) },
+        ],
+        expect: vec![],
+        models: vec![],
+    };
+    let built = ictwb_ingest::assemble::assemble_line(&line, std::slice::from_ref(&chassis), &map, &edges)
+        .expect("配得出");
+    // 5,000 + 板 21,230 + 主控 4,615 = 30,845；若拆两块板是 5000+22680+36150+4615 = 68,445
+    assert!(
+        (built.price - 30845.0).abs() < 0.01,
+        "应选单块通吃板，实际价格 {}，装配说明 {:?}",
+        built.price,
+        built.assembly
+    );
+}

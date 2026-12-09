@@ -108,6 +108,41 @@ fn pick_boards(line: &LineSpec, chassis: &str, parts: &BTreeMap<String, Cand>, e
         return None;
     }
 
+    // D-516：先看有没有「一块板就把电口 / 光口 / 万兆全满足」的型号，按合计价最低挑。
+    // 原来是对每个槽位各挑一块最充足的板再合并：一个「24 千兆光 + 2 万兆」的需求
+    // 被配成「48 口光板 + 16 口万兆板」两块（案例 11 实测 58,830 元），
+    // 而库里有一块「24 电 + 24 光 + 2 万兆」的板只要 21,230 元——专家成品配的就是这一块。
+    // 单板能通吃就不该拆两块：多一块板 = 多一个槽位、多一份功耗、多一笔钱。
+    let mut singles: Vec<(&Cand, u32)> = Vec::new();
+    for b in &boards {
+        let mut n: u32 = 1;
+        let mut ok = true;
+        for (slot, need) in &needs {
+            let have = b.supply.get(slot).copied().unwrap_or(0.0);
+            if have <= 0.0 {
+                ok = false;
+                break;
+            }
+            match qty_for(*need, have) {
+                Some(k) => n = n.max(k),
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        // 价格取不到（0）的不参与比价，免得拿「没价」的板当最便宜
+        if ok && n > 0 && b.price > 0.0 {
+            singles.push((*b, n));
+        }
+    }
+    if let Some((b, n)) = singles.into_iter().min_by(|x, y| {
+        let (px, py) = (x.0.price * f64::from(x.1), y.0.price * f64::from(y.1));
+        px.partial_cmp(&py).unwrap_or(std::cmp::Ordering::Equal)
+    }) {
+        return Some(vec![(b.sku.clone(), n)]);
+    }
+
     let mut acc: BTreeMap<String, u32> = BTreeMap::new();
     for (slot, need) in &needs {
         let best = boards

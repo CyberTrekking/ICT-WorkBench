@@ -50,7 +50,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     }
     let mut lines: Vec<Value> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
-    for seg in &segs {
+    for (seg_i, seg) in segs.iter().enumerate() {
         let Some(qty) = qty_of(seg) else { continue };
         // D-488：真实清单会重复写同一个数——「24口网络交换机 24口(非POE)」，
         // 直接相加会变成 48 口，选型就选大了一档。相同数值只算一次，不同的才相加。
@@ -66,18 +66,45 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         };
         let cu = if name_cu > 0 { name_cu } else { spec_cu };
         let mut fi = if name_fi > 0 { name_fi } else { spec_fi };
-        if name_cu > 0 && spec_cu > 0 && name_cu != spec_cu {
-            let label: String = seg.chars().take(18).collect();
-            notes.push(format!(
-                "「{label}」名称写 {name_cu} 口、规格写 {spec_cu} 口，已按名称配，规格疑为抄模板，请核"
-            ));
-        }
-        // D-486：招标写「24 个千兆 SFP + 8 个万兆 SFP+」时，`ports_in` 会把两段**相加**成 32，
-        // 但万兆口本身就是 SFP 口，正确要求是「总光口 ≥ 24，其中万兆 ≥ 8」。
-        // 用 sfp 的解析结果覆盖相加值，否则 32 个光口的要求会把所有机型筛空（误杀）。
-        let (sfp_gig, sfp_ten) = sfp_ports(seg);
-        if let Some(g) = sfp_gig {
-            fi = g.max(sfp_ten.unwrap_or(0));
+        // D-515：机框的端口不在它自己身上，在紧跟其后的「主控处理单元 / 线卡 / 业务接口板」那一段。
+        // 真实清单写法：
+        //   `核心外网交换机 框式核心交换机 | 三层 | 容量68.2Tbps | 包转发率51200Mpps 1台；
+        //    S770-5 主控处理单元,支持2*10GE(SFP+)+24*GE(SFP),或8*10GE(SFP+) 1个；`
+        // 只看本段时端口是 0，整层被当成「另需采购」丢掉——案例 11 因此漏了 4 台框式核心（专家报 95,052）。
+        // 这里把后面那段的板卡规格当作这一层的端口需求；找不到板卡段就不猜，仍按原路走。
+        if cu == 0 && fi == 0 && (seg.contains("框式") || seg.contains("机框") || seg.contains("主机箱")) {
+            if let Some(board) = segs[seg_i + 1..]
+                .iter()
+                .take(2)
+                .find(|t| is_board_seg(t))
+            {
+                let (b_gig, b_ten) = board_ports(board);
+                if b_gig > 0 || b_ten > 0 {
+                    let label: String = seg.chars().take(18).collect();
+                    let mut hard: Vec<serde_json::Value> = Vec::new();
+                    if b_gig > 0 {
+                        hard.push(json!({"slot": "fiber_ports", "at_least": b_gig}));
+                    }
+                    if b_ten > 0 {
+                        hard.push(json!({"slot": "fiber_10g_ports", "at_least": b_ten}));
+                    }
+                    if seg.contains("三层") || seg.contains("OSPF") || seg.contains("静态路由") {
+                        hard.push(json!({"slot": "layer3", "present": true}));
+                    }
+                    if let Some(g) = value_after(seg, "交换容量") {
+                        hard.push(json!({"slot": "switch_capacity_gbps", "at_least": g}));
+                    }
+                    if let Some(m) = value_after(seg, "包转发率") {
+                        hard.push(json!({"slot": "forwarding_mpps", "at_least": m}));
+                    }
+                    lines.push(json!({"label": label, "class": "switch", "qty": qty, "hard": hard}));
+                    notes.push(format!(
+                        "「{label}」本身没写端口，按紧随其后那段的板卡规格取需求（千兆光口 {b_gig} / 万兆光口 {b_ten}）——\
+                         这是抄清单的写法，按「配一片这样的板卡」理解；实配几片由机框装配按业务板槽位数定"
+                    ));
+                    continue;
+                }
+            }
         }
         if cu == 0 && fi == 0 {
             // 「防火墙 1 台」这种：没有端口数，但它是真需求，不能静默丢掉。
@@ -391,6 +418,51 @@ fn qty_of_with(chars: &[char], only_tai: bool) -> Option<u32> {
 
 /// 一段文字里的「电口下限 / 光口下限」：相同数值只算一次（清单会重复写同一个数），
 /// 不同数值相加（"24 电口 + 4 光口"）。
+/// 「主控处理单元 / 线卡 / 业务接口板 / 引擎」这类**板卡**段，不是独立设备。
+///
+/// 判据只认板卡报名词，不认「交换机」——否则会把下一台交换机误当成本机的板卡。
+fn is_board_seg(seg: &str) -> bool {
+    const KEYS: [&str; 5] = ["主控处理单元", "主控板", "线卡", "业务接口板", "接口板"];
+    KEYS.iter().any(|k| seg.contains(k))
+}
+
+/// 板卡规格里的端口数：`2*10GE(SFP+)+24*GE(SFP)` → (千兆光 24, 万兆光 2)。
+///
+/// 不能用 `sfp_ports`：它按「SFP 后面最近的数」取值，`2*10GE(SFP+)+24*GE(SFP)` 会把
+/// 24 读成万兆数（案例 11 实测），于是「24 个千兆光」变成了「24 个万兆光」。
+/// 板卡规格的写法是固定的「N*速率GE」，直接按这个形状读，比找 SFP 稳。
+/// 「或」是二选一（本机可选配 2 万兆+24 千兆，或 8 万兆），取**第一个**分支（配置最小、不虚高）。
+fn board_ports(seg: &str) -> (u32, u32) {
+    let head = seg.split('或').next().unwrap_or(seg);
+    let b: Vec<char> = head.chars().collect();
+    let (mut gig, mut ten) = (0u32, 0u32);
+    let mut i = 0usize;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let mut k = i;
+        while k < b.len() && b[k].is_ascii_digit() {
+            k += 1;
+        }
+        let num: u32 = b[i..k].iter().collect::<String>().parse().unwrap_or(0);
+        // 数字与速率之间只允许 * × 和空格
+        let mut j = k;
+        while j < b.len() && matches!(b[j], '*' | '×' | ' ') {
+            j += 1;
+        }
+        let tail: String = b[j..b.len().min(j + 4)].iter().collect();
+        if tail.starts_with("10GE") {
+            ten = ten.max(num);
+        } else if tail.starts_with("GE") {
+            gig = gig.max(num);
+        }
+        i = k;
+    }
+    (gig, ten)
+}
+
 fn sum_ports(seg: &str) -> (u32, u32) {
     let mut cu = 0u32;
     let mut fi = 0u32;
