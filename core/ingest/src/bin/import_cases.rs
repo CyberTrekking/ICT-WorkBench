@@ -75,6 +75,7 @@ fn main() {
     let i_lv = col("level");
     let i_src = col("source");
 
+    let dry_run = std::env::args().any(|a| a == "--dry-run");
     let conn = db.connection();
     let mut n = 0usize;
     let mut skipped = 0usize;
@@ -95,6 +96,11 @@ fn main() {
         }
         let lv: i64 = i_lv.and_then(|i| get(i).parse().ok()).unwrap_or(0);
         let src = i_src.map(&get).unwrap_or_default();
+        if dry_run {
+            println!("OK {id}  {ch}  {}", demand.chars().take(36).collect::<String>());
+            n += 1;
+            continue;
+        }
         let ok = conn
             .execute(
                 "INSERT INTO case_lib
@@ -127,5 +133,9 @@ fn main() {
     let total: i64 = conn
         .query_row("SELECT count(*) FROM case_lib", [], |r| r.get(0))
         .unwrap_or(0);
-    println!("入库 {n} 行，跳过 {skipped}；库内共 {total} 行，其中 verified {verified}");
+    if dry_run {
+        println!("试运行：{n} 行通过校验、{skipped} 行会被跳过；**没有写库**（库内仍是 {total} 行）");
+    } else {
+        println!("入库 {n} 行，跳过 {skipped}；库内共 {total} 行，其中 verified {verified}");
+    }
 }
