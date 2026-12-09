@@ -53,6 +53,7 @@ fn demo() -> Demand {
         // 6 个 AP 按每台 15W 算：与 ask-flow 的推导表同口径
         poe_load_w: Some(90.0),
         optical_ok: false,
+        legacy_ethernet: false,
         lines: vec![
             line(
                 "出口网关",
@@ -1234,6 +1235,7 @@ fn main() {
             ctx: demand.ctx.clone(),
             poe_load_w: demand.poe_load_w,
             optical_ok: demand.optical_ok,
+            legacy_ethernet: demand.legacy_ethernet,
         };
         let (_, loosesets, _) =
             plan_all_tiers_full(&loose, &cands, &cfg, &known, Some(&subs), &cases, &rig);
@@ -1346,6 +1348,7 @@ fn main() {
             ctx: demand.ctx.clone(),
             poe_load_w: demand.poe_load_w,
             optical_ok: demand.optical_ok,
+            legacy_ethernet: demand.legacy_ethernet,
         };
         let (_, nfsets, _) =
             plan_all_tiers_full(&no_fiber, &cands, &cfg, &known, Some(&subs), &cases, &rig);

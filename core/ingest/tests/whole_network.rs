@@ -27,6 +27,7 @@ fn demand(lines: Vec<LineSpec>) -> Demand {
         poe_load_w: None,
 
         optical_ok: false,
+    legacy_ethernet: false,
     }
 }
 

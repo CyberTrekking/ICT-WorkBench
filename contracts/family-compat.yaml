@@ -12,11 +12,11 @@
 # `scripts/check_family_compat.py` 会逐字比对下面两个关键词列表与 Rust 常量
 # （`core/ingest/src/plan.rs` 的 `OPTICAL_SERIES_KEYWORDS` / `OPTICAL_DEMAND_KEYWORDS`），
 # 单边改动即失败。写在契约里、代码里没接，等于没做 —— 项目里已经有 5 份契约是这么烂掉的。
-version: 4
-decided_by: D-548
+version: 5
+decided_by: D-549
 decided_at: 2026-12-09
 status: active
-supersedes: "D-545 的 exception.status=pending_user；D-546 v2 的 topology.no_mix（方向写反，D-547 纠正）；D-547 v3 的 topology.interop.positions（位置约束写窄了，D-548 纠正）"
+supersedes: "D-545 的 exception.status=pending_user；D-546 v2 的 topology.no_mix（方向写反，D-547 纠正）；D-547 v3 的 topology.interop.positions（位置约束写窄了，D-548 纠正）；v4 只规定「允许谁进池」，没规定「谁优先」，D-549 补 preference 段"
 
 # ---- 1. 族枚举 ------------------------------------------------------------
 families:
@@ -149,12 +149,54 @@ topology:
     - "core/ingest/src/plan.rs::expand_optical"
     - "core/ingest/src/plan.rs::check_optical_topo"
 
+# ---- 3.5 族偏好：默认全用易光，以太网只作备选（D-549）---------------------
+# 用户 2026-12-09 补充口径：「以太网一般只作为备选设备，主楼还是易光产品为主
+# （客户一般指定全光网络/易光产品是因为环境限制，比如走线都是接的光纤，
+# 以太网设备只能通过网线），所以只有易光网络不满足或有利旧
+# （客户原网络有以太网设备）改造，否则全部默认选易光产品」。
+#
+# 与 §3 的分工：§3 说的是「谁**允许**进池」（方向），这里说的是「进了池**谁优先**」（偏好）。
+# 少了这一段，全光单里谁便宜谁上——2026-12-09 实测：全光主干 + 2 台 24 口接入的单子，
+# 接入层选中成本 231 元/台的以太网交换机，而库里有 24 口 ONU（877 元/台）。
+preference:
+  default_family: optical
+  ethernet_is_fallback: true
+  fallback_triggers:
+    - id: optical_insufficient
+      meaning: "某一层易光没有能满足硬约束的机型（缺档位 / 口数不够 / 被 triage 判死）"
+    - id: legacy_reuse
+      meaning: "客户原网络已有以太网设备要沿用 → 需求侧 legacy_ethernet=true"
+  forbidden_reasons:
+    - id: price_driven_mixing
+      meaning: "以太网更便宜不构成回退理由"
+  router_layer:
+    only: ethernet
+    why: "四层链里除路由器外全部易光；易光整机放到这一级等于让 OLT 干路由器的活"
+  delivery_note: "凡因回退使用以太网设备的层，结果页必须点名该层与原因"
+
+# ---- 3.6 族内等价品类（D-549）--------------------------------------------
+# 全光是一条产品线：需求写「24 口接入交换机」，全光网里承担这个位置的就是 ONU；
+# 写「无线 AP」就是光 AP。不认这两条，全光单的接入层永远只能落到以太网交换机上。
+family_roles:
+  equivalent:
+    - want: switch
+      have: onu
+      why: "ONU 就是全光网的接入设备（需求侧习惯写「接入交换机」）"
+    - want: ap
+      have: optical_ap
+      why: "光 AP 就是全光网的无线 AP"
+  scope: "只对光族候选开口；以太网单的候选池里没有光族整机，不会反向误放"
+
 # ---- 4. 需求侧反向入口 ---------------------------------------------------
 # 不做这条，族隔离就是单向的：以太网单挡住了易光，全光单却一台也配不出来
 # （round 190 实测：标题写「全光PON组网：OLT 1 台、ONU 32 台」的需求，OLT 层「可选 0」）。
 demand_keywords: ["全光", "易光", "分光", "PON", "ONU"]
 demand_flag: optical
 demand_flag_default: false
+# 利旧入口（D-549）：客户原网络已有以太网设备要沿用，才允许以太网在易光有货的层里参与竞争
+legacy_keywords: ["利旧", "沿用现有", "已有以太网", "原有以太网", "原有设备继续用"]
+legacy_flag: legacy_ethernet
+legacy_flag_default: false
 
 # ---- 5. 落点（引擎里的唯一收口处）---------------------------------------
 enforcement:
@@ -172,6 +214,12 @@ enforcement:
     what: "全光单自动补 OLT / 分光器两级（数量按点位与实测下联口算，不写死型号）"
   - where: "core/ingest/src/plan.rs::check_optical_topo"
     what: "四级链四条硬判据；任一不成立该档标「全光拓扑不成立」并拒绝交付"
+  - where: "core/ingest/src/plan.rs::apply_optical_preference"
+    what: "全光单（且非利旧）按层做族偏好：接入层易光优先、网关层只认以太网"
+  - where: "core/ingest/src/plan.rs::family_cls_equivalent"
+    what: "族内等价品类：ONU 顶「接入交换机」、光 AP 顶「无线 AP」（只对光族候选开口）"
+  - where: "core/ingest/src/nlq.rs::to_demand"
+    what: "利旧关键词置 `legacy_ethernet`"
 
 # ---- 6. 已登记的数据缺口（不靠猜补）-------------------------------------
 known_gaps:
@@ -181,3 +229,5 @@ known_gaps:
   - "全光单的出口路由器带机量没有判定槽位（库里无网关带机量字段）：物理端口够就可能选到家用级产品，需人工核"
   - "interop.positions 的三种挂法（OLT 电口 / OLT SFP 口 / ONU 电口）尚未落引擎：引擎没有\"谁接谁\"的连接模型，只能按层与参数判，接法对不对要人工核"
   - "全光单里 AP 层统一改判 optical_ap（expand_optical）：若客户同一单里既有光 AP 又有网线 AP，会全部按光上联选，需人工核"
+  - "族偏好只有整单一个开关（legacy_ethernet）：客户只说「这一层要以太网」时无法逐层指定，只能整单放开，会连带放开别的层"
+  - "OLT 的 SFP 口在库内实测只有两种身份（PON 分光口 / 上联 SFP+ 口），没有「以太网下挂 SFP 口」的实例：`olt_sfp_port` 这条挂法保留，但今天命中不到；要用得先补 `ethernet_sfp_ports` 这类可区分槽位（round192-F 证伪结论）"

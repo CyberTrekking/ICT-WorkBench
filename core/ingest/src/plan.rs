@@ -105,6 +105,68 @@ pub fn load_substitutions(db: &ictwb_db::Db) -> BTreeMap<String, Vec<Sub>> {
     out
 }
 
+/// 一层该按哪个族取货（D-549）。
+///
+/// 用户口径：「路由器 → OLT → 分光器 → ONU（含光 AP），除路由器外全部是易光产品」，
+/// 并且「全光单默认全部用易光，以太网设备只作备选」。所以：
+/// - 出口路由器 / 网关这一级 = `EthernetOnly`：它本来就是普通以太网设备，
+///   不许被易光的 PON 整机顶替（那是 OLT 的位置，不是路由器的位置）；
+/// - 其余层 = `OpticalFirst`：易光有能满足的就一定用易光，**便宜不算换以太网的理由**。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FamilyPolicy {
+    /// 易光优先：易光候选非空时，非易光候选不参与选型
+    OpticalFirst,
+    /// 只认以太网：易光候选不参与选型
+    EthernetOnly,
+}
+
+/// 层 → 族策略。判据是需求里写的层类别，不是层名文字（层名是客户自己起的，随时会变）。
+pub fn line_family_policy(line: &LineSpec) -> FamilyPolicy {
+    match line.class.as_deref() {
+        Some("gateway") | Some("router") => FamilyPolicy::EthernetOnly,
+        _ => FamilyPolicy::OpticalFirst,
+    }
+}
+
+/// 全光单里的族偏好落地（D-549）：就地对每层的可进三档候选做族筛选。
+///
+/// 只在 `demand.optical_ok && !demand.legacy_ethernet` 时调用；
+/// 返回的说明直接进结果页——**用了非易光设备必须说出来是哪一层、为什么**。
+pub fn apply_optical_preference(triages: &mut [Triage], lines: &[LineSpec]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (t, line) in triages.iter_mut().zip(lines.iter()) {
+        match line_family_policy(line) {
+            FamilyPolicy::EthernetOnly => {
+                let had = t.ok.len();
+                let kept: Vec<Cand> = t.ok.iter().filter(|c| !c.is_optical()).cloned().collect();
+                if kept.is_empty() {
+                    if had > 0 {
+                        notes.push(format!(
+                            "【族】{}：这一级本该是普通以太网设备，但库里只有易光整机能满足端口要求——\
+                             已临时顶上，需人工确认（易光整机放在这个位置等于让 OLT 干路由器的活）",
+                            line.label
+                        ));
+                    }
+                } else {
+                    t.ok = kept;
+                }
+            }
+            FamilyPolicy::OpticalFirst => {
+                if t.ok.iter().any(|c| c.is_optical()) {
+                    t.ok.retain(|c| c.is_optical());
+                } else if !t.ok.is_empty() {
+                    notes.push(format!(
+                        "【族】{}：这一层易光没有能满足硬约束的机型，改用非易光设备（备选）；\
+                         若客户本来就要求全光，这里需要补易光型号或降需求",
+                        line.label
+                    ));
+                }
+            }
+        }
+    }
+    notes
+}
+
 /// 按「需求点名的型号 + 替代表」筛本层候选。
 ///
 /// 返回 `(候选, 说明)`。说明只在这一层真的发生了替换/落空时才有值，用来在结果里
@@ -202,6 +264,10 @@ pub struct Demand {
     /// 不使用易光产品（D-544）。只有需求里明写 `optical: true`（将来由解析层从「易光/PON/全光」等
     /// 关键词置真）才放易光整机进候选池。
     pub optical_ok: bool,
+    /// 本单是否「利旧」：客户原网络已有以太网设备要沿用（D-549）。
+    /// 默认 false —— 全光单默认全部用易光产品，以太网设备只作备选。
+    /// 置真才允许以太网产品在易光有货的层里参与竞争。
+    pub legacy_ethernet: bool,
 }
 
 fn parse_kind(item: &serde_json::Value, slot: &str) -> Result<Kind, String> {
@@ -291,7 +357,9 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
     }
     let poe_load_w = v.get("poe_load_w").and_then(|x| x.as_f64());
     let optical_ok = v.get("optical").and_then(|x| x.as_bool()).unwrap_or(false);
-    Ok(Demand { title, lines, rules, ctx, poe_load_w, optical_ok })
+    // 利旧（D-549）：只有需求侧明确说要沿用现有以太网设备时才置真。
+    let legacy_ethernet = v.get("legacy_ethernet").and_then(|x| x.as_bool()).unwrap_or(false);
+    Ok(Demand { title, lines, rules, ctx, poe_load_w, optical_ok, legacy_ethernet })
 }
 
 fn parse_hard(v: &serde_json::Value) -> Result<Vec<Requirement>, String> {
@@ -754,6 +822,18 @@ fn with_assembly(base: Option<String>, cand: &Cand) -> Option<String> {
     }
 }
 
+/// 全光族的「等价品类」（D-549）。
+///
+/// 全光是一条产品线：需求若写「24 口接入交换机」，全光网里承担这个位置的就是 ONU；
+/// 写「无线 AP」就是光 AP。不认这两条，全光单的接入层永远只能落到以太网交换机上，
+/// 用户口径「主楼还是易光为主」就无从落地。
+///
+/// 只对光族候选生效，安全性靠**池**保证：以太网单的候选池里根本不会出现光族整机
+/// （`load_candidates` 已按 `optical_ok` 过滤），所以这里不会把 ONU 放进以太网单。
+pub fn family_cls_equivalent(want: &str, have: &str) -> bool {
+    matches!((want, have), ("switch", "onu") | ("ap", "optical_ap"))
+}
+
 /// 一层候选分流。**证据不足不进方案**：D-105 只说不许当不满足淘汰，
 /// 放行会让最便宜、什么数据都没有的机型拿下经济档（实测踩过）。
 pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
@@ -766,6 +846,9 @@ pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
         if let Some(want) = &line.class {
             match c.cls.as_deref() {
                 Some(have) if have == want => {}
+                // D-549：全光族的等价品类（ONU 顶"接入交换机"、光 AP 顶"无线 AP"）。
+                // 只对光族候选开口；以太网单的池里没有光族整机，这条不会误放。
+                Some(have) if c.is_optical() && family_cls_equivalent(want, have) => {}
                 Some(have) => {
                     blocked += 1;
                     let _ = have;
@@ -1277,7 +1360,7 @@ pub fn plan_all_tiers(
         .iter()
         .map(|l| layer_pool(l, cands, &no_subs).0)
         .collect();
-    let notes_for: Vec<Option<String>> = demand
+    let mut notes_for: Vec<Option<String>> = demand
         .lines
         .iter()
         .map(|l| layer_pool(l, cands, &no_subs).1)
@@ -1288,6 +1371,21 @@ pub fn plan_all_tiers(
         .zip(pools.iter())
         .map(|(l, p)| triage(l, p))
         .collect();
+
+    // 族偏好（D-549）：全光单默认全用易光，以太网只作备选。利旧单不强制。
+    if demand.optical_ok && !demand.legacy_ethernet {
+        let mut fam_notes = apply_optical_preference(&mut triages, &demand.lines);
+        // 说明合并进本层 note：客户在结果页能看到「这层为什么不是易光」
+        for (i, line) in demand.lines.iter().enumerate() {
+            if let Some(pos) = fam_notes.iter().position(|n| n.contains(&line.label)) {
+                let n = fam_notes.remove(pos);
+                notes_for[i] = Some(match notes_for[i].take() {
+                    Some(prev) => format!("{n}；{prev}"),
+                    None => n,
+                });
+            }
+        }
+    }
 
     let scored: Vec<Vec<Scored>> = demand
         .lines
@@ -1375,7 +1473,7 @@ pub fn plan_all_tiers_full(
         .iter()
         .map(|l| layer_pool(l, cands, subs).0)
         .collect();
-    let notes_for: Vec<Option<String>> = demand
+    let mut notes_for: Vec<Option<String>> = demand
         .lines
         .iter()
         .map(|l| layer_pool(l, cands, subs).1)
@@ -1441,6 +1539,23 @@ pub fn plan_all_tiers_full(
                 triages[i].unsure.append(&mut t2.unsure);
             } else {
                 triages[i] = t2;
+            }
+        }
+    }
+
+    // 族偏好（D-549）：全光单默认全用易光，以太网只作备选。利旧单不强制。
+    // 放在机框装配之后，因为装配产物也可能把某层补出来；放打分之前，
+    // 因为打分只排不淘汰，让非易光候选进打分就已经输了。
+    if demand.optical_ok && !demand.legacy_ethernet {
+        let mut fam_notes = apply_optical_preference(&mut triages, &demand.lines);
+        for (i, line) in demand.lines.iter().enumerate() {
+            if let Some(pos) = fam_notes.iter().position(|n| n.contains(&line.label)) {
+                let n = fam_notes.remove(pos);
+                notices.push(n.clone());
+                notes_for[i] = Some(match notes_for[i].take() {
+                    Some(prev) => format!("{n}；{prev}"),
+                    None => n,
+                });
             }
         }
     }
@@ -1919,12 +2034,26 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
     if has_olt || has_splitter {
         return None;
     }
-    let points: u32 = demand
+    let terminal_points: u32 = demand
         .lines
         .iter()
         .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("optical_ap") | Some("onu")))
         .map(|l| l.qty)
         .sum();
+    // D-549：全光单里「接入交换机」这一层默认由 ONU 承担（ONU 就是全光网的接入设备），
+    // 一台 ONU 占一个分光口，所以这层台数要计入下联口需求，否则会少配分光器，
+    // 交付闸当场判「下联口不够」。利旧单（客户沿用现有以太网交换机）不计。
+    let access_units: u32 = if demand.legacy_ethernet {
+        0
+    } else {
+        demand
+            .lines
+            .iter()
+            .filter(|l| l.class.as_deref() == Some("switch"))
+            .map(|l| l.qty)
+            .sum()
+    };
+    let points = terminal_points + access_units;
     if points == 0 {
         return None;
     }
@@ -2694,6 +2823,7 @@ cls: Some("switch".into()),
             ctx: BTreeMap::new(),
             poe_load_w: None,
             optical_ok: false,
+        legacy_ethernet: false,
         };
         let rig = Rig {
             parts: Default::default(),
@@ -2732,6 +2862,7 @@ cls: Some("switch".into()),
             ctx: BTreeMap::new(),
             poe_load_w: None,
             optical_ok: false,
+        legacy_ethernet: false,
         };
         let rig = Rig {
             parts: Default::default(),
@@ -2792,6 +2923,7 @@ cls: Some("switch".into()),
             ctx: BTreeMap::new(),
             poe_load_w: None,
             optical_ok: false,
+        legacy_ethernet: false,
         };
         let (_, sets, _) = plan_all_tiers_full(
             &access,
@@ -2815,6 +2947,7 @@ cls: Some("switch".into()),
             ctx: BTreeMap::new(),
             poe_load_w: None,
             optical_ok: false,
+        legacy_ethernet: false,
         };
         let (_, sets2, _) = plan_all_tiers_full(
             &core,
@@ -3173,6 +3306,7 @@ mod optical_line_tests {
             ctx: Default::default(),
             poe_load_w: None,
             optical_ok: optical,
+            legacy_ethernet: false,
             lines: vec![mk("ap", points)],
         }
     }
@@ -3307,5 +3441,70 @@ mod optical_line_tests {
             row("optical_ap", 32, "copper_ports", 1.0),
         ]);
         assert!(check_optical_topo(&s).is_empty());
+    }
+
+    /// D-549：全光单默认全用易光。便宜不是换以太网的理由。
+    /// 判据用证据面（光口上联 / 分光口数）标族，不在测试里写产品线字面量。
+    fn fam_cand(sku: &str, cls: &str, cost: f64, optical: bool, slot: &str) -> Cand {
+        let mut supply = Supply::new();
+        if optical {
+            supply.insert(slot.into(), 1.0);
+        }
+        Cand {
+            sku: sku.into(),
+            series: None,
+            cls: Some(cls.into()),
+            price: cost * 2.0,
+            cost,
+            grade: ictwb_schema::Grade::E1,
+            supply,
+            facts: vec![],
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+        }
+    }
+
+    #[test]
+    fn 全光单接入层选易光不选更便宜的以太网() {
+        let line = mk("switch", 2);
+        let onu = fam_cand("OPT-NODE", "onu", 877.0, true, "uplink_split");
+        let eth = fam_cand("ETH-SW", "switch", 231.0, false, "uplink_split");
+        let mut ts = vec![triage(&line, &[onu, eth])];
+        assert_eq!(ts[0].ok.len(), 2, "前提：两台都过硬约束，差别只在族");
+        let notes = apply_optical_preference(&mut ts, std::slice::from_ref(&line));
+        assert_eq!(ts[0].ok.len(), 1, "易光有货时，非易光候选不参与选型");
+        assert_eq!(ts[0].ok[0].sku, "OPT-NODE", "成本贵 3 倍也必须选易光");
+        assert!(notes.is_empty(), "正常选到易光不该有提示");
+    }
+
+    #[test]
+    fn 易光没有可满足机型时回退以太网并说出来() {
+        let line = mk("switch", 2);
+        let eth = fam_cand("ETH-SW", "switch", 231.0, false, "uplink_split");
+        let mut ts = vec![triage(&line, &[eth])];
+        let notes = apply_optical_preference(&mut ts, std::slice::from_ref(&line));
+        assert_eq!(ts[0].ok.len(), 1, "回退是允许的，方案不能因此变成不可交付");
+        assert!(notes.iter().any(|n| n.contains("易光没有能满足")), "{notes:?}");
+    }
+
+    #[test]
+    fn 网关这一级不许易光整机顶替() {
+        let line = mk("gateway", 1);
+        let pon_gw = fam_cand("PON-BOX", "gateway", 500.0, true, "pon_split_ports");
+        let eth_gw = fam_cand("ETH-GW", "gateway", 900.0, false, "pon_split_ports");
+        let mut ts = vec![triage(&line, &[pon_gw, eth_gw])];
+        apply_optical_preference(&mut ts, std::slice::from_ref(&line));
+        assert_eq!(ts[0].ok.len(), 1);
+        assert_eq!(ts[0].ok[0].sku, "ETH-GW", "路由器这一级是普通以太网设备的位置");
+    }
+
+    #[test]
+    fn 等价品类只认两条且只对光族开口() {
+        assert!(family_cls_equivalent("switch", "onu"), "ONU 就是全光网的接入设备");
+        assert!(family_cls_equivalent("ap", "optical_ap"));
+        assert!(!family_cls_equivalent("onu", "switch"), "反向不认，避免语义被反过来用");
+        assert!(!family_cls_equivalent("switch", "optical_ap"), "光 AP 不是交换机");
+        assert!(!family_cls_equivalent("gateway", "olt"));
     }
 }

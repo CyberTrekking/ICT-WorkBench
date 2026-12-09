@@ -1851,6 +1851,14 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         if n.pon || optical_word {
             out["optical"] = json!(true);
         }
+        // 利旧（D-549）：全光单默认全用易光，以太网设备只作备选。
+        // 只有客户原网络已有以太网设备、要沿用，才允许以太网产品在易光有货的层里参与竞争。
+        // 识别不出来也照样跑（默认不掺以太网），所以这里宁可窄一点——宽判会把「以太网方案」
+        // 误当成利旧单，等于又放开了混用。
+        let legacy_kw = ["利旧", "沿用现有", "已有以太网", "原有以太网", "原有设备继续用"];
+        if legacy_kw.iter().any(|k| title.contains(k)) {
+            out["legacy_ethernet"] = json!(true);
+        }
         let cams = n.cameras.unwrap_or(0) as f64;
         if cams > 0.0 {
             out["poe_load_w"] = json!(cams * 8.0);
