@@ -739,6 +739,72 @@ fn main() {
         }
     }
 
+    // D-504：工程单里的「交换容量 X / 包转发率 Y」常是从招标模板整段抄来的，
+    // 真实要求只有端口数和 PoE。引擎必须按字面卡（不许自作主张放宽），但**要把代价摆出来**：
+    // 不卡这两项能省多少钱、换成哪台。否则客户只看到贵一倍的报价，不知道钱花在哪一项上。
+    // 实测：案例 11 卡着「396Gbps/110Mpps」是 42.8 万，松掉这两项是 25.2 万（人工成品 20.9 万）。
+    let has_capacity_hard = demand.lines.iter().any(|l| {
+        l.hard.iter().any(|r| r.slot == "switch_capacity_gbps" || r.slot == "forwarding_mpps")
+    });
+    if has_capacity_hard && sets[0].is_complete() && sets[0].rows.len() == demand.lines.len() {
+        let loose_lines: Vec<LineSpec> = demand
+            .lines
+            .iter()
+            .map(|l| LineSpec {
+                label: l.label.clone(),
+                class: l.class.clone(),
+                qty: l.qty,
+                hard: l
+                    .hard
+                    .iter()
+                    .filter(|r| r.slot != "switch_capacity_gbps" && r.slot != "forwarding_mpps")
+                    .cloned()
+                    .collect(),
+                expect: l.expect.clone(),
+                models: l.models.clone(),
+            })
+            .collect();
+        let loose = Demand {
+            title: demand.title.clone(),
+            lines: loose_lines,
+            rules: demand.rules.clone(),
+            ctx: demand.ctx.clone(),
+            poe_load_w: demand.poe_load_w,
+        };
+        let (_, loosesets, _) =
+            plan_all_tiers_full(&loose, &cands, &cfg, &known, Some(&subs), &cases, &rig);
+        if loosesets[0].rows.len() == sets[0].rows.len() {
+            let mut sum_strict = 0.0;
+            let mut sum_loose = 0.0;
+            let mut items: Vec<String> = Vec::new();
+            for (a, b) in sets[0].rows.iter().zip(loosesets[0].rows.iter()) {
+                if a.cand.sku == b.cand.sku {
+                    continue;
+                }
+                let strict = a.cand.price * f64::from(a.qty);
+                let loose_p = b.cand.price * f64::from(b.qty);
+                sum_strict += strict;
+                sum_loose += loose_p;
+                if strict - loose_p >= 1000.0 {
+                    items.push(format!(
+                        "{}：现按交换容量/包转发率选 {}（{:.0} 元/台）；只按端口与 PoE 可换 {}（{:.0} 元/台）",
+                        a.label, a.cand.sku, a.cand.price, b.cand.sku, b.cand.price
+                    ));
+                }
+            }
+            if !items.is_empty() && sum_strict > sum_loose {
+                println!("\n[可降] 这几层的「交换容量 / 包转发率」如果是模板抄来的、实际只要求端口和 PoE，可以便宜这么多：");
+                for i in &items {
+                    println!("  · {i}");
+                }
+                println!(
+                    "  这 {} 层合计 {:.0} → {:.0}，省 {:.0} 元。引擎不会替你放宽——要按精细算就把这两项从需求里去掉",
+                    items.len(), sum_strict, sum_loose, sum_strict - sum_loose
+                );
+            }
+        }
+    }
+
     // 三档实际是不是三套——同单就要说（D-429 TIER_IDENTICAL）
     let uniq: std::collections::BTreeSet<&str> = sigs.iter().map(|(_, s)| s.as_str()).collect();
     if uniq.len() < sigs.len() {
