@@ -412,7 +412,10 @@ pub fn check_uplink_path(up: UplinkPorts, down: UplinkPorts) -> Option<Finding> 
         return None;
     }
     let by_fiber = down.fiber >= 1.0 && up.fiber >= 1.0;
-    let by_copper = down.copper_spare >= 1.0 && up.copper_spare >= 1.0;
+    // N-174-2（T12 实测）：`copper_spare` 里**已经扣掉每台那 1 口上联**（口数×台数 − 下游 − 台数），
+    // 所以 spare=0 表示「下游 + 上联刚好插满」，这是接得上，不是接不上。
+    // 原来要求 ≥1，等于强留一口空着，于是「24 口 + 23 台 AP + 1 上联」被误拦 UPLINK_NONE。
+    let by_copper = down.copper_spare >= 0.0 && up.copper_spare >= 0.0;
     if !by_fiber && !by_copper {
         return Some(Finding::block(
             "UPLINK_NONE",

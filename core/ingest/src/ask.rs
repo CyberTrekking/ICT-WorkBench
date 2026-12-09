@@ -402,6 +402,38 @@ pub fn apply_answers(demand: &mut crate::plan::Demand, path: &str) -> Result<Vec
                 } else {
                     log.push(format!("{qid}={raw}：还没有交换层，先定层再加约束"));
                 }
+
+                // N-174-3（T12 实测）：题面问的是「各几台」，但原来只记了「供什么设备」，
+                // 台数被扔掉 → poe_load_w 永远是 None → 整单必然 POWER_UNKNOWN 不可交付。
+                // 现在按台数 × 各类典型瓦数折算，并**明确标注这是估的、可以改**（D-422）。
+                let mut total_w = 0.0_f64;
+                let mut parts: Vec<String> = Vec::new();
+                for (label, w) in [
+                    ("摄像头", 8.0_f64),
+                    ("无线 AP", 15.0),
+                    ("IP 电话", 7.0),
+                    ("门禁", 10.0),
+                ] {
+                    let keys: &[&str] = match label {
+                        "摄像头" => &["摄像头", "camera", "摄像"],
+                        "无线 AP" => &["无线 AP", "AP", "ap", "无线"],
+                        "IP 电话" => &["IP 电话", "电话", "phone"],
+                        _ => &["门禁", "access"],
+                    };
+                    if let Some(n) = count_near(&raw, keys) {
+                        total_w += n * w;
+                        parts.push(format!("{label} {n:.0} 台 × {w:.0} W"));
+                    }
+                }
+                if total_w > 0.0 {
+                    demand.poe_load_w = Some(total_w);
+                    demand.ctx.insert("poe_load_basis".into(), "assumed_watt".into());
+                    log.push(format!(
+                        "PoE 负载按 {} 估算 = {:.0} W（客户只报了台数；不对就改这一项）",
+                        parts.join(" + "),
+                        total_w
+                    ));
+                }
             }
             "q_wifi" => {
                 let is_no = matches!(raw.as_str(), "no");
@@ -490,4 +522,43 @@ fn option_values(q: &Question) -> String {
         .map(|o| o.value.clone())
         .collect::<Vec<_>>()
         .join(" / ")
+}
+
+/// 从一句话里找某个词附近的台数。中文按字符窗口找，认 `20 台` / `摄像头10` / `ap: 20`。
+/// 找不到返回 None —— **不编台数**。
+fn count_near(raw: &str, keys: &[&str]) -> Option<f64> {
+    let chars: Vec<char> = raw.chars().collect();
+    for key in keys {
+        let kc: Vec<char> = key.chars().collect();
+        if kc.is_empty() || kc.len() > chars.len() {
+            continue;
+        }
+        let mut i = 0;
+        while i + kc.len() <= chars.len() {
+            if chars[i..i + kc.len()] == kc[..] {
+                // 词后 6 字符内优先（「摄像头 10 台」），再看词前 6 字符（「10 台摄像头」）
+                if let Some(n) = digits_in(&chars[i + kc.len()..(i + kc.len() + 6).min(chars.len())]) {
+                    return Some(n);
+                }
+                if let Some(n) = digits_in(&chars[i.saturating_sub(6)..i]) {
+                    return Some(n);
+                }
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
+/// 取窗口里第一段连续数字。窗口里有多个数字时取第一个（「10 台，20 个口」不混）。
+fn digits_in(win: &[char]) -> Option<f64> {
+    let mut cur = String::new();
+    for c in win {
+        if c.is_ascii_digit() || (*c == '.' && !cur.is_empty()) {
+            cur.push(*c);
+        } else if !cur.is_empty() {
+            break;
+        }
+    }
+    cur.parse::<f64>().ok().filter(|v| *v > 0.0)
 }

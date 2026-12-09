@@ -12,7 +12,7 @@
 
 use std::path::PathBuf;
 
-use ictwb_consistency::{check_poe_budget, check_poe_port, check_port_capacity};
+use ictwb_consistency::{check_poe_budget, check_poe_port};
 use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
     count_cases, load_candidates, load_cases, load_cases_excluding, load_class, parse_demand, plan_all_tiers_full, Demand, LineSpec,
@@ -308,7 +308,20 @@ fn main() {
             .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("camera")))
             .map(|l| l.qty)
             .sum();
-        if has_switch_layer && powered_downstream > 0 {
+        // 「有下游」不等于「这些下游要走网线供电」。客户只说「130 个 AP」时，
+        // 引擎不能替他认定走 PoE，否则每一张多层单都必然 POWER_UNKNOWN 不可交付
+        // （N-174-3 的另一半：硬拦要留给出声明的单子）。
+        let wants_poe = demand
+            .lines
+            .iter()
+            .any(|l| l.hard.iter().any(|r| r.slot == "poe"))
+            || demand.ctx.contains_key("load_type");
+        if has_switch_layer && powered_downstream > 0 && !wants_poe && demand.poe_load_w.is_none() {
+            println!(
+                "  提示：这单有 {powered_downstream} 台无线/摄像头，但没说要不要网线供电。按不供电算；要走 PoE 就补一句合计多少瓦"
+            );
+        }
+        if has_switch_layer && powered_downstream > 0 && wants_poe {
             let mut supply = 0.0;
             let mut known = true;
             for r in &set.rows {
@@ -383,22 +396,39 @@ fn main() {
                 .map(|r| r.qty)
                 .sum();
             if downstream > 0 {
+                // N-174-1（T12 实测）：上一版把「全方案 AP 总数」当分母逐层判，于是
+                // 「48 口核心×1 + 24 口接入×6 + 130 AP」这种**放得下**的单子被判
+                // 「核心 48 口装不下 130 台」直接拦死。错在引擎根本没有拓扑：
+                // 它不知道哪台 AP 挂在哪一层，就不该逐层断言。
+                //
+                // 现在按**整网总口数**核算：Σ(交换层电口×台数) ≥ 下游台数 + 上联占口。
+                // 上联按每台交换机占 1 口算（各拉各的，不赌堆叠）。单层时它与原来的
+                // 逐层判等价；多层时不再因书写顺序翻转结论。
+                // 判据：**容量最大的那一层**要能独自装下全部下游。
+                // · 为什么不用「各层合计」：8 口×4 接入只能挂 28 台，核心那 24 口不挂 AP，
+                //   合计 56 会放过一份现场插不下的方案（冒烟场景 4 就是造的这个错）。
+                // · 为什么不用「逐层都判」：核心层也会被要求装 130 台 AP，把放得下的单子拦死。
+                // · 为什么取最大层：下游都挂接入层，接入层的可用口就是天花板；
+                //   单层时它自然退化成这一层自己。
+                let mut best: Option<(f64, String)> = None;
                 for row in &set.rows {
                     if !matches!(row.cand.cls.as_deref(), Some("switch") | Some("chassis")) {
                         continue;
                     }
-                    let copper = row.cand.supply.get("copper_ports").copied();
-                    if let Some(f) = check_port_capacity(copper, row.qty, 1, downstream) {
-                        println!(
-                            "  [{}] {} · {}：{}",
-                            f.code,
-                            if f.severity == ictwb_consistency::Severity::Block { "拦" } else { "提示" },
-                            row.label,
-                            f.detail
-                        );
-                        if f.severity == ictwb_consistency::Severity::Block {
-                            blocked = true;
+                    if let Some(c) = row.cand.supply.get("copper_ports") {
+                        let usable = c * f64::from(row.qty) - f64::from(row.qty);
+                        if best.as_ref().is_none_or(|(b, _)| usable > *b) {
+                            best = Some((usable, row.label.clone()));
                         }
+                    }
+                }
+                if let Some((usable, label)) = best {
+                    if usable + 1e-9 < f64::from(downstream) {
+                        println!(
+                            "  [PORT_SHORT] 拦 · 端口账：「{label}」可用 {usable:.0} 口（已扣每台 1 口上联），下游要 {downstream} 台，差 {:.0} 口",
+                            f64::from(downstream) - usable
+                        );
+                        blocked = true;
                     }
                 }
             }

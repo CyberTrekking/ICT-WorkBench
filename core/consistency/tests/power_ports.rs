@@ -283,9 +283,11 @@ fn fiber_to_fiber_is_a_path() {
 
 #[test]
 fn no_common_media_is_blocked() {
-    // 下层只有光口，上层只有电口 —— 口再多也接不上
+    // 下层只有光口，上层只有电口 —— 口再多也接不上。
+    // 注意 copper_spare 的定义是「扣掉上联后还剩几口」，纯光口机型算出来是 **负数**
+    // （0 口 × 台数 − 下游 − 台数），不是 0；0 表示「刚好插满、上联那口已经算进去了」。
     let up = UplinkPorts { fiber: 0.0, copper_spare: 24.0, speed_mbps: Some(1000.0) };
-    let down = UplinkPorts { fiber: 2.0, copper_spare: 0.0, speed_mbps: Some(1000.0) };
+    let down = UplinkPorts { fiber: 2.0, copper_spare: -1.0, speed_mbps: Some(1000.0) };
     let f = check_uplink_path(up, down).expect("要拦");
     assert_eq!(f.code, "UPLINK_NONE");
     assert_eq!(f.severity, Severity::Block);
@@ -313,4 +315,13 @@ fn port_shortage_is_not_reported_twice_as_uplink() {
     let up = UplinkPorts { fiber: 2.0, copper_spare: 43.0, speed_mbps: Some(1000.0) };
     let down = UplinkPorts { fiber: 0.0, copper_spare: -2.0, speed_mbps: Some(1000.0) };
     assert_eq!(check_uplink_path(up, down), None);
+}
+
+#[test]
+fn exactly_full_is_connectable() {
+    // N-174-2：24 口接 23 台下游 + 1 上联，spare = 24 − 23 − 1 = 0。
+    // 这是「刚好插满」，上联那一口已经在 spare 里扣过了，必须判接得上。
+    let up = UplinkPorts { fiber: 0.0, copper_spare: 24.0, speed_mbps: Some(1000.0) };
+    let down = UplinkPorts { fiber: 0.0, copper_spare: 0.0, speed_mbps: Some(1000.0) };
+    assert_eq!(check_uplink_path(up, down), None, "刚好插满不该判接不上");
 }
