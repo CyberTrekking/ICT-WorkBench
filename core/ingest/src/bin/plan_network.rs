@@ -80,6 +80,47 @@ fn demo() -> Demand {
     }
 }
 
+/// 证据不足的原因，按「哪个槽位缺、缺几台」汇总成人话。
+///
+/// 和 `nearest` 是一对：`nearest` 管「参数不够」，这里管「压根没这个参数」。
+/// 前者该改需求，后者该补数据——说反了会让人白折腾一圈。
+fn evidence_gaps(line: &LineSpec, cands: &[Cand]) -> Vec<String> {
+    let mut by_slot: std::collections::BTreeMap<String, (usize, Vec<String>)> =
+        std::collections::BTreeMap::new();
+    let mut total = 0usize;
+    for c in cands {
+        if let (Some(w), Some(h)) = (&line.class, &c.cls) {
+            if w != h {
+                continue;
+            }
+        } else if line.class.is_some() {
+            continue;
+        }
+        let j = ictwb_match::judge_all(&line.hard, &c.facts);
+        if !j.blocked.is_empty() || j.needs_review.is_empty() {
+            continue;
+        }
+        total += 1;
+        for (slot, _) in &j.needs_review {
+            let e = by_slot.entry(slot.clone()).or_insert((0, Vec::new()));
+            e.0 += 1;
+            if e.1.len() < 3 {
+                e.1.push(c.sku.clone());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (slot, (n, samples)) in by_slot {
+        out.push(format!(
+            "同品类 {total} 台里有 {n} 台缺「{}」（例：{}）——官网没写或还没抓，补上再配",
+            slot_cn(&slot),
+            samples.join("、")
+        ));
+    }
+    out.truncate(3);
+    out
+}
+
 /// 差得最少的几台：只统计「被硬约束否掉」的（证据不足的另有出口），
 /// 差超过 3 项的不算「接近」，列出来只会干扰判断。
 ///
@@ -152,6 +193,10 @@ fn slot_cn(s: &str) -> &str {
         "poe_port_w" => "单口 PoE(W)",
         "poe" => "PoE 供电",
         "layer3" => "三层能力",
+        "uplink_speed" => "上联口速率",
+        "uplink_media" => "上联介质",
+        "mesh_managed_devices" => "最大可管理设备数量",
+        "ap_capacity" => "带机量",
         other => other,
     }
 }
@@ -411,19 +456,38 @@ fn main() {
                         continue;
                     }
                     if l.models.is_empty() {
-                        println!(
-                            "    这层没点名型号、是硬约束把它筛空了：要么放宽约束（如{}），要么确认库里有没有这个品类",
-                            l.hard.first().map(|r| r.slot.as_str()).unwrap_or("端口/供电")
-                        );
+                        // 「筛空了」这三个字本身就在误导：可能真是不够，也可能只是没数据。
+                        // 两种处境要做的事相反——一个改需求，一个补参数——所以先不下结论。
+                        println!("    这层没点名型号，先分清是「参数真的不够」还是「库里没这项数据」：");
                         // 只说「筛空了」等于让人自己回去翻 537 个型号。把「最接近的几台、各差在哪」
                         // 直接摆出来——差一项和差五项是两种完全不同的处境（D-506）。
-                        for (c, diffs, _) in nearest(line_of(miss, &demand), &cands) {
+                        let ln = line_of(miss, &demand);
+                        let gaps = evidence_gaps(ln, &cands);
+                        let near = nearest(ln, &cands);
+                        if !gaps.is_empty() {
                             println!(
-                                "      · {}（{:.0} 元/台）差 {}：{}",
-                                c.sku,
-                                c.price,
-                                diffs.len(),
-                                diffs.join("；")
+                                "      ① 数据不全（该补参数或人工核，**不要**去放宽需求）："
+                            );
+                            for g in &gaps {
+                                println!("      · {g}");
+                            }
+                        }
+                        let has_near = !near.is_empty();
+                        if has_near {
+                            println!("      ② 参数确实不够（这才是该放宽需求的那批）：");
+                            for (c, diffs, _) in near {
+                                println!(
+                                    "      · {}（{:.0} 元/台）差 {}：{}",
+                                    c.sku,
+                                    c.price,
+                                    diffs.len(),
+                                    diffs.join("；")
+                                );
+                            }
+                        }
+                        if gaps.is_empty() && !has_near {
+                            println!(
+                                "      同品类里既没有「差一点就够」的，也没有「数据不全」的——这层要么品类填错，要么库里确实没有这个品类"
                             );
                         }
                     } else {
@@ -880,33 +944,57 @@ fn main() {
         let (_, loosesets, _) =
             plan_all_tiers_full(&loose, &cands, &cfg, &known, Some(&subs), &cases, &rig);
         if loosesets[0].rows.len() == sets[0].rows.len() {
+            // 合计必须与列出来的明细**同一批行**。第一版把「换机型就累加」和
+            // 「价差 ≥1000 才列」混在一起，于是打印的合计比明细多算了几万（审查 T14 抓的）。
             let mut sum_strict = 0.0;
             let mut sum_loose = 0.0;
             let mut items: Vec<String> = Vec::new();
+            // 放宽后反而更贵的也要说：钱不是只能省，也可能多花。
+            let mut dearer: Vec<String> = Vec::new();
             for (a, b) in sets[0].rows.iter().zip(loosesets[0].rows.iter()) {
                 if a.cand.sku == b.cand.sku {
                     continue;
                 }
                 let strict = a.cand.price * f64::from(a.qty);
                 let loose_p = b.cand.price * f64::from(b.qty);
-                sum_strict += strict;
-                sum_loose += loose_p;
-                if strict - loose_p >= 1000.0 {
+                let gap = strict - loose_p;
+                if gap >= 1000.0 {
+                    sum_strict += strict;
+                    sum_loose += loose_p;
                     items.push(format!(
-                        "{}：现按交换容量/包转发率选 {}（{:.0} 元/台）；只按端口与 PoE 可换 {}（{:.0} 元/台）",
+                        "{}：现按交换容量/包转发率选 {}（{:.0} 元/台）；不卡这两项可换 {}（{:.0} 元/台）",
                         a.label, a.cand.sku, a.cand.price, b.cand.sku, b.cand.price
+                    ));
+                } else if -gap >= 1000.0 {
+                    dearer.push(format!(
+                        "{}：{}（{:.0} 元/台）→ {}（{:.0} 元/台），贵 {:.0}",
+                        a.label,
+                        a.cand.sku,
+                        a.cand.price,
+                        b.cand.sku,
+                        b.cand.price,
+                        -gap
                     ));
                 }
             }
-            if !items.is_empty() && sum_strict > sum_loose {
-                println!("\n[可降] 这几层的「交换容量 / 包转发率」如果是模板抄来的、实际只要求端口和 PoE，可以便宜这么多：");
+            if !items.is_empty() {
+                println!("\n[可降] 这几层的「交换容量 / 包转发率」如果是模板抄来的、实际只要求端口和供电，可以便宜这么多：");
                 for i in &items {
                     println!("  · {i}");
                 }
                 println!(
-                    "  这 {} 层合计 {:.0} → {:.0}，省 {:.0} 元。引擎不会替你放宽——要按精细算就把这两项从需求里去掉",
-                    items.len(), sum_strict, sum_loose, sum_strict - sum_loose
+                    "  这 {} 层合计 {:.0} → {:.0}，省 {:.0} 元（只算上面列出的层）。引擎不会替你放宽——要按精细算就把这两项从需求里去掉",
+                    items.len(),
+                    sum_strict,
+                    sum_loose,
+                    sum_strict - sum_loose
                 );
+            }
+            if !dearer.is_empty() {
+                println!("\n[可降] 这几层反过来：不卡容量/转发，库里反而只能选更贵的（说明放宽不一定省钱）：");
+                for i in &dearer {
+                    println!("  · {i}");
+                }
             }
         }
     }
