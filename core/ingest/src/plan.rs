@@ -1476,6 +1476,11 @@ pub fn plan_all_tiers_full(
     // 需求点名型号时先过一遍替代表：能自动换的直接换，不能换的只提示
     let empty_subs = BTreeMap::new();
     let subs = subs.unwrap_or(&empty_subs);
+    // D-555（round 197 回件 Q4）：能不能按机框剔，不再看 class 名单，看这台**能不能装出来**：
+    // 有板可插（以它为 parent 的 fits_chassis 板卡边）+ 有主控方案（engine_for / 免主控 / 兼任）。
+    // 硬编码 chassis/switch/olt 等于白名单语义：将来把网桥、无线控制器接进装配，
+    // 不改名单就再打一次「剔了却不入池」。按 SKU 判，今天对不对是数据说了算。
+    let (no_engine_set, shared_set, shared_carry) = engine_plan_sets(&rig.with_engine_slot);
     let pools: Vec<Vec<Cand>> = demand
         .lines
         .iter()
@@ -1487,7 +1492,7 @@ pub fn plan_all_tiers_full(
                 // 实测一台带 2 张扩展卡的防火墙被这条判成机框剔出普通池，而装配只认
                 // chassis/switch/olt，它两条路都不在——防火墙层可选从 6 台变 5 台，
                 // 客户要那个形态就直接缺货。宁可保留整机，也别让它消失。
-                .filter(|c| !(is_chassis_form(c, &rig.edges) && class_has_assembly_path(c.cls.as_deref())))
+                .filter(|c| !(is_chassis_form(c, &rig.edges) && sku_has_assembly_path(c, &rig.edges, &no_engine_set, &shared_set)))
                 .collect()
         })
         .collect();
@@ -1514,7 +1519,7 @@ pub fn plan_all_tiers_full(
         .iter()
         .filter(|c| {
             c.cls.as_deref() == Some("chassis")
-                || (is_chassis_form(c, &rig.edges) && class_has_assembly_path(c.cls.as_deref()))
+                || (is_chassis_form(c, &rig.edges) && sku_has_assembly_path(c, &rig.edges, &no_engine_set, &shared_set))
         })
         .cloned()
         .collect();
@@ -1523,7 +1528,7 @@ pub fn plan_all_tiers_full(
     // `assemble_line` 的「没有主控就不出价」一律跳过，只剩 9U 那台能装配，
     // 于是 24 口框式需求被报成 5.3 万。白名单里的机箱允许免独立主控装配，
     // 装配说明会写明「免独立主控、下单前确认」。
-    mark_no_engine_ok(&mut chassis_pool, &rig.with_engine_slot);
+    mark_no_engine_ok(&mut chassis_pool, &no_engine_set, &shared_set, &shared_carry);
     if !rig.edges.is_empty() && !chassis_pool.is_empty() {
         for (i, line) in demand.lines.iter().enumerate() {
             if !triages[i].ok.is_empty() {
@@ -2487,13 +2492,33 @@ fn is_chassis_form(c: &Cand, edges: &[crate::assemble::Edge]) -> bool {
     boards.len() >= 2
 }
 
-/// 这个品类有没有「装配」这条路径（D-554）。
+/// 这台机器有没有「装配」这条路径（D-555，替代 D-554 的 class 白名单）。
 ///
-/// 与 `assemble_line` 被调用的那三个品类必须一致：`chassis` / `switch` / `olt`。
-/// 没有装配路径的品类（防火墙、无线控制器…）不能按机框从普通池剔掉——剔了也不会走装配，
-/// 等于在那一层凭空消失，而且一个字提示都没有。
-fn class_has_assembly_path(cls: Option<&str>) -> bool {
-    matches!(cls, Some("chassis") | Some("switch") | Some("olt"))
+/// 判两件事，缺一不可：
+/// 1. **有板可插**：库里存在以它为 parent 的 `fits_chassis` 板卡边；
+/// 2. **有主控方案**：有 `engine_for` 边，或在免主控名单里，或在「业务板兼任」名单里。
+///
+/// D-554 用的是 `class ∈ {chassis, switch, olt}`，那是白名单语义：将来把网桥、
+/// 无线控制器接进装配，不改名单就再打一次「剔了却不入池」。按 SKU 判以后，
+/// 加一台新型号只要把板卡边和主控关系补上，剔不剔自动就对。
+/// 反例（防火墙）：有 2 条扩展卡边、但没有任何主控方案 → 不可装配 → 保留整机。
+fn sku_has_assembly_path(
+    c: &Cand,
+    edges: &[crate::assemble::Edge],
+    no_engine: &std::collections::BTreeSet<String>,
+    shared: &std::collections::BTreeSet<String>,
+) -> bool {
+    let k = c.sku.split_whitespace().collect::<String>().to_uppercase();
+    // 方向：`fits_chassis` 边存的是「板 → 机框」（parent=板卡、child=机框），
+    // 与 `is_chassis_form` 同一口径（那里也是 `child == 自己`）。
+    // 库里有 5 条方向写反的边（parent=机框、child=板），双向判会让 4 口卡也「有板可插」。
+    let has_boards = edges.iter().any(|e| {
+        e.child == c.sku && e.relation == "fits_chassis" && (e.part_kind.is_empty() || e.part_kind == "board")
+    });
+    let has_engine = edges.iter().any(|e| e.parent == c.sku && e.relation == "engine_for")
+        || no_engine.contains(&k)
+        || shared.contains(&k);
+    has_boards && has_engine
 }
 
 /// 「主控槽由业务板兼任」名单（D-554）。与免主控名单是两件事：
@@ -2527,7 +2552,15 @@ fn effective_shared(
     out
 }
 
-fn mark_no_engine_ok(pool: &mut [Cand], with_engine_slot: &std::collections::BTreeSet<String>) {
+/// 加载两份名单（D-555 从 `mark_no_engine_ok` 里抽出来，因为池过滤也要用）。
+/// 返回 (免主控, 兼任主控, 兼任且确认可转发)。后两个是同一个名单的不同列。
+fn engine_plan_sets(
+    with_engine_slot: &std::collections::BTreeSet<String>,
+) -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+) {
     let wl = match std::fs::read_to_string(NO_ENGINE_LIST) {
         Ok(text) => effective_whitelist(&text, with_engine_slot),
         Err(_) => {
@@ -2544,6 +2577,40 @@ fn mark_no_engine_ok(pool: &mut [Cand], with_engine_slot: &std::collections::BTr
         Ok(text) => effective_shared(&text, with_engine_slot),
         Err(_) => Default::default(),
     };
+    // D-555：第三列写 yes 才认「兼主控之后端口照常转发」。默认不认——
+    // 官网原文只证了「能当主控」，没证「当主控后还能带 ONU」。
+    let carry = match std::fs::read_to_string(SHARED_ENGINE_LIST) {
+        Ok(text) => parse_shared_carry(&text),
+        Err(_) => Default::default(),
+    };
+    (wl, shared, carry)
+}
+
+/// 兼任名单第三列 `carries_business_ports=yes` 的机型。
+fn parse_shared_carry(text: &str) -> std::collections::BTreeSet<String> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut it = l.split('\t');
+            let name = it.next()?;
+            let yes = it.any(|col| {
+                let c = col.trim().to_lowercase().replace(' ', "");
+                c == "carries_business_ports=yes" || c == "ports=yes"
+            });
+            if !yes {
+                return None;
+            }
+            Some(name.split_whitespace().collect::<String>().to_uppercase())
+        })
+        .collect()
+}
+
+fn mark_no_engine_ok(
+    pool: &mut [Cand],
+    wl: &std::collections::BTreeSet<String>,
+    shared: &std::collections::BTreeSet<String>,
+    carry: &std::collections::BTreeSet<String>,
+) {
     for c in pool.iter_mut() {
         let k = c.sku.split_whitespace().collect::<String>().to_uppercase();
         if wl.contains(&k) {
@@ -2551,6 +2618,10 @@ fn mark_no_engine_ok(pool: &mut [Cand], with_engine_slot: &std::collections::BTr
         }
         if shared.contains(&k) {
             c.supply.insert("engine_shared_slot".to_string(), 1.0);
+            if !carry.contains(&k) {
+                // 默认保守：兼任那块板只出控制
+                c.supply.insert("engine_shared_no_ports".to_string(), 1.0);
+            }
         }
     }
 }
@@ -3911,14 +3982,39 @@ mod onu_capacity_tests {
     }
 
     #[test]
-    fn 没有装配路径的品类不许按机框剔出去_否则那一层会凭空少一台() {
-        // 实测一台带 2 张扩展卡的防火墙被当成机框剔出普通池，而装配只认这三个品类
-        assert!(class_has_assembly_path(Some("chassis")));
-        assert!(class_has_assembly_path(Some("switch")));
-        assert!(class_has_assembly_path(Some("olt")));
-        assert!(!class_has_assembly_path(Some("firewall")));
-        assert!(!class_has_assembly_path(Some("wireless_controller")));
-        assert!(!class_has_assembly_path(None));
+    fn 没有主控方案的机器不许按机框剔出去_否则那一层会凭空少一台() {
+        use crate::assemble::Edge;
+        // D-555：判据从「class 是不是 chassis/switch/olt」改成「有板可插 + 有主控方案」。
+        // 反例就是那台带 2 张扩展卡的防火墙：板卡边有，主控方案没有 → 不可装配 → 保留整机。
+        let mut no_engine = std::collections::BTreeSet::new();
+        no_engine.insert("BOX-NOENG".to_string());
+        let empty = std::collections::BTreeSet::new();
+        let edges = vec![
+            // 真实方向：fits_chassis 边是「板 → 机框」
+            Edge { parent: "CARD-A".into(), child: "BOX-OK".into(), relation: "fits_chassis".into(), part_kind: "board".into() },
+            Edge { parent: "CARD-B".into(), child: "BOX-OK".into(), relation: "fits_chassis".into(), part_kind: "board".into() },
+            Edge { parent: "BOX-OK".into(), child: "ENG".into(), relation: "engine_for".into(), part_kind: "engine".into() },
+            Edge { parent: "CARD-A".into(), child: "BOX-NOENG".into(), relation: "fits_chassis".into(), part_kind: "board".into() },
+            Edge { parent: "NSEC-1".into(), child: "FW".into(), relation: "fits_chassis".into(), part_kind: "board".into() },
+            Edge { parent: "NSEC-2".into(), child: "FW".into(), relation: "fits_chassis".into(), part_kind: "board".into() },
+            // 方向写反的边：把机框当成板，不能因此认为这台机框「有板可插」
+            Edge { parent: "BOX-WRONG".into(), child: "CARD-A".into(), relation: "fits_chassis".into(), part_kind: "board".into() },
+        ];
+        assert!(sku_has_assembly_path(&cand("chassis", "BOX-OK", &[]), &edges, &empty, &empty), "有板 + 有主控边 → 可装配");
+        assert!(sku_has_assembly_path(&cand("chassis", "BOX-NOENG", &[]), &edges, &no_engine, &empty), "有板 + 免主控名单 → 可装配");
+        assert!(!sku_has_assembly_path(&cand("firewall", "FW", &[]), &edges, &no_engine, &empty), "有板但无主控方案 → 不可装配，保留整机");
+        assert!(!sku_has_assembly_path(&cand("chassis", "BOX-WRONG", &[]), &edges, &no_engine, &empty), "方向写反的边不算「有板可插」");
+        assert!(!sku_has_assembly_path(&cand("switch", "SW-PLAIN", &[]), &edges, &no_engine, &empty), "没有板卡边 → 不可装配");
+    }
+
+    #[test]
+    fn 兼任主控默认不认端口可用_第三列写yes才认() {
+        // round 197 回件 Q2：官网只证「能当主控」，没证「兼主控后端口照常转发」。
+        // 默认保守，否则 388 点位会少插一块卡、交付一台带不动的机器。
+        let text = "model\tsource\tports\nBOX-A\t官网：1个主控引擎插槽\t\nBOX-B\t官网：1个主控引擎插槽\tcarries_business_ports=yes\n";
+        let carry = parse_shared_carry(text);
+        assert!(!carry.contains("BOX-A"), "没写第三列 = 不认可转发：{carry:?}");
+        assert!(carry.contains("BOX-B"), "写了 yes 才认：{carry:?}");
     }
 
     #[test]

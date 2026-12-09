@@ -114,6 +114,7 @@ pub const REGISTERED_SLOTS: &[&str] = &[
     "onu_port_max",
     "onu_card_max",
     "onu_access_max",
+    "onu_access_max_with_gateway",
     // D-477：三层路由能力。案例10 里五层有三层要求，引擎原先读得到却筛不了。
     "layer3",
     // D-482：招标资质线——交换容量与包转发率。招标文件把这两项写成废标条件。

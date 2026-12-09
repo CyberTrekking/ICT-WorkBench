@@ -279,6 +279,11 @@ fn evaluate(rule: &SlotRule, rows: &[Value]) -> Option<(String, String)> {
                     // 取格内最大那个数，对应满配能力；跨格仍取 max。
                     let n = sum_or_max(rule, &hits_rows, |s| max_decimal(s))?;
                     trim_f(n as f32)
+                } else if rule.aggregate == "gateway" {
+                    // D-555：同一格里的「配套专用网关」那一档。只取括号前那个数，
+                    // 取不到就空着——空着才是真话（官网没写这一档）。
+                    let n = sum_or_max(rule, &hits_rows, |s| int_before_gateway(s))?;
+                    format!("{}", n as i64)
                 } else {
                     let n = sum_or_max(rule, &hits_rows, |s| first_int(s))?;
                     format!("{}", n as i64)
@@ -432,6 +437,45 @@ fn slots_for_board(s: &str) -> Option<f64> {
         }
         if let Some(n) = first_int(seg) {
             return Some(f64::from(n));
+        }
+    }
+    None
+}
+
+/// 取「（配套…）」括号前那个数（D-555）。
+///
+/// 官网把两档写在同一格：`400（产品自身能力）/ 800（配套专用网关）`。
+/// 整机上限槽位取第一个数（自身能力），这个槽位取「配套」那个数。
+/// **不能用 max_decimal**：那会把自身能力 400 和配套 800 一起看，然后取到 800——
+/// 等于把「加一台网关才行」当成「默认就能带」。
+fn int_before_gateway(seg: &str) -> Option<u32> {
+    let chars: Vec<char> = seg.chars().collect();
+    for (i, _) in seg.match_indices("配套") {
+        // 从「配套」往前找到第一个数字串，中间只允许空白 / 全角半角括号 / 冒号
+        let mut j = i; // 注意 i 是字节偏移，下面按字符重算
+        j = seg[..i].chars().count();
+        while j > 0 {
+            let c = chars[j - 1];
+            if c.is_ascii_digit() {
+                break;
+            }
+            if c.is_whitespace() || c == '（' || c == '(' || c == ':' || c == '：' {
+                j -= 1;
+                continue;
+            }
+            j = 0; // 中间夹了别的字（如「不低于」），这处不算
+            break;
+        }
+        if j == 0 {
+            continue;
+        }
+        let mut k = j;
+        while k > 0 && chars[k - 1].is_ascii_digit() {
+            k -= 1;
+        }
+        let digits: String = chars[k..j].iter().collect();
+        if let Ok(n) = digits.parse::<u32>() {
+            return Some(n);
         }
     }
     None

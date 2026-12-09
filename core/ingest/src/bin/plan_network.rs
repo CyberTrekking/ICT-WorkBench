@@ -549,12 +549,32 @@ fn main() {
                         if has_near {
                             println!("      ② 参数确实不够（这才是该放宽需求的那批）：");
                             for (c, diffs, _) in near {
+                                // D-555（round 197 Q3）：整机上限卡住时给一条出路。
+                                // 官网同一行写「配套专用网关可到 500/800」——本单没选那台网关，
+                                // 所以不能按它放行，但也不能让客户只看到「产品不行」。
+                                let way = {
+                                    let need = ln
+                                        .hard
+                                        .iter()
+                                        .find(|r| r.slot == "onu_access_max")
+                                        .and_then(|r| match r.kind {
+                                            Kind::AtLeast(v) => Some(v),
+                                            _ => None,
+                                        });
+                                    match (need, c.supply.get("onu_access_max_with_gateway").copied()) {
+                                        (Some(n), Some(g)) if g + 1e-9 >= n => format!(
+                                            "（备注：官网写这台配专用网关可到 {g:.0} 台，够本单 {n:.0} 台；本单没选那台网关，选了要另算钱）"
+                                        ),
+                                        _ => String::new(),
+                                    }
+                                };
                                 println!(
-                                    "      · {}（{:.0} 元/台）差 {}：{}",
+                                    "      · {}（{:.0} 元/台）差 {}：{}{}",
                                     c.sku,
                                     c.price,
                                     diffs.len(),
-                                    diffs.join("；")
+                                    diffs.join("；"),
+                                    way
                                 );
                             }
                         }

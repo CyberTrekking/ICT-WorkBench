@@ -34,6 +34,7 @@ slots:
   - {id: onu_port_max, version: 1, demand_key: null}
   - {id: onu_card_max, version: 1, demand_key: null}
   - {id: onu_access_max, version: 1, demand_key: null}
+  - {id: onu_access_max_with_gateway, version: 1, demand_key: null}
   - {id: card_slots, version: 1, demand_key: null}
   - {id: copper_gige_ports, version: 1, demand_key: null}
   - {id: mesh_managed_devices, version: 1, demand_key: null}
