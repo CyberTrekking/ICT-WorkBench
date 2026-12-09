@@ -387,12 +387,16 @@ fn main() {
         {
             let mut supply = 0.0;
             let mut supplied = true;
+            // D-491：把「单台能给多少」也记下来。预算不够时只报一句"差多少瓦"，
+            // 客户还是不知道该加几台、还是该换机型——这两件事能直接算出来。
+            let mut per_unit: Vec<(f64, u32, String)> = Vec::new();
             for r in &set.rows {
                 if !matches!(r.cand.cls.as_deref(), Some("switch") | Some("chassis")) {
                     continue;
                 }
                 if let Some(w) = r.cand.supply.get("poe_budget_w") {
                     supply += w * f64::from(r.qty);
+                    per_unit.push((*w, r.qty, r.label.clone()));
                 } else if r.cand.supply.contains_key("poe") {
                     // 会 PoE 但预算没写：算不出来，按未知处理
                     supplied = false;
@@ -434,6 +438,28 @@ fn main() {
                         println!(
                             "    这份方案要给 {powered_downstream} 台设备走网线供电（{basis}），但供电侧算不出来。\n    要么换一台带 PoE 的接入交换机，要么确认这些设备不走网线供电。"
                         );
+                    }
+                    if f.code == "POE_BUDGET_SHORT" {
+                        // 参考机型取「台数最多的那一层」（现场就是接入层）；
+                        // 取「预算最大的那台」会指到核心去，建议就变成"核心要 9 台"，那是错话。
+                        if let (Some(need_w), Some((best_per, best_qty, best_label))) = (
+                            need,
+                            per_unit
+                                .iter()
+                                .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))),
+                        ) {
+                            let now = *best_qty;
+                            if *best_per > 0.0 {
+                                let need_units = (need_w / best_per).ceil() as u32;
+                                if need_units > now {
+                                    println!(
+                                        "    按每台 {best_per:.0} W 算（参考「{best_label}」），接入层至少要 {need_units} 台（现在 {now} 台）；也可以换 PoE 预算更大的机型。"
+                                    );
+                                } else {
+                                    println!("    可以换 PoE 预算更大的接入交换机，或把接入拆成更多台分摊。");
+                                }
+                            }
+                        }
                     }
                     if f.severity == ictwb_consistency::Severity::Block {
                         blocked = true;
