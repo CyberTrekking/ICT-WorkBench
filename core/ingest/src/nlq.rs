@@ -477,6 +477,10 @@ pub struct Nlq {
     /// D-484：客户明写「12 台」时的整机台数。原先把 12 台报成 1 台，
     /// 因为只按端口数推台数——「12 台 24 口」被推成 ceil(24/24)=1。
     pub units: Option<u32>,
+    /// D-493：需求写明「满配光模块 / 配齐光模块 / 光模块全套」。
+    /// 这个词决定光模块是**每个光口都配**（案例 3：16 台 × 4 个万兆口 = 64 个模块），
+    /// 还是只按实际链路人工确认（案例 8 只配了 5 个）。两种口径差十几万，不能猜。
+    pub modules_full: bool,
 }
 
 fn grab_num(text: &str, tails: &[&str]) -> Option<(u32, String)> {
@@ -609,6 +613,10 @@ pub fn digest(text: &str) -> Nlq {
     if n.aps.is_none() {
         n.units = grab_num(t, &["台"]).map(|x| x.0);
     }
+    // D-493：「满配光模块等全套」（案例 3 原文）——每口都要配，不是随机器送几个
+    n.modules_full = ["满配光模块", "配齐光模块", "光模块全套", "满配SFP", "满配光", "配齐光"]
+        .iter()
+        .any(|k| t.contains(k));
     n.pon = ["GPON", "gpon", "EPON", "epon", "光单元", "ONU", "OLT"]
         .iter()
         .any(|k| t.contains(k));
@@ -841,6 +849,14 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     if let Some(s) = &n.scene {
         out["context"] = json!({"scene": s});
     }
+    if n.modules_full {
+        let mut ctx = out["context"].clone();
+        if !ctx.is_object() {
+            ctx = json!({});
+        }
+        ctx["modules"] = json!("full");
+        out["context"] = ctx;
+    }
     if n.no_poe {
         let mut ctx = out["context"].clone();
         if !ctx.is_object() {
@@ -945,57 +961,110 @@ fn sfp_ports(seg: &str) -> (Option<u32>, Option<u32>) {
     let mut ten: Option<u32> = None;
     let mut i = 0usize;
     while i + 2 < b.len() {
-        if b[i] == 'S' && b[i + 1] == 'F' && b[i + 2] == 'P' {
-            // 往前找数字，中间只跳过符号与「个/口/≥」
-            // D-489：真实招标写「4个1G/10G BASE-X SFP+端口」——SFP 前面隔着速率、模式、
-            // 型号字母，原实现遇到字母就 break，光口数取不到（4 个 SFP+ 悄悄丢了）。
-            // 现在往前扫最多 24 字符：字母/符号/「个口千兆」照跳，但遇到「10G」「1G」这类
-            // 速率数字要跳过整个数字（否则会把 10G 的 10 当成光口数）。
-            let mut j = i;
-            let mut num: Option<u32> = None;
-            let mut steps = 0usize;
-            while j > 0 && steps < 24 {
-                j -= 1;
-                let c = b[j];
-                if c.is_ascii_digit() {
-                    let mut k = j;
-                    while k > 0 && b[k - 1].is_ascii_digit() {
-                        k -= 1;
-                    }
-                    let nxt: String = b[(j + 1).min(b.len())..(j + 3).min(b.len())].iter().collect();
-                    if matches!(nxt.chars().next(), Some('G') | Some('M') | Some('g') | Some('m')) {
-                        steps += 1;
-                        j = k;
-                        continue;
-                    }
-                    num = b[k..=j].iter().collect::<String>().parse::<u32>().ok();
-                    // 数字前面是不是「万兆」
-                    let pre: String = b[k.saturating_sub(2)..k].iter().collect();
-                    if let Some(n) = num.filter(|n| *n > 0) {
-                        if pre.contains('万') {
-                            ten = Some(ten.map_or(n, |m: u32| m.max(n)));
-                        } else {
-                            gig = Some(gig.map_or(n, |m: u32| m.max(n)));
-                        }
-                    }
-                    break;
-                }
-                if !matches!(
-                    c,
-                    '个' | '口' | '≥' | '>' | '=' | ' ' | '+' | '×' | '*' | '兆' | '千' | '/' | '-'
-                        | '、' | '，' | ','
-                ) && !c.is_ascii_alphabetic()
-                {
-                    break;
-                }
-                steps += 1;
-            }
-            i += 3;
+        if !(b[i] == 'S' && b[i + 1] == 'F' && b[i + 2] == 'P') {
+            i += 1;
             continue;
         }
-        i += 1;
+        // 数字可能在 SFP **前面**（「4 个 1G SFP」），也可能在**后面**
+        // （「SFP+端口≥4」「SFP 光口 4 个」——案例 3 就是这种写法）。
+        // 只认前面的时候，后半句的「≥4」整句丢掉，最后选了个没有光口的 520 元交换机。
+        let mut num: Option<u32> = None;
+        let mut from_front = false;
+        let mut j = i;
+        let mut steps = 0usize;
+        while j > 0 && steps < 24 {
+            j -= 1;
+            let c = b[j];
+            if c.is_ascii_digit() {
+                let mut k = j;
+                while k > 0 && b[k - 1].is_ascii_digit() {
+                    k -= 1;
+                }
+                // 「10G」「1G」是速率，不是口数：跳过整个数字
+                let nxt: String = b[(j + 1).min(b.len())..(j + 3).min(b.len())].iter().collect();
+                if matches!(nxt.chars().next(), Some('G') | Some('M') | Some('g') | Some('m')) {
+                    steps += 1;
+                    j = k;
+                    continue;
+                }
+                num = b[k..=j].iter().collect::<String>().parse::<u32>().ok();
+                from_front = true;
+                break;
+            }
+            if !matches!(
+                c,
+                '个' | '口' | '≥' | '>' | '=' | ' ' | '+' | '×' | '*' | '兆' | '千' | '/' | '-'
+                    | '、' | '，' | ','
+            ) && !c.is_ascii_alphabetic()
+            {
+                break; // 中间夹着实词就不是「数量 SFP」的写法
+            }
+            steps += 1;
+        }
+        if num.is_none() {
+            num = count_after_sfp(&b, i + 3);
+        }
+        if let Some(n) = num.filter(|n| *n > 0) {
+            // 速率判定：SFP+ 是万兆；前面窗口里有 10G/万兆 也是万兆；
+            // 从前面扫到的沿用原口径（数字前面带「万」）。
+            let plus = b.get(i + 3) == Some(&'+');
+            let win: String = b[i.saturating_sub(20)..i].iter().collect();
+            let is_ten = plus
+                || win.contains("10G")
+                || win.contains("10g")
+                || win.contains("万兆");
+            let pre_wan = if from_front {
+                let stop = i;
+                let back: String = b[stop.saturating_sub(14)..stop].iter().collect();
+                back.contains('万')
+            } else {
+                false
+            };
+            if is_ten || pre_wan {
+                ten = Some(ten.map_or(n, |m: u32| m.max(n)));
+            } else {
+                gig = Some(gig.map_or(n, |m: u32| m.max(n)));
+            }
+        }
+        i += 3;
     }
     (gig, ten)
+}
+
+/// SFP 后面的数量：「SFP+端口≥4」「SFP 光口 4 个」「SFP ×2」。
+/// 只跳过连词符号与「端口/光口/个」，遇到别的实词就停——否则
+/// 「SFP+；GE/10GE 自适应」会把后面某层的数字抓过来当光口数。
+fn count_after_sfp(b: &[char], from: usize) -> Option<u32> {
+    const SKIP: &[char] = &[
+        '+', ' ', '\u{3000}', '个', '口', '端', '光', '≥', '>', '=', ':', '：', '×', '*', '（', '）',
+        '(', ')',
+    ];
+    let mut k = from;
+    let mut steps = 0usize;
+    while k < b.len() && steps < 16 {
+        let c = b[k];
+        if c.is_ascii_digit() {
+            let nxt: String = b[(k + 1).min(b.len())..(k + 3).min(b.len())].iter().collect();
+            if matches!(nxt.chars().next(), Some('G') | Some('M') | Some('g') | Some('m')) {
+                k += 1;
+                steps += 1;
+                continue;
+            }
+            let mut e = k;
+            while e < b.len() && b[e].is_ascii_digit() {
+                e += 1;
+            }
+            let s: String = b[k..e].iter().collect();
+            return s.parse().ok();
+        }
+        if SKIP.contains(&c) || c.is_ascii_alphabetic() {
+            k += 1;
+            steps += 1;
+            continue;
+        }
+        return None;
+    }
+    None
 }
 
 /// D-485：真实施工清单的写法是「吸顶AP | 台 | 3」，数字在名词**后面**。

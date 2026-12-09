@@ -38,7 +38,11 @@ fn main() {
             let qty = l.get("qty").and_then(|v| v.as_u64()).unwrap_or(1);
             let item = format!("{label} × {qty}");
             // 电源模块/板卡/引擎是**随主机配套**的配件，不是要另买的东西（R-06 配件不单独推荐）
-            if ["电源模块", "电源", "板卡", "引擎", "模块", "授权"].iter().any(|k| label.contains(k)) {
+            // D-493：光模块**不属于**这一类——它是单独计价、要按光口数量配的（案例 3 光模块
+            // 花了 64,000，占整单 38%）。把它塞进「不单独计价」等于白送，漏一笔大钱。
+            if label.contains("光模块") || label.contains("SFP") {
+                os.push(item);
+            } else if ["电源模块", "电源", "板卡", "引擎", "模块", "授权"].iter().any(|k| label.contains(k)) {
                 parts.push(item);
             } else {
                 os.push(item);
@@ -55,6 +59,13 @@ fn main() {
             println!("  · {n}");
         }
         let mut obj = serde_json::json!({"title": text.trim(), "lines": keep});
+        // D-493：「满配光模块等全套」写在规格段里，决定模块按每口配还是按链路配
+        if ["满配光模块", "配齐光模块", "光模块全套", "满配SFP", "满配光", "配齐光"]
+            .iter()
+            .any(|k| text.contains(k))
+        {
+            obj["context"] = serde_json::json!({"modules": "full"});
+        }
         let mut oos = os.clone();
         if !parts.is_empty() {
             oos.extend(parts.iter().map(|p| format!("（配件，随主机配）{p}")));

@@ -315,7 +315,10 @@ fn main() {
             }
             continue;
         }
-        let lines = set.delivery_lines();
+        let mut lines = set.delivery_lines();
+        // D-493：光模块按光口数配齐（客户写了「满配光模块」才配，没写就只报数不猜链路）
+        let mut mod_notes: Vec<String> = Vec::new();
+        append_modules(&mut lines, &set, &demand, &db, &mut mod_notes);
         let tot = totals(&lines);
         let mut blocked = false;
 
@@ -667,6 +670,9 @@ fn main() {
                 println!("  [替代] {n}");
             }
         }
+        for n in &mod_notes {
+            println!("  [光模块] {n}");
+        }
         println!("  合计单价 {:.2} / 合计成本 {:.2}", tot.price, tot.cost);
         sigs.push((set.tier.label(), set.signature()));
         if let Some(p) = &out_prefix {
@@ -751,10 +757,120 @@ fn main() {
     println!("    · PoE 单口能力（单台要多少 vs 单口给多少）");
     println!("    · 品类准入（品类不符淘汰、判不出品类进待确认池）");
     println!("    · 上联通道（两层之间有没有共同可用的光口/余电口，D-455）");
+    println!("    · 光模块配齐（客户写「满配光模块」时按每口一个配，D-493；没写就只报光口数）");
     println!("  未做（命中任一，方案不能当成品交付）：");
-    println!("    · 光模块型号配对（只判「光口对光口」，没判速率/波长/单多模，那是选配件不是主机）");
+    println!("    · 光模块的波长与单多模配对（D-493 只按速率（万兆/千兆）配单模模块，波长和单多模要按现场光纤类型人工确认）");
     println!("    · 授权 / License 齐套");
     println!("    · 机框电源侧冗余（D-228 默认不要求冗余，故未判）");
     println!("    · 管理网 / 无线控制器纳管可达性");
     println!("    · CAPWAP 隧道与漫游");
+}
+
+/// D-493：把光模块按光口数量配进方案。
+///
+/// 口径来自人工成品（案例 3）：16 台 × 4 个万兆光口 = 64 个万兆单模模块 × 1000 元
+/// = 64,000 元，占整单 38%。原先把「满配光模块等全套」当成一句废话丢掉，
+/// 报价单就凭空少了六万四——客户拿去投标会直接亏在这。
+///
+/// 两条线分开：
+/// - 客户写了「满配光模块 / 配齐光模块 / 光模块全套」→ 每个光口配一个（`ctx.modules=full`）；
+/// - 没写 → **不猜**。整网要几个模块取决于实际链路怎么走（案例 8 人工只配了 5 个），
+///   引擎没有拓扑，猜多猜少都是错的；只报光口总数，让现场按链路自己定。
+///
+/// 速率按口分：`fiber_10g_ports` 配万兆模块，其余光口配千兆。波长与单多模**不判**，
+/// 默认单模（10 km，现场最常见），这一点写进「未做的校验」。
+fn append_modules(
+    lines: &mut Vec<ictwb_delivery::Line>,
+    set: &ictwb_ingest::plan::PlanSet,
+    demand: &Demand,
+    db: &ictwb_db::Db,
+    notes: &mut Vec<String>,
+) {
+    let (mut ten, mut gig) = (0u32, 0u32);
+    let mut no_port_data: Vec<String> = Vec::new();
+    for r in &set.rows {
+        if !matches!(r.cand.cls.as_deref(), Some("switch") | Some("chassis")) {
+            continue;
+        }
+        match r.cand.supply.get("fiber_ports").copied() {
+            Some(v) => {
+                let total = (v * f64::from(r.qty)).round() as u32;
+                let t = (r
+                    .cand
+                    .supply
+                    .get("fiber_10g_ports")
+                    .copied()
+                    .unwrap_or(0.0)
+                    * f64::from(r.qty))
+                .round() as u32;
+                ten += t;
+                gig += total.saturating_sub(t);
+            }
+            None => no_port_data.push(r.label.clone()),
+        }
+    }
+    if ten + gig == 0 {
+        if !no_port_data.is_empty() {
+            notes.push(format!(
+                "这些交换层的光口数取不到（官网没这两项），光模块没法算：{}——请人工补参或按现场确认",
+                no_port_data.join("、")
+            ));
+        }
+        return;
+    }
+
+    let full = demand.ctx.get("modules").map(|v| v == "full").unwrap_or(false);
+    let price_of = |t: bool| {
+        pick_module(db, t)
+            .map(|(_, p, _)| format!("{p:.0} 元"))
+            .unwrap_or_else(|| "库里无货".into())
+    };
+    if !full {
+        notes.push(format!(
+            "整单光口：万兆 {ten} 个、千兆 {gig} 个。客户没写「满配光模块」，**模块未计入报价**——\
+             按实际链路定数（万兆单模 {} / 千兆单模 {} 一个），要满配请把这句话写进需求",
+            price_of(true),
+            price_of(false)
+        ));
+        return;
+    }
+
+    for (is_ten, n, name) in [(true, ten, "万兆"), (false, gig, "千兆")] {
+        if n == 0 {
+            continue;
+        }
+        if let Some((sku, price, cost)) = pick_module(db, is_ten) {
+            let mut l = ictwb_delivery::Line::new(&sku, n, price, cost, ictwb_schema::Grade::E2);
+            l.layer = Some(format!("光模块（{name}，随交换机配）"));
+            l.source = Some("报价单 + 按光口数满配（D-493）".into());
+            lines.push(l);
+            notes.push(format!(
+                "{name}单模光模块 {n} 个（按每个光口一个满配，单价 {price:.0} 元）"
+            ));
+        } else {
+            notes.push(format!(
+                "{name}光口 {n} 个，但库里没有匹配的{name}单模模块，未配——请人工补一条模块型号"
+            ));
+        }
+    }
+}
+
+/// 挑模块：只按速率（万兆/千兆）+ 单模筛，取最便宜的一个。
+/// 排除「分光 / ONU / OLT」——那些是无源分光系统里的模块，不是两端互换的通用光模块。
+fn pick_module(db: &ictwb_db::Db, ten_gig: bool) -> Option<(String, f64, f64)> {
+    let pat = if ten_gig { "%万兆单模%" } else { "%千兆单模%" };
+    let conn = db.connection();
+    let mut st = conn
+        .prepare(
+            "select sku_id, price, cost from sku \
+             where role in ('subassembly','accessory') \
+               and note like ?1 \
+               and note not like '%分光%' and note not like '%ONU%' and note not like '%OLT%' \
+             order by price asc limit 1",
+        )
+        .ok()?;
+    st.query_row([pat], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))
+    })
+    .ok()
 }

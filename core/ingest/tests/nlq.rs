@@ -138,3 +138,38 @@ fn camera_load_uses_camera_count_not_port_count() {
     let load = d["poe_load_w"].as_f64().expect("有摄像头就该有负载估计");
     assert!((load - 64.0).abs() < 0.1, "应按 8 台×8W=64，实际 {load}");
 }
+
+#[test]
+fn sfp_count_read_after_keyword() {
+    // D-493：案例 3 写「GE/10GE自适应以太网SFP+端口≥4」——数量在 SFP **后面**。
+    // 只认前面时这 4 个万兆口整句丢掉，最后选了个没有光口的 520 元交换机。
+    let t = "24口接入交换机；10/100/1000M以太网RJ45端口≥24；GE/10GE自适应以太网SFP+端口≥4；满配光模块等全套；16台";
+    let n = digest(t);
+    assert_eq!(n.ten_gig, Some(4), "SFP+端口≥4 没抽到（ten_gig={:?}）", n.ten_gig);
+    assert!(n.modules_full, "「满配光模块等全套」没记下来");
+    let d = to_demand(&n, "t").unwrap();
+    let hard = d["lines"][0]["hard"].as_array().unwrap();
+    assert!(
+        hard.iter().any(|h| h["slot"] == "fiber_10g_ports" && h["at_least"] == 4),
+        "万兆光口没进硬约束：{hard:?}"
+    );
+    assert_eq!(d["context"]["modules"], "full");
+}
+
+#[test]
+fn sfp_count_does_not_eat_rate_numbers() {
+    // 「4 个 1G/10G SFP」是 4 个千兆光口，不是 10 个、也不是万兆
+    let (gig, ten) = {
+        let n = digest("机房 24电口 4个1G SFP光口 2台");
+        (n.fiber_min, n.ten_gig)
+    };
+    assert_eq!(gig, Some(4), "光口数抽错：{:?}", gig);
+    assert!(ten.is_none(), "把 1G 的速率当成了万兆口：{:?}", ten);
+}
+
+#[test]
+fn no_full_modules_flag_when_not_said() {
+    // 没写「满配光模块」就不许自己配模块（案例 8 人工只配了 5 个，按每口配会多算十几万）
+    let n = digest("机房 24口交换机 2台");
+    assert!(!n.modules_full);
+}
