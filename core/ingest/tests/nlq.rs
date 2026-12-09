@@ -453,3 +453,27 @@ fn digest_path_reads_copper_with_rate_word() {
         );
     }
 }
+
+#[test]
+fn chinese_numerals_become_digits_before_parsing() {
+    // round 187 对抗探针：「四十八个光口」整句识别不出（中文数字没换算）。
+    let out = to_demand(&digest("四十八个光口"), "t").expect("应能出方案骨架");
+    let pairs = hard_pairs(&out["lines"][0]);
+    assert!(
+        pairs.iter().any(|(s, v)| s == "fiber_ports" && *v == 48.0),
+        "四十八应换算成 48，实际 {pairs:?}"
+    );
+}
+
+#[test]
+fn single_unit_does_not_get_capped_at_24_ports() {
+    // round 187：「一台 48 口交换机」被配成 2 台 24 口 / 或 1 台但只要求 24 口。
+    let out = to_demand(&digest("一台48口交换机"), "t").expect("应能出方案骨架");
+    let line = &out["lines"][0];
+    assert_eq!(line["qty"].as_u64(), Some(1), "写明了『一台』就是 1 台");
+    let pairs = hard_pairs(line);
+    assert!(
+        pairs.iter().any(|(s, v)| s == "copper_ports" && *v == 48.0),
+        "单台至少要 48 口，实际 {pairs:?}"
+    );
+}

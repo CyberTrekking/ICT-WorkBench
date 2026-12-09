@@ -1197,9 +1197,76 @@ const SCENES: &[(&str, &str)] = &[
     ("家里", "residential"),
 ];
 
+/// 中文数字 + 量词 → 阿拉伯数字（「四十八个光口」= 48 个光口、「一台」= 1 台）。
+///
+/// 只换算**紧跟量词**的中文数字，不动「千兆 / 百兆 / 三层 / 万兆」这类速率与层级词：
+/// 它们后面跟的是 兆 / 层，不在量词表里，原样保留。
+fn cn_to_arabic(t: &str) -> String {
+    const DIGITS: [(char, u32); 12] = [
+        ('零', 0),
+        ('一', 1),
+        ('两', 2),
+        ('二', 2),
+        ('三', 3),
+        ('四', 4),
+        ('五', 5),
+        ('六', 6),
+        ('七', 7),
+        ('八', 8),
+        ('九', 9),
+        ('十', 10),
+    ];
+    let units = ['个', '台', '口', '条', '只', '块', '套'];
+    let b: Vec<char> = t.chars().collect();
+    let mut out = String::with_capacity(t.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        let is_cn = DIGITS.iter().any(|(c, _)| *c == b[i]) || b[i] == '百';
+        if !is_cn {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && (DIGITS.iter().any(|(c, _)| *c == b[i]) || b[i] == '百') {
+            i += 1;
+        }
+        let seg: String = b[start..i].iter().collect();
+        let next_is_unit = i < b.len() && units.contains(&b[i]);
+        let mut total = 0u32;
+        let mut cur = 0u32;
+        let mut ok = true;
+        for c in seg.chars() {
+            if let Some((_, d)) = DIGITS.iter().find(|(x, _)| *x == c) {
+                if *d == 10 {
+                    total += if cur == 0 { 10 } else { cur * 10 };
+                    cur = 0;
+                } else {
+                    cur = *d;
+                }
+            } else if c == '百' {
+                total += if cur == 0 { 100 } else { cur * 100 };
+                cur = 0;
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        total += cur;
+        if ok && next_is_unit && total > 0 {
+            out.push_str(&total.to_string());
+        } else {
+            out.push_str(&seg);
+        }
+    }
+    out
+}
+
 pub fn digest(text: &str) -> Nlq {
     let mut n = Nlq::default();
-    let t = text.trim();
+    // 「四十八个光口」「一台」这类中文数字先换成阿拉伯数字，后面所有解析共享一份口径
+    let owned = cn_to_arabic(text.trim());
+    let t = owned.as_str();
     if t.is_empty() {
         n.unsure.push("需求是空的".into());
         return n;
@@ -1455,9 +1522,17 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
             _ if total == 0 => 1,
             _ => ceil_div(total, per),
         };
+        // 单台至少要能装下「总口数 ÷ 台数」：客户写「一台 48 口」时 qty=1，
+        // 若还按 min(总口数, 24) 卡，就会配一台 24 口出来——round 187 实测踩到。
+        let per_cap = if qty > 0 {
+            ceil_div(total.max(1), qty)
+        } else {
+            total
+        }
+        .max(total.min(per));
         let mut hard: Vec<serde_json::Value> = Vec::new();
         if ports > 0 {
-            hard.push(json!({"slot": "copper_ports", "at_least": total.min(per)}));
+            hard.push(json!({"slot": "copper_ports", "at_least": per_cap}));
         }
         if n.poe {
             hard.push(json!({"slot": "poe", "present": true}));
