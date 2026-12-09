@@ -1014,9 +1014,12 @@ fn main() {
         for l in &demand.lines {
             let Some(row) = set.rows.iter().find(|r| r.label == l.label) else { continue };
             for e in &l.expect {
-                if e.slot != "switch_capacity_gbps" && e.slot != "forwarding_mpps" {
-                    continue;
-                }
+                // D-561（round 200 Q2，P1 侧门）：这里原来只放行「交换容量 / 包转发率」两项，
+                // 其它期望项（比如「上联 2 个万兆」）**取不到值就彻底沉默**——
+                // ONU 明明没有独立万兆上联位，却被选中、交付页一个字不提。
+                // 现在所有期望项都要有落点：满足不说、差的写偏离、取不到值写「无法核实」。
+                let perf_pair =
+                    e.slot == "switch_capacity_gbps" || e.slot == "forwarding_mpps";
                 let (Some(have), true) = (row.cand.supply.get(&e.slot).copied(), e.demand > 0.0)
                 else {
                     continue;
@@ -1135,13 +1138,19 @@ fn main() {
         // D-517：可降项（非招标单的交换容量 / 包转发率）不淘汰，但账必须写清楚：
         // 要求多少、实配多少、差多少。不写这一行，就等于偷偷把客户的指标降了。
         for l in &demand.lines {
+            let Some(row) = set.rows.iter().find(|r| r.label == l.label) else {
+                continue;
+            };
             for e in &l.expect {
-                if e.slot != "switch_capacity_gbps" && e.slot != "forwarding_mpps" {
-                    continue;
+                // D-561（round 200 Q2，P1 侧门）：这一循环原来只放行「交换容量 / 包转发率」两项，
+                // 其它期望项（典型如「上联 2 个万兆」）连打印都不进——ONU 没有独立万兆上联位，
+                // 被选中后交付页一个字不提。现在所有期望项都要有落点：
+                // 满足不说 → 差多少写偏离 → 取不到值写「无法核实」，不允许沉默。
+                if e.demand <= 0.0 {
+                    continue; // 没写要求值就不算期望项，别造噪声
                 }
-                let Some(row) = set.rows.iter().find(|r| r.label == l.label) else {
-                    continue;
-                };
+                let perf_pair =
+                    e.slot == "switch_capacity_gbps" || e.slot == "forwarding_mpps";
                 let cn = slot_cn(&e.slot);
                 match row.cand.supply.get(&e.slot).copied() {
                     Some(have) if e.demand > 0.0 && have + 1e-9 < e.demand => {
@@ -1168,10 +1177,21 @@ fn main() {
                             );
                         }
                     }
-                    None => println!(
-                        "  [可降] {} {}：要求 ≥{:.0}，这台官网没有这项数据——请人工核对",
-                        row.label, cn, e.demand
-                    ),
+                    None => {
+                        if perf_pair {
+                            println!(
+                                "  [可降] {} {}：要求 ≥{:.0}，这台官网没有这项数据——请人工核对",
+                                row.label, cn, e.demand
+                            );
+                        } else {
+                            // 非性能项取不到值，不能当成「满足」，也不能当成「差多少」——
+                            // 按 D-561 通例：一律写「无法核实」，让人去看。
+                            println!(
+                                "  [无法核实] {} {}：要求 ≥{:.0}，这台官网没有这项数据——满足与否判断不了，请人工核对",
+                                row.label, cn, e.demand
+                            );
+                        }
+                    }
                     _ => {}
                 }
             }

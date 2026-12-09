@@ -885,9 +885,14 @@ fn onu_may_fill_switch(line: &LineSpec, idx: usize, lines: &[LineSpec]) -> bool 
     if switch_rows > 1 && !label_says_access {
         return false;
     }
+    // 硬约束与期望项都算：客户把「上联 2 个万兆」写进 hard 还是 expectation，
+    // 物理事实都一样——ONU 的那几个 SFP 口被 PON 上联占住，没有第二个独立万兆上联位。
+    // round 200 Q2 实测：只拦 hard 时，写进 expect 的万兆上联会让 ONU 顶上且**一句提示都没有**（侧门）。
     let wants_uplink_ports = line.hard.iter().any(|r| {
         matches!(r.kind, Kind::AtLeast(_))
             && matches!(r.slot.as_str(), "fiber_ports" | "fiber_10g_ports")
+    }) || line.expect.iter().any(|e| {
+        e.demand > 0.0 && matches!(e.slot.as_str(), "fiber_ports" | "fiber_10g_ports")
     });
     !wants_uplink_ports
 }
@@ -1862,6 +1867,21 @@ let mut sets = Vec::new();
                 headroom: s.headroom,
                 note: with_evidence(notes_for[i].clone(), line, &s.cand),
             });
+        }
+        // D-561（round 200 Q3，P2）：接入层落成 ONU 之后，汇聚层其实没有下游可聚。
+        // ONU 挂在分光器上，一级以太网交换机既接不到 OLT（ONU 不给下游供上联），
+        // 下面也没有交换机——它是一台两头不接的孤立设备，231 元的「便宜汇聚」纯属多余。
+        // 现在把这种矛盾直接说出来，让客户决定删这一行还是把接入改成以太网交换机。
+        if rows.iter().any(|r| r.label.contains("汇聚") || r.label.contains("核心")) {
+            let access: Vec<&PlanRow> =
+                rows.iter().filter(|r| r.label.contains("接入")).collect();
+            if !access.is_empty() && access.iter().all(|r| r.cand.cls.as_deref() == Some("onu")) {
+                notices.push(format!(
+                    "{}档 · 需求矛盾：接入层已经落成 ONU（挂分光器上），汇聚层没有可汇聚的下游设备——\
+                     要么删掉汇聚这一行，要么把接入改成以太网交换机；现在配的这台汇聚是孤立设备",
+                    tier.label()
+                ));
+            }
         }
         let orphans = orphan_guard(&rows, rig);
         sets.push(PlanSet { tier, rows, missing, orphans });
