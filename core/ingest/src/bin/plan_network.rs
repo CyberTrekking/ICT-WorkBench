@@ -93,9 +93,24 @@ fn main() {
     };
     let out_prefix = arg("--out");
 
+    // D-485：库外物料（摄像机、GPON 光单元这类）不参与选型，但必须让客户看到，
+    // 不然方案里悄悄少了 8 台摄像机，客户会以为含在里面。
+    let out_of_scope: Vec<String> = arg("--demand")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("out_of_scope").cloned())
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+        .unwrap_or_default();
+
     let cands = load_candidates(&db, &classes);
     println!("=== {} ===", demand.title);
     println!("成品候选 {} 个，需求 {} 层\n", cands.len(), demand.lines.len());
+    if !out_of_scope.is_empty() {
+        println!(
+            "另外这几项库里没有、要给客户单列「另需采购」（不计入下面的配单）：{}\n",
+            out_of_scope.join("、")
+        );
+    }
 
     // 规则要校验型号是否在库，所以把「已知事实」传进去
     let models: Vec<String> = cands.iter().map(|c| c.sku.clone()).collect();

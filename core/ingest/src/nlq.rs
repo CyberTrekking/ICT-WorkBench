@@ -297,6 +297,8 @@ pub struct Nlq {
     pub fiber_min: Option<u32>,
     /// D-484：这段要的是 GPON/EPON 光单元（ONU/OLT），库里没有这个品类
     pub pon: bool,
+    /// D-485：监控摄像机这类库外物料的台数（写进方案的"另需采购"，不参与选型）
+    pub cameras: Option<u32>,
     /// D-484：客户明写「12 台」时的整机台数。原先把 12 台报成 1 台，
     /// 因为只按端口数推台数——「12 台 24 口」被推成 ceil(24/24)=1。
     pub units: Option<u32>,
@@ -424,6 +426,11 @@ pub fn digest(text: &str) -> Nlq {
     n.capacity_gbps = value_after(t, "交换容量");
     n.forward_mpps = value_after(t, "包转发率");
     n.ten_gig = ten_gig_count(t);
+    n.cameras = num_after(t, "摄像机").or_else(|| num_after(t, "摄像头"));
+    if n.aps.is_none() {
+        // 「吸顶AP 3 台」这种写法（案例 2 就是）
+        n.aps = num_after(t, "AP").or_else(|| num_after(t, "ap"));
+    }
     if n.aps.is_none() {
         n.units = grab_num(t, &["台"]).map(|x| x.0);
     }
@@ -442,7 +449,9 @@ pub fn digest(text: &str) -> Nlq {
         n.hits.push(Hit { slot: "forwarding_mpps".into(), value: format!("{}", n.forward_mpps.unwrap()), evidence: "包转发率".into(), how: "stated" });
     }
 
-    for kw in ["无线", "wifi", "WiFi", "WIFI", "Wi-Fi", "wi-fi"] {
+    // D-485：清单只写「吸顶AP / 墙面AP」，不会写「无线」两个字。
+    // 没有这一条，整张单子会被判「没说无线还是有线」，直接配不出来。
+    for kw in ["无线", "wifi", "WiFi", "WIFI", "Wi-Fi", "wi-fi", "AP", "ap"] {
         if t.contains(kw) {
             n.wifi = true;
             break;
@@ -547,6 +556,15 @@ fn ceil_div(a: u32, b: u32) -> u32 {
 /// 一层都出不来就返回 `Err`，让调用方去问人，而不是配一个空方案。
 pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     let mut lines: Vec<Value> = Vec::new();
+    // D-485：客户要了摄像机，库里没有这个品类。**不能悄悄不配**——那等于让客户以为方案含摄像机。
+    // 写进 `ctx.out_of_scope`，由 plan_network 在结果里单列「另需采购」。
+    let mut out_of_scope: Vec<String> = Vec::new();
+    if let Some(c) = n.cameras {
+        out_of_scope.push(format!("监控摄像机 × {c}"));
+    }
+    if n.pon {
+        out_of_scope.push("GPON/EPON 光单元（ONU/OLT）".to_string());
+    }
 
     // D-483：招标单可能只写光口（「24 个千兆 SFP」），一个字电口都不提。
     // 原来这里以电口为门槛，于是这种单子连"层"都生不出来，只能报「配不出来」。
@@ -632,6 +650,10 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     });
     if let Some(s) = &n.scene {
         out["context"] = json!({"scene": s});
+    }
+    if !out_of_scope.is_empty() {
+        // 库外物料单列，不参与选型、不参与自洽判定（D-024），但必须出现在结果里
+        out["out_of_scope"] = json!(out_of_scope);
     }
     if n.poe {
         // 摄像头按常见 8W 估：这是假设，不标出来就会被当成客户说的
@@ -747,4 +769,56 @@ fn sfp_ports(seg: &str) -> (Option<u32>, Option<u32>) {
         i += 1;
     }
     (gig, ten)
+}
+
+/// D-485：真实施工清单的写法是「吸顶AP | 台 | 3」，数字在名词**后面**。
+/// `grab_num` 只认「3台AP」这种数字在前，于是案例 2 那种单子 AP 台数总是抓不到。
+/// 规则收紧到：名词后 8 字符内出现数字，且数字后紧跟「台/个/套」，才算数。
+fn num_after(text: &str, key: &str) -> Option<u32> {
+    let b: Vec<char> = text.chars().collect();
+    let k: Vec<char> = key.chars().collect();
+    let mut sum = 0u32;
+    let mut hit = false;
+    let mut i = 0usize;
+    while i + k.len() <= b.len() {
+        // 型号名里也含 AP（EAP/RAP 之类），前面是字母的直接跳过，免得把型号数字当台数
+        let prev_is_alpha = i > 0 && b[i - 1].is_ascii_alphabetic();
+        if !prev_is_alpha && b[i..i + k.len()] == k[..] {
+            let mut j = i + k.len();
+            let mut steps = 0;
+            while j < b.len() && steps < 8 {
+                if b[j].is_ascii_digit() {
+                    let mut n = String::new();
+                    while j < b.len() && b[j].is_ascii_digit() {
+                        n.push(b[j]);
+                        j += 1;
+                    }
+                    // 数字和量词之间通常有空格：「AP 3 台」
+                    let mut t = j;
+                    while t < b.len() && (b[t] == ' ' || b[t] == '\u{3000}') {
+                        t += 1;
+                    }
+                    let nxt: String = b[t..(t + 1).min(b.len())].iter().collect();
+                    if nxt == "台" || nxt == "个" || nxt == "套" {
+                        if let Ok(v) = n.parse::<u32>() {
+                            if v > 0 {
+                                sum += v;
+                                hit = true;
+                            }
+                        }
+                    }
+                    break;
+                }
+                if !matches!(b[j], ' ' | '|' | '：' | ':' | '\t' | '，' | ',' | '\u{3000}') {
+                    break;
+                }
+                j += 1;
+                steps += 1;
+            }
+            i += k.len();
+            continue;
+        }
+        i += 1;
+    }
+    hit.then_some(sum)
 }
