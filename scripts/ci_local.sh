@@ -240,6 +240,13 @@ else
   fail "上联口写法覆盖"
 fi
 
+echo "== 机框主控方案 =="
+if python3 scripts/check_chassis_engine.py; then
+  pass "机框主控方案（真机框不许既不入池也不剔）"
+else
+  fail "机框主控方案（有 ≥2 业务槽却没主控方案、也没登记缺口）"
+fi
+
 echo "== 补参提问覆盖 =="
 if python3 scripts/check_ask_coverage.py; then
   pass "补参提问覆盖（每槽位要么能被问到、要么说清为何不必问）"

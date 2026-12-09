@@ -329,6 +329,11 @@ pub fn assemble_line(
             }
             (total, known)
         };
+        // D-556（round 198 审查 Q4）：有效容量 = min(卡和, 整机)，必须**在一处算出来**。
+        // 原来这个 min 没人算，靠「选型前判整机 + 装配判卡和 + 收口再判整机」三个独立检查
+        // 碰巧兜住；说明里却直接写「2 块卡 × 320 = 640」，可整机只认 400，
+        // 400~640 之间那句话就是错的。现在统一算一次，装配与文案都用它。
+        let mut onu_eff: Option<(f64, bool)> = None;
         if onu_points > 0.0 {
             let (mut cap_all, known) = card_cap(&boards);
             let mut cap = (cap_all - dead_cap).max(0.0);
@@ -358,6 +363,10 @@ pub fn assemble_line(
                     }
                 }
             }
+            // 整机上限（产品自身能力）与卡和取小——两条都是硬的，谁小听谁的
+            let unit_max = c.supply.get("onu_access_max").copied().unwrap_or(0.0);
+            let eff = if unit_max > 0.0 { cap.min(unit_max) } else { cap };
+            onu_eff = Some((eff.max(0.0), known));
         }
         let mut engine = peers(&c.sku, "engine_for", edges)
             .into_iter()
@@ -527,10 +536,13 @@ pub fn assemble_line(
         }
         // D-554：单卡 ONU 容量要么给个数、要么明说没取到——不许静默。
         if onu_points > 0.0 {
-            let (cap, known) = card_cap(&boards);
+            let (cap_all, known) = card_cap(&boards);
+            let (eff, _) = onu_eff.unwrap_or((cap_all, known));
+            let unit_max = c.supply.get("onu_access_max").copied().unwrap_or(0.0);
             if known {
                 note.push_str(&format!(
-                    "；单卡容量：分光卡合计最多带 {cap:.0} 台 ONU ≥ 本单 {onu_points:.0} 台（官网「单线卡 ONU 接入数」）"
+                    "；带机量：卡和 {cap_all:.0} 台、整机上限{}，**有效 {eff:.0} 台** ≥ 本单 {onu_points:.0} 台（卡和与整机上限取小）",
+                    if unit_max > 0.0 { format!(" {unit_max:.0} 台") } else { "未取到".to_string() }
                 ));
             } else {
                 note.push_str(&format!(

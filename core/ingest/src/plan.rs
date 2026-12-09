@@ -1481,6 +1481,7 @@ pub fn plan_all_tiers_full(
     // 硬编码 chassis/switch/olt 等于白名单语义：将来把网桥、无线控制器接进装配，
     // 不改名单就再打一次「剔了却不入池」。按 SKU 判，今天对不对是数据说了算。
     let (no_engine_set, shared_set, shared_carry) = engine_plan_sets(&rig.with_engine_slot);
+    let known_gap = load_name_set(KNOWN_GAP_LIST);
     let pools: Vec<Vec<Cand>> = demand
         .lines
         .iter()
@@ -1492,10 +1493,34 @@ pub fn plan_all_tiers_full(
                 // 实测一台带 2 张扩展卡的防火墙被这条判成机框剔出普通池，而装配只认
                 // chassis/switch/olt，它两条路都不在——防火墙层可选从 6 台变 5 台，
                 // 客户要那个形态就直接缺货。宁可保留整机，也别让它消失。
-                .filter(|c| !(is_chassis_form(c, &rig.edges) && sku_has_assembly_path(c, &rig.edges, &no_engine_set, &shared_set)))
+                // D-556（round 198 审查 Q3）：判据再收紧一层。
+                // 「有官网模块插槽（card_slots ≥ 2）」就是真机框——它的口全在卡上，
+                // 当整机卖 = 空壳价。原来只剔「能装配的」，于是「有槽、但库里没主控方案」
+                // 那几台（6 业务槽全空）反而留在了普通池，两头都能碰到：装配用不上、整机能被卖。
+                // 现在：真机框一律不进普通池；能不能装配是另一件事，不能装就点名报缺口。
+                .filter(|c| !(is_rigid_chassis(c) || is_chassis_form(c, &rig.edges)))
                 .collect()
         })
         .collect();
+    // D-556：真机框但装不出来（没有主控方案）——既不能裸卖也不能装配，必须点名。
+    // 已知缺口（名单里）说「待补数据」，新出现的缺口说「这是新问题」。
+    for c in cands.iter().filter(|c| is_rigid_chassis(c)) {
+        let k = c.sku.split_whitespace().collect::<String>().to_uppercase();
+        if sku_has_assembly_path(c, &rig.edges, &no_engine_set, &shared_set) {
+            continue;
+        }
+        if known_gap.contains(&k) {
+            notices.push(format!(
+                "机框 {} 有官网模块插槽，但库里没有主控方案（已知缺口，见 {}）——不进普通池、也不参与装配；要用它需先补主控件",
+                c.sku, KNOWN_GAP_LIST
+            ));
+        } else {
+            notices.push(format!(
+                "机框 {} 有官网模块插槽，却没有主控方案（engine_for 边 / 免主控名单 / 兼任名单都不命中）——已从普通池剔除、不参与装配；**这是新缺口**，请补数据或登记 {}",
+                c.sku, KNOWN_GAP_LIST
+            ));
+        }
+    }
     let mut notes_for: Vec<Option<String>> = demand
         .lines
         .iter()
@@ -1518,8 +1543,8 @@ pub fn plan_all_tiers_full(
     let mut chassis_pool: Vec<Cand> = cands
         .iter()
         .filter(|c| {
-            c.cls.as_deref() == Some("chassis")
-                || (is_chassis_form(c, &rig.edges) && sku_has_assembly_path(c, &rig.edges, &no_engine_set, &shared_set))
+            (c.cls.as_deref() == Some("chassis") || is_rigid_chassis(c) || is_chassis_form(c, &rig.edges))
+                && sku_has_assembly_path(c, &rig.edges, &no_engine_set, &shared_set)
         })
         .cloned()
         .collect();
@@ -2492,6 +2517,22 @@ fn is_chassis_form(c: &Cand, edges: &[crate::assemble::Edge]) -> bool {
     boards.len() >= 2
 }
 
+/// 真机框：官网写了 ≥2 个业务接口板插槽（D-556）。
+///
+/// 与 `is_chassis_form`（看板卡边）互补：这台机器的口到底在不在卡上，
+/// 官网的「模块插槽」比边数据更直接。防火墙那种「带扩展槽的整机」没有 `card_slots`，
+/// 因此不会被误剔——这是 D-554 Q2 那个回归的守门条件。
+fn is_rigid_chassis(c: &Cand) -> bool {
+    c.supply.get("card_slots").copied().unwrap_or(0.0) >= 2.0
+}
+
+/// 读一份单列名单（第一列是型号），静默失败——用于只做提示的名单。
+fn load_name_set(path: &str) -> std::collections::BTreeSet<String> {
+    std::fs::read_to_string(path)
+        .map(|t| parse_whitelist(&t))
+        .unwrap_or_default()
+}
+
 /// 这台机器有没有「装配」这条路径（D-555，替代 D-554 的 class 白名单）。
 ///
 /// 判两件事，缺一不可：
@@ -2530,6 +2571,12 @@ fn sku_has_assembly_path(
 /// 交叉校验反过来做：名单里的机型官网参数**必须**写着「主控引擎插槽」，
 /// 否则就是拿「免主控」当「兼任」，那等于少配一块板。
 const SHARED_ENGINE_LIST: &str = ".local/chassis-shared-engine.tsv";
+
+/// 「有官网模块插槽、但库里没有主控方案」的已知缺口（D-556）。
+/// 这类机型两头都不能碰：当整机裸卖 = 空壳价（6 个业务槽全空），装配又缺主控件。
+/// 列表只用于**把沉默变红**——CI 拿它区分「历史缺口」与「新引入的缺口」，
+/// 引擎里它们一律不进普通池、不进装配池，并在输出里点名。
+const KNOWN_GAP_LIST: &str = ".local/chassis-known-gap.tsv";
 
 fn effective_shared(
     text: &str,
@@ -4005,6 +4052,16 @@ mod onu_capacity_tests {
         assert!(!sku_has_assembly_path(&cand("firewall", "FW", &[]), &edges, &no_engine, &empty), "有板但无主控方案 → 不可装配，保留整机");
         assert!(!sku_has_assembly_path(&cand("chassis", "BOX-WRONG", &[]), &edges, &no_engine, &empty), "方向写反的边不算「有板可插」");
         assert!(!sku_has_assembly_path(&cand("switch", "SW-PLAIN", &[]), &edges, &no_engine, &empty), "没有板卡边 → 不可装配");
+    }
+
+    #[test]
+    fn 真机框按官网模块插槽判_带扩展槽的整机不算() {
+        // D-556：带 1 个扩展槽的整机（防火墙）不能被当成机框剔掉，
+        // 这是 D-554 Q2 那个回归的守门条件。
+        assert!(is_rigid_chassis(&cand("olt", "BOX-6", &[("card_slots", 6.0)])));
+        assert!(is_rigid_chassis(&cand("chassis", "BOX-2", &[("card_slots", 2.0)])));
+        assert!(!is_rigid_chassis(&cand("firewall", "FW-1SLOT", &[("card_slots", 1.0)])), "1 个扩展槽不算机框");
+        assert!(!is_rigid_chassis(&cand("firewall", "FW-NONE", &[])), "官网没写模块插槽不算机框");
     }
 
     #[test]
