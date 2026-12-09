@@ -417,3 +417,39 @@ fn total_then_breakdown_fiber_is_not_double_counted() {
         );
     }
 }
+
+#[test]
+fn digest_path_reads_bare_fiber_total() {
+    // round 186 P2：digest 这条路径（整段描述、不带「N 台」）从来不解析通用光口总数，
+    // 「48 个光口，其中 4 个万兆」只剩 4 个万兆，48 个千兆整段消失。
+    let cases = [
+        ("48个光口", 48.0, 0.0),
+        ("48个光口，其中4个万兆", 44.0, 4.0),
+        ("一台接入交换机，48个光口，其中4个万兆", 44.0, 4.0),
+        ("48个光口，其中4个万兆光口", 44.0, 4.0),
+        ("24个千兆光口 4个万兆光口", 24.0, 4.0),
+        ("下行24个GE电口+上行4个2.5GE光口", 4.0, 0.0),
+    ];
+    for (text, gig, ten) in cases {
+        let n = digest(text);
+        let d = to_demand(&n, "t").unwrap_or_else(|e| panic!("{text} 应当成层：{e}"));
+        let hard = hard_pairs(&d["lines"][0]);
+        let got_gig = hard.iter().find(|(s, _)| s == "fiber_ports").map(|(_, v)| *v).unwrap_or(0.0);
+        let got_ten = hard.iter().find(|(s, _)| s == "fiber_10g_ports").map(|(_, v)| *v).unwrap_or(0.0);
+        assert_eq!((got_gig, got_ten), (gig, ten), "{text} 的千兆/万兆光口账不对：{hard:?}");
+    }
+}
+
+#[test]
+fn digest_path_reads_copper_with_rate_word() {
+    // 同族缺口：「24 个 GE 电口」被速率词隔开，grab_num 抓不到，整层连电口都没有
+    for text in ["24个GE电口", "24个千兆电口", "下行24个GE电口+上行4个2.5GE光口"] {
+        let n = digest(text);
+        let d = to_demand(&n, "t").expect("应当成层");
+        let hard = hard_pairs(&d["lines"][0]);
+        assert!(
+            hard.iter().any(|(s, v)| s == "copper_ports" && *v == 24.0),
+            "{text} 应读出 24 个电口：{hard:?}"
+        );
+    }
+}

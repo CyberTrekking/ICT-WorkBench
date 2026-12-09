@@ -84,6 +84,32 @@ impl Config {
         Self::from_json(BUILTIN)
     }
 
+    /// D-534（round 186 P1）：**运行期读盘**，不再只认编译期内嵌。
+    ///
+    /// round 186 指出的塌点：`include_str!` 把 `config/weights.json` 焊进二进制，
+    /// 改盘上那份 JSON 而不重编译时行为一点不变、还不报错，结果页却宣称「取自 config」。
+    /// 现在默认路径 `config/weights.json` 优先，读不到/解析失败才回落内嵌，并且**把实际来源
+    /// 原样返回**给调用方打印——用户从结果页就能看出「这次用的是盘上配置还是内嵌默认」。
+    pub fn load(path: Option<&str>) -> (Self, String) {
+        let p = path.unwrap_or("config/weights.json");
+        match std::fs::read_to_string(p) {
+            Ok(text) => match Self::from_json(&text) {
+                Ok(c) => {
+                    let src = format!("盘上配置 {p}（version {}）", c.version);
+                    (c, src)
+                }
+                Err(e) => {
+                    let c = Self::default();
+                    (c, format!("内嵌默认——盘上 {p} 解析失败：{e}"))
+                }
+            },
+            Err(e) => {
+                let c = Self::default();
+                (c, format!("内嵌默认——读不到 {p}：{e}"))
+            }
+        }
+    }
+
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("权重表不是合法 JSON: {e}"))?;
         let w = v.get("weights").ok_or("缺少 weights")?;
@@ -276,4 +302,37 @@ pub fn order(a: &(String, Score, bool), b: &(String, Score, bool)) -> std::cmp::
         .unwrap_or(std::cmp::Ordering::Equal)
         .then_with(|| b.2.cmp(&a.2))
         .then_with(|| a.0.cmp(&b.0))
+}
+
+#[cfg(test)]
+mod cfg_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn builtin_parses() {
+        let c = Config::default();
+        assert!(c.tolerance.economy_cost_tolerance > 0.0, "内置表必须有成本容差");
+    }
+
+    /// round 186 P3：**配置值到选型的链路**必须有断言。
+    /// 原来只断言「读进来的数对不对」，没有「改了盘上文件、选型会不会跟着变」。
+    #[test]
+    fn load_reads_disk_config_and_value_reaches_tolerance() {
+        let mut v: Value = serde_json::from_str(BUILTIN).unwrap();
+        v["tolerance"]["economy_cost_tolerance"] = json!(0.25);
+        let p = std::env::temp_dir().join("wb-cfg-load-test.json");
+        std::fs::write(&p, v.to_string()).unwrap();
+        let (cfg, src) = Config::load(Some(p.to_str().unwrap()));
+        assert!(src.contains("盘上配置"), "来源必须标成盘上配置：{src}");
+        assert_eq!(cfg.tolerance.economy_cost_tolerance, 0.25, "盘上 0.25 必须读进来");
+        let _ = std::fs::remove_file(&p);
+
+        let (d, src2) = Config::load(Some("/nonexistent/wb-weights.json"));
+        assert!(src2.contains("内嵌默认"), "回落要写清原因：{src2}");
+        assert_eq!(
+            d.tolerance.economy_cost_tolerance,
+            Config::default().tolerance.economy_cost_tolerance
+        );
+    }
 }

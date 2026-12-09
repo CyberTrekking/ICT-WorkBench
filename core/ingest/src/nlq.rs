@@ -685,6 +685,113 @@ fn sum_ports(seg: &str) -> (u32, u32) {
     (cu, fi)
 }
 
+/// 「24 个 GE 电口」「24个千兆电口」这种**前面带速率词的电口数**。
+///
+/// `grab_num` 只认「个网口 / 个端口 / 个口 / 口」这几种连续写法，
+/// 「24 个 GE 电口」中间被速率词隔开就抓不到——digest 路径于是连电口需求都没有。
+fn copper_count_with_rate(t: &str) -> Option<u32> {
+    let b: Vec<char> = t.chars().collect();
+    let mut best: Option<u32> = None;
+    let mut i = 0usize;
+    while i + 1 < b.len() {
+        if b[i] == '电' && b[i + 1] == '口' {
+            // 往前跳过「个 / 空格 / GE / 千兆 / 百兆 / 10 / 100 / 1000 / 斜杠 / BASE-T」
+            let mut j = i;
+            while j > 0 {
+                let c = b[j - 1];
+                // 注意**不跳过数字**——跳过了就没法再取「速率词前那个数字」
+                if c == ' ' || c == '个' || c == '/' || c == '-' || c.is_ascii_alphabetic() || c == '兆' || c == '千' || c == '百' {
+                    j -= 1;
+                } else {
+                    break;
+                }
+            }
+            // j..i 全是速率/量词；再往前必须是纯数字串
+            let mut k = j;
+            while k > 0 && b[k - 1].is_ascii_digit() {
+                k -= 1;
+            }
+            if k < j {
+                let n: u32 = b[k..j].iter().collect::<String>().parse().unwrap_or(0);
+                if n > 0 {
+                    best = Some(best.map_or(n, |x: u32| x.max(n)));
+                }
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    best
+}
+
+/// 「48 个光口」这种**不带速率的通用光口总数**。
+///
+/// round 186 P2 抓到的塌点：digest 这条路径（客户整段描述、不带「N 台」）从来没解析过
+/// 通用光口总数——`sfp_ports` 只认 SFP 前后的数字，而客户写的是「光口」两个字。
+/// 于是「48 个光口，其中 4 个万兆」只剩万兆 4 个，48 个千兆整段消失，方案少配一大截。
+///
+/// 只认「数字 + 个? + 光口」，并且**数字与「光口」之间、以及数字前面**不许出现速率词——
+/// 否则「4 个万兆光口」「24 个千兆光口」会被当成通用总数重复计一遍。
+fn bare_fiber_count(t: &str) -> Option<(u32, u32)> {
+    // 返回 (通用光口总数, 明确写了「千兆 / 2.5GE / SFP」这类等速或更低速的光口数)。
+    // 前者要扣掉其中说好的万兆（「48 个光口，其中 4 个万兆」= 44+4），
+    // 后者本身就是千兆账，不能再扣（「24 个千兆光口」= 24，不是 20）。
+    let b: Vec<char> = t.chars().collect();
+    let fast = ["万兆", "10G", "10g", "25G", "25g", "40G", "40g", "100G", "100g"];
+    let gig_prefix = ["千兆", "2.5GE", "2.5G", "2.5g", "1GE", "1G", "1g", "GE", "ge", "SFP", "sfp"];
+    let mut generic: Option<u32> = None;
+    let mut explicit: Option<u32> = None;
+    let mut i = 0usize;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i < b.len() && b[i] == '.' {
+            continue; // 2.5 这类小数不是口数
+        }
+        if start > 0 && b[start - 1] == '.' {
+            continue; // 小数点后面那一段（2.5 里的 5）也不是口数
+        }
+        let n: u32 = b[start..i].iter().collect::<String>().parse().unwrap_or(0);
+        let mut j = i;
+        while j < b.len() && (b[j] == ' ' || b[j] == '个') {
+            j += 1;
+        }
+        let mut explicit_gig = false;
+        for p in gig_prefix {
+            if b[j..].starts_with(&p.chars().collect::<Vec<_>>()[..]) {
+                j += p.chars().count();
+                explicit_gig = true;
+                break;
+            }
+        }
+        let tail: String = b[j..(j + 2).min(b.len())].iter().collect();
+        if tail != "光口" {
+            continue;
+        }
+        let bridge: String = b[i..j].iter().collect();
+        let before: String = b[start.saturating_sub(6)..start].iter().collect();
+        if fast.iter().any(|k| bridge.contains(k) || before.contains(k)) {
+            continue; // 万兆及以上单独记 fiber_10g，别混进千兆
+        }
+        if explicit_gig {
+            explicit = Some(explicit.map_or(n, |x: u32| x.max(n)));
+        } else {
+            generic = Some(generic.map_or(n, |x: u32| x.max(n)));
+        }
+    }
+    match (generic, explicit) {
+        (None, None) => None,
+        (g, e) => Some((g.unwrap_or(0), e.unwrap_or(0))),
+    }
+}
+
 /// 「48 个光口，其中 4 个万兆」里的**合计** 48。
 /// 只认「数字 + 个? + 光口」，且取段内最大的那个——分项写法是「4 个万兆光口」，数值更小。
 fn total_fiber_count(seg: &str) -> u32 {
@@ -1089,6 +1196,18 @@ pub fn digest(text: &str) -> Nlq {
         });
         n.aps = Some(v);
     }
+    if n.ports.is_none() {
+        // round 186 P2 同族缺口：「24 个 GE 电口」被速率词隔开，grab_num 抓不到
+        if let Some(v) = copper_count_with_rate(t) {
+            n.hits.push(Hit {
+                slot: "ports".into(),
+                value: v.to_string(),
+                evidence: "电口".into(),
+                how: "stated",
+            });
+            n.ports = Some(v);
+        }
+    }
     if let Some((v, ev)) = grab_num(t, &["个网口", "个端口", "个口", "口", "点位", "个信息点"]) {
         n.hits.push(Hit {
             slot: "ports".into(),
@@ -1132,6 +1251,15 @@ pub fn digest(text: &str) -> Nlq {
     n.fiber_min = gsfp;
     if n.ten_gig.is_none() {
         n.ten_gig = tsfp;
+    }
+    // round 186 P2：通用「N 个光口」也要算进千兆光口，并扣掉其中说好的万兆数。
+    // 「48 个光口，其中 4 个万兆」→ 千兆 44；「48 个光口」→ 千兆 48。
+    if let Some((generic, explicit)) = bare_fiber_count(t) {
+        let ten = n.ten_gig.unwrap_or(0);
+        let gig = explicit.max(generic.saturating_sub(ten));
+        if gig > 0 {
+            n.fiber_min = Some(n.fiber_min.map_or(gig, |f| f.max(gig)));
+        }
     }
     if n.capacity_gbps.is_some() {
         n.hits.push(Hit { slot: "switch_capacity_gbps".into(), value: format!("{}", n.capacity_gbps.unwrap()), evidence: "交换容量".into(), how: "stated" });

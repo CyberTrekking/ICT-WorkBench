@@ -224,7 +224,8 @@ fn main() {
     let registry =
         ictwb_registry::Registry::load(PathBuf::from("core/registry/slot-registry.yaml")).expect("登记表");
     let db = ictwb_db::Db::open(&db_path, &registry.to_schema()).expect("开库失败");
-    let cfg = Config::default();
+    // D-534：配置运行期读盘，来源必须打到结果页首行（round 186 P1：改盘上文件不生效还看不出来）
+    let (cfg, cfg_src) = Config::load(arg("--config").as_deref());
     let classes = load_class(&arg("--class-file").unwrap_or_else(|| ".local/device-class.tsv".into()));
 
     let demand = match arg("--demand") {
@@ -273,6 +274,8 @@ fn main() {
     let rig = ictwb_ingest::plan::Rig::load(&db, &classes);
     println!("组合边 {} 条，子件 {} 个", rig.edges.len(), rig.parts.len());
     println!("=== {} ===", demand.title);
+    // D-534：配置来源必须可见——用盘上的还是内嵌的，一眼能看出
+    println!("权重配置：{cfg_src}");
     println!("成品候选 {} 个，需求 {} 层\n", cands.len(), demand.lines.len());
     if !out_of_scope.is_empty() {
         println!(
@@ -1111,8 +1114,9 @@ fn main() {
             // 且必须把「报价只用于同成本带内排序、不参与成本核算」写明白。
             let tol_pct = economy_cost_tolerance(&cfg) * 100.0;
             println!(
-                "  （经济档按成本优选：成本高出最低成本 {tol_pct:.1}% 以上排到容差外；容差内按报价取最低——\
-                 报价只用于同成本带内决定次序，不参与成本核算。容差取自 config/weights.json，改值走 D-117）"
+                "  （经济档只按成本排：成本比最低成本高出**超过** {tol_pct:.1}% 排到后面，\
+                 正好 {tol_pct:.1}% 仍算在内；容差内也按成本挑，报价只在结果页展示、\
+                 不参与任何比较。容差取自 config/weights.json，改值走 D-117）"
             );
         }
         sigs.push((set.tier.label(), set.signature()));
