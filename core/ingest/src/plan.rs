@@ -91,6 +91,7 @@ pub fn layer_pool<'a>(
     }
     let mut want: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
+    let mut misses = 0usize;
     for m in &line.models {
         match subs.get(&m.to_ascii_uppercase()).and_then(|v| {
             v.iter().find(|s| s.scope == "auto").or_else(|| v.first())
@@ -122,16 +123,37 @@ pub fn layer_pool<'a>(
         .filter(|c| want.iter().any(|w| w.eq_ignore_ascii_case(&c.sku)))
         .cloned()
         .collect();
+    // 「不在产品库」只能按**库里有没有**判，不能按「替代表里有没有记录」判——
+    // 第一版用替代表当判据，结果库里明明有的型号也被说成不存在（实测踩到）。
+    for w in &want {
+        if cands.iter().any(|c| c.sku.eq_ignore_ascii_case(w)) {
+            continue;
+        }
+        misses += 1;
+        // 未命中的要**点名说出来**：一真一假两个型号时，假的那个原来一声不吭消失。
+        match nearest_model(w, cands) {
+            // 只差空格/连字符/大小写：其实就是同一台，说清楚比说「笔误」准确
+            Some((near, true)) => notes.push(format!(
+                "{} 与库里 {} 只差空格/连字符/大小写，按 {} 算；这类格式差异建议在需求里改掉",
+                w, near, near
+            )),
+            Some((near, false)) => notes.push(format!(
+                "{} 不在产品库，疑似是 {} 的笔误——没有自动换型，本层改按参数找等价机",
+                w, near
+            )),
+            None => notes.push(format!("{} 不在产品库", w)),
+        }
+    }
+
     // 点名的型号**一个都不在产品库**（常见于客户发来别家的型号清单，要我们换成本库的等价机），
     // 且这一层同时写了参数要求——那就按参数找等价机，别把整层判死。
     //
     // 没参数要求时不能这么干：客户只丢一个型号名、别的什么都没说，按参数退化成「随便挑一台」，
     // 那是拿猜测冒充替代（D-110 要的是带差异说明的替代，不是无声换型）。
-    if pool.is_empty() && !line.hard.is_empty() {
-        notes.push(format!(
-            "点名的 {} 不在产品库里，已按本层参数找等价机型；下单前请核对差异",
-            line.models.join("、")
-        ));
+    if pool.is_empty() && misses > 0 && !line.hard.is_empty() {
+        if !notes.iter().any(|n| n.contains("不在产品库")) {
+            notes.push("点名型号均不在产品库，已按本层参数找等价机；逐项对照写在结果行里，下单前请核对".to_string());
+        }
         return (cands.to_vec(), Some(notes.join("；")));
     }
     let note = if notes.is_empty() { None } else { Some(notes.join("；")) };
@@ -460,6 +482,127 @@ fn describe(u: &ictwb_match::Unknown) -> String {
     }
 }
 
+/// 槽位名翻成人话。结果页给客户看，不能直接甩 `switch_capacity_gbps`。
+pub fn slot_label(slot: &str) -> &str {
+    match slot {
+        "copper_ports" => "电口数",
+        "fiber_ports" => "光口数",
+        "fiber_10g_ports" => "万兆光口数",
+        "switch_capacity_gbps" => "交换容量(Gbps)",
+        "forwarding_mpps" => "包转发率(Mpps)",
+        "poe_budget_w" => "PoE 总功率(W)",
+        "poe_port_w" => "单口 PoE(W)",
+        "poe" => "PoE 供电",
+        "layer3" => "三层能力",
+        "uplink_speed" => "上联口速率",
+        "uplink_media" => "上联介质",
+        "mesh_managed_devices" => "最大可管理设备数量",
+        "ap_capacity" => "带机量",
+        "wifi_rate_mbps" => "整机速率(Mbps)",
+        "fw_throughput_gbps" => "防火墙吞吐(Gbps)",
+        other => other,
+    }
+}
+
+fn num2(v: f64) -> String {
+    let s = format!("{v:.2}");
+    let t = s.trim_end_matches('0').trim_end_matches('.');
+    if t.is_empty() { "0".into() } else { t.to_string() }
+}
+
+/// 「你点的是别家型号，我给你按参数找了一台」——那么**必须把逐项对比摆出来**（D-110）。
+/// 只说一句「下单前请核对差异」，等于把核对这件事整个丢回给客户。
+fn param_check(line: &LineSpec, cand: &Cand) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for r in &line.hard {
+        let Some(v) = cand.supply.get(&r.slot) else { continue };
+        match r.kind {
+            ictwb_match::Kind::AtLeast(n) if n > 0.0 => {
+                parts.push(format!("{} {} / 要 ≥{}", slot_label(&r.slot), num2(*v), num2(n)))
+            }
+            ictwb_match::Kind::Present => parts.push(format!("{} 有", slot_label(&r.slot))),
+            _ => {}
+        }
+        if parts.len() >= 5 {
+            break;
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("本层硬指标对照：{}", parts.join("，"))
+    }
+}
+
+/// 把备注和「硬指标对照」拼起来：只有发生「点名型号不在库」时才补对照。
+fn with_evidence(note: Option<String>, line: &LineSpec, cand: &Cand) -> Option<String> {
+    let base = with_assembly(note, cand);
+    let need = base.as_deref().is_some_and(|n| n.contains("不在产品库"));
+    if !need {
+        return base;
+    }
+    let chk = param_check(line, cand);
+    match base {
+        Some(b) if !chk.is_empty() => Some(format!("{b}；{chk}")),
+        b => b,
+    }
+}
+
+/// 点名的型号不在库时，先看是不是**拼错**。
+///
+/// 拼错一个字符就把整台换成别的机器，客户根本不会发现——所以只认不说、只提示不替客户拍板。
+/// 判据：去掉空格/连字符/下划线/斜杠并转大写后完全相同（纯格式差异），
+/// 或只差一个字符（编辑距离 1）。再远就不是笔误，是另一台设备了。
+fn nearest_model(want: &str, cands: &[Cand]) -> Option<(String, bool)> {
+    fn norm(s: &str) -> String {
+        s.chars()
+            .filter(|c| !matches!(c, ' ' | '-' | '_' | '/'))
+            .flat_map(|c| c.to_uppercase())
+            .collect()
+    }
+    fn lev1(a: &str, b: &str) -> bool {
+        let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+        if a.len().abs_diff(b.len()) > 1 {
+            return false;
+        }
+        let (mut i, mut j, mut diff) = (0usize, 0usize, 0usize);
+        while i < a.len() && j < b.len() {
+            if a[i] == b[j] {
+                i += 1;
+                j += 1;
+                continue;
+            }
+            diff += 1;
+            if diff > 1 {
+                return false;
+            }
+            if a.len() > b.len() {
+                i += 1;
+            } else if b.len() > a.len() {
+                j += 1;
+            } else {
+                i += 1;
+                j += 1;
+            }
+        }
+        diff + (a.len() - i) + (b.len() - j) <= 1
+    }
+    let w = norm(want);
+    // 两轮：先认「去掉空格连字符就完全一样」的（纯格式差异，最可信），
+    // 没有再看「差一个字符」。混在一轮里会挑错——实测把带尾空格的 E226 认成了 E126。
+    if let Some(c) = cands.iter().find(|c| norm(&c.sku) == w) {
+        return Some((c.sku.clone(), true));
+    }
+    let mut hit: Option<(String, bool)> = None;
+    for c in cands {
+        let n = norm(&c.sku);
+        if lev1(&n, &w) && hit.as_ref().is_none_or(|h| h.0.len() < c.sku.len()) {
+            hit = Some((c.sku.clone(), false));
+        }
+    }
+    hit
+}
+
 /// 把装配明细并进这一行的备注：组合型整机必须让客户看见里面装了什么，
 /// 否则结果表只显示机箱型号与整机价，等于藏了一张报价单（D-112 的可读性一面）。
 fn with_assembly(base: Option<String>, cand: &Cand) -> Option<String> {
@@ -720,7 +863,7 @@ pub fn plan_all_tiers(
                     cand: s.cand.clone(),
                     score: s.score,
                     headroom: s.headroom,
-                    note: with_assembly(notes_for[i].clone(), &s.cand),
+                    note: with_evidence(notes_for[i].clone(), line, &s.cand),
                 }),
                 None => missing.push(line.label.clone()),
             }
@@ -968,7 +1111,7 @@ let mut sets = Vec::new();
                 cand: s.cand.clone(),
                 score: s.score,
                 headroom: s.headroom,
-                note: with_assembly(notes_for[i].clone(), &s.cand),
+                note: with_evidence(notes_for[i].clone(), line, &s.cand),
             });
         }
         sets.push(PlanSet { tier, rows, missing });

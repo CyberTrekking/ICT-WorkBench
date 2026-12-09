@@ -250,7 +250,8 @@ fn named_model_not_in_library_yields_empty_pool_without_panic() {
         &Default::default(),
     );
     assert!(pool.is_empty(), "库里没有就是没有，不许拿别的顶");
-    assert!(note.is_none());
+    // D-511：点名了但库里没有，必须**说出来**，不能一声不吭
+    assert!(note.expect("必须点名").contains("不在产品库"));
 }
 
 // ---------- D-505 别家型号清单求替代：点名不在库但写了参数 ----------
@@ -275,7 +276,8 @@ fn foreign_named_models_fall_back_to_parameter_match() {
     );
     assert_eq!(pool.len(), 2, "按参数匹配就该看全量候选，参数判定交给 triage");
     let n = note.expect("换了什么必须说清楚，不能无声换型");
-    assert!(n.contains("FOREIGN-1") && n.contains("不在产品库") && n.contains("核对差异"));
+    // 两个未命中都要点名（一真一假时，假的那个原来会消失）
+    assert!(n.contains("FOREIGN-1") && n.contains("FOREIGN-2") && n.contains("不在产品库"));
 }
 
 #[test]
@@ -288,7 +290,7 @@ fn foreign_named_model_without_params_stays_dead() {
         &Default::default(),
     );
     assert!(pool.is_empty(), "没参数就没法替代，宁可报缺");
-    assert!(note.is_none());
+    assert!(note.expect("缺了也要说").contains("不在产品库"));
 }
 
 #[test]
@@ -302,4 +304,48 @@ fn in_library_named_model_is_not_widened() {
     );
     assert_eq!(pool.len(), 1);
     assert_eq!(pool[0].sku, "X");
+}
+
+// ---------- D-511 拼错与多型号点名 ----------
+
+#[test]
+fn typo_is_flagged_not_silently_swapped() {
+    // 差一个字符：只提示「疑似是 X 的笔误」，绝不自动按 X 配
+    let cands = vec![cand_model("ABC-100-E"), cand_model("OTHER")];
+    let (pool, note) = ictwb_ingest::plan::layer_pool(
+        &line_with_models_and_hard(&["ABC-100-F"], 24.0),
+        &cands,
+        &Default::default(),
+    );
+    let n = note.expect("拼错必须提示");
+    assert!(n.contains("疑似是 ABC-100-E 的笔误"), "{n}");
+    assert!(n.contains("没有自动换型"), "{n}");
+    // 按参数走，不是按 ABC-100-E 走——所以池里两台都在
+    assert_eq!(pool.len(), 2);
+}
+
+#[test]
+fn format_only_difference_is_recognized_as_same_model() {
+    // 只多一个尾空格 / 少一个连字符：其实同一台，别报成「笔误」
+    let cands = vec![cand_model("ABC-100-E")];
+    let (_, note) = ictwb_ingest::plan::layer_pool(
+        &line_with_models_and_hard(&["ABC-100-E "], 24.0),
+        &cands,
+        &Default::default(),
+    );
+    let n = note.expect("格式差异要说");
+    assert!(n.contains("只差空格/连字符/大小写"), "{n}");
+}
+
+#[test]
+fn in_library_model_is_never_called_missing() {
+    // 库里明明有，不能因为替代表里没记录就说「不在产品库」（实测踩过）
+    let cands = vec![cand_model("X"), cand_model("Y")];
+    let (pool, note) = ictwb_ingest::plan::layer_pool(
+        &line_with_models_and_hard(&["X"], 24.0),
+        &cands,
+        &Default::default(),
+    );
+    assert_eq!(pool.len(), 1);
+    assert!(note.is_none(), "库内有就不该有任何替代说明");
 }

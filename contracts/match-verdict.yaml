@@ -46,8 +46,8 @@ slot_eligibility:
   rule: "判定权只发给**已在 slot-registry 在册**的槽位；不在册（含拼错）一律 Unknown(unregistered)"
   why: "反着写（没有 FieldRule 就放行）是 fail-open：槽位名少打一个 _w 也照判，没有任何东西会红（C-108-3）"
   whitelist_source: "contracts/slot-registry.yaml（core/match 的 REGISTERED_SLOTS 常量由单测与该文件逐项互校）"
-  current_unregistered: [poe_port_w, uplink_speed]
-  reason: "两者都还没进 slot-registry；登记属口径变更，须 1.3 + 1.5；登记前它们只作诊断"
+  current_unregistered: [uplink_speed]
+  reason: "`uplink_speed` 还没发判定权（`slot_unregistered: true`），登记属口径变更，须 1.3 + 1.5；登记前它只作诊断。`poe_port_w` 已于 D-507 发判定权（2026-12-09 用户拍板），本行动态同步（R-176 审查指出未同步）"
 
 # 五、字段规则（哪个标题属于哪个槽位）
 field_rules:
