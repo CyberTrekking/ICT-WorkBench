@@ -66,6 +66,12 @@ fn main() {
         {
             obj["context"] = serde_json::json!({"modules": "full"});
         }
+        // D-523：解析阶段的提示（框式按机框处理、小口数写框式、板卡规格取自下一段……）
+        // 原来只在解析窗口打屏，进不了 plan_network 的结果页——交付时等于没说。
+        // 写进 demand JSON 带下去，由结果页原样打印。
+        if !notes.is_empty() {
+            obj["parse_notes"] = serde_json::json!(notes);
+        }
         let mut oos = os.clone();
         if !parts.is_empty() {
             oos.extend(parts.iter().map(|p| format!("（配件，随主机配）{p}")));

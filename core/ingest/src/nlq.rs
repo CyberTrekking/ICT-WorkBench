@@ -104,10 +104,16 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 }
             }
             {
-                if b_gig > 0 || b_ten > 0 {
+                // D-523（round 181 P1）：原来只有光口值才建 chassis 层，「机框式24口核心交换机」这种
+                // 只写电口的写法 b_gig/b_ten 全 0，整段跳过框式分支，最后配成 520 元的桌面非管理机，
+                // 交付页一个字不提框式——静默产出误导性方案。现在电口也算需求。
+                if b_gig > 0 || b_ten > 0 || cu > 0 {
                     let label: String = seg.chars().take(18).collect();
                     let mut hard: Vec<serde_json::Value> = Vec::new();
                     let mut expect: Vec<serde_json::Value> = Vec::new();
+                    if cu > 0 {
+                        hard.push(json!({"slot": "copper_ports", "at_least": cu}));
+                    }
                     if b_gig > 0 {
                         hard.push(json!({"slot": "fiber_ports", "at_least": b_gig}));
                     }
@@ -142,17 +148,18 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                              这是抄清单的写法，按「配一片这样的板卡」理解；实配几片由机框装配按业务板槽位数定"
                         ));
                     } else {
+                        let cu_txt = if cu > 0 { format!("电口 {cu} / ") } else { String::new() };
                         notes.push(format!(
-                            "「{label}」按框式/机框处理（客户写的就是框式）：端口按本段取（千兆光口 {b_gig} / 万兆光口 {b_ten}），\
+                            "「{label}」按框式/机框处理（客户写的就是框式）：端口按本段取（{cu_txt}千兆光口 {b_gig} / 万兆光口 {b_ten}），\
                              整机按机箱 + 线卡 + 主控 + 电源装配"
                         ));
                     }
                     // 反例③：小口数却写「机框式」，会配出十几倍价钱的机箱。不拦，但必须让人看见。
-                    if b_gig + b_ten <= 26 && !seg.contains("三层") {
+                    if b_gig + b_ten + cu <= 26 && !seg.contains("三层") {
                         notes.push(format!(
                             "「{label}」只有 {} 个口却写了框式/机框：机框的单口成本通常是 1U 的十几倍，\
                              确认是不是确实要机框——不是的话说一句「这台按 1U」即可",
-                            b_gig + b_ten
+                            b_gig + b_ten + cu
                         ));
                     }
                     continue;

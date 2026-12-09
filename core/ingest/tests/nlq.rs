@@ -236,3 +236,18 @@ fn all_optical_keyword_after_kou_is_fiber() {
         "48 口全光要进 fiber_ports：{hard:?}"
     );
 }
+
+/// D-523（round 181 P1）：只写电口的「机框式」必须仍是框式层。
+/// 修之前这句话解析出的是普通 switch、只要铜口 24，配单给出 520 元的桌面非管理机，
+/// 结果页一个字不提框式——静默产出误导性交付。
+#[test]
+fn chassis_keyword_with_only_copper_ports_stays_chassis() {
+    let (lines, _notes) = bom_layers("机框式24口核心交换机 1台").expect("应能按层解析");
+    assert_eq!(lines.len(), 1, "一层就是一层，别拆");
+    assert_eq!(lines[0]["class"], "chassis", "写了机框式就必须是 chassis 层");
+    let hard = lines[0]["hard"].as_array().unwrap();
+    assert!(
+        hard.iter().any(|r| r["slot"] == "copper_ports" && r["at_least"] == 24),
+        "24 个电口要作为硬约束带下去，实际 {hard:?}"
+    );
+}

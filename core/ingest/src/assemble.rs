@@ -247,6 +247,10 @@ pub fn assemble_line(
         let mut cost = c.cost;
         let mut supply = c.supply.clone();
         let mut names: Vec<String> = vec![format!("{}×1", c.sku)];
+        // D-523（round 181 第四条）：框式层豁免了 D-520 的「2 倍降档」，但超配会落在**单块板卡**上——
+        // 客户要 4 个千兆光口，配一块 24 口光板 13,925 元，交付页一个字不说。
+        // 板卡是「一块一块买」的最小单位，降不了档，但必须把倍数写出来让人看见。
+        let mut board_over: Vec<(String, f64, f64)> = Vec::new();
         for (slot, need) in port_needs(line) {
             let total: f64 = boards
                 .iter()
@@ -258,6 +262,9 @@ pub fn assemble_line(
                         * f64::from(*q)
                 })
                 .sum();
+            if total > 0.0 && need > 0.0 && total / need > 2.0 {
+                board_over.push((slot.clone(), need, total));
+            }
             supply.insert(slot, total.max(need));
         }
         for (sku, q) in &boards {
@@ -290,6 +297,18 @@ pub fn assemble_line(
         }
         let mut note = format!("组合型整机：{}", names.join(" + "));
         note.push_str("；端口数按线卡官网参数现算");
+        for (slot, need, total) in &board_over {
+            let cn = match slot.as_str() {
+                "copper_ports" => "电口",
+                "fiber_ports" => "千兆光口",
+                "fiber_10g_ports" => "万兆光口",
+                other => other,
+            };
+            note.push_str(&format!(
+                "；**板卡超配 {:.1} 倍**（{cn}：需求 {need:.0} 口，板卡合计 {total:.0} 口）——板卡按整块买、降不了档，下单前确认要不要换小板",
+                total / need
+            ));
+        }
         match slots {
             Some(sl) => note.push_str(&format!("；板卡 {n_boards} 块 / 业务板槽位 {} 个（官网「模块插槽」，已校验插得下）", sl as i64)),
             None => note.push_str("；**槽位数未校验**（官网没这一项，下单前请人工确认板卡插得下）"),
@@ -463,6 +482,30 @@ mod tests {
         assert!(
             assemble_line(&line_with(&[("fiber_10g_ports", 8.0)]), &ch, &parts(), &edges_no_engine).is_none(),
             "没有主控边就不许装配出价"
+        );
+    }
+
+    /// D-523：框式层不走 D-520 的 2 倍降档，但单块板卡超配必须在交付说明里写清倍数。
+    /// 客户要 4 个千兆光口，最小的一块板是 16 口，等于 4 倍——不写出来就是「一块板多花几千还不吭声」。
+    #[test]
+    fn board_over_provision_ratio_is_written_in_note() {
+        let ch = vec![cand("BOX", 17000.0, &[("switch_capacity_gbps", 76800.0)])];
+        // 3 个千兆光口，最小能覆盖的板是 8 口 → 2.7 倍，超过 2 倍必须写出来
+        let got = assemble_line(&line_with(&[("fiber_ports", 3.0)]), &ch, &parts(), &edges())
+            .expect("3 个千兆光口应能装配");
+        let note = got.assembly.expect("装配说明不该为空");
+        assert!(
+            note.contains("板卡超配 2.7 倍"),
+            "板卡超配倍数必须写进装配说明，实际：{note}"
+        );
+
+        // 边界：4 口配 8 口板正好 2.0 倍，与 D-520「大于 2.0 才算超配」同一把尺子，不提示
+        let got2 = assemble_line(&line_with(&[("fiber_ports", 4.0)]), &ch, &parts(), &edges())
+            .expect("4 个千兆光口应能装配");
+        let note2 = got2.assembly.expect("装配说明不该为空");
+        assert!(
+            !note2.contains("板卡超配"),
+            "正好 2.0 倍不该报超配，实际：{note2}"
         );
     }
 

@@ -242,6 +242,21 @@ fn main() {
         .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
         .unwrap_or_default();
 
+    // D-523：解析层的提示随 demand 带进来，必须在结果页出现，不能只在解析窗口一闪
+    let parse_notes: Vec<String> = arg("--demand")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("parse_notes").cloned())
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+        .unwrap_or_default();
+    if !parse_notes.is_empty() {
+        println!("解析提示：");
+        for n in &parse_notes {
+            println!("  · {n}");
+        }
+        println!();
+    }
+
     let cands = load_candidates(&db, &classes);
     // 机框装配材料：子件池 + 组合边。只在一层成品全灭时才会被用到（D-501）
     let rig = ictwb_ingest::plan::Rig::load(&db, &classes);

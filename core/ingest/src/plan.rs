@@ -1132,32 +1132,7 @@ let mut sets = Vec::new();
             // 结果 8 口机（便宜不到哪去、PoE 只有 240W）被顶到 24 口机（370W）前面，
             // 带 12 个 AP 时整单直接不可交付——能带的机器就在候选里躺着。
             // 现在先按「预算够 / 预算不够」切成两组，口数贴合只在**每组内部**排，不跨线。
-            let mut groups: Vec<Vec<&Scored>> = vec![ordered.clone()];
-            if is_switch_line(line) && downstream_units > 0 && line.qty > 0 {
-                let per_unit_need =
-                    f64::from(downstream_units) * POE_RESERVE_W / f64::from(line.qty);
-                let budget_ok = |s: &Scored| {
-                    s.cand
-                        .supply
-                        .get("poe_budget_w")
-                        .map(|w| *w + 1e-9 >= per_unit_need)
-                        .unwrap_or(false)
-                };
-                // 第二条不可跨越的线：**端口够不够带下游**。
-                // 8 口机 × 4 台只腾得出 28 个口，挂不上 30 个 AP——把 16 口机（18/8=2.25 倍）
-                // 按 D-520 降走，方案就从「能交付」变成「差 2 口」（p6b 实测）。
-                // 所以要按「预算够 且 端口够」一起分组，D-520 只在达标组内部排。
-                let ports_ok = |s: &Scored| {
-                    let cu = s.cand.supply.get("copper_ports").copied().unwrap_or(0.0);
-                    (cu - 1.0).max(0.0) * f64::from(line.qty) + 1e-9
-                        >= f64::from(downstream_units)
-                };
-                let (fits, rest): (Vec<&Scored>, Vec<&Scored>) =
-                    ordered.iter().partition(|s| budget_ok(s) && ports_ok(s));
-                if !fits.is_empty() && !rest.is_empty() {
-                    groups = vec![fits, rest];
-                }
-            }
+            let groups = budget_port_split(&ordered, line, downstream_units);
             // D-520：口数给到需求的 2 倍以上，算「大马拉小车」，排到贴合机型之后。
             // 只在本组内插队（组内两段都非空才动）：全组只有超配机型时仍要出方案，不能筛空。
             // 三档同一把尺子：性能档的余量偏好已由 D-433 封顶 1.5 倍，不靠超配实现。
@@ -1604,6 +1579,42 @@ fn is_switch_line(l: &LineSpec) -> bool {
     matches!(l.class.as_deref(), Some("switch") | Some("chassis"))
 }
 
+/// D-521 / D-523：把候选按「PoE 预算够 + 端口够带下游」切成两组，达标组在前。
+///
+/// 这两条是**不可跨越的线**：口数贴合（D-520）只能在这两组内部排，不能跨线。
+/// 抽成独立函数是为了能单测——round 181 指出这套分组一条用例都没有，
+/// smoke 的「端口不够」场景在修之前和修之后都拦，抓不到回归。
+fn budget_port_split<'a>(
+    ordered: &[&'a Scored],
+    line: &LineSpec,
+    downstream_units: u32,
+) -> Vec<Vec<&'a Scored>> {
+    if !is_switch_line(line) || downstream_units == 0 || line.qty == 0 {
+        return vec![ordered.to_vec()];
+    }
+    let per_unit_need = f64::from(downstream_units) * POE_RESERVE_W / f64::from(line.qty);
+    let budget_ok = |s: &Scored| {
+        s.cand
+            .supply
+            .get("poe_budget_w")
+            .map(|w| *w + 1e-9 >= per_unit_need)
+            .unwrap_or(false)
+    };
+    // 端口够不够带下游：每台留 1 个上联口，剩下的才能接终端。
+    // 8 口机 × 4 台只腾得出 28 个口，挂不上 30 个 AP——把 16 口机（2.25 倍）
+    // 按 D-520 降走，方案就从「能交付」变成「差 2 口」（p6b 实测）。
+    let ports_ok = |s: &Scored| {
+        let cu = s.cand.supply.get("copper_ports").copied().unwrap_or(0.0);
+        (cu - 1.0).max(0.0) * f64::from(line.qty) + 1e-9 >= f64::from(downstream_units)
+    };
+    let (fits, rest): (Vec<&Scored>, Vec<&Scored>) =
+        ordered.iter().partition(|s| budget_ok(s) && ports_ok(s));
+    if fits.is_empty() || rest.is_empty() {
+        return vec![ordered.to_vec()];
+    }
+    vec![fits, rest]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1645,6 +1656,39 @@ mod tests {
         assert!((port_over_ratio(&l, &cand("A-8", 100.0, 8.0, 8.0)) - 1.0).abs() < 1e-9);
         assert!((port_over_ratio(&l, &cand("B-16", 90.0, 16.0, 16.0)) - 2.0).abs() < 1e-9);
         assert!((port_over_ratio(&l, &cand("C-24", 80.0, 24.0, 24.0)) - 3.0).abs() < 1e-9);
+    }
+
+    /// D-523（round 181 P2）：分组那两条线必须有单测，否则删掉分组也照样全绿。
+    ///
+    /// 场景照搬 x1 反例：1 台 8 口 POE 带 12 个 AP。
+    /// - 8 口机：成本更低（排前面），但 PoE 预算 240W 不够 306W、且只腾得出 7 口挂不下 12 台；
+    /// - 24 口机：成本略高，预算 370W、23 口够用。
+    /// 分组正确时第一组第一个必须是 24 口机；**把分组回退掉，第一名就会变回 8 口机**——
+    /// 这正是这条用例要抓的回归。
+    #[test]
+    fn poe_budget_and_downlink_ports_cannot_be_crossed() {
+        let mut cheap = cand("A-8P", 2600.0, 8.0, 8.0);
+        cheap.supply.insert("poe_budget_w".into(), 240.0);
+        let mut big = cand("B-24P", 6600.0, 24.0, 24.0);
+        big.supply.insert("poe_budget_w".into(), 370.0);
+
+        // 经济档按成本：便宜的 8 口机本来排第一
+        let ordered_vec = vec![
+            Scored { cand: cheap.clone(), score: 100.0, headroom: Some(1.0) },
+            Scored { cand: big.clone(), score: 100.0, headroom: Some(1.0) },
+        ];
+        let ordered: Vec<&Scored> = ordered_vec.iter().collect();
+
+        let groups = budget_port_split(&ordered, &line8(), 12);
+        assert_eq!(groups.len(), 2, "预算/端口不达标的那台要被分到第二组");
+        assert_eq!(groups[0][0].cand.sku, "B-24P", "第一组（能带 12 台 AP 的）只能是大口机");
+        assert_eq!(groups[1][0].cand.sku, "A-8P", "8 口机退到第二组，但仍保留在候选里");
+
+        // 反证：12 台 AP 对 4 台 8 口机是「端口够、预算不够」，退化成单组时必须还排在前面，
+        // 说明这条用例真的在测分组，而不是碰巧通过。
+        let single = budget_port_split(&ordered, &line8(), 0);
+        assert_eq!(single.len(), 1, "没有下游设备时不分组");
+        assert_eq!(single[0][0].cand.sku, "A-8P", "不分组时便宜的排第一（这就是回退后的样子）");
     }
 
     /// 光口堆太多也算超配：8 电 + 24 光 对 8 电 + 2 光，合计 32/10 = 3.2。
