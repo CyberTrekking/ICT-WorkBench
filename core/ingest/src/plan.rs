@@ -1076,17 +1076,34 @@ pub fn plan_all_tiers_full(
             if !triages[i].ok.is_empty() {
                 continue;
             }
+            // D-525（2026-12-09 用户拍板）：形态第一优先级，盒式与框式原则上不互换。
+            // 原来这里对任何 class 都试装配，再把这台机框的 class 改成需求 class 混过品类判定
+            // ——案例 8 的盒式核心层就是这么被顶成 4 台 4U 机框、价钱翻 1.4 倍的。
+            // 现在：框式层照旧装配；盒式层只有「一台盒式机都配不出来」时才给框式参考，
+            // 并且必须打上「形态与需求不符」的标记，让结果页置顶提示、由客户明确同意才可交付。
+            let is_chassis_line = line.class.as_deref() == Some("chassis");
+            let is_box_line = line.class.as_deref() == Some("switch");
+            if !is_chassis_line && !is_box_line {
+                continue;
+            }
             let Some(a) = crate::assemble::assemble_line(line, &chassis_pool, &rig.parts, &rig.edges)
             else {
                 continue;
             };
             let label = line.label.clone();
+            let mut a = a;
+            if !is_chassis_line {
+                a.supply.insert("form_ref_only".to_string(), 1.0);
+                notices.push(format!(
+                    "【形态与需求不符】{label}：库里没有能配的盒式机，下面这台是框式装配，只能当参考——\
+                     需客户明确同意才可交付"
+                ));
+            }
             if let Some(note) = a.assembly.clone() {
                 notices.push(format!("{label}：库里没有单机能满足的成品，已按机框装配——{note}"));
             }
             // 装配出来的整机标的是 switch，需求写的是 chassis：它就是按这条需求装的，
             // 品类以需求为准，否则刚装好的机框会被「品类不对」二次挡死。
-            let mut a = a;
             a.cls = line.class.clone();
             let mut t2 = triage(line, std::slice::from_ref(&a));
             // 装配产物同样过不了时，别把原来那批「证据不足」的候选冲掉。
@@ -1811,6 +1828,95 @@ mod tests {
             "8 电 + 24 光 对 8 电 + 2 光要算 3.2 倍，实际 {}",
             port_over_ratio(&l, &c)
         );
+    }
+
+    // ---------- D-525：三级口径（形态 / 端口 / 容量） ----------
+
+    /// triage 判的是 facts（证据），supply 只用于打分——测试里两样都得填，
+    /// 只填 supply 会得到「候选全被淘汰」，看着像功能没生效（第一次就踩了）。
+    fn box_cand(sku: &str, price: f64, ports: f64, cap: Option<f64>) -> Cand {
+        let mut supply = Supply::new();
+        supply.insert("copper_ports".into(), ports);
+        if let Some(c) = cap {
+            supply.insert("switch_capacity_gbps".into(), c);
+        }
+        Cand {
+            sku: sku.into(),
+            cls: Some("switch".into()),
+            price,
+            cost: price * 0.2,
+            grade: ictwb_schema::Grade::E1,
+            supply,
+            facts: vec![ictwb_match::Fact {
+                slot: "copper_ports".into(),
+                value: Some(ports),
+                tier: None,
+                grade: ictwb_evidence::Grade::E1,
+                manual_entry: false,
+                verified: true,
+            }],
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+        }
+    }
+
+    fn line_copper(n: f64) -> LineSpec {
+        LineSpec {
+            label: "核心".into(),
+            class: Some("switch".into()),
+            qty: 2,
+            hard: vec![Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(n) }],
+            expect: Vec::new(),
+            models: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn capacity_shortfall_never_blocks_a_box_switch() {
+        // 用户拍板（D-525）：容量与转发率排第三，差多少都不淘汰。
+        // 案例 8 核心层需求 1.36Tbps，盒式里最合适的那台只有 432Gbps（差 3.1 倍），
+        // 原来按硬约束全灭、被顶成 4 台 4U 机框；现在必须留在可选里，缺口另行提醒并记账。
+        let mut l = line_copper(8.0);
+        l.expect.push(Expectation { slot: "switch_capacity_gbps".into(), demand: 1360.0 });
+        let c = box_cand("BOX", 100.0, 8.0, Some(432.0));
+        let t = triage(&l, std::slice::from_ref(&c));
+        assert_eq!(t.ok.len(), 1, "容量差 3 倍不能把候选淘汰（D-525）");
+        assert_eq!(t.blocked, 0);
+    }
+
+    #[test]
+    fn box_line_never_borrows_a_chassis_when_a_box_is_available() {
+        // 形态第一优先级：盒式层只要有盒式机能配，就不许拿框式装配顶上。
+        // 原来兜底对所有 class 都试，再把装配产物的 class 改成需求 class 混过品类判定，
+        // 案例 8 的盒式核心层就是这么被顶成 4 台 4U 机框、整单从 11 万涨到 38 万的。
+        let mut boxc = box_cand("BOX-8P", 500.0, 8.0, None);
+        boxc.cls = Some("switch".into());
+        let mut chassis = box_cand("CH-7U", 8000.0, 0.0, None);
+        chassis.cls = Some("chassis".into());
+        chassis.facts.clear();
+        let demand = Demand {
+            title: "t".into(),
+            lines: vec![line_copper(8.0)],
+            rules: Vec::new(),
+            ctx: BTreeMap::new(),
+            poe_load_w: None,
+        };
+        let rig = Rig {
+            parts: Default::default(),
+            edges: vec![crate::assemble::Edge::new("CH-7U", "CH-CM", "engine_for")],
+            with_engine_slot: Default::default(),
+        };
+        let cfg = ictwb_scoring::Config::default();
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let (t, sets, _) =
+            plan_all_tiers_full(&demand, &[boxc, chassis], &cfg, &known, None, &[], &rig);
+        assert_eq!(t[0].ok.len(), 1, "盒式层应直接可选");
+        assert!(
+            sets[0].rows.iter().all(|r| r.cand.assembly.is_none()),
+            "盒式有货时不许拿框式装配顶上"
+        );
+        assert!(sets[0].rows.iter().all(|r| !r.cand.supply.contains_key("form_ref_only")));
     }
 
     // ---------- round 183 P0：名单 ∩「有主控槽」= 空 ----------

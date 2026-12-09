@@ -589,6 +589,10 @@ fn plain_list_rates_are_degradable_but_tender_rates_are_hard() {
         "普通清单的两率要进可降项，实际 expect={expect:?}"
     );
 
+    // D-525（2026-12-09 用户拍板，取代 D-482）：交换容量 / 包转发率排第三优先级，
+    // 不管有没有「招标 / 废标」字样，都不进淘汰线——形态与端口先判，性能只记账并醒目提示。
+    // D-482 原口径是「有招标语义就硬卡」，实测会把整层的形态判断顶掉（一台便宜机器
+    // 能顶掉整层），所以改掉；这条断言就是防止有人把硬卡偷偷加回来。
     let tender = "8口千兆交换机 接入交换机 | 技术规范书 | 必须满足 | 交换容量336Gbps | 包转发率92Mpps | 下行8个GE电口 1台";
     let (lines, _) = ictwb_ingest::nlq::bom_layers(tender).expect("招标清单要成层");
     let hard: Vec<&str> = lines[0]["hard"]
@@ -597,8 +601,18 @@ fn plain_list_rates_are_degradable_but_tender_rates_are_hard() {
         .iter()
         .filter_map(|r| r["slot"].as_str())
         .collect();
+    let expect: Vec<&str> = lines[0]["expect"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["slot"].as_str())
+        .collect();
     assert!(
-        hard.contains(&"switch_capacity_gbps"),
-        "招标语义下两率必须仍是硬约束（否则等于交废标方案），实际 hard={hard:?}"
+        !hard.contains(&"switch_capacity_gbps") && !hard.contains(&"forwarding_mpps"),
+        "招标语义也不能把两率变成淘汰线（D-525），实际 hard={hard:?}"
+    );
+    assert!(
+        expect.contains(&"switch_capacity_gbps") && expect.contains(&"forwarding_mpps"),
+        "招标清单的两率也要进可降项记账，实际 expect={expect:?}"
     );
 }

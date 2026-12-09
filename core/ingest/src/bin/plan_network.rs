@@ -464,6 +464,20 @@ fn main() {
     let mut hint_shown = false;
     for set in &sets {
         println!("--- {}档 ---", set.tier.label());
+        // D-525：盒式需求、库里没有能配的盒式机时给的框式参考，必须置顶说清楚。
+        // 不写这一行，客户看到的就是「要盒式、给框式」，还以为引擎配错了。
+        let form_ref: Vec<&str> = set
+            .rows
+            .iter()
+            .filter(|r| r.cand.supply.contains_key("form_ref_only"))
+            .map(|r| r.label.as_str())
+            .collect();
+        if !form_ref.is_empty() {
+            println!(
+                "  ⚠【形态与需求不符 · 仅供参考】{}：需求是盒式，库里没有能配的盒式机，本档给的是框式装配。需客户明确同意才可交付，不同意就改需求或另行采购。",
+                form_ref.join(" / ")
+            );
+        }
         if !set.is_complete() {
             // 缺层就是缺层，不许用别的东西顶（R-09）
             if set.missing.is_empty() {
@@ -876,6 +890,36 @@ fn main() {
                 })
             })
             .collect();
+        // D-525：容量 / 转发率排第三，不进淘汰线，但缺口必须记账。
+        // 用户拍板的口径：差 2 倍以内直接配、写偏离；超过 2 倍仍配盒式（不自动换框式），
+        // 但要醒目提示「性能缺口大，建议改框式求确认」。
+        for l in &demand.lines {
+            let Some(row) = set.rows.iter().find(|r| r.label == l.label) else { continue };
+            for e in &l.expect {
+                if e.slot != "switch_capacity_gbps" && e.slot != "forwarding_mpps" {
+                    continue;
+                }
+                let (Some(have), true) = (row.cand.supply.get(&e.slot).copied(), e.demand > 0.0)
+                else {
+                    continue;
+                };
+                if have + 1e-9 >= e.demand {
+                    continue;
+                }
+                let ratio = e.demand / have.max(1e-9);
+                if ratio <= 2.0 {
+                    continue;
+                }
+                devs.push(Deviation {
+                    item: format!("{} {}缺口", row.label, slot_cn(&e.slot)),
+                    direction: Direction::Below,
+                    magnitude: format!("{ratio:.1} 倍（需求 ≥{:.0}，实配 {:.0}）", e.demand, have),
+                    basis: "性能排第三优先级：形态与端口先满足，容量不淘汰只记账".into(),
+                    impact: "性能缺口大，重载下可能成为瓶颈；建议改框式，需与客户确认".into(),
+                    needs_human: true,
+                });
+            }
+        }
         // D-496：**端口规格超出需求，必须注明**（D-019 / R-10）。
         // p6b 实测：需求写「8 口接入交换机」，30 台 AP 用 4 台 8 口机装不下（28 口 < 30），
         // 引擎换成 16 口机解决了容量——这个做法本身没错，但**它比客户写的规格大了一档**，
@@ -980,14 +1024,30 @@ fn main() {
                 };
                 let cn = slot_cn(&e.slot);
                 match row.cand.supply.get(&e.slot).copied() {
-                    Some(have) if e.demand > 0.0 && have + 1e-9 < e.demand => println!(
-                        "  [可降] {} {}：要求 ≥{:.0}，实配 {:.0}（差 {:.0}）——按可降项处理，不是废标线就可以接受",
-                        row.label,
-                        cn,
-                        e.demand,
-                        have,
-                        e.demand - have
-                    ),
+                    Some(have) if e.demand > 0.0 && have + 1e-9 < e.demand => {
+                        let ratio = e.demand / have.max(1e-9);
+                        if ratio > 2.0 {
+                            println!(
+                                "  ⚠【醒目】{} {}：要求 ≥{:.0}，实配 {:.0}（差 {:.0}，缺口 {:.1} 倍）——性能缺口大，建议改框式，需与客户确认",
+                                row.label,
+                                cn,
+                                e.demand,
+                                have,
+                                e.demand - have,
+                                ratio
+                            );
+                        } else {
+                            println!(
+                                "  [可降] {} {}：要求 ≥{:.0}，实配 {:.0}（差 {:.0}，缺口 {:.1} 倍）——2 倍以内直接配，不是废标线就可以接受",
+                                row.label,
+                                cn,
+                                e.demand,
+                                have,
+                                e.demand - have,
+                                ratio
+                            );
+                        }
+                    }
                     None => println!(
                         "  [可降] {} {}：要求 ≥{:.0}，这台官网没有这项数据——请人工核对",
                         row.label, cn, e.demand

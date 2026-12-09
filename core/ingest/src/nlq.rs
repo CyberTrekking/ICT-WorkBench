@@ -135,20 +135,13 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                     if seg.contains("三层") || seg.contains("OSPF") || seg.contains("静态路由") {
                         hard.push(json!({"slot": "layer3", "present": true}));
                     }
-                    let bid = bid_spec(seg, prev_seg);
+                    // D-525：交换容量 / 包转发率排第三，**不再进淘汰线**。
+                    // 全部按可降项处理，缺口倍数在结果页分档提示（≤2 倍直接配，>2 倍醒目提醒）。
                     if let Some(g) = value_after(seg, "交换容量") {
-                        if bid {
-                            hard.push(json!({"slot": "switch_capacity_gbps", "at_least": g}));
-                        } else {
-                            expect.push(json!({"slot": "switch_capacity_gbps", "demand": g}));
-                        }
+                        expect.push(json!({"slot": "switch_capacity_gbps", "demand": g}));
                     }
                     if let Some(m) = value_after(seg, "包转发率") {
-                        if bid {
-                            hard.push(json!({"slot": "forwarding_mpps", "at_least": m}));
-                        } else {
-                            expect.push(json!({"slot": "forwarding_mpps", "demand": m}));
-                        }
+                        expect.push(json!({"slot": "forwarding_mpps", "demand": m}));
                     }
                     // D-517：客户写「框式/机框」是要机箱，不是要「能过端口的最省机器」。
                     // 标成 chassis 后候选池只剩机箱，必然走机框装配——否则会拿一台 1U 交换机顶掉
@@ -298,27 +291,19 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         }
         // D-482：招标单把「交换容量≥598Gbps / 包转发率≥222Mpps」写成废标线。
         // 这不是"建议性能"，达不到直接不合格，因此按硬约束处理。
-        let bid = bid_spec(seg, prev_seg);
+        // D-525（2026-12-09 用户拍板）：交换容量 / 包转发率是**第三优先级**，不进淘汰线。
+        // 原来带「招标/废标」字样就转硬卡（D-482），结果一台便宜机器能顶掉整层的形态判断；
+        // 现在不管有没有招标语义，一律当可降项，缺口倍数在结果页分档提示。
         if let Some(g) = value_after(seg, "交换容量") {
-            if bid {
-                hard.push(json!({"slot": "switch_capacity_gbps", "at_least": g}));
-                notes.push(format!("交换容量按 {g} Gbps 卡——这段有招标/废标语义，按废标线处理"));
-            } else {
-                expect.push(json!({"slot": "switch_capacity_gbps", "demand": g}));
-                notes.push(format!(
-                    "交换容量写的是 {g} Gbps，按「可降项」处理（这段没有招标/废标语义）；\
-                     结果页会给每层标实配值差多少，如果这行其实是废标线，说一句「这是招标单」即可改回硬卡"
-                ));
-            }
+            expect.push(json!({"slot": "switch_capacity_gbps", "demand": g}));
+            notes.push(format!(
+                "交换容量写的是 {g} Gbps，按「可降项」处理（端口与形态先判，性能排第三）；\
+                 结果页会标实配差多少，缺口超过 2 倍会醒目提示建议改框式"
+            ));
         }
         if let Some(m) = value_after(seg, "包转发率") {
-            if bid {
-                hard.push(json!({"slot": "forwarding_mpps", "at_least": m}));
-                notes.push(format!("包转发率按 {m} Mpps 卡——这段有招标/废标语义，按废标线处理"));
-            } else {
-                expect.push(json!({"slot": "forwarding_mpps", "demand": m}));
-                notes.push(format!("包转发率写的是 {m} Mpps，按「可降项」处理（同上）"));
-            }
+            expect.push(json!({"slot": "forwarding_mpps", "demand": m}));
+            notes.push(format!("包转发率写的是 {m} Mpps，按「可降项」处理（同上）"));
         }
         // D-478：「4万兆」不只是「4 个光口」，还得是万兆。光看 fiber_ports 会把 1G 光口放进来。
         if let Some(n) = ten_gig_count(seg) {
@@ -1140,13 +1125,16 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         if n.poe {
             hard.push(json!({"slot": "poe", "present": true}));
         }
-        // D-482：招标资质线跟着这一层走
+        // D-525：容量 / 转发率排第三，统一进可降项（端口与形态先判）
+        let mut expect: Vec<serde_json::Value> = Vec::new();
         if let Some(g) = n.capacity_gbps {
-            hard.push(json!({"slot": "switch_capacity_gbps", "at_least": g}));
+            expect.push(json!({"slot": "switch_capacity_gbps", "demand": g}));
         }
         if let Some(m) = n.forward_mpps {
-            hard.push(json!({"slot": "forwarding_mpps", "at_least": m}));
+            expect.push(json!({"slot": "forwarding_mpps", "demand": m}));
         }
+        // 电口数放在可降项最前面（原来就是它，别丢）
+        expect.push(json!({"slot": "copper_ports", "demand": total}));
         if let Some(k) = n.ten_gig {
             hard.push(json!({"slot": "fiber_10g_ports", "at_least": k}));
         }
@@ -1158,7 +1146,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
             "class": if n.pon { "pon" } else { "switch" },
             "qty": qty,
             "hard": hard,
-            "expect": [{"slot": "copper_ports", "demand": total}]
+            "expect": expect
         }));
     }
 
