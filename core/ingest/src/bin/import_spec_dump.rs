@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use ictwb_db::upsert_param;
+use rusqlite;
 use ictwb_match::slot_map::{SlotFieldMap, SlotRule};
 use ictwb_normalize::{poe_standards, speeds_gbps, watts, PoeStandard};
 use ictwb_registry::Registry;
@@ -64,10 +65,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut failed: Vec<String> = Vec::new();
 
     for model in &matched {
-        let (rows, fetched_at) = &items[*model];
+        let (rows, fetched_at, src_url) = &items[*model];
         for rule in &map.slots {
             let Some((raw, norm)) = evaluate(rule, rows) else {
                 *skipped_no_value.entry(rule.slot.clone()).or_default() += 1;
+                // 以前把指向文字解析成了数字并入库（型号名里的数字），重跑时该行会因
+                // 「本次取不到值」被跳过而永久留着脏值。只在原文确实是指向文字时删，
+                // 不做「没值就删」——那会把官网真没写的老数据一起清掉。
+                let _ = conn.execute(
+                    "DELETE FROM sku_param WHERE sku_model=?1 AND slot_id=?2 \
+                     AND (param_value_raw LIKE '%参考整机%' OR param_value_raw LIKE '%参考机箱%' \
+                       OR param_value_raw LIKE '%见整机%' OR param_value_raw LIKE '%详见%')",
+                    rusqlite::params![model, rule.slot],
+                );
                 continue;
             };
             // poe_port_w / uplink_speed 按 C-107-2 尚未落槽位编号（`slot_unregistered`），
@@ -82,7 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 normalization_target_version: Some(version),
                 param_value_raw: Some(raw),
                 norm_value: Some(norm),
-                source_url: None,
+                source_url: src_url.clone(),
                 source_type: "official_field".into(),
                 fetched_at: Some(fetched_at.clone()),
                 verified: true,
@@ -120,12 +130,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// 读整个 dump 目录，按 `productModel` 归组。兼容两种落盘结构：
+/// 读整个 dump 目录，按**文件名**归组成库内型号。兼容两种落盘结构：
 /// `{"code":0,"data":{"specItems":[...]}}` 与裸数组。
-fn load_dump(dir: &Path) -> Result<BTreeMap<String, (Vec<Value>, String)>, Box<dyn std::error::Error>> {
+///
+/// 为什么键用文件名而不是 `productModel`：文件名是抓取方按**报价单型号**起的，`sku` 表用的
+/// 也是报价单型号；而官网 `productModel` 常带厂商前缀（同一台机器两个名字）。按 `productModel`
+/// 归组时，带前缀的子件（线卡 / 电源 / 引擎）会与库内型号对不上，整批 dump 落成
+/// `unmatched_dump_models` 却没有任何报错——2026-12-09 抓 49 个机框子件时实测踩到。
+/// 文件名缺失或明显是错误页（`api-error` 等）时跳过，不猜。
+fn load_dump(dir: &Path) -> Result<BTreeMap<String, (Vec<Value>, String, Option<String>)>, Box<dyn std::error::Error>> {
     // 每个型号带上落盘时刻：`fetched_at` 的全部意义就是「这条是上周的还是去年的」（D-404），
     // 写死一个常量等于把这个能力废掉。用 dump 文件 mtime 作抓取时刻。
-    let mut out: BTreeMap<String, (Vec<Value>, String)> = BTreeMap::new();
+    let mut out: BTreeMap<String, (Vec<Value>, String, Option<String>)> = BTreeMap::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -149,18 +165,37 @@ fn load_dump(dir: &Path) -> Result<BTreeMap<String, (Vec<Value>, String)>, Box<d
                 .cloned()
                 .unwrap_or_default()
         };
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").trim();
+        if stem.is_empty() || stem == "api-error" || stem == "blocked" {
+            continue;
+        }
+        let key = stem.to_string();
+        if items.is_empty() {
+            continue;
+        }
+        // 抓取时一并落盘的取数地址（`_source.url`）；老 dump 没有这一项就留空，不猜、不拼。
+        let src = v
+            .get("_source")
+            .and_then(|s| s.get("url"))
+            .and_then(Value::as_str)
+            .map(|u| u.to_string());
+        let slot = out
+            .entry(key)
+            .or_insert_with(|| (Vec::new(), mtime.clone(), src.clone()));
+        if slot.2.is_none() {
+            slot.2 = src;
+        }
         for it in items {
-            if let Some(m) = it.get("productModel").and_then(Value::as_str) {
-                if !m.is_empty() {
-                    out.entry(m.to_string())
-                        .or_insert_with(|| (Vec::new(), mtime.clone()))
-                        .0
-                        .push(it);
-                }
-            }
+            slot.0.push(it);
         }
     }
     Ok(out)
+}
+
+/// 「参考整机XX」「详见安装手册」这类指向文字：不含本条型号的数值，不能当值解析。
+fn is_pointer_text(val: &str) -> bool {
+    const MARKS: [&str; 5] = ["参考整机", "参考机箱", "见整机", "详见", "同上"];
+    MARKS.iter().any(|m| val.contains(m))
 }
 
 /// 规则命中：先判排除、再判包含。顺序不可换（见 `slot_map` 模块注释）。
@@ -178,12 +213,25 @@ fn evaluate(rule: &SlotRule, rows: &[Value]) -> Option<(String, String)> {
         .filter_map(|it| {
             let title = it.get("title").and_then(Value::as_str)?;
             let val = it.get("val").and_then(Value::as_str)?;
+            // 子件页常把数值写成指向文字：「整机包转发率 = 参考整机某型号」。
+            // 规则里的 `exclude: ["参考"]` 只查标题，查不到这里，于是 `first_int` 从型号名里
+            // 抽出 7006 当包转发率（2026-12-09 抓机框子件实测）。指向文字不算值，整行跳过。
+            if is_pointer_text(val) {
+                return None;
+            }
             hits(rule, title).then_some((title, val))
         })
         .collect();
     if hits_rows.is_empty() {
         return None;
     }
+
+    // 官网 dump 里同一 `(标题, 值)` 会重复出现（149 个型号共 4162 条，实测 2026-12-09），
+    // 而 `aggregate=sum` 会把重复行当成两个分项相加——一台 8 口机器被算成 16 口，
+    // 于是 16 口需求错配到 8 口机型上、价格还更低，表面上"更优"。
+    // 完全相同的一行不是两个分项，按 (title, val) 去重；不同标题（千兆电口 / 万兆电口）照旧相加。
+    let mut seen: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
+    hits_rows.retain(|(t, v)| seen.insert((*t, *v)));
 
     // 有总计字段就只认总计，避免与分项重复相加
     if !rule.prefer.is_empty() {
@@ -518,6 +566,33 @@ mod tests {
         let (raw, norm) = evaluate(&r, &rows).unwrap();
         assert_eq!(norm, "26", "有总计就只认总计，不能 26+24 翻倍");
         assert_eq!(raw, "26");
+    }
+
+    #[test]
+    fn duplicate_rows_do_not_double_the_count() {
+        // 官网 dump 同一 (标题, 值) 会重复出现；sum 相加会把 8 口机器算成 16 口，
+        // 于是 16 口需求错配到 8 口机上（2026-12-09 实测：一台 8 口 PoE 机被算成 16 口）
+        let r = rule("copper_ports", "count", "sum", &["总电口数", "千兆电口"], &[]);
+        let rows = [row("千兆电口", "8"), row("千兆电口", "8")];
+        assert_eq!(evaluate(&r, &rows).unwrap().1, "8", "重复行不是两个分项");
+    }
+
+    #[test]
+    fn distinct_titles_still_add_up() {
+        // 去重只去「完全相同的一行」，不同标题照旧相加
+        let r = rule("copper_ports", "count", "sum", &["千兆电口", "百兆电口"], &[]);
+        let rows = [row("千兆电口", "8"), row("百兆电口", "4")];
+        assert_eq!(evaluate(&r, &rows).unwrap().1, "12");
+    }
+
+    #[test]
+    fn pointer_text_is_not_a_value() {
+        // 「整机包转发率 = 参考整机某型号」曾被 first_int 从型号名里抽出数字当包转发率
+        assert!(is_pointer_text("参考整机某型号或某型号"));
+        assert!(is_pointer_text("详见安装手册"));
+        let mut r = rule("forwarding_mpps", "count", "max", &["整机包转发率"], &[]);
+        let rows = [row("整机包转发率", "参考整机某型号或某型号")];
+        assert!(evaluate(&r, &rows).is_none(), "指向文字不是数值，不许抽型号里的数字");
     }
 
     #[test]
