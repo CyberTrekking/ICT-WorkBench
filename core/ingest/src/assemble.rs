@@ -494,10 +494,20 @@ pub fn assemble_line(
                     .sum();
                 let carry = cards.saturating_sub(u32::from(shared_no_ports));
                 if per > 0.0 {
-                    format!(
-                        "（多出来的口是给「一块卡最多带 {per:.0} 台」让路：本单 {onu_points:.0} 台，能转发的是 {carry} 块卡 × {per:.0} = {:.0} 台，不是配错）",
-                        per * f64::from(carry)
-                    )
+                    // D-559：同一段里原来前一句写「{carry} 块卡 × {per} = 640 台（能转发）」、
+                    // 后一句又写「有效 400 台」，一句 640 一句 400，客户不知道该信哪个。
+                    // 现在前一句只说「几块卡、卡和多少」，并把整机上限一起摆出来，口径统一到「取小」。
+                    let unit_cap = c.supply.get("onu_access_max").copied().unwrap_or(0.0);
+                    let card_sum = per * f64::from(carry);
+                    if unit_cap > 0.0 && unit_cap + 1e-9 < card_sum {
+                        format!(
+                            "（多出来的口是给「一块卡最多带 {per:.0} 台」让路：本单 {onu_points:.0} 台，{carry} 块卡合计 {card_sum:.0} 台，但整机只认 {unit_cap:.0} 台——取小，不是配错）"
+                        )
+                    } else {
+                        format!(
+                            "（多出来的口是给「一块卡最多带 {per:.0} 台」让路：本单 {onu_points:.0} 台，{carry} 块卡合计 {card_sum:.0} 台，不是配错）"
+                        )
+                    }
                 } else {
                     String::new()
                 }

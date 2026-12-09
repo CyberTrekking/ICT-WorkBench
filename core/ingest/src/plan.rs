@@ -850,7 +850,12 @@ pub fn family_cls_equivalent(want: &str, have: &str) -> bool {
 ///
 /// 三条都满足才允许（审查建议的三条限定，均可机检）：
 /// ① 这单里有 OLT 和分光器（没有的话 ONU 本来就无上联，`expand_optical` 也会早退）；
-/// ② 这行之后不再有 switch / chassis / olt 行（必须是最后一个交换层）；
+/// ② 这行之后不再有 switch / chassis 行（必须是最后一个交换层），
+///    **且这一层自己写明了是接入层**——只靠「排在最后」不够：
+///    客户把「接入 2 台」写在「汇聚 1 台」前面时，行序末尾反而是汇聚层，
+///    上一版就是这么让 ONU 当了汇聚、纯电口小机当了接入，拓扑整条反转还零提示。
+///    新规则：**多层、又没写层位（label 不含「接入」），一律不许 ONU 顶**；
+///    单层则末层即接入，照旧允许。
 /// ③ 这层硬约束里没有「独立光口台数」要求——ONU 那几个光口是 SFP/PON 复用口，
 ///    按 D-552 三态口径算的是上联位，不是给下游供以太网上联的口。
 fn onu_may_fill_switch(line: &LineSpec, idx: usize, lines: &[LineSpec]) -> bool {
@@ -868,6 +873,16 @@ fn onu_may_fill_switch(line: &LineSpec, idx: usize, lines: &[LineSpec]) -> bool 
         matches!(l.class.as_deref(), Some("switch") | Some("chassis"))
     });
     if later_switch {
+        return false;
+    }
+    // 层位必须写清楚：多层单里「排在最后」不等于「是接入层」（客户会倒着写）。
+    // 只有单层交换，或本层 label 明写「接入」，才允许 ONU 顶上。
+    let switch_rows = lines
+        .iter()
+        .filter(|l| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
+        .count();
+    let label_says_access = line.label.contains("接入");
+    if switch_rows > 1 && !label_says_access {
         return false;
     }
     let wants_uplink_ports = line.hard.iter().any(|r| {
@@ -3999,7 +4014,18 @@ mod optical_line_tests {
             mk("splitter", "分光器"),
         ];
         assert!(!onu_may_fill_switch(&lines[0], 0, &lines), "后面还有交换层，汇聚不许 ONU 顶");
-        assert!(onu_may_fill_switch(&lines[1], 1, &lines), "最后一层接入可以 ONU 顶");
+        assert!(onu_may_fill_switch(&lines[1], 1, &lines), "最后一层且写明接入，可以 ONU 顶");
+
+        // 客户把「接入」写在「汇聚」前面（真实需求里随手写）：
+        // 末层是汇聚、首层是接入——两层都不许 ONU 顶，否则拓扑会整条反转。
+        let reversed = vec![
+            mk("switch", "接入"),
+            mk("switch", "汇聚"),
+            mk("olt", "OLT"),
+            mk("splitter", "分光器"),
+        ];
+        assert!(!onu_may_fill_switch(&reversed[0], 0, &reversed), "接入写在前面就不是末层了");
+        assert!(!onu_may_fill_switch(&reversed[1], 1, &reversed), "汇聚层永远不许 ONU 顶");
 
         // 没有 OLT / 分光器：ONU 无上联，任何层都不许
         let bare = vec![mk("switch", "接入")];
