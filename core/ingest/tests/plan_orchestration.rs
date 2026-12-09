@@ -444,10 +444,12 @@ fn frame_chassis_takes_ports_from_the_board_line_after_it() {
                 包转发率51200Mpps 1台；\
                 S770-5 主控处理单元,支持2*10GE(SFP+)+24*GE(SFP),或8*10GE(SFP+)业务端口 1个；";
     let (lines, notes) = ictwb_ingest::nlq::bom_layers(text).expect("机框层要成层，不能丢");
+    // D-517：框式层标 chassis。客户写「框式」就是要机箱，标成 switch 会让引擎
+    // 拿一台 1U 交换机顶掉它（案例 11 实测：432Gbps 对 68.2Tbps 要求，差 158 倍）。
     let core = lines
         .iter()
-        .find(|l| l["class"] == "switch")
-        .expect("框式核心必须成 switch 层");
+        .find(|l| l["class"] == "chassis")
+        .expect("框式核心必须成 chassis 层，不能当普通交换机选型");
     let hard: Vec<(String, f64)> = core["hard"]
         .as_array()
         .unwrap()
@@ -548,5 +550,48 @@ fn one_board_covering_all_port_needs_beats_two_specialised_boards() {
         "应选单块通吃板，实际价格 {}，装配说明 {:?}",
         built.price,
         built.assembly
+    );
+}
+
+#[test]
+fn plain_list_rates_are_degradable_but_tender_rates_are_hard() {
+    // D-517：交换容量 / 包转发率这两项，普通清单里几乎每个型号都抄着同一段模板
+    // （「交换容量396Gbps | 包转发率110Mpps」），当硬约束会把能用的机型全淘汰；
+    // 但招标/废标口径下这两项是评标线，放宽就是交废标方案。所以按语义分流。
+    let plain = "8口千兆交换机 接入交换机 | 交换容量336Gbps | 包转发率92Mpps | 下行8个GE电口 1台";
+    let (lines, _) = ictwb_ingest::nlq::bom_layers(plain).expect("普通清单要成层");
+    let l0 = &lines[0];
+    let hard: Vec<&str> = l0["hard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["slot"].as_str())
+        .collect();
+    let expect: Vec<&str> = l0["expect"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["slot"].as_str())
+        .collect();
+    assert!(
+        !hard.contains(&"switch_capacity_gbps") && !hard.contains(&"forwarding_mpps"),
+        "普通清单的两率不能当硬约束，实际 hard={hard:?}"
+    );
+    assert!(
+        expect.contains(&"switch_capacity_gbps") && expect.contains(&"forwarding_mpps"),
+        "普通清单的两率要进可降项，实际 expect={expect:?}"
+    );
+
+    let tender = "8口千兆交换机 接入交换机 | 技术规范书 | 必须满足 | 交换容量336Gbps | 包转发率92Mpps | 下行8个GE电口 1台";
+    let (lines, _) = ictwb_ingest::nlq::bom_layers(tender).expect("招标清单要成层");
+    let hard: Vec<&str> = lines[0]["hard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["slot"].as_str())
+        .collect();
+    assert!(
+        hard.contains(&"switch_capacity_gbps"),
+        "招标语义下两率必须仍是硬约束（否则等于交废标方案），实际 hard={hard:?}"
     );
 }

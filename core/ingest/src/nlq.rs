@@ -82,6 +82,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 if b_gig > 0 || b_ten > 0 {
                     let label: String = seg.chars().take(18).collect();
                     let mut hard: Vec<serde_json::Value> = Vec::new();
+                    let mut expect: Vec<serde_json::Value> = Vec::new();
                     if b_gig > 0 {
                         hard.push(json!({"slot": "fiber_ports", "at_least": b_gig}));
                     }
@@ -91,13 +92,25 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                     if seg.contains("三层") || seg.contains("OSPF") || seg.contains("静态路由") {
                         hard.push(json!({"slot": "layer3", "present": true}));
                     }
+                    let bid = bid_spec(seg);
                     if let Some(g) = value_after(seg, "交换容量") {
-                        hard.push(json!({"slot": "switch_capacity_gbps", "at_least": g}));
+                        if bid {
+                            hard.push(json!({"slot": "switch_capacity_gbps", "at_least": g}));
+                        } else {
+                            expect.push(json!({"slot": "switch_capacity_gbps", "demand": g}));
+                        }
                     }
                     if let Some(m) = value_after(seg, "包转发率") {
-                        hard.push(json!({"slot": "forwarding_mpps", "at_least": m}));
+                        if bid {
+                            hard.push(json!({"slot": "forwarding_mpps", "at_least": m}));
+                        } else {
+                            expect.push(json!({"slot": "forwarding_mpps", "demand": m}));
+                        }
                     }
-                    lines.push(json!({"label": label, "class": "switch", "qty": qty, "hard": hard}));
+                    // D-517：客户写「框式/机框」是要机箱，不是要「能过端口的最省机器」。
+                    // 标成 chassis 后候选池只剩机箱，必然走机框装配——否则会拿一台 1U 交换机顶掉
+                    // 客户明确要的框式核心（案例 11 实测：1U 432Gbps 对 68.2Tbps 要求，差 158 倍）。
+                    lines.push(json!({"label": label, "class": "chassis", "qty": qty, "hard": hard, "expect": expect}));
                     notes.push(format!(
                         "「{label}」本身没写端口，按紧随其后那段的板卡规格取需求（千兆光口 {b_gig} / 万兆光口 {b_ten}）——\
                          这是抄清单的写法，按「配一片这样的板卡」理解；实配几片由机框装配按业务板槽位数定"
@@ -201,6 +214,8 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             continue;
         }
         let mut hard = Vec::new();
+        // D-517：非招标单里，「交换容量 / 包转发率」进这里（可降项），由结果页写偏离，不进淘汰。
+        let mut expect: Vec<serde_json::Value> = Vec::new();
         if cu > 0 {
             hard.push(json!({"slot": "copper_ports", "at_least": cu}));
         }
@@ -223,13 +238,27 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         }
         // D-482：招标单把「交换容量≥598Gbps / 包转发率≥222Mpps」写成废标线。
         // 这不是"建议性能"，达不到直接不合格，因此按硬约束处理。
+        let bid = bid_spec(seg);
         if let Some(g) = value_after(seg, "交换容量") {
-            hard.push(json!({"slot": "switch_capacity_gbps", "at_least": g}));
-            notes.push(format!("交换容量按 {g} Gbps 卡（招标文件写法通常是「≥xxGbps」）"));
+            if bid {
+                hard.push(json!({"slot": "switch_capacity_gbps", "at_least": g}));
+                notes.push(format!("交换容量按 {g} Gbps 卡——这段有招标/废标语义，按废标线处理"));
+            } else {
+                expect.push(json!({"slot": "switch_capacity_gbps", "demand": g}));
+                notes.push(format!(
+                    "交换容量写的是 {g} Gbps，按「可降项」处理（这段没有招标/废标语义）；\
+                     结果页会给每层标实配值差多少，如果这行其实是废标线，说一句「这是招标单」即可改回硬卡"
+                ));
+            }
         }
         if let Some(m) = value_after(seg, "包转发率") {
-            hard.push(json!({"slot": "forwarding_mpps", "at_least": m}));
-            notes.push(format!("包转发率按 {m} Mpps 卡"));
+            if bid {
+                hard.push(json!({"slot": "forwarding_mpps", "at_least": m}));
+                notes.push(format!("包转发率按 {m} Mpps 卡——这段有招标/废标语义，按废标线处理"));
+            } else {
+                expect.push(json!({"slot": "forwarding_mpps", "demand": m}));
+                notes.push(format!("包转发率写的是 {m} Mpps，按「可降项」处理（同上）"));
+            }
         }
         // D-478：「4万兆」不只是「4 个光口」，还得是万兆。光看 fiber_ports 会把 1G 光口放进来。
         if let Some(n) = ten_gig_count(seg) {
@@ -257,7 +286,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         } else {
             "switch"
         };
-        lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard}));
+        lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect}));
 
         // 剩下的功能要求只提示、不判定：这几个词在库里还没有对应槽位，硬套会误杀。
         // （三层路由已升为 hard 判定，见上面 D-477。）
@@ -461,6 +490,19 @@ fn board_ports(seg: &str) -> (u32, u32) {
         i = k;
     }
     (gig, ten)
+}
+
+/// 招标语义：只有这种需求才把「交换容量 / 包转发率」当废标线（D-482 的原文就是「招标单」）。
+///
+/// 普通清单里这两个数是抄模板的规格描述。当硬约束的代价是实测出来的：
+/// 案例 11 明确写着「容量 396Gbps / 转发 110Mpps」，把这两条当废标线，
+/// 整单 738,077（成本 225,617）；降为「可降项 + 说明偏离」后 257,867（成本 64,256）。
+/// 而专家成品对这 42 项里的 11 项都写的是负偏离——说明它本来就不是废标线。
+/// 反过来，真招标单（出现「废标 / 投标 / 技术规范」等字样）该否就否，不能靠偏离糊过去。
+fn bid_spec(seg: &str) -> bool {
+    ["废标", "招标", "投标", "技术规范", "必须满足", "不低于", "不得低于"]
+        .iter()
+        .any(|k| seg.contains(k))
 }
 
 fn sum_ports(seg: &str) -> (u32, u32) {

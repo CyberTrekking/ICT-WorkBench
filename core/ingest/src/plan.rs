@@ -989,7 +989,6 @@ pub fn plan_all_tiers_full(
         .zip(pools.iter())
         .map(|(l, p)| triage(l, p))
         .collect();
-
     // 机框装配兜底（D-501）：一层的成品候选被硬约束全淘汰（或根本没有成品能满足）时，
     // 试一次「机箱 + 线卡 + 引擎 + 电源」。只在全灭时试——正常单子一个字节都不受影响。
     let chassis_pool: Vec<Cand> = cands
@@ -1010,6 +1009,10 @@ pub fn plan_all_tiers_full(
             if let Some(note) = a.assembly.clone() {
                 notices.push(format!("{label}：库里没有单机能满足的成品，已按机框装配——{note}"));
             }
+            // 装配出来的整机标的是 switch，需求写的是 chassis：它就是按这条需求装的，
+            // 品类以需求为准，否则刚装好的机框会被「品类不对」二次挡死。
+            let mut a = a;
+            a.cls = line.class.clone();
             triages[i] = triage(line, std::slice::from_ref(&a));
         }
     }
@@ -1357,7 +1360,13 @@ pub fn ensure_poe_need(demand: &mut Demand) -> Option<String> {
     // 实测核心层直接 0 可选，报出来的原因是「poe: 官网没写这个参数」。
     // 接入层的近似判法：台数最多的那一层（现场就是一堆接入、一两台核心）；
     // 台数并列时取电口少的那层（接入机口少台多）。
-    let mut sw: Vec<(usize, u32, f64)> = Vec::new();
+    // D-518：核心 / 汇聚这类「上联层」不接终端，不该被补「必须有 PoE」。
+    // 判据不看名字（名字客户随便写），看需求本身：要万兆上联、或光口 ≥24，
+    // 就是往下一层/上行去的层，不是插电脑插 AP 的接入层。
+    // 案例 8 实测：核心 2 台、汇聚 2 台并列，挑「台数最多」时落在汇聚上，
+    // 给汇聚补了「必须有 PoE」→ 机框官网没这一项 → 整层判证据不足 → 整单不可交付，
+    // 而它的机框装配其实已经配出来了（机框 + 2 块 24 光口板，插槽校验通过）。
+    let mut sw: Vec<(usize, u32, f64, bool)> = Vec::new();
     for (i, l) in demand.lines.iter().enumerate() {
         if !matches!(l.class.as_deref(), Some("switch") | Some("chassis")) {
             continue;
@@ -1371,12 +1380,19 @@ pub fn ensure_poe_need(demand: &mut Demand) -> Option<String> {
                 _ => None,
             })
             .unwrap_or(f64::MAX);
-        sw.push((i, l.qty, cu));
+        let uplink_like = l.hard.iter().any(|r| r.slot == "fiber_10g_ports")
+            || l
+                .hard
+                .iter()
+                .any(|r| r.slot == "fiber_ports" && matches!(r.kind, Kind::AtLeast(v) if v >= 24.0));
+        sw.push((i, l.qty, cu, uplink_like));
     }
-    let target = if sw.len() == 1 {
-        Some(sw[0].0)
+    let access: Vec<&(usize, u32, f64, bool)> = sw.iter().filter(|x| !x.3).collect();
+    let target = if access.len() == 1 {
+        Some(access[0].0)
     } else {
-        sw.iter()
+        access
+            .iter()
             .max_by(|a, b| {
                 a.1.cmp(&b.1)
                     .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
@@ -1393,6 +1409,13 @@ pub fn ensure_poe_need(demand: &mut Demand) -> Option<String> {
             });
             touched += 1;
         }
+    }
+    if target.is_none() {
+        // 全是上联/核心层：不硬加，但要说清楚，别让客户以为 PoE 已经算过了
+        return Some(format!(
+            "这单有 {powered} 台无线/摄像头要靠网线供电，但交换机层里没有接入层（都是万兆上联/光口≥24 的核心汇聚层），\
+             所以没自动补「必须有 PoE」——PoE 供电请人工确认"
+        ));
     }
     (touched > 0).then(|| {
         format!(

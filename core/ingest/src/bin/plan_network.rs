@@ -896,6 +896,34 @@ fn main() {
         for n in &mod_notes {
             println!("  [光模块] {n}");
         }
+        // D-517：可降项（非招标单的交换容量 / 包转发率）不淘汰，但账必须写清楚：
+        // 要求多少、实配多少、差多少。不写这一行，就等于偷偷把客户的指标降了。
+        for l in &demand.lines {
+            for e in &l.expect {
+                if e.slot != "switch_capacity_gbps" && e.slot != "forwarding_mpps" {
+                    continue;
+                }
+                let Some(row) = set.rows.iter().find(|r| r.label == l.label) else {
+                    continue;
+                };
+                let cn = slot_cn(&e.slot);
+                match row.cand.supply.get(&e.slot).copied() {
+                    Some(have) if e.demand > 0.0 && have + 1e-9 < e.demand => println!(
+                        "  [可降] {} {}：要求 ≥{:.0}，实配 {:.0}（差 {:.0}）——按可降项处理，不是废标线就可以接受",
+                        row.label,
+                        cn,
+                        e.demand,
+                        have,
+                        e.demand - have
+                    ),
+                    None => println!(
+                        "  [可降] {} {}：要求 ≥{:.0}，这台官网没有这项数据——请人工核对",
+                        row.label, cn, e.demand
+                    ),
+                    _ => {}
+                }
+            }
+        }
         // D-496：偏离不打印就等于没注明——用户看不到，导出表里也只有列名没有值
         for d in &devs {
             println!(
