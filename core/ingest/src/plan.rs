@@ -1013,7 +1013,15 @@ pub fn plan_all_tiers_full(
             // 品类以需求为准，否则刚装好的机框会被「品类不对」二次挡死。
             let mut a = a;
             a.cls = line.class.clone();
-            triages[i] = triage(line, std::slice::from_ref(&a));
+            let mut t2 = triage(line, std::slice::from_ref(&a));
+            // 装配产物同样过不了时，别把原来那批「证据不足」的候选冲掉。
+            // 案例 8 实测：装配产物是一台机箱，判定卡在「poe 没写」，
+            // 覆盖后用户看到「最接近的是一台机箱」——而真实答案是「8 台同品类里 4 台缺电口数」。
+            if t2.ok.is_empty() {
+                triages[i].unsure.append(&mut t2.unsure);
+            } else {
+                triages[i] = t2;
+            }
         }
     }
 
@@ -1380,11 +1388,17 @@ pub fn ensure_poe_need(demand: &mut Demand) -> Option<String> {
                 _ => None,
             })
             .unwrap_or(f64::MAX);
-        let uplink_like = l.hard.iter().any(|r| r.slot == "fiber_10g_ports")
-            || l
-                .hard
-                .iter()
-                .any(|r| r.slot == "fiber_ports" && matches!(r.kind, Kind::AtLeast(v) if v >= 24.0));
+        // 判成上联层要同时满足两条：**没有电口需求** + 万兆上联或光口 ≥24。
+        // 只看光口会把「24 口电 + 4 个 1G/10G SFP+」的真接入层误判成上联层：
+        // 案例 1 的四个接入层全是这个写法，结果 PoE 一条都没补到它们身上，
+        // 反而补到了防火墙那一段（审查 T16 抓的）。
+        let has_copper = l.hard.iter().any(|r| r.slot == "copper_ports");
+        let uplink_like = !has_copper
+            && (l.hard.iter().any(|r| r.slot == "fiber_10g_ports")
+                || l
+                    .hard
+                    .iter()
+                    .any(|r| r.slot == "fiber_ports" && matches!(r.kind, Kind::AtLeast(v) if v >= 24.0)));
         sw.push((i, l.qty, cu, uplink_like));
     }
     let access: Vec<&(usize, u32, f64, bool)> = sw.iter().filter(|x| !x.3).collect();

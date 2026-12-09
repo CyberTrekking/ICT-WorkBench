@@ -52,6 +52,9 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     let mut notes: Vec<String> = Vec::new();
     for (seg_i, seg) in segs.iter().enumerate() {
         let Some(qty) = qty_of(seg) else { continue };
+        // 招标文件的常见版式：「技术规范（必须满足）：」单独成段、指标写在下一段。
+        // 只读本段会把这种单子当普通清单，把废标线当可降项——所以要能看见上一段。
+        let prev_seg = seg_i.checked_sub(1).and_then(|k| segs.get(k)).map(|s| s.as_str());
         // D-488：真实清单会重复写同一个数——「24口网络交换机 24口(非POE)」，
         // 直接相加会变成 48 口，选型就选大了一档。相同数值只算一次，不同的才相加。
         // D-489：工程量清单是「名称 + 规格、型号」两段，两段会各写一遍端口数：
@@ -72,13 +75,30 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         //    S770-5 主控处理单元,支持2*10GE(SFP+)+24*GE(SFP),或8*10GE(SFP+) 1个；`
         // 只看本段时端口是 0，整层被当成「另需采购」丢掉——案例 11 因此漏了 4 台框式核心（专家报 95,052）。
         // 这里把后面那段的板卡规格当作这一层的端口需求；找不到板卡段就不猜，仍按原路走。
-        if cu == 0 && fi == 0 && (seg.contains("框式") || seg.contains("机框") || seg.contains("主机箱")) {
-            if let Some(board) = segs[seg_i + 1..]
-                .iter()
-                .take(2)
-                .find(|t| is_board_seg(t))
+        // 「框式 / 机框 / 主机箱」= 客户要的是机箱，不是「能过端口的最省机器」。
+        // 三个反例（审查 T16）：
+        //  ① 框式和端口写在同一句 → 老条件要求 cu==0，于是漏判成普通交换机，配成 1U；
+        //  ② 「非框式交换机」也命中「框式」→ 否定词必须排掉；
+        //  ③ 24 口接入层写「机框式」→ 会配 16 倍价钱的机箱，至少要留一句提示。
+        let chassis_word = (seg.contains("框式") || seg.contains("机框") || seg.contains("主机箱"))
+            && !seg.contains("非框式")
+            && !seg.contains("非机框")
+            && !seg.contains("不用框式");
+        if chassis_word {
+            // 端口先看本段（同句写法），本段没有再看紧跟着的板卡行
+            let (mut b_gig, mut b_ten) = (cu, fi);
+            if b_gig == 0 && b_ten == 0 {
+                if let Some(board) = segs[seg_i + 1..]
+                    .iter()
+                    .take(2)
+                    .find(|t| is_board_seg(t))
+                {
+                    let (g, t) = board_ports(board);
+                    b_gig = g;
+                    b_ten = t;
+                }
+            }
             {
-                let (b_gig, b_ten) = board_ports(board);
                 if b_gig > 0 || b_ten > 0 {
                     let label: String = seg.chars().take(18).collect();
                     let mut hard: Vec<serde_json::Value> = Vec::new();
@@ -92,7 +112,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                     if seg.contains("三层") || seg.contains("OSPF") || seg.contains("静态路由") {
                         hard.push(json!({"slot": "layer3", "present": true}));
                     }
-                    let bid = bid_spec(seg);
+                    let bid = bid_spec(seg, prev_seg);
                     if let Some(g) = value_after(seg, "交换容量") {
                         if bid {
                             hard.push(json!({"slot": "switch_capacity_gbps", "at_least": g}));
@@ -111,10 +131,25 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                     // 标成 chassis 后候选池只剩机箱，必然走机框装配——否则会拿一台 1U 交换机顶掉
                     // 客户明确要的框式核心（案例 11 实测：1U 432Gbps 对 68.2Tbps 要求，差 158 倍）。
                     lines.push(json!({"label": label, "class": "chassis", "qty": qty, "hard": hard, "expect": expect}));
-                    notes.push(format!(
-                        "「{label}」本身没写端口，按紧随其后那段的板卡规格取需求（千兆光口 {b_gig} / 万兆光口 {b_ten}）——\
-                         这是抄清单的写法，按「配一片这样的板卡」理解；实配几片由机框装配按业务板槽位数定"
-                    ));
+                    if cu == 0 && fi == 0 {
+                        notes.push(format!(
+                            "「{label}」本身没写端口，按紧随其后那段的板卡规格取需求（千兆光口 {b_gig} / 万兆光口 {b_ten}）——\
+                             这是抄清单的写法，按「配一片这样的板卡」理解；实配几片由机框装配按业务板槽位数定"
+                        ));
+                    } else {
+                        notes.push(format!(
+                            "「{label}」按框式/机框处理（客户写的就是框式）：端口按本段取（千兆光口 {b_gig} / 万兆光口 {b_ten}），\
+                             整机按机箱 + 线卡 + 主控 + 电源装配"
+                        ));
+                    }
+                    // 反例③：小口数却写「机框式」，会配出十几倍价钱的机箱。不拦，但必须让人看见。
+                    if b_gig + b_ten <= 26 && !seg.contains("三层") {
+                        notes.push(format!(
+                            "「{label}」只有 {} 个口却写了框式/机框：机框的单口成本通常是 1U 的十几倍，\
+                             确认是不是确实要机框——不是的话说一句「这台按 1U」即可",
+                            b_gig + b_ten
+                        ));
+                    }
                     continue;
                 }
             }
@@ -238,7 +273,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         }
         // D-482：招标单把「交换容量≥598Gbps / 包转发率≥222Mpps」写成废标线。
         // 这不是"建议性能"，达不到直接不合格，因此按硬约束处理。
-        let bid = bid_spec(seg);
+        let bid = bid_spec(seg, prev_seg);
         if let Some(g) = value_after(seg, "交换容量") {
             if bid {
                 hard.push(json!({"slot": "switch_capacity_gbps", "at_least": g}));
@@ -268,6 +303,20 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 seg.chars().take(16).collect::<String>(),
                 n
             ));
+        }
+        // 名字里就写着「POE」的层，必须真的带 PoE——库里查不到 poe 的机型不能中标。
+        // 案例 1 实测：4 个「24口接入层交换机POE」层的 hard 里一条 poe 都没有，
+        // 结果配了不带 PoE 的机型；而自动补 PoE 又补到了防火墙那一段（审查 T16 的 K5/K6）。
+        let up = seg.to_uppercase();
+        let says_no_poe = up.contains("非POE")
+            || up.contains("非 POE")
+            || up.contains("不带POE")
+            || up.contains("无需POE")
+            || up.contains("无POE");
+        if (up.contains("POE") || seg.contains("供电交换机")) && !says_no_poe {
+            if !hard.iter().any(|r| r["slot"] == "poe") {
+                hard.push(json!({"slot": "poe", "present": true}));
+            }
         }
         let label: String = seg.chars().take(16).collect();
         // D-484：GPON/EPON 光单元不是交换机，标成 pon 让品类准入直接挡掉，
@@ -499,10 +548,44 @@ fn board_ports(seg: &str) -> (u32, u32) {
 /// 整单 738,077（成本 225,617）；降为「可降项 + 说明偏离」后 257,867（成本 64,256）。
 /// 而专家成品对这 42 项里的 11 项都写的是负偏离——说明它本来就不是废标线。
 /// 反过来，真招标单（出现「废标 / 投标 / 技术规范」等字样）该否就否，不能靠偏离糊过去。
-fn bid_spec(seg: &str) -> bool {
-    ["废标", "招标", "投标", "技术规范", "必须满足", "不低于", "不得低于"]
-        .iter()
-        .any(|k| seg.contains(k))
+/// 这段是不是「废标线」口径。
+///
+/// 判据只能落在**明确的强制语义**上，不能落在「招标」这个泛词上：
+/// 项目名常写「XX招标中心弱电工程」，用单字「招标」判会把普通清单整单判成招标单，
+/// 两率变硬约束、白贵几千块（审查 T16 抓的反例）。
+/// 反过来，「≥396Gbps」「不低于 396Gbps」是同一句话，前者更常见，
+/// 漏了 `≥` 就等于把废标线当可降项（同一轮审查抓的：一字之差 7 倍价差）。
+fn bid_spec(seg: &str, prev: Option<&str>) -> bool {
+    const KEYS: [&str; 8] = [
+        "废标",
+        "投标",
+        "技术规范",
+        "必须满足",
+        "不低于",
+        "不得低于",
+        "招标文件",
+        "招标要求",
+    ];
+    let hit = |t: &str| KEYS.iter().any(|k| t.contains(k));
+    if hit(seg) {
+        return true;
+    }
+    // 符号写法：`交换容量≥396Gbps` / `包转发率 >= 110Mpps`。
+    // 只认紧跟在指标名后面的那一个符号，避免别的 `≥`（如「≥24 口」）误把整段判成招标。
+    let sym_after = |key: &str| {
+        seg.find(key).map_or(false, |i| {
+            let tail: String = seg[i + key.len()..].chars().take(6).collect();
+            tail.contains('≥') || tail.contains('≧') || tail.contains(">=")
+        })
+    };
+    if sym_after("交换容量") || sym_after("包转发率") {
+        return true;
+    }
+    // 上一段是标题行：「技术规范（必须满足）：」这种短行，指标在下一段。
+    prev.map_or(false, |p| {
+        let p = p.trim();
+        p.chars().count() <= 24 && hit(p)
+    })
 }
 
 fn sum_ports(seg: &str) -> (u32, u32) {

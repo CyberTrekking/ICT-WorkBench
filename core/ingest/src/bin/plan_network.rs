@@ -1018,13 +1018,31 @@ fn main() {
                 for i in &items {
                     println!("  · {i}");
                 }
-                println!(
-                    "  这 {} 层合计 {:.0} → {:.0}，省 {:.0} 元（只算上面列出的层）。引擎不会替你放宽——要按精细算就把这两项从需求里去掉",
-                    items.len(),
-                    sum_strict,
-                    sum_loose,
-                    sum_strict - sum_loose
-                );
+                // 招标单里两率是废标线：可以告诉用户「放宽能省多少」当参考，
+                // 但绝不能教他「把这两项从需求里去掉」——一边说这是废标线一边教人删，是自相矛盾。
+                let bid_locked = demand.lines.iter().any(|l| {
+                    l.hard
+                        .iter()
+                        .any(|r| r.slot == "switch_capacity_gbps" || r.slot == "forwarding_mpps")
+                });
+                if bid_locked {
+                    println!(
+                        "  这 {} 层合计 {:.0} → {:.0}，省 {:.0} 元（只算上面列出的层）。\
+                         注意：这几层写的是招标口径，容量/转发是废标线，**不能删**——上面的差价只是「如果不是废标线能省多少」的参考",
+                        items.len(),
+                        sum_strict,
+                        sum_loose,
+                        sum_strict - sum_loose
+                    );
+                } else {
+                    println!(
+                        "  这 {} 层合计 {:.0} → {:.0}，省 {:.0} 元（只算上面列出的层）。引擎不会替你放宽——要按精细算就把这两项从需求里去掉",
+                        items.len(),
+                        sum_strict,
+                        sum_loose,
+                        sum_strict - sum_loose
+                    );
+                }
             }
             if !dearer.is_empty() {
                 println!("\n[可降] 这几层反过来：不卡容量/转发，库里反而只能选更贵的（说明放宽不一定省钱）：");
