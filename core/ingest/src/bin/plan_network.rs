@@ -514,7 +514,22 @@ fn main() {
         // ① 规则把各档都收敛到同一台（规则负责选谁，这是它的正常作用）；
         // ② 合规候选本来就撑不开（数据缺口）。
         let rule_rewrites: Vec<&String> = notices.iter().filter(|n| n.contains("换为")).collect();
-        if !rule_rewrites.is_empty() && rule_rewrites.len() >= sigs.len() {
+        // ③ 客户自己点了型号（结果页改方案后再重算就走这条）——这既不是规则也不是数据缺口。
+        let pinned: Vec<&str> = demand
+            .lines
+            .iter()
+            .filter(|l| !l.models.is_empty())
+            .map(|l| l.label.as_str())
+            .collect();
+        if !pinned.is_empty() {
+            println!(
+                "\n注意：三档是同一套清单——因为你在这些层点名了型号（{}），引擎只能按你点的出。",
+                pinned.join("、")
+            );
+            println!(
+                "  想看成三档的差别，把这些层里的指定型号去掉，让引擎自己选；点名型号仍会被完整校验（端口、供电、上联都照查）。"
+            );
+        } else if !rule_rewrites.is_empty() && rule_rewrites.len() >= sigs.len() {
             println!(
                 "\n注意：三档最后是同一套清单——不是三档没做，是规则把各档都换成了同一台："
             );

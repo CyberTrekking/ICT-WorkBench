@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""配单冒烟：六类典型需求跑一遍，只看「有没有说清楚」和「有没有崩」。
+"""配单冒烟：七类典型需求跑一遍，只看「有没有说清楚」和「有没有崩」。
 
 不是断言某台型号（那会随数据变），而是钉四条硬规矩：
   1. 不许崩溃、不许空输出；
@@ -34,8 +34,11 @@ def run(demand: dict, extra: list[str] | None = None) -> tuple[int, str]:
         os.unlink(path)
 
 
-def line(label, cls, qty, hard=None, expect=None):
-    return {"label": label, "class": cls, "qty": qty, "hard": hard or [], "expect": expect or []}
+def line(label, cls, qty, hard=None, expect=None, models=None):
+    d = {"label": label, "class": cls, "qty": qty, "hard": hard or [], "expect": expect or []}
+    if models:
+        d["models"] = models
+    return d
 
 
 CASES = [
@@ -83,6 +86,16 @@ CASES = [
             ],
         },
         ["PORT_SHORT"],
+    ),
+    (
+        "客户点名型号（三档同单要说明原因）",
+        {
+            "title": "点了型号",
+            "lines": [
+                line("无线覆盖", "ap", 12, models=["MODEL-0296(E)"]),
+            ],
+        },
+        ["点名了型号"],
     ),
     (
         "定不出层（必须报错，不许编）",
