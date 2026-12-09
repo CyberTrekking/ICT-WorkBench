@@ -1752,8 +1752,13 @@ pub fn looks_like_whole_network(demand: &Demand) -> bool {
     if demand.lines.len() < 2 {
         return false;
     }
+    // D-546：全光单把 AP 层换成 optical_ap、并补出 OLT / 分光器，
+    // 这时它也已经是整网了，必须补出口路由器——否则全光链最上游那级是空的。
     demand.lines.iter().any(|l| {
-        matches!(l.class.as_deref(), Some("switch") | Some("ap") | Some("chassis"))
+        matches!(
+            l.class.as_deref(),
+            Some("switch") | Some("ap") | Some("chassis") | Some("optical_ap") | Some("onu") | Some("olt")
+        )
     })
 }
 
@@ -1888,6 +1893,140 @@ pub fn ensure_poe_need(demand: &mut Demand) -> Option<String> {
             "这单有 {powered} 台无线/摄像头要靠网线供电，交换机层已按「必须带 PoE」筛（这些设备不走网线供电的话，说一句「非POE」即可）"
         )
     })
+}
+
+/// D-546（2026-12-09 用户当场定）：全光方案当一条产品线支持。
+///
+/// 用户口径原文：「易光产品正确的配置是路由器-OLT-分光器-ONU（含光AP），
+/// 除了路由器以外全部是易光产品。全光方案要搭配使用，当成一条产品线支持」。
+///
+/// 所以全光单**不是**把 AP 层的品类换成光 AP 就完事，而是要补出中间两级：
+/// OLT（局端）与分光器。缺任一级，方案在物理上接不起来——分光口没法直连 32 台 ONU。
+///
+/// 数量关系（第一性原理，不猜）：
+/// - 分光器台数 = ceil(点位 / 单台分光器最大下联口)。单台最大下联口从**库里候选的实测值**取，
+///   不写死型号也不写死 32；取不到就不展开，让需求自己写层（宁可不做，不瞎配）。
+/// - OLT 要的分光口数 ≥ 分光器台数（一台分光器占用 OLT 一个分光口）。
+/// - 每台分光器挂的点位 ≤ 它的下联口数，按 ceil(点位 / 台数) 反向卡。
+///
+/// 返回一句人话说明补了什么，供结果页展示；没展开就返回 None。
+pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
+    if !demand.optical_ok {
+        return None;
+    }
+    let has_olt = demand.lines.iter().any(|l| l.class.as_deref() == Some("olt"));
+    let has_splitter = demand.lines.iter().any(|l| l.class.as_deref() == Some("splitter"));
+    if has_olt || has_splitter {
+        return None;
+    }
+    let points: u32 = demand
+        .lines
+        .iter()
+        .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("optical_ap") | Some("onu")))
+        .map(|l| l.qty)
+        .sum();
+    if points == 0 {
+        return None;
+    }
+    // 单台分光器最大下联口：只看库里真有这个参数的候选
+    let max_downlink = cands
+        .iter()
+        .filter(|c| c.cls.as_deref() == Some("splitter"))
+        .filter_map(|c| c.supply.get("splitter_downlink_ports").copied())
+        .fold(0.0f64, f64::max);
+    if max_downlink <= 0.0 {
+        return None;
+    }
+    let splitter_n = (points as f64 / max_downlink).ceil().max(1.0) as u32;
+    let per_splitter = (points as f64 / splitter_n as f64).ceil();
+
+    // 光 AP / ONU 层的品类统一成 optical_ap：光口上联那一支必须按光族选，
+    // 不能继续用「ap」这个以太网品类（否则会被 PoE 交换机那一套判据误判，D-543）。
+    for l in demand.lines.iter_mut() {
+        if matches!(l.class.as_deref(), Some("ap") | Some("onu")) {
+            l.class = Some("optical_ap".into());
+        }
+    }
+    // 插在无线层之前：路由器（若还没补）→ OLT → 分光器 → 光 AP
+    let at = demand
+        .lines
+        .iter()
+        .position(|l| l.class.as_deref() == Some("optical_ap"))
+        .unwrap_or(demand.lines.len());
+    demand.lines.insert(
+        at,
+        LineSpec {
+            label: "分光器（全光拓扑：OLT → 分光器 → ONU/光AP）".into(),
+            class: Some("splitter".into()),
+            qty: splitter_n,
+            hard: vec![Requirement { slot: "splitter_downlink_ports".into(), kind: Kind::AtLeast(per_splitter) }],
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+        },
+    );
+    demand.lines.insert(
+        at,
+        LineSpec {
+            label: "OLT 局端（全光拓扑：路由器 → OLT → 分光器）".into(),
+            class: Some("olt".into()),
+            qty: 1,
+            hard: vec![Requirement { slot: "pon_split_ports".into(), kind: Kind::AtLeast(splitter_n as f64) }],
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+        },
+    );
+    Some(format!(
+        "这单按全光拓扑补了两级：OLT 1 台 + 分光器 {splitter_n} 台（点位 {points} 个，单台分光器最多 {max_downlink:.0} 个下联口，每台按 {per_splitter:.0} 个点位算）。全光单不混用以太网交换机；路由器仍可用以太网产品。"
+    ))
+}
+
+/// D-546 拓扑自洽校验：全光方案的四级链必须接得上。
+///
+/// 逐条可证伪（任一命中即该档不能当成品交付）：
+/// 1. 有光 AP/ONU 却没有 OLT → 没有局端，分光口无从谈起；
+/// 2. 有光 AP/ONU 却没有分光器 → ONU 无法直连 OLT 分光口（一拖 32 是分光器的事）；
+/// 3. OLT 分光口总数 < 分光器台数 → 有分光器没处插；
+/// 4. 分光器下联口总数 < 光 AP/ONU 台数 → 挂不下。
+///
+/// 只在这些角色都出现时才判；普通以太网单返回空。
+pub fn check_optical_topo(set: &PlanSet) -> Vec<String> {
+    let sum = |cls: &str, slot: &str| -> (f64, u32) {
+        let mut units = 0u32;
+        let mut cap = 0.0;
+        for r in set.rows.iter().filter(|r| r.cand.cls.as_deref() == Some(cls)) {
+            units += r.qty;
+            cap += r.cand.supply.get(slot).copied().unwrap_or(0.0) * r.qty as f64;
+        }
+        (cap, units)
+    };
+    let (olt_split_ports, olt_units) = sum("olt", "pon_split_ports");
+    let (splitter_ports, splitter_units) = sum("splitter", "splitter_downlink_ports");
+    let (_, term_units) = sum("optical_ap", "copper_ports");
+    let (_, onu_units) = sum("onu", "copper_ports");
+    let terminals = term_units + onu_units;
+    if terminals == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if olt_units == 0 {
+        out.push(format!("全光链断了：有 {terminals} 台 ONU/光 AP，但方案里没有 OLT 局端"));
+    }
+    if splitter_units == 0 {
+        out.push(format!("全光链断了：有 {terminals} 台 ONU/光 AP，但方案里没有分光器（OLT 分光口不能直连这么多台）"));
+    }
+    if olt_units > 0 && splitter_units > 0 && olt_split_ports + 1e-9 < splitter_units as f64 {
+        out.push(format!(
+            "OLT 分光口不够：方案里 {splitter_units} 台分光器，OLT 只有 {olt_split_ports:.0} 个分光口"
+        ));
+    }
+    if splitter_units > 0 && splitter_ports + 1e-9 < terminals as f64 {
+        out.push(format!(
+            "分光器下联口不够：{terminals} 台 ONU/光 AP，分光器合计只有 {splitter_ports:.0} 个下联口"
+        ));
+    }
+    out
 }
 
 pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
@@ -2987,5 +3126,170 @@ cls: Some("ap".into()),
         no_poe.supply.insert("poe".into(), 0.0);
         let t = triage(&line, &[no_poe]);
         assert_eq!(t.ok.len(), 1, "明确不带 PoE 的交换机不碰 PoE，不该被预算规则淘汰");
+    }
+}
+
+/// D-546：全光产品线的两条新逻辑必须有单测 ——
+/// 「补两级」与「四级链校验」都是照着用户口径写的，写错不会有别的门禁发现。
+#[cfg(test)]
+mod optical_line_tests {
+    use super::*;
+
+    fn mk(cls: &str, qty: u32) -> LineSpec {
+        LineSpec {
+            label: cls.into(),
+            class: Some(cls.into()),
+            qty,
+            hard: Vec::new(),
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+        }
+    }
+
+    fn splitter_cand(downlink: f64) -> Cand {
+        let mut supply = Supply::new();
+        supply.insert("splitter_downlink_ports".into(), downlink);
+        Cand {
+            sku: "SPL".into(),
+            // 族判据不在这里测：只用 cls=splitter + 下联口数（门禁禁散落族字面量）
+            series: None,
+            cls: Some("splitter".into()),
+            price: 1000.0,
+            cost: 300.0,
+            grade: ictwb_schema::Grade::E1,
+            supply,
+            facts: vec![],
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+        }
+    }
+
+    fn demand(optical: bool, points: u32) -> Demand {
+        Demand {
+            title: "t".into(),
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: optical,
+            lines: vec![mk("ap", points)],
+        }
+    }
+
+    #[test]
+    fn 全光单补出_olt_与分光器_且_ap_改判光族() {
+        let mut d = demand(true, 32);
+        let cands = vec![splitter_cand(32.0)];
+        let msg = expand_optical(&mut d, &cands).expect("应当展开");
+        assert!(msg.contains("OLT"), "{msg}");
+        assert_eq!(d.lines.len(), 3, "原 1 层 + OLT + 分光器");
+        assert_eq!(d.lines[0].class.as_deref(), Some("olt"));
+        assert_eq!(d.lines[1].class.as_deref(), Some("splitter"));
+        assert_eq!(d.lines[1].qty, 1, "32 点位 / 32 口 = 1 台");
+        assert_eq!(d.lines[2].class.as_deref(), Some("optical_ap"), "AP 必须改判光族");
+        // OLT 的分光口要求 = 分光器台数
+        let need = d.lines[0]
+            .hard
+            .iter()
+            .find(|r| r.slot == "pon_split_ports")
+            .expect("OLT 层必须卡分光口数");
+        assert!(matches!(need.kind, Kind::AtLeast(v) if (v - 1.0).abs() < 1e-9));
+    }
+
+    #[test]
+    fn 六十四点位要两台分光器() {
+        let mut d = demand(true, 64);
+        let msg = expand_optical(&mut d, &[splitter_cand(32.0)]).unwrap();
+        assert_eq!(d.lines[1].qty, 2, "{msg}");
+        let need = d.lines[0]
+            .hard
+            .iter()
+            .find(|r| r.slot == "pon_split_ports")
+            .unwrap();
+        assert!(matches!(need.kind, Kind::AtLeast(v) if (v - 2.0).abs() < 1e-9));
+    }
+
+    #[test]
+    fn 以太网单不展开() {
+        let mut d = demand(false, 32);
+        assert!(expand_optical(&mut d, &[splitter_cand(32.0)]).is_none());
+        assert_eq!(d.lines.len(), 1);
+    }
+
+    #[test]
+    fn 库里没有分光器下联口就不展开() {
+        // 取不到实测值就不瞎配：让需求自己写层，比按型号名猜 32 口可靠
+        let mut d = demand(true, 32);
+        assert!(expand_optical(&mut d, &[]).is_none());
+        assert_eq!(d.lines.len(), 1);
+    }
+
+    fn row(cls: &str, qty: u32, slot: &str, v: f64) -> PlanRow {
+        let mut supply = Supply::new();
+        supply.insert(slot.into(), v);
+        PlanRow {
+            label: cls.into(),
+            qty,
+            cand: Cand {
+                sku: format!("{cls}-x"),
+                series: None,
+                cls: Some(cls.into()),
+                price: 1.0,
+                cost: 1.0,
+                grade: ictwb_schema::Grade::E1,
+                supply,
+                facts: vec![],
+                assembly: None,
+                over: Vec::new(),
+                no_engine: false,
+            },
+            score: 0.0,
+            headroom: None,
+            note: None,
+        }
+    }
+
+    fn set(rows: Vec<PlanRow>) -> PlanSet {
+        PlanSet { tier: ictwb_tier::Tier::Economy, rows, missing: Vec::new(), orphans: Vec::new() }
+    }
+
+    #[test]
+    fn 缺_olt_判不成立() {
+        let s = set(vec![row("splitter", 1, "splitter_downlink_ports", 32.0), row("optical_ap", 32, "copper_ports", 1.0)]);
+        let v = check_optical_topo(&s);
+        assert!(v.iter().any(|x| x.contains("没有 OLT")), "{v:?}");
+    }
+
+    #[test]
+    fn 分光口不够判不成立() {
+        let s = set(vec![
+            row("olt", 1, "pon_split_ports", 4.0),
+            row("splitter", 8, "splitter_downlink_ports", 16.0),
+            row("optical_ap", 32, "copper_ports", 1.0),
+        ]);
+        let v = check_optical_topo(&s);
+        assert!(v.iter().any(|x| x.contains("分光口不够")), "{v:?}");
+    }
+
+    #[test]
+    fn 下联口不够判不成立() {
+        let s = set(vec![
+            row("olt", 1, "pon_split_ports", 16.0),
+            row("splitter", 1, "splitter_downlink_ports", 16.0),
+            row("optical_ap", 32, "copper_ports", 1.0),
+        ]);
+        let v = check_optical_topo(&s);
+        assert!(v.iter().any(|x| x.contains("下联口不够")), "{v:?}");
+    }
+
+    #[test]
+    fn 四级链接得上就通过() {
+        let s = set(vec![
+            row("olt", 1, "pon_split_ports", 4.0),
+            row("splitter", 2, "splitter_downlink_ports", 16.0),
+            row("optical_ap", 32, "copper_ports", 1.0),
+        ]);
+        assert!(check_optical_topo(&s).is_empty());
     }
 }

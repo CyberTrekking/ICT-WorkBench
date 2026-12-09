@@ -460,6 +460,20 @@
         "不支持绑"
       ],
       "note": "D-545：判「这台能不能用 PoE 供电」。round 189 抓到 APF2261 是网线/光纤双模机（PoE 受电口数=1、受电类型含 PoE/PoE+），只按 uplink_split>0 判死会误杀"
+    },
+    "splitter_downlink_ports": {
+      "value_kind": "count",
+      "aggregate": "max",
+      "include": [
+        "分光器下联口数",
+        "下联口数",
+        "分光比"
+      ],
+      "exclude": [
+        "上联",
+        "不支持"
+      ],
+      "note": "D-546：分光器一拖几。全光拓扑 路由器-OLT-分光器-ONU 里，分光器下联口数决定「几个分光器够挂 N 台 ONU」，也决定 OLT 要几个分光口"
     }
   },
   "not_from_param_field": {

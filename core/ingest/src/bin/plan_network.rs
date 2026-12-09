@@ -332,6 +332,11 @@ fn main() {
     }
 
     // 整网要落地就得有出口：客户没提不等于不要，补一层并标明是补的（D-449）
+    // D-546：全光单先把 OLT / 分光器两级补出来，再补出口路由器——顺序不能反，
+    // 否则 ensure_gateway 会按「只有 AP 层」去算网关端口，算出来的口径是错的。
+    if let Some(msg) = ictwb_ingest::plan::expand_optical(&mut demand, &cands) {
+        println!("{msg}");
+    }
     if std::env::args().all(|a| a != "--no-auto-gateway") {
         if let Some(msg) = ictwb_ingest::plan::ensure_gateway(&mut demand) {
             println!("{msg}");
@@ -513,10 +518,10 @@ fn main() {
                 if let Some(l) = demand.lines.iter().find(|l| &l.label == miss) {
                     // D-484：需求写的是库内根本没有的品类（GPON 光单元、监控摄像机这类外购设备）时，
                     // 别说成「硬约束筛空」——那会让人去改参数、白折腾一圈。直接说清楚要外购。
-                    let known = ["switch", "ap", "gateway", "firewall", "chassis", "bridge", "ac", "board"];
+                    let known = ["switch", "ap", "gateway", "firewall", "chassis", "bridge", "ac", "board", "olt", "splitter", "onu", "optical_ap", "cable"];
                     if let Some(cls) = l.class.as_deref().filter(|c| !known.contains(c)) {
                         println!(
-                            "    这层要的是「{}」品类，库里没有这个东西（当前只有交换机/AP/网关/机框/网桥/无线控制器/板卡），属于要另行采购的物料，不是配单能给出来的",
+                            "    这层要的是「{}」品类，库里没有这个东西（当前只有交换机/AP/网关/机框/网桥/无线控制器/板卡，以及全光线的 OLT/分光器/ONU/光AP），属于要另行采购的物料，不是配单能给出来的",
                             cls
                         );
                         continue;
@@ -574,6 +579,19 @@ fn main() {
         let mut mod_notes: Vec<String> = Vec::new();
         append_modules(&mut lines, &set, &demand, &db, &mut mod_notes);
         let tot = totals(&lines);
+        // D-546：全光拓扑四级链（路由器 → OLT → 分光器 → ONU/光AP）必须接得上。
+        // 任一条件不满足，这一档不能当成品交付——分光口不够/下联口不够，
+        // 现场就是插不上，跟参数差一点不是一个性质。
+        if demand.optical_ok {
+            let topo = ictwb_ingest::plan::check_optical_topo(&set);
+            if !topo.is_empty() {
+                for t in &topo {
+                    println!("  ⚠【全光拓扑不成立】{t}");
+                }
+                println!("  本档不能当成品交付：请补分光器/OLT，或减少点位。");
+                continue;
+            }
+        }
         let mut blocked = false;
 
         // PoE 预算跨层校验：供给 = 各台交换机的 PoE 预算 × 台数；需求 = 需求侧声明的受电总功率。

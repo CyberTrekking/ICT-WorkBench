@@ -106,6 +106,7 @@ pub const REGISTERED_SLOTS: &[&str] = &[
     "uplink_split",
     "pon_split_ports",
     "poe_in_ports",
+    "splitter_downlink_ports",
     // D-477：三层路由能力。案例10 里五层有三层要求，引擎原先读得到却筛不了。
     "layer3",
     // D-482：招标资质线——交换容量与包转发率。招标文件把这两项写成废标条件。

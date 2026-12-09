@@ -12,10 +12,11 @@
 # `scripts/check_family_compat.py` 会逐字比对下面两个关键词列表与 Rust 常量
 # （`core/ingest/src/plan.rs` 的 `OPTICAL_SERIES_KEYWORDS` / `OPTICAL_DEMAND_KEYWORDS`），
 # 单边改动即失败。写在契约里、代码里没接，等于没做 —— 项目里已经有 5 份契约是这么烂掉的。
-version: 1
-decided_by: D-545
+version: 2
+decided_by: D-546
 decided_at: 2026-12-09
 status: active
+supersedes: "D-545 的 exception.status=pending_user（当时等用户认定例外名单）"
 
 # ---- 1. 族枚举 ------------------------------------------------------------
 families:
@@ -52,10 +53,57 @@ compat:
     default: deny
     note: 以太网产品一般不容且易光（个别兼容）。**以太网配单默认不兼容、不使用易光产品**
   exception:
-    # 用户口径里的「个别也兼容」——例外必须逐台认定，不得按系列批量放行
+    # D-546（2026-12-09 用户当场定）：个别兼容的例外**不做了**。
+    # 用户原话：「个别兼容以太网的例外还是不做了，我怕你做了又在不该出现的时候出现越来越复杂」。
+    # 所以这里不是「等名单」，是**明确关闭**：list 永远为空，任何以太网单里出现易光整机都是错单。
+    # 保留本段是为了让「为什么没有例外」有出处，而不是删掉后谁都能悄悄加回来。
     list: []
-    rule: "新增例外须逐台写明：型号 / 允许出现在哪一层 / 依据（官网字段或用户确认）/ 确认人 / 日期"
-    status: pending_user
+    status: declined
+    decided_at: 2026-12-09
+    rule: "不做例外。新增任何例外须用户当场确认 + 按 1.3 落新 D 编号 + 本段 status 改回 active 才生效"
+    declined_reason: "用户 2026-12-09 明确：怕做了例外又在不该出现的时候出现，复杂度失控"
+
+# ---- 3.5 全光拓扑（D-546：当一条产品线支持）-----------------------------
+# 用户口径原文：「易光产品正确的配置是路由器-OLT-分光器-ONU（含光AP），
+# 除了路由器以外全部是易光产品。全光方案要搭配使用，当成一条产品线支持」。
+#
+# 这不是「AP 换个品类」就完事：分光口不能直连 32 台 ONU，中间必须有分光器；
+# 分光器要插在 OLT 的分光口上。缺任一级，方案在物理上接不起来。
+topology:
+  id: optical_line
+  enabled: true
+  # 层链顺序即布线顺序，不可颠倒、不可互换
+  chain:
+    - layer: router
+      family: ethernet            # 唯一的例外：出口路由器可以是以太网产品
+      classes: [gateway, router]
+      qty: 1
+    - layer: olt
+      family: optical
+      classes: [olt]
+      qty: 1
+      required_slot: pon_split_ports   # 分光口数决定能挂几台分光器
+    - layer: splitter
+      family: optical
+      classes: [splitter]
+      qty_rule: "ceil(点位 / 单台分光器最大下联口)，且 ≤ OLT 分光口数"
+      required_slot: splitter_downlink_ports
+    - layer: terminal
+      family: optical
+      classes: [optical_ap, onu]
+      qty_rule: "§需求点位（AP / 摄像头 / 信息点）"
+  # 拓扑成立的四条硬判据（任一不成立，该档不可交付）
+  assertions:
+    - "有光 AP/ONU 就必须有 OLT —— 没有局端，分光口无从谈起"
+    - "有光 AP/ONU 就必须有分光器 —— OLT 分光口不能直连 32 台 ONU，一拖 32 是分光器的事"
+    - "OLT 分光口总数 ≥ 分光器台数 —— 否则有分光器没处插"
+    - "分光器下联口总数 ≥ 光 AP/ONU 台数 —— 否则挂不下"
+  # 混合边界
+  no_mix:
+    - "全光单不混用以太网交换机（用户口径：除路由器外全部是易光产品）"
+  enforcement:
+    - "core/ingest/src/plan.rs::expand_optical"
+    - "core/ingest/src/plan.rs::check_optical_topo"
 
 # ---- 4. 需求侧反向入口 ---------------------------------------------------
 # 不做这条，族隔离就是单向的：以太网单挡住了易光，全光单却一台也配不出来
@@ -75,10 +123,15 @@ enforcement:
   - where: "core/ingest/src/nlq.rs::to_demand"
     what: "需求关键词置 `optical: true`（反向入口）"
   - where: "core/ingest/src/bin/plan_network.rs"
-    what: "被排除台数必须打印，不许静默"
+    what: "被排除台数必须打印，不许静默；全光单先 expand_optical 再 ensure_gateway"
+  - where: "core/ingest/src/plan.rs::expand_optical"
+    what: "全光单自动补 OLT / 分光器两级（数量按点位与实测下联口算，不写死型号）"
+  - where: "core/ingest/src/plan.rs::check_optical_topo"
+    what: "四级链四条硬判据；任一不成立该档标「全光拓扑不成立」并拒绝交付"
 
 # ---- 6. 已登记的数据缺口（不靠猜补）-------------------------------------
 known_gaps:
   - "系列列缺失或写错、且官网无任何 PON 字段的机型，族判不出（round 190 量化：19 台 PON/OLT 形态成品里 1 台系列列判不出）"
   - "分光器 / 光跳线等配件被 `role` 判成成品的 7 台，族隔离挡不住（role 层问题，另案）"
-  - "个别兼容的例外名单为空，等用户逐台认定"
+  - "个别兼容的例外：用户 2026-12-09 明确不做（exception.status=declined），不再是缺口"
+  - "全光单的出口路由器带机量没有判定槽位（库里无网关带机量字段）：物理端口够就可能选到家用级产品，需人工核"
