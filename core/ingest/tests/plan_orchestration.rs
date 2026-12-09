@@ -252,3 +252,54 @@ fn named_model_not_in_library_yields_empty_pool_without_panic() {
     assert!(pool.is_empty(), "库里没有就是没有，不许拿别的顶");
     assert!(note.is_none());
 }
+
+// ---------- D-505 别家型号清单求替代：点名不在库但写了参数 ----------
+
+fn line_with_models_and_hard(ms: &[&str], need_ports: f64) -> LineSpec {
+    let mut l = line_with_models(ms);
+    l.hard = vec![ictwb_match::Requirement {
+        slot: "copper_ports".into(),
+        kind: ictwb_match::Kind::AtLeast(need_ports),
+    }];
+    l
+}
+
+#[test]
+fn foreign_named_models_fall_back_to_parameter_match() {
+    // 客户发来别家的型号清单，同时抄了端口要求：不该整层判死，要按参数找等价机
+    let cands = vec![cand_model("X"), cand_model("Y")];
+    let (pool, note) = ictwb_ingest::plan::layer_pool(
+        &line_with_models_and_hard(&["FOREIGN-1", "FOREIGN-2"], 24.0),
+        &cands,
+        &Default::default(),
+    );
+    assert_eq!(pool.len(), 2, "按参数匹配就该看全量候选，参数判定交给 triage");
+    let n = note.expect("换了什么必须说清楚，不能无声换型");
+    assert!(n.contains("FOREIGN-1") && n.contains("不在产品库") && n.contains("核对差异"));
+}
+
+#[test]
+fn foreign_named_model_without_params_stays_dead() {
+    // 只丢一个型号名、什么参数都没写：不能退化成「随便挑一台」
+    let cands = vec![cand_model("X")];
+    let (pool, note) = ictwb_ingest::plan::layer_pool(
+        &line_with_models(&["FOREIGN-1"]),
+        &cands,
+        &Default::default(),
+    );
+    assert!(pool.is_empty(), "没参数就没法替代，宁可报缺");
+    assert!(note.is_none());
+}
+
+#[test]
+fn in_library_named_model_is_not_widened() {
+    // 点名了库内型号，就只在这几个里选——不因为「还有别的机型更便宜」就偷偷放开
+    let cands = vec![cand_model("X"), cand_model("Y")];
+    let (pool, _) = ictwb_ingest::plan::layer_pool(
+        &line_with_models_and_hard(&["X"], 24.0),
+        &cands,
+        &Default::default(),
+    );
+    assert_eq!(pool.len(), 1);
+    assert_eq!(pool[0].sku, "X");
+}

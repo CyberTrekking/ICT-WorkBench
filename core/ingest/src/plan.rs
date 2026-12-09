@@ -122,6 +122,18 @@ pub fn layer_pool<'a>(
         .filter(|c| want.iter().any(|w| w.eq_ignore_ascii_case(&c.sku)))
         .cloned()
         .collect();
+    // 点名的型号**一个都不在产品库**（常见于客户发来别家的型号清单，要我们换成本库的等价机），
+    // 且这一层同时写了参数要求——那就按参数找等价机，别把整层判死。
+    //
+    // 没参数要求时不能这么干：客户只丢一个型号名、别的什么都没说，按参数退化成「随便挑一台」，
+    // 那是拿猜测冒充替代（D-110 要的是带差异说明的替代，不是无声换型）。
+    if pool.is_empty() && !line.hard.is_empty() {
+        notes.push(format!(
+            "点名的 {} 不在产品库里，已按本层参数找等价机型；下单前请核对差异",
+            line.models.join("、")
+        ));
+        return (cands.to_vec(), Some(notes.join("；")));
+    }
     let note = if notes.is_empty() { None } else { Some(notes.join("；")) };
     (pool, note)
 }
