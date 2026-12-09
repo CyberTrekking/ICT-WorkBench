@@ -671,6 +671,26 @@ fn headroom(expect: &[Expectation], supply: &Supply) -> Option<f64> {
     min
 }
 
+/// D-520：口数倍数。接入层的电口 / PoE 口给到需求的 2 倍以上，就是「大马拉小车」——
+/// 口数用不上、还更贵，本层没有更贴合的机型时才允许用它。
+/// 只看 `copper_ports` 与 `poe`：上联光口留富余是合理的，不能按同一把尺子卡。
+fn port_over_ratio(line: &LineSpec, c: &Cand) -> f64 {
+    let mut worst = 0.0_f64;
+    for r in &line.hard {
+        let need = match r.kind {
+            ictwb_match::Kind::AtLeast(n) => n,
+            _ => continue,
+        };
+        if need <= 0.0 || !matches!(r.slot.as_str(), "copper_ports" | "poe") {
+            continue;
+        }
+        if let Some(have) = c.supply.get(&r.slot) {
+            worst = worst.max(have / need);
+        }
+    }
+    worst
+}
+
 /// 需求没写任何「希望更好」的项时，性能档拿什么比？
 ///
 /// 原来富余度只看 `expect`（软期望），`expect` 为空就返回 None，于是三档的
@@ -1098,6 +1118,16 @@ let mut sets = Vec::new();
                     ordered = fits.into_iter().chain(rest).collect();
                 }
             }
+            // D-520：口数给到需求的 2 倍以上，算「大马拉小车」，排到贴合机型之后。
+            // 放在 PoE 预算之后，让「口数贴合」压过「预算更宽」——否则又会被 24 口机顶回去。
+            // 只在两个集合都非空时插队：全层只有超配机型可选时仍要出方案，不能筛空。
+            // 三档同一把尺子：性能档的余量偏好已由 D-433 封顶 1.5 倍，不靠超配实现。
+            let (fit_port, over_port): (Vec<&Scored>, Vec<&Scored>) = ordered
+                .iter()
+                .partition(|s| port_over_ratio(line, &s.cand) <= 2.0);
+            if !fit_port.is_empty() && !over_port.is_empty() {
+                ordered = fit_port.into_iter().chain(over_port).collect();
+            }
             let mut names: Vec<String> = ordered.iter().map(|s| s.cand.sku.clone()).collect();
             // 案例参考：只在单层需求里用。整网案例里记的是一个型号，
             // 拿来对「网关层」还是「AP 层」都是瞎猜，猜错比不提示更坏。
@@ -1510,4 +1540,58 @@ const POE_RESERVE_W: f64 = 25.5;
 
 fn is_switch_line(l: &LineSpec) -> bool {
     matches!(l.class.as_deref(), Some("switch") | Some("chassis"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cand(sku: &str, price: f64, cu: f64, poe: f64) -> Cand {
+        let mut supply = Supply::new();
+        supply.insert("copper_ports".into(), cu);
+        supply.insert("poe".into(), poe);
+        Cand {
+            sku: sku.into(),
+            cls: Some("switch".into()),
+            price,
+            cost: price * 0.2,
+            grade: ictwb_schema::Grade::E1,
+            supply,
+            facts: vec![],
+            assembly: None,
+        }
+    }
+
+    fn line8() -> LineSpec {
+        LineSpec {
+            label: "8口POE".into(),
+            class: Some("switch".into()),
+            qty: 1,
+            hard: vec![
+                Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(8.0) },
+                Requirement { slot: "poe".into(), kind: Kind::AtLeast(8.0) },
+            ],
+            expect: vec![],
+            models: vec![],
+        }
+    }
+
+    /// D-520：8 口需求下，8 口机 = 1 倍、16 口机 = 2 倍（不判超配）、24 口机 = 3 倍（判超配）。
+    #[test]
+    fn port_over_two_times_is_flagged() {
+        let l = line8();
+        assert!((port_over_ratio(&l, &cand("A-8", 100.0, 8.0, 8.0)) - 1.0).abs() < 1e-9);
+        assert!((port_over_ratio(&l, &cand("B-16", 90.0, 16.0, 16.0)) - 2.0).abs() < 1e-9);
+        assert!((port_over_ratio(&l, &cand("C-24", 80.0, 24.0, 24.0)) - 3.0).abs() < 1e-9);
+    }
+
+    /// 光口富余不算超配：上联留端口是常态，不能按电口那把尺子卡。
+    #[test]
+    fn fiber_headroom_is_not_over_provision() {
+        let mut l = line8();
+        l.hard.push(Requirement { slot: "fiber_ports".into(), kind: Kind::AtLeast(2.0) });
+        let mut c = cand("D-8", 100.0, 8.0, 8.0);
+        c.supply.insert("fiber_ports".into(), 24.0);
+        assert!((port_over_ratio(&l, &c) - 1.0).abs() < 1e-9, "光口 24 对需求 2 不能算超配");
+    }
 }
