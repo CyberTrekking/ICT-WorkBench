@@ -94,10 +94,12 @@ def from_desc() -> dict[str, str]:
     try:
         rows = conn.execute("SELECT sku_id, note FROM sku WHERE note IS NOT NULL AND note <> ''")
         for model, note in rows:
-            for kw, cls in DESC_RULES:
-                if kw in note:
-                    out[key(model)] = cls
-                    break
+            # D-486：按**关键词在描述里出现的位置**判定，而不是规则列表顺序。
+            # 反例：某安全网关的描述开头是「10 口路由器」，末尾却提到「可管理…网管交换机」，
+            # 按列表顺序会被判成交换机，于是「防火墙」需求把一台 4Gbps 的网关判为品类不符。
+            hits = [(note.find(kw), cls) for kw, cls in DESC_RULES if kw in note]
+            if hits:
+                out[key(model)] = min(hits, key=lambda x: x[0])[1]
     finally:
         conn.close()
     return out

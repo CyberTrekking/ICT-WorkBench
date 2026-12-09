@@ -48,7 +48,29 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 Media::Ambiguous => {}
             }
         }
+        // D-486：招标写「24 个千兆 SFP + 8 个万兆 SFP+」时，`ports_in` 会把两段**相加**成 32，
+        // 但万兆口本身就是 SFP 口，正确要求是「总光口 ≥ 24，其中万兆 ≥ 8」。
+        // 用 sfp 的解析结果覆盖相加值，否则 32 个光口的要求会把所有机型筛空（误杀）。
+        let (sfp_gig, sfp_ten) = sfp_ports(seg);
+        if let Some(g) = sfp_gig {
+            fi = g.max(sfp_ten.unwrap_or(0));
+        }
         if cu == 0 && fi == 0 {
+            // 「防火墙 1 台」这种：没有端口数，但它是真需求，不能静默丢掉。
+            // 只放行出口类（网关/路由/防火墙），其余（摄像机等）仍交给 out_of_scope 那条路。
+            if seg.contains("防火墙") || seg.contains("路由器") || seg.contains("网关") {
+                let label: String = seg.chars().take(16).collect();
+                let mut hard = Vec::new();
+                // D-486：防火墙必须按吞吐量卡，否则 189 元的家用无线路由器也能"满足"
+                if seg.contains("防火墙") {
+                    if let Some(t) = value_after(seg, "吞吐量") {
+                        hard.push(json!({"slot": "fw_throughput_gbps", "at_least": t}));
+                        notes.push(format!("防火墙按整机吞吐 ≥ {t} Gbps 卡（只认「吞吐量」这一项，不含各类 VPN 隧道吞吐）"));
+                    }
+                }
+                lines.push(json!({"label": label, "class": "gateway", "qty": qty, "hard": hard}));
+                notes.push(format!("「{label}」没写端口要求，按出口网关这一类配，请核型号"));
+            }
             continue;
         }
         let mut hard = Vec::new();
@@ -61,7 +83,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // D-483：招标写「≥24 个千兆 SFP」是光口要求，不能当电口。
         let (gig, ten) = sfp_ports(seg);
         if let Some(n) = gig {
-            hard.push(json!({"slot": "fiber_ports", "at_least": n}));
+            // 光口下限已经在上面并进 `fiber_ports` 了，这里只补提示，避免同一个约束写两遍
             notes.push(format!("「{n} 个千兆 SFP」是光口，已按光口数卡（不是电口）"));
         }
         if let Some(n) = ten {
@@ -94,7 +116,11 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         let label: String = seg.chars().take(16).collect();
         // D-484：GPON/EPON 光单元不是交换机，标成 pon 让品类准入直接挡掉，
         // 否则会拿一台普通 24 口 PoE 交换机去顶人家的光网络单元。
-        let cls = if ["GPON", "gpon", "EPON", "epon", "光单元", "ONU", "OLT"]
+        // D-486：路由器/防火墙不是交换机。原来一律 class=switch，
+        // 「路由器 6 个千兆电口」会配一台交换机过去，端口对得上、东西不对。
+        let cls = if seg.contains("路由器") || seg.contains("防火墙") || seg.contains("网关") {
+            "gateway"
+        } else if ["GPON", "gpon", "EPON", "epon", "光单元", "ONU", "OLT"]
             .iter()
             .any(|k| seg.contains(k))
         {
@@ -719,8 +745,12 @@ fn value_after(seg: &str, key: &str) -> Option<f32> {
     // 单位：紧跟 t/T 开头就是 Tbps，换算成 Gbps
     let unit: String = tail[i.min(tail.len())..(i + 4).min(tail.len())].iter().collect();
     let unit_l = unit.to_ascii_lowercase();
-    if unit_l.starts_with('t') {
+    // 单位必须精确判断：`Mpps` 是包转发率（包/秒），不是 Mbps；
+    // 用 starts_with('m') 会把「222Mpps」除成 0.222，等于把要求降低了 1000 倍。
+    if unit_l.starts_with("tbps") || unit_l.starts_with("tb/") {
         v *= 1024.0;
+    } else if unit_l.starts_with("mbps") || unit_l.starts_with("mb/") {
+        v /= 1000.0;
     }
     (v > 0.0).then_some(v)
 }

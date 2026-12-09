@@ -306,6 +306,31 @@
         "是否"
       ],
       "note": "D-482：招标文件写「包转发率≥222Mpps」。官网原文就是「222Mpps」，取数字部分即 Mpps；`参考整机XX` 无值，排除"
+    },
+    "fw_throughput_gbps": {
+      "value_kind": "rate_gbps",
+      "aggregate": "first",
+      "prefer": [
+        "吞吐量"
+      ],
+      "from_standard": false,
+      "include": [
+        "吞吐量"
+      ],
+      "exclude": [
+        "SSL",
+        "IPSec",
+        "VPN",
+        "PPTP",
+        "L2TP",
+        "WireGuard",
+        "代理",
+        "IPS",
+        "AV",
+        "应用识别",
+        "参考"
+      ],
+      "note": "D-486：只认「吞吐量」这一项整机防火墙吞吐。SSL/IPSec/VPN 各类隧道吞吐是别的口径（通常小一个数量级），混进来会把 300Mbps 的机器当成 4Gbps"
     }
   },
   "not_from_param_field": {

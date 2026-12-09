@@ -105,6 +105,8 @@ pub const REGISTERED_SLOTS: &[&str] = &[
     // D-482：招标资质线——交换容量与包转发率。招标文件把这两项写成废标条件。
     "switch_capacity_gbps",
     "forwarding_mpps",
+    // D-486：防火墙整机吞吐。招标写「吞吐量≥4Gbps」，不然 189 元的家用路由也能"满足"防火墙
+    "fw_throughput_gbps",
     // D-478：万兆光口数。「有 4 个光口」和「有 4 个万兆光口」是两回事。
     "fiber_10g_ports",
 ];

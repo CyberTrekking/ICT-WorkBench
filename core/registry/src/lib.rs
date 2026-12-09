@@ -195,9 +195,9 @@ mod tests {
         // D-442 起 AP 侧多了 ap_capacity / wifi_rate_mbps；D-444 补登 poe_port_w / uplink_speed；
         // D-477 补 layer3（三层路由，案例10 逼出来的）
         // D-482 再补 switch_capacity_gbps / forwarding_mpps（招标资质线）
-        assert_eq!(r.slots.len(), 20, "18 判定 + 2 上下文");
+        assert_eq!(r.slots.len(), 21, "19 判定 + 2 上下文");
         let judgeable = r.slots.iter().filter(|s| s.consumer.as_deref() != Some("rule_only")).count();
-        assert_eq!(judgeable, 18, "参与硬约束判定的 18 个");
+        assert_eq!(judgeable, 19, "参与硬约束判定的 19 个");
         assert!(r.is_partial());
         assert!(r.planned_total > 12);
         assert!(r.slots.iter().any(|s| s.id == "poe_in_w"), "T12 建议换入 poe_in_w");

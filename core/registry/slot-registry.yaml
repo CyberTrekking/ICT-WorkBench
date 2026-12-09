@@ -3,7 +3,7 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 22
+planned_total: 23
 planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 14 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；D-477 补 layer3（三层路由）；D-478 补 fiber_10g_ports（万兆光口数）——都由案例10 逼出来；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）"
 
 slots:
@@ -87,6 +87,12 @@ slots:
     label: 整机包转发率（Mpps）
     demand_key: forwarding_mpps
     reason: "D-482：招标单写「包转发率≥222Mpps」。官网「整机包转发率」216 台出现 / 212 台有值；和容量一起构成交换机的资质门槛"
+
+  - id: fw_throughput_gbps
+    version: 1
+    label: 防火墙整机吞吐（Gbps）
+    demand_key: fw_throughput_gbps
+    reason: "D-486：招标把防火墙写成「吞吐量≥4Gbps、并发连接≥400万」。没有这一项，引擎会把 189 元的家用无线路由器当防火墙交出去——端口对得上，安全能力差三个数量级"
 
   - id: layer3
     version: 1
