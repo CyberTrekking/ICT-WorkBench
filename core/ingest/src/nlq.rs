@@ -97,13 +97,17 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             {
                 let label: String = seg.chars().take(18).collect();
                 let mut hard = Vec::new();
+                // D-508：按官网原字段比，不用「AP 带机量」。
+                // 官网页上这一项叫「WLAN / 自组网 / 最大可管理设备数量」，含义是**设备合计**
+                // （AP + 交换机）。拿 ap_capacity（纯 AP 带机量）去比，等于用错尺子：
+                // 库里四台控制器这一项全空，案例 8 就整层配不出来。
                 if let Some(k) = num_after(seg, "管理").or_else(|| num_after(seg, "授权")) {
-                    hard.push(json!({"slot": "ap_capacity", "at_least": k}));
+                    hard.push(json!({"slot": "mesh_managed_devices", "at_least": k}));
                 }
                 lines.push(json!({"label": label, "class": "ac", "qty": 1, "hard": hard}));
                 notes.push(format!(
-                    "「{label}」按无线控制器（AC）配 1 台；里面提到的「管理 60 个 AP / 30 台交换机」是**授权数量**，\
-                     要按控制器实际支持的授权规格逐项核对（License 齐套目前没有校验）"
+                    "「{label}」按无线控制器（AC）配 1 台；这里的「管理 N 台」按官网字段「最大可管理设备数量」比（**AP 与交换机合计**），\
+                     不是纯 AP 数；License 齐套目前没有校验，实际授权要另核"
                 ));
                 continue;
             }

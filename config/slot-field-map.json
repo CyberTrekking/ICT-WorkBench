@@ -331,6 +331,15 @@
         "参考"
       ],
       "note": "D-486：只认「吞吐量」这一项整机防火墙吞吐。SSL/IPSec/VPN 各类隧道吞吐是别的口径（通常小一个数量级），混进来会把 300Mbps 的机器当成 4Gbps"
+    },
+    "mesh_managed_devices": {
+      "value_kind": "count",
+      "aggregate": "max",
+      "include": [
+        "最大可管理设备数量"
+      ],
+      "exclude": [],
+      "note": "按官网原样：官网路径是「WLAN / 自组网 / 最大可管理设备数量」，AP 与 AC 页都有这一项，含义是「作为自组网/管理节点最多能带多少台设备」。不是「AP 带机量」——带机量另有 ap_capacity 槽位。判定时要配合品类：需求要「管理平台」时只该由 AC 类命中，AP 上的这个值是它自己当自组网主节点的能力"
     }
   },
   "not_from_param_field": {
