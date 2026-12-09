@@ -120,3 +120,24 @@ fn unknown_slot_is_false_not_panic() {
     let m = map();
     assert!(!m.matches("no_such_slot", "任意标题"));
 }
+
+/// D-566（round 207）：分光口**同口复用不能相加**。
+///
+/// 官网把同一批分光口按速率档分多行写：`千兆分光端口 = 8` / `2.5G分光端口 = 8`，
+/// 说的是同一批 8 个口双速率；机框页写的 24 / 16 / 16 是三种分光卡的**单卡**口数。
+/// 曾经 aggregate 取 sum，6206 被加成 16、机框被加成 56——多出来的口不存在的，
+/// 拿它去比「分光器台数够不够」等于按纸面数字卖货。
+/// 这条测试把口径钉在 max 上：谁改回 sum，这里就红。
+#[test]
+fn split_ports_take_max_not_sum() {
+    let m = map();
+    let rule = m.rule_for("pon_split_ports").expect("必须登记 pon_split_ports");
+    assert_eq!(
+        rule.aggregate, "max",
+        "pon_split_ports 必须取最大值：同一批口按速率档分多行写，相加会造出幽灵端口（D-566）"
+    );
+    assert!(
+        rule.include.iter().any(|x| x == "千兆分光端口"),
+        "include 里少了「千兆分光端口」，6206 这类双速率机器就取不到值了"
+    );
+}
