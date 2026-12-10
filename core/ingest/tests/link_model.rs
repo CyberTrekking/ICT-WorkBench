@@ -66,8 +66,9 @@ fn insufficient_ports_are_reported_with_gap_size() {
     ]);
     let links = build_links(&s);
     assert_eq!(links.len(), 1);
+    // 8 口里要留 1 个做上联（与 D-455 同口径）→ 可用 7，要 16，差 9
     let msg = check_links(&s, &links).join("\n");
-    assert!(msg.contains("上联口不够") && msg.contains("差 8 个"), "实际：{msg}");
+    assert!(msg.contains("下联口不够") && msg.contains("差 9 个"), "实际：{msg}");
 }
 
 // A3：同一需求把汇聚换成 24 口 → 通过
@@ -142,4 +143,47 @@ fn missing_port_param_is_zero_and_flagged() {
     ]);
     let msg = check_links(&s, &build_links(&s)).join("\n");
     assert!(msg.contains("没取到下联口数"), "实际：{msg}");
+}
+
+// round 215 审查反例①：24 口接 24 台，必须报「差 1 个」（每台留 1 个上联位）
+#[test]
+fn uplink_reservation_makes_twentyfour_ports_short_by_one() {
+    let s = set(vec![
+        row("汇聚", Some("汇聚"), 1, cand("AGG", "switch", &[("copper_ports", 24.0)])),
+        row("接入", Some("接入"), 24, cand("ACC", "switch", &[("copper_ports", 24.0)])),
+    ]);
+    let msg = check_links(&s, &build_links(&s)).join("\n");
+    assert!(msg.contains("差 1 个"), "24 口接 24 台应差 1 个，实际：{msg}");
+}
+
+// round 215 审查反例②：2 台局端时容量按合计算，不能只认第一台
+#[test]
+fn multi_olt_capacity_is_summed_not_first_only() {
+    let s = set(vec![
+        row("OLT-A", None, 1, cand("OLT8", "olt", &[("pon_split_ports", 8.0)])),
+        row("OLT-B", None, 1, cand("OLT8", "olt", &[("pon_split_ports", 8.0)])),
+        row("分光器", None, 10, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+    ]);
+    let links = build_links(&s);
+    let olt_to_sp = links.iter().find(|l| l.from_cls == "olt").expect("应有 OLT → 分光器");
+    assert_eq!(olt_to_sp.capacity, 16.0, "2 台 × 8 口 = 16");
+    assert!(olt_to_sp.from.contains("2 台"), "层名要写明是几台合计：{}", olt_to_sp.from);
+    assert!(check_links(&s, &links).is_empty(), "16 口接 10 台分光器，不该报不够");
+}
+
+// round 215 审查反例③：ONU 与光 AP 两行时，口数记在各自头上、且共用一批口要合计比
+#[test]
+fn multiple_downstream_rows_share_one_port_budget() {
+    let s = set(vec![
+        row("分光器", None, 1, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("ONU", None, 20, cand("ONU", "onu", &[("copper_ports", 1.0)])),
+        row("光 AP", None, 20, cand("AP", "optical_ap", &[("copper_ports", 1.0)])),
+    ]);
+    let links = build_links(&s);
+    assert_eq!(links.len(), 2, "两行下联各一条边");
+    assert_eq!(links[0].ports, 20.0);
+    assert_eq!(links[1].ports, 20.0);
+    let msg = check_links(&s, &links).join("\n");
+    assert!(msg.contains("差 8 个"), "32 口要接 40 台应差 8，实际：{msg}");
+    assert_eq!(msg.matches("下联口不够").count(), 1, "同一上联方只报一次");
 }

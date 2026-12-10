@@ -3,10 +3,11 @@
 //! **只记「谁上联到谁、占几个口」，只做校验与呈现**：不改选型、不改计价、不换型号。
 //! 依据是每一行已选中的机型参数（`Cand.supply`）与层位（D-569 的 `effective_layer`）。
 //!
-//! 三条校验（对应用户要的三句话）：
-//! 1. 上联口够不够：上一层的下联口数 < 下一层要占的上联口数 → 报缺口；
-//! 2. 层序矛盾：声明的上联方向与层位相反 → 报矛盾；
-//! 3. 层序不明：多层单里判不出层位 → 不建连、不猜，明确说「没建」。
+//! round 215 独立审查后改了三处：
+//! 1. 交换机可用下联口从「全算」改成「每台留 1 个上联口」，与 `consistency` 的 D-455 端口账同口径——
+//!    两套账松紧不一，同一页上会互相打脸；
+//! 2. 多台 OLT / 多台分光器不再只取第一行，容量按**合计**算（否则 2 台局端会被算成 1 台的分母）；
+//! 3. 容量随 `Link` 一起算好，校验不再按层名回头找行——「光 AP + ONU 两行」时口数不会记错对象。
 
 use crate::plan::{effective_layer, layer_rank, PlanRow, PlanSet};
 
@@ -19,8 +20,14 @@ pub struct Link {
     pub to: String,
     /// 下联方一共要占几个口
     pub ports: f64,
+    /// 上联方一共能提供几个下联口（已按台数折算、已扣每台上联位）
+    pub capacity: f64,
     /// 占的是什么口（写给人看）
     pub port_kind: &'static str,
+    /// 容量是「参数取不到」还是「真的 0」
+    pub capacity_unknown: bool,
+    /// 上联方的品类（gateway / olt / splitter / switch …），校验时用来分辨要不要做口级核算
+    pub from_cls: String,
 }
 
 fn cls_of(row: &PlanRow) -> &str {
@@ -31,23 +38,46 @@ fn supply(row: &PlanRow, slot: &str) -> f64 {
     row.cand.supply.get(slot).copied().unwrap_or(0.0)
 }
 
-/// 这行设备能提供的下联口总数（含台数）。取不到值就是 0，由校验层报「参数缺失」。
-pub fn downlink_ports(row: &PlanRow) -> f64 {
-    let per_unit = match cls_of(row) {
+/// 这行设备**每台**能提供的下联口数。取不到值就是 0。
+///
+/// - 分光器：`splitter_downlink_ports`
+/// - OLT：`pon_split_ports`（分光口朝下；上联 SFP+ 是另一组参数，不从这里扣）
+/// - 交换机 / 机框：电口 + 千兆光口 + 万兆光口，**每台扣 1 个上联位**（与 D-455 同口径）
+pub fn downlink_per_unit(row: &PlanRow) -> f64 {
+    match cls_of(row) {
         "splitter" => supply(row, "splitter_downlink_ports"),
         "olt" => supply(row, "pon_split_ports"),
-        // 交换机 / 机框：电口 + 千兆光口 + 万兆光口都算可接下联的口。
-        // 注意这是**上界**：真实工程里上联口要从这里扣，本轮不做口级细账（见草案风险 2）。
-        _ => supply(row, "copper_ports") + supply(row, "fiber_ports") + supply(row, "fiber_10g_ports"),
-    };
-    per_unit * row.qty as f64
+        _ => {
+            let total = supply(row, "copper_ports")
+                + supply(row, "fiber_ports")
+                + supply(row, "fiber_10g_ports");
+            (total - 1.0).max(0.0)
+        }
+    }
 }
 
-fn port_kind(from: &PlanRow) -> &'static str {
-    match cls_of(from) {
+/// 这行设备一共能提供几个下联口（含台数）。
+pub fn downlink_ports(row: &PlanRow) -> f64 {
+    downlink_per_unit(row) * row.qty as f64
+}
+
+fn port_kind(from_cls: &str) -> &'static str {
+    match from_cls {
         "splitter" => "分光器下联口",
         "olt" => "PON 分光口",
         _ => "电口 / 光口",
+    }
+}
+
+fn sum_capacity(rows: &[&PlanRow]) -> f64 {
+    rows.iter().map(|r| downlink_ports(r)).sum()
+}
+
+fn many_label(rows: &[&PlanRow], one: &str, n: usize) -> String {
+    if n == 1 {
+        one.to_string()
+    } else {
+        format!("{} 等 {} 台合计", one, n)
     }
 }
 
@@ -56,7 +86,6 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
     let mut links = Vec::new();
     let rows = &set.rows;
 
-    // ① 全光侧：网关 → OLT → 分光器 → ONU / 光 AP
     let gateways: Vec<&PlanRow> = rows
         .iter()
         .filter(|r| matches!(cls_of(r), "gateway" | "router"))
@@ -68,33 +97,56 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         .filter(|r| matches!(cls_of(r), "onu" | "optical_ap"))
         .collect();
 
-    if let Some(olt) = olts.first() {
+    // ① 全光侧：网关 → OLT → 分光器 → ONU / 光 AP
+    if !olts.is_empty() {
+        // 多台 OLT 视为并列上联到网关，逐条建边（不合并成一条，免得看不出是几台）
         if let Some(gw) = gateways.first() {
-            links.push(Link {
-                from: gw.label.clone(),
-                to: olt.label.clone(),
-                ports: olt.qty as f64,
-                port_kind: "电口 / 光口",
-            });
-        }
-        if !splitters.is_empty() {
-            links.push(Link {
-                from: olt.label.clone(),
-                to: splitters[0].label.clone(),
-                ports: splitters.iter().map(|s| s.qty as f64).sum(),
-                port_kind: port_kind(olt),
-            });
-        }
-        if let Some(sp) = splitters.first() {
-            let total: u32 = onus.iter().map(|o| o.qty).sum();
-            if total > 0 {
+            for olt in &olts {
                 links.push(Link {
-                    from: sp.label.clone(),
-                    to: onus[0].label.clone(),
-                    ports: total as f64,
-                    port_kind: port_kind(sp),
+                    from: gw.label.clone(),
+                    to: olt.label.clone(),
+                    ports: olt.qty as f64,
+                    capacity: downlink_ports(gw),
+                    port_kind: "电口 / 光口",
+                    capacity_unknown: downlink_per_unit(gw) <= 0.0,
+                    from_cls: cls_of(gw).to_string(),
                 });
             }
+        }
+    }
+
+    // 分光器侧：OLT → 分光器、分光器 → ONU。
+    // 不挂在 `if !olts.is_empty()` 里面——缺 OLT 的方案本身不可交付，但连接段仍应把
+    // 「分光器下面挂了几个口」算出来，不能因为上游缺口就整段哑掉。
+    if !splitters.is_empty() {
+        let total_split: f64 = splitters.iter().map(|q| q.qty as f64).sum();
+        // 没有 OLT 时不建「上游 → 分光器」这条边：缺层在方案里已经明说不可交付，
+        // 这里再造一条「（没有 OLT）→ 分光器」只会让人以为引擎自己知道少了什么。
+        let olt_label = many_label(&olts, &olts[0].label, olts.len());
+        if !olts.is_empty() {
+            links.push(Link {
+                from: olt_label,
+            to: many_label(&splitters, &splitters[0].label, splitters.len()),
+                ports: total_split,
+                capacity: sum_capacity(&olts),
+                port_kind: port_kind("olt"),
+                capacity_unknown: olts.iter().all(|o| downlink_per_unit(o) <= 0.0),
+                from_cls: "olt".to_string(),
+            });
+        }
+        // 分光器 → ONU：按 ONU 行逐条建边，口数不跨行合计（免得记到错的对象头上）
+        let split_label = many_label(&splitters, &splitters[0].label, splitters.len());
+        let split_cap = sum_capacity(&splitters);
+        for onu in &onus {
+            links.push(Link {
+                from: split_label.clone(),
+                to: onu.label.clone(),
+                ports: onu.qty as f64,
+                capacity: split_cap,
+                port_kind: port_kind("splitter"),
+                capacity_unknown: splitters.iter().all(|q| downlink_per_unit(q) <= 0.0),
+                from_cls: "splitter".to_string(),
+            });
         }
     }
 
@@ -123,38 +175,52 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
             from: upper.label.clone(),
             to: lower.label.clone(),
             ports: lower.qty as f64,
-            port_kind: port_kind(upper),
+            capacity: downlink_ports(upper),
+            port_kind: port_kind(cls_of(upper)),
+            capacity_unknown: downlink_per_unit(upper) <= 0.0,
+            from_cls: cls_of(upper).to_string(),
         });
     }
     links
 }
 
-/// 校验：口数够不够、层序有没有矛盾、该建的有没有因为判不出而没建。
+/// 校验：口数够不够、该建的有没有因为判不出而没建。
+///
+/// **不改任何计划行**，只产出给人看的话。
 pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
     let mut out = Vec::new();
+    let mut done: Vec<String> = Vec::new();
     for link in links {
-        let Some(from) = set.rows.iter().find(|r| r.label == link.from) else {
-            continue;
-        };
-        // 网关/路由器只往上带一条链路，不做口级核算：它至少有 1 个 LAN 口，
-        // 拿「参数里没取到口数」去警告客户，只会让人白跑一趟补参数。
-        if matches!(cls_of(from), "gateway" | "router") {
+        // 同一上联方的所有下联行共用同一批口：按用量合计比容量，且每个上联方只报一次。
+        if done.contains(&link.from) {
             continue;
         }
-        let cap = downlink_ports(from);
-        if cap <= 0.0 {
+        done.push(link.from.clone());
+
+        // 网关/路由器只往上带链路，不做口级核算：它至少有 1 个 LAN 口，
+        // 拿「参数里没取到口数」去警告客户，只会让人白跑一趟补参数。
+        if matches!(link.from_cls.as_str(), "gateway" | "router") {
+            continue;
+        }
+        if link.capacity_unknown {
             out.push(format!(
                 "【连接】{}：参数里没取到下联口数，核对不了「接 {}（{} 个口）」够不够——先补这个参数",
-                link.from, link.ports, link.to
+                link.from, link.to, link.ports
             ));
-        } else if cap + 1e-9 < link.ports {
+            continue;
+        }
+        let used: f64 = links
+            .iter()
+            .filter(|l| l.from == link.from)
+            .map(|l| l.ports)
+            .sum();
+        if link.capacity + 1e-9 < used {
             out.push(format!(
-                "【连接】{} 的上联口不够：要接 {}（{} 个口），这台只有 {} 个——差 {} 个",
+                "【连接】{} 的下联口不够：下面一共要 {} 个口，这台（这批）只有 {} 个——差 {} 个",
                 link.from,
-                link.to,
-                link.ports,
-                cap,
-                link.ports - cap
+                used,
+                link.capacity,
+                used - link.capacity
             ));
         }
     }
