@@ -339,8 +339,11 @@ def reason_context_ok(text: str, string_start: int) -> bool:
     round 236：原来用「这行里有没有 `reason:`」判，`let reason: &str = "…"` 也能过——
     这是子串判定的形状问题，不是漏写法。现在看**这个字符串前面紧挨着什么**。
     """
-    tail = re.sub(r"\s+", "", text[max(0, string_start - 200):string_start])
-    return re.search(r"reason:(?:format!\(|concat!\(|\(){0,3}$", tail) is not None
+    window = text[max(0, string_start - 200):string_start]
+    tail = re.sub(r"\s+", "", window)
+    # round 238：`reason:` 放行必须落在导入错误构造里——不然 `let _e = IngestError{…reason: "客户话"}`
+    # 甚至别处随手写个 reason 字段都能洗白。判据：紧挨 `reason:` 且同一窗口里有 `IngestError`。
+    return ("IngestError" in window) and re.search(r"reason:(?:format!\(|concat!\(|\(){0,3}$", tail) is not None
 
 
 def lib_rs_hits(path: Path) -> list[str]:
@@ -429,6 +432,11 @@ def main() -> int:
     for path in files:
         rel = path.relative_to(ROOT).as_posix()
         if rel in ALLOWED:
+            continue
+        if rel == ALIAS_FILE:
+            # config 只走结构校验，**文本扫必须跳过它**（round 238）：
+            # 合法配置里就得写「最小提货量」这个列名，两道叠着跑 = 合法配置永远红。
+            hits.extend(check_alias_file(path))
             continue
         if rel == ALIAS_SOURCE:
             hits.extend(lib_rs_hits(path))

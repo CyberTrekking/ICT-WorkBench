@@ -102,8 +102,19 @@ def main() -> int:
         config=None, files={}, want=1)
     out += run_case("测试里一句 \"{\" 后追加客户句", lib_text=base + '\n#[cfg(test)]\nmod extra {\n    #[test]\n    fn t() {\n        let open = "{";\n        assert!(!open.is_empty());\n    }\n}\n\npub fn customer_note() -> &\'static str { "最小提货量 4 台起订" }\n',
         config=None, files={}, want=1)
-    out += run_case("多行 reason: format!（合法，别误红）", lib_text=base + '\nfn e() { let x = E { reason: format!(\n        "最小提货量必须 ≥ 1"\n    ), ..Default::default() }; }\n',
+    out += run_case("多行 reason: format!（合法，别误红）", lib_text=base + '\nfn e() { let x = IngestError::BadField { line: 1, column: "c", value: "v", reason: format!(\n        "最小提货量必须 ≥ 1"\n    ) }; }\n',
         config=None, files={}, want=0)
+    # round 238：config 只走结构校验（合法列名要能过、随手字符串要红、version 要管类型）
+    out += run_case("config 登记合法列名（不许误红）", lib_text=base,
+        config='{"aliases":{"m":"最小提货量"}}', files={}, want=0)
+    out += run_case("config 值不是列名", lib_text=base,
+        config='{"aliases":{"u":"随便什么"}}', files={}, want=1)
+    out += run_case("config version 不是数字", lib_text=base,
+        config='{"aliases":{},"version":"abc"}', files={}, want=1)
+    out += run_case("config 值不是字符串", lib_text=base,
+        config='{"aliases":{"x":{"a":1}}}', files={}, want=1)
+    out += run_case("config 塞 result_copy（round 224 那扇门）", lib_text=base,
+        config='{"aliases":{},"result_copy":"最少 4 台起"}', files={}, want=1)
     out += run_case("块注释里的口径说明（合法，别误红）", lib_text=base + '\n/* 口径：最小提货量只对代理商，不针对客户 */\n',
         config=None, files={}, want=0)
     out += run_case("或模式合并两臂", lib_text=base.replace(
