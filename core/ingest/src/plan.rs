@@ -1772,7 +1772,7 @@ pub enum GatewayNeed {
     /// 自身容量够，什么都不用做
     NotNeeded,
     /// 需要且可以锁：型号在报价单里、容量够
-    Locked { idx: usize, model: String, cap: f64, need: f64 },
+    Locked { idx: usize, model: String, need: f64 },
     /// 需要但锁不成：三要素（要多少点 / 自身多少 / 差哪台、为什么差）
     Blocked {
         need: f64,
@@ -1804,13 +1804,12 @@ pub fn decide_gateway(lines: &[LineSpec], cands: &[Cand]) -> GatewayNeed {
     };
     let own = |c: &Cand| c.supply.get("onu_access_max").copied().unwrap_or(0.0);
     let is_olt = |c: &Cand| c.cls.as_deref() == Some("olt");
-    let own_best = cands
-        .iter()
-        .filter(|c| is_olt(c))
-        .map(own)
-        .fold(0.0_f64, f64::max);
-    // 自身能力已经够：不需要这条出路，也不许为了「更好」去锁一台更贵的网关
-    if own_best >= need {
+    let olt_pool: Vec<Cand> = cands.iter().filter(|c| is_olt(c)).cloned().collect();
+    let own_best = olt_pool.iter().map(&own).fold(0.0_f64, f64::max);
+    // round 248 Q2：判「要不要锁」不能只看「库里有谁够」，要看「**本单**能不能选出一台够的」。
+    // 库里若有台自身够、但接不下本单分光器 / 端口 / 形态的 OLT，旧写法会把整条「配网关」
+    // 出路静默关掉——同一单从「157,685 可交付」变成「不可交付」且不给任何提示。
+    if triage(line, &olt_pool).ok.iter().any(|c| own(c) >= need) {
         return GatewayNeed::NotNeeded;
     }
     let mut best: Option<(f64, String, f64)> = None;
@@ -1825,8 +1824,13 @@ pub fn decide_gateway(lines: &[LineSpec], cands: &[Cand]) -> GatewayNeed {
         if cap < need {
             continue;
         }
-        // 网关本身必须是报价单里在售的整机，否则「锁」等于锁一台买不到的东西
-        if !cands.iter().any(|g| g.sku.eq_ignore_ascii_case(model)) {
+        // 网关本身必须是**能作为成品被选中**的整机，否则「锁」等于锁一台买不到 /
+        // 选不出来的东西。round 248 Q1③：原来只判「cands 里有这个 sku」，而 cands 含
+        // 品类未定、未过证据门禁的候选——于是出现「上一行说已锁定、下一行说这层可选 0」。
+        if !cands
+            .iter()
+            .any(|g| g.sku.eq_ignore_ascii_case(model) && g.cls.is_some())
+        {
             if blocked.is_none() {
                 blocked = Some((model.to_string(), cap));
             }
@@ -1836,8 +1840,12 @@ pub fn decide_gateway(lines: &[LineSpec], cands: &[Cand]) -> GatewayNeed {
             best = Some((c.cost, model.to_string(), cap));
         }
     }
-    if let Some((_, model, cap)) = best {
-        return GatewayNeed::Locked { idx, model, cap, need };
+    if let Some((_, model, _cap)) = best {
+        // round 248 Q1①：**不带 cap**。cap 是「某台机器官网写的配套上限」，只有在选中
+        // 具体机型后才知道是哪台的；在这里取「最便宜那台的 cap」，450 单会拿空壳机箱的
+        // 500 去当整机的口径（实际用的是装配件 800），同一屏两个数。
+        // 容量统一由真正被选中的候选在渲染时给（行内注与页脚共用同一取值）。
+        return GatewayNeed::Locked { idx, model, need };
     }
     match blocked {
         Some((model, cap)) => GatewayNeed::Blocked {
@@ -1845,7 +1853,7 @@ pub fn decide_gateway(lines: &[LineSpec], cands: &[Cand]) -> GatewayNeed {
             own_best,
             model: Some(model),
             cap: Some(cap),
-            why: "该配套网关不在报价单里（未上架或未采购），锁了也买不到",
+            why: "该配套网关在报价单里查不到、或查到了也选不出成品（未上架 / 品类未定 / 证据不足），锁了也用不上",
         },
         None => GatewayNeed::Blocked {
             need,
@@ -1950,7 +1958,7 @@ pub fn plan_all_tiers_full(
     // 判断只看「点数 vs 官网容量」，不看分数，所以三档结论天然一致——不存在某一档锁、某一档不锁。
     let mut demand_owned = demand.clone();
     let decision = decide_gateway(&demand_owned.lines, cands);
-    if let GatewayNeed::Locked { model, cap, need, .. } = &decision {
+    if let GatewayNeed::Locked { model, need, .. } = &decision {
         if let Some(gw) = demand_owned
             .lines
             .iter_mut()
@@ -1959,7 +1967,7 @@ pub fn plan_all_tiers_full(
             gw.models = vec![model.clone()];
         }
         notices.push(format!(
-            "本单要 {need:.0} 个点位，OLT 自身容量不够；官网写明配 {model} 可到 {cap:.0}——出口网关已锁定为 {model}（不可替换）。任何一档凑不出这台网关，整单按「容量不足」处理，不会退成带不动的小容量方案"
+            "本单要 {need:.0} 个点位，OLT 自身容量不够，已按官网「配 {model} 可扩到该容量」把出口网关锁定为 {model}（不可替换；具体能带到多少见该机型行内注）。任何一档凑不出这台网关，整单按「容量不足」处理，不会退成带不动的小容量方案"
         ));
     } else if let GatewayNeed::Blocked { need, own_best, model, cap, why } = &decision {
         // round 247 Q2：锁不成必须说清三件事，否则客户拿到的是死局
@@ -4966,14 +4974,25 @@ mod onu_capacity_tests {
         if let Some(w) = with_gw {
             supply.insert("onu_access_max_with_gateway".into(), w);
         }
-        let mut facts = vec![ictwb_match::Fact {
-            slot: "onu_access_max".into(),
-            value: Some(own),
-            tier: None,
-            grade: ictwb_evidence::Grade::E1,
-            manual_entry: false,
-            verified: true,
-        }];
+        let mut facts = vec![
+            ictwb_match::Fact {
+                slot: "onu_access_max".into(),
+                value: Some(own),
+                tier: None,
+                grade: ictwb_evidence::Grade::E1,
+                manual_entry: false,
+                verified: true,
+            },
+            // 分光口也要有证据：少了它 triage 会把候选放进 unsure，而 unsure 不算「本单能选出」。
+            ictwb_match::Fact {
+                slot: "pon_split_ports".into(),
+                value: Some(supply.get("pon_split_ports").copied().unwrap_or(0.0)),
+                tier: None,
+                grade: ictwb_evidence::Grade::E1,
+                manual_entry: false,
+                verified: true,
+            },
+        ];
         if let Some(w) = with_gw {
             facts.push(ictwb_match::Fact {
                 slot: "onu_access_max_with_gateway".into(),
@@ -5117,17 +5136,62 @@ mod onu_capacity_tests {
     }
 
     #[test]
-    fn 锁定结论要同时给容量与需求_两个数不许混用() {
+    fn 锁定结论只带型号与需求_容量由真正选中的那台给() {
+        // round 248 Q1①：这里带 cap 就会「拿最便宜空壳机箱的 500 当整机口径」，
+        // 而真正选中装配件时是 800——同一屏两个数。所以 Locked 只带 need。
         let cands = vec![
             olt_cand("OLT-400", 900.0, 400.0, Some(500.0), Some("GW-A")),
             plain_cand("GW-A", "gateway"),
         ];
         match decide_gateway(&[olt_line(450.0)], &cands) {
-            GatewayNeed::Locked { cap, need, .. } => {
-                assert_eq!(cap, 500.0, "容量是官网口径 500");
-                assert_eq!(need, 450.0, "需求是 450，不能拿 450 冒充容量");
+            GatewayNeed::Locked { model, need, .. } => {
+                assert_eq!(model, "GW-A");
+                assert_eq!(need, 450.0, "需求是 450，不能拿容量冒充需求");
             }
             other => panic!("应判 Locked，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 自身够但本单选不出来_仍要锁网关() {
+        // round 248 Q2 的可证伪构造：库里有台自身 500，但只有 2 个分光口，接不下本单 15 台分光器。
+        // 旧判据「库里有谁够」会判 NotNeeded，整条配网关的路被静默关掉。
+        let mut enough_but_unusable = olt_cand("OLT-500-TINY", 5000.0, 500.0, None, None);
+        enough_but_unusable
+            .supply
+            .insert("pon_split_ports".into(), 2.0);
+        // 供给与证据一起改：只改 supply 不改 facts，triage 仍按旧证据判「够」——这正是 D-554 那个坑
+        if let Some(f) = enough_but_unusable
+            .facts
+            .iter_mut()
+            .find(|f| f.slot == "pon_split_ports")
+        {
+            f.value = Some(2.0);
+        }
+        let cands = vec![
+            enough_but_unusable,
+            olt_cand("OLT-400", 900.0, 400.0, Some(500.0), Some("GW-A")),
+            plain_cand("GW-A", "gateway"),
+        ];
+        match decide_gateway(&[olt_line(450.0)], &cands) {
+            GatewayNeed::Locked { model, .. } => assert_eq!(model, "GW-A"),
+            other => panic!("自身够但选不出来时必须仍走配网关，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 网关在库里但品类未定_不许锁并要说清() {
+        // round 248 Q1③：原来只判「cands 里有这个 sku」，而 cands 含品类未定的候选，
+        // 于是「上一行说已锁定、下一行说这层可选 0」。
+        let mut gw = plain_cand("GW-A", "gateway");
+        gw.cls = None;
+        let cands = vec![olt_cand("OLT-400", 900.0, 400.0, Some(500.0), Some("GW-A")), gw];
+        match decide_gateway(&[olt_line(450.0)], &cands) {
+            GatewayNeed::Blocked { model, why, .. } => {
+                assert_eq!(model.as_deref(), Some("GW-A"));
+                assert!(why.contains("选不出成品"), "要说清是选不出来，不是没买：{why}");
+            }
+            other => panic!("应判 Blocked，实际 {other:?}"),
         }
     }
 

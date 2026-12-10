@@ -22,9 +22,13 @@ cd "$ROOT" || exit 1
 
 KEEP=0
 OUT=""
+FOR_PUBLIC=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) KEEP=1 ;;
+    # round 248 Q4：`EXPORT_PUBLIC_OK` 只是**棘轮口径**（相对基线没新增），
+    # 而导出的仓带着 62 处存量品牌词——公开即违 R-03。要真公开，加这个开关。
+    --for-public) FOR_PUBLIC=1 ;;
     --out) OUT="${2:-}"; KEEP=1; shift ;;
     -h|--help) sed -n '2,22p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
@@ -78,7 +82,13 @@ tree_left=$(git -C "$OUT/pub" ls-tree -r --name-only HEAD | grep -icE 'param-fie
 brand_rc=0
 ( cd "$OUT/pub" && python3 scripts/check_brand_history.py >/dev/null 2>&1 ) || brand_rc=$?
 neutral_rc=0
-( cd "$OUT/pub" && python3 scripts/check_brand_neutral.py >/dev/null 2>&1 ) || neutral_rc=$?
+abs_line=""
+( cd "$OUT/pub" && python3 scripts/check_brand_neutral.py >/tmp/exp_neutral.log 2>&1 ) || neutral_rc=$?
+abs_line=$(grep -o '全量 型号 [0-9]* / 品牌 [0-9]*' /tmp/exp_neutral.log | head -1)
+abs_model=$(printf '%s' "$abs_line" | grep -o '型号 [0-9]*' | grep -o '[0-9]*')
+abs_brand=$(printf '%s' "$abs_line" | grep -o '品牌 [0-9]*' | grep -o '[0-9]*')
+abs_model=${abs_model:-0}
+abs_brand=${abs_brand:-0}
 
 cat <<EOF
 
@@ -86,7 +96,8 @@ cat <<EOF
 禁止路径残留对象（全历史对象级扫描）：${obj_left}
 禁止路径残留（当前树）：${tree_left}
 check_brand_history.py rc=${brand_rc}
-check_brand_neutral.py rc=${neutral_rc}
+check_brand_neutral.py rc=${neutral_rc}（棘轮口径：相对基线没新增）
+导出副本绝对残留：型号 ${abs_model} / 品牌 ${abs_brand}（公开要求两者都为 0）
 EOF
 
 
@@ -99,6 +110,14 @@ EOF
 [ "${brand_rc}" -eq 0 ] || fail "导出副本品牌历史检查未过（rc=${brand_rc}）"
 [ "${neutral_rc}" -eq 0 ] || fail "导出副本当前树品牌检查未过（rc=${neutral_rc}）"
 
-echo "EXPORT_PUBLIC_OK：可作为公开仓推送源"
+if [ "${FOR_PUBLIC}" -eq 1 ]; then
+  if [ "${abs_model}" -eq 0 ] && [ "${abs_brand}" -eq 0 ]; then
+    echo "EXPORT_PUBLIC_OK（--for-public）：绝对中性成立，可作为公开仓推送源"
+  else
+    fail "绝对中性未成立（型号 ${abs_model} / 品牌 ${abs_brand}）——棘轮口径过不等于能公开；先把存量债清到 0"
+  fi
+else
+  echo "EXPORT_PUBLIC_OK（默认口径）：清洗逻辑可用；**这不等于可公开**，公开请用 --for-public"
+fi
 [ "${KEEP}" -eq 1 ] && echo "导出结果保留在：$OUT/pub"
 exit 0
