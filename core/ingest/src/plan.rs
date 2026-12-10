@@ -1967,7 +1967,7 @@ pub fn plan_all_tiers_full(
             gw.models = vec![model.clone()];
         }
         notices.push(format!(
-            "本单要 {need:.0} 个点位，OLT 自身容量不够，已按官网「配 {model} 可扩到该容量」把出口网关锁定为 {model}（不可替换；具体能带到多少见该机型行内注）。任何一档凑不出这台网关，整单按「容量不足」处理，不会退成带不动的小容量方案"
+            "本单要 {need:.0} 个点位，OLT 自身容量不够，已按官网「配 {model} 可扩到该机型上限」把出口网关锁定为 {model}（不可替换）。配后有效容量写在该机型行内注；**行注有效值 < {need:.0} 时本档不出价**，不会退成带不动的小容量方案"
         ));
     } else if let GatewayNeed::Blocked { need, own_best, model, cap, why } = &decision {
         // round 247 Q2：锁不成必须说清三件事，否则客户拿到的是死局
@@ -2184,7 +2184,16 @@ pub fn plan_all_tiers_full(
             if t2.ok.is_empty() {
                 triages[i].unsure.append(&mut t2.unsure);
             } else {
+                // round 249 Q1：装配结果把盒子池的「证据不足」整批冲掉，客户会读到
+                // 「淘汰 0 / 证据不足 0 / 可选 1」，看不到「另有一台 3,360 的盒子因为容量
+                // 没证据被跳过，补参后可能便宜三万」。这是保守口径的真实代价，必须可见。
+                let lost = triages[i].unsure.len();
                 triages[i] = t2;
+                if lost > 0 {
+                    notices.push(format!(
+                        "{label}：另有 {lost} 台候选因容量 / 端口证据不足未参与比较（补参后可能更便宜），本层目前按装配方案出价"
+                    ));
+                }
             }
         }
     }

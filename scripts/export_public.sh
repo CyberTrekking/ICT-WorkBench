@@ -84,11 +84,25 @@ brand_rc=0
 neutral_rc=0
 abs_line=""
 ( cd "$OUT/pub" && python3 scripts/check_brand_neutral.py >/tmp/exp_neutral.log 2>&1 ) || neutral_rc=$?
-abs_line=$(grep -o '全量 型号 [0-9]* / 品牌 [0-9]*' /tmp/exp_neutral.log | head -1)
-abs_model=$(printf '%s' "$abs_line" | grep -o '型号 [0-9]*' | grep -o '[0-9]*')
-abs_brand=$(printf '%s' "$abs_line" | grep -o '品牌 [0-9]*' | grep -o '[0-9]*')
-abs_model=${abs_model:-0}
-abs_brand=${abs_brand:-0}
+# round 249 Q3：判据必须与工具自己写明的目标一致——工具的归零目标是「**可清两列**」，
+# 「证据内」是 URL / 取证字段、删了链接打不开（R-13），「白名单」是检测器自身必须持有的正则。
+# 原写法按「全量」判，等于把 29 + 43 + 13 = 85 处结构上不可清零的也算进去 —— 永不通过的开关。
+# 这里改判「可清两列 = 0」，证据内 / 白名单单列出来给人确认「确实是原文引用」。
+clear_line=$(grep -o '可清型号 [0-9]* / 证据内型号 [0-9]* / 可清品牌 [0-9]* / 证据内品牌 [0-9]*' /tmp/exp_neutral.log | head -1)
+num() { printf '%s' "$clear_line" | grep -o "$1 [0-9]*" | grep -o '[0-9]*' | head -1; }
+clear_model=$(num 可清型号);  clear_model=${clear_model:-0}
+evid_model=$(num 证据内型号); evid_model=${evid_model:-0}
+clear_brand=$(num 可清品牌);  clear_brand=${clear_brand:-0}
+evid_brand=$(num 证据内品牌); evid_brand=${evid_brand:-0}
+# 历史扫描：公开仓的历史可以被 `git show` 出来，所以「当前树干净」不够。
+# 用 -G（正则）扫每个提交引入/删除的内容，命中即这条历史里出现过品牌词或真实型号。
+# 正则从检测器 import，不在此处写字面（R-03：这里出现品牌词，自己就先违规）
+brand_pat=$(python3 -c "import sys;sys.path.insert(0,'${ROOT}/scripts');from check_brand_neutral import BRAND_RE;print(BRAND_RE.pattern)")
+model_pat=$(python3 -c "import sys;sys.path.insert(0,'${ROOT}/scripts');from check_brand_neutral import MODEL_RE;print(MODEL_RE.pattern)")
+hist_hits=0
+hist_brand=$(git -C "$OUT/pub" log --all --format=%H -i -G"${brand_pat}" | wc -l | tr -d ' ')
+hist_model=$(git -C "$OUT/pub" log --all --format=%H -G"${model_pat}" | wc -l | tr -d ' ')
+hist_hits=$((hist_brand + hist_model))
 
 cat <<EOF
 
@@ -97,7 +111,9 @@ cat <<EOF
 禁止路径残留（当前树）：${tree_left}
 check_brand_history.py rc=${brand_rc}
 check_brand_neutral.py rc=${neutral_rc}（棘轮口径：相对基线没新增）
-导出副本绝对残留：型号 ${abs_model} / 品牌 ${abs_brand}（公开要求两者都为 0）
+当前树：可清型号 ${clear_model} / 可清品牌 ${clear_brand}（公开要求两者都为 0）
+当前树：证据内型号 ${evid_model} / 证据内品牌 ${evid_brand}（URL 取证字段，需人工确认为原文引用，不进机检）
+历史扫描：品牌命中 ${hist_brand} 个提交 / 型号命中 ${hist_model} 个提交
 EOF
 
 
@@ -111,10 +127,14 @@ EOF
 [ "${neutral_rc}" -eq 0 ] || fail "导出副本当前树品牌检查未过（rc=${neutral_rc}）"
 
 if [ "${FOR_PUBLIC}" -eq 1 ]; then
-  if [ "${abs_model}" -eq 0 ] && [ "${abs_brand}" -eq 0 ]; then
-    echo "EXPORT_PUBLIC_OK（--for-public）：绝对中性成立，可作为公开仓推送源"
+  unmet=""
+  [ "${clear_model}" -eq 0 ] || unmet="${unmet} 可清型号=${clear_model};"
+  [ "${clear_brand}" -eq 0 ] || unmet="${unmet} 可清品牌=${clear_brand};"
+  [ "${hist_hits}" -eq 0 ] || unmet="${unmet} 历史命中=${hist_hits}（品牌 ${hist_brand} + 型号 ${hist_model} 个提交）;"
+  if [ -z "${unmet}" ]; then
+    echo "EXPORT_PUBLIC_OK（--for-public）：可清两列为 0、历史扫描为 0，可作为公开仓推送源"
   else
-    fail "绝对中性未成立（型号 ${abs_model} / 品牌 ${abs_brand}）——棘轮口径过不等于能公开；先把存量债清到 0"
+    fail "公开前置未成立：${unmet} ——棘轮口径过不等于能公开"
   fi
 else
   echo "EXPORT_PUBLIC_OK（默认口径）：清洗逻辑可用；**这不等于可公开**，公开请用 --for-public"
