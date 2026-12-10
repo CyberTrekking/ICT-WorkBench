@@ -14,8 +14,10 @@
 from __future__ import annotations
 
 import gzip
+import io
 import os
 import sys
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -69,10 +71,23 @@ def count_needle(blob: bytes, needle: str) -> int:
             n += _count_plain(gzip.decompress(blob), needle)
         except OSError:
             pass
-    elif blob[:2] == b"\x78\x01":
+    # zlib 头不看第二字节，看 FCHECK：CMF 低 4 位 == 8（deflate），且前两字节拼起来能被 31 整除。
+    # round 243：原来只认 `78 01`（level 1 最快档），默认档 6 是 `78 9c`、level 9 是 `78 da`，全漏。
+    if len(blob) >= 2 and (blob[0] & 0x0F) == 8 and (blob[0] * 256 + blob[1]) % 31 == 0:
         try:
             n += _count_plain(zlib.decompress(blob), needle)
         except zlib.error:
+            pass
+    # zip：`zipfile` 是标准库（`measure_r.py` 已在用），逐成员读出来数（round 243）
+    if blob[:2] == b"PK":
+        try:
+            with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+                for name in zf.namelist():
+                    try:
+                        n += _count_plain(zf.read(name), needle)
+                    except (KeyError, RuntimeError, OSError, zlib.error):
+                        continue
+        except zipfile.BadZipFile:
             pass
     return n
 

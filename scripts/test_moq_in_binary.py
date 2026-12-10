@@ -6,19 +6,34 @@
 from __future__ import annotations
 
 import gzip
+import io
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CHECK = ROOT / "scripts" / "check_moq_in_binary.py"
 MOQ = "最小提货量 4 台起订"
 # 真压缩：够长才会走 deflate 块（短文本 gzip 走 stored、字节原样保留，测不出「压缩后看不见」）
-GZ_BODY = gzip.compress(("A" * 2000 + MOQ).encode(), 9)
-assert MOQ.encode() not in GZ_BODY, "用例前提不成立：压缩后仍含明文"
+RAW_BODY = ("A" * 2000 + MOQ).encode()
+GZ_BODY = gzip.compress(RAW_BODY, 9)
+Z6_BODY = zlib.compress(RAW_BODY)          # 默认档 6 → 78 9c
+Z9_BODY = zlib.compress(RAW_BODY, 9)       # level 9 → 78 da
+_buf = io.BytesIO()
+with zipfile.ZipFile(_buf, "w", zipfile.ZIP_DEFLATED) as _zf:
+    _zf.writestr("a.txt", RAW_BODY)
+ZIP_BODY = _buf.getvalue()
+_clean = io.BytesIO()
+with zipfile.ZipFile(_clean, "w") as _cz:
+    _cz.writestr("b.txt", b"clean")
+CLEAN_ZIP = _clean.getvalue()
+for _n, _b in (("gzip", GZ_BODY), ("zlib6", Z6_BODY), ("zlib9", Z9_BODY), ("zip", ZIP_BODY)):
+    assert MOQ.encode() not in _b, f"用例前提不成立：{_n} 压缩后仍含明文"
 
 
 def case(name: str, files: dict[str, bytes], want: int, side: str | None = None,
@@ -90,6 +105,17 @@ def main() -> int:
             "bundle/macos/Demo.app/Contents/Resources/big.txt.gz": GZ_BODY}, 1),
         case("包内 gzip 资源干净不误红", {"plan_network": b"clean",
             "bundle/macos/Demo.app/Contents/Resources/small.txt.gz": gzip.compress(b"clean", 9)}, 0),
+        # round 243：zlib 只看 `78 01` 等于只认最冷门的 level 1，默认档 6 / level 9 全漏
+        case("包内 zlib 默认档（78 9c）带那句", {"plan_network": b"clean",
+            "bundle/macos/Demo.app/Contents/Resources/z6.bin": Z6_BODY}, 1),
+        case("包内 zlib level 9（78 da）带那句", {"plan_network": b"clean",
+            "bundle/macos/Demo.app/Contents/Resources/z9.bin": Z9_BODY}, 1),
+        case("包内 zip（DEFLATE）带那句", {"plan_network": b"clean",
+            "bundle/macos/Demo.app/Contents/Resources/a.zip": ZIP_BODY}, 1),
+        case("包内干净 zip 不误红", {"plan_network": b"clean",
+            "bundle/macos/Demo.app/Contents/Resources/ok.zip": CLEAN_ZIP}, 0),
+        case("假 zlib 头不误红", {"plan_network": b"clean",
+            "bundle/macos/Demo.app/Contents/Resources/fake.bin": b"\x78\x01" + b"clean"}, 0),
     ]
     bad = [o for o in out if not o.endswith("OK")]
     for line in out:
