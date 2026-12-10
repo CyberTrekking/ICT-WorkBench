@@ -955,18 +955,10 @@ fn effective_layer(label: &str, layer: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// 这层不能拿 ONU 顶的原因。空 = 可以顶。
-/// round 210 审查：原来只返回 bool，提示只能写一句笼统的「下面还有交换层」，
-/// 单层汇聚被拦时那句提示在说谎（客户看到「下面还有交换层」，可这单根本没有）。
-fn onu_fill_block_reason(line: &LineSpec, idx: usize, lines: &[LineSpec]) -> Option<&'static str> {
-    if line.class.as_deref() != Some("switch") {
-        return None;
-    }
-    let has_olt = lines.iter().any(|l| l.class.as_deref() == Some("olt"));
-    let has_splitter = lines.iter().any(|l| l.class.as_deref() == Some("splitter"));
-    if !(has_olt && has_splitter) {
-        return Some("这单没有 OLT / 分光器，ONU 无处上联");
-    }
+/// 只看「层位」这一侧能不能用 ONU：层位/名字判得出是汇聚/核心、或写了层位却认不出，都不行。
+/// 与结构条件（有没有 OLT、后面还有没有交换层）分开——`expand_optical` 判断要不要补
+/// OLT + 分光器时，结构条件还没成立（OLT 正是它要补的东西），只能先看层位。
+fn onu_layer_block_reason(line: &LineSpec) -> Option<&'static str> {
     let declared = line
         .layer
         .as_deref()
@@ -977,10 +969,33 @@ fn onu_fill_block_reason(line: &LineSpec, idx: usize, lines: &[LineSpec]) -> Opt
     if declared.is_some() && layer_kind(line).is_none() {
         return Some("本层写了层位但认不出是哪一档（接入/汇聚/核心），宁可按以太网交换机配");
     }
-    let effective = effective_layer(&line.label, line.layer.as_deref());
-    if matches!(effective, Some("aggregation") | Some("core")) {
+    if matches!(
+        effective_layer(&line.label, line.layer.as_deref()),
+        Some("aggregation") | Some("core")
+    ) {
         return Some("本层是汇聚 / 核心层（按层位或名字判定），ONU 只有一个 PON 上联，给不了下游交换机以太上联");
     }
+    None
+}
+
+/// 这层不能拿 ONU 顶的原因。空 = 可以顶。
+/// round 210 审查：原来只返回 bool，提示只能写一句笼统的「下面还有交换层」，
+/// 单层汇聚被拦时那句提示在说谎（客户看到「下面还有交换层」，可这单根本没有）。
+fn onu_fill_block_reason(line: &LineSpec, idx: usize, lines: &[LineSpec]) -> Option<&'static str> {
+    if line.class.as_deref() != Some("switch") {
+        return None;
+    }
+    // 先判层位：层位就说不该用 ONU 的，别把原因说成「没有 OLT」——
+    // 单层汇聚单本来就不该补 OLT，说成缺 OLT 会让人以为补上就行。
+    if let Some(why) = onu_layer_block_reason(line) {
+        return Some(why);
+    }
+    let has_olt = lines.iter().any(|l| l.class.as_deref() == Some("olt"));
+    let has_splitter = lines.iter().any(|l| l.class.as_deref() == Some("splitter"));
+    if !(has_olt && has_splitter) {
+        return Some("这单没有 OLT / 分光器，ONU 无处上联");
+    }
+    let effective = effective_layer(&line.label, line.layer.as_deref());
     // OLT 是上游，层序上常写在交换机之前，不能算「后面还有交换层」；
     // 只按 switch / chassis 判——这才是「下面还要往下挂交换机」的标志。
     let later_switch = lines.iter().skip(idx + 1).any(|l| {
@@ -2393,7 +2408,14 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
     // （32+1 超了单台 32 口），可那台 48 口交换机在易光里没有对应机型，最后落成以太网交换机、
     // 根本不占分光口——多买一台 565 元的分光器，交付页也不提。
     // 判据只看「库里有 ONU 能顶这层」：电口数够、且这层没要求独立光口台数。
-    let onu_can_serve = |line: &LineSpec| -> bool {
+    // round 211 复审：这里原来是**第四处**独立判据（只看电口够不够、有没有独立光口要求），
+    // 跟 ONU 闸口径不一致——单层「汇聚/核心」全光单照样配了 OLT + 分光器（多花一台的钱、零提示）。
+    // 现在先过层位闸，闸说不行就一定不算分光口需求。
+    let onu_can_serve = |_idx: usize, line: &LineSpec| -> bool {
+        // 结构条件（OLT/分光器）在这里还没成立——那正是本函数要补的东西，只能判层位。
+        if onu_layer_block_reason(line).is_some() {
+            return false;
+        }
         let need_copper = line
             .hard
             .iter()
@@ -2421,9 +2443,10 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         demand
             .lines
             .iter()
-            .filter(|l| l.class.as_deref() == Some("switch"))
-            .filter(|l| onu_can_serve(l))
-            .map(|l| l.qty)
+            .enumerate()
+            .filter(|(_, l)| l.class.as_deref() == Some("switch"))
+            .filter(|(i, l)| onu_can_serve(*i, l))
+            .map(|(_, l)| l.qty)
             .sum()
     };
     let points = terminal_points + access_units;
