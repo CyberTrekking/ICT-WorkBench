@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use ictwb_consistency::{check_poe_budget, check_poe_port};
 use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
-    apply_gateway_capacity, count_cases, decide_gateway, economy_cost_tolerance, is_optical_family, load_candidates,
+    apply_gateway_capacity, count_cases, decide_gateways, economy_cost_tolerance, is_optical_family, load_candidates,
     load_cases, load_cases_excluding, load_class, optical_filtered_count, parse_demand, pd_watts, plan_all_tiers_full,
     Cand, Demand, GatewayNeed, LineSpec,
 };
@@ -637,14 +637,13 @@ fn main() {
     let mut expanded: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     // round 251 必修②：容量准入的结论要拿到结果页来用。不同步这一步，同一屏会出现
     // 「已锁定为 X（不可替换）」和「本单没选那台网关，选了要另算钱」两句并存。
-    let gw = decide_gateway(&demand.lines, &cands);
-    // 差集必须按**回填后**的有效值算：锁定生效时 onu_access_max 已经是配套容量，
-    // 再拿裸机的 400 去算「差 2」，等于把已经解决的那一项又数了一遍（769 应当差 1）。
-    let mut cands_eff: Vec<Cand> = cands.clone();
-    if let GatewayNeed::Locked { model, need, .. } = &gw {
-        apply_gateway_capacity(&mut cands_eff, model, *need);
-    }
-    let cands_view: &[Cand] = &cands_eff;
+    // round 255（P1）：**按层**拿结论，不再是「整单一个」。两级 OLT 的单子里，
+    // 汇聚层的结论套到接入层上，就会出现「这层说不需要锁、那层说不锁就买不到」。
+    let gw_by_layer: std::collections::BTreeMap<String, GatewayNeed> =
+        decide_gateways(&demand.lines, &cands)
+            .into_iter()
+            .map(|(i, d)| (demand.lines[i].label.clone(), d))
+            .collect();
     for set in &sets {
         println!("--- {}档 ---", set.tier.label());
         // D-525：盒式需求、库里没有能配的盒式机时给的框式参考，必须置顶说清楚。
@@ -682,7 +681,18 @@ fn main() {
                 if detail {
                     expanded.insert(miss.clone());
                 }
-                explain_missing_layer(miss, detail, &demand, cands_view, &gw);
+                // 差集必须按**回填后**的有效值算：锁定生效时 onu_access_max 已经是配套容量，
+                // 再拿裸机的 400 去算「差 2」，等于把已经解决的那一项又数了一遍（769 应当差 1）。
+                // 回填按**本层**的结论做一份副本：不把别的层的锁定结论混进来。
+                let layer_gw = gw_by_layer
+                    .get(miss)
+                    .cloned()
+                    .unwrap_or(GatewayNeed::NotNeeded);
+                let mut view: Vec<Cand> = cands.clone();
+                if let GatewayNeed::Locked { model, need, .. } = &layer_gw {
+                    apply_gateway_capacity(&mut view, model, *need);
+                }
+                explain_missing_layer(miss, detail, &demand, &view, &layer_gw);
             }
             // 不可交付也要给连接账：缺的那层确实没机型，但**其它层之间的账**照样能算，
             // 「下面要 24 个口、这台只有 23 个」这类话客户正需要（round 217 审查点出的哑火）。

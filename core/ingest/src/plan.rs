@@ -6,7 +6,7 @@
 //! 这里只做「编排」，判定/打分/排序仍分别由 `ictwb_match` / `ictwb_scoring` / `ictwb_tier`
 //! 提供，本模块不重新实现其中任何一条规则。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ictwb_delivery::Line;
 use ictwb_match::{judge_all, Fact, Kind, Requirement};
@@ -1783,14 +1783,36 @@ pub enum GatewayNeed {
     },
 }
 
+/// round 255（P1）：**逐层判**。一单里可以有两级 OLT（汇聚 + 接入），
+/// 每级的点位需求不同，要不要锁网关、锁哪台，只能按**那一层自己的需求**判。
+/// 旧写法只 `find` 第一条 olt 行：第一层（汇聚 200，自身够）判成「不需要锁」，
+/// 第二层（接入 450，必须配网关）从头到尾没得到过锁的机会，于是整单「不可交付」，
+/// 备注还写「本单没选那台网关」——它没选是因为根本没问过它。
+pub fn decide_gateways(lines: &[LineSpec], cands: &[Cand]) -> Vec<(usize, GatewayNeed)> {
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.class.as_deref() == Some("olt"))
+        .filter_map(|(idx, line)| decide_gateway_for(idx, line, cands).map(|d| (idx, d)))
+        .collect()
+}
+
+/// 兼容旧签名的薄封装：只回答「第一条 olt 行怎么判」。
+///
+/// 结果页与文档示例还在用它（单层 OLT 的单子占绝大多数）；**计算路径一律走
+/// `decide_gateways`**，否则多层 OLT 会退回「只问第一层」的老毛病。
 pub fn decide_gateway(lines: &[LineSpec], cands: &[Cand]) -> GatewayNeed {
-    let Some((idx, line)) = lines
+    match lines
         .iter()
         .enumerate()
         .find(|(_, l)| l.class.as_deref() == Some("olt"))
-    else {
-        return GatewayNeed::NotNeeded;
-    };
+    {
+        Some((idx, line)) => decide_gateway_for(idx, line, cands).unwrap_or(GatewayNeed::NotNeeded),
+        None => GatewayNeed::NotNeeded,
+    }
+}
+
+fn decide_gateway_for(idx: usize, line: &LineSpec, cands: &[Cand]) -> Option<GatewayNeed> {
     let Some(need) = line
         .hard
         .iter()
@@ -1800,7 +1822,7 @@ pub fn decide_gateway(lines: &[LineSpec], cands: &[Cand]) -> GatewayNeed {
             _ => None,
         })
     else {
-        return GatewayNeed::NotNeeded;
+        return None;
     };
     let own = |c: &Cand| c.supply.get("onu_access_max").copied().unwrap_or(0.0);
     let is_olt = |c: &Cand| c.cls.as_deref() == Some("olt");
@@ -1810,7 +1832,7 @@ pub fn decide_gateway(lines: &[LineSpec], cands: &[Cand]) -> GatewayNeed {
     // 库里若有台自身够、但接不下本单分光器 / 端口 / 形态的 OLT，旧写法会把整条「配网关」
     // 出路静默关掉——同一单从「157,685 可交付」变成「不可交付」且不给任何提示。
     if triage(line, &olt_pool).ok.iter().any(|c| own(c) >= need) {
-        return GatewayNeed::NotNeeded;
+        return Some(GatewayNeed::NotNeeded);
     }
     let mut best: Option<(f64, String, f64)> = None;
     let mut blocked: Option<(String, f64)> = None;
@@ -1845,9 +1867,9 @@ pub fn decide_gateway(lines: &[LineSpec], cands: &[Cand]) -> GatewayNeed {
         // 具体机型后才知道是哪台的；在这里取「最便宜那台的 cap」，450 单会拿空壳机箱的
         // 500 去当整机的口径（实际用的是装配件 800），同一屏两个数。
         // 容量统一由真正被选中的候选在渲染时给（行内注与页脚共用同一取值）。
-        return GatewayNeed::Locked { idx, model, need };
+        return Some(GatewayNeed::Locked { idx, model, need });
     }
-    match blocked {
+    Some(match blocked {
         Some((model, cap)) => GatewayNeed::Blocked {
             need,
             own_best,
@@ -1862,7 +1884,7 @@ pub fn decide_gateway(lines: &[LineSpec], cands: &[Cand]) -> GatewayNeed {
             cap: None,
             why: "库内没有任何机型官网写明配网关可扩到该容量",
         },
-    }
+    })
 }
 
 /// 兼容旧签名的薄封装：只关心「锁了没有 + 锁谁」的调用方用它。
@@ -1960,27 +1982,51 @@ pub fn plan_all_tiers_full(
     // 这是**准入**，不是预算让位：让位产出的是一档缺点位的方案，那是不合格品，不是便宜货。
     // 判断只看「点数 vs 官网容量」，不看分数，所以三档结论天然一致——不存在某一档锁、某一档不锁。
     let mut demand_owned = demand.clone();
-    let decision = decide_gateway(&demand_owned.lines, cands);
-    if let GatewayNeed::Locked { model, need, .. } = &decision {
+    // round 255（P1）：**逐层判**。一单两级 OLT 时，每级按自己的点位需求各自定夺；
+    // 旧写法只问第一层，第二层「必须配网关」的出路从来没被打开过。
+    let decisions = decide_gateways(&demand_owned.lines, cands);
+    let decision_for = |i: usize| decisions.iter().find(|(k, _)| *k == i).map(|(_, d)| d);
+    // 出口网关只能选一台：多层各要不同的配套网关，是硬冲突，不许静默只用其中一个。
+    let locked_models: BTreeSet<String> = decisions
+        .iter()
+        .filter_map(|(_, d)| match d {
+            GatewayNeed::Locked { model, .. } => Some(model.clone()),
+            _ => None,
+        })
+        .collect();
+    if locked_models.len() == 1 {
+        let model = locked_models.iter().next().cloned().unwrap_or_default();
         if let Some(gw) = demand_owned
             .lines
             .iter_mut()
             .find(|l| matches!(l.class.as_deref(), Some("gateway") | Some("router")))
         {
-            gw.models = vec![model.clone()];
+            gw.models = vec![model];
         }
+    } else if locked_models.len() > 1 {
         notices.push(format!(
-            "本单要 {need:.0} 个点位，OLT 自身容量不够，已按官网「配 {model} 可扩到该机型上限」把出口网关锁定为 {model}（不可替换）。配后有效容量写在该机型行内注。**行注有效值 ≥ {need:.0} 只是出价的前提之一**：分光口 / 端口 / 供电任一项不满足同样不出价，原因见该层提示"
+            "本单有两级 OLT 各要不同的配套网关（{}），而出口网关只能选一台——两者不通用，先确认按哪一级的网关走，别按「已锁定」下单",
+            locked_models.iter().cloned().collect::<Vec<_>>().join(" / ")
         ));
-    } else if let GatewayNeed::Blocked { need, own_best, model, cap, why } = &decision {
-        // round 247 Q2：锁不成必须说清三件事，否则客户拿到的是死局
-        let tail = match (model, cap) {
-            (Some(m), Some(c)) => format!("官网写明配 {m} 可到 {c:.0}，但{why}"),
-            _ => why.to_string(),
-        };
-        notices.push(format!(
-            "本单要 {need:.0} 个点位，库内 OLT 自身容量最高 {own_best:.0} 个点位，不够；{tail}——整单按「容量不足」不出价，不是货不够，是差这一台"
-        ));
+    }
+    for (i, d) in &decisions {
+        let label = demand_owned.lines[*i].label.clone();
+        match d {
+            GatewayNeed::Locked { model, need, .. } => notices.push(format!(
+                "{label}：本层要 {need:.0} 个点位，OLT 自身容量不够，已按官网「配 {model} 可扩到该机型上限」把出口网关锁定为 {model}（不可替换）。配后有效容量写在该机型行内注。**行注有效值 ≥ {need:.0} 只是出价的前提之一**：分光口 / 端口 / 供电任一项不满足同样不出价，原因见该层提示"
+            )),
+            GatewayNeed::Blocked { need, own_best, model, cap, why } => {
+                // round 247 Q2：锁不成必须说清三件事，否则客户拿到的是死局
+                let tail = match (model, cap) {
+                    (Some(m), Some(c)) => format!("官网写明配 {m} 可到 {c:.0}，但{why}"),
+                    _ => why.to_string(),
+                };
+                notices.push(format!(
+                    "{label}：本层要 {need:.0} 个点位，库内 OLT 自身容量最高 {own_best:.0} 个点位，不够；{tail}——整单按「容量不足」不出价，不是货不够，是差这一台"
+                ));
+            }
+            GatewayNeed::NotNeeded => {}
+        }
     }
     let demand = &demand_owned;
     // D-555（round 197 回件 Q4）：能不能按机框剔，不再看 class 名单，看这台**能不能装出来**：
@@ -2011,10 +2057,14 @@ pub fn plan_all_tiers_full(
         .collect();
     // D-572：配套容量只对「官网写明的那台网关」生效，且只在 OLT 层回填。
     // 回填 0 台 = 这句话对库里现存机型都不成立，要明说，不许让客户以为已经放行了。
-    if let GatewayNeed::Locked { idx, model, need, .. } = &decision {
-        // 池内回填（盒式整机走这条）。回填不上不算错——机框走下面装配那条路，
-        // 能不能交付由「这一层最后有没有选出机器」说话，这里不预设结论、也不刷假警报。
-        apply_gateway_capacity(&mut pools[*idx], model, *need);
+    for (i, d) in &decisions {
+        if let GatewayNeed::Locked { model, need, .. } = d {
+            // 池内回填（盒式整机走这条）。回填不上不算错——机框走下面装配那条路，
+            // 能不能交付由「这一层最后有没有选出机器」说话，这里不预设结论、也不刷假警报。
+            // round 255：**只回填这一层自己的池子**。回填是「这台机器配这台网关能到 N 台」，
+            // 把某一层的锁定结论灌进别的层，等于替那一层做了准入决定。
+            apply_gateway_capacity(&mut pools[*i], model, *need);
+        }
     }
 
     // D-556：真机框但装不出来（没有主控方案）——既不能裸卖也不能装配，必须点名。
@@ -2129,11 +2179,9 @@ pub fn plan_all_tiers_full(
     // 装配说明会写明「免独立主控、下单前确认」。
     mark_no_engine_ok(&mut chassis_pool, &no_engine_set, &shared_set, &shared_carry);
     // D-572：机框也要能按「配配套网关」的容量装配。装配内部会把「整机自身上限」当硬顶
-    // （`unit_max = onu_access_max`），不回填的话 500 点位照旧装配返回 None——
-    // 回填的只是本单锁定网关后的能力，锁定型号不在报价单里就不会走到这一步。
-    if let GatewayNeed::Locked { model, need, .. } = &decision {
-        apply_gateway_capacity(&mut chassis_pool, model, *need);
-    }
+    // （`unit_max = onu_access_max`），不回填的话 500 点位照旧装配返回 None。
+    // round 255：回填改成**按层在装配前做一份副本**，不再灌进共享的 chassis_pool——
+    // 两级 OLT 各锁不同网关时，灌进共享池会让 B 层按 A 层的网关容量判定。
     if !rig.edges.is_empty() && !chassis_pool.is_empty() {
         for (i, line) in demand.lines.iter().enumerate() {
             if !triages[i].ok.is_empty() {
@@ -2152,7 +2200,18 @@ pub fn plan_all_tiers_full(
             if !is_chassis_line && !is_box_line && !is_olt_line {
                 continue;
             }
-            let Some(a) = crate::assemble::assemble_line(line, &chassis_pool, &rig.parts, &rig.edges)
+            let layer_lock = match decision_for(i) {
+                Some(GatewayNeed::Locked { model, need, .. }) => Some((model.clone(), *need)),
+                _ => None,
+            };
+            let chassis_view = layer_lock.as_ref().map(|(model, need)| {
+                let mut v = chassis_pool.clone();
+                apply_gateway_capacity(&mut v, model, *need);
+                v
+            });
+            let chassis_src: &[Cand] = chassis_view.as_deref().unwrap_or(&chassis_pool);
+            let Some(a) =
+                crate::assemble::assemble_line(line, chassis_src, &rig.parts, &rig.edges)
             else {
                 continue;
             };
@@ -2177,7 +2236,7 @@ pub fn plan_all_tiers_full(
             // D-572：装配出来的 OLT 同样受「配配套网关可到 N 台」这条出路约束。
             // 装配件的能力上限来自主机箱，配套网关型号也继承自机箱；这里按锁定型号回填容量，
             // 回填不上就照旧淘汰（→ 整单「容量不足」），不偷偷放过。
-            if let GatewayNeed::Locked { model, need, .. } = &decision {
+            if let Some((model, need)) = &layer_lock {
                 apply_gateway_capacity(std::slice::from_mut(&mut a), model, *need);
             }
             let mut t2 = triage(line, std::slice::from_ref(&a));
@@ -2745,9 +2804,14 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
     }
     let has_olt = demand.lines.iter().any(|l| l.class.as_deref() == Some("olt"));
     let has_splitter = demand.lines.iter().any(|l| l.class.as_deref() == Some("splitter"));
-    if has_olt || has_splitter {
-        return None;
-    }
+    // round 255（P1）：「客户自己写了 OLT / 分光器就整段不动」这条早退，一次踩了三个坑，
+    // 而且三个都只在这条路径上出现（只写 ap、让引擎补层的那条路完全正常）——
+    //   ① AP 层没改判光族：还是以太网品类，上游网关层于是按「直连 N 台以太网 AP」判电口，
+    //      450 点位单要求网关 ≥24 个电口 → 246 台被淘汰、0 台可选，整单「不可交付」；
+    //   ② 不分光器：OLT 下联没有落点，全光四级链断在中间；
+    //   ③ 显式 OLT 行往往只写容量：`assemble_line` 的前提是「这层有端口需求」，
+    //      没有端口需求就不装配，机框 OLT 连试都不试 → 可选 0、且配网关那条出路也没机会生效。
+    // 现在改成「缺哪层补哪层」：客户写了就顺着客户的，只补缺的条件并明确打印补了什么。
     let terminal_points: u32 = demand
         .lines
         .iter()
@@ -2842,46 +2906,121 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         }
     }
     // 插在无线层之前：路由器（若还没补）→ OLT → 分光器 → 光 AP
-    let at = demand
-        .lines
-        .iter()
-        .position(|l| l.class.as_deref() == Some("optical_ap"))
-        .unwrap_or(demand.lines.len());
-    demand.lines.insert(
-        at,
-        LineSpec {
-            label: "分光器（全光拓扑：OLT → 分光器 → ONU/光AP）".into(),
-            class: Some("splitter".into()),
-            qty: splitter_n,
-            hard: vec![Requirement { slot: "splitter_downlink_ports".into(), kind: Kind::AtLeast(per_splitter) }],
-            expect: Vec::new(),
-            models: Vec::new(),
-            need_poe_budget: false,
-            layer: None,
-        },
-    );
-    demand.lines.insert(
-        at,
-        LineSpec {
-            label: "OLT 局端（全光拓扑：路由器 → OLT → 分光器）".into(),
-            class: Some("olt".into()),
-            qty: 1,
-            // D-554（round 196 审查 Q1）：口够 ≠ 带得动。原来只判「分光口 ≥ 分光器台数」，
-            // 500 点位单就这么交付了一台整机上限 400 的局端，一个字提示都没有。
-            // 整机 ONU 上限放进硬约束：选型阶段就淘汰带不动的机器（含机框）。
-            // 单卡上限在装配里判（要等选定插几块卡），单端口上限在收口校验里判（要等下联分配）。
-            hard: vec![
-                Requirement { slot: "pon_split_ports".into(), kind: Kind::AtLeast(splitter_n as f64) },
-                Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(points as f64) },
-            ],
-            expect: Vec::new(),
-            models: Vec::new(),
-            need_poe_budget: false,
-            layer: None,
-        },
-    );
+    let mut added: Vec<String> = Vec::new();
+    if has_olt {
+        // 客户自己写了 OLT：**不另加一台**，只补它没写的必要条件。
+        // 补的条件和引擎自己补的那条路完全一致（带机 ≥ 本单点位、分光口 ≥ 分光器台数），
+        // 区别只在于必须打印「补了什么」——客户写了容量却没写分光口，是常见写法，
+        // 静默加约束会让客户看不懂为什么某台机器被淘汰。
+        let mut lacks: Vec<&'static str> = Vec::new();
+        for l in demand
+            .lines
+            .iter_mut()
+            .filter(|l| l.class.as_deref() == Some("olt"))
+        {
+            if !l.hard.iter().any(|r| r.slot == "onu_access_max") {
+                l.hard.push(Requirement {
+                    slot: "onu_access_max".into(),
+                    kind: Kind::AtLeast(points as f64),
+                });
+                if !lacks.contains(&"带机量") {
+                    lacks.push("带机量");
+                }
+            }
+            if !l.hard.iter().any(|r| r.slot == "pon_split_ports") {
+                l.hard.push(Requirement {
+                    slot: "pon_split_ports".into(),
+                    kind: Kind::AtLeast(splitter_n as f64),
+                });
+                if !lacks.contains(&"分光口") {
+                    lacks.push("分光口");
+                }
+            }
+        }
+        if !lacks.is_empty() {
+            added.push(format!(
+                "OLT 行是客户自己写的，补了它没写的必要条件：{}（带机 ≥ {points} 台、分光口 ≥ {splitter_n} 个）",
+                lacks.join(" + ")
+            ));
+        }
+    } else {
+        let at = demand
+            .lines
+            .iter()
+            .position(|l| l.class.as_deref() == Some("optical_ap"))
+            .unwrap_or(demand.lines.len());
+        demand.lines.insert(
+            at,
+            LineSpec {
+                label: "OLT 局端（全光拓扑：路由器 → OLT → 分光器）".into(),
+                class: Some("olt".into()),
+                qty: 1,
+                // D-554（round 196 审查 Q1）：口够 ≠ 带得动。原来只判「分光口 ≥ 分光器台数」，
+                // 500 点位单就这么交付了一台整机上限 400 的局端，一个字提示都没有。
+                // 整机 ONU 上限放进硬约束：选型阶段就淘汰带不动的机器（含机框）。
+                // 单卡上限在装配里判（要等选定插几块卡），单端口上限在收口校验里判（要等下联分配）。
+                hard: vec![
+                    Requirement { slot: "pon_split_ports".into(), kind: Kind::AtLeast(splitter_n as f64) },
+                    Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(points as f64) },
+                ],
+                expect: Vec::new(),
+                models: Vec::new(),
+                need_poe_budget: false,
+                layer: None,
+            },
+        );
+        added.push(format!("OLT 1 台（带机 ≥ {points} 台、分光口 ≥ {splitter_n} 个）"));
+    }
+    if has_splitter {
+        // 客户写了几台就按几台走，不替他改数量；只把「按本单算应该是几台」说清楚。
+        let declared: u32 = demand
+            .lines
+            .iter()
+            .filter(|l| l.class.as_deref() == Some("splitter"))
+            .map(|l| l.qty)
+            .sum();
+        if declared < splitter_n {
+            added.push(format!(
+                "分光器客户写了 {declared} 台，本单 {points} 个点位按单台 {max_downlink:.0} 个下联口算要 {splitter_n} 台——                 按客户写的走，够不够由拓扑校验判"
+            ));
+        }
+    } else {
+        // 紧跟在 OLT 后面：OLT → 分光器 这一级在结果页是上下相邻的两行，读起来就是链路。
+        let pos = match demand
+            .lines
+            .iter()
+            .position(|l| l.class.as_deref() == Some("olt"))
+        {
+            Some(i) => i + 1,
+            None => demand
+                .lines
+                .iter()
+                .position(|l| l.class.as_deref() == Some("optical_ap"))
+                .unwrap_or(demand.lines.len()),
+        };
+        demand.lines.insert(
+            pos,
+            LineSpec {
+                label: "分光器（全光拓扑：OLT → 分光器 → ONU/光AP）".into(),
+                class: Some("splitter".into()),
+                qty: splitter_n,
+                hard: vec![Requirement { slot: "splitter_downlink_ports".into(), kind: Kind::AtLeast(per_splitter) }],
+                expect: Vec::new(),
+                models: Vec::new(),
+                need_poe_budget: false,
+                layer: None,
+            },
+        );
+        added.push(format!("分光器 {splitter_n} 台"));
+    }
+    let what = if added.is_empty() {
+        "这单 OLT 与分光器都是客户自己写全的，没有再补层".to_string()
+    } else {
+        format!("这单按全光拓扑补齐了：{}", added.join("；"))
+    };
     Some(format!(
-        "这单按全光拓扑补了两级：OLT 1 台 + 分光器 {splitter_n} 台（点位 {points} 个，单台分光器最多 {max_downlink:.0} 个下联口）。\
+        "{what}（点位 {points} 个，单台分光器最多 {max_downlink:.0} 个下联口）。\
+AP / ONU 层按光族处理（光口上联），不再按以太网 AP 判电口与 PoE。\
 全光网可以带以太网设备，三个位置都行：① OLT 自带的以太网电口（含 2.5G 电口）；\
 ② OLT 的 SFP/PON 复用口——插普通 SFP 光模块就是以太网口，但要该机型官网写明「PON/以太网自适应」，没写就当分光口用、不许插以太网模块；\
 ③ ONU 电口下挂。\
@@ -5064,6 +5203,83 @@ mod onu_capacity_tests {
             need_poe_budget: false,
             layer: None,
         }
+    }
+
+    // round 255（P1）：两级 OLT 一单里，每级按**自己**的点位判准入。
+    // 旧实现只 find 第一条 olt 行：汇聚 200 自身够 → 判「不需要锁」，接入 450 就没再被问过，
+    // 整单「不可交付」而备注还写「本单没选那台网关」——它没选是因为没人问它。
+    #[test]
+    fn 两层_olt_各按自己的点位判_不许只看第一层() {
+        let cands = vec![
+            olt_cand("OLT-300", 1000.0, 300.0, None, None),
+            olt_cand("OLT-400", 900.0, 400.0, Some(800.0), Some("GW-A")),
+            plain_cand("GW-A", "gateway"),
+        ];
+        let lines = vec![olt_line(200.0), olt_line(450.0)];
+        let ds = decide_gateways(&lines, &cands);
+        assert_eq!(ds.len(), 2, "两层都要有结论：{ds:?}");
+        assert_eq!(ds[0].0, 0);
+        assert_eq!(ds[0].1, GatewayNeed::NotNeeded, "汇聚 200 自身够，不该锁");
+        assert_eq!(ds[1].0, 1);
+        match &ds[1].1 {
+            GatewayNeed::Locked { idx, model, need } => {
+                assert_eq!(*idx, 1, "锁的位置必须是**接入层**那一行");
+                assert_eq!(model, "GW-A");
+                assert_eq!(*need, 450.0);
+            }
+            other => panic!("接入层 450 必须给出「配网关」的出路，实际 {other:?}"),
+        }
+    }
+
+    // round 255（P1）：客户自己写了 OLT 行（且只写容量）时，补层不能整段放弃。
+    // 三个后果都已实测：AP 没改判光族 → 上游网关层按「直连 450 台以太网 AP」判电口；
+    // 没补分光器 → 全光链路断在中间；OLT 没有端口需求 → 机框装配连试都不试（可选 0）。
+    #[test]
+    fn 显式_olt_行只写容量_也要补分光器并给_olt_补分光口() {
+        let mk_line = |cls: &str, qty: u32, hard: Vec<Requirement>| LineSpec {
+            label: cls.into(),
+            class: Some(cls.into()),
+            qty,
+            hard,
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+            layer: None,
+        };
+        let mut d = Demand {
+            title: "t".into(),
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: true,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+            lines: vec![
+                mk_line("ap", 450, Vec::new()),
+                mk_line(
+                    "olt",
+                    1,
+                    vec![Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(450.0) }],
+                ),
+            ],
+        };
+        let msg = expand_optical(&mut d, &[cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)])])
+            .expect("写了 OLT 也要补齐剩下的层");
+        assert!(msg.contains("分光口"), "补了什么必须说出来：{msg}");
+        assert!(
+            d.lines.iter().any(|l| l.class.as_deref() == Some("optical_ap")),
+            "AP 必须改判光族，否则上游按以太网 AP 判电口"
+        );
+        let sp = d.lines.iter().find(|l| l.class.as_deref() == Some("splitter")).expect("必须补分光器");
+        assert_eq!(sp.qty, 15, "450 点位 / 单台 32 口 = 15 台");
+        let olt = d.lines.iter().find(|l| l.class.as_deref() == Some("olt")).expect("客户那台 OLT 不许被顶掉");
+        assert!(olt.hard.iter().any(|r| r.slot == "pon_split_ports"), "必须补分光口要求：{:?}", olt.hard);
+        assert!(olt.hard.iter().any(|r| r.slot == "onu_access_max"), "客户写的容量条件要留着");
+        assert_eq!(
+            d.lines.iter().filter(|l| l.class.as_deref() == Some("olt")).count(),
+            1,
+            "不许因为客户写了一条 OLT 就再补一台"
+        );
     }
 
     #[test]

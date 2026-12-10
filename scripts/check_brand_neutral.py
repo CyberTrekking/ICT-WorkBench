@@ -195,7 +195,15 @@ def count_detail(text: str) -> tuple[int, int, int, int]:
 
 def tracked_files(root: Path) -> list[str]:
     out = subprocess.run(
-        ["git", "ls-files"], cwd=str(root), capture_output=True, text=True, check=True
+        # round 255：**未跟踪的新文件也要扫**。`ls-files` 只看索引，
+        # 于是「刚写好的新脚本还没 add」那一刻，它里面的命中完全逃过棘轮——
+        # 本轮实测：新脚本带 2 处字面命中，提交前 ci_local 37 PASS，提交后立刻变红。
+        # 加 `--others --exclude-standard`：未跟踪但没被 .gitignore 的也算。
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout
     return [f for f in out.splitlines() if f]
 
