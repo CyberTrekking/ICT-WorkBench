@@ -276,6 +276,12 @@ if python3 scripts/check_no_moq_gate.py; then
 else
   fail "最小提货量口径（D-571）"
 fi
+if python3 scripts/test_no_moq_gate.py >/tmp/moq_gate_selftest.log 2>&1; then
+  pass "最小提货量闸自测（11 例攻击面）"
+else
+  fail "最小提货量闸自测（D-571）"
+  tail -5 /tmp/moq_gate_selftest.log
+fi
 
 echo "== 推送前置（不阻塞本地 CI，只提示）=="
 if python3 scripts/check_brand_history.py >/tmp/brand_history.log 2>&1; then

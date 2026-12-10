@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""`check_no_moq_gate.py` 的回归用例（round 230 审查要求把攻击面钉住）。
+
+每个用例造一个最小仓库影子（scripts/ + core/ingest/src/lib.rs + 需要的 config/），
+跑闸看退出码。用完当场删，不留 /tmp。
+
+跑法：`python3 scripts/test_no_moq_gate.py`
+"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+GATE = ROOT / "scripts" / "check_no_moq_gate.py"
+LIB = ROOT / "core" / "ingest" / "src" / "lib.rs"
+
+MOQ = "最小提货量 4 台"
+
+
+def run_case(name: str, *, lib_text: str | None, config: str | None, files: dict[str, str], want: int) -> list[str]:
+    """lib_text=None 表示不放 lib.rs；files 为「相对路径 → 内容」。"""
+    tmp = Path(tempfile.mkdtemp(prefix="moq-gate-"))
+    try:
+        (tmp / "scripts").mkdir()
+        shutil.copy(GATE, tmp / "scripts" / GATE.name)
+        if lib_text is not None:
+            (tmp / "core" / "ingest" / "src").mkdir(parents=True)
+            (tmp / "core" / "ingest" / "src" / "lib.rs").write_text(lib_text, encoding="utf-8")
+        if config is not None:
+            (tmp / "config").mkdir()
+            (tmp / "config" / "quote-aliases.json").write_text(config, encoding="utf-8")
+        for rel, body in files.items():
+            p = tmp / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body, encoding="utf-8")
+        r = subprocess.run([sys.executable, str(tmp / "scripts" / GATE.name)], capture_output=True, text=True)
+        out = r.stdout + r.stderr
+        problems = []
+        if r.returncode != want:
+            problems.append(f"退出码 {r.returncode}，期望 {want}｜{out.strip().splitlines()[-1][:140]}")
+        return [f"{name}: {p}" for p in problems] or [f"{name}: OK"]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main() -> int:
+    base = LIB.read_text(encoding="utf-8")
+    out: list[str] = []
+
+    out += run_case("干净副本", lib_text=base, config=None, files={}, want=0)
+    out += run_case("根 fixtures 的 .rs 豁免", lib_text=base, config=None,
+                    files={"fixtures/x.rs": f'fn t() {{ let s = "{MOQ}"; }}\n'}, want=0)
+    out += run_case("根 fixtures 的 html 照拦", lib_text=base, config=None,
+                    files={"fixtures/page.html": f"<p>{MOQ}</p>\n"}, want=1)
+    out += run_case("合法配置（单列）", lib_text=base, config='{"aliases":{"m":"产品型号"}}', files={}, want=0)
+    out += run_case("少一个臂", lib_text=base.replace(
+        '            SemanticColumn::ChannelPrice => &["核心分销渠道参考价", "channel_price"],\n', ""),
+        config=None, files={}, want=1)
+    out += run_case("一个臂改成常量", lib_text=base.replace(
+        'SemanticColumn::Category => &["类别", "category"],', "SemanticColumn::Category => CATEGORY_ALIASES,"),
+        config=None, files={}, want=1)
+    out += run_case("注释里塞被禁文案", lib_text=base.replace(
+        'SemanticColumn::Category => &["类别", "category"],',
+        'SemanticColumn::Category => &["类别", "category", /* 代理商口径 "最小提货量 4 台" */],'),
+        config='{"aliases":{"note":"最小提货量 4 台"}}', files={}, want=1)
+    out += run_case("或模式合并两臂", lib_text=base.replace(
+        '            SemanticColumn::Model => &["产品型号", "model"],\n'
+        '            SemanticColumn::Series => &["产品系列", "series"],\n',
+        '            SemanticColumn::Model | SemanticColumn::Series => &["产品型号", "model", "产品系列", "series"],\n'),
+        config=None, files={}, want=1)
+    out += run_case("重复臂（Category 顶成 Model）", lib_text=base.replace(
+        'SemanticColumn::Category => &["类别", "category"],', 'SemanticColumn::Model => &["类别", "category"],'),
+        config=None, files={}, want=1)
+    out += run_case("lib.rs 放回新列后配置合法", lib_text=base.replace(
+        'SemanticColumn::Category => &["类别", "category"],',
+        'SemanticColumn::Category => &["类别", "category", "物料编码"],'),
+        config='{"aliases":{"mat":"物料编码"}}', files={}, want=0)
+
+    # 缺 lib.rs：非 0 退出，且要一行 SystemExit 文案，不许 traceback
+    tmp = Path(tempfile.mkdtemp(prefix="moq-gate-"))
+    try:
+        (tmp / "scripts").mkdir()
+        shutil.copy(GATE, tmp / "scripts" / GATE.name)
+        r = subprocess.run([sys.executable, str(tmp / "scripts" / GATE.name)], capture_output=True, text=True)
+        blob = r.stdout + r.stderr
+        ok = r.returncode != 0 and "找不到" in blob and "Traceback" not in blob
+        out.append("缺 lib.rs 文案可读: " + ("OK" if ok else "FAIL｜" + blob.strip().splitlines()[-1][:140]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    bad = [o for o in out if not o.endswith("OK")]
+    for line in out:
+        print(line)
+    print(f"\n{len(out) - len(bad)}/{len(out)} 通过")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

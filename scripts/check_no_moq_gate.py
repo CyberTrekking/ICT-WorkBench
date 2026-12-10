@@ -37,6 +37,17 @@ ALIAS_TOP_KEYS = {"aliases", "version"}
 ALIAS_SOURCE = "core/ingest/src/lib.rs"
 
 
+def strip_comments(text: str) -> str:
+    """剥掉 `/* … */` 与 `// …`。
+
+    round 230 审查实测：不剥注释时，别名数组里写一句
+    `/* 代理商口径 "最小提货量 4 台" */`，注释里的引号会被当成合法列名，
+    于是这句话能合法地躺进 `config/quote-aliases.json`——闸看不见，配置能带。
+    """
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    return re.sub(r"//[^\n]*", " ", text)
+
+
 def quote_columns() -> set[str]:
     """从 lib.rs 的别名表抓列名。
 
@@ -44,7 +55,11 @@ def quote_columns() -> set[str]:
     有人把别名抽成常量，解析出的列名变少但仍 ≥8，闸不报错、只拒绝正确配置。
     所以这里同时数臂数，必须与枚举变体数相等；写法一变立刻硬失败，别静默。
     """
-    text = (ROOT / ALIAS_SOURCE).read_text(encoding="utf-8")
+    src = ROOT / ALIAS_SOURCE
+    try:
+        text = src.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise SystemExit(f"MOQ_GATE_FAIL：找不到 {ALIAS_SOURCE}——先恢复文件或修解析，别让校验静默放行")
 
     m = re.search(r"pub enum SemanticColumn\s*\{(.*?)\n\}", text, re.S)
     if not m:
@@ -74,7 +89,7 @@ def quote_columns() -> set[str]:
         arms.append(am.group(1))
         lit = re.match(r"\s*&\[(.*?)\]", body[am.end():], re.S)
         if lit:
-            cols.update(re.findall(r'"([^"]+)"', lit.group(1)))
+            cols.update(re.findall(r'"([^"]+)"', strip_comments(lit.group(1))))
         else:
             opaque.append(am.group(1))
 
