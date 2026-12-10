@@ -32,6 +32,15 @@ _clean = io.BytesIO()
 with zipfile.ZipFile(_clean, "w") as _cz:
     _cz.writestr("b.txt", b"clean")
 CLEAN_ZIP = _clean.getvalue()
+# 解压上限：64 MB 之外不查（⑤ 已声明）。造两包，句子分别放在前 1 MB 与 70 MB 处。
+_L1 = ("A" * (1 << 20) + MOQ + "A" * (70 << 20)).encode()
+LARGE_HEAD = zlib.compress(_L1, 9)
+del _L1
+_L2 = ("A" * (70 << 20) + MOQ).encode()
+LARGE_TAIL = zlib.compress(_L2, 9)
+del _L2
+for _n, _b in (("large-head", LARGE_HEAD), ("large-tail", LARGE_TAIL)):
+    assert MOQ.encode() not in _b, f"用例前提不成立：{_n} 压缩后仍含明文"
 for _n, _b in (("gzip", GZ_BODY), ("zlib6", Z6_BODY), ("zlib9", Z9_BODY), ("zip", ZIP_BODY)):
     assert MOQ.encode() not in _b, f"用例前提不成立：{_n} 压缩后仍含明文"
 
@@ -116,6 +125,11 @@ def main() -> int:
             "bundle/macos/Demo.app/Contents/Resources/ok.zip": CLEAN_ZIP}, 0),
         case("假 zlib 头不误红", {"plan_network": b"clean",
             "bundle/macos/Demo.app/Contents/Resources/fake.bin": b"\x78\x01" + b"clean"}, 0),
+        # round 244 P3：解压上限 64 MB——上限内照数，上限外不查（与 ⑤ 声明一致，别让文档说一层、行为查到底）
+        case("超过 64MB 的大包、句子在 1MB 处 → 仍抓到", {"plan_network": b"clean",
+            "bundle/macos/Demo.app/Contents/Resources/h.bin": LARGE_HEAD}, 1),
+        case("超过 64MB 的大包、句子在 70MB 处 → 不查（已在 ⑤ 声明）", {"plan_network": b"clean",
+            "bundle/macos/Demo.app/Contents/Resources/t.bin": LARGE_TAIL}, 0),
     ]
     bad = [o for o in out if not o.endswith("OK")]
     for line in out:
