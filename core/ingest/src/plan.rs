@@ -3388,6 +3388,48 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         );
         added.push(format!("分光器 {splitter_n} 台"));
     }
+    // review 260 其余①（P2）：分光器明细原来只有一行「分光器 23 台」，
+    // 采购照一行发就是一个站领 23 台，而「按层买、不跨层复用」的全部价值就在分层上——
+    // 口径写在提示里、却不在单据上，等于没落地。这里把**那一行**按层拆成多行，
+    // 台数取各层分摊值，硬条件/点名/层位原样继承，所以选型与金额都不变。
+    // 只在「唯一一行、>=2 层、每层都分到台数、客户写的台数正好等于按层合计」时拆：
+    // 客户写多/写少时分配方式本身就是猜的，宁可保留一行并在提示里点名，也不替客户改数量。
+    {
+        let mut idxs: Vec<usize> = demand
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.class.as_deref() == Some("splitter"))
+            .map(|(i, _)| i)
+            .collect();
+        let per_layer: Vec<(String, u32)> = optical
+            .layers
+            .iter()
+            .filter(|(_, _, _, n)| *n > 0)
+            .map(|(label, _, _, n)| (label.clone(), *n))
+            .collect();
+        if idxs.len() == 1 && per_layer.len() >= 2 {
+            let i = idxs.pop().unwrap();
+            let same_qty = (demand.lines[i].qty as i64 - splitter_n as i64).abs() <= 0;
+            if same_qty {
+                let base = demand.lines.remove(i);
+                let mut txt: Vec<String> = Vec::new();
+                for (k, (label, n)) in per_layer.iter().enumerate() {
+                    let mut row = base.clone();
+                    row.label = format!("分光器（{label} 这一层）");
+                    row.qty = *n;
+                    txt.push(format!("{label} {n} 台"));
+                    demand.lines.insert(i + k, row);
+                }
+                added.push(format!("分光器明细按层拆成 {} 行（{}）", per_layer.len(), txt.join(" + ")));
+            } else {
+                added.push(format!(
+                    "分光器明细没有按层拆行：客户写了 {} 台、按层合计 {splitter_n} 台，两边不等，拆开会替客户改数量；请按上文「按层买」的台数分行发采购",
+                    demand.lines[i].qty
+                ));
+            }
+        }
+    }
     let what = if added.is_empty() {
         "这单 OLT 与分光器都是客户自己写全的，没有再补层".to_string()
     } else {
@@ -5818,14 +5860,21 @@ mod onu_capacity_tests {
         };
         expand_optical(&mut d, &[cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)])])
             .expect("该补分光器");
-        let sp = d
+        let sps: Vec<&LineSpec> = d
             .lines
             .iter()
-            .find(|l| l.class.as_deref() == Some("splitter"))
-            .expect("必须有分光器行");
+            .filter(|l| l.class.as_deref() == Some("splitter"))
+            .collect();
         // round 258 用户拍板「按整单点位买」：700 个点位按 100/450/700 分到 56/252/392，
         // 各层 2/8/13 台，合计 23 台（22 是整单口径，多 1 台是各层分别取整）。
-        assert_eq!(sp.qty, 23, "三层按分摊点位应 2+8+13=23 台");
+        // review 260 其余①：多层按层拆行，这里核行数、合计、每行台数（拆行不许改合计）。
+        let qtys: Vec<u32> = sps.iter().map(|l| l.qty).collect();
+        assert_eq!(qtys.len(), 3, "三层要拆成 3 行，实得 {qtys:?}");
+        assert_eq!(qtys.iter().sum::<u32>(), 23, "三层按分摊点位应 2+8+13=23 台");
+        for q in [2u32, 8, 13] {
+            assert!(qtys.contains(&q), "每层台数应含 {q}，实得 {qtys:?}");
+        }
+        let sp = sps[0];
         let need = sp
             .hard
             .iter()
@@ -5864,9 +5913,18 @@ mod onu_capacity_tests {
         };
         expand_optical(&mut d, &[cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)])])
             .expect("该补分光器");
-        let sp = d.lines.iter().find(|l| l.class.as_deref() == Some("splitter")).expect("要有分光器");
         // 600 个点位按 600/100 分到 514/86，各层 17 + 3 = 20 台。
-        assert_eq!(sp.qty, 20, "两层按分摊点位应 17+3=20 台");
+        // review 260 其余①：多层改成按层拆行，所以这里核「行数 + 合计 + 每行台数」，
+        // 不再假设只有一行（拆了行但合计变了，一样是买错）。
+        let sps: Vec<u32> = d
+            .lines
+            .iter()
+            .filter(|l| l.class.as_deref() == Some("splitter"))
+            .map(|l| l.qty)
+            .collect();
+        assert_eq!(sps.iter().sum::<u32>(), 20, "两层按分摊点位应 17+3=20 台，实得 {sps:?}");
+        assert_eq!(sps.len(), 2, "多层要按层拆行，实得 {sps:?}");
+        assert!(sps.contains(&17) && sps.contains(&3), "分光器台数应逐层 17 / 3，实得 {sps:?}");
     }
 
     // round 257（review 256 的 P2①）：客户只写「分光器 N 台」没写口数时，
