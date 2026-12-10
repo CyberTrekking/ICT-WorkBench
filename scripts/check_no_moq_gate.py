@@ -404,9 +404,11 @@ def check_alias_file(path: Path) -> list[str]:
     if not isinstance(aliases, dict):
         return [f"{rel}: aliases 必须是对象"]
     known = quote_columns()
-    bad_keys = [k for k in aliases if not re.fullmatch(r"[a-z_][a-z0-9_]{0,15}", k)]
+    # round 241：原来只许小写标识符，`userPrice` / `price.cost` 会被误红。真正的威胁只有「任意文本」，
+    # 放宽到「字母开头的标识符 + 点」，长度 32；中文与空格照样拦得住。
+    bad_keys = [k for k in aliases if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,31}", k)]
     if bad_keys:
-        return [f"{rel}: 键名只许小写标识符（≤16 字符），出现 {bad_keys[:3]}"]  # round 240
+        return [f"{rel}: 键名只许标识符（字母开头，可带点，≤32 字符），出现 {bad_keys[:3]}"]
     not_str = [(k, v) for k, v in aliases.items() if not isinstance(v, str)]
     if not_str:
         return [f"{rel}: aliases 的值必须是字符串列名，出现非字符串 {not_str[:3]}"]

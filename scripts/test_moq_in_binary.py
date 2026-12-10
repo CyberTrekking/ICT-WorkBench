@@ -17,7 +17,7 @@ CHECK = ROOT / "scripts" / "check_moq_in_binary.py"
 MOQ = "最小提货量 4 台起订"
 
 
-def case(name: str, files: dict[str, bytes], want: int) -> str:
+def case(name: str, files: dict[str, bytes], want: int, side: str | None = None) -> str:
     tmp = Path(tempfile.mkdtemp(prefix="moq-bin-"))
     try:
         for rel, body in files.items():
@@ -26,6 +26,8 @@ def case(name: str, files: dict[str, bytes], want: int) -> str:
             p.write_bytes(body)
             p.chmod(0o755)
         env = dict(os.environ, MOQ_BIN_DIRS=str(tmp))
+        if side:
+            env["MOQ_BIN_SIDE"] = side
         r = subprocess.run([sys.executable, str(CHECK), "--self-test"], capture_output=True, text=True, env=env)
         if r.returncode != want:
             last = (r.stdout + r.stderr).strip().splitlines()[-1][:140]
@@ -50,6 +52,23 @@ def main() -> int:
         case("bundle 资源干净不误红", {"plan_network": b"clean",
             "bundle/macos/Demo.app/Contents/Resources/zh-Hans.lproj/Localizable.strings":
                 '"moq_note" = "最少 1 台";'.encode()}, 0),
+        # round 241 A1/A1b/A4：同一句话换编码 / 换后缀 / 换位置，判据不能跟着换
+        case("bundle 里 binary plist（UTF-16）带那句", {"plan_network": b"clean",
+            "bundle/macos/Demo.app/Contents/Resources/Info.plist":
+                MOQ.encode("utf-16-le")}, 1),
+        case("bundle 里 UTF-16 存盘的 .strings 带那句", {"plan_network": b"clean",
+            "bundle/macos/Demo.app/Contents/Resources/zh-Hans.lproj/Localizable.strings":
+                MOQ.encode("utf-16-be")}, 1),
+        case("bundle 里 .nib（后缀不在白名单）带那句", {"plan_network": b"clean",
+            "bundle/macos/Demo.app/Contents/Resources/Base.lproj/Main.storyboardc/abc.nib":
+                MOQ.encode("utf-16-le")}, 1),
+        # round 241 A2/A3：不在 .app 内的同级产物——没登记就 FAIL，不让它两层都不管
+        case("外置资源未登记", {"plan_network": b"clean", "resources/zh.json": b"clean"}, 1),
+        case("sidecar 未登记（带 +x 也会被拦）", {"plan_network": b"clean", "sidecar.js": b"clean"}, 1),
+        case("外置资源登记后按字节扫（带那句）", {"plan_network": b"clean",
+            "resources/zh.json": MOQ.encode("utf-16-le")}, 1, side="resources:customer"),
+        case("外置资源登记后干净不误红", {"plan_network": b"clean",
+            "resources/zh.json": "最少 1 台".encode()}, 0, side="resources:customer"),
     ]
     bad = [o for o in out if not o.endswith("OK")]
     for line in out:

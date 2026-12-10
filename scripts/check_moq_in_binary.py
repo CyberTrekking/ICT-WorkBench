@@ -44,27 +44,87 @@ REGISTRY: dict[str, str] = {
 }
 
 
-RESOURCE_SUFFIXES = (".strings", ".stringsdict", ".json", ".html", ".hbs", ".js", ".css", ".plist")
+# 交付到客户眼前的字节里，同一句中文可能以三种编码躺着：
+# UTF-8（`.strings` / `.json` 常态）、UTF-16LE / UTF-16BE（binary plist、`.nib`、部分 `.strings`）。
+# round 241：审查方把同一句话分别写成 binary plist、UTF-16 存盘的 `.strings`、storyboard 的 `.nib`，
+# 三次都静默放过——判据挂在「UTF-8 字节」上，就等于要求攻击者只用一种写法。
+ENCODINGS = ("utf-8", "utf-16-le", "utf-16-be")
 
 
-def bundle_resources() -> list[tuple[Path, str]]:
-    """`.app` 包里送到客户眼前的资源文件（round 240）。
+def count_needle(blob: bytes, needle: str) -> int:
+    """一句话在字节里的出现次数，三种编码求和（不必解包 plist）。"""
+    return sum(blob.count(needle.encode(enc)) for enc in ENCODINGS)
 
-    只扫可执行是不够的：A 版 SwiftUI 的成品文案本来就落在 `.strings` / `.json` / `.html` 里。
-    `include_str!("note.txt")` 这种源码层看不见的写法，只有「对最终产物按字节查」才兜得住，
-    而「最终产物」= 可执行 + 资源。
+
+def bundle_files() -> list[tuple[Path, str]]:
+    """`.app` 包内的**全部**文件（round 241）。
+
+    round 240 只按「后缀白名单 + UTF-8 + `.app/Contents/` 前缀」扫，三个维度各漏一次：
+    编码一变（binary plist / UTF-16）、后缀不在名单（`.nib`）、位置换一下（`target/debug/resources/`）。
+    后缀白名单一律去掉——`.app` 里任何字节都可能被系统渲染到客户眼前（`.nib`、`.car`、`.lproj` 里的任意文件），
+    没有「这个后缀不会显示」的可靠判断，也就不做这个判断。
     """
     out: list[tuple[Path, str]] = []
     for d in BIN_DIRS:
         if not d.is_dir():
             continue
         for p in sorted(d.rglob("*")):
-            if not (p.is_file() and p.suffix in RESOURCE_SUFFIXES):
+            if not p.is_file():
                 continue
             rel = p.relative_to(d).as_posix()
-            if ".app/Contents/" in rel:
+            if ".app/" in rel:
                 out.append((p, rel))
     return out
+
+
+# `target/{debug,release}` 顶层里已知的构建中间物（不是出货产物）。
+KNOWN_INTERMEDIATE_SUFFIXES = (".d", ".rlib", ".rmeta")
+KNOWN_INTERMEDIATE_NAMES = {
+    ".cargo-artifact-lock", ".cargo-build-lock", ".cargo-lock", ".rustc_info.json", "CACHEDIR.TAG",
+}
+KNOWN_INTERMEDIATE_DIRS = {
+    "build", "examples", "incremental", ".fingerprint", "deps", "bundle",
+    "doc", "coverage", "tmp",  # rustdoc / tarpaulin / mmap 临时目录，同样不是出货物
+}
+
+# 非 `.app`、又会被出包脚本一起发给客户的东西（sidecar、外置资源目录……）显式登记在这里。
+# 键是相对 `target/{debug,release}` 的路径；值是类别。**没登记就 FAIL**——
+# round 241 A2/A3：`resources/zh.json` 与 +x 的 `sidecar.js` 两层都不管，就是因为没人登记。
+SIDE_REGISTRY: dict[str, str] = {}
+# 自测专用：同理只在 `--self-test` 下认，用来验证「登记过的同级产物确实被按字节扫」（round 241）。
+_side = os.environ.get("MOQ_BIN_SIDE") if SELF_TEST else None
+if _side:
+    for item in _side.split(","):
+        name, _, kind = item.partition(":")
+        SIDE_REGISTRY[name] = kind or "customer"
+
+
+def side_products() -> tuple[list[tuple[Path, str]], list[str]]:
+    """顶层里既非可执行、又非构建中间物的条目。
+
+    round 241：`target/debug/resources/zh.json`、`target/debug/sidecar.js`（带 +x 但后缀被当资源排除、
+    又不在 `.app` 内）两层都看不见。出货脚本会把这类同级产物一起发给客户，
+    所以「有没有这类东西」必须显式回答：登记过的按字节扫，没登记的 FAIL。
+    """
+    found: list[tuple[Path, str]] = []
+    unregistered: list[str] = []
+    for d in BIN_DIRS:
+        if not d.is_dir():
+            continue
+        for p in sorted(d.iterdir()):
+            if p.name in REGISTRY or p.name in KNOWN_INTERMEDIATE_NAMES:
+                continue
+            if p.is_file() and p.suffix in KNOWN_INTERMEDIATE_SUFFIXES:
+                continue
+            if p.is_dir() and p.name in KNOWN_INTERMEDIATE_DIRS:
+                continue
+            if p.is_dir():
+                found.extend((q, q.relative_to(d).as_posix()) for q in sorted(p.rglob("*")) if q.is_file())
+            else:
+                found.append((p, p.name))
+            if p.name not in SIDE_REGISTRY:
+                unregistered.append(f"{d.name}/{p.name}（{SIDE_REGISTRY.get(p.name, '未登记')}）")
+    return found, unregistered
 
 
 def executables() -> list[tuple[Path, str]]:
@@ -78,13 +138,14 @@ def executables() -> list[tuple[Path, str]]:
         if not d.is_dir():
             continue
         for p in sorted(d.rglob("*")):
-            if not (p.is_file() and p.suffix != ".d" and p.suffix not in RESOURCE_SUFFIXES
-                    and p.stat().st_mode & 0o111):
-                # 资源文件不算可执行产物（内容由 bundle_resources() 单独扫）
+            if not (p.is_file() and p.suffix != ".d" and p.stat().st_mode & 0o111):
                 continue
             rel = p.relative_to(d).as_posix()
-            # 顶层产物 + `.app` 包内的可执行；`build/`、`examples/`、`deps/` 是构建中间物，不是出货产物
-            if "/" in rel and not rel.startswith("bundle/") and ".app/Contents/MacOS/" not in rel:
+            # `.app` 包里只有 `Contents/MacOS/` 下的是可执行；其余（资源、nib、lproj）内容交给 bundle_files()
+            if ".app/" in rel and ".app/Contents/MacOS/" not in rel:
+                continue
+            # 顶层产物；`build/`、`examples/`、`deps/` 是构建中间物，不是出货产物
+            if "/" in rel and not rel.startswith("bundle/"):
                 continue
             out.append((p, rel))
     return out
@@ -109,26 +170,33 @@ def main() -> int:
         blob = b.read_bytes()
         if kind == "customer":
             for needle in NEEDLES:
-                n = blob.count(needle.encode("utf-8"))
+                n = count_needle(blob, needle)
                 if n:
                     bad += n
                     print(f"MOQ_BIN_FAIL：{b} 里出现「{needle}」× {n}——这句能到客户眼前")
         else:
             for needle in DEALER_FORBIDDEN:
-                n = blob.count(needle.encode("utf-8"))
+                n = count_needle(blob, needle)
                 if n:
                     bad += n
                     print(f"MOQ_BIN_FAIL：dealer 产物 {b} 里出现出方案专有串「{needle}」× {n}——是不是登记错了？")
     if bad:
         return 1
 
-    for p, rel in bundle_resources():
+    sides, unregistered = side_products()
+    if unregistered:
+        print("MOQ_BIN_FAIL：这些顶层东西既不是可执行、也不是构建中间物，属于要跟包发给客户的产物，但没登记")
+        for n in unregistered:
+            print(f"  {n} —— 在 SIDE_REGISTRY 里登记；或确认它确实不该发货")
+        return 1
+
+    for p, rel in bundle_files() + sides:
         blob = p.read_bytes()
         for needle in NEEDLES:
-            n = blob.count(needle.encode("utf-8"))
+            n = count_needle(blob, needle)
             if n:
                 bad += n
-                print(f"MOQ_BIN_FAIL：bundle 资源 {p} 里出现「{needle}」× {n}——客户装包就能看到")
+                print(f"MOQ_BIN_FAIL：{rel} 里出现「{needle}」× {n}——客户装包就能看到")
     if bad:
         return 1
 

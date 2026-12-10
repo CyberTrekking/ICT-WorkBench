@@ -124,6 +124,11 @@ def main() -> int:
         config='{"aliases":{"最小提货量 4 台起订":"产品型号"}}', files={}, want=1)
     out += run_case("config 路径是目录", lib_text=base,
         config=None, files={}, want=1, config_dir=True)
+    # round 241：键名正则原来太紧，驼峰与带点的正当键会被误红
+    out += run_case("config 键名驼峰不误红", lib_text=base,
+        config='{"aliases":{"userPrice":"用户参考价"}}', files={}, want=0)
+    out += run_case("config 键名带点不误红", lib_text=base,
+        config='{"aliases":{"price.cost":"工程商参考价"}}', files={}, want=0)
     out += run_case("块注释里的口径说明（合法，别误红）", lib_text=base + '\n/* 口径：最小提货量只对代理商，不针对客户 */\n',
         config=None, files={}, want=0)
     out += run_case("或模式合并两臂", lib_text=base.replace(
