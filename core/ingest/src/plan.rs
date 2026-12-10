@@ -133,6 +133,38 @@ pub fn line_family_policy(line: &LineSpec) -> FamilyPolicy {
     }
 }
 
+/// D-557/D-569：把「这层不许 ONU 顶」的候选剔掉，返回每层是否真被剔过（供提示去重），
+/// 原因写进 `notices`。两个入口（简化版 / 生产版）共用，避免只有一条路带闸。
+fn apply_onu_layer_gate(
+    demand: &Demand,
+    triages: &mut [Triage],
+    notices: &mut Vec<String>,
+) -> Vec<bool> {
+    let mut blocked = vec![false; demand.lines.len()];
+    for (i, line) in demand.lines.iter().enumerate() {
+        if onu_may_fill_switch(line, i, &demand.lines) {
+            continue;
+        }
+        let is_onu = |c: &Cand| c.is_optical() && c.cls.as_deref() == Some("onu");
+        let before = triages[i].ok.len() + triages[i].unsure.len();
+        triages[i].ok.retain(|c| !is_onu(c));
+        triages[i].unsure.retain(|(c, _)| !is_onu(c));
+        let after = triages[i].ok.len() + triages[i].unsure.len();
+        if after < before {
+            blocked[i] = true;
+            let why = onu_fill_block_reason(line, i, &demand.lines)
+                .unwrap_or("本层不适合用 ONU 顶");
+            notices.push(format!(
+                "【族】{}：{}——已剔除 {} 个候选，改按以太网交换机配",
+                line.label,
+                why,
+                before - after
+            ));
+        }
+    }
+    blocked
+}
+
 /// 全光单里的族偏好落地（D-549）：就地对每层的可进三档候选做族筛选。
 ///
 /// 只在 `demand.optical_ok && !demand.legacy_ethernet` 时调用；
@@ -914,7 +946,8 @@ fn norm_layer(raw: &str) -> Option<&'static str> {
     }
     let has = |keys: &[&str]| keys.iter().any(|k| raw.contains(k));
     // 「核心机房接入交换机」这种名字里同时出现两档：先认接入（IN 顺序有意为之）
-    if has(&["接入", "access", "edge"]) {
+    // 「边缘」在需求里就是接入层的意思（round 211 审查：edge 认、边缘不认，同义不同命）
+    if has(&["接入", "access", "edge", "边缘"]) {
         Some("access")
     } else if has(&["汇聚", "聚合", "aggregation", "distribution", "dist"]) {
         Some("aggregation")
@@ -969,13 +1002,27 @@ fn onu_layer_block_reason(line: &LineSpec) -> Option<&'static str> {
     if declared.is_some() && layer_kind(line).is_none() {
         return Some("本层写了层位但认不出是哪一档（接入/汇聚/核心），宁可按以太网交换机配");
     }
-    if matches!(
-        effective_layer(&line.label, line.layer.as_deref()),
-        Some("aggregation") | Some("core")
-    ) {
-        return Some("本层是汇聚 / 核心层（按层位或名字判定），ONU 只有一个 PON 上联，给不了下游交换机以太上联");
+    match effective_layer(&line.label, line.layer.as_deref()) {
+        Some("aggregation") | Some("core") => {
+            // 声明写接入、名字写汇聚这种自相矛盾的，要把「哪边赢了、该改哪边」讲清楚，
+            // 否则客户拿着「按层位或名字判定」这句话没法自纠（round 211 审查）。
+            let declared_access = declared
+                .map(|d| norm_layer(d) == Some("access"))
+                .unwrap_or(false);
+            let named_upper = matches!(
+                norm_layer(&line.label),
+                Some("aggregation") | Some("core")
+            );
+            if declared_access && named_upper {
+                return Some(
+                    "层位写的是接入，但名字写的是汇聚/核心，两边打架按更保守的汇聚算——\
+                     若这层确实是接入，请把名字改成「接入交换机」再来配",
+                );
+            }
+            Some("本层是汇聚 / 核心层（按层位或名字判定），ONU 只有一个 PON 上联，给不了下游交换机以太上联")
+        }
+        _ => None,
     }
-    None
 }
 
 /// 这层不能拿 ONU 顶的原因。空 = 可以顶。
@@ -995,13 +1042,25 @@ fn onu_fill_block_reason(line: &LineSpec, idx: usize, lines: &[LineSpec]) -> Opt
     if !(has_olt && has_splitter) {
         return Some("这单没有 OLT / 分光器，ONU 无处上联");
     }
-    let effective = effective_layer(&line.label, line.layer.as_deref());
-    // OLT 是上游，层序上常写在交换机之前，不能算「后面还有交换层」；
-    // 只按 switch / chassis 判——这才是「下面还要往下挂交换机」的标志。
-    let later_switch = lines.iter().skip(idx + 1).any(|l| {
-        matches!(l.class.as_deref(), Some("switch") | Some("chassis"))
+    // round 211 审查：这一段原来按**行序**判「下面还有交换层」，客户把两行顺序写反，
+    // 同一份物理需求就变成另一份方案（实测差 7,730 元，还白配 OLT + 分光器），
+    // 提示还会把方向说反。现在按**层位**判：只有存在「比本层更靠下」的交换层才算下游。
+    let effective_here = effective_layer(&line.label, line.layer.as_deref());
+    let lower_switch = lines.iter().enumerate().any(|(j, l)| {
+        if j == idx || !matches!(l.class.as_deref(), Some("switch") | Some("chassis")) {
+            return false;
+        }
+        let other = effective_layer(&l.label, l.layer.as_deref());
+        match (effective_here, other) {
+            // 两层都判得出：比本层靠下（rank 更小）的才算下游；同档时按行序，谁在后面谁是下联
+            (Some(a), Some(b)) => {
+                layer_rank(b) < layer_rank(a) || (layer_rank(b) == layer_rank(a) && j > idx)
+            }
+            // 有一层判不出层位：宁可按「可能有下游」保守处理
+            _ => true,
+        }
     });
-    if later_switch {
+    if lower_switch {
         return Some("本层下面还有交换层，ONU 顶上去下游就没以太上联了");
     }
     let switch_rows = lines
@@ -1009,7 +1068,7 @@ fn onu_fill_block_reason(line: &LineSpec, idx: usize, lines: &[LineSpec]) -> Opt
         .filter(|l| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
         .count();
     // 多层单里说不出是接入层的，一律不许 ONU 顶（D-559 保守口径）。
-    if switch_rows > 1 && !matches!(effective, Some("access")) {
+    if switch_rows > 1 && !matches!(effective_here, Some("access")) {
         return Some("这是多层单，本层没写明是接入层");
     }
     // 硬约束与期望项都算：客户把「上联 2 个万兆」写进 hard 还是 expectation，
@@ -1570,7 +1629,10 @@ pub fn plan_all_tiers(
         .zip(pools.iter())
         .map(|(l, p)| triage(l, p))
         .collect();
-    let onu_blocked = vec![false; demand.lines.len()];
+    // round 211 审查：这个入口原来**整条路没有 ONU 闸**（`onu_blocked` 直接全 false），
+    // 今天只有测试调它，明天就是新调用方的坑。与生产路径共用同一个闸。
+    let mut gate_notes = Vec::new();
+    let onu_blocked = apply_onu_layer_gate(demand, &mut triages, &mut gate_notes);
 
     // 族偏好（D-549）：全光单默认全用易光，以太网只作备选。利旧单不强制。
     if demand.optical_ok && !demand.legacy_ethernet {
@@ -1727,28 +1789,7 @@ pub fn plan_all_tiers_full(
         .collect();
     // D-557（round 193 Q2，P1）：ONU 不许顶「汇聚 / 核心」这种还要给下游供上联的层。
     // 只在光族候选上动刀，以太网单一个字节都不受影响。
-    let mut onu_blocked = vec![false; demand.lines.len()];
-    for (i, line) in demand.lines.iter().enumerate() {
-        if onu_may_fill_switch(line, i, &demand.lines) {
-            continue;
-        }
-        let is_onu = |c: &Cand| c.is_optical() && c.cls.as_deref() == Some("onu");
-        let before = triages[i].ok.len() + triages[i].unsure.len();
-        triages[i].ok.retain(|c| !is_onu(c));
-        triages[i].unsure.retain(|(c, _)| !is_onu(c));
-        let after = triages[i].ok.len() + triages[i].unsure.len();
-        if after < before {
-            onu_blocked[i] = true;
-            let why = onu_fill_block_reason(line, i, &demand.lines)
-                .unwrap_or("本层不适合用 ONU 顶");
-            notices.push(format!(
-                "【族】{}：{}——已剔除 {} 个候选，改按以太网交换机配",
-                line.label,
-                why,
-                before - after
-            ));
-        }
-    }
+    let onu_blocked = apply_onu_layer_gate(demand, &mut triages, &mut notices);
 
     // D-563（round 193 Q1，P1 机制）：一层选不出机器时，**原因必须分开说**。
     // 原来所有情况都落成一句「缺 X 层」，客户看到会以为「库里没有这种货」，
@@ -4324,7 +4365,12 @@ mod optical_line_tests {
             mk("olt", "OLT"),
             mk("splitter", "分光器"),
         ];
-        assert!(!onu_may_fill_switch(&reversed[0], 0, &reversed), "接入写在前面就不是末层了");
+        // round 211 复审：行序不再影响判定——接入写在前面也还是接入层，
+        // 物理上它就在最下面（上面才是汇聚），ONU 顶它是对的。
+        assert!(
+            onu_may_fill_switch(&reversed[0], 0, &reversed),
+            "接入层不因行序靠前就失去资格"
+        );
         assert!(!onu_may_fill_switch(&reversed[1], 1, &reversed), "汇聚层永远不许 ONU 顶");
 
         // 没有 OLT / 分光器：ONU 无上联，任何层都不许
@@ -4409,6 +4455,52 @@ mod optical_line_tests {
         let mut lines = vec![mk("switch", "汇聚", Some("第二机房"))];
         lines.extend(olt());
         assert!(!onu_may_fill_switch(&lines[0], 0, &lines), "认不出就按名字猜，还是禁");
+    }
+
+    #[test]
+    fn 行序不影响层位判定() {
+        let mk = |cls: &str, label: &str, layer: Option<&str>| LineSpec {
+            label: label.into(),
+            class: Some(cls.into()),
+            hard: vec![],
+            qty: 1,
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+            layer: layer.map(|x| x.to_string()),
+        };
+        let olt = || vec![mk("olt", "OLT", None), mk("splitter", "分光器", None)];
+        let mut a = vec![mk("switch", "接入", None), mk("switch", "汇聚", None)];
+        a.extend(olt());
+        let mut b = vec![mk("switch", "汇聚", None), mk("switch", "接入", None)];
+        b.extend(olt());
+        // 两种写法：接入都能顶、汇聚都不能顶——同一份物理需求必须给同一个答案
+        let (ai, bi) = (0usize, 1usize);
+        assert!(onu_may_fill_switch(&a[ai], ai, &a), "写法 A：接入层可以顶");
+        assert!(!onu_may_fill_switch(&a[1], 1, &a), "写法 A：汇聚层不许顶");
+        assert!(onu_may_fill_switch(&b[bi], bi, &b), "写法 B：接入层可以顶");
+        assert!(!onu_may_fill_switch(&b[0], 0, &b), "写法 B：汇聚层不许顶");
+    }
+
+    #[test]
+    fn 层位与名字打架时提示说清哪边赢了() {
+        let mk = |cls: &str, label: &str, layer: Option<&str>| LineSpec {
+            label: label.into(),
+            class: Some(cls.into()),
+            hard: vec![],
+            qty: 1,
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+            layer: layer.map(|x| x.to_string()),
+        };
+        let lines = vec![
+            mk("switch", "汇聚交换机", Some("接入")),
+            mk("olt", "OLT", None),
+            mk("splitter", "分光器", None),
+        ];
+        let why = onu_fill_block_reason(&lines[0], 0, &lines).unwrap_or("");
+        assert!(why.contains("层位写的是接入") && why.contains("名字写的是汇聚"), "{why}");
     }
 
     #[test]
