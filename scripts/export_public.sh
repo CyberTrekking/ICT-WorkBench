@@ -95,21 +95,86 @@ evid_model=$(num 证据内型号); evid_model=${evid_model:-0}
 clear_brand=$(num 可清品牌);  clear_brand=${clear_brand:-0}
 evid_brand=$(num 证据内品牌); evid_brand=${evid_brand:-0}
 # 历史扫描：公开仓的历史可以被 `git show` 出来，所以「当前树干净」不够。
-# 用 -G（正则）扫每个提交引入/删除的内容，命中即这条历史里出现过品牌词或真实型号。
 # 正则从检测器 import，不在此处写字面（R-03：这里出现品牌词，自己就先违规）
 brand_pat=$(python3 -c "import sys;sys.path.insert(0,'${ROOT}/scripts');from check_brand_neutral import BRAND_RE;print(BRAND_RE.pattern)")
 model_pat=$(python3 -c "import sys;sys.path.insert(0,'${ROOT}/scripts');from check_brand_neutral import MODEL_RE;print(MODEL_RE.pattern)")
+# round 251 P3①：`-i` 是硬编码在下面的调用里的（品牌加、型号不加），而这种一致性只靠人肉维护。
+# 哪天有人给 MODEL_RE 加 IGNORECASE，扫描口径就和正则口径悄悄分叉，且分叉方向是**少报**。
+# 所以扫之前先断言两边的 flags 对得上，对不上直接停。
+pat_flags=$(python3 -c "import sys;sys.path.insert(0,'${ROOT}/scripts');import check_brand_neutral as m;print(int(bool(m.BRAND_RE.flags & 2)), int(bool(m.MODEL_RE.flags & 2)))")
+[ "$pat_flags" = "1 0" ] || fail "正则 flags 与本脚本传的 -i 不一致（应为「品牌忽略大小写=1 / 型号忽略大小写=0」，实际 ${pat_flags}）——先对齐再扫，否则历史扫描会少报"
 # round 250 Q1：`git log -G` 是**双向失真**的仪器——① 它按 diff 行判，把「删掉品牌词」的提交
 # 也算命中（HEAD 已经干净了它还红）；② 它看不见「继承来的」：459 个提交的树里带这个词，
-# 但只有 12 个提交的 diff 动过它。公开仓的历史能被 `git show` 出来，所以正确的问法是
-# 「**任何一个可达提交的树里**还有没有这个词」——blob / 树级扫描，不是 diff 级。
-hist_hits=0
+# 但只有 12 个提交的 diff 动过它。正确的问法是「**任何一个可达提交的树里**还有没有这个词」
+# ——blob / 树级扫描，不是 diff 级。
+#
+# round 251 必修①：**接住退出码**。原来写 `... 2>/dev/null | wc -l`，`git grep` 坏正则时 rc=128
+# 被吞掉，`wc -l` 照样打印 0 ——「扫描器坏了」「rev-list 失败」「历史真干净」三者打印同一个 0，
+# 而 0 恰好是**放行**的那个值。这是 fail-open：仪器失效被读成可以公开，比多报危险得多。
+# 约定：0=有命中，1=无命中，其它一律当扫描失败（不是「干净」）。
+# 函数跑在 `$( )` 子壳里，**父壳变量改不动**——所以错误也走 stdout，用 `ERR ...` 前缀回报，
+# 由调用方转成 hist_scan_err。别指望在函数里赋值给外面的变量，那是白写。
+hist_scan_err=""
 hist_brand=0
 hist_model=0
-if [ -n "$(git -C "$OUT/pub" rev-list --all)" ]; then
-  hist_brand=$(git -C "$OUT/pub" grep -l -i -E "${brand_pat}" $(git -C "$OUT/pub" rev-list --all) 2>/dev/null     | cut -d: -f1 | sort -u | wc -l | tr -d ' ')
-  hist_model=$(git -C "$OUT/pub" grep -l -E "${model_pat}" $(git -C "$OUT/pub" rev-list --all) 2>/dev/null     | cut -d: -f1 | sort -u | wc -l | tr -d ' ')
-fi
+
+# 树级扫描：$1=pattern $2=额外 flag（品牌 -i，型号无）→ echo 命中提交数，或 `ERR <原因>`
+tree_scan() {
+  local pat="$1" iflag="$2" shas line rc out hits="" n=0
+  local flag=""
+  local -a chunk=()
+  # 不能用「空数组 + ${extra[@]}」：macOS 自带 bash 3.2 在 set -u 下把空数组展开当 unbound，
+  # 子壳 rc=1 —— 与「无命中」的 rc=1 **完全同码**，于是扫描器坏了也打印 0（就是 fail-open）。
+  [ -n "$iflag" ] && flag="$iflag"
+  if ! shas=$(git -C "$OUT/pub" rev-list --all 2>/dev/null); then
+    echo "ERR rev-list --all 失败"; return 0
+  fi
+  [ -n "$shas" ] || { echo 0; return 0; }
+  # 分块：2.4 万提交量级下 $(rev-list --all) 会撞 ARG_MAX，一次塞 200 个。
+  chunk=()
+  while IFS= read -r line; do
+    chunk+=("$line"); n=$((n+1))
+    if [ "$n" -ge 200 ]; then
+      rc=0
+      out=$(git -C "$OUT/pub" grep -l ${flag} -E "$pat" "${chunk[@]}" 2>/dev/null) || rc=$?
+      case "$rc" in
+        0) hits="${hits}${out}"$'\n' ;;
+        1) ;;  # 无命中，正常
+        *) echo "ERR git grep 退出码 ${rc}（正则或仓库有问题，不是「干净」）"; return 0 ;;
+      esac
+      chunk=(); n=0
+    fi
+  done <<< "$shas"
+  if [ "$n" -gt 0 ]; then
+    rc=0
+    out=$(git -C "$OUT/pub" grep -l ${flag} -E "$pat" "${chunk[@]}" 2>/dev/null) || rc=$?
+    case "$rc" in
+      0) hits="${hits}${out}"$'\n' ;;
+      1) ;;
+      *) echo "ERR git grep 退出码 ${rc}（正则或仓库有问题，不是「干净」）"; return 0 ;;
+    esac
+  fi
+  printf '%s' "$hits" | cut -d: -f1 | sort -u | sed '/^$/d' | wc -l | tr -d ' '
+}
+
+# 解析必须写在**父壳**里：`num_or_err` 若也塞进 `$( )`，它赋的 hist_scan_err 同样出不来。
+scan_b=$(tree_scan "$brand_pat" "-i")
+case "$scan_b" in
+  ''|*[!0-9]*) hist_scan_err="${scan_b#ERR }"; hist_brand=0 ;;
+  *) hist_brand="$scan_b" ;;
+esac
+scan_m=$(tree_scan "$model_pat" "")
+case "$scan_m" in
+  ''|*[!0-9]*) [ -n "$hist_scan_err" ] || hist_scan_err="${scan_m#ERR }"; hist_model=0 ;;
+  *) hist_model="$scan_m" ;;
+esac
+# round 251 必覆①补丁：**阳性对照**。`^` 能命中任何文本行；如果它都返回 0，
+# 说明扫描管道没跑起来（而不是仓库干净）。rc 语义在坏 shell 下会撞车，这条才分得开。
+ctrl=$(tree_scan "^" "")
+case "$ctrl" in
+  ''|*[!0-9]*) [ -n "$hist_scan_err" ] || hist_scan_err="${ctrl#ERR }" ;;
+  *) [ "$ctrl" -gt 0 ] || hist_scan_err="阳性对照（pattern ^）命中 0——扫描管道没跑起来，不是仓库干净" ;;
+esac
 hist_brand=${hist_brand:-0}
 hist_model=${hist_model:-0}
 hist_hits=$((hist_brand + hist_model))
@@ -124,6 +189,7 @@ check_brand_neutral.py rc=${neutral_rc}（棘轮口径：相对基线没新增�
 当前树：可清型号 ${clear_model} / 可清品牌 ${clear_brand}（公开要求两者都为 0）
 当前树：证据内型号 ${evid_model} / 证据内品牌 ${evid_brand}（URL 取证字段，需人工确认为原文引用，不进机检）
 历史扫描（树级）：品牌命中 ${hist_brand} 个提交 / 型号命中 ${hist_model} 个提交（任一可达提交的树含该词）
+历史扫描自检：${hist_scan_err:-OK（git grep 退出码全为 0/1，未出现仪器错误）}
 EOF
 
 
@@ -135,11 +201,14 @@ EOF
 [ "${tree_left}" -eq 0 ] || fail "禁止路径仍在当前树（${tree_left} 处）"
 [ "${brand_rc}" -eq 0 ] || fail "导出副本品牌历史检查未过（rc=${brand_rc}）"
 [ "${neutral_rc}" -eq 0 ] || fail "导出副本当前树品牌检查未过（rc=${neutral_rc}）"
+# round 251 必修① 的落点：扫描没跑成 ≠ 历史干净。仪器坏了必须红，不许沉默放行。
+[ -z "${hist_scan_err}" ] || fail "历史扫描没跑成：${hist_scan_err}——这不是「历史干净」，是扫描器失效，不许当通过"
 
 if [ "${FOR_PUBLIC}" -eq 1 ]; then
   unmet=""
   [ "${clear_model}" -eq 0 ] || unmet="${unmet} 可清型号=${clear_model};"
   [ "${clear_brand}" -eq 0 ] || unmet="${unmet} 可清品牌=${clear_brand};"
+  [ -z "${hist_scan_err}" ] || unmet="${unmet} 历史扫描失败=${hist_scan_err};"
   [ "${hist_hits}" -eq 0 ] || unmet="${unmet} 历史命中=${hist_hits}（品牌 ${hist_brand} + 型号 ${hist_model} 个提交）;"
   if [ -z "${unmet}" ]; then
     echo "EXPORT_PUBLIC_OK（--for-public）：可清两列为 0、历史扫描为 0，可作为公开仓推送源"

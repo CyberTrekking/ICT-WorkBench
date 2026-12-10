@@ -1878,7 +1878,10 @@ pub fn resolve_gateway_lock(lines: &[LineSpec], cands: &[Cand]) -> Option<(usize
 /// 为什么直接改 `supply["onu_access_max"]`：硬约束是按槽位判的，放行的依据就是这一格。
 /// 改值不改判据，等于把「配网关之后的能力」当成这台机器在本单的能力；
 /// `gateway_lock` 同步记下凭据，结果页据此写「容量由谁达成」，不允许只改数不留痕。
-fn apply_gateway_capacity(pool: &mut [Cand], lock: &str, points: f64) -> usize {
+/// round 251：`pub` 出去是为了让结果页能按「回填后」的有效值算差集——
+/// 私有版只有 plan 内部用，结果页拿的是未回填的候选，于是「有效值 800 ≥ 769」和
+/// 「它只有 400，差 2」同时出现在一屏上。两边必须用同一份回填逻辑，不许各抄一遍。
+pub fn apply_gateway_capacity(pool: &mut [Cand], lock: &str, points: f64) -> usize {
     let mut n = 0;
     for c in pool.iter_mut() {
         if c.gateway_lock.is_some() {

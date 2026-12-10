@@ -15,9 +15,9 @@ use std::path::PathBuf;
 use ictwb_consistency::{check_poe_budget, check_poe_port};
 use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
-    count_cases, economy_cost_tolerance, is_optical_family, load_candidates, load_cases, load_cases_excluding, load_class,
-    optical_filtered_count,
-    parse_demand, pd_watts, plan_all_tiers_full, Cand, Demand, LineSpec,
+    apply_gateway_capacity, count_cases, decide_gateway, economy_cost_tolerance, is_optical_family, load_candidates,
+    load_cases, load_cases_excluding, load_class, optical_filtered_count, parse_demand, pd_watts, plan_all_tiers_full,
+    Cand, Demand, GatewayNeed, LineSpec,
 };
 use ictwb_match::{Kind, Requirement};
 use ictwb_scoring::{Config, Expectation};
@@ -511,7 +511,20 @@ fn main() {
     }
 
     let mut sigs = Vec::new();
-    let mut hint_shown = false;
+    // round 251 必修③：这里原来是一个**跨档共享**的布尔 `hint_shown`，于是第二、三档照样写
+    // 「原因见下」，而下面已经没有原因了——句子指着空气。改成按**层名**记录：
+    // 首档展开逐台差项，后面的档各给一行**本档自己的**理由（候选几台、最接近的差几项）。
+    let mut expanded: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // round 251 必修②：容量准入的结论要拿到结果页来用。不同步这一步，同一屏会出现
+    // 「已锁定为 X（不可替换）」和「本单没选那台网关，选了要另算钱」两句并存。
+    let gw = decide_gateway(&demand.lines, &cands);
+    // 差集必须按**回填后**的有效值算：锁定生效时 onu_access_max 已经是配套容量，
+    // 再拿裸机的 400 去算「差 2」，等于把已经解决的那一项又数了一遍（769 应当差 1）。
+    let mut cands_eff: Vec<Cand> = cands.clone();
+    if let GatewayNeed::Locked { model, need, .. } = &gw {
+        apply_gateway_capacity(&mut cands_eff, model, *need);
+    }
+    let cands_view: &[Cand] = &cands_eff;
     for set in &sets {
         println!("--- {}档 ---", set.tier.label());
         // D-525：盒式需求、库里没有能配的盒式机时给的框式参考，必须置顶说清楚。
@@ -535,7 +548,7 @@ fn main() {
             } else {
                 // D-563 之后，缺层的真原因在下面分项里说（被淘汰 / 缺证据 / 库里没这类）。
                 // 这一行不能再说「缺」——客户会读成「库里没货」，与下面自相矛盾。
-                println!("  不可交付：{} 这 {} 层没选出机型（原因见下）", set.missing.join(" / "), set.missing.len());
+                println!("  不可交付：{} 这 {} 层没选出机型（原因见本档下面的说明）", set.missing.join(" / "), set.missing.len());
             }
             // D-512：孤儿（子件在、父整机不在）是**另一类**不可交付，不能混进「缺层」里说
             for o in &set.orphans {
@@ -543,7 +556,11 @@ fn main() {
             }
             // 缺层最常见的原因藏在需求里：点名的型号不在库 / 被硬约束全刷掉。
             // 只报「缺」不给下一步，用户只能干瞪眼——把能做的两条路直接写出来。
-            for miss in set.missing.iter().filter(|_| !hint_shown) {
+            for miss in &set.missing {
+                let first_time = !expanded.contains(miss);
+                if first_time {
+                    expanded.insert(miss.clone());
+                }
                 if let Some(l) = demand.lines.iter().find(|l| &l.label == miss) {
                     // D-484：需求写的是库内根本没有的品类（GPON 光单元、监控摄像机这类外购设备）时，
                     // 别说成「硬约束筛空」——那会让人去改参数、白折腾一圈。直接说清楚要外购。
@@ -555,6 +572,33 @@ fn main() {
                         );
                         continue;
                     }
+                    // round 251 必修③：不是首档就**本档自己**给一行理由，不指前面、不指空气。
+                    if !first_time {
+                        let ln = line_of(miss, &demand);
+                        let near = nearest(ln, cands_view);
+                        let n = cands_view
+                            .iter()
+                            .filter(|c| match (&ln.class, &c.cls) {
+                                (Some(w), Some(h)) => w == h,
+                                (Some(_), None) => false,
+                                _ => true,
+                            })
+                            .count();
+                        match near.first() {
+                            Some((c, diffs, _)) => println!(
+                                "    本档这层同样不够：{} 台候选没一台满足，最接近的是 {}（差 {} 项：{}）；逐台差项见首档同类说明",
+                                n,
+                                c.sku,
+                                diffs.len(),
+                                diffs.first().cloned().unwrap_or_default()
+                            ),
+                            None => println!(
+                                "    本档这层同样没选出机型：{} 台候选里连「差一点就够」的都没有，原因同首档同类说明（补参或改需求）",
+                                n
+                            ),
+                        }
+                        continue;
+                    }
                     if l.models.is_empty() {
                         // 「筛空了」这三个字本身就在误导：可能真是不够，也可能只是没数据。
                         // 两种处境要做的事相反——一个改需求，一个补参数——所以先不下结论。
@@ -562,8 +606,8 @@ fn main() {
                         // 只说「筛空了」等于让人自己回去翻 537 个型号。把「最接近的几台、各差在哪」
                         // 直接摆出来——差一项和差五项是两种完全不同的处境（D-506）。
                         let ln = line_of(miss, &demand);
-                        let gaps = evidence_gaps(ln, &cands);
-                        let near = nearest(ln, &cands);
+                        let gaps = evidence_gaps(ln, cands_view);
+                        let near = nearest(ln, cands_view);
                         if !gaps.is_empty() {
                             println!(
                                 "      ① 数据不全（该补参数或人工核，**不要**去放宽需求）："
@@ -577,8 +621,9 @@ fn main() {
                             println!("      ② 参数确实不够（这才是该放宽需求的那批）：");
                             for (c, diffs, _) in near {
                                 // D-555（round 197 Q3）：整机上限卡住时给一条出路。
-                                // 官网同一行写「配套专用网关可到 500/800」——本单没选那台网关，
-                                // 所以不能按它放行，但也不能让客户只看到「产品不行」。
+                                // round 251 必修②：这行必须跟着本单的容量准入结论说话。
+                                // 原来是无条件写「本单没选那台网关」——锁定生效时同一屏上方正写着
+                                // 「已锁定为 X（不可替换）」，客户读到的就是自相矛盾。
                                 let way = {
                                     let need = ln
                                         .hard
@@ -588,8 +633,28 @@ fn main() {
                                             Kind::AtLeast(v) => Some(v),
                                             _ => None,
                                         });
-                                    match (need, c.supply.get("onu_access_max_with_gateway").copied()) {
-                                        (Some(n), Some(g)) if g + 1e-9 >= n => format!(
+                                    let with_gw = c.supply.get("onu_access_max_with_gateway").copied();
+                                    match (&gw, need, with_gw) {
+                                        // 锁定生效且就是这台网关：容量已计入，别再提「没选」。
+                                        (GatewayNeed::Locked { model: lm, .. }, Some(n), Some(g))
+                                            if c.gateway_model.as_deref().map_or(false, |m| m.eq_ignore_ascii_case(lm))
+                                                && g + 1e-9 >= n =>
+                                        {
+                                            format!("（备注：配套网关已锁定为 {lm}，容量已按 {g:.0} 台计入）")
+                                        }
+                                        // 锁的是别的网关（或这台容量仍不够）：两个型号不通用，说清为什么不能算。
+                                        (GatewayNeed::Locked { model: lm, .. }, Some(n), Some(g))
+                                            if g + 1e-9 >= n =>
+                                        {
+                                            let m = c.gateway_model.clone().unwrap_or_else(|| "另一台网关".into());
+                                            format!("（备注：这台配 {m} 可到 {g:.0} 台，本单容量准入锁的是 {lm}，两者不通用，不能按 {g:.0} 算）")
+                                        }
+                                        // 锁不成（报价单里没有 / 选不出成品）：不是「没选」，是选不了。
+                                        (GatewayNeed::Blocked { .. }, Some(n), Some(g)) if g + 1e-9 >= n => format!(
+                                            "（备注：官网写这台配专用网关可到 {g:.0} 台，够本单 {n:.0} 台；但该网关本单锁不成（理由见上方规则情况），只能按裸机算）"
+                                        ),
+                                        // 本单根本不需要锁：老文案此时是准确的（确实可选可不选）。
+                                        (_, Some(n), Some(g)) if g + 1e-9 >= n => format!(
                                             "（备注：官网写这台配专用网关可到 {g:.0} 台，够本单 {n:.0} 台；本单没选那台网关，选了要另算钱）"
                                         ),
                                         _ => String::new(),
@@ -617,9 +682,6 @@ fn main() {
                         );
                     }
                 }
-            }
-            if !set.missing.is_empty() {
-                hint_shown = true; // 三档原因相同，说一遍就够，不必刷三遍
             }
             // 不可交付也要给连接账：缺的那层确实没机型，但**其它层之间的账**照样能算，
             // 「下面要 24 个口、这台只有 23 个」这类话客户正需要（round 217 审查点出的哑火）。
