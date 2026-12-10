@@ -30,7 +30,7 @@ cls: cls.map(String::from),
         facts,
         assembly: None,
         over: Vec::new(),
-        no_engine: false,
+        no_engine: false, gateway_model: None, gateway_lock: None,
     }
 }
 
@@ -187,7 +187,7 @@ cls: Some("ap".into()),
         facts: Default::default(),
         assembly: None,
         over: Vec::new(),
-        no_engine: false,
+        no_engine: false, gateway_model: None, gateway_lock: None,
     }
 }
 
@@ -534,7 +534,7 @@ cls: Some("subassembly".into()),
         facts,
         assembly: None,
         over: Vec::new(),
-        no_engine: false,
+        no_engine: false, gateway_model: None, gateway_lock: None,
     }
 }
 

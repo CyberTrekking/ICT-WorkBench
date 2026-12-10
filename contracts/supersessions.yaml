@@ -213,3 +213,21 @@ entries:
     machine_checked: false        # 2026-12-07 由 scripts/check_supersessions.py 对账发现「正文有、表里无」后补登记
     why_unchecked: "2026-12-07 补登记索引，无可执行判据——判据本体在对应 S-xx 条目或正文条款；本条只做「正文有取代、表里没登记」的索引补齐，故不机检"
     note: "补登记原因：1.4 要求作废字面可机检，此前只在散文里写、表里缺条目，等于没人拦「照旧字面重做」。补登记不改变原决策，只补索引。"
+
+  - id: B-09
+    target: "D-555 ②「配套网关值只取产品自身能力（400），配套网关只参与提示、不参与淘汰」"
+    status: superseded
+    superseded_by: D-572
+    registered_in: "AGENTS.md 5.1 D-555 状态列（round 246-A）"
+    machine_checked: true
+    check: "python3 scripts/check_supersessions.py（双向 id 对账）"
+    note: "改成容量准入后，同一台机框在 401~500 点位单里必须锁配套网关；单档退回裸机 400 判不合格档（D-020 / R-07）。"
+
+  - id: B-10
+    target: "R-31 第三条「历史必须干净」覆盖所有仓库（含私有仓 push 前置）"
+    status: superseded
+    superseded_by: D-573
+    registered_in: "AGENTS.md 439 行 R-31 行内补注 / 第九部分 #16"
+    machine_checked: false
+    why_unchecked: "作用域是文字约束（私有仓 / 公开仓之别），判据本体是「导出副本 rc=0 + 导出提交数」两个值进 release_trace，尚未写脚本，故不机检"
+    note: "约束没有被删除，挪到「转公开前置」：仓库不得转 public，除非 check_brand_history.py rc=0；公开仓一律经清洗导出脚本产出。"

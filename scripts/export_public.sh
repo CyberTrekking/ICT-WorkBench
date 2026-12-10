@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# D-573 要求 ②：私有仓转公开的**唯一出口**。
+#
+# 为什么不能直接 `git push` 到公开仓：私有历史里既有禁止路径的旧版本（config/param-field-important.tsv
+# @ 1d520a9），也有写在提交信息里的品牌词。push 出去即不可撤回，改名 / 删 commit 都救不回来。
+#
+# 本脚本做清洗导出，保留完整演进（**不是** orphan 单提交）：
+#   ① 全历史剔除禁止路径的每一个版本（不只是当前树）；
+#   ② 提交信息里的品牌词就地替换为占位 `BRAND`（消息改写，提交数与拓扑不变）；
+#   ③ 导出后立刻在导出副本上重跑同一把闸，打印 **导出提交数 + 两个 rc**，rc 全 0 才算可用。
+#
+# 用法：
+#   scripts/export_public.sh               # 默认：临时目录导出→验→删（CI/日常自查用这个）
+#   scripts/export_public.sh --keep        # 保留导出结果，路径打印在最后
+#   scripts/export_public.sh --out DIR     # 指定输出目录（隐含 --keep）
+#
+# 依赖：只要 git 本体（本机无 git-filter-repo，故用 filter-branch；也正因如此不引第三方）。
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT" || exit 1
+
+KEEP=0
+OUT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --keep) KEEP=1 ;;
+    --out) OUT="${2:-}"; KEEP=1; shift ;;
+    -h|--help) sed -n '2,22p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    *) echo "未知参数：$1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+FORBIDDEN="config/param-field-important.tsv"
+
+if [ -z "$OUT" ]; then
+  mkdir -p 临时
+  OUT="$(mktemp -d 临时/export-public.XXXXXX)" || exit 1
+fi
+cleanup() {
+  if [ "$KEEP" -eq 0 ] && [ -d "$OUT" ]; then rm -rf "$OUT"; fi
+}
+trap cleanup EXIT
+
+fail() { echo "EXPORT_PUBLIC_FAIL：$*" >&2; exit 1; }
+
+src_commits=$(git rev-list --all --count)
+[ "${src_commits}" -gt 0 ] || fail "源仓没有提交"
+
+echo "== 克隆（--no-local 避免硬链接共用对象）=="
+git clone --no-local -q . "$OUT/pub" || fail "克隆失败"
+
+echo "== 清洗①：全历史剔除 $FORBIDDEN =="
+export FILTER_BRANCH_SQUELCH_WARNING=1
+git -C "$OUT/pub" filter-branch -f \
+  --index-filter "git rm -r --cached --ignore-unmatch '$FORBIDDEN'" \
+  --msg-filter "python3 -c 'import re,sys; sys.stdout.write(re.sub(r\"BRAND|BRAND|BRAND|BRAND\", \"BRAND\", sys.stdin.read(), flags=re.I))'" \
+  --tag-name-filter cat -- --all >/dev/null 2>&1 || fail "filter-branch 失败"
+
+echo "== 清洗②：压掉备份 ref、重建对象 =="
+git -C "$OUT/pub" for-each-ref --format='%(refname)' refs/original/ \
+  | while read -r r; do git -C "$OUT/pub" update-ref -d "$r"; done
+git -C "$OUT/pub" reflog expire --expire=now --all >/dev/null 2>&1
+git -C "$OUT/pub" gc --prune=now --quiet >/dev/null 2>&1 || fail "gc 失败"
+
+echo "== 验收（在导出副本上跑同一把闸）=="
+pub_commits=$(git -C "$OUT/pub" rev-list --all --count)
+left=$(git -C "$OUT/pub" log --all --oneline -- "$FORBIDDEN" | wc -l | tr -d ' ')
+
+brand_rc=0
+( cd "$OUT/pub" && python3 scripts/check_brand_history.py >/dev/null 2>&1 ) || brand_rc=$?
+neutral_rc=0
+( cd "$OUT/pub" && python3 scripts/check_brand_neutral.py >/dev/null 2>&1 ) || neutral_rc=$?
+
+cat <<EOF
+
+导出提交数：${src_commits}（源） → ${pub_commits}（导出）
+禁止路径残留提交：${left}
+check_brand_history.py rc=${brand_rc}
+check_brand_neutral.py rc=${neutral_rc}
+EOF
+
+
+[ "${pub_commits}" -eq "${src_commits}" ] || fail "提交数变了（演进被压扁）：${src_commits} → ${pub_commits}"
+[ "${pub_commits}" -gt 1 ] || fail "导出成了单提交（orphan），违背保留演进"
+[ "${left}" -eq 0 ] || fail "禁止路径仍有 ${left} 个历史版本残留"
+[ "${brand_rc}" -eq 0 ] || fail "导出副本品牌历史检查未过（rc=$brand_rc）"
+[ "${neutral_rc}" -eq 0 ] || fail "导出副本当前树品牌检查未过（rc=$neutral_rc）"
+
+echo "EXPORT_PUBLIC_OK：可作为公开仓推送源"
+[ "${KEEP}" -eq 1 ] && echo "导出结果保留在：$OUT/pub"
+exit 0

@@ -20,7 +20,7 @@ fn cand(sku: &str, cls: &str, slots: &[(&str, f64)]) -> ictwb_ingest::plan::Cand
         facts: Vec::new(),
         assembly: None,
         over: Vec::new(),
-        no_engine: false,
+        no_engine: false, gateway_model: None, gateway_lock: None,
     }
 }
 

@@ -637,6 +637,11 @@ pub fn assemble_line(
         assembly: Some(best.note),
         over: best.over.clone(),
         no_engine: best.engine.is_none(),
+        // D-572：配套网关型号随主机箱继承——「配 X 可到 N 台」这句写在机箱官网上，
+        // 装配出来的整机带机量上限也是机箱的上限，两者必须同一个来源。
+        gateway_model: head.gateway_model.clone(),
+        // 容量若来自「配配套网关」，锁定凭据跟着机箱一起继承，结果页据此写行内注
+        gateway_lock: head.gateway_lock.clone(),
     })
 }
 
@@ -664,7 +669,7 @@ cls: None,
             facts: Vec::new(),
             assembly: None,
             over: Vec::new(),
-            no_engine: false,
+            no_engine: false, gateway_model: None, gateway_lock: None,
         }
     }
 

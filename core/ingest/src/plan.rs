@@ -35,9 +35,18 @@ pub struct Cand {
     /// 免主控是设计允许的（官网参数无主控槽），但必须进偏离清单让客户看见——
     /// 业务板兼管理时，业务板坏了整机就失管，这不是一句装配说明能带过的。
     pub no_engine: bool,
+    /// D-572：官网「配某台网关可到 N 台」里的那台网关型号（从 `onu_access_max_with_gateway`
+    /// 的原始文本里抽，如 `500（配套MODEL-0324使用）`）。没这句 = `None`。
+    /// **它不代表已锁定**——只有本单确实按配套容量放行时，才会在 `gateway_lock` 记下锁定。
+    pub gateway_model: Option<String>,
+    /// D-572：本单把这台 OLT 按「配配套网关」放行时，记下被锁定的网关型号。
+    /// 这个字段就是「容量结论来自哪里」的凭据：有值 ⇒ 必须给该档锁这台网关，
+    /// 且三档要么都锁、要么都不可交付（不许单档退回裸机容量）。
+    pub gateway_lock: Option<String>,
 }
 
 /// 方案里的一层：要什么品类、要几台、有什么硬约束与期望项。
+#[derive(Clone)]
 pub struct LineSpec {
     pub label: String,
     pub class: Option<String>,
@@ -300,6 +309,7 @@ pub fn layer_pool<'a>(
     (pool, note)
 }
 
+#[derive(Clone)]
 pub struct Demand {
     pub title: String,
     pub lines: Vec<LineSpec>,
@@ -539,6 +549,7 @@ impl Rig {
                 }
             }
         }
+        let gw_models = gateway_models_of(&conn);
         let mut parts = BTreeMap::new();
         if let Ok(mut st) = conn.prepare(
             "SELECT sku_id, price, cost FROM sku WHERE role IN ('subassembly','bundle')",
@@ -552,6 +563,8 @@ impl Rig {
                 ))
             }) {
                 for (sku, price, cost) in rows.flatten() {
+                    // D-572：子件池也要带「配套网关型号」——机框在这里，装配整机从它继承
+                    let gw_model = gw_models.get(&sku).cloned();
                     parts.insert(
                         sku.clone(),
                         Cand {
@@ -567,7 +580,7 @@ impl Rig {
                             facts: Vec::new(),
                             assembly: None,
                             over: Vec::new(),
-                            no_engine: false,
+                            no_engine: false, gateway_model: gw_model, gateway_lock: None,
                         },
                     );
                 }
@@ -660,6 +673,11 @@ pub fn load_candidates(
     optical_ok: bool,
 ) -> Vec<Cand> {
     let conn = db.connection();
+    // D-572：配套网关型号藏在 `onu_access_max_with_gateway` 的**原始文本**里
+    // （`500（配套MODEL-0324使用） | 400（产品自身能力）`），norm_value 只有一个数，
+    // 装不下型号。这里直接读原文抽型号——不再新开槽位、也不用重抓官网：
+    // 原文本来就带着这句话，重导入一次只为复制一份型号，是把同一事实存两处。
+    let gw_models = gateway_models_of(&conn);
     let mut stmt = conn
         .prepare("SELECT sku_id, price, cost, series FROM sku WHERE role = 'finished'")
         .expect("读 sku");
@@ -744,7 +762,7 @@ pub fn load_candidates(
                     verified,
                 });
             }
-            Cand { sku: sku.clone(), series, cls: classes.get(&sku).cloned(), price, cost, grade: worst, supply, facts, assembly: None, over: Vec::new(), no_engine: false }
+            Cand { sku: sku.clone(), series, cls: classes.get(&sku).cloned(), price, cost, grade: worst, supply, facts, assembly: None, over: Vec::new(), no_engine: false, gateway_model: gw_models.get(&sku).cloned(), gateway_lock: None }
         })
         // 族隔离（D-544 / D-545）：以太网单不放易光整机进候选池，判据是「系列 ∪ 证据」。
         // 放在组装完成之后，因为证据面（分光口数 / 分光上联）要靠参数才能读到。
@@ -1697,6 +1715,137 @@ pub fn plan_all_tiers_with_rules(
 /// 案例是**旁证**，力度明确弱于规则：排序顺序是「引擎分 → 案例置顶 → 规则置顶」。
 /// 规则能把案例挤下去，案例挤不动规则——因为规则是用户显式表达过的偏好，
 /// 案例只是「以前这么配过」的历史。这一条别反过来，反了就等于拿旧方案压用户的嘴。
+/// D-572：从官网原文抽「配哪台网关可到 N 台」里的那个网关型号。
+///
+/// 原文形如 `500（配套MODEL-0324使用） | 400（产品自身能力）`。抽不到就 `None`——
+/// 抽不到不代表「没有这句」，只是这句没写型号，那种情况不许锁、也不许按配套容量放行。
+/// D-572：从库里取「配套网关型号」表（型号 → 网关型号）。
+///
+/// 成品池和子件池都要用同一份：机框在子件池里（role=subassembly），装配出来的整机
+/// 从机箱继承这句话；只在成品池装一份，装配路径就拿不到型号，500 点位照样不可交付。
+fn gateway_models_of(conn: &rusqlite::Connection) -> BTreeMap<String, String> {
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    if let Ok(mut st) = conn.prepare(
+        "SELECT sku_model, param_value_raw FROM sku_param \
+         WHERE slot_id = 'onu_access_max_with_gateway' AND param_value_raw IS NOT NULL",
+    ) {
+        if let Ok(rows) = st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) {
+            for (model, raw) in rows.flatten() {
+                if let Some(g) = gateway_model_in(&raw) {
+                    out.insert(model, g);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn gateway_model_in(raw: &str) -> Option<String> {
+    let (_, rest) = raw.split_once("配套")?;
+    let mut model = String::new();
+    for ch in rest.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            model.push(ch);
+        } else {
+            break;
+        }
+    }
+    // 型号至少 3 个字符且含字母：「可到 500 台」这种也能被 `配套` 前面带出来，要挡掉
+    if model.len() >= 3 && model.chars().any(|c| c.is_ascii_alphabetic()) {
+        Some(model)
+    } else {
+        None
+    }
+}
+
+/// D-572：本单要不要锁配套网关，返回 `(OLT 层下标, 网关型号, 需要的点数)`。
+///
+/// 只在「OLT 自身能力不够、但官网写明配套网关够、且那台网关在报价单里」时才返回。
+/// 三条缺一不可：缺第一条不用锁；缺第二条不该放行；缺第三条锁了等于锁定一台买不到的机器。
+pub fn resolve_gateway_lock(lines: &[LineSpec], cands: &[Cand]) -> Option<(usize, String, f64)> {
+    let (idx, line) = lines
+        .iter()
+        .enumerate()
+        .find(|(_, l)| l.class.as_deref() == Some("olt"))?;
+    let points = line
+        .hard
+        .iter()
+        .find(|r| r.slot == "onu_access_max")
+        .and_then(|r| match r.kind {
+            Kind::AtLeast(v) => Some(v),
+            _ => None,
+        })?;
+    let own = |c: &Cand| c.supply.get("onu_access_max").copied().unwrap_or(0.0);
+    let is_olt = |c: &Cand| c.cls.as_deref() == Some("olt");
+    // 自身能力已经够：不需要这条出路，也不许为了「更好」去锁一台更贵的网关
+    if cands.iter().filter(|c| is_olt(c)).any(|c| own(c) >= points) {
+        return None;
+    }
+    let mut best: Option<(f64, String)> = None;
+    for c in cands.iter().filter(|c| is_olt(c)) {
+        let Some(model) = c.gateway_model.as_deref() else { continue };
+        let cap = c.supply.get("onu_access_max_with_gateway").copied().unwrap_or(0.0);
+        if cap < points {
+            continue;
+        }
+        // 网关本身必须是报价单里在售的整机，否则「锁」等于锁一台买不到的东西
+        if !cands.iter().any(|g| g.sku.eq_ignore_ascii_case(model)) {
+            continue;
+        }
+        if best.as_ref().map_or(true, |(b, _)| c.cost < *b) {
+            best = Some((c.cost, model.to_string()));
+        }
+    }
+    best.map(|(_, m)| (idx, m, points))
+}
+
+/// D-572：把「配了这台网关」的容量记到候选身上，并把锁定型号写进 `gateway_lock`。
+///
+/// 为什么直接改 `supply["onu_access_max"]`：硬约束是按槽位判的，放行的依据就是这一格。
+/// 改值不改判据，等于把「配网关之后的能力」当成这台机器在本单的能力；
+/// `gateway_lock` 同步记下凭据，结果页据此写「容量由谁达成」，不允许只改数不留痕。
+fn apply_gateway_capacity(pool: &mut [Cand], lock: &str, points: f64) -> usize {
+    let mut n = 0;
+    for c in pool.iter_mut() {
+        if c.gateway_lock.is_some() {
+            continue;
+        }
+        let Some(model) = c.gateway_model.clone() else { continue };
+        if !model.eq_ignore_ascii_case(lock) {
+            continue;
+        }
+        let cap = c.supply.get("onu_access_max_with_gateway").copied().unwrap_or(0.0);
+        if cap < points {
+            continue;
+        }
+        c.supply.insert("onu_access_max".into(), cap);
+        // 门禁看的是 facts，不是 supply（D-554 的老坑：只塞 supply 会得到「有值但无证据」）。
+        // 配套容量这条事实的证据等级跟那句官网原文走，原文多强它就多强。
+        let grade = c
+            .facts
+            .iter()
+            .find(|f| f.slot == "onu_access_max_with_gateway")
+            .map(|f| f.grade)
+            .unwrap_or(ictwb_evidence::Grade::E1);
+        match c.facts.iter_mut().find(|f| f.slot == "onu_access_max") {
+            Some(f) => f.value = Some(cap),
+            None => c.facts.push(ictwb_match::Fact {
+                slot: "onu_access_max".into(),
+                value: Some(cap),
+                tier: None,
+                grade,
+                manual_entry: false,
+                verified: true,
+            }),
+        }
+        c.gateway_lock = Some(model);
+        n += 1;
+    }
+    n
+}
+
 pub fn plan_all_tiers_full(
     demand: &Demand,
     cands: &[Cand],
@@ -1731,13 +1880,32 @@ pub fn plan_all_tiers_full(
     // 需求点名型号时先过一遍替代表：能自动换的直接换，不能换的只提示
     let empty_subs = BTreeMap::new();
     let subs = subs.unwrap_or(&empty_subs);
+
+    // D-572（round 246-A）：OLT 自身容量不够时，唯一出路是「配配套网关 + 锁型号」。
+    // 这是**准入**，不是预算让位：让位产出的是一档缺点位的方案，那是不合格品，不是便宜货。
+    // 判断只看「点数 vs 官网容量」，不看分数，所以三档结论天然一致——不存在某一档锁、某一档不锁。
+    let mut demand_owned = demand.clone();
+    let gateway_lock = resolve_gateway_lock(&demand_owned.lines, cands);
+    if let Some((_, model, points)) = &gateway_lock {
+        if let Some(gw) = demand_owned
+            .lines
+            .iter_mut()
+            .find(|l| matches!(l.class.as_deref(), Some("gateway") | Some("router")))
+        {
+            gw.models = vec![model.clone()];
+        }
+        notices.push(format!(
+            "本单 OLT 自身容量到不了 {points:.0} 个点位，官网写明配 {model} 可到 {points:.0}——出口网关已锁定为 {model}（不可替换）。任何一档凑不出这台网关，整单按「容量不足」处理，不会退成带不动的小容量方案"
+        ));
+    }
+    let demand = &demand_owned;
     // D-555（round 197 回件 Q4）：能不能按机框剔，不再看 class 名单，看这台**能不能装出来**：
     // 有板可插（以它为 parent 的 fits_chassis 板卡边）+ 有主控方案（engine_for / 免主控 / 兼任）。
     // 硬编码 chassis/switch/olt 等于白名单语义：将来把网桥、无线控制器接进装配，
     // 不改名单就再打一次「剔了却不入池」。按 SKU 判，今天对不对是数据说了算。
     let (no_engine_set, shared_set, shared_carry) = engine_plan_sets(&rig.with_engine_slot);
     let known_gap = load_name_set(KNOWN_GAP_LIST);
-    let pools: Vec<Vec<Cand>> = demand
+    let mut pools: Vec<Vec<Cand>> = demand
         .lines
         .iter()
         .map(|l| {
@@ -1757,6 +1925,14 @@ pub fn plan_all_tiers_full(
                 .collect()
         })
         .collect();
+    // D-572：配套容量只对「官网写明的那台网关」生效，且只在 OLT 层回填。
+    // 回填 0 台 = 这句话对库里现存机型都不成立，要明说，不许让客户以为已经放行了。
+    if let Some((idx, model, points)) = &gateway_lock {
+        // 池内回填（盒式整机走这条）。回填不上不算错——机框走下面装配那条路，
+        // 能不能交付由「这一层最后有没有选出机器」说话，这里不预设结论、也不刷假警报。
+        apply_gateway_capacity(&mut pools[*idx], model, *points);
+    }
+
     // D-556：真机框但装不出来（没有主控方案）——既不能裸卖也不能装配，必须点名。
     // 已知缺口（名单里）说「待补数据」，新出现的缺口说「这是新问题」。
     for c in cands.iter().filter(|c| is_rigid_chassis(c)) {
@@ -1868,6 +2044,12 @@ pub fn plan_all_tiers_full(
     // 于是 24 口框式需求被报成 5.3 万。白名单里的机箱允许免独立主控装配，
     // 装配说明会写明「免独立主控、下单前确认」。
     mark_no_engine_ok(&mut chassis_pool, &no_engine_set, &shared_set, &shared_carry);
+    // D-572：机框也要能按「配配套网关」的容量装配。装配内部会把「整机自身上限」当硬顶
+    // （`unit_max = onu_access_max`），不回填的话 500 点位照旧装配返回 None——
+    // 回填的只是本单锁定网关后的能力，锁定型号不在报价单里就不会走到这一步。
+    if let Some((_, model, points)) = &gateway_lock {
+        apply_gateway_capacity(&mut chassis_pool, model, *points);
+    }
     if !rig.edges.is_empty() && !chassis_pool.is_empty() {
         for (i, line) in demand.lines.iter().enumerate() {
             if !triages[i].ok.is_empty() {
@@ -1908,6 +2090,12 @@ pub fn plan_all_tiers_full(
             // 装配出来的整机标的是 switch，需求写的是 chassis：它就是按这条需求装的，
             // 品类以需求为准，否则刚装好的机框会被「品类不对」二次挡死。
             a.cls = line.class.clone();
+            // D-572：装配出来的 OLT 同样受「配配套网关可到 N 台」这条出路约束。
+            // 装配件的能力上限来自主机箱，配套网关型号也继承自机箱；这里按锁定型号回填容量，
+            // 回填不上就照旧淘汰（→ 整单「容量不足」），不偷偷放过。
+            if let Some((_, model, points)) = &gateway_lock {
+                apply_gateway_capacity(std::slice::from_mut(&mut a), model, *points);
+            }
             let mut t2 = triage(line, std::slice::from_ref(&a));
             // 装配产物同样过不了时，别把原来那批「证据不足」的候选冲掉。
             // 案例 8 实测：装配产物是一台机箱，判定卡在「poe 没写」，
@@ -2104,7 +2292,39 @@ let mut sets = Vec::new();
                 cand: s.cand.clone(),
                 score: s.score,
                 headroom: s.headroom,
-                note: with_evidence(notes_for[i].clone(), line, &s.cand),
+                note: {
+                    let base = with_evidence(notes_for[i].clone(), line, &s.cand);
+                    // D-572 ⑤：容量靠配套网关达成的行，必须在**行内**写清「靠谁、官网怎么写的」，
+                    // 不许只写页脚——客户是逐行比价的，页脚读不到这一行的容量从哪来。
+                    match &s.cand.gateway_lock {
+                        None => base,
+                        Some(model) => {
+                            let cap = s
+                                .cand
+                                .supply
+                                .get("onu_access_max_with_gateway")
+                                .copied()
+                                .unwrap_or(0.0);
+                            // 「本单要多少」必须取**点数需求**，不能取行台数（OLT 只有 1 台）
+                            let need = line
+                                .hard
+                                .iter()
+                                .find(|r| r.slot == "onu_access_max")
+                                .and_then(|r| match r.kind {
+                                    Kind::AtLeast(v) => Some(v),
+                                    _ => None,
+                                })
+                                .unwrap_or(0.0);
+                            let txt = format!(
+                                "本档容量由 {model} 配套达成（官网口径：配该网关可到 {cap:.0} 台，本单要 {need:.0} 台），网关型号锁定、不可替换"
+                            );
+                            Some(match base {
+                                Some(b) => format!("{b}；{txt}"),
+                                None => txt,
+                            })
+                        }
+                    }
+                },
             });
         }
         // D-561（round 200 Q3，P2）：接入层落成 ONU 之后，汇聚层其实没有下游可聚。
@@ -3214,7 +3434,7 @@ cls: Some("switch".into()),
             facts: vec![],
             assembly: None,
             over: Vec::new(),
-            no_engine: false,
+            no_engine: false, gateway_model: None, gateway_lock: None,
         }
     }
 
@@ -3277,7 +3497,7 @@ cls: Some("switch".into()),
         Scored {
             cand: Cand { sku: sku.into(), series: None, cls: Some("switch".into()), price: cost, cost,
                 grade: ictwb_schema::Grade::E1, supply, facts: vec![], assembly: None,
-                over: Vec::new(), no_engine: false },
+                over: Vec::new(), no_engine: false, gateway_model: None, gateway_lock: None },
             score: 100.0, headroom: Some(head),
         }
     }
@@ -3320,13 +3540,13 @@ cls: Some("switch".into()),
         let cheap_cost_pricy = Scored {
             cand: Cand { sku: "A".into(), series: None, cls: Some("switch".into()), price: 8000.0, cost: 1598.0,
                 grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
-                assembly: None, over: Vec::new(), no_engine: false },
+                assembly: None, over: Vec::new(), no_engine: false, gateway_model: None, gateway_lock: None },
             score: 100.0, headroom: None,
         };
         let dearer_cost_cheaper_price = Scored {
             cand: Cand { sku: "B".into(), series: None, cls: Some("switch".into()), price: 6688.0, cost: 1672.0,
                 grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
-                assembly: None, over: Vec::new(), no_engine: false },
+                assembly: None, over: Vec::new(), no_engine: false, gateway_model: None, gateway_lock: None },
             score: 100.0, headroom: None,
         };
         let v = vec![cheap_cost_pricy, dearer_cost_cheaper_price];
@@ -3357,7 +3577,7 @@ cls: Some("switch".into()),
                 facts: vec![],
                 assembly: None,
                 over: Vec::new(),
-                no_engine: false,
+                no_engine: false, gateway_model: None, gateway_lock: None,
             },
             score: 100.0,
             headroom: None,
@@ -3378,7 +3598,7 @@ cls: Some("switch".into()),
         let mk = |sku: &str, cost: f64, score: f64| Scored {
             cand: Cand { sku: sku.into(), series: None, cls: Some("switch".into()), price: 9000.0, cost,
                 grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
-                assembly: None, over: Vec::new(), no_engine: false },
+                assembly: None, over: Vec::new(), no_engine: false, gateway_model: None, gateway_lock: None },
             score, headroom: None,
         };
         let v = vec![mk("CHEAP", 1000.0, 90.0), mk("FIT", 1040.0, 100.0)];
@@ -3395,13 +3615,13 @@ cls: Some("switch".into()),
         let a = Scored {
             cand: Cand { sku: "A".into(), series: None, cls: Some("switch".into()), price: 8000.0, cost: 1598.0,
                 grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
-                assembly: None, over: Vec::new(), no_engine: false },
+                assembly: None, over: Vec::new(), no_engine: false, gateway_model: None, gateway_lock: None },
             score: 100.0, headroom: None,
         };
         let b = Scored {
             cand: Cand { sku: "B".into(), series: None, cls: Some("switch".into()), price: 6000.0, cost: 3000.0,
                 grade: ictwb_schema::Grade::E1, supply: Supply::new(), facts: vec![],
-                assembly: None, over: Vec::new(), no_engine: false },
+                assembly: None, over: Vec::new(), no_engine: false, gateway_model: None, gateway_lock: None },
             score: 100.0, headroom: None,
         };
         let v = vec![b, a];
@@ -3525,7 +3745,7 @@ cls: Some("switch".into()),
             }],
             assembly: None,
             over: Vec::new(),
-            no_engine: false,
+            no_engine: false, gateway_model: None, gateway_lock: None,
         }
     }
 
@@ -3777,7 +3997,7 @@ cls: Some("switch".into()),
             facts,
             assembly: None,
             over: Vec::new(),
-            no_engine: false,
+            no_engine: false, gateway_model: None, gateway_lock: None,
 
         }
     }
@@ -3842,7 +4062,7 @@ cls: Some("ap".into()),
             facts,
             assembly: None,
             over: Vec::new(),
-            no_engine: false,
+            no_engine: false, gateway_model: None, gateway_lock: None,
         }
     }
 
@@ -3892,7 +4112,7 @@ cls: Some("ap".into()),
             facts: Vec::new(),
             assembly: None,
             over: Vec::new(),
-            no_engine: false,
+            no_engine: false, gateway_model: None, gateway_lock: None,
         };
         assert!(c.is_optical(), "有分光端口就是 PON 局端，系列列写什么都改不了事实");
 
@@ -3908,7 +4128,7 @@ cls: Some("ap".into()),
             facts: Vec::new(),
             assembly: None,
             over: Vec::new(),
-            no_engine: false,
+            no_engine: false, gateway_model: None, gateway_lock: None,
         };
         assert!(!plain.is_optical(), "没有任何 PON 证据的以太网交换机不许被判光族");
     }
@@ -4060,7 +4280,7 @@ mod optical_line_tests {
             facts: vec![],
             assembly: None,
             over: Vec::new(),
-            no_engine: false,
+            no_engine: false, gateway_model: None, gateway_lock: None,
         }
     }
 
@@ -4140,7 +4360,7 @@ mod optical_line_tests {
             facts: vec![],
             assembly: None,
             over: Vec::new(),
-            no_engine: false,
+            no_engine: false, gateway_model: None, gateway_lock: None,
         }
     }
 
@@ -4239,7 +4459,7 @@ mod optical_line_tests {
                 facts: vec![],
                 assembly: None,
                 over: Vec::new(),
-                no_engine: false,
+                no_engine: false, gateway_model: None, gateway_lock: None,
             },
             score: 0.0,
             headroom: None,
@@ -4308,7 +4528,7 @@ mod optical_line_tests {
             facts: vec![],
             assembly: None,
             over: Vec::new(),
-            no_engine: false,
+            no_engine: false, gateway_model: None, gateway_lock: None,
         }
     }
 
@@ -4546,7 +4766,7 @@ mod onu_capacity_tests {
             facts: vec![],
             assembly: None,
             over: Vec::new(),
-            no_engine: false,
+            no_engine: false, gateway_model: None, gateway_lock: None,
         }
     }
 
@@ -4662,5 +4882,145 @@ mod onu_capacity_tests {
         let got = effective_shared(text, &slot_hit);
         assert!(got.contains("BOX-A"));
         assert!(!got.contains("BOX-B"), "官网没有主控槽的机型不许进兼任名单：{got:?}");
+    }
+
+    // ── D-572：配套网关是容量准入，不是预算让位（round 246-A 判定） ──────────────
+
+    fn olt_cand(sku: &str, cost: f64, own: f64, with_gw: Option<f64>, gw: Option<&str>) -> Cand {
+        let mut supply = Supply::new();
+        supply.insert("onu_access_max".into(), own);
+        supply.insert("pon_split_ports".into(), 48.0);
+        if let Some(w) = with_gw {
+            supply.insert("onu_access_max_with_gateway".into(), w);
+        }
+        let mut facts = vec![ictwb_match::Fact {
+            slot: "onu_access_max".into(),
+            value: Some(own),
+            tier: None,
+            grade: ictwb_evidence::Grade::E1,
+            manual_entry: false,
+            verified: true,
+        }];
+        if let Some(w) = with_gw {
+            facts.push(ictwb_match::Fact {
+                slot: "onu_access_max_with_gateway".into(),
+                value: Some(w),
+                tier: None,
+                grade: ictwb_evidence::Grade::E1,
+                manual_entry: false,
+                verified: true,
+            });
+        }
+        Cand {
+            sku: sku.into(),
+            series: None,
+            cls: Some("olt".into()),
+            price: cost * 2.0,
+            cost,
+            grade: ictwb_schema::Grade::E1,
+            supply,
+            facts,
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+            gateway_model: gw.map(|g| g.to_string()),
+            gateway_lock: None,
+        }
+    }
+
+    fn plain_cand(sku: &str, cls: &str) -> Cand {
+        Cand {
+            sku: sku.into(),
+            series: None,
+            cls: Some(cls.into()),
+            price: 100.0,
+            cost: 50.0,
+            grade: ictwb_schema::Grade::E1,
+            supply: Supply::new(),
+            facts: vec![],
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+            gateway_model: None,
+            gateway_lock: None,
+        }
+    }
+
+    fn olt_line(points: f64) -> LineSpec {
+        LineSpec {
+            label: "OLT 局端".into(),
+            class: Some("olt".into()),
+            qty: 1,
+            hard: vec![
+                Requirement { slot: "pon_split_ports".into(), kind: Kind::AtLeast(16.0) },
+                Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(points) },
+            ],
+            expect: vec![],
+            models: vec![],
+            need_poe_budget: false,
+            layer: None,
+        }
+    }
+
+    #[test]
+    fn 配套网关型号只从官网原文抽_没有型号就空着不猜() {
+        assert_eq!(
+            gateway_model_in("500（配套MODEL-0324使用） | 400（产品自身能力）").as_deref(),
+            Some("MODEL-0324")
+        );
+        assert_eq!(gateway_model_in("400（产品自身能力）"), None);
+        assert_eq!(gateway_model_in("配套专用网关可到 500 台"), None, "没写型号不许猜：{:?}", gateway_model_in("配套专用网关可到 500 台"));
+    }
+
+    #[test]
+    fn 自身容量够就不锁网关_哪怕还差得远才有别的路() {
+        let cands = vec![
+            olt_cand("OLT-500", 2000.0, 500.0, None, None),
+            olt_cand("OLT-400", 900.0, 400.0, Some(500.0), Some("GW-A")),
+            plain_cand("GW-A", "gateway"),
+        ];
+        assert!(resolve_gateway_lock(&[olt_line(450.0)], &cands).is_none(), "自身够就别去锁更贵的网关");
+    }
+
+    #[test]
+    fn 自身不够但官网写明配网关够_锁那台网关() {
+        let cands = vec![
+            olt_cand("OLT-400", 900.0, 400.0, Some(500.0), Some("GW-A")),
+            plain_cand("GW-A", "gateway"),
+        ];
+        let got = resolve_gateway_lock(&[olt_line(450.0)], &cands).expect("应锁网关");
+        assert_eq!(got, (0usize, "GW-A".to_string(), 450.0));
+    }
+
+    #[test]
+    fn 配套那台网关不在报价单里_不许锁() {
+        let cands = vec![olt_cand("OLT-400", 900.0, 400.0, Some(500.0), Some("GW-A"))];
+        assert!(resolve_gateway_lock(&[olt_line(450.0)], &cands).is_none(), "锁一台买不到的网关等于没方案");
+    }
+
+    #[test]
+    fn 回填容量必须同时改判定依据_只改supply会让门禁按旧值继续拦() {
+        let mut cands = vec![olt_cand("OLT-400", 900.0, 400.0, Some(800.0), Some("GW-A"))];
+        let n = apply_gateway_capacity(&mut cands, "GW-A", 500.0);
+        assert_eq!(n, 1);
+        assert_eq!(cands[0].supply.get("onu_access_max").copied(), Some(800.0));
+        let fact = cands[0].facts.iter().find(|f| f.slot == "onu_access_max").unwrap();
+        assert_eq!(fact.value, Some(800.0), "门禁看 facts，不同步就是假放行");
+        assert_eq!(cands[0].gateway_lock.as_deref(), Some("GW-A"));
+        // 回填后必须真的过得了硬约束
+        let j = ictwb_match::judge_all(&[Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(500.0) }], &cands[0].facts);
+        assert!(j.blocked.is_empty(), "回填后仍被拦：{:?}", j.blocked);
+    }
+
+    #[test]
+    fn 只回填被锁定的那台网关_别的型号一台都不许动() {
+        let mut cands = vec![
+            olt_cand("OLT-400A", 900.0, 400.0, Some(800.0), Some("GW-A")),
+            olt_cand("OLT-400B", 800.0, 400.0, Some(900.0), Some("GW-B")),
+        ];
+        apply_gateway_capacity(&mut cands, "GW-A", 500.0);
+        assert_eq!(cands[0].supply.get("onu_access_max").copied(), Some(800.0));
+        assert_eq!(cands[1].supply.get("onu_access_max").copied(), Some(400.0), "锁 A 不许顺手抬 B");
+        assert!(cands[1].gateway_lock.is_none());
     }
 }
