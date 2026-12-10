@@ -713,8 +713,11 @@ fn main() {
                 println!("  {n}");
             }
             let topo = ictwb_ingest::plan::check_optical_topo(&set);
-            if !topo.is_empty() {
-                for t in &topo {
+            // review 257 必修①：客户写死分光器台数 + 多层 OLT 时，整单口径会放过
+            // 「按层差 1 台、某层 8 台设备没口」这种临界缺口（22×32=704 ≥ 700 照样通过）。
+            let layer_gap = ictwb_ingest::plan::check_splitter_layer_need(&demand, &cands, set);
+            if !topo.is_empty() || !layer_gap.is_empty() {
+                for t in topo.iter().chain(layer_gap.iter()) {
                     println!("  ⚠【全光拓扑不成立】{t}");
                 }
                 println!("  本档不能当成品交付：请补分光器/OLT，或减少点位。");
