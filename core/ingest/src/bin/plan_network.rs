@@ -1230,6 +1230,22 @@ fn main() {
                 "  ⚠ 这些层在报价单里没有成本价，合计成本**不含**它们——不能拿这个合计当成交价依据；补上成本价再重跑"
             );
         }
+        // D-570（连接模型，plans/040）：谁接谁、占几个口。只呈现与校验，不改选型与计价。
+        {
+            let links = ictwb_ingest::link::build_links(set);
+            if !links.is_empty() {
+                println!("  连接：");
+                for l in &links {
+                    println!(
+                        "    {} → {}（{} 个{}）",
+                        l.from, l.to, l.ports, l.port_kind
+                    );
+                }
+            }
+            for msg in ictwb_ingest::link::check_links(set, &links) {
+                println!("  {msg}");
+            }
+        }
         // D-522：经济档换了口径，不写这句就等着被问「为什么没挑最便宜的」
         if set.tier == ictwb_tier::Tier::Economy {
             // D-540（用户 2026-12-09 拍板「恢复容差本意」）：容差带内按综合分挑更贴合的机型，

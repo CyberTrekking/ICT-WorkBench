@@ -963,7 +963,7 @@ fn layer_kind(line: &LineSpec) -> Option<&'static str> {
 }
 
 /// 层位三档排序：数字越大越靠上，谁大听谁的（物理上汇聚/核心不能当接入用）。
-fn layer_rank(k: &str) -> u8 {
+pub(crate) fn layer_rank(k: &str) -> u8 {
     match k {
         "access" => 1,
         "aggregation" => 2,
@@ -976,7 +976,7 @@ fn layer_rank(k: &str) -> u8 {
 /// 两边打架时取更靠上的那档**。以前只在 ONU 闸里做这个判断，孤立汇聚、让位判据
 /// 还在看名字，同一行在三个判据里身份不同，写对一个错字就能绕开 D-557。
 /// 现在三处共用这一个函数，绕不过去。
-fn effective_layer(label: &str, layer: Option<&str>) -> Option<&'static str> {
+pub(crate) fn effective_layer(label: &str, layer: Option<&str>) -> Option<&'static str> {
     let declared = layer.and_then(norm_layer);
     let named = norm_layer(label);
     match (declared, named) {
