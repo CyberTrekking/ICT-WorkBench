@@ -80,6 +80,22 @@ def main() -> int:
     out += run_case("原始串 r#\"…#\"#", lib_text=base.replace(
         '"产品型号", "model"', 'r#"产品型号"#, "model"'),
         config='{"aliases":{"m":"产品型号"}}', files={}, want=0)
+    out += run_case("lib.rs 里写客户成品句", lib_text=base + '\npub fn customer_note() -> &\'static str { "最小提货量 4 台起订" }\n',
+        config=None, files={}, want=1)
+    out += run_case("`& [` 中间多空格", lib_text=base.replace(
+        'SemanticColumn::Category => &["类别", "category"],',
+        'SemanticColumn::Category => & ["类别", "category"],'),
+        config=None, files={}, want=0)
+    out += run_case("字符字面量不把字符串错位", lib_text=base.replace(
+        'SemanticColumn::Series => &["产品系列", "series"],',
+        'SemanticColumn::Series => &[\'"\', "产品系列", "series"],'),
+        config='{"aliases":{"s":"产品系列"}}', files={}, want=0)
+    out += run_case("version 里塞被禁文案", lib_text=base,
+        config='{"aliases":{},"version":"最小提货量 4 台起订"}', files={}, want=1)
+    out += run_case("scripts 里的生成器带文案", lib_text=base, config=None,
+        files={"scripts/gen_result_copy.py": f'print("结果页提示：{MOQ}起订")\n'}, want=1)
+    out += run_case("scripts/xlsx_to_csv.py 豁免可达", lib_text=base, config=None,
+        files={"scripts/xlsx_to_csv.py": f'print("{MOQ}")\n'}, want=0)
     out += run_case("或模式合并两臂", lib_text=base.replace(
         '            SemanticColumn::Model => &["产品型号", "model"],\n'
         '            SemanticColumn::Series => &["产品系列", "series"],\n',

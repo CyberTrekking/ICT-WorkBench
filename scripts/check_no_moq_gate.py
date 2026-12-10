@@ -24,8 +24,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 # 整文件豁免：只放导入层（读报价单、写库）。
 ALLOWED = {
-    "core/ingest/src/lib.rs",
-    "scripts/xlsx_to_csv.py",
+    "scripts/xlsx_to_csv.py",          # 导入层：读报价单、写库
+    "scripts/check_no_moq_gate.py",    # 本闸：必须写明要禁什么
+    "scripts/test_no_moq_gate.py",     # 本闸用例：同上
+    "scripts/check_moq_in_binary.py",  # 二进制断言：必须写明要找的字样
 }
 
 # 报价单列名登记文件：**不是整文件豁免，而是结构校验**（round 224 审查：整文件豁免等于
@@ -62,6 +64,20 @@ def array_literals(src: str, pos: int) -> list[str]:
                     d, i = d - 1, i + 2
                 else:
                     i += 1
+            continue
+        if c == "'":
+            # 字符字面量：`'x'`、`'\\''`、`'"'`、`'\\u{…}'`。不跳过会把里面的引号当字符串开头（round 234）
+            j = i + 1
+            if j < n and src[j] == "\\":
+                j += 2
+                if j - 1 < n and src[j - 1] == "u" and j < n and src[j] == "{":
+                    k = src.find("}", j)
+                    j = n if k < 0 else k + 1
+            else:
+                j += 1
+            while j < n and src[j] != "'":
+                j += 1
+            i = j + 1
             continue
         if c == "r" and i + 1 < n and src[i + 1] in "#\"":
             j, hashes = i + 1, 0
@@ -139,7 +155,7 @@ def quote_columns() -> set[str]:
     opaque: list[str] = []
     for am in re.finditer(r"SemanticColumn::(\w+)\s*=>", body):
         arms.append(am.group(1))
-        lit = re.match(r"\s*&\[", body[am.end():])
+        lit = re.match(r"\s*&\s*\[", body[am.end():])
         if lit:
             found = array_literals(body, am.end() + lit.end())
             if found:
@@ -173,6 +189,8 @@ SCAN_ROOTS = {
     "config": None,
     "fixtures": None,
     "reports": (".py",),
+    # round 234：脚本能生成客户看的文案，整片不扫说不过去；本闸与用例在 ALLOWED 里
+    "scripts": (".py",),
 }
 # 导出模板将来若用 hbs/tpl/html，落在代码目录里也要扫
 SUFFIXES = (".rs", ".ts", ".tsx", ".svelte", ".swift", ".json", ".yaml", ".yml", ".hbs", ".tpl", ".html")
@@ -182,6 +200,30 @@ PATTERNS = [
     re.compile(r"最小提货量"),
     re.compile(r"起订量|起订数"),
 ]
+
+
+def mask_test_modules(text: str) -> str:
+    """把 `#[cfg(test)] mod tests { … }` 的内容替换成空格（保留换行与行号）。
+
+    round 234：原来用 `split("\n#[cfg(test)]")` 一切到底，把「测试模块后面再追加的代码」
+    也当成测试豁免了——客户成品句只要写在文件末尾就能溜过去。现在按花括号配对只挖掉测试模块本体。
+    """
+    out = list(text)
+    for m in re.finditer(r"#\[cfg\(test\)\]\s*mod\s+\w+\s*\{", text):
+        i = text.find("{", m.start())
+        depth = 0
+        while i < len(text):
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        for k in range(m.start(), min(i + 1, len(text))):
+            if out[k] != "\n":
+                out[k] = " "
+    return "".join(out)
 
 
 def check_alias_file(path: Path) -> list[str]:
@@ -196,10 +238,17 @@ def check_alias_file(path: Path) -> list[str]:
     extra = set(data) - ALIAS_TOP_KEYS
     if extra:
         return [f"{rel}: 出现未允许的顶层键 {sorted(extra)}（只许 aliases / version）"]
+    if "version" in data:
+        v = data["version"]
+        if not (isinstance(v, int) and not isinstance(v, bool)) and not (isinstance(v, str) and v.isdigit()):
+            return [f"{rel}: version 只许整数（或纯数字字符串），出现 {v!r}"]  # round 234
     aliases = data.get("aliases", {})
     if not isinstance(aliases, dict):
         return [f"{rel}: aliases 必须是对象"]
     known = quote_columns()
+    not_str = [(k, v) for k, v in aliases.items() if not isinstance(v, str)]
+    if not_str:
+        return [f"{rel}: aliases 的值必须是字符串列名，出现非字符串 {not_str[:3]}"]
     bad = [v for v in aliases.values() if v not in known]
     if bad:
         return [
@@ -225,6 +274,26 @@ def main() -> int:
     for path in files:
         rel = path.relative_to(ROOT).as_posix()
         if rel in ALLOWED:
+            continue
+        if rel == ALIAS_SOURCE:
+            # round 234：整文件豁免等于给最常改的那个文件开一扇门（客户成品句也能躺进去）。
+            # 但「按函数边界圈地」会误杀导入层报错文案（「最小提货量必须 ≥ 1」是要留的），
+            # 所以判据是「这段文本是什么」：注释、别名表、IngestError 的 reason 字段——放；
+            # 其它一律红（如 `pub fn customer_note() -> &'static str { "…" }`）。
+            body = mask_test_modules(path.read_text(encoding="utf-8", errors="ignore"))
+            for i, line in enumerate(body.splitlines(), 1):
+                if not any(pat.search(line) for pat in PATTERNS):
+                    continue
+                t = line.strip()
+                # `min_order_qty` 是导入层/库表的字段名（代理商口径要存），不是客户侧文案
+                if (
+                    t.startswith("//")
+                    or "min_order_qty" in t
+                    or "SemanticColumn::MinOrder" in t
+                    or "reason:" in t
+                ):
+                    continue
+                hits.append(f"{rel}:{i}: {t}")
             continue
         if rel == ALIAS_FILE:
             hits.extend(check_alias_file(path))

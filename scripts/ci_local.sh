@@ -277,10 +277,18 @@ else
   fail "最小提货量口径（D-571）"
 fi
 if python3 scripts/test_no_moq_gate.py >/tmp/moq_gate_selftest.log 2>&1; then
-  pass "最小提货量闸自测（15 例攻击面）"
+  pass "最小提货量闸自测（21 例攻击面）"
 else
   fail "最小提货量闸自测（D-571）"
   tail -5 /tmp/moq_gate_selftest.log
+fi
+# 文本扫描的天花板：concat! / \u 转义 / 常量拼接拆词，按行 grep 看不见，编译器会拼起来。
+# 所以再加一道「按编译产物字节数」的兜底（round 234）。
+if python3 scripts/check_moq_in_binary.py >/tmp/moq_bin.log 2>&1; then
+  pass "最小提货量不进编译产物（按字节数，拆词也拦）"
+else
+  fail "最小提货量二进制断言（D-571）"
+  tail -3 /tmp/moq_bin.log
 fi
 
 echo "== 推送前置（不阻塞本地 CI，只提示）=="
