@@ -2906,12 +2906,20 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
     if max_downlink <= 0.0 {
         return None;
     }
-    // round 257（review 256 的 P1）：分光器台数也得按**每层**算，不能按整单算。
-    // round 256 把每层 OLT 的分光口改成按本层点位折算，台数却还是 ceil(整单点位/下联口)：
-    // 两层（100 + 600）时 100 那层要 4 台、600 那层要 19 台，合计 23 台，实际只买了 19 台——
-    // 少 4 台分光器 = 少 2,260 元，而每层 OLT 的分光口数又是按本层写足的，两处口径打架：
-    // 客户按明细下单，装到现场才发现 B 层的 19 台一台都分不出来给 A 层（分光器不跨层复用）。
-    // 三层（100/450/700）更明显：应为 4+15+22=41 台，原来买 22 台，少 19 台 = 10,735 元。
+    // 分光器台数的口径（三轮演进，别再改回去）：
+    //   round 256：台数 ceil(整单点位/32)，而各层分光口按「本层申报容量」写足 → 两头不同源、且是少买；
+    //   round 257：temporarily 改成「各层按申报容量各自取整再相加」，三层 100/450/700 买 41 台，
+    //              但整单只有 700 台设备，多出来的 19 台没有对应点位（多花 10,735）；
+    //   round 258（用户 2026-12-10 拍板「按整单实际点位买」）：才是现在这套——
+    //              整单 points 按各层申报容量比重分摊到每层，各层按「分到的点位 ÷ 下联口」取整，
+    //              台数相加即为总台数（三层 → 56/252/392 → 2+8+13 = 23 台）。
+    //              分光器不跨层复用，所以每层必须各自够用；取整的零头会在提示里写明。
+    // round 258（用户拍板 2026-12-10：分光器**按整单实际点位买**，不按各层容量合计买）。
+    // 口径：先把整单点位 `points` 按各层申报容量（onu_access_max）的比重分摊到每层，
+    // 再按「本层分摊点位 ÷ 单台下联口」向上取整得到本层台数；台数之和就是总台数。
+    // 为什么不是简单的 ceil(points / 32)：分光器不跨层复用，每层至少要能挂下自己那份点位，
+    // 所以每层各自向上取整——这会让总数比整单口径多出几台（三层 700 点位：22 → 23），
+    // 多出来的那几台是「每层分别取整」的代价，会在提示里写清。
     let layer_points: Vec<f64> = if has_olt {
         demand
             .lines
@@ -2931,13 +2939,44 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
     } else {
         vec![points as f64]
     };
-    let layer_splitters: Vec<(f64, u32)> = layer_points
+    // 按申报容量比重分摊整单点位；余数按小数部分从大到小补给各层（最大余数法）。
+    let layer_alloc: Vec<f64> = if layer_points.len() >= 2 {
+        let sum: f64 = layer_points.iter().sum();
+        let weights: Vec<f64> = if sum > 0.0 {
+            layer_points.clone()
+        } else {
+            vec![1.0; layer_points.len()]
+        };
+        let total_weight: f64 = weights.iter().sum();
+        let raw: Vec<f64> = weights
+            .iter()
+            .map(|w| points as f64 * w / total_weight)
+            .collect();
+        let mut alloc: Vec<u32> = raw.iter().map(|x| x.floor() as u32).collect();
+        let mut rem = points - alloc.iter().sum::<u32>();
+        let mut order: Vec<usize> = (0..raw.len()).collect();
+        order.sort_by(|&a, &b| {
+            (raw[b] - raw[b].floor())
+                .partial_cmp(&(raw[a] - raw[a].floor()))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for &k in order.iter() {
+            if rem == 0 {
+                break;
+            }
+            alloc[k] += 1;
+            rem -= 1;
+        }
+        alloc.iter().map(|x| *x as f64).collect()
+    } else {
+        vec![points as f64]
+    };
+    let layer_splitters: Vec<(f64, u32)> = layer_alloc
         .iter()
-        .map(|p| (*p, (*p / max_downlink).ceil().max(1.0) as u32))
+        .map(|a| (*a, ((*a / max_downlink).ceil() as u32).max(1)))
         .collect();
     let splitter_n: u32 = layer_splitters.iter().map(|(_, n)| *n).sum::<u32>().max(1);
-    // 每台分光器最少要挂几个口：取各层 ceil(本层点位 / 本层台数) 的最大值——
-    // 台数按层分死了，任何一层挂不下都会让那一层的点位落不了地。
+    // 每台至少要挂几个口：各层 ceil(本层分摊点位 / 本层台数) 的最大值。
     let per_splitter = layer_splitters
         .iter()
         .map(|(p, n)| (p / *n as f64).ceil())
@@ -2958,25 +2997,27 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         // 区别只在于必须打印「补了什么」——客户写了容量却没写分光口，是常见写法，
         // 静默加约束会让客户看不懂为什么某台机器被淘汰。
         let mut lacks: Vec<&'static str> = Vec::new();
+        let mut li = 0usize;
+        let mut layer_split_txt: Vec<String> = Vec::new();
         for l in demand
             .lines
             .iter_mut()
             .filter(|l| l.class.as_deref() == Some("olt"))
         {
-            // round 256（P1）：**按本层点位算**，不按整单。
-            // 两级 OLT 时拿整单点位去要求每一层，100 点位的汇聚层会被要求 22 个分光口
-            // （= ceil(700/32)），而它自己只需要 4 个——两层需求被搅在一起，
-            // 客户看到的是「这层配不出来」，实际是拿别人的量在卡它。
-            let layer_points = l
-                .hard
-                .iter()
-                .find(|r| r.slot == "onu_access_max")
-                .and_then(|r| match r.kind {
-                    Kind::AtLeast(v) => Some(v),
-                    _ => None,
-                })
-                .unwrap_or(points as f64);
-            let layer_splitters = (layer_points / max_downlink).ceil().max(1.0);
+            // round 256/258：**按本层分到的点位算**，不按整单、也不按本层申报容量。
+            // 客户申报的容量是门槛（≤100/450/700），真实点位按整单数量分摊到各层，
+            // 所以本层要几个分光口，取决于「这层实际分到几台」而不是「这层能带几台」——
+            // 否则三层单会把门槛加起来买成 41 台，而整单只有 700 台设备。
+            let (alloc, n_sp) = layer_splitters
+                .get(li)
+                .copied()
+                .unwrap_or((points as f64, splitter_n));
+            li += 1;
+            let layer_splitters_need = n_sp as f64;
+            if layer_splitters.len() >= 2 {
+                layer_split_txt.push(format!("{} {n_sp} 台", l.label));
+            }
+            let _ = alloc;
             if !l.hard.iter().any(|r| r.slot == "onu_access_max") {
                 l.hard.push(Requirement {
                     slot: "onu_access_max".into(),
@@ -2989,7 +3030,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             if !l.hard.iter().any(|r| r.slot == "pon_split_ports") {
                 l.hard.push(Requirement {
                     slot: "pon_split_ports".into(),
-                    kind: Kind::AtLeast(layer_splitters),
+                    kind: Kind::AtLeast(layer_splitters_need),
                 });
                 if !lacks.contains(&"分光口") {
                     lacks.push("分光口");
@@ -2998,7 +3039,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         }
         if !lacks.is_empty() {
             added.push(format!(
-                "OLT 行是客户自己写的，补了它没写的必要条件：{}（每层都按**本层**点位折算：带机 ≥ 本层点位、分光口 ≥ 本层点位 ÷ 单台下联口）",
+                "OLT 行是客户自己写的，补了它没写的必要条件：{}（分光口按**本层分到的点位**折算：整单点位按各层申报容量的比重分摊到每层，再除以单台下联口向上取整）",
                 lacks.join(" + ")
             ));
         }
@@ -3010,7 +3051,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             let per: Vec<String> = layer_points.iter().map(|p| format!("{p:.0}")).collect();
             let sum: f64 = layer_points.iter().sum();
             added.push(format!(
-                "这单有 {} 层 OLT，各层按本层点位定容量（{}），合计 {sum:.0} 台——**每层容量不叠加、也不互相顶替**，跟本单 {points} 个点位不是一回事；若这几层其实是同一片区、由一台局端带全部，只写一层 OLT 就行，能省下另外几台的机框与电源",
+                "这单有 {} 层 OLT，各层按客户申报的容量选型（{}），合计 {sum:.0} 台——**每层容量不叠加、也不互相顶替**，跟本单 {points} 个点位不是一回事；若这几层其实是同一片区、由一台局端带全部，只写一层 OLT 就行，能省下另外几台的机框与电源",
                 layer_points.len(),
                 per.join(" / ")
             ));
@@ -3018,10 +3059,18 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             // 多买是对的（少买现场装不出来），但客户只看「分光器 41 台」看不出里面有 19 台
             // 是各层扩容余量、并没有对应点位，所以把差额直接写出来。
             let whole = (points as f64 / max_downlink).ceil().max(1.0) as u32;
-            if splitter_n > whole {
+            if !layer_split_txt.is_empty() {
+                let extra = if splitter_n > whole {
+                    format!(
+                        "；比按整单 {points} 个点位一把算的 {whole} 台多 {} 台，多出来的是各层分别向上取整的零头（没有对应点位）",
+                        splitter_n - whole
+                    )
+                } else {
+                    String::new()
+                };
                 added.push(format!(
-                    "分光器是按各层容量合计买的 {splitter_n} 台；若只按整单 {points} 个点位算是 {whole} 台，多的 {} 台是给各层各自扩容留的余量（这几台没有对应点位）",
-                    splitter_n - whole
+                    "分光器**按层买**（不跨层复用，每层各买自己那份）：{}，合计 {splitter_n} 台{extra}",
+                    layer_split_txt.join(" + ")
                 ));
             }
         }
@@ -5391,7 +5440,7 @@ mod onu_capacity_tests {
     // 旧写法拿整单点位套给每一层：三层（100/450/700）时 100 那层被要求 22 个分光口，
     // 而它自己只需要 4 个——客户看到的是「这层配不出来」，其实是拿上层的量在卡它。
     #[test]
-    fn 多层_olt_的分光口要求按本层点位算_不按整单() {
+    fn 多层_olt_的分光口要求按本层分到的点位算() {
         let mk_line = |cls: &str, qty: u32, at_least: Option<f64>| LineSpec {
             label: cls.into(),
             class: Some(cls.into()),
@@ -5433,9 +5482,11 @@ mod onu_capacity_tests {
                 .and_then(|r| match r.kind { Kind::AtLeast(v) => Some(v), _ => None })
                 .expect("每层都要补分光口")
         };
-        assert!((need_of(100.0) - 4.0).abs() < 1e-9, "100 点位只需 4 个分光口，实际 {}", need_of(100.0));
-        assert!((need_of(450.0) - 15.0).abs() < 1e-9, "450 点位需 15 个，实际 {}", need_of(450.0));
-        assert!((need_of(700.0) - 22.0).abs() < 1e-9, "700 点位需 22 个，实际 {}", need_of(700.0));
+        // round 258 改口径后：700 个点位按 100/450/700 分到 56/252/392，
+        // 各层分光口 = ceil(本层分到的点位 / 32) = 2 / 8 / 13。
+        assert!((need_of(100.0) - 2.0).abs() < 1e-9, "100 那层分到 56 台 → 2 个分光口，实际 {}", need_of(100.0));
+        assert!((need_of(450.0) - 8.0).abs() < 1e-9, "450 那层分到 252 台 → 8 个，实际 {}", need_of(450.0));
+        assert!((need_of(700.0) - 13.0).abs() < 1e-9, "700 那层分到 392 台 → 13 个，实际 {}", need_of(700.0));
     }
 
     // round 257（review 256 的 P1）：分光器台数也要按层累加。
@@ -5443,7 +5494,7 @@ mod onu_capacity_tests {
     // 100/450/700 三层实际要 4+15+22=41 台，按整单只买 22 台，少 19 台 = 10,735 元；
     // 分光器不跨层复用，A 层的分光口再足也变不出分光器给 C 层。
     #[test]
-    fn 多层_olt_的分光器台数按层累加_不按整单() {
+    fn 多层_olt_的分光器台数按分摊点位算() {
         let mk_line = |cls: &str, qty: u32, at_least: Option<f64>| LineSpec {
             label: cls.into(),
             class: Some(cls.into()),
@@ -5479,7 +5530,9 @@ mod onu_capacity_tests {
             .iter()
             .find(|l| l.class.as_deref() == Some("splitter"))
             .expect("必须有分光器行");
-        assert_eq!(sp.qty, 41, "三层要 4+15+22=41 台，不是 ceil(700/32)=22 台");
+        // round 258 用户拍板「按整单点位买」：700 个点位按 100/450/700 分到 56/252/392，
+        // 各层 2/8/13 台，合计 23 台（22 是整单口径，多 1 台是各层分别取整）。
+        assert_eq!(sp.qty, 23, "三层按分摊点位应 2+8+13=23 台");
         let need = sp
             .hard
             .iter()
@@ -5492,7 +5545,7 @@ mod onu_capacity_tests {
     // review 256 建议④：两层 100+600 别再只靠探针（`two_olt_600`）。
     // 这台是「差得多就看得见」的那一版：应 4+19=23 台，按整单只买 19 台。
     #[test]
-    fn 两层_olt_的分光器台数按层累加_100加600() {
+    fn 两层_olt_的分光器台数按分摊点位算_100加600() {
         let mk = |cls: &str, qty: u32, at_least: Option<f64>| LineSpec {
             label: cls.into(),
             class: Some(cls.into()),
@@ -5519,7 +5572,8 @@ mod onu_capacity_tests {
         expand_optical(&mut d, &[cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)])])
             .expect("该补分光器");
         let sp = d.lines.iter().find(|l| l.class.as_deref() == Some("splitter")).expect("要有分光器");
-        assert_eq!(sp.qty, 23, "100 层 4 台 + 600 层 19 台 = 23 台");
+        // 600 个点位按 600/100 分到 514/86，各层 17 + 3 = 20 台。
+        assert_eq!(sp.qty, 20, "两层按分摊点位应 17+3=20 台");
     }
 
     // round 257（review 256 的 P2①）：客户只写「分光器 N 台」没写口数时，
