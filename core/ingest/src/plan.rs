@@ -1967,7 +1967,7 @@ pub fn plan_all_tiers_full(
             gw.models = vec![model.clone()];
         }
         notices.push(format!(
-            "本单要 {need:.0} 个点位，OLT 自身容量不够，已按官网「配 {model} 可扩到该机型上限」把出口网关锁定为 {model}（不可替换）。配后有效容量写在该机型行内注；**行注有效值 < {need:.0} 时本档不出价**，不会退成带不动的小容量方案"
+            "本单要 {need:.0} 个点位，OLT 自身容量不够，已按官网「配 {model} 可扩到该机型上限」把出口网关锁定为 {model}（不可替换）。配后有效容量写在该机型行内注。**行注有效值 ≥ {need:.0} 只是出价的前提之一**：分光口 / 端口 / 供电任一项不满足同样不出价，原因见该层提示"
         ));
     } else if let GatewayNeed::Blocked { need, own_best, model, cap, why } = &decision {
         // round 247 Q2：锁不成必须说清三件事，否则客户拿到的是死局
@@ -2191,7 +2191,7 @@ pub fn plan_all_tiers_full(
                 triages[i] = t2;
                 if lost > 0 {
                     notices.push(format!(
-                        "{label}：另有 {lost} 台候选因容量 / 端口证据不足未参与比较（补参后可能更便宜），本层目前按装配方案出价"
+                        "{label}：另有 {lost} 台候选因参数证据不足未参与比较（补参后可能更便宜），本层目前按装配方案出价"
                     ));
                 }
             }

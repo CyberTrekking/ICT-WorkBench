@@ -99,9 +99,19 @@ evid_brand=$(num 证据内品牌); evid_brand=${evid_brand:-0}
 # 正则从检测器 import，不在此处写字面（R-03：这里出现品牌词，自己就先违规）
 brand_pat=$(python3 -c "import sys;sys.path.insert(0,'${ROOT}/scripts');from check_brand_neutral import BRAND_RE;print(BRAND_RE.pattern)")
 model_pat=$(python3 -c "import sys;sys.path.insert(0,'${ROOT}/scripts');from check_brand_neutral import MODEL_RE;print(MODEL_RE.pattern)")
+# round 250 Q1：`git log -G` 是**双向失真**的仪器——① 它按 diff 行判，把「删掉品牌词」的提交
+# 也算命中（HEAD 已经干净了它还红）；② 它看不见「继承来的」：459 个提交的树里带这个词，
+# 但只有 12 个提交的 diff 动过它。公开仓的历史能被 `git show` 出来，所以正确的问法是
+# 「**任何一个可达提交的树里**还有没有这个词」——blob / 树级扫描，不是 diff 级。
 hist_hits=0
-hist_brand=$(git -C "$OUT/pub" log --all --format=%H -i -G"${brand_pat}" | wc -l | tr -d ' ')
-hist_model=$(git -C "$OUT/pub" log --all --format=%H -G"${model_pat}" | wc -l | tr -d ' ')
+hist_brand=0
+hist_model=0
+if [ -n "$(git -C "$OUT/pub" rev-list --all)" ]; then
+  hist_brand=$(git -C "$OUT/pub" grep -l -i -E "${brand_pat}" $(git -C "$OUT/pub" rev-list --all) 2>/dev/null     | cut -d: -f1 | sort -u | wc -l | tr -d ' ')
+  hist_model=$(git -C "$OUT/pub" grep -l -E "${model_pat}" $(git -C "$OUT/pub" rev-list --all) 2>/dev/null     | cut -d: -f1 | sort -u | wc -l | tr -d ' ')
+fi
+hist_brand=${hist_brand:-0}
+hist_model=${hist_model:-0}
 hist_hits=$((hist_brand + hist_model))
 
 cat <<EOF
@@ -113,7 +123,7 @@ check_brand_history.py rc=${brand_rc}
 check_brand_neutral.py rc=${neutral_rc}（棘轮口径：相对基线没新增）
 当前树：可清型号 ${clear_model} / 可清品牌 ${clear_brand}（公开要求两者都为 0）
 当前树：证据内型号 ${evid_model} / 证据内品牌 ${evid_brand}（URL 取证字段，需人工确认为原文引用，不进机检）
-历史扫描：品牌命中 ${hist_brand} 个提交 / 型号命中 ${hist_model} 个提交
+历史扫描（树级）：品牌命中 ${hist_brand} 个提交 / 型号命中 ${hist_model} 个提交（任一可达提交的树含该词）
 EOF
 
 
@@ -134,7 +144,9 @@ if [ "${FOR_PUBLIC}" -eq 1 ]; then
   if [ -z "${unmet}" ]; then
     echo "EXPORT_PUBLIC_OK（--for-public）：可清两列为 0、历史扫描为 0，可作为公开仓推送源"
   else
-    fail "公开前置未成立：${unmet} ——棘轮口径过不等于能公开"
+    fail "公开前置未成立：${unmet} ——棘轮口径过不等于能公开。
+      注：历史这一项在**现有历史**下不可能为 0（详见 AGENTS.md D-573 ⑪）。公开前必须先对导出副本做
+      内容脱敏重写（tree-filter 级），此事**尚未实现**；在实现前，任何「导出即可公开」的说法都不成立。"
   fi
 else
   echo "EXPORT_PUBLIC_OK（默认口径）：清洗逻辑可用；**这不等于可公开**，公开请用 --for-public"
