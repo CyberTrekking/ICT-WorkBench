@@ -21,13 +21,17 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# 整文件豁免：只放「报价单列名/别名的登记文件」，不放任何渲染或提示代码。
+# round 222 审查：按词做正则白名单会再自伤一次，所以按文件放行。
 ALLOWED = {
     "core/ingest/src/lib.rs",
     "scripts/xlsx_to_csv.py",
+    "config/quote-aliases.json",
 }
 # 客户可见的代码面；目录不存在就跳过
 SCAN_ROOTS = ["core", "ui-tauri/src", "ui-swift", "config"]
-SUFFIXES = (".rs", ".ts", ".tsx", ".svelte", ".swift", ".json", ".yaml", ".yml")
+# 导出模板将来若用 hbs/tpl/html，落在 core/ 里也要扫（round 222：补后缀比补目录便宜）
+SUFFIXES = (".rs", ".ts", ".tsx", ".svelte", ".swift", ".json", ".yaml", ".yml", ".hbs", ".tpl", ".html")
 PATTERNS = [
     re.compile(r"min_order_qty"),
     re.compile(r"最小提货量"),
