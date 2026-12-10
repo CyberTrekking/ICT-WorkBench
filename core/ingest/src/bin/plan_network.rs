@@ -249,6 +249,126 @@ fn print_links(set: &ictwb_ingest::plan::PlanSet, reference_only: bool) {
     }
 }
 
+/// 缺层原因：**只有这一套判断**，`detail` 只控制详略（首档展开逐台差项，后续档一行）。
+///
+/// round 252 必修（P2）：上一版把「首档详细版」和「后续档简版」写成了两段独立逻辑——
+/// 首档按「品类未知 / 点名型号 / 型号为空」三分支走，后续档却直接用「品类池计数 + 最近邻」，
+/// 于是点名型号不在库的单，后面会打出「117 台候选连差一点就够的都没有」：
+/// 既和首档那句「点名了 X，不在库里」互相矛盾，那个 117 又是整个品类池、不是本层参与比较的池。
+/// 现在两条路径共用这里，后续档也不说「见首档」——它自己就有理由。
+fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Cand], gw: &GatewayNeed) {
+    let Some(l) = demand.lines.iter().find(|l| &l.label == miss) else { return };
+    // D-484：需求写的是库内根本没有的品类（GPON 光单元、监控摄像机这类外购设备）时，
+    // 别说成「硬约束筛空」——那会让人去改参数、白折腾一圈。直接说清楚要外购。
+    let known = ["switch", "ap", "gateway", "firewall", "chassis", "bridge", "ac", "board", "olt", "splitter", "onu", "optical_ap", "cable"];
+    if let Some(cls) = l.class.as_deref().filter(|c| !known.contains(c)) {
+        println!(
+            "    这层要的是「{}」品类，库里没有这个东西（当前只有交换机/AP/网关/机框/网桥/无线控制器/板卡，以及全光线的 OLT/分光器/ONU/光AP），属于要另行采购的物料，不是配单能给出来的",
+            cls
+        );
+        return;
+    }
+    if !l.models.is_empty() {
+        if detail {
+            println!(
+                "    这层点名了 {}：不在库里的话，写进替代表就能自动换掉（见 docs/替代关系怎么加.md），不用改代码",
+                l.models.join(" / ")
+            );
+        } else {
+            println!(
+                "    本档这层同样：点名了 {}，库里配不出来（与首档同因：点名型号不在库，或替代表没有自动替换）",
+                l.models.join(" / ")
+            );
+        }
+        return;
+    }
+    let ln = line_of(miss, demand);
+    let gaps = evidence_gaps(ln, cands);
+    let near = nearest(ln, cands);
+    if !detail {
+        // 简版不是「另写一套」：它就是首档三种情况各自压缩成一句，一一对应。
+        if !gaps.is_empty() {
+            println!("    本档这层同样有 {} 处参数缺证据（补参后可能就够，明细见首档 ①）", gaps.len());
+        }
+        if let Some((c, diffs, _)) = near.first() {
+            println!(
+                "    本档这层同样不够：最接近的是 {}（差 {} 项：{}），逐台差项见首档 ②",
+                c.sku,
+                diffs.len(),
+                diffs.first().cloned().unwrap_or_default()
+            );
+        }
+        if gaps.is_empty() && near.is_empty() {
+            println!("    本档这层同样空：同品类里既没有「差一点就够」的，也没有「数据不全」的（同首档结论）");
+        }
+        return;
+    }
+    // 「筛空了」这三个字本身就在误导：可能真是不够，也可能只是没数据。
+    // 两种处境要做的事相反——一个改需求，一个补参数——所以先不下结论。
+    println!("    这层没点名型号，先分清是「参数真的不够」还是「库里没这项数据」：");
+    if !gaps.is_empty() {
+        println!("      ① 数据不全（该补参数或人工核，**不要**去放宽需求）：");
+        for g in &gaps {
+            println!("      · {g}");
+        }
+    }
+    let has_near = !near.is_empty();
+    if has_near {
+        println!("      ② 参数确实不够（这才是该放宽需求的那批）：");
+        for (c, diffs, _) in near {
+            // D-555（round 197 Q3）：整机上限卡住时给一条出路。
+            // round 251 必修②：这行必须跟着本单的容量准入结论说话。
+            // 原来是无条件写「本单没选那台网关」——锁定生效时同一屏上方正写着
+            // 「已锁定为 X（不可替换）」，客户读到的就是自相矛盾。
+            let way = {
+                let need = ln
+                    .hard
+                    .iter()
+                    .find(|r| r.slot == "onu_access_max")
+                    .and_then(|r| match r.kind {
+                        Kind::AtLeast(v) => Some(v),
+                        _ => None,
+                    });
+                let with_gw = c.supply.get("onu_access_max_with_gateway").copied();
+                match (gw, need, with_gw) {
+                    // 锁定生效且就是这台网关：容量已计入，别再提「没选」。
+                    (GatewayNeed::Locked { model: lm, .. }, Some(n), Some(g))
+                        if c.gateway_model.as_deref().map_or(false, |m| m.eq_ignore_ascii_case(lm))
+                            && g + 1e-9 >= n =>
+                    {
+                        format!("（备注：配套网关已锁定为 {lm}，容量已按 {g:.0} 台计入）")
+                    }
+                    // 锁的是别的网关（或这台容量仍不够）：两个型号不通用，说清为什么不能算。
+                    (GatewayNeed::Locked { model: lm, .. }, Some(n), Some(g)) if g + 1e-9 >= n => {
+                        let m = c.gateway_model.clone().unwrap_or_else(|| "另一台网关".into());
+                        format!("（备注：这台配 {m} 可到 {g:.0} 台，本单容量准入锁的是 {lm}，两者不通用，不能按 {g:.0} 算）")
+                    }
+                    // 锁不成（报价单里没有 / 选不出成品）：不是「没选」，是选不了。
+                    (GatewayNeed::Blocked { .. }, Some(n), Some(g)) if g + 1e-9 >= n => format!(
+                        "（备注：官网写这台配专用网关可到 {g:.0} 台，够本单 {n:.0} 台；但该网关本单锁不成（理由见上方规则情况），只能按裸机算）"
+                    ),
+                    // 本单根本不需要锁：老文案此时是准确的（确实可选可不选）。
+                    (_, Some(n), Some(g)) if g + 1e-9 >= n => format!(
+                        "（备注：官网写这台配专用网关可到 {g:.0} 台，够本单 {n:.0} 台；本单没选那台网关，选了要另算钱）"
+                    ),
+                    _ => String::new(),
+                }
+            };
+            println!(
+                "      · {}（{:.0} 元/台）差 {}：{}{}",
+                c.sku,
+                c.price,
+                diffs.len(),
+                diffs.join("；"),
+                way
+            );
+        }
+    }
+    if gaps.is_empty() && !has_near {
+        println!("      同品类里既没有「差一点就够」的，也没有「数据不全」的——这层要么品类填错，要么库里确实没有这个品类");
+    }
+}
+
 fn main() {
     let db_path = arg("--db").unwrap_or_else(|| ".local/ictwb.db".into());
     let registry =
@@ -557,131 +677,12 @@ fn main() {
             // 缺层最常见的原因藏在需求里：点名的型号不在库 / 被硬约束全刷掉。
             // 只报「缺」不给下一步，用户只能干瞪眼——把能做的两条路直接写出来。
             for miss in &set.missing {
-                let first_time = !expanded.contains(miss);
-                if first_time {
+                // round 252 必修：详略两档走**同一个函数**，不再各写一套判断。
+                let detail = !expanded.contains(miss);
+                if detail {
                     expanded.insert(miss.clone());
                 }
-                if let Some(l) = demand.lines.iter().find(|l| &l.label == miss) {
-                    // D-484：需求写的是库内根本没有的品类（GPON 光单元、监控摄像机这类外购设备）时，
-                    // 别说成「硬约束筛空」——那会让人去改参数、白折腾一圈。直接说清楚要外购。
-                    let known = ["switch", "ap", "gateway", "firewall", "chassis", "bridge", "ac", "board", "olt", "splitter", "onu", "optical_ap", "cable"];
-                    if let Some(cls) = l.class.as_deref().filter(|c| !known.contains(c)) {
-                        println!(
-                            "    这层要的是「{}」品类，库里没有这个东西（当前只有交换机/AP/网关/机框/网桥/无线控制器/板卡，以及全光线的 OLT/分光器/ONU/光AP），属于要另行采购的物料，不是配单能给出来的",
-                            cls
-                        );
-                        continue;
-                    }
-                    // round 251 必修③：不是首档就**本档自己**给一行理由，不指前面、不指空气。
-                    if !first_time {
-                        let ln = line_of(miss, &demand);
-                        let near = nearest(ln, cands_view);
-                        let n = cands_view
-                            .iter()
-                            .filter(|c| match (&ln.class, &c.cls) {
-                                (Some(w), Some(h)) => w == h,
-                                (Some(_), None) => false,
-                                _ => true,
-                            })
-                            .count();
-                        match near.first() {
-                            Some((c, diffs, _)) => println!(
-                                "    本档这层同样不够：{} 台候选没一台满足，最接近的是 {}（差 {} 项：{}）；逐台差项见首档同类说明",
-                                n,
-                                c.sku,
-                                diffs.len(),
-                                diffs.first().cloned().unwrap_or_default()
-                            ),
-                            None => println!(
-                                "    本档这层同样没选出机型：{} 台候选里连「差一点就够」的都没有，原因同首档同类说明（补参或改需求）",
-                                n
-                            ),
-                        }
-                        continue;
-                    }
-                    if l.models.is_empty() {
-                        // 「筛空了」这三个字本身就在误导：可能真是不够，也可能只是没数据。
-                        // 两种处境要做的事相反——一个改需求，一个补参数——所以先不下结论。
-                        println!("    这层没点名型号，先分清是「参数真的不够」还是「库里没这项数据」：");
-                        // 只说「筛空了」等于让人自己回去翻 537 个型号。把「最接近的几台、各差在哪」
-                        // 直接摆出来——差一项和差五项是两种完全不同的处境（D-506）。
-                        let ln = line_of(miss, &demand);
-                        let gaps = evidence_gaps(ln, cands_view);
-                        let near = nearest(ln, cands_view);
-                        if !gaps.is_empty() {
-                            println!(
-                                "      ① 数据不全（该补参数或人工核，**不要**去放宽需求）："
-                            );
-                            for g in &gaps {
-                                println!("      · {g}");
-                            }
-                        }
-                        let has_near = !near.is_empty();
-                        if has_near {
-                            println!("      ② 参数确实不够（这才是该放宽需求的那批）：");
-                            for (c, diffs, _) in near {
-                                // D-555（round 197 Q3）：整机上限卡住时给一条出路。
-                                // round 251 必修②：这行必须跟着本单的容量准入结论说话。
-                                // 原来是无条件写「本单没选那台网关」——锁定生效时同一屏上方正写着
-                                // 「已锁定为 X（不可替换）」，客户读到的就是自相矛盾。
-                                let way = {
-                                    let need = ln
-                                        .hard
-                                        .iter()
-                                        .find(|r| r.slot == "onu_access_max")
-                                        .and_then(|r| match r.kind {
-                                            Kind::AtLeast(v) => Some(v),
-                                            _ => None,
-                                        });
-                                    let with_gw = c.supply.get("onu_access_max_with_gateway").copied();
-                                    match (&gw, need, with_gw) {
-                                        // 锁定生效且就是这台网关：容量已计入，别再提「没选」。
-                                        (GatewayNeed::Locked { model: lm, .. }, Some(n), Some(g))
-                                            if c.gateway_model.as_deref().map_or(false, |m| m.eq_ignore_ascii_case(lm))
-                                                && g + 1e-9 >= n =>
-                                        {
-                                            format!("（备注：配套网关已锁定为 {lm}，容量已按 {g:.0} 台计入）")
-                                        }
-                                        // 锁的是别的网关（或这台容量仍不够）：两个型号不通用，说清为什么不能算。
-                                        (GatewayNeed::Locked { model: lm, .. }, Some(n), Some(g))
-                                            if g + 1e-9 >= n =>
-                                        {
-                                            let m = c.gateway_model.clone().unwrap_or_else(|| "另一台网关".into());
-                                            format!("（备注：这台配 {m} 可到 {g:.0} 台，本单容量准入锁的是 {lm}，两者不通用，不能按 {g:.0} 算）")
-                                        }
-                                        // 锁不成（报价单里没有 / 选不出成品）：不是「没选」，是选不了。
-                                        (GatewayNeed::Blocked { .. }, Some(n), Some(g)) if g + 1e-9 >= n => format!(
-                                            "（备注：官网写这台配专用网关可到 {g:.0} 台，够本单 {n:.0} 台；但该网关本单锁不成（理由见上方规则情况），只能按裸机算）"
-                                        ),
-                                        // 本单根本不需要锁：老文案此时是准确的（确实可选可不选）。
-                                        (_, Some(n), Some(g)) if g + 1e-9 >= n => format!(
-                                            "（备注：官网写这台配专用网关可到 {g:.0} 台，够本单 {n:.0} 台；本单没选那台网关，选了要另算钱）"
-                                        ),
-                                        _ => String::new(),
-                                    }
-                                };
-                                println!(
-                                    "      · {}（{:.0} 元/台）差 {}：{}{}",
-                                    c.sku,
-                                    c.price,
-                                    diffs.len(),
-                                    diffs.join("；"),
-                                    way
-                                );
-                            }
-                        }
-                        if gaps.is_empty() && !has_near {
-                            println!(
-                                "      同品类里既没有「差一点就够」的，也没有「数据不全」的——这层要么品类填错，要么库里确实没有这个品类"
-                            );
-                        }
-                    } else {
-                        println!(
-                            "    这层点名了 {}：不在库里的话，写进替代表就能自动换掉（见 docs/替代关系怎么加.md），不用改代码",
-                            l.models.join(" / ")
-                        );
-                    }
-                }
+                explain_missing_layer(miss, detail, &demand, cands_view, &gw);
             }
             // 不可交付也要给连接账：缺的那层确实没机型，但**其它层之间的账**照样能算，
             // 「下面要 24 个口、这台只有 23 个」这类话客户正需要（round 217 审查点出的哑火）。

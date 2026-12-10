@@ -102,6 +102,11 @@ model_pat=$(python3 -c "import sys;sys.path.insert(0,'${ROOT}/scripts');from che
 # 哪天有人给 MODEL_RE 加 IGNORECASE，扫描口径就和正则口径悄悄分叉，且分叉方向是**少报**。
 # 所以扫之前先断言两边的 flags 对得上，对不上直接停。
 pat_flags=$(python3 -c "import sys;sys.path.insert(0,'${ROOT}/scripts');import check_brand_neutral as m;print(int(bool(m.BRAND_RE.flags & 2)), int(bool(m.MODEL_RE.flags & 2)))")
+# round 252 Q-A：`^` 阳性对照只证明「管道在跑」，**不证明真实正则被忠实执行**。
+# 反例：`\b` 在 Python 是词边界，在 POSIX ERE 里是退格符——Python 匹配、`git grep -E` 静默归零，
+# 扫描器「跑通了」却少报。所以扫之前先认一遍构造：出现 Python-only 的写法就停。
+pat_ere=$(python3 "${ROOT}/scripts/_pat_ere_check.py")
+[ -z "${pat_ere}" ] || fail "正则里有 POSIX ERE 不认的写法（${pat_ere}）——git grep -E 会静默少报，先改成纯 ERE 或换扫描引擎再说"
 [ "$pat_flags" = "1 0" ] || fail "正则 flags 与本脚本传的 -i 不一致（应为「品牌忽略大小写=1 / 型号忽略大小写=0」，实际 ${pat_flags}）——先对齐再扫，否则历史扫描会少报"
 # round 250 Q1：`git log -G` 是**双向失真**的仪器——① 它按 diff 行判，把「删掉品牌词」的提交
 # 也算命中（HEAD 已经干净了它还红）；② 它看不见「继承来的」：459 个提交的树里带这个词，
