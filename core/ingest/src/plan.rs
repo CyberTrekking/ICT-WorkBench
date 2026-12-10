@@ -2001,7 +2001,18 @@ pub fn plan_all_tiers_full(
             .iter_mut()
             .find(|l| matches!(l.class.as_deref(), Some("gateway") | Some("router")))
         {
-            gw.models = vec![model];
+            gw.models = vec![model.clone()];
+        }
+        // round 256（P2②）：几层 OLT 都要同一台配套网关时，明细里只有 1 台。
+        // 那台是不是「一台服务两级」客户看不出来，不写就等于静默少算。
+        let n_locked = decisions
+            .iter()
+            .filter(|(_, d)| matches!(d, GatewayNeed::Locked { .. }))
+            .count();
+        if n_locked > 1 {
+            notices.push(format!(
+                "有 {n_locked} 层 OLT 都靠同一台 {model} 配套扩容，出口网关仍只配 1 台（一台同时给这 {n_locked} 级做配套）；明细里不会按层累加。若现场要求每级各配一台，按 {n_locked} 台另算"
+            ));
         }
     } else if locked_models.len() > 1 {
         notices.push(format!(
@@ -2918,6 +2929,20 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             .iter_mut()
             .filter(|l| l.class.as_deref() == Some("olt"))
         {
+            // round 256（P1）：**按本层点位算**，不按整单。
+            // 两级 OLT 时拿整单点位去要求每一层，100 点位的汇聚层会被要求 22 个分光口
+            // （= ceil(700/32)），而它自己只需要 4 个——两层需求被搅在一起，
+            // 客户看到的是「这层配不出来」，实际是拿别人的量在卡它。
+            let layer_points = l
+                .hard
+                .iter()
+                .find(|r| r.slot == "onu_access_max")
+                .and_then(|r| match r.kind {
+                    Kind::AtLeast(v) => Some(v),
+                    _ => None,
+                })
+                .unwrap_or(points as f64);
+            let layer_splitters = (layer_points / max_downlink).ceil().max(1.0);
             if !l.hard.iter().any(|r| r.slot == "onu_access_max") {
                 l.hard.push(Requirement {
                     slot: "onu_access_max".into(),
@@ -2930,7 +2955,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             if !l.hard.iter().any(|r| r.slot == "pon_split_ports") {
                 l.hard.push(Requirement {
                     slot: "pon_split_ports".into(),
-                    kind: Kind::AtLeast(splitter_n as f64),
+                    kind: Kind::AtLeast(layer_splitters),
                 });
                 if !lacks.contains(&"分光口") {
                     lacks.push("分光口");
@@ -2939,7 +2964,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         }
         if !lacks.is_empty() {
             added.push(format!(
-                "OLT 行是客户自己写的，补了它没写的必要条件：{}（带机 ≥ {points} 台、分光口 ≥ {splitter_n} 个）",
+                "OLT 行是客户自己写的，补了它没写的必要条件：{}（每层都按**本层**点位折算：带机 ≥ 本层点位、分光口 ≥ 本层点位 ÷ 单台下联口）",
                 lacks.join(" + ")
             ));
         }
@@ -5280,6 +5305,57 @@ mod onu_capacity_tests {
             1,
             "不许因为客户写了一条 OLT 就再补一台"
         );
+    }
+
+    // round 256（P1）：补出来的分光口要求必须按**本层**点位算。
+    // 旧写法拿整单点位套给每一层：三层（100/450/700）时 100 那层被要求 22 个分光口，
+    // 而它自己只需要 4 个——客户看到的是「这层配不出来」，其实是拿上层的量在卡它。
+    #[test]
+    fn 多层_olt_的分光口要求按本层点位算_不按整单() {
+        let mk_line = |cls: &str, qty: u32, at_least: Option<f64>| LineSpec {
+            label: cls.into(),
+            class: Some(cls.into()),
+            qty,
+            hard: match at_least {
+                Some(v) => vec![Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(v) }],
+                None => Vec::new(),
+            },
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+            layer: None,
+        };
+        let mut d = Demand {
+            title: "t".into(),
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: true,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+            lines: vec![
+                mk_line("ap", 700, None),
+                mk_line("olt", 1, Some(100.0)),
+                mk_line("olt", 1, Some(450.0)),
+                mk_line("olt", 1, Some(700.0)),
+            ],
+        };
+        expand_optical(&mut d, &[cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)])])
+            .expect("该补分光器");
+        let need_of = |label_points: f64| -> f64 {
+            d.lines
+                .iter()
+                .filter(|l| l.class.as_deref() == Some("olt"))
+                .find(|l| {
+                    l.hard.iter().any(|r| r.slot == "onu_access_max" && matches!(r.kind, Kind::AtLeast(v) if (v - label_points).abs() < 1e-9))
+                })
+                .and_then(|l| l.hard.iter().find(|r| r.slot == "pon_split_ports"))
+                .and_then(|r| match r.kind { Kind::AtLeast(v) => Some(v), _ => None })
+                .expect("每层都要补分光口")
+        };
+        assert!((need_of(100.0) - 4.0).abs() < 1e-9, "100 点位只需 4 个分光口，实际 {}", need_of(100.0));
+        assert!((need_of(450.0) - 15.0).abs() < 1e-9, "450 点位需 15 个，实际 {}", need_of(450.0));
+        assert!((need_of(700.0) - 22.0).abs() < 1e-9, "700 点位需 22 个，实际 {}", need_of(700.0));
     }
 
     #[test]
