@@ -141,3 +141,26 @@ fn split_ports_take_max_not_sum() {
         "include 里少了「千兆分光端口」，6206 这类双速率机器就取不到值了"
     );
 }
+
+/// D-568（用户 2026-12-10 拍板）：有「整机支持最大分光口数」就认它。
+///
+/// 7003M 官网直写「整机支持最大分光口数 = 72」，但我们原来 `exclude` 里有个「整机」，
+/// 本意是排掉「整机 ONU 接入数」，顺带把这句也排掉了，库里只剩单卡 24——
+/// 需要 25~72 台分光器的大单会把能干 72 的机框淘汰掉。
+#[test]
+fn whole_box_split_ports_win_over_per_card() {
+    let m = map();
+    let rule = m.rule_for("pon_split_ports").expect("必须登记 pon_split_ports");
+    assert!(
+        rule.include.iter().any(|x| x == "整机支持最大分光口数"),
+        "include 里少了「整机支持最大分光口数」，机框就只剩单卡口数"
+    );
+    assert!(
+        rule.prefer.iter().any(|x| x == "整机支持最大分光口数"),
+        "整机口径必须进 prefer：有总计值时只认总计，不与单卡值混算（D-568）"
+    );
+    assert!(
+        !rule.exclude.iter().any(|x| x == "整机"),
+        "exclude 里的「整机」会把整机分光口一起排掉；要排 ONU 接入数用「ONU接入数」就够"
+    );
+}
