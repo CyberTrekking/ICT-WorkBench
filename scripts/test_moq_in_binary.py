@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import gzip
 import os
 import shutil
 import subprocess
@@ -15,16 +16,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CHECK = ROOT / "scripts" / "check_moq_in_binary.py"
 MOQ = "最小提货量 4 台起订"
+# 真压缩：够长才会走 deflate 块（短文本 gzip 走 stored、字节原样保留，测不出「压缩后看不见」）
+GZ_BODY = gzip.compress(("A" * 2000 + MOQ).encode(), 9)
+assert MOQ.encode() not in GZ_BODY, "用例前提不成立：压缩后仍含明文"
 
 
-def case(name: str, files: dict[str, bytes], want: int, side: str | None = None) -> str:
+def case(name: str, files: dict[str, bytes], want: int, side: str | None = None,
+         no_exec: tuple[str, ...] = ()) -> str:
     tmp = Path(tempfile.mkdtemp(prefix="moq-bin-"))
     try:
         for rel, body in files.items():
             p = tmp / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(body)
-            p.chmod(0o755)
+            # `.dmg` / 资源这类不会真的可执行，用例也别给 +x，否则会被当成可执行产物去要求登记
+            if rel not in no_exec:
+                p.chmod(0o755)
         env = dict(os.environ, MOQ_BIN_DIRS=str(tmp))
         if side:
             env["MOQ_BIN_SIDE"] = side
@@ -69,6 +76,20 @@ def main() -> int:
             "resources/zh.json": MOQ.encode("utf-16-le")}, 1, side="resources:customer"),
         case("外置资源登记后干净不误红", {"plan_network": b"clean",
             "resources/zh.json": "最少 1 台".encode()}, 0, side="resources:customer"),
+        # round 242 E2：bundle 是出包目录，不是中间物——`.app` 以外的条目必须登记
+        case("bundle/dmg 未登记", {"plan_network": b"clean", "bundle/dmg/App.dmg": b"clean"}, 1,
+             no_exec=("bundle/dmg/App.dmg",)),
+        case("bundle 下非 .app 文件未登记", {"plan_network": b"clean",
+            "bundle/macos/ReadMe.txt": MOQ.encode()}, 1),
+        case("dmg 登记后按字节扫（真压缩）", {"plan_network": b"clean",
+            "bundle/dmg/App.dmg": GZ_BODY}, 1, side="bundle/dmg", no_exec=("bundle/dmg/App.dmg",)),
+        case("dmg 登记后干净不误红", {"plan_network": b"clean",
+            "bundle/dmg/App.dmg": b"clean"}, 0, side="bundle/dmg", no_exec=("bundle/dmg/App.dmg",)),
+        # round 242 E3：包内资源被压缩后，明文不在字节里
+        case("包内 gzip 资源带那句", {"plan_network": b"clean",
+            "bundle/macos/Demo.app/Contents/Resources/big.txt.gz": GZ_BODY}, 1),
+        case("包内 gzip 资源干净不误红", {"plan_network": b"clean",
+            "bundle/macos/Demo.app/Contents/Resources/small.txt.gz": gzip.compress(b"clean", 9)}, 0),
     ]
     bad = [o for o in out if not o.endswith("OK")]
     for line in out:

@@ -13,8 +13,10 @@
 """
 from __future__ import annotations
 
+import gzip
 import os
 import sys
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -51,9 +53,28 @@ REGISTRY: dict[str, str] = {
 ENCODINGS = ("utf-8", "utf-16-le", "utf-16-be")
 
 
-def count_needle(blob: bytes, needle: str) -> int:
-    """一句话在字节里的出现次数，三种编码求和（不必解包 plist）。"""
+def _count_plain(blob: bytes, needle: str) -> int:
     return sum(blob.count(needle.encode(enc)) for enc in ENCODINGS)
+
+
+def count_needle(blob: bytes, needle: str) -> int:
+    """一句话在字节里的出现次数：三编码求和；压缩容器先就地解一层再数（round 242 E3）。
+
+    gzip / zlib 是标准库，成本≈0；brotli 非标准库，写进「不覆盖」。
+    压缩后的资源在包内是 opaque 字节，不解压就是永远绿——这不是判据严不严的问题，是根本没看。
+    """
+    n = _count_plain(blob, needle)
+    if blob[:2] == b"\x1f\x8b":
+        try:
+            n += _count_plain(gzip.decompress(blob), needle)
+        except OSError:
+            pass
+    elif blob[:2] == b"\x78\x01":
+        try:
+            n += _count_plain(zlib.decompress(blob), needle)
+        except zlib.error:
+            pass
+    return n
 
 
 def bundle_files() -> list[tuple[Path, str]]:
@@ -82,8 +103,10 @@ KNOWN_INTERMEDIATE_SUFFIXES = (".d", ".rlib", ".rmeta")
 KNOWN_INTERMEDIATE_NAMES = {
     ".cargo-artifact-lock", ".cargo-build-lock", ".cargo-lock", ".rustc_info.json", "CACHEDIR.TAG",
 }
+# `bundle` **不在**这里（round 242 E2）：它恰恰是出包目录，一个 `bundle/dmg/App.dmg` 就躺在里面。
+# `.app` 内的内容归 `bundle_files()`；`.app` 以外的条目必须进 `SIDE_REGISTRY`，否则 FAIL。
 KNOWN_INTERMEDIATE_DIRS = {
-    "build", "examples", "incremental", ".fingerprint", "deps", "bundle",
+    "build", "examples", "incremental", ".fingerprint", "deps",
     "doc", "coverage", "tmp",  # rustdoc / tarpaulin / mmap 临时目录，同样不是出货物
 }
 
@@ -91,12 +114,24 @@ KNOWN_INTERMEDIATE_DIRS = {
 # 键是相对 `target/{debug,release}` 的路径；值是类别。**没登记就 FAIL**——
 # round 241 A2/A3：`resources/zh.json` 与 +x 的 `sidecar.js` 两层都不管，就是因为没人登记。
 SIDE_REGISTRY: dict[str, str] = {}
+# 键可以是顶层名字（`sidecar.js`）、完整相对路径（`bundle/dmg/App.dmg`）或目录（`bundle/dmg`）；
+# 登记目录等于登记其下全部文件，登记单个文件只放行那一个。
 # 自测专用：同理只在 `--self-test` 下认，用来验证「登记过的同级产物确实被按字节扫」（round 241）。
 _side = os.environ.get("MOQ_BIN_SIDE") if SELF_TEST else None
 if _side:
     for item in _side.split(","):
         name, _, kind = item.partition(":")
         SIDE_REGISTRY[name] = kind or "customer"
+
+
+def _side_registered(rel: str, name: str) -> bool:
+    """顶层名字、完整相对路径、或 `xxx/` 目录前缀任一命中即算已登记。"""
+    if name in SIDE_REGISTRY or rel in SIDE_REGISTRY:
+        return True
+    # 登记了目录名（`resources` / `bundle/dmg`）等于登记其下全部文件
+    if rel.split("/")[0] in SIDE_REGISTRY:
+        return True
+    return any(rel == k or rel.startswith(k + "/") for k in SIDE_REGISTRY)
 
 
 def side_products() -> tuple[list[tuple[Path, str]], list[str]]:
@@ -118,12 +153,23 @@ def side_products() -> tuple[list[tuple[Path, str]], list[str]]:
                 continue
             if p.is_dir() and p.name in KNOWN_INTERMEDIATE_DIRS:
                 continue
-            if p.is_dir():
-                found.extend((q, q.relative_to(d).as_posix()) for q in sorted(p.rglob("*")) if q.is_file())
-            else:
-                found.append((p, p.name))
-            if p.name not in SIDE_REGISTRY:
-                unregistered.append(f"{d.name}/{p.name}（{SIDE_REGISTRY.get(p.name, '未登记')}）")
+            if not p.is_dir():
+                if _side_registered(p.name, p.name):
+                    found.append((p, p.name))
+                else:
+                    unregistered.append(f"{d.name}/{p.name}（未登记）")
+                continue
+            # 目录：逐文件判（`bundle/` 走这条，`.app` 内的跳过，其余必须登记）
+            for q in sorted(p.rglob("*")):
+                if not q.is_file():
+                    continue
+                rel = q.relative_to(d).as_posix()
+                if ".app/" in rel:
+                    continue  # `.app` 内容归 bundle_files()
+                if _side_registered(rel, q.name):
+                    found.append((q, rel))
+                else:
+                    unregistered.append(f"{d.name}/{rel}（未登记）")
     return found, unregistered
 
 
