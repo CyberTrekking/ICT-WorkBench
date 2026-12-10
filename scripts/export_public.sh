@@ -51,11 +51,15 @@ src_commits=$(git rev-list --all --count)
 echo "== 克隆（--no-local 避免硬链接共用对象）=="
 git clone --no-local -q . "$OUT/pub" || fail "克隆失败"
 
-echo "== 清洗①：全历史剔除 $FORBIDDEN =="
+# 路径过滤用 **icase 通配**，不是精确路径（round 247 Q3）：
+#   精确路径只清 `config/param-field-important.tsv` 一种写法；
+#   `Config/Param-Field-Important.tsv`、`archive/config/...` 这类变体会原样留在历史里，
+#   而当时那句「残留检查」用的也是同一条精确路径——**漏清与漏检是同一个盲区**。
+echo "== 清洗①：全历史剔除任何层级、任何大小写的 $FORBIDDEN =="
 export FILTER_BRANCH_SQUELCH_WARNING=1
 git -C "$OUT/pub" filter-branch -f \
-  --index-filter "git rm -r --cached --ignore-unmatch '$FORBIDDEN'" \
-  --msg-filter "python3 -c 'import re,sys; sys.stdout.write(re.sub(r\"BRAND|BRAND|BRAND|BRAND\", \"BRAND\", sys.stdin.read(), flags=re.I))'" \
+  --index-filter "git rm -r --cached --ignore-unmatch ':(glob,icase)**/param-field-important.*'" \
+  --msg-filter "python3 \"${ROOT}/scripts/_redact_brand_msg.py\"" \
   --tag-name-filter cat -- --all >/dev/null 2>&1 || fail "filter-branch 失败"
 
 echo "== 清洗②：压掉备份 ref、重建对象 =="
@@ -64,9 +68,12 @@ git -C "$OUT/pub" for-each-ref --format='%(refname)' refs/original/ \
 git -C "$OUT/pub" reflog expire --expire=now --all >/dev/null 2>&1
 git -C "$OUT/pub" gc --prune=now --quiet >/dev/null 2>&1 || fail "gc 失败"
 
-echo "== 验收（在导出副本上跑同一把闸）=="
+echo "== 验收（在导出副本上跑同一把闸 + 对象级正向扫描）=="
 pub_commits=$(git -C "$OUT/pub" rev-list --all --count)
-left=$(git -C "$OUT/pub" log --all --oneline -- "$FORBIDDEN" | wc -l | tr -d ' ')
+# 正向扫描：不看「某个已知路径还在不在」，而是把所有历史对象列出来找。
+# 前者只能证明「这条路径没了」，后者能证明「这类文件没了」。
+obj_left=$(git -C "$OUT/pub" rev-list --objects --all | grep -icE 'param-field-important' || true)
+tree_left=$(git -C "$OUT/pub" ls-tree -r --name-only HEAD | grep -icE 'param-field-important' || true)
 
 brand_rc=0
 ( cd "$OUT/pub" && python3 scripts/check_brand_history.py >/dev/null 2>&1 ) || brand_rc=$?
@@ -76,17 +83,21 @@ neutral_rc=0
 cat <<EOF
 
 导出提交数：${src_commits}（源） → ${pub_commits}（导出）
-禁止路径残留提交：${left}
+禁止路径残留对象（全历史对象级扫描）：${obj_left}
+禁止路径残留（当前树）：${tree_left}
 check_brand_history.py rc=${brand_rc}
 check_brand_neutral.py rc=${neutral_rc}
 EOF
 
 
-[ "${pub_commits}" -eq "${src_commits}" ] || fail "提交数变了（演进被压扁）：${src_commits} → ${pub_commits}"
 [ "${pub_commits}" -gt 1 ] || fail "导出成了单提交（orphan），违背保留演进"
-[ "${left}" -eq 0 ] || fail "禁止路径仍有 ${left} 个历史版本残留"
-[ "${brand_rc}" -eq 0 ] || fail "导出副本品牌历史检查未过（rc=$brand_rc）"
-[ "${neutral_rc}" -eq 0 ] || fail "导出副本当前树品牌检查未过（rc=$neutral_rc）"
+[ "${pub_commits}" -eq "${src_commits}" ] || fail "提交数变了（演进被压扁）：${src_commits} → ${pub_commits}"
+# 注意：提交数守恒只证明「没丢提交」，**不证明内容干净**——变体路径可以一条不少地留在历史里。
+# 真正说话的判据是下面两条正向扫描。
+[ "${obj_left}" -eq 0 ] || fail "禁止路径仍有 ${obj_left} 个历史对象残留（含变体路径）"
+[ "${tree_left}" -eq 0 ] || fail "禁止路径仍在当前树（${tree_left} 处）"
+[ "${brand_rc}" -eq 0 ] || fail "导出副本品牌历史检查未过（rc=${brand_rc}）"
+[ "${neutral_rc}" -eq 0 ] || fail "导出副本当前树品牌检查未过（rc=${neutral_rc}）"
 
 echo "EXPORT_PUBLIC_OK：可作为公开仓推送源"
 [ "${KEEP}" -eq 1 ] && echo "导出结果保留在：$OUT/pub"

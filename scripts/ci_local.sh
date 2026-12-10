@@ -305,4 +305,14 @@ else
   sed -n '1,3p' /tmp/brand_history.log | sed 's/^/      /'
 fi
 
+# R-03 品牌中性棘轮（round 247 必修③）：**阻塞项**，不是提示项。
+# 它比对 config/brand-neutral-baseline.yaml，只判「有没有新增」——存量债在基线里记账，
+# 新写的品牌词 / 真实型号第一次出现就红。原来这把闸根本没进 CI，等于只剩一把看历史的闸。
+if python3 scripts/check_brand_neutral.py >/tmp/brand_neutral.log 2>&1; then
+  pass "品牌中性棘轮（R-03：新增命中即为失败）"
+else
+  fail "品牌中性棘轮（R-03）"
+  sed -n '1,6p' /tmp/brand_neutral.log | sed 's/^/      /'
+fi
+
 exit "$FAIL"
