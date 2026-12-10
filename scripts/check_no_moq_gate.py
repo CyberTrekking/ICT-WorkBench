@@ -28,6 +28,7 @@ ALLOWED = {
     "scripts/check_no_moq_gate.py",    # 本闸：必须写明要禁什么
     "scripts/test_no_moq_gate.py",     # 本闸用例：同上
     "scripts/check_moq_in_binary.py",  # 二进制断言：必须写明要找的字样
+    "scripts/test_moq_in_binary.py",   # 二进制断言用例：同上
 }
 
 # 报价单列名登记文件：**不是整文件豁免，而是结构校验**（round 224 审查：整文件豁免等于
@@ -202,28 +203,182 @@ PATTERNS = [
 ]
 
 
-def mask_test_modules(text: str) -> str:
-    """把 `#[cfg(test)] mod tests { … }` 的内容替换成空格（保留换行与行号）。
+def lex_regions(text: str) -> list[tuple[str, int, int]]:
+    """把源码切成 (kind, start, end) 区段，kind ∈ {"comment", "string"}。
 
-    round 234：原来用 `split("\n#[cfg(test)]")` 一切到底，把「测试模块后面再追加的代码」
-    也当成测试豁免了——客户成品句只要写在文件末尾就能溜过去。现在按花括号配对只挖掉测试模块本体。
+    round 236：判据只要停在「这行里有没有某个词」，挂个注释就能洗白；掩码只要按字符数花括号，
+    测试里写一句 `"{"` 就能让掩码跑到文件尾。所以这一层必须认词法（注释可嵌套、字符串里可以是任何字符）。
     """
+    out: list[tuple[str, int, int]] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(("comment", i, j))
+            i = j
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            d, j = 1, i + 2
+            while j < n and d:
+                if text.startswith("/*", j):
+                    d, j = d + 1, j + 2
+                elif text.startswith("*/", j):
+                    d, j = d - 1, j + 2
+                else:
+                    j += 1
+            out.append(("comment", i, j))
+            i = j
+            continue
+        if c == "'":
+            j = i + 1
+            if j < n and text[j] == "\\":
+                j += 1
+                if j < n and text[j] == "u" and j + 1 < n and text[j + 1] == "{":
+                    k = text.find("}", j)
+                    j = n if k < 0 else k + 1
+                else:
+                    j += 1
+                if j < n and text[j] == "'":
+                    out.append(("string", i, j + 1))
+                    i = j + 1
+                    continue
+            elif j + 1 < n and text[j + 1] == "'":
+                out.append(("string", i, j + 2))  # `'x'`
+                i = j + 2
+                continue
+            # 剩下的 `'` 是生命周期（`&'static str`）：跳到标识符结尾，不当作字符字面量
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            i = j
+            continue
+        if c == "r" and i + 1 < n and text[i + 1] in "#\"":
+            j, hashes = i + 1, 0
+            while j < n and text[j] == "#":
+                hashes, j = hashes + 1, j + 1
+            if j < n and text[j] == '"':
+                j += 1
+                closer = '"' + "#" * hashes
+                k = text.find(closer, j)
+                k = n if k < 0 else k
+                out.append(("string", i, min(k + len(closer), n)))
+                i = k + len(closer)
+                continue
+        if c == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    break
+                j += 1
+            out.append(("string", i, min(j + 1, n)))
+            i = j + 1
+            continue
+        i += 1
+    return out
+
+
+def find_matching_brace(text: str, open_idx: int, regions: list[tuple[str, int, int]]) -> int:
+    """从 `{` 找配对的 `}`，跳过注释与字符串里的花括号。"""
+    depth, i, n = 0, open_idx, len(text)
+    skips = sorted(regions)
+    k = 0
+    while i < n:
+        # 跳到下一个区段起点（若当前位置在某区段里，直接跳过）
+        while k < len(skips) and skips[k][2] <= i:
+            k += 1
+        if k < len(skips) and skips[k][1] <= i < skips[k][2]:
+            i = skips[k][2]
+            continue
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return n
+
+
+def mask_test_modules(text: str) -> str:
+    """把 `#[cfg(test)] mod X { … }` 的内容换成空格（保留换行与行号），花括号按词法配对。"""
+    regions = lex_regions(text)
     out = list(text)
     for m in re.finditer(r"#\[cfg\(test\)\]\s*mod\s+\w+\s*\{", text):
-        i = text.find("{", m.start())
-        depth = 0
-        while i < len(text):
-            if text[i] == "{":
-                depth += 1
-            elif text[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    break
-            i += 1
-        for k in range(m.start(), min(i + 1, len(text))):
+        open_idx = text.find("{", m.start())
+        close_idx = find_matching_brace(text, open_idx, regions)
+        for k in range(m.start(), min(close_idx + 1, len(text))):
             if out[k] != "\n":
                 out[k] = " "
     return "".join(out)
+
+
+def region_at(regions: list[tuple[str, int, int]], pos: int) -> str:
+    for kind, a, b in regions:
+        if a <= pos < b:
+            return kind
+    return "code"
+
+
+def find_in_code(text: str, regions: list[tuple[str, int, int]], needle: str, start: int) -> int:
+    """找 needle，但只认代码区（字符串/注释里的不算）。"""
+    i = start
+    while True:
+        k = text.find(needle, i)
+        if k < 0 or region_at(regions, k) == "code":
+            return k
+        i = k + 1
+
+
+def reason_context_ok(text: str, string_start: int) -> bool:
+    """字符串是不是某个 `reason:` 字段（可包一层 `format!(…)` / `concat!(…)`）。
+
+    round 236：原来用「这行里有没有 `reason:`」判，`let reason: &str = "…"` 也能过——
+    这是子串判定的形状问题，不是漏写法。现在看**这个字符串前面紧挨着什么**。
+    """
+    tail = re.sub(r"\s+", "", text[max(0, string_start - 200):string_start])
+    return re.search(r"reason:(?:format!\(|concat!\(|\(){0,3}$", tail) is not None
+
+
+def lib_rs_hits(path: Path) -> list[str]:
+    """lib.rs 不整文件豁免，也不按「行里有没有词」放行——按词法 + 语法位置判。
+
+    放行只有三类：注释里的说明、`aliases()` 里 `MinOrder` 那条数组、`reason:` 字段的字符串。
+    其余（如 `pub fn customer_note() -> &'static str { "…" }`、`let reason: &str = "…"`）一律红。
+    """
+    rel = path.relative_to(ROOT).as_posix()
+    masked = mask_test_modules(path.read_text(encoding="utf-8", errors="ignore"))
+    regions = lex_regions(masked)
+
+    # 只在 aliases() 本体里找 MinOrder 臂：`as_str()` 里也有同名的臂，从文件头找会找错
+    fn = masked.find("pub fn aliases")
+    body_open = masked.find("{", fn) if fn >= 0 else -1
+    body_end = find_matching_brace(masked, body_open, regions) if body_open >= 0 else -1
+    arm_start = find_in_code(masked, regions, "SemanticColumn::MinOrder", max(body_open, 0))
+    arm_end = find_in_code(masked, regions, "]", arm_start) if arm_start >= 0 else -1
+
+    out: list[str] = []
+    for pat in PATTERNS:
+        for m in pat.finditer(masked):
+            if m.group(0) == "min_order_qty":
+                # 英文列名是导入层 / 库表字段（含 SQL 字面量里的列名），不是客户侧文案
+                continue
+            pos = m.start()
+            kind = region_at(regions, pos)
+            if kind == "comment":
+                continue
+            if kind == "string":
+                s_start = next(a for k, a, b in regions if k == "string" and a <= pos < b)
+                if arm_start >= 0 and arm_start <= s_start <= arm_end:
+                    continue
+                if reason_context_ok(masked, s_start):
+                    continue
+            line_no = masked.count("\n", 0, pos) + 1
+            out.append(f"{rel}:{line_no}: {masked.splitlines()[line_no - 1].strip()}")
+    return out
 
 
 def check_alias_file(path: Path) -> list[str]:
@@ -276,27 +431,7 @@ def main() -> int:
         if rel in ALLOWED:
             continue
         if rel == ALIAS_SOURCE:
-            # round 234：整文件豁免等于给最常改的那个文件开一扇门（客户成品句也能躺进去）。
-            # 但「按函数边界圈地」会误杀导入层报错文案（「最小提货量必须 ≥ 1」是要留的），
-            # 所以判据是「这段文本是什么」：注释、别名表、IngestError 的 reason 字段——放；
-            # 其它一律红（如 `pub fn customer_note() -> &'static str { "…" }`）。
-            body = mask_test_modules(path.read_text(encoding="utf-8", errors="ignore"))
-            for i, line in enumerate(body.splitlines(), 1):
-                if not any(pat.search(line) for pat in PATTERNS):
-                    continue
-                t = line.strip()
-                # `min_order_qty` 是导入层/库表的字段名（代理商口径要存），不是客户侧文案
-                if (
-                    t.startswith("//")
-                    or "min_order_qty" in t
-                    or "SemanticColumn::MinOrder" in t
-                    or "reason:" in t
-                ):
-                    continue
-                hits.append(f"{rel}:{i}: {t}")
-            continue
-        if rel == ALIAS_FILE:
-            hits.extend(check_alias_file(path))
+            hits.extend(lib_rs_hits(path))
             continue
         # 测试源码（.rs）不给客户看，三套 pattern 全豁免；
         # 但**非 .rs 的夹具照拦**——它们是页面产物，将来就是客户看到的东西（round 224）。

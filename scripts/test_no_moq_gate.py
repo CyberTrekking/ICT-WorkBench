@@ -96,6 +96,16 @@ def main() -> int:
         files={"scripts/gen_result_copy.py": f'print("结果页提示：{MOQ}起订")\n'}, want=1)
     out += run_case("scripts/xlsx_to_csv.py 豁免可达", lib_text=base, config=None,
         files={"scripts/xlsx_to_csv.py": f'print("{MOQ}")\n'}, want=0)
+    out += run_case("注释洗白客户成品句", lib_text=base + '\npub fn customer_note() -> &\'static str { "最小提货量 4 台起订" } // min_order_qty\n',
+        config=None, files={}, want=1)
+    out += run_case("`let reason:` 绑定洗白", lib_text=base + '\nfn f() { let reason: &str = "最小提货量 4 台起订"; }\n',
+        config=None, files={}, want=1)
+    out += run_case("测试里一句 \"{\" 后追加客户句", lib_text=base + '\n#[cfg(test)]\nmod extra {\n    #[test]\n    fn t() {\n        let open = "{";\n        assert!(!open.is_empty());\n    }\n}\n\npub fn customer_note() -> &\'static str { "最小提货量 4 台起订" }\n',
+        config=None, files={}, want=1)
+    out += run_case("多行 reason: format!（合法，别误红）", lib_text=base + '\nfn e() { let x = E { reason: format!(\n        "最小提货量必须 ≥ 1"\n    ), ..Default::default() }; }\n',
+        config=None, files={}, want=0)
+    out += run_case("块注释里的口径说明（合法，别误红）", lib_text=base + '\n/* 口径：最小提货量只对代理商，不针对客户 */\n',
+        config=None, files={}, want=0)
     out += run_case("或模式合并两臂", lib_text=base.replace(
         '            SemanticColumn::Model => &["产品型号", "model"],\n'
         '            SemanticColumn::Series => &["产品系列", "series"],\n',
