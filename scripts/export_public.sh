@@ -107,6 +107,16 @@ pat_flags=$(python3 -c "import sys;sys.path.insert(0,'${ROOT}/scripts');import c
 # 扫描器「跑通了」却少报。所以扫之前先认一遍构造：出现 Python-only 的写法就停。
 pat_ere=$(python3 "${ROOT}/scripts/_pat_ere_check.py")
 [ -z "${pat_ere}" ] || fail "正则里有 POSIX ERE 不认的写法（${pat_ere}）——git grep -E 会静默少报，先改成纯 ERE 或换扫描引擎再说"
+# round 253 必修：黑名单必漏。品牌首字写成 unicode 转义（如 `\uXXXX` + 「捷」）一样过静态检，Python 命中、
+# `git grep -E` 把 `\u9510` 当字面 `u9510` → 一行不匹配 → 打印「历史 0」= 放行。
+# 静态只能拦想得到的写法，所以再加**动态对照**：同一份内容（导出副本 HEAD 树），
+# Python 的命中文件集合必须与 `git grep -l -E` 完全相等，不相等就停。
+pat_equiv=$(python3 "${ROOT}/scripts/_pat_equiv_check.py" "${OUT}/pub" 2>&1)
+pat_equiv_rc=$?
+# round 254：**先认退出码，再认输出**。rc≠0 说明对照没跑起来（导入失败、clone 不可读、语法错），
+# 这时输出可能是 traceback 也可能是空；空输出会被下一行读成「一致」——那就是「仪器坏了 = 放行」。
+[ "${pat_equiv_rc}" -eq 0 ] || fail "正则语义对照没跑起来（rc=${pat_equiv_rc}：${pat_equiv}）——没对照不等于一致，先修仪器"
+[ -z "${pat_equiv}" ] || fail "正则语义分叉（${pat_equiv}）——Python 与 git grep 判的不是同一件事，历史扫描结果不可信，先修正则/引擎"
 [ "$pat_flags" = "1 0" ] || fail "正则 flags 与本脚本传的 -i 不一致（应为「品牌忽略大小写=1 / 型号忽略大小写=0」，实际 ${pat_flags}）——先对齐再扫，否则历史扫描会少报"
 # round 250 Q1：`git log -G` 是**双向失真**的仪器——① 它按 diff 行判，把「删掉品牌词」的提交
 # 也算命中（HEAD 已经干净了它还红）；② 它看不见「继承来的」：459 个提交的树里带这个词，
@@ -195,6 +205,7 @@ check_brand_neutral.py rc=${neutral_rc}（棘轮口径：相对基线没新增�
 当前树：证据内型号 ${evid_model} / 证据内品牌 ${evid_brand}（URL 取证字段，需人工确认为原文引用，不进机检）
 历史扫描（树级）：品牌命中 ${hist_brand} 个提交 / 型号命中 ${hist_model} 个提交（任一可达提交的树含该词）
 历史扫描自检：${hist_scan_err:-OK（git grep 退出码全为 0/1，未出现仪器错误）}
+正则语义对照：${pat_equiv:-OK（HEAD 树上 Python 与 git grep -E 的命中文件集合完全相等）}
 EOF
 
 

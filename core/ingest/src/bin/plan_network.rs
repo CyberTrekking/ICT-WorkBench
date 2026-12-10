@@ -276,7 +276,7 @@ fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Can
             );
         } else {
             println!(
-                "    本档这层同样：点名了 {}，库里配不出来（与首档同因：点名型号不在库，或替代表没有自动替换）",
+                "    本档这层同样：点名了 {}，库里配不出来（点名型号不在库，或替代表没自动替换）",
                 l.models.join(" / ")
             );
         }
@@ -292,7 +292,7 @@ fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Can
         }
         if let Some((c, diffs, _)) = near.first() {
             println!(
-                "    本档这层同样不够：最接近的是 {}（差 {} 项：{}），逐台差项见首档 ②",
+                "    本档这层同样不够：最接近的是 {}（差 {} 项：{}）；逐台明细在首档 ② 已列",
                 c.sku,
                 diffs.len(),
                 diffs.first().cloned().unwrap_or_default()
