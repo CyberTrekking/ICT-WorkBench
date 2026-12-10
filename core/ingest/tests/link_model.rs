@@ -199,3 +199,35 @@ fn splitter_without_olt_does_not_panic() {
     assert_eq!(links.len(), 1, "只建分光器 → ONU 一条边，不建没有上联方的边");
     assert!(check_links(&s, &links).is_empty(), "64 口接 10 台，够");
 }
+
+// review 261 其余：分光器明细按层拆行后，连接账必须**逐层**建边，
+// 不能把全批台数/口数挂到某一层的名字上（原来会打「分光器（OLT C 这一层） 等 3 台合计（23 个口）」）。
+#[test]
+fn splitter_rows_per_layer_build_per_layer_edges() {
+    let s = set(vec![
+        row("出口", None, 1, cand("GW", "gateway", &[("copper_ports", 5.0)])),
+        row("OLT C", None, 1, cand("OLT3", "olt", &[("pon_split_ports", 72.0)])),
+        row("OLT B", None, 1, cand("OLT2", "olt", &[("pon_split_ports", 24.0)])),
+        row("分光器（OLT C 这一层）", None, 14, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("分光器（OLT B 这一层）", None, 8, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+    ]);
+    let links = build_links(&s);
+    let per_layer: Vec<(&str, &str, f64)> = links
+        .iter()
+        .filter(|l| l.port_kind == "PON 分光口")
+        .map(|l| (l.from.as_str(), l.to.as_str(), l.ports))
+        .collect();
+    assert_eq!(
+        per_layer,
+        vec![
+            ("OLT C", "分光器（OLT C 这一层）", 14.0),
+            ("OLT B", "分光器（OLT B 这一层）", 8.0),
+        ],
+        "每台 OLT 只连它那一层的分光器，不合并成一条"
+    );
+    // 分光器 → ONU 仍是聚合一条，但名字要说清是「共多少台」，不许写成某一层。
+    let down: Vec<&str> = links.iter().filter(|l| l.port_kind == "分光器下联口").map(|l| l.from.as_str()).collect();
+    assert_eq!(down, vec!["分光器（按 OLT 层拆分，共 22 台）"]);
+    assert!(check_links(&s, &links).is_empty(), "口够就不该报警：{:?}", check_links(&s, &links));
+}

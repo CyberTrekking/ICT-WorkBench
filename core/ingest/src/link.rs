@@ -122,11 +122,37 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         let total_split: f64 = splitters.iter().map(|q| q.qty as f64).sum();
         // 没有 OLT 时不建「上游 → 分光器」这条边：缺层在方案里已经明说不可交付，
         // 这里再造一条「（没有 OLT）→ 分光器」只会让人以为引擎自己知道少了什么。
-        if !olts.is_empty() {
+        // review 261 其余：分光器明细按层拆行后，这里若还按「一批」建一条边，
+        // 就会打出「分光器（OLT C 这一层） 等 3 台合计（23 个PON 分光口）」——
+        // 23 是全批的口数，却挂在一层的名字上，读起来像那一层有 23 个口。
+        // 拆过行的（每行名字能对上某台 OLT）就逐层建边：谁带谁一目了然，
+        // 口数校验也落到各自层上（每台 OLT vs 它那一层的分光器）。
+        let mut paired = 0usize;
+        for sp in &splitters {
+            let hit = olts.iter().find(|o| {
+                sp.label.starts_with(&format!("分光器（{}", o.label))
+                    && sp.label.contains(&format!("{} 这一层", o.label))
+            });
+            if let Some(olt) = hit {
+                paired += 1;
+                links.push(Link {
+                    from: olt.label.clone(),
+                    to: sp.label.clone(),
+                    ports: sp.qty as f64,
+                    capacity: downlink_ports(olt),
+                    port_kind: port_kind("olt"),
+                    capacity_unknown: downlink_per_unit(olt) <= 0.0,
+                    from_cls: "olt".to_string(),
+                });
+            }
+        }
+        // 没有 OLT 时不建「上游 → 分光器」（缺层在方案里已明说不可交付，
+        // 这里再造一条「（没有 OLT）→ 分光器」只会让人以为引擎知道少了什么）。
+        if !olts.is_empty() && paired < splitters.len() {
             let olt_label = many_label(&olts, &olts[0].label, olts.len());
             links.push(Link {
                 from: olt_label,
-            to: many_label(&splitters, &splitters[0].label, splitters.len()),
+                to: many_label(&splitters, &splitters[0].label, splitters.len()),
                 ports: total_split,
                 capacity: sum_capacity(&olts),
                 port_kind: port_kind("olt"),
@@ -134,8 +160,13 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 from_cls: "olt".to_string(),
             });
         }
-        // 分光器 → ONU：按 ONU 行逐条建边，口数不跨行合计（免得记到错的对象头上）
-        let split_label = many_label(&splitters, &splitters[0].label, splitters.len());
+        // 分光器 → ONU：按 ONU 行逐条建边，口数不跨行合计（免得记到错的对象头上）。
+        // 拆成多行时聚合名要说清是「合起来多少台」——不然「等 3 台合计」会被读成一行有那么多口。
+        let split_label = if splitters.iter().all(|r| r.label == splitters[0].label) {
+            many_label(&splitters, &splitters[0].label, splitters.len())
+        } else {
+            format!("分光器（按 OLT 层拆分，共 {} 台）", total_split as u32)
+        };
         let split_cap = sum_capacity(&splitters);
         for onu in &onus {
             links.push(Link {
