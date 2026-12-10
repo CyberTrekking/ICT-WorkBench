@@ -1558,7 +1558,7 @@ impl PlanSet {
     /// 而 CLI 正打印「不可交付」——两处不同源，将来把 PlanSet 接去 JSON/API 就会漏报。
     /// 判「能不能当成品交付」一律用 [`PlanSet::is_deliverable`]（内部调 `deliverability_blockers`），
     /// 不要再拿这个布尔当最终结论。
-    pub fn is_complete(&self) -> bool {
+    pub fn is_structurally_complete(&self) -> bool {
         self.missing.is_empty() && self.orphans.is_empty()
     }
 
@@ -1567,7 +1567,7 @@ impl PlanSet {
     /// 阻断项由 [`deliverability_blockers`] 给出（全光拓扑 + 按层交付闸），
     /// CLI 打印的 `⚠【全光拓扑不成立】` 与这里读的是同一份判断。
     pub fn is_deliverable(&self, demand: &Demand, cands: &[Cand]) -> bool {
-        self.is_complete() && deliverability_blockers(self, demand, cands).is_empty()
+        self.is_structurally_complete() && deliverability_blockers(self, demand, cands).is_empty()
     }
 
     /// 转成交付行的同时保序（层顺序 = 需求顺序）。
@@ -3143,6 +3143,38 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                     });
                 if let Some(v) = declared_single {
                     if v > 0.0 && v + 0.5 < points as f64 {
+                        // review 259 必修：客户点名了型号、而点名那台带不动本单点位时，
+                        // 抬门槛会让它一声不吭消失、换成机框装配（同屏末行还宣称「只能按你点的出」）。
+                        // 这里先把话说透，再放开点名；客户要按自己的型号走，就得拆层或减点位。
+                        if let Some(sku) = l.models.first().cloned() {
+                            let cap = cands
+                                .iter()
+                                .find(|c| c.sku == sku)
+                                .and_then(|c| {
+                                    c.supply
+                                        .get("onu_access_max")
+                                        .copied()
+                                        .filter(|x| *x > 0.0)
+                                        .map(|own| {
+                                            let gw = c
+                                                .supply
+                                                .get("onu_access_max_with_gateway")
+                                                .copied()
+                                                .unwrap_or(0.0);
+                                            (own, gw)
+                                        })
+                                });
+                            if let Some((own, gw)) = cap {
+                                let best = own.max(gw);
+                                if best + 0.5 < points as f64 {
+                                    added.push(format!(
+                                        "你点的 {sku} 最多 {best:.0} 台（自身 {own:.0}{}），本单 {points} 个点位装不下——下面按容量配的机器不是你点的那台；要按你点的型号走，请拆成多层或减点位（已放开这一层的型号点名）",
+                                        if gw > own { format!("，配网关 {gw:.0}") } else { String::new() }
+                                    ));
+                                    l.models.clear();
+                                }
+                            }
+                        }
                         if let Some(r) =
                             l.hard.iter_mut().find(|r| r.slot == "onu_access_max")
                         {
@@ -3286,6 +3318,17 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                 q
             ));
         }
+        // review 259 建议③：台数写得太少时，倒算出来「每台 ≥34 口」，库里最大 32 口，
+        // 选型阶段会落到「这层没选出机型」，客户得自己回上文找原因。直接在这里说清。
+        // 注意别拿 `per_splitter` 判：那是「按分摊台数算每台要几个口」，客户写少台数时
+        // 分摊算出来的每台口数可能正好 32，判不出来。要按客户写的台数倒算。
+        let need_per_declared = (points as f64 / declared as f64).ceil();
+        if need_per_declared > max_downlink + 1e-9 {
+            added.push(format!(
+                "分光器客户写的 {declared} 台不够：单台最多 {max_downlink:.0} 个下联口，{points} 个点位至少要 {} 台",
+                (points as f64 / max_downlink).ceil() as u32
+            ));
+        }
     } else {
         // 紧跟在 OLT 后面：OLT → 分光器 这一级在结果页是上下相邻的两行，读起来就是链路。
         let pos = match demand
@@ -3418,7 +3461,7 @@ pub fn check_splitter_layer_need(
         short -= take;
     }
     vec![format!(
-        "分光器按层买要 {need} 台，本单只买了 {units} 台——差 {short_total} 台。整单下联口够（{units}×{:.0}）不代表每层够：分光器不跨层复用，某一层分不到就是那层的设备没口。{}（缺口落在哪层由现场分配决定，这里按台数从多到少排）",
+        "分光器按层买要 {need} 台，本单只买了 {units} 台（这 {units} 台是整单合计，不是每层各 {units} 台）——差 {short_total} 台。整单下联口够（{units}×{:.0}）不代表每层够：分光器不跨层复用，某一层分不到就是那层的设备没口。{}（缺口落在哪层由现场分配决定，这里按台数从多到少排）",
         layers.max_downlink,
         detail.join("；"),
         short_total = need - units
@@ -6061,6 +6104,61 @@ mod onu_capacity_tests {
             note.contains("申报写小了") && note.contains("已按 700 台配"),
             "必须说清「按本单点位配、申报可能写小了」：{note}"
         );
+    }
+
+    // review 259 必修：点名机型带不动本单点位时，抬门槛会把它静默换成机框装配，
+    // 同屏末行还宣称「只能按你点的出」。现在必须当场说清并放开点名。
+    #[test]
+    fn 点名机型装不下本单点位_要说明并放开点名不许静默换掉() {
+        let mut d = Demand {
+            title: "t".into(),
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: true,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+            lines: vec![
+                LineSpec {
+                    label: "OLT 小".into(),
+                    class: Some("olt".into()),
+                    qty: 1,
+                    hard: vec![Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(100.0) }],
+                    expect: Vec::new(),
+                    models: vec!["SMALL-128".into()],
+                    need_poe_budget: false,
+                    layer: None,
+                },
+                LineSpec {
+                    label: "无线覆盖".into(),
+                    class: Some("ap".into()),
+                    qty: 700,
+                    hard: Vec::new(),
+                    expect: Vec::new(),
+                    models: Vec::new(),
+                    need_poe_budget: false,
+                    layer: None,
+                },
+            ],
+        };
+        let cands = vec![
+            cand("olt", "SMALL-128", &[("onu_access_max", 128.0)]),
+            cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)]),
+        ];
+        let note = expand_optical(&mut d, &cands).expect("该补分光器");
+        assert!(
+            note.contains("SMALL-128") && note.contains("最多 128 台") && note.contains("装不下"),
+            "点名机型带不动时必须当场说明：{note}"
+        );
+        let olt = d.lines.iter().find(|l| l.class.as_deref() == Some("olt")).unwrap();
+        assert!(olt.models.is_empty(), "说清之后要放开点名，否则选型会死在点名约束上");
+        let need = olt
+            .hard
+            .iter()
+            .find(|r| r.slot == "onu_access_max")
+            .and_then(|r| match r.kind { Kind::AtLeast(v) => Some(v), _ => None })
+            .unwrap();
+        assert!((need - 700.0).abs() < 1e-9, "门槛仍按整单点位 700，实际 {need}");
     }
 
     #[test]

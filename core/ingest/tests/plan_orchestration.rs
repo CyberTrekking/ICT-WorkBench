@@ -123,7 +123,7 @@ fn incomplete_tier_reports_missing_layer() {
     let cands = vec![cand("SW", Some("switch"), 100.0, Some(8.0))];
     let (_, sets) = plan_all_tiers(&d, &cands, &Config::builtin().unwrap());
     for s in &sets {
-        assert!(!s.is_complete(), "缺网关，任何档都不完整");
+        assert!(!s.is_structurally_complete(), "缺网关，任何档都不完整");
         assert_eq!(s.missing, vec!["网关"]);
     }
 }
@@ -411,7 +411,7 @@ fn part_without_its_chassis_blocks_the_tier() {
         &rig_with("CHASSIS-1", "PSU-1", "requires"),
     );
     for s in &sets {
-        assert!(!s.is_complete(), "{}档不该完整", s.tier.label());
+        assert!(!s.is_structurally_complete(), "{}档不该完整", s.tier.label());
         assert!(
             s.orphans.iter().any(|o| o.contains("ORPHAN_PSU")),
             "{}档要报孤儿码，实际 {:?}",

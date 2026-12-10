@@ -228,7 +228,12 @@ fn line_of<'a>(label: &str, d: &'a Demand) -> &'a LineSpec {
 
 /// D-570：把连接段打出来。**不可交付的单也打**——连接模型要报的「下联口不够」，
 /// 恰恰出现在被 D-455 等更严的闸判死的单上；只在可交付时打印，等于它永远说不出话（round 217 审查）。
-fn print_links(set: &ictwb_ingest::plan::PlanSet, reference_only: bool) {
+fn print_links(
+    set: &ictwb_ingest::plan::PlanSet,
+    reference_only: bool,
+    demand: &Demand,
+    cands: &[Cand],
+) {
     let links = ictwb_ingest::link::build_links(set);
     if links.is_empty() {
         return;
@@ -236,7 +241,9 @@ fn print_links(set: &ictwb_ingest::plan::PlanSet, reference_only: bool) {
     // 判断「要不要标参考账」看的是**这档整体能不能交付**（`blocked` / 缺层），
     // 不是「各层齐不齐」——round 220 审查点的正是这类：层齐全但被 D-455 判死的单，
     // 才是最常出现「差 N 个」的地方，它反而没有任何标注。
-    if reference_only || !set.is_complete() {
+    // review 259 建议①：这里改读 `is_deliverable`（结构完整 + 拓扑/按层闸同源），
+    // 原来读 `is_complete()` 只看「每层有货」，layer 不够的单会被标成「连接：」正常账。
+    if reference_only || !set.is_deliverable(demand, cands) {
         println!("  连接（本档不可交付，仅按已选机型算账）：");
     } else {
         println!("  连接：");
@@ -660,7 +667,7 @@ fn main() {
                 form_ref.join(" / ")
             );
         }
-        if !set.is_complete() {
+        if !set.is_structurally_complete() {
             // 缺层就是缺层，不许用别的东西顶（R-09）
             if set.missing.is_empty() {
                 println!("  不可交付：方案里有配件/子件但没有对应整机");
@@ -696,7 +703,7 @@ fn main() {
             }
             // 不可交付也要给连接账：缺的那层确实没机型，但**其它层之间的账**照样能算，
             // 「下面要 24 个口、这台只有 23 个」这类话客户正需要（round 217 审查点出的哑火）。
-            print_links(set, true);
+            print_links(set, true, &demand, &cands);
             continue;
         }
         let mut lines = set.delivery_lines();
@@ -724,7 +731,7 @@ fn main() {
                 println!("  本档不能当成品交付：请补分光器/OLT，或减少点位。");
                 // 全光拓扑不成立也要给连接账：这一档最常见的根因就是「分光器下联口取不到值」，
                 // 连接模型那句「参数里没取到下联口数，先补这个参数」恰恰是客户最需要的（round 222）。
-                print_links(set, true);
+                print_links(set, true, &demand, &cands);
                 continue;
             }
         }
@@ -1230,7 +1237,7 @@ fn main() {
             Err(e) => {
                 println!("  不可交付（自洽校验未过）：{e:?}");
                 // 连接账照样打：自洽没过往往正是「接不上」或「口不够」，客户要看的就是这句
-                print_links(set, true);
+                print_links(set, true, &demand, &cands);
                 continue;
             }
         };
@@ -1340,7 +1347,7 @@ fn main() {
             );
         }
         // D-570（连接模型，plans/040）：谁接谁、占几个口。只呈现与校验，不改选型与计价。
-        print_links(set, blocked);
+        print_links(set, blocked, &demand, &cands);
         // D-522：经济档换了口径，不写这句就等着被问「为什么没挑最便宜的」
         if set.tier == ictwb_tier::Tier::Economy {
             // D-540（用户 2026-12-09 拍板「恢复容差本意」）：容差带内按综合分挑更贴合的机型，
@@ -1368,7 +1375,7 @@ fn main() {
     let has_capacity_hard = demand.lines.iter().any(|l| {
         l.hard.iter().any(|r| r.slot == "switch_capacity_gbps" || r.slot == "forwarding_mpps")
     });
-    if has_capacity_hard && sets[0].is_complete() && sets[0].rows.len() == demand.lines.len() {
+    if has_capacity_hard && sets[0].is_structurally_complete() && sets[0].rows.len() == demand.lines.len() {
         let loose_lines: Vec<LineSpec> = demand
             .lines
             .iter()
@@ -1483,7 +1490,7 @@ fn main() {
             .iter()
             .any(|r| r.slot == "fiber_ports" || r.slot == "fiber_10g_ports")
     });
-    if has_fiber_hard && sets[0].is_complete() && sets[0].rows.len() == demand.lines.len() {
+    if has_fiber_hard && sets[0].is_structurally_complete() && sets[0].rows.len() == demand.lines.len() {
         let no_fiber_lines: Vec<LineSpec> = demand
             .lines
             .iter()
@@ -1599,16 +1606,32 @@ fn main() {
 
     // 三档实际是不是三套——同单就要说（D-429 TIER_IDENTICAL）
     let uniq: std::collections::BTreeSet<&str> = sigs.iter().map(|(_, s)| s.as_str()).collect();
+    // 「你点的型号被换掉」这句话由 `expand_optical` 在放开点名时当场打印（见「你点的 X 最多 N 台…」）；
+    // 这里只负责**不再宣称**「只能按你点的出」——下面的 `pinned` 要求最终出行确实在点名型号里。
+    let rows_for = |label: &str| -> Vec<&str> {
+        sets.iter()
+            .flat_map(|s| s.rows.iter())
+            .filter(|r| r.label == label)
+            .map(|r| r.cand.sku.as_str())
+            .collect()
+    };
     if uniq.len() < sigs.len() {
         // 归因要说准：三档同单有两个完全不同的原因，说错就是误导。
         // ① 规则把各档都收敛到同一台（规则负责选谁，这是它的正常作用）；
         // ② 合规候选本来就撑不开（数据缺口）。
         let rule_rewrites: Vec<&String> = notices.iter().filter(|n| n.contains("换为")).collect();
         // ③ 客户自己点了型号（结果页改方案后再重算就走这条）——这既不是规则也不是数据缺口。
+        // review 259 必修：原来只判「这层有没有写 models」，于是点名的小机型被抬门槛顶掉、
+        // 换成 7006M 机框后，末行照样宣称「引擎只能按你点的出」——同屏两套话。
+        // 现在要求「最终这几档在这一层出的，确实就是点名型号之一」才敢这么说。
         let pinned: Vec<&str> = demand
             .lines
             .iter()
             .filter(|l| !l.models.is_empty())
+            .filter(|l| {
+                let got = rows_for(&l.label);
+                !got.is_empty() && got.iter().all(|sku| l.models.iter().any(|m| m == sku))
+            })
             .map(|l| l.label.as_str())
             .collect();
         if !pinned.is_empty() {

@@ -305,10 +305,12 @@ else
   sed -n '1,3p' /tmp/brand_history.log | sed 's/^/      /'
 fi
 
-# 调试桩短路闸（review 258 P3）：`if true { return ... }` 这类写法会让「失败当成功」一路
-# 静默通过——core/fetch 那次就是这样（阻断/限流/验证码/结构变更全算抓到了），
-# 而它唯一的信号是 10 条用例变红，用例却能被 `-- --skip` 跳过。这里只盯这一种形状。
-if hit=$(git grep -n -E 'if true[[:space:]]*\{[[:space:]]*return' -- '*.rs'); then
+# 调试桩短路闸（review 258/259 P3）：`if true {` / `if 1 == 1 {` 这类写法会让「失败当成功」
+# 一路静默通过——core/fetch 那次就是这样（阻断/限流/验证码/结构变更全算抓到了），
+# 而它唯一的信号是 10 条用例变红，用例却能被 `-- --skip` 跳过。
+# 判据放宽到「条件恒真 + 紧跟 {」，不要求同一行出现 return（多行写法原来能绕）。
+# 说清楚：**这是绊索，不是证明**——`let x = true; if x {`、`match 1 { 1 => … }` 仍能绕。
+if hit=$(git grep -n -E 'if[[:space:]]+(true|1[[:space:]]*==[[:space:]]*1)[[:space:]]*\{' -- '*.rs'); then
   fail "调试桩短路（if true { return ... }）"
   printf '%s\n' "$hit" | head -5 | sed 's/^/      /'
 else
