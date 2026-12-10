@@ -38,22 +38,61 @@ ALIAS_SOURCE = "core/ingest/src/lib.rs"
 
 
 def quote_columns() -> set[str]:
-    """从 lib.rs 的别名表抓列名。解析不出 ≥8 个就报错退出——绝不静默退回空集合。"""
+    """从 lib.rs 的别名表抓列名。
+
+    round 228 审查：只认 `=> &[ "…" ]` 这一种写法，等于把「一份名单」押在语法形状上——
+    有人把别名抽成常量，解析出的列名变少但仍 ≥8，闸不报错、只拒绝正确配置。
+    所以这里同时数臂数，必须与枚举变体数相等；写法一变立刻硬失败，别静默。
+    """
     text = (ROOT / ALIAS_SOURCE).read_text(encoding="utf-8")
+
+    m = re.search(r"pub enum SemanticColumn\s*\{(.*?)\n\}", text, re.S)
+    if not m:
+        raise SystemExit(f"MOQ_GATE_FAIL：{ALIAS_SOURCE} 里找不到 SemanticColumn 枚举——先修解析")
+    variants = re.findall(r"^\s*([A-Z]\w*)\s*,", m.group(1), re.M)
+
+    # 只看别名表本体：`as_str()` 里也有 `SemanticColumn::X => "…"`，不截出来会全部认成「非数组」
+    fn = text.find("pub fn aliases")
+    if fn < 0:
+        raise SystemExit(f"MOQ_GATE_FAIL：{ALIAS_SOURCE} 里找不到 aliases()——先修解析")
+    start = text.find("{", fn)
+    depth, i = 0, start
+    while i < len(text):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                break
+        i += 1
+    body = text[start:i + 1]
+
     cols: set[str] = set()
-    for m in re.finditer(r"SemanticColumn::\w+\s*=>\s*&\[(.*?)\]", text, re.S):
-        cols.update(re.findall(r'"([^"]+)"', m.group(1)))
-    if len(cols) < 8:
+    arms: list[str] = []
+    opaque: list[str] = []
+    for am in re.finditer(r"SemanticColumn::(\w+)\s*=>", body):
+        arms.append(am.group(1))
+        lit = re.match(r"\s*&\[(.*?)\]", body[am.end():], re.S)
+        if lit:
+            cols.update(re.findall(r'"([^"]+)"', lit.group(1)))
+        else:
+            opaque.append(am.group(1))
+
+    if opaque:
         raise SystemExit(
-            f"MOQ_GATE_FAIL：从 {ALIAS_SOURCE} 只解析出 {len(cols)} 个列名（应 ≥8）——"
-            "别名表结构变了，先修解析，别让校验静默放行"
+            f"MOQ_GATE_FAIL：{ALIAS_SOURCE} 有 {len(opaque)} 个臂不是字面量数组"
+            f"（{opaque}），可能改成了常量——先修解析器，别让校验静默放行"
+        )
+    if len(set(arms)) != len(variants) or len(variants) < 8:
+        raise SystemExit(
+            f"MOQ_GATE_FAIL：{ALIAS_SOURCE} 解析到 {len(set(arms))} 个臂、枚举 {len(variants)} 个变体"
+            f"，已取到 {len(cols)} 个列名——别名表写法变了，先修解析"
         )
     return cols
 
 
-# 客户可见的代码面；目录不存在就跳过。
-# round 226 审查：仓库根的 `fixtures/` 整片没扫、`reports/*.py` 也看不见——都补上。
-# `reports/` 只扫 `.py`（生成器），`.md` 继续排除：文档必须能写清这条规则本身。
+# 客户可见的代码面；目录不存在就跳过。round 226 审查：根 `fixtures/` 与 `reports/*.py`
+# 原来都不在扫描面内，已补。`reports/` 只扫 `.py`，`.md` 继续排除（文档必须能写清规则本身）。
 SCAN_ROOTS = {
     "core": None,
     "ui-tauri/src": None,
@@ -98,6 +137,8 @@ def check_alias_file(path: Path) -> list[str]:
 
 
 def main() -> int:
+    # 先无条件解析一次别名表：没有 quote-aliases.json 时也要能发现解析漂移（round 228）
+    quote_columns()
     hits = []
     files = []
     for root, only in SCAN_ROOTS.items():
@@ -118,7 +159,11 @@ def main() -> int:
         # 测试源码（.rs）不给客户看，三套 pattern 全豁免；
         # 但**非 .rs 的夹具照拦**——它们是页面产物，将来就是客户看到的东西（round 224）。
         is_test = path.suffix == ".rs" and (
-            "/tests/" in rel or rel.endswith("/tests.rs") or "/fixtures/" in rel
+            "/tests/" in rel
+            or rel.endswith("/tests.rs")
+            # 根目录的 fixtures/ 没有前导斜杠，单独判一次（round 228）
+            or rel.startswith("fixtures/")
+            or "/fixtures/" in rel
         )
         text = path.read_text(encoding="utf-8", errors="ignore")
         for i, line in enumerate(text.splitlines(), 1):
