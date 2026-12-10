@@ -32,17 +32,39 @@ ALLOWED = {
 # 宣布「这个 json 里写什么都合法」，实测塞一句 `result_copy` 就能过）。
 ALIAS_FILE = "config/quote-aliases.json"
 ALIAS_TOP_KEYS = {"aliases", "version"}
-# 允许登记的值：报价单已知列名（中文原表头 + 代码里的英文别名）
-QUOTE_COLUMNS = {
-    "产品型号", "产品系列", "用户参考价", "最小提货量", "核心分销渠道参考价",
-    "工程商参考价", "普通渠道参考价", "产品描述", "类别",
-    "model", "series", "price", "min_order", "channel_price", "cost_price",
-    "description", "category",
+# 允许登记的值：报价单已知列名。**不在脚本里抄一份**，运行时从唯一权威
+# `core/ingest/src/lib.rs` 的 `SemanticColumn::aliases()` 解析（round 226：两份名单早晚漂）。
+ALIAS_SOURCE = "core/ingest/src/lib.rs"
+
+
+def quote_columns() -> set[str]:
+    """从 lib.rs 的别名表抓列名。解析不出 ≥8 个就报错退出——绝不静默退回空集合。"""
+    text = (ROOT / ALIAS_SOURCE).read_text(encoding="utf-8")
+    cols: set[str] = set()
+    for m in re.finditer(r"SemanticColumn::\w+\s*=>\s*&\[(.*?)\]", text, re.S):
+        cols.update(re.findall(r'"([^"]+)"', m.group(1)))
+    if len(cols) < 8:
+        raise SystemExit(
+            f"MOQ_GATE_FAIL：从 {ALIAS_SOURCE} 只解析出 {len(cols)} 个列名（应 ≥8）——"
+            "别名表结构变了，先修解析，别让校验静默放行"
+        )
+    return cols
+
+
+# 客户可见的代码面；目录不存在就跳过。
+# round 226 审查：仓库根的 `fixtures/` 整片没扫、`reports/*.py` 也看不见——都补上。
+# `reports/` 只扫 `.py`（生成器），`.md` 继续排除：文档必须能写清这条规则本身。
+SCAN_ROOTS = {
+    "core": None,
+    "ui-tauri/src": None,
+    "ui-swift": None,
+    "config": None,
+    "fixtures": None,
+    "reports": (".py",),
 }
-# 客户可见的代码面；目录不存在就跳过
-SCAN_ROOTS = ["core", "ui-tauri/src", "ui-swift", "config"]
-# 导出模板将来若用 hbs/tpl/html，落在 core/ 里也要扫（round 222：补后缀比补目录便宜）
+# 导出模板将来若用 hbs/tpl/html，落在代码目录里也要扫
 SUFFIXES = (".rs", ".ts", ".tsx", ".svelte", ".swift", ".json", ".yaml", ".yml", ".hbs", ".tpl", ".html")
+
 PATTERNS = [
     re.compile(r"min_order_qty"),
     re.compile(r"最小提货量"),
@@ -65,21 +87,26 @@ def check_alias_file(path: Path) -> list[str]:
     aliases = data.get("aliases", {})
     if not isinstance(aliases, dict):
         return [f"{rel}: aliases 必须是对象"]
-    bad = [v for v in aliases.values() if v not in QUOTE_COLUMNS]
+    known = quote_columns()
+    bad = [v for v in aliases.values() if v not in known]
     if bad:
-        return [f"{rel}: aliases 的值必须是报价单已知列名，出现 {bad}"]
+        return [
+            f"{rel}: aliases 的值不在 {ALIAS_SOURCE} 的别名表里，出现 {bad}——"
+            "要登记新列，先把它加进 lib.rs 的 aliases()（唯一来源），再改配置"
+        ]
     return []
 
 
 def main() -> int:
     hits = []
     files = []
-    for root in SCAN_ROOTS:
+    for root, only in SCAN_ROOTS.items():
         base = ROOT / root
         if not base.exists():
             continue
+        allowed = only if only else SUFFIXES
         for path in sorted(base.rglob("*")):
-            if path.is_file() and path.suffix in SUFFIXES:
+            if path.is_file() and path.suffix in allowed:
                 files.append(path)
     for path in files:
         rel = path.relative_to(ROOT).as_posix()
@@ -90,7 +117,9 @@ def main() -> int:
             continue
         # 测试源码（.rs）不给客户看，三套 pattern 全豁免；
         # 但**非 .rs 的夹具照拦**——它们是页面产物，将来就是客户看到的东西（round 224）。
-        is_test = path.suffix == ".rs" and ("/tests/" in rel or rel.endswith("/tests.rs"))
+        is_test = path.suffix == ".rs" and (
+            "/tests/" in rel or rel.endswith("/tests.rs") or "/fixtures/" in rel
+        )
         text = path.read_text(encoding="utf-8", errors="ignore")
         for i, line in enumerate(text.splitlines(), 1):
             for pat in PATTERNS:
