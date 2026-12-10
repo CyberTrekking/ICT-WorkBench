@@ -37,15 +37,67 @@ ALIAS_TOP_KEYS = {"aliases", "version"}
 ALIAS_SOURCE = "core/ingest/src/lib.rs"
 
 
-def strip_comments(text: str) -> str:
-    """剥掉 `/* … */` 与 `// …`。
+def array_literals(src: str, pos: int) -> list[str]:
+    """从 `&[` 之后开始，按 Rust 词法取出数组里的字符串字面量。
 
-    round 230 审查实测：不剥注释时，别名数组里写一句
-    `/* 代理商口径 "最小提货量 4 台" */`，注释里的引号会被当成合法列名，
-    于是这句话能合法地躺进 `config/quote-aliases.json`——闸看不见，配置能带。
+    round 232 审查：用两条非贪婪正则剥注释，挡住单行、挡不住嵌套（Rust 允许
+    `/* /* */ */`），还会被字符串里的 `//` 误伤（`"http://example/x"` 被当注释吃掉）。
+    注释在 Rust 里是「可嵌套、且可被字符串包含」的结构，正则表达不了，所以这里逐字符走：
+    `in_block` 用深度计数，`in_line` 到行尾，字符串处理 `\\"` 转义与 `r#"…"#` 原始串。
     """
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    return re.sub(r"//[^\n]*", " ", text)
+    out: list[str] = []
+    i, n, depth = pos, len(src), 0
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            j = src.find("\n", i)
+            i = n if j < 0 else j + 1
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            d, i = 1, i + 2
+            while i < n and d:
+                if src.startswith("/*", i):
+                    d, i = d + 1, i + 2
+                elif src.startswith("*/", i):
+                    d, i = d - 1, i + 2
+                else:
+                    i += 1
+            continue
+        if c == "r" and i + 1 < n and src[i + 1] in "#\"":
+            j, hashes = i + 1, 0
+            while j < n and src[j] == "#":
+                hashes, j = hashes + 1, j + 1
+            if j < n and src[j] == '"':
+                j += 1
+                closer = '"' + "#" * hashes
+                k = src.find(closer, j)
+                if k < 0:
+                    break
+                out.append(src[j:k])
+                i = k + len(closer)
+                continue
+        if c == '"':
+            j, buf = i + 1, []
+            while j < n:
+                if src[j] == "\\" and j + 1 < n:
+                    buf.append(src[j + 1])
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    break
+                buf.append(src[j])
+                j += 1
+            out.append("".join(buf))
+            i = j + 1
+            continue
+        if c == "]" and depth == 0:
+            break
+        if c == "[":
+            depth += 1
+        elif c == "]":
+            depth -= 1
+        i += 1
+    return out
 
 
 def quote_columns() -> set[str]:
@@ -87,10 +139,16 @@ def quote_columns() -> set[str]:
     opaque: list[str] = []
     for am in re.finditer(r"SemanticColumn::(\w+)\s*=>", body):
         arms.append(am.group(1))
-        lit = re.match(r"\s*&\[(.*?)\]", body[am.end():], re.S)
+        lit = re.match(r"\s*&\[", body[am.end():])
         if lit:
-            cols.update(re.findall(r'"([^"]+)"', strip_comments(lit.group(1))))
+            found = array_literals(body, am.end() + lit.end())
+            if found:
+                cols.update(found)
+            else:
+                opaque.append(am.group(1))
         else:
+            # `SemanticColumn::A | SemanticColumn::B => &[…]` 这类合法重构也走这里，判红。
+            # 若将来要支持，只能把同一条数组「共用」给两个变体，**不能均分**（round 232）。
             opaque.append(am.group(1))
 
     if opaque:

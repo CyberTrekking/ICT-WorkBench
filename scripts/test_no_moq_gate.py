@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`check_no_moq_gate.py` 的回归用例（round 230 审查要求把攻击面钉住）。
+"""`check_no_moq_gate.py` 的回归用例（round 230 / 232 审查要求把攻击面钉住）。
 
 每个用例造一个最小仓库影子（scripts/ + core/ingest/src/lib.rs + 需要的 config/），
 跑闸看退出码。用完当场删，不留 /tmp。
@@ -67,6 +67,19 @@ def main() -> int:
         'SemanticColumn::Category => &["类别", "category"],',
         'SemanticColumn::Category => &["类别", "category", /* 代理商口径 "最小提货量 4 台" */],'),
         config='{"aliases":{"note":"最小提货量 4 台"}}', files={}, want=1)
+    out += run_case("嵌套注释里塞被禁文案", lib_text=base.replace(
+        'SemanticColumn::Category => &["类别", "category"],',
+        'SemanticColumn::Category => &["类别", "category", /* /* 内层 */ "最小提货量 4 台" */],'),
+        config='{"aliases":{"note":"最小提货量 4 台"}}', files={}, want=1)
+    out += run_case("字符串含 //（不许被当注释吃掉）", lib_text=base.replace(
+        '"产品型号", "model"', '"产品型号", "http://example/x"'),
+        config='{"aliases":{"u":"http://example/x"}}', files={}, want=0)
+    out += run_case("字符串含 /* */（不许被当注释剥掉）", lib_text=base.replace(
+        '"产品型号", "model"', '"产品型号", "x/*y*/z"'),
+        config='{"aliases":{"u":"x/*y*/z"}}', files={}, want=0)
+    out += run_case("原始串 r#\"…#\"#", lib_text=base.replace(
+        '"产品型号", "model"', 'r#"产品型号"#, "model"'),
+        config='{"aliases":{"m":"产品型号"}}', files={}, want=0)
     out += run_case("或模式合并两臂", lib_text=base.replace(
         '            SemanticColumn::Model => &["产品型号", "model"],\n'
         '            SemanticColumn::Series => &["产品系列", "series"],\n',

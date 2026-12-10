@@ -277,7 +277,7 @@ else
   fail "最小提货量口径（D-571）"
 fi
 if python3 scripts/test_no_moq_gate.py >/tmp/moq_gate_selftest.log 2>&1; then
-  pass "最小提货量闸自测（11 例攻击面）"
+  pass "最小提货量闸自测（15 例攻击面）"
 else
   fail "最小提货量闸自测（D-571）"
   tail -5 /tmp/moq_gate_selftest.log
