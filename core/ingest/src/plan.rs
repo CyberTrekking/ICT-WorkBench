@@ -2416,6 +2416,21 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         if onu_layer_block_reason(line).is_some() {
             return false;
         }
+        // 多层单里没写明是接入层的，也不该按「会落 ONU」算分光口需求
+        //（否则汇聚层那台也会被算成一个点位，分光器多买一台）。
+        let switch_rows = demand
+            .lines
+            .iter()
+            .filter(|l| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
+            .count();
+        if switch_rows > 1
+            && !matches!(
+                effective_layer(&line.label, line.layer.as_deref()),
+                Some("access")
+            )
+        {
+            return false;
+        }
         let need_copper = line
             .hard
             .iter()
