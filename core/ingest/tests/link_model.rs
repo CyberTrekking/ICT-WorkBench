@@ -187,3 +187,15 @@ fn multiple_downstream_rows_share_one_port_budget() {
     assert!(msg.contains("差 8 个"), "32 口要接 40 台应差 8，实际：{msg}");
     assert_eq!(msg.matches("下联口不够").count(), 1, "同一上联方只报一次");
 }
+
+// round 217 审查：分光器在、OLT 不在时不许 panic（原来 `olts[0]` 空切片直接崩）
+#[test]
+fn splitter_without_olt_does_not_panic() {
+    let s = set(vec![
+        row("分光器", None, 2, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("ONU", None, 10, cand("ONU", "onu", &[("copper_ports", 1.0)])),
+    ]);
+    let links = build_links(&s);
+    assert_eq!(links.len(), 1, "只建分光器 → ONU 一条边，不建没有上联方的边");
+    assert!(check_links(&s, &links).is_empty(), "64 口接 10 台，够");
+}

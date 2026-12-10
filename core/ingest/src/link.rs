@@ -122,8 +122,8 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         let total_split: f64 = splitters.iter().map(|q| q.qty as f64).sum();
         // 没有 OLT 时不建「上游 → 分光器」这条边：缺层在方案里已经明说不可交付，
         // 这里再造一条「（没有 OLT）→ 分光器」只会让人以为引擎自己知道少了什么。
-        let olt_label = many_label(&olts, &olts[0].label, olts.len());
         if !olts.is_empty() {
+            let olt_label = many_label(&olts, &olts[0].label, olts.len());
             links.push(Link {
                 from: olt_label,
             to: many_label(&splitters, &splitters[0].label, splitters.len()),

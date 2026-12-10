@@ -270,6 +270,13 @@ else
   fail "审查留痕（门禁会读错轮次）"
 fi
 
+echo "== 最小提货量口径（D-571：只针对代理商，不针对客户）=="
+if python3 scripts/check_no_moq_gate.py; then
+  pass "最小提货量不进客户侧（选型 / 计价 / 提示）"
+else
+  fail "最小提货量口径（D-571）"
+fi
+
 echo "== 推送前置（不阻塞本地 CI，只提示）=="
 if python3 scripts/check_brand_history.py >/tmp/brand_history.log 2>&1; then
   pass "品牌历史（推送前置，已通过）"

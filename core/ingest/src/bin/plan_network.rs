@@ -225,6 +225,27 @@ fn line_of<'a>(label: &str, d: &'a Demand) -> &'a LineSpec {
     d.lines.iter().find(|l| l.label == label).expect("缺层必须能在需求里找到对应行")
 }
 
+
+/// D-570：把连接段打出来。**不可交付的单也打**——连接模型要报的「下联口不够」，
+/// 恰恰出现在被 D-455 等更严的闸判死的单上；只在可交付时打印，等于它永远说不出话（round 217 审查）。
+fn print_links(set: &ictwb_ingest::plan::PlanSet) {
+    let links = ictwb_ingest::link::build_links(set);
+    if links.is_empty() {
+        return;
+    }
+    if !set.is_complete() {
+        println!("  连接（本档不可交付，仅按已选机型算账）：");
+    } else {
+        println!("  连接：");
+    }
+    for l in &links {
+        println!("    {} → {}（{} 个{}）", l.from, l.to, l.ports, l.port_kind);
+    }
+    for msg in ictwb_ingest::link::check_links(set, &links) {
+        println!("  {msg}");
+    }
+}
+
 fn main() {
     let db_path = arg("--db").unwrap_or_else(|| ".local/ictwb.db".into());
     let registry =
@@ -597,6 +618,9 @@ fn main() {
             if !set.missing.is_empty() {
                 hint_shown = true; // 三档原因相同，说一遍就够，不必刷三遍
             }
+            // 不可交付也要给连接账：缺的那层确实没机型，但**其它层之间的账**照样能算，
+            // 「下面要 24 个口、这台只有 23 个」这类话客户正需要（round 217 审查点出的哑火）。
+            print_links(set);
             continue;
         }
         let mut lines = set.delivery_lines();
@@ -1122,6 +1146,8 @@ fn main() {
             Ok(r) => r,
             Err(e) => {
                 println!("  不可交付（自洽校验未过）：{e:?}");
+                // 连接账照样打：自洽没过往往正是「接不上」或「口不够」，客户要看的就是这句
+                print_links(set);
                 continue;
             }
         };
@@ -1231,21 +1257,7 @@ fn main() {
             );
         }
         // D-570（连接模型，plans/040）：谁接谁、占几个口。只呈现与校验，不改选型与计价。
-        {
-            let links = ictwb_ingest::link::build_links(set);
-            if !links.is_empty() {
-                println!("  连接：");
-                for l in &links {
-                    println!(
-                        "    {} → {}（{} 个{}）",
-                        l.from, l.to, l.ports, l.port_kind
-                    );
-                }
-            }
-            for msg in ictwb_ingest::link::check_links(set, &links) {
-                println!("  {msg}");
-            }
-        }
+        print_links(set);
         // D-522：经济档换了口径，不写这句就等着被问「为什么没挑最便宜的」
         if set.tier == ictwb_tier::Tier::Economy {
             // D-540（用户 2026-12-09 拍板「恢复容差本意」）：容差带内按综合分挑更贴合的机型，
