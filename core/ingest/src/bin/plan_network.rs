@@ -228,12 +228,15 @@ fn line_of<'a>(label: &str, d: &'a Demand) -> &'a LineSpec {
 
 /// D-570：把连接段打出来。**不可交付的单也打**——连接模型要报的「下联口不够」，
 /// 恰恰出现在被 D-455 等更严的闸判死的单上；只在可交付时打印，等于它永远说不出话（round 217 审查）。
-fn print_links(set: &ictwb_ingest::plan::PlanSet) {
+fn print_links(set: &ictwb_ingest::plan::PlanSet, reference_only: bool) {
     let links = ictwb_ingest::link::build_links(set);
     if links.is_empty() {
         return;
     }
-    if !set.is_complete() {
+    // 判断「要不要标参考账」看的是**这档整体能不能交付**（`blocked` / 缺层），
+    // 不是「各层齐不齐」——round 220 审查点的正是这类：层齐全但被 D-455 判死的单，
+    // 才是最常出现「差 N 个」的地方，它反而没有任何标注。
+    if reference_only || !set.is_complete() {
         println!("  连接（本档不可交付，仅按已选机型算账）：");
     } else {
         println!("  连接：");
@@ -620,7 +623,7 @@ fn main() {
             }
             // 不可交付也要给连接账：缺的那层确实没机型，但**其它层之间的账**照样能算，
             // 「下面要 24 个口、这台只有 23 个」这类话客户正需要（round 217 审查点出的哑火）。
-            print_links(set);
+            print_links(set, true);
             continue;
         }
         let mut lines = set.delivery_lines();
@@ -1147,7 +1150,7 @@ fn main() {
             Err(e) => {
                 println!("  不可交付（自洽校验未过）：{e:?}");
                 // 连接账照样打：自洽没过往往正是「接不上」或「口不够」，客户要看的就是这句
-                print_links(set);
+                print_links(set, true);
                 continue;
             }
         };
@@ -1257,7 +1260,7 @@ fn main() {
             );
         }
         // D-570（连接模型，plans/040）：谁接谁、占几个口。只呈现与校验，不改选型与计价。
-        print_links(set);
+        print_links(set, blocked);
         // D-522：经济档换了口径，不写这句就等着被问「为什么没挑最便宜的」
         if set.tier == ictwb_tier::Tier::Economy {
             // D-540（用户 2026-12-09 拍板「恢复容差本意」）：容差带内按综合分挑更贴合的机型，

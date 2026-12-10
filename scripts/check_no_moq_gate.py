@@ -8,9 +8,13 @@
 
 允许读取的地方只有「导入与存储」这一层：
   - `core/ingest/src/lib.rs`（解析列名、写 sku 表）
+  - `scripts/xlsx_to_csv.py`（原始表转 csv）
   - schema / 迁移 / 测试夹具
 
-其余任何 `core/` 下的运行时代码出现 `min_order_qty` 或中文字样「最小提货量 / 起订量」即判失败。
+**扫描范围是客户能看到的一切代码**（round 220 审查：只扫 core 守不住客户那张页面）：
+`core/`、`ui-tauri/src/`、`ui-swift/`、`config/`。目录不存在就跳过（UI 还没落地时不能让 CI 变红）。
+`prototype/` 不扫——它是只读视觉契约（R-19）。`reports/` 与 `.md` 不扫——文档必须能写清楚这条规则本身，
+扫文档只会把「解释规则」判成「违反规则」。
 """
 import re
 import sys
@@ -19,7 +23,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ALLOWED = {
     "core/ingest/src/lib.rs",
+    "scripts/xlsx_to_csv.py",
 }
+# 客户可见的代码面；目录不存在就跳过
+SCAN_ROOTS = ["core", "ui-tauri/src", "ui-swift", "config"]
+SUFFIXES = (".rs", ".ts", ".tsx", ".svelte", ".swift", ".json", ".yaml", ".yml")
 PATTERNS = [
     re.compile(r"min_order_qty"),
     re.compile(r"最小提货量"),
@@ -29,7 +37,15 @@ PATTERNS = [
 
 def main() -> int:
     hits = []
-    for path in sorted((ROOT / "core").rglob("*.rs")):
+    files = []
+    for root in SCAN_ROOTS:
+        base = ROOT / root
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*")):
+            if path.is_file() and path.suffix in SUFFIXES:
+                files.append(path)
+    for path in files:
         rel = path.relative_to(ROOT).as_posix()
         if rel in ALLOWED:
             continue
