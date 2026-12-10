@@ -43,6 +43,7 @@ fn line_needing_ports(n: f64) -> LineSpec {
         expect: vec![ictwb_scoring::Expectation::new("copper_ports", n)],
         models: Vec::new(),
         need_poe_budget: false,
+        layer: None,
     }
 }
 
@@ -133,6 +134,7 @@ fn signature_ignores_row_order() {
     let c2 = cand("B", Some("switch"), 200.0, Some(8.0));
     let mk = |rows: Vec<PlanRow>| PlanSet { tier: ictwb_tier::Tier::Economy, rows, missing: vec![], orphans: vec![] };
     let r = |c: &Cand, q: u32| PlanRow {
+        layer: None,
             note: None,
         label: "x".into(),
         qty: q,
@@ -151,6 +153,7 @@ fn delivery_lines_keep_quantity_and_order() {
     let set = PlanSet {
         tier: ictwb_tier::Tier::Economy,
         rows: vec![PlanRow {
+            layer: None,
             label: "接入".into(),
             qty: 3,
             cand: c,
@@ -197,6 +200,7 @@ fn line_with_models(ms: &[&str]) -> LineSpec {
         expect: vec![],
         models: ms.iter().map(|s| s.to_string()).collect(),
         need_poe_budget: false,
+        layer: None,
     }
 }
 
@@ -382,6 +386,7 @@ fn part_without_its_chassis_blocks_the_tier() {
         expect: vec![],
         models: vec![],
         need_poe_budget: false,
+        layer: None,
     };
     let demand = Demand {
         title: "孤儿".into(),
@@ -427,6 +432,7 @@ fn part_with_its_chassis_is_not_an_orphan() {
         expect: vec![],
         models: vec![model.into()],
         need_poe_budget: false,
+        layer: None,
     };
     let demand = Demand {
         title: "不孤儿".into(),
@@ -567,6 +573,7 @@ fn one_board_covering_all_port_needs_beats_two_specialised_boards() {
         expect: vec![],
         models: vec![],
         need_poe_budget: false,
+        layer: None,
     };
     let built = ictwb_ingest::assemble::assemble_line(&line, std::slice::from_ref(&chassis), &map, &edges)
         .expect("配得出");

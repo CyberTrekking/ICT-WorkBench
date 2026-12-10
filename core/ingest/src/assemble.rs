@@ -680,6 +680,7 @@ cls: None,
             expect: Vec::new(),
             models: Vec::new(),
             need_poe_budget: false,
+            layer: None,
         }
     }
 
@@ -738,6 +739,7 @@ cls: None,
             expect: Vec::new(),
             models: Vec::new(),
             need_poe_budget: false,
+            layer: None,
         };
         assert!(assemble_line(&l, &ch, &parts(), &edges()).is_none(), "容量不够的机箱不许拿板卡硬凑");
     }

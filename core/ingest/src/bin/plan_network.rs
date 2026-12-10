@@ -36,6 +36,7 @@ fn line(label: &str, class: &str, qty: u32, hard: Vec<Requirement>, expect: Vec<
         expect,
         models: Vec::new(),
         need_poe_budget: false,
+        layer: None,
     }
 }
 
@@ -1273,6 +1274,7 @@ fn main() {
                 expect: l.expect.clone(),
                 models: l.models.clone(),
                 need_poe_budget: false,
+                layer: l.layer.clone(),
             })
             .collect();
         let loose = Demand {
@@ -1387,6 +1389,7 @@ fn main() {
                 expect: l.expect.clone(),
                 models: l.models.clone(),
                 need_poe_budget: false,
+                layer: l.layer.clone(),
             })
             .collect();
         let no_fiber = Demand {
