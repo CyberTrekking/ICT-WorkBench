@@ -1030,12 +1030,25 @@ mod tests {
 
         let _db = Db::open(&path, &registry())?;
 
+        // 只认**本次**这颗库派生出来的坏备份：原来按「名字里含 bak-stale」全目录数，
+        // 上一轮跑剩的残渣会一起数进来（本机攒到 1,400 多个时这条必然红），
+        // 于是「有没有改名留证」这件事，测的其实是「临时目录干不干净」。
+        let stem = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         let bad: Vec<_> = std::fs::read_dir(std::env::temp_dir())?
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().to_string())
-            .filter(|n| n.contains("bak-stale") && n.contains(".bak-v3.bad-"))
+            .filter(|n| {
+                n.starts_with(stem.as_str()) && n.contains(".bak-v3.bad-")
+            })
             .collect();
         assert_eq!(bad.len(), 1, "坏备份必须改名留证，而不是被静静沿用：{bad:?}");
+        // 自己造的残渣自己带走（临时目录不留过夜）。
+        for n in &bad {
+            let _ = std::fs::remove_file(std::env::temp_dir().join(n));
+        }
 
         let fresh = Connection::open(&bak)?;
         let rows: i64 = fresh.query_row("SELECT count(*) FROM quote_file", [], |r| r.get(0))?;
