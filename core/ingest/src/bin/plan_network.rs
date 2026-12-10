@@ -488,7 +488,17 @@ fn main() {
     // 整网要落地就得有出口：客户没提不等于不要，补一层并标明是补的（D-449）
     // D-546：全光单先把 OLT / 分光器两级补出来，再补出口路由器——顺序不能反，
     // 否则 ensure_gateway 会按「只有 AP 层」去算网关端口，算出来的口径是错的。
+    // review 260 建议②：被放开点名的层，除了顶部那段话，出价表后面还要再点一次名——
+    // 1,999 换成 43,827 是 20 倍的差，只靠一段说明容易被漏读。
+    let mut pin_dropped: Vec<(String, String)> = Vec::new();
     if let Some(msg) = ictwb_ingest::plan::expand_optical(&mut demand, &cands) {
+        for part in msg.split("【点名被放开：").skip(1) {
+            if let Some(body) = part.split('】').next() {
+                if let Some((label, skus)) = body.split_once('|') {
+                    pin_dropped.push((label.to_string(), skus.to_string()));
+                }
+            }
+        }
         println!("{msg}");
     }
     if std::env::args().all(|a| a != "--no-auto-gateway") {
@@ -1345,6 +1355,14 @@ fn main() {
             println!(
                 "  ⚠ 这些层在报价单里没有成本价，合计成本**不含**它们——不能拿这个合计当成交价依据；补上成本价再重跑"
             );
+        }
+        for (label, skus) in &pin_dropped {
+            if let Some(row) = set.rows.iter().find(|r| &r.label == label) {
+                println!(
+                    "  ⚠ {} 这行出的是 {}，不是你点的型号（你点的是 {}）——这行价格与你预期可能差很多，下单前请确认。",
+                    label, row.cand.sku, skus.replace(',', " / ")
+                );
+            }
         }
         // D-570（连接模型，plans/040）：谁接谁、占几个口。只呈现与校验，不改选型与计价。
         print_links(set, blocked, &demand, &cands);

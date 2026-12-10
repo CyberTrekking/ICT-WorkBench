@@ -3146,34 +3146,54 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                         // review 259 必修：客户点名了型号、而点名那台带不动本单点位时，
                         // 抬门槛会让它一声不吭消失、换成机框装配（同屏末行还宣称「只能按你点的出」）。
                         // 这里先把话说透，再放开点名；客户要按自己的型号走，就得拆层或减点位。
-                        if let Some(sku) = l.models.first().cloned() {
-                            let cap = cands
+                        // review 260 必修①：点名可能不止一台（「A 或 B 都行」是常见写法），
+                        // 只看第一台会把「小在前、大在后」的单误判成装不下，白扔点名约束。
+                        // 这里按**全部点名型号**求最大上限：只要有一台够，就不许说「装不下」。
+                        let caps: Vec<(String, f64, f64)> = l
+                            .models
+                            .iter()
+                            .filter_map(|sku| {
+                                cands
+                                    .iter()
+                                    .find(|c| &c.sku == sku)
+                                    .and_then(|c| {
+                                        c.supply
+                                            .get("onu_access_max")
+                                            .copied()
+                                            .filter(|x| *x > 0.0)
+                                            .map(|own| {
+                                                let gw = c
+                                                    .supply
+                                                    .get("onu_access_max_with_gateway")
+                                                    .copied()
+                                                    .unwrap_or(0.0);
+                                                (sku.clone(), own, gw)
+                                            })
+                                    })
+                            })
+                            .collect();
+                        let best_pin = caps
+                            .iter()
+                            .map(|(_, own, gw)| own.max(*gw))
+                            .fold(0.0f64, f64::max);
+                        if best_pin > 0.0 && best_pin + 0.5 < points as f64 {
+                            let detail = caps
                                 .iter()
-                                .find(|c| c.sku == sku)
-                                .and_then(|c| {
-                                    c.supply
-                                        .get("onu_access_max")
-                                        .copied()
-                                        .filter(|x| *x > 0.0)
-                                        .map(|own| {
-                                            let gw = c
-                                                .supply
-                                                .get("onu_access_max_with_gateway")
-                                                .copied()
-                                                .unwrap_or(0.0);
-                                            (own, gw)
-                                        })
-                                });
-                            if let Some((own, gw)) = cap {
-                                let best = own.max(gw);
-                                if best + 0.5 < points as f64 {
-                                    added.push(format!(
-                                        "你点的 {sku} 最多 {best:.0} 台（自身 {own:.0}{}），本单 {points} 个点位装不下——下面按容量配的机器不是你点的那台；要按你点的型号走，请拆成多层或减点位（已放开这一层的型号点名）",
-                                        if gw > own { format!("，配网关 {gw:.0}") } else { String::new() }
-                                    ));
-                                    l.models.clear();
-                                }
-                            }
+                                .map(|(sku, own, gw)| {
+                                    if *gw > *own {
+                                        format!("{sku} 最多 {:.0} 台（自身 {own:.0}、配网关 {gw:.0}）", own.max(*gw))
+                                    } else {
+                                        format!("{sku} 最多 {own:.0} 台")
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join("；");
+                            added.push(format!(
+                                "你点的型号都带不动本单 {points} 个点位：{detail}——下面按容量配的机器不是你点的那台；要按你点的型号走，请拆成多层或减点位（已放开这一层的型号点名）【点名被放开：{}|{}】",
+                                l.label,
+                                l.models.join(",")
+                            ));
+                            l.models.clear();
                         }
                         if let Some(r) =
                             l.hard.iter_mut().find(|r| r.slot == "onu_access_max")
@@ -3290,7 +3310,13 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             .filter(|l| l.class.as_deref() == Some("splitter"))
             .map(|l| l.qty)
             .sum();
-        if declared < splitter_n {
+        // review 260 必修② + 建议①：台数不够时只说一句硬话，别再来一句「按客户写的走、
+        // 够不够由校验判」——同一屏两句口气相反。而且「至少要几台」必须按**层**算：
+        // 多层 100/450/700 写 21 台，按整单 ceil(700/32)=22，按层要 2+8+13=23，
+        // 客户照 22 买回来仍会差 1 台，形成往返。
+        let too_few_per = (points as f64 / declared as f64).ceil();
+        let too_few = too_few_per > max_downlink + 1e-9 || declared < splitter_n;
+        if declared < splitter_n && too_few_per <= max_downlink + 1e-9 {
             added.push(format!(
                 "分光器客户写了 {declared} 台，本单 {points} 个点位按单台 {max_downlink:.0} 个下联口算要 {splitter_n} 台——按客户写的走，够不够由拓扑校验判"
             ));
@@ -3325,8 +3351,12 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         let need_per_declared = (points as f64 / declared as f64).ceil();
         if need_per_declared > max_downlink + 1e-9 {
             added.push(format!(
-                "分光器客户写的 {declared} 台不够：单台最多 {max_downlink:.0} 个下联口，{points} 个点位至少要 {} 台",
-                (points as f64 / max_downlink).ceil() as u32
+                "分光器客户写的 {declared} 台不够：单台最多 {max_downlink:.0} 个下联口，{points} 个点位至少要 {splitter_n} 台{}",
+                if splitter_n > (points as f64 / max_downlink).ceil() as u32 {
+                    "（按层算；整单一把算会少 1 台）"
+                } else {
+                    ""
+                }
             ));
         }
     } else {
@@ -6147,7 +6177,7 @@ mod onu_capacity_tests {
         ];
         let note = expand_optical(&mut d, &cands).expect("该补分光器");
         assert!(
-            note.contains("SMALL-128") && note.contains("最多 128 台") && note.contains("装不下"),
+            note.contains("SMALL-128") && note.contains("最多 128 台") && note.contains("带不动"),
             "点名机型带不动时必须当场说明：{note}"
         );
         let olt = d.lines.iter().find(|l| l.class.as_deref() == Some("olt")).unwrap();
@@ -6159,6 +6189,51 @@ mod onu_capacity_tests {
             .and_then(|r| match r.kind { Kind::AtLeast(v) => Some(v), _ => None })
             .unwrap();
         assert!((need - 700.0).abs() < 1e-9, "门槛仍按整单点位 700，实际 {need}");
+    }
+
+    // review 260 必修①：点名「A 或 B」时只看第一台会误判装不下。
+    #[test]
+    fn 点名多台只要有一台够_不许说装不下也不许放开点名() {
+        let mut d = Demand {
+            title: "t".into(),
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: true,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+            lines: vec![
+                LineSpec {
+                    label: "OLT 小".into(),
+                    class: Some("olt".into()),
+                    qty: 1,
+                    hard: vec![Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(100.0) }],
+                    expect: Vec::new(),
+                    models: vec!["SMALL-128".into(), "BIG-800".into()],
+                    need_poe_budget: false,
+                    layer: None,
+                },
+                LineSpec {
+                    label: "无线覆盖".into(),
+                    class: Some("ap".into()),
+                    qty: 700,
+                    hard: Vec::new(),
+                    expect: Vec::new(),
+                    models: Vec::new(),
+                    need_poe_budget: false,
+                    layer: None,
+                },
+            ],
+        };
+        let cands = vec![
+            cand("olt", "SMALL-128", &[("onu_access_max", 128.0)]),
+            cand("olt", "BIG-800", &[("onu_access_max", 800.0)]),
+            cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)]),
+        ];
+        let note = expand_optical(&mut d, &cands).expect("该补分光器");
+        assert!(!note.contains("带不动"), "有一台够就不许说装不下：{note}");
+        let olt = d.lines.iter().find(|l| l.class.as_deref() == Some("olt")).unwrap();
+        assert_eq!(olt.models.len(), 2, "不许放开点名");
     }
 
     #[test]

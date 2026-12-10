@@ -309,12 +309,13 @@ fi
 # 一路静默通过——core/fetch 那次就是这样（阻断/限流/验证码/结构变更全算抓到了），
 # 而它唯一的信号是 10 条用例变红，用例却能被 `-- --skip` 跳过。
 # 判据放宽到「条件恒真 + 紧跟 {」，不要求同一行出现 return（多行写法原来能绕）。
-# 说清楚：**这是绊索，不是证明**——`let x = true; if x {`、`match 1 { 1 => … }` 仍能绕。
+# 说清楚：**这是绊索，不是证明**——`let x = true; if x {`、`match 1 { 1 => … }` 仍能绕；
+# 另外它走 `git grep`，**未跟踪且被 .gitignore 的 .rs 完全不在扫描范围**（review 260 实测）。
 if hit=$(git grep -n -E 'if[[:space:]]+(true|1[[:space:]]*==[[:space:]]*1)[[:space:]]*\{' -- '*.rs'); then
-  fail "调试桩短路（if true { return ... }）"
+  fail "调试桩短路（if true { / if 1 == 1 { 后接代码块）"
   printf '%s\n' "$hit" | head -5 | sed 's/^/      /'
 else
-  pass "调试桩短路（if true { return ... }）"
+  pass "调试桩短路（if true { / if 1 == 1 { 后接代码块）"
 fi
 
 # R-03 品牌中性棘轮（round 247 必修③）：**阻塞项**，不是提示项。
