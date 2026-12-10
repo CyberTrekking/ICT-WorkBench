@@ -5205,6 +5205,22 @@ mod onu_capacity_tests {
     }
 
     #[test]
+    fn 回填不得低于本单需求_低容量机不许被放过() {
+        // 页脚承诺「行注有效值 < 需求时本档不出价」——靠的不是渲染，是回填这一步就 continue。
+        // 若哪天有人把 `if cap < points { continue; }` 删掉，这条会红。
+        let mut cands = vec![olt_cand("OLT-400", 900.0, 400.0, Some(440.0), Some("GW-A"))];
+        let n = apply_gateway_capacity(&mut cands, "GW-A", 450.0);
+        assert_eq!(n, 0, "配套容量 440 不够 450，不许回填");
+        assert_eq!(cands[0].supply.get("onu_access_max").copied(), Some(400.0));
+        assert!(cands[0].gateway_lock.is_none());
+        let j = ictwb_match::judge_all(
+            &[Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(450.0) }],
+            &cands[0].facts,
+        );
+        assert!(!j.blocked.is_empty(), "没回填就必须被硬约束挡住，不能静默放行");
+    }
+
+    #[test]
     fn 只回填被锁定的那台网关_别的型号一台都不许动() {
         let mut cands = vec![
             olt_cand("OLT-400A", 900.0, 400.0, Some(800.0), Some("GW-A")),
