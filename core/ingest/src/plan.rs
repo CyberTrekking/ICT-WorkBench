@@ -3014,6 +3014,16 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                 layer_points.len(),
                 per.join(" / ")
             ));
+            // P3（review 256 尾部）：台数按各层之和买之后，会比「按整单点位」多买一些。
+            // 多买是对的（少买现场装不出来），但客户只看「分光器 41 台」看不出里面有 19 台
+            // 是各层扩容余量、并没有对应点位，所以把差额直接写出来。
+            let whole = (points as f64 / max_downlink).ceil().max(1.0) as u32;
+            if splitter_n > whole {
+                added.push(format!(
+                    "分光器是按各层容量合计买的 {splitter_n} 台；若只按整单 {points} 个点位算是 {whole} 台，多的 {} 台是给各层各自扩容留的余量（这几台没有对应点位）",
+                    splitter_n - whole
+                ));
+            }
         }
     } else {
         let at = demand
@@ -5477,6 +5487,39 @@ mod onu_capacity_tests {
             .and_then(|r| match r.kind { Kind::AtLeast(v) => Some(v), _ => None })
             .expect("分光器层要有下联口要求");
         assert!((need - 32.0).abs() < 1e-9, "每台最少要挂 32 口（700/22），实际 {need}");
+    }
+
+    // review 256 建议④：两层 100+600 别再只靠探针（`two_olt_600`）。
+    // 这台是「差得多就看得见」的那一版：应 4+19=23 台，按整单只买 19 台。
+    #[test]
+    fn 两层_olt_的分光器台数按层累加_100加600() {
+        let mk = |cls: &str, qty: u32, at_least: Option<f64>| LineSpec {
+            label: cls.into(),
+            class: Some(cls.into()),
+            qty,
+            hard: match at_least {
+                Some(v) => vec![Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(v) }],
+                None => Vec::new(),
+            },
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+            layer: None,
+        };
+        let mut d = Demand {
+            title: "t".into(),
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: true,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+            lines: vec![mk("ap", 600, None), mk("olt", 1, Some(600.0)), mk("olt", 1, Some(100.0))],
+        };
+        expand_optical(&mut d, &[cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)])])
+            .expect("该补分光器");
+        let sp = d.lines.iter().find(|l| l.class.as_deref() == Some("splitter")).expect("要有分光器");
+        assert_eq!(sp.qty, 23, "100 层 4 台 + 600 层 19 台 = 23 台");
     }
 
     // round 257（review 256 的 P2①）：客户只写「分光器 N 台」没写口数时，
