@@ -3228,6 +3228,47 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                     lacks.push("分光口");
                 }
             }
+            // review 261 必修②：点名机型卡在**分光口**上时，原来一声不响——
+            // 客户点 5200M-4FS（4 个分光口）、本层要 22 个，装配兜底会换成 7006M 出价，
+            // 三类提示 0 次。带机量够不代表能带：这里和带机量那条一样，明说 + 放开点名。
+            if !l.models.is_empty() {
+                let need_split = l
+                    .hard
+                    .iter()
+                    .find(|r| r.slot == "pon_split_ports")
+                    .and_then(|r| match r.kind {
+                        Kind::AtLeast(v) => Some(v),
+                        _ => None,
+                    })
+                    .unwrap_or(layer_splitters_need);
+                let cap: Vec<(String, f64)> = l
+                    .models
+                    .iter()
+                    .filter_map(|sku| {
+                        cands.iter().find(|c| &c.sku == sku).and_then(|c| {
+                            c.supply
+                                .get("pon_split_ports")
+                                .copied()
+                                .filter(|x| *x > 0.0)
+                                .map(|v| (sku.clone(), v))
+                        })
+                    })
+                    .collect();
+                let best = cap.iter().map(|(_, v)| *v).fold(0.0f64, f64::max);
+                if best > 0.0 && best + 1e-9 < need_split {
+                    let detail = cap
+                        .iter()
+                        .map(|(sku, v)| format!("{sku} 只有 {v:.0} 个分光口"))
+                        .collect::<Vec<_>>()
+                        .join("；");
+                    added.push(format!(
+                        "你点的型号带不动本层的分光口需求：本层要接 {layer_splitters_need:.0} 台分光器（{need_split:.0} 个分光口），{detail}——下面这行会出别的机型（已放开这一层的型号点名）【点名被放开：{}|{}】",
+                        l.label,
+                        l.models.join(",")
+                    ));
+                    l.models.clear();
+                }
+            }
         }
         if !lacks.is_empty() {
             added.push(format!(
@@ -3402,11 +3443,18 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             .filter(|(_, l)| l.class.as_deref() == Some("splitter"))
             .map(|(i, _)| i)
             .collect();
-        let per_layer: Vec<(String, u32)> = optical
+        // review 262 建议①：每行只按**本层**算口数（`ceil(本层分摊点位 / 本层台数)`），
+        // 不再继承各层最大值。继承最大值会把小层一起抬到 32 口机型：
+        // 两层 16 / 760 的微层只有 16 个点位、1 台，本该用 16 口（315），
+        // 却因为大层要 32 口而买了 32 口（565），一台多花 250。
+        // 拆行之后每行本来就能各自算，这是拆行带来的正确副作用；金额会变（更低）。
+        let per_layer: Vec<(String, u32, f64)> = optical
             .layers
             .iter()
             .filter(|(_, _, _, n)| *n > 0)
-            .map(|(label, _, _, n)| (label.clone(), *n))
+            .map(|(label, _, alloc, n)| {
+                (label.clone(), *n, (*alloc / *n as f64).ceil().max(1.0))
+            })
             .collect();
         if idxs.len() == 1 && per_layer.len() >= 2 {
             let i = idxs.pop().unwrap();
@@ -3414,10 +3462,16 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             if same_qty {
                 let base = demand.lines.remove(i);
                 let mut txt: Vec<String> = Vec::new();
-                for (k, (label, n)) in per_layer.iter().enumerate() {
+                for (k, (label, n, need)) in per_layer.iter().enumerate() {
                     let mut row = base.clone();
                     row.label = format!("分光器（{label} 这一层）");
                     row.qty = *n;
+                    // 硬条件也换成本层的：这一行的每台只要挂满本层分到的点位。
+                    for r in row.hard.iter_mut() {
+                        if r.slot == "splitter_downlink_ports" {
+                            r.kind = Kind::AtLeast(*need);
+                        }
+                    }
                     txt.push(format!("{label} {n} 台"));
                     demand.lines.insert(i + k, row);
                 }
@@ -3443,6 +3497,29 @@ AP / ONU 层按光族处理（光口上联），不再按以太网 AP 判电口�
 ③ ONU 电口下挂。\
 注意：OLT 的万兆 SFP+ 是**上联口**（官网「上联口 = N x 10G SFP+ 全光口」），上联没富余时不要拿来接下挂。OLT 与分光器这两级必须是易光产品。"
     ))
+}
+
+/// 把内部标记（`【点名被放开：层|型号】`）从给客户看的话里剥掉。
+///
+/// 标记只用于 CLI 与库之间传递「哪一层的点名被放开了」，不是给人读的。
+/// review 261 必修①：原来它原样打在客户屏幕上，客户看到一行方括号加竖线，
+/// 既看不懂又像内部信息泄漏。库内返回的 `Option<String>` 保持带标记（结构化传递），
+/// 打印前统一走这个函数。
+pub fn strip_internal_marks(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = msg;
+    while let Some(i) = rest.find("【点名被放开：") {
+        out.push_str(&rest[..i]);
+        match rest[i..].find('】') {
+            Some(j) => rest = &rest[i + j + '】'.len_utf8()..],
+            None => {
+                // 没闭合就整段丢掉，别把半个标记漏出去
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// 这一档选中的 OLT，上联到底还剩几个口能接下挂（D-552）。纯提示，不拦截。
@@ -5874,14 +5951,29 @@ mod onu_capacity_tests {
         for q in [2u32, 8, 13] {
             assert!(qtys.contains(&q), "每层台数应含 {q}，实得 {qtys:?}");
         }
-        let sp = sps[0];
-        let need = sp
-            .hard
+        // review 262 建议①：每行只按本层算口数（ceil(本层点位 / 本层台数)），
+        // 不再继承各层最大值。100/450/700 分到 56 / 252 / 392，对应 28 / 32 / 31 口。
+        let needs: Vec<f64> = sps
             .iter()
-            .find(|r| r.slot == "splitter_downlink_ports")
-            .and_then(|r| match r.kind { Kind::AtLeast(v) => Some(v), _ => None })
-            .expect("分光器层要有下联口要求");
-        assert!((need - 32.0).abs() < 1e-9, "每台最少要挂 32 口（700/22），实际 {need}");
+            .map(|sp| {
+                sp.hard
+                    .iter()
+                    .find(|r| r.slot == "splitter_downlink_ports")
+                    .and_then(|r| match r.kind {
+                        Kind::AtLeast(v) => Some(v),
+                        _ => None,
+                    })
+                    .expect("分光器层要有下联口要求")
+            })
+            .collect();
+        for (n, q) in needs.iter().zip([2u32, 8, 13].iter()) {
+            let expect = match q {
+                2 => 28.0,
+                8 => 32.0,
+                _ => 31.0,
+            };
+            assert!((n - expect).abs() < 1e-9, "每行按本层算：{q} 台那层应 {expect} 口，实际 {n}");
+        }
     }
 
     // review 256 建议④：两层 100+600 别再只靠探针（`two_olt_600`）。
@@ -6292,6 +6384,58 @@ mod onu_capacity_tests {
         assert!(!note.contains("带不动"), "有一台够就不许说装不下：{note}");
         let olt = d.lines.iter().find(|l| l.class.as_deref() == Some("olt")).unwrap();
         assert_eq!(olt.models.len(), 2, "不许放开点名");
+    }
+
+    // review 261 必修②：点名机型带机量够、但**分光口**不够时也不许静默换机箱。
+    // 这类单子装配兜底会把 4 口机型换成 24 口机型，客户看到的是一个没点过的型号。
+    #[test]
+    fn 点名机型卡在分光口上_要说明并放开点名() {
+        let mut d = Demand {
+            title: "t".into(),
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: true,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+            lines: vec![
+                LineSpec {
+                    label: "OLT 小".into(),
+                    class: Some("olt".into()),
+                    qty: 1,
+                    hard: vec![Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(100.0) }],
+                    expect: Vec::new(),
+                    models: vec!["BIG-4PON".into()],
+                    need_poe_budget: false,
+                    layer: None,
+                },
+                LineSpec {
+                    label: "无线覆盖".into(),
+                    class: Some("ap".into()),
+                    qty: 700,
+                    hard: Vec::new(),
+                    expect: Vec::new(),
+                    models: Vec::new(),
+                    need_poe_budget: false,
+                    layer: None,
+                },
+            ],
+        };
+        // 带机量 1000 够、分光口只有 4 个：要 22 个才够。
+        let cands = vec![
+            cand("olt", "BIG-4PON", &[("onu_access_max", 1000.0), ("pon_split_ports", 4.0)]),
+            cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)]),
+        ];
+        let note = expand_optical(&mut d, &cands).expect("该补分光器");
+        assert!(note.contains("分光口"), "要说清卡在分光口：{note}");
+        assert!(note.contains("BIG-4PON 只有 4 个分光口"), "要点名与实配口数：{note}");
+        assert!(note.contains("【点名被放开：OLT 小|BIG-4PON】"), "要给 CLI 留结构化标记");
+        // 标记必须能从客户可见文本里剥掉，且剥完不多不少。
+        let shown = strip_internal_marks(&note);
+        assert!(!shown.contains("点名被放开"), "客户屏幕不许出现内部标记：{shown}");
+        assert!(shown.contains("分光口"), "剥标记不许把正文一起剥掉");
+        let olt = d.lines.iter().find(|l| l.class.as_deref() == Some("olt")).unwrap();
+        assert!(olt.models.is_empty(), "带不动就放开点名，别嘴上说放开、模型里还挂着");
     }
 
     #[test]

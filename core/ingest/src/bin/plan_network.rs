@@ -499,7 +499,8 @@ fn main() {
                 }
             }
         }
-        println!("{msg}");
+        // 标记是内部传递用的（哪一层点名被放开），客户屏幕上不该出现。
+        println!("{}", ictwb_ingest::plan::strip_internal_marks(&msg));
     }
     if std::env::args().all(|a| a != "--no-auto-gateway") {
         if let Some(msg) = ictwb_ingest::plan::ensure_gateway(&mut demand) {

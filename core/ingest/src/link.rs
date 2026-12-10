@@ -28,6 +28,10 @@ pub struct Link {
     pub capacity_unknown: bool,
     /// 上联方的品类（gateway / olt / splitter / switch …），校验时用来分辨要不要做口级核算
     pub from_cls: String,
+    /// 上联方的**唯一键**（行序，不是名字）。`from` 是给人看的名字，
+    /// 两层都叫「OLT」时名字会撞：拿名字分组结账会把两台合并成一台，报出假缺口。
+    /// 分组、去重一律按这个键。
+    pub from_key: String,
 }
 
 fn cls_of(row: &PlanRow) -> &str {
@@ -110,6 +114,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                     port_kind: "电口 / 光口",
                     capacity_unknown: downlink_per_unit(gw) <= 0.0,
                     from_cls: cls_of(gw).to_string(),
+                    from_key: format!("gw#{}", gw.label),
                 });
             }
         }
@@ -127,14 +132,20 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         // 23 是全批的口数，却挂在一层的名字上，读起来像那一层有 23 个口。
         // 拆过行的（每行名字能对上某台 OLT）就逐层建边：谁带谁一目了然，
         // 口数校验也落到各自层上（每台 OLT vs 它那一层的分光器）。
-        let mut paired = 0usize;
-        for sp in &splitters {
-            let hit = olts.iter().find(|o| {
-                sp.label.starts_with(&format!("分光器（{}", o.label))
-                    && sp.label.contains(&format!("{} 这一层", o.label))
-            });
-            if let Some(olt) = hit {
-                paired += 1;
+        // 同名层（两层都写「OLT」）不能按名字配对：按**行序**逐台配对，
+        // 每对一条边，`from_key` 用行序，结账时才不会被合并成一台。
+        let mut used = vec![false; splitters.len()];
+        let mut matched = 0usize;
+        for (oi, olt) in olts.iter().enumerate() {
+            let want = format!("分光器（{} 这一层）", olt.label);
+            if let Some(si) = splitters
+                .iter()
+                .enumerate()
+                .position(|(si, sp)| !used[si] && sp.label == want)
+            {
+                used[si] = true;
+                matched += 1;
+                let sp = splitters[si];
                 links.push(Link {
                     from: olt.label.clone(),
                     to: sp.label.clone(),
@@ -143,21 +154,48 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                     port_kind: port_kind("olt"),
                     capacity_unknown: downlink_per_unit(olt) <= 0.0,
                     from_cls: "olt".to_string(),
+                    from_key: format!("olt#{oi}"),
                 });
             }
         }
-        // 没有 OLT 时不建「上游 → 分光器」（缺层在方案里已明说不可交付，
-        // 这里再造一条「（没有 OLT）→ 分光器」只会让人以为引擎知道少了什么）。
-        if !olts.is_empty() && paired < splitters.len() {
-            let olt_label = many_label(&olts, &olts[0].label, olts.len());
+        // 没配对上的分光器（某层没选出 OLT）：**只带它自己的台数**，
+        // 上游写成「（缺 OLT 的那层）」、容量 0——不许把别的层的分光器算到有货那台 OLT 头上。
+        // 原来兜底边带 total_split（含已配对），把「大层没机器」的账记到微层 4 个口上，
+        // 客户看到「27 个口 … 只有 4 个」像是微层带不动（review 262 必修②）。
+        // 一行都没配上（客户手写「分光器」这种老写法）：退回整批一条边，
+        // 容量按各 OLT 合计——这是老口径，不动它。
+        if matched == 0 && !olts.is_empty() {
             links.push(Link {
-                from: olt_label,
+                from: many_label(&olts, &olts[0].label, olts.len()),
                 to: many_label(&splitters, &splitters[0].label, splitters.len()),
                 ports: total_split,
                 capacity: sum_capacity(&olts),
                 port_kind: port_kind("olt"),
                 capacity_unknown: olts.iter().all(|o| downlink_per_unit(o) <= 0.0),
                 from_cls: "olt".to_string(),
+                from_key: "olt#all".to_string(),
+            });
+            used.iter_mut().for_each(|u| *u = true);
+        }
+        let unpaired: Vec<&PlanRow> = splitters
+            .iter()
+            .enumerate()
+            .filter(|(si, _)| !used[*si])
+            .map(|(_, sp)| *sp)
+            .collect();
+        // 整单没有 OLT 时不建这条：缺层在方案里已经明说不可交付，
+        // 再造一条「（缺 OLT 的那层）→ 分光器」只会让人以为引擎知道少了什么。
+        if !unpaired.is_empty() && !olts.is_empty() {
+            let n: f64 = unpaired.iter().map(|r| r.qty as f64).sum();
+            links.push(Link {
+                from: "（缺 OLT 的那层）".to_string(),
+                to: many_label(&unpaired, &unpaired[0].label, unpaired.len()),
+                ports: n,
+                capacity: 0.0,
+                port_kind: port_kind("olt"),
+                capacity_unknown: false,
+                from_cls: "olt".to_string(),
+                from_key: "olt#missing".to_string(),
             });
         }
         // 分光器 → ONU：按 ONU 行逐条建边，口数不跨行合计（免得记到错的对象头上）。
@@ -177,6 +215,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 port_kind: port_kind("splitter"),
                 capacity_unknown: splitters.iter().all(|q| downlink_per_unit(q) <= 0.0),
                 from_cls: "splitter".to_string(),
+                from_key: "split#all".to_string(),
             });
         }
     }
@@ -210,6 +249,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
             port_kind: port_kind(cls_of(upper)),
             capacity_unknown: downlink_per_unit(upper) <= 0.0,
             from_cls: cls_of(upper).to_string(),
+            from_key: format!("sw#{}", upper.label),
         });
     }
     links
@@ -223,10 +263,13 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
     let mut done: Vec<String> = Vec::new();
     for link in links {
         // 同一上联方的所有下联行共用同一批口：按用量合计比容量，且每个上联方只报一次。
-        if done.contains(&link.from) {
+        // **按 from_key 去重，不按名字**：两层都叫「OLT」时名字会撞，
+        // 按名字分组会把两台合并成一台（各 100 口），再用第一条的容量（4 口）判，
+        // 于是健康单报出「差 19 个口」（review 262 必修①）。
+        if done.contains(&link.from_key) {
             continue;
         }
-        done.push(link.from.clone());
+        done.push(link.from_key.clone());
 
         // 网关/路由器只往上带链路，不做口级核算：它至少有 1 个 LAN 口，
         // 拿「参数里没取到口数」去警告客户，只会让人白跑一趟补参数。
@@ -242,7 +285,7 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
         }
         let used: f64 = links
             .iter()
-            .filter(|l| l.from == link.from)
+            .filter(|l| l.from_key == link.from_key)
             .map(|l| l.ports)
             .sum();
         if link.capacity + 1e-9 < used {

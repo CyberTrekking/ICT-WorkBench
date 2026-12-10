@@ -231,3 +231,47 @@ fn splitter_rows_per_layer_build_per_layer_edges() {
     assert_eq!(down, vec!["分光器（按 OLT 层拆分，共 22 台）"]);
     assert!(check_links(&s, &links).is_empty(), "口够就不该报警：{:?}", check_links(&s, &links));
 }
+
+// review 262 必修①：两层都叫「OLT」时，`check_links` 按名字分组会把两台合成一台，
+// 再用第一条的容量判，健康单也报缺口。按 from_key（行序）分组后不该再报。
+#[test]
+fn duplicate_olt_labels_are_not_merged_into_one() {
+    let s = set(vec![
+        row("OLT", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
+        row("OLT", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
+        row("分光器（OLT 这一层）", None, 12, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("分光器（OLT 这一层）", None, 12, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+    ]);
+    let links = build_links(&s);
+    let olt_edges: Vec<f64> = links.iter().filter(|l| l.port_kind == "PON 分光口").map(|l| l.ports).collect();
+    assert_eq!(olt_edges.len(), 2, "两层同名也要各建一条：{:?}", links);
+    assert!(check_links(&s, &links).is_empty(), "每台 72 口带 12 台分光器，不该报缺口：{:?}", check_links(&s, &links));
+}
+
+// review 262 必修②：某层没选出 OLT 时，没配对上的分光器只能算到「缺 OLT 的那层」，
+// 不许带全批台数挂到有货那台 OLT 头上（原来报「27 个口 … 只有 4 个」）。
+#[test]
+fn missing_olt_layer_gets_its_own_unpaired_edge() {
+    let s = set(vec![
+        row("OLT 微", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
+        row("分光器（OLT 微 这一层）", None, 1, cand("SP16", "splitter", &[("splitter_downlink_ports", 16.0)])),
+        row("分光器（OLT 大 这一层）", None, 25, cand("SP32", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("无线覆盖", None, 776, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+    ]);
+    let links = build_links(&s);
+    let micro: Vec<f64> = links
+        .iter()
+        .filter(|l| l.from == "OLT 微" && l.port_kind == "PON 分光口")
+        .map(|l| l.ports)
+        .collect();
+    assert_eq!(micro, vec![1.0], "OLT 微 只带它那一层的 1 台，不许被塞 26 台");
+    let missing: Vec<(String, f64)> = links
+        .iter()
+        .filter(|l| l.from == "（缺 OLT 的那层）")
+        .map(|l| (l.to.clone(), l.ports))
+        .collect();
+    assert_eq!(missing, vec![("分光器（OLT 大 这一层）".to_string(), 25.0)], "缺层的 25 台单独结账");
+    let warns = check_links(&s, &links);
+    assert!(warns.iter().all(|w| !w.contains("OLT 微")), "不许把缺层的账记到微层：{warns:?}");
+}
