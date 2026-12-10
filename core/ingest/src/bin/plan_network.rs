@@ -712,12 +712,13 @@ fn main() {
             if let Some(n) = ictwb_ingest::plan::optical_uplink_note(&set, reserved) {
                 println!("  {n}");
             }
-            let topo = ictwb_ingest::plan::check_optical_topo(&set);
-            // review 257 必修①：客户写死分光器台数 + 多层 OLT 时，整单口径会放过
-            // 「按层差 1 台、某层 8 台设备没口」这种临界缺口（22×32=704 ≥ 700 照样通过）。
-            let layer_gap = ictwb_ingest::plan::check_splitter_layer_need(&demand, &cands, set);
-            if !topo.is_empty() || !layer_gap.is_empty() {
-                for t in topo.iter().chain(layer_gap.iter()) {
+            // review 258 建议②：交付判据只留一处——`deliverability_blockers` 同时含
+            // 全光四级链（check_optical_topo）与按层买够不够（check_splitter_layer_need），
+            // 将来任何 JSON/API 出口读 `PlanSet::is_deliverable` 也是这一份，不再各写一套。
+            let blockers =
+                ictwb_ingest::plan::deliverability_blockers(&set, &demand, &cands);
+            if !blockers.is_empty() {
+                for t in &blockers {
                     println!("  ⚠【全光拓扑不成立】{t}");
                 }
                 println!("  本档不能当成品交付：请补分光器/OLT，或减少点位。");

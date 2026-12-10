@@ -1551,8 +1551,23 @@ pub struct PlanSet {
 }
 
 impl PlanSet {
+    /// **只判结构性完整**：每层都有货、没有孤儿件。
+    ///
+    /// review 258 建议②：这个布尔**不含**「光拓扑接不接得上」（缺 OLT / 分光口不够 /
+    /// 按层买不够），所以它对「客户写 22 台、按层要 23 台」这种单仍返回 true，
+    /// 而 CLI 正打印「不可交付」——两处不同源，将来把 PlanSet 接去 JSON/API 就会漏报。
+    /// 判「能不能当成品交付」一律用 [`PlanSet::is_deliverable`]（内部调 `deliverability_blockers`），
+    /// 不要再拿这个布尔当最终结论。
     pub fn is_complete(&self) -> bool {
         self.missing.is_empty() && self.orphans.is_empty()
+    }
+
+    /// 「这一档能不能当成品交付」的唯一口径：结构完整 **且** 没有交付阻断项。
+    ///
+    /// 阻断项由 [`deliverability_blockers`] 给出（全光拓扑 + 按层交付闸），
+    /// CLI 打印的 `⚠【全光拓扑不成立】` 与这里读的是同一份判断。
+    pub fn is_deliverable(&self, demand: &Demand, cands: &[Cand]) -> bool {
+        self.is_complete() && deliverability_blockers(self, demand, cands).is_empty()
     }
 
     /// 转成交付行的同时保序（层顺序 = 需求顺序）。
@@ -2976,14 +2991,26 @@ let layer_alloc: Vec<f64> = if layer_points.len() >= 2 {
 } else {
     vec![points as f64]
 };
+// review 258 必修：分到 0 点位的层，台数必须是 0。
+// 原来 `.max(1)` 把 0 抬成 1（「至少得有 1 台」的直觉），于是三层 700/700/微型 1 的单
+// 分摊出 350/350/0，台数算成 11+11+**1**=23，把客户写的 22 台判成「不可交付」，
+// 还把缺口指到并不缺分光器的 OLT 大1 上——不是少买，是拿没点位的那层去凑数。
 let layer_splitters: Vec<(f64, u32)> = layer_alloc
     .iter()
-    .map(|a| (*a, ((*a / max_downlink).ceil() as u32).max(1)))
+    .map(|a| {
+        if *a <= 0.0 {
+            (0.0, 0)
+        } else {
+            (*a, ((*a / max_downlink).ceil() as u32).max(1))
+        }
+    })
     .collect();
 let splitter_n: u32 = layer_splitters.iter().map(|(_, n)| *n).sum::<u32>().max(1);
 // 每台至少要挂几个口：各层 ceil(本层分摊点位 / 本层台数) 的最大值。
+// 0 台那层不参与（否则除零得 inf）。
 let per_splitter = layer_splitters
     .iter()
+    .filter(|(_, n)| *n > 0)
     .map(|(p, n)| (p / *n as f64).ceil())
     .fold(0.0f64, f64::max);
 
@@ -3080,18 +3107,57 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                     })
                     .unwrap_or(points as f64);
                 if declared > alloc + 0.5 {
-                    let need_if_full = (declared / max_downlink).ceil() as u32;
-                    if need_if_full > n_sp {
+                    if n_sp == 0 {
+                        // review 258：分到 0 点位的层不需要分光器（原来 max(1) 会配 1 台）。
+                        // 它申报了容量却没分到点位，是「这层没参与本单」的信号，不是缺货。
                         layer_short_txt.push(format!(
-                            "{} 申报 ≥{declared:.0} 台，本单分到 {alloc:.0} 台、{n_sp} 台分光器共 {:.0} 口——若这层真要按 {declared:.0} 台落地，还得再补 {} 台",
-                            l.label,
-                            n_sp as f64 * max_downlink,
-                            need_if_full - n_sp
+                            "{} 申报 ≥{declared:.0} 台，但本单没有点位分到这层——不配分光器；若它真要带设备，请把这些点位算进本单",
+                            l.label
                         ));
+                    } else {
+                        let need_if_full = (declared / max_downlink).ceil() as u32;
+                        if need_if_full > n_sp {
+                            layer_short_txt.push(format!(
+                                "{} 申报 ≥{declared:.0} 台，本单分到 {alloc:.0} 台、{n_sp} 台分光器共 {:.0} 口——若这层真要按 {declared:.0} 台落地，还得再补 {} 台",
+                                l.label,
+                                n_sp as f64 * max_downlink,
+                                need_if_full - n_sp
+                            ));
+                        }
                     }
                 }
             }
             let _ = alloc;
+            // review 258 建议①：单层时整单点位全落在这层，客户写的申报容量只是**门槛**。
+            // 申报 100、本单 700 台 AP 的单子原来会按 100 选型（6002M 有效 320），
+            // 判「不可交付」却把原因归到「差 1 个分光口」，还打印「有效 320 台 ≥ 本单 100 台」——
+            // 同一个现场只把申报改成 700 就能 234,050 交付。现在按点位配、并把申报写小的事说出来。
+            if layer_splitters.len() < 2 {
+                let declared_single = l
+                    .hard
+                    .iter()
+                    .find(|r| r.slot == "onu_access_max")
+                    .and_then(|r| match r.kind {
+                        Kind::AtLeast(v) => Some(v),
+                        _ => None,
+                    });
+                if let Some(v) = declared_single {
+                    if v > 0.0 && v + 0.5 < points as f64 {
+                        if let Some(r) =
+                            l.hard.iter_mut().find(|r| r.slot == "onu_access_max")
+                        {
+                            if let Kind::AtLeast(x) = &mut r.kind {
+                                if *x < points as f64 {
+                                    *x = points as f64;
+                                }
+                            }
+                        }
+                        added.push(format!(
+                            "客户写的 OLT 申报 ≥{v:.0} 台，本单 {points} 个点位全落在这层——已按 {points} 台配（申报写小了）；若这层确实只带 {v:.0} 台，其余点位要再写一层 OLT 承接"
+                        ));
+                    }
+                }
+            }
             if !l.hard.iter().any(|r| r.slot == "onu_access_max") {
                 l.hard.push(Requirement {
                     slot: "onu_access_max".into(),
@@ -3194,7 +3260,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             .sum();
         if declared < splitter_n {
             added.push(format!(
-                "分光器客户写了 {declared} 台，本单 {points} 个点位按单台 {max_downlink:.0} 个下联口算要 {splitter_n} 台——                 按客户写的走，够不够由拓扑校验判"
+                "分光器客户写了 {declared} 台，本单 {points} 个点位按单台 {max_downlink:.0} 个下联口算要 {splitter_n} 台——按客户写的走，够不够由拓扑校验判"
             ));
         }
         // round 257（review 256 的 P2①）：客户只写了「分光器 N 台」、没写口数时，
@@ -3352,11 +3418,25 @@ pub fn check_splitter_layer_need(
         short -= take;
     }
     vec![format!(
-        "分光器按层买要 {need} 台，本单只买了 {units} 台——差 {short_total} 台。整单下联口够（{units}×{:.0}）不代表每层够：分光器不跨层复用，某一层分不到就是那层的设备没口。{}",
+        "分光器按层买要 {need} 台，本单只买了 {units} 台——差 {short_total} 台。整单下联口够（{units}×{:.0}）不代表每层够：分光器不跨层复用，某一层分不到就是那层的设备没口。{}（缺口落在哪层由现场分配决定，这里按台数从多到少排）",
         layers.max_downlink,
         detail.join("；"),
         short_total = need - units
     )]
+}
+
+/// 一档「能不能当成品交付」的**唯一判断入口**（review 258 建议②）。
+///
+/// 现在含两项，将来加新闸也加在这里，不许在 CLI 或别的出口各写一套：
+/// 1. 全光四级链接得上（`check_optical_topo`）；
+/// 2. 多层时「按层买」的分光器台数够（`check_splitter_layer_need`）。
+///
+/// 结构性缺货 / 孤儿件仍在 `PlanSet::missing`、`PlanSet::orphans` 里，
+/// `PlanSet::is_deliverable` 会把两边一起算。
+pub fn deliverability_blockers(set: &PlanSet, demand: &Demand, cands: &[Cand]) -> Vec<String> {
+    let mut out = check_optical_topo(set);
+    out.extend(check_splitter_layer_need(demand, cands, set));
+    out
 }
 
 pub fn check_optical_topo(set: &PlanSet) -> Vec<String> {
@@ -5866,6 +5946,121 @@ mod onu_capacity_tests {
             ..d.clone()
         };
         assert!(check_splitter_layer_need(&single, &cands, &set(vec![(sp_cand(), 15)])).is_empty());
+    }
+
+    // review 258 必修 / 建议①的两个反例，都做成用例：
+    // ① 三层 700/700/微型 1 + 客户写 22 台：分摊 350/350/0，0 点位那层不许配分光器；
+    // ② 单层申报 ≥100 + 700 台 AP：申报只是门槛，按整单 700 配，并把「申报写小了」说出来。
+    #[test]
+    fn 分到0点位的层不配分光器_客户写22台不许被判死() {
+        let sp = || cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)]);
+        let olt = |label: &str, at_least: f64| LineSpec {
+            label: label.into(),
+            class: Some("olt".into()),
+            qty: 1,
+            hard: vec![Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(at_least) }],
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+            layer: None,
+        };
+        let d = Demand {
+            title: "t".into(),
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: true,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+            lines: vec![
+                olt("OLT 大1", 700.0),
+                olt("OLT 大2", 700.0),
+                olt("OLT 微型", 1.0),
+                LineSpec {
+                    label: "分光器".into(),
+                    class: Some("splitter".into()),
+                    qty: 22,
+                    hard: Vec::new(),
+                    expect: Vec::new(),
+                    models: Vec::new(),
+                    need_poe_budget: false,
+                    layer: None,
+                },
+                LineSpec {
+                    label: "无线覆盖".into(),
+                    class: Some("ap".into()),
+                    qty: 700,
+                    hard: Vec::new(),
+                    expect: Vec::new(),
+                    models: Vec::new(),
+                    need_poe_budget: false,
+                    layer: None,
+                },
+            ],
+        };
+        let cands = vec![sp()];
+        let layers = optical_layers(&d, &cands).expect("该算得出层");
+        let ns: Vec<u32> = layers.layers.iter().map(|(_, _, _, n)| *n).collect();
+        assert_eq!(ns, vec![11, 11, 0], "0 点位层不许被 max(1) 抬成 1 台：{ns:?}");
+        assert_eq!(layers.splitter_n, 22, "合计就是 22 台，客户写的够用");
+        let set22 = set(vec![(sp(), 22)]);
+        assert!(
+            check_splitter_layer_need(&d, &cands, &set22).is_empty(),
+            "客户的 22 台本来就够，不许判不可交付"
+        );
+    }
+
+    #[test]
+    fn 单层申报容量小于整单点位_按点位配并说明申报写小了() {
+        let d0 = Demand {
+            title: "t".into(),
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: true,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+            lines: vec![
+                LineSpec {
+                    label: "OLT 小".into(),
+                    class: Some("olt".into()),
+                    qty: 1,
+                    hard: vec![Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(100.0) }],
+                    expect: Vec::new(),
+                    models: Vec::new(),
+                    need_poe_budget: false,
+                    layer: None,
+                },
+                LineSpec {
+                    label: "无线覆盖".into(),
+                    class: Some("ap".into()),
+                    qty: 700,
+                    hard: Vec::new(),
+                    expect: Vec::new(),
+                    models: Vec::new(),
+                    need_poe_budget: false,
+                    layer: None,
+                },
+            ],
+        };
+        let mut d = d0.clone();
+        let note = expand_optical(&mut d, &[cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)])])
+            .expect("该补分光器");
+        let need = d
+            .lines
+            .iter()
+            .find(|l| l.class.as_deref() == Some("olt"))
+            .and_then(|l| l.hard.iter().find(|r| r.slot == "onu_access_max"))
+            .and_then(|r| match r.kind { Kind::AtLeast(v) => Some(v), _ => None })
+            .expect("OLT 必须有带机量约束");
+        assert!(
+            (need - 700.0).abs() < 1e-9,
+            "单层整单点位全落这层，申报 100 只是门槛，应按 700 配，实际 {need}"
+        );
+        assert!(
+            note.contains("申报写小了") && note.contains("已按 700 台配"),
+            "必须说清「按本单点位配、申报可能写小了」：{note}"
+        );
     }
 
     #[test]

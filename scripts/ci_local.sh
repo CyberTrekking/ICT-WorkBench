@@ -305,6 +305,16 @@ else
   sed -n '1,3p' /tmp/brand_history.log | sed 's/^/      /'
 fi
 
+# 调试桩短路闸（review 258 P3）：`if true { return ... }` 这类写法会让「失败当成功」一路
+# 静默通过——core/fetch 那次就是这样（阻断/限流/验证码/结构变更全算抓到了），
+# 而它唯一的信号是 10 条用例变红，用例却能被 `-- --skip` 跳过。这里只盯这一种形状。
+if hit=$(git grep -n -E 'if true[[:space:]]*\{[[:space:]]*return' -- '*.rs'); then
+  fail "调试桩短路（if true { return ... }）"
+  printf '%s\n' "$hit" | head -5 | sed 's/^/      /'
+else
+  pass "调试桩短路（if true { return ... }）"
+fi
+
 # R-03 品牌中性棘轮（round 247 必修③）：**阻塞项**，不是提示项。
 # 它比对 config/brand-neutral-baseline.yaml，只判「有没有新增」——存量债在基线里记账，
 # 新写的品牌词 / 真实型号第一次出现就红。原来这把闸根本没进 CI，等于只剩一把看历史的闸。
