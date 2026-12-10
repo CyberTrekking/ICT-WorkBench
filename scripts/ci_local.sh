@@ -277,7 +277,7 @@ else
   fail "最小提货量口径（D-571）"
 fi
 if python3 scripts/test_no_moq_gate.py >/tmp/moq_gate_selftest.log 2>&1; then
-  pass "最小提货量闸自测（31 例攻击面）"
+  pass "最小提货量闸自测（33 例攻击面）"
 else
   fail "最小提货量闸自测（D-571）"
   tail -5 /tmp/moq_gate_selftest.log
@@ -291,7 +291,7 @@ else
   tail -3 /tmp/moq_bin.log
 fi
 if python3 scripts/test_moq_in_binary.py >/tmp/moq_bin_selftest.log 2>&1; then
-  pass "编译产物断言自测（6 例：未登记/bundle/带文案/dealer 错登记）"
+  pass "编译产物断言自测（8 例：未登记/bundle/带文案/dealer 错登记/bundle 资源）"
 else
   fail "编译产物断言自测（D-571）"
   tail -5 /tmp/moq_bin_selftest.log

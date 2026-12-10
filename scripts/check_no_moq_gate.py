@@ -404,6 +404,9 @@ def check_alias_file(path: Path) -> list[str]:
     if not isinstance(aliases, dict):
         return [f"{rel}: aliases 必须是对象"]
     known = quote_columns()
+    bad_keys = [k for k in aliases if not re.fullmatch(r"[a-z_][a-z0-9_]{0,15}", k)]
+    if bad_keys:
+        return [f"{rel}: 键名只许小写标识符（≤16 字符），出现 {bad_keys[:3]}"]  # round 240
     not_str = [(k, v) for k, v in aliases.items() if not isinstance(v, str)]
     if not_str:
         return [f"{rel}: aliases 的值必须是字符串列名，出现非字符串 {not_str[:3]}"]
@@ -417,6 +420,11 @@ def check_alias_file(path: Path) -> list[str]:
 
 
 def main() -> int:
+    # round 240：同名路径若是目录，原来的 is_file 过滤会把它静默跳过——存在但不是文件就是错
+    alias_path = ROOT / ALIAS_FILE
+    if alias_path.exists() and not alias_path.is_file():
+        print(f"MOQ_GATE_FAIL：{ALIAS_FILE} 存在但不是文件——先修仓库状态")
+        return 1
     # 先无条件解析一次别名表：没有 quote-aliases.json 时也要能发现解析漂移（round 228）
     quote_columns()
     hits = []

@@ -44,6 +44,12 @@ def main() -> int:
         case("bundle 里的未登记产物", {"plan_network": b"clean",
                                     "bundle/macos/Demo.app/Contents/MacOS/Demo": b"clean"}, 1),
         case("dealer 错登记（含出方案专有串）", {"import_cases": "不可交付".encode()}, 1),
+        case("bundle 资源 .strings 带那句", {"plan_network": b"clean",
+            "bundle/macos/Demo.app/Contents/Resources/zh-Hans.lproj/Localizable.strings":
+                '"moq_note" = "最小提货量 4 台起订";'.encode()}, 1),
+        case("bundle 资源干净不误红", {"plan_network": b"clean",
+            "bundle/macos/Demo.app/Contents/Resources/zh-Hans.lproj/Localizable.strings":
+                '"moq_note" = "最少 1 台";'.encode()}, 0),
     ]
     bad = [o for o in out if not o.endswith("OK")]
     for line in out:

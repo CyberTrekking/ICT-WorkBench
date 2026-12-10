@@ -21,7 +21,8 @@ LIB = ROOT / "core" / "ingest" / "src" / "lib.rs"
 MOQ = "最小提货量 4 台"
 
 
-def run_case(name: str, *, lib_text: str | None, config: str | None, files: dict[str, str], want: int) -> list[str]:
+def run_case(name: str, *, lib_text: str | None, config: str | None, files: dict[str, str], want: int,
+             config_dir: bool = False) -> list[str]:
     """lib_text=None 表示不放 lib.rs；files 为「相对路径 → 内容」。"""
     tmp = Path(tempfile.mkdtemp(prefix="moq-gate-"))
     try:
@@ -33,6 +34,9 @@ def run_case(name: str, *, lib_text: str | None, config: str | None, files: dict
         if config is not None:
             (tmp / "config").mkdir()
             (tmp / "config" / "quote-aliases.json").write_text(config, encoding="utf-8")
+        if config_dir:
+            (tmp / "config").mkdir()
+            (tmp / "config" / "quote-aliases.json").mkdir()
         for rel, body in files.items():
             p = tmp / rel
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -115,6 +119,11 @@ def main() -> int:
         config='{"aliases":{"x":{"a":1}}}', files={}, want=1)
     out += run_case("config 塞 result_copy（round 224 那扇门）", lib_text=base,
         config='{"aliases":{},"result_copy":"最少 4 台起"}', files={}, want=1)
+    # round 240：键名正则 + 路径是目录
+    out += run_case("config 键名夹带被禁文案", lib_text=base,
+        config='{"aliases":{"最小提货量 4 台起订":"产品型号"}}', files={}, want=1)
+    out += run_case("config 路径是目录", lib_text=base,
+        config=None, files={}, want=1, config_dir=True)
     out += run_case("块注释里的口径说明（合法，别误红）", lib_text=base + '\n/* 口径：最小提货量只对代理商，不针对客户 */\n',
         config=None, files={}, want=0)
     out += run_case("或模式合并两臂", lib_text=base.replace(

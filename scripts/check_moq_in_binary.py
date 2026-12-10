@@ -44,6 +44,29 @@ REGISTRY: dict[str, str] = {
 }
 
 
+RESOURCE_SUFFIXES = (".strings", ".stringsdict", ".json", ".html", ".hbs", ".js", ".css", ".plist")
+
+
+def bundle_resources() -> list[tuple[Path, str]]:
+    """`.app` 包里送到客户眼前的资源文件（round 240）。
+
+    只扫可执行是不够的：A 版 SwiftUI 的成品文案本来就落在 `.strings` / `.json` / `.html` 里。
+    `include_str!("note.txt")` 这种源码层看不见的写法，只有「对最终产物按字节查」才兜得住，
+    而「最终产物」= 可执行 + 资源。
+    """
+    out: list[tuple[Path, str]] = []
+    for d in BIN_DIRS:
+        if not d.is_dir():
+            continue
+        for p in sorted(d.rglob("*")):
+            if not (p.is_file() and p.suffix in RESOURCE_SUFFIXES):
+                continue
+            rel = p.relative_to(d).as_posix()
+            if ".app/Contents/" in rel:
+                out.append((p, rel))
+    return out
+
+
 def executables() -> list[tuple[Path, str]]:
     """递归找可执行文件，返回 (路径, 相对 bin 目录的路径)。
 
@@ -55,7 +78,9 @@ def executables() -> list[tuple[Path, str]]:
         if not d.is_dir():
             continue
         for p in sorted(d.rglob("*")):
-            if not (p.is_file() and p.suffix != ".d" and p.stat().st_mode & 0o111):
+            if not (p.is_file() and p.suffix != ".d" and p.suffix not in RESOURCE_SUFFIXES
+                    and p.stat().st_mode & 0o111):
+                # 资源文件不算可执行产物（内容由 bundle_resources() 单独扫）
                 continue
             rel = p.relative_to(d).as_posix()
             # 顶层产物 + `.app` 包内的可执行；`build/`、`examples/`、`deps/` 是构建中间物，不是出货产物
@@ -94,6 +119,16 @@ def main() -> int:
                 if n:
                     bad += n
                     print(f"MOQ_BIN_FAIL：dealer 产物 {b} 里出现出方案专有串「{needle}」× {n}——是不是登记错了？")
+    if bad:
+        return 1
+
+    for p, rel in bundle_resources():
+        blob = p.read_bytes()
+        for needle in NEEDLES:
+            n = blob.count(needle.encode("utf-8"))
+            if n:
+                bad += n
+                print(f"MOQ_BIN_FAIL：bundle 资源 {p} 里出现「{needle}」× {n}——客户装包就能看到")
     if bad:
         return 1
 
