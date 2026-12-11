@@ -259,9 +259,19 @@ fn print_links(
         }
     }
     // 挂账「N 层共用一台网关」：网关自身也要算口，只在装不下时说。
-    for msg in ictwb_ingest::link::check_gateway_uplinks(&links) {
-        if said.insert(msg.clone()) {
-            println!("  {msg}");
+    // review 275 必修②：写了 ≥2 台网关时，这套账只按第一台算（建边就只用 `gateways.first()`），
+    // 18 个净口的两台网关会被报成「差 3 个」——真·假缺口。台数 > 1 时**不出缺口结论**，
+    // 改由下面那句「只按第一台算、接法请人工确认」兜住。
+    let gw_rows = set
+        .rows
+        .iter()
+        .filter(|r| matches!(r.cand.cls.as_deref(), Some("gateway") | Some("router")))
+        .count();
+    if gw_rows <= 1 {
+        for msg in ictwb_ingest::link::check_gateway_uplinks(&links) {
+            if said.insert(msg.clone()) {
+                println!("  {msg}");
+            }
         }
     }
     // review 274 建议②：网关这台连端口数都没登记时，上面那句「装得下」等于没算——
@@ -310,11 +320,6 @@ fn print_links(
     // review 276 建议②的另一半：连接模型只按**第一台**网关建边（`build_links` 用 `gateways.first()`），
     // 客户写了第二台时它一条边都没有，端口自然永远不会被核。这层不是「没报」而是「没算」，
     // 明说，别让人以为第二台已经验过。
-    let gw_rows = set
-        .rows
-        .iter()
-        .filter(|r| matches!(r.cand.cls.as_deref(), Some("gateway") | Some("router")))
-        .count();
     if gw_rows > 1 {
         let msg = format!(
             "【连接】本单写了 {gw_rows} 台网关（出口/备用），连接账只按第一台算——其余台的端口没参与核算，接法（主备 / 双出口）请人工确认",

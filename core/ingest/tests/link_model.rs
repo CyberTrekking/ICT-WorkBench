@@ -638,3 +638,36 @@ fn same_layer_rows_are_not_chained_into_a_ladder() {
     );
     assert!(check_gateway_uplinks(&links).is_empty(), "20 个净下联口接 10 台，够");
 }
+
+// round 279（review 275 必修①）：给判不出层位的行建了「各挂网关」的边之后，
+// 原来的「层序不明，这几层没建连」必须跟着改口，否则同一屏「连上了」和「没连上」并存。
+#[test]
+fn unknown_layer_rows_tell_the_assumption_instead_of_claiming_no_link() {
+    let s = set(vec![
+        row("出口", None, 1, cand("GW", "gateway", &[("copper_ports", 5.0)])),
+        row("楼层交换机1", None, 1, cand("SW", "switch", &[("copper_ports", 24.0)])),
+        row("机房交换机1", None, 1, cand("SW", "switch", &[("copper_ports", 24.0)])),
+    ]);
+    let links = build_links(&s);
+    assert_eq!(links.len(), 2, "两行都按「各自直连网关」建边");
+    let msgs = check_links(&s, &links).join("\n");
+    assert!(msgs.contains("已按各自直连网关算"), "要说清这是假设：{msgs}");
+    assert!(!msgs.contains("没建连"), "建了边就不许说没建连：{msgs}");
+    assert!(!msgs.contains("层序不明"), "同上：{msgs}");
+}
+
+// round 279（review 275 必修②）：客户写两台网关时，连接账只按第一台建边，
+// 这时不能拿第一台的口数去判「差几个」——18 个净口被报成「差 3 个」是假缺口。
+#[test]
+fn two_gateway_rows_do_not_produce_a_shortfall_claim() {
+    let s = set(vec![
+        row("出口主", None, 1, cand("GW", "gateway", &[("copper_ports", 10.0)])),
+        row("出口备", None, 1, cand("GW", "gateway", &[("copper_ports", 10.0)])),
+        row("汇聚1", Some("aggregation"), 1, cand("SW", "switch", &[("copper_ports", 24.0)])),
+        row("汇聚2", Some("aggregation"), 1, cand("SW", "switch", &[("copper_ports", 24.0)])),
+    ]);
+    let links = build_links(&s);
+    // 引擎层面照旧只按第一台建边（拓扑口径未定），但缺口话术不能凭它就下结论
+    let msgs = check_gateway_uplinks(&links).join("\n");
+    assert!(msgs.is_empty(), "两条上联对 9 个净口，本来就不缺：{msgs}");
+}

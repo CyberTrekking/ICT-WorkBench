@@ -768,24 +768,49 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
         }
     }
 
-    // 层序不明：多层单里判不出层位的，不建连也不猜
+    // 层序不明：多层单里判不出层位的，**建没建连要分开说**。
+    // review 275 必修①：round 275 给这些行建了「各挂网关」的边，这句话却还说「没建连」——
+    // 同一屏「连上了」和「没连上」并存，客户只会以为方案坏了。
     let switch_rows = set
         .rows
         .iter()
         .filter(|r| matches!(cls_of(r), "switch" | "chassis"))
         .count();
     if switch_rows > 1 {
-        let unknown: Vec<&str> = set
+        let unknown: Vec<&PlanRow> = set
             .rows
             .iter()
             .filter(|r| matches!(cls_of(r), "switch" | "chassis"))
             .filter(|r| effective_layer(&r.label, r.layer.as_deref()).is_none())
+            .collect();
+        // 「建了连」= 这行有上游（作为 `to`）或有下游（作为 `from`）。
+        // 只查 `from` 会把最后一层接入交换机全判成「没建连」——它本来就该没有下游。
+        let is_wired = |r: &PlanRow| links.iter().any(|l| l.to == r.label || l.from == r.label);
+        let wired: Vec<&str> = unknown
+            .iter()
+            .filter(|r| is_wired(r))
             .map(|r| r.label.as_str())
             .collect();
-        if !unknown.is_empty() {
+        let orphan: Vec<&str> = unknown
+            .iter()
+            .filter(|r| !is_wired(r))
+            .map(|r| r.label.as_str())
+            .collect();
+        // 建了边的：把「这是假设」讲出来，别让客户按假缺口去改一张对的单（review 275 必修③）。
+        if !wired.is_empty() {
+            out.push(format!(
+                "【连接】这几层没写层位：{}——已按各自直连网关算（共 {} 条上联，不是逐级串接）；若现场其实是分层串接，把层名写成接入 / 汇聚 / 核心后重出方案",
+                wired.join("、"),
+                links
+                    .iter()
+                    .filter(|l| matches!(l.from_cls.as_str(), "gateway" | "router"))
+                    .count()
+            ));
+        }
+        if !orphan.is_empty() {
             out.push(format!(
                 "【连接】层序不明，这几层没建连：{}——在需求里写清层位（接入 / 汇聚 / 核心）后重出方案",
-                unknown.join("、")
+                orphan.join("、")
             ));
         }
     }
