@@ -264,6 +264,36 @@ fn print_links(
             println!("  {msg}");
         }
     }
+    // review 274 建议②：网关这台连端口数都没登记时，上面那句「装得下」等于没算——
+    // 一个口数都没有，账是空的。明说「算不出来」，不许静默当够。
+    // 这也是「缺参误筛」的另一面：便宜的机型可能就因为这个参数缺着，连比较都没进。
+    if let Some(gw) = set
+        .rows
+        .iter()
+        .find(|r| matches!(r.cand.cls.as_deref(), Some("gateway") | Some("router")))
+    {
+        let has_ports = ["copper_ports", "fiber_ports", "fiber_10g_ports"]
+            .iter()
+            .any(|k| gw.cand.supply.contains_key(*k));
+        if !has_ports && downlink_total(&links, &gw.label) >= 2.0 {
+            let msg = format!(
+                "【连接】{} 这个型号没登记端口数（电口/光口都没有），下联口够不够算不出来——先补这台的口数参数，别再按「接得上」下单",
+                gw.label
+            );
+            if said.insert(msg.clone()) {
+                println!("  {msg}");
+            }
+        }
+    }
+}
+
+/// 网关这条边下面一共要接几台（所有以它为起点的边台数之和）。
+fn downlink_total(links: &[ictwb_ingest::link::Link], label: &str) -> f64 {
+    links
+        .iter()
+        .filter(|l| l.from == label && l.from_cls != "gateway_skip")
+        .map(|l| l.ports)
+        .sum()
 }
 
 /// 缺层原因：**只有这一套判断**，`detail` 只控制详略（首档展开逐台差项，后续档一行）。

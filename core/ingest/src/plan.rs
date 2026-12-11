@@ -3869,9 +3869,12 @@ pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String
         return None;
     }
     req.kind = Kind::AtLeast(max_total);
+    // review 274 建议①：`want` 里已经含了 1 个上行口，原文「要接 N 个下联（含 1 个上行口）」
+    // 自相矛盾——N 既当下联又当总数。拆成「下游台数 + 1 个上行 = 总数」。
+    let down = (want - 1.0).max(0.0);
     Some(format!(
-        "出口网关这层：要接 {:.0} 个下联（含 1 个上行口），库里最宽的网关也只有 {max_total:.0} 个口——已按最宽的那台配，多出来的部分现场要走交换机串联或中间加一台，不要再往网关上加。",
-        want
+        "出口网关这层：要接 {down:.0} 台下游 + 1 个上行 = {want:.0} 个口，库里最宽的网关也只有 {max_total:.0} 个口（净下联 {:.0} 个）——已按最宽的那台配，多出来的部分现场要走交换机串联或中间加一台，不要再往网关上加。",
+        (max_total - 1.0).max(0.0)
     ))
 }
 
