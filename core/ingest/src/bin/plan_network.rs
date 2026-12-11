@@ -267,40 +267,60 @@ fn print_links(
     // review 274 建议②：网关这台连端口数都没登记时，上面那句「装得下」等于没算——
     // 一个口数都没有，账是空的。明说「算不出来」，不许静默当够。
     // 这也是「缺参误筛」的另一面：便宜的机型可能就因为这个参数缺着，连比较都没进。
-    if let Some(gw) = set
+    // review 276 建议②：缺参 / 净口 0 的检查要按**全部**网关行跑，不只第一条——
+    // 客户写两台网关（一台主用一台备用）时，第二台缺参原来永远不报。
+    // review 274 必修（P2 窄口）：净下联 = 0（有参数但只有 1 个口，上行占了）原来也静默——
+    // `check_gateway_uplinks` 遇 `cap <= 0` 直接跳过，方案照出、连接行照写，物理上搭不起来。
+    let mut seen_gw: std::collections::BTreeSet<String> = Default::default();
+    for gw in set
         .rows
         .iter()
-        .find(|r| matches!(r.cand.cls.as_deref(), Some("gateway") | Some("router")))
+        .filter(|r| matches!(r.cand.cls.as_deref(), Some("gateway") | Some("router")))
     {
+        if !seen_gw.insert(gw.label.clone()) {
+            continue;
+        }
+        let down = downlink_total(&links, &gw.label);
+        if down < 1.0 {
+            continue;
+        }
         let has_ports = ["copper_ports", "fiber_ports", "fiber_10g_ports"]
             .iter()
             .any(|k| gw.cand.supply.contains_key(*k));
-        let down = downlink_total(&links, &gw.label);
-        // review 274 必修（P2 窄口）：网关净下联口 = 0 时原来也静默——`check_gateway_uplinks`
-        // 遇 `cap <= 0` 直接跳过。1 个口的路由器上行占了 1 个，下面那台 OLT 就没处插，
-        // 方案照出、连接行照写，物理上搭不起来（违反 R-07）。
-        if down >= 1.0 {
-            if !has_ports {
-                let msg = format!(
-                    "【连接】{} 这个型号没登记端口数（电口/光口都没有），下联口够不够算不出来——先补这台的口数参数，别再按「接得上」下单",
-                    gw.label
-                );
-                if said.insert(msg.clone()) {
-                    println!("  {msg}");
-                }
-            } else {
-                let net = ictwb_ingest::link::downlink_per_unit(gw);
-                if net <= 0.0 {
-                    let msg = format!(
-                        "【连接】{} 只有 {:.0} 个口，扣掉 1 个上行后净下联 0 个——下面还要接 {down:.0} 台，这台插不下：换一台多口网关，或把下面几层改成串联 / 中间加一台交换机",
-                        gw.label,
-                        net + 1.0
-                    );
-                    if said.insert(msg.clone()) {
-                        println!("  {msg}");
-                    }
-                }
+        let msg = if !has_ports {
+            format!(
+                "【连接】{} 这个型号没登记端口数（电口/光口都没有），下联口够不够算不出来——先补这台的口数参数，别再按「接得上」下单",
+                gw.label
+            )
+        } else {
+            let net = ictwb_ingest::link::downlink_per_unit(gw);
+            if net > 0.0 {
+                continue;
             }
+            format!(
+                "【连接】{} 只有 {:.0} 个口，扣掉 1 个上行后净下联 0 个——下面还要接 {down:.0} 台，这台插不下：换一台多口网关，或把下面几层改成串联 / 中间加一台交换机",
+                gw.label,
+                net + 1.0
+            )
+        };
+        if said.insert(msg.clone()) {
+            println!("  {msg}");
+        }
+    }
+    // review 276 建议②的另一半：连接模型只按**第一台**网关建边（`build_links` 用 `gateways.first()`），
+    // 客户写了第二台时它一条边都没有，端口自然永远不会被核。这层不是「没报」而是「没算」，
+    // 明说，别让人以为第二台已经验过。
+    let gw_rows = set
+        .rows
+        .iter()
+        .filter(|r| matches!(r.cand.cls.as_deref(), Some("gateway") | Some("router")))
+        .count();
+    if gw_rows > 1 {
+        let msg = format!(
+            "【连接】本单写了 {gw_rows} 台网关（出口/备用），连接账只按第一台算——其余台的端口没参与核算，接法（主备 / 双出口）请人工确认",
+        );
+        if said.insert(msg.clone()) {
+            println!("  {msg}");
         }
     }
 }
