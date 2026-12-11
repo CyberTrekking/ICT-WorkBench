@@ -142,7 +142,8 @@ fn gateway_port_need_is_clamped_to_the_widest_in_library() {
     };
     let cands = vec![gw(5.0), gw(10.0)];
     let msg = clamp_gateway_ports(&mut d, &cands).expect("13 个下联 > 库里最宽 10");
-    assert!(msg.contains("最宽的网关也只有 10 个口"), "要说清库里宽度：{msg}");
+    assert!(msg.contains("本单能选的网关里最宽也只有 10 个口"), "要说清本单可选宽度（不许说成库里到顶）：{msg}");
+    assert!(!msg.contains("库里最宽的网关"), "库里还有没定品类的更宽机器：{msg}");
     let need = d.lines[0]
         .hard
         .iter()
@@ -262,7 +263,7 @@ fn controller_hangs_off_the_switch_layer_not_the_gateway() {
     let mut d = demand(vec![
         line("有线接入", "switch", 4),
         line("无线覆盖", "ap", 120),
-        line("无线控制器（统一管理 AP，按整网常规补的）", "ac", 1),
+        line("无线控制器（按整网常规补的）", "ac", 1),
     ]);
     ensure_gateway(&mut d).expect("应补一层");
     let need = d.lines[0]
@@ -279,7 +280,7 @@ fn controller_hangs_off_the_switch_layer_not_the_gateway() {
 fn controller_without_a_switch_layer_occupies_a_gateway_port() {
     let mut d = demand(vec![
         line("无线覆盖", "ap", 5),
-        line("无线控制器（统一管理 AP，按整网常规补的）", "ac", 1),
+        line("无线控制器（按整网常规补的）", "ac", 1),
     ]);
     ensure_gateway(&mut d).expect("应补一层");
     let need = d.lines[0]

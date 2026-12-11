@@ -3878,9 +3878,13 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
         } else {
             "另配 AC（库里暂无 AC 型号，需另行采购）".to_string()
         };
+        // review 288 P1：原来这里写「官网登记『最大可管理 AP 数(路由模式) 200』，网关自己管得下」——
+        // 那个 200 是库里最贵那台网关（<该网关型号>）的登记值，而本单实际交付的常是几口百元机
+        // （官网登记 32 台），同一函数上一段注释还写着「网关侧 0 台登记了可管理 AP 数」，
+        // 同一屏两个口径。门槛是**用户拍的整网口径**，不是本机型号能力：照实这么写。
         let why = if optical_day {
             format!(
-                "不超过 {GATEWAY_MAX_APS} 台，网关自己管得下（官网登记「最大可管理 AP 数(路由模式) {GATEWAY_MAX_APS}」），按用户口径不单独配控制器"
+                "按用户口径（光 AP 单不超过 {GATEWAY_MAX_APS} 台）不单独配控制器——**这是整网口径、不是本机型号口径**：网关官网有「最大可管理 AP 数」这项参数、各型号差别很大（几十台到两百台都有），但库里还没按型号入库，本单这台具体多少现在算不出来；光 AP 是否走同一口径官网也没写，请按设备版本现场确认"
             )
         } else {
             "不到 100 台，按口径不单独配无线控制器（D-358）：网关自带 AC 能管多少台**官网没登记、无法核**；选云平台管理则无需本地 AC".to_string()
@@ -3911,7 +3915,7 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
     };
 
     demand.lines.push(LineSpec {
-        label: "无线控制器（统一管理 AP，按整网常规补的）".into(),
+        label: "无线控制器（按整网常规补的）".into(),
         class: Some("ac".into()),
         qty: 1,
         hard: vec![Requirement {
@@ -3923,6 +3927,8 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
         need_poe_budget: false,
         layer: None,
     });
+    // review 287 必修②（挂三轮）：行名里原来带「统一管理 AP」——注释上面 40 行写着不许这么断，
+    // 报价单第一列却照写。行名只是提示文案，纳管路径交给 `tail` 那句「现场确认」。
     // review 285 建议①：**别断言纳管路径**。官网只写「可管理 AP、交换、网关全部设备」，
     // 光 AP 怎么进来没有一句原文，只能说「配了控制器」，现场确认。
     let optical = demand.optical_ok
@@ -4107,7 +4113,7 @@ pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String
     // 自相矛盾——N 既当下联又当总数。拆成「下游台数 + 1 个上行 = 总数」。
     let down = (want - 1.0).max(0.0);
     Some(format!(
-        "出口网关这层：要接 {down:.0} 台下游 + 1 个上行 = {want:.0} 个口，库里最宽的网关也只有 {max_total:.0} 个口（净下联 {:.0} 个）——已按最宽的那台配，多出来的部分现场要走交换机串联或中间加一台，不要再往网关上加。",
+        "出口网关这层：要接 {down:.0} 台下游 + 1 个上行 = {want:.0} 个口，本单能选的网关里最宽也只有 {max_total:.0} 个口（净下联 {:.0} 个）——已按最宽的那台配，多出来的部分现场要走交换机串联或中间加一台，不要再往网关上加。报价单里若有还没定品类的设备，可能还有更宽的机器；先把品类定完，再决定要不要加交换机。",
         (max_total - 1.0).max(0.0)
     ))
 }
@@ -5318,7 +5324,10 @@ cls: Some("switch".into()),
             layer: None,
         }];
         let msg = ensure_wireless_controller(&mut d, &cands).unwrap();
-        assert!(msg.contains("网关自己管得下"), "{msg}");
+        // review 288 P1：不许再说「网关自己管得下（官网登记 200）」——那个 200 是一台贵机型的登记值，
+        // 本单交付的常是登记 32 台的百元机。只能说「按用户口径不配 + 本机口径未入库、现场确认」。
+        assert!(msg.contains("整网口径、不是本机型号口径"), "{msg}");
+        assert!(!msg.contains("网关自己管得下"), "不许把 200 说成网关能力：{msg}");
         assert_eq!(d.lines.len(), 1, "200 台以内不自动塞控制器");
     }
 

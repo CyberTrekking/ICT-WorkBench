@@ -545,10 +545,10 @@ pub fn check_gateway_uplinks(links: &[Link]) -> Vec<String> {
     check_gateway_uplinks_with(links, None)
 }
 
-/// 同 [`check_gateway_uplinks`]，但带上「库里最宽的网关净下联口数」。
+/// 同 [`check_gateway_uplinks`]，但带上「**本单能选的**网关里最宽的净下联口数」。
 ///
 /// review 286 的 P3：`r275_chain10`（10 层汇聚直连网关）被选中一台 4 口机，
-/// 屏幕写「差 6 个」——客户第一反应是「换台口多的」，可库里最宽的网关净下联只有 9 个，
+/// 屏幕写「差 6 个」——客户第一反应是「换台口多的」，可本单能选的网关里最宽也只有 9 个净下联口，
 /// 这单要接 10 台，**换哪台都差 1**。`clamp_gateway_ports` 早就按最宽封过顶，
 /// 只是这句话没跟着改口，等于给了一条不存在的出路。
 pub fn check_gateway_uplinks_with(links: &[Link], widest: Option<f64>) -> Vec<String> {
@@ -580,12 +580,12 @@ pub fn check_gateway_uplinks_with(links: &[Link], widest: Option<f64>) -> Vec<St
         let tail = match widest {
             // 连库里最宽的那台都塞不下：别再让人去「换台口多的」。
             Some(w) if w >= cap - 1e-9 && w + 1e-9 < uplinks => format!(
-                "库里最宽的网关也只有 {w:.0} 个净下联口，这单要接 {uplinks:.0} 台——**换网关也差 {:.0} 个**：把下面几层改成串联，或中间加一台交换机",
+                "本单能选的网关里最宽也只有 {w:.0} 个净下联口，这单要接 {uplinks:.0} 台——**换网关也差 {:.0} 个**：把下面几层改成串联，或中间加一台交换机（报价单里若有还没定品类的设备，可能还有更宽的机器；先定完品类再决定）",
                 uplinks - w
             ),
             // 库里有更宽的、够用的机子：这才是可执行的出路。
             Some(w) if w + 1e-9 >= uplinks => format!(
-                "库里还有净下联 {w:.0} 个口的网关，换那台就够"
+                "本单能选的网关里还有净下联 {w:.0} 个口的，换那台就够"
             ),
             _ => "把下面几层改成串联、或中间加一台交换机".to_string(),
         };

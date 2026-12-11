@@ -1839,8 +1839,27 @@ fn main() {
             .map(|v| format!("{} 档", v.join(" / ")))
             .collect()
     };
-    let same_desc = if dup_tiers.len() == 1 && sigs.len() == 2 {
-        format!("{}是同一套清单", dup_tiers[0])
+    // review 290 建议②：只说「其中 X / Y 相同」，客户还得自己拿三减二去推哪档不同。
+    // 重复组之外剩下的那档直接点名：「均衡档和性能档是一套，经济档不同——按两套核」。
+    let lone_tiers: Vec<&str> = {
+        use std::collections::BTreeMap;
+        let mut cnt: BTreeMap<&str, usize> = BTreeMap::new();
+        for (tier, sig) in &sigs {
+            *cnt.entry(sig.as_str()).or_insert(0) += 1;
+        }
+        sigs.iter()
+            .filter(|(_, sig)| cnt.get(sig.as_str()).copied().unwrap_or(0) == 1)
+            .map(|(tier, _)| *tier)
+            .collect()
+    };
+    let same_desc = if dup_tiers.len() == 1
+        && !lone_tiers.is_empty()
+        && lone_tiers.len() + dup_tiers[0].matches('/').count() + 1 == sigs.len()
+    {
+        let dup = dup_tiers[0].replace(" / ", "档和").replace(" 档", "");
+        let dup = format!("{dup}档");
+        let lone = lone_tiers.join("、");
+        format!("{dup}出的是一套清单，{lone}档不同——对账按两套核")
     } else if dup_tiers.len() == 1 && dup_tiers[0].matches('/').count() + 1 == sigs.len() {
         format!("{}是同一套清单（三档实际只有一套）", dup_tiers[0])
     } else if !dup_tiers.is_empty() {

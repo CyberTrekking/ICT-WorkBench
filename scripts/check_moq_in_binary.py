@@ -120,7 +120,7 @@ def bundle_files() -> list[tuple[Path, str]]:
         if not d.is_dir():
             continue
         for p in sorted(d.rglob("*")):
-            if not p.is_file():
+            if not p.is_file() or _is_os_metadata(p):
                 continue
             rel = p.relative_to(d).as_posix()
             if ".app/" in rel:
@@ -133,6 +133,16 @@ KNOWN_INTERMEDIATE_SUFFIXES = (".d", ".rlib", ".rmeta")
 KNOWN_INTERMEDIATE_NAMES = {
     ".cargo-artifact-lock", ".cargo-build-lock", ".cargo-lock", ".rustc_info.json", "CACHEDIR.TAG",
 }
+
+# 操作系统自己写进去的元数据，不是谁放的产物（review 290 P3）。
+# macOS 只要进过一次 `target/debug` 就可能重写 `.DS_Store`，删了下次构建又长出来——
+# 这类红会把人训练成「红了就删了重跑」，真正的未登记产物就跟着被忽略。
+OS_METADATA_NAMES = {".DS_Store", "Thumbs.db", "desktop.ini"}
+OS_METADATA_SUFFIXES = (".localized",)
+
+
+def _is_os_metadata(p: Path) -> bool:
+    return p.name in OS_METADATA_NAMES or p.suffix in OS_METADATA_SUFFIXES
 # `bundle` **不在**这里（round 242 E2）：它恰恰是出包目录，一个 `bundle/dmg/App.dmg` 就躺在里面。
 # `.app` 内的内容归 `bundle_files()`；`.app` 以外的条目必须进 `SIDE_REGISTRY`，否则 FAIL。
 KNOWN_INTERMEDIATE_DIRS = {
@@ -179,6 +189,8 @@ def side_products() -> tuple[list[tuple[Path, str]], list[str]]:
         for p in sorted(d.iterdir()):
             if p.name in REGISTRY or p.name in KNOWN_INTERMEDIATE_NAMES:
                 continue
+            if _is_os_metadata(p):
+                continue
             if p.is_file() and p.suffix in KNOWN_INTERMEDIATE_SUFFIXES:
                 continue
             if p.is_dir() and p.name in KNOWN_INTERMEDIATE_DIRS:
@@ -191,7 +203,7 @@ def side_products() -> tuple[list[tuple[Path, str]], list[str]]:
                 continue
             # 目录：逐文件判（`bundle/` 走这条，`.app` 内的跳过，其余必须登记）
             for q in sorted(p.rglob("*")):
-                if not q.is_file():
+                if not q.is_file() or _is_os_metadata(q):
                     continue
                 rel = q.relative_to(d).as_posix()
                 if ".app/" in rel:

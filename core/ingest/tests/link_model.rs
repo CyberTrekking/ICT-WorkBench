@@ -708,11 +708,12 @@ fn ceiling_shortfall_says_even_the_widest_gateway_is_short() {
     let links = build_links(&s);
     let msgs = check_gateway_uplinks_with(&links, Some(9.0)).join("\n");
     assert!(msgs.contains("差 6 个"), "对这台机的缺口照实说：{msgs}");
-    assert!(msgs.contains("库里最宽的网关也只有 9"), "要报天花板：{msgs}");
+    assert!(msgs.contains("本单能选的网关里最宽也只有 9"), "要报天花板，且主语限定在「本单能选的」：{msgs}");
+    assert!(!msgs.contains("库里最宽的网关"), "库里还有没定品类的更宽机器，不能说库里到顶：{msgs}");
     assert!(msgs.contains("换网关也差 1 个"), "要说清换网关无解：{msgs}");
     assert!(!msgs.contains("换那台就够"), "不许给不存在的出路：{msgs}");
 
     // 库里确实有更宽的机子时，才给「换那台就够」
     let msgs = check_gateway_uplinks_with(&links, Some(24.0)).join("\n");
-    assert!(msgs.contains("库里还有净下联 24 个口的网关，换那台就够"), "{msgs}");
+    assert!(msgs.contains("本单能选的网关里还有净下联 24 个口的，换那台就够"), "{msgs}");
 }
