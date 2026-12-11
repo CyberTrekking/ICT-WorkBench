@@ -520,6 +520,8 @@ fn main() {
     // D-534：配置运行期读盘，来源必须打到结果页首行（round 186 P1：改盘上文件不生效还看不出来）
     let (cfg, cfg_src) = Config::load(arg("--config").as_deref());
     let classes = load_class(&arg("--class-file").unwrap_or_else(|| ".local/device-class.tsv".into()));
+    // 品类表漂移提醒按品类记账（review 305 P3②）：同一句全会话只说一次。
+    let mut drift_said: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
     let demand = match arg("--demand") {
         Some(p) => parse_demand(&std::fs::read_to_string(&p).expect("需求文件读不到")).expect("需求格式错"),
@@ -611,7 +613,9 @@ fn main() {
         // review 302 P3③：台数以库里 `role=finished` 为真，表漂了就打一句「表该重生成」。
         let (n_fe, fe_drift) = ictwb_ingest::plan::count_class_in_db(&db, &classes, "fe_switch");
         if let Some(msg) = ictwb_ingest::plan::drift_notice("fe_switch", fe_drift) {
-            println!("· {msg}");
+            if drift_said.insert("fe_switch".into()) {
+                println!("· {msg}");
+            }
         }
         let access_layers = demand
             .lines
@@ -833,9 +837,24 @@ fn main() {
         plan_all_tiers_full(&demand, &cands, &cfg, &known, Some(&subs), &cases, &rig);
 
     // review 303 P3①：漂移提醒只覆盖了百兆那一条路（上面 `fe_drift > 0` 那段），
-    // 而 `[0 台可选]` 的台数走的也是「按库算」，表漂了却不提一句。这里按品类去重说一次
-    // ——三档各层都会走到同一段，不按品类记账就会同一句刷三遍。
-    let mut drift_said: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // 而 `[0 台可选]` 的台数走的也是「按库算」，表漂了却不提一句。
+    // review 305 P3②：上一版把这段挂在 `if t.ok.is_empty()` 里——**只有这层恰好 0 台可选才说**。
+    // 实测往表里加一行 `ZZ-FAKE-0002 gateway` 后跑 `r275_chain10`（网关层选得上），`[注意]` 出现 0 次；
+    // 同一张表跑 `r261_pinsplit`（分光器层选不上）才 1 次。表漂是**品类表**的事，与这层选不选得上无关，
+    // 所以在读表后按「本单提到过的品类」统一说一次，三档各层不重复。
+    {
+        let mut mentioned: Vec<String> = demand.lines.iter().filter_map(|l| l.class.clone()).collect();
+        mentioned.sort();
+        mentioned.dedup();
+        for c in mentioned {
+            let (_, drift) = ictwb_ingest::plan::count_class_in_db(&db, &classes, &c);
+            if let Some(msg) = ictwb_ingest::plan::drift_notice(&c, drift) {
+                if drift_said.insert(c) {
+                    println!("· {msg}");
+                }
+            }
+        }
+    }
     for (i, t) in triages.iter().enumerate() {
         let l = &demand.lines[i];
         // review 283 必修②：层头的「证据不足」只数**品类对得上但缺参**的，
@@ -863,19 +882,12 @@ fn main() {
             let pick: Option<&(ictwb_ingest::plan::Cand, Vec<String>)> =
                 same.first().copied().or(undecided).or_else(|| t.unsure.first());
             // 全库同品类成品台数（过滤前拍的那份快照）。0 台 = 这个品类库里真的没有。
-            // review 303 P3①：台数走库（`.0`），但漂移数不能随手丢掉——表里有、库里不是成品的
-            // 那几台会让「库里 N 台」看起来跟品类表对不上，得让客户知道该重跑生成脚本。
-            let (lib_like, lib_drift) = l
+            // 漂移提醒已提到读表那一处按品类统一打（review 305 P3②），这里只取台数。
+            let (lib_like, _lib_drift) = l
                 .class
                 .as_deref()
                 .map(|c| ictwb_ingest::plan::count_class_in_db(&db, &classes, c))
                 .unwrap_or((0, 0));
-            if let Some(msg) = ictwb_ingest::plan::drift_notice(l.class.as_deref().unwrap_or(""), lib_drift) {
-                let key = l.class.clone().unwrap_or_default();
-                if drift_said.insert(key) {
-                    println!("· {msg}");
-                }
-            }
             match pick {
                 Some((c, why)) => println!("    最接近的是 {}，但 {}", c.sku, why.join("；")),
                 // 品类核对轮（round 297）实测到的假话：这一层 0 台可选时，原来无条件说

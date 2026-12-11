@@ -27,13 +27,23 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   # pid 可能被复用（老锁的 pid 恰好被别的进程拿到）：除了 kill -0，再看一眼命令名像不像 ci_local。
   # 不像就当残锁处理——否则一把几百年前的锁能把 CI 永远挡在门外。
   HOLDER_CMD=$(ps -o command= -p "${HOLDER:-0}" 2>/dev/null || true)
+  # review 305 P3③：只认「bash 开头 + 命令行里有 scripts/ci_local.sh」——`grep -q ci_local`
+  # 会把 `vim scripts/ci_local.sh` 这种活进程也当成持锁者（要 pid 复用 + 命令名同时命中，未复现）。
   if [ -n "$HOLDER" ] && kill -0 "$HOLDER" 2>/dev/null \
-     && printf '%s' "$HOLDER_CMD" | grep -q 'ci_local'; then
+     && printf '%s' "$HOLDER_CMD" | grep -Eq '(^|[ /])bash .*scripts/ci_local\.sh'; then
     printf 'FAIL  另一个 CI 正在跑（pid %s，锁 %s）——并发跑会让变异自检出假红，等它结束再跑\n' "$HOLDER" "$LOCK_DIR"
     exit 2
   fi
-  # 持锁进程已不在：清残锁重取一次（不递归，不无限重试）
-  rm -rf "$LOCK_DIR"
+  # 持锁进程已不在：清残锁重取一次（不递归，不无限重试）。
+  # review 305 P3③：`rm -rf` + `mkdir` 是两个动作，两把同时撞上同一把残锁时 B 的 rm 可能
+  # 删掉 A 刚建的锁目录，于是两把都进去（20 轮没复现，理论项）。改用 `mv`：rename 原子，
+  # 同一时刻只有一个进程能把旧目录搬走，搬不走的那个直接退出。
+  STALE="$LOCK_DIR.stale.$$"
+  if ! mv "$LOCK_DIR" "$STALE" 2>/dev/null; then
+    printf 'FAIL  残锁被别人抢先清掉 / 抢建（锁 %s），重跑一次\n' "$LOCK_DIR"
+    exit 2
+  fi
+  rm -rf "$STALE"
   if ! mkdir "$LOCK_DIR" 2>/dev/null; then
     printf 'FAIL  锁目录清不掉（%s），手工处理后再跑\n' "$LOCK_DIR"
     exit 2
@@ -42,9 +52,9 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
 fi
 echo $$ >"$LOCK_DIR/pid"
 # 放锁时机（review 303 P2）。
-# 原来的洞：`trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM` —— 收到 INT/TERM 只删锁、不退出；
-# `timeout 5 bash ci_local.sh` 之后它照样跑完 39 项，而锁已经没了：客户按 Ctrl-C 以为停了，
-# 再起一个 CI，两个真的同时在跑，变异自检照样互踩。这是把互斥主动让开。
+# 原来的洞：`trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM` —— 收到 INT/TERM 只删锁、不退出。
+# **勘误（review 305 实测 T2 / T4 / i_old）**：那时锁其实一直在、跑完才删，客户 Ctrl-C 之后
+# 想起第二把会被挡住——真实的坑只有「停不下来」（白烧几分钟），不是互斥让开。原文按 1.4 留在此处。
 #
 # 复验时又挖出一层：**trap 连「停下来」都做不到**。bash 只在**前台子进程结束后**才执行挂起的
 # trap——实测 `trap "…exit 130" TERM; sleep 20` 被 `timeout 3` 杀仍跑满 20s；对整个进程组发
