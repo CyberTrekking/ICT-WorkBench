@@ -142,7 +142,7 @@ fn gateway_port_need_is_clamped_to_the_widest_in_library() {
     };
     let cands = vec![gw(5.0), gw(10.0)];
     let msg = clamp_gateway_ports(&mut d, &cands).expect("13 个下联 > 库里最宽 10");
-    assert!(msg.contains("本单能选的网关里最宽也只有 10 个口"), "要说清本单可选宽度（不许说成库里到顶）：{msg}");
+    assert!(msg.contains("已定品类的网关里最宽也只有 10 个口"), "要说清「已定品类」的宽度（不许说成库里到顶）：{msg}");
     assert!(!msg.contains("库里最宽的网关"), "库里还有没定品类的更宽机器：{msg}");
     let need = d.lines[0]
         .hard

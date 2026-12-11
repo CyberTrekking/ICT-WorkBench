@@ -1859,7 +1859,7 @@ fn main() {
         let dup = dup_tiers[0].replace(" / ", "档和").replace(" 档", "");
         let dup = format!("{dup}档");
         let lone = lone_tiers.join("、");
-        format!("{dup}出的是一套清单，{lone}档不同——对账按两套核")
+        format!("{dup}出的是一套清单，{lone}档不同；对账按两套核")
     } else if dup_tiers.len() == 1 && dup_tiers[0].matches('/').count() + 1 == sigs.len() {
         format!("{}是同一套清单（三档实际只有一套）", dup_tiers[0])
     } else if !dup_tiers.is_empty() {
@@ -1903,7 +1903,7 @@ fn main() {
             .collect();
         if !pinned.is_empty() {
             println!(
-                "\n注意：{}——因为你在这些层点名了型号（{}），引擎只能按你点的出。",
+                "\n注意：{}。因为你在这些层点名了型号（{}），引擎只能按你点的出。",
                 same_desc,
                 pinned.join("、")
             );
@@ -1912,7 +1912,7 @@ fn main() {
             );
         } else if !rule_rewrites.is_empty() && rule_rewrites.len() >= sigs.len() {
             println!(
-                "\n注意：{}——不是三档没做，是规则把各档都换成了同一台：",
+                "\n注意：{}。不是三档没做，是规则把各档都换成了同一台：",
                 same_desc
             );
             for n in &rule_rewrites {
@@ -1933,13 +1933,16 @@ fn main() {
                 .collect();
             if thin.len() == triages.len() {
                 println!(
-                    "\n注意：{}——每一层都只有 ≤1 台合规型号，这是**数据缺口**（补型号才解决），不是三档没做。",
+                    "\n注意：{}。每一层都只有 ≤1 台合规型号，这是**数据缺口**（补型号才解决），不是三档没做。",
                     same_desc
                 );
             } else {
+                // review 291 P2-1：这条分支原来按 `sigs.len()` 打「三档有 3 套签名重复」——
+                // 打的是**档数**，不是重复套数；`d572-400`（146,783 / 154,582 / 154,582）
+                // 三档其实是两套，屏幕却说 3 套，正是 290 要修的那个「对账对不上」。
                 println!(
-                    "\n注意：三档有 {} 套签名重复——不是没合规型号可选，是这些层的三档排序键挑出了同一台：",
-                    sigs.len()
+                    "\n注意：{}。不是没合规型号可选，是这些层的三档排序键挑出了同一台：",
+                    same_desc
                 );
                 if !thin.is_empty() {
                     println!("  其中确实只有一台可选的层：{}", thin.join("、"));
