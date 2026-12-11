@@ -1206,11 +1206,29 @@ fn main() {
                         controllers,
                         host_is_core,
                     );
+                    // review 295 P3 ②：「最大的一层」原来打的是 `core_label`——核心 1×9 口 +
+                    // 接入 5×24 口的单，会出现「最大的一层「核心交换机」可用 115 口」，
+                    // 115 是接入层的口。取**实际最宽那一行**的标签。
+                    let widest_idx = (0..sw_layers.len())
+                        .max_by(|&a, &b| {
+                            sw_layers[a]
+                                .1
+                                .partial_cmp(&sw_layers[b].1)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .unwrap_or(0);
+                    let widest_label = &sw_layers[widest_idx].3;
                     let d = f64::from(widest_need);
                     if best_usable + 1e-9 < d {
+                        // review 295 P3 ①：没有控制器时别再写「（含控制器 0 台）」。
+                        let ac_hint = if controllers > 0 {
+                            format!("（含控制器 {controllers} 台）")
+                        } else {
+                            String::new()
+                        };
                         // 没有任何一层能独自装下：连落点都没有，这条优先报
                         println!(
-                            "  [PORT_SHORT] 拦 · 端口账：最大的一层「{core_label}」可用 {best_usable:.0} 口（已扣每台 1 口上联），下游要 {widest_need} 台（含控制器 {controllers} 台）"
+                            "  [PORT_SHORT] 拦 · 端口账：最大的一层「{widest_label}」可用 {best_usable:.0} 口（已扣每台 1 口上联），下游要 {widest_need} 台{ac_hint}"
                         );
                         blocked = true;
                     } else if access_total + 1e-9 < f64::from(access_need) {
