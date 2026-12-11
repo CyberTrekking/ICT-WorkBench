@@ -275,3 +275,51 @@ fn missing_olt_layer_gets_its_own_unpaired_edge() {
     let warns = check_links(&s, &links);
     assert!(warns.iter().all(|w| !w.contains("OLT 微")), "不许把缺层的账记到微层：{warns:?}");
 }
+
+// review 264 必修：聚合节点名不许无条件写「按 OLT 层拆分」。
+// 客户手写两行分光器（甲/乙）→ 没按层配上，节点名要说「明细 2 行」，且不许再打「没按层对上」的噪声
+//（客户从没要求按层）。
+#[test]
+fn hand_written_splitter_rows_are_not_called_per_layer() {
+    let s = set(vec![
+        row("OLT A", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
+        row("OLT B", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
+        row("分光器 甲", None, 3, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("分光器 乙", None, 20, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+    ]);
+    let links = build_links(&s);
+    let names: Vec<&str> = links.iter().filter(|l| l.port_kind == "分光器下联口").map(|l| l.from.as_str()).collect();
+    assert_eq!(names, vec!["分光器（明细 2 行，共 23 台）"], "手写多行不许叫「按 OLT 层拆分」");
+    let warns = check_links(&s, &links);
+    assert!(
+        warns.iter().all(|w| !w.contains("没按层对上")),
+        "客户手写多行不是「拆坏了」，不许打这句：{warns:?}"
+    );
+}
+
+// review 264 建议③：label 只改坏一行时，不许出现「一半配上一半配不上还报缺机」的中间态。
+// 允许两种结果：整批进 olt#all，或者该行单独进 olt#missing——但另一个层必须老实认自己那行。
+#[test]
+fn one_mangled_label_does_not_produce_half_paired_state() {
+    let s = set(vec![
+        row("OLT A", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
+        row("OLT B", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
+        // A 那行名字被改坏一个字
+        row("分光器（OLT A 这层）", None, 3, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("分光器（OLT B 这一层）", None, 20, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+    ]);
+    let links = build_links(&s);
+    let a_edges: Vec<&str> = links.iter().filter(|l| l.from == "OLT A").map(|l| l.to.as_str()).collect();
+    let b_edges: Vec<&str> = links.iter().filter(|l| l.from == "OLT B").map(|l| l.to.as_str()).collect();
+    // 不许出现「A 认了 B 那行」这种错配
+    assert!(!a_edges.contains(&"分光器（OLT B 这一层）"), "A 不许认 B 的行");
+    assert_eq!(b_edges, vec!["分光器（OLT B 这一层）"], "B 要老实认自己那行");
+    let missing: Vec<&str> = links
+        .iter()
+        .filter(|l| l.from == "（缺 OLT 的那层）")
+        .map(|l| l.to.as_str())
+        .collect();
+    assert_eq!(missing, vec!["分光器（OLT A 这层）"], "改坏那行只能单独进缺层边");
+}

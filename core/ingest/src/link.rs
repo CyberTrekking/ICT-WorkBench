@@ -105,7 +105,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
     if !olts.is_empty() {
         // 多台 OLT 视为并列上联到网关，逐条建边（不合并成一条，免得看不出是几台）
         if let Some(gw) = gateways.first() {
-            for olt in &olts {
+            for (gi, olt) in olts.iter().enumerate() {
                 links.push(Link {
                     from: gw.label.clone(),
                     to: olt.label.clone(),
@@ -114,7 +114,8 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                     port_kind: "电口 / 光口",
                     capacity_unknown: downlink_per_unit(gw) <= 0.0,
                     from_cls: cls_of(gw).to_string(),
-                    from_key: "gw#0".to_string(),
+                    // 网关行的行序键（网关只有一台时就是 gw#0）
+                    from_key: format!("gw#{gi}"),
                 });
             }
         }
@@ -200,10 +201,16 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         }
         // 分光器 → ONU：按 ONU 行逐条建边，口数不跨行合计（免得记到错的对象头上）。
         // 拆成多行时聚合名要说清是「合起来多少台」——不然「等 3 台合计」会被读成一行有那么多口。
+        // review 264 必修：只有**真按层配上**的分光器才能叫「按 OLT 层拆分」。
+        // 原来判据只有「各行 label 是否一致」：客户手写两行分光器（甲/乙）也会被叫成
+        // 「按 OLT 层拆分」，而同屏上一句刚说「没按层对上，按整批结账」——两句互相否定。
+        let all_paired = matched > 0 && unpaired.is_empty();
         let split_label = if splitters.iter().all(|r| r.label == splitters[0].label) {
             many_label(&splitters, &splitters[0].label, splitters.len())
-        } else {
+        } else if all_paired {
             format!("分光器（按 OLT 层拆分，共 {} 台）", total_split as u32)
+        } else {
+            format!("分光器（明细 {} 行，共 {} 台）", splitters.len(), total_split as u32)
         };
         let split_cap = sum_capacity(&splitters);
         for onu in &onus {
@@ -263,10 +270,13 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
     let mut done: Vec<String> = Vec::new();
     // 「明细已是按层拆的多行」才谈得上「没按层对上」：客户只写一行分光器时，
     // 整批结账本来就是对的，不该打提示。
+    // 只认「引擎拆出来的行」（`分光器（X 这一层）`）：客户手写两行分光器从没说要按层，
+    // 对它说「确认明细是按层拆的行」是噪声（review 264 建议①）。
+    let looks_split = |label: &str| label.starts_with("分光器（") && label.ends_with(" 这一层）");
     let split_rows = set
         .rows
         .iter()
-        .filter(|r| cls_of(r) == "splitter")
+        .filter(|r| cls_of(r) == "splitter" && looks_split(&r.label))
         .count();
     for link in links {
         // 同一上联方的所有下联行共用同一批口：按用量合计比容量，且每个上联方只报一次。
