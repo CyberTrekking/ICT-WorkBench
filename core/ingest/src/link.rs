@@ -32,6 +32,9 @@ pub struct Link {
     /// 两层都叫「OLT」时名字会撞：拿名字分组结账会把两台合并成一台，报出假缺口。
     /// 分组、去重一律按这个键。
     pub from_key: String,
+    /// 只用来出声、不该进「连接」清单的占位边（如「某台 OLT 没分到分光器」）。
+    /// 上屏的是 `check_links` 里那句人话，不是 `from → to` 这种假链路。
+    pub silent: bool,
     /// 这条边是「行名写坏后按括号里的层名认领」出来的：连接账要提示改行名，
     /// 而不是说这层缺 OLT（review 265 必修）。
     pub name_typo: bool,
@@ -157,6 +160,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                     // gw#0/1/2 三个键；今天 check_links 跳过网关所以看不出错，但别留着。
                     from_key: "gw#0".to_string(),
                     name_typo: false,
+                    silent: false,
                 });
             }
         }
@@ -206,6 +210,24 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
             rows.sort_by(|a, b| splitters[*b].qty.cmp(&splitters[*a].qty));
+            // review 267 必修③：3 台同名 OLT 只有 2 行分光器时，`zip` 会把第 3 台**静默丢掉**——
+            // 它既没有边、也没有任何提示，单子照样出价，客户以为每台都配了分光器。
+            // 剩下的机器各留一条占位边（`silent`，不上「连接」清单），由 check_links 出声。
+            let zipped = ois.len().min(rows.len());
+            for oi in ois.iter().skip(zipped) {
+                links.push(Link {
+                    from: olts[*oi].label.clone(),
+                    to: "（没有分到分光器）".to_string(),
+                    ports: 0.0,
+                    capacity: downlink_ports(olts[*oi]),
+                    port_kind: port_kind("olt"),
+                    capacity_unknown: false,
+                    from_cls: "olt".to_string(),
+                    from_key: format!("olt#starved#{oi}"),
+                    name_typo: false,
+                    silent: true,
+                });
+            }
             for (oi, si) in ois.iter().zip(rows.iter()) {
                 let olt = olts[*oi];
                 let sp = splitters[*si];
@@ -221,6 +243,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                     from_cls: "olt".to_string(),
                     from_key: format!("olt#{oi}"),
                     name_typo: false,
+                    silent: false,
                 });
             }
         }
@@ -273,6 +296,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 from_key: format!("olt#ambiguous#{name}"),
                 // 这条自己有一句「分不清归哪台」，不再叠一句「改行名」
                 name_typo: false,
+                silent: false,
             });
             list.iter().for_each(|si| used[*si] = true);
         }
@@ -290,6 +314,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 from_cls: "olt".to_string(),
                 from_key: format!("olt#{oi}"),
                 name_typo: typo,
+                silent: false,
             });
         }
         // 没配对上的分光器（某层没选出 OLT）：**只带它自己的台数**，
@@ -309,6 +334,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 from_cls: "olt".to_string(),
                 from_key: "olt#all".to_string(),
                 name_typo: false,
+                silent: false,
             });
             used.iter_mut().for_each(|u| *u = true);
         }
@@ -332,6 +358,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 from_cls: "olt".to_string(),
                 from_key: "olt#missing".to_string(),
                 name_typo: false,
+                silent: false,
             });
         }
         // 分光器 → ONU：按 ONU 行逐条建边，口数不跨行合计（免得记到错的对象头上）。
@@ -359,6 +386,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 from_cls: "splitter".to_string(),
                 from_key: "split#all".to_string(),
                 name_typo: false,
+                silent: false,
             });
         }
     }
@@ -394,6 +422,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
             from_cls: cls_of(upper).to_string(),
             from_key: format!("sw#{wi}"),
             name_typo: false,
+            silent: false,
         });
     }
     links
@@ -433,6 +462,10 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
         // review 263 必修：缺 OLT 的那层不是「口数不够」，是「没有上游」。
         // 原来走通用文案会说「这台（这批）只有 0 个」，对一台不存在的机器说话，
         // 还把 25 台（台数）说成 25 个口。单列一句，把缺的是什么讲清。
+        // 占位边（同名 OLT 有台没分到分光器）只出声，不进口数核算；出声那句在下面按名字统一打。
+        if link.from_key.starts_with("olt#starved#") {
+            continue;
+        }
         if link.from_key.starts_with("olt#ambiguous#") {
             let name = link.from_key.trim_start_matches("olt#ambiguous#").to_string();
             let n: u32 = set
@@ -480,12 +513,12 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
         if link.capacity + 1e-9 < used {
             // 合并成一笔账后，客户只看得见第一条边的行名，会以为只挂了一行；
             // 把这台名下所有分光器行名一起列出来（review 266 建议②）。
-            let mut rows: Vec<&str> = links
-                .iter()
-                .filter(|l| l.from_key == link.from_key)
-                .map(|l| l.to.as_str())
-                .collect();
-            rows.dedup();
+            let mut rows: Vec<&str> = Vec::new();
+            for l in links.iter().filter(|l| l.from_key == link.from_key) {
+                if !rows.contains(&l.to.as_str()) {
+                    rows.push(l.to.as_str());
+                }
+            }
             let rows_txt = if rows.len() > 1 {
                 format!("（含：{}）", rows.join(" / "))
             } else {
@@ -502,6 +535,47 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
         }
     }
 
+    // review 267 建议①：同名层按「台数降序对分光口降序」配对时是**静默**的——
+    // 20 台那行直接给了 24 口那台，一句话都没有。只陈事实、不猜意图：
+    // 全配上但现场可能相反 / 有机器没分到 / 有行分不清归哪台，三种收尾各说各的。
+    {
+        let mut groups: Vec<(String, usize, usize)> = Vec::new(); // 名字, 台数, 配上的行数
+        let ambiguous_names: Vec<String> = links
+            .iter()
+            .filter_map(|l| l.from_key.strip_prefix("olt#ambiguous#").map(|s| s.to_string()))
+            .collect();
+        for l in links.iter().filter(|l| l.from_cls == "olt" && !l.silent) {
+            let n: usize = set
+                .rows
+                .iter()
+                .filter(|r| cls_of(r) == "olt" && r.label == l.from)
+                .map(|r| r.qty as usize)
+                .sum::<usize>()
+                .max(1);
+            match groups.iter_mut().find(|(name, _, _)| *name == l.from) {
+                Some((_, _, paired)) => *paired += 1,
+                None => groups.push((l.from.clone(), n, 1)),
+            }
+        }
+        for (name, n, paired) in groups {
+            if n <= 1 {
+                continue;
+            }
+            let tail = if ambiguous_names.contains(&name) {
+                "；另有分不清归哪台的行，已单列一句".to_string()
+            } else if paired < n {
+                format!("；有 {} 台没分到，给层名加序号后重跑，否则这几台的账分不开", n - paired)
+            } else if paired > 1 {
+                format!("；若现场相反，给层名加序号（{name} 1 / {name} 2）后重跑")
+            } else {
+                String::new()
+            };
+            out.push(format!(
+                "【连接】本单有 {n} 台都叫「{name}」：分光器按台数从大到小配给了分光口多的那几台{tail}"
+            ));
+        }
+    }
+
     // review 265 必修：行名写坏（`这层` 少了「一」）时已经按括号里的层名认回已选的 OLT，
     // 这里只提示「改行名」，不许说「补一台 OLT」——那会让人多买一台。
     {
@@ -513,10 +587,10 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
             }
             seen.push(key);
             out.push(format!(
-                "【连接】{} 这个名字没按标准写法（应为「{}」）——已按括号里的层名归到 {}；改行名即可，不用补 OLT",
+                "【连接】{} 不是标准写法——已按括号里的名字归到 {}（不用补 OLT）；这行若本来不是给它的，改个名字或写成「{}」",
                 link.to,
-                crate::plan::splitter_row_label(&link.from),
-                link.from
+                link.from,
+                crate::plan::splitter_row_label(&link.from)
             ));
         }
     }

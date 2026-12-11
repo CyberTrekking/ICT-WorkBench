@@ -246,7 +246,12 @@ fn duplicate_olt_labels_are_not_merged_into_one() {
     let links = build_links(&s);
     let olt_edges: Vec<f64> = links.iter().filter(|l| l.port_kind == "PON 分光口").map(|l| l.ports).collect();
     assert_eq!(olt_edges.len(), 2, "两层同名也要各建一条：{:?}", links);
-    assert!(check_links(&s, &links).is_empty(), "每台 72 口带 12 台分光器，不该报缺口：{:?}", check_links(&s, &links));
+    // 同名层现在会陈述一句「按台数对大口」，但**不许**报口不够（review 262 必修①）
+    let warns = check_links(&s, &links);
+    assert!(
+        warns.iter().all(|w| !w.contains("下联口不够")),
+        "每台 72 口带 12 台分光器，不该报缺口：{warns:?}"
+    );
 }
 
 // review 262 必修②：某层没选出 OLT 时，没配对上的分光器只能算到「缺 OLT 的那层」，
@@ -323,7 +328,7 @@ fn mangled_label_is_recognised_not_reported_as_missing_olt() {
     assert!(missing.is_empty(), "A 选出来了，不该有缺层边：{missing:?}");
     let warns = check_links(&s, &links);
     assert!(
-        warns.iter().any(|w| w.contains("没按标准写法") && w.contains("不用补 OLT")),
+        warns.iter().any(|w| w.contains("不是标准写法") && w.contains("不用补 OLT")),
         "要说「改行名即可」：{warns:?}"
     );
     assert!(
@@ -402,5 +407,33 @@ fn same_name_olts_do_not_guess_which_row_belongs_where() {
     assert!(
         warns.iter().any(|w| w.contains("分不清这行归哪台")),
         "同名的写坏行要单说「分不清」：{warns:?}"
+    );
+}
+
+// review 267 必修③：3 台同名 OLT 只有 2 行分光器时，不许有机器既没边又没提示
+// （原来 `zip` 把第 3 台静默丢掉，单子照样出价，客户以为每台都配了分光器）。
+#[test]
+fn more_same_name_olts_than_splitter_rows_must_speak_up() {
+    let s = set(vec![
+        row("OLT", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 4.0)])),
+        row("OLT", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 16.0)])),
+        row("OLT", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 24.0)])),
+        row("分光器（OLT 这一层）", None, 20, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("分光器（OLT 这一层）", None, 3, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+    ]);
+    let links = build_links(&s);
+    assert!(
+        links.iter().filter(|l| l.silent).count() == 1,
+        "第 3 台要留下痕迹（占位边），不能凭空消失"
+    );
+    let warns = check_links(&s, &links);
+    assert!(
+        warns.iter().any(|w| w.contains("3 台都叫") && w.contains("没分到")),
+        "要明说有几台没分到：{warns:?}"
+    );
+    assert!(
+        warns.iter().all(|w| !w.contains("下联口不够")),
+        "不是口不够，是没配：{warns:?}"
     );
 }

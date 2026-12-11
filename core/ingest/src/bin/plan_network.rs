@@ -248,7 +248,7 @@ fn print_links(
     } else {
         println!("  连接：");
     }
-    for l in &links {
+    for l in links.iter().filter(|l| !l.silent) {
         println!("    {} → {}（{} 个{}）", l.from, l.to, l.ports, l.port_kind);
     }
     for msg in ictwb_ingest::link::check_links(set, &links) {
