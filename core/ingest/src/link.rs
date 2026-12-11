@@ -178,23 +178,48 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         }
     }
 
-    // 无线控制器也是挂在网关（或核心）下面吃一个口的设备，不进账就等于「白插」。
+    // 无线控制器也要吃一个口，不进账就等于「白插」。
     // review 282 P3：AC 行原来在连接清单里一条边都没有。
-    if let Some(gw) = gateways.first() {
-        for ac in rows.iter().filter(|r| cls_of(r) == "ac") {
-            links.push(Link {
-                from: gw.label.clone(),
-                to: ac.label.clone(),
-                ports: 1.0,
-                capacity: downlink_ports(gw),
-                port_kind: "电口",
-                capacity_unknown: downlink_per_unit(gw) <= 0.0,
-                from_cls: cls_of(gw).to_string(),
-                from_key: "gw#0".to_string(),
-                name_typo: false,
-                silent: false,
-                machines: 0,
-            });
+    //
+    // review 286 P2：**挂哪儿看拓扑**——有接入 / 核心交换机时 AC 就近挂交换机（现场通常这么接），
+    // 只有纯 AP 单（没有交换层）才直连网关。原来一律挂网关，与 `ensure_gateway` 的端口账
+    // 一起把「网关正好插满」的单多算一个口，判成差 1。两边口径必须同步改。
+    {
+        let switches: Vec<&PlanRow> = rows
+            .iter()
+            .filter(|r| matches!(cls_of(r), "switch" | "chassis"))
+            .collect();
+        // 挑口最多的那层承载 AC：管理设备接在容量最大的交换机上最不容易插不下。
+        let host: Option<&PlanRow> = switches
+            .iter()
+            .copied()
+            .max_by(|a, b| {
+                downlink_ports(a)
+                    .partial_cmp(&downlink_ports(b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .or_else(|| gateways.first().copied());
+        if let Some(host) = host {
+            for ac in rows.iter().filter(|r| cls_of(r) == "ac") {
+                let key = if cls_of(host) == "gateway" {
+                    "gw#0".to_string()
+                } else {
+                    format!("sw#{}", host.label)
+                };
+                links.push(Link {
+                    from: host.label.clone(),
+                    to: ac.label.clone(),
+                    ports: 1.0,
+                    capacity: downlink_ports(host),
+                    port_kind: "电口",
+                    capacity_unknown: downlink_per_unit(host) <= 0.0,
+                    from_cls: cls_of(host).to_string(),
+                    from_key: key,
+                    name_typo: false,
+                    silent: false,
+                    machines: 0,
+                });
+            }
         }
     }
 

@@ -254,11 +254,11 @@ fn two_layers_locking_the_same_gateway_yield_one_gateway_row() {
     );
 }
 
-// review 284 必修①（P1 潜在）：无线控制器也要占网关一个口。
-// 原来 AC 是在选完网关之后才补的，网关按「下游台数 + 1」刚好插满，AC 一到就差 1，
-// 而库里 6 口机型只贵几百 —— 提示却让客户「加交换机」。
+// review 286 P2（承 284 ①）：**AC 挂哪儿看拓扑**。
+// 有交换层时就近挂交换机（现场通常这么接），网关不该为它多留一个口——
+// 否则「9 台接入正好插满 10 口」的单会被算成 11 口，判成差 1。
 #[test]
-fn wireless_controller_occupies_a_gateway_port() {
+fn controller_hangs_off_the_switch_layer_not_the_gateway() {
     let mut d = demand(vec![
         line("有线接入", "switch", 4),
         line("无线覆盖", "ap", 120),
@@ -270,8 +270,25 @@ fn wireless_controller_occupies_a_gateway_port() {
         .iter()
         .find(|r| r.slot == "copper_ports")
         .expect("网关要有网口约束");
-    // 4 台接入 + 1 台 AC + 1 个上行 = 6
-    assert_eq!(need.kind, Kind::AtLeast(6.0), "AC 必须占一个口，否则插满必差 1");
+    // 4 台接入 + 1 个上行 = 5；AC 挂在交换机上，不占网关的口
+    assert_eq!(need.kind, Kind::AtLeast(5.0), "AC 挂在交换层，网关不该多留口");
+}
+
+// 纯 AP 单没有交换层，AC 只能挂网关——这时必须算它的口。
+#[test]
+fn controller_without_a_switch_layer_occupies_a_gateway_port() {
+    let mut d = demand(vec![
+        line("无线覆盖", "ap", 5),
+        line("无线控制器（统一管理 AP，按整网常规补的）", "ac", 1),
+    ]);
+    ensure_gateway(&mut d).expect("应补一层");
+    let need = d.lines[0]
+        .hard
+        .iter()
+        .find(|r| r.slot == "copper_ports")
+        .expect("网关要有网口约束");
+    // 5 台 AP + 1 台 AC + 1 个上行 = 7
+    assert_eq!(need.kind, Kind::AtLeast(7.0), "没有交换层时 AC 吃网关一个口");
 }
 
 #[test]

@@ -4012,12 +4012,21 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
     // review 284 必修①（P1 潜在）：无线控制器也要占网关一个口（`build_links` 里就有一条
     // `网关 → 无线控制器` 的边），但补 AC 发生在选完网关之后 → 网关刚好插满时 AC 一来必差 1，
     // 而库里 6 口机型只贵几百。把 AC 台数并进端口需求，选型一次算够。
-    let ac_units: u32 = demand
-        .lines
-        .iter()
-        .filter(|l| l.class.as_deref() == Some("ac"))
-        .map(|l| l.qty)
-        .sum();
+    // review 286 P2（承 284 ①）：**AC 只在没有交换层时才吃网关的口**。
+    // 管理设备通常是就近挂在接入/核心交换机上，不是直连网关；原来一律算到网关头上，
+    // 在「网关正好顶到天花板」那档会把本来能交付的单判成差 1（9 台接入 + 100 台 AP：
+    // 不算 AC 正好 10 口插满，算上 AC 变 11 口 → 库里最宽也只有 10）。接线口径与 `link.rs` 必须一致。
+    let has_switch_layer = access_units > 0 || core_units > 0;
+    let ac_units: u32 = if has_switch_layer {
+        0
+    } else {
+        demand
+            .lines
+            .iter()
+            .filter(|l| l.class.as_deref() == Some("ac"))
+            .map(|l| l.qty)
+            .sum()
+    };
     let want = direct_units + ac_units + 1;
     let mut hard = Vec::new();
     // 门槛设在「要接 ≥2 台下游」：只要 2 口（1 台下游 + 1 个上行）的网关现实里几乎不缺，

@@ -205,6 +205,8 @@ fn slot_cn(s: &str) -> &str {
         "uplink_media" => "上联介质",
         "mesh_managed_devices" => "最大可管理设备数量",
         "ap_capacity" => "带机量",
+        // review 286 P3：汇总行改中文了，逐台那行还在甩槽位名，两行并排不一致。
+        "client_capacity" => "推荐整机带终端数",
         other => other,
     }
 }
