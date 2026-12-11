@@ -3769,22 +3769,37 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
     let access_units = sw_units.saturating_sub(core_units);
     // 没有交换机层时（只有 AP、或 AP + 摄像头），这些设备也要落到网关的口上，
     // 不能因为"没交换机"就让端口约束消失——那样 4 口家用机会被放行（N-173-6）。
-    let direct_units: u32 = if core_units > 0 {
-        // 有核心/汇聚：网关只接核心，接入都在核心后面
-        core_units
-    } else if access_units > 0 {
-        access_units
-    } else {
-        demand
-            .lines
-            .iter()
-            .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("camera")))
-            .map(|l| l.qty)
-            .sum()
-    };
+    // review 273 必修（P2）：全光单里网关下接的是 **OLT 台数**。原来这里只数交换机与
+    // AP / 摄像头，光族 AP 改判后连 AP 都数不到 → `direct_units = 0` → 网关不加任何端口
+    // 约束，引擎自己挑了一台只有 4 个净下联口的机子去接 10 层 OLT，再回头叫客户换网关，
+    // 而库里明明有更宽、还更便宜的型号。现在把 OLT 台数算进来。
+    let olt_units: u32 = demand
+        .lines
+        .iter()
+        .filter(|l| l.class.as_deref() == Some("olt"))
+        .map(|l| l.qty)
+        .sum();
+    let direct_units: u32 = olt_units
+        + if core_units > 0 {
+            // 有核心/汇聚：网关只接核心，接入都在核心后面
+            core_units
+        } else if access_units > 0 {
+            access_units
+        } else {
+            demand
+                .lines
+                .iter()
+                .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("camera")))
+                .map(|l| l.qty)
+                .sum()
+        };
     let want = direct_units + 1;
     let mut hard = Vec::new();
-    if want > 1 {
+    // 门槛设在「要接 ≥2 台下游」：只要 2 口（1 台下游 + 1 个上行）的网关现实里几乎不缺，
+    // 而按缺失参数硬筛会把**没登记端口数**的便宜机型直接剔掉——实测单台 OLT 的光单因此
+    // 从 105 的机型跳到 321，多花 216，只为一句「保证它有 2 个口」。真正要防的是
+    // 「4 口机接 10 层 OLT」，从 want > 2 起约束才有区分意义。
+    if want > 2 {
         hard.push(Requirement {
             slot: "copper_ports".into(),
             kind: Kind::AtLeast(want.min(24) as f64),
@@ -3813,6 +3828,51 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
         ));
     }
     Some(msg)
+}
+
+/// 自动补的网关，端口要求要落在库内真有的宽度上。
+///
+/// review 273（P3③）：`ensure_gateway` 把「下联台数 + 1」当硬条件写死，库里最大网关都不够时
+/// 会判成「这层没选出机型」——现场明明能靠串联/中间加交换机解决，整单却被毙。
+/// 这里按**库内最宽的网关**封顶，并在封顶时说清「库里最宽就这么多」，把选择权交回客户。
+///
+/// 只动**引擎自己补的**那一行（标签前缀），客户自己写的网关行不碰——他们插不下是
+/// 现场的拓扑问题，不该由引擎替他改需求。
+pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
+    let idx = demand.lines.iter().position(|l| {
+        l.class.as_deref() == Some("gateway")
+            && l.label.starts_with("出口网关（按整网常规补的")
+    })?;
+    // 库内网关的「总口数」：下联口 = 电口 + 千兆光 + 万兆光（与 `downlink_per_unit` 同口径，
+    // 上限比较用原始总数，因为它随后会扣掉 1 个上行口）。
+    let max_total = cands
+        .iter()
+        .filter(|c| c.cls.as_deref() == Some("gateway") || c.cls.as_deref() == Some("router"))
+        .map(|c| {
+            c.supply.get("copper_ports").copied().unwrap_or(0.0)
+                + c.supply.get("fiber_ports").copied().unwrap_or(0.0)
+                + c.supply.get("fiber_10g_ports").copied().unwrap_or(0.0)
+        })
+        .fold(0.0f64, f64::max);
+    if max_total <= 0.0 {
+        return None;
+    }
+    let line = &mut demand.lines[idx];
+    let Some(req) = line.hard.iter_mut().find(|r| r.slot == "copper_ports") else {
+        return None;
+    };
+    let want = match req.kind {
+        Kind::AtLeast(v) => v,
+        _ => return None,
+    };
+    if want <= max_total + 1e-9 {
+        return None;
+    }
+    req.kind = Kind::AtLeast(max_total);
+    Some(format!(
+        "出口网关这层：要接 {:.0} 个下联（含 1 个上行口），库里最宽的网关也只有 {max_total:.0} 个口——已按最宽的那台配，多出来的部分现场要走交换机串联或中间加一台，不要再往网关上加。",
+        want
+    ))
 }
 
 /// D-524：哪些机箱可以**不配独立主控**直接装配。

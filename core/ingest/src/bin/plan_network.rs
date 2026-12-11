@@ -233,6 +233,8 @@ fn print_links(
     reference_only: bool,
     demand: &Demand,
     cands: &[Cand],
+    // 三档各调一次，同一条提醒不该在屏幕上出现三遍（review 273 建议④）。
+    said: &mut std::collections::BTreeSet<String>,
 ) {
     let links = ictwb_ingest::link::build_links(set);
     if links.is_empty() {
@@ -252,11 +254,15 @@ fn print_links(
         println!("    {} → {}（{} 个{}）", l.from, l.to, l.ports, l.port_kind);
     }
     for msg in ictwb_ingest::link::check_links(set, &links) {
-        println!("  {msg}");
+        if said.insert(msg.clone()) {
+            println!("  {msg}");
+        }
     }
     // 挂账「N 层共用一台网关」：网关自身也要算口，只在装不下时说。
     for msg in ictwb_ingest::link::check_gateway_uplinks(&links) {
-        println!("  {msg}");
+        if said.insert(msg.clone()) {
+            println!("  {msg}");
+        }
     }
 }
 
@@ -510,6 +516,11 @@ fn main() {
         if let Some(msg) = ictwb_ingest::plan::ensure_gateway(&mut demand) {
             println!("{msg}");
         }
+        // review 273 必修（P2）：自动补的网关要按库内真有的宽度封顶——
+        // 库里最宽都不够时按最宽的配、并把话说明，不许拿一台插不下的机器去出价。
+        if let Some(msg) = ictwb_ingest::plan::clamp_gateway_ports(&mut demand, &cands) {
+            println!("{msg}");
+        }
     }
 
     // D-490：有 AP/摄像头就要求交换机带 PoE（事实层约束，客户写「非POE」可关掉）
@@ -655,6 +666,8 @@ fn main() {
     let mut sigs = Vec::new();
     // 点名被放开的提示按「层名 + 出的型号」去重，三档只说一次（review 262 建议②）。
     let mut pin_said: Vec<(String, String, String)> = Vec::new();
+    // 连接账的提醒同样三档只留一份（review 273 建议④）。
+    let mut link_said: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     // round 251 必修③：这里原来是一个**跨档共享**的布尔 `hint_shown`，于是第二、三档照样写
     // 「原因见下」，而下面已经没有原因了——句子指着空气。改成按**层名**记录：
     // 首档展开逐台差项，后面的档各给一行**本档自己的**理由（候选几台、最接近的差几项）。
@@ -720,7 +733,7 @@ fn main() {
             }
             // 不可交付也要给连接账：缺的那层确实没机型，但**其它层之间的账**照样能算，
             // 「下面要 24 个口、这台只有 23 个」这类话客户正需要（round 217 审查点出的哑火）。
-            print_links(set, true, &demand, &cands);
+            print_links(set, true, &demand, &cands, &mut link_said);
             continue;
         }
         let mut lines = set.delivery_lines();
@@ -748,7 +761,7 @@ fn main() {
                 println!("  本档不能当成品交付：请补分光器/OLT，或减少点位。");
                 // 全光拓扑不成立也要给连接账：这一档最常见的根因就是「分光器下联口取不到值」，
                 // 连接模型那句「参数里没取到下联口数，先补这个参数」恰恰是客户最需要的（round 222）。
-                print_links(set, true, &demand, &cands);
+                print_links(set, true, &demand, &cands, &mut link_said);
                 continue;
             }
         }
@@ -1254,7 +1267,7 @@ fn main() {
             Err(e) => {
                 println!("  不可交付（自洽校验未过）：{e:?}");
                 // 连接账照样打：自洽没过往往正是「接不上」或「口不够」，客户要看的就是这句
-                print_links(set, true, &demand, &cands);
+                print_links(set, true, &demand, &cands, &mut link_said);
                 continue;
             }
         };
@@ -1388,7 +1401,7 @@ fn main() {
             );
         }
         // D-570（连接模型，plans/040）：谁接谁、占几个口。只呈现与校验，不改选型与计价。
-        print_links(set, blocked, &demand, &cands);
+        print_links(set, blocked, &demand, &cands, &mut link_said);
         // D-522：经济档换了口径，不写这句就等着被问「为什么没挑最便宜的」
         if set.tier == ictwb_tier::Tier::Economy {
             // D-540（用户 2026-12-09 拍板「恢复容差本意」）：容差带内按综合分挑更贴合的机型，

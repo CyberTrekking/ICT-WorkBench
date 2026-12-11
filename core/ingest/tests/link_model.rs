@@ -584,7 +584,7 @@ fn gateway_ports_short_by_one_is_reported_with_count() {
     let warns = check_gateway_uplinks(&build_links(&s));
     assert_eq!(warns.len(), 1, "只报一次：{warns:?}");
     assert!(warns[0].contains("差 1 个"), "要说差几个：{warns:?}");
-    assert!(warns[0].contains("5 行 OLT（共 5 台）"), "台数与行数都要说：{warns:?}");
+    assert!(warns[0].contains("5 条上联（共 5 台设备）"), "条数与台数都要说：{warns:?}");
 }
 
 #[test]
@@ -593,5 +593,5 @@ fn gateway_counts_machines_not_rows() {
     let s = gw_set(5.0, &[("OLT A", 3), ("OLT B", 1), ("OLT C", 1)]);
     let warns = check_gateway_uplinks(&build_links(&s));
     assert_eq!(warns.len(), 1, "3 + 1 + 1 = 5 > 4 个净口：{warns:?}");
-    assert!(warns[0].contains("3 行 OLT（共 5 台）"), "按台数算：{warns:?}");
+    assert!(warns[0].contains("3 条上联（共 5 台设备）"), "按台数算：{warns:?}");
 }

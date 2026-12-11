@@ -3,7 +3,7 @@
 //! 两条边界必须钉死：单层需求不许加戏；整网补的层必须能被识别成「补的」，
 //! 且网关的网口约束要跟着接入台数走——不约束就会给 130 间客房配 4 口家用机。
 
-use ictwb_ingest::plan::{ensure_gateway, looks_like_whole_network, Demand, LineSpec};
+use ictwb_ingest::plan::{clamp_gateway_ports, ensure_gateway, looks_like_whole_network, Cand, Demand, LineSpec};
 use ictwb_match::{Kind, Requirement};
 
 fn line(label: &str, class: &str, qty: u32) -> LineSpec {
@@ -90,4 +90,88 @@ fn no_switch_layer_still_constrains_gateway_ports() {
     let _ = ensure_gateway(&mut d).expect("两层且含 AP，算整网");
     let need = d.lines[0].hard.iter().find(|r| r.slot == "copper_ports").unwrap();
     assert_eq!(need.kind, Kind::AtLeast(19.0), "12 台 AP + 6 台摄像头 + 1 上联 = 19 口");
+}
+
+// review 273 必修（P2）：全光单里网关下接的是 OLT 台数。原来只数交换机 / AP，
+// 光族 AP 改判后数不到任何东西 → 不加端口约束 → 挑一台 4 口机去接 10 层 OLT。
+#[test]
+fn gateway_ports_follow_olt_machines_in_optical_networks() {
+    let mut d = demand(vec![
+        line("OLT A", "olt", 3),
+        line("无线覆盖", "optical_ap", 700),
+    ]);
+    d.optical_ok = true;
+    ensure_gateway(&mut d).expect("全光整网要补网关");
+    let need = d.lines[0]
+        .hard
+        .iter()
+        .find(|r| r.slot == "copper_ports")
+        .expect("网关要按 OLT 台数加网口约束");
+    // 3 台 OLT + 1 个上联 = 4
+    assert_eq!(need.kind, Kind::AtLeast(4.0));
+}
+
+// review 273 P3③：库里最宽的网关都不够时，按最宽的那台配、并把话说清，
+// 不许把整单判成「这层没选出机型」。
+#[test]
+fn gateway_port_need_is_clamped_to_the_widest_in_library() {
+    let mut d = demand(vec![
+        line("OLT A", "olt", 12),
+        line("无线覆盖", "optical_ap", 200),
+    ]);
+    d.optical_ok = true;
+    ensure_gateway(&mut d).expect("要补网关");
+    let gw = |cu: f64| Cand {
+        sku: format!("GW{cu}"),
+        series: None,
+        cls: Some("gateway".into()),
+        price: 1.0,
+        cost: 1.0,
+        grade: ictwb_schema::Grade::E1,
+        supply: {
+            let mut s = ictwb_scoring::Supply::new();
+            s.insert("copper_ports".into(), cu);
+            s
+        },
+        facts: Vec::new(),
+        assembly: None,
+        over: Vec::new(),
+        no_engine: false,
+        gateway_model: None,
+        gateway_lock: None,
+    };
+    let cands = vec![gw(5.0), gw(10.0)];
+    let msg = clamp_gateway_ports(&mut d, &cands).expect("13 个下联 > 库里最宽 10");
+    assert!(msg.contains("最宽的网关也只有 10 个口"), "要说清库里宽度：{msg}");
+    let need = d.lines[0]
+        .hard
+        .iter()
+        .find(|r| r.slot == "copper_ports")
+        .expect("约束还在");
+    assert_eq!(need.kind, Kind::AtLeast(10.0), "按最宽的那台封顶");
+    // 本来够宽时不动
+    let mut d2 = demand(vec![
+        line("OLT A", "olt", 3),
+        line("无线覆盖", "optical_ap", 100),
+    ]);
+    d2.optical_ok = true;
+    ensure_gateway(&mut d2).expect("要补网关");
+    assert!(clamp_gateway_ports(&mut d2, &cands).is_none(), "够宽就不该改");
+}
+
+// 单台 OLT 只要求 2 口（1 下游 + 1 上行），这个门槛没有区分力，按缺失参数硬筛反而把
+// 便宜的机型剔掉（实测 d572-400 多花 216）。所以 1 台 OLT 不加端口约束。
+#[test]
+fn single_olt_does_not_trigger_a_port_gate() {
+    let mut d = demand(vec![
+        line("OLT A", "olt", 1),
+        line("无线覆盖", "optical_ap", 400),
+    ]);
+    d.optical_ok = true;
+    ensure_gateway(&mut d).expect("全光整网要补网关");
+    assert!(
+        !d.lines[0].hard.iter().any(|r| r.slot == "copper_ports"),
+        "1 台 OLT 不该加网口门槛：{:?}",
+        d.lines[0].hard
+    );
 }
