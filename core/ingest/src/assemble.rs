@@ -609,18 +609,33 @@ pub fn assemble_line(
     // 能力值必须同时出现在 `facts` 里：门禁看的是 facts，不是 supply。
     // 只塞 supply 会得到「有值但无证据」→ 进「证据不足」池，方案照样出不来（实测踩过）。
     // 这些值来自线卡自己的官网参数（D-498 已带 source_url 入库），等级按 E1 直读。
+    //
+    // round 313：**同槽位要覆盖，不能再 push 一条**。门禁 `conservative_fact` 在 AtLeast 下
+    // 取同槽位的最小值（C-107-1），多一条旧值就被它选中：
+    // 6 槽机框自带的 `pon_split_ports = 24` 其实是「可选板卡的口数档位」
+    // （官网原值「24 | 16 | 16」三档），装 3 块 24 口卡后这里是 72；两条都在 facts 里时
+    // 取小 → 24 < 需求 25 → 整台装配件被判「分光口不够」，800 点位单直接不出价。
+    // 端口只认板卡合计（见 line 228 的注释：机箱自己那行不参与端口），所以覆盖是口径内的事。
     let mut facts = head.facts.clone();
     for (slot, v) in &best.supply {
-        let from_board = PORT_SLOTS.contains(&slot.as_str());
-        if from_board {
-            facts.push(ictwb_match::Fact {
+        if !PORT_SLOTS.contains(&slot.as_str()) {
+            continue;
+        }
+        match facts.iter_mut().find(|f| f.slot == *slot) {
+            Some(f) => {
+                f.value = Some(*v);
+                f.grade = ictwb_evidence::Grade::E1;
+                f.manual_entry = false;
+                f.verified = true;
+            }
+            None => facts.push(ictwb_match::Fact {
                 slot: slot.clone(),
                 value: Some(*v),
                 tier: None,
                 grade: ictwb_evidence::Grade::E1,
                 manual_entry: false,
                 verified: true,
-            });
+            }),
         }
     }
     Some(Cand {
@@ -787,6 +802,41 @@ cls: None,
         assert!(
             !note2.contains("板卡超配"),
             "正好 2.0 倍不该报超配，实际：{note2}"
+        );
+    }
+
+    /// round 313：机箱自带那行「分光口 24」是板卡口数档位，不是整机能力（官网原值「24 | 16 | 16」）。
+    /// 装 2 块 24 口卡后整机是 48 口，facts 里若同时留着 24 和 48，门禁按 AtLeast 取小 → 判 24 → 不出价。
+    #[test]
+    fn board_ports_override_shell_value_in_facts() {
+        let mut ch = cand(
+            "BOX",
+            17000.0,
+            &[("switch_capacity_gbps", 76800.0), ("pon_split_ports", 24.0)],
+        );
+        ch.facts.push(ictwb_match::Fact {
+            slot: "pon_split_ports".into(),
+            value: Some(24.0),
+            tier: None,
+            grade: ictwb_evidence::Grade::E1,
+            manual_entry: false,
+            verified: true,
+        });
+        let mut ps = parts();
+        ps.insert("B24".into(), cand("B24", 30000.0, &[("pon_split_ports", 24.0)]));
+        let es = vec![
+            Edge::new("BOX", "B24", "fits_chassis"),
+            Edge::new("BOX", "EN", "engine_for"),
+            Edge::new("BOX", "PS", "requires"),
+        ];
+        let l = line_with(&[("pon_split_ports", 25.0)]);
+        let got = assemble_line(&l, &[ch], &ps, &es).expect("25 个分光口应能装配（2 块 24 口卡）");
+        assert_eq!(got.supply["pon_split_ports"], 48.0);
+        let j = ictwb_match::judge_all(&l.hard, &got.facts);
+        assert!(
+            j.is_clean(),
+            "同槽位旧值不许把装配件拖成不达标，实际拦住：{:?}",
+            j.blocked
         );
     }
 
