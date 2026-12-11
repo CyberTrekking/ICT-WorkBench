@@ -810,6 +810,19 @@ fn main() {
                 same.first().copied().or(undecided).or_else(|| t.unsure.first());
             match pick {
                 Some((c, why)) => println!("    最接近的是 {}，但 {}", c.sku, why.join("；")),
+                // 品类核对轮（round 297）实测到的假话：这一层 0 台可选时，原来无条件说
+                // 「库里没有这个品类的成品」。可那一单是库里明明有 217 台网关、全被端口门槛
+                // 淘汰了——客户照这句话会去补一个根本不缺的品类。淘汰过就更不能这么说。
+                // 只有「库里真有这个品类」时，才谈得上「全被淘汰」。camera 这种库里根本没有的
+                // 品类，blocked 也是几百台（都是品类不符），不能算到同品类头上。
+                None if t.blocked > 0
+                    && cands.iter().any(|c| c.cls.as_deref() == l.class.as_deref()) =>
+                {
+                    println!(
+                        "    这一层 0 台可选：库里 {} 台同品类成品全被硬约束淘汰（端口 / 容量 / 形态不够），**不是品类没货**——要不要放宽需求，见这一档下面的说明",
+                        t.blocked
+                    )
+                }
                 None => println!(
                     "    库里**没有 {} 品类的成品**——不是参数差一点，是这个品类没货（配件/授权不能单独当成品，R-06）",
                     l.class.as_deref().unwrap_or("这个")

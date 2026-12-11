@@ -7,7 +7,12 @@
 **两级来源，绝不混级**：
 1. 官网 dump 的「产品类型」字段 = 结构直读，`source=official_field`（E1 级）；
 2. 报价单「产品描述」里的品类关键词 = 线索，`source=quote_desc`（线索级，R-04 只允许做线索）；
-3. 两者都没有 → 不写进表，运行时按 unknown 处理（D-415 不猜）。
+3. 报价单描述里的**强线索词**（光纤收发器 / 日志审计 / 上网行为管理 / 防火墙）= 线索级，
+   但词本身已经点明品类，优先于系列；
+4. 官网「产品线 / 系列」名（`SMB交换机产品` / `SMB网关产品` / `SMB无线产品` / `SMB安全&云桌面产品`）
+   = 类目级（E1 系列名，不是「产品类型」字段），用于 dump 里没有「产品类型」字段的型号；
+5. 全都没有 → 不写进表，运行时按 unknown 处理（D-415 不猜）。
+   配件（`role=accessory`）不配品类：品类是给能整机交付的东西用的，硬盘/电源不是交换机也不是网关。
 
 产出不进仓库（R-18 / R-03：里面全是真实型号），由本脚本在使用者本机生成。
 """
@@ -15,6 +20,7 @@ from __future__ import annotations
 
 import json
 import glob
+import os
 import re
 import sqlite3
 import sys
@@ -39,6 +45,26 @@ OFFICIAL = {
     "主控引擎": "engine",
     "AC": "ac",
 }
+
+# 官网系列名（evidence.jsonl 的 product_series）→ 中性品类。
+# 只有「系列名本身就等于品类」的才映射；易光 / 家用 / 服务 三类不映射（同一系列里混着
+# 光 AP、易光交换机、光模块，按系列一律判成 AP 会闹出「光交换机当 AP 报」）。
+SERIES = {
+    "SMB交换机产品": "switch",
+    "SMB网关产品": "gateway",
+    "SMB无线产品": "ap",
+    "SMB安全&云桌面产品": "security",
+}
+
+# 描述里的强线索词：词义已经点明品类，优先级高于系列名（系列会把收发器归到「交换机产品」，
+# 但一台 80 块的 4 口收发器当交换机进候选池会直接顶掉真交换机）。
+DESC_STRONG = [
+    ("收发器", "media_converter"),
+    ("日志审计", "security"),
+    ("上网行为管理", "security"),
+]
+# 「防火墙」**不能**进强线索：大量网关的描述里写着「内置状态检测防火墙」，那是功能不是品类，
+# 按词判会把这批网关全判成防火墙（62 台）。真防火墙靠官网「产品类型」字段进表。
 
 # 描述关键词 → 品类。顺序即优先级：先判得越具体的越靠前。
 DESC_RULES = [
@@ -105,22 +131,110 @@ def from_desc() -> dict[str, str]:
     return out
 
 
+def from_strong_desc() -> dict[str, str]:
+    if not DB.exists():
+        return {}
+    conn = sqlite3.connect(DB)
+    out: dict[str, str] = {}
+    try:
+        for model, note in conn.execute("SELECT sku_id, note FROM sku WHERE note IS NOT NULL AND note <> ''"):
+            hits = [(note.find(kw), cls) for kw, cls in DESC_STRONG if kw in note]
+            if hits:
+                out[key(model)] = min(hits, key=lambda x: x[0])[1]
+    finally:
+        conn.close()
+    return out
+
+
+def from_series() -> dict[str, str]:
+    """官网系列名 → 品类。型号键去掉 `MODEL-` 前缀 + 去空格，两侧都归一。"""
+    path = os.environ.get("SPEC_EVIDENCE_JSONL", "")
+    if not path:
+        env = ROOT / ".env.local"
+        if env.is_file():
+            for raw in env.read_text(encoding="utf-8").splitlines():
+                if raw.startswith("SPEC_EVIDENCE_JSONL="):
+                    path = raw.split("=", 1)[1].strip()
+    if not path or not Path(path).is_file():
+        return {}
+    out: dict[str, str] = {}
+    for raw in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            rec = json.loads(raw)
+        except Exception:
+            continue
+        series = (rec.get("product_series") or "").strip()
+        cls = SERIES.get(series)
+        model = (rec.get("model") or "").strip()
+        if cls and model:
+            out.setdefault(key(model), cls)
+    return out
+
+
+def strip_brand(k: str) -> str:
+    return k[3:] if k.startswith("MODEL-") else k
+
+
+MANUAL_SOURCES = ("manual-", "user_defined_")
+
+
+def load_manual() -> dict[str, tuple[str, str]]:
+    """读已有表里的人工裁决行（manual-* / user_defined_*）。
+
+    **为什么必须保留**：这张表不是纯脚本产物——D-501 / D-503 的人工裁决和易光拓扑的
+    `user_defined_optical_topo` 是脚本推不出来的。早期版本直接重写整表，一跑就把这 54 行
+    冲掉（本轮实测：35 行易光拓扑 + 19 行人工裁决全丢）。人工行优先级最高。
+    """
+    out: dict[str, tuple[str, str]] = {}
+    if not OUT.is_file():
+        return out
+    for line in OUT.read_text(encoding="utf-8").splitlines()[1:]:
+        p = line.split("\t")
+        if len(p) < 3:
+            continue
+        if p[2].startswith(MANUAL_SOURCES):
+            out[p[0].strip()] = (p[1], p[2])
+    return out
+
+
 def main() -> int:
     official = from_dump()
+    strong = from_strong_desc()
+    series = from_series()
     desc = from_desc()
-    models: list[str] = []
+    models: list[tuple[str, str]] = []
     if DB.exists():
         conn = sqlite3.connect(DB)
-        models = [r[0] for r in conn.execute("SELECT sku_id FROM sku")]
+        models = [(r[0], r[1]) for r in conn.execute("SELECT sku_id, role FROM sku")]
         conn.close()
 
+    manual = load_manual()
     lines = ["model\tclass\tsource"]
-    n_off = n_desc = n_unknown = 0
-    for m in models:
+    n_off = n_ser = n_str = n_desc = n_skip = n_man = n_unknown = 0
+    for m, role in models:
         k = key(m)
+        sk = strip_brand(k)
+        if m.strip() in manual:
+            cls, src = manual[m.strip()]
+            lines.append(f"{m}\t{cls}\t{src}")
+            n_man += 1
+            continue
+        if role == "accessory":
+            # 配件不配品类（D-415 的边界：某块网关硬盘的描述里写着「请搭载…网关」，
+            # 按描述词会把这盘硬盘判成网关）。
+            n_skip += 1
+            continue
         if k in official:
             lines.append(f"{m}\t{official[k]}\tofficial_field")
             n_off += 1
+        elif k in strong or sk in strong:
+            cls = strong.get(k) or strong[sk]
+            lines.append(f"{m}\t{cls}\tquote_desc_strong")
+            n_str += 1
+        elif k in series or sk in series:
+            cls = series.get(k) or series[sk]
+            lines.append(f"{m}\t{cls}\tofficial_series")
+            n_ser += 1
         elif k in desc:
             lines.append(f"{m}\t{desc[k]}\tquote_desc")
             n_desc += 1
@@ -129,7 +243,9 @@ def main() -> int:
 
     OUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"写 {OUT}：{len(lines)-1} 行")
-    print(f"  官网产品类型（E1）{n_off} / 描述线索 {n_desc} / 判不出 {n_unknown}")
+    print(f"  官网产品类型（E1）{n_off} / 官网系列名（E1 类目）{n_ser} / "
+          f"描述强线索 {n_str} / 描述弱线索 {n_desc} / 人工保留 {n_man} / "
+          f"配件跳过 {n_skip} / 判不出 {n_unknown}")
     if n_unknown:
         print(f"  判不出的 {n_unknown} 个按 unknown 处理：不进品类受限的候选池（D-415 不猜）")
     return 0
