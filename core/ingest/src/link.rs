@@ -74,6 +74,15 @@ pub fn port_needs(terminals: u32, controllers: u32, host_is_core: bool) -> (u32,
     (widest, access)
 }
 
+/// 网关每台能带的下联口 = **电口 − 1 个上行位**。
+///
+/// 抽成纯函数是为了能钉住「光口不算下联」这条：round 300 把选型门槛改成只压电口
+/// （`clamp_gateway_ports` 取 `max_copper`，明写「光口不计」），如果这里再把光口算进来，
+/// 同一台机就有两本账——库里 8 电 + 4 光的机器会被说成「净下联 11 个」，客户换过去电口只有 8 个。
+pub fn gateway_net_downlink(copper_ports: f64) -> f64 {
+    (copper_ports - 1.0).max(0.0)
+}
+
 /// 这行设备**每台**能提供的下联口数。取不到值就是 0。
 ///
 /// - 分光器：`splitter_downlink_ports`
@@ -83,6 +92,11 @@ pub fn downlink_per_unit(row: &PlanRow) -> f64 {
     match cls_of(row) {
         "splitter" => supply(row, "splitter_downlink_ports"),
         "olt" => supply(row, "pon_split_ports"),
+        // review 304 P2-1：网关的下联只算**电口**。原来这里走下面的 `_` 分支（电 + 千兆光 + 万兆光），
+        // 于是同一台机两本账：选型按 `copper_ports` 判（round 300 的口径，明写「光口不计」），
+        // 接不接得下却按含光口算。库里那三台 8 电 + 4 光的网关一入表就会露出来：
+        // 说「还有净下联 11 个口的，换那台就够」，客户换过去电口只有 8 个（净 7），接 10 台仍差 3。
+        "gateway" | "router" => gateway_net_downlink(supply(row, "copper_ports")),
         _ => {
             let total = supply(row, "copper_ports")
                 + supply(row, "fiber_ports")
@@ -570,8 +584,10 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
 ///
 /// **只提示、不判死**：OLT 上联可以走 SFP/SFP+，只要总口数够就不算装不下；
 /// 但总口数都不够时，现场要么串联、要么换网关，属于要客户拍板的事，不静默放过。
+/// **单网关单**的便捷入口（只有测试在用）。要按计划行数判「是不是双网关单」请用
+/// [`check_gateway_uplinks_with`] —— 它多一个 `gw_rows` 参数。
 pub fn check_gateway_uplinks(links: &[Link]) -> Vec<String> {
-    check_gateway_uplinks_with(links, None)
+    check_gateway_uplinks_with(links, None, 1)
 }
 
 /// 同 [`check_gateway_uplinks`]，但带上「**本单能选的**网关里最宽的净下联口数」。
@@ -591,9 +607,20 @@ pub fn check_gateway_uplinks(links: &[Link]) -> Vec<String> {
 pub fn gateway_port_shortfalls(
     links: &[Link],
     widest: Option<f64>,
+    gw_rows: usize,
 ) -> Vec<(String, f64, f64, Option<f64>)> {
     let mut out: Vec<(String, f64, f64, Option<f64>)> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
+    // review 304 P2-2（278/279 的裁定）：**写了 ≥2 台网关的单，不判网关口够不够**。
+    // 主备接法下第一台要独自承担全部上游，双出口分担时每台只承担一半——拓扑没定，
+    // 「本单能选的网关都装不下」就是替客户做了一个他没做的决定，还会和【连接】那行
+    // 「连接账只按第一台算，接法请人工确认」自相矛盾。宁可不说。
+    //
+    // **判据必须数计划里的网关行**（`set.rows`），不能数 `links`：建边只用 `gateways.first()`，
+    // 双网关单的 links 里永远只有一台——第一版按 links 去数，双网关单照样报缺口（实测复现）。
+    if gw_rows >= 2 {
+        return out;
+    }
     for l in links
         .iter()
         .filter(|l| matches!(l.from_cls.as_str(), "gateway" | "router"))
@@ -620,9 +647,13 @@ pub fn gateway_port_shortfalls(
     out
 }
 
-pub fn check_gateway_uplinks_with(links: &[Link], widest: Option<f64>) -> Vec<String> {
+pub fn check_gateway_uplinks_with(
+    links: &[Link],
+    widest: Option<f64>,
+    gw_rows: usize,
+) -> Vec<String> {
     let mut out = Vec::new();
-    for (from, cap, uplinks, wider_ok) in gateway_port_shortfalls(links, widest) {
+    for (from, cap, uplinks, wider_ok) in gateway_port_shortfalls(links, widest, gw_rows) {
         // review 273 建议②：这里原来写死「N 行 OLT」，纯以太网星接时会说错话；
         // 建议③：也不再承诺「换一台口数够的网关」——自动补网关已按库里最宽的选，
         // 库里没有更宽的时候这句是假出路。
@@ -643,7 +674,7 @@ pub fn check_gateway_uplinks_with(links: &[Link], widest: Option<f64>) -> Vec<St
             })
             .count();
         out.push(format!(
-            "【连接】{} 只有 {cap:.0} 个下联口（电口 + 光口，已扣掉 1 个给上行）：下面 {} 条上联（共 {uplinks:.0} 台设备）各要占 1 个，差 {:.0} 个——这台接不下：{}",
+            "【连接】{} 只有 {cap:.0} 个下联电口（已扣掉 1 个给上行）：下面 {} 条上联（共 {uplinks:.0} 台设备）各要占 1 个，差 {:.0} 个——这台接不下：{}",
             from,
             group_len,
             uplinks - cap,
@@ -963,7 +994,7 @@ mod tests {
     fn 网关口缺口_够用时不出缺口_不够时给出这台和上游台数() {
         // 4 个净下联口、要接 10 台 → 缺口 6
         let tight = vec![gw_edge("出口路由器", "gw#0", 10.0, 4.0)];
-        let g = gateway_port_shortfalls(&tight, Some(9.0));
+        let g = gateway_port_shortfalls(&tight, Some(9.0), 1);
         assert_eq!(g.len(), 1);
         assert_eq!(g[0].1, 4.0);
         assert_eq!(g[0].2, 10.0);
@@ -971,13 +1002,35 @@ mod tests {
 
         // 够用就不说
         let roomy = vec![gw_edge("出口路由器", "gw#0", 5.0, 9.0)];
-        assert!(gateway_port_shortfalls(&roomy, Some(9.0)).is_empty());
+        assert!(gateway_port_shortfalls(&roomy, Some(9.0), 1).is_empty());
 
         // 库里有更宽且够用的 → 出路是「换那台」
         let tight2 = vec![gw_edge("出口路由器", "gw#0", 6.0, 4.0)];
-        let g2 = gateway_port_shortfalls(&tight2, Some(9.0));
+        let g2 = gateway_port_shortfalls(&tight2, Some(9.0), 1);
         assert_eq!(g2.len(), 1);
         assert_eq!(g2[0].3, Some(9.0));
+    }
+
+    /// review 304 P2-1：网关净下联只算电口。库里 8 电 + 4 光的机器不能被说成「净下联 11 个」。
+    #[test]
+    fn 网关净下联只算电口_光口不当走道() {
+        assert_eq!(gateway_net_downlink(8.0), 7.0);
+        assert_eq!(gateway_net_downlink(1.0), 0.0);
+        assert_eq!(gateway_net_downlink(0.0), 0.0);
+    }
+
+    /// review 304 P2-2（278/279 的裁定）：写了 ≥2 台网关的单，拓扑没定就不判口够不够。
+    /// 主备接法第一台要独自扛全部上游，双出口分担时每台只扛一半——两种结论相反，不许替客户选。
+    #[test]
+    fn 双网关单_不判网关口够不够() {
+        // 建边只用第一台网关，所以 links 里只有一条——判据必须来自**计划行数**。
+        // 第一版按 links 里的不同 key 去数，双网关单照样报缺口（实测复现）。
+        let links = vec![gw_edge("出口网关 A", "gw#0", 10.0, 4.0)];
+        assert!(gateway_port_shortfalls(&links, Some(9.0), 2).is_empty());
+        assert!(check_gateway_uplinks_with(&links, Some(9.0), 2).is_empty());
+        // 单网关照旧要报
+        assert_eq!(gateway_port_shortfalls(&links, Some(9.0), 1).len(), 1);
+        assert_eq!(check_gateway_uplinks_with(&links, Some(9.0), 1).len(), 1);
     }
 
     /// 一行写 3 台就占 3 个口：台数不是行数（round 273 的口径，别改回去）。
@@ -985,7 +1038,7 @@ mod tests {
     #[test]
     fn 网关口缺口_一行三台按三台占口() {
         let links = vec![gw_edge("出口路由器", "gw#0", 3.0, 1.0)];
-        let g = gateway_port_shortfalls(&links, None);
+        let g = gateway_port_shortfalls(&links, None, 1);
         assert_eq!(g.len(), 1);
         assert_eq!(g[0].2, 3.0, "要接 3 台，不是 1 行");
         assert_eq!(g[0].1, 1.0);

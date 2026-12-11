@@ -273,19 +273,11 @@ fn print_links(
         .count();
     if gw_rows <= 1 {
         // 库里最宽的网关净下联口（电口 + 光口 − 1 个上行），只用于改口「换网关有没有用」。
-        let widest_gw = cands
-            .iter()
-            .filter(|c| matches!(c.cls.as_deref(), Some("gateway") | Some("router")))
-            .map(|c| {
-                let total: f64 = ["copper_ports", "fiber_ports", "fiber_10g_ports"]
-                    .iter()
-                    .filter_map(|k| c.supply.get(*k).copied())
-                    .sum();
-                (total - 1.0).max(0.0)
-            })
-            .fold(0.0_f64, f64::max);
+        // review 304 P2-1：这里原来按「电口 + 光口」取最宽，`downlink_per_unit` 也按含光口算，
+        // 于是「换 11 个口那台就够」把 4 个光口算成了下联，换过去电口只剩 8（净 7）。统一取电口。
+        let widest_gw = (ictwb_ingest::plan::gateway_widest_ports(&cands).0 - 1.0).max(0.0);
         for msg in
-            ictwb_ingest::link::check_gateway_uplinks_with(&links, Some(widest_gw))
+            ictwb_ingest::link::check_gateway_uplinks_with(&links, Some(widest_gw), gw_rows)
         {
             if said.insert(msg.clone()) {
                 println!("  {msg}");
@@ -1409,19 +1401,16 @@ fn main() {
         // 只看得到前者。两边同源：口径取自 `link::gateway_port_shortfalls`，与提示句同一个函数。
         {
             let links = ictwb_ingest::link::build_links(set);
-            let widest_gw = cands
+            // 与上面【连接】那行同源：只取电口（review 304 P2-1）。
+            let widest_gw = (ictwb_ingest::plan::gateway_widest_ports(&cands).0 - 1.0).max(0.0);
+            // review 304 P2-2：≥2 台网关的单拓扑没定，不判口够不够（判据数计划行，不能数 links）。
+            let gw_rows = set
+                .rows
                 .iter()
-                .filter(|c| matches!(c.cls.as_deref(), Some("gateway") | Some("router")))
-                .map(|c| {
-                    let total: f64 = ["copper_ports", "fiber_ports", "fiber_10g_ports"]
-                        .iter()
-                        .filter_map(|k| c.supply.get(*k).copied())
-                        .sum();
-                    (total - 1.0).max(0.0)
-                })
-                .fold(0.0_f64, f64::max);
+                .filter(|r| matches!(r.cand.cls.as_deref(), Some("gateway") | Some("router")))
+                .count();
             for (from, cap, uplinks, wider_ok) in
-                ictwb_ingest::link::gateway_port_shortfalls(&links, Some(widest_gw))
+                ictwb_ingest::link::gateway_port_shortfalls(&links, Some(widest_gw), gw_rows)
             {
                 devs.push(Deviation {
                     item: format!("{from} 下联口缺口"),
@@ -1440,7 +1429,7 @@ fn main() {
                             "换净下联 {w:.0} 个口的那台就够；不换的话下游要改串联或中间加一台交换机"
                         ),
                         None => {
-                            "本单能选的网关都装不下：下游要改串联，或中间加一台交换机（光口当下联属另一套口径，未计）".to_string()
+                            "本单能选的网关都装不下：下游要改串联，或中间加一台交换机".to_string()
                         }
                     },
                     needs_human: true,
