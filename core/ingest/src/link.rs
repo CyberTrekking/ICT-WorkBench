@@ -59,6 +59,21 @@ fn supply(row: &PlanRow, slot: &str) -> f64 {
     row.cand.supply.get(slot).copied().unwrap_or(0.0)
 }
 
+/// 端口账的两个分母（review 294 P1）。
+///
+/// 上一版把 `终端 + 控制器` 当成**一个数**去比两个不同分母，于是「核心 141 口 + 接入 115 口
+/// + 115 台 AP，控制器挂核心」这种单被误拦：接入层合计明明是 115 = 115 台 AP，
+/// 却被要求装 116 台，提示还写「核心层口再多也替不了」——控制器恰恰就挂在核心。
+///
+/// 控制器只吃**它挂的那一层**的口，不是每层都吃：
+/// - 最宽那层（= 控制器挂的那层，选层规则就是「口最多」）要独自装下 `终端 + 控制器`；
+/// - 接入层合计只需装下 `终端`；只有控制器挂在接入层时，才把控制器算进接入合计。
+pub fn port_needs(terminals: u32, controllers: u32, host_is_core: bool) -> (u32, u32) {
+    let widest = terminals + controllers;
+    let access = terminals + if host_is_core { 0 } else { controllers };
+    (widest, access)
+}
+
 /// 这行设备**每台**能提供的下联口数。取不到值就是 0。
 ///
 /// - 分光器：`splitter_downlink_ports`

@@ -1196,21 +1196,32 @@ fn main() {
                         order[1..].iter().map(|&i| sw_layers[i].1).sum()
                     };
                     let best_usable = sw_layers.iter().map(|x| x.1).fold(f64::MIN, f64::max);
-                    let d = f64::from(downstream);
+                    // review 294 P1：控制器只吃它挂的那一层的口，不能拿「终端 + 控制器」
+                    // 去比两个不同分母（核心独装 / 接入合计）——两层单里「核心 141 口 + 接入 115 口
+                    // + 115 台 AP + 控制器挂核心」会被误拦，提示还自打脸。
+                    // 挂哪一层 = 口最多的那层（`link.rs` 建边同一规则）。
+                    let host_is_core = (sw_layers[core].1 - best_usable).abs() < 1e-9;
+                    let (widest_need, access_need) = ictwb_ingest::link::port_needs(
+                        terminals,
+                        controllers,
+                        host_is_core,
+                    );
+                    let d = f64::from(widest_need);
                     if best_usable + 1e-9 < d {
                         // 没有任何一层能独自装下：连落点都没有，这条优先报
                         println!(
-                            "  [PORT_SHORT] 拦 · 端口账：最大的一层「{core_label}」可用 {best_usable:.0} 口（已扣每台 1 口上联），下游要 {downstream} 台"
+                            "  [PORT_SHORT] 拦 · 端口账：最大的一层「{core_label}」可用 {best_usable:.0} 口（已扣每台 1 口上联），下游要 {widest_need} 台（含控制器 {controllers} 台）"
                         );
                         blocked = true;
-                    } else if access_total + 1e-9 < d {
+                    } else if access_total + 1e-9 < f64::from(access_need) {
+                        let d = f64::from(access_need);
                         let access_names: Vec<&str> = if sw_layers.len() == 1 {
                             vec![core_label.as_str()]
                         } else {
                             order[1..].iter().map(|&i| sw_layers[i].3.as_str()).collect()
                         };
                         println!(
-                            "  [PORT_SHORT] 拦 · 端口账：下游要挂接入层（{}），可用 {access_total:.0} 口（已扣上联），要 {downstream} 台，差 {:.0} 口——核心层口再多也替不了",
+                            "  [PORT_SHORT] 拦 · 端口账：下游要挂接入层（{}），可用 {access_total:.0} 口（已扣上联），要 {access_need} 台，差 {:.0} 口——核心层口再多也替不了",
                             access_names.join(" / "),
                             d - access_total
                         );

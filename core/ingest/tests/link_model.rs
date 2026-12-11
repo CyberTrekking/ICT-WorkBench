@@ -753,3 +753,28 @@ fn controller_port_is_counted_against_the_switch_it_hangs_off() {
     assert!(msgs.contains("下联口不够"), "AC 那 1 个口必须进账：{msgs}");
     assert!(msgs.contains("差 1 个"), "净下联 1 + 楼层 1 + AC 1 = 2，差 1：{msgs}");
 }
+
+// review 294 P1（round 295）：控制器只吃它挂的那一层的口。
+// 单层恰好塞满：104 口 + 104 台 AP + 1 台控制器 → 两个分母都要 105，该拦。
+#[test]
+fn port_needs_single_layer_counts_the_controller() {
+    let (widest, access) = ictwb_ingest::link::port_needs(104, 1, true);
+    assert_eq!((widest, access), (105, 104));
+    assert!(104.0 + 1e-9 < f64::from(widest), "104 口的单层机装不下 105 台");
+}
+
+// 两层、控制器挂核心：核心要 116，接入只要 115（115 台 AP 正好塞满）。
+// 按「终端 + 控制器」一个数去比接入合计，就会把这张单误判成差 1。
+#[test]
+fn port_needs_multi_layer_does_not_charge_the_controller_to_access() {
+    let (widest, access) = ictwb_ingest::link::port_needs(115, 1, true);
+    assert_eq!((widest, access), (116, 115));
+    assert!(115.0 + 1e-9 >= f64::from(access), "接入层 115 口装 115 台 AP，够");
+}
+
+// 反过来：控制器挂在接入层，那接入合计就得算上它。
+#[test]
+fn port_needs_charges_the_controller_to_access_when_it_hangs_there() {
+    let (widest, access) = ictwb_ingest::link::port_needs(115, 1, false);
+    assert_eq!((widest, access), (116, 116));
+}
