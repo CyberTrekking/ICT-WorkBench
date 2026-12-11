@@ -447,6 +447,12 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
             machines: 0,
         });
     }
+    // review 270 建议②：`silent` 与 `machines` 编码的是同一件事（占位边 + 它带几台），
+    // 今天一一对应，全靠注释维系。加一条不变式：只改一个字段时自测立刻爆。
+    debug_assert!(
+        links.iter().all(|l| l.silent == (l.machines > 0)),
+        "silent 与 machines 必须一一对应：占位边才有台数，普通边必须 machines=0"
+    );
     links
 }
 
@@ -561,7 +567,7 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
     // 20 台那行直接给了 24 口那台，一句话都没有。只陈事实、不猜意图：
     // 全配上但现场可能相反 / 有机器没分到 / 有行分不清归哪台，三种收尾各说各的。
     {
-        let mut groups: Vec<(String, usize, usize)> = Vec::new(); // 名字, 台数, 配上的行数
+        let mut groups: Vec<(String, usize, usize, usize)> = Vec::new(); // 名字, 台数, 配上的行数, 明细行数
         let ambiguous_names: Vec<String> = links
             .iter()
             .filter_map(|l| l.from_key.strip_prefix("olt#ambiguous#").map(|s| s.to_string()))
@@ -574,12 +580,17 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
                 .map(|r| r.qty as usize)
                 .sum::<usize>()
                 .max(1);
-            match groups.iter_mut().find(|(name, _, _)| *name == l.from) {
-                Some((_, _, paired)) => *paired += 1,
-                None => groups.push((l.from.clone(), n, 1)),
+            let row_cnt = set
+                .rows
+                .iter()
+                .filter(|r| cls_of(r) == "olt" && r.label == l.from)
+                .count();
+            match groups.iter_mut().find(|(name, _, _, _)| *name == l.from) {
+                Some((_, _, paired, _)) => *paired += 1,
+                None => groups.push((l.from.clone(), n, 1, row_cnt)),
             }
         }
-        for (name, n, paired) in groups {
+        for (name, n, paired, row_cnt) in groups {
             if n <= 1 {
                 continue;
             }
@@ -599,7 +610,10 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
                 format!(
                     "；有 {starved} 台没分到（{paired} 行分光器 / {n} 台 OLT，每台至少分到 1 台；按层分完仍不够才是真缺），给层名加序号后重跑，否则这几台的账分不开"
                 )
-            } else if paired > 1 {
+            } else if paired > 1 && row_cnt > 1 {
+                // review 270 建议①：「若现场相反」是给「两行各对一台」准备的。
+                // 只有一行 OLT（`qty=2`）却配了两行分光器时，一行本身没有「相反」可言，
+                // 那句话会让人以为明细里写着两台、其实只有一行。
                 format!("；若现场相反，给层名加序号（{name} 1 / {name} 2）后重跑")
             } else {
                 String::new()
@@ -610,36 +624,45 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
         }
     }
 
-    // review 269 建议②：一行写 N 台（`qty>1`）却只配了一条分光器记录时，现在完全不说——
-    // 「不虚报」的代价是「也不解释」。这 N 台是共用这批分光器，说清；要各带自己那份请分行写。
+    // review 269 建议② / 270 建议①：一行写 N 台（`qty>1`）时，这 N 台是共用这批分光器的。
+    // 原来只在「这个名字在明细里只有一行、且只配上 1 行分光器」时说——门槛太窄，
+    // 两行同名（`qty` 2 + 1）或一行对上两行分光器时，共用这件事一个字都没有。
+    // 现在逐**行**判：这一行 `qty>1` 且配上了 ≥1 行分光器，就出声，并说清共用了哪几行。
     {
-        let mut said: Vec<String> = Vec::new();
-        for l in links.iter().filter(|l| l.from_cls == "olt" && !l.silent) {
-            if said.contains(&l.from) {
+        let olt_rows: Vec<&PlanRow> = set.rows.iter().filter(|r| cls_of(r) == "olt").collect();
+        let same_name_total = |label: &str| -> usize {
+            olt_rows.iter().filter(|r| r.label == label).count()
+        };
+        for (oi, r) in olt_rows.iter().enumerate() {
+            if r.qty <= 1 {
                 continue;
             }
-            // 只认「这个名字在明细里只有一行」的情况：同名多行时台数分不清是谁的，
-            // 由「同名层」那句统一说，这里不许替它把两行 qty 加成一个数。
-            let same_rows: Vec<&PlanRow> = set
-                .rows
+            let key = format!("olt#{oi}");
+            let mut fed: Vec<&Link> = links
                 .iter()
-                .filter(|r| cls_of(r) == "olt" && r.label == l.from)
+                .filter(|l| l.from_key == key && !l.silent && l.from_cls == "olt")
                 .collect();
-            if same_rows.len() != 1 {
+            fed.sort_by(|a, b| a.to.cmp(&b.to));
+            if fed.is_empty() {
+                // 这一行的分光器没配上（缺台或分不清），由「同名层」那句说，这里不重复。
                 continue;
             }
-            let qty: u32 = same_rows[0].qty;
-            let rows = links
-                .iter()
-                .filter(|x| x.from_cls == "olt" && !x.silent && x.from == l.from)
-                .count();
-            if qty > 1 && rows == 1 {
-                said.push(l.from.clone());
-                out.push(format!(
-                    "【连接】「{}」这一行写的是 {} 台，分光器只有 1 行——这 {} 台共用这批分光器；若每台各带自己那份，请分行写成「{} 1」「{} 2」",
-                    l.from, qty, qty, l.from, l.from
-                ));
-            }
+            let rows_n = fed.len();
+            let hint = if same_name_total(&r.label) > 1 {
+                format!("要各带自己那份，给层名加序号（{} 1 / {} 2）后分行写", r.label, r.label)
+            } else {
+                format!("若每台各带自己那份，请分行写成「{} 1」「{} 2」", r.label, r.label)
+            };
+            out.push(format!(
+                "【连接】「{}」这一行写的是 {} 台，配上了 {} 行分光器（{}）——这 {} 台共用这 {} 行分光器；{}",
+                r.label,
+                r.qty,
+                rows_n,
+                fed.iter().map(|l| format!("{} 台", l.ports as u32)).collect::<Vec<_>>().join(" / "),
+                r.qty,
+                rows_n,
+                hint
+            ));
         }
     }
 

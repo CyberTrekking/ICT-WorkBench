@@ -504,11 +504,54 @@ fn row_with_several_machines_sharing_one_splitter_row_says_so() {
     ]);
     let warns = check_links(&s, &build_links(&s));
     assert!(
-        warns.iter().any(|w| w.contains("这一行写的是 2 台") && w.contains("共用这批分光器")),
+        warns
+            .iter()
+            .any(|w| w.contains("这一行写的是 2 台") && w.contains("这 2 台共用这 1 行分光器")),
         "要说清两台共用：{warns:?}"
     );
     assert!(
         warns.iter().all(|w| !w.contains("没分到")),
         "共用不等于缺台：{warns:?}"
     );
+}
+
+// review 270 建议①：两行同名（qty 2 + 1）、分光器按层拆成两行时，
+// `qty=2` 那行也在共用 20 台——原来只在「该名字只有一行」时说，这里一个字没有。
+#[test]
+fn two_rows_with_one_qty_two_still_say_who_shares() {
+    let s = set(vec![
+        row("OLT", None, 2, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
+        row("OLT", None, 1, cand("OLT2", "olt", &[("pon_split_ports", 4.0)])),
+        row("分光器（OLT 这一层）", None, 20, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("分光器（OLT 这一层）", None, 3, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+    ]);
+    let warns = check_links(&s, &build_links(&s));
+    assert!(
+        warns
+            .iter()
+            .any(|w| w.contains("这一行写的是 2 台") && w.contains("这 2 台共用这 1 行分光器")),
+        "两行同名时 qty=2 那行也要说共用：{warns:?}"
+    );
+    assert!(
+        warns.iter().any(|w| w.contains("给层名加序号") && w.contains("后分行写")),
+        "同名多行时该引导加序号，而不是「请分行写」：{warns:?}"
+    );
+}
+
+// review 270 建议②：`silent` 与 `machines` 一一对应。只有占位边带台数、只有占位边不出现在可见清单。
+#[test]
+fn placeholder_flag_and_machine_count_stay_in_lockstep() {
+    let s = set(vec![
+        row("OLT", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
+        row("OLT", None, 1, cand("OLT2", "olt", &[("pon_split_ports", 24.0)])),
+        row("OLT", None, 1, cand("OLT3", "olt", &[("pon_split_ports", 4.0)])),
+        row("分光器（OLT 这一层）", None, 3, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+    ]);
+    let links = build_links(&s);
+    for l in &links {
+        assert_eq!(l.silent, l.machines > 0, "两个字段必须同进同出：{:?}", l.from_key);
+    }
+    assert_eq!(visible_links(&links).iter().filter(|l| l.machines > 0).count(), 0);
 }
