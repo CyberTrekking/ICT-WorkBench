@@ -32,6 +32,9 @@ pub struct Link {
     /// 两层都叫「OLT」时名字会撞：拿名字分组结账会把两台合并成一台，报出假缺口。
     /// 分组、去重一律按这个键。
     pub from_key: String,
+    /// **占位边**（`silent`）用：这台上联方有几台机器没分到下游。
+    /// 与 `ports` 分开，免得有人把「台数」当「口数」进口数合计（review 269 建议①）。
+    pub machines: u32,
     /// 只用来出声、不该进「连接」清单的占位边（如「某台 OLT 没分到分光器」）。
     /// 上屏的是 `check_links` 里那句人话，不是 `from → to` 这种假链路。
     pub silent: bool,
@@ -169,6 +172,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                     from_key: "gw#0".to_string(),
                     name_typo: false,
                     silent: false,
+                    machines: 0,
                 });
             }
         }
@@ -226,9 +230,10 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 links.push(Link {
                     from: olts[*oi].label.clone(),
                     to: "（没有分到分光器）".to_string(),
+                    ports: 0.0,
                     // 这台（这一行）有几台机器：出声时按它反推「有几台没分到」，
                     // 不许再用「台数 − 边数」推——两者口径不同（review 268 必修）。
-                    ports: olts[*oi].qty as f64,
+                    machines: olts[*oi].qty,
                     capacity: downlink_ports(olts[*oi]),
                     port_kind: port_kind("olt"),
                     capacity_unknown: false,
@@ -254,6 +259,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                     from_key: format!("olt#{oi}"),
                     name_typo: false,
                     silent: false,
+                    machines: 0,
                 });
             }
         }
@@ -307,6 +313,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 // 这条自己有一句「分不清归哪台」，不再叠一句「改行名」
                 name_typo: false,
                 silent: false,
+                machines: 0,
             });
             list.iter().for_each(|si| used[*si] = true);
         }
@@ -325,6 +332,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 from_key: format!("olt#{oi}"),
                 name_typo: typo,
                 silent: false,
+                machines: 0,
             });
         }
         // 没配对上的分光器（某层没选出 OLT）：**只带它自己的台数**，
@@ -345,6 +353,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 from_key: "olt#all".to_string(),
                 name_typo: false,
                 silent: false,
+                machines: 0,
             });
             used.iter_mut().for_each(|u| *u = true);
         }
@@ -369,6 +378,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 from_key: "olt#missing".to_string(),
                 name_typo: false,
                 silent: false,
+                machines: 0,
             });
         }
         // 分光器 → ONU：按 ONU 行逐条建边，口数不跨行合计（免得记到错的对象头上）。
@@ -397,6 +407,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 from_key: "split#all".to_string(),
                 name_typo: false,
                 silent: false,
+                machines: 0,
             });
         }
     }
@@ -433,6 +444,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
             from_key: format!("sw#{wi}"),
             name_typo: false,
             silent: false,
+            machines: 0,
         });
     }
     links
@@ -574,17 +586,19 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
             // 「有几台没分到」只认 `olt#starved#` 占位边反推出来的数（它带该行的台数）。
             // 原来用「台数 − 边数」：一台 `qty=2` 的行只建一条边，就会虚报「1 台没分到」，
             // 客户会去改一张本来对的单（review 268 必修，两个方向都会错）。
-            let starved: f64 = links
+            let starved: u32 = links
                 .iter()
                 .filter(|l| l.from_key.starts_with("olt#starved#") && l.from == name)
-                .map(|l| l.ports)
+                .map(|l| l.machines)
                 .sum();
-            let tail = if starved > 0.0 {
-                format!(
-                    "；有 {starved:.0} 台没分到（{paired} 行分光器 / {n} 台 OLT，每台至少分到 1 台；按层分完仍不够才是真缺），给层名加序号后重跑，否则这几台的账分不开"
-                )
-            } else if ambiguous_names.contains(&name) {
+            // review 269 必修：有「分不清归哪台」的行时，不许断言「有 K 台没分到」——
+            // 那几行可能就是给这台的，两句话同屏互相拆台。分不清优先。
+            let tail = if ambiguous_names.contains(&name) {
                 "；另有分不清归哪台的行，已单列一句".to_string()
+            } else if starved > 0 {
+                format!(
+                    "；有 {starved} 台没分到（{paired} 行分光器 / {n} 台 OLT，每台至少分到 1 台；按层分完仍不够才是真缺），给层名加序号后重跑，否则这几台的账分不开"
+                )
             } else if paired > 1 {
                 format!("；若现场相反，给层名加序号（{name} 1 / {name} 2）后重跑")
             } else {
@@ -593,6 +607,39 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
             out.push(format!(
                 "【连接】本单有 {n} 台都叫「{name}」：分光器按台数从大到小配给了分光口多的那几台{tail}"
             ));
+        }
+    }
+
+    // review 269 建议②：一行写 N 台（`qty>1`）却只配了一条分光器记录时，现在完全不说——
+    // 「不虚报」的代价是「也不解释」。这 N 台是共用这批分光器，说清；要各带自己那份请分行写。
+    {
+        let mut said: Vec<String> = Vec::new();
+        for l in links.iter().filter(|l| l.from_cls == "olt" && !l.silent) {
+            if said.contains(&l.from) {
+                continue;
+            }
+            // 只认「这个名字在明细里只有一行」的情况：同名多行时台数分不清是谁的，
+            // 由「同名层」那句统一说，这里不许替它把两行 qty 加成一个数。
+            let same_rows: Vec<&PlanRow> = set
+                .rows
+                .iter()
+                .filter(|r| cls_of(r) == "olt" && r.label == l.from)
+                .collect();
+            if same_rows.len() != 1 {
+                continue;
+            }
+            let qty: u32 = same_rows[0].qty;
+            let rows = links
+                .iter()
+                .filter(|x| x.from_cls == "olt" && !x.silent && x.from == l.from)
+                .count();
+            if qty > 1 && rows == 1 {
+                said.push(l.from.clone());
+                out.push(format!(
+                    "【连接】「{}」这一行写的是 {} 台，分光器只有 1 行——这 {} 台共用这批分光器；若每台各带自己那份，请分行写成「{} 1」「{} 2」",
+                    l.from, qty, qty, l.from, l.from
+                ));
+            }
         }
     }
 

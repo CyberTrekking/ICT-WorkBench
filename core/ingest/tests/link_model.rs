@@ -471,3 +471,44 @@ fn silent_placeholder_edges_never_reach_the_visible_list() {
         "可见清单里不许出现占位边"
     );
 }
+
+// review 269 必修：有「分不清归哪台」的行时，不许再断言「有 K 台没分到」——
+// 那几行可能就是给这一台的，两句话同屏互相拆台。
+#[test]
+fn ambiguous_rows_suppress_the_missing_machine_claim() {
+    let s = set(vec![
+        row("OLT", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 4.0)])),
+        row("OLT", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 24.0)])),
+        row("分光器（OLT 这一层）", None, 20, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("分光器（OLT 这层）", None, 3, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+    ]);
+    let warns = check_links(&s, &build_links(&s));
+    assert!(
+        warns.iter().all(|w| !w.contains("没分到")),
+        "有分不清的行时不许断言缺台：{warns:?}"
+    );
+    assert!(
+        warns.iter().any(|w| w.contains("分不清这行归哪台")),
+        "分不清那句要留着：{warns:?}"
+    );
+}
+
+// review 269 建议②：一行写 N 台、只配一条分光器记录时，要说「这 N 台共用这批」。
+#[test]
+fn row_with_several_machines_sharing_one_splitter_row_says_so() {
+    let s = set(vec![
+        row("OLT", None, 2, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
+        row("分光器（OLT 这一层）", None, 23, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+    ]);
+    let warns = check_links(&s, &build_links(&s));
+    assert!(
+        warns.iter().any(|w| w.contains("这一行写的是 2 台") && w.contains("共用这批分光器")),
+        "要说清两台共用：{warns:?}"
+    );
+    assert!(
+        warns.iter().all(|w| !w.contains("没分到")),
+        "共用不等于缺台：{warns:?}"
+    );
+}
