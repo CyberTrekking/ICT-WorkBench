@@ -649,6 +649,8 @@ fn main() {
     }
 
     let mut sigs = Vec::new();
+    // 点名被放开的提示按「层名 + 出的型号」去重，三档只说一次（review 262 建议②）。
+    let mut pin_said: Vec<(String, String)> = Vec::new();
     // round 251 必修③：这里原来是一个**跨档共享**的布尔 `hint_shown`，于是第二、三档照样写
     // 「原因见下」，而下面已经没有原因了——句子指着空气。改成按**层名**记录：
     // 首档展开逐台差项，后面的档各给一行**本档自己的**理由（候选几台、最接近的差几项）。
@@ -1358,12 +1360,25 @@ fn main() {
             );
         }
         for (label, skus) in &pin_dropped {
-            if let Some(row) = set.rows.iter().find(|r| &r.label == label) {
-                println!(
-                    "  ⚠ {} 这行出的是 {}，不是你点的型号（你点的是 {}）——这行价格与你预期可能差很多，下单前请确认。",
-                    label, row.cand.sku, skus.replace(',', " / ")
-                );
+            // review 262 建议②（一半）：客户把别的层也写成同名（比如 AP 行也叫「OLT」），
+            // 按 label 找第一条会撞到那个品类，点时说出的是 AP 型号——先认光层的行。
+            let row = set
+                .rows
+                .iter()
+                .find(|r| &r.label == label && r.cand.cls.as_deref() == Some("olt"))
+                .or_else(|| set.rows.iter().find(|r| &r.label == label));
+            let Some(row) = row else { continue };
+            // 另一半：这行提示是三档各打一次，同一（层名, 出的型号）说一遍就够；
+            // 三档真的出了不同型号时各说各的，不许拿首档那句代表全部。
+            let key = (label.clone(), row.cand.sku.clone());
+            if pin_said.contains(&key) {
+                continue;
             }
+            pin_said.push(key);
+            println!(
+                "  ⚠ {} 这行出的是 {}，不是你点的型号（你点的是 {}）——这行价格与你预期可能差很多，下单前请确认。",
+                label, row.cand.sku, skus.replace(',', " / ")
+            );
         }
         // D-570（连接模型，plans/040）：谁接谁、占几个口。只呈现与校验，不改选型与计价。
         print_links(set, blocked, &demand, &cands);

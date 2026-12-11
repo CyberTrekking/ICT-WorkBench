@@ -618,8 +618,15 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
             } else {
                 String::new()
             };
+            // review 271 建议①：3 台写成 2 行、后面却只给「OLT 1 / OLT 2」两个序号，
+            // 客户会问「第 3 个号呢」。两个数字各有出处（台数 / 明细行数），说圆即可。
+            let head = if row_cnt != n {
+                format!("本单有 {n} 台、写成 {row_cnt} 行，都叫「{name}」")
+            } else {
+                format!("本单有 {n} 台都叫「{name}」")
+            };
             out.push(format!(
-                "【连接】本单有 {n} 台都叫「{name}」：分光器按台数从大到小配给了分光口多的那几台{tail}"
+                "【连接】{head}：分光器按台数从大到小配给了分光口多的那几台{tail}"
             ));
         }
     }
