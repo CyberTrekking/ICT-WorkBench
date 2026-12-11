@@ -14,6 +14,44 @@ fail() { printf 'FAIL  %s\n' "$1"; FAIL=1; }
 skip() { printf 'SKIP  %s\n' "$1"; }
 note() { printf 'NOTE  %s\n' "$1"; }
 
+# 0a. 单实例锁（review 302 建议⑤）。
+# 变异自检 `challenge_gate.py --mutation-check` 是**就地改写** core/fetch/src/lib.rs 再还原的；
+# 此时任何并发的 cargo 编译 / 第二个 CI 撞上来，会得到「变异体没编过」「10 条红」这类**假红**。
+# 纪律（AGENTS ㊷ round 279 只写了「ci 期间不得另跑 cargo 测试」）挡不住人，改成硬锁：
+# `mkdir` 原子创建；拿不到锁就报「另一个 CI 在跑」并退出 2，绝不并发跑。
+LOCK_DIR="$ROOT/.local/ci.lock"
+mkdir -p "$ROOT/.local" 2>/dev/null
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  HOLDER=""
+  [ -f "$LOCK_DIR/pid" ] && HOLDER=$(cat "$LOCK_DIR/pid" 2>/dev/null)
+  if [ -n "$HOLDER" ] && kill -0 "$HOLDER" 2>/dev/null; then
+    printf 'FAIL  另一个 CI 正在跑（pid %s，锁 %s）——并发跑会让变异自检出假红，等它结束再跑\n' "$HOLDER" "$LOCK_DIR"
+    exit 2
+  fi
+  # 持锁进程已不在：清残锁重取一次（不递归，不无限重试）
+  rm -rf "$LOCK_DIR"
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    printf 'FAIL  锁目录清不掉（%s），手工处理后再跑\n' "$LOCK_DIR"
+    exit 2
+  fi
+  note "清掉一把残锁（原持有者 pid ${HOLDER:-未知} 已不在）"
+fi
+echo $$ >"$LOCK_DIR/pid"
+# 退出即放锁：正常结束 / Ctrl-C / 被 kill 都走这里
+trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM
+
+# 0b. 暂存区变异体断言（review 302 建议⑥，实测到过污染）。
+# 机制：变异自检期间有人 `git add -A`，把「清空标记表」的变异态暂存进索引，门禁随后只把
+# **工作树**写回原样 → 索引里留下 `const MARKERS: [&str; 0] = [];`。这么提交一次，
+# HEAD 的标记表就是空的：挑战页 / 限流页全部当抓取成功，且没有单测能发现（只测分类对不对）。
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  if git show :core/fetch/src/lib.rs 2>/dev/null | grep -q 'MARKERS: \[&str; 0\] = \[\]'; then
+    fail "暂存区里躺着变异体（core/fetch/src/lib.rs 的 MARKERS 被清空）——git checkout -- 或 git reset 后重跑"
+  else
+    pass "暂存区没有变异残留（MARKERS 非空）"
+  fi
+fi
+
 # 0. 变异残留恢复（第 146 轮 N-146-1 / 第 148 轮 E-1）。
 # `--mutation-check` 会原地改 core/fetch/src/lib.rs 再还原；被 kill -9 会留下 *.orig，
 # 若不先处理，第 83 行 `cargo test` 会拿变异态源码跑，红的 5 个用例全是栽赃。

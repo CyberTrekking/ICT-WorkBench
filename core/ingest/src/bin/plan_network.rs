@@ -616,12 +616,31 @@ fn main() {
     // 需求自己点名了百兆机（`class: fe_switch`）时，百兆池是参与的，不能再打「本次不选」
     let has_fe_line = demand.lines.iter().any(|l| l.class.as_deref() == Some("fe_switch"));
     if has_access_line {
-        let n_fe = ictwb_ingest::plan::count_class(&classes, "fe_switch");
+        // review 302 P3③：台数以库里 `role=finished` 为真，表漂了就打一句「表该重生成」。
+        let (n_fe, fe_drift) = ictwb_ingest::plan::count_class_in_db(&db, &classes, "fe_switch");
+        if fe_drift > 0 {
+            println!(
+                "· [注意] 品类表与库不一致：表里有 {fe_drift} 台百兆交换机在库里不是成品（或已下架），台数按库算；该重跑品类生成脚本"
+            );
+        }
+        let access_layers = demand
+            .lines
+            .iter()
+            .filter(|l| matches!(l.class.as_deref(), None | Some("switch") | Some("fe_switch")))
+            .count();
         let msg = if has_fe_line {
-            ictwb_ingest::plan::fe_selected_notice(n_fe)
-        } else {
-            let mentions = ictwb_ingest::plan::demand_mentions_fe(&demand.title);
+            ictwb_ingest::plan::fe_selected_notice(n_fe, access_layers > 1)
+        } else if ictwb_ingest::plan::fe_would_pass_any_access_layer(&demand, &cands) {
+            // review 302 P3①：百兆机本来就过不去这层硬约束的单，不必解释——否则 63% 的单都在读同一段。
+            // review 302 P3②：判据不能只看标题，行名写「百兆接入交换机」的也要认。
+            let mentions = ictwb_ingest::plan::demand_mentions_fe(&demand.title)
+                || demand
+                    .lines
+                    .iter()
+                    .any(|l| ictwb_ingest::plan::demand_mentions_fe(&l.label));
             ictwb_ingest::plan::fe_excluded_notice(n_fe, mentions)
+        } else {
+            None
         };
         if let Some(msg) = msg {
             println!("{msg}");
@@ -847,7 +866,7 @@ fn main() {
             let lib_like = l
                 .class
                 .as_deref()
-                .map(|c| ictwb_ingest::plan::count_class(&classes, c))
+                .map(|c| ictwb_ingest::plan::count_class_in_db(&db, &classes, c).0)
                 .unwrap_or(0);
             match pick {
                 Some((c, why)) => println!("    最接近的是 {}，但 {}", c.sku, why.join("；")),

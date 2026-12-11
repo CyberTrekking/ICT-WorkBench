@@ -881,15 +881,50 @@ pub fn cls_label(cls: &str) -> &str {
 /// review 298 的必修①：把 12 台百兆机踢出 `switch` 池之后，客户的「24 口百兆交换机 2 台」
 /// 会**默默**变成千兆机，价格 +51%，输出里「百兆」一次都不出现。踢出去可以，不能不说。
 /// 必修②：需求原文里写了「百兆」时还要多一句——客户是有意要百兆的，得告诉他怎么才拿得到。
+/// 百兆机「就算在池里也过不去」时不必解释（review 302 P3①：这句话原落在 193 个探针里的 121 张）。
+///
+/// 判据：这单的任一接入层，若把百兆机放进池子，有没有一台**硬约束过得去**（`judge_all` 无 blocked）。
+/// 过不去就说明它本来也选不上，不必解释；过得去才是真要跟客户交代的那笔差价。
+pub fn fe_would_pass_any_access_layer(demand: &Demand, cands: &[Cand]) -> bool {
+    let fe: Vec<&Cand> = cands
+        .iter()
+        .filter(|c| c.cls.as_deref() == Some("fe_switch"))
+        .collect();
+    if fe.is_empty() {
+        return false;
+    }
+    for l in &demand.lines {
+        if !matches!(l.class.as_deref(), None | Some("switch") | Some("fe_switch")) {
+            continue;
+        }
+        // 用**真的那套硬约束判定**（与 triage 同一个 `judge_all`），不是自己再近似一遍：
+        // `blocked` 为空就算「这层本来可能选到它」（证据不足的也算，因为补参后可能就过了）。
+        if fe
+            .iter()
+            .any(|c| judge_all(&l.hard, &c.facts).blocked.is_empty())
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// 这一单**自己点名了**百兆交换机时说的话。此时百兆池是参与的，不能再打「本次不选百兆机」
 /// ——那是自相矛盾（review 298 的 12 台百兆机本来就靠点名这一条路可达）。
-pub fn fe_selected_notice(n: usize) -> Option<String> {
+pub fn fe_selected_notice(n: usize, multi_layer: bool) -> Option<String> {
     if n == 0 {
         return None;
     }
-    Some(format!(
-        "· 本单有一层点名了「百兆交换机」，这一层在百兆池里选（库里 {n} 台）；其余层按千兆出，两边不混池。"
-    ))
+    // review 302 P3③：只有一层百兆时别说「其余层按千兆出」——没有其余层，是空话。
+    if multi_layer {
+        Some(format!(
+            "· 本单有一层点名了「百兆交换机」，这一层在百兆池里选（库里 {n} 台）；其余层按千兆出，两边不混池。"
+        ))
+    } else {
+        Some(format!(
+            "· 本单这一层点名了「百兆交换机」，在百兆池里选（库里 {n} 台）。"
+        ))
+    }
 }
 
 /// 需求原文（标题就是客户说的话）里有没有明确要「百兆」。
@@ -2213,14 +2248,15 @@ pub fn plan_all_tiers_full(
             continue;
         }
         if known_gap.contains(&k) {
+            // review 302 P3：`.local/...` 是内部台账路径，客户屏幕上不该出现（列表本身仍在，只是不说路径）
             notices.push(format!(
-                "机框 {} 有官网模块插槽，但库里没有主控方案（已知缺口，见 {}）——不进普通池、也不参与装配；要用它需先补主控件",
-                c.sku, KNOWN_GAP_LIST
+                "机框 {} 有官网模块插槽，但库里没有主控方案（这是已知缺口，已在缺口台账登记）——不进普通池、也不参与装配；要用它需先补主控件",
+                c.sku
             ));
         } else {
             notices.push(format!(
-                "机框 {} 有官网模块插槽，却没有主控方案（engine_for 边 / 免主控名单 / 兼任名单都不命中）——已从普通池剔除、不参与装配；**这是新缺口**，请补数据或登记 {}",
-                c.sku, KNOWN_GAP_LIST
+                "机框 {} 有官网模块插槽，却没有主控方案（engine_for 边 / 免主控名单 / 兼任名单都不命中）——已从普通池剔除、不参与装配；**这是新缺口**，请补数据后重新出单",
+                c.sku
             ));
         }
     }
@@ -4163,6 +4199,40 @@ pub fn count_class(classes: &std::collections::BTreeMap<String, String>, cls: &s
     classes.values().filter(|c| c.as_str() == cls).count()
 }
 
+/// 品类表里某品类的台数，**以库里 `role='finished'` 为真**（review 302 P3③）。
+///
+/// `count_class` 只看表：哪天有人改了 role 或下架却没重跑生成脚本，台数就虚高，
+/// 而报错句（「库里 N 台 X 成品」）会跟着数错——这正是 round 299 修的那个 bug 的镜像。
+/// 这里返回 `(表 ∩ 库成品 的台数, 表里有但库里不是成品/查不到的台数)`；后者 > 0 说明表该重生成。
+pub fn count_class_in_db(
+    db: &ictwb_db::Db,
+    classes: &BTreeMap<String, String>,
+    cls: &str,
+) -> (usize, usize) {
+    let conn = db.connection();
+    let mut stmt = conn
+        .prepare("SELECT sku_id FROM sku WHERE role = 'finished'")
+        .expect("读 sku");
+    let finished: std::collections::BTreeSet<String> = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .expect("query sku")
+        .filter_map(Result::ok)
+        .collect();
+    let mut hit = 0;
+    let mut drift = 0;
+    for (model, c) in classes {
+        if c.as_str() != cls {
+            continue;
+        }
+        if finished.contains(model) {
+            hit += 1;
+        } else {
+            drift += 1;
+        }
+    }
+    (hit, drift)
+}
+
 /// 库里网关的最宽口数：`(最宽下联电口, 最宽总口数含光口)`。
 ///
 /// 抽出来是为了能单测——`clamp_gateway_ports` 要吃一个 `Demand`，不好在单测里造，
@@ -4200,8 +4270,10 @@ pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String
     // 整单判不可交付——比不改还糟（`t292_acport` 在系列名全开的表上复现：
     // 「这一层 0 台可选：库里 42 台 gateway 成品，这一档一台都没选上」）。
     // 光口能不能当下联是另一个问题（口径变更，要单独拍板），这里只保证「压到的上限确实有人满足」。
-    let (max_total, max_with_optical) = gateway_widest_ports(cands);
-    if max_total <= 0.0 {
+    // 名字必须和度量一致：第一个是**下联电口**数（就是门槛压的那个量），第二个才是含光口的总数。
+    // round 300 的 bug 正是「量的和压的不是同一个量」，名字再反着放，下一个人还要踩一次。
+    let (max_copper, max_with_optical) = gateway_widest_ports(cands);
+    if max_copper <= 0.0 {
         return None;
     }
     let line = &mut demand.lines[idx];
@@ -4212,14 +4284,14 @@ pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String
         Kind::AtLeast(v) => v,
         _ => return None,
     };
-    if want <= max_total + 1e-9 {
+    if want <= max_copper + 1e-9 {
         return None;
     }
-    req.kind = Kind::AtLeast(max_total);
+    req.kind = Kind::AtLeast(max_copper);
     // review 274 建议①：`want` 里已经含了 1 个上行口，原文「要接 N 个下联（含 1 个上行口）」
     // 自相矛盾——N 既当下联又当总数。拆成「下游台数 + 1 个上行 = 总数」。
     let down = (want - 1.0).max(0.0);
-    let optical_note = if max_with_optical > max_total + 1e-9 {
+    let optical_note = if max_with_optical > max_copper + 1e-9 {
         format!(
             "（另有网关加上光口能把总数做到 {max_with_optical:.0} 个，但这一层按**下联电口**算，光口不计）"
         )
@@ -4227,8 +4299,8 @@ pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String
         String::new()
     };
     Some(format!(
-        "出口网关这层：要接 {down:.0} 台下游 + 1 个上行 = {want:.0} 个口，已定品类的网关里最宽也只有 {max_total:.0} 个电口（净下联 {:.0} 个）{optical_note}——已按最宽的那台配，多出来的部分现场要走交换机串联或中间加一台，不要再往网关上加。报价单里若有还没定品类的设备，可能还有更宽的机器；先把品类定完，再决定要不要加交换机。",
-        (max_total - 1.0).max(0.0)
+        "出口网关这层：要接 {down:.0} 台下游 + 1 个上行 = {want:.0} 个口，已定品类的网关里最宽也只有 {max_copper:.0} 个电口（净下联 {:.0} 个）{optical_note}——已按最宽的那台配，多出来的部分现场要走交换机串联或中间加一台，不要再往网关上加。报价单里若有还没定品类的设备，可能还有更宽的机器；先把品类定完，再决定要不要加交换机。",
+        (max_copper - 1.0).max(0.0)
     ))
 }
 
@@ -4838,10 +4910,14 @@ mod tests {
         assert!(!a.contains("fe_switch"), "不许露英文原词：{a}");
         let b = fe_excluded_notice(12, true).expect("需求写百兆更要说");
         // 点名了百兆机的单不能说「本次不选百兆机」——那时百兆池是参与的，两句会打架
-        assert!(fe_selected_notice(0).is_none());
-        let c = fe_selected_notice(12).expect("点名百兆就有话");
+        assert!(fe_selected_notice(0, true).is_none());
+        let c = fe_selected_notice(12, true).expect("点名百兆就有话");
         assert!(!c.contains("本次不选"), "点名了百兆还说「不选百兆」自相矛盾：{c}");
         assert!(c.contains("百兆池"), "{c}");
+        // review 302 P3③：只有一层百兆时不许说「其余层按千兆出」——没有其余层
+        let one = fe_selected_notice(12, false).expect("单层也有话");
+        assert!(!one.contains("其余层"), "单层说「其余层」是空话：{one}");
+        assert!(one.contains("百兆池"), "{one}");
         assert!(b.contains("千兆"), "要说明本单按千兆出：{b}");
         assert!(b.contains("百兆"), "要接住客户说的百兆：{b}");
     }
