@@ -80,20 +80,35 @@ fn sum_capacity(rows: &[&PlanRow]) -> f64 {
     rows.iter().map(|r| downlink_ports(r)).sum()
 }
 
-/// 从分光器行名里取出「它声称是哪一层」：`分光器（OLT A 这一层）` / `分光器（OLT A 这层）` → `OLT A`。
+/// 从分光器行名里取出「它声称是哪一层」。
 ///
-/// 只用于「行名写坏后还能不能认回已选的 OLT」——认回来是为了说「改行名」，
-/// 不是为了替客户猜层（猜错会把分光器挂到没选的机器上）。
+/// 认四种手写形式（review 266 说前一轮只认后两种，等于只关了一半）：
+/// `分光器（OLT A）` / `分光器（OLT A 层）` / `分光器（OLT A 这层）` / `分光器（OLT A 这一层）`，
+/// 以及不带括号的 `分光器-OLT A`。取出来的名字**必须与某台已选 OLT 全等**才认领，
+/// 不做前缀 / 包含匹配——`A` 不许吃掉 `AB`，`OLT A` 不许吃掉 `OLT A2`。
 fn embedded_layer(label: &str) -> Option<String> {
-    let open = label.find('（')?;
-    let close = label[open..].find('）')? + open;
-    let inner = &label[open + '（'.len_utf8()..close];
+    let inner = match (label.find('（'), label[..].find('）')) {
+        (Some(open), Some(close)) if close > open => {
+            &label[open + '（'.len_utf8()..close]
+        }
+        _ => {
+            // 无括号的手写：`分光器-OLT A` / `分光器 OLT A`
+            let rest = label.trim_start_matches("分光器");
+            if rest.len() == label.len() {
+                return None;
+            }
+            rest
+        }
+    };
     let name = inner
-        .trim_end_matches(" 这一层")
-        .trim_end_matches(" 这层")
+        .trim()
+        .trim_end_matches("这一层")
+        .trim_end_matches("这层")
+        .trim_end_matches('层')
+        .trim()
+        .trim_start_matches(['-', '—', '_', ' ', '：', ':'])
         .trim();
-    if name.is_empty() || name == inner {
-        // 结尾既不是「这一层」也不是「这层」：不是按层命名的行，不认
+    if name.is_empty() {
         None
     } else {
         Some(name.to_string())
@@ -163,16 +178,39 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         // 每对一条边，`from_key` 用行序，结账时才不会被合并成一台。
         let mut used = vec![false; splitters.len()];
         let mut matched = 0usize;
+        // 精确名配对（客户按标准写法写的行）。
+        // 两层同名时按行序随意对会给健康单造出假缺口（review 266 必修②：20 台挂到 4 口那台，
+        // 冒出「差 16 个口」）——同名组里按台数从大到小对到大口那台，先保证不误报；
+        // 现场若确实反着配，改层名加序号即可。
+        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
         for (oi, olt) in olts.iter().enumerate() {
-            let want = splitter_row_label(&olt.label);
-            if let Some(si) = splitters
+            match groups.iter_mut().find(|(label, _)| *label == olt.label) {
+                Some((_, list)) => list.push(oi),
+                None => groups.push((olt.label.clone(), vec![oi])),
+            }
+        }
+        for (label, mut ois) in groups {
+            let want = splitter_row_label(&label);
+            let mut rows: Vec<usize> = splitters
                 .iter()
                 .enumerate()
-                .position(|(si, sp)| !used[si] && sp.label == want)
-            {
-                used[si] = true;
+                .filter(|(si, sp)| !used[*si] && sp.label == want)
+                .map(|(si, _)| si)
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            ois.sort_by(|a, b| {
+                downlink_ports(olts[*b])
+                    .partial_cmp(&downlink_ports(olts[*a]))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            rows.sort_by(|a, b| splitters[*b].qty.cmp(&splitters[*a].qty));
+            for (oi, si) in ois.iter().zip(rows.iter()) {
+                let olt = olts[*oi];
+                let sp = splitters[*si];
+                used[*si] = true;
                 matched += 1;
-                let sp = splitters[si];
                 links.push(Link {
                     from: olt.label.clone(),
                     to: sp.label.clone(),
@@ -192,18 +230,51 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         // 同一层的分光器写了几行（名字写坏、或干脆写了两遍）都并到那台 OLT 上：
         // from_key 相同 → check_links 里口数相加、容量只取一次，账才是对的。
         let mut extra: Vec<(usize, Vec<usize>)> = Vec::new();
+        // 同名已选 OLT ≥2 台时**不许认领**：名字一样，认到哪台都是猜，猜错就把一层的口数
+        // 记到另一台头上（review 266 必修②：两层都叫 OLT，4 口那台凭空差 19 个口）。
+        // 这种行进「分不清归哪台」单列，只提示改行名，不进口数核算。
+        let mut ambiguous: Vec<(String, Vec<usize>)> = Vec::new();
         for (si, sp) in splitters.iter().enumerate() {
             if used[si] {
                 continue;
             }
             let Some(name) = embedded_layer(&sp.label) else { continue };
-            let Some(oi) = olts.iter().position(|o| o.label == name) else { continue };
+            let same: Vec<usize> = olts
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.label == name)
+                .map(|(oi, _)| oi)
+                .collect();
+            if same.len() > 1 {
+                match ambiguous.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, list)) => list.push(si),
+                    None => ambiguous.push((name, vec![si])),
+                }
+                continue;
+            }
+            let Some(oi) = same.first().copied() else { continue };
             used[si] = true;
             matched += 1;
             match extra.iter_mut().find(|(o, _)| *o == oi) {
                 Some((_, list)) => list.push(si),
                 None => extra.push((oi, vec![si])),
             }
+        }
+        for (name, list) in ambiguous {
+            let rows: Vec<&PlanRow> = list.iter().map(|si| splitters[*si]).collect();
+            links.push(Link {
+                from: format!("（分不清归哪台的层）"),
+                to: many_label(&rows, &rows[0].label, rows.len()),
+                ports: rows.iter().map(|sp| sp.qty as f64).sum(),
+                capacity: 0.0,
+                port_kind: port_kind("olt"),
+                capacity_unknown: false,
+                from_cls: "olt".to_string(),
+                from_key: format!("olt#ambiguous#{name}"),
+                // 这条自己有一句「分不清归哪台」，不再叠一句「改行名」
+                name_typo: false,
+            });
+            list.iter().for_each(|si| used[*si] = true);
         }
         for (oi, list) in extra {
             let rows: Vec<&PlanRow> = list.iter().map(|si| splitters[*si]).collect();
@@ -362,6 +433,20 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
         // review 263 必修：缺 OLT 的那层不是「口数不够」，是「没有上游」。
         // 原来走通用文案会说「这台（这批）只有 0 个」，对一台不存在的机器说话，
         // 还把 25 台（台数）说成 25 个口。单列一句，把缺的是什么讲清。
+        if link.from_key.starts_with("olt#ambiguous#") {
+            let name = link.from_key.trim_start_matches("olt#ambiguous#").to_string();
+            let n: u32 = set
+                .rows
+                .iter()
+                .filter(|r| cls_of(r) == "olt" && r.label == name)
+                .map(|r| r.qty)
+                .sum();
+            out.push(format!(
+                "【连接】{}：本单有 {} 台都叫「{}」，分不清这行归哪台——给层名加序号（{} 1 / {} 2）或按标准写法每层一行，改好再下单；这几行没算进任何一台的口数",
+                link.to, n, name, name, name
+            ));
+            continue;
+        }
         if link.from_key == "olt#missing" {
             let claimed = embedded_layer(&link.to)
                 .map(|n| format!("缺的是「{n}」这一层"))
@@ -393,12 +478,26 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
             .map(|l| l.ports)
             .sum();
         if link.capacity + 1e-9 < used {
+            // 合并成一笔账后，客户只看得见第一条边的行名，会以为只挂了一行；
+            // 把这台名下所有分光器行名一起列出来（review 266 建议②）。
+            let mut rows: Vec<&str> = links
+                .iter()
+                .filter(|l| l.from_key == link.from_key)
+                .map(|l| l.to.as_str())
+                .collect();
+            rows.dedup();
+            let rows_txt = if rows.len() > 1 {
+                format!("（含：{}）", rows.join(" / "))
+            } else {
+                String::new()
+            };
             out.push(format!(
-                "【连接】{} 的下联口不够：下面一共要 {} 个口，这台（这批）只有 {} 个——差 {} 个",
+                "【连接】{} 的下联口不够：下面一共要 {} 个口，这台（这批）只有 {} 个——差 {} 个{}",
                 link.from,
                 used,
                 link.capacity,
-                used - link.capacity
+                used - link.capacity,
+                rows_txt
             ));
         }
     }

@@ -358,3 +358,49 @@ fn same_layer_splitter_rows_are_merged_not_called_missing() {
         "要按合并后的 8 个口结账：{warns:?}"
     );
 }
+
+// review 266：手写层名不止「这一层 / 这层」两种。`分光器（OLT A）` 是最自然的一种，
+// 必须认回已选的 OLT A，不许叫人再补一台 OLT。
+#[test]
+fn common_handwritten_layer_forms_are_recognised() {
+    for form in ["分光器（OLT A）", "分光器（OLT A 层）", "分光器-OLT A"] {
+        let s = set(vec![
+            row("OLT A", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
+            row("OLT C", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
+            row(form, None, 3, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+            row("分光器（OLT C 这一层）", None, 20, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+            row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+        ]);
+        let links = build_links(&s);
+        let a_edges: Vec<&str> = links.iter().filter(|l| l.from == "OLT A").map(|l| l.to.as_str()).collect();
+        assert_eq!(a_edges, vec![form], "「{form}」要认回 OLT A");
+        let warns = check_links(&s, &links);
+        assert!(
+            warns.iter().all(|w| !w.contains("没有上游 OLT")),
+            "「{form}」不许说缺 OLT：{warns:?}"
+        );
+    }
+}
+
+// review 266 必修②：两层同名时名字分不清归哪台，不许猜——猜错会把一层的口数记到另一台，
+// 给健康单造出假缺口。这里 4 口那台 3 台分光器够、24 口那台 20 台也够。
+#[test]
+fn same_name_olts_do_not_guess_which_row_belongs_where() {
+    let s = set(vec![
+        row("OLT", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 4.0)])),
+        row("OLT", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 24.0)])),
+        row("分光器（OLT 这一层）", None, 20, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("分光器（OLT 这层）", None, 3, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+    ]);
+    let links = build_links(&s);
+    let warns = check_links(&s, &links);
+    assert!(
+        warns.iter().all(|w| !w.contains("下联口不够")),
+        "健康单不许报假缺口（20 台要落在 24 口那台）：{warns:?}"
+    );
+    assert!(
+        warns.iter().any(|w| w.contains("分不清这行归哪台")),
+        "同名的写坏行要单说「分不清」：{warns:?}"
+    );
+}
