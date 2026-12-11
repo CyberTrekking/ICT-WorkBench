@@ -714,7 +714,7 @@ fn main() {
         if let Some(msg) = ictwb_ingest::plan::ensure_wireless_controller(&mut demand, &cands) {
             println!("{msg}");
         }
-        if let Some(msg) = ictwb_ingest::plan::ensure_gateway(&mut demand) {
+        if let Some(msg) = ictwb_ingest::plan::ensure_gateway(&mut demand, &cands) {
             println!("{msg}");
         }
         // review 273 必修（P2）：自动补的网关要按库内真有的宽度封顶——

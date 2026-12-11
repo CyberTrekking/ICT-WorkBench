@@ -4173,7 +4173,7 @@ fn gateway_downstream_units(demand: &Demand, cands: &[Cand]) -> (u32, bool) {
     (direct_units, has_switch_layer)
 }
 
-pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
+pub fn ensure_gateway(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
     let has_gw = demand
         .lines
         .iter()
@@ -4190,7 +4190,10 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
     // 案例 11 合计 24 台接入 → 网关要电口 ≥24 → 真网关（EG 系列 10 口）全被淘汰，
     // 结果由易光的 24 口 PON 设备 MODEL-0170 顶上——**这才是那台假网关能进来的通道**。
     // 有核心层时网关只上联核心，不接每台接入，端口需求按核心台数算才对。
-    let (direct_units, has_switch_layer) = gateway_downstream_units(demand, &[]);
+    // review 309 P3-309-1：原来这里传 `&[]`（一律当「有」），D-572 ③ 却写「与自动补网关同一本账」——
+    // 条款与代码相反。现在改收真实候选池：自动补网关也跳过「库里选不出机型」的层，
+    // 与 `build_links` / 显式门槛共用同一个判断。调用点必须在 `load_candidates` 之后（现序如此）。
+    let (direct_units, has_switch_layer) = gateway_downstream_units(demand, cands);
     // review 284 必修①（P1 潜在）：无线控制器也要占网关一个口（`build_links` 里就有一条
     // `网关 → 无线控制器` 的边），但补 AC 发生在选完网关之后 → 网关刚好插满时 AC 一来必差 1，
     // 而库里 6 口机型只贵几百。把 AC 台数并进端口需求，选型一次算够。
@@ -4399,13 +4402,28 @@ pub fn require_ports_for_explicit_gateway(demand: &mut Demand, cands: &[Cand]) -
         return None;
     }
     let idx = idxs[0];
-    let (down, _) = gateway_downstream_units(demand, cands);
+    let (down, has_switch_layer) = gateway_downstream_units(demand, cands);
+    // review 309 S-309-1：控制器没有交换层可挂时**也占网关一个口**（`build_links` 就有一条
+    // `网关 → 无线控制器` 的边、`ensure_gateway` 的 `want` 里也含 `ac_units`），
+    // 显式门槛原来看不见这 1 个口，两边差一个口——库里若缺「净 N 口」那台就会露头。
+    // 有交换层时控制器挂交换机，不占网关（与 289/295 的挂层规则一致）。
+    let ac_units: u32 = if has_switch_layer {
+        0
+    } else {
+        demand
+            .lines
+            .iter()
+            .filter(|l| l.class.as_deref() == Some("ac"))
+            .map(|l| l.qty)
+            .sum()
+    };
+    let need = down + ac_units;
     // 只要 2 口（1 台下游 + 1 个上行）现实里几乎不缺，从 ≥2 台下游起约束才有意义
     // ——与 `ensure_gateway` 里 `want > 2` 同一个判据。
-    if down < 2 {
+    if need < 2 {
         return None;
     }
-    let want = (down as f64 + 1.0).min(max_copper);
+    let want = (need as f64 + 1.0).min(max_copper);
     if want <= 2.0 {
         return None;
     }
@@ -4425,7 +4443,7 @@ pub fn require_ports_for_explicit_gateway(demand: &mut Demand, cands: &[Cand]) -
     });
     // 措辞分两路：够得上就说「按接得下挑」；够不上就说「按最宽的配」，
     // **不能**先说「已按 31 个挑机」再说「库里只有 10 个」——那是自相矛盾。
-    let capped = (down as f64 + 1.0) > max_copper + 1e-9;
+    let capped = (need as f64 + 1.0) > max_copper + 1e-9;
     let tail = if capped {
         // 「够不上」这四个字必须说，但不能自己编一个缺口数：这里的下游台数是**估算**
         // （没核心层时把接入层全算进来），真实缺口要看【连接】那行按实际接线算的口。
@@ -4445,9 +4463,14 @@ pub fn require_ports_for_explicit_gateway(demand: &mut Demand, cands: &[Cand]) -
     } else {
         String::new()
     };
+    let ac_note = if ac_units > 0 {
+        format!(" + 控制器 {ac_units} 台")
+    } else {
+        String::new()
+    };
     Some(format!(
-        "· 你写了出口网关但没写端口要求：按下游 {down} 台 + 1 个上行估，这一层要 {:.0} 个电口。{tail}{optical_note}",
-        down as f64 + 1.0
+        "· 你写了出口网关但没写端口要求：按下游 {down} 台{ac_note} + 1 个上行估，这一层要 {:.0} 个电口。{tail}{optical_note}",
+        need as f64 + 1.0
     ))
 }
 

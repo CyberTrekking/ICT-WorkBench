@@ -42,7 +42,7 @@ fn single_layer_is_not_a_whole_network() {
     let d = demand(vec![line("无线覆盖", "ap", 20)]);
     assert!(!looks_like_whole_network(&d));
     let mut d2 = d;
-    assert!(ensure_gateway(&mut d2).is_none(), "只要 AP 就不该硬加网关");
+    assert!(ensure_gateway(&mut d2, &[]).is_none(), "只要 AP 就不该硬加网关");
     assert_eq!(d2.lines.len(), 1);
 }
 
@@ -50,7 +50,7 @@ fn single_layer_is_not_a_whole_network() {
 fn switch_plus_ap_gets_a_marked_gateway_layer() {
     let mut d = demand(vec![line("有线接入", "switch", 8), line("无线覆盖", "ap", 130)]);
     assert!(looks_like_whole_network(&d));
-    let msg = ensure_gateway(&mut d).expect("应补一层");
+    let msg = ensure_gateway(&mut d, &[]).expect("应补一层");
     assert!(msg.contains("补的"), "提示里必须说清是补的");
     assert_eq!(d.lines[0].class.as_deref(), Some("gateway"));
     assert!(d.lines[0].label.contains("补的"), "层名也要能看出来是补的");
@@ -70,7 +70,7 @@ fn existing_gateway_is_not_duplicated() {
         line("有线接入", "switch", 2),
         line("无线覆盖", "ap", 10),
     ]);
-    assert!(ensure_gateway(&mut d).is_none());
+    assert!(ensure_gateway(&mut d, &[]).is_none());
     assert_eq!(d.lines.len(), 3);
 }
 
@@ -79,7 +79,7 @@ fn gateway_port_need_is_capped_and_says_so() {
     // 48 台接入不可能都直连网关，封顶 24 口——但**截断必须说出来**（N-173-6），
     // 静默封顶等于让用户对着"连不下的机器"发愣。
     let mut d = demand(vec![line("有线接入", "switch", 48), line("无线覆盖", "ap", 10)]);
-    let msg = ensure_gateway(&mut d).expect("应补一层");
+    let msg = ensure_gateway(&mut d, &[]).expect("应补一层");
     let need = d.lines[0].hard.iter().find(|r| r.slot == "copper_ports").unwrap();
     assert_eq!(need.kind, Kind::AtLeast(24.0));
     assert!(msg.contains("24"), "提示里要说明按 24 口封顶：{msg}");
@@ -91,7 +91,7 @@ fn no_switch_layer_still_constrains_gateway_ports() {
     // AP + 摄像头两层、没有交换机：设备直接落到网关口上，端口约束不能消失。
     // 旧实现只在有交换层时才加约束，于是 4 口家用机被放行（N-173-6）。
     let mut d = demand(vec![line("无线覆盖", "ap", 12), line("监控", "camera", 6)]);
-    let _ = ensure_gateway(&mut d).expect("两层且含 AP，算整网");
+    let _ = ensure_gateway(&mut d, &[]).expect("两层且含 AP，算整网");
     let need = d.lines[0].hard.iter().find(|r| r.slot == "copper_ports").unwrap();
     assert_eq!(need.kind, Kind::AtLeast(19.0), "12 台 AP + 6 台摄像头 + 1 上联 = 19 口");
 }
@@ -105,7 +105,7 @@ fn gateway_ports_follow_olt_machines_in_optical_networks() {
         line("无线覆盖", "optical_ap", 700),
     ]);
     d.optical_ok = true;
-    ensure_gateway(&mut d).expect("全光整网要补网关");
+    ensure_gateway(&mut d, &[]).expect("全光整网要补网关");
     let need = d.lines[0]
         .hard
         .iter()
@@ -124,7 +124,7 @@ fn gateway_port_need_is_clamped_to_the_widest_in_library() {
         line("无线覆盖", "optical_ap", 200),
     ]);
     d.optical_ok = true;
-    ensure_gateway(&mut d).expect("要补网关");
+    ensure_gateway(&mut d, &[]).expect("要补网关");
     let gw = |cu: f64| Cand {
         sku: format!("GW{cu}"),
         series: None,
@@ -164,7 +164,7 @@ fn gateway_port_need_is_clamped_to_the_widest_in_library() {
         line("无线覆盖", "optical_ap", 200),
     ]);
     d_fiber.optical_ok = true;
-    ensure_gateway(&mut d_fiber).expect("要补网关");
+    ensure_gateway(&mut d_fiber, &[]).expect("要补网关");
     let msg_fiber = clamp_gateway_ports(&mut d_fiber, &[fiber_rich, gw(10.0)])
         .expect("13 个下联 > 最宽电口 10");
     assert!(
@@ -202,7 +202,7 @@ fn gateway_port_need_is_clamped_to_the_widest_in_library() {
         line("无线覆盖", "optical_ap", 100),
     ]);
     d2.optical_ok = true;
-    ensure_gateway(&mut d2).expect("要补网关");
+    ensure_gateway(&mut d2, &[]).expect("要补网关");
     assert!(clamp_gateway_ports(&mut d2, &cands).is_none(), "够宽就不该改");
 }
 
@@ -215,7 +215,7 @@ fn single_olt_does_not_trigger_a_port_gate() {
         line("无线覆盖", "optical_ap", 400),
     ]);
     d.optical_ok = true;
-    ensure_gateway(&mut d).expect("全光整网要补网关");
+    ensure_gateway(&mut d, &[]).expect("全光整网要补网关");
     assert!(
         !d.lines[0].hard.iter().any(|r| r.slot == "copper_ports"),
         "1 台 OLT 不该加网口门槛：{:?}",
@@ -283,7 +283,7 @@ fn two_layers_locking_the_same_gateway_yield_one_gateway_row() {
         }
     }
 
-    ensure_gateway(&mut d).expect("要补网关");
+    ensure_gateway(&mut d, &[]).expect("要补网关");
     let gw_rows: Vec<&LineSpec> = d
         .lines
         .iter()
@@ -311,7 +311,7 @@ fn controller_hangs_off_the_switch_layer_not_the_gateway() {
         line("无线覆盖", "ap", 120),
         line("无线控制器（按整网常规补的）", "ac", 1),
     ]);
-    ensure_gateway(&mut d).expect("应补一层");
+    ensure_gateway(&mut d, &[]).expect("应补一层");
     let need = d.lines[0]
         .hard
         .iter()
@@ -328,7 +328,7 @@ fn controller_without_a_switch_layer_occupies_a_gateway_port() {
         line("无线覆盖", "ap", 5),
         line("无线控制器（按整网常规补的）", "ac", 1),
     ]);
-    ensure_gateway(&mut d).expect("应补一层");
+    ensure_gateway(&mut d, &[]).expect("应补一层");
     let need = d.lines[0]
         .hard
         .iter()
@@ -341,7 +341,7 @@ fn controller_without_a_switch_layer_occupies_a_gateway_port() {
 #[test]
 fn no_controller_keeps_the_old_port_count() {
     let mut d = demand(vec![line("有线接入", "switch", 4), line("无线覆盖", "ap", 20)]);
-    ensure_gateway(&mut d).expect("应补一层");
+    ensure_gateway(&mut d, &[]).expect("应补一层");
     let need = d.lines[0]
         .hard
         .iter()
@@ -555,4 +555,43 @@ fn 显式网关_全光单里核心层仍直连网关() {
     let msg = require_ports_for_explicit_gateway(&mut d, &[gw_cand(10.0), sw_cand(48.0)])
         .expect("核心 1 台 + OLT 2 台 = 3 台，该补门槛");
     assert!(msg.contains("按下游 3 台"), "核心层与 OLT 都要数：{msg}");
+}
+
+// round 311（review 309 P3-309-2）：`is_clean()` 的「缺参不算过」这一半原来没测试。
+// 核心层只要求一个库里根本没登记的参数（全是 needs_review，不是 blocked），
+// 若判据写成 `!is_blocked()`，核心会被当「可选」、下游只算 1 台、门槛不触发——
+// 而【连接】里接入 10 台照样直连网关。这条用例专门钉这一半。
+#[test]
+fn 显式网关_候选全是缺参的层也要跳过() {
+    let mut d = demand(vec![
+        line("出口路由器", "gateway", 1),
+        line("核心交换机", "switch", 1),
+        line("接入交换机", "switch", 10),
+    ]);
+    d.lines[1].hard.push(Requirement {
+        slot: "uplink_sfp_ports".into(),
+        kind: Kind::AtLeast(4.0),
+    });
+    let msg = require_ports_for_explicit_gateway(&mut d, &[gw_cand(10.0), sw_cand(48.0)])
+        .expect("核心层全是缺参，应跳过它、按接入 10 台补门槛");
+    assert!(msg.contains("按下游 10 台"), "缺参的层不能当可选：{msg}");
+}
+
+// round 311（review 309 S-309-1）：没有交换层时控制器挂在网关上，也占一个口；
+// 显式门槛原来看不见这 1 个口，与 `ensure_gateway` 的 `want` / `build_links` 的边差一个口。
+#[test]
+fn 显式网关_没有交换层时把控制器那一个口算进来() {
+    let mut d = demand(vec![
+        line("出口路由器", "gateway", 1),
+        line("OLT 局端", "olt", 2),
+        line("无线控制器", "ac", 1),
+    ]);
+    let msg = require_ports_for_explicit_gateway(&mut d, &[gw_cand(10.0)]).expect("应补门槛");
+    assert!(msg.contains("按下游 2 台 + 控制器 1 台"), "控制器要算进网关口：{msg}");
+    let need = d.lines[0]
+        .hard
+        .iter()
+        .find(|r| r.slot == "copper_ports")
+        .expect("网关要有网口约束");
+    assert_eq!(need.kind, Kind::AtLeast(4.0), "2 台 OLT + 1 台控制器 + 1 上行 = 4 口");
 }
