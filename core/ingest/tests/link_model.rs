@@ -1,6 +1,6 @@
 //! D-570 连接模型：建边与三条校验（plans/040 的 A1~A7）。
 
-use ictwb_ingest::link::{build_links, check_links, downlink_ports};
+use ictwb_ingest::link::{build_links, check_links, downlink_ports, visible_links};
 use ictwb_ingest::plan::{PlanRow, PlanSet};
 use ictwb_tier::Tier;
 
@@ -435,5 +435,39 @@ fn more_same_name_olts_than_splitter_rows_must_speak_up() {
     assert!(
         warns.iter().all(|w| !w.contains("下联口不够")),
         "不是口不够，是没配：{warns:?}"
+    );
+}
+
+// review 268 必修：一台 `qty=2` 的 OLT 行只建一条边，用「台数 − 边数」推就会虚报
+// 「有 1 台没分到」，客户会去改一张本来对的单。没分到的数只认占位边反推。
+#[test]
+fn olt_row_with_qty_two_does_not_fake_a_missing_machine() {
+    let s = set(vec![
+        row("OLT", None, 2, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
+        row("分光器（OLT 这一层）", None, 23, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+    ]);
+    let warns = check_links(&s, &build_links(&s));
+    assert!(
+        warns.iter().all(|w| !w.contains("没分到")),
+        "qty=2 的行配上了一条边就该认它有两台，不许说「有 1 台没分到」：{warns:?}"
+    );
+}
+
+// review 268 建议①：占位边只用来出声，不许出现在「连接」清单 / 将来的导出里。
+#[test]
+fn silent_placeholder_edges_never_reach_the_visible_list() {
+    let s = set(vec![
+        row("OLT", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 4.0)])),
+        row("OLT", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 24.0)])),
+        row("OLT", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 16.0)])),
+        row("分光器（OLT 这一层）", None, 3, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+    ]);
+    let links = build_links(&s);
+    assert!(links.iter().any(|l| l.silent), "这一单确实有占位边");
+    assert!(
+        visible_links(&links).iter().all(|l| !l.silent && l.to != "（没有分到分光器）"),
+        "可见清单里不许出现占位边"
     );
 }

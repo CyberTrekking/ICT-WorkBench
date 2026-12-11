@@ -40,6 +40,14 @@ pub struct Link {
     pub name_typo: bool,
 }
 
+/// 「连接」清单上的可见边：占位边（`silent`）只用来出声，不许出现在账单 / 导出里。
+///
+/// 展示与将来的导出都走这里，别再各自 `iter().filter(!silent)`——
+/// 那样将来多一个出口就会漏一条 `to=（没有分到分光器）`、`ports=0` 的假链路。
+pub fn visible_links(links: &[Link]) -> Vec<&Link> {
+    links.iter().filter(|l| !l.silent).collect()
+}
+
 fn cls_of(row: &PlanRow) -> &str {
     row.cand.cls.as_deref().unwrap_or("")
 }
@@ -218,7 +226,9 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 links.push(Link {
                     from: olts[*oi].label.clone(),
                     to: "（没有分到分光器）".to_string(),
-                    ports: 0.0,
+                    // 这台（这一行）有几台机器：出声时按它反推「有几台没分到」，
+                    // 不许再用「台数 − 边数」推——两者口径不同（review 268 必修）。
+                    ports: olts[*oi].qty as f64,
                     capacity: downlink_ports(olts[*oi]),
                     port_kind: port_kind("olt"),
                     capacity_unknown: false,
@@ -561,10 +571,20 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
             if n <= 1 {
                 continue;
             }
-            let tail = if ambiguous_names.contains(&name) {
+            // 「有几台没分到」只认 `olt#starved#` 占位边反推出来的数（它带该行的台数）。
+            // 原来用「台数 − 边数」：一台 `qty=2` 的行只建一条边，就会虚报「1 台没分到」，
+            // 客户会去改一张本来对的单（review 268 必修，两个方向都会错）。
+            let starved: f64 = links
+                .iter()
+                .filter(|l| l.from_key.starts_with("olt#starved#") && l.from == name)
+                .map(|l| l.ports)
+                .sum();
+            let tail = if starved > 0.0 {
+                format!(
+                    "；有 {starved:.0} 台没分到（{paired} 行分光器 / {n} 台 OLT，每台至少分到 1 台；按层分完仍不够才是真缺），给层名加序号后重跑，否则这几台的账分不开"
+                )
+            } else if ambiguous_names.contains(&name) {
                 "；另有分不清归哪台的行，已单列一句".to_string()
-            } else if paired < n {
-                format!("；有 {} 台没分到，给层名加序号后重跑，否则这几台的账分不开", n - paired)
             } else if paired > 1 {
                 format!("；若现场相反，给层名加序号（{name} 1 / {name} 2）后重跑")
             } else {
