@@ -3850,9 +3850,21 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
     //  ② 控制器侧 dump 只有「最大可管理设备数量 1200」，**没有 ONU / 光 AP 字样**；
     //     官网页话术是「可管理 AP、交换、网关全部设备」。
     // 所以「光 AP 由独立 AC 纳管」是**用户定性**（事实层），不是我这条链路上证出来的推论。
-    // 处理办法：光 AP 单与以太网 AP 单一样配 1 台控制器（按 `mesh_managed_devices` 筛容量），
+    // 处理办法：光 AP 单能配控制器（按 `mesh_managed_devices` 筛容量），
     // 但提示里不许断言「统一管理 AP」，只写「已配控制器 + 纳管路径现场确认」。
-    if aps < 100 {
+    //
+    // **门槛按族分开**（用户 2026-12-11 当场拍板「超过 200 台才配」）：
+    //  以太网 AP 单 ≥100 台配（D-358 原口径，不变）；
+    //  光 AP 单 **>200 台** 才配——依据是网关侧官网登记「最大可管理 AP 数(路由模式) = 200」，
+    //  100~200 台网关自己管得下，多配一台就是多花 4,550。用户明确选了这个口径。
+    let optical_day: bool = demand.optical_ok
+        || demand
+            .lines
+            .iter()
+            .any(|l| matches!(l.class.as_deref(), Some("optical_ap") | Some("olt")));
+    const GATEWAY_MAX_APS: u32 = 200;
+    let floor = if optical_day { GATEWAY_MAX_APS + 1 } else { 100 };
+    if aps < floor {
         // D-358：不足 100 台不单独配，由出口网关自带 AC 承担——但必须把「谁在管」说出来（D-276②）。
         // review 282 ⑤：原来写「由出口网关自带 AC 或云平台统一管理」——网关侧 0 台登记了
         // 「可管理 AP 数」，这句是在断言没证据的事。改成把「未登记」说出来。
@@ -3866,8 +3878,15 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
         } else {
             "另配 AC（库里暂无 AC 型号，需另行采购）".to_string()
         };
+        let why = if optical_day {
+            format!(
+                "不超过 {GATEWAY_MAX_APS} 台，网关自己管得下（官网登记「最大可管理 AP 数(路由模式) {GATEWAY_MAX_APS}」），按用户口径不单独配控制器"
+            )
+        } else {
+            "不到 100 台，按口径不单独配无线控制器（D-358）：网关自带 AC 能管多少台**官网没登记、无法核**；选云平台管理则无需本地 AC".to_string()
+        };
         return Some(format!(
-            "· 本方案 {aps} 台 AP，不到 100 台，按口径不单独配无线控制器（D-358）：网关自带 AC 能管多少台**官网没登记、无法核**；选云平台管理则无需本地 AC。若客户要求本地集中管理，{price_hint}并重新核价"
+            "· 本方案 {aps} 台 AP，{why}。若客户要求本地集中管理、或现场设备版本需要独立控制器，{price_hint}并重新核价"
         ));
     }
 
@@ -5273,6 +5292,27 @@ cls: Some("switch".into()),
 
     // D-576：光 AP 能被独立控制器纳管（用户定性；官网只写「可管理 AP/交换/网关全部设备」），
     // 所以光 AP 单同样要配控制器——上一轮「光 AP 不配」的结论已被用户当场推翻。
+    // 用户 2026-12-11 拍板：光 AP 单**超过 200 台**才配独立控制器
+    //（依据：网关「最大可管理 AP 数(路由模式) 200」）。100~200 台不配，省 4,550。
+    #[test]
+    fn optical_150_aps_do_not_get_a_controller() {
+        let cands = vec![ac_cand("AC-BIG", 500.0, 1200.0)];
+        let mut d = dem("office", true);
+        d.lines = vec![LineSpec {
+            label: "无线覆盖".into(),
+            class: Some("optical_ap".into()),
+            qty: 150,
+            hard: vec![],
+            expect: vec![],
+            models: vec![],
+            need_poe_budget: false,
+            layer: None,
+        }];
+        let msg = ensure_wireless_controller(&mut d, &cands).unwrap();
+        assert!(msg.contains("网关自己管得下"), "{msg}");
+        assert_eq!(d.lines.len(), 1, "200 台以内不自动塞控制器");
+    }
+
     #[test]
     fn optical_aps_also_get_a_controller_with_capacity() {
         let cands = vec![ac_cand("AC-BIG", 500.0, 1200.0)];
