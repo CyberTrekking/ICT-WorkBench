@@ -1782,9 +1782,15 @@ fn main() {
         // review 259 必修：原来只判「这层有没有写 models」，于是点名的小机型被抬门槛顶掉、
         // 换成 7006M 机框后，末行照样宣称「引擎只能按你点的出」——同屏两套话。
         // 现在要求「最终这几档在这一层出的，确实就是点名型号之一」才敢这么说。
+        // review 283 必修①：**系统自动补的行不算「你点名」**。原判只认 `models` 非空，
+        // 而补 AC / 补网关时会把选中的型号写进 `models`（给后续校验用），于是客户从没点过，
+        // 屏幕却说「因为你在这些层点名了型号」，还教人「把指定型号去掉」——去掉一行都不知道在哪。
+        // 自动补的行标签统一带「按整网常规补的」，按标签排除，不改 LineSpec 结构。
+        let auto_added = |l: &&LineSpec| l.label.contains("按整网常规补的");
         let pinned: Vec<&str> = demand
             .lines
             .iter()
+            .filter(|l| !auto_added(l))
             .filter(|l| !l.models.is_empty())
             .filter(|l| {
                 let got = rows_for(&l.label);

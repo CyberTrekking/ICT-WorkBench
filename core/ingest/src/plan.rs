@@ -3820,22 +3820,11 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
         .sum();
     let need = aps + switches;
 
-    // review 282 P2：全光单里的 AP 是**光口上联**的（`optical_ap`），它由 OLT 内置 AC 或云平台
-    // 纳管的可能性更大；库里既没有「AC 能不能纳管 PON AP」的字段，也没有 OLT「内置 AC」参数，
-    // 这时候补一台独立 AC 并把「统一管理 AP」写成交付事实，是把推论当证据（自洽校验里的
-    // 「管理网 / 无线控制器纳管可达性」本来就标着未做）。改成披露，等有了管理方式字段再说。
-    let optical_aps: u32 = demand
-        .lines
-        .iter()
-        .filter(|l| l.class.as_deref() == Some("optical_ap"))
-        .map(|l| l.qty)
-        .sum();
-    if optical_aps > 0 && optical_aps == aps {
-        return Some(format!(
-            "· 本方案 {aps} 台 AP 全是光口上联（光 AP）：一般由 OLT 内置 AC 或云平台统一纳管，本方案**不单独配独立无线控制器**——库里没有「AC 能否纳管 PON AP」和「OLT 内置 AC 容量」这类字段，纳管方式请人工确认；若客户要求本地集中管理，需另配 AC 并重新核价"
-        ));
-    }
-
+    // D-576（用户 2026-12-11 指出并给证）：光 AP 能被独立 AC 纳管，不是只能靠云。
+    // 官网取证：易光 OLT 六槽机框页「配套 <1200 台级全网控制器> 整网最大可管理 ONU 数量 800 台」、
+    // 「整机最大 500 台（必须搭配对应规格的独立 AC 使用）」（7003M）；AC 彩页「可管理 AP、
+    // 交换、网关全部设备，最大支持 1200 台」。故光 AP 单与以太网 AP 单一样要配 AC，
+    // 容量按本方案设备数筛（AC 侧 `mesh_managed_devices`），OLT 侧整网上限写在 OLT 行内注。
     if aps < 100 {
         // D-358：不足 100 台不单独配，由出口网关自带 AC 承担——但必须把「谁在管」说出来（D-276②）。
         // review 282 ⑤：原来写「由出口网关自带 AC 或云平台统一管理」——网关侧 0 台登记了
@@ -5234,9 +5223,10 @@ cls: Some("switch".into()),
         assert_eq!(d.lines.len(), 2);
     }
 
-    // review 282 P2：全光单的光 AP 不自动补独立 AC，改为披露（库里没有纳管证据）
+    // D-576：光 AP 能被独立 AC 纳管（OLT 彩页：配套 AC 整网最大可管理 ONU 800 台），
+    // 所以光 AP 单同样要配 AC——上一轮「光 AP 不配 AC」的结论已被用户给证推翻。
     #[test]
-    fn optical_aps_get_a_disclosure_not_a_standalone_controller() {
+    fn optical_aps_also_get_a_controller_with_capacity() {
         let cands = vec![ac_cand("AC-BIG", 500.0, 1200.0)];
         let mut d = dem("office", true);
         d.lines = vec![LineSpec {
@@ -5250,9 +5240,9 @@ cls: Some("switch".into()),
             layer: None,
         }];
         let msg = ensure_wireless_controller(&mut d, &cands).unwrap();
-        assert!(msg.contains("光口上联"), "{msg}");
-        assert!(msg.contains("不单独配"), "{msg}");
-        assert_eq!(d.lines.len(), 1, "光 AP 单不许自动塞独立 AC");
+        assert!(msg.contains("400 台 AP"), "{msg}");
+        assert_eq!(d.lines.len(), 2, "光 AP 单也要一行控制器");
+        assert_eq!(d.lines[1].models, vec!["AC-BIG".to_string()]);
     }
 
     // review 282 ⑤：不足 100 台的披露不许断言「网关自带 AC 统一管理」（0 台网关登记了可管 AP 数）
