@@ -569,6 +569,20 @@ fn main() {
     }
 
     let mut cands = load_candidates(&db, &classes, demand.optical_ok);
+    // review 297 必修②：判「库里到底有没有这个品类」必须用**全库**，不能用过滤后的池子。
+    // `filter_home_routers` 会把整类网关从池里删掉，于是「库里全是家用路由」的单会打出
+    // 「库里没有 gateway 品类的成品」——明明库里有一堆，只是这一单不许用。
+    // 这一份快照在过滤之前拍，之后只读。
+    let lib_by_class: Vec<(Option<String>, usize)> = {
+        let mut v: Vec<(Option<String>, usize)> = Vec::new();
+        for c in &cands {
+            match v.iter_mut().find(|(k, _)| *k == c.cls) {
+                Some((_, n)) => *n += 1,
+                None => v.push((c.cls.clone(), 1)),
+            }
+        }
+        v
+    };
     // D-575：家用路由器不进非家用场景 / 不进有线配单。
     // review 281 建议④：AP-only 这类本来就没有出口层的单，打「已排除 N 台」是噪声——
     // 只有这单真的会用到出口（有交换机 / OLT / 网关行）才说。
@@ -808,24 +822,25 @@ fn main() {
             let undecided = t.unsure.iter().find(|(c, _)| c.cls.is_none());
             let pick: Option<&(ictwb_ingest::plan::Cand, Vec<String>)> =
                 same.first().copied().or(undecided).or_else(|| t.unsure.first());
+            // 全库同品类成品台数（过滤前拍的那份快照）。0 台 = 这个品类库里真的没有。
+            let lib_like = lib_by_class
+                .iter()
+                .find(|(k, _)| k.as_deref() == l.class.as_deref())
+                .map(|(_, n)| *n)
+                .unwrap_or(0);
             match pick {
                 Some((c, why)) => println!("    最接近的是 {}，但 {}", c.sku, why.join("；")),
                 // 品类核对轮（round 297）实测到的假话：这一层 0 台可选时，原来无条件说
                 // 「库里没有这个品类的成品」。可那一单是库里明明有 217 台网关、全被端口门槛
-                // 淘汰了——客户照这句话会去补一个根本不缺的品类。淘汰过就更不能这么说。
-                // 只有「库里真有这个品类」时，才谈得上「全被淘汰」。camera 这种库里根本没有的
-                // 品类，blocked 也是几百台（都是品类不符），不能算到同品类头上。
-                None if t.blocked > 0
-                    && cands.iter().any(|c| c.cls.as_deref() == l.class.as_deref()) =>
-                {
-                    println!(
-                        "    这一层 0 台可选：库里 {} 台同品类成品全被硬约束淘汰（端口 / 容量 / 形态不够），**不是品类没货**——要不要放宽需求，见这一档下面的说明",
-                        t.blocked
-                    )
-                }
+                // 淘汰了——客户照这句话会去补一个根本不缺的品类。
+                // review 297 必修①②：台数原来取 `t.blocked`，而 `blocked` **含品类不符**
+                // （triage 里第一件事就是品类不对就 blocked += 1），所以「88 台同品类全被
+                // 硬约束淘汰」里至少 61 台根本不是这个品类；而且判「库里有没有」用的是过滤后
+                // 的 `cands`，家用路由闸把整类网关删掉时会说「库里没有 gateway」。两处都改：
+                // 台数取全库同品类台数，存在性也取全库。
                 None => println!(
-                    "    库里**没有 {} 品类的成品**——不是参数差一点，是这个品类没货（配件/授权不能单独当成品，R-06）",
-                    l.class.as_deref().unwrap_or("这个")
+                    "    {}",
+                    ictwb_ingest::plan::empty_layer_sentence(l.class.as_deref(), lib_like)
                 ),
             }
         }

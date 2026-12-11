@@ -248,6 +248,7 @@ def main() -> int:
     notes = notes_by_model()
     lines = ["model\tclass\tsource"]
     n_off = n_ser = n_str = n_desc = n_skip = n_man = n_fe = n_unknown = 0
+    matched_manual: set[str] = set()
     for m, role in models:
         k = key(m)
         sk = strip_brand(k)
@@ -255,10 +256,15 @@ def main() -> int:
             cls, src = manual[m.strip()]
             lines.append(f"{m}\t{cls}\t{src}")
             n_man += 1
+            matched_manual.add(m.strip())
             continue
-        if role == "accessory":
-            # 配件不配品类（D-415 的边界：某块网关硬盘的描述里写着「请搭载…网关」，
-            # 按描述词会把这盘硬盘判成网关）。
+        if role != "finished":
+            # 品类只配给**能整机交付**的东西（D-415 的边界）。两类坑：
+            # ①配件：某块网关硬盘的描述里写着「请搭载…网关」，按描述词会把这盘硬盘判成网关；
+            # ②授权 / 板卡 / 套包 / 线缆：描述里也带「交换机」「无线」，round 297 审查实测
+            #   系列名来源一开，132 行授权 + 59 行板卡 + 28 行套包都被写了品类（两张
+            #   WS 授权还被判成 ac）。引擎只推成品，这些行除了把「库里有多少台某品类」数大、
+            #   让报错句数错台数，没有别的用处，所以一律不写。
             n_skip += 1
             continue
         if k in official:
@@ -295,7 +301,15 @@ def main() -> int:
     print(f"写 {OUT}：{len(lines)-1} 行")
     print(f"  官网产品类型（E1）{n_off} / 官网系列名（E1 类目）{n_ser} / "
           f"描述强线索 {n_str} / 描述弱线索 {n_desc} / 百兆改判 {n_fe} / 人工保留 {n_man} / "
-          f"配件跳过 {n_skip} / 判不出 {n_unknown}")
+          f"非成品跳过 {n_skip} / 判不出 {n_unknown}")
+    # 人工裁决静默丢失是 round 297 审查实测出来的坑：把一台机框改个名（加 -V2 后缀）重跑，
+    # 人工保留从 54 掉到 53，那台机框被描述词重新判成 switch，整个输出一句提示都没有。
+    # 人工行是对不上就消失的，必须报出来，否则下次「少了一行」只能靠人去数。
+    lost = sorted(set(manual) - matched_manual)
+    if lost:
+        print(f"  **警告：{len(lost)} 行人工裁决没匹配上任何在库型号**（改名 / 下架？）：")
+        for m in lost:
+            print(f"    - {m}\t{manual[m][0]}\t{manual[m][1]}")
     if n_unknown:
         print(f"  判不出的 {n_unknown} 个按 unknown 处理：不进品类受限的候选池（D-415 不猜）")
     if "--series" not in sys.argv:

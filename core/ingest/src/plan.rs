@@ -4646,6 +4646,31 @@ fn budget_port_split<'a>(
     vec![fits, rest]
 }
 
+/// 某层「0 台可选」时到底该说哪句。
+///
+/// **为什么抽成函数**：这两句话最早写死在 `plan_network.rs` 的输出循环里，于是
+/// round 297 修句子的时候没有任何回归能锁住它——189 个探针里只有 1 个能碰到这条分支，
+/// 而且碰巧是靠「分光器」那单的形状撞上的。审查要求补探针，但探针形状一变这条分支就
+/// 又没人管，所以把判断与措辞抽成纯函数，用单测直接锁。
+///
+/// **口径（review 297 必修①②）**：
+/// - `lib_count` 必须是**全库同品类成品台数**，不能用 `Triage::blocked`（那个数含「品类不符」，
+///   把一个不可能约束套在交换机层，`blocked` 里几百台全是网关，写成「几百台同品类全被淘汰」）；
+/// - 也不能用过滤后的候选池（家用路由闸会把整类网关删掉，于是「库里全是家用路由」的单
+///   会打出「库里没有 gateway 品类的成品」）。
+pub fn empty_layer_sentence(class: Option<&str>, lib_count: usize) -> String {
+    let name = class.unwrap_or("这个");
+    if lib_count > 0 {
+        format!(
+            "这一层 0 台可选：库里 {lib_count} 台 {name} 成品，这一档一台都没选上（端口 / 容量 / 形态 / 场景准入 / 点名锁定没过），**不是品类没货**——要不要放宽需求，见这一档下面的说明"
+        )
+    } else {
+        format!(
+            "库里**没有 {name} 品类的成品**——不是参数差一点，是这个品类没货（配件/授权不能单独当成品，R-06）"
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7310,6 +7335,35 @@ mod onu_capacity_tests {
         assert_eq!(cands[0].supply.get("onu_access_max").copied(), Some(800.0));
         assert_eq!(cands[1].supply.get("onu_access_max").copied(), Some(400.0), "锁 A 不许顺手抬 B");
         assert!(cands[1].gateway_lock.is_none());
+    }
+
+    // round 299（review 297 必修③）：这两句话原来是写死在 bin 里的，没有任何回归能锁住。
+    // 现在按「全库台数」分两句，两个分支各锁一条，措辞改了单测就红。
+    #[test]
+    fn 零台可选_库里同品类还有货时说不是品类没货() {
+        let s = empty_layer_sentence(Some("gateway"), 217);
+        assert!(s.contains("库里 217 台 gateway 成品"), "{s}");
+        assert!(s.contains("不是品类没货"), "{s}");
+        assert!(!s.contains("库里**没有"), "库里明明有 217 台，不能说没有：{s}");
+    }
+
+    #[test]
+    fn 零台可选_库里真没这个品类时才说品类没货() {
+        let s = empty_layer_sentence(Some("camera"), 0);
+        assert!(s.contains("库里**没有 camera 品类的成品**"), "{s}");
+        assert!(!s.contains("不是品类没货"), "{s}");
+    }
+
+    // 台数口径：必须能区分「同品类台数」与「淘汰台数」。217 与 88 是 review 297 实测到的
+    // 两个数（同一份数据下 blocked 会因品类不符涨到 88，全库 gateway 是 217），句子挡住的是
+    // 「把 88 写成同品类」这一类错误。
+    #[test]
+    fn 零台可选_台数取全库不取淘汰数() {
+        let many = empty_layer_sentence(Some("switch"), 212);
+        let few = empty_layer_sentence(Some("switch"), 3);
+        assert!(many.contains("212 台"), "{many}");
+        assert!(!many.contains("212 台 switch 成品全被硬约束淘汰"), "不能把台数说成「全被硬约束淘汰」：{many}");
+        assert!(few.contains("3 台"), "{few}");
     }
 
 }
