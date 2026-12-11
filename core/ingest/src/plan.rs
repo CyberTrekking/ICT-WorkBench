@@ -3136,6 +3136,71 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                 }
             }
             let _ = alloc;
+            // review 272 必修（P2）：点名被放开的检查**不受层数限制**。原来整段包在
+            // `if layer_splitters.len() < 2` 里，多层单直接跳过——客户点了两台不同型号、
+            // 两台都被换成机框装配时，只有撞上分光口检查的那台被说，另一台 20 倍价差零提示。
+            // 门槛：单层用整单点位（全落这层），多层用本层分摊值。单层叙述文案保持原样。
+            let pin_target = if layer_splitters.len() < 2 { points as f64 } else { alloc };
+            if !l.models.is_empty() && pin_target > 0.0 {
+                // review 259 / 260：点名可能不止一台（「A 或 B 都行」是常见写法），
+                // 按**全部点名型号**求最大上限：只要有一台够，就不许说「装不下」。
+                let caps: Vec<(String, f64, f64)> = l
+                    .models
+                    .iter()
+                    .filter_map(|sku| {
+                        cands
+                            .iter()
+                            .find(|c| &c.sku == sku)
+                            .and_then(|c| {
+                                c.supply
+                                    .get("onu_access_max")
+                                    .copied()
+                                    .filter(|x| *x > 0.0)
+                                    .map(|own| {
+                                        let gw = c
+                                            .supply
+                                            .get("onu_access_max_with_gateway")
+                                            .copied()
+                                            .unwrap_or(0.0);
+                                        (sku.clone(), own, gw)
+                                    })
+                            })
+                    })
+                    .collect();
+                let best_pin = caps
+                    .iter()
+                    .map(|(_, own, gw)| own.max(*gw))
+                    .fold(0.0f64, f64::max);
+                if best_pin > 0.0 && best_pin + 0.5 < pin_target {
+                    let detail = caps
+                        .iter()
+                        .map(|(sku, own, gw)| {
+                            if *gw > *own {
+                                format!("{sku} 最多 {:.0} 台（自身 {own:.0}、配网关 {gw:.0}）", own.max(*gw))
+                            } else {
+                                format!("{sku} 最多 {own:.0} 台")
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("；");
+                    let scope = if layer_splitters.len() < 2 {
+                        format!("你点的型号都带不动本单 {points} 个点位")
+                    } else {
+                        format!("你点的型号都带不动本层 {pin_target:.0} 个点位")
+                    };
+                    let tail = if layer_splitters.len() < 2 {
+                        "请拆成多层或减点位"
+                    } else {
+                        "请把本层点位调小，或换一台带得动的型号"
+                    };
+                    added.push(format!(
+                        "{scope}：{detail}——下面按容量配的机器不是你点的那台；要按你点的型号走，{tail}（已放开这一层的型号点名）【点名被放开：{}|{}】",
+                        l.label,
+                        l.models.join(",")
+                    ));
+                    l.models.clear();
+                }
+            }
             // review 258 建议①：单层时整单点位全落在这层，客户写的申报容量只是**门槛**。
             // 申报 100、本单 700 台 AP 的单子原来会按 100 选型（6002M 有效 320），
             // 判「不可交付」却把原因归到「差 1 个分光口」，还打印「有效 320 台 ≥ 本单 100 台」——
@@ -3151,58 +3216,6 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                     });
                 if let Some(v) = declared_single {
                     if v > 0.0 && v + 0.5 < points as f64 {
-                        // review 259 必修：客户点名了型号、而点名那台带不动本单点位时，
-                        // 抬门槛会让它一声不吭消失、换成机框装配（同屏末行还宣称「只能按你点的出」）。
-                        // 这里先把话说透，再放开点名；客户要按自己的型号走，就得拆层或减点位。
-                        // review 260 必修①：点名可能不止一台（「A 或 B 都行」是常见写法），
-                        // 只看第一台会把「小在前、大在后」的单误判成装不下，白扔点名约束。
-                        // 这里按**全部点名型号**求最大上限：只要有一台够，就不许说「装不下」。
-                        let caps: Vec<(String, f64, f64)> = l
-                            .models
-                            .iter()
-                            .filter_map(|sku| {
-                                cands
-                                    .iter()
-                                    .find(|c| &c.sku == sku)
-                                    .and_then(|c| {
-                                        c.supply
-                                            .get("onu_access_max")
-                                            .copied()
-                                            .filter(|x| *x > 0.0)
-                                            .map(|own| {
-                                                let gw = c
-                                                    .supply
-                                                    .get("onu_access_max_with_gateway")
-                                                    .copied()
-                                                    .unwrap_or(0.0);
-                                                (sku.clone(), own, gw)
-                                            })
-                                    })
-                            })
-                            .collect();
-                        let best_pin = caps
-                            .iter()
-                            .map(|(_, own, gw)| own.max(*gw))
-                            .fold(0.0f64, f64::max);
-                        if best_pin > 0.0 && best_pin + 0.5 < points as f64 {
-                            let detail = caps
-                                .iter()
-                                .map(|(sku, own, gw)| {
-                                    if *gw > *own {
-                                        format!("{sku} 最多 {:.0} 台（自身 {own:.0}、配网关 {gw:.0}）", own.max(*gw))
-                                    } else {
-                                        format!("{sku} 最多 {own:.0} 台")
-                                    }
-                                })
-                                .collect::<Vec<_>>()
-                                .join("；");
-                            added.push(format!(
-                                "你点的型号都带不动本单 {points} 个点位：{detail}——下面按容量配的机器不是你点的那台；要按你点的型号走，请拆成多层或减点位（已放开这一层的型号点名）【点名被放开：{}|{}】",
-                                l.label,
-                                l.models.join(",")
-                            ));
-                            l.models.clear();
-                        }
                         if let Some(r) =
                             l.hard.iter_mut().find(|r| r.slot == "onu_access_max")
                         {
@@ -3218,6 +3231,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                     }
                 }
             }
+
             if !l.hard.iter().any(|r| r.slot == "onu_access_max") {
                 l.hard.push(Requirement {
                     slot: "onu_access_max".into(),

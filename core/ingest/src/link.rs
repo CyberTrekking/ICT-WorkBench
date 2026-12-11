@@ -456,6 +456,50 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
     links
 }
 
+/// 网关下联口账（review 272 下一步 / 挂账「N 层共用一台网关」）。
+///
+/// 全光单里 N 层 OLT 并列上联到同一台网关，每层（每台）要占 1 个下联口。
+/// 原来网关一律跳过口级核算，于是「5 口网关接 5 层 OLT」这种装不下的单也照样出价，
+/// 一句提示都没有。
+///
+/// 口径：`link.capacity` 已经是**净下联口**（`downlink_per_unit` 给网关扣了 1 个上行口），
+/// 所以直接拿台数比它，不再另加预留——加就是重复扣。
+///
+/// **只提示、不判死**：OLT 上联可以走 SFP/SFP+，只要总口数够就不算装不下；
+/// 但总口数都不够时，现场要么串联、要么换网关，属于要客户拍板的事，不静默放过。
+pub fn check_gateway_uplinks(links: &[Link]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for l in links
+        .iter()
+        .filter(|l| matches!(l.from_cls.as_str(), "gateway" | "router"))
+    {
+        if seen.contains(&l.from_key) {
+            continue;
+        }
+        seen.push(l.from_key.clone());
+        let group: Vec<&Link> = links
+            .iter()
+            .filter(|x| {
+                x.from_key == l.from_key && matches!(x.from_cls.as_str(), "gateway" | "router")
+            })
+            .collect();
+        // 每条边的 `ports` 是「这一行的台数」：一行 qty=2 就要占 2 个口。
+        let uplinks: f64 = group.iter().map(|x| x.ports).sum();
+        let cap = l.capacity;
+        if cap <= 0.0 || uplinks <= 0.0 || uplinks <= cap + 1e-9 {
+            continue;
+        }
+        out.push(format!(
+            "【连接】{} 只有 {cap:.0} 个下联口（电口 + 光口，已扣掉 1 个给上行）：{} 行 OLT（共 {uplinks:.0} 台）各要占 1 个，差 {:.0} 个——插不下：改成下面几层串联、换一台口数够的网关，或减少 OLT 台数",
+            l.from,
+            group.len(),
+            uplinks - cap
+        ));
+    }
+    out
+}
+
 /// 校验：口数够不够、该建的有没有因为判不出而没建。
 ///
 /// **不改任何计划行**，只产出给人看的话。

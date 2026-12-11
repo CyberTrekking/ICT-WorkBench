@@ -1,6 +1,6 @@
 //! D-570 连接模型：建边与三条校验（plans/040 的 A1~A7）。
 
-use ictwb_ingest::link::{build_links, check_links, downlink_ports, visible_links};
+use ictwb_ingest::link::{build_links, check_gateway_uplinks, check_links, downlink_ports, visible_links};
 use ictwb_ingest::plan::{PlanRow, PlanSet};
 use ictwb_tier::Tier;
 
@@ -554,4 +554,44 @@ fn placeholder_flag_and_machine_count_stay_in_lockstep() {
         assert_eq!(l.silent, l.machines > 0, "两个字段必须同进同出：{:?}", l.from_key);
     }
     assert_eq!(visible_links(&links).iter().filter(|l| l.machines > 0).count(), 0);
+}
+
+// 挂账「N 层共用一台网关」：`capacity` 已是净下联口（网关扣了 1 个上行）。
+// 临界构型：5 口网关 = 4 个净下联口，4 层正好够；5 层差 1 个才报。
+fn gw_set(gw_ports: f64, layers: &[(&str, u32)]) -> PlanSet {
+    let mut rows = vec![row("出口", None, 1, cand("GW", "gateway", &[("copper_ports", gw_ports)]))];
+    for (label, qty) in layers {
+        rows.push(row(label, None, *qty, cand("OLT1", "olt", &[("pon_split_ports", 8.0)])));
+    }
+    rows.push(row("分光器", None, 1, cand("SP1", "splitter", &[("splitter_downlink_ports", 32.0)])));
+    rows.push(row("无线覆盖", None, 16, cand("AP", "optical_ap", &[("copper_ports", 4.0)])));
+    set(rows)
+}
+
+#[test]
+fn gateway_ports_exactly_fit_is_not_reported() {
+    let s = gw_set(5.0, &[("OLT A", 1), ("OLT B", 1), ("OLT C", 1), ("OLT D", 1)]);
+    let warns = check_gateway_uplinks(&build_links(&s));
+    assert!(warns.is_empty(), "4 层 = 4 个净下联口，正好够，不该报警：{warns:?}");
+}
+
+#[test]
+fn gateway_ports_short_by_one_is_reported_with_count() {
+    let s = gw_set(
+        5.0,
+        &[("OLT A", 1), ("OLT B", 1), ("OLT C", 1), ("OLT D", 1), ("OLT E", 1)],
+    );
+    let warns = check_gateway_uplinks(&build_links(&s));
+    assert_eq!(warns.len(), 1, "只报一次：{warns:?}");
+    assert!(warns[0].contains("差 1 个"), "要说差几个：{warns:?}");
+    assert!(warns[0].contains("5 行 OLT（共 5 台）"), "台数与行数都要说：{warns:?}");
+}
+
+#[test]
+fn gateway_counts_machines_not_rows() {
+    // 一行 qty=3 = 3 台机器，占 3 个口，不是 1 个。
+    let s = gw_set(5.0, &[("OLT A", 3), ("OLT B", 1), ("OLT C", 1)]);
+    let warns = check_gateway_uplinks(&build_links(&s));
+    assert_eq!(warns.len(), 1, "3 + 1 + 1 = 5 > 4 个净口：{warns:?}");
+    assert!(warns[0].contains("3 行 OLT（共 5 台）"), "按台数算：{warns:?}");
 }
