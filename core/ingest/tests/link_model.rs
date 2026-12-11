@@ -595,3 +595,46 @@ fn gateway_counts_machines_not_rows() {
     assert_eq!(warns.len(), 1, "3 + 1 + 1 = 5 > 4 个净口：{warns:?}");
     assert!(warns[0].contains("3 条上联（共 5 台设备）"), "按台数算：{warns:?}");
 }
+
+// round 275：以太网单（没有 OLT）以前网关一条边都不建，网关净下联口从没参与过校验；
+// 同层的多行（10 台汇聚平铺）还被串成 10 级链。现在按层位挂上层，挂不上挂网关。
+#[test]
+fn ethernet_only_network_connects_gateway_to_the_top_switch_layer() {
+    let s = set(vec![
+        row("出口", None, 1, cand("GW", "gateway", &[("copper_ports", 5.0)])),
+        row("汇聚", Some("aggregation"), 10, cand("AGG", "switch", &[("copper_ports", 24.0)])),
+        row("接入", Some("access"), 20, cand("ACC", "switch", &[("copper_ports", 24.0)])),
+    ]);
+    let links = build_links(&s);
+    assert!(
+        links.iter().any(|l| l.from == "出口" && l.to == "汇聚" && l.ports == 10.0),
+        "网关到最上层交换机的边必须建出来：{:?}",
+        links.iter().map(|l| (&l.from, &l.to)).collect::<Vec<_>>()
+    );
+    assert!(links.iter().any(|l| l.from == "汇聚" && l.to == "接入"));
+    assert!(
+        !links.iter().any(|l| l.from == "出口" && l.to == "接入"),
+        "接入层要挂汇聚，不该越过汇聚直挂网关"
+    );
+    // 5 口网关接 10 台汇聚：4 个净下联口不够，必须出声
+    let msgs = check_gateway_uplinks(&links);
+    assert_eq!(msgs.len(), 1);
+    assert!(msgs[0].contains("差 6 个"), "{}", msgs[0]);
+}
+
+#[test]
+fn same_layer_rows_are_not_chained_into_a_ladder() {
+    let mut rows = vec![row("出口", None, 1, cand("GW", "gateway", &[("copper_ports", 24.0)]))];
+    for i in 1..=10 {
+        rows.push(row(&format!("汇聚{i}"), Some("aggregation"), 1, cand("AGG", "switch", &[("copper_ports", 24.0)])));
+    }
+    let s = set(rows);
+    let links = build_links(&s);
+    assert_eq!(links.len(), 10, "10 台同层汇聚各挂一条网关边，不互相串");
+    assert!(
+        links.iter().all(|l| l.from_cls == "gateway"),
+        "同层互不串接：{:?}",
+        links.iter().map(|l| (&l.from, &l.to)).collect::<Vec<_>>()
+    );
+    assert!(check_gateway_uplinks(&links).is_empty(), "20 个净下联口接 10 台，够");
+}

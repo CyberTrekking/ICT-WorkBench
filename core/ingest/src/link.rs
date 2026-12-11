@@ -423,29 +423,58 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         let rb = effective_layer(&b.label, b.layer.as_deref()).map(layer_rank).unwrap_or(0);
         rb.cmp(&ra)
     });
-    for (wi, pair) in switches.windows(2).enumerate() {
-        let (upper, lower) = (pair[0], pair[1]);
-        let upper_kind = effective_layer(&upper.label, upper.layer.as_deref());
-        let lower_kind = effective_layer(&lower.label, lower.layer.as_deref());
-        // 两层都判得出、且上联方不比下联方高 → 层序说不通，不建边（交给 check_links 报）
-        if let (Some(u), Some(l)) = (upper_kind, lower_kind) {
-            if layer_rank(u) < layer_rank(l) {
-                continue;
+    // review 274 后续（round 275）：原来这里只按**相邻两行**串边，有两个洞：
+    // ① 以太网单（没有 OLT）里网关一条边都不建——网关净下联口从来没参与过校验，
+    //    1 个口的网关接 10 台汇聚也照样出价；
+    // ② 同层的多行（10 台汇聚平铺）被串成 10 级链：断一环整片掉，且网关只看到 1 条边。
+    // 现在改成「按层位挂到上层，挂不上就挂网关」：每行找它前面**层位更高**的那行当上游，
+    // 找不到就挂网关；同层位互不串接。
+    let mut last_by_rank: Vec<Option<usize>> = vec![None; 4]; // rank 0..3
+    for (si, row) in switches.iter().enumerate() {
+        let rank = effective_layer(&row.label, row.layer.as_deref())
+            .map(layer_rank)
+            .unwrap_or(0) as usize;
+        // 上层 = 层位比本行高的、最近出现过的那行（核心 → 汇聚 → 接入）。
+        let upper_idx = ((rank + 1)..4).find_map(|r| last_by_rank[r]);
+        last_by_rank[rank] = Some(si);
+        match upper_idx {
+            Some(ui) => {
+                let upper = switches[ui];
+                links.push(Link {
+                    from: upper.label.clone(),
+                    to: row.label.clone(),
+                    ports: row.qty as f64,
+                    capacity: downlink_ports(upper),
+                    port_kind: port_kind(cls_of(upper)),
+                    capacity_unknown: downlink_per_unit(upper) <= 0.0,
+                    from_cls: cls_of(upper).to_string(),
+                    from_key: format!("sw#{ui}"),
+                    name_typo: false,
+                    silent: false,
+                    machines: 0,
+                });
+            }
+            None => {
+                // 判不出层位、或本行就是最上层：挂到网关（网关那侧的账在 check_gateway_uplinks）。
+                // 没有 OLT 时网关才是这个网的顶；有 OLT 的整网里 OLT 已占上面的口，
+                // 交换机仍要有一条上去的边，否则「交换机没有上游」看不出来。
+                if let Some(gw) = gateways.first() {
+                    links.push(Link {
+                        from: gw.label.clone(),
+                        to: row.label.clone(),
+                        ports: row.qty as f64,
+                        capacity: downlink_ports(gw),
+                        port_kind: "电口 / 光口",
+                        capacity_unknown: downlink_per_unit(gw) <= 0.0,
+                        from_cls: cls_of(gw).to_string(),
+                        from_key: "gw#0".to_string(),
+                        name_typo: false,
+                        silent: false,
+                        machines: 0,
+                    });
+                }
             }
         }
-        links.push(Link {
-            from: upper.label.clone(),
-            to: lower.label.clone(),
-            ports: lower.qty as f64,
-            capacity: downlink_ports(upper),
-            port_kind: port_kind(cls_of(upper)),
-            capacity_unknown: downlink_per_unit(upper) <= 0.0,
-            from_cls: cls_of(upper).to_string(),
-            from_key: format!("sw#{wi}"),
-            name_typo: false,
-            silent: false,
-            machines: 0,
-        });
     }
     // review 270 建议②：`silent` 与 `machines` 编码的是同一件事（占位边 + 它带几台），
     // 今天一一对应，全靠注释维系。加一条不变式：只改一个字段时自测立刻爆。
