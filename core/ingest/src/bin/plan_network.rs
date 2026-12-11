@@ -275,13 +275,31 @@ fn print_links(
         let has_ports = ["copper_ports", "fiber_ports", "fiber_10g_ports"]
             .iter()
             .any(|k| gw.cand.supply.contains_key(*k));
-        if !has_ports && downlink_total(&links, &gw.label) >= 2.0 {
-            let msg = format!(
-                "【连接】{} 这个型号没登记端口数（电口/光口都没有），下联口够不够算不出来——先补这台的口数参数，别再按「接得上」下单",
-                gw.label
-            );
-            if said.insert(msg.clone()) {
-                println!("  {msg}");
+        let down = downlink_total(&links, &gw.label);
+        // review 274 必修（P2 窄口）：网关净下联口 = 0 时原来也静默——`check_gateway_uplinks`
+        // 遇 `cap <= 0` 直接跳过。1 个口的路由器上行占了 1 个，下面那台 OLT 就没处插，
+        // 方案照出、连接行照写，物理上搭不起来（违反 R-07）。
+        if down >= 1.0 {
+            if !has_ports {
+                let msg = format!(
+                    "【连接】{} 这个型号没登记端口数（电口/光口都没有），下联口够不够算不出来——先补这台的口数参数，别再按「接得上」下单",
+                    gw.label
+                );
+                if said.insert(msg.clone()) {
+                    println!("  {msg}");
+                }
+            } else {
+                let net = ictwb_ingest::link::downlink_per_unit(gw);
+                if net <= 0.0 {
+                    let msg = format!(
+                        "【连接】{} 只有 {:.0} 个口，扣掉 1 个上行后净下联 0 个——下面还要接 {down:.0} 台，这台插不下：换一台多口网关，或把下面几层改成串联 / 中间加一台交换机",
+                        gw.label,
+                        net + 1.0
+                    );
+                    if said.insert(msg.clone()) {
+                        println!("  {msg}");
+                    }
+                }
             }
         }
     }
