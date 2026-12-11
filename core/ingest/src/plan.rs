@@ -4058,23 +4058,15 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
     ))
 }
 
-pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
-    let has_gw = demand
-        .lines
-        .iter()
-        .any(|l| matches!(l.class.as_deref(), Some("gateway") | Some("router")));
-    if has_gw || !looks_like_whole_network(demand) {
-        return None;
-    }
-    // 网关的 LAN 口得接得下所有接入交换机，否则就是「网关门数不够」——
-    // 实测不约束的话会给 130 间客房的酒店配一台 4 口家用级路由，那是方案错，不是排序错。
-    // 先分清「核心/汇聚层」和「接入层」：判据与 mark_poe_budget_required 同口径
-    // （光口 ≥24，或有万兆上联且电口不多于 4 个）。
-    //
-    // D-544 连带修（族隔离后暴露）：原来把**所有**交换机台数都当网关的 LAN 口需求，
-    // 案例 11 合计 24 台接入 → 网关要电口 ≥24 → 真网关（EG 系列 10 口）全被淘汰，
-    // 结果由易光的 24 口 PON 设备 MODEL-0170 顶上——**这才是那台假网关能进来的通道**。
-    // 有核心层时网关只上联核心，不接每台接入，端口需求按核心台数算才对。
+/// 网关**直接下联**的台数，以及「有没有交换层」。
+///
+/// 抽出来是因为两处要用同一本账：① 整网方案里自动补的网关（`ensure_gateway`）；
+/// ② 客户自己写了网关行、却没写端口要求（`require_ports_for_explicit_gateway`，round 306 加）。
+/// 两处各算一遍就必然漂：一处改了「有核心层时只数核心台数」，另一处没改，
+/// 同一个需求会得出两个「要接几台」。
+///
+/// 返回 `(直接下联台数, 有没有交换层)`。没有交换层时 AC 才会吃网关的口（review 286 P2）。
+fn gateway_downstream_units(demand: &Demand) -> (u32, bool) {
     let is_core_layer = |l: &LineSpec| -> bool {
         let num = |slot: &str| -> Option<f64> {
             l.hard.iter().find(|r| r.slot == slot).and_then(|r| match r.kind {
@@ -4127,6 +4119,28 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
                 .map(|l| l.qty)
                 .sum()
         };
+    let has_switch_layer = access_units > 0 || core_units > 0;
+    (direct_units, has_switch_layer)
+}
+
+pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
+    let has_gw = demand
+        .lines
+        .iter()
+        .any(|l| matches!(l.class.as_deref(), Some("gateway") | Some("router")));
+    if has_gw || !looks_like_whole_network(demand) {
+        return None;
+    }
+    // 网关的 LAN 口得接得下所有接入交换机，否则就是「网关门数不够」——
+    // 实测不约束的话会给 130 间客房的酒店配一台 4 口家用级路由，那是方案错，不是排序错。
+    // 先分清「核心/汇聚层」和「接入层」：判据与 mark_poe_budget_required 同口径
+    // （光口 ≥24，或有万兆上联且电口不多于 4 个）。
+    //
+    // D-544 连带修（族隔离后暴露）：原来把**所有**交换机台数都当网关的 LAN 口需求，
+    // 案例 11 合计 24 台接入 → 网关要电口 ≥24 → 真网关（EG 系列 10 口）全被淘汰，
+    // 结果由易光的 24 口 PON 设备 MODEL-0170 顶上——**这才是那台假网关能进来的通道**。
+    // 有核心层时网关只上联核心，不接每台接入，端口需求按核心台数算才对。
+    let (direct_units, has_switch_layer) = gateway_downstream_units(demand);
     // review 284 必修①（P1 潜在）：无线控制器也要占网关一个口（`build_links` 里就有一条
     // `网关 → 无线控制器` 的边），但补 AC 发生在选完网关之后 → 网关刚好插满时 AC 一来必差 1，
     // 而库里 6 口机型只贵几百。把 AC 台数并进端口需求，选型一次算够。
@@ -4134,7 +4148,6 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
     // 管理设备通常是就近挂在接入/核心交换机上，不是直连网关；原来一律算到网关头上，
     // 在「网关正好顶到天花板」那档会把本来能交付的单判成差 1（9 台接入 + 100 台 AP：
     // 不算 AC 正好 10 口插满，算上 AC 变 11 口 → 库里最宽也只有 10）。接线口径与 `link.rs` 必须一致。
-    let has_switch_layer = access_units > 0 || core_units > 0;
     let ac_units: u32 = if has_switch_layer {
         0
     } else {
@@ -4301,6 +4314,90 @@ pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String
     Some(format!(
         "出口网关这层：要接 {down:.0} 台下游 + 1 个上行 = {want:.0} 个口，已定品类的网关里最宽也只有 {max_copper:.0} 个电口（净下联 {:.0} 个）{optical_note}——已按最宽的那台配，多出来的部分现场要走交换机串联或中间加一台，不要再往网关上加。报价单里若有还没定品类的设备，可能还有更宽的机器；先把品类定完，再决定要不要加交换机。",
         (max_copper - 1.0).max(0.0)
+    ))
+}
+
+/// 客户自己写了网关行、却**没写端口要求**时，按下游台数补一条电口门槛
+/// （用户 2026-12-11 拍板，收 review 304 那条裁定）。
+///
+/// 为什么要有：不补的话，客户只写「出口网关」= 引擎放弃一切端口要求，于是给 10 层汇聚
+/// 直连的单配了一台 4 口机，再回头叫客户换网关——方案错，不是排序错。
+/// **这不推翻 review 274**：274 的原意是「客户点名**型号**就别强加要求」，判据是型号 vs 品类。
+/// 只写品类、没写端口，本来就等于把「接得下」这件事交给引擎。
+///
+/// 口径四条：
+/// - 只在**唯一一行**显式网关时补；≥2 台网关的接法（主备 / 双出口）没定，补出来的单台要求
+///   会替客户做决定（与 `link::gateway_port_shortfalls` 的 278/279 口径一致）；
+/// - `qty=1`、`models` 为空、该行没有任何 `copper_ports` 要求；
+/// - 门槛 = `min(下游台数 + 1, 库里最宽电口)`：库里最宽都够不上时按最宽取，
+///   剩下的缺口照旧进偏离清单（不能因为够不上就退回一台更窄的）；
+/// - 下游台数走 `gateway_downstream_units`，与自动补网关那本账同源。
+pub fn require_ports_for_explicit_gateway(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
+    let (max_copper, max_with_optical) = gateway_widest_ports(cands);
+    if max_copper <= 0.0 {
+        // 库里一台网关都没登记电口数：补了也没人满足，等于把整层筛空。
+        return None;
+    }
+    let idxs: Vec<usize> = demand
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| matches!(l.class.as_deref(), Some("gateway") | Some("router")))
+        .map(|(i, _)| i)
+        .collect();
+    if idxs.len() != 1 {
+        return None;
+    }
+    let idx = idxs[0];
+    let (down, _) = gateway_downstream_units(demand);
+    // 只要 2 口（1 台下游 + 1 个上行）现实里几乎不缺，从 ≥2 台下游起约束才有意义
+    // ——与 `ensure_gateway` 里 `want > 2` 同一个判据。
+    if down < 2 {
+        return None;
+    }
+    let want = (down as f64 + 1.0).min(max_copper);
+    if want <= 2.0 {
+        return None;
+    }
+    {
+        let line = &demand.lines[idx];
+        if line.qty != 1
+            || !line.models.is_empty()
+            || line.label.starts_with("出口网关（按整网常规补的")
+            || line.hard.iter().any(|r| r.slot == "copper_ports")
+        {
+            return None;
+        }
+    }
+    demand.lines[idx].hard.push(Requirement {
+        slot: "copper_ports".into(),
+        kind: Kind::AtLeast(want),
+    });
+    // 措辞分两路：够得上就说「按接得下挑」；够不上就说「按最宽的配」，
+    // **不能**先说「已按 31 个挑机」再说「库里只有 10 个」——那是自相矛盾。
+    let capped = (down as f64 + 1.0) > max_copper + 1e-9;
+    let tail = if capped {
+        // 「够不上」这四个字必须说，但不能自己编一个缺口数：这里的下游台数是**估算**
+        // （没核心层时把接入层全算进来），真实缺口要看【连接】那行按实际接线算的口。
+        format!(
+            "库里最宽的网关也只有 {max_copper:.0} 个电口（净下联 {:.0} 个），够不上这一层要的：已按最宽的配，真实缺口（按实际接线算）见【连接】与偏离清单——现场要走交换机串联或中间加一台",
+            (max_copper - 1.0).max(0.0)
+        )
+    } else {
+        format!(
+            "库里最宽的网关有 {max_copper:.0} 个电口，这一行按「接得下」挑，不再纯比价挑便宜的"
+        )
+    };
+    let optical_note = if max_with_optical > max_copper + 1e-9 {
+        format!(
+            "（另有网关加上光口总数能做到 {max_with_optical:.0} 个，但下联按**电口**算，光口不计）"
+        )
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "· 你写了出口网关但没写端口要求：按下游 {down} 台 + 1 个上行估，这一层要 {:.0} 个电口。{tail}{optical_note}",
+        down as f64 + 1.0
     ))
 }
 

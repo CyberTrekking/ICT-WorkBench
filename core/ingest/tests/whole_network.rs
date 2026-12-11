@@ -3,7 +3,10 @@
 //! 两条边界必须钉死：单层需求不许加戏；整网补的层必须能被识别成「补的」，
 //! 且网关的网口约束要跟着接入台数走——不约束就会给 130 间客房配 4 口家用机。
 
-use ictwb_ingest::plan::{clamp_gateway_ports, ensure_gateway, looks_like_whole_network, Cand, Demand, LineSpec};
+use ictwb_ingest::plan::{
+    clamp_gateway_ports, ensure_gateway, looks_like_whole_network, require_ports_for_explicit_gateway,
+    Cand, Demand, LineSpec,
+};
 use ictwb_match::{Kind, Requirement};
 
 fn line(label: &str, class: &str, qty: u32) -> LineSpec {
@@ -335,4 +338,75 @@ fn no_controller_keeps_the_old_port_count() {
         .find(|r| r.slot == "copper_ports")
         .expect("网关要有网口约束");
     assert_eq!(need.kind, Kind::AtLeast(5.0), "没 AC 就是 4 台接入 + 1 上行");
+}
+
+fn gw_cand(copper: f64) -> Cand {
+    Cand {
+        sku: format!("GW{copper}"),
+        series: None,
+        cls: Some("gateway".into()),
+        price: 1.0,
+        cost: 1.0,
+        grade: ictwb_schema::Grade::E1,
+        supply: {
+            let mut s = ictwb_scoring::Supply::new();
+            s.insert("copper_ports".into(), copper);
+            s
+        },
+        facts: Vec::new(),
+        assembly: None,
+        over: Vec::new(),
+        no_engine: false,
+        gateway_model: None,
+        gateway_lock: None,
+    }
+}
+
+// round 306（用户 2026-12-11 拍板）：客户只写「出口网关」、不写端口要求时，按下游台数补门槛。
+#[test]
+fn 显式网关没写端口_按下游台数补门槛_库里最宽封顶() {
+    let mut d = demand(vec![
+        line("出口路由器", "gateway", 1),
+        line("汇聚交换机", "switch", 10),
+        line("接入交换机", "switch", 20),
+    ]);
+    let msg = require_ports_for_explicit_gateway(&mut d, &[gw_cand(5.0), gw_cand(10.0)]).expect("应补门槛");
+    assert!(msg.contains("你写了出口网关但没写端口要求"), "{msg}");
+    assert!(msg.contains("按下游 30 台"), "下游台数要报出来：{msg}");
+    assert!(msg.contains("已按最宽的配"), "够不上时要说清是压到最宽：{msg}");
+    assert!(!msg.contains("差的 21"), "别自己编缺口数（真实缺口按接线算）：{msg}");
+    let need = d.lines[0]
+        .hard
+        .iter()
+        .find(|r| r.slot == "copper_ports")
+        .expect("约束要落在显式那行");
+    assert_eq!(need.kind, Kind::AtLeast(10.0), "按库里最宽电口封顶");
+}
+
+#[test]
+fn 显式网关_点名型号或双网关或已写端口_都不补() {
+    // 点名型号（review 274：点名了就别强加要求）
+    let mut named = demand(vec![line("出口路由器", "gateway", 1), line("汇聚交换机", "switch", 10)]);
+    named.lines[0].models = vec!["GW-NAMED".into()];
+    assert!(require_ports_for_explicit_gateway(&mut named, &[gw_cand(10.0)]).is_none());
+
+    // 双网关：接法（主备 / 双出口）没定，不补
+    let mut two = demand(vec![
+        line("出口 A", "gateway", 1),
+        line("出口 B", "gateway", 1),
+        line("汇聚交换机", "switch", 10),
+    ]);
+    assert!(require_ports_for_explicit_gateway(&mut two, &[gw_cand(10.0)]).is_none());
+
+    // 客户自己写了端口要求：不动
+    let mut wrote = demand(vec![line("出口路由器", "gateway", 1), line("汇聚交换机", "switch", 10)]);
+    wrote.lines[0].hard.push(Requirement {
+        slot: "copper_ports".into(),
+        kind: Kind::AtLeast(4.0),
+    });
+    assert!(require_ports_for_explicit_gateway(&mut wrote, &[gw_cand(10.0)]).is_none());
+
+    // 只有 1 台下游：不值得卡（2 口机器现实里几乎不缺）
+    let mut tiny = demand(vec![line("出口路由器", "gateway", 1), line("汇聚交换机", "switch", 1)]);
+    assert!(require_ports_for_explicit_gateway(&mut tiny, &[gw_cand(10.0)]).is_none());
 }

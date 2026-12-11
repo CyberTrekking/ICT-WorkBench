@@ -727,6 +727,12 @@ fn main() {
         }
     }
 
+    // round 306（用户 2026-12-11 拍板，收 review 304 的裁定）：客户只写「出口网关」、不写端口要求时，
+    // 也要按下游台数给这行补电口门槛——只写品类不等于放弃「接得下」。
+    if let Some(msg) = ictwb_ingest::plan::require_ports_for_explicit_gateway(&mut demand, &cands) {
+        println!("{msg}");
+    }
+
     // D-490：有 AP/摄像头就要求交换机带 PoE（事实层约束，客户写「非POE」可关掉）
     if let Some(msg) = ictwb_ingest::plan::ensure_poe_need(&mut demand) {
         println!("{msg}");
