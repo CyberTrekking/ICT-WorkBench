@@ -410,6 +410,39 @@ fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Can
     let has_near = !near.is_empty();
     if has_near {
         println!("      ② 参数确实不够（这才是该放宽需求的那批）：");
+        // 审查 283 建议①：**先把上限摆出来**。原来只说「差 1」，客户会以为补个参就好；
+        // 实际上这层的登记上限可能就是 350，补到 351 根本补不出来——白跑一趟。
+        if let Some((req, best)) = ln
+            .hard
+            .iter()
+            .filter_map(|r| match r.kind {
+                Kind::AtLeast(n) => {
+                    let best = cands
+                        .iter()
+                        .filter(|c| c.cls.as_deref() == l.class.as_deref())
+                        .filter_map(|c| c.supply.get(&r.slot).copied())
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    (best.is_finite() && best + 1e-9 < n).then_some((r, best, n))
+                }
+                _ => None,
+            })
+            .max_by(|a, b| ((a.2 - a.1)).partial_cmp(&(b.2 - b.1)).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(r, best, _n)| (r.slot.clone(), best))
+        {
+            let need = ln
+                .hard
+                .iter()
+                .find(|r| r.slot == req)
+                .and_then(|r| match r.kind {
+                    Kind::AtLeast(n) => Some(n),
+                    _ => None,
+                })
+                .unwrap_or(0.0);
+            println!(
+                "      · 这层「{}」官网登记的最高值就是 {best:.0}（本单要 {need:.0}）：补参补不到 {need:.0}，要么改需求，要么加第二台／换形态——补哪个字段走 `scripts/import_client_capacity.py`（官网「推荐整机带终端数」口径）",
+                ictwb_ingest::plan::slot_label(&req)
+            );
+        }
         for (c, diffs, _) in near {
             // D-555（round 197 Q3）：整机上限卡住时给一条出路。
             // round 251 必修②：这行必须跟着本单的容量准入结论说话。
@@ -604,7 +637,13 @@ fn main() {
         // 标记是内部传递用的（哪一层点名被放开），客户屏幕上不该出现。
         println!("{}", ictwb_ingest::plan::strip_internal_marks(&msg));
     }
+    // review 284 必修①：**顺序不能反**——AC 先补，网关选型才能把「AC 占一个口」算进去。
+    // 原来排在 ensure_gateway 之后，网关按「下游台数 + 1」刚好插满，AC 一到就差 1 个口。
     if std::env::args().all(|a| a != "--no-auto-gateway") {
+        // D-358 / D-276②：AP ≥ 100 台单独配无线控制器，不足 100 台也要披露管理方式
+        if let Some(msg) = ictwb_ingest::plan::ensure_wireless_controller(&mut demand, &cands) {
+            println!("{msg}");
+        }
         if let Some(msg) = ictwb_ingest::plan::ensure_gateway(&mut demand) {
             println!("{msg}");
         }
@@ -615,10 +654,6 @@ fn main() {
         }
         // review 281 挂账（277 P2）：无线单没写接入交换机，上联怎么接没账，必须说
         if let Some(msg) = ictwb_ingest::plan::note_wireless_uplink_unmodelled(&demand) {
-            println!("{msg}");
-        }
-        // D-358 / D-276②：AP ≥ 100 台单独配无线控制器，不足 100 台也要披露管理方式
-        if let Some(msg) = ictwb_ingest::plan::ensure_wireless_controller(&mut demand, &cands) {
             println!("{msg}");
         }
         // D-575：需求给了终端数，带机量进硬门槛
@@ -728,12 +763,16 @@ fn main() {
 
     for (i, t) in triages.iter().enumerate() {
         let l = &demand.lines[i];
+        // review 283 必修②：层头的「证据不足」只数**品类对得上但缺参**的，
+        // 品类未定的（全库，哪层都会出现一次）不进这个数——不然「出口网关 38 台」
+        // 里 37 台根本不是网关，客户补完一台也进不来。
+        let unsure_typed = t.unsure.iter().filter(|(c, _)| c.cls.is_some()).count();
         println!(
             "· {}（要 {} 台）→ 淘汰 {} / 证据不足 {} / 可选 {}",
             l.label,
             l.qty,
             t.blocked,
-            t.unsure.len(),
+            unsure_typed,
             t.ok.len()
         );
         if t.ok.is_empty() {

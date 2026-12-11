@@ -97,7 +97,7 @@ pub fn apply_terminal_capacity(demand: &mut Demand) -> Option<String> {
         return None;
     }
     Some(format!(
-        "· 需求写了 {n} 台终端，出口网关按「推荐整机带终端数 ≥ {n}」做硬门槛（官网参数，缺这号参数的型号按证据不足处理，不按默认值放行）；这一层若因此整层选不出，就是库里登记的带机量不够覆盖本单，先补参再说，别拿默认值硬放"
+        "· 需求写了 {n} 台终端，出口网关按「推荐整机带终端数 ≥ {n}」做硬门槛（官网参数，缺这号参数的型号按证据不足处理，不按默认值放行）；这一层若因此整层选不出，先看下面「这层最高登记值」那句：登记值本来就不够，补参补不出来，要改需求或加第二台；是缺参数才补参。别拿默认值硬放"
     ))
 }
 
@@ -841,6 +841,8 @@ pub fn slot_label(slot: &str) -> &str {
         "uplink_media" => "上联介质",
         "mesh_managed_devices" => "最大可管理设备数量",
         "ap_capacity" => "带机量",
+        // D-575 补的槽位漏了中文名，结果页直接甩出 `client_capacity`（review 283 建议①顺带）。
+        "client_capacity" => "推荐整机带终端数",
         "wifi_rate_mbps" => "整机速率(Mbps)",
         "fw_throughput_gbps" => "防火墙吞吐(Gbps)",
         other => other,
@@ -2172,9 +2174,21 @@ pub fn plan_all_tiers_full(
     // 这批机器是**隐性缺口**：客户看不到它们的存在，也就想不到去补参。
     // 每层各报一句会把输出刷成噪音（实测四个层各一句），所以汇总成一句，只点名层和台数。
     let mut hidden_gaps: Vec<String> = Vec::new();
+    // review 283 必修②（P2）：`unsure` 里混了两类东西——**品类对得上但缺参**，和
+    // **全库品类都还没定**的候选。后者对每一层都会出现一遍（它不属于任何层），
+    // 于是 `terminals=1` 那单出现了「出口网关 38 台缺参」，其中 37 台根本不是网关：
+    // 客户照这句去补 37 台「更便宜的出口网关」，补完一台也进不来——方向被带偏。
+    // 现在两类分开算：品类未定按全库去重报一句，不再挂到某一层名下。
+    let mut unclassified: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let typed_unsure = |t: &Triage| -> usize {
+        t.unsure.iter().filter(|(c, _)| c.cls.is_some()).count()
+    };
     for (i, line) in demand.lines.iter().enumerate() {
+        for (c, _) in triages[i].unsure.iter().filter(|(c, _)| c.cls.is_none()) {
+            unclassified.insert(c.sku.clone());
+        }
         if !triages[i].ok.is_empty() {
-            let unsure = triages[i].unsure.len();
+            let unsure = typed_unsure(&triages[i]);
             if unsure > 0 {
                 let short = line
                     .label
@@ -2187,7 +2201,7 @@ pub fn plan_all_tiers_full(
             }
             continue;
         }
-        let unsure = triages[i].unsure.len();
+        let unsure = typed_unsure(&triages[i]);
         let blocked = triages[i].blocked;
         let reason = {
             let mut parts: Vec<String> = Vec::new();
@@ -2213,6 +2227,13 @@ pub fn plan_all_tiers_full(
         notices.push(format!(
             "另有候选因参数缺证据没参与比较（{}）——这些机型没进本方案，补参后可能更合适或更便宜",
             hidden_gaps.join(" / ")
+        ));
+    }
+    if !unclassified.is_empty() {
+        notices.push(format!(
+            "另有 {} 台候选**品类未定**（全库，不分层）——它们不属于任何一层，补参也进不了本单；要先把品类定下来（{}）",
+            unclassified.len(),
+            unclassified.iter().take(3).cloned().collect::<Vec<_>>().join(" / ")
         ));
     }
 
@@ -3951,7 +3972,16 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
                 .map(|l| l.qty)
                 .sum()
         };
-    let want = direct_units + 1;
+    // review 284 必修①（P1 潜在）：无线控制器也要占网关一个口（`build_links` 里就有一条
+    // `网关 → 无线控制器` 的边），但补 AC 发生在选完网关之后 → 网关刚好插满时 AC 一来必差 1，
+    // 而库里 6 口机型只贵几百。把 AC 台数并进端口需求，选型一次算够。
+    let ac_units: u32 = demand
+        .lines
+        .iter()
+        .filter(|l| l.class.as_deref() == Some("ac"))
+        .map(|l| l.qty)
+        .sum();
+    let want = direct_units + ac_units + 1;
     let mut hard = Vec::new();
     // 门槛设在「要接 ≥2 台下游」：只要 2 口（1 台下游 + 1 个上行）的网关现实里几乎不缺，
     // 而按缺失参数硬筛会把**没登记端口数**的便宜机型直接剔掉——实测单台 OLT 的光单因此

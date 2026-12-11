@@ -253,3 +253,35 @@ fn two_layers_locking_the_same_gateway_yield_one_gateway_row() {
         "两台 OLT + 1 个上行 = 3 口"
     );
 }
+
+// review 284 必修①（P1 潜在）：无线控制器也要占网关一个口。
+// 原来 AC 是在选完网关之后才补的，网关按「下游台数 + 1」刚好插满，AC 一到就差 1，
+// 而库里 6 口机型只贵几百 —— 提示却让客户「加交换机」。
+#[test]
+fn wireless_controller_occupies_a_gateway_port() {
+    let mut d = demand(vec![
+        line("有线接入", "switch", 4),
+        line("无线覆盖", "ap", 120),
+        line("无线控制器（统一管理 AP，按整网常规补的）", "ac", 1),
+    ]);
+    ensure_gateway(&mut d).expect("应补一层");
+    let need = d.lines[0]
+        .hard
+        .iter()
+        .find(|r| r.slot == "copper_ports")
+        .expect("网关要有网口约束");
+    // 4 台接入 + 1 台 AC + 1 个上行 = 6
+    assert_eq!(need.kind, Kind::AtLeast(6.0), "AC 必须占一个口，否则插满必差 1");
+}
+
+#[test]
+fn no_controller_keeps_the_old_port_count() {
+    let mut d = demand(vec![line("有线接入", "switch", 4), line("无线覆盖", "ap", 20)]);
+    ensure_gateway(&mut d).expect("应补一层");
+    let need = d.lines[0]
+        .hard
+        .iter()
+        .find(|r| r.slot == "copper_ports")
+        .expect("网关要有网口约束");
+    assert_eq!(need.kind, Kind::AtLeast(5.0), "没 AC 就是 4 台接入 + 1 上行");
+}
