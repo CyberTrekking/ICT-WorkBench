@@ -1145,12 +1145,25 @@ fn main() {
         // 只看「逐层都判」会把「48 口核心 + 6×24 接入 + 130 台 AP」拦死——核心不挂终端（p1）。
         // 单层需求时两种写法退化成同一条：这一层自己必须装得下。
         {
-            let downstream: u32 = set
+            // review 292 P2：这本账原来只数 AP / 摄像头，**不认无线控制器**——
+            // 13 台 9 口机（净 8/台 = 104 口）+ 104 台 AP + 自动补 1 台 AC，
+            // AC 要第 105 个口，`check_links` 那本层间账算进去了、这本 PORT_SHORT 账没算，
+            // 结果一句提示都没有、方案当成品交付（`t292_acport`）。
+            // AC 有交换层时挂交换机（与 `ensure_gateway` 的 `ac_units`、`link.rs` 的建边同口径），
+            // 所以这里把 AC 台数并进下游；纯 AP 单没有 sw_layers，整段直接跳过，不受影响。
+            let terminals: u32 = set
                 .rows
                 .iter()
                 .filter(|r| matches!(r.cand.cls.as_deref(), Some("ap") | Some("camera")))
                 .map(|r| r.qty)
                 .sum();
+            let controllers: u32 = set
+                .rows
+                .iter()
+                .filter(|r| r.cand.cls.as_deref() == Some("ac"))
+                .map(|r| r.qty)
+                .sum();
+            let downstream: u32 = terminals + controllers;
             if downstream > 0 {
                 // (台数, 可用口, 电口合计, 标签)
                 let mut sw_layers: Vec<(u32, f64, f64, String)> = Vec::new();

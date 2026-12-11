@@ -211,9 +211,11 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
             } else {
                 match switches.iter().position(|r| std::ptr::eq(*r, host)) {
                     Some(ui) => format!("sw#{ui}"),
-                    // 理论上 host 一定来自 switches；真取不到就退回网关键，
-                    // 宁可账挂错也别让这条边静默消失（R-12）。
-                    None => "gw#0".to_string(),
+                    // 理论上 host 一定来自 switches；真取不到时**不能**退回 `gw#0`——
+                    // `check_links` 按 `from_key` 去重，网关自己的边先占了 `gw#0`，
+                    // 这条 `from_cls=switch` 的同键边会被整条 `continue` 掉：兜底反而等于静默丢边。
+                    // 用一个只属于它的键，让边照样进连接清单（review 292 P3）。
+                    None => "sw#unknown".to_string(),
                 }
             };
             for ac in rows.iter().filter(|r| cls_of(r) == "ac") {
