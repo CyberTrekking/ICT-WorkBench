@@ -3841,11 +3841,17 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
         .sum();
     let need = aps + switches;
 
-    // D-576（用户 2026-12-11 指出并给证）：光 AP 能被独立 AC 纳管，不是只能靠云。
-    // 官网取证：易光 OLT 六槽机框页「配套 <1200 台级全网控制器> 整网最大可管理 ONU 数量 800 台」、
-    // 「整机最大 500 台（必须搭配对应规格的独立 AC 使用）」（7003M）；AC 彩页「可管理 AP、
-    // 交换、网关全部设备，最大支持 1200 台」。故光 AP 单与以太网 AP 单一样要配 AC，
-    // 容量按本方案设备数筛（AC 侧 `mesh_managed_devices`），OLT 侧整网上限写在 OLT 行内注。
+    // D-576（用户 2026-12-11 当场定性）：光 AP 能被独立控制器纳管，不是只能靠云。
+    //
+    // **证据必须分两层说，混说就是造假**（review 285 的打回点）：
+    //  ① 库内 dump 原值（可机检）：六槽 OLT 的「整机 ONU 接入数」= `400（产品自身能力）`
+    //     / `800（配套 <该网关型号> 使用）`——这 800 指向的是**出口网关**，不是 AC；
+    //     三槽机框页「必须搭配对应规格的独立 AC 使用」并没有进 dump，属页面口证。
+    //  ② 控制器侧 dump 只有「最大可管理设备数量 1200」，**没有 ONU / 光 AP 字样**；
+    //     官网页话术是「可管理 AP、交换、网关全部设备」。
+    // 所以「光 AP 由独立 AC 纳管」是**用户定性**（事实层），不是我这条链路上证出来的推论。
+    // 处理办法：光 AP 单与以太网 AP 单一样配 1 台控制器（按 `mesh_managed_devices` 筛容量），
+    // 但提示里不许断言「统一管理 AP」，只写「已配控制器 + 纳管路径现场确认」。
     if aps < 100 {
         // D-358：不足 100 台不单独配，由出口网关自带 AC 承担——但必须把「谁在管」说出来（D-276②）。
         // review 282 ⑤：原来写「由出口网关自带 AC 或云平台统一管理」——网关侧 0 台登记了
@@ -3898,8 +3904,20 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
         need_poe_budget: false,
         layer: None,
     });
+    // review 285 建议①：**别断言纳管路径**。官网只写「可管理 AP、交换、网关全部设备」，
+    // 光 AP 怎么进来没有一句原文，只能说「配了控制器」，现场确认。
+    let optical = demand.optical_ok
+        || demand
+            .lines
+            .iter()
+            .any(|l| matches!(l.class.as_deref(), Some("optical_ap") | Some("olt")));
+    let tail = if optical {
+        "（光 AP 的纳管路径：官网页只写「可管理 AP/交换/网关」，没点名光 AP，现场按设备版本确认；也可走云平台。若不需要本地控制器，整层删掉，省一台）"
+    } else {
+        "若现场走云平台管理、不需要本地 AC，可整层删掉"
+    };
     Some(format!(
-        "· 本方案 {aps} 台 AP（连交换机共 {need} 台），按 D-358 单独配 1 台无线控制器：在能管得下 {need} 台的机型里取成本最低的那台；若现场走云平台管理、不需要本地 AC，可整层删掉"
+        "· 本方案 {aps} 台 AP（连交换机共 {need} 台），按 D-358 单独配 1 台无线控制器：在能管得下 {need} 台的机型里取成本最低的那台；{tail}"
     ))
 }
 
@@ -5253,8 +5271,8 @@ cls: Some("switch".into()),
         assert_eq!(d.lines.len(), 2);
     }
 
-    // D-576：光 AP 能被独立 AC 纳管（OLT 彩页：配套 AC 整网最大可管理 ONU 800 台），
-    // 所以光 AP 单同样要配 AC——上一轮「光 AP 不配 AC」的结论已被用户给证推翻。
+    // D-576：光 AP 能被独立控制器纳管（用户定性；官网只写「可管理 AP/交换/网关全部设备」），
+    // 所以光 AP 单同样要配控制器——上一轮「光 AP 不配」的结论已被用户当场推翻。
     #[test]
     fn optical_aps_also_get_a_controller_with_capacity() {
         let cands = vec![ac_cand("AC-BIG", 500.0, 1200.0)];

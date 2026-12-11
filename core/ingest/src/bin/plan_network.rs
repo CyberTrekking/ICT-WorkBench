@@ -479,6 +479,11 @@ fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Can
                     (_, Some(n), Some(g)) if g + 1e-9 >= n => format!(
                         "（备注：官网写这台配专用网关可到 {g:.0} 台，够本单 {n:.0} 台；本单没选那台网关，选了要另算钱）"
                     ),
+                    // review 285 P3：够不够都要把「配网关能到多少」说出来——只写「它只有 400」，
+                    // 客户会以为这层上限就是 400 去改需求；其实配网关能到 800（虽然仍不够 1000）。
+                    (_, Some(n), Some(g)) if g > 0.0 && g > c.supply.get("onu_access_max").copied().unwrap_or(0.0) => format!(
+                        "（备注：官网写这台配专用网关可到 {g:.0} 台，本单要 {n:.0} 台，**仍不够**——加第二台或改方案）"
+                    ),
                     _ => String::new(),
                 }
             };
