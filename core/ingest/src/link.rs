@@ -580,8 +580,19 @@ pub fn check_gateway_uplinks(links: &[Link]) -> Vec<String> {
 /// 屏幕写「差 6 个」——客户第一反应是「换台口多的」，可本单能选的网关里最宽也只有 9 个净下联口，
 /// 这单要接 10 台，**换哪台都差 1**。`clamp_gateway_ports` 早就按最宽封过顶，
 /// 只是这句话没跟着改口，等于给了一条不存在的出路。
-pub fn check_gateway_uplinks_with(links: &[Link], widest: Option<f64>) -> Vec<String> {
-    let mut out = Vec::new();
+/// 网关「净下联口不够」的缺口，**结构化**一份（review 302 建议④）。
+///
+/// 原来这条缺口只活在散文里（【连接】那一行），不进偏离清单——同一份输出里
+/// 「口数差 4 个」比「板卡超配」更像偏离，却只有后者走正规登记。现在两边同源：
+/// 提示句与偏离行都从 `gateway_port_shortfalls` 取，不许各算一遍。
+///
+/// 返回 `(网关行名, 净下联口, 要接的台数, 库里有够用的最宽口数)`；
+/// 最后一个 `None` = 库里没有更宽且够用的（所以「换台口多的」是假出路）。
+pub fn gateway_port_shortfalls(
+    links: &[Link],
+    widest: Option<f64>,
+) -> Vec<(String, f64, f64, Option<f64>)> {
+    let mut out: Vec<(String, f64, f64, Option<f64>)> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     for l in links
         .iter()
@@ -603,25 +614,38 @@ pub fn check_gateway_uplinks_with(links: &[Link], widest: Option<f64>) -> Vec<St
         if cap <= 0.0 || uplinks <= 0.0 || uplinks <= cap + 1e-9 {
             continue;
         }
+        let wider_ok = widest.filter(|w| w + 1e-9 >= uplinks && *w > cap + 1e-9);
+        out.push((l.from.clone(), cap, uplinks, wider_ok));
+    }
+    out
+}
+
+pub fn check_gateway_uplinks_with(links: &[Link], widest: Option<f64>) -> Vec<String> {
+    let mut out = Vec::new();
+    for (from, cap, uplinks, wider_ok) in gateway_port_shortfalls(links, widest) {
         // review 273 建议②：这里原来写死「N 行 OLT」，纯以太网星接时会说错话；
         // 建议③：也不再承诺「换一台口数够的网关」——自动补网关已按库里最宽的选，
         // 库里没有更宽的时候这句是假出路。
-        let tail = match widest {
+        let tail = match (widest, wider_ok) {
             // 连库里最宽的那台都塞不下：别再让人去「换台口多的」。
-            Some(w) if w >= cap - 1e-9 && w + 1e-9 < uplinks => format!(
+            (Some(w), None) if w >= cap - 1e-9 && w + 1e-9 < uplinks => format!(
                 "本单能选的网关里最宽也只有 {w:.0} 个净下联口，这单要接 {uplinks:.0} 台——**换网关也差 {:.0} 个**：把下面几层改成串联，或中间加一台交换机（报价单里若有还没定品类的设备，可能还有更宽的机器；先定完品类再决定）",
                 uplinks - w
             ),
             // 库里有更宽的、够用的机子：这才是可执行的出路。
-            Some(w) if w + 1e-9 >= uplinks => format!(
-                "本单能选的网关里还有净下联 {w:.0} 个口的，换那台就够"
-            ),
+            (_, Some(w)) => format!("本单能选的网关里还有净下联 {w:.0} 个口的，换那台就够"),
             _ => "把下面几层改成串联、或中间加一台交换机".to_string(),
         };
+        let group_len = links
+            .iter()
+            .filter(|x| {
+                x.from == from && matches!(x.from_cls.as_str(), "gateway" | "router")
+            })
+            .count();
         out.push(format!(
             "【连接】{} 只有 {cap:.0} 个下联口（电口 + 光口，已扣掉 1 个给上行）：下面 {} 条上联（共 {uplinks:.0} 台设备）各要占 1 个，差 {:.0} 个——这台接不下：{}",
-            l.from,
-            group.len(),
+            from,
+            group_len,
             uplinks - cap,
             tail
         ));
@@ -912,4 +936,58 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gw_edge(from: &str, key: &str, ports: f64, cap: f64) -> Link {
+        Link {
+            from: from.into(),
+            to: "汇聚交换机".into(),
+            ports,
+            capacity: cap,
+            port_kind: "电口",
+            capacity_unknown: false,
+            from_cls: "gateway".into(),
+            from_key: key.into(),
+            machines: 1,
+            silent: false,
+            name_typo: false,
+        }
+    }
+
+    /// review 302 建议④：缺口要能结构化取出来，偏离清单才不用自己再算一遍。
+    #[test]
+    fn 网关口缺口_够用时不出缺口_不够时给出这台和上游台数() {
+        // 4 个净下联口、要接 10 台 → 缺口 6
+        let tight = vec![gw_edge("出口路由器", "gw#0", 10.0, 4.0)];
+        let g = gateway_port_shortfalls(&tight, Some(9.0));
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].1, 4.0);
+        assert_eq!(g[0].2, 10.0);
+        assert_eq!(g[0].3, None, "库里最宽 9 个也接不下 10 台，不能给出「换那台就够」");
+
+        // 够用就不说
+        let roomy = vec![gw_edge("出口路由器", "gw#0", 5.0, 9.0)];
+        assert!(gateway_port_shortfalls(&roomy, Some(9.0)).is_empty());
+
+        // 库里有更宽且够用的 → 出路是「换那台」
+        let tight2 = vec![gw_edge("出口路由器", "gw#0", 6.0, 4.0)];
+        let g2 = gateway_port_shortfalls(&tight2, Some(9.0));
+        assert_eq!(g2.len(), 1);
+        assert_eq!(g2[0].3, Some(9.0));
+    }
+
+    /// 一行写 3 台就占 3 个口：台数不是行数（round 273 的口径，别改回去）。
+    /// 一条边 `ports=3`、网关只有 1 个净下联口 → 缺口 2，而不是「1 行 ≤ 1 口」判成够。
+    #[test]
+    fn 网关口缺口_一行三台按三台占口() {
+        let links = vec![gw_edge("出口路由器", "gw#0", 3.0, 1.0)];
+        let g = gateway_port_shortfalls(&links, None);
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].2, 3.0, "要接 3 台，不是 1 行");
+        assert_eq!(g[0].1, 1.0);
+    }
 }

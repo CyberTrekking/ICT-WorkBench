@@ -1394,6 +1394,49 @@ fn main() {
                 })
             })
             .collect();
+        // review 302 建议④：**网关净下联口不够也是偏离**，不能只活在【连接】那行散文里。
+        // 同一份输出里「板卡超配」走正规偏离、「网关差 4 个口」只在括号里——客户导出表格后
+        // 只看得到前者。两边同源：口径取自 `link::gateway_port_shortfalls`，与提示句同一个函数。
+        {
+            let links = ictwb_ingest::link::build_links(set);
+            let widest_gw = cands
+                .iter()
+                .filter(|c| matches!(c.cls.as_deref(), Some("gateway") | Some("router")))
+                .map(|c| {
+                    let total: f64 = ["copper_ports", "fiber_ports", "fiber_10g_ports"]
+                        .iter()
+                        .filter_map(|k| c.supply.get(*k).copied())
+                        .sum();
+                    (total - 1.0).max(0.0)
+                })
+                .fold(0.0_f64, f64::max);
+            for (from, cap, uplinks, wider_ok) in
+                ictwb_ingest::link::gateway_port_shortfalls(&links, Some(widest_gw))
+            {
+                devs.push(Deviation {
+                    item: format!("{from} 下联口缺口"),
+                    direction: Direction::Below,
+                    magnitude: format!(
+                        "净下联 {cap:.0} 个，要接 {uplinks:.0} 台（差 {:.0} 个）",
+                        uplinks - cap
+                    ),
+                    // 别写「已按最宽选」——这台可能不是最宽的那台（实测有 4 口的选中），
+                    // 断言没发生的事比不说更糟。只陈述两个数：这台几个口、库里最宽几个口。
+                    basis: format!(
+                        "本单这台净下联 {cap:.0} 个口，库里最宽的网关净下联 {widest_gw:.0} 个口"
+                    ),
+                    impact: match wider_ok {
+                        Some(w) => format!(
+                            "换净下联 {w:.0} 个口的那台就够；不换的话下游要改串联或中间加一台交换机"
+                        ),
+                        None => {
+                            "本单能选的网关都装不下：下游要改串联，或中间加一台交换机（光口当下联属另一套口径，未计）".to_string()
+                        }
+                    },
+                    needs_human: true,
+                });
+            }
+        }
         // D-528（用户 2026-12-09 定「算，交付页标注」）：千兆光口靠万兆口插千兆模块顶上。
         // 这不是缺陷（万兆口速率向下兼容），但客户清单里「千兆光口 24」和实物口型不一致，
         // 不标出来就是让人到货才发现插的是降速模块。
