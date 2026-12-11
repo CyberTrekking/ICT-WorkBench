@@ -849,6 +849,82 @@ pub fn slot_label(slot: &str) -> &str {
     }
 }
 
+/// 品类的中文名。**所有给客户看的话都必须走这里**——review 298 实测：客户点名
+/// `fe_switch` 且选不出时，文案直接写「品类未定（需求要 fe_switch）」，英文原词露给客户。
+///
+/// 未登记的品类原样返回（宁可露出原词，也不要瞎翻译成别的品类）。
+pub fn cls_label(cls: &str) -> &str {
+    match cls {
+        "switch" => "交换机",
+        "fe_switch" => "百兆交换机",
+        "ap" => "无线 AP",
+        "optical_ap" => "光 AP",
+        "gateway" => "网关",
+        "router" => "路由器",
+        "firewall" => "防火墙",
+        "chassis" => "机框",
+        "board" => "板卡",
+        "bridge" => "网桥",
+        "ac" => "无线控制器",
+        "olt" => "OLT",
+        "splitter" => "分光器",
+        "onu" => "光网络单元",
+        "media_converter" => "光纤收发器",
+        "security" => "安全设备",
+        "cable" => "线缆",
+        other => other,
+    }
+}
+
+/// 「这一单没用百兆接入机」的说明句。`n` = 品类表里的百兆交换机台数（0 就不说）。
+///
+/// review 298 的必修①：把 12 台百兆机踢出 `switch` 池之后，客户的「24 口百兆交换机 2 台」
+/// 会**默默**变成千兆机，价格 +51%，输出里「百兆」一次都不出现。踢出去可以，不能不说。
+/// 必修②：需求原文里写了「百兆」时还要多一句——客户是有意要百兆的，得告诉他怎么才拿得到。
+/// 这一单**自己点名了**百兆交换机时说的话。此时百兆池是参与的，不能再打「本次不选百兆机」
+/// ——那是自相矛盾（review 298 的 12 台百兆机本来就靠点名这一条路可达）。
+pub fn fe_selected_notice(n: usize) -> Option<String> {
+    if n == 0 {
+        return None;
+    }
+    Some(format!(
+        "· 本单有一层点名了「百兆交换机」，这一层在百兆池里选（库里 {n} 台）；其余层按千兆出，两边不混池。"
+    ))
+}
+
+/// 需求原文（标题就是客户说的话）里有没有明确要「百兆」。
+///
+/// 只看有没有「百兆 / 10-100M / 10/100M」这类说法；`10/100/1000` 和 `1000M` 是千兆，
+/// 不能因为带着 `10/100` / `100M` 就判成百兆——review 298 提醒过这类子串误判。
+pub fn demand_mentions_fe(text: &str) -> bool {
+    let t = text.replace(' ', "");
+    if t.contains("百兆") || t.contains("10-100M") || t.contains("10/100M") {
+        return true;
+    }
+    // `10/100/1000`、`1000M` 都是千兆：先把千兆写法删掉，再看还剩不剩百兆写法
+    let giga = t
+        .replace("10/100/1000", "")
+        .replace("100/1000", "")
+        .replace("1000M", "")
+        .replace("千兆", "");
+    giga.contains("100M") || giga.contains("10/100")
+}
+
+pub fn fe_excluded_notice(n: usize, demand_mentions_fe: bool) -> Option<String> {
+    if n == 0 {
+        return None;
+    }
+    if demand_mentions_fe {
+        Some(format!(
+            "· 需求里写的是**百兆**接入：本单按**千兆**出，库里 {n} 台百兆交换机没有参与比较（百兆机与千兆机不混池，免得低价百兆机顶掉千兆机）。若客户确实只要百兆，把那一层的品类写成「百兆交换机」再出一次。"
+        ))
+    } else {
+        Some(format!(
+            "· 按「百兆与千兆不混池」的口径，本次不选百兆接入机（库里 {n} 台百兆交换机未参与比较），这一单按千兆出。"
+        ))
+    }
+}
+
 fn num2(v: f64) -> String {
     let s = format!("{v:.2}");
     let t = s.trim_end_matches('0').trim_end_matches('.');
@@ -1164,7 +1240,7 @@ pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
                     let _ = have;
                     continue;
                 }
-                None => class_note = Some(format!("品类未定（需求要 {want}）")),
+                None => class_note = Some(format!("品类未定（需求要 {}）", cls_label(want))),
             }
         }
         // D-528（用户 2026-12-09 定「万兆口插千兆模块降速顶千兆光，算，交付页标注」）：
@@ -4699,7 +4775,8 @@ fn budget_port_split<'a>(
 pub fn empty_layer_sentence(class: Option<&str>, lib_count: usize) -> String {
     // review 299 P3①：`None` 原来兜底成「这个」，拼出来是「库里 5 台 **这个** 成品」
     // ——像手抖，不像系统在说话。没指定品类时说「该品类」。
-    let name = class.unwrap_or("该品类");
+    // review 298 P3：品类名一律走 `cls_label`，不许把 `fe_switch` 这种英文原词甩给客户。
+    let name = class.map(cls_label).unwrap_or("该品类");
     if lib_count > 0 {
         format!(
             "这一层 0 台可选：库里 {lib_count} 台 {name} 成品，这一档一台都没选上（端口 / 容量 / 形态 / 场景准入 / 点名锁定没过），**不是品类没货**——要不要放宽需求，见这一档下面的说明"
@@ -4717,6 +4794,57 @@ pub fn empty_layer_sentence(class: Option<&str>, lib_count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// review 298 P3：客户看到的品类名不许是英文原词。这里把库里真在用的品类逐个钉住。
+    #[test]
+    fn 品类都有中文名_不把英文原词露给客户() {
+        for (cls, cn) in [
+            ("switch", "交换机"),
+            ("fe_switch", "百兆交换机"),
+            ("ap", "无线 AP"),
+            ("gateway", "网关"),
+            ("ac", "无线控制器"),
+            ("media_converter", "光纤收发器"),
+            ("security", "安全设备"),
+        ] {
+            assert_eq!(cls_label(cls), cn, "{cls} 的中文名不对");
+            assert!(
+                !cls_label(cls).contains('_'),
+                "{cls} 的中文名还是英文原词：{}",
+                cls_label(cls)
+            );
+        }
+    }
+
+    /// 需求原文里的「百兆」和「千兆」不能混判：`10/100/1000` 是千兆。
+    #[test]
+    fn 需求百兆识别_不吃千兆写法() {
+        assert!(demand_mentions_fe("24口百兆交换机2台"));
+        assert!(demand_mentions_fe("24 口 10/100M 接入"));
+        assert!(demand_mentions_fe("接入层用 10-100M 的"));
+        assert!(!demand_mentions_fe("24口千兆交换机2台"));
+        assert!(!demand_mentions_fe("24口 10/100/1000 接入"));
+        assert!(!demand_mentions_fe("上联 1000M，24 口电口"));
+        assert!(!demand_mentions_fe("24 口电口 + 4 个万兆光"));
+    }
+
+    /// 必修①：库里没百兆机就不说这句（说了是噪声）；有就必须说，且要点出台数。
+    #[test]
+    fn 百兆机排除说明_有台数才说且不露英文原词() {
+        assert!(fe_excluded_notice(0, false).is_none());
+        let a = fe_excluded_notice(12, false).expect("库里有百兆机就要说");
+        assert!(a.contains("12 台"), "要点出台数：{a}");
+        assert!(a.contains("百兆"), "要出现「百兆」二字：{a}");
+        assert!(!a.contains("fe_switch"), "不许露英文原词：{a}");
+        let b = fe_excluded_notice(12, true).expect("需求写百兆更要说");
+        // 点名了百兆机的单不能说「本次不选百兆机」——那时百兆池是参与的，两句会打架
+        assert!(fe_selected_notice(0).is_none());
+        let c = fe_selected_notice(12).expect("点名百兆就有话");
+        assert!(!c.contains("本次不选"), "点名了百兆还说「不选百兆」自相矛盾：{c}");
+        assert!(c.contains("百兆池"), "{c}");
+        assert!(b.contains("千兆"), "要说明本单按千兆出：{b}");
+        assert!(b.contains("百兆"), "要接住客户说的百兆：{b}");
+    }
 
     fn cand(sku: &str, price: f64, cu: f64, poe: f64) -> Cand {
         let mut supply = Supply::new();
@@ -7384,14 +7512,17 @@ mod onu_capacity_tests {
     // 现在按「全库台数」分两句，两个分支各锁一条，措辞改了单测就红。
     #[test]
     fn 零台可选_库里同品类还有货时说不是品类没货() {
+        // review 298 P3 之后品类名走中文：原来是「库里 217 台 gateway 成品」，客户看不懂。
         let s = empty_layer_sentence(Some("gateway"), 217);
-        assert!(s.contains("库里 217 台 gateway 成品"), "{s}");
+        assert!(s.contains("库里 217 台 网关 成品"), "{s}");
+        assert!(!s.contains("gateway"), "不许把英文品类名甩给客户：{s}");
         assert!(s.contains("不是品类没货"), "{s}");
         assert!(!s.contains("库里**没有"), "库里明明有 217 台，不能说没有：{s}");
     }
 
     #[test]
     fn 零台可选_库里真没这个品类时才说品类没货() {
+        // `camera` 是库外物料、品类表里没有中文名，这时原样露出比瞎翻译安全。
         let s = empty_layer_sentence(Some("camera"), 0);
         assert!(s.contains("库里**没有 camera 品类的成品**"), "{s}");
         assert!(!s.contains("不是品类没货"), "{s}");

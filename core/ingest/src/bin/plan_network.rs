@@ -371,11 +371,13 @@ fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Can
     let Some(l) = demand.lines.iter().find(|l| &l.label == miss) else { return };
     // D-484：需求写的是库内根本没有的品类（GPON 光单元、监控摄像机这类外购设备）时，
     // 别说成「硬约束筛空」——那会让人去改参数、白折腾一圈。直接说清楚要外购。
-    let known = ["switch", "ap", "gateway", "firewall", "chassis", "bridge", "ac", "board", "olt", "splitter", "onu", "optical_ap", "cable"];
+    // review 298 P3：`fe_switch` / `media_converter` / `security` 是库内真有的品类（12 + 3 + 1 台），
+    // 不在这个白名单里就会被当成「库里没有这个东西、要另行采购」。中文名走 `plan::cls_label`。
+    let known = ["switch", "fe_switch", "ap", "gateway", "firewall", "chassis", "bridge", "ac", "board", "olt", "splitter", "onu", "optical_ap", "media_converter", "security", "cable"];
     if let Some(cls) = l.class.as_deref().filter(|c| !known.contains(c)) {
         println!(
             "    这层要的是「{}」品类，库里没有这个东西（当前只有交换机/AP/网关/机框/网桥/无线控制器/板卡，以及全光线的 OLT/分光器/ONU/光AP），属于要另行采购的物料，不是配单能给出来的",
-            cls
+            ictwb_ingest::plan::cls_label(cls)
         );
         return;
     }
@@ -599,6 +601,30 @@ fn main() {
             println!(
                 "· 按「以太网配单不使用易光产品」的口径，本次已排除 {n} 台易光/PON 整机（要出全光方案请在需求里写 optical: true）"
             );
+        }
+    }
+    // review 298 必修①②：「百兆机不混池」这个口径不能静默。12 台百兆机被踢出 `switch`
+    // 池之后，客户的「24 口百兆交换机 2 台」会默默涨成 698（百兆 5 口机 24 元/台的那种不再参与），
+    // 输出里「百兆」一次都不出现，客户只会觉得「怎么贵了」。
+    // 只有这单真会用到接入交换机才说，AP-only 的单不啰嗦。
+    let has_access_line = demand.lines.iter().any(|l| {
+        matches!(
+            l.class.as_deref(),
+            None | Some("switch") | Some("fe_switch")
+        )
+    });
+    // 需求自己点名了百兆机（`class: fe_switch`）时，百兆池是参与的，不能再打「本次不选」
+    let has_fe_line = demand.lines.iter().any(|l| l.class.as_deref() == Some("fe_switch"));
+    if has_access_line {
+        let n_fe = ictwb_ingest::plan::count_class(&classes, "fe_switch");
+        let msg = if has_fe_line {
+            ictwb_ingest::plan::fe_selected_notice(n_fe)
+        } else {
+            let mentions = ictwb_ingest::plan::demand_mentions_fe(&demand.title);
+            ictwb_ingest::plan::fe_excluded_notice(n_fe, mentions)
+        };
+        if let Some(msg) = msg {
+            println!("{msg}");
         }
     }
     // 机框装配材料：子件池 + 组合边。只在一层成品全灭时才会被用到（D-501）
