@@ -118,7 +118,9 @@ fn evidence_gaps(line: &LineSpec, cands: &[Cand]) -> Vec<String> {
     let mut out = Vec::new();
     for (slot, (n, samples)) in by_slot {
         out.push(format!(
-            "同品类 {total} 台里有 {n} 台缺「{}」（例：{}）——官网没写或还没抓，补上再配",
+            // review 281 必修①：原来写「同品类 {total} 台里有 {n} 台缺」——total 是**本层因缺参
+            // 没参与比较**的台数，不是品类总台数（库里 26 台网关，17 台有值），读起来像全品类都缺。
+            "本层有 {total} 台因缺参没参与比较，其中 {n} 台缺「{}」（例：{}）——官网没写或还没抓，补上再配",
             slot_cn(&slot),
             samples.join("、")
         ));
@@ -291,12 +293,15 @@ fn print_links(
             continue;
         }
         let down = downlink_total(&links, &gw.label);
-        if down < 1.0 {
-            continue;
-        }
         let has_ports = ["copper_ports", "fiber_ports", "fiber_10g_ports"]
             .iter()
             .any(|k| gw.cand.supply.contains_key(*k));
+        // review 281 挂账（278 空转）：第二台网关在建边时就没进账，`down` 恒为 0，
+        // 原来这里 `down < 1 → continue` 把它的「缺参」也一起跳过了——检查等于空转。
+        // 现在：缺参不看 down（没数据就是没数据）；「净口 0」仍只在确实有下游时才有意义。
+        if down < 1.0 && has_ports {
+            continue;
+        }
         let msg = if !has_ports {
             format!(
                 "【连接】{} 这个型号没登记端口数（电口/光口都没有），下联口够不够算不出来——先补这台的口数参数，别再按「接得上」下单",
@@ -510,9 +515,19 @@ fn main() {
     }
 
     let mut cands = load_candidates(&db, &classes, demand.optical_ok);
-    // D-575：家用路由器不进非家用场景 / 不进有线配单
-    if let Some(msg) = ictwb_ingest::plan::filter_home_routers(&mut cands, &demand) {
-        println!("{msg}");
+    // D-575：家用路由器不进非家用场景 / 不进有线配单。
+    // review 281 建议④：AP-only 这类本来就没有出口层的单，打「已排除 N 台」是噪声——
+    // 只有这单真的会用到出口（有交换机 / OLT / 网关行）才说。
+    let needs_outlet = demand.lines.iter().any(|l| {
+        matches!(
+            l.class.as_deref(),
+            Some("gateway") | Some("router") | Some("switch") | Some("chassis") | Some("olt")
+        )
+    });
+    for msg in ictwb_ingest::plan::filter_home_routers(&mut cands, &demand) {
+        if needs_outlet || msg.contains("[注意]") || msg.contains("你点名的") {
+            println!("{msg}");
+        }
     }
     // D-544：族隔离不许静默。以太网单挡掉的易光整机必须说出来，否则用户以为库里没这些货。
     if !demand.optical_ok {
@@ -596,6 +611,10 @@ fn main() {
         // review 273 必修（P2）：自动补的网关要按库内真有的宽度封顶——
         // 库里最宽都不够时按最宽的配、并把话说明，不许拿一台插不下的机器去出价。
         if let Some(msg) = ictwb_ingest::plan::clamp_gateway_ports(&mut demand, &cands) {
+            println!("{msg}");
+        }
+        // review 281 挂账（277 P2）：无线单没写接入交换机，上联怎么接没账，必须说
+        if let Some(msg) = ictwb_ingest::plan::note_wireless_uplink_unmodelled(&demand) {
             println!("{msg}");
         }
         // D-358 / D-276②：AP ≥ 100 台单独配无线控制器，不足 100 台也要披露管理方式

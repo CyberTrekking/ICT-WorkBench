@@ -3758,6 +3758,34 @@ pub fn check_optical_topo(set: &PlanSet) -> Vec<String> {
     out
 }
 
+/// review 281 挂账（277 P2）：只有 AP、没写接入交换机的单，连接账整体是空的——
+/// `build_links` 只给交换机 / OLT 行建边，AP 层压根不进账，于是「1 个口的路由挂 6 台 AP」
+/// 这种单方案照出、判可交付、一个字不提。**不动拓扑口径**（AP 直挂网关还是必过交换机
+/// 没定），只把「这单的无线怎么上联没算」说出来。
+pub fn note_wireless_uplink_unmodelled(demand: &Demand) -> Option<String> {
+    let aps: u32 = demand
+        .lines
+        .iter()
+        .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("optical_ap")))
+        .map(|l| l.qty)
+        .sum();
+    if aps < 2 {
+        return None;
+    }
+    let has_wired = demand.lines.iter().any(|l| {
+        matches!(
+            l.class.as_deref(),
+            Some("switch") | Some("chassis") | Some("olt")
+        )
+    });
+    if has_wired {
+        return None;
+    }
+    Some(format!(
+        "· 这单没写接入交换机，{aps} 台 AP 怎么上联没算（网关电口够不够、要不要加 PoE 交换机，请人工确认）；连接账里也不会出现「网关 → AP」这条边"
+    ))
+}
+
 /// D-358（现行）+ D-276②（现行）：无线控制器（AC）的补层与披露。
 ///
 /// **为什么必须做**：400 台 AP 的单里，出口是一台小型商用网关，它自带的那点 AC 能力
@@ -4020,17 +4048,30 @@ fn parse_home_router_list(text: &str) -> Vec<String> {
 ///
 /// 判据不是「点位多不多」（那是阈值，属 D-117），而是**场景**：只有「家用场景 + 全光单」
 /// 才允许家用路由出场（需求侧写 `context.scene = residential` 且 `optical: true`）。
-pub fn filter_home_routers(cands: &mut Vec<Cand>, demand: &Demand) -> Option<String> {
-    filter_home_routers_with(cands, demand, &home_router_patterns())
+pub fn filter_home_routers(cands: &mut Vec<Cand>, demand: &Demand) -> Vec<String> {
+    let patterns = match std::fs::read_to_string(HOME_ROUTER_LIST) {
+        Ok(t) => parse_home_router_list(&t),
+        // review 281 必修③：名单读不到就整套规则失效，必须说出来——否则换台机器 /
+        // 文件被改名，「家用机带 400 台 AP」那个原 bug 会一声不吭地回来。
+        Err(e) => {
+            return vec![format!(
+                "· [注意] 家用路由名单读不到（{HOME_ROUTER_LIST}：{e}）——「家用路由器不进非家用场景」这条本次**没生效**，出口候选里可能混进家用无线路由，请核对后重出"
+            )];
+        }
+    };
+    if patterns.is_empty() {
+        return vec![format!("· [注意] 家用路由名单是空的（{HOME_ROUTER_LIST}）——这条规则本次没生效")];
+    }
+    filter_home_routers_with(cands, demand, &patterns)
 }
 
 fn filter_home_routers_with(
     cands: &mut Vec<Cand>,
     demand: &Demand,
     patterns: &[String],
-) -> Option<String> {
+) -> Vec<String> {
     if patterns.is_empty() {
-        return None;
+        return Vec::new();
     }
     let home_ok = demand.optical_ok
         && demand
@@ -4039,24 +4080,52 @@ fn filter_home_routers_with(
             .map(|s| s.eq_ignore_ascii_case("residential"))
             .unwrap_or(false);
     if home_ok {
-        return None;
+        return Vec::new();
     }
     let is_home = |sku: &str| {
         let up = sku.split_whitespace().collect::<String>().to_uppercase();
         patterns.iter().any(|p| up.starts_with(p.as_str()))
     };
-    let before = cands.len();
+    let removed: Vec<String> = cands
+        .iter()
+        .filter(|c| {
+            let gw = matches!(c.cls.as_deref(), Some("gateway") | Some("router"));
+            gw && is_home(&c.sku)
+        })
+        .map(|c| c.sku.clone())
+        .collect();
     cands.retain(|c| {
         let gw = matches!(c.cls.as_deref(), Some("gateway") | Some("router"));
         !(gw && is_home(&c.sku))
     });
-    let n = before - cands.len();
-    if n == 0 {
-        return None;
+    if removed.is_empty() {
+        return Vec::new();
     }
-    Some(format!(
-        "· 按「家用路由器不进非家用场景 / 不进有线网络配单」的口径（D-575），本次已排除 {n} 台家用无线路由——出口网关只在商用网关里选；房子里的家用无线单要它们时，请在需求里写 context.scene = residential 且 optical: true"
-    ))
+
+    let mut notes = vec![format!(
+        "· 按「家用路由器不进非家用场景 / 不进有线网络配单」的口径（D-575），本次已排除 {} 台家用无线路由——出口网关只在商用网关里选。出路有三条：①是住宅/住家的全光单，写 context.scene = residential 且 optical: true；②商铺 / 办公 / 园区这类非家用单，一律按商用网关出，家用机不承接；③人工指定商用型号后再出",
+        removed.len()
+    )];
+
+    // review 281 必修②：客户点名的机型若正是被规则踢掉的家用路由，不能报「不在库里」——
+    // 它在库，只是不承接这类单；报错方向错了，客户会去白建替代表。
+    let mut named_home: Vec<&str> = Vec::new();
+    for line in &demand.lines {
+        for m in &line.models {
+            if removed.iter().any(|r| r.eq_ignore_ascii_case(m)) {
+                named_home.push(m.as_str());
+            }
+        }
+    }
+    if !named_home.is_empty() {
+        named_home.sort_unstable();
+        named_home.dedup();
+        notes.push(format!(
+            "· 你点名的 {} 是家用无线路由——它在库，不是缺货、也不是要建替代关系；按 D-575 不承接非家用 / 有线单。要么换成商用网关，要么这是住宅全光单（写 context.scene = residential 且 optical: true）",
+            named_home.join("、")
+        ));
+    }
+    notes
 }
 
 /// D-524：哪些机箱可以**不配独立主控**直接装配。
@@ -5044,23 +5113,23 @@ cls: Some("switch".into()),
     #[test]
     fn home_router_is_excluded_from_office_plans_even_if_cheapest() {
         let mut c = vec![gw("HOME-A1"), gw("BIZ-B1")];
-        let msg = filter_home_routers_with(&mut c, &dem("office", true), &["HOME-".into()]);
+        let msgs = filter_home_routers_with(&mut c, &dem("office", true), &["HOME-".into()]);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].sku, "BIZ-B1");
-        assert!(msg.unwrap().contains("家用无线路由"));
+        assert!(msgs.iter().any(|m| m.contains("家用无线路由")), "{msgs:?}");
     }
 
     #[test]
     fn home_router_is_excluded_from_wired_plans_even_at_home() {
         let mut c = vec![gw("HOME-A1"), gw("BIZ-B1")];
-        assert!(filter_home_routers_with(&mut c, &dem("residential", false), &["HOME-".into()]).is_some());
+        assert!(!filter_home_routers_with(&mut c, &dem("residential", false), &["HOME-".into()]).is_empty());
         assert_eq!(c.len(), 1);
     }
 
     #[test]
     fn home_router_is_kept_for_home_optical_plans() {
         let mut c = vec![gw("HOME-A1")];
-        assert!(filter_home_routers_with(&mut c, &dem("residential", true), &["HOME-".into()]).is_none());
+        assert!(filter_home_routers_with(&mut c, &dem("residential", true), &["HOME-".into()]).is_empty());
         assert_eq!(c.len(), 1);
     }
 
@@ -5135,6 +5204,55 @@ cls: Some("switch".into()),
         });
         assert!(ensure_wireless_controller(&mut d, &cands).is_none());
         assert_eq!(d.lines.len(), 2);
+    }
+
+    // review 281 挂账（277 P2）：无线单没写接入交换机时，上联没账要说出来
+    #[test]
+    fn wireless_only_plan_admits_the_uplink_was_not_modelled() {
+        let mut d = dem("office", false);
+        d.lines = vec![LineSpec {
+            label: "无线覆盖".into(),
+            class: Some("ap".into()),
+            qty: 6,
+            hard: vec![],
+            expect: vec![],
+            models: vec![],
+            need_poe_budget: false,
+            layer: None,
+        }];
+        let msg = note_wireless_uplink_unmodelled(&d).unwrap();
+        assert!(msg.contains("6 台 AP") && msg.contains("怎么上联没算"), "{msg}");
+        // 写了接入交换机的单不该出这句
+        d.lines.push(LineSpec {
+            label: "接入".into(),
+            class: Some("switch".into()),
+            qty: 1,
+            hard: vec![],
+            expect: vec![],
+            models: vec![],
+            need_poe_budget: false,
+            layer: None,
+        });
+        assert!(note_wireless_uplink_unmodelled(&d).is_none());
+    }
+
+    // review 281 必修②：点名的机型正好是被规则踢掉的家用路由，要说「它在库、按口径不承接」
+    #[test]
+    fn naming_a_home_router_says_excluded_not_missing() {
+        let mut d = dem("office", false);
+        let mut l = gw_line(1);
+        l.models = vec!["HOME-A1".into()];
+        d.lines = vec![l];
+        let mut c = vec![gw("HOME-A1"), gw("BIZ-B1")];
+        let msgs = filter_home_routers_with(&mut c, &d, &["HOME-".into()]);
+        assert!(
+            msgs.iter().any(|m| m.contains("你点名的 HOME-A1") && m.contains("不是缺货")),
+            "{msgs:?}"
+        );
+        assert!(
+            msgs.iter().any(|m| m.contains("商用网关")),
+            "要给出可行出路：{msgs:?}"
+        );
     }
 
     // D-575：终端数进硬门槛（只在需求写了 terminals 时）

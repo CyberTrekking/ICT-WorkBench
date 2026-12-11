@@ -3,7 +3,7 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 37
+planned_total: 39
 planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 14 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；D-477 补 layer3（三层路由）；D-478 补 fiber_10g_ports（万兆光口数）——都由案例10 逼出来；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）"
 
 slots:
@@ -114,6 +114,11 @@ slots:
     label: 千兆电口数
     demand_key: null
     reason: "D-514：需求写「24 个 GE 电口」时，GE 是千兆。`copper_ports` 只数总数，百兆机也能过（实测 17 口百兆机过了 12 口千兆需求）。官网「千兆电口/百兆电口」分列，单独成槽才拦得住"
+  - id: client_capacity
+    version: 1
+    label: 推荐整机带终端数（整机带机量）
+    demand_key: terminals
+    reason: "D-575：官网「推荐整机带终端数」= 整机带机量（台终端）。round 281 只补了数据没登记槽位，judge 第一句「槽位没注册一律不出判定」，于是凡写了 terminals 的需求整层不可交付（round 281 审查 blocking）。分频段口径（2.4GHz: 8 / 5GHz: 16）不是整机带机量，导入时必须排除"
   - id: card_slots
     version: 1
     label: 业务接口板槽位数

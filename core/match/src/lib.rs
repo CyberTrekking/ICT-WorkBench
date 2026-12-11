@@ -136,6 +136,9 @@ pub const REGISTERED_SLOTS: &[&str] = &[
     // 实测把容量/转发放开后会选到「16 个百兆口 + 1 个千兆口」的机型去接千兆需求。
     // 官网把两种口分列写着，单独存一列才判得出来。
     "copper_gige_ports",
+    // D-575：整机带机量（官网「推荐整机带终端数」）。round 281 补了数据却没登记，
+    // `judge()` 对未登记槽位一律不出判定 → 凡写了 terminals 的需求整层不可交付。
+    "client_capacity",
 ];
 
 /// 该槽位是否有资格出判定：**必须在册**，且字段规则没把它标成 `slot_unregistered`。
@@ -701,6 +704,33 @@ mod tests {
         from_file.sort_unstable();
         from_const.sort_unstable();
         assert_eq!(from_const, from_file, "REGISTERED_SLOTS 与权威文件不一致");
+    }
+
+    // review 281 blocking 的回归：槽位登记上之后，判定必须真的走 judge，
+    // 而不是「槽位没编号 → 一律证据不足」。三条判据与审查给的一模一样。
+    #[test]
+    fn client_capacity_judges_like_any_registered_slot() {
+        assert!(slot_judgeable("client_capacity"), "带机量槽位必须在册");
+        // 要 351，机器 350 → 淘汰
+        let j = judge_all(
+            &vec![req_at_least("client_capacity", 351.0)],
+            &vec![fact("client_capacity", Some(350.0), Grade::E1)],
+        );
+        assert_eq!(j.blocked.len(), 1, "350 不够 351 必须淘汰");
+        assert_eq!(j.needs_review.len(), 0, "有值就不是「证据不足」");
+        // 要 350，机器 350 → 通过
+        let j = judge_all(
+            &vec![req_at_least("client_capacity", 350.0)],
+            &vec![fact("client_capacity", Some(350.0), Grade::E1)],
+        );
+        assert_eq!(j.satisfied, 1);
+        // 没值 → 证据不足（不是淘汰）
+        let j = judge_all(
+            &vec![req_at_least("client_capacity", 300.0)],
+            &vec![fact("client_capacity", None, Grade::E2)],
+        );
+        assert_eq!(j.needs_review.len(), 1);
+        assert!(j.blocked.is_empty());
     }
 
     #[test]
