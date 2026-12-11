@@ -383,6 +383,29 @@ fn sw_cand(copper: f64) -> Cand {
     }
 }
 
+fn sw_cand_full(copper: f64, fiber10: f64) -> Cand {
+    let mut c = sw_cand(copper);
+    c.supply.insert("fiber_10g_ports".into(), fiber10);
+    c.facts.push(ictwb_match::Fact {
+        slot: "fiber_10g_ports".into(),
+        value: Some(fiber10),
+        tier: None,
+        grade: ictwb_evidence::Grade::E1,
+        manual_entry: false,
+        verified: true,
+    });
+    c
+}
+
+fn onu_cand(copper: f64) -> Cand {
+    let mut c = sw_cand(copper);
+    c.sku = format!("ONU{copper}");
+    c.cls = Some("onu".into());
+    // `is_optical()` 看「系列名 ∪ PON 证据」，不看品类——不给系列，ONU 会被当成以太网机。
+    c.series = Some("全光".into());
+    c
+}
+
 fn gw_cand(copper: f64) -> Cand {
     Cand {
         sku: format!("GW{copper}"),
@@ -536,10 +559,18 @@ fn 显式网关_全光单的接入层挂在分光器下_不占网关口() {
         line("出口路由器", "gateway", 1),
         line("接入交换机", "switch", 10),
         line("OLT 局端", "olt", 1),
+        // 分光器行要在：`onu_fill_block_reason` 要求「OLT + 分光器」齐全才允许 ONU 顶层，
+        // 生产里这两行由 `expand_optical` 补齐（门槛跑在它后面）。
+        line("分光器", "splitter", 4),
     ]);
     // 网关只直连 1 台 OLT：2 个口够，不该补、也不该报「够不上」。
+    // 候选池里要有 ONU——这一层是被 ONU 顶掉的（round 312 起，判据是「ONU 真能顶」）。
     assert!(
-        require_ports_for_explicit_gateway(&mut d, &[gw_cand(10.0), sw_cand(48.0)]).is_none(),
+        require_ports_for_explicit_gateway(
+            &mut d,
+            &[gw_cand(10.0), sw_cand(48.0), onu_cand(24.0)]
+        )
+        .is_none(),
         "接入层在分光器后面，不能算进网关下联"
     );
 }
@@ -594,4 +625,31 @@ fn 显式网关_没有交换层时把控制器那一个口算进来() {
         .find(|r| r.slot == "copper_ports")
         .expect("网关要有网口约束");
     assert_eq!(need.kind, Kind::AtLeast(4.0), "2 台 OLT + 1 台控制器 + 1 上行 = 4 口");
+}
+
+// round 312（自查造单 `t312b_opt_sw_fiber`）：上一版「有 OLT 就把接入层排除」砍过头——
+// 客户写「24 电口 + 2 个万兆上联」时 ONU 顶不了（PON 口不算以太上联），
+// 引擎选的是真交换机、直连网关，【连接】写「共 11 台」，门槛却一句不说。
+#[test]
+fn 显式网关_全光单里ONU顶不了的接入层仍算下游() {
+    let mut d = demand(vec![
+        line("出口路由器", "gateway", 1),
+        line("接入交换机", "switch", 10),
+        line("OLT 局端", "olt", 1),
+        line("分光器", "splitter", 4),
+    ]);
+    d.lines[1].hard.push(Requirement {
+        slot: "copper_ports".into(),
+        kind: Kind::AtLeast(24.0),
+    });
+    d.lines[1].hard.push(Requirement {
+        slot: "fiber_10g_ports".into(),
+        kind: Kind::AtLeast(2.0),
+    });
+    // 交换机候选两项都有；ONU 只有电口（PON 光口不算万兆上联）→ 顶不了这一层。
+    let sw = sw_cand_full(24.0, 2.0);
+    let onu = onu_cand(24.0);
+    let msg = require_ports_for_explicit_gateway(&mut d, &[gw_cand(10.0), sw, onu])
+        .expect("ONU 顶不了的接入层是真交换机直连，要补门槛");
+    assert!(msg.contains("按下游 11 台"), "10 台接入 + 1 台 OLT 都要数：{msg}");
 }

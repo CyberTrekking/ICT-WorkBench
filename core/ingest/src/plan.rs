@@ -4088,6 +4088,21 @@ fn line_has_any_candidate(line: &LineSpec, cands: &[Cand]) -> bool {
         .any(|c| judge_all(&line.hard, &c.facts).is_clean())
 }
 
+/// 这一层会不会被 ONU 顶掉（全光单的 D-549 等价品类）。
+///
+/// 只在两件事同时成立时返回真：① 层位/拓扑允许 ONU 顶（`onu_may_fill_switch`，与装配同一条闸）；
+/// ② 候选池里真有一台 ONU 过得了这层的硬约束。缺一不可——只看层位，
+/// 客户写「万兆上联」时会把真交换机误判成「挂在分光器后面」，网关下联又少算（round 312 造单实测）。
+fn onu_fills_layer(line: &LineSpec, idx: usize, lines: &[LineSpec], cands: &[Cand]) -> bool {
+    if !onu_may_fill_switch(line, idx, lines) {
+        return false;
+    }
+    cands
+        .iter()
+        .filter(|c| c.is_optical() && c.cls.as_deref() == Some("onu"))
+        .any(|c| judge_all(&line.hard, &c.facts).is_clean())
+}
+
 /// 网关**直接下联**的台数，以及「有没有交换层」。
 ///
 /// 抽出来是因为两处要用同一本账：① 整网方案里自动补的网关（`ensure_gateway`）；
@@ -4130,10 +4145,28 @@ fn gateway_downstream_units(demand: &Demand, cands: &[Cand]) -> (u32, bool) {
     // 判据：**有 OLT 时，接入层（rank 1）的行挂在分光器下面**，不直连网关；
     // 核心 / 汇聚（rank ≥2）与判不出层位的行仍按 D-569 口径直连网关（`build_links` 同规则）。
     let has_olt = demand.lines.iter().any(|l| l.class.as_deref() == Some("olt"));
+    // round 312（自查造单 `t312b_opt_sw_fiber`）：上一版「有 OLT 就把接入层排除」砍得过头。
+    // 客户写「接入交换机 24 电口 + 2 个万兆上联」时，ONU 的光口是 PON 复用口、顶不了上联
+    // （`onu_fill_block_reason` 会拦），引擎选的是真以太网交换机，**它是直连网关的**
+    // ——【连接】写「共 11 台、差 7 个」，门槛却因为「有 OLT」把这层排掉、一句不说。
+    // 判据改成：只有**这一层确实能被 ONU 顶掉**（层位允许 + 有能过硬约束的 ONU 候选）时，
+    // 才把它当成挂在分光器后面、不算网关口。
+    let excludes_under_optical = |i: usize| -> bool {
+        let l = &demand.lines[i];
+        has_olt && rank_of(l) == layer_rank("access") && onu_fills_layer(l, i, &demand.lines, cands)
+    };
     let usable: Vec<&LineSpec> = switches
         .iter()
         .copied()
-        .filter(|l| !(has_olt && rank_of(l) == layer_rank("access")))
+        .filter(|l| {
+            // 找回行下标：`switches` 是 `demand.lines` 的引用，按指针相等定位。
+            let idx = demand
+                .lines
+                .iter()
+                .position(|x| std::ptr::eq(x, *l))
+                .unwrap_or(usize::MAX);
+            !excludes_under_optical(idx)
+        })
         .filter(|l| line_has_any_candidate(l, cands))
         .collect();
     let top_rank = usable.iter().map(|l| rank_of(l)).max();
