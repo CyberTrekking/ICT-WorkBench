@@ -675,6 +675,7 @@ cls: None,
 
     fn line_with(ports: &[(&str, f64)]) -> LineSpec {
         LineSpec {
+            auto_added: false,
             label: "核心".into(),
             class: Some("switch".into()),
             qty: 1,
@@ -734,6 +735,7 @@ cls: None,
     fn chassis_not_meeting_capacity_is_skipped() {
         let ch = vec![cand("SMALL", 9000.0, &[("switch_capacity_gbps", 1000.0)])];
         let l = LineSpec {
+            auto_added: false,
             label: "核心".into(),
             class: Some("switch".into()),
             qty: 1,

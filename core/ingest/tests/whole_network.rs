@@ -11,6 +11,7 @@ use ictwb_match::{Kind, Requirement};
 
 fn line(label: &str, class: &str, qty: u32) -> LineSpec {
     LineSpec {
+        auto_added: false,
         label: label.into(),
         class: Some(class.into()),
         qty,
@@ -372,9 +373,11 @@ fn 显式网关没写端口_按下游台数补门槛_库里最宽封顶() {
     ]);
     let msg = require_ports_for_explicit_gateway(&mut d, &[gw_cand(5.0), gw_cand(10.0)]).expect("应补门槛");
     assert!(msg.contains("你写了出口网关但没写端口要求"), "{msg}");
-    assert!(msg.contains("按下游 30 台"), "下游台数要报出来：{msg}");
+    // round 308：按层位数下游——只有层位最高的汇聚层 10 台直连网关，接入 20 台藏在它后面。
+    assert!(msg.contains("按下游 10 台"), "只数直连网关的那一层：{msg}");
+    assert!(!msg.contains("按下游 30 台"), "接入层不能算进网关直连：{msg}");
     assert!(msg.contains("已按最宽的配"), "够不上时要说清是压到最宽：{msg}");
-    assert!(!msg.contains("差的 21"), "别自己编缺口数（真实缺口按接线算）：{msg}");
+    assert!(!msg.contains("差的 21"), "别自己编缺口数（实际接线见【连接】）：{msg}");
     let need = d.lines[0]
         .hard
         .iter()
@@ -409,4 +412,42 @@ fn 显式网关_点名型号或双网关或已写端口_都不补() {
     // 只有 1 台下游：不值得卡（2 口机器现实里几乎不缺）
     let mut tiny = demand(vec![line("出口路由器", "gateway", 1), line("汇聚交换机", "switch", 1)]);
     assert!(require_ports_for_explicit_gateway(&mut tiny, &[gw_cand(10.0)]).is_none());
+}
+
+// round 308（review 306 P2）：下游台数必须按**层位**算，不能按端口形状猜。
+// 客户写「核心交换机 24 电口」这种最自然的写法，形状判据（光口 ≥24 且电口 ≤4）一个都认不出，
+// 会把接入层 10 台全算成网关直连 → 「要 12 个口、库里最宽 10 口够不上」，
+// 而【连接】里网关只上联核心 1 个口、根本没有缺口。
+#[test]
+fn 显式网关_核心层在下_按核心台数算下游_不出缺口() {
+    let mut d = demand(vec![
+        line("出口路由器", "gateway", 1),
+        line("核心交换机", "switch", 1),
+        line("接入交换机", "switch", 10),
+    ]);
+    // 核心写 24 个电口（不是光口）：形状判据认不出，层位判据（名字含「核心」）认得。
+    for l in d.lines.iter_mut() {
+        if l.label == "核心交换机" || l.label == "接入交换机" {
+            l.hard.push(Requirement {
+                slot: "copper_ports".into(),
+                kind: Kind::AtLeast(24.0),
+            });
+        }
+    }
+    assert!(
+        require_ports_for_explicit_gateway(&mut d, &[gw_cand(10.0)]).is_none(),
+        "网关只上联核心 1 台，够不上 2 台的门槛，不该补、更不该说够不上"
+    );
+}
+
+#[test]
+fn 显式网关_按层位最高那层数下游_不是把所有层加一起() {
+    let mut d = demand(vec![
+        line("出口路由器", "gateway", 1),
+        line("汇聚交换机", "switch", 10),
+        line("接入交换机", "switch", 20),
+    ]);
+    let msg = require_ports_for_explicit_gateway(&mut d, &[gw_cand(10.0)]).expect("应补门槛");
+    assert!(msg.contains("按下游 10 台"), "只数层位最高的汇聚层：{msg}");
+    assert!(!msg.contains("按下游 30 台"), "不能把接入层也加进来：{msg}");
 }

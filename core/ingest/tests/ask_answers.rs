@@ -8,6 +8,7 @@ use ictwb_match::Kind;
 
 fn line(class: &str, qty: u32) -> LineSpec {
     LineSpec {
+        auto_added: false,
         label: class.into(),
         class: Some(class.into()),
         qty,

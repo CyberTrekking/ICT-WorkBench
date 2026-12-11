@@ -29,6 +29,7 @@ fn arg(flag: &str) -> Option<String> {
 
 fn line(label: &str, class: &str, qty: u32, hard: Vec<Requirement>, expect: Vec<Expectation>) -> LineSpec {
     LineSpec {
+        auto_added: false,
         label: label.into(),
         class: Some(class.into()),
         qty,
@@ -1768,6 +1769,7 @@ fn main() {
             .lines
             .iter()
             .map(|l| LineSpec {
+                auto_added: false,
                 label: l.label.clone(),
                 class: l.class.clone(),
                 qty: l.qty,
@@ -1883,6 +1885,7 @@ fn main() {
             .lines
             .iter()
             .map(|l| LineSpec {
+                auto_added: false,
                 label: l.label.clone(),
                 class: l.class.clone(),
                 qty: l.qty,
@@ -2058,8 +2061,10 @@ fn main() {
         // review 283 必修①：**系统自动补的行不算「你点名」**。原判只认 `models` 非空，
         // 而补 AC / 补网关时会把选中的型号写进 `models`（给后续校验用），于是客户从没点过，
         // 屏幕却说「因为你在这些层点名了型号」，还教人「把指定型号去掉」——去掉一行都不知道在哪。
-        // 自动补的行标签统一带「按整网常规补的」，按标签排除，不改 LineSpec 结构。
-        let auto_added = |l: &&LineSpec| l.label.contains("按整网常规补的");
+        // round 308（review 306 P3②）：改为结构化标记 `LineSpec::auto_added`——
+        // 标签是客户可见文案，改一个字就会把补出来的行当成客户点名；
+        // 标签仍带「按整网常规补的」是给客户看的，判断不再依赖它。
+        let auto_added = |l: &&LineSpec| l.auto_added;
         let pinned: Vec<&str> = demand
             .lines
             .iter()

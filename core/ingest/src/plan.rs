@@ -65,6 +65,10 @@ pub struct LineSpec {
     /// 写了就按声明判——这是既允许 ONU 顶最后一层、又不让它顶到汇聚/核心的唯一干净办法，
     /// 因为「排在最后」不等于「是接入层」，客户完全可能倒着写层级。
     pub layer: Option<String>,
+    /// round 308（review 306 P3②）：这行是**引擎自己补的**（网关 / 无线控制器），不是客户写的。
+    /// 原来靠 label 前缀「按整网常规补的」来认，那是一句客户可见文案，改一个字就会把补出来的行
+    /// 当成客户点名——屏幕反过来问「你在这些层点名了型号」。改成结构化标记，文案随便改。
+    pub auto_added: bool,
 }
 
 /// 整单有任一「要 PoE」的层时，所有层都要求「会 PoE 的机型必须写得出总功率」。
@@ -425,6 +429,7 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
         let hard = parse_hard(&v)?;
         let expect = parse_expect(&v.get("expect").and_then(|x| x.as_array()).cloned().unwrap_or_default())?;
         lines.push(LineSpec {
+           auto_added: false,
             label: title.clone(),
             class: v.get("class").and_then(|x| x.as_str()).map(String::from),
             qty: 1,
@@ -440,6 +445,7 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
             let expect =
                 parse_expect(&item.get("expect").and_then(|x| x.as_array()).cloned().unwrap_or_default())?;
             lines.push(LineSpec {
+               auto_added: false,
                 label: item
                     .get("label")
                     .and_then(|x| x.as_str())
@@ -3513,6 +3519,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         demand.lines.insert(
             at,
             LineSpec {
+               auto_added: false,
                 label: "OLT 局端（全光拓扑：路由器 → OLT → 分光器）".into(),
                 class: Some("olt".into()),
                 qty: 1,
@@ -3606,6 +3613,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         demand.lines.insert(
             pos,
             LineSpec {
+               auto_added: false,
                 label: "分光器（全光拓扑：OLT → 分光器 → ONU/光AP）".into(),
                 class: Some("splitter".into()),
                 qty: splitter_n,
@@ -4037,6 +4045,7 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
         expect: vec![],
         models: vec![pick.sku.clone()],
         need_poe_budget: false,
+        auto_added: true,
         layer: None,
     });
     // review 287 必修②（挂三轮）：行名里原来带「统一管理 AP」——注释上面 40 行写着不许这么断，
@@ -4062,37 +4071,39 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
 ///
 /// 抽出来是因为两处要用同一本账：① 整网方案里自动补的网关（`ensure_gateway`）；
 /// ② 客户自己写了网关行、却没写端口要求（`require_ports_for_explicit_gateway`，round 306 加）。
-/// 两处各算一遍就必然漂：一处改了「有核心层时只数核心台数」，另一处没改，
-/// 同一个需求会得出两个「要接几台」。
 ///
-/// 返回 `(直接下联台数, 有没有交换层)`。没有交换层时 AC 才会吃网关的口（review 286 P2）。
+/// **round 308 重写（review 306 P2）**：原来判「有没有核心/汇聚层」靠**端口形状**
+/// （光口 ≥24 且电口 ≤4），而 `link.rs::build_links` 建边用的是 **D-569 层位**
+/// `effective_layer()`。客户写「汇聚交换机 24 电口」这种最自然的写法，形状判据一个都认不出，
+/// 于是把接入层全当网关直连：`r275_chain10` 同一屏打出「按下游 30 台 + 1 个上行估」和
+/// 「要接 10 台」（差 1 个口），三倍差；更糟的是「核心 24 电口 + 10 接入」单里
+/// 网关实际只上联核心 1 个口，却被判「要 12 口、库里最宽的 10 口够不上」，
+/// 经济档从 4,160 涨到 4,383，还附一句「要走交换机串联」——【连接】里根本没有缺口。
+///
+/// 现在与 `build_links` **同一条规则**：交换机按层位排序（层位高的在上、判不出的垫底），
+/// 每行挂到它前面最近一个层位更高的行，挂不上就挂网关 —— 也就是
+/// **层位最高的那一层才直连网关，其余层藏在它后面**。判不出的行搭不到上层，只能直连网关。
 fn gateway_downstream_units(demand: &Demand) -> (u32, bool) {
-    let is_core_layer = |l: &LineSpec| -> bool {
-        let num = |slot: &str| -> Option<f64> {
-            l.hard.iter().find(|r| r.slot == slot).and_then(|r| match r.kind {
-                Kind::AtLeast(v) => Some(v),
-                _ => None,
-            })
-        };
-        let fi = num("fiber_ports").unwrap_or(0.0);
-        let cu = num("copper_ports").unwrap_or(0.0);
-        // 与 mark_poe_budget_required 同口径：核心是「大量光口 + 极少电口」
-        (fi >= 24.0 && cu <= 4.0) || (num("fiber_10g_ports").is_some() && cu <= 4.0)
+    let switches: Vec<&LineSpec> = demand
+        .lines
+        .iter()
+        .filter(|l| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
+        .collect();
+    let rank_of = |l: &LineSpec| -> u8 {
+        effective_layer(&l.label, l.layer.as_deref())
+            .map(layer_rank)
+            .unwrap_or(0)
     };
-    let sw_units: u32 = demand
-        .lines
-        .iter()
-        .filter(|l| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
-        .map(|l| l.qty)
-        .sum();
-    let core_units: u32 = demand
-        .lines
-        .iter()
-        .filter(|l| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
-        .filter(|l| is_core_layer(l))
-        .map(|l| l.qty)
-        .sum();
-    let access_units = sw_units.saturating_sub(core_units);
+    // 层位最高的那一层 = 直连网关的那一层（与 build_links 排序后「挂不上」的那批一致）。
+    let top_rank = switches.iter().map(|l| rank_of(l)).max();
+    let upstream_units: u32 = match top_rank {
+        Some(top) => switches
+            .iter()
+            .filter(|l| rank_of(l) == top)
+            .map(|l| l.qty)
+            .sum(),
+        None => 0,
+    };
     // 没有交换机层时（只有 AP、或 AP + 摄像头），这些设备也要落到网关的口上，
     // 不能因为"没交换机"就让端口约束消失——那样 4 口家用机会被放行（N-173-6）。
     // review 273 必修（P2）：全光单里网关下接的是 **OLT 台数**。原来这里只数交换机与
@@ -4105,21 +4116,18 @@ fn gateway_downstream_units(demand: &Demand) -> (u32, bool) {
         .filter(|l| l.class.as_deref() == Some("olt"))
         .map(|l| l.qty)
         .sum();
-    let direct_units: u32 = olt_units
-        + if core_units > 0 {
-            // 有核心/汇聚：网关只接核心，接入都在核心后面
-            core_units
-        } else if access_units > 0 {
-            access_units
-        } else {
-            demand
-                .lines
-                .iter()
-                .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("camera")))
-                .map(|l| l.qty)
-                .sum()
-        };
-    let has_switch_layer = access_units > 0 || core_units > 0;
+    let terminal_units: u32 = if switches.is_empty() {
+        demand
+            .lines
+            .iter()
+            .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("camera")))
+            .map(|l| l.qty)
+            .sum()
+    } else {
+        0
+    };
+    let direct_units = olt_units + upstream_units + terminal_units;
+    let has_switch_layer = !switches.is_empty();
     (direct_units, has_switch_layer)
 }
 
@@ -4180,6 +4188,7 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
             expect: Vec::new(),
             models: Vec::new(),
             need_poe_budget: false,
+            auto_added: true,
             layer: None,
         },
     );
@@ -4271,8 +4280,7 @@ pub fn gateway_widest_ports(cands: &[Cand]) -> (f64, f64) {
 
 pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
     let idx = demand.lines.iter().position(|l| {
-        l.class.as_deref() == Some("gateway")
-            && l.label.starts_with("出口网关（按整网常规补的")
+        l.class.as_deref() == Some("gateway") && l.auto_added
     })?;
     // 库内网关的「最宽口数」。**必须与被它改写的门槛同口径**——门槛是 `copper_ports`，
     // 这里就不能拿「电口 + 光口」去比。
@@ -4363,7 +4371,7 @@ pub fn require_ports_for_explicit_gateway(demand: &mut Demand, cands: &[Cand]) -
         let line = &demand.lines[idx];
         if line.qty != 1
             || !line.models.is_empty()
-            || line.label.starts_with("出口网关（按整网常规补的")
+            || line.auto_added
             || line.hard.iter().any(|r| r.slot == "copper_ports")
         {
             return None;
@@ -4380,7 +4388,7 @@ pub fn require_ports_for_explicit_gateway(demand: &mut Demand, cands: &[Cand]) -
         // 「够不上」这四个字必须说，但不能自己编一个缺口数：这里的下游台数是**估算**
         // （没核心层时把接入层全算进来），真实缺口要看【连接】那行按实际接线算的口。
         format!(
-            "库里最宽的网关也只有 {max_copper:.0} 个电口（净下联 {:.0} 个），够不上这一层要的：已按最宽的配，真实缺口（按实际接线算）见【连接】与偏离清单——现场要走交换机串联或中间加一台",
+            "库里最宽的网关也只有 {max_copper:.0} 个电口（净下联 {:.0} 个），够不上这一层要的：已按最宽的配。实际接线若仍差口，以【连接】与偏离清单那条为准——现场要走交换机串联或中间加一台",
             (max_copper - 1.0).max(0.0)
         )
     } else {
@@ -5056,6 +5064,7 @@ cls: Some("switch".into()),
 
     fn line8() -> LineSpec {
         LineSpec {
+           auto_added: false,
             label: "8口POE".into(),
             class: Some("switch".into()),
             qty: 1,
@@ -5083,6 +5092,7 @@ cls: Some("switch".into()),
 
     fn fiber_line(gig: f64, ten: f64) -> LineSpec {
         LineSpec {
+           auto_added: false,
             label: "核心".into(),
             class: Some("switch".into()),
             qty: 1,
@@ -5119,7 +5129,7 @@ cls: Some("switch".into()),
     }
 
     fn cap_line() -> LineSpec {
-        LineSpec { label: "12口接入交换机".into(), class: Some("switch".into()), qty: 1,
+        LineSpec { auto_added: false, label: "12口接入交换机".into(), class: Some("switch".into()), qty: 1,
             hard: vec![], expect: vec![ictwb_scoring::Expectation::new("switch_capacity_gbps", 100.0)],
             models: vec![], need_poe_budget: false, layer: None }
     }
@@ -5367,6 +5377,7 @@ cls: Some("switch".into()),
 
     fn line_copper(n: f64) -> LineSpec {
         LineSpec {
+           auto_added: false,
             label: "核心".into(),
             class: Some("switch".into()),
             qty: 2,
@@ -5627,6 +5638,7 @@ cls: Some("switch".into()),
     fn ap_demand(n: u32) -> Demand {
         let mut d = dem("office", false);
         d.lines = vec![LineSpec {
+           auto_added: false,
             label: "无线覆盖".into(),
             class: Some("ap".into()),
             qty: n,
@@ -5676,6 +5688,7 @@ cls: Some("switch".into()),
         let cands = vec![ac_cand("AC-BIG", 500.0, 1200.0)];
         let mut d = ap_demand(400);
         d.lines.push(LineSpec {
+           auto_added: false,
             label: "无线控制器".into(),
             class: Some("ac".into()),
             qty: 1,
@@ -5698,6 +5711,7 @@ cls: Some("switch".into()),
         let cands = vec![ac_cand("AC-BIG", 500.0, 1200.0)];
         let mut d = dem("office", true);
         d.lines = vec![LineSpec {
+           auto_added: false,
             label: "无线覆盖".into(),
             class: Some("optical_ap".into()),
             qty: 150,
@@ -5720,6 +5734,7 @@ cls: Some("switch".into()),
         let cands = vec![ac_cand("AC-BIG", 500.0, 1200.0)];
         let mut d = dem("office", true);
         d.lines = vec![LineSpec {
+           auto_added: false,
             label: "无线覆盖".into(),
             class: Some("optical_ap".into()),
             qty: 400,
@@ -5751,6 +5766,7 @@ cls: Some("switch".into()),
     fn wireless_only_plan_admits_the_uplink_was_not_modelled() {
         let mut d = dem("office", false);
         d.lines = vec![LineSpec {
+           auto_added: false,
             label: "无线覆盖".into(),
             class: Some("ap".into()),
             qty: 6,
@@ -5764,6 +5780,7 @@ cls: Some("switch".into()),
         assert!(msg.contains("6 台 AP") && msg.contains("怎么上联没算"), "{msg}");
         // 写了接入交换机的单不该出这句
         d.lines.push(LineSpec {
+           auto_added: false,
             label: "接入".into(),
             class: Some("switch".into()),
             qty: 1,
@@ -5798,6 +5815,7 @@ cls: Some("switch".into()),
     // D-575：终端数进硬门槛（只在需求写了 terminals 时）
     fn gw_line(qty: u32) -> LineSpec {
         LineSpec {
+           auto_added: false,
             label: "出口网关".into(),
             class: Some("gateway".into()),
             qty,
@@ -5895,6 +5913,7 @@ cls: Some("switch".into()),
     #[test]
     fn poe_without_budget_is_dropped_when_network_needs_poe() {
         let line = LineSpec {
+           auto_added: false,
             label: "接入".into(),
             class: Some("switch".into()),
             qty: 1,
@@ -5960,6 +5979,7 @@ cls: Some("ap".into()),
     fn ap_with_max_power_instead_of_poe_in_is_kept() {
         // AP 层不写「poe present」——那是交换机的供电能力约束；AP 这边只要求整单要 PoE
         let line = LineSpec {
+           auto_added: false,
             label: "无线".into(),
             class: Some("ap".into()),
             qty: 1,
@@ -6025,6 +6045,7 @@ cls: Some("ap".into()),
     #[test]
     fn dual_mode_ap_with_poe_in_ports_is_not_killed() {
         let line = LineSpec {
+           auto_added: false,
             label: "无线".into(),
             class: Some("ap".into()),
             qty: 1,
@@ -6068,6 +6089,7 @@ cls: Some("ap".into()),
     #[test]
     fn optical_uplink_ap_is_rejected_even_with_full_power() {
         let line = LineSpec {
+           auto_added: false,
             label: "无线".into(),
             class: Some("ap".into()),
             qty: 1,
@@ -6115,6 +6137,7 @@ cls: Some("ap".into()),
     #[test]
     fn non_poe_switch_is_not_killed_by_budget_rule() {
         let line = LineSpec {
+           auto_added: false,
             label: "汇聚".into(),
             class: Some("switch".into()),
             qty: 1,
@@ -6140,6 +6163,7 @@ mod optical_line_tests {
 
     fn mk(cls: &str, qty: u32) -> LineSpec {
         LineSpec {
+           auto_added: false,
             label: cls.into(),
             class: Some(cls.into()),
             qty,
@@ -6445,6 +6469,7 @@ mod optical_line_tests {
     #[test]
     fn onu_只能顶最后一层接入_不许顶汇聚核心() {
         let mk = |cls: &str, label: &str| LineSpec {
+           auto_added: false,
             label: label.into(),
             class: Some(cls.into()),
             hard: vec![],
@@ -6501,6 +6526,7 @@ mod optical_line_tests {
     #[test]
     fn 层位字段压过名字里的瞎写() {
         let mk = |cls: &str, label: &str, layer: Option<&str>| LineSpec {
+           auto_added: false,
             label: label.into(),
             class: Some(cls.into()),
             hard: vec![],
@@ -6567,6 +6593,7 @@ mod optical_line_tests {
     #[test]
     fn 行序不影响层位判定() {
         let mk = |cls: &str, label: &str, layer: Option<&str>| LineSpec {
+           auto_added: false,
             label: label.into(),
             class: Some(cls.into()),
             hard: vec![],
@@ -6592,6 +6619,7 @@ mod optical_line_tests {
     #[test]
     fn 层位与名字打架时提示说清哪边赢了() {
         let mk = |cls: &str, label: &str, layer: Option<&str>| LineSpec {
+           auto_added: false,
             label: label.into(),
             class: Some(cls.into()),
             hard: vec![],
@@ -6846,6 +6874,7 @@ mod onu_capacity_tests {
 
     fn olt_line(points: f64) -> LineSpec {
         LineSpec {
+           auto_added: false,
             label: "OLT 局端".into(),
             class: Some("olt".into()),
             qty: 1,
@@ -6892,6 +6921,7 @@ mod onu_capacity_tests {
     #[test]
     fn 显式_olt_行只写容量_也要补分光器并给_olt_补分光口() {
         let mk_line = |cls: &str, qty: u32, hard: Vec<Requirement>| LineSpec {
+           auto_added: false,
             label: cls.into(),
             class: Some(cls.into()),
             qty,
@@ -6943,6 +6973,7 @@ mod onu_capacity_tests {
     #[test]
     fn 多层_olt_的分光口要求按本层分到的点位算() {
         let mk_line = |cls: &str, qty: u32, at_least: Option<f64>| LineSpec {
+           auto_added: false,
             label: cls.into(),
             class: Some(cls.into()),
             qty,
@@ -6997,6 +7028,7 @@ mod onu_capacity_tests {
     #[test]
     fn 多层_olt_的分光器台数按分摊点位算() {
         let mk_line = |cls: &str, qty: u32, at_least: Option<f64>| LineSpec {
+           auto_added: false,
             label: cls.into(),
             class: Some(cls.into()),
             qty,
@@ -7070,6 +7102,7 @@ mod onu_capacity_tests {
     #[test]
     fn 两层_olt_的分光器台数按分摊点位算_100加600() {
         let mk = |cls: &str, qty: u32, at_least: Option<f64>| LineSpec {
+           auto_added: false,
             label: cls.into(),
             class: Some(cls.into()),
             qty,
@@ -7123,6 +7156,7 @@ mod onu_capacity_tests {
             uplink_ports_reserved: None,
             lines: vec![
                 LineSpec {
+                   auto_added: false,
                     label: "OLT".into(),
                     class: Some("olt".into()),
                     qty: 1,
@@ -7133,6 +7167,7 @@ mod onu_capacity_tests {
                     layer: None,
                 },
                 LineSpec {
+                   auto_added: false,
                     label: "分光器".into(),
                     class: Some("splitter".into()),
                     qty: 15,
@@ -7143,6 +7178,7 @@ mod onu_capacity_tests {
                     layer: None,
                 },
                 LineSpec {
+                   auto_added: false,
                     label: "无线覆盖".into(),
                     class: Some("ap".into()),
                     qty: 450,
@@ -7178,6 +7214,7 @@ mod onu_capacity_tests {
     fn 多层_客户写死分光器台数不足要判不可交付并点名缺哪层() {
         let sp_cand = || cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)]);
         let mk_olt = |label: &str, at_least: f64| LineSpec {
+           auto_added: false,
             label: label.into(),
             class: Some("olt".into()),
             qty: 1,
@@ -7197,6 +7234,7 @@ mod onu_capacity_tests {
             uplink_ports_reserved: None,
             lines: vec![
                 LineSpec {
+                   auto_added: false,
                     label: "无线覆盖".into(),
                     class: Some("ap".into()),
                     qty: 700,
@@ -7210,6 +7248,7 @@ mod onu_capacity_tests {
                 mk_olt("OLT B", 450.0),
                 mk_olt("OLT A", 100.0),
                 LineSpec {
+                   auto_added: false,
                     label: "分光器".into(),
                     class: Some("splitter".into()),
                     qty: 22,
@@ -7234,6 +7273,7 @@ mod onu_capacity_tests {
         let single = Demand {
             lines: vec![
                 LineSpec {
+                   auto_added: false,
                     label: "无线覆盖".into(),
                     class: Some("ap".into()),
                     qty: 450,
@@ -7245,6 +7285,7 @@ mod onu_capacity_tests {
                 },
                 mk_olt("OLT A", 500.0),
                 LineSpec {
+                   auto_added: false,
                     label: "分光器".into(),
                     class: Some("splitter".into()),
                     qty: 15,
@@ -7267,6 +7308,7 @@ mod onu_capacity_tests {
     fn 分到0点位的层不配分光器_客户写22台不许被判死() {
         let sp = || cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)]);
         let olt = |label: &str, at_least: f64| LineSpec {
+           auto_added: false,
             label: label.into(),
             class: Some("olt".into()),
             qty: 1,
@@ -7289,6 +7331,7 @@ mod onu_capacity_tests {
                 olt("OLT 大2", 700.0),
                 olt("OLT 微型", 1.0),
                 LineSpec {
+                   auto_added: false,
                     label: "分光器".into(),
                     class: Some("splitter".into()),
                     qty: 22,
@@ -7299,6 +7342,7 @@ mod onu_capacity_tests {
                     layer: None,
                 },
                 LineSpec {
+                   auto_added: false,
                     label: "无线覆盖".into(),
                     class: Some("ap".into()),
                     qty: 700,
@@ -7334,6 +7378,7 @@ mod onu_capacity_tests {
             uplink_ports_reserved: None,
             lines: vec![
                 LineSpec {
+                   auto_added: false,
                     label: "OLT 小".into(),
                     class: Some("olt".into()),
                     qty: 1,
@@ -7344,6 +7389,7 @@ mod onu_capacity_tests {
                     layer: None,
                 },
                 LineSpec {
+                   auto_added: false,
                     label: "无线覆盖".into(),
                     class: Some("ap".into()),
                     qty: 700,
@@ -7389,6 +7435,7 @@ mod onu_capacity_tests {
             uplink_ports_reserved: None,
             lines: vec![
                 LineSpec {
+                   auto_added: false,
                     label: "OLT 小".into(),
                     class: Some("olt".into()),
                     qty: 1,
@@ -7399,6 +7446,7 @@ mod onu_capacity_tests {
                     layer: None,
                 },
                 LineSpec {
+                   auto_added: false,
                     label: "无线覆盖".into(),
                     class: Some("ap".into()),
                     qty: 700,
@@ -7443,6 +7491,7 @@ mod onu_capacity_tests {
             uplink_ports_reserved: None,
             lines: vec![
                 LineSpec {
+                   auto_added: false,
                     label: "OLT 小".into(),
                     class: Some("olt".into()),
                     qty: 1,
@@ -7453,6 +7502,7 @@ mod onu_capacity_tests {
                     layer: None,
                 },
                 LineSpec {
+                   auto_added: false,
                     label: "无线覆盖".into(),
                     class: Some("ap".into()),
                     qty: 700,
@@ -7489,6 +7539,7 @@ mod onu_capacity_tests {
             uplink_ports_reserved: None,
             lines: vec![
                 LineSpec {
+                   auto_added: false,
                     label: "OLT 小".into(),
                     class: Some("olt".into()),
                     qty: 1,
@@ -7499,6 +7550,7 @@ mod onu_capacity_tests {
                     layer: None,
                 },
                 LineSpec {
+                   auto_added: false,
                     label: "无线覆盖".into(),
                     class: Some("ap".into()),
                     qty: 700,

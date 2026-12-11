@@ -36,6 +36,7 @@ cls: cls.map(String::from),
 
 fn line_needing_ports(n: f64) -> LineSpec {
     LineSpec {
+        auto_added: false,
         label: "接入".into(),
         class: Some("switch".into()),
         qty: 2,
@@ -193,6 +194,7 @@ cls: Some("ap".into()),
 
 fn line_with_models(ms: &[&str]) -> LineSpec {
     LineSpec {
+        auto_added: false,
         label: "无线覆盖".into(),
         class: Some("ap".into()),
         qty: 1,
@@ -379,6 +381,7 @@ fn rig_with(parent: &str, child: &str, relation: &str) -> ictwb_ingest::plan::Ri
 fn part_without_its_chassis_blocks_the_tier() {
     // 方案里只有电源、机箱不在——客户拿到手就是「有电源没机箱」，必须拦（R-06）
     let line = LineSpec {
+        auto_added: false,
         label: "核心".into(),
         class: Some("switch".into()),
         qty: 1,
@@ -425,6 +428,7 @@ fn part_without_its_chassis_blocks_the_tier() {
 fn part_with_its_chassis_is_not_an_orphan() {
     // 机箱与电源都选了 → 有父有子，不算孤儿（两层需求，各点名一台）
     let mk = |label: &str, model: &str| LineSpec {
+        auto_added: false,
         label: label.into(),
         class: Some("switch".into()),
         qty: 1,
@@ -563,6 +567,7 @@ fn one_board_covering_all_port_needs_beats_two_specialised_boards() {
         ictwb_ingest::assemble::Edge::new("CHS", "ENGINE", "engine_for"),
     ];
     let line = LineSpec {
+        auto_added: false,
         label: "框式核心".into(),
         class: Some("switch".into()),
         qty: 1,
