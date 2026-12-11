@@ -4078,22 +4078,53 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
 ///
 /// 只动**引擎自己补的**那一行（标签前缀），客户自己写的网关行不碰——他们插不下是
 /// 现场的拓扑问题，不该由引擎替他改需求。
-pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
-    let idx = demand.lines.iter().position(|l| {
-        l.class.as_deref() == Some("gateway")
-            && l.label.starts_with("出口网关（按整网常规补的")
-    })?;
-    // 库内网关的「总口数」：下联口 = 电口 + 千兆光 + 万兆光（与 `downlink_per_unit` 同口径，
-    // 上限比较用原始总数，因为它随后会扣掉 1 个上行口）。
-    let max_total = cands
+/// 品类表里某品类有多少台成品。
+///
+/// 判「库里到底有没有这个品类」只能数**品类表**，不能数候选池：候选池至少被两道闸削过
+/// （`filter_home_routers` 删家用路由、`load_candidates` 在 `optical_ok == false` 时删整族光机），
+/// 用池子数出来的 0 会变成对客户说「库里没有这个品类」——那是假话。
+pub fn count_class(classes: &std::collections::BTreeMap<String, String>, cls: &str) -> usize {
+    classes.values().filter(|c| c.as_str() == cls).count()
+}
+
+/// 库里网关的最宽口数：`(最宽下联电口, 最宽总口数含光口)`。
+///
+/// 抽出来是为了能单测——`clamp_gateway_ports` 要吃一个 `Demand`，不好在单测里造，
+/// 而口径错误恰恰出在这个 max 上（见函数体注释）。
+pub fn gateway_widest_ports(cands: &[Cand]) -> (f64, f64) {
+    let is_gw = |c: &Cand| c.cls.as_deref() == Some("gateway") || c.cls.as_deref() == Some("router");
+    let copper = cands
         .iter()
-        .filter(|c| c.cls.as_deref() == Some("gateway") || c.cls.as_deref() == Some("router"))
+        .filter(|c| is_gw(c))
+        .map(|c| c.supply.get("copper_ports").copied().unwrap_or(0.0))
+        .fold(0.0f64, f64::max);
+    let total = cands
+        .iter()
+        .filter(|c| is_gw(c))
         .map(|c| {
             c.supply.get("copper_ports").copied().unwrap_or(0.0)
                 + c.supply.get("fiber_ports").copied().unwrap_or(0.0)
                 + c.supply.get("fiber_10g_ports").copied().unwrap_or(0.0)
         })
         .fold(0.0f64, f64::max);
+    (copper, total)
+}
+
+pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
+    let idx = demand.lines.iter().position(|l| {
+        l.class.as_deref() == Some("gateway")
+            && l.label.starts_with("出口网关（按整网常规补的")
+    })?;
+    // 库内网关的「最宽口数」。**必须与被它改写的门槛同口径**——门槛是 `copper_ports`，
+    // 这里就不能拿「电口 + 光口」去比。
+    //
+    // 原实现按 `电口 + 千兆光 + 万兆光` 取 max，理由是「与 `downlink_per_unit` 同口径」。
+    // 但 `triage` 判的就是 `copper_ports`：库里有一台 8 电 + 4 光的网关时，clamp 认为最宽
+    // 12 口、把门槛从 14 压到 12，可**没有一台网关有 12 个电口**，整层直接 0 候选、
+    // 整单判不可交付——比不改还糟（`t292_acport` 在系列名全开的表上复现：
+    // 「这一层 0 台可选：库里 42 台 gateway 成品，这一档一台都没选上」）。
+    // 光口能不能当下联是另一个问题（口径变更，要单独拍板），这里只保证「压到的上限确实有人满足」。
+    let (max_total, max_with_optical) = gateway_widest_ports(cands);
     if max_total <= 0.0 {
         return None;
     }
@@ -4112,8 +4143,15 @@ pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String
     // review 274 建议①：`want` 里已经含了 1 个上行口，原文「要接 N 个下联（含 1 个上行口）」
     // 自相矛盾——N 既当下联又当总数。拆成「下游台数 + 1 个上行 = 总数」。
     let down = (want - 1.0).max(0.0);
+    let optical_note = if max_with_optical > max_total + 1e-9 {
+        format!(
+            "（另有网关加上光口能把总数做到 {max_with_optical:.0} 个，但这一层按**下联电口**算，光口不计）"
+        )
+    } else {
+        String::new()
+    };
     Some(format!(
-        "出口网关这层：要接 {down:.0} 台下游 + 1 个上行 = {want:.0} 个口，已定品类的网关里最宽也只有 {max_total:.0} 个口（净下联 {:.0} 个）——已按最宽的那台配，多出来的部分现场要走交换机串联或中间加一台，不要再往网关上加。报价单里若有还没定品类的设备，可能还有更宽的机器；先把品类定完，再决定要不要加交换机。",
+        "出口网关这层：要接 {down:.0} 台下游 + 1 个上行 = {want:.0} 个口，已定品类的网关里最宽也只有 {max_total:.0} 个电口（净下联 {:.0} 个）{optical_note}——已按最宽的那台配，多出来的部分现场要走交换机串联或中间加一台，不要再往网关上加。报价单里若有还没定品类的设备，可能还有更宽的机器；先把品类定完，再决定要不要加交换机。",
         (max_total - 1.0).max(0.0)
     ))
 }
@@ -4659,11 +4697,16 @@ fn budget_port_split<'a>(
 /// - 也不能用过滤后的候选池（家用路由闸会把整类网关删掉，于是「库里全是家用路由」的单
 ///   会打出「库里没有 gateway 品类的成品」）。
 pub fn empty_layer_sentence(class: Option<&str>, lib_count: usize) -> String {
-    let name = class.unwrap_or("这个");
+    // review 299 P3①：`None` 原来兜底成「这个」，拼出来是「库里 5 台 **这个** 成品」
+    // ——像手抖，不像系统在说话。没指定品类时说「该品类」。
+    let name = class.unwrap_or("该品类");
     if lib_count > 0 {
         format!(
             "这一层 0 台可选：库里 {lib_count} 台 {name} 成品，这一档一台都没选上（端口 / 容量 / 形态 / 场景准入 / 点名锁定没过），**不是品类没货**——要不要放宽需求，见这一档下面的说明"
         )
+    } else if class.is_none() {
+        // 没指定品类时不能用「{name} 品类」的模板，会拼成「没有 该品类 品类的成品」。
+        "库里**没有该品类的成品**——不是参数差一点，是这个品类没货（配件/授权不能单独当成品，R-06）".to_string()
     } else {
         format!(
             "库里**没有 {name} 品类的成品**——不是参数差一点，是这个品类没货（配件/授权不能单独当成品，R-06）"
@@ -7366,4 +7409,71 @@ mod onu_capacity_tests {
         assert!(few.contains("3 台"), "{few}");
     }
 
+    // round 300：clamp 的口径必须与被它改写的门槛同口径（都数 `copper_ports`）。
+    // 反例就是「8 电 + 4 光」的网关：旧实现认为最宽 12 口，把门槛压到 12，
+    // 可没有一台网关有 12 个电口 → 整层 0 候选、整单不可交付。
+    fn gw(sku: &str, cls: &str, cu: f64, fib: f64, f10: f64) -> Cand {
+        let mut supply = Supply::new();
+        supply.insert("copper_ports".into(), cu);
+        if fib > 0.0 {
+            supply.insert("fiber_ports".into(), fib);
+        }
+        if f10 > 0.0 {
+            supply.insert("fiber_10g_ports".into(), f10);
+        }
+        Cand {
+            sku: sku.into(),
+            series: None,
+            cls: Some(cls.into()),
+            price: 1.0,
+            cost: 1.0,
+            grade: ictwb_schema::Grade::E1,
+            supply,
+            facts: vec![],
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+            gateway_model: None,
+            gateway_lock: None,
+        }
+    }
+
+    #[test]
+    fn 网关最宽口数_压门槛只用下联电口_不把光口算进门槛() {
+        let a = gw("GW-FIBER-RICH", "gateway", 8.0, 2.0, 2.0);
+        let b = gw("GW-COPPER-WIDE", "gateway", 10.0, 0.0, 0.0);
+        let (copper, total) = gateway_widest_ports(&[a, b]);
+        assert_eq!(copper, 10.0, "压门槛的数只能来自真实存在的电口数");
+        assert_eq!(total, 12.0, "总口数（含光口）另算，只用于措辞");
+    }
+
+    #[test]
+    fn 网关最宽口数_非网关候选不算进来() {
+        let sw = gw("SW-48", "switch", 48.0, 0.0, 0.0);
+        let g = gw("GW-1", "gateway", 9.0, 0.0, 0.0);
+        assert_eq!(gateway_widest_ports(&[sw, g]), (9.0, 9.0));
+    }
+
+    #[test]
+    fn 库里品类台数_数品类表不数候选池() {
+        let mut m = std::collections::BTreeMap::new();
+        m.insert("A".to_string(), "switch".to_string());
+        m.insert("B".to_string(), "switch".to_string());
+        m.insert("C".to_string(), "onu".to_string());
+        assert_eq!(count_class(&m, "switch"), 2);
+        assert_eq!(count_class(&m, "onu"), 1);
+        assert_eq!(count_class(&m, "camera"), 0);
+    }
+
+    // review 299 P3①：没有品类时不许拼出「库里 N 台 这个 成品」。
+    #[test]
+    fn 零台可选_没指定品类时措辞不说这个() {
+        let s = empty_layer_sentence(None, 5);
+        assert!(s.contains("库里 5 台 该品类 成品"), "{s}");
+        assert!(!s.contains("台 这个"), "{s}");
+        let s0 = empty_layer_sentence(None, 0);
+        assert!(s0.contains("库里**没有该品类的成品**"), "{s0}");
+        // 句中「这个品类没货」是正常措辞；不许出现的是「没有 这个 品类的成品」这种拼接。
+        assert!(!s0.contains("没有 这个"), "{s0}");
+    }
 }

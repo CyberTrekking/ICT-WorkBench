@@ -141,8 +141,41 @@ fn gateway_port_need_is_clamped_to_the_widest_in_library() {
         gateway_lock: None,
     };
     let cands = vec![gw(5.0), gw(10.0)];
+    // 光口多的那台：总口数 12，但电口只有 8。压门槛**不许**按 12 压——
+    // 按 12 压的话，这一层一台都选不上，整单判不可交付（round 300 实测复现）。
+    let mut fiber_rich = gw(8.0);
+    fiber_rich.supply.insert("fiber_ports".into(), 2.0);
+    fiber_rich.supply.insert("fiber_10g_ports".into(), 2.0);
+    let mut d_fiber = demand(vec![
+        line("OLT A", "olt", 12),
+        line("无线覆盖", "optical_ap", 200),
+    ]);
+    d_fiber.optical_ok = true;
+    ensure_gateway(&mut d_fiber).expect("要补网关");
+    let msg_fiber = clamp_gateway_ports(&mut d_fiber, &[fiber_rich, gw(10.0)])
+        .expect("13 个下联 > 最宽电口 10");
+    assert!(
+        msg_fiber.contains("最宽也只有 10 个电口"),
+        "压门槛只能按真实存在的电口数压：{msg_fiber}"
+    );
+    assert!(
+        msg_fiber.contains("加上光口能把总数做到 12"),
+        "光口多的那台要说清为什么没选它：{msg_fiber}"
+    );
+    let need_fiber = d_fiber.lines[0]
+        .hard
+        .iter()
+        .find(|r| r.slot == "copper_ports")
+        .expect("约束还在");
+    assert_eq!(
+        need_fiber.kind,
+        Kind::AtLeast(10.0),
+        "按 12 压会让整层 0 候选，只能压到 10"
+    );
     let msg = clamp_gateway_ports(&mut d, &cands).expect("13 个下联 > 库里最宽 10");
-    assert!(msg.contains("已定品类的网关里最宽也只有 10 个口"), "要说清「已定品类」的宽度（不许说成库里到顶）：{msg}");
+    // round 300：这一格原来写「最宽也只有 10 个口」，与「电口」混用；门槛压的是 `copper_ports`，
+    // 措辞必须跟着说电口，否则客户会去数那台 8 电 + 4 光的机器问「它不是 12 口吗」。
+    assert!(msg.contains("已定品类的网关里最宽也只有 10 个电口"), "要说清「已定品类」的宽度（不许说成库里到顶）：{msg}");
     assert!(!msg.contains("库里最宽的网关"), "库里还有没定品类的更宽机器：{msg}");
     let need = d.lines[0]
         .hard

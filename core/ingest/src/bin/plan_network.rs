@@ -569,20 +569,15 @@ fn main() {
     }
 
     let mut cands = load_candidates(&db, &classes, demand.optical_ok);
-    // review 297 必修②：判「库里到底有没有这个品类」必须用**全库**，不能用过滤后的池子。
-    // `filter_home_routers` 会把整类网关从池里删掉，于是「库里全是家用路由」的单会打出
+    // review 297 必修②：判「库里到底有没有这个品类」必须用**全库**，不能用处理后的池子。
+    // `filter_home_routers` 会把整类网关删掉，于是「库里全是家用路由」的单会打出
     // 「库里没有 gateway 品类的成品」——明明库里有一堆，只是这一单不许用。
-    // 这一份快照在过滤之前拍，之后只读。
-    let lib_by_class: Vec<(Option<String>, usize)> = {
-        let mut v: Vec<(Option<String>, usize)> = Vec::new();
-        for c in &cands {
-            match v.iter_mut().find(|(k, _)| *k == c.cls) {
-                Some((_, n)) => *n += 1,
-                None => v.push((c.cls.clone(), 1)),
-            }
-        }
-        v
-    };
+    //
+    // review 299 遗留 P3：上一版取的是 `load_candidates` 的返回，而它自己也有过滤——
+    // `optical_ok == false` 时整族光机（onu / optical_ap / olt）根本不会出现在 cands 里，
+    // 于是以太网单里如果有一层要光品类，就会说「库里没有」。改成直接数**品类表**：
+    // 这张表已经只含成品（round 299 加的 role 过滤），且不受任何候选池过滤影响。
+    // 台数由 `plan::count_class` 从品类表直接数（见该函数注释）。
     // D-575：家用路由器不进非家用场景 / 不进有线配单。
     // review 281 建议④：AP-only 这类本来就没有出口层的单，打「已排除 N 台」是噪声——
     // 只有这单真的会用到出口（有交换机 / OLT / 网关行）才说。
@@ -823,10 +818,10 @@ fn main() {
             let pick: Option<&(ictwb_ingest::plan::Cand, Vec<String>)> =
                 same.first().copied().or(undecided).or_else(|| t.unsure.first());
             // 全库同品类成品台数（过滤前拍的那份快照）。0 台 = 这个品类库里真的没有。
-            let lib_like = lib_by_class
-                .iter()
-                .find(|(k, _)| k.as_deref() == l.class.as_deref())
-                .map(|(_, n)| *n)
+            let lib_like = l
+                .class
+                .as_deref()
+                .map(|c| ictwb_ingest::plan::count_class(&classes, c))
                 .unwrap_or(0);
             match pick {
                 Some((c, why)) => println!("    最接近的是 {}，但 {}", c.sku, why.join("；")),
