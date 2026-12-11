@@ -137,7 +137,16 @@ fn gateway_port_need_is_clamped_to_the_widest_in_library() {
             s.insert("copper_ports".into(), cu);
             s
         },
-        facts: Vec::new(),
+        // 事实必须与 supply 一致：`judge_all` 读的是 facts，只填 supply 会让
+        // 「这一层在库里有没有可选机型」全部判成缺参（needs_review），过滤器永远说不出话。
+        facts: vec![ictwb_match::Fact {
+            slot: "copper_ports".into(),
+            value: Some(cu),
+            tier: None,
+            grade: ictwb_evidence::Grade::E1,
+            manual_entry: false,
+            verified: true,
+        }],
         assembly: None,
         over: Vec::new(),
         no_engine: false,
@@ -341,6 +350,39 @@ fn no_controller_keeps_the_old_port_count() {
     assert_eq!(need.kind, Kind::AtLeast(5.0), "没 AC 就是 4 台接入 + 1 上行");
 }
 
+/// 交换机候选：`cands` 里得真有这一层可选，`gateway_downstream_units` 才会把它算进「直连」。
+/// （round 309：选不出的层按建边口径跳过，所以夹具必须给交换机候选，不能只给网关。）
+fn sw_cand(copper: f64) -> Cand {
+    Cand {
+        sku: format!("SW{copper}"),
+        series: None,
+        cls: Some("switch".into()),
+        price: 1.0,
+        cost: 1.0,
+        grade: ictwb_schema::Grade::E1,
+        supply: {
+            let mut s = ictwb_scoring::Supply::new();
+            s.insert("copper_ports".into(), copper);
+            s
+        },
+        // 事实必须与 supply 一致：`judge_all` 读的是 facts，只填 supply 会让
+        // 「这一层在库里有没有可选机型」全部判成缺参（needs_review），过滤器永远说不出话。
+        facts: vec![ictwb_match::Fact {
+            slot: "copper_ports".into(),
+            value: Some(copper),
+            tier: None,
+            grade: ictwb_evidence::Grade::E1,
+            manual_entry: false,
+            verified: true,
+        }],
+        assembly: None,
+        over: Vec::new(),
+        no_engine: false,
+        gateway_model: None,
+        gateway_lock: None,
+    }
+}
+
 fn gw_cand(copper: f64) -> Cand {
     Cand {
         sku: format!("GW{copper}"),
@@ -354,7 +396,16 @@ fn gw_cand(copper: f64) -> Cand {
             s.insert("copper_ports".into(), copper);
             s
         },
-        facts: Vec::new(),
+        // 事实必须与 supply 一致：`judge_all` 读的是 facts，只填 supply 会让
+        // 「这一层在库里有没有可选机型」全部判成缺参（needs_review），过滤器永远说不出话。
+        facts: vec![ictwb_match::Fact {
+            slot: "copper_ports".into(),
+            value: Some(copper),
+            tier: None,
+            grade: ictwb_evidence::Grade::E1,
+            manual_entry: false,
+            verified: true,
+        }],
         assembly: None,
         over: Vec::new(),
         no_engine: false,
@@ -371,7 +422,7 @@ fn 显式网关没写端口_按下游台数补门槛_库里最宽封顶() {
         line("汇聚交换机", "switch", 10),
         line("接入交换机", "switch", 20),
     ]);
-    let msg = require_ports_for_explicit_gateway(&mut d, &[gw_cand(5.0), gw_cand(10.0)]).expect("应补门槛");
+    let msg = require_ports_for_explicit_gateway(&mut d, &[gw_cand(5.0), gw_cand(10.0), sw_cand(24.0)]).expect("应补门槛");
     assert!(msg.contains("你写了出口网关但没写端口要求"), "{msg}");
     // round 308：按层位数下游——只有层位最高的汇聚层 10 台直连网关，接入 20 台藏在它后面。
     assert!(msg.contains("按下游 10 台"), "只数直连网关的那一层：{msg}");
@@ -391,7 +442,7 @@ fn 显式网关_点名型号或双网关或已写端口_都不补() {
     // 点名型号（review 274：点名了就别强加要求）
     let mut named = demand(vec![line("出口路由器", "gateway", 1), line("汇聚交换机", "switch", 10)]);
     named.lines[0].models = vec!["GW-NAMED".into()];
-    assert!(require_ports_for_explicit_gateway(&mut named, &[gw_cand(10.0)]).is_none());
+    assert!(require_ports_for_explicit_gateway(&mut named, &[gw_cand(10.0), sw_cand(24.0)]).is_none());
 
     // 双网关：接法（主备 / 双出口）没定，不补
     let mut two = demand(vec![
@@ -399,7 +450,7 @@ fn 显式网关_点名型号或双网关或已写端口_都不补() {
         line("出口 B", "gateway", 1),
         line("汇聚交换机", "switch", 10),
     ]);
-    assert!(require_ports_for_explicit_gateway(&mut two, &[gw_cand(10.0)]).is_none());
+    assert!(require_ports_for_explicit_gateway(&mut two, &[gw_cand(10.0), sw_cand(24.0)]).is_none());
 
     // 客户自己写了端口要求：不动
     let mut wrote = demand(vec![line("出口路由器", "gateway", 1), line("汇聚交换机", "switch", 10)]);
@@ -407,11 +458,11 @@ fn 显式网关_点名型号或双网关或已写端口_都不补() {
         slot: "copper_ports".into(),
         kind: Kind::AtLeast(4.0),
     });
-    assert!(require_ports_for_explicit_gateway(&mut wrote, &[gw_cand(10.0)]).is_none());
+    assert!(require_ports_for_explicit_gateway(&mut wrote, &[gw_cand(10.0), sw_cand(24.0)]).is_none());
 
     // 只有 1 台下游：不值得卡（2 口机器现实里几乎不缺）
     let mut tiny = demand(vec![line("出口路由器", "gateway", 1), line("汇聚交换机", "switch", 1)]);
-    assert!(require_ports_for_explicit_gateway(&mut tiny, &[gw_cand(10.0)]).is_none());
+    assert!(require_ports_for_explicit_gateway(&mut tiny, &[gw_cand(10.0), sw_cand(24.0)]).is_none());
 }
 
 // round 308（review 306 P2）：下游台数必须按**层位**算，不能按端口形状猜。
@@ -435,7 +486,7 @@ fn 显式网关_核心层在下_按核心台数算下游_不出缺口() {
         }
     }
     assert!(
-        require_ports_for_explicit_gateway(&mut d, &[gw_cand(10.0)]).is_none(),
+        require_ports_for_explicit_gateway(&mut d, &[gw_cand(10.0), sw_cand(24.0)]).is_none(),
         "网关只上联核心 1 台，够不上 2 台的门槛，不该补、更不该说够不上"
     );
 }
@@ -447,7 +498,30 @@ fn 显式网关_按层位最高那层数下游_不是把所有层加一起() {
         line("汇聚交换机", "switch", 10),
         line("接入交换机", "switch", 20),
     ]);
-    let msg = require_ports_for_explicit_gateway(&mut d, &[gw_cand(10.0)]).expect("应补门槛");
+    let msg = require_ports_for_explicit_gateway(&mut d, &[gw_cand(10.0), sw_cand(24.0)]).expect("应补门槛");
     assert!(msg.contains("按下游 10 台"), "只数层位最高的汇聚层：{msg}");
     assert!(!msg.contains("按下游 30 台"), "不能把接入层也加进来：{msg}");
+}
+
+// round 309（review 308 P3-308-1）：层位最高那层**库里根本选不出机型**时，
+// 门槛必须按实际会直连的那一层算，不能还按需求行数算——否则又是同屏两个数。
+#[test]
+fn 显式网关_最高层库里选不出_门槛按下一层算_与建边同数() {
+    let mut d = demand(vec![
+        line("出口路由器", "gateway", 1),
+        line("核心交换机", "switch", 1),
+        line("接入交换机", "switch", 10),
+    ]);
+    d.lines[1].hard.push(Requirement {
+        slot: "copper_ports".into(),
+        kind: Kind::AtLeast(400.0),
+    });
+    d.lines[2].hard.push(Requirement {
+        slot: "copper_ports".into(),
+        kind: Kind::AtLeast(24.0),
+    });
+    // 库里最宽的交换机只有 48 口：核心这一行 0 台可选，实际接线是接入 10 台直连网关。
+    let msg = require_ports_for_explicit_gateway(&mut d, &[gw_cand(10.0), sw_cand(48.0)])
+        .expect("应补门槛");
+    assert!(msg.contains("按下游 10 台"), "选不出的核心层要跳过：{msg}");
 }

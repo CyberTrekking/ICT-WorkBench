@@ -4067,6 +4067,27 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
     ))
 }
 
+/// 这一行在库里**有没有一台能过硬约束**（证据不足也算——补参后可能就过了）。
+///
+/// 与 `triage` 判「可选」用的是同一个 `judge_all`，不是自己近似一遍；`cands` 为空时
+/// （`ensure_gateway` 那条路还没有候选）一律当「有」，保持它原有的行为不变。
+fn line_has_any_candidate(line: &LineSpec, cands: &[Cand]) -> bool {
+    if cands.is_empty() {
+        return true;
+    }
+    let cls = line.class.as_deref();
+    cands
+        .iter()
+        .filter(|c| match (cls, c.cls.as_deref()) {
+            (Some(want), Some(got)) => want == got,
+            _ => true,
+        })
+        // **必须 `is_clean()`**：`blocked.is_empty()` 把「缺这项参数」也算过
+        // （缺值进 `needs_review`，不是 blocked）。用错就会把「核心要 400 电口、库里都没这号参数」
+        // 当成「核心可选」——正是 P3-308-1 造单里的形状。
+        .any(|c| judge_all(&line.hard, &c.facts).is_clean())
+}
+
 /// 网关**直接下联**的台数，以及「有没有交换层」。
 ///
 /// 抽出来是因为两处要用同一本账：① 整网方案里自动补的网关（`ensure_gateway`）；
@@ -4083,7 +4104,7 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
 /// 现在与 `build_links` **同一条规则**：交换机按层位排序（层位高的在上、判不出的垫底），
 /// 每行挂到它前面最近一个层位更高的行，挂不上就挂网关 —— 也就是
 /// **层位最高的那一层才直连网关，其余层藏在它后面**。判不出的行搭不到上层，只能直连网关。
-fn gateway_downstream_units(demand: &Demand) -> (u32, bool) {
+fn gateway_downstream_units(demand: &Demand, cands: &[Cand]) -> (u32, bool) {
     let switches: Vec<&LineSpec> = demand
         .lines
         .iter()
@@ -4095,9 +4116,20 @@ fn gateway_downstream_units(demand: &Demand) -> (u32, bool) {
             .unwrap_or(0)
     };
     // 层位最高的那一层 = 直连网关的那一层（与 build_links 排序后「挂不上」的那批一致）。
-    let top_rank = switches.iter().map(|l| rank_of(l)).max();
+    //
+    // round 309（review 308 P3-308-1）：**这一层库里要是根本选不出机型，就得跳到下一层**。
+    // 造单实测：出口网关 + 核心 400 电口（库里没有）+ 接入 10 台 —— 核心这行 0 台可选，
+    // 实际接线是接入 10 台直连网关（【连接】如实说 10 台），门槛却按「核心 1 台 + 1 = 2」
+    // 算、不触发任何约束，同屏又是两个数。现在按「这一行在库里有没有一台过得了硬约束」筛，
+    // 选不出的层不参与「最高层」的比较——与实际建边（只按选出来的行）同一个集合。
+    let usable: Vec<&LineSpec> = switches
+        .iter()
+        .copied()
+        .filter(|l| line_has_any_candidate(l, cands))
+        .collect();
+    let top_rank = usable.iter().map(|l| rank_of(l)).max();
     let upstream_units: u32 = match top_rank {
-        Some(top) => switches
+        Some(top) => usable
             .iter()
             .filter(|l| rank_of(l) == top)
             .map(|l| l.qty)
@@ -4148,7 +4180,7 @@ pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
     // 案例 11 合计 24 台接入 → 网关要电口 ≥24 → 真网关（EG 系列 10 口）全被淘汰，
     // 结果由易光的 24 口 PON 设备 MODEL-0170 顶上——**这才是那台假网关能进来的通道**。
     // 有核心层时网关只上联核心，不接每台接入，端口需求按核心台数算才对。
-    let (direct_units, has_switch_layer) = gateway_downstream_units(demand);
+    let (direct_units, has_switch_layer) = gateway_downstream_units(demand, &[]);
     // review 284 必修①（P1 潜在）：无线控制器也要占网关一个口（`build_links` 里就有一条
     // `网关 → 无线控制器` 的边），但补 AC 发生在选完网关之后 → 网关刚好插满时 AC 一来必差 1，
     // 而库里 6 口机型只贵几百。把 AC 台数并进端口需求，选型一次算够。
@@ -4357,7 +4389,7 @@ pub fn require_ports_for_explicit_gateway(demand: &mut Demand, cands: &[Cand]) -
         return None;
     }
     let idx = idxs[0];
-    let (down, _) = gateway_downstream_units(demand);
+    let (down, _) = gateway_downstream_units(demand, cands);
     // 只要 2 口（1 台下游 + 1 个上行）现实里几乎不缺，从 ≥2 台下游起约束才有意义
     // ——与 `ensure_gateway` 里 `want > 2` 同一个判据。
     if down < 2 {
