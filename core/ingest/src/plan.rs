@@ -168,7 +168,10 @@ pub enum FamilyPolicy {
 /// 层 → 族策略。判据是需求里写的层类别，不是层名文字（层名是客户自己起的，随时会变）。
 pub fn line_family_policy(line: &LineSpec) -> FamilyPolicy {
     match line.class.as_deref() {
-        Some("gateway") | Some("router") => FamilyPolicy::EthernetOnly,
+        // 出口与管理设备都不是光族：无线控制器（ac）配在全光单里也是普通以太网设备，
+        // 按 `OpticalFirst` 会被逼着去找「易光 AC」（库里没有），进而打出
+        // 「这一层易光没有能满足硬约束的机型」这种误导话。
+        Some("gateway") | Some("router") | Some("ac") => FamilyPolicy::EthernetOnly,
         _ => FamilyPolicy::OpticalFirst,
     }
 }
@@ -3755,6 +3758,85 @@ pub fn check_optical_topo(set: &PlanSet) -> Vec<String> {
     out
 }
 
+/// D-358（现行）+ D-276②（现行）：无线控制器（AC）的补层与披露。
+///
+/// **为什么必须做**：400 台 AP 的单里，出口是一台小型商用网关，它自带的那点 AC 能力
+/// （库内这类机型官网连「可管理 AP 数」都没登记）管不了 400 台；不配 AC、也不说一声，
+/// 等于默认「AP 收到就能用」。D-358 口径：AP ≥ 100 台单独配 AC，不足 100 台由出口网关
+/// 自带 AC 承担并说明；D-276② ：**不配时也要披露管理方式**，不写就是默认能管。
+///
+/// 容量口径取 `mesh_managed_devices`（官网「最大可管理设备数量」，AP 与交换机合计）——
+/// 按本方案 AP 台数 + 交换机台数比，**先按容量筛、再取成本最低**，不许只取最便宜的那台。
+pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
+    let has_ac = demand
+        .lines
+        .iter()
+        .any(|l| matches!(l.class.as_deref(), Some("ac")));
+    if has_ac {
+        return None;
+    }
+    let aps: u32 = demand
+        .lines
+        .iter()
+        .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("optical_ap")))
+        .map(|l| l.qty)
+        .sum();
+    if aps == 0 {
+        return None;
+    }
+    let switches: u32 = demand
+        .lines
+        .iter()
+        .filter(|l| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
+        .map(|l| l.qty)
+        .sum();
+    let need = aps + switches;
+
+    if aps < 100 {
+        // D-358：不足 100 台不单独配，由出口网关自带 AC 承担——但必须把「谁在管」说出来（D-276②）。
+        return Some(format!(
+            "· 本方案 {aps} 台 AP，不到 100 台，按口径不单独配无线控制器（D-358）；由出口网关自带 AC 或云平台统一管理——若客户要求本地集中管理，需另配 AC 并重新核价"
+        ));
+    }
+
+    let best = cands
+        .iter()
+        .filter(|c| c.cls.as_deref() == Some("ac"))
+        .filter_map(|c| {
+            let cap = *c.supply.get("mesh_managed_devices")?;
+            (cap >= f64::from(need)).then_some((c.cost, c))
+        })
+        .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+    let Some((_, pick)) = best else {
+        let top = cands
+            .iter()
+            .filter(|c| c.cls.as_deref() == Some("ac"))
+            .filter_map(|c| c.supply.get("mesh_managed_devices").copied())
+            .fold(0.0_f64, f64::max);
+        return Some(format!(
+            "· [负偏离] 本方案 {aps} 台 AP（连交换机共 {need} 台）需要无线控制器，但库里能管得下的 AC 没有（登记最大 {top:.0} 台）——需多台堆叠 / 改云管理 / 另补 AC 型号后重出"
+        ));
+    };
+
+    demand.lines.push(LineSpec {
+        label: "无线控制器（统一管理 AP，按整网常规补的）".into(),
+        class: Some("ac".into()),
+        qty: 1,
+        hard: vec![Requirement {
+            slot: "mesh_managed_devices".into(),
+            kind: Kind::AtLeast(f64::from(need)),
+        }],
+        expect: vec![],
+        models: vec![pick.sku.clone()],
+        need_poe_budget: false,
+        layer: None,
+    });
+    Some(format!(
+        "· 本方案 {aps} 台 AP（连交换机共 {need} 台），按 D-358 单独配 1 台无线控制器：在能管得下 {need} 台的机型里取成本最低的那台；若现场走云平台管理、不需要本地 AC，可整层删掉"
+    ))
+}
+
 pub fn ensure_gateway(demand: &mut Demand) -> Option<String> {
     let has_gw = demand
         .lines
@@ -4980,6 +5062,79 @@ cls: Some("switch".into()),
         let mut c = vec![gw("HOME-A1")];
         assert!(filter_home_routers_with(&mut c, &dem("residential", true), &["HOME-".into()]).is_none());
         assert_eq!(c.len(), 1);
+    }
+
+    // D-358 / D-276②：无线控制器补层
+    fn ac_cand(sku: &str, cost: f64, cap: f64) -> Cand {
+        let mut c = cand(sku, cost * 3.0, 0.0, 0.0);
+        c.cls = Some("ac".into());
+        c.cost = cost;
+        c.supply.insert("mesh_managed_devices".into(), cap);
+        c
+    }
+    fn ap_demand(n: u32) -> Demand {
+        let mut d = dem("office", false);
+        d.lines = vec![LineSpec {
+            label: "无线覆盖".into(),
+            class: Some("ap".into()),
+            qty: n,
+            hard: vec![],
+            expect: vec![],
+            models: vec![],
+            need_poe_budget: false,
+            layer: None,
+        }];
+        d
+    }
+
+    #[test]
+    fn hundred_plus_aps_get_a_capacity_qualified_controller_not_the_cheapest() {
+        let cands = vec![ac_cand("AC-SMALL", 100.0, 200.0), ac_cand("AC-BIG", 500.0, 1200.0)];
+        let mut d = ap_demand(400);
+        let msg = ensure_wireless_controller(&mut d, &cands).unwrap();
+        assert!(msg.contains("400 台 AP"), "{msg}");
+        assert_eq!(d.lines.len(), 2, "要多一行 AC");
+        assert_eq!(d.lines[1].class.as_deref(), Some("ac"));
+        assert_eq!(d.lines[1].models, vec!["AC-BIG".to_string()], "只取管得下的最便宜的");
+        assert_eq!(d.lines[1].hard[0].slot, "mesh_managed_devices");
+    }
+
+    #[test]
+    fn small_wireless_plans_do_not_get_a_controller_but_must_say_who_manages() {
+        let cands = vec![ac_cand("AC-BIG", 500.0, 1200.0)];
+        let mut d = ap_demand(50);
+        let msg = ensure_wireless_controller(&mut d, &cands).unwrap();
+        assert!(msg.contains("不到 100 台"), "{msg}");
+        assert!(msg.contains("云平台") || msg.contains("自带 AC"), "要说清谁在管：{msg}");
+        assert_eq!(d.lines.len(), 1, "不足 100 台不单独配");
+    }
+
+    #[test]
+    fn no_controller_can_hold_the_aps_is_a_stated_negative_deviation() {
+        let cands = vec![ac_cand("AC-SMALL", 100.0, 200.0)];
+        let mut d = ap_demand(400);
+        let msg = ensure_wireless_controller(&mut d, &cands).unwrap();
+        assert!(msg.contains("负偏离"), "{msg}");
+        assert!(msg.contains("200"), "要把库里最大能管多少说出来：{msg}");
+        assert_eq!(d.lines.len(), 1, "管不下就不许塞一台凑数");
+    }
+
+    #[test]
+    fn a_controller_the_customer_wrote_is_left_alone() {
+        let cands = vec![ac_cand("AC-BIG", 500.0, 1200.0)];
+        let mut d = ap_demand(400);
+        d.lines.push(LineSpec {
+            label: "无线控制器".into(),
+            class: Some("ac".into()),
+            qty: 1,
+            hard: vec![],
+            expect: vec![],
+            models: vec![],
+            need_poe_budget: false,
+            layer: None,
+        });
+        assert!(ensure_wireless_controller(&mut d, &cands).is_none());
+        assert_eq!(d.lines.len(), 2);
     }
 
     // D-575：终端数进硬门槛（只在需求写了 terminals 时）

@@ -598,6 +598,10 @@ fn main() {
         if let Some(msg) = ictwb_ingest::plan::clamp_gateway_ports(&mut demand, &cands) {
             println!("{msg}");
         }
+        // D-358 / D-276②：AP ≥ 100 台单独配无线控制器，不足 100 台也要披露管理方式
+        if let Some(msg) = ictwb_ingest::plan::ensure_wireless_controller(&mut demand, &cands) {
+            println!("{msg}");
+        }
         // D-575：需求给了终端数，带机量进硬门槛
         if let Some(msg) = ictwb_ingest::plan::apply_terminal_capacity(&mut demand) {
             println!("{msg}");
