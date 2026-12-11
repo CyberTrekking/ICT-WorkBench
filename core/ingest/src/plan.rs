@@ -3136,6 +3136,9 @@ let layer_points: Vec<f64> = if has_olt {
         .iter()
         .filter(|l| l.class.as_deref() == Some("olt"))
         .map(|l| {
+            // round 315：一行写 N 台时，这一行的**合计**容量是 N × 单台容量；
+            // 分摊权重与「申报 ≥N 台」的核对都必须按合计看，不按单台看。
+            let units = l.qty.max(1) as f64;
             l.hard
                 .iter()
                 .find(|r| r.slot == "onu_access_max")
@@ -3143,6 +3146,7 @@ let layer_points: Vec<f64> = if has_olt {
                     Kind::AtLeast(v) => Some(v),
                     _ => None,
                 })
+                .map(|v| v * units)
                 .unwrap_or(points as f64)
         })
         .collect()
@@ -3294,6 +3298,12 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                 .unwrap_or((points as f64, splitter_n));
             li += 1;
             let layer_splitters_need = n_sp as f64;
+            // round 315：一行写 N 台时，容量 / 分光口按**台均**摊：整层 700 点位写 2 台，
+            // 每台只要 350，不是每台都要 700（原来按整层要求逐台判，两台都得 800 台机型，
+            // 285,817 的成本里有近一半是白买的容量）。
+            let units = l.qty.max(1) as f64;
+            let per_unit_points = (alloc / units).ceil();
+            let per_unit_split = (layer_splitters_need / units).ceil();
             if layer_splitters.len() >= 2 {
                 layer_split_txt.push(format!("{} {n_sp} 台", l.label));
                 // review 257 必修②：分摊用「申报容量」当权重，而整单点位少于各层申报容量之和，
@@ -3365,7 +3375,8 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                     .iter()
                     .map(|(_, own, gw)| own.max(*gw))
                     .fold(0.0f64, f64::max);
-                if best_pin > 0.0 && best_pin + 0.5 < pin_target {
+                // round 315：点名的是单台型号，本层有 N 台，比较用 N × 单台上限。
+                if best_pin > 0.0 && best_pin * units + 0.5 < pin_target {
                     let detail = caps
                         .iter()
                         .map(|(sku, own, gw)| {
@@ -3388,7 +3399,8 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                         "请把本层点位调小，或换一台带得动的型号"
                     };
                     added.push(format!(
-                        "{scope}：{detail}——下面按容量配的机器不是你点的那台；要按你点的型号走，{tail}（已放开这一层的型号点名）【点名被放开：{}|{}】",
+                        "{scope}：{detail}{}——下面按容量配的机器不是你点的那台；要按你点的型号走，{tail}（已放开这一层的型号点名）【点名被放开：{}|{}】",
+                        if units > 1.0 { format!("（本层 {units:.0} 台，合计 {:.0} 台仍不够）", best_pin * units) } else { String::new() },
                         l.label,
                         l.models.join(",")
                     ));
@@ -3409,18 +3421,22 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                         _ => None,
                     });
                 if let Some(v) = declared_single {
-                    if v > 0.0 && v + 0.5 < points as f64 {
+                    // 申报是**单台**容量，跟整层点位比要先乘台数（round 315）。
+                    if v > 0.0 && v * units + 0.5 < points as f64 {
                         if let Some(r) =
                             l.hard.iter_mut().find(|r| r.slot == "onu_access_max")
                         {
                             if let Kind::AtLeast(x) = &mut r.kind {
-                                if *x < points as f64 {
-                                    *x = points as f64;
+                                if *x < per_unit_points {
+                                    *x = per_unit_points;
                                 }
                             }
                         }
                         added.push(format!(
-                            "客户写的 OLT 申报 ≥{v:.0} 台，本单 {points} 个点位全落在这层——已按 {points} 台配（申报写小了）；若这层确实只带 {v:.0} 台，其余点位要再写一层 OLT 承接"
+                            "客户写的 OLT 申报 ≥{v:.0} 台，本单 {points} 个点位全落在这层{}——{}（申报写小了）；若这层确实只带 {:.0} 台，其余点位要再写一层 OLT 承接",
+                            if units > 1.0 { format!("、这层写 {units:.0} 台，合计只有 {:.0} 台", v * units) } else { String::new() },
+                            if units > 1.0 { format!("已按每台 ≥{per_unit_points:.0} 台配") } else { format!("已按 {} 台配", points) },
+                            v * units
                         ));
                     }
                 }
@@ -3429,19 +3445,30 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             if !l.hard.iter().any(|r| r.slot == "onu_access_max") {
                 l.hard.push(Requirement {
                     slot: "onu_access_max".into(),
-                    kind: Kind::AtLeast(points as f64),
+                    kind: Kind::AtLeast(per_unit_points),
                 });
                 if !lacks.contains(&"带机量") {
                     lacks.push("带机量");
+                }
+                if units > 1.0 {
+                    added.push(format!(
+                        "这层写了 {units:.0} 台 OLT，带机量按台均算：整层 {:.0} 个点位 ÷ {units:.0} 台 → 每台 ≥{per_unit_points:.0} 台（不是每台都要 {:.0} 台）",
+                        alloc, alloc
+                    ));
                 }
             }
             if !l.hard.iter().any(|r| r.slot == "pon_split_ports") {
                 l.hard.push(Requirement {
                     slot: "pon_split_ports".into(),
-                    kind: Kind::AtLeast(layer_splitters_need),
+                    kind: Kind::AtLeast(per_unit_split),
                 });
                 if !lacks.contains(&"分光口") {
                     lacks.push("分光口");
+                }
+                if units > 1.0 {
+                    added.push(format!(
+                        "分光口也按台均：整层要接 {layer_splitters_need:.0} 台分光器 ÷ {units:.0} 台 → 每台 ≥{per_unit_split:.0} 个分光口"
+                    ));
                 }
             }
             // review 261 必修②：点名机型卡在**分光口**上时，原来一声不响——
@@ -3471,14 +3498,16 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                     })
                     .collect();
                 let best = cap.iter().map(|(_, v)| *v).fold(0.0f64, f64::max);
-                if best > 0.0 && best + 1e-9 < need_split {
+                // round 315：同上，本层 N 台时比较用 N × 单台分光口。
+                if best > 0.0 && best * units + 1e-9 < need_split {
                     let detail = cap
                         .iter()
                         .map(|(sku, v)| format!("{sku} 只有 {v:.0} 个分光口"))
                         .collect::<Vec<_>>()
                         .join("；");
                     added.push(format!(
-                        "你点的型号带不动本层的分光口需求：本层要接 {layer_splitters_need:.0} 台分光器（{need_split:.0} 个分光口），{detail}——下面这行会出别的机型（已放开这一层的型号点名）【点名被放开：{}|{}】",
+                        "你点的型号带不动本层的分光口需求：本层要接 {layer_splitters_need:.0} 台分光器（{need_split:.0} 个分光口）{}，{detail}——下面这行会出别的机型（已放开这一层的型号点名）【点名被放开：{}|{}】",
+                        if units > 1.0 { format!("，本层 {units:.0} 台、单台 {:.0} 口、合计 {:.0} 口", best, best * units) } else { String::new() },
                         l.label,
                         l.models.join(",")
                     ));
@@ -7632,6 +7661,64 @@ mod onu_capacity_tests {
             note.contains("申报写小了") && note.contains("已按 700 台配"),
             "必须说清「按本单点位配、申报可能写小了」：{note}"
         );
+    }
+
+    // round 315：一行写 2 台 OLT 时，容量与分光口按**台均**摊。
+    // 原来逐台按「整层 700 点位」判，两台都得 800 台机型——实测 285,817 的成本里近一半是白买的容量。
+    #[test]
+    fn 一行写两台OLT_容量与分光口按台均摊() {
+        let mut d = Demand {
+            title: "t".into(),
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: true,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+            lines: vec![
+                LineSpec {
+                    auto_added: false,
+                    label: "OLT".into(),
+                    class: Some("olt".into()),
+                    qty: 2,
+                    hard: Vec::new(),
+                    expect: Vec::new(),
+                    models: Vec::new(),
+                    need_poe_budget: false,
+                    layer: None,
+                },
+                LineSpec {
+                    auto_added: false,
+                    label: "无线覆盖".into(),
+                    class: Some("ap".into()),
+                    qty: 700,
+                    hard: Vec::new(),
+                    expect: Vec::new(),
+                    models: Vec::new(),
+                    need_poe_budget: false,
+                    layer: None,
+                },
+            ],
+        };
+        let note = expand_optical(&mut d, &[cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)])])
+            .expect("该补条件");
+        let olt = d.lines.iter().find(|l| l.class.as_deref() == Some("olt")).unwrap();
+        assert_eq!(olt.qty, 2, "客户写了几台就是几台");
+        let cap = olt
+            .hard
+            .iter()
+            .find(|r| r.slot == "onu_access_max")
+            .and_then(|r| match r.kind { Kind::AtLeast(v) => Some(v), _ => None })
+            .expect("要补带机量");
+        assert!((cap - 350.0).abs() < 1e-9, "700 点位 ÷ 2 台 = 每台 350，实际 {cap}");
+        let split = olt
+            .hard
+            .iter()
+            .find(|r| r.slot == "pon_split_ports")
+            .and_then(|r| match r.kind { Kind::AtLeast(v) => Some(v), _ => None })
+            .expect("要补分光口");
+        assert!((split - 11.0).abs() < 1e-9, "22 台分光器 ÷ 2 台 = 每台 11 个分光口，实际 {split}");
+        assert!(note.contains("按台均算"), "台均摊法必须写在提示里：{note}");
     }
 
     // review 259 必修：点名机型带不动本单点位时，抬门槛会把它静默换成机框装配，
