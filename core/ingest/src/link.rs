@@ -542,6 +542,16 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
 /// **只提示、不判死**：OLT 上联可以走 SFP/SFP+，只要总口数够就不算装不下；
 /// 但总口数都不够时，现场要么串联、要么换网关，属于要客户拍板的事，不静默放过。
 pub fn check_gateway_uplinks(links: &[Link]) -> Vec<String> {
+    check_gateway_uplinks_with(links, None)
+}
+
+/// 同 [`check_gateway_uplinks`]，但带上「库里最宽的网关净下联口数」。
+///
+/// review 286 的 P3：`r275_chain10`（10 层汇聚直连网关）被选中一台 4 口机，
+/// 屏幕写「差 6 个」——客户第一反应是「换台口多的」，可库里最宽的网关净下联只有 9 个，
+/// 这单要接 10 台，**换哪台都差 1**。`clamp_gateway_ports` 早就按最宽封过顶，
+/// 只是这句话没跟着改口，等于给了一条不存在的出路。
+pub fn check_gateway_uplinks_with(links: &[Link], widest: Option<f64>) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     for l in links
@@ -567,11 +577,24 @@ pub fn check_gateway_uplinks(links: &[Link]) -> Vec<String> {
         // review 273 建议②：这里原来写死「N 行 OLT」，纯以太网星接时会说错话；
         // 建议③：也不再承诺「换一台口数够的网关」——自动补网关已按库里最宽的选，
         // 库里没有更宽的时候这句是假出路。
+        let tail = match widest {
+            // 连库里最宽的那台都塞不下：别再让人去「换台口多的」。
+            Some(w) if w >= cap - 1e-9 && w + 1e-9 < uplinks => format!(
+                "库里最宽的网关也只有 {w:.0} 个净下联口，这单要接 {uplinks:.0} 台——**换网关也差 {:.0} 个**：把下面几层改成串联，或中间加一台交换机",
+                uplinks - w
+            ),
+            // 库里有更宽的、够用的机子：这才是可执行的出路。
+            Some(w) if w + 1e-9 >= uplinks => format!(
+                "库里还有净下联 {w:.0} 个口的网关，换那台就够"
+            ),
+            _ => "把下面几层改成串联、或中间加一台交换机".to_string(),
+        };
         out.push(format!(
-            "【连接】{} 只有 {cap:.0} 个下联口（电口 + 光口，已扣掉 1 个给上行）：下面 {} 条上联（共 {uplinks:.0} 台设备）各要占 1 个，差 {:.0} 个——这台网关接不下：把下面几层改成串联、或中间加一台交换机",
+            "【连接】{} 只有 {cap:.0} 个下联口（电口 + 光口，已扣掉 1 个给上行）：下面 {} 条上联（共 {uplinks:.0} 台设备）各要占 1 个，差 {:.0} 个——这台接不下：{}",
             l.from,
             group.len(),
-            uplinks - cap
+            uplinks - cap,
+            tail
         ));
     }
     out

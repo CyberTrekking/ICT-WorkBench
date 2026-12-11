@@ -1,6 +1,9 @@
 //! D-570 连接模型：建边与三条校验（plans/040 的 A1~A7）。
 
-use ictwb_ingest::link::{build_links, check_gateway_uplinks, check_links, downlink_ports, visible_links};
+use ictwb_ingest::link::{
+    build_links, check_gateway_uplinks, check_gateway_uplinks_with, check_links, downlink_ports,
+    visible_links,
+};
 use ictwb_ingest::plan::{PlanRow, PlanSet};
 use ictwb_tier::Tier;
 
@@ -684,4 +687,32 @@ fn wireless_controller_takes_an_uplink_port_from_the_gateway() {
     let ac_edge = links.iter().find(|l| l.to == "无线控制器").expect("AC 必须有一条上联边");
     assert_eq!(ac_edge.from, "出口");
     assert_eq!(ac_edge.ports, 1.0);
+}
+
+// review 286 P3（round 290）：连库里最宽的网关都插不下时，不能再说「换台口多的」——
+// 客户照着换会发现换哪台都差 1，等于给了一条不存在的出路。
+#[test]
+fn ceiling_shortfall_says_even_the_widest_gateway_is_short() {
+    let s = set(
+        std::iter::once(row("出口", None, 1, cand("GW4", "gateway", &[("copper_ports", 5.0)])))
+            .chain((1..=10).map(|i| {
+                row(
+                    &format!("汇聚{i}"),
+                    Some("aggregation"),
+                    1,
+                    cand("AGG", "switch", &[("copper_ports", 24.0)]),
+                )
+            }))
+            .collect(),
+    );
+    let links = build_links(&s);
+    let msgs = check_gateway_uplinks_with(&links, Some(9.0)).join("\n");
+    assert!(msgs.contains("差 6 个"), "对这台机的缺口照实说：{msgs}");
+    assert!(msgs.contains("库里最宽的网关也只有 9"), "要报天花板：{msgs}");
+    assert!(msgs.contains("换网关也差 1 个"), "要说清换网关无解：{msgs}");
+    assert!(!msgs.contains("换那台就够"), "不许给不存在的出路：{msgs}");
+
+    // 库里确实有更宽的机子时，才给「换那台就够」
+    let msgs = check_gateway_uplinks_with(&links, Some(24.0)).join("\n");
+    assert!(msgs.contains("库里还有净下联 24 个口的网关，换那台就够"), "{msgs}");
 }

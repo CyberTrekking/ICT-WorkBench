@@ -272,7 +272,21 @@ fn print_links(
         .filter(|r| matches!(r.cand.cls.as_deref(), Some("gateway") | Some("router")))
         .count();
     if gw_rows <= 1 {
-        for msg in ictwb_ingest::link::check_gateway_uplinks(&links) {
+        // 库里最宽的网关净下联口（电口 + 光口 − 1 个上行），只用于改口「换网关有没有用」。
+        let widest_gw = cands
+            .iter()
+            .filter(|c| matches!(c.cls.as_deref(), Some("gateway") | Some("router")))
+            .map(|c| {
+                let total: f64 = ["copper_ports", "fiber_ports", "fiber_10g_ports"]
+                    .iter()
+                    .filter_map(|k| c.supply.get(*k).copied())
+                    .sum();
+                (total - 1.0).max(0.0)
+            })
+            .fold(0.0_f64, f64::max);
+        for msg in
+            ictwb_ingest::link::check_gateway_uplinks_with(&links, Some(widest_gw))
+        {
             if said.insert(msg.clone()) {
                 println!("  {msg}");
             }
@@ -1810,6 +1824,30 @@ fn main() {
 
     // 三档实际是不是三套——同单就要说（D-429 TIER_IDENTICAL）
     let uniq: std::collections::BTreeSet<&str> = sigs.iter().map(|(_, s)| s.as_str()).collect();
+    // review 284 建议③：**只有两档相同时，别再说「三档是同一套」**。
+    // 实测 `d572-400` 是均衡 / 性能两档相同、经济档不同，屏幕却写「三档是同一套」，
+    // 客户拿去跟人对账时对不上。按实际重复的档位说。
+    let dup_tiers: Vec<String> = {
+        use std::collections::BTreeMap;
+        let mut by_sig: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for (tier, sig) in &sigs {
+            by_sig.entry(sig.as_str()).or_default().push(tier.to_string());
+        }
+        by_sig
+            .values()
+            .filter(|v| v.len() > 1)
+            .map(|v| format!("{} 档", v.join(" / ")))
+            .collect()
+    };
+    let same_desc = if dup_tiers.len() == 1 && sigs.len() == 2 {
+        format!("{}是同一套清单", dup_tiers[0])
+    } else if dup_tiers.len() == 1 && dup_tiers[0].matches('/').count() + 1 == sigs.len() {
+        format!("{}是同一套清单（三档实际只有一套）", dup_tiers[0])
+    } else if !dup_tiers.is_empty() {
+        format!("其中{}是同一套清单", dup_tiers.join("、"))
+    } else {
+        "三档是同一套清单".to_string()
+    };
     // 「你点的型号被换掉」这句话由 `expand_optical` 在放开点名时当场打印（见「你点的 X 最多 N 台…」）；
     // 这里只负责**不再宣称**「只能按你点的出」——下面的 `pinned` 要求最终出行确实在点名型号里。
     let rows_for = |label: &str| -> Vec<&str> {
@@ -1846,7 +1884,8 @@ fn main() {
             .collect();
         if !pinned.is_empty() {
             println!(
-                "\n注意：三档是同一套清单——因为你在这些层点名了型号（{}），引擎只能按你点的出。",
+                "\n注意：{}——因为你在这些层点名了型号（{}），引擎只能按你点的出。",
+                same_desc,
                 pinned.join("、")
             );
             println!(
@@ -1854,7 +1893,8 @@ fn main() {
             );
         } else if !rule_rewrites.is_empty() && rule_rewrites.len() >= sigs.len() {
             println!(
-                "\n注意：三档最后是同一套清单——不是三档没做，是规则把各档都换成了同一台："
+                "\n注意：{}——不是三档没做，是规则把各档都换成了同一台：",
+                same_desc
             );
             for n in &rule_rewrites {
                 println!("  {n}");
@@ -1874,7 +1914,8 @@ fn main() {
                 .collect();
             if thin.len() == triages.len() {
                 println!(
-                    "\n注意：三档是同一套清单——每一层都只有 ≤1 台合规型号，这是**数据缺口**（补型号才解决），不是三档没做。"
+                    "\n注意：{}——每一层都只有 ≤1 台合规型号，这是**数据缺口**（补型号才解决），不是三档没做。",
+                    same_desc
                 );
             } else {
                 println!(
