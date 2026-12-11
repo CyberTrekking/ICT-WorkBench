@@ -298,28 +298,63 @@ fn hand_written_splitter_rows_are_not_called_per_layer() {
     );
 }
 
-// review 264 建议③：label 只改坏一行时，不许出现「一半配上一半配不上还报缺机」的中间态。
-// 允许两种结果：整批进 olt#all，或者该行单独进 olt#missing——但另一个层必须老实认自己那行。
+// review 265 必修：label 只改坏一行时，**不许**说「这层缺 OLT」——OLT A 明明选出来了。
+// 正确行为：按括号里的层名认回 OLT A，只提示「改行名」。
 #[test]
-fn one_mangled_label_does_not_produce_half_paired_state() {
+fn mangled_label_is_recognised_not_reported_as_missing_olt() {
     let s = set(vec![
         row("OLT A", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
         row("OLT B", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 72.0)])),
-        // A 那行名字被改坏一个字
+        // A 那行名字被改坏一个字（「这一层」→「这层」）
         row("分光器（OLT A 这层）", None, 3, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
         row("分光器（OLT B 这一层）", None, 20, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
         row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
     ]);
     let links = build_links(&s);
     let a_edges: Vec<&str> = links.iter().filter(|l| l.from == "OLT A").map(|l| l.to.as_str()).collect();
+    assert_eq!(a_edges, vec!["分光器（OLT A 这层）"], "A 要认回自己那行（不许错配到 B）");
     let b_edges: Vec<&str> = links.iter().filter(|l| l.from == "OLT B").map(|l| l.to.as_str()).collect();
-    // 不许出现「A 认了 B 那行」这种错配
-    assert!(!a_edges.contains(&"分光器（OLT B 这一层）"), "A 不许认 B 的行");
     assert_eq!(b_edges, vec!["分光器（OLT B 这一层）"], "B 要老实认自己那行");
     let missing: Vec<&str> = links
         .iter()
         .filter(|l| l.from == "（缺 OLT 的那层）")
         .map(|l| l.to.as_str())
         .collect();
-    assert_eq!(missing, vec!["分光器（OLT A 这层）"], "改坏那行只能单独进缺层边");
+    assert!(missing.is_empty(), "A 选出来了，不该有缺层边：{missing:?}");
+    let warns = check_links(&s, &links);
+    assert!(
+        warns.iter().any(|w| w.contains("没按标准写法") && w.contains("不用补 OLT")),
+        "要说「改行名即可」：{warns:?}"
+    );
+    assert!(
+        warns.iter().all(|w| !w.contains("没有上游 OLT")),
+        "不许说这层缺 OLT（会让人多买一台）：{warns:?}"
+    );
+}
+
+// 同一层分光器写成两行（名字都写坏、或干脆写两遍）：并到那台 OLT 上结账，
+// 不许把第二行说成「这层缺 OLT」——OLT 就在明细里。
+#[test]
+fn same_layer_splitter_rows_are_merged_not_called_missing() {
+    let s = set(vec![
+        row("OLT A", None, 1, cand("OLT1", "olt", &[("pon_split_ports", 4.0)])),
+        row("分光器（OLT A 这层）", None, 3, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("分光器（OLT A 这层）", None, 5, cand("SP", "splitter", &[("splitter_downlink_ports", 32.0)])),
+        row("无线覆盖", None, 700, cand("AP", "optical_ap", &[("copper_ports", 4.0)])),
+    ]);
+    let links = build_links(&s);
+    assert!(
+        links.iter().all(|l| l.from != "（缺 OLT 的那层）"),
+        "OLT A 选出来了，两行都是它的：{links:?}"
+    );
+    let warns = check_links(&s, &links);
+    assert!(
+        warns.iter().all(|w| !w.contains("没有上游 OLT")),
+        "不许说缺 OLT：{warns:?}"
+    );
+    // 3+5=8 台超过 A 的 4 个分光口，要按「口不够」报，而不是凭空说缺机器
+    assert!(
+        warns.iter().any(|w| w.contains("不够") && w.contains("8")),
+        "要按合并后的 8 个口结账：{warns:?}"
+    );
 }

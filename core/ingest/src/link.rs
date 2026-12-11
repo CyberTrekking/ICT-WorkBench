@@ -32,6 +32,9 @@ pub struct Link {
     /// 两层都叫「OLT」时名字会撞：拿名字分组结账会把两台合并成一台，报出假缺口。
     /// 分组、去重一律按这个键。
     pub from_key: String,
+    /// 这条边是「行名写坏后按括号里的层名认领」出来的：连接账要提示改行名，
+    /// 而不是说这层缺 OLT（review 265 必修）。
+    pub name_typo: bool,
 }
 
 fn cls_of(row: &PlanRow) -> &str {
@@ -77,6 +80,26 @@ fn sum_capacity(rows: &[&PlanRow]) -> f64 {
     rows.iter().map(|r| downlink_ports(r)).sum()
 }
 
+/// 从分光器行名里取出「它声称是哪一层」：`分光器（OLT A 这一层）` / `分光器（OLT A 这层）` → `OLT A`。
+///
+/// 只用于「行名写坏后还能不能认回已选的 OLT」——认回来是为了说「改行名」，
+/// 不是为了替客户猜层（猜错会把分光器挂到没选的机器上）。
+fn embedded_layer(label: &str) -> Option<String> {
+    let open = label.find('（')?;
+    let close = label[open..].find('）')? + open;
+    let inner = &label[open + '（'.len_utf8()..close];
+    let name = inner
+        .trim_end_matches(" 这一层")
+        .trim_end_matches(" 这层")
+        .trim();
+    if name.is_empty() || name == inner {
+        // 结尾既不是「这一层」也不是「这层」：不是按层命名的行，不认
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
 fn many_label(rows: &[&PlanRow], one: &str, n: usize) -> String {
     if n == 1 {
         one.to_string()
@@ -105,7 +128,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
     if !olts.is_empty() {
         // 多台 OLT 视为并列上联到网关，逐条建边（不合并成一条，免得看不出是几台）
         if let Some(gw) = gateways.first() {
-            for (gi, olt) in olts.iter().enumerate() {
+            for olt in olts.iter() {
                 links.push(Link {
                     from: gw.label.clone(),
                     to: olt.label.clone(),
@@ -114,8 +137,11 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                     port_kind: "电口 / 光口",
                     capacity_unknown: downlink_per_unit(gw) <= 0.0,
                     from_cls: cls_of(gw).to_string(),
-                    // 网关行的行序键（网关只有一台时就是 gw#0）
-                    from_key: format!("gw#{gi}"),
+                    // 网关只有一台（ensure_gateway 只补一行），键写常量。
+                    // review 265：原来用 OLT 的下标当网关键，是「假唯一」——三台 OLT 会得到
+                    // gw#0/1/2 三个键；今天 check_links 跳过网关所以看不出错，但别留着。
+                    from_key: "gw#0".to_string(),
+                    name_typo: false,
                 });
             }
         }
@@ -156,8 +182,44 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                     capacity_unknown: downlink_per_unit(olt) <= 0.0,
                     from_cls: "olt".to_string(),
                     from_key: format!("olt#{oi}"),
+                    name_typo: false,
                 });
             }
+        }
+        // review 265 必修：行名写坏（`分光器（OLT A 这层）`）不等于「缺 OLT」。
+        // 从括号里取层名，若对得上某台**已选** OLT，就按它归层——否则会对着明细里明明
+        // 选出来的 OLT A 说「补一台 OLT」，那是一句会让人多花 1,999 的假话。
+        // 同一层的分光器写了几行（名字写坏、或干脆写了两遍）都并到那台 OLT 上：
+        // from_key 相同 → check_links 里口数相加、容量只取一次，账才是对的。
+        let mut extra: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (si, sp) in splitters.iter().enumerate() {
+            if used[si] {
+                continue;
+            }
+            let Some(name) = embedded_layer(&sp.label) else { continue };
+            let Some(oi) = olts.iter().position(|o| o.label == name) else { continue };
+            used[si] = true;
+            matched += 1;
+            match extra.iter_mut().find(|(o, _)| *o == oi) {
+                Some((_, list)) => list.push(si),
+                None => extra.push((oi, vec![si])),
+            }
+        }
+        for (oi, list) in extra {
+            let rows: Vec<&PlanRow> = list.iter().map(|si| splitters[*si]).collect();
+            // 有一条不是标准写法就要提示改行名（标准写法写对的那几行不用背锅）
+            let typo = rows.iter().any(|sp| sp.label != splitter_row_label(&olts[oi].label));
+            links.push(Link {
+                from: olts[oi].label.clone(),
+                to: many_label(&rows, &rows[0].label, rows.len()),
+                ports: rows.iter().map(|sp| sp.qty as f64).sum(),
+                capacity: downlink_ports(olts[oi]),
+                port_kind: port_kind("olt"),
+                capacity_unknown: downlink_per_unit(olts[oi]) <= 0.0,
+                from_cls: "olt".to_string(),
+                from_key: format!("olt#{oi}"),
+                name_typo: typo,
+            });
         }
         // 没配对上的分光器（某层没选出 OLT）：**只带它自己的台数**，
         // 上游写成「（缺 OLT 的那层）」、容量 0——不许把别的层的分光器算到有货那台 OLT 头上。
@@ -175,6 +237,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 capacity_unknown: olts.iter().all(|o| downlink_per_unit(o) <= 0.0),
                 from_cls: "olt".to_string(),
                 from_key: "olt#all".to_string(),
+                name_typo: false,
             });
             used.iter_mut().for_each(|u| *u = true);
         }
@@ -197,6 +260,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 capacity_unknown: false,
                 from_cls: "olt".to_string(),
                 from_key: "olt#missing".to_string(),
+                name_typo: false,
             });
         }
         // 分光器 → ONU：按 ONU 行逐条建边，口数不跨行合计（免得记到错的对象头上）。
@@ -223,6 +287,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 capacity_unknown: splitters.iter().all(|q| downlink_per_unit(q) <= 0.0),
                 from_cls: "splitter".to_string(),
                 from_key: "split#all".to_string(),
+                name_typo: false,
             });
         }
     }
@@ -257,6 +322,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
             capacity_unknown: downlink_per_unit(upper) <= 0.0,
             from_cls: cls_of(upper).to_string(),
             from_key: format!("sw#{wi}"),
+            name_typo: false,
         });
     }
     links
@@ -297,8 +363,11 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
         // 原来走通用文案会说「这台（这批）只有 0 个」，对一台不存在的机器说话，
         // 还把 25 台（台数）说成 25 个口。单列一句，把缺的是什么讲清。
         if link.from_key == "olt#missing" {
+            let claimed = embedded_layer(&link.to)
+                .map(|n| format!("缺的是「{n}」这一层"))
+                .unwrap_or_else(|| "缺的是 OLT 这一层".to_string());
             out.push(format!(
-                "【连接】这层 {:.0} 台分光器没有上游 OLT（缺的是 OLT 这一层）——补一台 OLT 或减掉这层分光器：{}",
+                "【连接】这层 {:.0} 台分光器没有上游 OLT（{claimed}）——补一台 OLT 或减掉这层分光器：{}",
                 link.ports, link.to
             ));
             continue;
@@ -330,6 +399,25 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
                 used,
                 link.capacity,
                 used - link.capacity
+            ));
+        }
+    }
+
+    // review 265 必修：行名写坏（`这层` 少了「一」）时已经按括号里的层名认回已选的 OLT，
+    // 这里只提示「改行名」，不许说「补一台 OLT」——那会让人多买一台。
+    {
+        let mut seen: Vec<(String, String)> = Vec::new();
+        for link in links.iter().filter(|l| l.name_typo) {
+            let key = (link.from.clone(), link.to.clone());
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            out.push(format!(
+                "【连接】{} 这个名字没按标准写法（应为「{}」）——已按括号里的层名归到 {}；改行名即可，不用补 OLT",
+                link.to,
+                crate::plan::splitter_row_label(&link.from),
+                link.from
             ));
         }
     }
