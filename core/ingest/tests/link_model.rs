@@ -717,3 +717,39 @@ fn ceiling_shortfall_says_even_the_widest_gateway_is_short() {
     let msgs = check_gateway_uplinks_with(&links, Some(24.0)).join("\n");
     assert!(msgs.contains("本单能选的网关里还有净下联 24 个口的，换那台就够"), "{msgs}");
 }
+
+// review 289 建议①（round 292）：AC 那条边的键要跟交换机边一样用**行序**。
+// 两行都叫「接入交换机」时，旧写法 `sw#接入交换机` 看不出挂的是哪一台，
+// 也让它和交换机的 `sw#0/1` 分成两组，口数各算各的。
+#[test]
+fn controller_edge_uses_row_order_key_not_the_label() {
+    let s = set(vec![
+        row("接入交换机", Some("aggregation"), 1, cand("SW1", "switch", &[("copper_ports", 24.0)])),
+        row("接入交换机", Some("aggregation"), 1, cand("SW2", "switch", &[("copper_ports", 8.0)])),
+        row("无线控制器", None, 1, cand("AC", "ac", &[("mesh_managed_devices", 1200.0)])),
+    ]);
+    let links = build_links(&s);
+    let ac_edge = links.iter().find(|l| l.to == "无线控制器").expect("AC 要有上联边");
+    assert!(
+        ac_edge.from_key.starts_with("sw#0") || ac_edge.from_key.starts_with("sw#1"),
+        "AC 边必须用行序键，不能带标签：{}",
+        ac_edge.from_key
+    );
+    assert_eq!(ac_edge.from_key, "sw#0", "应挂口最多的那台（第 0 行 24 口）");
+    assert!(!ac_edge.from_key.contains("接入交换机"), "键里不许出现标签：{}", ac_edge.from_key);
+}
+
+// review 289 建议②（round 292）：AC 挂在交换机下面要占 1 个口，交换机侧也得进账。
+// 2 电口交换机（净下联 1）+ 1 台下层 + AC = 2 个口 → 必须报「差 1」。
+#[test]
+fn controller_port_is_counted_against_the_switch_it_hangs_off() {
+    let s = set(vec![
+        row("接入", Some("aggregation"), 1, cand("SW1", "switch", &[("copper_ports", 2.0)])),
+        row("楼层", Some("access"), 1, cand("SW2", "switch", &[("copper_ports", 1.0)])),
+        row("无线控制器", None, 1, cand("AC", "ac", &[("mesh_managed_devices", 1200.0)])),
+    ]);
+    let links = build_links(&s);
+    let msgs = check_links(&s, &links).join("\n");
+    assert!(msgs.contains("下联口不够"), "AC 那 1 个口必须进账：{msgs}");
+    assert!(msgs.contains("差 1 个"), "净下联 1 + 楼层 1 + AC 1 = 2，差 1：{msgs}");
+}

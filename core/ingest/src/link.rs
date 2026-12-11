@@ -181,7 +181,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
     // 无线控制器也要吃一个口，不进账就等于「白插」。
     // review 282 P3：AC 行原来在连接清单里一条边都没有。
     //
-    // review 286 P2：**挂哪儿看拓扑**——有接入 / 核心交换机时 AC 就近挂交换机（现场通常这么接），
+    // review 286 P2 / 289 建议①②：**挂哪儿看拓扑**——有接入 / 核心交换机时 AC 就近挂交换机（现场通常这么接），
     // 只有纯 AP 单（没有交换层）才直连网关。原来一律挂网关，与 `ensure_gateway` 的端口账
     // 一起把「网关正好插满」的单多算一个口，判成差 1。两边口径必须同步改。
     {
@@ -200,12 +200,24 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
             })
             .or_else(|| gateways.first().copied());
         if let Some(host) = host {
+            // review 289 建议①：AC 这条边的键原来写的是**标签**（`sw#接入交换机`），
+            // 而交换机自己的边全用**行序**（`sw#0`）——264~272 立的规矩是「gw·sw 键按行序，
+            // 同名才算一台」，这条新边绕过去了：两行都叫「接入交换机」时，账合并到哪个键上说不清。
+            // 改成和交换机边同一个键，顺带把 review 289 建议② 一起解决了：
+            // 合成一组之后，AC 那 1 个口就进了 `check_links` 的 used 合计，
+            // 交换机侧不再「白插一个口」。
+            let host_key = if cls_of(host) == "gateway" {
+                "gw#0".to_string()
+            } else {
+                match switches.iter().position(|r| std::ptr::eq(*r, host)) {
+                    Some(ui) => format!("sw#{ui}"),
+                    // 理论上 host 一定来自 switches；真取不到就退回网关键，
+                    // 宁可账挂错也别让这条边静默消失（R-12）。
+                    None => "gw#0".to_string(),
+                }
+            };
             for ac in rows.iter().filter(|r| cls_of(r) == "ac") {
-                let key = if cls_of(host) == "gateway" {
-                    "gw#0".to_string()
-                } else {
-                    format!("sw#{}", host.label)
-                };
+                let key = host_key.clone();
                 links.push(Link {
                     from: host.label.clone(),
                     to: ac.label.clone(),
