@@ -66,6 +66,16 @@ DESC_STRONG = [
 # 「防火墙」**不能**进强线索：大量网关的描述里写着「内置状态检测防火墙」，那是功能不是品类，
 # 按词判会把这批网关全判成防火墙（62 台）。真防火墙靠官网「产品类型」字段进表。
 
+# 百兆机识别（round 298）：报价单描述里只有「百兆 / 10/100M」这种接入速率，
+# 没有任何「千兆 / 10/100/1000」字样的交换机，接入侧就是百兆。
+# **为什么单开一个品类**：引擎的 `copper_ports` 只数「有几个电口」，不分速率——
+# 一台 24 口百兆非网管交换机（两百多块）能直接满足「24 口接入交换机」，
+# 把千兆机顶掉。实测：案例3 形状（24 口 ×2）经济/均衡两档都选中了百兆机。
+# 归到 `fe_switch` 后它不进 `switch` 候选；真要做百兆单再单开一层。
+# 只认「接入侧是千兆」的写法。光写「千兆」不算——百兆 PoE 机的描述里常带
+# 「2 个千兆上联口」，上联千兆不代表接入千兆（实测这样会漏掉 16 口百兆 PoE 机）。
+GIGA_MARKS = ("千兆电口", "10/100/1000", "1000Mbps")
+
 # 描述关键词 → 品类。顺序即优先级：先判得越具体的越靠前。
 DESC_RULES = [
     ("主控引擎", "engine"),
@@ -131,6 +141,25 @@ def from_desc() -> dict[str, str]:
     return out
 
 
+def is_fe_only(note: str) -> bool:
+    """接入侧只有百兆：描述里出现百兆/10-100M，且没有任何千兆电口的写法。"""
+    if not note:
+        return False
+    fe = ("百兆" in note) or ("10/100M" in note) or ("10/100Mbps" in note)
+    giga = any(m in note for m in GIGA_MARKS)
+    return fe and not giga
+
+
+def notes_by_model() -> dict[str, str]:
+    if not DB.exists():
+        return {}
+    conn = sqlite3.connect(DB)
+    try:
+        return {k.strip(): (v or "") for k, v in conn.execute("SELECT sku_id, note FROM sku")}
+    finally:
+        conn.close()
+
+
 def from_strong_desc() -> dict[str, str]:
     if not DB.exists():
         return {}
@@ -146,8 +175,15 @@ def from_strong_desc() -> dict[str, str]:
     return out
 
 
-def from_series() -> dict[str, str]:
-    """官网系列名 → 品类。型号键去掉 `MODEL-` 前缀 + 去空格，两侧都归一。"""
+def from_series(enabled: bool = False) -> dict[str, str]:
+    """官网系列名 → 品类。型号键去掉 `MODEL-` 前缀 + 去空格，两侧都归一。
+
+    **默认关闭**（round 298）：这条来源会把 37 台「官网缺产品类型」的机型一次性放进
+    候选池，实测金额会动（三单各省 21 元），而且会暴露「12 口网关电口参数没入库 → 一单
+    0 候选」。这属于口径变更，等用户拍板后再用 `--series` 打开。
+    """
+    if not enabled:
+        return {}
     path = os.environ.get("SPEC_EVIDENCE_JSONL", "")
     if not path:
         env = ROOT / ".env.local"
@@ -200,7 +236,7 @@ def load_manual() -> dict[str, tuple[str, str]]:
 def main() -> int:
     official = from_dump()
     strong = from_strong_desc()
-    series = from_series()
+    series = from_series(enabled="--series" in sys.argv)
     desc = from_desc()
     models: list[tuple[str, str]] = []
     if DB.exists():
@@ -209,8 +245,9 @@ def main() -> int:
         conn.close()
 
     manual = load_manual()
+    notes = notes_by_model()
     lines = ["model\tclass\tsource"]
-    n_off = n_ser = n_str = n_desc = n_skip = n_man = n_unknown = 0
+    n_off = n_ser = n_str = n_desc = n_skip = n_man = n_fe = n_unknown = 0
     for m, role in models:
         k = key(m)
         sk = strip_brand(k)
@@ -225,7 +262,12 @@ def main() -> int:
             n_skip += 1
             continue
         if k in official:
-            lines.append(f"{m}\t{official[k]}\tofficial_field")
+            cls = official[k]
+            if cls == "switch" and is_fe_only(notes.get(m.strip(), "")):
+                lines.append(f"{m}\tfe_switch\tquote_desc_speed")
+                n_fe += 1
+                continue
+            lines.append(f"{m}\t{cls}\tofficial_field")
             n_off += 1
         elif k in strong or sk in strong:
             cls = strong.get(k) or strong[sk]
@@ -233,9 +275,17 @@ def main() -> int:
             n_str += 1
         elif k in series or sk in series:
             cls = series.get(k) or series[sk]
+            if cls == "switch" and is_fe_only(notes.get(m.strip(), "")):
+                lines.append(f"{m}\tfe_switch\tquote_desc_speed")
+                n_fe += 1
+                continue
             lines.append(f"{m}\t{cls}\tofficial_series")
             n_ser += 1
         elif k in desc:
+            if desc[k] == "switch" and is_fe_only(notes.get(m.strip(), "")):
+                lines.append(f"{m}\tfe_switch\tquote_desc_speed")
+                n_fe += 1
+                continue
             lines.append(f"{m}\t{desc[k]}\tquote_desc")
             n_desc += 1
         else:
@@ -244,10 +294,12 @@ def main() -> int:
     OUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"写 {OUT}：{len(lines)-1} 行")
     print(f"  官网产品类型（E1）{n_off} / 官网系列名（E1 类目）{n_ser} / "
-          f"描述强线索 {n_str} / 描述弱线索 {n_desc} / 人工保留 {n_man} / "
+          f"描述强线索 {n_str} / 描述弱线索 {n_desc} / 百兆改判 {n_fe} / 人工保留 {n_man} / "
           f"配件跳过 {n_skip} / 判不出 {n_unknown}")
     if n_unknown:
         print(f"  判不出的 {n_unknown} 个按 unknown 处理：不进品类受限的候选池（D-415 不猜）")
+    if "--series" not in sys.argv:
+        print("  注：官网系列名来源**未启用**（加 --series 才用）——37 台缺「产品类型」的机型仍按 unknown 处理，等口径拍板")
     return 0
 
 
