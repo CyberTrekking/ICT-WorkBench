@@ -3820,10 +3820,38 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
         .sum();
     let need = aps + switches;
 
+    // review 282 P2：全光单里的 AP 是**光口上联**的（`optical_ap`），它由 OLT 内置 AC 或云平台
+    // 纳管的可能性更大；库里既没有「AC 能不能纳管 PON AP」的字段，也没有 OLT「内置 AC」参数，
+    // 这时候补一台独立 AC 并把「统一管理 AP」写成交付事实，是把推论当证据（自洽校验里的
+    // 「管理网 / 无线控制器纳管可达性」本来就标着未做）。改成披露，等有了管理方式字段再说。
+    let optical_aps: u32 = demand
+        .lines
+        .iter()
+        .filter(|l| l.class.as_deref() == Some("optical_ap"))
+        .map(|l| l.qty)
+        .sum();
+    if optical_aps > 0 && optical_aps == aps {
+        return Some(format!(
+            "· 本方案 {aps} 台 AP 全是光口上联（光 AP）：一般由 OLT 内置 AC 或云平台统一纳管，本方案**不单独配独立无线控制器**——库里没有「AC 能否纳管 PON AP」和「OLT 内置 AC 容量」这类字段，纳管方式请人工确认；若客户要求本地集中管理，需另配 AC 并重新核价"
+        ));
+    }
+
     if aps < 100 {
         // D-358：不足 100 台不单独配，由出口网关自带 AC 承担——但必须把「谁在管」说出来（D-276②）。
+        // review 282 ⑤：原来写「由出口网关自带 AC 或云平台统一管理」——网关侧 0 台登记了
+        // 「可管理 AP 数」，这句是在断言没证据的事。改成把「未登记」说出来。
+        let cheapest_ac = cands
+            .iter()
+            .filter(|c| c.cls.as_deref() == Some("ac"))
+            .map(|c| c.cost)
+            .fold(f64::INFINITY, f64::min);
+        let price_hint = if cheapest_ac.is_finite() {
+            format!("另配 AC 约 {cheapest_ac:.0} 元/台")
+        } else {
+            "另配 AC（库里暂无 AC 型号，需另行采购）".to_string()
+        };
         return Some(format!(
-            "· 本方案 {aps} 台 AP，不到 100 台，按口径不单独配无线控制器（D-358）；由出口网关自带 AC 或云平台统一管理——若客户要求本地集中管理，需另配 AC 并重新核价"
+            "· 本方案 {aps} 台 AP，不到 100 台，按口径不单独配无线控制器（D-358）：网关自带 AC 能管多少台**官网没登记、无法核**；选云平台管理则无需本地 AC。若客户要求本地集中管理，{price_hint}并重新核价"
         ));
     }
 
@@ -5204,6 +5232,38 @@ cls: Some("switch".into()),
         });
         assert!(ensure_wireless_controller(&mut d, &cands).is_none());
         assert_eq!(d.lines.len(), 2);
+    }
+
+    // review 282 P2：全光单的光 AP 不自动补独立 AC，改为披露（库里没有纳管证据）
+    #[test]
+    fn optical_aps_get_a_disclosure_not_a_standalone_controller() {
+        let cands = vec![ac_cand("AC-BIG", 500.0, 1200.0)];
+        let mut d = dem("office", true);
+        d.lines = vec![LineSpec {
+            label: "无线覆盖".into(),
+            class: Some("optical_ap".into()),
+            qty: 400,
+            hard: vec![],
+            expect: vec![],
+            models: vec![],
+            need_poe_budget: false,
+            layer: None,
+        }];
+        let msg = ensure_wireless_controller(&mut d, &cands).unwrap();
+        assert!(msg.contains("光口上联"), "{msg}");
+        assert!(msg.contains("不单独配"), "{msg}");
+        assert_eq!(d.lines.len(), 1, "光 AP 单不许自动塞独立 AC");
+    }
+
+    // review 282 ⑤：不足 100 台的披露不许断言「网关自带 AC 统一管理」（0 台网关登记了可管 AP 数）
+    #[test]
+    fn small_plan_admits_gateway_ac_capacity_is_unknown() {
+        let cands = vec![ac_cand("AC-BIG", 500.0, 1200.0)];
+        let mut d = ap_demand(50);
+        let msg = ensure_wireless_controller(&mut d, &cands).unwrap();
+        assert!(msg.contains("没登记"), "{msg}");
+        assert!(msg.contains("500"), "要把另配多少钱说出来：{msg}");
+        assert!(!msg.contains("由出口网关自带 AC 或云平台统一管理"), "{msg}");
     }
 
     // review 281 挂账（277 P2）：无线单没写接入交换机时，上联没账要说出来

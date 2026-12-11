@@ -671,3 +671,17 @@ fn two_gateway_rows_do_not_produce_a_shortfall_claim() {
     let msgs = check_gateway_uplinks(&links).join("\n");
     assert!(msgs.is_empty(), "两条上联对 9 个净口，本来就不缺：{msgs}");
 }
+
+
+// review 282 P3：无线控制器挂在网关下面要占一个口，不进账就等于白插。
+#[test]
+fn wireless_controller_takes_an_uplink_port_from_the_gateway() {
+    let s = set(vec![
+        row("出口", None, 1, cand("GW", "gateway", &[("copper_ports", 4.0)])),
+        row("无线控制器", None, 1, cand("AC", "ac", &[("mesh_managed_devices", 1200.0)])),
+    ]);
+    let links = build_links(&s);
+    let ac_edge = links.iter().find(|l| l.to == "无线控制器").expect("AC 必须有一条上联边");
+    assert_eq!(ac_edge.from, "出口");
+    assert_eq!(ac_edge.ports, 1.0);
+}

@@ -178,6 +178,26 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         }
     }
 
+    // 无线控制器也是挂在网关（或核心）下面吃一个口的设备，不进账就等于「白插」。
+    // review 282 P3：AC 行原来在连接清单里一条边都没有。
+    if let Some(gw) = gateways.first() {
+        for ac in rows.iter().filter(|r| cls_of(r) == "ac") {
+            links.push(Link {
+                from: gw.label.clone(),
+                to: ac.label.clone(),
+                ports: 1.0,
+                capacity: downlink_ports(gw),
+                port_kind: "电口",
+                capacity_unknown: downlink_per_unit(gw) <= 0.0,
+                from_cls: cls_of(gw).to_string(),
+                from_key: "gw#0".to_string(),
+                name_typo: false,
+                silent: false,
+                machines: 0,
+            });
+        }
+    }
+
     // 分光器侧：OLT → 分光器、分光器 → ONU。
     // 不挂在 `if !olts.is_empty()` 里面——缺 OLT 的方案本身不可交付，但连接段仍应把
     // 「分光器下面挂了几个口」算出来，不能因为上游缺口就整段哑掉。
