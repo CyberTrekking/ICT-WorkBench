@@ -618,10 +618,8 @@ fn main() {
     if has_access_line {
         // review 302 P3③：台数以库里 `role=finished` 为真，表漂了就打一句「表该重生成」。
         let (n_fe, fe_drift) = ictwb_ingest::plan::count_class_in_db(&db, &classes, "fe_switch");
-        if fe_drift > 0 {
-            println!(
-                "· [注意] 品类表与库不一致：表里有 {fe_drift} 台百兆交换机在库里不是成品（或已下架），台数按库算；该重跑品类生成脚本"
-            );
+        if let Some(msg) = ictwb_ingest::plan::drift_notice("fe_switch", fe_drift) {
+            println!("· {msg}");
         }
         let access_layers = demand
             .lines
@@ -836,6 +834,10 @@ fn main() {
     let (triages, sets, notices) =
         plan_all_tiers_full(&demand, &cands, &cfg, &known, Some(&subs), &cases, &rig);
 
+    // review 303 P3①：漂移提醒只覆盖了百兆那一条路（上面 `fe_drift > 0` 那段），
+    // 而 `[0 台可选]` 的台数走的也是「按库算」，表漂了却不提一句。这里按品类去重说一次
+    // ——三档各层都会走到同一段，不按品类记账就会同一句刷三遍。
+    let mut drift_said: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for (i, t) in triages.iter().enumerate() {
         let l = &demand.lines[i];
         // review 283 必修②：层头的「证据不足」只数**品类对得上但缺参**的，
@@ -863,11 +865,19 @@ fn main() {
             let pick: Option<&(ictwb_ingest::plan::Cand, Vec<String>)> =
                 same.first().copied().or(undecided).or_else(|| t.unsure.first());
             // 全库同品类成品台数（过滤前拍的那份快照）。0 台 = 这个品类库里真的没有。
-            let lib_like = l
+            // review 303 P3①：台数走库（`.0`），但漂移数不能随手丢掉——表里有、库里不是成品的
+            // 那几台会让「库里 N 台」看起来跟品类表对不上，得让客户知道该重跑生成脚本。
+            let (lib_like, lib_drift) = l
                 .class
                 .as_deref()
-                .map(|c| ictwb_ingest::plan::count_class_in_db(&db, &classes, c).0)
-                .unwrap_or(0);
+                .map(|c| ictwb_ingest::plan::count_class_in_db(&db, &classes, c))
+                .unwrap_or((0, 0));
+            if let Some(msg) = ictwb_ingest::plan::drift_notice(l.class.as_deref().unwrap_or(""), lib_drift) {
+                let key = l.class.clone().unwrap_or_default();
+                if drift_said.insert(key) {
+                    println!("· {msg}");
+                }
+            }
             match pick {
                 Some((c, why)) => println!("    最接近的是 {}，但 {}", c.sku, why.join("；")),
                 // 品类核对轮（round 297）实测到的假话：这一层 0 台可选时，原来无条件说

@@ -4851,16 +4851,31 @@ pub fn empty_layer_sentence(class: Option<&str>, lib_count: usize) -> String {
     let name = class.map(cls_label).unwrap_or("该品类");
     if lib_count > 0 {
         format!(
-            "这一层 0 台可选：库里 {lib_count} 台 {name} 成品，这一档一台都没选上（端口 / 容量 / 形态 / 场景准入 / 点名锁定没过），**不是品类没货**——要不要放宽需求，见这一档下面的说明"
+            "这一层 0 台可选：库里 {lib_count} 台{name}成品，这一档一台都没选上（端口 / 容量 / 形态 / 场景准入 / 点名锁定没过），**不是品类没货**——要不要放宽需求，见这一档下面的说明"
         )
     } else if class.is_none() {
         // 没指定品类时不能用「{name} 品类」的模板，会拼成「没有 该品类 品类的成品」。
         "库里**没有该品类的成品**——不是参数差一点，是这个品类没货（配件/授权不能单独当成品，R-06）".to_string()
     } else {
         format!(
-            "库里**没有 {name} 品类的成品**——不是参数差一点，是这个品类没货（配件/授权不能单独当成品，R-06）"
+            "库里**没有{name}品类的成品**——不是参数差一点，是这个品类没货（配件/授权不能单独当成品，R-06）"
         )
     }
+}
+
+/// 品类表与库不一致时的提醒句（review 303 P3①：只有百兆那条路会提，`[0 台可选]` 那条丢了）。
+///
+/// 为什么抽出来：这句话在 bin 里出现两次（百兆说明、零台可选），第一版只有百兆那条有，
+/// 而两条路的台数都「按库算」——表里多出几台「在库里不是成品」的机型时，客户会看到
+/// 「库里 N 台」跟品类表对不上，却不被告知该重跑生成脚本。抽成纯函数，一句一个单测锁住。
+pub fn drift_notice(class: &str, drift: usize) -> Option<String> {
+    if drift == 0 {
+        return None;
+    }
+    Some(format!(
+        "[注意] 品类表与库不一致：表里有 {drift} 台{}在库里不是成品（或已下架），台数按库算；该重跑品类生成脚本",
+        cls_label(class)
+    ))
 }
 
 #[cfg(test)]
@@ -7590,7 +7605,7 @@ mod onu_capacity_tests {
     fn 零台可选_库里同品类还有货时说不是品类没货() {
         // review 298 P3 之后品类名走中文：原来是「库里 217 台 gateway 成品」，客户看不懂。
         let s = empty_layer_sentence(Some("gateway"), 217);
-        assert!(s.contains("库里 217 台 网关 成品"), "{s}");
+        assert!(s.contains("库里 217 台网关成品"), "{s}");
         assert!(!s.contains("gateway"), "不许把英文品类名甩给客户：{s}");
         assert!(s.contains("不是品类没货"), "{s}");
         assert!(!s.contains("库里**没有"), "库里明明有 217 台，不能说没有：{s}");
@@ -7600,7 +7615,7 @@ mod onu_capacity_tests {
     fn 零台可选_库里真没这个品类时才说品类没货() {
         // `camera` 是库外物料、品类表里没有中文名，这时原样露出比瞎翻译安全。
         let s = empty_layer_sentence(Some("camera"), 0);
-        assert!(s.contains("库里**没有 camera 品类的成品**"), "{s}");
+        assert!(s.contains("库里**没有camera品类的成品**"), "{s}");
         assert!(!s.contains("不是品类没货"), "{s}");
     }
 
@@ -7672,11 +7687,22 @@ mod onu_capacity_tests {
         assert_eq!(count_class(&m, "camera"), 0);
     }
 
+    // review 303 P3①：两条路（百兆说明 / 零台可选）共用同一句，漂移 0 时不许出声。
+    #[test]
+    fn 品类表漂移提醒_零台不出声_有漂移说清按库算() {
+        assert_eq!(drift_notice("gateway", 0), None);
+        let s = drift_notice("fe_switch", 3).expect("有漂移就该出声");
+        assert!(s.contains("表里有 3 台百兆交换机在库里不是成品"), "{s}");
+        assert!(s.contains("台数按库算"), "{s}");
+        assert!(s.contains("该重跑品类生成脚本"), "{s}");
+        assert!(!s.contains("fe_switch"), "不许把英文品类名甩给客户：{s}");
+    }
+
     // review 299 P3①：没有品类时不许拼出「库里 N 台 这个 成品」。
     #[test]
     fn 零台可选_没指定品类时措辞不说这个() {
         let s = empty_layer_sentence(None, 5);
-        assert!(s.contains("库里 5 台 该品类 成品"), "{s}");
+        assert!(s.contains("库里 5 台该品类成品"), "{s}");
         assert!(!s.contains("台 这个"), "{s}");
         let s0 = empty_layer_sentence(None, 0);
         assert!(s0.contains("库里**没有该品类的成品**"), "{s0}");

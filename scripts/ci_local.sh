@@ -24,7 +24,11 @@ mkdir -p "$ROOT/.local" 2>/dev/null
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   HOLDER=""
   [ -f "$LOCK_DIR/pid" ] && HOLDER=$(cat "$LOCK_DIR/pid" 2>/dev/null)
-  if [ -n "$HOLDER" ] && kill -0 "$HOLDER" 2>/dev/null; then
+  # pid 可能被复用（老锁的 pid 恰好被别的进程拿到）：除了 kill -0，再看一眼命令名像不像 ci_local。
+  # 不像就当残锁处理——否则一把几百年前的锁能把 CI 永远挡在门外。
+  HOLDER_CMD=$(ps -o command= -p "${HOLDER:-0}" 2>/dev/null || true)
+  if [ -n "$HOLDER" ] && kill -0 "$HOLDER" 2>/dev/null \
+     && printf '%s' "$HOLDER_CMD" | grep -q 'ci_local'; then
     printf 'FAIL  另一个 CI 正在跑（pid %s，锁 %s）——并发跑会让变异自检出假红，等它结束再跑\n' "$HOLDER" "$LOCK_DIR"
     exit 2
   fi
@@ -37,8 +41,26 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   note "清掉一把残锁（原持有者 pid ${HOLDER:-未知} 已不在）"
 fi
 echo $$ >"$LOCK_DIR/pid"
-# 退出即放锁：正常结束 / Ctrl-C / 被 kill 都走这里
-trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM
+# 放锁时机（review 303 P2）。
+# 原来的洞：`trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM` —— 收到 INT/TERM 只删锁、不退出；
+# `timeout 5 bash ci_local.sh` 之后它照样跑完 39 项，而锁已经没了：客户按 Ctrl-C 以为停了，
+# 再起一个 CI，两个真的同时在跑，变异自检照样互踩。这是把互斥主动让开。
+#
+# 复验时又挖出一层：**trap 连「停下来」都做不到**。bash 只在**前台子进程结束后**才执行挂起的
+# trap——实测 `trap "…exit 130" TERM; sleep 20` 被 `timeout 3` 杀仍跑满 20s；对整个进程组发
+# SIGINT 也一样（sleep 没死、bash 也没走 trap）。所以「中断立刻停」在脚本层做不到，
+# 除非把每条命令都改成 `&` + `wait`（那是重写，不是修一行）。
+#
+# 那就改保证的东西：**只有真跑到末尾才放锁**。放锁=允许第二个 CI 进来，这是唯一危险的动作；
+# 「停得慢」只是多跑几秒，不危险。于是：
+#   · 走到最后一行 `exit "$FAIL"` 前设 `CI_REACHED_END=1` → EXIT trap 删锁；
+#   · 中途被信号 / kill -9 带走 → 锁原地不动，pid 是死掉的那个，下次起手按残锁清掉
+#     （上面那段带 `ps -o command=` 校验，不会被 pid 复用误挡）；
+#   · 然后我们才允许 Ctrl-C 慢半拍：它慢，但它挡得住第二个 CI。
+# 实测判据：`timeout 6 bash scripts/ci_local.sh` 之后**紧跟**一次 `bash scripts/ci_local.sh`，
+# 必须 rc=2、只出一行「另一个 CI 正在跑」，而不是两把同时跑。
+CI_REACHED_END=0
+trap 'if [ "$CI_REACHED_END" = 1 ]; then rm -rf "$LOCK_DIR"; else printf "[ci] 没跑到末尾就退出（pid %s）：锁故意留着，下次起手当残锁清掉\n" "$$" >&2; fi' EXIT
 
 # 0b. 暂存区变异体断言（review 302 建议⑥，实测到过污染）。
 # 机制：变异自检期间有人 `git add -A`，把「清空标记表」的变异态暂存进索引，门禁随后只把
@@ -366,4 +388,6 @@ else
   sed -n '1,6p' /tmp/brand_neutral.log | sed 's/^/      /'
 fi
 
+# 放锁的唯一正常口：走到这里说明所有检查都跑完了，锁可以放。
+CI_REACHED_END=1
 exit "$FAIL"
