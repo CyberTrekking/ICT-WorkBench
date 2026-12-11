@@ -525,3 +525,34 @@ fn 显式网关_最高层库里选不出_门槛按下一层算_与建边同数()
         .expect("应补门槛");
     assert!(msg.contains("按下游 10 台"), "选不出的核心层要跳过：{msg}");
 }
+
+// round 310（自查造单 `t310_opt_switch`）：全光单里客户写「接入交换机 10 台」，
+// 引擎按 D-549 等价品类给它配的是 ONU，接线是 `网关 → OLT → 分光器 → 接入交换机`，
+// 【连接】里网关只挂 1 台 OLT。原口径把 OLT 台数与接入台数一起加，打出「要 12 个电口、
+// 库里最宽只有 10」——客户照这句话会去串联/加交换机，实际只差 2 个口。
+#[test]
+fn 显式网关_全光单的接入层挂在分光器下_不占网关口() {
+    let mut d = demand(vec![
+        line("出口路由器", "gateway", 1),
+        line("接入交换机", "switch", 10),
+        line("OLT 局端", "olt", 1),
+    ]);
+    // 网关只直连 1 台 OLT：2 个口够，不该补、也不该报「够不上」。
+    assert!(
+        require_ports_for_explicit_gateway(&mut d, &[gw_cand(10.0), sw_cand(48.0)]).is_none(),
+        "接入层在分光器后面，不能算进网关下联"
+    );
+}
+
+// 但全光单里的**核心 / 汇聚层**仍按 D-569 直连网关（与 `build_links` 同规则），不能一刀切。
+#[test]
+fn 显式网关_全光单里核心层仍直连网关() {
+    let mut d = demand(vec![
+        line("出口路由器", "gateway", 1),
+        line("核心交换机", "switch", 1),
+        line("OLT 局端", "olt", 2),
+    ]);
+    let msg = require_ports_for_explicit_gateway(&mut d, &[gw_cand(10.0), sw_cand(48.0)])
+        .expect("核心 1 台 + OLT 2 台 = 3 台，该补门槛");
+    assert!(msg.contains("按下游 3 台"), "核心层与 OLT 都要数：{msg}");
+}

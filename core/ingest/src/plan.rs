@@ -4122,9 +4122,18 @@ fn gateway_downstream_units(demand: &Demand, cands: &[Cand]) -> (u32, bool) {
     // 实际接线是接入 10 台直连网关（【连接】如实说 10 台），门槛却按「核心 1 台 + 1 = 2」
     // 算、不触发任何约束，同屏又是两个数。现在按「这一行在库里有没有一台过得了硬约束」筛，
     // 选不出的层不参与「最高层」的比较——与实际建边（只按选出来的行）同一个集合。
+    // round 310（自查造单 `t310_opt_switch`）：**全光单里接入层的交换机不在网关的账上**。
+    // 客户写「出口网关 + 接入交换机 10 台 + 光 AP 100 台」时，引擎给这一层配的其实是 ONU
+    // （D-549 等价品类），接线是 `网关 → OLT → 分光器 → 接入交换机`——【连接】里网关只挂 1 台 OLT。
+    // 原口径把「OLT 台数 + 接入交换机台数」一起加，打出「按下游 11 台 + 1 个上行估，这一层要 12 个电口，
+    // 库里最宽也只有 10」，客户照这句话会以为要串联/加交换机，实际只差 2 个口。
+    // 判据：**有 OLT 时，接入层（rank 1）的行挂在分光器下面**，不直连网关；
+    // 核心 / 汇聚（rank ≥2）与判不出层位的行仍按 D-569 口径直连网关（`build_links` 同规则）。
+    let has_olt = demand.lines.iter().any(|l| l.class.as_deref() == Some("olt"));
     let usable: Vec<&LineSpec> = switches
         .iter()
         .copied()
+        .filter(|l| !(has_olt && rank_of(l) == layer_rank("access")))
         .filter(|l| line_has_any_candidate(l, cands))
         .collect();
     let top_rank = usable.iter().map(|l| rank_of(l)).max();
@@ -4148,7 +4157,8 @@ fn gateway_downstream_units(demand: &Demand, cands: &[Cand]) -> (u32, bool) {
         .filter(|l| l.class.as_deref() == Some("olt"))
         .map(|l| l.qty)
         .sum();
-    let terminal_units: u32 = if switches.is_empty() {
+    // 有 OLT 时终端同样不直连网关（在分光器/ONU 后面），否则同一台设备会被数两遍。
+    let terminal_units: u32 = if switches.is_empty() && !has_olt {
         demand
             .lines
             .iter()
