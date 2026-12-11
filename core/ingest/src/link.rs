@@ -9,7 +9,7 @@
 //! 2. 多台 OLT / 多台分光器不再只取第一行，容量按**合计**算（否则 2 台局端会被算成 1 台的分母）；
 //! 3. 容量随 `Link` 一起算好，校验不再按层名回头找行——「光 AP + ONU 两行」时口数不会记错对象。
 
-use crate::plan::{effective_layer, layer_rank, PlanRow, PlanSet};
+use crate::plan::{effective_layer, layer_rank, splitter_row_label, PlanRow, PlanSet};
 
 /// 一条连接：`from` 层的设备给 `to` 层提供上联。
 #[derive(Debug, Clone, PartialEq)]
@@ -114,7 +114,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                     port_kind: "电口 / 光口",
                     capacity_unknown: downlink_per_unit(gw) <= 0.0,
                     from_cls: cls_of(gw).to_string(),
-                    from_key: format!("gw#{}", gw.label),
+                    from_key: "gw#0".to_string(),
                 });
             }
         }
@@ -137,7 +137,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         let mut used = vec![false; splitters.len()];
         let mut matched = 0usize;
         for (oi, olt) in olts.iter().enumerate() {
-            let want = format!("分光器（{} 这一层）", olt.label);
+            let want = splitter_row_label(&olt.label);
             if let Some(si) = splitters
                 .iter()
                 .enumerate()
@@ -231,7 +231,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         let rb = effective_layer(&b.label, b.layer.as_deref()).map(layer_rank).unwrap_or(0);
         rb.cmp(&ra)
     });
-    for pair in switches.windows(2) {
+    for (wi, pair) in switches.windows(2).enumerate() {
         let (upper, lower) = (pair[0], pair[1]);
         let upper_kind = effective_layer(&upper.label, upper.layer.as_deref());
         let lower_kind = effective_layer(&lower.label, lower.layer.as_deref());
@@ -249,7 +249,7 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
             port_kind: port_kind(cls_of(upper)),
             capacity_unknown: downlink_per_unit(upper) <= 0.0,
             from_cls: cls_of(upper).to_string(),
-            from_key: format!("sw#{}", upper.label),
+            from_key: format!("sw#{wi}"),
         });
     }
     links
@@ -261,6 +261,13 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
 pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
     let mut out = Vec::new();
     let mut done: Vec<String> = Vec::new();
+    // 「明细已是按层拆的多行」才谈得上「没按层对上」：客户只写一行分光器时，
+    // 整批结账本来就是对的，不该打提示。
+    let split_rows = set
+        .rows
+        .iter()
+        .filter(|r| cls_of(r) == "splitter")
+        .count();
     for link in links {
         // 同一上联方的所有下联行共用同一批口：按用量合计比容量，且每个上联方只报一次。
         // **按 from_key 去重，不按名字**：两层都叫「OLT」时名字会撞，
@@ -275,6 +282,24 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
         // 拿「参数里没取到口数」去警告客户，只会让人白跑一趟补参数。
         if matches!(link.from_cls.as_str(), "gateway" | "router") {
             continue;
+        }
+        // review 263 必修：缺 OLT 的那层不是「口数不够」，是「没有上游」。
+        // 原来走通用文案会说「这台（这批）只有 0 个」，对一台不存在的机器说话，
+        // 还把 25 台（台数）说成 25 个口。单列一句，把缺的是什么讲清。
+        if link.from_key == "olt#missing" {
+            out.push(format!(
+                "【连接】这层 {:.0} 台分光器没有上游 OLT（缺的是 OLT 这一层）——补一台 OLT 或减掉这层分光器：{}",
+                link.ports, link.to
+            ));
+            continue;
+        }
+        // review 263 建议①：层数≥2 却没按层配上时，连接账退回整批一条边——
+        // 这是「明细没按层拆」的可见信号，不然逐层这件事静默消失，谁也不会发现。
+        if link.from_key == "olt#all" && link.from.contains("等") && split_rows >= 2 {
+            out.push(format!(
+                "【连接】分光器明细没按层对上，连接账按整批结账（不分层）：{} → {}。要逐层看，请确认明细是按层拆的行",
+                link.from, link.to
+            ));
         }
         if link.capacity_unknown {
             out.push(format!(

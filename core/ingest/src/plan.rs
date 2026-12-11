@@ -3033,6 +3033,14 @@ let per_splitter = layer_splitters
     })
 }
 
+/// 按层拆行时，分光器那一行的名字。**唯一来源**：生成（这里）与连接账配对（`link.rs`）都调它。
+///
+/// review 263 建议①：这个字面原来在 `plan.rs` 与 `link.rs` 各写一遍，
+/// 改一处忘另一处，配对就静默退化成「整批一条边」——不报假账，但逐层这件事无声消失。
+pub fn splitter_row_label(layer: &str) -> String {
+    format!("分光器（{layer} 这一层）")
+}
+
 pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
     if !demand.optical_ok {
         return None;
@@ -3464,7 +3472,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                 let mut txt: Vec<String> = Vec::new();
                 for (k, (label, n, need)) in per_layer.iter().enumerate() {
                     let mut row = base.clone();
-                    row.label = format!("分光器（{label} 这一层）");
+                    row.label = splitter_row_label(label);
                     row.qty = *n;
                     // 硬条件也换成本层的：这一行的每台只要挂满本层分到的点位。
                     for r in row.hard.iter_mut() {
