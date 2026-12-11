@@ -3004,8 +3004,12 @@ pub fn ensure_poe_need(demand: &mut Demand) -> Option<String> {
 pub struct OpticalLayers {
     /// 整单接入点位（光 AP / ONU + 能落成 ONU 的接入交换机）
     pub points: u32,
-    /// 单台分光器最大下联口
+    /// 单台分光器最大下联口（库里最宽，仅用于文案「最多」）
     pub max_downlink: f64,
+    /// 本单按每台几个下联口算账（客户点名了型号就用点名型号的口数，round 314）
+    pub unit_downlink: f64,
+    /// 客户点名型号的分光器下联口（0 = 没点名或查不到）
+    pub named_downlink: f64,
     /// 分光器总台数 = 各层台数之和
     pub splitter_n: u32,
     /// 每台分光器最少要挂几个口
@@ -3099,6 +3103,19 @@ let max_downlink = cands
 if max_downlink <= 0.0 {
     return None;
 }
+// round 314：客户点名了分光器型号，就按点名型号自己的下联口算整单，不拿「库里最宽 32 口」算。
+// 实测 `r261_pinsplit`：700 点位、客户点名 16 口分光器 22 台，按 32 口算只需 22 台（刚好对上），
+// 于是 OLT 只要求 22 个分光口、分光器层还被倒算出「每台 ≥32 口」——客户自己点的 16 口机
+// 因此被判「差 16 口」整层 0 台可选。按 16 口算：要 44 台、OLT 要 44 个分光口，才是现场真账。
+let named_downlink = demand
+    .lines
+    .iter()
+    .filter(|l| l.class.as_deref() == Some("splitter"))
+    .flat_map(|l| l.models.iter())
+    .filter_map(|sku| cands.iter().find(|c| &c.sku == sku))
+    .filter_map(|c| c.supply.get("splitter_downlink_ports").copied())
+    .fold(0.0f64, f64::max);
+let unit_downlink = if named_downlink > 0.0 { named_downlink } else { max_downlink };
 // 分光器台数的口径（三轮演进，别再改回去）：
 //   round 256：台数 ceil(整单点位/32)，而各层分光口按「本层申报容量」写足 → 两头不同源、且是少买；
 //   round 257：temporarily 改成「各层按申报容量各自取整再相加」，三层 100/450/700 买 41 台，
@@ -3174,7 +3191,7 @@ let layer_splitters: Vec<(f64, u32)> = layer_alloc
         if *a <= 0.0 {
             (0.0, 0)
         } else {
-            (*a, ((*a / max_downlink).ceil() as u32).max(1))
+            (*a, ((*a / unit_downlink).ceil() as u32).max(1))
         }
     })
     .collect();
@@ -3190,6 +3207,8 @@ let per_splitter = layer_splitters
     Some(OpticalLayers {
         points,
         max_downlink,
+        unit_downlink,
+        named_downlink,
         splitter_n,
         per_splitter,
         layers: demand
@@ -3231,6 +3250,8 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
     let optical = optical_layers(&*demand, cands)?;
     let points = optical.points;
     let max_downlink = optical.max_downlink;
+    let unit_downlink = optical.unit_downlink;
+    let named_downlink = optical.named_downlink;
     let splitter_n = optical.splitter_n;
     let per_splitter = optical.per_splitter;
     let layer_splitters: Vec<(f64, u32)> = optical
@@ -3296,12 +3317,12 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                             l.label
                         ));
                     } else {
-                        let need_if_full = (declared / max_downlink).ceil() as u32;
+                        let need_if_full = (declared / unit_downlink).ceil() as u32;
                         if need_if_full > n_sp {
                             layer_short_txt.push(format!(
                                 "{} 申报 ≥{declared:.0} 台，本单分到 {alloc:.0} 台、{n_sp} 台分光器共 {:.0} 口——若这层真要按 {declared:.0} 台落地，还得再补 {} 台",
                                 l.label,
-                                n_sp as f64 * max_downlink,
+                                n_sp as f64 * unit_downlink,
                                 need_if_full - n_sp
                             ));
                         }
@@ -3486,7 +3507,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             // P3（review 256 尾部）：台数按各层之和买之后，会比「按整单点位」多买一些。
             // 多买是对的（少买现场装不出来），但客户只看「分光器 41 台」看不出里面有 19 台
             // 是各层扩容余量、并没有对应点位，所以把差额直接写出来。
-            let whole = (points as f64 / max_downlink).ceil().max(1.0) as u32;
+            let whole = (points as f64 / unit_downlink).ceil().max(1.0) as u32;
             if !layer_split_txt.is_empty() {
                 let extra = if splitter_n > whole {
                     format!(
@@ -3552,10 +3573,10 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         // 多层 100/450/700 写 21 台，按整单 ceil(700/32)=22，按层要 2+8+13=23，
         // 客户照 22 买回来仍会差 1 台，形成往返。
         let too_few_per = (points as f64 / declared as f64).ceil();
-        let too_few = too_few_per > max_downlink + 1e-9 || declared < splitter_n;
-        if declared < splitter_n && too_few_per <= max_downlink + 1e-9 {
+        let too_few = too_few_per > unit_downlink + 1e-9 || declared < splitter_n;
+        if declared < splitter_n && too_few_per <= unit_downlink + 1e-9 {
             added.push(format!(
-                "分光器客户写了 {declared} 台，本单 {points} 个点位按单台 {max_downlink:.0} 个下联口算要 {splitter_n} 台——按客户写的走，够不够由拓扑校验判"
+                "分光器客户写了 {declared} 台，本单 {points} 个点位按单台 {unit_downlink:.0} 个下联口算要 {splitter_n} 台——按客户写的走，够不够由拓扑校验判"
             ));
         }
         // round 257（review 256 的 P2①）：客户只写了「分光器 N 台」、没写口数时，
@@ -3571,25 +3592,42 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                 continue;
             }
             let q = l.qty.max(1) as f64;
-            let need = (points as f64 / q).ceil();
+            // round 314：点名了型号就按点名型号自己的下联口写要求，不倒算成「每台 ≥32」——
+            // 倒算出来的口数比客户点的机型还大，等于用一句补出来的要求把客户点名的机器淘汰掉。
+            let need = if named_downlink > 0.0 {
+                named_downlink
+            } else {
+                (points as f64 / q).ceil()
+            };
             l.hard.push(Requirement {
                 slot: "splitter_downlink_ports".into(),
                 kind: Kind::AtLeast(need),
             });
-            added.push(format!(
-                "客户写的分光器没写每台几个下联口，按客户给的 {:.0} 台倒算补上「每台 ≥ {need:.0} 口」（本单 {points} 个点位）",
-                q
-            ));
+            if named_downlink > 0.0 {
+                added.push(format!(
+                    "客户写的分光器没写每台几个下联口，按点名型号官网口数补上「每台 ≥ {need:.0} 口」（本单 {points} 个点位）"
+                ));
+            } else {
+                added.push(format!(
+                    "客户写的分光器没写每台几个下联口，按客户给的 {:.0} 台倒算补上「每台 ≥ {need:.0} 口」（本单 {points} 个点位）",
+                    q
+                ));
+            }
         }
         // review 259 建议③：台数写得太少时，倒算出来「每台 ≥34 口」，库里最大 32 口，
         // 选型阶段会落到「这层没选出机型」，客户得自己回上文找原因。直接在这里说清。
         // 注意别拿 `per_splitter` 判：那是「按分摊台数算每台要几个口」，客户写少台数时
         // 分摊算出来的每台口数可能正好 32，判不出来。要按客户写的台数倒算。
         let need_per_declared = (points as f64 / declared as f64).ceil();
-        if need_per_declared > max_downlink + 1e-9 {
+        if need_per_declared > unit_downlink + 1e-9 {
             added.push(format!(
-                "分光器客户写的 {declared} 台不够：单台最多 {max_downlink:.0} 个下联口，{points} 个点位至少要 {splitter_n} 台{}",
-                if splitter_n > (points as f64 / max_downlink).ceil() as u32 {
+                "分光器客户写的 {declared} 台不够：{}，{points} 个点位至少要 {splitter_n} 台{}",
+                if named_downlink > 0.0 {
+                    format!("点名型号每台 {named_downlink:.0} 个下联口")
+                } else {
+                    format!("单台最多 {unit_downlink:.0} 个下联口")
+                },
+                if splitter_n > (points as f64 / unit_downlink).ceil() as u32 {
                     "（按层算；整单一把算会少 1 台）"
                 } else {
                     ""
@@ -3687,7 +3725,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         format!("这单按全光拓扑补齐了：{}", added.join("；"))
     };
     Some(format!(
-        "{what}（点位 {points} 个，单台分光器最多 {max_downlink:.0} 个下联口）。\
+        "{what}（点位 {points} 个，本单按每台分光器 {unit_downlink:.0} 个下联口算账；库里最宽 {max_downlink:.0} 口）。\
 AP / ONU 层按光族处理（光口上联），不再按以太网 AP 判电口与 PoE。\
 全光网可以带以太网设备，三个位置都行：① OLT 自带的以太网电口（含 2.5G 电口）；\
 ② OLT 的 SFP/PON 复用口——插普通 SFP 光模块就是以太网口，但要该机型官网写明「PON/以太网自适应」，没写就当分光口用、不许插以太网模块；\
@@ -3800,7 +3838,7 @@ pub fn check_splitter_layer_need(
         let take = (*n).min(short);
         // 少 1 台的层，缺的是 32 个口里对应它分到点位的那部分；这里只报「缺几台/几口」，
         // 不假装知道现场会怎么分——台数缺口是硬的，口数缺口按单台下联口算。
-        let ports = take as f64 * layers.max_downlink;
+        let ports = take as f64 * layers.unit_downlink;
         detail.push(format!(
             "{label} 要 {n} 台（分到 {alloc:.0} 个点位、申报 ≥{declared:.0}），缺口里算它 {take} 台 ≈ {ports:.0} 个口"
         ));
@@ -3808,7 +3846,7 @@ pub fn check_splitter_layer_need(
     }
     vec![format!(
         "分光器按层买要 {need} 台，本单只买了 {units} 台（这 {units} 台是整单合计，不是每层各 {units} 台）——差 {short_total} 台。整单下联口够（{units}×{:.0}）不代表每层够：分光器不跨层复用，某一层分不到就是那层的设备没口。{}（缺口落在哪层由现场分配决定，这里按台数从多到少排）",
-        layers.max_downlink,
+        layers.unit_downlink,
         detail.join("；"),
         short_total = need - units
     )]
@@ -7304,6 +7342,83 @@ mod onu_capacity_tests {
             .and_then(|r| match r.kind { Kind::AtLeast(v) => Some(v), _ => None })
             .expect("必须补出下联口要求，否则会选到 16 口机型");
         assert!((need - 30.0).abs() < 1e-9, "450 点位 / 15 台 = 每台 ≥30 口，实际 {need}");
+    }
+
+    // round 314：客户点名了 16 口分光器、写 22 台、700 点位。
+    // 原来一律按「库里最宽 32 口」倒算 → 补出「每台 ≥32 口」→ 客户自己点的那台 16 口机
+    // 反而被判「差 16 口」，整层 0 台可选（实测 r261_pinsplit）。
+    // 点名了型号就必须按点名型号的口数算账：台数要 44、OLT 分光口要 44。
+    #[test]
+    fn 点名16口分光器_按点名型号口数算账不打回它自己() {
+        let mk = || Demand {
+            title: "t".into(),
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: true,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+            lines: vec![
+                LineSpec {
+                    auto_added: false,
+                    label: "OLT".into(),
+                    class: Some("olt".into()),
+                    qty: 1,
+                    hard: vec![Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(700.0) }],
+                    expect: Vec::new(),
+                    models: Vec::new(),
+                    need_poe_budget: false,
+                    layer: None,
+                },
+                LineSpec {
+                    auto_added: false,
+                    label: "分光器".into(),
+                    class: Some("splitter".into()),
+                    qty: 22,
+                    hard: Vec::new(),
+                    expect: Vec::new(),
+                    models: vec!["SPL16".into()],
+                    need_poe_budget: false,
+                    layer: None,
+                },
+                LineSpec {
+                    auto_added: false,
+                    label: "无线覆盖".into(),
+                    class: Some("ap".into()),
+                    qty: 700,
+                    hard: Vec::new(),
+                    expect: Vec::new(),
+                    models: Vec::new(),
+                    need_poe_budget: false,
+                    layer: None,
+                },
+            ],
+        };
+        let cs = vec![
+            cand("splitter", "SPL16", &[("splitter_downlink_ports", 16.0)]),
+            cand("splitter", "SPL32", &[("splitter_downlink_ports", 32.0)]),
+        ];
+        let mut d = mk();
+        let note = expand_optical(&mut d, &cs).expect("该补条件");
+        let sp = d.lines.iter().find(|l| l.class.as_deref() == Some("splitter")).unwrap();
+        assert_eq!(sp.models, vec!["SPL16".to_string()], "点名的型号不许被补出来的口数要求打回");
+        let need = sp
+            .hard
+            .iter()
+            .find(|r| r.slot == "splitter_downlink_ports")
+            .and_then(|r| match r.kind { Kind::AtLeast(v) => Some(v), _ => None })
+            .expect("要补下联口要求");
+        assert!((need - 16.0).abs() < 1e-9, "点名 16 口机就按 16 口写要求，实际 {need}");
+        let olt_need = d
+            .lines
+            .iter()
+            .find(|l| l.class.as_deref() == Some("olt"))
+            .and_then(|l| l.hard.iter().find(|r| r.slot == "pon_split_ports"))
+            .and_then(|r| match r.kind { Kind::AtLeast(v) => Some(v), _ => None })
+            .expect("OLT 要补分光口要求");
+        assert!((olt_need - 44.0).abs() < 1e-9, "700 点位 / 16 口 = 44 台，OLT 要 44 个分光口，实际 {olt_need}");
+        assert!(note.contains("至少要 44 台"), "台数不够要说清要 44 台，实际：{note}");
+        assert!(note.contains("点名型号每台 16 个下联口"), "要说清是点名型号的口数，实际：{note}");
     }
 
     // review 257 必修①（本轮最硬的洞）：客户写死台数 + 多层 OLT，
