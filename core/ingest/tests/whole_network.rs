@@ -175,3 +175,81 @@ fn single_olt_does_not_trigger_a_port_gate() {
         d.lines[0].hard
     );
 }
+
+// review 256 ⑪ 挂账「两层都锁同一台网关」：一直只有探针没有单测。
+// 两个 OLT 层各自需要配同一台网关扩容时，判定要**两层都出 Locked 指向同一型号**，
+// 且补出来的网关行只能有 1 行（一台同时给两级做配套，明细不按层累加）。
+#[test]
+fn two_layers_locking_the_same_gateway_yield_one_gateway_row() {
+    let mut a = line("OLT A", "olt", 1);
+    a.hard = vec![Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(700.0) }];
+    let mut b = line("OLT B", "olt", 1);
+    b.hard = vec![Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(700.0) }];
+    let mut d = demand(vec![a, b, line("无线覆盖", "optical_ap", 700)]);
+    d.optical_ok = true;
+
+    let mut s = ictwb_scoring::Supply::new();
+    s.insert("onu_access_max".into(), 400.0);
+    s.insert("onu_access_max_with_gateway".into(), 800.0);
+    let olt = Cand {
+        sku: "OLT1".into(),
+        series: None,
+        cls: Some("olt".into()),
+        price: 1.0,
+        cost: 1.0,
+        grade: ictwb_schema::Grade::E1,
+        supply: s,
+        facts: Vec::new(),
+        assembly: None,
+        over: Vec::new(),
+        no_engine: false,
+        gateway_model: Some("GWX".into()),
+        gateway_lock: None,
+    };
+    let mut gs = ictwb_scoring::Supply::new();
+    gs.insert("copper_ports".into(), 10.0);
+    let gw = Cand {
+        sku: "GWX".into(),
+        series: None,
+        cls: Some("gateway".into()),
+        price: 1.0,
+        cost: 1.0,
+        grade: ictwb_schema::Grade::E1,
+        supply: gs,
+        facts: Vec::new(),
+        assembly: None,
+        over: Vec::new(),
+        no_engine: false,
+        gateway_model: None,
+        gateway_lock: None,
+    };
+    let cands = vec![olt, gw];
+
+    let verdicts = ictwb_ingest::plan::decide_gateways(&d.lines, &cands);
+    assert_eq!(verdicts.len(), 2, "两层都要判：{verdicts:?}");
+    for (idx, v) in &verdicts {
+        match v {
+            ictwb_ingest::plan::GatewayNeed::Locked { model, .. } => {
+                assert_eq!(model, "GWX", "第 {idx} 层应锁同一台")
+            }
+            other => panic!("第 {idx} 层应判 Locked，实得 {other:?}"),
+        }
+    }
+
+    ensure_gateway(&mut d).expect("要补网关");
+    let gw_rows: Vec<&LineSpec> = d
+        .lines
+        .iter()
+        .filter(|l| l.class.as_deref() == Some("gateway"))
+        .collect();
+    assert_eq!(gw_rows.len(), 1, "两层共用一台，不许按层累加成 2 行");
+    let row = gw_rows[0];
+    assert_eq!(
+        row.hard
+            .iter()
+            .find(|r| r.slot == "copper_ports")
+            .map(|r| r.kind.clone()),
+        Some(Kind::AtLeast(3.0)),
+        "两台 OLT + 1 个上行 = 3 口"
+    );
+}
