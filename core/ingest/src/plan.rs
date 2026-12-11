@@ -70,6 +70,37 @@ pub struct LineSpec {
 /// 整单有任一「要 PoE」的层时，所有层都要求「会 PoE 的机型必须写得出总功率」。
 /// 因为任何一台交换机都可能被算进供电池；缺预算的机型一旦被选中，
 /// 整单就只剩 `POWER_UNKNOWN` 一条路（D-538 用户拍板：直接淘汰）。
+/// D-575（用户 2026-12-11 拍板「补参并进硬门槛」）：需求给了终端数，出口网关的
+/// 「推荐整机带终端数」就是硬门槛——官方口径的带机量不够，直接淘汰，不靠排序兜。
+///
+/// 终端数从 `context.terminals` 读（客户口径，单位：台终端）。**没给就不加这条门槛**——
+/// 拿 AP 台数当终端数是另一回事（一台 AP 可能带几十个终端），那种「下限」要不要算，
+/// 属阈值口径，得走 D-117，不在选型里偷偷假设。
+/// 只约束出口层（`gateway` / `router`）：带机量是出口的指标，交换机不按它判。
+pub fn apply_terminal_capacity(demand: &mut Demand) -> Option<String> {
+    let n = demand.ctx.get("terminals").and_then(|v| v.trim().parse::<f64>().ok())?;
+    if n <= 0.0 {
+        return None;
+    }
+    let mut hit = 0;
+    for l in demand.lines.iter_mut() {
+        if !matches!(l.class.as_deref(), Some("gateway") | Some("router")) {
+            continue;
+        }
+        if l.hard.iter().any(|r| r.slot == "client_capacity") {
+            continue;
+        }
+        l.hard.push(Requirement { slot: "client_capacity".into(), kind: Kind::AtLeast(n) });
+        hit += 1;
+    }
+    if hit == 0 {
+        return None;
+    }
+    Some(format!(
+        "· 需求写了 {n} 台终端，出口网关按「推荐整机带终端数 ≥ {n}」做硬门槛（官网参数，缺这号参数的型号按证据不足处理，不按默认值放行）；这一层若因此整层选不出，就是库里登记的带机量不够覆盖本单，先补参再说，别拿默认值硬放"
+    ))
+}
+
 pub fn mark_poe_budget_required(demand: &mut Demand) {
     let any_poe = demand
         .lines
@@ -3878,6 +3909,74 @@ pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String
     ))
 }
 
+/// 家用级无线路由名单（D-575，用户 2026-12-11 拍板：「家用路由器不进非家用场景及有线网络配单」）。
+///
+/// 名单本身**不写进代码**（R-03：代码里出现真实型号即 CI 不通过），放 `.local/home-router.tsv`，
+/// 第一列型号前缀或精确型号、第二列官网定位依据。文件不存在 = 名单为空（不做任何排除）。
+const HOME_ROUTER_LIST: &str = ".local/home-router.tsv";
+
+fn home_router_patterns() -> Vec<String> {
+    std::fs::read_to_string(HOME_ROUTER_LIST)
+        .map(|t| parse_home_router_list(&t))
+        .unwrap_or_default()
+}
+
+fn parse_home_router_list(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split('\t').next())
+        .map(|m| m.split_whitespace().collect::<String>().to_uppercase())
+        .filter(|m| !m.is_empty() && m != "型号")
+        .collect()
+}
+
+/// 场景准入（D-575）：家用路由器**不进非家用场景、也不进有线（以太网）配单**。
+///
+/// 事实背景（2026-12-11 实测）：库内最便宜的几台「出口网关」全是家用无线路由，其中一台
+/// 官网写明 1×10/100 WAN + 3×10/100 LAN、最大上行 100Mbps、推荐带机 48 台；400 台 AP 的全光单
+/// 经济档按「只要 2 口」纯比价就选中了它——所有 AP 的上行压在一个百兆口上，物理上带不动。
+///
+/// 判据不是「点位多不多」（那是阈值，属 D-117），而是**场景**：只有「家用场景 + 全光单」
+/// 才允许家用路由出场（需求侧写 `context.scene = residential` 且 `optical: true`）。
+pub fn filter_home_routers(cands: &mut Vec<Cand>, demand: &Demand) -> Option<String> {
+    filter_home_routers_with(cands, demand, &home_router_patterns())
+}
+
+fn filter_home_routers_with(
+    cands: &mut Vec<Cand>,
+    demand: &Demand,
+    patterns: &[String],
+) -> Option<String> {
+    if patterns.is_empty() {
+        return None;
+    }
+    let home_ok = demand.optical_ok
+        && demand
+            .ctx
+            .get("scene")
+            .map(|s| s.eq_ignore_ascii_case("residential"))
+            .unwrap_or(false);
+    if home_ok {
+        return None;
+    }
+    let is_home = |sku: &str| {
+        let up = sku.split_whitespace().collect::<String>().to_uppercase();
+        patterns.iter().any(|p| up.starts_with(p.as_str()))
+    };
+    let before = cands.len();
+    cands.retain(|c| {
+        let gw = matches!(c.cls.as_deref(), Some("gateway") | Some("router"));
+        !(gw && is_home(&c.sku))
+    });
+    let n = before - cands.len();
+    if n == 0 {
+        return None;
+    }
+    Some(format!(
+        "· 按「家用路由器不进非家用场景 / 不进有线网络配单」的口径（D-575），本次已排除 {n} 台家用无线路由——出口网关只在商用网关里选；房子里的家用无线单要它们时，请在需求里写 context.scene = residential 且 optical: true"
+    ))
+}
+
 /// D-524：哪些机箱可以**不配独立主控**直接装配。
 ///
 /// 判据是官网产品描述里的**槽位结构**，不是「有没有 engine_for 边」：
@@ -4841,6 +4940,98 @@ cls: Some("switch".into()),
         let wl = effective_whitelist(text, &Default::default());
         assert_eq!(wl.len(), 1);
     }
+    // D-575：家用路由的场景准入
+    fn gw(sku: &str) -> Cand {
+        let mut c = cand(sku, 105.0, 4.0, 0.0);
+        c.cls = Some("gateway".into());
+        c
+    }
+    fn dem(scene: &str, optical: bool) -> Demand {
+        Demand {
+            title: "t".into(),
+            lines: vec![line8()],
+            rules: vec![],
+            ctx: [("scene".to_string(), scene.to_string())].into_iter().collect(),
+            poe_load_w: None,
+            optical_ok: optical,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        }
+    }
+
+    #[test]
+    fn home_router_is_excluded_from_office_plans_even_if_cheapest() {
+        let mut c = vec![gw("HOME-A1"), gw("BIZ-B1")];
+        let msg = filter_home_routers_with(&mut c, &dem("office", true), &["HOME-".into()]);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].sku, "BIZ-B1");
+        assert!(msg.unwrap().contains("家用无线路由"));
+    }
+
+    #[test]
+    fn home_router_is_excluded_from_wired_plans_even_at_home() {
+        let mut c = vec![gw("HOME-A1"), gw("BIZ-B1")];
+        assert!(filter_home_routers_with(&mut c, &dem("residential", false), &["HOME-".into()]).is_some());
+        assert_eq!(c.len(), 1);
+    }
+
+    #[test]
+    fn home_router_is_kept_for_home_optical_plans() {
+        let mut c = vec![gw("HOME-A1")];
+        assert!(filter_home_routers_with(&mut c, &dem("residential", true), &["HOME-".into()]).is_none());
+        assert_eq!(c.len(), 1);
+    }
+
+    // D-575：终端数进硬门槛（只在需求写了 terminals 时）
+    fn gw_line(qty: u32) -> LineSpec {
+        LineSpec {
+            label: "出口网关".into(),
+            class: Some("gateway".into()),
+            qty,
+            hard: vec![],
+            expect: vec![],
+            models: vec![],
+            need_poe_budget: false,
+            layer: None,
+        }
+    }
+
+    #[test]
+    fn terminals_become_a_hard_requirement_on_the_gateway_only() {
+        let mut d = dem("office", false);
+        d.lines = vec![gw_line(1), line8()];
+        d.ctx.insert("terminals".into(), "400".into());
+        let msg = apply_terminal_capacity(&mut d);
+        assert!(msg.unwrap().contains("400"));
+        assert_eq!(d.lines[0].hard.len(), 1);
+        assert_eq!(d.lines[0].hard[0].slot, "client_capacity");
+        assert!(d.lines[1].hard.iter().all(|r| r.slot != "client_capacity"), "交换机不按带机量判");
+    }
+
+    #[test]
+    fn no_terminals_means_no_capacity_gate() {
+        let mut d = dem("office", false);
+        d.lines = vec![gw_line(1)];
+        assert!(apply_terminal_capacity(&mut d).is_none());
+        assert!(d.lines[0].hard.is_empty());
+    }
+
+    #[test]
+    fn terminal_gate_is_not_added_twice() {
+        let mut d = dem("office", false);
+        d.lines = vec![gw_line(1)];
+        d.ctx.insert("terminals".into(), "50".into());
+        apply_terminal_capacity(&mut d);
+        apply_terminal_capacity(&mut d);
+        assert_eq!(d.lines[0].hard.len(), 1);
+    }
+
+    #[test]
+    fn home_router_list_parses_prefixes_and_skips_comments() {
+        let t = "# 注释\n型号\t依据\nHOME-\t家用\n biz_9 \t小商铺\n";
+        assert_eq!(parse_home_router_list(t), vec!["HOME-".to_string(), "BIZ_9".to_string()]);
+    }
+
 }
 
 #[cfg(test)]
@@ -6691,4 +6882,5 @@ mod onu_capacity_tests {
         assert_eq!(cands[1].supply.get("onu_access_max").copied(), Some(400.0), "锁 A 不许顺手抬 B");
         assert!(cands[1].gateway_lock.is_none());
     }
+
 }

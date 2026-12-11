@@ -509,7 +509,11 @@ fn main() {
         println!();
     }
 
-    let cands = load_candidates(&db, &classes, demand.optical_ok);
+    let mut cands = load_candidates(&db, &classes, demand.optical_ok);
+    // D-575：家用路由器不进非家用场景 / 不进有线配单
+    if let Some(msg) = ictwb_ingest::plan::filter_home_routers(&mut cands, &demand) {
+        println!("{msg}");
+    }
     // D-544：族隔离不许静默。以太网单挡掉的易光整机必须说出来，否则用户以为库里没这些货。
     if !demand.optical_ok {
         let n = optical_filtered_count(&db);
@@ -592,6 +596,10 @@ fn main() {
         // review 273 必修（P2）：自动补的网关要按库内真有的宽度封顶——
         // 库里最宽都不够时按最宽的配、并把话说明，不许拿一台插不下的机器去出价。
         if let Some(msg) = ictwb_ingest::plan::clamp_gateway_ports(&mut demand, &cands) {
+            println!("{msg}");
+        }
+        // D-575：需求给了终端数，带机量进硬门槛
+        if let Some(msg) = ictwb_ingest::plan::apply_terminal_capacity(&mut demand) {
             println!("{msg}");
         }
     }
