@@ -1834,3 +1834,16 @@ fn ten_gig_copper_subset_does_not_inflate_copper_total() {
         .expect("要总电口硬约束");
     assert_eq!(cu, 48, "分项不许把合计抬到 72");
 }
+
+#[test]
+fn unknown_huge_rate_is_not_taken_as_port_count() {
+    // round 406：`125G电口` 不是 125 个口，也不该当成合法速率；要说出来。
+    let n = digest("交换机 125G电口 1台");
+    assert_eq!(n.ports, None, "125 不许当口数");
+    assert!(n.unsure.iter().any(|u| u.contains("125G")), "{:?}", n.unsure);
+
+    // 反例：合法速率与 2 位口数都不受影响
+    assert_eq!(digest("交换机 100G口 2台").ports, None);
+    assert_eq!(digest("交换机 24个GE口 1台").gige_copper.or(digest("x").ports), Some(24));
+    assert_eq!(digest("交换机 24个电口 1台").ports, Some(24));
+}

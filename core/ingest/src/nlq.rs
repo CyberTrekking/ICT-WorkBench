@@ -1090,6 +1090,66 @@ fn mask_ultra_rate_as_skip(t: &str) -> String {
     s
 }
 
+/// round 406：`125G电口` 这类「三位数 + G」既不是口数也不是合法速率，整段被当 125 个电口。
+///
+/// 已知速率档（10/25/40/50/100/200/400/800、2.5）之外的 3 位及以上数字紧跟 `G`，
+/// 只可能是笔误（`125G`≈`12.5G`？）或库里根本没有的速率。抹成「未知速率」：
+/// 端口账不再把它当口数，`unknown_huge_rate_tokens` 另外负责把它报给客户。
+fn mask_unknown_huge_rate(t: &str) -> String {
+    const KNOWN: [&str; 8] = ["100", "200", "400", "800", "10", "25", "40", "50"];
+    let b: Vec<char> = t.chars().collect();
+    let mut out = String::with_capacity(t.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i].is_ascii_digit() {
+            let st = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            let digits: String = b[st..i].iter().collect();
+            let is_g = matches!(b.get(i), Some('G') | Some('g'));
+            let big = digits.len() >= 3 && !KNOWN.contains(&digits.as_str());
+            if is_g && big {
+                out.push_str("未知高速率");
+                i += 1; // 吃掉 G
+                continue;
+            }
+            out.push_str(&digits);
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+/// 给客户报「这几个数不是速率」的清单（`125G` / `150G` …）。只 3 位以上，避免误报 `24G`。
+fn unknown_huge_rate_tokens(t: &str) -> Vec<String> {
+    const KNOWN: [&str; 8] = ["100", "200", "400", "800", "10", "25", "40", "50"];
+    let b: Vec<char> = t.chars().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i].is_ascii_digit() {
+            let st = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            let digits: String = b[st..i].iter().collect();
+            if matches!(b.get(i), Some('G') | Some('g'))
+                && digits.len() >= 3
+                && !KNOWN.contains(&digits.as_str())
+                && !out.contains(&format!("{digits}G"))
+            {
+                out.push(format!("{digits}G"));
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
 fn sum_ports(seg: &str) -> (u32, u32) {
     let mut cu = 0u32;
     let mut fi = 0u32;
@@ -1257,7 +1317,7 @@ fn mask_gig_g_with_port_as_ge(t: &str) -> String {
 
 fn gige_copper_count(t: &str) -> u32 {
     // 千兆速率词（按长度降序，长的先匹配：「1000Mbps」不要被「1000M」截走）。
-    let __masked = mask_gig_g_with_port_as_ge(&mask_ultra_rate_as_fiber(t));
+    let __masked = mask_gig_g_with_port_as_ge(&mask_ultra_rate_as_fiber(&mask_unknown_huge_rate(t)));
     let t: &str = &__masked;
     const TOKENS: [&str; 6] = ["10/100/1000", "1000mbps", "1000base", "1000m", "千兆", "ge"];
     let b: Vec<char> = t.chars().collect();
@@ -2263,7 +2323,7 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
     // round 392：≥50G 的「N 个 400GE 口」在端口合计里**整段跳过**——它不是千兆光口，
     // 也不是电口。改写成「高速」抹掉「口」字，下面按非端口跳过；
     // 库内没有这些速率的槽位，缺口由 `high_speed_fiber_count` 单独出声。
-    let seg = mask_copper_rate(&mask_ultra_rate_as_skip(seg));
+    let seg = mask_copper_rate(&mask_ultra_rate_as_skip(&mask_unknown_huge_rate(seg)));
     let chars: Vec<char> = seg.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -2766,10 +2826,18 @@ pub fn digest(text: &str) -> Nlq {
     let mut n = Nlq::default();
     // 「四十八个光口」「一台」这类中文数字先换成阿拉伯数字，后面所有解析共享一份口径
     let owned = cn_to_arabic(text.trim());
-    let t = owned.as_str();
+    // round 406：先把「125G」这类非速率数抹掉再解析；提示用未抹的原文生成（见下）。
+    let masked = mask_unknown_huge_rate(&owned);
+    let t = masked.as_str();
     if t.is_empty() {
         n.unsure.push("需求是空的".into());
         return n;
+    }
+    // round 406：`125G电口` 这种不是速率的数，先当面问一句，别静默当 125 个口。
+    for tok in unknown_huge_rate_tokens(&owned) {
+        n.unsure.push(format!(
+            "「{tok}」不是常见以太网速率（常见为 10G / 25G / 40G / 100G / 400G），这几位数没当口数用，请确认是速率还是笔误"
+        ));
     }
 
     n.copper_contra = copper_base_t_with_fiber_word(t);
