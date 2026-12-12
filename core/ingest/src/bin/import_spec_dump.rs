@@ -11,6 +11,10 @@
 //! cargo run -p ictwb-ingest --bin import_spec_dump -- \
 //!   --db .local/ictwb.db --dump .local/spec-dump --report .local/spec-import-report.json
 //! ```
+//!
+//! `--complete`：人工声明「这批 dump 抓全了」。补参队列判「官网没有」只认全量批次
+//! （`<dump>/manifest.json` 的 `{"complete": true}` 或这个开关）；不声明时，批次里缺席的型号
+//! 只算「这次没抓到」，按次日/第三日重试。本仓不生产 dump，所以这个开关是「全量」的兜底声明。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -31,6 +35,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut db = PathBuf::from(".local/ictwb.db");
     let mut dump = PathBuf::from(".local/spec-dump");
     let mut report: Option<PathBuf> = None;
+    // 人工声明「这批 dump 是全量」。没有 manifest 时，这是唯一能让「官网没有」这条路走通的开关：
+    // 本仓没有 dump 的生产方（抓取脚本在仓外），所以不能指望它一定写 manifest.json。
+    let mut assume_complete = false;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -39,6 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--db" => { db = PathBuf::from(&args[i + 1]); i += 2; }
             "--dump" => { dump = PathBuf::from(&args[i + 1]); i += 2; }
             "--report" => { report = Some(PathBuf::from(&args[i + 1])); i += 2; }
+            "--complete" => { assume_complete = true; i += 1; }
             other => return Err(format!("未知参数 {other}").into()),
         }
     }
@@ -137,7 +145,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let today = ictwb_spec_job::schedule::today(conn)?;
     let due_skus = ictwb_spec_job::schedule::at_startup(conn, &today)?;
     // 这批 dump 有没有声明「全量抓过」：没有声明就**不许**把缺席判成「官网没有」
-    let batch_complete = ictwb_ingest::dump_batch_is_complete(&dump);
+    let batch_complete = assume_complete || ictwb_ingest::dump_batch_is_complete(&dump);
     let matched_ids: BTreeSet<String> = matched.iter().map(|(_, sid)| sid.clone()).collect();
     let mut queue_report = serde_json::Map::new();
     for sku in &due_skus {
