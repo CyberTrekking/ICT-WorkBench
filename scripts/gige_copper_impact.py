@@ -55,14 +55,34 @@ def gigify(obj):
     return hit
 
 
+def preflight():
+    """跑之前先确认三件必需文件都在。
+
+    为什么：脚本靠「两次跑出来的合计成本不同」判影响。若 db / 分类表 / 可执行文件缺失，
+    `plan_network` 起不来、输出为空，两次都是「解析出 0 个档位」，脚本会静默打印
+    「affected_rows=0」并 rc=0——在 worktree 里复核的人会拿到一份「一条都不受影响」的假清单
+    （review 346 P3-346-1 实测：scanned=0 affected_rows=0、退出码 0）。
+    """
+    missing = [p for p in (BIN, DB, CLS) if not os.path.exists(p)]
+    if missing:
+        print(f"PREFLIGHT_FAIL：缺 {missing}", file=sys.stderr)
+        print("  在 worktree 里复跑必须整份复制 .local 顶层："
+              "find .local -maxdepth 1 -type f -exec cp -p {} <worktree>/.local/ \\;",
+              file=sys.stderr)
+        return False
+    return True
+
+
 def main():
+    if not preflight():
+        return 2
     args = sys.argv[1:]
     limit = None
     if args[:1] == ["--limit"]:
         limit = int(args[1]); args = args[2:]
     files = args or sorted(glob.glob(os.path.join(ROOT, "临时/probes/*.json"))) + sorted(
         glob.glob(os.path.join(ROOT, ".local/demands/*.json")))
-    rows, scanned, affected = [], 0, 0
+    rows, scanned, affected, parse_fail = [], 0, 0, 0
     for f in files:
         if not f.endswith(".json"):
             continue
@@ -72,10 +92,17 @@ def main():
             continue
         if not any(h.get("slot") == "copper_ports" for ln in obj.get("lines", []) for h in ln.get("hard", [])):
             continue
-        scanned += 1
-        if limit and scanned > limit:
+        if limit and scanned >= limit:
             break
+        scanned += 1
         cur = run(f)
+        if not cur:
+            # 「一个档位都解析不出来」= 这台机器没跑出方案，不是「金额没变」。必须报错，
+            # 不能算进「零影响」（review 346 P3-346-1 的根因）。
+            parse_fail += 1
+            rows.append((os.path.basename(f)[:-5], "", "", None, None, None, "", "",
+                         "跑不出方案（0 个档位）"))
+            continue
         var_obj = json.loads(json.dumps(obj))
         labels = gigify(var_obj)
         tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
@@ -84,6 +111,11 @@ def main():
             new = run(tmp.name)
         finally:
             os.unlink(tmp.name)
+        if not new:
+            parse_fail += 1
+            rows.append((os.path.basename(f)[:-5], ",".join(labels), "", None, None, None,
+                         "", "", "改后跑不出方案（0 个档位）"))
+            continue
         name = os.path.basename(f)[:-5]
         for tier in cur:
             ct, nt = cur[tier]["total"], new.get(tier, {}).get("total")
@@ -100,8 +132,17 @@ def main():
     print("demand\tchanged_lines\ttier\tcost_now\tcost_new\tdelta\tmodel_now\tmodel_new\tnote")
     for r in rows:
         print("\t".join("" if v is None else (f"{v:.2f}" if isinstance(v, float) else str(v)) for v in r))
-    print(f"# scanned={scanned} affected_rows={affected}", file=sys.stderr)
+    print(f"# scanned={scanned} affected_rows={affected} parse_fail={parse_fail}", file=sys.stderr)
+    if parse_fail:
+        print(f"PARSE_FAIL：{parse_fail} 份单跑不出档位，本次清单不完整、不得当证据用",
+              file=sys.stderr)
+        return 2
+    if scanned == 0:
+        print("PREFLIGHT_FAIL：语料里没扫到任何带 copper_ports 硬约束的单（路径不对？）",
+              file=sys.stderr)
+        return 2
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

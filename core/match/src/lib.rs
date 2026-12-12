@@ -136,11 +136,6 @@ pub const REGISTERED_SLOTS: &[&str] = &[
     // 实测把容量/转发放开后会选到「16 个百兆口 + 1 个千兆口」的机型去接千兆需求。
     // 官网把两种口分列写着，单独存一列才判得出来。
     "copper_gige_ports",
-    // round 347：更快电口的真实口数（只入库，未接判定）
-    "copper_2_5g_ports",
-    "copper_10g_ports",
-    // round 347：光电复用口（一个口光电二选一），单独成槽避免端口账重复计
-    "combo_ports",
     // D-575：整机带机量（官网「推荐整机带终端数」）。round 281 补了数据却没登记，
     // `judge()` 对未登记槽位一律不出判定 → 凡写了 terminals 的需求整层不可交付。
     "client_capacity",

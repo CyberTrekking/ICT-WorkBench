@@ -204,11 +204,13 @@ mod tests {
         // D-554 再补 onu_port_max / onu_card_max / onu_access_max（PON 容量三档：
         //   口够 ≠ 带得动；round 196 实测 500 点位交付了整机上限 400 的机器）
         // round 347 再补 copper_2_5g_ports / copper_10g_ports / combo_ports
-        //   （端口证据面：在册、可判，但**没有需求侧消费者**——是否接判定另行拍板）
+        //   **只入库、不接判定**：consumer=rule_only，不进判定白名单（review 347 P2-347-1：
+        //   这三个槽归属口径未拍板，进了白名单就等于提前把判定权发出去——实测同一个
+        //   手写需求因多登记一行会多淘汰 5 台）。等口径拍板那轮再移进白名单并改这里的数。
         // 新增槽位时这两个数要同步改——它们是「注册表没被偷偷加塞」的守卫，不是估算值
-        assert_eq!(r.slots.len(), 40, "38 判定面 + 2 上下文");
+        assert_eq!(r.slots.len(), 40, "35 判定 + 2 上下文 + 3 只入库");
         let judgeable = r.slots.iter().filter(|s| s.consumer.as_deref() != Some("rule_only")).count();
-        assert_eq!(judgeable, 38, "判定面 38 个（35 个有需求消费者 + 3 个端口证据）");
+        assert_eq!(judgeable, 35, "参与硬约束判定的 35 个");
         assert!(r.is_partial());
         assert!(r.planned_total > 12);
         assert!(r.slots.iter().any(|s| s.id == "poe_in_w"), "T12 建议换入 poe_in_w");

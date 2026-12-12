@@ -913,7 +913,9 @@ fn describe(u: &ictwb_match::Unknown) -> String {
         ictwb_match::Unknown::NoValue => "有参数行但没有可用值".into(),
         ictwb_match::Unknown::NoVeto { grade } => format!("证据 {} 无淘汰权，须人工确认", grade.as_str()),
         ictwb_match::Unknown::NoTier => "有值但没有速率档".into(),
-        ictwb_match::Unknown::Unregistered => "该槽位还没编号，不参与判定".into(),
+        // 两种情形共用这一句：真没登记的槽位，和「已入库但口径没拍板、只供规则用」的槽位。
+        // 原话「还没编号」对后者是错的——它明明有编号，只是没进判定白名单。
+        ictwb_match::Unknown::Unregistered => "该槽位未接入判定（未登记，或已入库但口径待拍板）".into(),
     }
 }
 
