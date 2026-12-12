@@ -1439,6 +1439,17 @@ fn copper_pair(seg: &str, stated: u32) -> (u32, u32) {
     let g = gige_copper_count(seg);
     if g == 0 {
         // 完全没写千兆：总电口就是逐段合计（清单路径传进来的 `stated` 可能是 0）
+        //
+        // round 405：「48 个电口，其中 24 个万兆电口」也是**合计 + 分项**，分项（万兆电口）
+        // 没有千兆词，所以 `g == 0` 走到这里，逐段加成 72。判据与下面那条 `mark` 分支同源：
+        // 有明确总数 + 有「其中/含」标记 → 以总数为准，分项只算「这 24 个是万兆」。
+        let mark = ["其中", "里有", "当中", "包含", "内含", "（", "(", "【", "：", ":"]
+            .iter()
+            .any(|k| seg.contains(k));
+        let outer = outer_total(seg);
+        if mark && outer > 0 {
+            return (outer.max(stated), 0);
+        }
         return (stated.max(sum_ports(seg).0), 0);
     }
     let sum = sum_ports(seg).0;

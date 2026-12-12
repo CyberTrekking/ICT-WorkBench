@@ -1820,3 +1820,17 @@ fn generic_fiber_total_plus_gig_subset_is_not_double_counted() {
         .expect("要有光口硬约束");
     assert_eq!(fib2, 24, "独立字段不许被合计规则压掉");
 }
+
+#[test]
+fn ten_gig_copper_subset_does_not_inflate_copper_total() {
+    // round 405：「48 个电口，其中 24 个万兆电口」= 合计 48，不是 72。
+    let n = digest("交换机 48个电口 其中24个万兆电口 1台");
+    let v = to_demand(&n, "t").expect("配得出来");
+    let hard = v["lines"][0]["hard"].as_array().unwrap();
+    let cu = hard
+        .iter()
+        .find(|h| h["slot"] == "copper_ports")
+        .and_then(|h| h["at_least"].as_u64())
+        .expect("要总电口硬约束");
+    assert_eq!(cu, 48, "分项不许把合计抬到 72");
+}
