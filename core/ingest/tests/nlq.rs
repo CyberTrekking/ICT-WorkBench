@@ -937,3 +937,87 @@ fn digest_sums_two_parallel_totals() {
         assert_eq!(line["qty"].as_f64().unwrap_or(0.0), want_qty, "{text} 的台数不对：{line}");
     }
 }
+
+// ---- round 357（review 356 的两条 P2 + 两条 P3）----
+
+#[test]
+fn ten_gig_layer_in_bill_of_materials_is_not_dropped_or_doubled() {
+    // P2-356-1：`24个10GE光口` 在清单路径里既不算电口也不算千兆光口，整层被当成
+    // 「没写端口」丢进 out_of_scope（另需采购），接入层一台不配；数量后置写法又双算成千兆 + 万兆。
+    let (lines, _) = bom_layers("接入交换机 24个10GE光口 2台；核心交换机 48个千兆电口 1台")
+        .expect("这是按层清单");
+    let first = &lines[0];
+    let hard = hard_pairs(first);
+    assert_ne!(first["class"].as_str().unwrap_or(""), "out_of_scope", "整层不许被当库外物料：{first}");
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n == 24.0),
+        "24 个万兆口要落在万兆槽：{hard:?}"
+    );
+
+    // bom 只认 ≥2 层（单层会交回自由文本解析），所以带一条核心层把清单凑成两层
+    for text in [
+        "接入交换机 10GE光口24个 2台；核心交换机 48个千兆电口 1台",
+        "接入交换机 10G SFP+ 24个 2台；核心交换机 48个千兆电口 1台",
+    ] {
+        let (lines, _) = bom_layers(text).unwrap_or_else(|| panic!("{text} 要能按层解析"));
+        let hard = hard_pairs(&lines[0]);
+        assert!(
+            hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n == 24.0),
+            "{text}：万兆要落万兆槽：{hard:?}"
+        );
+        assert!(
+            !hard.iter().any(|(s, _)| s == "fiber_ports"),
+            "{text}：万兆口不许再算一遍千兆（双算）：{hard:?}"
+        );
+    }
+}
+
+#[test]
+fn two_point_five_written_as_sfp_or_module_is_flagged() {
+    // P2-356-2：D-580 的口径是「2.5G 按千兆顶 + 明示」，但 `2.5G SFP` / `2.5G 光模块`
+    // 这几种写法原来既不明示、还落到铜口槽（24 个 2.5G 上联被配成 24 口铜口机）。
+    for text in [
+        "接入交换机 24个2.5G SFP 2台；核心交换机 48个千兆电口 1台",
+        "接入交换机 2.5G SFP 24个 2台；核心交换机 48个千兆电口 1台",
+        "接入交换机 24个2.5G光模块 2台；核心交换机 48个千兆电口 1台",
+        "接入交换机 24个2.5G SFP口 2台；核心交换机 48个千兆电口 1台",
+    ] {
+        let (lines, notes) = bom_layers(text).unwrap_or_else(|| panic!("{text} 要能按层解析"));
+        let hard = hard_pairs(&lines[0]);
+        assert!(
+            hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 24.0),
+            "{text}：2.5G 按千兆顶，要落 fiber_ports：{hard:?}"
+        );
+        assert!(
+            !hard.iter().any(|(s, _)| s == "copper_ports"),
+            "{text}：2.5G 是光口，不许落铜口槽：{hard:?}"
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("2.5G") && n.contains("速率不足")),
+            "{text}：必须明示速率不足：{notes:?}"
+        );
+    }
+}
+
+#[test]
+fn two_point_five_with_trailing_count_is_not_an_error() {
+    // P3-356-4：「2.5G 光口 24 个」数量后置，digest 侧原来整句 ERR「既没说端口」，
+    // 清单路径同写法却是对的——两条路又分叉。
+    for text in ["2.5G光口24个", "2.5G SFP 24个", "24个2.5G光模块"] {
+        let n = digest(text);
+        let d = to_demand(&n, "t").unwrap_or_else(|e| panic!("{text} 应当成层：{e}"));
+        let hard = hard_pairs(&d["lines"][0]);
+        assert!(
+            hard.iter().any(|(s, v)| s == "fiber_ports" && *v == 24.0),
+            "{text}：要按千兆顶落 24 个光口：{hard:?}"
+        );
+        let notes: Vec<String> = d["parse_notes"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        assert!(
+            notes.iter().any(|s| s.contains("2.5G") && s.contains("速率不足")),
+            "{text}：必须明示速率不足：{notes:?}"
+        );
+    }
+}

@@ -184,7 +184,21 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 }
             }
         }
-        if cu == 0 && fi == 0 {
+        // round 357（review 356 P2-1）：`24个10GE光口` / `24个10G SFP+` 在 `ports_in` 里是 `TenG`，
+        // 既不进 `cu` 也不进 `fi`，于是整层被当成「没写端口」丢进 `out_of_scope`（另需采购），
+        // 接入层整层不配。万兆口就是端口需求，这里先探一眼再判空。
+        let ten_pre = ten_gig_count(seg)
+            .unwrap_or(0)
+            .max(sum_ten_ports(seg))
+            .max(
+                rate_coded_fiber_counts(seg)
+                    .into_iter()
+                    .filter(|(r, _)| r == "10G")
+                    .map(|(_, c)| c)
+                    .max()
+                    .unwrap_or(0),
+            );
+        if cu == 0 && fi == 0 && ten_pre == 0 {
             // 「防火墙 1 台」这种：没有端口数，但它是真需求，不能静默丢掉。
             // 只放行出口类（网关/路由/防火墙），其余（摄像机等）仍交给 out_of_scope 那条路。
             // D-487：网桥 2 对、机柜 2 台、硬盘 20 块、电源模块 1 块这类没有端口数的行，
@@ -1253,12 +1267,76 @@ fn high_speed_fiber_count(t: &str) -> Vec<(String, u32)> {
 /// 需求写了几个 `2.5G` 光口。库里没有 2.5G 光口槽位：当前口径是**按千兆光口顶**
 /// （判定面不动，等用户拍板再决定是否视为配不出），但必须在结果页说清速率不足（round 356）。
 fn two_point_five_fiber_count(t: &str) -> u32 {
-    rate_coded_fiber_counts(t)
+    let by_kou = rate_coded_fiber_counts(t)
         .into_iter()
         .filter(|(r, _)| r == "2.5G")
         .map(|(_, c)| c)
         .max()
-        .unwrap_or(0)
+        .unwrap_or(0);
+    by_kou.max(two_point_five_media_count(t))
+}
+
+/// `2.5G` 写在 `SFP` / `光模块` 前的写法：`24个2.5G SFP`、`2.5G SFP 24个`、`24个2.5G光模块`。
+///
+/// round 357（review 356 P2-2）：D-580 只说「写了 2.5G 光口要明示」，实际清单里这几种写法
+/// 一个都没被认成 2.5G —— `24个2.5G SFP` 静默给出 24 个铜口 + 1 个光口、零提示。
+/// 口径不变（千兆顶 + 明示），只是把「2.5G 光口」的同义写法补齐。
+fn two_point_five_media_count(t: &str) -> u32 {
+    let b: Vec<char> = t.chars().collect();
+    let mut best = 0u32;
+    let mut i = 0usize;
+    while i < b.len() {
+        // 锚点：SFP / 光模块
+        let sfp = i + 2 < b.len() && b[i].eq_ignore_ascii_case(&'S') && b[i + 1].eq_ignore_ascii_case(&'F') && b[i + 2].eq_ignore_ascii_case(&'P');
+        let module = i + 2 < b.len() && b[i] == '光' && b[i + 1] == '模' && b[i + 2] == '块';
+        if !(sfp || module) {
+            i += 1;
+            continue;
+        }
+        // 往前取代号（可能隔着空格）
+        let mut k = i;
+        while k > 0 && b[k - 1] == ' ' {
+            k -= 1;
+        }
+        let mut cs = k;
+        while cs > 0 && (b[cs - 1].is_ascii_alphanumeric() || matches!(b[cs - 1], '.' | '-' | '+' | '/')) {
+            cs -= 1;
+        }
+        let code: String = b[cs..k].iter().collect::<String>().trim().to_string();
+        let matched = rate_of_code(&code) == Some("2.5G");
+        if matched {
+            // 数量在代号前
+            let mut m = cs;
+            while m > 0 && (b[m - 1] == ' ' || b[m - 1] == '个') {
+                m -= 1;
+            }
+            let mut end = m;
+            while m > 0 && b[m - 1].is_ascii_digit() {
+                m -= 1;
+            }
+            let mut cnt = 0u32;
+            if end > m {
+                cnt = b[m..end].iter().collect::<String>().parse().unwrap_or(0);
+            }
+            if cnt == 0 {
+                // 数量在介质词后：「2.5G SFP 24个」
+                let mut q = i + if sfp { 3 } else { 3 };
+                while q < b.len() && (b[q] == ' ' || b[q] == '个' || b[q] == '口' || b[q] == '+') {
+                    q += 1;
+                }
+                let mut e2 = q;
+                while e2 < b.len() && b[e2].is_ascii_digit() {
+                    e2 += 1;
+                }
+                if e2 > q {
+                    cnt = b[q..e2].iter().collect::<String>().parse().unwrap_or(0);
+                }
+            }
+            best = best.max(cnt);
+        }
+        i += 3;
+    }
+    best
 }
 
 /// 光口代号里的速率：`2.5G` / `10GE` / `25G` / `40G` / `100G` 才算高速。
@@ -1592,9 +1670,12 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
             //    （出现数字即已跨到下一字段，如「电口+上行4个2.5GE光口」），也归本数字。
             // round 353：裸「口」也算介质载体（「24个GE口+4个电口」的 `GE` 后面就是「口」）。
             // 只认「口」本身，不认「端口」以外的长词；介质仍由后面 judge 判，认不出就是 Ambiguous。
+            let rest_up = rest.to_uppercase();
             let starts_media = rest.starts_with("电口")
                 || rest.starts_with("光口")
                 || rest.starts_with("端口")
+                || rest.starts_with("光模块")
+                || rest_up.starts_with("SFP")
                 || rest.starts_with('口');
             // 只检查首个介质词**之前**有没有数字：台数写在后面（「…端口 1台」）不影响归属。
             let first_media = ["电口", "光口", "端口"]
@@ -1617,8 +1698,10 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
             } else if idx > 0 && (starts_media || near_media) {
                 // 按**最近的那个介质词**判，不能整段找「光口」——
                 // 「…BASE-T电口 4个SFP+光口」里 24 的介质是「电口」，扫全段会把光口算到它头上。
+                // round 357（review 356 P2-2）：「2.5G SFP」「2.5G 光模块」是光口，
+                // 原来只认「光口」二字，SFP 写法落到电口，24 个 2.5G 上联被配成铜口机。
                 let fiber = if starts_media {
-                    rest.starts_with("光口")
+                    rest.starts_with("光口") || rest.starts_with("光模块") || rest_up.starts_with("SFP")
                 } else {
                     match first_media {
                         Some((_, "光口")) => true,
@@ -1636,9 +1719,35 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
         // round 353：「千兆口 4 个」「普通口 20 个」——数字写在「口」**后面**，
         // 旧逻辑只看数字后面跟着什么，这类整句读不出端口。判据：单位是「个」且数字前一位是「口」。
         let num_after_kou = unit == Some('个') && start > 0 && chars[start - 1] == '口';
+        // round 357（review 356 P2-1/P2-2）：「10G SFP+ 24个」「2.5G SFP 24个」这类
+        // **介质词在前、数量在后**的写法，`num_after_kou` 只认「口 N 个」，SFP/光模块
+        // 一律读不出来：万兆整层被当「没写端口」丢掉，2.5G 落到铜口槽。
+        let post_media: Option<Media> = if matches!(unit, Some('个') | Some('口')) {
+            let mut k = start;
+            while k > 0 && matches!(chars[k - 1], ' ' | '个' | '+' | '口') {
+                k -= 1;
+            }
+            let pre: String = chars[k.saturating_sub(20)..k].iter().collect();
+            let up = pre.to_uppercase();
+            let media_word = up.ends_with("SFP") || pre.ends_with("光模块") || pre.ends_with("光口");
+            if media_word {
+                if up.contains("10G") {
+                    Some(Media::TenG)
+                } else {
+                    // 千兆 / 2.5G / GE / 无速率词的 SFP 都按千兆光口算（2.5G 按 D-580 拍板「千兆顶」）
+                    Some(Media::Fiber)
+                }
+            } else {
+                None
+            }
+        } else {
+            // 「… SFP 2 台」里的 2 是台数，不是口数：只在单位是「个 / 口」时才算介质后置
+            None
+        };
         let is_port = speed_media.is_some()
             || direct_media.is_some()
             || pre_media.is_some()
+            || post_media.is_some()
             || num_after_kou
             || unit == Some('口')
             || (unit == Some('个')
@@ -1708,18 +1817,26 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
             // 只写了速率（千兆 / 百兆 / GE）没写「电口」的，按铜口算——光口会写「光」。
             let pre2: String = chars[start.saturating_sub(6)..start].iter().collect();
             let up2 = pre2.to_uppercase();
-            let speed_copper = pre2.contains("千兆")
-                || pre2.contains("百兆")
-                || pre2.contains("十兆")
-                || up2.contains("GE");
-            judge(&pre2)
-                .or(if speed_copper { Some(Media::Copper) } else { None })
-                .unwrap_or(Media::Ambiguous)
+            // round 357（review 356 P2-1）：「10GE 光口 24 个」这类数量后置写法，
+            // 介质是「光口」但速率是万兆，原来只判成 Fiber，于是 24 个万兆口又被算一遍千兆（双算）。
+            if up2.contains("10G") {
+                Media::TenG
+            } else {
+                let speed_copper = pre2.contains("千兆")
+                    || pre2.contains("百兆")
+                    || pre2.contains("十兆")
+                    || up2.contains("GE");
+                judge(&pre2)
+                    .or(if speed_copper { Some(Media::Copper) } else { None })
+                    .unwrap_or(Media::Ambiguous)
+            }
         } else if let Some(m) = speed_media {
             // 「个GE电口 / 个2.5GE光口」：介质词与数字之间只有速率前缀，归属最确定
             m
         } else if let Some(m) = pre_media {
             m // 紧邻数字的介质词最可信（「光口≥24」），优先于后面可能属于下一字段的词
+        } else if let Some(m) = post_media {
+            m // 「10G SFP+ 24个」「2.5G SFP 24个」：介质与速率都在数量前面
         } else if let Some(m) = direct_media {
             m
         } else if unit == Some('个') || unit == Some('口') {
@@ -2122,6 +2239,12 @@ pub fn digest(text: &str) -> Nlq {
         if gig > 0 {
             n.fiber_min = Some(n.fiber_min.map_or(gig, |f| f.max(gig)));
         }
+    }
+    // round 357（P3-356-4）：「2.5G 光口 24 个」这种数量后置写法，`bare_fiber_count` 只认
+    // 「数字 + 光口」，digest 侧整句报「既没说端口」。2.5G 已按 D-580 拍板「千兆顶」，
+    // 这里把它当作千兆光口的下限补上（只补不覆盖）。
+    if n.two_five_fiber > 0 {
+        n.fiber_min = Some(n.fiber_min.map_or(n.two_five_fiber, |f| f.max(n.two_five_fiber)));
     }
     if n.capacity_gbps.is_some() {
         n.hits.push(Hit { slot: "switch_capacity_gbps".into(), value: format!("{}", n.capacity_gbps.unwrap()), evidence: "交换容量".into(), how: "stated" });
