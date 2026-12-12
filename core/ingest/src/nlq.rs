@@ -1610,8 +1610,18 @@ fn rate_coded_fiber_counts(t: &str) -> Vec<(String, u32)> {
         }
         let code: String = b[k..i].iter().collect::<String>().trim().to_string();
         let rate = rate_of_code(&code);
-        if bare_port && !matches!(rate, Some("50G" | "200G" | "400G" | "800G")) {
-            // 裸「口」只有 ≥50G 才算光口；`24 个 GE 口` 这类仍归电口账，不许在这里截走。
+        if bare_port
+            && !matches!(
+                rate,
+                Some("25G" | "40G" | "50G" | "100G" | "200G" | "400G" | "800G")
+            )
+        {
+            // 裸「口」只有**库里不存在对应速率电口**的那几档才算光口；
+            // `24 个 GE 口` / `24 个 10G 口`（有专用判据）这类仍归原路，不许在这里截走。
+            //
+            // round 403（P3-392-1）：原来白名单只有 ≥50G，25/40/100G 的裸口整段静默——
+            // 客户写「24 个 40G 口」得到的是「没认出任何可配单的信息」，利润最高的一层丢了。
+            // 40G 铜口在商用产品里不存在（40GBASE-T 极罕见），所以「40G 口」只能是光口。
             i += 1;
             continue;
         }

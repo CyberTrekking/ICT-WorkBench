@@ -1772,3 +1772,26 @@ fn layered_list_spells_out_per_unit_basis_too() {
     let (single, _) = bom_layers("48个电口 1台").expect("按清单识别");
     assert!(single[0]["port_basis"].is_null(), "单台不该多话");
 }
+
+#[test]
+fn bare_25_40_100g_ports_are_read_not_silent() {
+    // round 403（P3-392-1）：25/40/100G 裸口原来整段静默，现在必须"认出来并说配不出"。
+    for rate in ["25G", "40G", "100G"] {
+        let text = format!("交换机 24个{rate}口 1台");
+        let n = digest(&text);
+        let err = to_demand(&n, &text).expect_err("库里没有该速率，必须拒");
+        assert!(err.contains("光口"), "{rate}: {err}");
+        assert!(err.contains("没有能配"), "{rate} 要说清是没货不是漏读: {err}");
+    }
+    // `24 个 GE 口` 仍走电口账，不被这条截走
+    let n = digest("交换机 24个GE口 1台");
+    let v = to_demand(&n, "t").expect("GE 口能配");
+    assert_eq!(v["lines"][0]["hard"][0]["slot"], "copper_gige_ports");
+}
+
+#[test]
+fn layered_bare_40g_ports_get_a_note_instead_of_vanishing() {
+    let (lines, notes) = bom_layers("接入交换机 48个千兆电口 1台；核心 24个40G口 2台").expect("清单");
+    assert!(lines.iter().any(|l| l["class"] == "out_of_scope"), "40G 层要单列出来");
+    assert!(notes.iter().any(|n| n.contains("40G 光口")), "必须有提示：{notes:?}");
+}

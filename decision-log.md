@@ -42,6 +42,7 @@
 | 2026-12-12 | round 375（收 374 判词） | **`failed` 从可选改必填并校验形状**：`complete:true` 时缺 `failed` 键、非数组、混入非字符串一律拒并给专门 reason；`failed: []` 才表示本批无失败；`load_dump` 补 `is_file` 防 `.json` 目录崩。测试 724/0 | review ROUND 374 P2-374-1 + nit |
 | 2026-12-12 | round 376（收 375 判词） | **manifest 全量也要 ≥1 个型号**：空目录 + `failed:[]` 不再认（抓取全挂的最危险形状）；失败清单点名已抓型号时 reason 提示「可能来自别的批次」；文档写明「机器声明全量的前提是先能统计失败」。测试 724/0 | review ROUND 375 P3-375-1 |
 | 2026-12-12 | round 377（收 376 判词） | **闸门量型号不量文件**：`evaluate_dump_batch` 增 `loaded_models`（来自 `load_dump` 的 `items.len()`），两条路径都要求 ≥1，拦截页 json 不再算抓到；manifest 的 `models: N` 必须与目录 `.json` 数相等，否则拒。测试 724/0 | review ROUND 376 P3-376-1 |
+| 2026-12-13 | round 403（25/40/100G 裸口） | 裸口判光口按「库内无同速率电口」；三档不再静默；763/0 | P3-392-1 |
 | 2026-12-13 | round 402（口数口径回显） | 两条解析路都出 `port_basis`（每台/合计），判定不变；761/0 | P3-395-1 |
 | 2026-12-13 | round 401（done 看事实） | 失败守卫先查 `sku_param` 是否仍有行；有则保持 done、不占预算；759/0 | 397 判词 §2 |
 | 2026-12-13 | round 400（清扫收窄） | `recover_running` 加 `due_on IS NOT NULL`；note 保尾 400 字；757/0 | 396/397 nit |
