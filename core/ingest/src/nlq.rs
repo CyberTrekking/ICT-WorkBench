@@ -1006,6 +1006,56 @@ fn bid_spec(seg: &str, prev: Option<&str>) -> bool {
     })
 }
 
+/// round 392：把 `400GE口` / `50GE口` 这类**≥50G 速率代号 + 裸口**改写成「速率 + 光口」。
+///
+/// 50G 以上没有商用铜介质，`400GE 口` 只可能是光口；不先改写，下游三条路径
+/// （`grab_num` 的「口」、`ports_in` 的端口合计、`gige_copper_count` 的千兆词）
+/// 都会把它当铜口：实测 `4 个 400GE 口` 出的是「4 个千兆电口」，
+/// 客户要的是 400G 上联，给的是一台千兆接入机——方向反了。
+/// 改写保留速率词，`rate_coded_fiber_counts` 才能照旧读出「400G × 4」并写缺口提示。
+fn mask_ultra_rate_as_fiber(t: &str) -> String {
+    const RATES: [&str; 4] = ["50", "200", "400", "800"];
+    let mut s = t.to_string();
+    for r in RATES {
+        for suffix in ["GE口", "G口", "GE 口", "G 口"] {
+            let from = format!("{r}{suffix}");
+            // 前面紧贴数字/字母的（`2400GE口`）不是整词，不碰
+            let mut out = String::with_capacity(s.len());
+            let mut rest = s.as_str();
+            while let Some(pos) = rest.find(&from) {
+                let (head, tail) = rest.split_at(pos);
+                let prev_ok = !head.chars().last().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false);
+                out.push_str(head);
+                if prev_ok {
+                    out.push_str(&format!("{r}G光口"));
+                } else {
+                    out.push_str(&from);
+                }
+                rest = &tail[from.len()..];
+            }
+            out.push_str(rest);
+            s = out;
+        }
+    }
+    s
+}
+
+/// `ports_in` 专用：把 `400GE口` 这类抹成「高速」，让端口合计直接跳过它。
+///
+/// 与 `mask_ultra_rate_as_fiber` 的区别是**保留还是抹掉「口」**：
+/// 光口账需要「光口」两字才能记账；端口合计只要看到「口」就会把它算成一个口，
+/// 于是 4 个 400G 口又被加进「≥N 个千兆光口」这条假约束里。
+fn mask_ultra_rate_as_skip(t: &str) -> String {
+    const RATES: [&str; 4] = ["50", "200", "400", "800"];
+    let mut s = t.to_string();
+    for r in RATES {
+        for suffix in ["GE口", "G口", "GE 口", "G 口"] {
+            s = s.replace(&format!("{r}{suffix}"), "高速");
+        }
+    }
+    s
+}
+
 fn sum_ports(seg: &str) -> (u32, u32) {
     let mut cu = 0u32;
     let mut fi = 0u32;
@@ -1127,6 +1177,8 @@ fn copper_count_with_rate(t: &str) -> Option<u32> {
 /// 只说「电口」的需求判成必须千兆，凭空淘汰一批机器）。
 fn gige_copper_count(t: &str) -> u32 {
     // 千兆速率词（按长度降序，长的先匹配：「1000Mbps」不要被「1000M」截走）。
+    let __masked = mask_ultra_rate_as_fiber(t);
+    let t: &str = &__masked;
     const TOKENS: [&str; 6] = ["10/100/1000", "1000mbps", "1000base", "1000m", "千兆", "ge"];
     let b: Vec<char> = t.chars().collect();
     // 只把 ASCII 字母折成小写，字符数不变（`to_lowercase` 可能改变长度，索引就对不上了）
@@ -1160,7 +1212,9 @@ fn gige_copper_count(t: &str) -> u32 {
             if st >= 2 && b[st - 1] == '.' && b[st - 2].is_ascii_digit() {
                 num = format!("{}.{}", b[st - 2], num);
             }
-            if matches!(num.as_str(), "5" | "10" | "25" | "40" | "100" | "2" | "2.5") {
+            // round 392：`400GE 口` / `50GE 口` 里的 `GE` 同样是速率代号，
+            // 不挡就会被当「400 个千兆口 / 50 个千兆口」——前者离谱，后者与真实口数撞车。
+            if matches!(num.as_str(), "5" | "10" | "25" | "40" | "50" | "100" | "200" | "400" | "800" | "2" | "2.5") {
                 i += 2;
                 continue;
             }
@@ -1452,7 +1506,13 @@ fn rate_coded_fiber_counts(t: &str) -> Vec<(String, u32)> {
     let mut out: Vec<(String, u32)> = Vec::new();
     let mut i = 0usize;
     while i + 1 < b.len() {
-        if !(b[i] == '光' && b[i + 1] == '口') {
+        // round 392：`4 个 400GE 口` / `24 个 50GE 口` 只写「口」不写「光口」。
+        // 50G 以上没有铜介质（50GBASE-T 不在产品库与任何常见商用规格里），
+        // 「<速率≥50G>口」只可能是光口——原来这种写法被当「千兆电口」，
+        // 4 个 400G 口读成 4 个千兆口，方向反得很彻底。
+        let fiber_word = b[i] == '光' && b[i + 1] == '口';
+        let bare_port = b[i] == '口' && !fiber_word;
+        if !fiber_word && !bare_port {
             i += 1;
             continue;
         }
@@ -1468,6 +1528,11 @@ fn rate_coded_fiber_counts(t: &str) -> Vec<(String, u32)> {
         }
         let code: String = b[k..i].iter().collect::<String>().trim().to_string();
         let rate = rate_of_code(&code);
+        if bare_port && !matches!(rate, Some("50G" | "200G" | "400G" | "800G")) {
+            // 裸「口」只有 ≥50G 才算光口；`24 个 GE 口` 这类仍归电口账，不许在这里截走。
+            i += 1;
+            continue;
+        }
         if let Some(rate) = rate {
             // ② 口数：代号前最近的数字（中间可以隔「个 / 空格」）
             let mut m = k;
@@ -1804,7 +1869,11 @@ fn rate_of_code(code: &str) -> Option<&'static str> {
         n if (n - 10.0).abs() < 0.01 => Some("10G"),
         n if (n - 25.0).abs() < 0.01 => Some("25G"),
         n if (n - 40.0).abs() < 0.01 => Some("40G"),
+        n if (n - 50.0).abs() < 0.01 => Some("50G"),
         n if (n - 100.0).abs() < 0.01 => Some("100G"),
+        n if (n - 200.0).abs() < 0.01 => Some("200G"),
+        n if (n - 400.0).abs() < 0.01 => Some("400G"),
+        n if (n - 800.0).abs() < 0.01 => Some("800G"),
         _ => None,
     }
 }
@@ -1813,6 +1882,13 @@ fn rate_of_code(code: &str) -> Option<&'static str> {
 /// 25G 及以上才是「按万兆顶」。原来一句话写死「降到万兆」，
 /// 对着 2.5G 的需求说「降到万兆」是往上走，客户看了只会更糊涂（round 356）。
 fn high_speed_advice(rate: &str) -> String {
+    // round 392：400G / 200G / 800G / 50G 说「按万兆顶」是把客户往低处引且根本顶不住——
+    // 这几档与万兆不是一档货（400G 一般是框式线卡），只能明说超出库能力、单独立项核。
+    if matches!(rate, "50G" | "200G" | "400G" | "800G") {
+        return format!(
+            "这已高于万兆一档，产品库里没有任何 {rate} 光口机型，换型号池也顶不住；请按「超出库能力、需单独立项人工核」处理"
+        );
+    }
     if rate == "2.5G" {
         "若能接受按千兆光口配（速率下降），请明说「2.5G 可用千兆替代」".to_string()
     } else {
@@ -1822,13 +1898,19 @@ fn high_speed_advice(rate: &str) -> String {
 
 
 fn bare_fiber_count(t: &str) -> Option<(u32, u32)> {
-    let __m = mask_copper_rate(t);
+    let __m = mask_copper_rate(&mask_ultra_rate_as_fiber(t));
     let t: &str = &__m;
     // 返回 (通用光口总数, 明确写了「千兆 / 2.5GE / SFP」这类等速或更低速的光口数)。
     // 前者要扣掉其中说好的万兆（「48 个光口，其中 4 个万兆」= 44+4），
     // 后者本身就是千兆账，不能再扣（「24 个千兆光口」= 24，不是 20）。
     let b: Vec<char> = t.chars().collect();
-    let fast = ["万兆", "10G", "10g", "25G", "25g", "40G", "40g", "100G", "100g"];
+    // round 392：≥50G 的代号也要算「快」（从千兆光口账里扣掉）。不列进这张表，
+    // 「4 个 400G 光口」会被 `bare_fiber_count` 记成 4 个**千兆**光口，
+    // 于是既产生了「≥4 个千兆 SFP」这条假硬约束，又在提示里说「没建约束」——两头都对不上。
+    let fast = [
+        "万兆", "10G", "10g", "25G", "25g", "40G", "40g", "50G", "50g", "100G", "100g", "200G",
+        "200g", "400G", "400g", "800G", "800g",
+    ];
     let gig_prefix = ["千兆", "2.5GE", "2.5G", "2.5g", "1GE", "1G", "1g", "GE", "ge", "SFP", "sfp"];
     let mut generic: Option<u32> = None;
     let mut explicit: Option<u32> = None;
@@ -2066,7 +2148,10 @@ fn sum_ten_ports(seg: &str) -> u32 {
 fn ports_in(seg: &str) -> Vec<(u32, Media)> {
     // D-584：`24 个 10G 电口` 里的 10G 是速率、介质是电口，端口要落铜口，
     // 不能因为带 `10G` 就判成万兆光口（实测同时给铜口 24 + 万兆光口 24）。
-    let seg = mask_copper_rate(seg);
+    // round 392：≥50G 的「N 个 400GE 口」在端口合计里**整段跳过**——它不是千兆光口，
+    // 也不是电口。改写成「高速」抹掉「口」字，下面按非端口跳过；
+    // 库内没有这些速率的槽位，缺口由 `high_speed_fiber_count` 单独出声。
+    let seg = mask_copper_rate(&mask_ultra_rate_as_skip(seg));
     let chars: Vec<char> = seg.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;

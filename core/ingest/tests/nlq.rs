@@ -1609,3 +1609,31 @@ fn out_of_scope_high_speed_fiber_says_so() {
         );
     }
 }
+
+#[test]
+fn ultra_high_speed_bare_port_is_fiber_not_gigabit() {
+    // round 392：`400GE口` / `50GE口` 只写「口」、不写「光口」。50G 以上没有商用铜介质，
+    // 原来被端口合计读成「千兆电口」——客户要 400G 上联，给一台千兆接入机。
+    let text = "核心交换机 4个400GE口 24个50GE口 2台；接入交换机 48个千兆电口 1台；";
+    let (json, notes) = bom_layers(text).expect("要成层");
+    for want in ["400G 光口", "50G 光口"] {
+        assert!(
+            notes.iter().any(|n| n.contains(want)),
+            "要明说 {want} 没配：{notes:?}"
+        );
+    }
+    let s = serde_json::to_string(&json).expect("序列化");
+    assert!(!s.contains("\"at_least\":28"), "28 个千兆光口是假约束：{s}");
+    assert!(!s.contains("\"demand\":28"), "28 个端口合计是假账：{s}");
+    // ≥50G 的层不算可配单，进「另需采购 / 超出库能力」
+    assert!(s.contains("out_of_scope"), "400G/50G 层要进 out_of_scope：{s}");
+}
+
+#[test]
+fn bare_ge_port_still_counts_as_gigabit() {
+    // `24 个 GE 口` = 24 个千兆口，不能被 ≥50G 的掩码顺手吃掉
+    let (json, _) = bom_layers("接入交换机 24个GE口 1台；").expect("要成层");
+    let s = serde_json::to_string(&json).expect("序列化");
+    assert!(s.contains("copper_gige_ports"), "24 个 GE 口 应落千兆电口：{s}");
+    assert!(s.contains("\"at_least\":24") || s.contains("\"demand\":24"), "{s}");
+}
