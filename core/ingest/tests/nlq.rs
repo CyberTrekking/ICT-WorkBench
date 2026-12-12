@@ -1183,6 +1183,45 @@ fn base_t_with_fiber_word_is_flagged_as_contradiction() {
 }
 
 #[test]
+fn ten_ge_is_a_rate_not_the_word_gigabit() {
+    // round 362（review 360 顺带扫到的既有问题）：`10GE` 里的 `GE` 是万兆速率代号的一部分，
+    // 不是「千兆」二字。改前 `24个10GE电口` 落 `copper_gige_ports`（千兆列，D-584 该落电口合计），
+    // `24个10GE口` 更被双记成「千兆 24 + 万兆 24」。
+    let (lines, _) = bom_layers("接入交换机 24个10GE电口 2台；核心交换机 48个千兆电口 1台")
+        .expect("要能按层解析");
+    let hard = hard_pairs(&lines[0]);
+    assert!(
+        hard.iter().any(|(s, v)| s == "copper_ports" && *v == 24.0),
+        "10GE电口要按普通电口记（D-584）：{hard:?}"
+    );
+    assert!(
+        !hard.iter().any(|(s, _)| s == "copper_gige_ports" || s == "fiber_10g_ports"),
+        "10GE 不是千兆、也没说要光口：{hard:?}"
+    );
+
+    // 只写「口」不写介质：与 `10G口` 同一口径（按万兆光口），不许再叠一份千兆
+    let (lines, _) = bom_layers("接入交换机 24个10GE口 2台；核心交换机 48个千兆电口 1台")
+        .expect("要能按层解析");
+    let hard = hard_pairs(&lines[0]);
+    assert!(
+        hard.iter().any(|(s, v)| s == "fiber_10g_ports" && *v == 24.0)
+            && !hard.iter().any(|(s, _)| s == "copper_gige_ports"),
+        "24个10GE口 不许双记千兆 + 万兆：{hard:?}"
+    );
+
+    // 反向：`24GE` / `24 个 GE 口` 仍是千兆电口（不能被速率守卫误伤）
+    for text in ["24个GE口 1台", "24 个 1000BASE-T电口 1台"] {
+        let n = digest(text);
+        let d = to_demand(&n, "t").unwrap_or_else(|e| panic!("{text} 要能成层：{e}"));
+        let hard = hard_pairs(&d["lines"][0]);
+        assert!(
+            hard.iter().any(|(s, v)| s == "copper_gige_ports" && *v == 24.0),
+            "{text}：仍是千兆电口：{hard:?}"
+        );
+    }
+}
+
+#[test]
 fn space_before_port_unit_is_still_ports() {
     // 守卫放宽后不许误伤口数：`48 个` / `48 口` 仍是 48 个光口
     for text in ["2.5G SFP 48 个 2台", "2.5G SFP 48 口 2台"] {

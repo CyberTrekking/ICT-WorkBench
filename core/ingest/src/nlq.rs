@@ -1023,6 +1023,24 @@ fn gige_copper_count(t: &str) -> u32 {
             i += 2;
             continue;
         }
+        // P2-362：`10GE` / `25GE` / `40GE` / `100GE` / `2.5GE` 里的 `GE` 是**万兆级速率代号**
+        // 的一部分，不是「千兆」二字——`24 个 10GE电口` 原来落 `copper_gige_ports=24`
+        // （D-577 的千兆列），按 D-584 该落 `copper_ports`；`24 个 10GE口` 更被双记成
+        // 千兆 24 + 万兆 24。只挡这几个已知速率前缀，`24GE`（=24 个千兆口）照旧认。
+        if *tok == "ge" && i > 0 && b[i - 1].is_ascii_digit() {
+            let mut st = i;
+            while st > 0 && b[st - 1].is_ascii_digit() {
+                st -= 1;
+            }
+            let mut num: String = b[st..i].iter().collect();
+            if st >= 2 && b[st - 1] == '.' && b[st - 2].is_ascii_digit() {
+                num = format!("{}.{}", b[st - 2], num);
+            }
+            if matches!(num.as_str(), "5" | "10" | "25" | "40" | "100" | "2" | "2.5") {
+                i += 2;
+                continue;
+            }
+        }
         let j = i + tok.chars().count();
         // ① 介质归属：速率词**后面**紧跟介质词 → 以介质为准（光/ SFP 一律不算铜口）
         let mut k = j;
