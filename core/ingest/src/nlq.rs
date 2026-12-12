@@ -538,7 +538,32 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         } else {
             "switch"
         };
-        lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect}));
+        // round 402（P3-395-1，清单路径）：多台时把「每台 / 合计」写出来。
+        //
+        // `to_demand` 那条路已经补了 `port_basis`；但真实需求（`48个电口 3台`）走的是**清单
+        // 解析**这条路——不写出来，客户在结果页只看得到「3 台」，看不出系统把 48 当每台
+        // 还是当合计。这里不改判定，只把口径随层一起交出去，让结果页照抄。
+        let per_cap: Option<u64> = hard
+            .iter()
+            .find(|r| {
+                matches!(
+                    r["slot"].as_str(),
+                    Some("copper_ports" | "copper_gige_ports" | "fiber_ports" | "fiber_10g_ports")
+                )
+            })
+            .and_then(|r| r["at_least"].as_u64());
+        let port_basis = match per_cap {
+            Some(k) if qty > 1 => json!(format!(
+                "按 {} 台分：每台 ≥{} 口、合计 {} 口（原文口数按**每台**读；若那是整单合计，请写「合计 {} 口、{} 台」）",
+                qty,
+                k,
+                k.saturating_mul(qty as u64),
+                k,
+                qty
+            )),
+            _ => json!(null),
+        };
+        lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect, "port_basis": port_basis}));
 
         // 剩下的功能要求只提示、不判定：这几个词在库里还没有对应槽位，硬套会误杀。
         // （三层路由已升为 hard 判定，见上面 D-477。）
@@ -3157,12 +3182,28 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         if let Some(f) = n.fiber_min {
             hard.push(json!({"slot": "fiber_ports", "at_least": f}));
         }
+        // round 402（P3-395-1）：多台时「口数按每台还是按合计」客户读不出来。
+        //
+        // 实测同一句法两侧相反：`24GE口 2台` 读成「每台 24 → 合计 48」，`48口 3台` 读成
+        // 「合计 48 → 每台 16」，客户的 48 口 3 台（144 口）会被按 48 口选型，少算三倍，
+        // 而交付页一个数字都不解释。这里不改猜测规则（改成「一律按每台」会把「60 个网口
+        // 3 台」这种说点位的单子放大三倍），只把**怎么读的**写出来给人看：
+        // 结果页照抄这句，客户一眼能看出口径不对、改一句话再说。
+        let basis = if qty > 1 {
+            json!(format!(
+                "按 {} 台分：合计 {} 口、每台 {} 口（原文口数按合计读；若那是每台口数，请写「每台 {} 口」）",
+                qty, total, per_cap, total / qty.max(1)
+            ))
+        } else {
+            json!(null)
+        };
         lines.push(json!({
             "label": "有线接入",
             "class": if n.pon { "pon" } else { "switch" },
             "qty": qty,
             "hard": hard,
-            "expect": expect
+            "expect": expect,
+            "port_basis": basis
         }));
     }
 

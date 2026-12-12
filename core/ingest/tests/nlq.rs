@@ -1733,3 +1733,42 @@ fn expect_models_list_parsing_and_missing() {
     let missing = ictwb_ingest::missing_expect_models(&want, &got);
     assert_eq!(missing, vec!["MODEL-0283".to_string()], "只报没到的，且保持名单顺序");
 }
+
+#[test]
+fn multi_unit_port_basis_is_spelled_out() {
+    // round 402（P3-395-1）：多台时必须把「合计 / 每台」写出来，客户才能一眼否掉。
+    let n = digest("48个电口 3台");
+    let d = to_demand(&n, "测试单").expect("配得出来");
+    let line = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["label"] == "有线接入")
+        .expect("有线接入层");
+    let basis = line["port_basis"].as_str().expect("多台要有口径说明");
+    assert!(basis.contains("合计 48 口"), "{}", basis);
+    assert!(basis.contains("每台 16 口"), "{}", basis);
+
+    let n1 = digest("24个电口 1台");
+    let d1 = to_demand(&n1, "测试单").expect("配得出来");
+    let l1 = d1["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["label"] == "有线接入")
+        .expect("有线接入层");
+    assert!(l1["port_basis"].is_null(), "单台没有口径歧义，不乱加话");
+}
+
+#[test]
+fn layered_list_spells_out_per_unit_basis_too() {
+    // round 402：真实需求走清单解析这条路（`48个电口 3台`），口径说明也要在。
+    let (lines, _notes) = bom_layers("48个电口 3台").expect("按清单识别");
+    let line = &lines[0];
+    let basis = line["port_basis"].as_str().expect("多台要有口径说明");
+    assert!(basis.contains("每台 ≥48 口"), "{}", basis);
+    assert!(basis.contains("合计 144 口"), "{}", basis);
+
+    let (single, _) = bom_layers("48个电口 1台").expect("按清单识别");
+    assert!(single[0]["port_basis"].is_null(), "单台不该多话");
+}

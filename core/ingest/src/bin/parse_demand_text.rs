@@ -58,6 +58,12 @@ fn main() {
         for n in &notes {
             println!("  · {n}");
         }
+        // round 402：多台的层把「每台 / 合计」怎么读的当面说清（结果页照抄这句）。
+        for l in &keep {
+            if let Some(b) = l.get("port_basis").and_then(|v| v.as_str()) {
+                println!("  · 口径：{b}");
+            }
+        }
         let mut obj = serde_json::json!({"title": text.trim(), "lines": keep});
         // D-493：「满配光模块等全套」写在规格段里，决定模块按每口配还是按链路配
         if ["满配光模块", "配齐光模块", "光模块全套", "满配SFP", "满配光", "配齐光"]
