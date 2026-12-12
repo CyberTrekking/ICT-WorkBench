@@ -714,8 +714,14 @@ impl Rig {
         }
         // 子件自己的端口/功率参数：装配算能力全靠它，缺了就等于「没这个能力」
         if let Ok(mut st) = conn.prepare(
+            // round 421（P2-413-1）：登记在 `param_stale` 的旧口径值不进能力面。
+            // 只报不删不够——这些行 verified=1、official_field，不过滤就继续让机型
+            // 凭已作废的口径满足硬约束（方向是虚报能力）。
             "SELECT sku_model, slot_id, norm_value FROM sku_param \
-             WHERE slot_id IS NOT NULL AND norm_value IS NOT NULL",
+             WHERE slot_id IS NOT NULL AND norm_value IS NOT NULL \
+               AND NOT EXISTS (SELECT 1 FROM param_stale s \
+                               WHERE s.sku_model = sku_param.sku_model \
+                                 AND s.slot_id = sku_param.slot_id)",
         ) {
             if let Ok(rows) = st.query_map([], |r| {
                 Ok((
@@ -5926,6 +5932,73 @@ mod tests {
         assert!(one.contains("百兆池"), "{one}");
         assert!(b.contains("千兆"), "要说明本单按千兆出：{b}");
         assert!(b.contains("百兆"), "要接住客户说的百兆：{b}");
+    }
+
+    /// round 421（P2-413-1）：登记在 `param_stale` 的旧口径值不许进能力面。
+    /// 判据不是「导入报了几行」，是**同一颗库里加一条登记前后，引擎看到的供给变了**。
+    #[test]
+    fn 旧口径登记之后_引擎不再拿它当能力() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let reg = ictwb_registry::Registry::load(root.join("core/registry/slot-registry.yaml"))
+            .expect("槽位表");
+        let db = ictwb_db::Db::open_in_memory(&reg.to_schema()).expect("开内存库");
+        let conn = db.connection();
+        conn.execute(
+            "INSERT INTO quote_file (quote_file_id, brand, file_sha256, column_map_json) \
+             VALUES ('qf1','XX','x','{}')",
+            [],
+        )
+        .expect("quote_file");
+        conn.execute(
+            "INSERT INTO sku (sku_id, brand, role, price, cost, quote_file_id) \
+             VALUES ('XX-A','XX','subassembly',100.0,20.0,'qf1')",
+            [],
+        )
+        .expect("sku");
+        conn.execute(
+            "INSERT INTO sku_param (sku_model, slot_id, normalization_target_version, \
+                 param_value_raw, norm_value, source_url, fetched_at, source_type, \
+                 verified, manual_entry, evidence_grade) \
+             VALUES ('XX-A','fiber_10g_ports',1,'4','4','u','2026-12-13','official_field',1,0,'E1')",
+            [],
+        )
+        .expect("sku_param");
+        let classes = BTreeMap::new();
+        let rig = Rig::load(&db, &classes);
+        assert_eq!(
+            rig.parts.get("XX-A").and_then(|c| c.supply.get("fiber_10g_ports")).copied(),
+            Some(4.0),
+            "没登记时应当看得见"
+        );
+        conn.execute(
+            "INSERT INTO param_stale (sku_model, slot_id, detected_at, reason) \
+             VALUES ('XX-A','fiber_10g_ports','2026-12-13','旧口径遗留')",
+            [],
+        )
+        .expect("param_stale");
+        let rig = Rig::load(&db, &classes);
+        assert_eq!(
+            rig.parts.get("XX-A").and_then(|c| c.supply.get("fiber_10g_ports")).copied(),
+            None,
+            "登记之后同一个值不能再当能力（只报不滤等于没修）"
+        );
+        let still: i64 = conn
+            .query_row("SELECT count(*) FROM sku_param WHERE sku_model='XX-A'", [], |r| r.get(0))
+            .expect("行数");
+        assert_eq!(still, 1, "登记不是删行：原值与来源要留档");
+
+        // 反向：有了新值就得撤登记，否则一条过期登记会把真值也挡在门外
+        conn.execute(
+            "DELETE FROM param_stale WHERE sku_model = 'XX-A' AND slot_id = 'fiber_10g_ports'",
+            [],
+        )
+        .expect("撤登记");
+        let rig = Rig::load(&db, &classes);
+        assert_eq!(
+            rig.parts.get("XX-A").and_then(|c| c.supply.get("fiber_10g_ports")).copied(),
+            Some(4.0),
+            "撤掉登记后应当恢复可见"
+        );
     }
 
     fn cand(sku: &str, price: f64, cu: f64, poe: f64) -> Cand {

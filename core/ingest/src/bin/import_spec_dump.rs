@@ -48,6 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 一批 337 个型号、声明抓了 337 个，但客户点名的那台缺席，数量对账照样过。
     let mut expect_models: Option<PathBuf> = None;
 
+    let mut mark_only = false;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -64,6 +65,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 accept_batch = Some(args[i + 1].clone());
                 i += 2;
             }
+            // 只登记旧口径遗留行：不写参数、不记账、不动补参队列。
+            // 给已经跑过导入、但旧口径行还留在能力面上的库补一次登记（round 421）。
+            "--mark-stale-only" => { mark_only = true; i += 1; }
             "--expect-models" => {
                 expect_models = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
@@ -166,6 +170,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     )
                     .unwrap_or(0);
                 if stale > 0 {
+                    // 登记进 `param_stale`：引擎取参时排除，行本身不删（round 421，收 P2-413-1）
+                    let _ = conn.execute(
+                        "INSERT INTO param_stale (sku_model, slot_id, detected_at, reason) \
+                         VALUES (?1, ?2, ?3, ?4) \
+                         ON CONFLICT (sku_model, slot_id) DO UPDATE SET \
+                             detected_at=excluded.detected_at, reason=excluded.reason",
+                        rusqlite::params![
+                            sku_id,
+                            rule.slot,
+                            fetched_at,
+                            "旧口径遗留：当前规则已取不到值（D-528 等口径变更后未清）"
+                        ],
+                    );
                     stale_rows.push(format!("{}/{}", sku_id, rule.slot));
                 }
                 continue;
@@ -192,8 +209,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 source_count: 1,
                 source_domains: Vec::new(),
             };
+            if mark_only {
+                continue;
+            }
             match upsert_param(&conn, &p, &reg) {
                 Ok(()) => {
+                    // 反向清理：这个 (型号, 槽位) 已经有新值了，旧口径的登记必须撤掉，
+                    // 否则一条过期的登记会把刚写进来的真值也挡在能力面之外（round 421）。
+                    let _ = conn.execute(
+                        "DELETE FROM param_stale WHERE sku_model = ?1 AND slot_id = ?2",
+                        rusqlite::params![sku_id, rule.slot],
+                    );
                     written += 1;
                     *written_by_sku.entry(sku_id.clone()).or_default() += 1;
                     *per_slot.entry(rule.slot.clone()).or_default() += 1;
@@ -201,6 +227,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(e) => failed.push(format!("{model}/{}: {e}", rule.slot)),
             }
         }
+    }
+
+    if mark_only {
+        eprintln!(
+            "--mark-stale-only：只登记旧口径遗留 {} 行，不写参数、不记账、不动补参队列",
+            stale_rows.len()
+        );
+        return Ok(());
     }
 
     // D-587：把这次跑的结果记回补参队列。

@@ -22,8 +22,12 @@ const DDL: &[&str] = &[
     include_str!("../../schema/sql/case_lib.sql"),
     include_str!("../../schema/sql/spec_job_item.sql"),
     include_str!("../../schema/sql/batch_audit.sql"),
+    include_str!("../../schema/sql/param_stale.sql"),
 ];
 
+/// v11（2026-12-13，round 421）：新增 `param_stale`（旧口径遗留行登记簿，只登记不删行）。
+/// 引擎取参时排除登记过的那几行——否则 D-528 作废的口径还让机型满足硬约束（P2-413-1）。
+///
 /// 库结构版本。改 DDL 必须 +1，并在这里补迁移动作。
 ///
 /// v3（2026-12-08，C-94-1）：`composition_edge` 的表级 `UNIQUE` 换成表达式唯一索引
@@ -54,7 +58,7 @@ const DDL: &[&str] = &[
 ///      逐行回灌（`source NULL → 'none'`）。**有行的库禁止 DROP**——append-only 的账
 ///      不能靠删表升级（round 386 审查 P3-386-1）。
 /// 只增表，不改旧表；旧库按既有备份流程升。
-pub const SCHEMA_VERSION: i32 = 10;
+pub const SCHEMA_VERSION: i32 = 11;
 
 /// 每张表**含主键在内的全部列**数（与 `core/schema/sql/*.sql` 的 DDL 逐表对齐，
 /// 数的是 `pragma_table_info` 的行数，主键列也算一列）。
