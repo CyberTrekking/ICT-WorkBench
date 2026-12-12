@@ -127,6 +127,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 不看全局 written（全局数会被别的型号带高）。
     let mut written_by_sku: BTreeMap<String, usize> = BTreeMap::new();
     let mut skipped_no_value: BTreeMap<String, usize> = BTreeMap::new();
+    let mut stale_rows: Vec<String> = Vec::new();
     let mut unregistered: BTreeMap<String, usize> = BTreeMap::new();
     let mut per_slot: BTreeMap<String, usize> = BTreeMap::new();
     let mut failed: Vec<String> = Vec::new();
@@ -147,6 +148,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                        OR param_value_raw LIKE '%见整机%' OR param_value_raw LIKE '%详见%')",
                     rusqlite::params![sku_id, rule.slot],
                 );
+                // round 413：本次按当前规则取不到值，但库里这条槽位还有官方行——
+                // 说明是旧规则留下的（典型：D-528 改了口径，「总光口数」不再算千兆光口，
+                // 而老库那 175 行里就有 49 行是这么来的）。**不删**（删库是人拍板的事），
+                // 但必须报出来：不然「重导一遍少 49 行」永远没人知道差在哪。
+                let stale: i64 = conn
+                    .query_row(
+                        "SELECT count(*) FROM sku_param WHERE sku_model=?1 AND slot_id=?2 \
+                         AND source_type='official_field' AND manual_entry=0",
+                        rusqlite::params![sku_id, rule.slot],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                if stale > 0 {
+                    stale_rows.push(format!("{}/{}", sku_id, rule.slot));
+                }
                 continue;
             };
             // `uplink_speed` 按 C-107-2 仍未落槽位编号（`slot_unregistered`），不是缺陷、
@@ -326,6 +342,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "params_written": written,
         "per_slot_models": per_slot,
         "no_value_models": skipped_no_value,
+        // round 413：「库里这槽位还有官方行，但按当前规则取不到值」——旧口径遗留，不是本次写入
+        "stale_param_rows": stale_rows.len(),
+        "stale_param_samples": stale_rows.iter().take(10).cloned().collect::<Vec<_>>(),
         "slot_not_registered": unregistered,
         "failed": failed,
         "spec_job": {
@@ -355,6 +374,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "not_fetched": audit.not_fetched,
         },
     });
+    if !stale_rows.is_empty() {
+        eprintln!(
+            "注意：{} 行参数是旧口径留下的、按当前规则已取不到值（样例：{}）。没有删——要清请单独跑清理并留痕。",
+            stale_rows.len(),
+            stale_rows.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+        );
+    }
     println!("{}", serde_json::to_string_pretty(&summary)?);
     if let Some(path) = report {
         std::fs::write(&path, serde_json::to_string_pretty(&summary)?)?;
