@@ -1795,3 +1795,28 @@ fn layered_bare_40g_ports_get_a_note_instead_of_vanishing() {
     assert!(lines.iter().any(|l| l["class"] == "out_of_scope"), "40G 层要单列出来");
     assert!(notes.iter().any(|n| n.contains("40G 光口")), "必须有提示：{notes:?}");
 }
+
+#[test]
+fn generic_fiber_total_plus_gig_subset_is_not_double_counted() {
+    // round 404：`48个光口 4个千兆光口` = 合计 48（4 个是千兆），不是 52。
+    let n = digest("交换机 48个光口 4个千兆光口 1台");
+    let v = to_demand(&n, "t").expect("配得出来");
+    let hard = v["lines"][0]["hard"].as_array().unwrap();
+    let fib = hard
+        .iter()
+        .find(|h| h["slot"] == "fiber_ports")
+        .and_then(|h| h["at_least"].as_u64())
+        .expect("要有光口硬约束");
+    assert_eq!(fib, 48, "合计+分项不许加成 52");
+
+    // 反例：两个**独立**字段（千兆 24 + 万兆 4）仍要相加
+    let n2 = digest("交换机 24个千兆光口 4个10GE光口 1台");
+    let v2 = to_demand(&n2, "t").expect("配得出来");
+    let hard2 = v2["lines"][0]["hard"].as_array().unwrap();
+    let fib2 = hard2
+        .iter()
+        .find(|h| h["slot"] == "fiber_ports")
+        .and_then(|h| h["at_least"].as_u64())
+        .expect("要有光口硬约束");
+    assert_eq!(fib2, 24, "独立字段不许被合计规则压掉");
+}

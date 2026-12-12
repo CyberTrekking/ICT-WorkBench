@@ -398,6 +398,15 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         } else {
             fi.saturating_sub(ten_hint)
         };
+        // round 404：`48个光口 4个千兆光口` ——「通用合计 + 千兆分项」不带「其中」也算重。
+        //
+        // 原来这条只在两个条件同时成立时兜（有合计、有万兆），于是「合计 + 千兆分项」直接
+        // 累加成 52：客户要 48 口、系统记 52 口，多要 4 个口。分项本身就是合计的一部分，
+        // 只要它没有把合计抬高（explicit_gig ≤ generic_fiber），就按合计算。
+        // 反例守门：`24个千兆光口 4个10GE光口` 没有通用合计（generic_fiber=0），不进来。
+        if generic_fiber > 0 && explicit_gig > 0 && ten_hint == 0 {
+            gig_fi = gig_fi.min(generic_fiber.max(explicit_gig));
+        }
         // round 185 P2：「48 个光口，其中 4 个万兆」是**合计 + 分项**的写法，
         // 分项已经在合计里了；fi 若把两段都累加就是 52，再扣 4 得 48，多算 4 个千兆。
         // 遇到「其中 / 内含 / 含」时以合计为准：千兆 = 合计 − 万兆。
