@@ -15,9 +15,10 @@ use std::path::PathBuf;
 use ictwb_consistency::{check_poe_budget, check_poe_port};
 use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
-    apply_gateway_capacity, count_cases, decide_gateways, economy_cost_tolerance, is_optical_family, load_candidates,
+    apply_gateway_capacity, count_cases, decide_gateways, economy_cost_tolerance, has_poe_supply,
+    is_optical_family, load_candidates,
     load_cases, load_cases_excluding, load_class, optical_filtered_count, parse_demand, pd_watts, plan_all_tiers_full,
-    poe_layer_rows, Cand, Demand, GatewayNeed, LineSpec,
+    poe_layer_rows, pinned_no_poe_note, Cand, Demand, GatewayNeed, LineSpec,
 };
 use ictwb_match::{Kind, Requirement};
 use ictwb_scoring::{Config, Expectation};
@@ -1185,13 +1186,14 @@ fn main() {
                     }
                     let row = set.rows.iter().find(|r| r.label == line.label);
                     let Some(row) = row else { continue };
-                    let has_poe = row.cand.supply.contains_key("poe")
-                        || row.cand.supply.contains_key("poe_budget_w");
+                    // round 339（收 338 P3-338-2）：判「带不带 PoE」要看数值，不能只看有没有这个键。
+                    // 库里明确「不带 PoE」的交换机会写 `poe = 0`，contains_key 会把它们当成带 PoE，
+                    // 提示正好在最该响的那一类机型上哑掉。与淘汰判据共用 `has_poe_supply`。
+                    let has_poe = has_poe_supply(&row.cand);
                     if !has_poe {
-                        warned.push(format!(
-                            "「{}」点名了 {}，它不带 PoE",
-                            line.label, row.cand.sku
-                        ));
+                        // round 339（收 338 P3-338-1）：文案抽进 plan.rs 单测（换过型号要写清 A→B），
+                        // 这里只负责把行名、点名清单和实选型号喂进去。
+                        warned.push(pinned_no_poe_note(&line.label, &line.models, &row.cand.sku));
                     }
                 }
                 if !warned.is_empty() {

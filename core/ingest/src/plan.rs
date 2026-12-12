@@ -163,6 +163,35 @@ pub fn poe_layer_rows(demand: &Demand) -> Vec<usize> {
     }
 }
 
+/// 这台机型到底带不带 PoE（**看数值，不看有没有这个键**）。
+///
+/// round 339（收 338 P3-338-2）：库里「明确不带 PoE」的机型也会把 `poe` 写成 0，
+/// 用 `contains_key` 判就会把它们当成带 PoE 的机器——淘汰判据（D-538）和「点名行取不到电」
+/// 的提示都会因此哑掉。两处必须是同一把尺子，所以抽出来共用，别再各写一份。
+pub fn has_poe_supply(c: &Cand) -> bool {
+    c.supply.get("poe").copied().unwrap_or(0.0) > 0.0
+        || c.supply.get("poe_budget_w").copied().unwrap_or(0.0) > 0.0
+}
+
+/// 「点名行取不到电」那一句（round 339，收 338 P3-338-1）。
+///
+/// 点名机型若被替代表**自动换过**，只报换后的型号等于替客户改口——那个名字他从来没写过。
+/// 换过就必须同时写出「点的是 A、给的是 B」，让人看得见改口是引擎做的。
+pub fn pinned_no_poe_note(label: &str, named: &[String], sku: &str) -> String {
+    let replaced = !named.iter().any(|m| m.eq_ignore_ascii_case(sku));
+    if replaced {
+        let list: Vec<&str> = named.iter().map(|m| m.as_str()).collect();
+        format!(
+            "「{}」点名了 {}（已按替代表换成 {}），它不带 PoE",
+            label,
+            list.join("、"),
+            sku
+        )
+    } else {
+        format!("「{}」点名了 {}，它不带 PoE", label, sku)
+    }
+}
+
 /// 一条替代关系（`substitution_graph` 的一行）。
 #[derive(Clone, Debug)]
 pub struct Sub {
@@ -1412,6 +1441,8 @@ pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
             // 供电侧：会 PoE 但没写总功率 → 整网预算算不出 → 淘汰。
             // **判据必须是 `poe > 0`，不能是「有这个键」**（round 188 P2）：库里明确「不带 PoE」的
             // 交换机也会写 `poe=0`，用 contains_key 就会把不碰 PoE 的机型当「缺预算」误杀。
+            // round 339：结果页那句「这行带不带 PoE」用 `has_poe_supply`（poe>0 或写了预算即为真），
+            // 与本条淘汰判据同一把尺子的前半段——这里多判一层「有 poe 却没预算」，是淘汰的专属条件。
             if c.supply.get("poe").copied().unwrap_or(0.0) > 0.0
                 && c.supply.get("poe_budget_w").copied().unwrap_or(0.0) <= 0.0
             {
@@ -7963,6 +7994,38 @@ mod onu_capacity_tests {
         };
         let rows = poe_layer_rows(&d);
         assert_eq!(rows, vec![0, 1], "同层两行都要摊 PoE，实得 {rows:?}");
+    }
+
+    // round 339（收 review ROUND 337–338 P3-338-2）：判「带不带 PoE」必须看数值。
+    // 库里明确不带 PoE 的机型会把 `poe` 写成 0，用 contains_key 会把它们当成带 PoE，
+    // 「点名行取不到电」的提示正好在最该响的那类机型上哑掉。
+    #[test]
+    fn poe_写0不算带poe_要按数值判() {
+        // 键在、值是 0：明确不带
+        assert!(!has_poe_supply(&cand("switch", "A", &[("poe", 0.0), ("copper_ports", 24.0)])));
+        // 有 poe 但没写总功率：算带 PoE（预算算不出来由淘汰判据另行处理）
+        assert!(has_poe_supply(&cand("switch", "B", &[("poe", 1.0)])));
+        // 只写了预算：算带
+        assert!(has_poe_supply(&cand("switch", "C", &[("poe_budget_w", 180.0)])));
+        // 两个键都没有：不带
+        assert!(!has_poe_supply(&cand("switch", "D", &[("copper_ports", 24.0)])));
+    }
+
+    // round 339（收 review ROUND 337–338 P3-338-1）：点名机型被替代表自动换过时，
+    // 提示只报换后型号等于替客户改口——「点名了 B」，而客户从没写过 B。
+    #[test]
+    fn 点名机型被替代表换过_提示必须同时写出原名与换后名() {
+        let named = vec!["A-旧型号".to_string()];
+        let s = pinned_no_poe_note("接入1", &named, "B-替代型号");
+        assert!(
+            s.contains("A-旧型号") && s.contains("B-替代型号") && s.contains("已按替代表换成"),
+            "换过型号必须两头都写清：{s}"
+        );
+        // 没换过（点名就是实选，大小写不同也算同一台）：只报一个型号，不许多一句「换成」
+        let same = vec!["c-型号".to_string()];
+        let s2 = pinned_no_poe_note("接入1", &same, "C-型号");
+        assert!(!s2.contains("换成"), "没换过就不该出现「换成」：{s2}");
+        assert!(s2.contains("C-型号"), "要点出实选型号：{s2}");
     }
 
     // round 336（收 review ROUND 329–334 必修）：331 的夹取解决了「整单判死」，
