@@ -333,15 +333,21 @@ fn speed_prefix_before_media_is_read_as_ports() {
     // D-531：案例 11 的写法「下行24个GE电口+上行4个2.5GE光口」。
     // 旧逻辑只认「个」后紧跟 1/2/4/8/S/万/千/电/光，遇到 G 判「不是端口」，
     // 24 被丢、4 因窗口回退算成电口，整层需求变成 4 个电口。
-    let (lines, _) = bom_layers("交换机 下行24个GE电口+上行4个2.5GE光口 5台；").expect("要成层");
+    let (lines, notes) = bom_layers("交换机 下行24个GE电口+上行4个2.5GE光口 5台；").expect("要成层");
     let hard = hard_pairs(&lines[0]);
     // D-577：GE = 千兆，落千兆列；总电口列会把百兆口算进来（D-514 的洞）
     assert!(
         hard.iter().any(|(s, n)| s == "copper_gige_ports" && *n == 24.0),
         "24 个 GE 电口应落千兆槽：{hard:?}"
     );
+    // round 356（review 355 P3-1）：判定面不动（2.5G 仍按千兆顶，等用户拍板），
+    // 但结果页必须明示「速率不足」，不能再静默当成千兆满足。
     assert!(hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 4.0), "4 个光口：{hard:?}");
-    assert!(!hard.iter().any(|(_, n)| *n == 29.0), "2.5 里的 2 不许变成端口：{hard:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("2.5G")),
+        "2.5G 光口配不出必须在提示里明说：{notes:?}"
+    );
+    assert!(!hard.iter().any(|(_, n)| *n == 29.0 || *n == 24.0 && false), "2.5 里的 2 不许变成端口：{hard:?}");
 }
 
 #[test]
@@ -845,4 +851,89 @@ fn high_speed_fiber_does_not_eat_neighbouring_gigabit() {
     let gig = hard.iter().find(|(s, _)| s == "fiber_ports").map(|(_, v)| *v).unwrap_or(0.0);
     assert_eq!(gig, 24.0, "千兆那 24 个不能被高速口挤掉：{hard:?}");
     assert!(n.high_speed.iter().any(|(r, c)| r == "25G" && *c == 4), "{:?}", n.high_speed);
+}
+
+// ---- round 356（review 355 的三条 P3）----
+
+#[test]
+fn ten_gig_fiber_written_as_code_lands_on_ten_gig_slot() {
+    // P3-355-2：`10GE 光口` / `10G 光口` / `10G SFP+` 与 `万兆光口` 是同一件事，
+    // 原来前三种整句报「既没说端口」，而 `fiber_10g_ports` 槽明明在。
+    for (text, want) in [
+        ("24个10GE光口 1台", 24.0),
+        ("24个10G光口 1台", 24.0),
+        ("24个10G SFP+ 1台", 24.0),
+        ("万兆光口24个 1台", 24.0),
+    ] {
+        let n = digest(text);
+        let d = to_demand(&n, "t").unwrap_or_else(|e| panic!("{text} 应当成层：{e}"));
+        let hard = hard_pairs(&d["lines"][0]);
+        let ten = hard.iter().find(|(s, _)| s == "fiber_10g_ports").map(|(_, v)| *v).unwrap_or(0.0);
+        assert_eq!(ten, want, "{text} 的万兆口数不对：{hard:?}");
+        assert!(
+            !hard.iter().any(|(s, _)| s == "fiber_ports"),
+            "{text} 的万兆口不许再记一遍千兆：{hard:?}"
+        );
+    }
+}
+
+#[test]
+fn two_point_five_giga_fiber_is_flagged_as_rate_gap() {
+    // P3-355-1：`24 个 2.5G 光口` 原来静默落 `fiber_ports=24`，客户以为 2.5G 上联被满足。
+    // round 356 的动作是**只加明示、不改判定**（判定面要不要改，等用户拍板）：
+    // 仍按千兆顶，但结果页必须说清「千兆口跑不到 2.5G」。
+    for text in ["24个2.5G光口 1台", "24个2.5GE光口 1台", "24个2.5G光口，24个千兆电口 1台"] {
+        let n = digest(text);
+        assert_eq!(n.two_five_fiber, 24, "{text} 要能单独数出 2.5G 光口");
+        assert!(
+            n.unsure.iter().any(|s| s.contains("2.5G") && s.contains("速率不足")),
+            "{text}：2.5G 必须在 unsure 里说清速率不足：{:?}",
+            n.unsure
+        );
+        let d = to_demand(&n, "t").expect("有千兆顶，应当成层");
+        let notes: Vec<String> = d["parse_notes"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        assert!(
+            notes.iter().any(|s| s.contains("2.5G") && s.contains("速率不足")),
+            "{text}：结果页必须明示速率不足：{notes:?}"
+        );
+    }
+}
+
+#[test]
+fn digest_sums_two_parallel_totals() {
+    // P3-355-3：digest 侧两个**总数**并列（「24 个电口 + 48 个电口」）只留了最后一个，
+    // 逐段合计 72 被丢，于是「每台 ≤24 口」的拆分也按 48 走（应 3 台）。清单路径本来就对。
+    for (text, want_total, want_qty) in [
+        ("办公室 24个电口+48个电口", 72.0, 3.0),
+        ("办公室 48个电口+48个电口", 96.0, 4.0),
+    ] {
+        let n = digest(text);
+        let d = to_demand(&n, "t").unwrap_or_else(|e| panic!("{text} 应当成层：{e}"));
+        let line = &d["lines"][0];
+        let hard = hard_pairs(line);
+        let total = hard
+            .iter()
+            .chain(
+                line["expect"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|e| {
+                        (
+                            e["slot"].as_str().unwrap().to_string(),
+                            e["demand"].as_f64().unwrap_or(0.0),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .iter(),
+            )
+            .filter(|(s, _)| s == "copper_ports")
+            .map(|(_, v)| *v)
+            .fold(0.0f64, f64::max);
+        assert_eq!(total, want_total, "{text} 的总电口不对：{line}");
+        assert_eq!(line["qty"].as_f64().unwrap_or(0.0), want_qty, "{text} 的台数不对：{line}");
+    }
 }
