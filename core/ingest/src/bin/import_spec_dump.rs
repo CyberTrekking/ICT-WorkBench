@@ -42,6 +42,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `--complete` 必须带这个数：把「声明全量」变成「声明 + 对账」，否则一批只抓一半
     // 也会被当成全量（review 372 P3-1）。
     let mut expect_count: Option<usize> = None;
+    // 显式人工覆盖：撞上证据闸门但确认「这批就是该认的」，必须写原因，默认不启用。
+    let mut accept_batch: Option<String> = None;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -53,6 +55,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--complete" => { assume_complete = true; i += 1; }
             "--expect" => {
                 expect_count = Some(args[i + 1].parse::<usize>()?);
+                i += 2;
+            }
+            "--accept-batch" => {
+                accept_batch = Some(args[i + 1].clone());
                 i += 2;
             }
             other => return Err(format!("未知参数 {other}").into()),
@@ -156,13 +162,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if expect_count.is_some() && !assume_complete {
         return Err("--expect 只在 --complete 下有意义，单独给会被静默忽略，所以这里直接拒".into());
     }
+    if accept_batch.is_some() && (assume_complete || expect_count.is_some()) {
+        return Err("--accept-batch 与 --complete/--expect 不能混用：前者是「明知形状不对但认这批」，\
+                    后者是「声明这批抓全了」，混在一起会让人分不清是谁说的全量"
+            .into());
+    }
     // 传「真正解析出的型号数」而不是文件数：拦截页也会落成 `<型号>.json`，按文件数算等于没抓也算抓到。
     // 传证据而不是一个数：文件数、识别成功数、有参数数必须分开（review 377 P2-1——
     // 只看「有一个型号」会放过「2 个真型号 + 3 个拦截页」）。
-    let batch = ictwb_ingest::evaluate_dump_batch(&dump, assume_complete, expect_count, &evidence);
+    let batch = ictwb_ingest::evaluate_dump_batch_with_override(
+        &dump,
+        assume_complete,
+        expect_count,
+        &evidence,
+        accept_batch.as_deref(),
+    );
     let batch_complete = batch.complete;
     if let Some(why) = &batch.reason {
-        eprintln!("补参队列：本批**不按全量**处理 —— {why}");
+        if batch.complete {
+            // 覆盖是「明知有形状问题还认」，必须喊出来：日志、报告、stderr 三处都能查到。
+            eprintln!("补参队列：**人工覆盖放行** —— {why}");
+        } else {
+            eprintln!("补参队列：本批**不按全量**处理 —— {why}");
+        }
     }
     let matched_ids: BTreeSet<String> = matched.iter().map(|(_, sid)| sid.clone()).collect();
     let mut queue_report = serde_json::Map::new();
@@ -362,6 +384,10 @@ fn load_dump(
         }
         let key = stem.to_string();
         if items.is_empty() {
+            // 空壳：识别成功、但零参数。留名，闸门拒的时候点名（review 380 P3-379-1）。
+            evidence
+                .shells
+                .push(path.file_name().unwrap_or_default().to_string_lossy().to_string());
             continue;
         }
         evidence.models += 1;

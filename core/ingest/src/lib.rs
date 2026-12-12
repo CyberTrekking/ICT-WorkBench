@@ -642,16 +642,19 @@ pub fn import_quote(
 /// - `understood`：其中**被识别成型号响应**的数量（顶层数组，或带 `data.specItems` 数组）——
 ///   拦截页 / 坏结构落成 `.json` 的，计进 `files` 但不计进 `understood`；
 /// - `models`：`understood` 里**真有参数**的数量（`specItems` 非空）；
+/// - `shells`：识别成型号响应、但 `specItems` 为空的文件名（空壳，够点名就行）；
 /// - `unrecognized`：没被识别成型号响应的文件名（只留前几个，够点名就行）。
 ///
-/// 闸门三件事一起看：`files == understood`（每个文件都看懂）、`models >= 1`（至少一个真有参数）、
-/// 非空。少任何一条都会放过一类故障——只看「有没有型号」会放过 2 真 + 3 拦截页（377）；
-/// 只看 `files == understood` 会放过「接口 200 但 specItems 恒空」的整批空壳（378）。
+/// 闸门三件事一起看：`files == understood`（每个文件都看懂）、`models == understood`
+/// （**每个识别成功的型号都真有参数**，不许空壳混进全量批）、非空。少任何一条都会放过一类故障——
+/// 只看「有没有型号」会放过 2 真 + 3 拦截页（377）；只看 `files == understood` 会放过整批空壳（378）；
+/// 只要求 `models >= 1` 会放过「1 真 + 3 空壳」（379，review 380 判 P3-379-1）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BatchEvidence {
     pub files: usize,
     pub understood: usize,
     pub models: usize,
+    pub shells: Vec<String>,
     pub unrecognized: Vec<String>,
 }
 
@@ -701,10 +704,34 @@ pub fn evaluate_dump_batch(
     expect: Option<usize>,
     evidence: &BatchEvidence,
 ) -> BatchCompleteness {
-    debug_assert!(
-        evidence.is_consistent(),
-        "BatchEvidence 三个数不自洽（understood/files/models 传反了？）：{evidence:?}"
-    );
+    // 默认入口不带覆盖开关：override 只能走名字里带 override 的那个函数，防止顺手打开。
+    evaluate_dump_batch_with_override(dir, flag_complete, expect, evidence, None)
+}
+
+/// 同上，但允许一次**显式、带原因**的人工覆盖（`source = "override"`）。
+///
+/// 为什么要有出口（review 380 P3-379-2）：三道闸全硬拒绝，撞上任一档这批就永远声明不了全量，
+/// 型号退回 `not_fetched`、试满三次转人工，而人工在仓内没有出口——一次形状意外等于整队卡死。
+/// 覆盖只越过「证据形状」与「`--expect` 对账」这两类**人的声明**问题；
+/// manifest 写 `complete:false`、`failed` 非空这两类是**机器对这批的事实陈述**，覆盖也不越过——
+/// 那两档本来就只是「这批没抓全」，缺席走 `not_fetched` 会重试，不是死路。
+pub fn evaluate_dump_batch_with_override(
+    dir: &std::path::Path,
+    flag_complete: bool,
+    expect: Option<usize>,
+    evidence: &BatchEvidence,
+    override_reason: Option<&str>,
+) -> BatchCompleteness {
+    // 三个数传反了不能「安静地按看到的数判」：release 也拒（review 380 nit，debug_assert 线上不生效）。
+    if !evidence.is_consistent() {
+        return BatchCompleteness {
+            complete: false,
+            source: "none",
+            reason: Some(format!(
+                "内部错误：批次证据不自洽（understood/files/models 传反了？）：{evidence:?}"
+            )),
+        };
+    }
     let none = |reason: Option<String>| BatchCompleteness { complete: false, source: "none", reason };
 
     let manifest = std::fs::read_to_string(dir.join("manifest.json"))
@@ -781,6 +808,19 @@ pub fn evaluate_dump_batch(
             shown.join(", "),
             if failed.len() > shown.len() { " 等" } else { "" }
         )));
+    }
+
+    if let Some(why) = override_reason {
+        if why.trim().is_empty() {
+            return none(Some(
+                "--accept-batch 必须写清原因（谁、为什么认这批），空原因不予采纳".to_string(),
+            ));
+        }
+        return BatchCompleteness {
+            complete: true,
+            source: "override",
+            reason: Some(format!("人工覆盖接受本批全量：{}", why.trim())),
+        };
     }
 
     if declared == Some(true) {
@@ -865,6 +905,26 @@ fn evidence_gap(ev: &BatchEvidence) -> Option<String> {
             "本批每个 json 都长得像型号响应，但没有一个型号带参数（specItems 全空）——不能据此把缺席判成「官网没有」"
                 .to_string(),
         );
+    }
+    if ev.models < ev.understood {
+        // 「1 真 + 3 空壳」：有一个型号正常返回，其余全是空数组，`models >= 1` 会整批放行，
+        // 空壳型号照样判「官网没有」（review 380 P3-379-1 / 反例 O2）。
+        let shown: Vec<String> = ev.shells.iter().take(5).cloned().collect();
+        let hint = if shown.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "（{}）{}",
+                shown.join("、"),
+                if ev.shells.len() > shown.len() { " 等" } else { "" }
+            )
+        };
+        return Some(format!(
+            "本批 {} 个型号响应里有 {} 个没带参数（specItems 空）{hint}——空壳型号不许混进全量批，\
+             否则它们会被判成「官网没有」；整批重抓，或确认这批就是抓不全时用 --accept-batch 写明原因",
+            ev.understood,
+            ev.understood - ev.models
+        ));
     }
     None
 }
@@ -1966,6 +2026,7 @@ mod tests {
             understood: 2,
             models: 2,
             unrecognized: vec!["C.json".into(), "D.json".into(), "E.json".into()],
+            ..Default::default()
         };
         let r = evaluate_dump_batch(&d, false, None, &partial);
         assert!(!r.complete && r.source == "none", "部分拦截不许当全量：{r:?}");
@@ -2006,6 +2067,7 @@ mod tests {
             understood: 1,
             models: 1,
             unrecognized: vec!["index.json".into()],
+            ..Default::default()
         };
         let r = evaluate_dump_batch(&d, false, None, &mixed);
         assert!(!r.complete, "{r:?}");
@@ -2028,6 +2090,66 @@ mod tests {
         write(&d, "A.json", "{}");
         write(&d, "manifest.json", "{\"complete\": true, \"failed\": []}");
         assert!(ev(&d, false, None).complete);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dump_batch_rejects_one_real_many_shells_and_has_override_exit() {
+        // review 380 P3-379-1 / P3-379-2：闸门从「至少一个真型号」收到「每个识别成功的型号都真有参数」，
+        // 同时补一个显式带原因的人工出口，否则一次形状意外 = 整队试满三次卡死。
+        let root = std::env::temp_dir().join(format!("ictwb-dump-batch2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let d = root.join("one-real-many-shells");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("TEST-REAL.json"), "{\"data\":{\"specItems\":[{\"t\":\"PoE\"}]}}").unwrap();
+        for m in ["TEST-S1", "TEST-S2", "TEST-S3"] {
+            std::fs::write(d.join(format!("{m}.json")), "{\"data\":{\"specItems\":[]}}").unwrap();
+        }
+        std::fs::write(d.join("manifest.json"), "{\"complete\": true, \"failed\": []}").unwrap();
+        let ev = BatchEvidence {
+            files: 4,
+            understood: 4,
+            models: 1,
+            shells: vec!["TEST-S1.json".into(), "TEST-S2.json".into(), "TEST-S3.json".into()],
+            ..Default::default()
+        };
+
+        // 1) 一真多空：不许当全量，且要点名空壳
+        let r = evaluate_dump_batch(&d, false, None, &ev);
+        assert!(!r.complete && r.source == "none", "一真多空不许当全量：{r:?}");
+        let why = r.reason.as_deref().unwrap_or("");
+        assert!(why.contains("没带参数"), "{r:?}");
+        assert!(why.contains("TEST-S1.json"), "要点名空壳文件：{r:?}");
+
+        // 2) 真目录那类（全部有参数）不受影响
+        let all_real = BatchEvidence { files: 4, understood: 4, models: 4, ..Default::default() };
+        let r = evaluate_dump_batch(&d, false, None, &all_real);
+        assert!(r.complete && r.source == "manifest", "全都有参数时照认：{r:?}");
+
+        // 3) 显式覆盖：认，来源 override，原因进 reason
+        let r = evaluate_dump_batch_with_override(&d, false, None, &ev, Some("抓取方确认这 3 个型号官网确实无参数"));
+        assert!(r.complete && r.source == "override", "{r:?}");
+        assert!(r.reason.as_deref().unwrap_or("").contains("官网确实无参数"), "{r:?}");
+
+        // 4) 空原因不认（覆盖开关不能当日常开关用）
+        let r = evaluate_dump_batch_with_override(&d, false, None, &ev, Some("   "));
+        assert!(!r.complete, "空原因不许覆盖：{r:?}");
+
+        // 5) 覆盖越不过「机器说这批没抓全」：complete:false 与 failed 非空照拒
+        std::fs::write(d.join("manifest.json"), "{\"complete\": false}").unwrap();
+        let r = evaluate_dump_batch_with_override(&d, false, None, &ev, Some("人工确认"));
+        assert!(!r.complete && r.reason.as_deref().unwrap_or("").contains("complete:false"), "{r:?}");
+        std::fs::write(d.join("manifest.json"), "{\"complete\": true, \"failed\": [\"TEST-S1\"]}").unwrap();
+        let r = evaluate_dump_batch_with_override(&d, false, None, &ev, Some("人工确认"));
+        assert!(!r.complete, "失败清单非空时覆盖也不认：{r:?}");
+
+        // 6) 证据自相矛盾（三个数传反）：硬拒，不靠 debug_assert
+        let bad = BatchEvidence { files: 3, understood: 5, models: 5, ..Default::default() };
+        let r = evaluate_dump_batch(&d, false, None, &bad);
+        assert!(!r.complete, "{r:?}");
+        assert!(r.reason.as_deref().unwrap_or("").contains("不自洽"), "{r:?}");
 
         let _ = std::fs::remove_dir_all(&root);
     }
