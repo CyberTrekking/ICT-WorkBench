@@ -4439,6 +4439,24 @@ fn gateway_downstream_units(demand: &Demand, cands: &[Cand]) -> (u32, bool) {
     // 判据回到「这台最后会不会变成 ONU」：层位是接入**或判不出**，且候选池里真有 ONU 过得了硬约束。
     let excludes_under_optical = |i: usize| -> bool {
         let l = &demand.lines[i];
+        // round 325（review 317 P2）：ONU 是**全光单**里的等价品类，两个前置必须先成立，
+        // 否则「池里有 ONU 过得了这层硬约束」会被读成「这一行会变成 ONU」：
+        //   ① 这单真在跑光偏好（`legacy_ethernet` 的利旧单根本不跑，ONU 不会出现）；
+        //   ② 这一行没钉死以太网型号（点名了就替不掉，客户点的就是以太网交换机）。
+        // 实测 `t325_pin_eth`（全光单，接入层标签「交换机」、钉死 8 电口机 ×10）：
+        // 改前把它当 ONU 排掉 → 网关只要 4 个口（321 元）、偏离「差 7」、还留着
+        // 「库里最宽的 10 口够不上 12 个」这种不存在的缺口；而它实际是直连网关的 10 台以太网交换机。
+        if !demand.optical_ok || demand.legacy_ethernet {
+            return false;
+        }
+        let pins_ethernet_only = !l.models.is_empty()
+            && !l
+                .models
+                .iter()
+                .any(|sku| cands.iter().any(|c| &c.sku == sku && c.is_optical()));
+        if pins_ethernet_only {
+            return false;
+        }
         let accessish = rank_of(l) == layer_rank("access") || rank_of(l) == 0;
         has_olt && accessish && onu_fills_layer(l, i, &demand.lines, cands)
     };

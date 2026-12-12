@@ -565,6 +565,10 @@ fn 显式网关_全光单的接入层挂在分光器下_不占网关口() {
     ]);
     // 网关只直连 1 台 OLT：2 个口够，不该补、也不该报「够不上」。
     // 候选池里要有 ONU——这一层是被 ONU 顶掉的（round 312 起，判据是「ONU 真能顶」）。
+    //
+    // round 325（review 317 P2）：ONU 顶层只在真跑光偏好的单里成立，这里要把 `optical_ok`
+    // 打开——`demand()` 的默认值是 false，原来靠「没这层前置」蒙过去了，不是它想测的东西。
+    d.optical_ok = true;
     assert!(
         require_ports_for_explicit_gateway(
             &mut d,
@@ -573,6 +577,61 @@ fn 显式网关_全光单的接入层挂在分光器下_不占网关口() {
         .is_none(),
         "接入层在分光器后面，不能算进网关下联"
     );
+}
+
+// 但「这一行会变成 ONU」有两个前置：单子真在跑光偏好、这一行没钉死以太网型号。
+// round 325（review 317 P2）：`t325_pin_eth` 实测——全光单里接入层标签写「交换机」、
+// 钉死 8 电口以太网机 ×10，池里有 ONU 过得了 8 口约束，于是这层被当成「挂在分光器后面」
+// 从网关账里划掉：网关只要 4 个口（321 元）、偏离写「差 7」，而接线里它就是直连网关的 10 台。
+// 钉了型号就替不掉，这层必须留在网关账上。
+#[test]
+fn 显式网关_钉死以太网型号的接入层仍占网关口() {
+    let mut d = demand(vec![
+        line("出口路由器", "gateway", 1),
+        LineSpec {
+            models: vec!["SW8".into()],
+            ..line("接入交换机", "switch", 10)
+        },
+        line("OLT 局端", "olt", 1),
+        line("分光器", "splitter", 4),
+    ]);
+    d.optical_ok = true;
+    d.lines[1].hard.push(Requirement {
+        slot: "copper_ports".into(),
+        kind: Kind::AtLeast(8.0),
+    });
+    let msg = require_ports_for_explicit_gateway(
+        &mut d,
+        &[gw_cand(10.0), sw_cand(8.0), sw_cand(48.0), onu_cand(24.0)],
+    )
+    .expect("钉了以太网机就替不掉，这 10 台要占网关口");
+    assert!(
+        msg.contains("按下游 11 台"),
+        "1 台 OLT + 10 台以太网接入才是网关的下联：{msg}"
+    );
+}
+
+// 利旧单（`legacy_ethernet`）不跑光偏好，池里的 ONU 不会落地，同样不许从网关账里划掉。
+#[test]
+fn 显式网关_利旧单的接入层仍占网关口() {
+    let mut d = demand(vec![
+        line("出口路由器", "gateway", 1),
+        line("接入交换机", "switch", 10),
+        line("OLT 局端", "olt", 1),
+        line("分光器", "splitter", 4),
+    ]);
+    d.optical_ok = true;
+    d.legacy_ethernet = true;
+    d.lines[1].hard.push(Requirement {
+        slot: "copper_ports".into(),
+        kind: Kind::AtLeast(24.0),
+    });
+    let msg = require_ports_for_explicit_gateway(
+        &mut d,
+        &[gw_cand(10.0), sw_cand(48.0), onu_cand(24.0)],
+    )
+    .expect("利旧单不跑光偏好，接入层不会被 ONU 顶掉");
+    assert!(msg.contains("按下游 11 台"), "利旧单也要算进网关下联：{msg}");
 }
 
 // 但全光单里的**核心 / 汇聚层**仍按 D-569 直连网关（与 `build_links` 同规则），不能一刀切。
