@@ -42,6 +42,7 @@
 | 2026-12-12 | round 375（收 374 判词） | **`failed` 从可选改必填并校验形状**：`complete:true` 时缺 `failed` 键、非数组、混入非字符串一律拒并给专门 reason；`failed: []` 才表示本批无失败；`load_dump` 补 `is_file` 防 `.json` 目录崩。测试 724/0 | review ROUND 374 P2-374-1 + nit |
 | 2026-12-12 | round 376（收 375 判词） | **manifest 全量也要 ≥1 个型号**：空目录 + `failed:[]` 不再认（抓取全挂的最危险形状）；失败清单点名已抓型号时 reason 提示「可能来自别的批次」；文档写明「机器声明全量的前提是先能统计失败」。测试 724/0 | review ROUND 375 P3-375-1 |
 | 2026-12-12 | round 377（收 376 判词） | **闸门量型号不量文件**：`evaluate_dump_batch` 增 `loaded_models`（来自 `load_dump` 的 `items.len()`），两条路径都要求 ≥1，拦截页 json 不再算抓到；manifest 的 `models: N` 必须与目录 `.json` 数相等，否则拒。测试 724/0 | review ROUND 376 P3-376-1 |
+| 2026-12-13 | round 400（清扫收窄） | `recover_running` 加 `due_on IS NOT NULL`；note 保尾 400 字；757/0 | 396/397 nit |
 | 2026-12-13 | round 399（名单去重） | `parse_expect_models`/`missing_expect_models` 入 lib，同名去重（398 黑盒漏检）；755/0 | round 398 自报 (c) |
 | 2026-12-13 | round 398（应抓名单） | **`--expect-models`**：点名型号缺席 → 压低全量声明、按 `not_fetched` 重试，不判「官网没有」；空名单拒绝。754/0 | `--expect` P3 残余 |
 | 2026-12-13 | round 397（人工行不被降级） | **`manual_required` 不被可重试失败拉回 `failed`**；`done` 再缺参照旧回队列（成功清零）。754/0 | round 396 自报 (b)/(c) |

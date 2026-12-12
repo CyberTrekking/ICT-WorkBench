@@ -1896,11 +1896,17 @@ pub mod schedule {
                     -- round 396（P3-389-1）：`note` 改**追加**，不再覆盖。原来的整句赋值会把
                     -- 人写的备注（「已电话核对」「等客户确认型号」）一句不留地抹掉，
                     -- 而这条备注往往是转人工或人工补参时唯一留下的线索。
+                    -- round 400（396/397 判词 nit）：
+                    --   ① `due_on IS NULL` 的行一律不动。排队行入队必带 `due_on`，所以
+                    --      「running 只可能来自排队行」从口头前提变成 SQL 事实；手工写进
+                    --      running 的终局行（due_on 为 NULL）留在原处，等下一双眼睛看。
+                    --   ② 反复崩溃会无限叠句，这里只留**末尾 400 字**（最新的在尾），
+                    --      人写的开头备注不会被今天这句挤掉时效性更差的旧回收句。
                     note = CASE
                              WHEN note IS NULL OR note = '' THEN '上次运行中断（running 未落终局），启动时回收为 pending、不计失败次数'
-                             ELSE note || ' ｜ 上次运行中断（running 未落终局），启动时回收为 pending、不计失败次数'
+                             ELSE substr(note || ' ｜ 上次运行中断（running 未落终局），启动时回收为 pending、不计失败次数', -400)
                            END
-              WHERE state = 'running'",
+              WHERE state = 'running' AND due_on IS NOT NULL",
             [],
         )?;
         Ok(n)

@@ -395,3 +395,38 @@ fn failed_result_does_not_pull_manual_rows_back() {
     assert_eq!(regap.attempts, 1);
     assert_eq!(regap.due_on.as_deref(), Some("2026-12-25"));
 }
+
+#[test]
+fn sweep_leaves_running_without_due_alone() {
+    // round 400：`running` 只可能来自排队行，而排队行必有 `due_on`。
+    // 手工拖进 running 的终局行（due_on 为 NULL）不该被「回收」成 pending 重新入自动队列。
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0283", "2026-12-13").expect("先有排队行");
+    conn.execute(
+        "UPDATE spec_job_item SET state='manual_required', due_on=NULL, note='等客户确认型号' WHERE sku_id='MODEL-0283'",
+        [],
+    )
+    .expect("造终局行");
+    conn.execute("UPDATE spec_job_item SET state='running' WHERE sku_id='MODEL-0283'", [])
+        .expect("手工塞 running");
+
+    assert_eq!(schedule::recover_running(&conn).expect("清扫"), 0, "没有 due_on 的行不归清扫管");
+    let it = load_spec_job_item(&conn, "MODEL-0283").unwrap().unwrap();
+    assert_eq!(it.state, "running");
+    assert_eq!(it.note.as_deref(), Some("等客户确认型号"), "不动它，也就不会改写它的备注");
+}
+
+#[test]
+fn repeated_crashes_do_not_grow_note_without_bound() {
+    // round 400：同一行反复崩，回收句不能无限叠。
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0273", "2026-12-13").expect("入队");
+    for _ in 0..12 {
+        conn.execute("UPDATE spec_job_item SET state='running' WHERE sku_id='MODEL-0273'", [])
+            .expect("置 running");
+        assert_eq!(schedule::recover_running(&conn).expect("清扫"), 1);
+    }
+    let note = load_spec_job_item(&conn, "MODEL-0273").unwrap().unwrap().note.unwrap_or_default();
+    assert!(note.chars().count() <= 400, "回收句最多留 400 字，实际 {}", note.chars().count());
+    assert!(note.ends_with("不计失败次数"), "截断保尾，最新那句要完整");
+}
