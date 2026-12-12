@@ -122,7 +122,7 @@ fn incomplete_tier_reports_missing_layer() {
     )
     .unwrap();
     let cands = vec![cand("SW", Some("switch"), 100.0, Some(8.0))];
-    let (_, sets) = plan_all_tiers(&d, &cands, &Config::builtin().unwrap());
+    let (_, sets) = plan_all_tiers_for_tests(&d, &cands, &Config::builtin().unwrap());
     for s in &sets {
         assert!(!s.is_structurally_complete(), "缺网关，任何档都不完整");
         assert_eq!(s.missing, vec!["网关"]);

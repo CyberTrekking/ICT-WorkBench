@@ -1806,10 +1806,20 @@ pub fn substitution_event(
 ) -> Option<(String, String)> {
     for m in &line.models {
         if let Some(sub) = auto_sub_for(m, subs) {
-            return Some((m.clone(), sub.to.clone()));
+            // round 345（收 review 344 建议②）：目标与原名是同一台就不算「替换事件」。
+            // 今天库里没有这种记录（自替换 0 条），但语义先钉死：换成自己不叫换过。
+            if !same_model(m, &sub.to) {
+                return Some((m.clone(), sub.to.clone()));
+            }
         }
     }
     None
+}
+
+/// 两个型号名是不是同一台：只吃掉大小写与空白差异（与点名校验同一口径）。
+fn same_model(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.split_whitespace().collect::<String>().to_uppercase();
+    norm(a) == norm(b)
 }
 
 /// 取某型号的自动替代记录（`scope = auto` 优先，其次第一条）。唯一来源：
@@ -1916,8 +1926,14 @@ fn orphan_guard(rows: &[PlanRow], rig: &Rig) -> Vec<String> {
         .collect()
 }
 
-/// 对全部层跑一遍打分，再按档位组装三套方案。
-pub fn plan_all_tiers(
+/// 对全部层跑一遍打分，再按档位组装三套方案——**只给测试用的简化入口**。
+///
+/// round 345（收 review 344 建议①）：这个入口不带替代表、不做机框剔除与配套容量回填，
+/// 和生产路径不是同一条装配线。名字和 `#[cfg(debug_assertions)]` 一起把「别拿它出方案」
+/// 钉死：release 构建里根本不存在这个函数，谁想在生产路径上用它直接编译不过。
+#[doc(hidden)]
+#[cfg(debug_assertions)]
+pub fn plan_all_tiers_for_tests(
     demand: &Demand,
     cands: &[Cand],
     cfg: &ictwb_scoring::Config,
@@ -8359,6 +8375,38 @@ mod onu_capacity_tests {
         )));
         // 装配产物：事件目标是替代表，实选是机框——不是同一台，不许说成官方替代
         assert!(!row_substituted(&prow("装配机框", Some("B-24口"), None)));
+    }
+
+    // round 345（收 review 344 建议②）：自替换记录（目标=原名）不产生「换过」事件。
+    // 今天库里 0 条，先把语义钉死：将来有人录进这种数据，文案也不许说「换成了自己」。
+    #[test]
+    fn 自替换记录不算换过() {
+        let mut subs: BTreeMap<String, Vec<Sub>> = BTreeMap::new();
+        subs.insert(
+            "C-同款".into(),
+            vec![Sub {
+                from: "C-同款".into(),
+                to: "c-同款".into(),
+                relation: "successor".into(),
+                scope: "auto".into(),
+                note: None,
+            }],
+        );
+        let line = LineSpec {
+            auto_added: false,
+            label: "接入1".into(),
+            class: Some("switch".into()),
+            qty: 1,
+            hard: vec![],
+            expect: vec![],
+            models: vec!["C-同款".into()],
+            need_poe_budget: false,
+            layer: None,
+        };
+        assert!(
+            substitution_event(&line, &subs).is_none(),
+            "目标与原名是同一台（只差大小写）就不算替换"
+        );
     }
 
     #[test]
