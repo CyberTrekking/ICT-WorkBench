@@ -44,6 +44,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut expect_count: Option<usize> = None;
     // 显式人工覆盖：撞上证据闸门但确认「这批就是该认的」，必须写原因，默认不启用。
     let mut accept_batch: Option<String> = None;
+    // 应抓名单（review 393 遗留的 P3 残余）：`--expect N` 只对总数，管不了「该抓的那几个在不在」。
+    // 一批 337 个型号、声明抓了 337 个，但客户点名的那台缺席，数量对账照样过。
+    let mut expect_models: Option<PathBuf> = None;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -59,6 +62,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--accept-batch" => {
                 accept_batch = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--expect-models" => {
+                expect_models = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             other => return Err(format!("未知参数 {other}").into()),
@@ -85,6 +92,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 5 个能报价、能被选的机型因此零参数（round 349 review 348 复核确认）。
     // 只在**唯一候选**时接受；多义一律不猜、列出来等人定，宁缺毋滥。
     let (matched, ambiguous, unmatched) = map_dump_models(&models, &skus);
+
+    // 应抓名单对账：名单里点名要的型号，这批 dump 里没有 → **本批不许按全量处理**。
+    //
+    // 为什么降级而不是报错退出：缺席的型号此时还什么都没写，退回 `not_fetched` 会按
+    // 次日/第三日重试，是能自愈的路；直接退出会把「这批其余 300 多个型号」也一起挡在门外。
+    // 为什么降级而不是判「官网没有」：名单说的是「我点了名要它」，不是「官网一定有它」。
+    let mut expect_models_missing: Vec<String> = Vec::new();
+    if let Some(path) = &expect_models {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("--expect-models 读不到 {}：{e}", path.display()))?;
+        let want: Vec<String> = text
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or("").trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if want.is_empty() {
+            return Err("--expect-models 文件里没有任何型号：这份声明没有对象，不能当成「抓全了」".into());
+        }
+        let got: BTreeSet<&String> = matched.iter().map(|(_, sid)| sid).collect();
+        expect_models_missing = want.iter().filter(|id| !got.contains(id)).cloned().collect();
+        if !expect_models_missing.is_empty() {
+            eprintln!(
+                "补参队列：应抓名单缺 {} 个（{}），本批**不按全量**处理",
+                expect_models_missing.len(),
+                expect_models_missing.join(", ")
+            );
+            if assume_complete || expect_count.is_some() {
+                eprintln!("  注：--complete/--expect 被这条压过——名单里点名的型号还没到，数量对得上也不算全量");
+                assume_complete = false;
+                expect_count = None;
+            }
+        }
+    }
 
     let mut written = 0usize;
     // D-587：每个 sku 这次到底写进去几条参数——补参队列判「成功 / 没参数」只看这个数，
@@ -298,6 +338,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "dump_batch_complete_source": batch.source,
             "dump_batch_complete_reason": batch.reason,
             "dump_batch_expect": expect_count,
+            "dump_expect_models_missing": expect_models_missing,
             "due": due_skus.len(),
             "processed": queue_report,
         },
