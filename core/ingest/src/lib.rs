@@ -859,6 +859,12 @@ struct BatchDecl {
     failed: Vec<String>,
     /// `failed` 的形状问题（缺键 / 不是数组 / 数组里混非字符串）；形状不对就不去看清单内容。
     failed_shape: Option<String>,
+    /// `complete` 的形状问题（写了但不是布尔，比如 `"false"`）。**类型错 ≠ 没表态**：
+    /// 读不懂就拒，否则机器说的「没抓全」会被当成「没说话」（review 383 P3-383-1）。
+    complete_shape: Option<String>,
+    /// `models` 的形状问题（写了但不是非负整数，比如 `"337"` / `337.5`）。同上：
+    /// 读不懂就拒，否则「应有 337 个」换个引号就失效。
+    models_shape: Option<String>,
     /// `models: N`：抓取方自称「这批应有 N 个型号」。
     models: Option<u64>,
 }
@@ -872,8 +878,32 @@ fn read_manifest(dir: &std::path::Path) -> BatchDecl {
     else {
         return BatchDecl::default();
     };
-    let complete = v.get("complete").and_then(|c| c.as_bool());
-    let models = v.get("models").and_then(|m| m.as_u64());
+    // 形状判定：键存在且不是 `null` 时，类型不对就是**机器写坏了**，不是「没表态」。
+    // `null` 按没写处理（JSON 里 null 就是「无值」，与缺键同义）。
+    let mut complete = None;
+    let mut complete_shape = None;
+    if let Some(c) = v.get("complete").filter(|c| !c.is_null()) {
+        match c.as_bool() {
+            Some(b) => complete = Some(b),
+            None => {
+                complete_shape = Some(format!(
+                    "manifest 的 complete 不是布尔（实际是 {c}）——机器写的字段读不懂就拒，不能当没表态"
+                ))
+            }
+        }
+    }
+    let mut models = None;
+    let mut models_shape = None;
+    if let Some(m) = v.get("models").filter(|m| !m.is_null()) {
+        match m.as_u64() {
+            Some(n) => models = Some(n),
+            None => {
+                models_shape = Some(format!(
+                    "manifest 的 models 不是非负整数（实际是 {m}）——机器写的字段读不懂就拒，不能当没表态"
+                ))
+            }
+        }
+    }
 
     // `failed` 不是「可选」：声明全量时必须明说本批失败清单为空（`[]`）。
     // 缺键、给字符串、给对象数组——全都记成形状问题（round 375，收 review 374 P2-1）。
@@ -911,7 +941,7 @@ fn read_manifest(dir: &std::path::Path) -> BatchDecl {
         }
     }
 
-    BatchDecl { complete, failed, failed_shape, models }
+    BatchDecl { complete, failed, failed_shape, models, complete_shape, models_shape }
 }
 
 /// manifest 里「机器说这批没抓全」的那几档：写 `complete:false`、失败清单非空、失败清单形状不对、
@@ -923,6 +953,13 @@ fn machine_refusal(
     decl: &BatchDecl,
     evidence: &BatchEvidence,
 ) -> Option<String> {
+    // 形状错排在最前：类型写坏时后面几条都读不出可信结论，先拒并点明「改抓取方输出」。
+    if let Some(why) = &decl.complete_shape {
+        return Some(format!("{why}；改好（或删掉）dump/manifest.json 的 complete 字段后重跑"));
+    }
+    if let Some(why) = &decl.models_shape {
+        return Some(format!("{why}；改好（或删掉）dump/manifest.json 的 models 字段后重跑"));
+    }
     if decl.complete == Some(false) {
         return Some(
             "磁盘 manifest 明确写了 complete:false，人工 --complete 不予采纳".to_string(),
@@ -959,7 +996,8 @@ fn machine_refusal(
         let actual = evidence.understood as u64;
         if n != actual {
             return Some(format!(
-                "manifest 自称 models={n}，实际识别出 {actual} 个型号，对不上（清单与产物可能不是同一批）"
+                "manifest 自称 models={n}，实际识别出 {actual} 个型号，对不上（清单与产物可能不是同一批）；\
+                 改好（或删掉）dump/manifest.json 的 models 字段后重跑"
             ));
         }
     }
@@ -2297,6 +2335,40 @@ mod tests {
         std::fs::write(d.join("manifest.json"), "{\"complete\": true, \"failed\": [], \"models\": 1}").unwrap();
         let r = evaluate_dump_batch_with_override(&d, false, None, &one, Some("习惯性带上"));
         assert!(r.complete && r.source == "manifest", "{r:?}");
+
+        // 11) `complete` / `models` 的形状错 = 机器写坏，不是「没表态」：一律拒（review 383 P3-383-1）
+        let shape = root.join("shape-errors");
+        std::fs::create_dir_all(&shape).unwrap();
+        std::fs::write(shape.join("A.json"), "{\"data\":{\"specItems\":[{\"title\":\"PoE\",\"val\":\"30W\"}]}}").unwrap();
+        let one = BatchEvidence { files: 1, understood: 1, models: 1, ..Default::default() };
+
+        std::fs::write(shape.join("manifest.json"), "{\"complete\": true, \"failed\": [], \"models\": \"337\"}").unwrap();
+        let r = evaluate_dump_batch(&shape, true, Some(1), &one);
+        assert!(!r.complete, "models 写成字符串不许被当成没写：{r:?}");
+        assert!(r.reason.as_deref().unwrap_or("").contains("models 不是非负整数"), "{r:?}");
+
+        std::fs::write(shape.join("manifest.json"), "{\"complete\": true, \"failed\": [], \"models\": 337.5}").unwrap();
+        let r = evaluate_dump_batch(&shape, true, Some(1), &one);
+        assert!(!r.complete, "models 写成小数不许放行：{r:?}");
+
+        std::fs::write(shape.join("manifest.json"), "{\"complete\": \"false\"}").unwrap();
+        let r = evaluate_dump_batch(&shape, true, Some(1), &one);
+        assert!(!r.complete, "complete 写成字符串 \"false\" 不许当没表态：{r:?}");
+        assert!(r.reason.as_deref().unwrap_or("").contains("complete 不是布尔"), "{r:?}");
+
+        std::fs::write(shape.join("manifest.json"), "{\"complete\": \"true\", \"failed\": [\"Z9\"], \"models\": 1}").unwrap();
+        let r = evaluate_dump_batch(&shape, true, Some(1), &one);
+        assert!(!r.complete, "complete 形状错时 failed 清单也不许被跳过：{r:?}");
+
+        // 形状收严不许误伤好批：干净的 manifest + 覆盖开关仍走 manifest、无理由
+        std::fs::write(shape.join("manifest.json"), "{\"complete\": true, \"failed\": [], \"models\": 1}").unwrap();
+        let r = evaluate_dump_batch_with_override(&shape, false, None, &one, Some("习惯性带上"));
+        assert!(r.complete && r.source == "manifest" && r.reason.is_none(), "{r:?}");
+
+        // `null` 按没写处理（与缺键同义），不判形状错
+        std::fs::write(shape.join("manifest.json"), "{\"complete\": null, \"models\": null}").unwrap();
+        let r = evaluate_dump_batch(&shape, true, Some(1), &one);
+        assert!(r.complete && r.source == "flag", "null 当没写：{r:?}");
 
         let _ = std::fs::remove_dir_all(&root);
     }
