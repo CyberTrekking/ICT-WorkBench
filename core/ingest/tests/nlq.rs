@@ -1637,3 +1637,35 @@ fn bare_ge_port_still_counts_as_gigabit() {
     assert!(s.contains("copper_gige_ports"), "24 个 GE 口 应落千兆电口：{s}");
     assert!(s.contains("\"at_least\":24") || s.contains("\"demand\":24"), "{s}");
 }
+
+#[test]
+fn bare_ge_without_counter_word_reads_port_count() {
+    // round 393：`24GE口`（没有「个」）长期读不出——数字紧贴千兆词时被当成速率前缀跳过，
+    // 整段连层都出不来。数字就是口数，也仍是千兆电口。
+    // 每台的口数取「千兆合计 ÷ 台数」：`48GE口 2台` = 每台 24 个千兆口、合计 48。
+    for (text, want_total, want_per) in [
+        ("接入交换机 24GE口 1台；", 24u32, 24u32),
+        ("接入交换机 48GE口 2台；", 48, 24),
+    ] {
+        let n = digest(text);
+        let v = to_demand(&n, text.trim()).expect("要能出需求");
+        let s = serde_json::to_string(&v).expect("序列化");
+        assert!(s.contains("copper_gige_ports"), "{text} 应落千兆电口：{s}");
+        assert!(
+            s.contains(&format!("\"demand\":{want_total}")),
+            "{text} 合计应读到 {want_total} 个千兆口：{s}"
+        );
+        assert!(
+            s.contains(&format!("\"at_least\":{want_per}")),
+            "{text} 每台应读到 {want_per} 个千兆口：{s}"
+        );
+    }
+}
+
+#[test]
+fn ultra_rate_before_port_word_is_not_port_count() {
+    // 反向边界：`400GE口 4个` 里的 400 是速率，不许当口数（≥50G 走缺口提示）
+    let n = digest("核心交换机 400GE口 4个 2台；");
+    let why = ictwb_ingest::nlq::explain(&n);
+    assert!(why.contains("400G 光口"), "要明说 400G 没配：{why}");
+}

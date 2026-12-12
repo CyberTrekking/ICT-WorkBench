@@ -1303,6 +1303,17 @@ fn gige_copper_count(t: &str) -> u32 {
                 // 这段数字后面紧跟字母 / 点 / 斜杠 → 它本身就是速率，继续往前找
                 let next = b.get(end).copied().unwrap_or(' ');
                 let is_rate = next.is_ascii_alphabetic() || next == '.' || next == '/';
+                // round 393：`24GE口`（无「个」）——数字紧贴的是**千兆词自己**，
+                // 数字就是口数，不是速率前缀的一部分。原来一律按「速率」跳过去，
+                // 24 被丢掉，整段连层都出不来（长期挂账）。≥50G 的 `400GE` 已在上面守卫里挡掉，
+                // 走不到这里；`1000BASE` 这类数字后面跟的不是 G/E，也走不到这里。
+                if *tok == "ge" && matches!(next, 'G' | 'g') {
+                    let digits: String = b[st..end].iter().collect();
+                    if digits.parse::<u32>().map(|v| v > 0).unwrap_or(false) {
+                        n = digits.parse().unwrap_or(0);
+                        break;
+                    }
+                }
                 if is_rate {
                     k = st;
                     steps += 1;
