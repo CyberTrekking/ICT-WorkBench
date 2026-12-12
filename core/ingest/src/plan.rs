@@ -4108,13 +4108,13 @@ pub fn note_wireless_uplink_unmodelled(demand: &Demand) -> Option<String> {
 /// 容量口径取 `mesh_managed_devices`（官网「最大可管理设备数量」，AP 与交换机合计）——
 /// 按本方案 AP 台数 + 交换机台数比，**先按容量筛、再取成本最低**，不许只取最便宜的那台。
 pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
-    let has_ac = demand
+    let ac_idxs: Vec<usize> = demand
         .lines
         .iter()
-        .any(|l| matches!(l.class.as_deref(), Some("ac")));
-    if has_ac {
-        return None;
-    }
+        .enumerate()
+        .filter(|(_, l)| l.class.as_deref() == Some("ac"))
+        .map(|(i, _)| i)
+        .collect();
     let aps: u32 = demand
         .lines
         .iter()
@@ -4131,6 +4131,55 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
         .map(|l| l.qty)
         .sum();
     let need = aps + switches;
+
+    // round 323（三园区 `t322_ap250`）：客户自己写了「无线控制器 1 台」时，这个函数直接返回，
+    // 于是那一行**一条容量要求都没有**——引擎按成本挑了库里最便宜的那台（成本 1,220，
+    // 官网连「最大可管理设备数量」都没登记），250 台 AP 带不带得动，输出一个字不提。
+    // 用户拍过的口径是「AC 按容量先筛、再取最低」（D-358 的 auto 路径就是这么做的），
+    // 客户自己写的那行不能绕过去：没有容量要求就补一条，点名了型号的就核对并出声。
+    if !ac_idxs.is_empty() {
+        if ac_idxs.len() != 1 {
+            return Some(format!(
+                "· 本单写了 {} 行无线控制器：容量按哪一行算说不清，请合成一行后再出（本方案下面几层照常配）",
+                ac_idxs.len()
+            ));
+        }
+        let i = ac_idxs[0];
+        let line = &demand.lines[i];
+        let pinned = !line.models.is_empty();
+        let has_cap = line.hard.iter().any(|r| r.slot == "mesh_managed_devices");
+        if !has_cap && !pinned {
+            demand.lines[i].hard.push(Requirement {
+                slot: "mesh_managed_devices".into(),
+                kind: Kind::AtLeast(f64::from(need)),
+            });
+            return Some(format!(
+                "· 这行无线控制器原来没写「能管多少台」：已按本方案 {aps} 台 AP + {switches} 台交换机 = {need} 台补了容量要求（先按容量筛、再取成本最低）"
+            ));
+        }
+        if has_cap || pinned {
+            let cap = cands
+                .iter()
+                .filter(|c| c.cls.as_deref() == Some("ac"))
+                .filter(|c| !pinned || line.models.iter().any(|m| m.eq_ignore_ascii_case(&c.sku)))
+                .filter_map(|c| c.supply.get("mesh_managed_devices").copied())
+                .fold(f64::NAN, f64::max);
+            let unknown = cap.is_nan();
+            if unknown || cap < f64::from(need) {
+                return Some(if unknown {
+                    format!(
+                        "· 这行无线控制器点名的机型官网没登记「最大可管理设备数量」：本方案 {aps} 台 AP + {switches} 台交换机 = {need} 台，带不带得动**核不了**，请按设备版本现场确认"
+                    )
+                } else {
+                    format!(
+                        "· 这行无线控制器能管 {cap:.0} 台，本方案要 {need} 台（{aps} 台 AP + {switches} 台交换机）——差 {:.0} 台，需多台堆叠 / 改云管理 / 换更大容量的型号",
+                        f64::from(need) - cap
+                    )
+                });
+            }
+        }
+        return None;
+    }
 
     // D-576（用户 2026-12-11 当场定性）：光 AP 能被独立控制器纳管，不是只能靠云。
     //
@@ -5972,8 +6021,43 @@ cls: Some("switch".into()),
             need_poe_budget: false,
             layer: None,
         });
-        assert!(ensure_wireless_controller(&mut d, &cands).is_none());
-        assert_eq!(d.lines.len(), 2);
+        // round 323：客户写的那行不再「原样放过」——它一条容量要求都没有，
+        // 引擎会按成本挑最便宜那台（很可能官网连「能管多少台」都没登记）。
+        // 现在的口径：不另配一台，但把容量要求补到这行上，并说明补了多少台。
+        let msg = ensure_wireless_controller(&mut d, &cands).expect("补容量要求要出声");
+        assert!(msg.contains("能管多少台"), "{msg}");
+        assert_eq!(d.lines.len(), 2, "不许再补一台");
+        assert!(
+            d.lines[1]
+                .hard
+                .iter()
+                .any(|r| r.slot == "mesh_managed_devices"),
+            "容量要求要落在这行上"
+        );
+    }
+
+    /// round 323：客户点名了控制器、但该机型官网没登记「最大可管理设备数量」时，
+    /// 引擎不许默默按成本选它——要把「带不带得动核不了」写出来。
+    #[test]
+    fn pinned_controller_without_capacity_data_is_flagged() {
+        let mut c = cand("AC-NODATA", 300.0, 0.0, 0.0);
+        c.cls = Some("ac".into());
+        let cands = vec![c];
+        let mut d = ap_demand(400);
+        d.lines.push(LineSpec {
+            auto_added: false,
+            label: "无线控制器".into(),
+            class: Some("ac".into()),
+            qty: 1,
+            hard: vec![],
+            expect: vec![],
+            models: vec!["AC-NODATA".into()],
+            need_poe_budget: false,
+            layer: None,
+        });
+        let msg = ensure_wireless_controller(&mut d, &cands).expect("要出声");
+        assert!(msg.contains("核不了"), "{msg}");
+        assert!(msg.contains("400"), "要把本单 AP 台数说出来：{msg}");
     }
 
     // D-576：光 AP 能被独立控制器纳管（用户定性；官网只写「可管理 AP/交换/网关全部设备」），
