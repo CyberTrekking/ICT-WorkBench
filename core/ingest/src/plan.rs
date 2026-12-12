@@ -4217,47 +4217,77 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
     // 用户拍过的口径是「AC 按容量先筛、再取最低」（D-358 的 auto 路径就是这么做的），
     // 客户自己写的那行不能绕过去：没有容量要求就补一条，点名了型号的就核对并出声。
     if !ac_idxs.is_empty() {
+        // round 329（自查造单 `t329e_two_ac_rows`）：原来多行 AC 时**直接 return**，
+        // 于是两行都绕过了容量口径，第二行被按成本挑了台「容量没登记」的 1,220 元机型，
+        // 输出对它的容量一个字不提；文案写着「请合成一行后再出」，
+        // 方案却照样给两行各配一台、判可交付——客户拿到的是双份 AC 报价 + 一句自相矛盾的话。
+        // 现在每行都走同一套容量口径（点名→核对出声；没点名→补容量要求），
+        // 「说不清、建议合成一行」这句话保留，但不再拿它当「这行不用核」的借口。
+        let ac_total = cands
+            .iter()
+            .filter(|c| c.cls.as_deref() == Some("ac"))
+            .count();
+        let mut notes: Vec<String> = Vec::new();
         if ac_idxs.len() != 1 {
-            return Some(format!(
-                "· 本单写了 {} 行无线控制器：容量按哪一行算说不清，请合成一行后再出（本方案下面几层照常配）",
+            notes.push(format!(
+                "· 本单写了 {} 行无线控制器：容量按哪一行算说不清，请合成一行后再出。下面每行都按「单独管得起整网 {need} 台」核过，多配的部分请按现场实际情况删",
                 ac_idxs.len()
             ));
         }
-        let i = ac_idxs[0];
-        let line = &demand.lines[i];
-        let pinned = !line.models.is_empty();
-        let has_cap = line.hard.iter().any(|r| r.slot == "mesh_managed_devices");
-        if !has_cap && !pinned {
-            demand.lines[i].hard.push(Requirement {
-                slot: "mesh_managed_devices".into(),
-                kind: Kind::AtLeast(f64::from(need)),
-            });
-            return Some(format!(
-                "· 这行无线控制器原来没写「能管多少台」：已按本方案 {aps} 台 AP + {switches} 台交换机 = {need} 台补了容量要求（先按容量筛、再取成本最低）"
-            ));
-        }
-        if has_cap || pinned {
-            let cap = cands
+        for &i in &ac_idxs {
+            let (label, pinned, has_cap) = {
+                let line = &demand.lines[i];
+                (
+                    line.label.clone(),
+                    !line.models.is_empty(),
+                    line.hard.iter().any(|r| r.slot == "mesh_managed_devices"),
+                )
+            };
+            if !has_cap && !pinned {
+                demand.lines[i].hard.push(Requirement {
+                    slot: "mesh_managed_devices".into(),
+                    kind: Kind::AtLeast(f64::from(need)),
+                });
+                notes.push(format!(
+                    "· 「{label}」这行无线控制器原来没写「能管多少台」：已按本方案 {aps} 台 AP + {switches} 台交换机 = {need} 台补了容量要求（先按容量筛、再取成本最低）"
+                ));
+                continue;
+            }
+            let line = &demand.lines[i];
+            let matched: Vec<&Cand> = cands
                 .iter()
                 .filter(|c| c.cls.as_deref() == Some("ac"))
                 .filter(|c| !pinned || line.models.iter().any(|m| m.eq_ignore_ascii_case(&c.sku)))
+                .collect();
+            // round 329：点名了「库里不是无线控制器」的型号时，原来会走到下面的 cap.is_nan()，
+            // 归因成「这台官网没登记容量」——真正的理由是**这行按点名根本选不出来**，
+            // 两句混着说会让客户去查官网参数，而该查的是型号写错没写错。
+            if pinned && matched.is_empty() {
+                notes.push(format!(
+                    "· 「{}」这行点名的型号不在无线控制器库里（库里 {ac_total} 台无线控制器没有这台）：这行按点名选不出来，请核对型号，或删掉点名让引擎按容量挑",
+                    line.label
+                ));
+                continue;
+            }
+            let cap = matched
+                .iter()
                 .filter_map(|c| c.supply.get("mesh_managed_devices").copied())
                 .fold(f64::NAN, f64::max);
-            let unknown = cap.is_nan();
-            if unknown || cap < f64::from(need) {
-                return Some(if unknown {
-                    format!(
-                        "· 这行无线控制器点名的机型官网没登记「最大可管理设备数量」：本方案 {aps} 台 AP + {switches} 台交换机 = {need} 台，带不带得动**核不了**，请按设备版本现场确认"
-                    )
-                } else {
-                    format!(
-                        "· 这行无线控制器能管 {cap:.0} 台，本方案要 {need} 台（{aps} 台 AP + {switches} 台交换机）——差 {:.0} 台，需多台堆叠 / 改云管理 / 换更大容量的型号",
-                        f64::from(need) - cap
-                    )
-                });
+            if cap.is_nan() {
+                notes.push(format!(
+                    "· 「{}」这行无线控制器{}：本方案 {aps} 台 AP + {switches} 台交换机 = {need} 台，带不带得动**核不了**，请按设备版本现场确认",
+                    line.label,
+                    if pinned { "点名的机型官网没登记「最大可管理设备数量」" } else { "写的容量口径取不到值" }
+                ));
+            } else if cap < f64::from(need) {
+                notes.push(format!(
+                    "· 「{}」这行无线控制器能管 {cap:.0} 台，本方案要 {need} 台（{aps} 台 AP + {switches} 台交换机）——差 {:.0} 台，需多台堆叠 / 改云管理 / 换更大容量的型号",
+                    line.label,
+                    f64::from(need) - cap
+                ));
             }
         }
-        return None;
+        return if notes.is_empty() { None } else { Some(notes.join("\n")) };
     }
 
     // D-576（用户 2026-12-11 当场定性）：光 AP 能被独立控制器纳管，不是只能靠云。
@@ -6216,6 +6246,60 @@ cls: Some("switch".into()),
         let msg = ensure_wireless_controller(&mut d, &cands).expect("要出声");
         assert!(msg.contains("核不了"), "{msg}");
         assert!(msg.contains("400"), "要把本单 AP 台数说出来：{msg}");
+    }
+
+    /// round 329（自查造单 `t329e_two_ac_rows`）：客户写了两行无线控制器时，
+    /// 原来直接 return，两行都绕过容量口径——第二行被按成本挑了台没登记容量的机型，
+    /// 输出对它一个字不提，方案照样判可交付。
+    /// 现在的口径：**每行都按「单独管得起整单」补容量要求**，并保留「合成一行」的提醒。
+    #[test]
+    fn two_controller_rows_each_get_the_capacity_requirement() {
+        let cands = vec![ac_cand("AC-SMALL", 100.0, 200.0), ac_cand("AC-BIG", 500.0, 1200.0)];
+        let mut d = ap_demand(400);
+        for label in ["无线控制器", "无线控制器2"] {
+            d.lines.push(LineSpec {
+                auto_added: false,
+                label: label.into(),
+                class: Some("ac".into()),
+                qty: 1,
+                hard: vec![],
+                expect: vec![],
+                models: vec![],
+                need_poe_budget: false,
+                layer: None,
+            });
+        }
+        let msg = ensure_wireless_controller(&mut d, &cands).expect("两行都要出声");
+        assert!(msg.contains("2 行无线控制器"), "要说清写了两行：{msg}");
+        for i in [1usize, 2] {
+            assert!(
+                d.lines[i].hard.iter().any(|r| r.slot == "mesh_managed_devices"),
+                "第 {i} 行也要补容量要求，不能只核第一行"
+            );
+        }
+        assert_eq!(d.lines.len(), 3, "客户写的两行原样保留，不许再补一台 AC");
+    }
+
+    /// round 329：点名了「库里不是无线控制器」的型号时，原来会归因成
+    /// 「这台官网没登记容量」——客户去查官网参数，而该查的是型号有没有写错。
+    #[test]
+    fn pinned_model_outside_the_controller_pool_says_so() {
+        let cands = vec![ac_cand("AC-BIG", 500.0, 1200.0)];
+        let mut d = ap_demand(60);
+        d.lines.push(LineSpec {
+            auto_added: false,
+            label: "无线控制器".into(),
+            class: Some("ac".into()),
+            qty: 1,
+            hard: vec![],
+            expect: vec![],
+            models: vec!["NOT-AN-AC".into()],
+            need_poe_budget: false,
+            layer: None,
+        });
+        let msg = ensure_wireless_controller(&mut d, &cands).expect("要出声");
+        assert!(msg.contains("不在无线控制器库里"), "{msg}");
+        assert!(!msg.contains("没登记"), "不许把「选不出来」说成「没登记参数」：{msg}");
     }
 
     // D-576：光 AP 能被独立控制器纳管（用户定性；官网只写「可管理 AP/交换/网关全部设备」），
