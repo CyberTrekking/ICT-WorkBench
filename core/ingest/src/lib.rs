@@ -752,10 +752,14 @@ pub fn evaluate_dump_batch_with_override(
         };
     }
 
+    // manifest 只读一次，判定全用这一份：读两遍的窗口里文件被改，会出现「前一句当真、后一句当假」
+    // （review 382 建议）。返回值同时接住 complete / failed / models 三段。
+    let decl = read_manifest(dir);
+
     // **正常判定先跑**：这批本来就合规，就直接按 manifest / flag 返回，override 视为未使用。
     // 否则「带不带开关都记成 override」，每天的 report 全是 override，「哪次是真拍板」就查不出来了，
     // stderr 天天喊「人工覆盖放行」也会喊到没人看（review 381 P3-381-1）。
-    let normal = evaluate_dump_batch_normal(dir, flag_complete, expect, evidence);
+    let normal = evaluate_dump_batch_normal(&decl, dir, flag_complete, expect, evidence);
     if normal.complete {
         return normal;
     }
@@ -763,8 +767,9 @@ pub fn evaluate_dump_batch_with_override(
     let Some(why) = override_reason else {
         return normal;
     };
-    // 机器事实（这批没抓全 / 有失败型号）连覆盖也越不过：那两档缺席只会重试，不是死路。
-    if let Some(machine) = machine_refusal(dir) {
+    // 机器事实（这批没抓全 / 有失败型号 / 清单与产物不是同一批）连覆盖也越不过：
+    // 这几种缺席只会重试，不是死路。
+    if let Some(machine) = machine_refusal(dir, &decl, evidence) {
         return BatchCompleteness { complete: false, source: "none", reason: Some(machine) };
     }
     let none = |reason: Option<String>| BatchCompleteness { complete: false, source: "none", reason };
@@ -795,6 +800,7 @@ pub fn evaluate_dump_batch_with_override(
 
 /// 正常判定：manifest 声明 → `--complete --expect` 对账 → 证据闸门。**不含人工覆盖。**
 fn evaluate_dump_batch_normal(
+    decl: &BatchDecl,
     dir: &std::path::Path,
     flag_complete: bool,
     expect: Option<usize>,
@@ -802,35 +808,20 @@ fn evaluate_dump_batch_normal(
 ) -> BatchCompleteness {
     let none = |reason: Option<String>| BatchCompleteness { complete: false, source: "none", reason };
 
-    // 机器对这批的事实陈述（manifest 写了没抓全 / 有失败型号）：normal 先挡；
+    // 机器对这批的事实陈述（没抓全 / 有失败型号 / 清单与产物不是同一批）：normal 先挡；
     // 外层的 override 分支在放行前也会调一次同样的函数，保证「人的覆盖」越不过机器事实。
-    if let Some(why) = machine_refusal(dir) {
+    if let Some(why) = machine_refusal(dir, decl, evidence) {
         return none(Some(why));
     }
 
-    let manifest = read_manifest(dir);
-    let declared = manifest.as_ref().and_then(|v| v.get("complete").and_then(|c| c.as_bool()));
-
-    if declared == Some(true) {
+    if decl.complete == Some(true) {
         // 数量闸门量的是「解析出几个型号」，不是「目录里有几个 .json」——后者把拦截页也当成功
         // （review 376 P3-1：3 个毒 json 就能让整队判死，报告里 dump_models=0 没人看）。
         if let Some(why) = evidence_gap(evidence) {
             return none(Some(why));
         }
-        // `models: N` 对账的对象是「识别成功的型号数」，不是文件数：文件数对上了、
-        // 里面混着拦截页时，对文件数等于没对（review 377 的 M3）。
-        let declared_models = manifest
-            .as_ref()
-            .and_then(|v| v.get("models"))
-            .and_then(|m| m.as_u64());
-        if let Some(n) = declared_models {
-            let actual = evidence.understood as u64;
-            if n != actual {
-                return none(Some(format!(
-                    "manifest 自称 models={n}，实际识别出 {actual} 个型号，对不上"
-                )));
-            }
-        }
+        // `models: N` 的对账已挪进 `machine_refusal`：它和 `failed` 一样是**机器写下的**「这批应有 N 个」，
+        // 不是人的声明，覆盖不许越过（review 382 P3-382-1）。
         return BatchCompleteness { complete: true, source: "manifest", reason: None };
     }
 
@@ -858,41 +849,49 @@ fn evaluate_dump_batch_normal(
     none(None)
 }
 
-fn read_manifest(dir: &std::path::Path) -> Option<serde_json::Value> {
-    std::fs::read_to_string(dir.join("manifest.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+/// manifest 里**机器写下的**三段话。一次解析、传下去用，避免「同一份事实读两遍」
+/// （两次读之间文件被改，判定会前后不一致）。
+#[derive(Debug, Clone, Default)]
+struct BatchDecl {
+    /// `complete` 键：`Some(true)` / `Some(false)` / `None`（没写或不是布尔）。
+    complete: Option<bool>,
+    /// `failed` 清单（只在 `complete:true` 时才被要求存在且形状合法）。
+    failed: Vec<String>,
+    /// `failed` 的形状问题（缺键 / 不是数组 / 数组里混非字符串）；形状不对就不去看清单内容。
+    failed_shape: Option<String>,
+    /// `models: N`：抓取方自称「这批应有 N 个型号」。
+    models: Option<u64>,
 }
 
-/// manifest 里「机器说这批没抓全」的那几档：写 `complete:false`、失败清单非空、失败清单形状不对。
-/// 单独抽出来是因为**两处都要问同一个问题**——正常判定要挡，人工覆盖放行前也要挡
-/// （review 380 定的边界：覆盖只越「人的声明」，不越「机器的事实」）。
-fn machine_refusal(dir: &std::path::Path) -> Option<String> {
-    let manifest = read_manifest(dir);
-    let declared = manifest.as_ref().and_then(|v| v.get("complete").and_then(|c| c.as_bool()));
-    if declared == Some(false) {
-        return Some(
-            "磁盘 manifest 明确写了 complete:false，人工 --complete 不予采纳".to_string(),
-        );
-    }
+/// 读一次 manifest，解析成 [`BatchDecl`]。**只解析一次**：同一份事实读两遍，两次之间文件被改，
+/// 就会出现「这一句当真、那一句当假」（review 382 建议）。
+fn read_manifest(dir: &std::path::Path) -> BatchDecl {
+    let Some(v) = std::fs::read_to_string(dir.join("manifest.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+    else {
+        return BatchDecl::default();
+    };
+    let complete = v.get("complete").and_then(|c| c.as_bool());
+    let models = v.get("models").and_then(|m| m.as_u64());
 
     // `failed` 不是「可选」：声明全量时必须明说本批失败清单为空（`[]`）。
-    // 缺键、给字符串、给对象数组——全都拒（round 375，收 review 374 P2-1）。
-    let failed_field = manifest.as_ref().and_then(|v| v.get("failed"));
+    // 缺键、给字符串、给对象数组——全都记成形状问题（round 375，收 review 374 P2-1）。
     let mut failed: Vec<String> = Vec::new();
-    if declared == Some(true) {
-        match failed_field {
+    let mut failed_shape: Option<String> = None;
+    if complete == Some(true) {
+        match v.get("failed") {
             None => {
-                return Some(
+                failed_shape = Some(
                     "manifest 写了 complete:true 却没给 failed 清单——声明全量必须带 \
                      `failed: []`（本批无失败型号）；拿不到失败统计就用 --complete --expect N"
                         .to_string(),
                 );
             }
-            Some(v) => match v.as_array() {
+            Some(f) => match f.as_array() {
                 None => {
-                    return Some(format!(
-                        "manifest 的 failed 不是数组（应是型号字符串数组，实际是 {v}）"
+                    failed_shape = Some(format!(
+                        "manifest 的 failed 不是数组（应是型号字符串数组，实际是 {f}）"
                     ));
                 }
                 Some(a) => {
@@ -900,9 +899,10 @@ fn machine_refusal(dir: &std::path::Path) -> Option<String> {
                         match it.as_str() {
                             Some(m) => failed.push(m.to_string()),
                             None => {
-                                return Some(format!(
+                                failed_shape = Some(format!(
                                     "manifest 的 failed 数组里混了非字符串项（{it}），无法核对失败型号"
                                 ));
+                                break;
                             }
                         }
                     }
@@ -911,10 +911,31 @@ fn machine_refusal(dir: &std::path::Path) -> Option<String> {
         }
     }
 
-    if !failed.is_empty() {
-        let shown: Vec<String> = failed.iter().take(5).cloned().collect();
+    BatchDecl { complete, failed, failed_shape, models }
+}
+
+/// manifest 里「机器说这批没抓全」的那几档：写 `complete:false`、失败清单非空、失败清单形状不对、
+/// `models: N` 与本次识别出的型号数对不上。
+/// 单独抽出来是因为**两处都要问同一个问题**——正常判定要挡，人工覆盖放行前也要挡
+/// （review 380 定的边界：覆盖只越「人的声明」，不越「机器的事实」）。
+fn machine_refusal(
+    dir: &std::path::Path,
+    decl: &BatchDecl,
+    evidence: &BatchEvidence,
+) -> Option<String> {
+    if decl.complete == Some(false) {
+        return Some(
+            "磁盘 manifest 明确写了 complete:false，人工 --complete 不予采纳".to_string(),
+        );
+    }
+    if let Some(why) = &decl.failed_shape {
+        return Some(why.clone());
+    }
+    if !decl.failed.is_empty() {
+        let shown: Vec<String> = decl.failed.iter().take(5).cloned().collect();
         // 清单点名的型号若本批其实抓到了，多半是别的批的清单粘过来了——不改判定，但要说一句。
-        let present: Vec<String> = failed
+        let present: Vec<String> = decl
+            .failed
             .iter()
             .filter(|m| dir.join(format!("{m}.json")).is_file())
             .take(3)
@@ -928,8 +949,19 @@ fn machine_refusal(dir: &std::path::Path) -> Option<String> {
         return Some(format!(
             "manifest 的失败清单非空（{}{}），不能声称为全量{hint}",
             shown.join(", "),
-            if failed.len() > shown.len() { " 等" } else { "" }
+            if decl.failed.len() > shown.len() { " 等" } else { "" }
         ));
+    }
+
+    // `models: N` 是机器写下的「这批应有 N 个」，不是人的声明：对不上说明清单和产物不是同一批
+    // （上一批残留 / 这批没抓全），两种可能都指向「这批可能没抓全」，只能重试，不能判「官网没有」。
+    if let Some(n) = decl.models {
+        let actual = evidence.understood as u64;
+        if n != actual {
+            return Some(format!(
+                "manifest 自称 models={n}，实际识别出 {actual} 个型号，对不上（清单与产物可能不是同一批）"
+            ));
+        }
     }
 
     None
@@ -2246,6 +2278,25 @@ mod tests {
         let r = evaluate_dump_batch(&d, false, None, &bad);
         assert!(!r.complete, "{r:?}");
         assert!(r.reason.as_deref().unwrap_or("").contains("不自洽"), "{r:?}");
+
+        // 10) `models: N` 也是机器事实：对不上时覆盖不许越过（review 382 P3-382-1 / 反例 R7）
+        let d = root.join("models-override");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("A.json"), "{\"data\":{\"specItems\":[{\"title\":\"PoE\",\"val\":\"30W\"}]}}").unwrap();
+        std::fs::write(d.join("manifest.json"), "{\"complete\": true, \"failed\": [], \"models\": 337}").unwrap();
+        let one = BatchEvidence { files: 1, understood: 1, models: 1, ..Default::default() };
+        let r = evaluate_dump_batch_with_override(&d, false, None, &one, Some("人工确认这批就这些"));
+        assert!(!r.complete, "models 对不上时覆盖也不许越过：{r:?}");
+        assert!(r.reason.as_deref().unwrap_or("").contains("models=337"), "{r:?}");
+        // 没写 complete、只写了 models：同样是机器在说「这批应有 337 个」
+        std::fs::write(d.join("manifest.json"), "{\"models\": 337}").unwrap();
+        let r = evaluate_dump_batch_with_override(&d, false, None, &one, Some("人工确认这批就这些"));
+        assert!(!r.complete, "{r:?}");
+        assert!(r.reason.as_deref().unwrap_or("").contains("不是同一批"), "{r:?}");
+        // 对得上就照常走正常判定
+        std::fs::write(d.join("manifest.json"), "{\"complete\": true, \"failed\": [], \"models\": 1}").unwrap();
+        let r = evaluate_dump_batch_with_override(&d, false, None, &one, Some("习惯性带上"));
+        assert!(r.complete && r.source == "manifest", "{r:?}");
 
         let _ = std::fs::remove_dir_all(&root);
     }
