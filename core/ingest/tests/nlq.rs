@@ -1847,3 +1847,38 @@ fn unknown_huge_rate_is_not_taken_as_port_count() {
     assert_eq!(digest("交换机 24个GE口 1台").gige_copper.or(digest("x").ports), Some(24));
     assert_eq!(digest("交换机 24个电口 1台").ports, Some(24));
 }
+
+#[test]
+fn duplicated_sfp_plus_fragment_is_not_a_gig_fiber_demand() {
+    // round 407：`24个SFP+ 4个SFP+` 只该出「万兆 24」，不该多一条「千兆光口 ≥4」。
+    for (text, ten, gig) in [
+        ("交换机 24个SFP+ 4个SFP+ 1台", 24u64, 0u64),
+        ("交换机 8个SFP+ 4个SFP+ 1台", 8, 0),
+    ] {
+        let n = digest(text);
+        let v = to_demand(&n, "t").expect("配得出来");
+        let hard = v["lines"][0]["hard"].as_array().unwrap();
+        let t = hard
+            .iter()
+            .find(|h| h["slot"] == "fiber_10g_ports")
+            .and_then(|h| h["at_least"].as_u64())
+            .expect("要万兆硬约束");
+        let g = hard
+            .iter()
+            .find(|h| h["slot"] == "fiber_ports")
+            .and_then(|h| h["at_least"].as_u64())
+            .unwrap_or(0);
+        assert_eq!((t, g), (ten, gig), "{text}");
+    }
+
+    // 反例：带「千兆」标签的仍是独立字段
+    let n = digest("交换机 24个千兆光口 4个10GE光口 1台");
+    let v = to_demand(&n, "t").expect("配得出来");
+    let hard = v["lines"][0]["hard"].as_array().unwrap();
+    let g = hard
+        .iter()
+        .find(|h| h["slot"] == "fiber_ports")
+        .and_then(|h| h["at_least"].as_u64())
+        .unwrap_or(0);
+    assert_eq!(g, 24, "带千兆标签的独立字段不许被抹");
+}

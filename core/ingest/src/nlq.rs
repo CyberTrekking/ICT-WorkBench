@@ -407,6 +407,13 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         if generic_fiber > 0 && explicit_gig > 0 && ten_hint == 0 {
             gig_fi = gig_fi.min(generic_fiber.max(explicit_gig));
         }
+        // round 407：`24个SFP+ 4个SFP+` ——模板里把同一句话写了两遍（第二遍只写 4 个），
+        // 端口合计把那 4 个当成「4 个千兆光口」记下来，于是方案被多压一条「≥4 个千兆光口」。
+        // 判据：**没有任何千兆标签**、没有通用合计，且那个小数字不超过万兆口数——
+        // 它只可能是同一句 SFP+ 的残片，不是独立字段。真正的独立字段一定带「千兆」二字。
+        if explicit_gig == 0 && generic_fiber == 0 && ten_hint > 0 && gig_fi > 0 && gig_fi <= ten_hint {
+            gig_fi = 0;
+        }
         // round 185 P2：「48 个光口，其中 4 个万兆」是**合计 + 分项**的写法，
         // 分项已经在合计里了；fi 若把两段都累加就是 52，再扣 4 得 48，多算 4 个千兆。
         // 遇到「其中 / 内含 / 含」时以合计为准：千兆 = 合计 − 万兆。
