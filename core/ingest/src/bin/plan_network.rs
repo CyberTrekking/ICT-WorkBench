@@ -1382,6 +1382,24 @@ fn main() {
                         })
                         .unwrap_or(0);
                     let widest_label = &sw_layers[widest_idx].3;
+                    // round 330（自查造单 `t330b_ap100_short1`）：只报「差 1 口」，客户不知道下一步该干什么。
+                    // 按这一层现在这台机型的「每台净口数」把「至少要几台」算出来——能算就写，
+                    // 算不出来（机型没登记电口）就闭嘴，不猜。
+                    let add_units = |label: &str, usable: f64, qty: u32, need: u32| {
+                        if qty == 0 || need == 0 {
+                            return;
+                        }
+                        let per = usable / f64::from(qty);
+                        if per <= 0.0 {
+                            return;
+                        }
+                        let units = (f64::from(need) / per).ceil() as u32;
+                        if units > qty {
+                            println!(
+                                "    按「{label}」现在这台机型算（每台净 {per:.0} 口），这一层至少要 {units} 台才装得下（现在 {qty} 台）；或者换口更多的机型，把台数压回来"
+                            );
+                        }
+                    };
                     let d = f64::from(widest_need);
                     if best_usable + 1e-9 < d {
                         // review 295 P3 ①：没有控制器时别再写「（含控制器 0 台）」。
@@ -1393,6 +1411,12 @@ fn main() {
                         // 没有任何一层能独自装下：连落点都没有，这条优先报
                         println!(
                             "  [PORT_SHORT] 拦 · 端口账：最大的一层「{widest_label}」可用 {best_usable:.0} 口（已扣每台 1 口上联），下游要 {widest_need} 台{ac_hint}"
+                        );
+                        add_units(
+                            widest_label,
+                            sw_layers[widest_idx].1,
+                            sw_layers[widest_idx].0,
+                            widest_need,
                         );
                         if no_access_row && terminals > 0 && sw_layers.len() >= 2 && !said_missing_access {
                             println!(
@@ -1413,6 +1437,22 @@ fn main() {
                             access_names.join(" / "),
                             d - access_total
                         );
+                        // 接入层可能有多行：按各行合计的「每台净口数」估要加几台（加权，不按单行猜）
+                        {
+                            let acc_idx: Vec<usize> = if sw_layers.len() == 1 {
+                                vec![core]
+                            } else {
+                                order[1..].to_vec()
+                            };
+                            let qty: u32 = acc_idx.iter().map(|&i| sw_layers[i].0).sum();
+                            let usable: f64 = acc_idx.iter().map(|&i| sw_layers[i].1).sum();
+                            add_units(
+                                if access_names.len() == 1 { access_names[0] } else { "接入层各行合计" },
+                                usable,
+                                qty,
+                                access_need,
+                            );
+                        }
                         if no_access_row && terminals > 0 && sw_layers.len() >= 2 && !said_missing_access {
                             println!(
                                 "    这单没有单独的接入层：{terminals} 台终端直接压在交换层上，要装下只能把带终端那一层的台数加够，或另加一行接入交换机"
