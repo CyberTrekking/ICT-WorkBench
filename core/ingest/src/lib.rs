@@ -641,21 +641,24 @@ pub fn import_quote(
 /// - `files`：目录顶层参与补参的 `.json` 文件数（不含 `manifest.json`）；
 /// - `understood`：其中**被识别成型号响应**的数量（顶层数组，或带 `data.specItems` 数组）——
 ///   拦截页 / 坏结构落成 `.json` 的，计进 `files` 但不计进 `understood`；
-/// - `models`：`understood` 里**真有参数**的数量（`specItems` 非空）。
+/// - `models`：`understood` 里**真有参数**的数量（`specItems` 非空）；
+/// - `unrecognized`：没被识别成型号响应的文件名（只留前几个，够点名就行）。
 ///
-/// 闸门要的是前两个相等：`files == understood` 说明「这批每个文件都看懂了」。
-/// 只看 `models >= 1` 的话，2 个真型号 + 3 个拦截页也会放行（review 377 P2-1）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// 闸门三件事一起看：`files == understood`（每个文件都看懂）、`models >= 1`（至少一个真有参数）、
+/// 非空。少任何一条都会放过一类故障——只看「有没有型号」会放过 2 真 + 3 拦截页（377）；
+/// 只看 `files == understood` 会放过「接口 200 但 specItems 恒空」的整批空壳（378）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BatchEvidence {
     pub files: usize,
     pub understood: usize,
     pub models: usize,
+    pub unrecognized: Vec<String>,
 }
 
 impl BatchEvidence {
-    /// 每个文件都被识别成型号响应，且至少一个。
-    pub fn all_understood(&self) -> bool {
-        self.understood >= 1 && self.understood == self.files
+    /// 三个数自洽吗（防调用方传反）。传反了就当场炸在测试里，而不是悄悄按错的数判。
+    pub fn is_consistent(&self) -> bool {
+        self.understood <= self.files && self.models <= self.understood
     }
 }
 
@@ -675,9 +678,13 @@ pub struct BatchCompleteness {
 /// 1. `<dir>/manifest.json` 写 `{"complete": true, "failed": []}`——**本批失败清单为空**才算全量；
 /// 2. 命令行 `--complete --expect N`：`.json` 条数（不含 `manifest.json`）正好是 N，且 `N >= 1`。
 ///
-/// 两条路都还要过同一道证据闸门 `BatchEvidence::all_understood()`：**每个 `.json` 都被识别成型号响应**，
-/// 且至少一个。只数文件会把「WAF 拦截页落成 `<型号>.json`」当成抓到了东西；只看「有没有一个型号」
-/// 又会放过「2 个真型号 + 3 个拦截页」这种间歇性拦截——两种都在同一次 `load_dump` 里，必须一起比。
+/// 两条路都还要过同一道证据闸门（`evidence_gap`）：**每个 `.json` 都被识别成型号响应**、
+/// **至少一个型号真有参数**。只数文件会把「WAF 拦截页落成 `<型号>.json`」当成抓到了东西；
+/// 只看「有没有一个型号」会放过「2 真 + 3 拦截页」；不看 `models` 又会放过「接口返回 200 但
+/// specItems 恒空」的整批空壳——三种都在同一次 `load_dump` 里，必须一起比。
+///
+/// **接入契约**：dump 顶层只放 `<型号>.json` 与 `manifest.json`；索引、进度、别名副本、
+/// 失败产物一律放子目录（`load_dump` 不递归）。`understood == files` 把这条从惯例变成硬约束。
 ///
 /// 为什么不再按文件名找 `api-error` / `blocked`（round 374，收 review 373 P2-1）：按名字枚举
 /// 两头都错——真实 `.local/spec-dump/` 里那两个是同名**样本目录**（12-08 建的），跟今天这批无关，
@@ -694,6 +701,10 @@ pub fn evaluate_dump_batch(
     expect: Option<usize>,
     evidence: &BatchEvidence,
 ) -> BatchCompleteness {
+    debug_assert!(
+        evidence.is_consistent(),
+        "BatchEvidence 三个数不自洽（understood/files/models 传反了？）：{evidence:?}"
+    );
     let none = |reason: Option<String>| BatchCompleteness { complete: false, source: "none", reason };
 
     let manifest = std::fs::read_to_string(dir.join("manifest.json"))
@@ -775,7 +786,6 @@ pub fn evaluate_dump_batch(
     if declared == Some(true) {
         // 数量闸门量的是「解析出几个型号」，不是「目录里有几个 .json」——后者把拦截页也当成功
         // （review 376 P3-1：3 个毒 json 就能让整队判死，报告里 dump_models=0 没人看）。
-        // `load_dump` 用 `items.is_empty()` 才跳过，所以「参数为空的真型号」会进 `loaded_models`，不会误杀。
         if let Some(why) = evidence_gap(evidence) {
             return none(Some(why));
         }
@@ -832,11 +842,29 @@ fn evidence_gap(ev: &BatchEvidence) -> Option<String> {
         );
     }
     if ev.understood < ev.files {
+        // 点名比只说「几个」有用：运维要么整目录重抓、要么知道该查哪一个。
+        let shown: Vec<String> = ev.unrecognized.iter().take(5).cloned().collect();
+        let hint = if shown.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "（{}）{}",
+                shown.join("、"),
+                if ev.unrecognized.len() > shown.len() { " 等" } else { "" }
+            )
+        };
         return Some(format!(
-            "本批 {} 个 json 里有 {} 个没被识别成型号响应（可能抓到拦截页/坏结构），不是一次干净的全量",
+            "本批 {} 个 json 里有 {} 个没被识别成型号响应{hint}（可能抓到拦截页/坏结构），不是一次干净的全量",
             ev.files,
             ev.files - ev.understood
         ));
+    }
+    if ev.models == 0 {
+        // 接口 200、字段名没变、数组恒空：文件数、识别数全对得上，只有「一个型号都没参数」。
+        return Some(
+            "本批每个 json 都长得像型号响应，但没有一个型号带参数（specItems 全空）——不能据此把缺席判成「官网没有」"
+                .to_string(),
+        );
     }
     None
 }
@@ -1801,7 +1829,7 @@ mod tests {
                 d,
                 flag,
                 expect,
-                &BatchEvidence { files: n, understood: n, models: n },
+                &BatchEvidence { files: n, understood: n, models: n, ..Default::default() },
             )
         };
 
@@ -1918,7 +1946,7 @@ mod tests {
             write(&d, &format!("{m}.json"), "<html>blocked by waf</html>");
         }
         write(&d, "manifest.json", "{\"complete\": true, \"failed\": []}");
-        let all_poison = BatchEvidence { files: 3, understood: 0, models: 0 };
+        let all_poison = BatchEvidence { files: 3, understood: 0, models: 0, ..Default::default() };
         let r = evaluate_dump_batch(&d, false, None, &all_poison);
         assert!(!r.complete && r.source == "none", "毒 json 不许当型号：{r:?}");
         assert!(r.reason.as_deref().unwrap_or("").contains("没被识别"), "{r:?}");
@@ -1933,7 +1961,12 @@ mod tests {
             write(&d, &format!("{m}.json"), "<html>blocked by waf</html>");
         }
         write(&d, "manifest.json", "{\"complete\": true, \"failed\": []}");
-        let partial = BatchEvidence { files: 5, understood: 2, models: 2 };
+        let partial = BatchEvidence {
+            files: 5,
+            understood: 2,
+            models: 2,
+            unrecognized: vec!["C.json".into(), "D.json".into(), "E.json".into()],
+        };
         let r = evaluate_dump_batch(&d, false, None, &partial);
         assert!(!r.complete && r.source == "none", "部分拦截不许当全量：{r:?}");
         assert!(r.reason.as_deref().unwrap_or("").contains("3 个没被识别"), "{r:?}");
@@ -1944,13 +1977,39 @@ mod tests {
         let r = evaluate_dump_batch(&d, false, None, &partial);
         assert!(!r.complete, "{r:?}");
 
-        // 13f) 空参数的真型号：识别成功、但 models=0 —— 应认（review 377 对 376 的更正）
+        // 13f) 整批空壳（接口 200、specItems 恒空）：识别数对得上，但 models=0 —— 必须拒
+        //     （review 378 P3-1：377 那版是拒的，378 把 models 移出闸门后回退）
         let d = mk("empty-specs");
-        write(&d, "A.json", "{\"data\":{\"specItems\":[]}}");
+        for m in ["A", "B", "C"] {
+            write(&d, &format!("{m}.json"), "{\"data\":{\"specItems\":[]}}");
+        }
         write(&d, "manifest.json", "{\"complete\": true, \"failed\": []}");
-        let empty_specs = BatchEvidence { files: 1, understood: 1, models: 0 };
-        let r = evaluate_dump_batch(&d, false, None, &empty_specs);
-        assert!(r.complete && r.source == "manifest", "空参数的真型号不该被误杀：{r:?}");
+        let shells = BatchEvidence {
+            files: 3,
+            understood: 3,
+            models: 0,
+            ..Default::default()
+        };
+        let r = evaluate_dump_batch(&d, false, None, &shells);
+        assert!(!r.complete && r.source == "none", "整批空壳不许当全量：{r:?}");
+        assert!(r.reason.as_deref().unwrap_or("").contains("没有一个型号带参数"), "{r:?}");
+        let r = evaluate_dump_batch(&d, true, Some(3), &shells);
+        assert!(!r.complete, "--complete 也不能认整批空壳：{r:?}");
+
+        // 13g) 拒绝时要点名没识别的文件（review 378 P3-2）
+        let d = mk("mixed-index");
+        write(&d, "MODEL-0273.json", "{\"data\":{\"specItems\":[{\"t\":\"PoE\"}]}}");
+        write(&d, "index.json", "[1,2]"); // 顶层数组也算「识别」，所以用坏结构更有代表性
+        write(&d, "manifest.json", "{\"complete\": true, \"failed\": []}");
+        let mixed = BatchEvidence {
+            files: 2,
+            understood: 1,
+            models: 1,
+            unrecognized: vec!["index.json".into()],
+        };
+        let r = evaluate_dump_batch(&d, false, None, &mixed);
+        assert!(!r.complete, "{r:?}");
+        assert!(r.reason.as_deref().unwrap_or("").contains("index.json"), "要点名文件：{r:?}");
 
         // 13c) manifest 自称 models=N 要对账：自称 337、目录只有 1 个 → 拒（清单与产物不是同一批）
         let d = mk("models-mismatch");

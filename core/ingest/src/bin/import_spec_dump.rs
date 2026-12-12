@@ -322,7 +322,13 @@ fn load_dump(
         let text = std::fs::read_to_string(&path)?;
         let v: Value = match serde_json::from_str(&text) {
             Ok(v) => v,
-            Err(_) => continue, // 解析失败不静默改判，只是不参与
+            Err(_) => {
+                // 解析失败不静默改判，只是不参与；但要记下文件名，拒的时候能点名。
+                evidence
+                    .unrecognized
+                    .push(path.file_name().unwrap_or_default().to_string_lossy().to_string());
+                continue;
+            }
         };
         // 「被识别成型号响应」：顶层数组，或带 `data.specItems` 数组。空 `specItems` 也算识别成功
         // （型号在、只是没参数），但不算 `models`。
@@ -335,8 +341,20 @@ fn load_dump(
                 .cloned()
         };
         let Some(items) = items_opt else {
-            continue; // 拦截页 / 坏结构：计入 files，不计入 understood
+            // 拦截页 / 坏结构：计入 files，不计入 understood，并留名供 reason 点名。
+            evidence
+                .unrecognized
+                .push(path.file_name().unwrap_or_default().to_string_lossy().to_string());
+            continue;
         };
+        // 顶层数组也要是「对象数组」才算型号响应：`index.json` 写成 `[1,2]` 这种索引，
+        // 形状对、内容是数字，不该被当成一个型号（review 378 的 index.json 例子）。
+        if !items.iter().all(Value::is_object) {
+            evidence
+                .unrecognized
+                .push(path.file_name().unwrap_or_default().to_string_lossy().to_string());
+            continue;
+        }
         evidence.understood += 1;
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").trim();
         if stem.is_empty() || stem == "api-error" || stem == "blocked" {
