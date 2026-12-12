@@ -4261,9 +4261,14 @@ fn gateway_downstream_units(demand: &Demand, cands: &[Cand]) -> (u32, bool) {
     // ——【连接】写「共 11 台、差 7 个」，门槛却因为「有 OLT」把这层排掉、一句不说。
     // 判据改成：只有**这一层确实能被 ONU 顶掉**（层位允许 + 有能过硬约束的 ONU 候选）时，
     // 才把它当成挂在分光器后面、不算网关口。
+    // round 317（review 310 P2）：判不出层位的交换行（标签只写「交换机」）原来不在这条排除里——
+    // 同一个现场只把标签写成「接入交换机」，就多算 10 台、多一句「12 个电口够不上」、多 223 元，
+    // 而接线里引擎给它配的就是 ONU（挂分光器，根本不占网关口）。
+    // 判据回到「这台最后会不会变成 ONU」：层位是接入**或判不出**，且候选池里真有 ONU 过得了硬约束。
     let excludes_under_optical = |i: usize| -> bool {
         let l = &demand.lines[i];
-        has_olt && rank_of(l) == layer_rank("access") && onu_fills_layer(l, i, &demand.lines, cands)
+        let accessish = rank_of(l) == layer_rank("access") || rank_of(l) == 0;
+        has_olt && accessish && onu_fills_layer(l, i, &demand.lines, cands)
     };
     let usable: Vec<&LineSpec> = switches
         .iter()

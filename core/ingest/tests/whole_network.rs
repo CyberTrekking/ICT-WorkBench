@@ -653,3 +653,27 @@ fn 显式网关_全光单里ONU顶不了的接入层仍算下游() {
         .expect("ONU 顶不了的接入层是真交换机直连，要补门槛");
     assert!(msg.contains("按下游 11 台"), "10 台接入 + 1 台 OLT 都要数：{msg}");
 }
+
+// round 317（review 310 P2）：同一个现场，接入层标签只写「交换机」和写「接入交换机」，
+// 网关账差 223 元、还多一句「12 个电口够不上」——而那层实际被配成 ONU 挂在分光器后面，
+// 根本不占网关口。判据不能看词，要看「这台最后会不会变成 ONU」。
+#[test]
+fn 接入层标签只写交换机_与写接入交换机同一本网关账() {
+    let build = |label: &str| {
+        let mut d = demand(vec![
+            line("出口路由器", "gateway", 1),
+            line("OLT 局端", "olt", 1),
+            line(label, "switch", 10),
+            line("分光器", "splitter", 4),
+        ]);
+        d.optical_ok = true;
+        d
+    };
+    let cands = [gw_cand(10.0), onu_cand(8.0), sw_cand_full(8.0, 0.0)];
+    let mut plain = build("交换机");
+    let mut access = build("接入交换机");
+    let a = require_ports_for_explicit_gateway(&mut plain, &cands);
+    let b = require_ports_for_explicit_gateway(&mut access, &cands);
+    assert_eq!(a, b, "标签用词不得改变网关账");
+    assert!(a.is_none(), "这层会被 ONU 顶掉，不算网关口：{a:?}");
+}
