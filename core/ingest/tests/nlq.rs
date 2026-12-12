@@ -1757,6 +1757,8 @@ fn standby_layers_do_not_double_capacity() {
     let basis = line["port_basis"].as_str().expect("多台要有口径");
     assert!(basis.contains("主备"), "{}", basis);
     assert!(basis.contains("不乘台数"), "{}", basis);
+    // round 415：单行路径也带 redundancy 标记，两条路同字段
+    assert_eq!(line["redundancy"], "active_standby", "单行路径同样要标主备");
 
     // 反例：没写主备的两台，口径句保持原样、不许乱标主备。
     let d2 = to_demand(&digest("48个电口 3台"), "测试单").expect("配得出来");

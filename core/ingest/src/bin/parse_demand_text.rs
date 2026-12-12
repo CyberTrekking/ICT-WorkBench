@@ -74,6 +74,19 @@ fn main() {
                 println!("  · 口径：{b}");
             }
         }
+        // round 415：主备层单列一行。埋在 JSON 字段里等于没写——人看的是屏幕，
+        // 而这句决定「两台都买、但容量只算一台」会不会被当成少配。
+        let standby: Vec<&str> = keep
+            .iter()
+            .filter(|l| l.get("redundancy").and_then(|v| v.as_str()) == Some("active_standby"))
+            .filter_map(|l| l.get("label").and_then(|v| v.as_str()))
+            .collect();
+        if !standby.is_empty() {
+            println!(
+                "  · 主备：{} —— 两台都要买，容量只按单台算（不是按台数翻倍）",
+                standby.join("、")
+            );
+        }
         let mut obj = serde_json::json!({"title": text.trim(), "lines": keep});
         // D-493：「满配光模块等全套」写在规格段里，决定模块按每口配还是按链路配
         if ["满配光模块", "配齐光模块", "光模块全套", "满配SFP", "满配光", "配齐光"]

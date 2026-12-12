@@ -3361,7 +3361,9 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
             "qty": qty,
             "hard": hard,
             "expect": expect,
-            "port_basis": basis
+            "port_basis": basis,
+            // round 415：单行路径也带主备标记——两条路同一个字段，下游才不用猜「这句是哪种写法」
+            "redundancy": if qty > 1 && standby { json!("active_standby") } else { json!(null) }
         }));
     }
 
