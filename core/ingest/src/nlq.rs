@@ -760,10 +760,8 @@ fn sum_ports(seg: &str) -> (u32, u32) {
             Media::HighSpeed => {}
             Media::Fiber => fi += n,
             Media::Copper => {
-                if !cu_seen.contains(&n) {
-                    cu_seen.push(n);
-                    cu += n;
-                }
+                cu_seen.push(n);
+                cu += n;
             }
             Media::Ambiguous if n >= 8 => {
                 if !cu_seen.contains(&n) {
@@ -942,7 +940,9 @@ fn gige_copper_count(t: &str) -> u32 {
                 }
             }
         }
-        if !media_after && !unit_before && fnum == 0 {
+        // 「N 个是千兆 / N 个为千兆」也算端口数载体（判断词落在千兆前一位）
+        let copula_before = i > 0 && matches!(b[i - 1], '是' | '为');
+        if !media_after && !unit_before && !copula_before && fnum == 0 {
             // 「千兆上联」这种不是端口数：既没介质词、前面也没有「口/个」，不认
             i = j;
             continue;
@@ -974,7 +974,8 @@ fn gige_copper_count(t: &str) -> u32 {
                 n = b[st..end].iter().collect::<String>().parse().unwrap_or(0);
                 break;
             }
-            if c == ' ' || c == '个' || c == '口' || c == '.' || c == '/' || c == '-' || c.is_ascii_alphabetic() {
+            // round 355：「48 个电口，24 个是千兆」（是不是千兆的写法）——往前找数时穿过「是 / 为」
+            if c == ' ' || c == '个' || c == '口' || c == '.' || c == '/' || c == '-' || c == '是' || c == '为' || c.is_ascii_alphabetic() {
                 k -= 1;
                 steps += 1;
                 continue;
@@ -1013,32 +1014,113 @@ fn copper_pair(seg: &str, stated: u32) -> (u32, u32) {
         return (stated.max(sum_ports(seg).0), 0);
     }
     let sum = sum_ports(seg).0;
-    let p = stated;
-    // 并列连接词，或明写了「普通口 / 百兆口」这种另一段（「千兆 4 个，普通 20 个」= 24），
-    // 都按相加算；只有「48 个电口（24 个千兆）」这种纯分项才当子集。
-    let additive = ["+", "＋", "和", "以及", "另有", "还有", "、", "普通", "百兆", "十兆"]
-        .iter()
-        .any(|k| seg.contains(k));
+    let p = stated.max(outer_total(seg)).max(
+        ports_in(seg)
+            .iter()
+            .filter(|(_, k)| matches!(k, Media::Copper | Media::Ambiguous))
+            .map(|(n, _)| *n)
+            .max()
+            .unwrap_or(0),
+    );
     let mark = ["其中", "里有", "当中", "包含", "内含", "（", "(", "【", "：", ":"]
         .iter()
         .any(|k| seg.contains(k));
-    // `p`：单独解析出来的「外层总数」（「48 个电口」那个 48），可能为 0。
-    // `sum`：逐段加起来的口数，子集写法会把分项又加一遍（48+24=72）。
-    let total = if additive {
-        // 并列（24 个千兆 + 4 个普通）：直接相加
-        sum.max(p).max(g)
-    } else if p > 0 && p < sum {
-        // 总数比逐段合计小 → `sum` 里有重复计数（「48 个电口（24 个千兆）」那种）
-        sum.saturating_sub(g).max(g).max(p)
-    } else if p >= g && p > 0 {
-        // 外层总数就是真合计，分项本来就没被重复计（「48 个电口，千兆 24 个」）
-        sum.max(p)
-    } else if mark || g < sum {
-        sum.saturating_sub(g).max(g)
-    } else {
+    let plus = ["+", "＋", "和", "以及", "另有", "还有", "、", "加"]
+        .iter()
+        .any(|k| seg.contains(k));
+    // 只当分项用的写法：「24 个千兆」「24 个百兆」——数字后面直接跟速率词，没有再跟「口」
+    let bare = bare_breakdown_sum(seg);
+    let outer = outer_total(seg);
+    let total = if plus {
+        // 「24 个千兆 + 24 个百兆」「24 个 GE 口，4 个电口」：两段并列，相加
         sum.max(g)
+    } else if outer >= g {
+        // 有明确的总数写法（`48 口` / `48 个电口`）且不比千兆数小：以它为准
+        outer.max(g)
+    } else if mark {
+        // 「48 个电口，其中 24 个千兆」= 合计 + 分项：把分项从逐段合计里减回来
+        sum.saturating_sub(bare.max(g)).max(g)
+    } else {
+        // 没有总数、也没有并列词：逐段合计（分项已经各自算过，不能再减）
+        sum.max(p).max(g)
     };
     (total, g)
+}
+
+/// 这一句里「总数」是多少：`48 口` / `48 个电口` / `48 个网口` 这类**不带速率词**的口数写法。
+/// 返回 0 表示没有明确总数（只有分项）。
+fn outer_total(seg: &str) -> u32 {
+    let b: Vec<char> = seg.chars().collect();
+    let mut best = 0u32;
+    let mut i = 0usize;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let st = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        let n: u32 = b[st..i].iter().collect::<String>().parse().unwrap_or(0);
+        // 数字前面紧贴「口」的是「千兆口 4 个」里的分项，不是总数
+        let before = if st > 0 { b[st - 1] } else { ' ' };
+        let mut j = i;
+        while j < b.len() && b[j] == ' ' {
+            j += 1;
+        }
+        let mut is_total = false;
+        if before != '口' {
+            if j < b.len() && b[j] == '口' {
+                // 「48口」：数字后直接是口
+                is_total = true;
+            } else if j < b.len() && b[j] == '个' {
+                let t: String = b[j + 1..(j + 3).min(b.len())].iter().collect();
+                // 「48 个电口 / 网口 / 端口」；「48 个千兆口」是分项
+                is_total = t.starts_with("电口") || t.starts_with("网口") || t.starts_with("端口");
+            }
+        }
+        if is_total && n > best {
+            best = n;
+        }
+    }
+    best
+}
+
+/// 「24 个千兆」「24 个是千兆」「24 个百兆」这类**只能当分项**的口数之和：
+/// 数字后面跟的是速率词，而不是「口」。
+fn bare_breakdown_sum(seg: &str) -> u32 {
+    let b: Vec<char> = seg.chars().collect();
+    let mut sum = 0u32;
+    let mut i = 0usize;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let st = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        let n: u32 = b[st..i].iter().collect::<String>().parse().unwrap_or(0);
+        let mut j = i;
+        while j < b.len() && (b[j] == ' ' || b[j] == '个' || b[j] == '是' || b[j] == '为') {
+            j += 1;
+        }
+        let t: String = b[j..(j + 2).min(b.len())].iter().collect();
+        let rate = t.starts_with("千兆") || t.starts_with("百兆") || t.starts_with("十兆");
+        if rate {
+            // 速率词后面紧跟「口」的是独立一段（`24 个千兆口`），不是分项
+            let mut k = j + 2;
+            while k < b.len() && b[k] == ' ' {
+                k += 1;
+            }
+            if !(k < b.len() && b[k] == '口') {
+                sum += n;
+            }
+        }
+    }
+    sum
 }
 
 /// 电口需求该落哪几条约束（D-577，用户拍板 + round 354 混写修正）。
@@ -1218,6 +1300,63 @@ fn bare_fiber_count(t: &str) -> Option<(u32, u32)> {
 
 /// 「48 个光口，其中 4 个万兆」里的**合计** 48。
 /// 只认「数字 + 个? + 光口」，且取段内最大的那个——分项写法是「4 个万兆光口」，数值更小。
+/// 「N 个 + 接口代号 + 光口」的千兆光口数（`24 个 GE-SX 光口`、`4 个 1000BASE-LX 光口`）。
+///
+/// round 355（review 354 P2-1）：`bare_fiber_count` 只认「数字 + 光口」紧挨着，
+/// 中间夹了 `GE-SX` / `1000BASE-LX` 这种接口代号就整段跳过。结果自然语言路径
+/// `24 个 GE-SX 光口 4 个千兆电口` 只读出 4 个电口，光口整段消失，实跑配一台 5 口机。
+/// 这里只认「数字 + 个? + 含字母或连字符的代号 + 光口」，不会和「24 个千兆光口」
+/// （中文速率词）、「24 个万兆光口」撞车。
+fn coded_fiber_count(seg: &str) -> u32 {
+    let b: Vec<char> = seg.chars().collect();
+    let mut sum = 0u32;
+    let mut i = 0usize;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let st = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        let n: u32 = b[st..i].iter().collect::<String>().parse().unwrap_or(0);
+        // `2.5GE光口`：小数速率的整数部分（`5`）不算口数
+        if st > 0 && b[st - 1] == '.' && st >= 2 && b[st - 2].is_ascii_digit() {
+            continue;
+        }
+        let mut j = i;
+        while j < b.len() && (b[j] == ' ' || b[j] == '个') {
+            j += 1;
+        }
+        // 代号段：字母 / 数字 / 连字符 / 斜杠 连续串，且必须含字母（防把纯数字当代号）
+        let cs = j;
+        let mut has_alpha = false;
+        while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == '-' || b[j] == '/' || b[j] == '+') {
+            has_alpha |= b[j].is_ascii_alphabetic();
+            j += 1;
+        }
+        if j > cs && has_alpha {
+            let code: String = b[cs..j].iter().collect::<String>().to_ascii_lowercase();
+            // `25G` / `25GE` / `40G` / `100G` 是速率代号，不是千兆光口；
+            // `1000BASE-X` 这种才是千兆（rest 不是以 g 开头）
+            let lead: String = code.chars().take_while(|c| c.is_ascii_digit()).collect();
+            // 速率代号两种写法：`4 个 25G 光口`（代号自带 25G）、`4个25GE光口`（25 与 GE 紧贴）。
+            // 「24 个 GE-SX」代号以 g 开头但中间隔着「个」，是接口代号，照算千兆。
+            let glued = cs == i;
+            let is_rate = (code.starts_with('g') && glued)
+                || (!lead.is_empty() && code[lead.len()..].starts_with('g'))
+                // `1000BASE-LX光口`：1000 是速率前段（紧贴 base…），不是口数
+                || (glued && n >= 100 && code.starts_with("base"));
+            let tail: String = b[j..(j + 2).min(b.len())].iter().collect();
+            if !is_rate && tail == "光口" && n > 0 {
+                sum += n;
+            }
+        }
+    }
+    sum
+}
+
 fn total_fiber_count(seg: &str) -> u32 {
     let b: Vec<char> = seg.chars().collect();
     let mut best = 0u32;
@@ -1839,6 +1978,10 @@ pub fn digest(text: &str) -> Nlq {
     }
     // round 186 P2：通用「N 个光口」也要算进千兆光口，并扣掉其中说好的万兆数。
     // 「48 个光口，其中 4 个万兆」→ 千兆 44；「48 个光口」→ 千兆 48。
+    let coded = coded_fiber_count(t);
+    if coded > 0 {
+        n.fiber_min = Some(n.fiber_min.map_or(coded, |f| f.max(coded)));
+    }
     if let Some((generic, explicit)) = bare_fiber_count(t) {
         let ten = n.ten_gig.unwrap_or(0);
         let gig = explicit.max(generic.saturating_sub(ten));

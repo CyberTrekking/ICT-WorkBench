@@ -548,6 +548,98 @@ fn digest_path_mixed_gige_and_plain_aligns_with_bom() {
 }
 
 #[test]
+fn coded_fiber_ports_are_read_on_digest_path() {
+    // round 355（review 354 P2-1）：`24个GE-SX光口` 这种「数字 + 接口代号 + 光口」的写法，
+    // 自然语言路径整段读不出来，`24个GE-SX光口 4个千兆电口` 只剩 4 个电口，
+    // 实跑配了一台 5 口机顶「24 光 + 4 铜」。这里要求两条路径都给 24 光 + 4 铜。
+    for text in ["24个GE-SX光口 4个千兆电口 1台", "24个1000BASE-LX光口 4个千兆电口 1台"] {
+        let d = to_demand(&digest(text), "t").expect("应当成层");
+        let hard = hard_pairs(&d["lines"][0]);
+        assert!(hard.iter().any(|(s, v)| s == "fiber_ports" && *v == 24.0),
+                "{text} 应落 24 个光口：{hard:?}");
+        assert!(hard.iter().any(|(s, v)| s == "copper_gige_ports" && *v == 4.0),
+                "{text} 应落 4 个千兆电口：{hard:?}");
+    }
+    // 反向：高速率代号不是千兆光口
+    let d = to_demand(&digest("24个千兆光口 4个25G光口 1台"), "t").expect("应当成层");
+    let hard = hard_pairs(&d["lines"][0]);
+    assert!(hard.iter().any(|(s, v)| s == "fiber_ports" && *v == 24.0),
+            "25G 不能并进千兆光口：{hard:?}");
+}
+
+#[test]
+fn double_breakdown_uses_outer_total() {
+    // round 355（review 354 P2-2）：`48口，24个千兆24个百兆` 原来加成 72、可选 0。
+    // 分项（千兆 + 百兆）是外层总数的一部分，不是另外再加。
+    for text in [
+        "48口，24个千兆24个百兆",
+        "48口，其中24个千兆24个百兆",
+        "48个电口，其中24个千兆，其余百兆",
+        "24个千兆+24个百兆",
+        "24个千兆口，24个百兆口",
+    ] {
+        let d = to_demand(&digest(text), "t").expect("应当成层");
+        let total: Vec<f64> = d["lines"][0]["expect"].as_array().map(|a| a.iter().filter_map(|r| {
+            if r["slot"] == "copper_ports" { r["demand"].as_f64() } else { None }
+        }).collect()).unwrap_or_default();
+        assert_eq!(total, vec![48.0], "{text} 合计应为 48");
+        let qty = d["lines"][0]["qty"].as_f64().unwrap_or(1.0);
+        let gige: f64 = hard_pairs(&d["lines"][0]).iter()
+            .filter(|(s, _)| s == "copper_gige_ports").map(|(_, v)| *v).sum();
+        assert!(gige * qty >= 24.0, "{text} 千兆合计应 ≥24：{:?}", hard_pairs(&d["lines"][0]));
+    }
+}
+
+#[test]
+fn comma_separated_copper_clauses_are_added() {
+    // round 355：`24个GE口，4个电口` 只认了 24，那 4 个普通电口整段丢掉（review 354 判词里
+    // 说的是「+」写法，这轮把逗号/空格写法一起收）。判据改成看「千兆那段自己带不带端口词」，
+    // 不带才当「合计 + 分项」。
+    for text in ["24个GE口，4个电口", "24个GE口 4个电口", "24个千兆口，4个电口"] {
+        let d = to_demand(&digest(text), "t").expect("应当成层");
+        let line = &d["lines"][0];
+        let total: Vec<f64> = line["expect"].as_array().map(|a| a.iter().filter_map(|r| {
+            if r["slot"] == "copper_ports" { r["demand"].as_f64() } else { None }
+        }).collect()).unwrap_or_default();
+        assert_eq!(total, vec![28.0], "{text} 应合计 28 口");
+        let qty = line["qty"].as_f64().unwrap_or(1.0);
+        let gige: f64 = hard_pairs(line).iter().filter(|(s, _)| s == "copper_gige_ports").map(|(_, v)| *v).sum();
+        assert!(gige * qty >= 24.0, "{text} 千兆合计应 ≥24：{:?}", hard_pairs(line));
+    }
+}
+
+#[test]
+fn two_clauses_with_same_count_are_both_counted() {
+    // round 355：`sum_ports` 原来按「数值相同」去重，`千兆电口24个，百兆电口24个` 只剩 24。
+    // 去重的前提（同一段被读两遍）在 `ports_in` 里已经不成立，改成直接相加。
+    for text in ["千兆电口24个，百兆电口24个", "24个千兆电口、24个百兆电口"] {
+        let d = to_demand(&digest(text), "t").expect("应当成层");
+        let line = &d["lines"][0];
+        let total: Vec<f64> = line["expect"].as_array().map(|a| a.iter().filter_map(|r| {
+            if r["slot"] == "copper_ports" { r["demand"].as_f64() } else { None }
+        }).collect()).unwrap_or_default();
+        assert_eq!(total, vec![48.0], "{text} 两段各 24，应合计 48");
+    }
+}
+
+#[test]
+fn copula_gige_clause_is_read() {
+    // round 355：`48个电口，24个是千兆`——「是 / 为」把速率词和数量隔开，
+    // 原来整句只读出 48 口、千兆 0，等于把「其中 24 个千兆」这条要求吞了。
+    for text in ["48个电口，24个是千兆", "一共48个电口，24个是千兆", "48个电口，24个为千兆"] {
+        let d = to_demand(&digest(text), "t").expect("应当成层");
+        let line = &d["lines"][0];
+        let total: Vec<f64> = line["expect"].as_array().map(|a| a.iter().filter_map(|r| {
+            if r["slot"] == "copper_ports" { r["demand"].as_f64() } else { None }
+        }).collect()).unwrap_or_default();
+        assert_eq!(total, vec![48.0], "{text} 合计应为 48");
+        let qty = line["qty"].as_f64().unwrap_or(1.0);
+        let gige: f64 = hard_pairs(line).iter().filter(|(s, _)| s == "copper_gige_ports").map(|(_, v)| *v).sum();
+        assert!(gige * qty >= 24.0, "{text} 千兆合计应 ≥24：{:?}", hard_pairs(line));
+    }
+}
+
+#[test]
 fn subset_writes_keep_total_and_gige_on_both_paths() {
     // round 354（review 353 P2-1）：子集写法（括号 / 冒号 / 数量在口后）原来被加成 48+24=72，
     // 常见客户写法直接配不出。九句都要求：总电口 48、千兆 24，两条约束并存，
