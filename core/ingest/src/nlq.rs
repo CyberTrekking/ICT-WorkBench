@@ -139,8 +139,8 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 if b_gig > 0 || b_ten > 0 || cu > 0 {
                     // 层名优先用标题行（「框式核心交换机」），明细行开头是端口数，当层名不好认。
                     let label: String = match prev_seg {
-                        Some(p) if prev_chassis_title => p.trim_end_matches(['：', ':', ' ', '\u{3000}']).chars().take(18).collect(),
-                        _ => seg.chars().take(18).collect(),
+                        Some(p) if prev_chassis_title => clip(p.trim_end_matches(['：', ':', ' ', '\u{3000}']), 24),
+                        _ => clip(seg, 24),
                     };
                     let mut hard: Vec<serde_json::Value> = Vec::new();
                     let mut expect: Vec<serde_json::Value> = Vec::new();
@@ -234,7 +234,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 || seg.contains("管理平台")
                 || seg.contains("AC控制器")
             {
-                let label: String = seg.chars().take(18).collect();
+                let label: String = clip(seg, 24);
                 let mut hard = Vec::new();
                 // D-508：按官网原字段比，不用「AP 带机量」。
                 // 官网页上这一项叫「WLAN / 自组网 / 最大可管理设备数量」，含义是**设备合计**
@@ -256,7 +256,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 || seg.contains("吸顶")
                 || seg.contains("面板")
             {
-                let label: String = seg.chars().take(18).collect();
+                let label: String = clip(seg, 24);
                 let mut hard = Vec::new();
                 if let Some(m) = mbps_after(seg, "速率") {
                     hard.push(json!({"slot": "wifi_rate_mbps", "at_least": m}));
@@ -267,13 +267,13 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             }
             // 网桥是库内有的品类（bridge），不能当库外物料
             if seg.contains("网桥") {
-                let label: String = seg.chars().take(18).collect();
+                let label: String = clip(seg, 24);
                 lines.push(json!({"label": label, "class": "bridge", "qty": qty, "hard": []}));
                 notes.push(format!("「{label}」按网桥品类配，一台对装算一对，请核配对数量"));
                 continue;
             }
             if !(seg.contains("防火墙") || seg.contains("路由器") || seg.contains("网关")) {
-                let label: String = seg.chars().take(18).collect();
+                let label: String = clip(seg, 24);
                 // round 368：「另需采购」不等于「不用解释」。这一层如果写了高速率端口，
                 // 必须把「库里没有该速率 / 口数未知」说出来，否则客户以为已经配上了。
                 // 配件行（模块/线缆/配线架…）另按配件口径说，不冒充端口需求。
@@ -323,7 +323,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 continue;
             }
             if seg.contains("防火墙") || seg.contains("路由器") || seg.contains("网关") {
-                let label: String = seg.chars().take(16).collect();
+                let label: String = clip(seg, 24);
                 let mut hard: Vec<serde_json::Value> = Vec::new();
                 // D-486：防火墙必须按吞吐量卡，否则 189 元的家用无线路由器也能"满足"
                 // 防火墙的吞吐**不进硬约束**（D-503）。理由是可机检的事实：
@@ -433,7 +433,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         if two_five > 0 {
             notes.push(format!(
                 "「{}」写了 {two_five} 个 2.5G 光口：库里没有 2.5G 光口槽位，已按千兆光口数顶（**速率不足**），下单前须人工核或换型号池",
-                seg.chars().take(16).collect::<String>()
+                clip(seg, 16)
             ));
         }
         if copper_base_t_with_fiber_word(seg) {
@@ -441,13 +441,13 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             // 走的是 `bom_layers`，交付用的 JSON 正是清单产的——提示等于没人看见。
             notes.push(format!(
                 "「{}」里出现「BASE-T（网线标准）＋ 光口/SFP」：这是自相矛盾的写法，BASE-T 只能走网线，光纤那边是 BASE-SR / BASE-LR。这一段按**电口**记，若客户真要光口，请改写成「万兆光口」或「10GBASE-SR」再出一版",
-                seg.chars().take(16).collect::<String>()
+                clip(seg, 16)
             ));
         }
         for (rate, cnt) in high_speed_fiber_count(seg) {
             notes.push(format!(
                 "「{}」写了 {cnt} 个 {rate} 光口：产品库里没有能配 {rate} 光口的机型（无该速率槽位，或库内无货），这 {cnt} 个口没配、也没建约束，{}",
-                seg.chars().take(16).collect::<String>(),
+                clip(seg, 16),
                 high_speed_advice(&rate)
             ));
         }
@@ -456,13 +456,13 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         for rate in high_speed_copper_unnumbered(seg) {
             notes.push(format!(
                 "「{}」写了 {rate} 电口但没写口数（数量可能落在后面的 SFP/万兆字段里）：这一段没法按口数记账，请补口数或人工核",
-                seg.chars().take(16).collect::<String>()
+                clip(seg, 16)
             ));
         }
         for (rate, cnt) in high_speed_copper_counts(seg) {
             notes.push(format!(
                 "「{}」写了 {cnt} 个 {rate} 电口：产品库里没有 {rate} 电口槽位，已按普通电口计入（**速率不足**，普通电口跑不到 {rate}），下单前须人工核或换型号池",
-                seg.chars().take(16).collect::<String>()
+                clip(seg, 16)
             ));
         }
         if let Some(n) = gig {
@@ -519,7 +519,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             hard.push(json!({"slot": "fiber_10g_ports", "at_least": n}));
             notes.push(format!(
                 "「{}」要 {} 个万兆口，已按官网「万兆SFP+光口」数筛；没写这个字段的型号会进人工核",
-                seg.chars().take(16).collect::<String>(),
+                clip(seg, 16),
                 n
             ));
         }
@@ -537,7 +537,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 hard.push(json!({"slot": "poe", "present": true}));
             }
         }
-        let label: String = seg.chars().take(16).collect();
+        let label: String = clip(seg, 24);
         // D-484：GPON/EPON 光单元不是交换机，标成 pon 让品类准入直接挡掉，
         // 否则会拿一台普通 24 口 PoE 交换机去顶人家的光网络单元。
         // D-486：路由器/防火墙不是交换机。原来一律 class=switch，
@@ -1154,6 +1154,20 @@ fn unknown_huge_rate_tokens(t: &str) -> Vec<String> {
         }
         i += 1;
     }
+    out
+}
+
+/// 截断给人看的标签 / 引文，超长补一个「…」——半句话不带省略号，客户会以为漏读。
+///
+/// round 408（392 判词 nit）：原来一律 `take(18)`，结果页出现「核心交换机 4个400GE口 24个 × 2」
+/// 这种断在半截的标签，客户分不清是「原文就这么短」还是「系统读丢了」。
+fn clip(t: &str, n: usize) -> String {
+    let count = t.chars().count();
+    if count <= n {
+        return t.to_string();
+    }
+    let mut out: String = t.chars().take(n.saturating_sub(1)).collect();
+    out.push('…');
     out
 }
 

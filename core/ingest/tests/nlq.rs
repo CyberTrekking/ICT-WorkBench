@@ -1882,3 +1882,18 @@ fn duplicated_sfp_plus_fragment_is_not_a_gig_fiber_demand() {
         .unwrap_or(0);
     assert_eq!(g, 24, "带千兆标签的独立字段不许被抹");
 }
+
+#[test]
+fn long_layer_label_is_clipped_with_ellipsis() {
+    // round 408：标签被截断时必须带「…」，否则客户分不清是原文短还是读丢了。
+    let long = "二层接入层交换机 48个千兆电口 4个万兆光口 1台";
+    let (lines, _) = bom_layers(long).expect("清单");
+    let label = lines[0]["label"].as_str().unwrap();
+    assert!(label.ends_with('…'), "被截断的标签要带省略号：{label}");
+    assert!(label.chars().count() <= 24, "{}", label.chars().count());
+
+    let short = "接入交换机 48个千兆电口 1台";
+    let (l2, _) = bom_layers(short).expect("清单");
+    let label2 = l2[0]["label"].as_str().unwrap();
+    assert!(!label2.ends_with('…'), "没超长就不许加省略号：{label2}");
+}
