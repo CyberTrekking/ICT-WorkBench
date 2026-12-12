@@ -110,9 +110,45 @@ pub fn mark_poe_budget_required(demand: &mut Demand) {
         .lines
         .iter()
         .any(|l| l.hard.iter().any(|r| r.slot == "poe"));
-    if any_poe {
-        for l in &mut demand.lines {
-            l.need_poe_budget = true;
+    if !any_poe {
+        return;
+    }
+    // round 322（三园区自查 `t322_ap250`）：原来只要有一行要 PoE，**所有行**都置真，
+    // 而 D-538 的准入会据此把「会 PoE 但没写总功率」的机型整台淘汰——于是核心 / 汇聚
+    // 这两层也被按「必须带 PoE」筛。250 台 AP 的单里核心只剩 1 台可选（那台恰好带 PoE），
+    // 接着 24 个万兆口没了，上联通道判「上层光口 0」，整单被拦成不可交付。
+    // AP / 摄像头只挂在**最靠近终端的那层交换**上：只有它需要 PoE 预算参数。
+    let layer_of = |l: &LineSpec| -> Option<u8> {
+        effective_layer(&l.label, l.layer.as_deref()).map(layer_rank)
+    };
+    let switch_idx: Vec<usize> = demand
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
+        .map(|(i, _)| i)
+        .collect();
+    if switch_idx.is_empty() {
+        return;
+    }
+    let lowest = switch_idx
+        .iter()
+        .filter_map(|&i| layer_of(&demand.lines[i]))
+        .min();
+    match lowest {
+        // 判得出层位：只标最靠终端的那一层（多个接入行都标）
+        Some(low) => {
+            for &i in &switch_idx {
+                if layer_of(&demand.lines[i]) == Some(low) {
+                    demand.lines[i].need_poe_budget = true;
+                }
+            }
+        }
+        // 判不出层位：按行序取最后一个交换层（客户习惯从高到低写）
+        None => {
+            if let Some(&i) = switch_idx.last() {
+                demand.lines[i].need_poe_budget = true;
+            }
         }
     }
 }
@@ -2511,6 +2547,29 @@ pub fn plan_all_tiers_full(
         .map(|l| l.qty)
         .sum();
 
+    // round 322：`budget_port_split` 原来对**每一层交换**都拿「全单 AP 台数」当本层下游，
+    // 于是汇聚 / 核心也被要求「PoE 预算够带 60 台 AP」：预算为 0 的非 PoE 机型被排到第二组，
+    // 带 PoE 的机型排前面——同一份需求只改 AP 台数（30 / 60 台 → 汇聚选带 PoE 的贵机型，
+    // 100 台以上 → 又回到便宜的非 PoE 机），价格随 AP 台数跳，逻辑上说不通：
+    // AP 只挂在**最靠近终端那层交换**上，只有它才需要按 AP 摊 PoE 预算。
+    let poe_layer_idx: Option<usize> = {
+        let mut best: Option<(usize, u8)> = None;
+        for (i, l) in demand.lines.iter().enumerate() {
+            if !matches!(l.class.as_deref(), Some("switch") | Some("chassis")) {
+                continue;
+            }
+            let r = effective_layer(&l.label, l.layer.as_deref())
+                .map(layer_rank)
+                .unwrap_or(0);
+            best = match best {
+                // 同层取靠后那行（客户习惯从高到低写，最后一行离终端最近）
+                Some((_, br)) if br <= r => Some((i, r)),
+                Some((bi, br)) => Some((bi, br)),
+                None => Some((i, r)),
+            };
+        }
+        best.map(|(i, _)| i)
+    };
 let mut sets = Vec::new();
     for tier in Tier::all() {
         let mut rows = Vec::new();
@@ -2521,6 +2580,8 @@ let mut sets = Vec::new();
                 continue;
             }
             // 先按档位排序键排好，再让规则在合规集合内换位
+            // 只有最靠终端那层按 AP 摊 PoE 预算，其余交换层按 0（= 不要求）
+            let units_here = if Some(i) == poe_layer_idx { downstream_units } else { 0 };
             let mut ordered: Vec<&Scored> = scored[i].iter().collect();
             ordered.sort_by(|a, b| {
                 let pa = Pick::new(&a.cand.sku, a.score, a.cand.price, a.cand.cost, a.headroom);
@@ -2551,7 +2612,7 @@ let mut sets = Vec::new();
             let ordered: Vec<&Scored> = perf_groups
                 .into_iter()
                 .flat_map(|pg| {
-                    budget_port_split(&pg, line, downstream_units)
+                    budget_port_split(&pg, line, units_here)
                         .into_iter()
                         .flat_map(|g| {
                             if !apply_fit {
@@ -6343,6 +6404,72 @@ cls: Some("ap".into()),
         assert_eq!(pd_watts(&b), Some(30.0), "没有整机功耗才退到标准上限");
 
         assert_eq!(pd_watts(&Supply::new()), None, "两者都取不到才是真不知道");
+    }
+
+    /// round 322：只要有一行要 PoE，`mark_poe_budget_required` 原来把**所有行**都置真，
+    /// D-538 的准入于是拿「必须有 PoE 预算参数」去筛核心 / 汇聚——250 台 AP 的三层单里
+    /// 核心只剩 1 台可选（恰好带 PoE），24 个万兆口没了，整单被判接不上。
+    /// AP 只挂最靠终端那层：只有它需要 PoE 预算参数，其余交换层一律不置真。
+    #[test]
+    fn poe_budget_is_required_only_on_the_layer_facing_terminals() {
+        let sw = |label: &str, layer: &str| LineSpec {
+            auto_added: false,
+            label: label.into(),
+            class: Some("switch".into()),
+            qty: 2,
+            hard: vec![Requirement {
+                slot: "copper_ports".into(),
+                kind: Kind::AtLeast(24.0),
+            }],
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+            layer: Some(layer.into()),
+        };
+        let ap = LineSpec {
+            auto_added: false,
+            label: "无线AP".into(),
+            class: Some("ap".into()),
+            qty: 60,
+            hard: vec![Requirement {
+                slot: "poe".into(),
+                kind: Kind::Present,
+            }],
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+            layer: None,
+        };
+        let mut d = Demand {
+            title: "t".into(),
+            lines: vec![sw("核心", "核心"), sw("汇聚", "汇聚"), sw("接入", "接入"), ap.clone()],
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        };
+        mark_poe_budget_required(&mut d);
+        assert!(d.lines[2].need_poe_budget, "接入层才是插 AP 的那层");
+        assert!(!d.lines[0].need_poe_budget, "核心不接终端，不该要 PoE 预算参数");
+        assert!(!d.lines[1].need_poe_budget, "汇聚不接终端，不该要 PoE 预算参数");
+
+        // 判不出层位时：按行序取最后一个交换层（离终端最近）
+        let mut d2 = Demand {
+            title: "t".into(),
+            lines: vec![sw("A", ""), sw("B", ""), ap],
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        };
+        d2.lines[1].layer = None;
+        d2.lines[0].layer = None;
+        mark_poe_budget_required(&mut d2);
+        assert!(d2.lines[1].need_poe_budget && !d2.lines[0].need_poe_budget);
     }
 
     /// round 188 P2：明确「不带 PoE」的交换机（`poe=0`）不该被 PoE 预算规则误杀——

@@ -1387,26 +1387,40 @@ fn main() {
                     .sum();
                 for i in 0..sw.len() - 1 {
                     let (up, down) = (&sw[i], &sw[i + 1]);
-                    // 上层：下游是下一层；下层：下游是终端设备
+                    // 上层：下游是下一层；下层：下游是**它自己下面**那一层，只有最底那层才接终端。
+                    // round 322（`t322_ap250`）：原来这里一律拿 `ap_cam`（全单 AP 台数）当下层的下游，
+                    // 三层单里「汇聚 ↔ 接入」这一段就把 250 台 AP 全记到汇聚头上，
+                    // 余电口算成 −158，接着被判 UPLINK_NONE 拦死——AP 明明挂在接入层。
                     let up_dn = down.qty;
-                    let down_dn = ap_cam;
+                    let down_dn = if i + 2 < sw.len() {
+                        sw[i + 2].qty
+                    } else {
+                        ap_cam
+                    };
                     let (Some(up_c), Some(dn_c)) = (
                         up.cand.supply.get("copper_ports").copied(),
                         down.cand.supply.get("copper_ports").copied(),
                     ) else {
                         continue; // 电口数取不到，不判
                     };
+                    // round 322：光口要算**万兆 SFP+**。原来只数 `fiber_ports`（千兆），
+                    // 一台「24 个万兆 SFP+ + 0 个千兆光口」的核心就被判成「上层光口 0」，
+                    // 再叠加上面那条假余电口，整单被 UPLINK_NONE 拦掉。
+                    // 万兆口插千兆模块就是千兆光口，算通道没有争议。
+                    let optics = |r: &ictwb_ingest::plan::PlanRow| -> f64 {
+                        (r.cand.supply.get("fiber_ports").copied().unwrap_or(0.0)
+                            + r.cand.supply.get("fiber_10g_ports").copied().unwrap_or(0.0))
+                            * f64::from(r.qty)
+                    };
                     let up_ports = ictwb_consistency::UplinkPorts {
-                        fiber: up.cand.supply.get("fiber_ports").copied().unwrap_or(0.0)
-                            * f64::from(up.qty),
+                        fiber: optics(up),
                         copper_spare: up_c * f64::from(up.qty)
                             - f64::from(up_dn)
                             - f64::from(up.qty),
                         speed_mbps: up.cand.supply.get("uplink_speed").copied(),
                     };
                     let down_ports = ictwb_consistency::UplinkPorts {
-                        fiber: down.cand.supply.get("fiber_ports").copied().unwrap_or(0.0)
-                            * f64::from(down.qty),
+                        fiber: optics(down),
                         copper_spare: dn_c * f64::from(down.qty)
                             - f64::from(down_dn)
                             - f64::from(down.qty),
