@@ -1781,7 +1781,42 @@ pub struct PlanRow {
     pub score: f64,
     pub headroom: Option<f64>,
     /// 替代说明（点名型号被换掉 / 有可替代型号未换）。空表示没发生替代。
+    /// **这是给人看的文案，不许当判据**（round 344）。
     pub note: Option<String>,
+    /// 替代表自动替换的目标型号（`pointed → to`）。`Some` = 这行真发生了自动替换。
+    /// round 344（收 review 341 P3-341-1）：原来下游靠 `note` 里「按替代表换为」这几个字
+    /// 反推，改一个字就静默失效；现在把事件本身挂在行上，文案随便改。
+    pub sub_to: Option<String>,
+}
+
+/// 这行有没有真的「按替代表换成实选的那台」。
+///
+/// 只看结构化事件与实选型号是否同一台——不看 `note` 里的中文字，也不靠「名字不等」反推。
+/// 装配产物（机箱+板卡）的 sku 不是替代表目标，因此天然为 false。
+pub fn row_substituted(row: &PlanRow) -> bool {
+    row.sub_to
+        .as_deref()
+        .map_or(false, |t| t.eq_ignore_ascii_case(&row.cand.sku))
+}
+
+/// 这行点名里有没有命中「替代表自动替换」；有就返回 (原型号, 目标型号)。
+pub fn substitution_event(
+    line: &LineSpec,
+    subs: &BTreeMap<String, Vec<Sub>>,
+) -> Option<(String, String)> {
+    for m in &line.models {
+        if let Some(sub) = auto_sub_for(m, subs) {
+            return Some((m.clone(), sub.to.clone()));
+        }
+    }
+    None
+}
+
+/// 取某型号的自动替代记录（`scope = auto` 优先，其次第一条）。唯一来源：
+/// `layer_pool` 与实际替换事件都调它，别处不要再各写一遍匹配。
+fn auto_sub_for<'a>(model: &str, subs: &'a BTreeMap<String, Vec<Sub>>) -> Option<&'a Sub> {
+    subs.get(&model.to_ascii_uppercase())
+        .and_then(|v| v.iter().find(|s| s.scope == "auto"))
 }
 
 /// 一套方案：要么完整，要么明确缺哪层——**不许用「换一档」掩盖缺口**（R-09）。
@@ -1947,6 +1982,8 @@ pub fn plan_all_tiers(
                     score: s.score,
                     headroom: s.headroom,
                     note: with_evidence(notes_for[i].clone(), line, &s.cand),
+                    // 本入口不带替代表（见函数头说明），所以永远没有自动替换事件
+                    sub_to: None,
                 }),
                 None => missing.push(line.label.clone()),
             }
@@ -2911,6 +2948,7 @@ let mut sets = Vec::new();
                 .find(|x| x.cand.sku == head)
                 .or_else(|| ordered.first().map(|x| &**x))
                 .expect("至少一个候选");
+            let sub_to = substitution_event(line, subs).map(|(_, to)| to);
             rows.push(PlanRow {
                 label: line.label.clone(),
                 layer: line.layer.clone(),
@@ -2918,6 +2956,7 @@ let mut sets = Vec::new();
                 cand: s.cand.clone(),
                 score: s.score,
                 headroom: s.headroom,
+                sub_to,
                 note: {
                     let base = with_evidence(notes_for[i].clone(), line, &s.cand);
                     // D-572 ⑤：容量靠配套网关达成的行，必须在**行内**写清「靠谁、官网怎么写的」，
@@ -7361,6 +7400,7 @@ mod optical_line_tests {
             label: cls.into(),
             layer: None,
             qty,
+            sub_to: None,
             cand: Cand {
                 sku: format!("{cls}-x"),
                 series: None,
@@ -7700,6 +7740,7 @@ mod onu_capacity_tests {
                     score: 1.0,
                     headroom: None,
                     note: None,
+                    sub_to: None,
                 })
                 .collect(),
             missing: vec![],
@@ -8285,6 +8326,73 @@ mod onu_capacity_tests {
             s.contains("A-24口机") && s.contains("实际配的是") && s.contains("B-26口机"),
             "要写清「你点的」与「实际配的」两台：{s}"
         );
+    }
+
+    // round 344（收 review 341 P3-341-1）：替换判据从「note 里那几个中文字」搬到结构化事件。
+    // 可证伪点写死在这三条里：文案改成什么都行，判断只认 `sub_to` 与实选型号是否同一台。
+    fn prow(sku: &str, sub_to: Option<&str>, note: Option<&str>) -> PlanRow {
+        PlanRow {
+            label: "接入1".into(),
+            layer: None,
+            qty: 1,
+            cand: cand("switch", sku, &[]),
+            score: 1.0,
+            headroom: None,
+            note: note.map(|s| s.to_string()),
+            sub_to: sub_to.map(|s| s.to_string()),
+        }
+    }
+
+    #[test]
+    fn 替换判据只看结构化事件_不看备注里的中文字() {
+        // 真替换：事件目标就是实选那台（大小写不同也算同一台），文案随便写
+        assert!(row_substituted(&prow(
+            "B-替代",
+            Some("b-替代"),
+            Some("这段文案改成什么都不影响判断")
+        )));
+        // 反向陷阱：文案里还留着旧说法，但事件为空——不许判成「按替代表换过」
+        assert!(!row_substituted(&prow(
+            "B-型号",
+            None,
+            Some("A 按替代表换为 B（退市）")
+        )));
+        // 装配产物：事件目标是替代表，实选是机框——不是同一台，不许说成官方替代
+        assert!(!row_substituted(&prow("装配机框", Some("B-24口"), None)));
+    }
+
+    #[test]
+    fn 替代事件只认自动替换_可替代记录不算换过() {
+        let mut subs: BTreeMap<String, Vec<Sub>> = BTreeMap::new();
+        subs.insert(
+            "A-旧".into(),
+            vec![Sub {
+                from: "A-旧".into(),
+                to: "B-新".into(),
+                relation: "successor".into(),
+                scope: "suggest".into(),
+                note: None,
+            }],
+        );
+        let line = LineSpec {
+            auto_added: false,
+            label: "接入1".into(),
+            class: Some("switch".into()),
+            qty: 1,
+            hard: vec![],
+            expect: vec![],
+            models: vec!["A-旧".into()],
+            need_poe_budget: false,
+            layer: None,
+        };
+        assert!(
+            substitution_event(&line, &subs).is_none(),
+            "只是「可替代」的记录不能算自动替换事件"
+        );
+        subs.get_mut("A-旧").unwrap()[0].scope = "auto".into();
+        let ev = substitution_event(&line, &subs).expect("auto 记录必须产生事件");
+        assert_eq!(ev.0, "A-旧");
+        assert_eq!(ev.1, "B-新");
     }
 
     // round 336（收 review ROUND 329–334 必修）：331 的夹取解决了「整单判死」，

@@ -18,7 +18,7 @@ use ictwb_ingest::plan::{
     apply_gateway_capacity, count_cases, decide_gateways, economy_cost_tolerance, has_poe_supply,
     is_optical_family, load_candidates,
     load_cases, load_cases_excluding, load_class, optical_filtered_count, parse_demand, pd_watts, plan_all_tiers_full,
-    poe_layer_rows, pinned_no_poe_note, Cand, Demand, GatewayNeed, LineSpec,
+    poe_layer_rows, pinned_no_poe_note, row_substituted, Cand, Demand, GatewayNeed, LineSpec,
 };
 use ictwb_match::{Kind, Requirement};
 use ictwb_scoring::{Config, Expectation};
@@ -1225,20 +1225,10 @@ fn main() {
                     // 提示正好在最该响的那一类机型上哑掉。与淘汰判据共用 `has_poe_supply`。
                     let has_poe = has_poe_supply(&row.cand);
                     if !has_poe {
-                        // round 339/341（收 338 P3-338-1、review 339 P3-339-1）：文案抽进 plan.rs 单测，
-                        // 「这次到底走没走替代表」必须由**真实替代事件**决定——
-                        // 结果行的 note 里写着「X 按替代表换为 Y」才算；不能拿「名字不等于实选」反推，
-                        // 那条路上混着规则换型、硬约束顶掉、点名被放开，全算成「官方替代」就是在说假话。
-                        // round 343（review 342 P3-342-1 同族）：光看 note 里那句也不够——
-                        // 替代表把点名换成「24 口那台」之后，24 口仍过不了硬约束，这一层最后走的是
-                        // 机框装配，note 里却还留着「按替代表换为」；照它写就成了
-                        // 「已按替代表换成 <机框>」，把装配说成了官方替代。装配产物一律按「实际配的是」说。
-                        let replaced = row.cand.assembly.is_none()
-                            && row
-                                .note
-                                .as_deref()
-                                .map(|n| n.contains("按替代表换为"))
-                                .unwrap_or(false);
+                        // round 344（收 review 341 P3-341-1）：判据搬到结构化事件上。
+                        // 原来靠 note 里「按替代表换为」这串中文反推：文案改一个字就静默失效，
+                        // 单测也会跟着一起错。现在只看行上的 `sub_to` 是否就是实选那台。
+                        let replaced = row_substituted(row);
                         warned.push(pinned_no_poe_note(
                             &line.label,
                             &line.models,
