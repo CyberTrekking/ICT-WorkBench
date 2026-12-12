@@ -649,15 +649,16 @@ pub struct BatchCompleteness {
 
 /// 判定 dump 批次是否抓全。**默认不认**，只有两条路能认：
 ///
-/// 1. `<dir>/manifest.json` 里 `{"complete": true}`，且目录里没有 `api-error` / `blocked` 失败标记；
-/// 2. 命令行 `--complete` **同时给了 `--expect N`**：目录里没有失败标记，且 `.json` 个数正好是 N。
+/// 1. `<dir>/manifest.json` 写 `{"complete": true, "failed": []}`——**本批失败清单为空**才算全量；
+/// 2. 命令行 `--complete --expect N`：`.json` 条数（不含 `manifest.json`）正好是 N，且 `N >= 1`。
 ///
-/// 为什么这么严（round 373，收 review 371 P2 + 372 P3）：`manifest` 只是一个布尔自称，
-/// 目录里同时躺着 `api-error` / `blocked` 时它照样是 true——真实 `.local/spec-dump/` 就是
-/// 337 个 json + 这几个失败标记。不核对就把「这批没抓到」判成「官网没有」，是不可逆的误判
-/// （`not_found` 不自动重试，`enqueue` 也不重排老型号）。所以：
-/// - 磁盘上 `complete: false` 时，人工 `--complete` **直接被否决**，不让人手静默推翻机器结论；
-/// - `--complete` 必须带数量，把「声明」变成「声明 + 对账」。
+/// 为什么不再按文件名找 `api-error` / `blocked`（round 374，收 review 373 P2-1）：按名字枚举
+/// 两头都错——真实 `.local/spec-dump/` 里那两个是同名**样本目录**（12-08 建的），跟今天这批无关，
+/// 却让 `--complete --expect 337` 永久被拒；反过来把失败产物换个名字（`challenge` / `scrape-failed`）
+/// 就照样能认下来，3 个到期型号全判 `not_found`。文件名和「这批抓没抓全」没有批次关系，
+/// 该问的是「**本批**哪些型号失败了」，那只有抓取方知道，写在 `manifest.failed` 里。
+///
+/// 其余底线不变：磁盘 `complete: false` 时人工 `--complete` **直接被否决**；人工声明必须对账。
 pub fn evaluate_dump_batch(
     dir: &std::path::Path,
     flag_complete: bool,
@@ -665,45 +666,51 @@ pub fn evaluate_dump_batch(
 ) -> BatchCompleteness {
     let none = |reason: Option<String>| BatchCompleteness { complete: false, source: "none", reason };
 
-    // 失败标记：抓取方留下的「这次挂了」的证据，任何「全量」声明都不能盖过它。
-    let markers: Vec<String> = std::fs::read_dir(dir)
-        .map(|it| {
-            it.filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().to_lowercase())
-                .filter(|n| n.contains("api-error") || n.contains("blocked"))
+    let manifest = std::fs::read_to_string(dir.join("manifest.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+
+    let declared = manifest.as_ref().and_then(|v| v.get("complete").and_then(|c| c.as_bool()));
+    let failed: Vec<String> = manifest
+        .as_ref()
+        .and_then(|v| v.get("failed"))
+        .and_then(|f| f.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
                 .collect()
         })
         .unwrap_or_default();
 
-    let manifest_text = std::fs::read_to_string(dir.join("manifest.json")).ok();
-    let manifest = manifest_text
-        .as_deref()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
-        .and_then(|v| v.get("complete").and_then(|c| c.as_bool()));
-
-    if manifest == Some(false) {
+    if declared == Some(false) {
         return none(Some(
             "磁盘 manifest 明确写了 complete:false，人工 --complete 不予采纳".to_string(),
         ));
+    }
+
+    if !failed.is_empty() {
+        let shown: Vec<String> = failed.iter().take(5).cloned().collect();
+        return none(Some(format!(
+            "manifest 的失败清单非空（{}{}），不能声称为全量",
+            shown.join(", "),
+            if failed.len() > shown.len() { " 等" } else { "" }
+        )));
+    }
+
+    if declared == Some(true) {
+        return BatchCompleteness { complete: true, source: "manifest", reason: None };
     }
 
     if flag_complete {
         let Some(n) = expect else {
             return none(Some("--complete 必须同时给 --expect N（实际 .json 条数）".to_string()));
         };
-        if !markers.is_empty() {
-            return none(Some(format!(
-                "目录里有失败标记 {}，不能声称为全量",
-                markers.join(", ")
-            )));
+        if n == 0 {
+            return none(Some(
+                "--expect 0：这批一个型号都没抓到，不能声明全量".to_string(),
+            ));
         }
-        let actual = std::fs::read_dir(dir)
-            .map(|it| {
-                it.filter_map(|e| e.ok())
-                    .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-                    .count()
-            })
-            .unwrap_or(0);
+        let actual = count_model_json(dir);
         if actual != n {
             return none(Some(format!(
                 "--expect {n} 与实际 .json 条数 {actual} 对不上"
@@ -712,17 +719,21 @@ pub fn evaluate_dump_batch(
         return BatchCompleteness { complete: true, source: "flag", reason: None };
     }
 
-    if manifest == Some(true) {
-        if !markers.is_empty() {
-            return none(Some(format!(
-                "manifest 声称全量，但目录里有失败标记 {}",
-                markers.join(", ")
-            )));
-        }
-        return BatchCompleteness { complete: true, source: "manifest", reason: None };
-    }
-
     none(None)
+}
+
+/// 目录顶层参与补参的 `.json` 条数：**不含 `manifest.json`**（它是声明不是型号）。
+/// 目录读不动按 0 算——宁可拒，不可误认。
+fn count_model_json(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|it| {
+            it.filter_map(|e| e.ok())
+                .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+                .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+                .filter(|e| e.file_name() != "manifest.json")
+                .count()
+        })
+        .unwrap_or(0)
 }
 
 /// 组合依赖图导入结果。/// 组合依赖图导入结果。
@@ -1661,41 +1672,58 @@ mod tests {
         let r = evaluate_dump_batch(&dir, false, None);
         assert!(!r.complete && r.source == "none", "{r:?}");
 
-        // 2) 只有 manifest true，没有失败标记：认，来源是 manifest
-        touch("manifest.json", "{\"complete\": true}");
+        // 2) manifest true、失败清单为空：认，来源 manifest
+        touch("manifest.json", "{\"complete\": true, \"failed\": []}");
         let r = evaluate_dump_batch(&dir, false, None);
         assert!(r.complete && r.source == "manifest", "{r:?}");
 
-        // 3) manifest 仍 true，但目录里有抓取失败标记：不认（review 371 P2 的复现面）
-        touch("api-error", "");
+        // 3) 失败清单非空：不认，且点名失败型号（round 374：本批失败只认清单，不认文件名）
+        touch("manifest.json", "{\"complete\": true, \"failed\": [\"MODEL-0273\"]}");
         let r = evaluate_dump_batch(&dir, false, None);
-        assert!(!r.complete, "有失败标记时 manifest 的「全量」不算数：{r:?}");
-        assert!(r.reason.as_deref().unwrap_or("").contains("失败标记"), "{r:?}");
-        std::fs::remove_file(dir.join("api-error")).unwrap();
+        assert!(!r.complete && r.reason.as_deref().unwrap_or("").contains("MODEL-0273"), "{r:?}");
 
-        // 4) 磁盘明确写 false 时，人工 --complete 也不许推翻
-        touch("manifest.json", "{\"complete\": false}");
-        let r = evaluate_dump_batch(&dir, true, Some(0));
-        assert!(!r.complete && r.source == "none", "机器否决不许被手工声明推翻：{r:?}");
-
-        // 5) 人工声明必须对账：--complete 不带数量不认
+        // 4) 目录里躺着叫 api-error / blocked 的东西（真实目录就是两个历史样本目录）：
+        //    它们与「这批抓全没有」无关，不许再误杀
         std::fs::remove_file(dir.join("manifest.json")).unwrap();
-        let r = evaluate_dump_batch(&dir, true, None);
-        assert!(!r.complete, "{r:?}");
-        assert!(r.reason.as_deref().unwrap_or("").contains("--expect"), "{r:?}");
+        std::fs::create_dir_all(dir.join("api-error")).unwrap();
+        std::fs::create_dir_all(dir.join("blocked")).unwrap();
+        touch("api-error/fake.json", "{}");
+        touch("blocked/real.json", "{}");
+        touch("M1.json", "{}");
+        let r = evaluate_dump_batch(&dir, true, Some(1));
+        assert!(r.complete && r.source == "flag", "同名历史样本目录不该否决本批：{r:?}");
 
-        // 6) 数量对不上不认；对上了才认，来源是 flag
+        // 5) 文件名的误放面：失败产物改叫 challenge，清单没写 → 数量对上就认（这是「文件名单」的极限，
+        //    所以正确做法是抓取方把失败型号写进 manifest.failed，见 3）
+        touch("challenge", "<html>");
+        let r = evaluate_dump_batch(&dir, true, Some(1));
+        assert!(r.complete, "文件名不参与判定：{r:?}");
+        std::fs::remove_file(dir.join("challenge")).unwrap();
+
+        // 6) --expect 0（空目录最常见的一格）：拒
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let r = evaluate_dump_batch(&empty, true, Some(0));
+        assert!(!r.complete && r.reason.as_deref().unwrap_or("").contains("--expect 0"), "{r:?}");
+        let _ = std::fs::remove_dir_all(&empty);
+
+        // 7) manifest 自己不算型号：2 个型号 + manifest，--expect 2 应认
+        touch("manifest.json", "{}");
         touch("A.json", "{}");
-        touch("B.json", "{}");
-        let r = evaluate_dump_batch(&dir, true, Some(3));
-        assert!(!r.complete, "少一个就不算全量：{r:?}");
         let r = evaluate_dump_batch(&dir, true, Some(2));
-        assert!(r.complete && r.source == "flag", "{r:?}");
+        assert!(r.complete && r.source == "flag", "manifest.json 不该被算进型号数：{r:?}");
 
-        // 7) 人工声明 + 失败标记：不认
-        touch("blocked", "");
-        let r = evaluate_dump_batch(&dir, true, Some(2));
+        // 8) 人为数量对不上：不认，但 manifest 说全量时回落 manifest（多说一句不该把好批次打回）
+        let r = evaluate_dump_batch(&dir, true, Some(9));
         assert!(!r.complete, "{r:?}");
+        touch("manifest.json", "{\"complete\": true}");
+        let r = evaluate_dump_batch(&dir, true, Some(9));
+        assert!(r.complete && r.source == "manifest", "人手数错了应回落 manifest：{r:?}");
+
+        // 9) 磁盘明确 false：人手声明不许推翻
+        touch("manifest.json", "{\"complete\": false}");
+        let r = evaluate_dump_batch(&dir, true, Some(2));
+        assert!(!r.complete && r.source == "none", "{r:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

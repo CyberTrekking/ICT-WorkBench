@@ -153,6 +153,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let today = ictwb_spec_job::schedule::today(conn)?;
     let due_skus = ictwb_spec_job::schedule::at_startup(conn, &today)?;
     // 这批 dump 有没有声明「全量抓过」：没有声明就**不许**把缺席判成「官网没有」
+    if expect_count.is_some() && !assume_complete {
+        return Err("--expect 只在 --complete 下有意义，单独给会被静默忽略，所以这里直接拒".into());
+    }
     let batch = ictwb_ingest::evaluate_dump_batch(&dump, assume_complete, expect_count);
     let batch_complete = batch.complete;
     if let Some(why) = &batch.reason {
@@ -219,6 +222,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "dump_batch_complete": batch_complete,
             "dump_batch_complete_source": batch.source,
             "dump_batch_complete_reason": batch.reason,
+            "dump_batch_expect": expect_count,
             "due": due_skus.len(),
             "processed": queue_report,
         },
