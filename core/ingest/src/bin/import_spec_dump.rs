@@ -56,7 +56,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let items = load_dump(&dump)?;
     let models: BTreeSet<String> = items.keys().cloned().collect();
-    let matched: Vec<&String> = models.intersection(&skus).collect();
+    // 精确匹配之上再加一层**归一匹配**：dump 文件名把型号里的 `/` 落成 `_`
+    // （`...-10GT_1SFP-P` vs 报价单 `...-10GT/1SFP-P`），精确比对上就整份跳过，
+    // 5 个能报价、能被选的机型因此零参数（round 349 review 348 复核确认）。
+    // 只在**唯一候选**时接受；多义一律不猜、列出来等人定，宁缺毋滥。
+    let (matched, ambiguous, unmatched) = map_dump_models(&models, &skus);
 
     let mut written = 0usize;
     let mut skipped_no_value: BTreeMap<String, usize> = BTreeMap::new();
@@ -64,8 +68,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut per_slot: BTreeMap<String, usize> = BTreeMap::new();
     let mut failed: Vec<String> = Vec::new();
 
-    for model in &matched {
-        let (rows, fetched_at, src_url) = &items[*model];
+    for (model, sku_id) in &matched {
+        // 写库键用**报价单 sku_id**，不是 dump 文件名——否则归一匹配出来的行挂在
+        // 一个库里不存在的键上，引擎永远读不到（等于白导）。
+        let (rows, fetched_at, src_url) = &items[model];
         for rule in &map.slots {
             let Some((raw, norm)) = evaluate(rule, rows) else {
                 *skipped_no_value.entry(rule.slot.clone()).or_default() += 1;
@@ -76,7 +82,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "DELETE FROM sku_param WHERE sku_model=?1 AND slot_id=?2 \
                      AND (param_value_raw LIKE '%参考整机%' OR param_value_raw LIKE '%参考机箱%' \
                        OR param_value_raw LIKE '%见整机%' OR param_value_raw LIKE '%详见%')",
-                    rusqlite::params![model, rule.slot],
+                    rusqlite::params![sku_id, rule.slot],
                 );
                 continue;
             };
@@ -88,7 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             };
             let p = SkuParam {
-                sku_model: (*model).clone(),
+                sku_model: sku_id.clone(),
                 slot_id: Some(rule.slot.clone()),
                 normalization_target_version: Some(version),
                 param_value_raw: Some(raw),
@@ -116,7 +122,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "dump_models": models.len(),
         "db_skus": skus.len(),
         "matched_models": matched.len(),
-        "unmatched_dump_models": models.difference(&skus).count(),
+        "matched_by_normalization": matched
+            .iter()
+            .filter(|(m, sid)| m != sid)
+            .map(|(m, sid)| serde_json::json!({"dump": m, "sku": sid}))
+            .collect::<Vec<_>>(),
+        "ambiguous_dump_models": ambiguous
+            .iter()
+            .map(|(m, c)| serde_json::json!({"dump": m, "candidates": c}))
+            .collect::<Vec<_>>(),
+        "unmatched_dump_models": unmatched.len(),
+        "unmatched_names": unmatched,
         "params_written": written,
         "per_slot_models": per_slot,
         "no_value_models": skipped_no_value,
@@ -129,6 +145,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("报告已写 {}", path.display());
     }
     Ok(())
+}
+
+/// 把 dump 文件名对到报价单 `sku_id`：先精确，再宽松键兜底（只在唯一候选时接受）。
+///
+/// 为什么需要兜底：dump 文件名把型号里的 `/` 落成 `_`，精确比对上就整份跳过——
+/// 5 个能报价、能被选的机型因此零参数（review 348 复核确认）。多义一律不猜，
+/// 返回候选交给人定，宁缺毋滥。
+fn map_dump_models(
+    models: &BTreeSet<String>,
+    skus: &BTreeSet<String>,
+) -> (Vec<(String, String)>, Vec<(String, Vec<String>)>, Vec<String>) {
+    let mut matched: Vec<(String, String)> = Vec::new();
+    let mut unmatched: Vec<String> = Vec::new();
+    let mut ambiguous: Vec<(String, Vec<String>)> = Vec::new();
+    let mut by_norm: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for sku in skus {
+        by_norm.entry(norm_key(sku)).or_default().push(sku.clone());
+    }
+    for model in models {
+        if skus.contains(model) {
+            matched.push((model.clone(), model.clone()));
+            continue;
+        }
+        match by_norm.get(&norm_key(model)) {
+            Some(c) if c.len() == 1 => matched.push((model.clone(), c[0].clone())),
+            Some(c) => ambiguous.push((model.clone(), c.clone())),
+            None => unmatched.push(model.clone()),
+        }
+    }
+    (matched, ambiguous, unmatched)
+}
+
+/// 型号名的「宽松键」：去掉空格与常见分隔符（`/ _ -`）再大写。
+///
+/// 只用于**精确匹配失败后的兜底**，且只在唯一候选时接受——不同分隔符写法容易被
+/// 当成同一型号，一旦多义就必须停下来问人，不许猜（round 349）。
+fn norm_key(s: &str) -> String {
+    s.chars()
+        .filter(|c| !matches!(c, ' ' | '\u{3000}' | '/' | '_' | '-'))
+        .flat_map(|c| c.to_uppercase())
+        .collect()
 }
 
 /// 读整个 dump 目录，按**文件名**归组成库内型号。兼容两种落盘结构：
@@ -848,5 +905,38 @@ mod card_slot_tests {
         assert_eq!(slots_for_board("2个系统电源模块插槽"), None);
         // 「不支持」不是 0 槽，是没这个能力项
         assert_eq!(slots_for_board("不支持"), None);
+    }
+}
+
+#[cfg(test)]
+mod model_matching_tests {
+    use super::*;
+
+    fn set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn exact_name_wins() {
+        let (m, a, u) = map_dump_models(&set(&["A-1"]), &set(&["A-1", "A/1"]));
+        assert_eq!(m, vec![("A-1".to_string(), "A-1".to_string())]);
+        assert!(a.is_empty() && u.is_empty(), "精确命中不许走兜底");
+    }
+
+    #[test]
+    fn separator_difference_matches_single_candidate() {
+        let (m, a, u) = map_dump_models(&set(&["X-10GT_1SFP"]), &set(&["X-10GT/1SFP", "Y-10GT/1SFP"]));
+        assert_eq!(m, vec![("X-10GT_1SFP".to_string(), "X-10GT/1SFP".to_string())]);
+        assert!(a.is_empty() && u.is_empty());
+    }
+
+    #[test]
+    fn ambiguous_never_guessed() {
+        // 去掉分隔符后两台同键：不许挑一台，必须报多义
+        let (m, a, u) = map_dump_models(&set(&["Z-1"]), &set(&["Z/1", "Z_1"]));
+        assert!(m.is_empty(), "多义时不许猜");
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].1.len(), 2);
+        assert!(u.is_empty());
     }
 }
