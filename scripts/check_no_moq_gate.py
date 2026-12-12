@@ -284,7 +284,11 @@ def lex_regions(text: str) -> list[tuple[str, int, int]]:
 def find_matching_brace(text: str, open_idx: int, regions: list[tuple[str, int, int]]) -> int:
     """从 `{` 找配对的 `}`，跳过注释与字符串里的花括号。"""
     depth, i, n = 0, open_idx, len(text)
-    skips = sorted(regions)
+    # **必须按起点排序**（round 386 修）：原来无 key 的 `sorted(regions)` 按
+    # (kind, start, end) 排，字符串/注释两类分区后起点不再单调，下面「跳到下一个
+    # 区段」的指针就会乱跳——实测后果是模块末尾的 `}` 被跳过、整份文件被当成
+    # 一个没闭合的测试模块，追加在文件尾的禁用文案因此全部漏检（4 个自测臂红）。
+    skips = sorted(regions, key=lambda r: r[1])
     k = 0
     while i < n:
         # 跳到下一个区段起点（若当前位置在某区段里，直接跳过）

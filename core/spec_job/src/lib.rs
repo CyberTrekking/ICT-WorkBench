@@ -2007,8 +2007,9 @@ pub mod batch_audit {
         pub files: u32,
         pub understood: u32,
         pub models: u32,
-        /// `manifest` / `flag` / `override`；`None` = 本批被拒（`source=none`）
-        pub source: Option<String>,
+        /// `manifest` / `flag` / `override` / `none`。被拒写 `none`，不写 NULL
+        /// （「被拒」是已知状态，NULL 表示「不知道」，见 review 385 §3①）
+        pub source: String,
         pub reason: Option<String>,
         pub due: u32,
         pub written: u32,
@@ -2051,6 +2052,15 @@ pub mod batch_audit {
         }
         if rec.batch_id.trim().is_empty() || rec.recorded_at.trim().is_empty() {
             return Err("批次账缺 batch_id 或 recorded_at：没有时间锚的行事后无法与其他账对齐".into());
+        }
+        if !matches!(
+            rec.source.as_str(),
+            "manifest" | "flag" | "override" | "none"
+        ) {
+            return Err(format!(
+                "批次账 source 只能是 manifest / flag / override / none，实际是 {}",
+                rec.source
+            ));
         }
         conn.execute(
             "INSERT INTO batch_audit (batch_id, recorded_at, dump_dir, files, understood, models, \

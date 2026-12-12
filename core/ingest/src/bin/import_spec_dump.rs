@@ -252,15 +252,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 两者用**同一份**结构体渲染，任何一处再单独统计都会让两边早晚打架。
     let recorded_at: String = conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| r.get(0))?;
     let audit = ictwb_spec_job::batch_audit::BatchAuditRecord {
-        // 毫秒时间戳天然单调，同一毫秒内跑两次的概率可以忽略；真撞上会被主键拒（append-only）。
-        batch_id: format!("{}-{}", today, recorded_at),
+        // `batch_id` 直接用 `recorded_at`：早先拼「本地日-UTC 时刻」会让 0–8 点写的账
+        // 出现同 id 两个日期（2026-12-13-2026-12-12T…），值班的人以为 id 拼错
+        // （review 385 §3③）。毫秒已足够唯一，真撞上由主键拒，符合 append-only。
+        batch_id: recorded_at.clone(),
         recorded_at: recorded_at.clone(),
         dump_dir: dump.display().to_string(),
         files: evidence.files as u32,
         understood: evidence.understood as u32,
         models: evidence.models as u32,
-        // 被拒的批次 `source=none`：用 NULL 而不是字符串 "none"，让「没认」与「认了」在 SQL 里一眼可分
-        source: if batch_complete { Some(batch.source.to_string()) } else { None },
+        // 被拒的批次写 `none` 字符串，不写 NULL（「被拒」是已知状态；NULL 表示不知道）
+        source: if batch_complete { batch.source.to_string() } else { "none".to_string() },
         reason: batch.reason.clone(),
         due: due_skus.len() as u32,
         written: due_written,

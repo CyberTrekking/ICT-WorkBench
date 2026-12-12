@@ -106,6 +106,12 @@ def main() -> int:
         config=None, files={}, want=1)
     out += run_case("测试里一句 \"{\" 后追加客户句", lib_text=base + '\n#[cfg(test)]\nmod extra {\n    #[test]\n    fn t() {\n        let open = "{";\n        assert!(!open.is_empty());\n    }\n}\n\npub fn customer_note() -> &\'static str { "最小提货量 4 台起订" }\n',
         config=None, files={}, want=1)
+    # round 386：`find_matching_brace` 的区段列表原来按 (kind,start) 排序，字符串/注释
+    # 分区后起点不单调导致乱跳；实测后果是「测试模块里的 JSON 字符串」会让模块末尾 `}`
+    # 被跳过、整份文件被当成未闭合测试模块，文件尾的禁用文案全部漏检。这里把形状钉住。
+    out += run_case("测试里含带转义引号的 JSON 后再追加客户句（区段排序回归）",
+        lib_text=base + '\n#[cfg(test)]\nmod extra2 {\n    #[test]\n    fn t() { let s = "{\\"a\\":1}"; assert!(!s.is_empty()); }\n}\n\npub fn customer_note2() -> &\'static str { "最小提货量 4 台起订" }\n',
+        config=None, files={}, want=1)
     out += run_case("多行 reason: format!（合法，别误红）", lib_text=base + '\nfn e() { let x = IngestError::BadField { line: 1, column: "c", value: "v", reason: format!(\n        "最小提货量必须 ≥ 1"\n    ) }; }\n',
         config=None, files={}, want=0)
     # round 238：config 只走结构校验（合法列名要能过、随手字符串要红、version 要管类型）

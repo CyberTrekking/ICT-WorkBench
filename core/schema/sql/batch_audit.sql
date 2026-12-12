@@ -14,15 +14,22 @@ CREATE TABLE IF NOT EXISTS batch_audit (
     files       INTEGER NOT NULL CHECK (files >= 0),        -- 顶层 .json 文件数（不含 manifest）
     understood  INTEGER NOT NULL CHECK (understood >= 0),   -- 被识别成型号响应的文件数
     models      INTEGER NOT NULL CHECK (models >= 0),       -- 有参数行的型号数（闸门的 models）
-    source      TEXT,                          -- manifest / flag / override；NULL = 本批被拒
+    -- manifest / flag / override / none。**被拒用字符串 'none'，不用 NULL**：
+    -- 「被拒」是确定知道的状态，NULL 在 SQL 里表示「不知道」；用 NULL 会让
+    -- `WHERE source != 'flag'` 这类查询静默漏掉全部被拒行（review 385 §3①）。
+    source      TEXT NOT NULL CHECK (source IN ('manifest', 'flag', 'override', 'none')),
     reason      TEXT,                          -- 认下或拒掉的原话（append-only 留痕）
     due         INTEGER NOT NULL CHECK (due >= 0),
+    -- 只数**本次 due 队列**里落进「写参数」桶的型号数，与报告顶层
+    -- `params_written`（全库本次写入的参数行数，量级完全不同）不是同一个量。
     written     INTEGER NOT NULL CHECK (written >= 0),
     params_empty INTEGER NOT NULL CHECK (params_empty >= 0),
     not_found   INTEGER NOT NULL CHECK (not_found >= 0),
     not_fetched INTEGER NOT NULL CHECK (not_fetched >= 0),
     CHECK (due = written + params_empty + not_found + not_fetched)
-);
+) STRICT;
+-- STRICT：类型也挡（`files` 塞 'abc' 进不来），与 `source` 的枚举 CHECK 一起，
+-- 把「绕过 API 直插也进不去」从「只挡不变量」补全到「挡类型 + 挡枚举」（review 385 §3⑤）。
 
 CREATE INDEX IF NOT EXISTS idx_batch_audit_time ON batch_audit (recorded_at);
 

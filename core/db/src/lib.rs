@@ -45,6 +45,9 @@ const DDL: &[&str] = &[
 /// 只增表，不改旧表；老库（v7 及以下）按既有 `backup_before_upgrade` 备份后 `migrate` 重放 DDL 即补建。
 /// **注意**：表建了不等于补参在跑——调度入口在 `ictwb_spec_job::schedule`，App 侧调用点仍待壳落地。
 /// v9（2026-12-13，D-587 批次账）：新增 `batch_audit`（13 列）+ 三条 append-only 触发器。
+/// **形状于 round 386 定稿**（STRICT + `source` 四值枚举 NOT NULL）；round 385 当天产生的
+/// v9 库若表体是旧形状（`source TEXT` 可空），指纹自检会拦下，人工 `DROP TABLE batch_audit`
+/// 后重开即可（该表当天零行；`.local/ictwb.db` 已就地重建）。
 /// 只增表，不改旧表；旧库按既有备份流程升。
 pub const SCHEMA_VERSION: i32 = 9;
 

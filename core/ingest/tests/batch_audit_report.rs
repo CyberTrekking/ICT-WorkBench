@@ -76,7 +76,7 @@ fn report_batch_audit_equals_db_row_field_by_field() {
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     let ra = &v["batch_audit"];
     let conn = Connection::open(&db).unwrap();
-    let row: (String, String, String, i64, i64, i64, Option<String>, Option<String>, i64, i64, i64, i64, i64) =
+    let row: (String, String, String, i64, i64, i64, String, Option<String>, i64, i64, i64, i64, i64) =
         conn.query_row(
             "SELECT batch_id, recorded_at, dump_dir, files, understood, models, source, reason, \
              due, written, params_empty, not_found, not_fetched FROM batch_audit",
@@ -91,12 +91,14 @@ fn report_batch_audit_equals_db_row_field_by_field() {
         .expect("批次账应有一行");
 
     assert_eq!(ra["batch_id"].as_str().unwrap(), row.0);
+    // batch_id 与 recorded_at 同源（review 385 §3③：不许再出现同 id 两个日期）
+    assert_eq!(ra["batch_id"], ra["recorded_at"]);
     assert_eq!(ra["recorded_at"].as_str().unwrap(), row.1);
     assert_eq!(ra["dump_dir"].as_str().unwrap(), row.2);
     assert_eq!(ra["files"].as_u64().unwrap() as i64, row.3);
     assert_eq!(ra["understood"].as_u64().unwrap() as i64, row.4);
     assert_eq!(ra["models"].as_u64().unwrap() as i64, row.5);
-    assert_eq!(ra["source"].as_str(), row.6.as_deref());
+    assert_eq!(ra["source"].as_str().unwrap(), row.6);
     assert_eq!(ra["reason"].as_str(), row.7.as_deref());
     assert_eq!(ra["due"].as_u64().unwrap() as i64, row.8);
     assert_eq!(ra["written"].as_u64().unwrap() as i64, row.9);
@@ -113,6 +115,6 @@ fn report_batch_audit_equals_db_row_field_by_field() {
         row.9,
         row.11
     );
-    assert_eq!(row.6.as_deref(), Some("flag"));
+    assert_eq!(row.6, "flag");
     let _ = std::fs::remove_dir_all(&tmp);
 }
