@@ -56,13 +56,20 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let pending: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM spec_job_item WHERE state IN ('pending','failed')",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(-1);
+    // round 411：数不出来就**别报数**。原来 `unwrap_or(-1)` 会把一次 SQL 失败伪装成
+    // 「队列里待跑 -1 个」——人看到 `-1` 会以为是个显示 bug，继续往下跑；真要是表结构
+    // 变了/库坏了，这条 `-1` 恰恰是唯一的告警，却被当成噪声。
+    let pending: i64 = match conn.query_row(
+        "SELECT count(*) FROM spec_job_item WHERE state IN ('pending','failed')",
+        [],
+        |r| r.get(0),
+    ) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("数不出队列待跑条数：{e}（不猜，先修库）");
+            return ExitCode::from(1);
+        }
+    };
 
     if dry_run {
         // 干跑只数不写：回填是会改库的动作，先让人看一眼规模。判据与实跑共用同一个函数，
