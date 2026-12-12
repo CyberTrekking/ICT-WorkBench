@@ -3771,14 +3771,38 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                 .filter_map(|c| c.supply.get("splitter_downlink_ports").copied())
                 .fold(0.0f64, f64::max);
             // round 324：本行归哪一层，分母就用那层分到的点位；行数对不上才退回整单。
-            let denom_points = match row_layer.as_ref().and_then(|v| v.get(ri).copied()) {
+            let alloc_here = row_layer.as_ref().and_then(|v| v.get(ri).copied());
+            let denom_points = match alloc_here {
                 Some(a) => a.max(1.0),
                 None => points as f64,
             };
+            // round 331（收 review 324 P3-324-1）：这层分摊到 0 个点位（容量占比太小、取整后为 0）时，
+            // 原来 `.max(1.0)` 把分母抬成 1、倒算出「每台 ≥ 1 口」，于是 BOM 里多一台分光器挂在 0 个 PON 口上
+            // （台数账 23 台 / BOM 24 台，两本账对不上）。台数按客户写的走、不改 BOM，
+            // 但必须把这件事说出来——不然客户数 BOM 时以为引擎多买了。
+            if let Some(a) = alloc_here {
+                if a < 1.0 {
+                    added.push(format!(
+                        "{}：这层按容量占比只分到 {a:.0} 个点位（取整后是 0），这台分光器不承担任何点位——台数账里不数它，BOM 里还留着（这是客户写的行），可以直接删",
+                        l.label
+                    ));
+                }
+            }
             let need = if line_named > 0.0 {
                 line_named
             } else {
-                (denom_points / q).ceil()
+                let raw = (denom_points / q).ceil();
+                // round 331（收 review 324 P2-324-1）：行数≠层数时 `denom_points` 退回**整单点位**，
+                // 于是「2 层 OLT / 400+300，分光器按楼栋写 3 行（20/6/6 台）、都没点名」这种单
+                // 被要求「每台 ≥ 35 / ≥ 117 / ≥ 117 口」——库里最宽 32 口 → 三行全灭、整单判死；
+                // 而同一份硬件只把三行都点名成 32 口机就能出价 239,148。
+                // 行归错层的后果比「要求偏高」轻：夹到库里最宽口数，够不够交给拓扑账判
+                // （`declared_capacity` 会拿各行口数之和跟整单点位比，真不够照样出声）。
+                if row_layer.is_none() && max_downlink > 0.0 {
+                    raw.min(max_downlink)
+                } else {
+                    raw
+                }
             };
             // round 324：「台数够不够」要逐行加起来算，不能拿整单点位除总台数。
             declared_capacity += q * need.max(1.0);
@@ -3798,7 +3822,10 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             } else {
                 // round 324：多行时把分母说清是哪一层的点位，别让客户以为整单 700 都要这行扛。
                 let scope = if splitter_row_count > 1 && row_layer.is_some() {
-                    format!("本行那一层分到 {denom_points:.0} 个点位")
+                    format!(
+                        "本行那一层分到 {:.0} 个点位",
+                        alloc_here.unwrap_or(denom_points)
+                    )
                 } else {
                     format!("本单 {points} 个点位")
                 };
