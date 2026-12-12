@@ -3434,6 +3434,23 @@ pub fn splitter_row_label(layer: &str) -> String {
     format!("分光器（{layer} 这一层）")
 }
 
+/// 「一行写 N 台 OLT」时的台均假设与主备代价（round 340，用户 2026-12-12 拍板）。
+///
+/// 台均配容量的前提是这 N 台**分担**点位。现场若是主备（一台备用、正常只由一台扛），
+/// 台均配的容量一台都扛不住全量。需求里没有「主备 / 分担」字段，引擎判不出来，
+/// 所以只写假设、代价和重核方式，不替客户拍板。没有多台 OLT 的行就返回空串。
+pub fn multi_unit_olt_note(items: &[String]) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    format!(
+        "另一件要说清的：{}——容量与分光口都是**按台均摊**的（每台只扛自己那份点位）。\
+若这几台是主备（一台备用、正常只由一台扛），这个数一台都扛不住：得按单台扛整层全量重核，再按重核后的容量下单。\
+引擎从需求里看不出是分担还是主备，这一步要你确认。",
+        items.join("；")
+    )
+}
+
 pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
     if !demand.optical_ok {
         return None;
@@ -3470,6 +3487,10 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
     }
     // 插在无线层之前：路由器（若还没补）→ OLT → 分光器 → 光 AP
     let mut added: Vec<String> = Vec::new();
+    // round 340（用户 2026-12-12 拍板「先按台均、但必须说清主备风险」）：
+    // 「一行 N 台」按台均配容量，前提是这 N 台**分担**点位。若现场是主备（一台闲、一台扛全量），
+    // 台均配的容量一台都扛不住——这不是能靠参数判的事，只能把假设和代价写到屏幕上。
+    let mut multi_unit_txt: Vec<String> = Vec::new();
     if has_olt {
         // 客户自己写了 OLT：**不另加一台**，只补它没写的必要条件。
         // 补的条件和引擎自己补的那条路完全一致（带机 ≥ 本单点位、分光口 ≥ 分光器台数），
@@ -3500,6 +3521,12 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             let units = l.qty.max(1) as f64;
             let per_unit_points = (alloc / units).ceil();
             let per_unit_split = (layer_splitters_need / units).ceil();
+            if units > 1.0 {
+                multi_unit_txt.push(format!(
+                    "「{}」一行写了 {units:.0} 台，本层分到 {alloc:.0} 个点位",
+                    l.label
+                ));
+            }
             if layer_splitters.len() >= 2 {
                 layer_split_txt.push(format!("{} {n_sp} 台", l.label));
                 // review 257 必修②：分摊用「申报容量」当权重，而整单点位少于各层申报容量之和，
@@ -4073,13 +4100,17 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
     } else {
         format!("点位 {points} 个，本单按每台分光器 {unit_downlink:.0} 个下联口算账；库里最宽 {max_downlink:.0} 口")
     };
+    // round 340（用户 2026-12-12 拍板）：台均是「这 N 台分担点位」的假设，必须写在屏幕上。
+    // 主备单按台均配，一台都扛不住全量；这种事引擎判不出来（需求里没有主备字段），
+    // 所以只写假设 + 代价 + 该怎么重核，不替客户拍板。
+    let multi_unit = multi_unit_olt_note(&multi_unit_txt);
     Some(format!(
         "{what}（{basis}）。\
 AP / ONU 层按光族处理（光口上联），不再按以太网 AP 判电口与 PoE。\
 全光网可以带以太网设备，三个位置都行：① OLT 自带的以太网电口（含 2.5G 电口）；\
 ② OLT 的 SFP/PON 复用口——插普通 SFP 光模块就是以太网口，但要该机型官网写明「PON/以太网自适应」，没写就当分光口用、不许插以太网模块；\
 ③ ONU 电口下挂。\
-注意：OLT 的万兆 SFP+ 是**上联口**（官网「上联口 = N x 10G SFP+ 全光口」），上联没富余时不要拿来接下挂。OLT 与分光器这两级必须是易光产品。"
+注意：OLT 的万兆 SFP+ 是**上联口**（官网「上联口 = N x 10G SFP+ 全光口」），上联没富余时不要拿来接下挂。OLT 与分光器这两级必须是易光产品。{multi_unit}"
     ))
 }
 
@@ -7994,6 +8025,17 @@ mod onu_capacity_tests {
         };
         let rows = poe_layer_rows(&d);
         assert_eq!(rows, vec![0, 1], "同层两行都要摊 PoE，实得 {rows:?}");
+    }
+
+    // round 340（用户 2026-12-12 拍板「先按台均、但必须说清主备风险」）：
+    // 台均是假设，主备单按台均配一台都扛不住全量——这句话必须上屏，且不能被删成沉默。
+    #[test]
+    fn 多台OLT_台均假设必须写明主备要重核() {
+        assert!(multi_unit_olt_note(&[]).is_empty(), "没有多台 OLT 的行，不该多一句");
+        let s = multi_unit_olt_note(&["「OLT」一行写了 2 台，本层分到 700 个点位".to_string()]);
+        assert!(s.contains("OLT") && s.contains("按台均摊"), "要点出是哪一行、按什么算：{s}");
+        assert!(s.contains("主备") && s.contains("重核"), "主备的路必须给出：{s}");
+        assert!(s.contains("一台都扛不住"), "要说清后果，不能只说「请确认」：{s}");
     }
 
     // round 339（收 review ROUND 337–338 P3-338-2）：判「带不带 PoE」必须看数值。
