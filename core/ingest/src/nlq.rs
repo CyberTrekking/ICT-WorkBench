@@ -332,6 +332,14 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 seg.chars().take(16).collect::<String>()
             ));
         }
+        if copper_base_t_with_fiber_word(seg) {
+            // P2-360-2：这条提示原来只写在 `to_demand`（digest 路径），而 CLI / 清单路径
+            // 走的是 `bom_layers`，交付用的 JSON 正是清单产的——提示等于没人看见。
+            notes.push(format!(
+                "「{}」里出现「BASE-T（网线标准）＋ 光口/SFP」：这是自相矛盾的写法，BASE-T 只能走网线，光纤那边是 BASE-SR / BASE-LR。这一段按**电口**记，若客户真要光口，请改写成「万兆光口」或「10GBASE-SR」再出一版",
+                seg.chars().take(16).collect::<String>()
+            ));
+        }
         for (rate, cnt) in high_speed_fiber_count(seg) {
             notes.push(format!(
                 "「{}」写了 {cnt} 个 {rate} 光口：产品库里没有能配 {rate} 光口的机型（无该速率槽位，或库内无货），这 {cnt} 个口没配、也没建约束，{}",
@@ -355,11 +363,17 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             .map(|(_, c)| c)
             .max()
             .unwrap_or(0);
-        let ten_n = ten_gig_count(seg)
-            .or_else(|| (ten_from_prefix > 0).then_some(ten_from_prefix))
-            .or(ten)
-            .or((coded_ten > 0).then_some(coded_ten))
-            .map(|v| v.max(coded_ten));
+        // P2-360-1：这四路是**同一批万兆口的四种写法**，必须取最大值。
+        // 原来写成 `.or()` 链＝先到先用：`24个SFP+ 4个10GE光口` 里前缀那 4 口先命中，
+        // SFP+ 的 24 口整批被盖掉，输出只剩 `fiber_10g=4`（客户写的 24 个万兆消失）。
+        let ten_n = {
+            let m = ten_gig_count(seg)
+                .unwrap_or(0)
+                .max(ten_from_prefix)
+                .max(ten.unwrap_or(0))
+                .max(coded_ten);
+            (m > 0).then_some(m)
+        };
         // D-477：需求明确写「三层」就真的当硬条件筛，不再只写一行提示。
         // 只有需求侧要求才加，「二层网管」不会被误判（判据是含「三层」，不是含「网管」）。
         if seg.contains("三层") || seg.contains("OSPF") || seg.contains("静态路由") {
@@ -2671,8 +2685,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         }
         if n.copper_contra {
             notes.push(
-                "需求里出现「BASE-T（网线标准）＋ 光口/SFP」：这是自相矛盾的写法，BASE-T 只能走网线，                 光纤那边是 BASE-SR / BASE-LR。这一段目前按**电口**记账，若客户真要光口，请改写成\
-                 「万兆光口」或「10GBASE-SR」再出一版"
+                "需求里出现「BASE-T（网线标准）＋ 光口/SFP」：这是自相矛盾的写法，BASE-T 只能走网线，光纤那边是 BASE-SR / BASE-LR。这一段按**电口**记，若客户真要光口，请改写成「万兆光口」或「10GBASE-SR」再出一版"
                     .to_string(),
             );
         }
@@ -2873,11 +2886,36 @@ fn sfp_ports(seg: &str) -> (Option<u32>, Option<u32>) {
 /// P2-357-1（round 360）：介质词后面那个数字**是不是口数**。
 /// `2.5G SFP 48台` 的 48 是整机台数、`SFP+ 2块` 是板卡数——不是口数。
 /// 只有紧接「台 / 块 / 套 / 条 / 层 / 人 / 间」时才否掉；「个」和「口」是口数单位，照收。
+/// 数字后面跟的是不是**台数 / 数量**而不是口数。
+///
+/// P2-360-3：只看紧邻一个字符会漏两种写法——`48 台`（数字与量词之间有空格）、
+/// `48 pcs`（英文量词）。先跳过空白，再看中文量词或英文单位。
 fn count_unit_is_ports(b: &[char], end: usize) -> bool {
-    !matches!(
-        b.get(end).copied(),
+    let mut k = end;
+    while k < b.len() && matches!(b[k], ' ' | '\u{3000}' | '\t') {
+        k += 1;
+    }
+    if matches!(
+        b.get(k).copied(),
         Some('台') | Some('块') | Some('套') | Some('条') | Some('层') | Some('人') | Some('间')
-    )
+    ) {
+        return false;
+    }
+    // 英文单位（大小写不敏感）：pcs / pc / set(s) / unit(s) / box(es)
+    let mut e = k;
+    while e < b.len() && b[e].is_ascii_alphabetic() && e - k < 8 {
+        e += 1;
+    }
+    if e > k {
+        let w: String = b[k..e].iter().collect::<String>().to_ascii_lowercase();
+        if matches!(
+            w.as_str(),
+            "pcs" | "pc" | "set" | "sets" | "unit" | "units" | "box" | "boxes" | "p"
+        ) {
+            return false;
+        }
+    }
+    true
 }
 
 fn count_after_sfp(b: &[char], from: usize) -> Option<u32> {

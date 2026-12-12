@@ -1109,6 +1109,34 @@ fn sfp_plus_is_ten_gig_only_not_double_counted() {
             "{text}：SFP+ 要给万兆光口：{hard:?}"
         );
     }
+    // round 361（P2-360-1）：SFP+ 与别的万兆写法同时出现时，四种写法是**同一批口**，
+    // 必须取最大值。原来 `.or()` 链先到先用，`24个SFP+ 4个10GE光口` 只剩 4 个万兆，
+    // 客户写的 24 个万兆整批消失、配到一台 24 电口机。
+    for text in [
+        "接入交换机 24个SFP+ 4个10GE光口 2台；核心交换机 48个千兆电口 1台",
+        "接入交换机 24个SFP+ 4个万兆光口 2台；核心交换机 48个千兆电口 1台",
+    ] {
+        let (lines, _) = bom_layers(text).unwrap_or_else(|| panic!("{text} 要能按层解析"));
+        let hard = hard_pairs(&lines[0]);
+        assert!(
+            hard.iter().any(|(s, v)| s == "fiber_10g_ports" && *v >= 24.0),
+            "{text}：万兆口径要 ≥24（不许被前缀那 4 口盖掉）：{hard:?}"
+        );
+        assert!(
+            !hard.iter().any(|(s, _)| s == "copper_ports"),
+            "{text}：这层没有电口需求：{hard:?}"
+        );
+    }
+    // 「SFP+ 与千兆光口并存」：4 千兆 + 24 万兆，两边各记各的
+    let (lines, _) = bom_layers("接入交换机 24个SFP+ 4个千兆光口 2台；核心交换机 48个千兆电口 1台")
+        .expect("要能按层解析");
+    let hard = hard_pairs(&lines[0]);
+    assert!(
+        hard.iter().any(|(s, v)| s == "fiber_ports" && *v == 4.0)
+            && hard.iter().any(|(s, v)| s == "fiber_10g_ports" && *v == 24.0),
+        "24 万兆 + 4 千兆要各记各的：{hard:?}"
+    );
+
     // 反向：千兆 SFP 与「千兆光口 + 万兆光口」的既有账不许被这次扣减带偏
     let (lines, _) = bom_layers("接入交换机 24个千兆光口 4个万兆光口 2台；核心交换机 48个千兆电口 1台")
         .expect("要能按层解析");
@@ -1155,10 +1183,59 @@ fn base_t_with_fiber_word_is_flagged_as_contradiction() {
 }
 
 #[test]
+fn space_before_port_unit_is_still_ports() {
+    // 守卫放宽后不许误伤口数：`48 个` / `48 口` 仍是 48 个光口
+    for text in ["2.5G SFP 48 个 2台", "2.5G SFP 48 口 2台"] {
+        let n = digest(text);
+        let d = to_demand(&n, "t").unwrap_or_else(|e| panic!("{text} 要能成层：{e}"));
+        let hard = hard_pairs(&d["lines"][0]);
+        assert!(
+            hard.iter().any(|(s, v)| s == "fiber_ports" && *v == 48.0),
+            "{text}：48 个是口数，要落 fiber_ports=48：{hard:?}"
+        );
+    }
+}
+
+#[test]
+fn base_t_contradiction_note_reaches_the_bom_path() {
+    // round 361（P2-360-2）：交付用的是清单路径产的 JSON，提示只写在 digest 侧等于没人看见。
+    let (lines, notes) = bom_layers(
+        "接入交换机 24个10GBASE-T光口 2台；核心交换机 48个千兆电口 1台",
+    )
+    .expect("要能按层解析");
+    let hard = hard_pairs(&lines[0]);
+    assert!(
+        hard.iter().any(|(s, v)| s == "copper_ports" && *v == 24.0),
+        "BASE-T 仍按电口记：{hard:?}"
+    );
+    assert!(
+        notes.iter().any(|s| s.contains("自相矛盾")),
+        "清单路径也必须出声：{notes:?}"
+    );
+    // 文案不许带换行 / 大段空格（打屏会锯）
+    let note = notes.iter().find(|s| s.contains("自相矛盾")).unwrap();
+    assert!(
+        !note.contains('\n') && !note.contains("  "),
+        "提示文案不许有换行或连续空格：{note:?}"
+    );
+}
+
+#[test]
 fn tail_count_in_units_not_ports_is_refused() {
     // round 360（P2-357-1）：`2.5G SFP 48台` 里的 48 是台数，不是口数。
     // 改前读成 48 个光口；现在只该报「没认出可配单的信息」，不许编口数。
-    for text in ["2.5G SFP 48台", "2.5G光口 48台", "10G SFP+ 48台"] {
+    // round 361（P2-360-3）：`48 台`（有空格）、`48 pcs`（英文量词）同样是台数。
+    // 原守卫只看紧邻那一个字符，空格一挡就全放过去了。
+    // `48 个` 才是口数——这一条防「把守卫写宽了把口数也挡掉」。
+    for text in [
+        "2.5G SFP 48台",
+        "2.5G光口 48台",
+        "10G SFP+ 48台",
+        "2.5G SFP 48 台",
+        "2.5G SFP 48 pcs",
+        "2.5G SFP 48pcs",
+        "10G SFP+ 48 PCS",
+    ] {
         let n = digest(text);
         match to_demand(&n, "t") {
             Err(_) => {}
