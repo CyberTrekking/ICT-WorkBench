@@ -304,7 +304,12 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // 等于凭空多要 4 个千兆口——案例3 这种写法会因此把 26 口机型判成不够。
         // 按段内「万兆」份数拆出去，剩下的才是千兆光需求。
         let ten_hint = ten_gig_count(seg).unwrap_or(0).min(fi);
-        let mut gig_fi = fi.saturating_sub(ten_hint);
+        // P3-357：`24 个 SFP+` 是万兆口，`sum_ports` 把它算进 `fi`，`sfp_ports` 又给一份万兆，
+        // 于是清单层同时冒出 `fiber_ports=24 + fiber_10g_ports=24`（digest 路径只给万兆）。
+        // SFP+ 的万兆份数超过 `ten_hint` 已扣的部分，就再从千兆里扣掉——同一个口不许记两遍。
+        let (gig, ten) = sfp_ports(seg);
+        let extra_ten = ten.unwrap_or(0).saturating_sub(ten_hint);
+        let mut gig_fi = fi.saturating_sub(ten_hint).saturating_sub(extra_ten);
         // round 185 P2：「48 个光口，其中 4 个万兆」是**合计 + 分项**的写法，
         // 分项已经在合计里了；fi 若把两段都累加就是 52，再扣 4 得 48，多算 4 个千兆。
         // 遇到「其中 / 内含 / 含」时以合计为准：千兆 = 合计 − 万兆。
@@ -334,7 +339,6 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 high_speed_advice(&rate)
             ));
         }
-        let (gig, ten) = sfp_ports(seg);
         if let Some(n) = gig {
             // 光口下限已经在上面并进 `fiber_ports` 了，这里只补提示，避免同一个约束写两遍
             notes.push(format!("「{n} 个千兆 SFP」是光口，已按光口数卡（不是电口）"));
@@ -512,6 +516,65 @@ fn chassis_negated(p: &str) -> bool {
 /// 好让下面所有「光口」计数函数看不见它——不然 `24 个 10G 电口` 会既给电口 24、
 /// 又凭空多要 24 个万兆光口（实测把接入层整层判成配不出）。
 /// 只抹「速率词 + 电口」紧邻的写法，`10G SFP+` / `万兆光口` 一律不动。
+/// 带**左边界**的整词替换：`5GBASE-T` 不许在 `25GBASE-T` 里再匹配一次
+/// （P2-359-1：`4 个 25GBASE-T电口` 被替换成「2电口」，凭空多出 2 个口）。
+fn replace_token(s: &str, tok: &str, repl: &str) -> String {
+    if tok.is_empty() || !s.contains(tok) {
+        return s.to_string();
+    }
+    let b: Vec<char> = s.chars().collect();
+    let tk: Vec<char> = tok.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        if i + tk.len() <= b.len() && b[i..i + tk.len()] == tk[..] {
+            // 左边紧贴字母/数字/小数点时不算整词（25GBASE-T 里的 5GBASE-T）
+            let prev_ok = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == '.');
+            // 右边紧贴字母时也不算（`10G` 不许吃掉 `10GBASE` 的开头，那是另一个整词）
+            let next_ok = i + tk.len() >= b.len()
+                || !(b[i + tk.len()].is_ascii_alphanumeric() && tk.last().map_or(false, |c| c.is_ascii_alphanumeric()));
+            if prev_ok && next_ok {
+                out.push_str(repl);
+                i += tk.len();
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+/// P3-359-2：`10GBASE-T 光口` / `10GBASE-T SR` 是自相矛盾的写法——
+/// `BASE-T` 是双绞线（网线）标准，光纤那边叫 `BASE-SR` / `BASE-LR`。
+/// 这种句子照电口记账是对的（D-584），但交付页必须点出来，不然客户按「光口」理解会缺货。
+fn copper_base_t_with_fiber_word(t: &str) -> bool {
+    let b: Vec<char> = t.chars().collect();
+    for p in ["BASE-TX", "BASE-T"] {
+        let pc: Vec<char> = p.chars().collect();
+        let mut i = 0usize;
+        while i + pc.len() <= b.len() {
+            if b[i..i + pc.len()] == pc[..] {
+                let tail: String = b[i + pc.len()..(i + pc.len() + 10).min(b.len())].iter().collect();
+                let tail = tail.trim_start_matches(|c: char| c == ' ' || c == '-' || c == '/' || c == '、');
+                let up = tail.to_uppercase();
+                if tail.starts_with("光口")
+                    || tail.starts_with("光模块")
+                    || up.starts_with("SFP")
+                    || up.starts_with("SR")
+                    || up.starts_with("LR")
+                    || up.starts_with("SX")
+                    || up.starts_with("LX")
+                {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
 fn mask_copper_rate(t: &str) -> String {
     let mut s = t.to_string();
     // round 359：`10GBASE-T` / `10G BASE-T` 是电口的**标准写法**（BASE-T = 双绞线），
@@ -522,8 +585,8 @@ fn mask_copper_rate(t: &str) -> String {
         "10GE", "10G", "10ge", "10g", "2.5GE", "2.5G", "2.5ge", "2.5g",
         "25GE", "25G", "40G", "100G", "万兆", "千兆",
     ] {
-        s = s.replace(&format!("{r}电口"), "电口");
-        s = s.replace(&format!("{r} 电口"), "电口");
+        s = replace_token(&s, &format!("{r}电口"), "电口");
+        s = replace_token(&s, &format!("{r} 电口"), "电口");
     }
     // 不带「电口」二字的 `10GBASE-T` 也是电口（BASE-T = 双绞线，没有第二种可能）：
     // 招标清单会写「24 个 10GBASE-T」直接接下一项，前面那版只抹带「电口」的写法，
@@ -532,7 +595,7 @@ fn mask_copper_rate(t: &str) -> String {
         "10GBASE-TX", "10GBASE-T", "10G BASE-TX", "10G BASE-T",
         "5GBASE-T", "2.5GBASE-TX", "2.5GBASE-T", "2.5G BASE-T",
     ] {
-        s = s.replace(r, "电口");
+        s = replace_token(&s, r, "电口");
     }
     s
 }
@@ -1273,7 +1336,9 @@ fn rate_coded_fiber_counts(t: &str) -> Vec<(String, u32)> {
                 while e2 < b.len() && b[e2].is_ascii_digit() {
                     e2 += 1;
                 }
-                if e2 > q {
+                if e2 > q && !count_unit_is_ports(&b, e2) {
+                    cnt = 0; // 「10GE 光口 48 台」的 48 是台数（P2-357-1）
+                } else if e2 > q {
                     cnt = b[q..e2].iter().collect::<String>().parse().unwrap_or(0);
                 }
             }
@@ -1363,7 +1428,9 @@ fn two_point_five_media_count(t: &str) -> u32 {
                 while e2 < b.len() && b[e2].is_ascii_digit() {
                     e2 += 1;
                 }
-                if e2 > q {
+                if e2 > q && !count_unit_is_ports(&b, e2) {
+                    cnt = 0; // 「2.5G SFP 48 台」的 48 是台数（P2-357-1）
+                } else if e2 > q {
                     cnt = b[q..e2].iter().collect::<String>().parse().unwrap_or(0);
                 }
             }
@@ -1924,6 +1991,8 @@ pub struct Nlq {
     /// 否则同一句话加不加分号，结果一个卡一个不卡。
     pub capacity_gbps: Option<f32>,
     pub forward_mpps: Option<f32>,
+    /// P3-359-2：原文出现「BASE-T（网线标准）+ 光口/SFP」的自相矛盾写法，交付页要提示
+    pub copper_contra: bool,
     /// D-478 的万兆口数，同样两条路径都要有
     pub ten_gig: Option<u32>,
     /// D-483：招标写「24 个千兆 SFP」时的光口下限
@@ -2089,6 +2158,7 @@ pub fn digest(text: &str) -> Nlq {
         return n;
     }
 
+    n.copper_contra = copper_base_t_with_fiber_word(t);
     if let Some((v, ev)) = first_word(t, SCENES) {
         n.hits.push(Hit {
             slot: "scene".into(),
@@ -2583,7 +2653,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // 库外物料单列，不参与选型、不参与自洽判定（D-024），但必须出现在结果里
         out["out_of_scope"] = json!(out_of_scope);
     }
-    if !n.high_speed.is_empty() || n.two_five_fiber > 0 {
+    if !n.high_speed.is_empty() || n.two_five_fiber > 0 || n.copper_contra {
         // D-539：解析窗口的提示原来进不了结果页（D-523 同一个坑）。
         // 高速光口配不出来必须写在交付页上，否则客户按方案施工会当场缺口。
         let mut notes: Vec<String> = Vec::new();
@@ -2598,6 +2668,13 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
             notes.push(format!(
                 "{two_five} 个 2.5G 光口：库里没有 2.5G 光口槽位，当前已按千兆光口数顶（**速率不足**：千兆口跑不到 2.5G），下单前须人工核或换型号池"
             ));
+        }
+        if n.copper_contra {
+            notes.push(
+                "需求里出现「BASE-T（网线标准）＋ 光口/SFP」：这是自相矛盾的写法，BASE-T 只能走网线，                 光纤那边是 BASE-SR / BASE-LR。这一段目前按**电口**记账，若客户真要光口，请改写成\
+                 「万兆光口」或「10GBASE-SR」再出一版"
+                    .to_string(),
+            );
         }
         out["parse_notes"] = json!(notes);
     }
@@ -2793,6 +2870,16 @@ fn sfp_ports(seg: &str) -> (Option<u32>, Option<u32>) {
 /// SFP 后面的数量：「SFP+端口≥4」「SFP 光口 4 个」「SFP ×2」。
 /// 只跳过连词符号与「端口/光口/个」，遇到别的实词就停——否则
 /// 「SFP+；GE/10GE 自适应」会把后面某层的数字抓过来当光口数。
+/// P2-357-1（round 360）：介质词后面那个数字**是不是口数**。
+/// `2.5G SFP 48台` 的 48 是整机台数、`SFP+ 2块` 是板卡数——不是口数。
+/// 只有紧接「台 / 块 / 套 / 条 / 层 / 人 / 间」时才否掉；「个」和「口」是口数单位，照收。
+fn count_unit_is_ports(b: &[char], end: usize) -> bool {
+    !matches!(
+        b.get(end).copied(),
+        Some('台') | Some('块') | Some('套') | Some('条') | Some('层') | Some('人') | Some('间')
+    )
+}
+
 fn count_after_sfp(b: &[char], from: usize) -> Option<u32> {
     const SKIP: &[char] = &[
         '+', ' ', '\u{3000}', '个', '口', '端', '光', '≥', '>', '=', ':', '：', '×', '*', '（', '）',
@@ -2812,6 +2899,10 @@ fn count_after_sfp(b: &[char], from: usize) -> Option<u32> {
             let mut e = k;
             while e < b.len() && b[e].is_ascii_digit() {
                 e += 1;
+            }
+            // 48 台 / 2 块：台数不是口数（P2-357-1）
+            if !count_unit_is_ports(b, e) {
+                return None;
             }
             let s: String = b[k..e].iter().collect();
             return s.parse().ok();

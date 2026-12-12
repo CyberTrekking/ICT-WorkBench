@@ -377,7 +377,10 @@ fn media_word_after_rate_belongs_to_nearest_number() {
         hard.iter().any(|(s, n)| s == "copper_gige_ports" && *n == 24.0),
         "24 个千兆电口：{hard:?}"
     );
-    assert!(hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 4.0), "4 光口：{hard:?}");
+    // round 360：`SFP+` 按定义是万兆口，落 `fiber_10g_ports`（digest 路径一直如此）；
+    // 清单层原来同时还记一份 `fiber_ports=4`，是同一个口记了两遍。
+    assert!(hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n == 4.0), "4 个万兆光口：{hard:?}");
+    assert!(!hard.iter().any(|(s, _)| s == "fiber_ports"), "SFP+ 不许再记一份千兆光：{hard:?}");
     assert!(!hard.iter().any(|(_, n)| *n == 28.0), "不许凑 28：{hard:?}");
 }
 
@@ -1060,4 +1063,112 @@ fn ten_gig_fiber_base_sr_stays_ten_gig_fiber() {
         hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n == 4.0),
         "10GBASE-SR 要落 4 个万兆光口：{hard:?}"
     );
+}
+
+#[test]
+fn base_t_token_does_not_hit_inside_longer_token() {
+    // round 360（P2-359-1）：替换表里 `5GBASE-T` 是无边界子串，`25GBASE-T` 会被命中成
+    // 「2电口」，凭空多 2 个口。解除判据（审查给）：4 / 8 / 24 三点只落 `copper_ports=N`。
+    for (text, want) in [
+        ("4 个 25GBASE-T电口 1台", 4.0),
+        ("8 个 25GBASE-TX电口 1台", 8.0),
+        ("24 个 25GBASE-T电口 1台", 24.0),
+        ("4 个 25G BASE-T电口 1台", 4.0),
+        ("24 个 5GBASE-T电口 1台", 24.0),
+    ] {
+        let n = digest(text);
+        let d = to_demand(&n, "t").unwrap_or_else(|e| panic!("{text} 要能成层：{e}"));
+        let hard = hard_pairs(&d["lines"][0]);
+        assert!(
+            hard.iter().any(|(s, v)| s == "copper_ports" && *v == want),
+            "{text}：电口数要是 {want}（不能被 5GBASE-T 子串替换加成 +2）：{hard:?}"
+        );
+        assert!(
+            hard.iter().all(|(s, v)| s == "copper_ports" || *v <= 0.0),
+            "{text}：不许冒出别的端口槽：{hard:?}"
+        );
+    }
+}
+
+#[test]
+fn sfp_plus_is_ten_gig_only_not_double_counted() {
+    // round 360（P3-357）：清单层 `24 个 SFP+` 是万兆口，`sum_ports` 记进 fi、`sfp_ports`
+    // 又给一份万兆，于是同时冒出 fiber_ports=24 + fiber_10g_ports=24（digest 只给万兆）。
+    for text in [
+        "接入交换机 24个SFP+ 2台；核心交换机 48个千兆电口 1台",
+        "接入交换机 4个SFP+ 2台；核心交换机 48个千兆电口 1台",
+    ] {
+        let (lines, _) = bom_layers(text).unwrap_or_else(|| panic!("{text} 要能按层解析"));
+        let hard = hard_pairs(&lines[0]);
+        assert!(
+            !hard.iter().any(|(s, _)| s == "fiber_ports"),
+            "{text}：SFP+ 是万兆，不该再记一份千兆光口：{hard:?}"
+        );
+        assert!(
+            hard.iter().any(|(s, _)| s == "fiber_10g_ports"),
+            "{text}：SFP+ 要给万兆光口：{hard:?}"
+        );
+    }
+    // 反向：千兆 SFP 与「千兆光口 + 万兆光口」的既有账不许被这次扣减带偏
+    let (lines, _) = bom_layers("接入交换机 24个千兆光口 4个万兆光口 2台；核心交换机 48个千兆电口 1台")
+        .expect("要能按层解析");
+    let hard = hard_pairs(&lines[0]);
+    assert!(
+        hard.iter().any(|(s, v)| s == "fiber_ports" && *v == 24.0)
+            && hard.iter().any(|(s, v)| s == "fiber_10g_ports" && *v == 4.0),
+        "24 千兆光 + 4 万兆光要各记各的：{hard:?}"
+    );
+}
+
+#[test]
+fn base_t_with_fiber_word_is_flagged_as_contradiction() {
+    // round 360（P3-359-2）：`10GBASE-T 光口` / `10GBASE-T SR` 自相矛盾——照电口记账是对的，
+    // 但必须出声，不能静默按电口交付。
+    for text in ["24个10GBASE-T光口 1台", "24个10GBASE-T SR 1台"] {
+        let n = digest(text);
+        let d = to_demand(&n, "t").unwrap_or_else(|e| panic!("{text} 要能成层：{e}"));
+        let hard = hard_pairs(&d["lines"][0]);
+        assert!(
+            hard.iter().any(|(s, v)| s == "copper_ports" && *v == 24.0),
+            "{text}：BASE-T 仍按电口记：{hard:?}"
+        );
+        let notes: Vec<String> = d["parse_notes"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        assert!(
+            notes.iter().any(|s| s.contains("自相矛盾")),
+            "{text}：必须提示 BASE-T 与光口互斥：{notes:?}"
+        );
+    }
+    // 正例：`10GBASE-SR` 不是矛盾写法，不许误报
+    let n = digest("24个10GBASE-SR光口 1台");
+    let d = to_demand(&n, "t").expect("应当成层");
+    let notes: Vec<String> = d["parse_notes"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    assert!(
+        !notes.iter().any(|s| s.contains("自相矛盾")),
+        "10GBASE-SR 是正经光口写法，不许报矛盾：{notes:?}"
+    );
+}
+
+#[test]
+fn tail_count_in_units_not_ports_is_refused() {
+    // round 360（P2-357-1）：`2.5G SFP 48台` 里的 48 是台数，不是口数。
+    // 改前读成 48 个光口；现在只该报「没认出可配单的信息」，不许编口数。
+    for text in ["2.5G SFP 48台", "2.5G光口 48台", "10G SFP+ 48台"] {
+        let n = digest(text);
+        match to_demand(&n, "t") {
+            Err(_) => {}
+            Ok(d) => {
+                let hard = hard_pairs(&d["lines"][0]);
+                assert!(
+                    hard.iter().all(|(_, v)| *v == 0.0),
+                    "{text}：48 是台数，不许变成端口数：{hard:?}"
+                );
+            }
+        }
+    }
 }
