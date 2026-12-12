@@ -713,6 +713,36 @@ pub struct BatchCompleteness {
 /// 其余底线不变：磁盘 `complete: false` 时人工 `--complete` **直接被否决**；人工声明必须对账；
 /// 两条路都要求本批至少 1 个型号 json（`--expect 0` 与「manifest 全量但 0 个文件」同拒）。
 /// **机器声明全量的前提是先能统计失败**：统计不出来就别写 `complete:true`，退到 `--complete --expect N`。
+/// 应抓名单：一行一个型号，`#` 后是注释，空行忽略。
+///
+/// round 399：这两件事原来写在 bin 里，没有单测可盖。抽出来以后，
+/// 「注释/空行怎么算」「重名怎么算」都能在 `cargo test` 里钉住。
+pub fn parse_expect_models(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let id = line.split('#').next().unwrap_or("").trim();
+        // 重名只留一次：同名写两行是手误，按两行算会让「缺几个」的数字虚高。
+        if !id.is_empty() && !out.iter().any(|x| x == id) {
+            out.push(id.to_string());
+        }
+    }
+    out
+}
+
+/// 名单里点名、但本批没匹配上的型号（保持名单顺序，去重）。
+///
+/// 只看是否出现在本批匹配结果里——**不猜**：名单说的是「我点了名」，
+/// 不是「官网一定有它」，所以缺席只表示「这次没到」，不能拿去判 `not_found`。
+pub fn missing_expect_models(want: &[String], matched_skus: &std::collections::BTreeSet<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in want {
+        if !matched_skus.contains(id) && !out.contains(id) {
+            out.push(id.clone());
+        }
+    }
+    out
+}
+
 pub fn evaluate_dump_batch(
     dir: &std::path::Path,
     flag_complete: bool,

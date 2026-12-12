@@ -102,16 +102,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(path) = &expect_models {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("--expect-models 读不到 {}：{e}", path.display()))?;
-        let want: Vec<String> = text
-            .lines()
-            .map(|l| l.split('#').next().unwrap_or("").trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect();
+        let want = ictwb_ingest::parse_expect_models(&text);
         if want.is_empty() {
             return Err("--expect-models 文件里没有任何型号：这份声明没有对象，不能当成「抓全了」".into());
         }
-        let got: BTreeSet<&String> = matched.iter().map(|(_, sid)| sid).collect();
-        expect_models_missing = want.iter().filter(|id| !got.contains(id)).cloned().collect();
+        let got: BTreeSet<String> = matched.iter().map(|(_, sid)| sid.clone()).collect();
+        expect_models_missing = ictwb_ingest::missing_expect_models(&want, &got);
         if !expect_models_missing.is_empty() {
             eprintln!(
                 "补参队列：应抓名单缺 {} 个（{}），本批**不按全量**处理",

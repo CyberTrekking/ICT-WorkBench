@@ -1719,3 +1719,17 @@ fn derived_unit_count_still_floors_each_unit() {
     assert!(s.contains("\"qty\":4"), "96 口应推 4 台：{s}");
     assert!(s.contains("\"at_least\":24"), "每台至少 24 口：{s}");
 }
+
+#[test]
+fn expect_models_list_parsing_and_missing() {
+    // round 399：应抓名单的两条纯逻辑（原来写在 bin 里，没有单测）
+    let want = ictwb_ingest::parse_expect_models(
+        "# 客户点名要的\nMODEL_0273\n  MODEL-0283  # 行尾注释\n\nMODEL_0273\n",
+    );
+    assert_eq!(want, vec!["MODEL-0273".to_string(), "MODEL-0283".to_string()], "注释/空行/重复都要按规矩清掉");
+
+    let mut got = std::collections::BTreeSet::new();
+    got.insert("MODEL-0273".to_string());
+    let missing = ictwb_ingest::missing_expect_models(&want, &got);
+    assert_eq!(missing, vec!["MODEL-0283".to_string()], "只报没到的，且保持名单顺序");
+}
