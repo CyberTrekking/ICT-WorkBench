@@ -349,6 +349,14 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 high_speed_advice(&rate)
             ));
         }
+        // D-586（2026-12-12 用户拍板「按建议」）：25G / 40G 电口按 D-584 相加当普通电口记账（不漏单），
+        // 但库里没有这两个速率的电口槽位——普通电口跑不到，必须明示，不许静默降级。
+        for (rate, cnt) in high_speed_copper_counts(seg) {
+            notes.push(format!(
+                "「{}」写了 {cnt} 个 {rate} 电口：产品库里没有 {rate} 电口槽位，已按普通电口计入（**速率不足**，普通电口跑不到 {rate}），下单前须人工核或换型号池",
+                seg.chars().take(16).collect::<String>()
+            ));
+        }
         if let Some(n) = gig {
             // 光口下限已经在上面并进 `fiber_ports` 了，这里只补提示，避免同一个约束写两遍
             notes.push(format!("「{n} 个千兆 SFP」是光口，已按光口数卡（不是电口）"));
@@ -1399,6 +1407,89 @@ fn high_speed_fiber_count(t: &str) -> Vec<(String, u32)> {
         .collect()
 }
 
+/// `N 个 25G / 40G 电口` 的记账（D-586，2026-12-12 用户拍板「按建议」）。
+/// D-584 已把这类写法按普通电口相加（不漏单），但库里没有 25G / 40G 电口槽位：
+/// 普通电口跑不到这个速率，必须明示「速率不足、下单前人工核」，不许静默降级。
+/// 判据只看**电口侧**——25G / 40G 光口走 `high_speed_fiber_count`，两条账不许互相抢。
+fn high_speed_copper_counts(t: &str) -> Vec<(String, u32)> {
+    let b: Vec<char> = t.chars().collect();
+    let mut out: Vec<(String, u32)> = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        let up: String = b[i..(i + 7).min(b.len())]
+            .iter()
+            .collect::<String>()
+            .to_uppercase();
+        let (rate, tok_len) = if up.starts_with("25GBASE") {
+            ("25G", 7)
+        } else if up.starts_with("40GBASE") {
+            ("40G", 7)
+        } else if up.starts_with("25GE") {
+            ("25G", 4)
+        } else if up.starts_with("40GE") {
+            ("40G", 4)
+        } else if up.starts_with("25G") {
+            ("25G", 3)
+        } else if up.starts_with("40G") {
+            ("40G", 3)
+        } else {
+            i += 1;
+            continue;
+        };
+        let end = i + tok_len;
+        // 左右边界：`125G` / `A40G` / `25GBASE` 内部都不算整词，避免一个词记两遍
+        let left_ok = i == 0 || !b[i - 1].is_ascii_alphanumeric();
+        let right_ok = end >= b.len() || !b[end].is_ascii_alphanumeric();
+        if !left_ok || !right_ok {
+            i = end;
+            continue;
+        }
+        // 后缀窗口：先撞到「光 / SFP」就不是电口账；「电口 / 铜」才是
+        let win: String = b[end..(end + 10).min(b.len())].iter().collect();
+        let win = win.to_lowercase();
+        let fiber_at = win.find('光').into_iter().chain(win.find("sfp")).min();
+        let copper_at = win.find("电口").into_iter().chain(win.find('电')).min();
+        let is_copper = match (copper_at, fiber_at) {
+            (Some(_), None) => true,
+            (Some(c), Some(f)) => c <= f,
+            _ => false,
+        };
+        if !is_copper {
+            i = end;
+            continue;
+        }
+        // 数量在速率词前面（「24个25G电口」），只跳 个/空格/≥
+        let mut n = 0u32;
+        let mut j = i;
+        while j > 0 {
+            j -= 1;
+            let c = b[j];
+            if c.is_ascii_digit() {
+                let mut k = j;
+                while k > 0 && b[k - 1].is_ascii_digit() {
+                    k -= 1;
+                }
+                if !(k > 0 && b[k - 1] == '.') {
+                    n = b[k..=j].iter().collect::<String>().parse().unwrap_or(0);
+                }
+                break;
+            }
+            if matches!(c, '个' | ' ' | '\u{3000}' | '≥' | '>' | '=') {
+                continue;
+            }
+            break;
+        }
+        if n > 0 {
+            match out.iter_mut().find(|(r, _)| r == rate) {
+                Some((_, v)) => *v = (*v).max(n),
+                None => out.push((rate.to_string(), n)),
+            }
+        }
+        i = end;
+    }
+    out
+}
+
 /// 需求写了几个 `2.5G` 光口。库里没有 2.5G 光口槽位：当前口径是**按千兆光口顶**
 /// （判定面不动，等用户拍板再决定是否视为配不出），但必须在结果页说清速率不足（round 356）。
 fn two_point_five_fiber_count(t: &str) -> u32 {
@@ -2104,6 +2195,8 @@ pub struct Nlq {
     /// 结果页一个字不提——客户以为配了，实际没配。这里只**记账**、不建硬约束：
     /// 建了会把所有候选全淘汰（库里没有能配的机型），整单直接不可交付，比明示缺口更糟。
     pub high_speed: Vec<(String, u32)>,
+    /// D-586：需求里写的 25G / 40G **电口**数（库内无该速率电口槽位，按普通电口记账并明示速率不足）。
+    pub high_speed_copper: Vec<(String, u32)>,
     /// 需求里写的 `2.5G` 光口数（库内无该速率槽位，当前按千兆顶并明示速率不足）。
     pub two_five_fiber: u32,
 }
@@ -2401,6 +2494,13 @@ pub fn digest(text: &str) -> Nlq {
         .any(|k| t.contains(k));
     // D-539：25G/40G/100G 光口没有槽位，先记账并明示，不许静默丢
     n.high_speed = high_speed_fiber_count(t);
+    // D-586：25G / 40G 电口同样没有槽位，按普通电口记账但必须在结果页说清速率不足
+    n.high_speed_copper = high_speed_copper_counts(t);
+    for (rate, cnt) in n.high_speed_copper.clone() {
+        n.unsure.push(format!(
+            "需求写了 {cnt} 个 {rate} 电口，产品库里没有 {rate} 电口槽位（普通电口跑不到 {rate}）——已按普通电口计入，下单前须人工核或换型号池"
+        ));
+    }
     // round 356（P3-355-2）：`10GE 光口` / `10G 光口` 有槽位（`fiber_10g_ports`），
     // 不能再当「库里没有的速率」报配不出——先摘出来并进万兆，其余才进缺口记账。
     for (rate, cnt) in n.high_speed.clone() {
@@ -2740,7 +2840,11 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // 库外物料单列，不参与选型、不参与自洽判定（D-024），但必须出现在结果里
         out["out_of_scope"] = json!(out_of_scope);
     }
-    if !n.high_speed.is_empty() || n.two_five_fiber > 0 || n.copper_contra {
+    if !n.high_speed.is_empty()
+        || !n.high_speed_copper.is_empty()
+        || n.two_five_fiber > 0
+        || n.copper_contra
+    {
         // D-539：解析窗口的提示原来进不了结果页（D-523 同一个坑）。
         // 高速光口配不出来必须写在交付页上，否则客户按方案施工会当场缺口。
         let mut notes: Vec<String> = Vec::new();
@@ -2748,6 +2852,11 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
             notes.push(format!(
                 "{cnt} 个 {rate} 光口：产品库里没有能配的机型（无该速率槽位，或库内无货），未建约束、未配；已计入缺口，{}",
                 high_speed_advice(rate)
+            ));
+        }
+        for (rate, cnt) in &n.high_speed_copper {
+            notes.push(format!(
+                "{cnt} 个 {rate} 电口：产品库里没有 {rate} 电口槽位，已按普通电口计入（**速率不足**：普通电口跑不到 {rate}），下单前须人工核或换型号池"
             ));
         }
         if n.two_five_fiber > 0 {

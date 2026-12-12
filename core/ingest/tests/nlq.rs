@@ -1319,3 +1319,39 @@ fn tail_count_in_units_not_ports_is_refused() {
         }
     }
 }
+
+#[test]
+fn high_speed_copper_is_named_not_silently_downgraded() {
+    // D-586（2026-12-12 用户拍板「按建议」）：25G / 40G 电口按普通电口记账（D-584，不漏单），
+    // 但库里没有这两个速率的电口槽位，结果页必须写「速率不足、下单前人工核」。
+    for (text, rate) in [
+        ("接入交换机 24个25G电口 2台；核心交换机 48个千兆电口 1台", "25G"),
+        ("接入交换机 24个25GBASE-T电口 2台；核心交换机 48个千兆电口 1台", "25G"),
+        ("接入交换机 8个40G电口 2台；核心交换机 48个千兆电口 1台", "40G"),
+    ] {
+        let (lines, notes) = bom_layers(text).unwrap_or_else(|| panic!("{text} 要能按层解析"));
+        let hard = hard_pairs(&lines[0]);
+        assert!(
+            hard.iter().any(|(s, _)| s == "copper_ports"),
+            "{text}：按普通电口记账：{hard:?}"
+        );
+        assert!(
+            notes.iter().any(|n| n.contains(rate) && n.contains("电口") && n.contains("速率不足")),
+            "{text}：必须明示 {rate} 电口速率不足：{notes:?}"
+        );
+        // digest 路径同样要出声，别只修在看不清的那条路上
+        let d = to_demand(&digest(text), "t").expect("应当成层");
+        let dnotes = d["parse_notes"].as_array().cloned().unwrap_or_default();
+        assert!(
+            dnotes.iter().any(|n| n.as_str().unwrap_or("").contains(rate)),
+            "{text}：digest 路径也要明示：{dnotes:?}"
+        );
+    }
+    // 光口侧不许被记成电口账
+    let (_, notes) = bom_layers("接入交换机 4个25G光口 2台；核心交换机 48个千兆电口 1台")
+        .expect("要能按层解析");
+    assert!(
+        !notes.iter().any(|n| n.contains("25G 电口")),
+        "25G 光口不能记成电口：{notes:?}"
+    );
+}
