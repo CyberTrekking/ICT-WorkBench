@@ -1868,8 +1868,17 @@ pub mod schedule {
     /// 被杀，行就停在 `running`；由 `at_startup` 的 [`recover_running`] 收回 `pending`。
     /// 返回 `false` 表示没有这一行（不是队列成员，调用方不该假装抓了）。
     pub fn begin_attempt(conn: &Connection, sku: &str, today: &str) -> SqlResult<bool> {
+        // round 396（P3-389-1）：**只有排队中的行能进 `running`**（`pending` / `failed`）。
+        //
+        // 原来只按 `sku_id` 改，任何态都能进来——包括 `done` / `manual_required` / `not_found`。
+        // 配合 `recover_running` 一律回落 `pending`、以及 due 查询把 `due_on IS NULL` 当到期，
+        // 三者叠加就成了一条暗门：对已抓完/已转人工的型号手工补参，进程一崩，
+        // 该行被「回收」成 `pending` 重新进自动队列——绕过「转人工后不许再自动跑」与
+        // 「有值就够」（D-411），人看的 `note` 也会被覆盖。
+        // 入口限态之后，「`running` 里只可能是本来就在排队的行」这条前提才成立。
         let n = conn.execute(
-            "UPDATE spec_job_item SET state = 'running', last_attempt_at = ?2 WHERE sku_id = ?1",
+            "UPDATE spec_job_item SET state = 'running', last_attempt_at = ?2
+              WHERE sku_id = ?1 AND state IN ('pending', 'failed')",
             rusqlite::params![sku, today],
         )?;
         Ok(n > 0)
@@ -1884,7 +1893,13 @@ pub mod schedule {
         let n = conn.execute(
             "UPDATE spec_job_item
                 SET state = 'pending',
-                    note = '上次运行中断（running 未落终局），启动时回收为 pending、不计失败次数'
+                    -- round 396（P3-389-1）：`note` 改**追加**，不再覆盖。原来的整句赋值会把
+                    -- 人写的备注（「已电话核对」「等客户确认型号」）一句不留地抹掉，
+                    -- 而这条备注往往是转人工或人工补参时唯一留下的线索。
+                    note = CASE
+                             WHEN note IS NULL OR note = '' THEN '上次运行中断（running 未落终局），启动时回收为 pending、不计失败次数'
+                             ELSE note || ' ｜ 上次运行中断（running 未落终局），启动时回收为 pending、不计失败次数'
+                           END
               WHERE state = 'running'",
             [],
         )?;

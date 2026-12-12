@@ -319,3 +319,47 @@ fn dry_run_count_equals_enqueued_count() {
     assert_eq!(preview.len(), n, "干跑报多少就必须入队多少");
     assert!(schedule::backfill_candidates(&conn).expect("二次干跑").is_empty());
 }
+
+#[test]
+fn terminal_rows_cannot_enter_running() {
+    // round 396（P3-389-1）：`done` / `manual_required` / `not_found` 都不许被手工补参推进 `running`。
+    // 否则一旦进程崩，`recover_running` 会把它回收成 `pending` 重新进自动队列——
+    // 绕过「转人工后不许再自动跑」与 D-411。
+    let conn = fresh_db();
+    // 排队中的行照旧能进
+    schedule::enqueue(&conn, "MODEL-0288", "2026-12-13").expect("入队");
+    assert!(schedule::begin_attempt(&conn, "MODEL-0288", "2026-12-13").expect("置 running"));
+    schedule::recover_running(&conn).expect("收回");
+
+    for (sku, state) in [("MODEL-0273", "done"), ("MODEL-0283", "manual_required"), ("MODEL-0288", "not_found")] {
+        schedule::enqueue(&conn, sku, "2026-12-13").expect("入队");
+        conn.execute(
+            "UPDATE spec_job_item SET state = ?2, due_on = NULL, note = '人写的备注' WHERE sku_id = ?1",
+            rusqlite::params![sku, state],
+        )
+        .expect("造终局行");
+        assert!(
+            !schedule::begin_attempt(&conn, sku, "2026-12-13").expect("尝试置 running"),
+            "{state} 不该能进 running"
+        );
+        let it = load_spec_job_item(&conn, sku).unwrap().unwrap();
+        assert_eq!(it.state, state, "{state} 的状态不许被改");
+        assert_eq!(it.note.as_deref(), Some("人写的备注"), "备注也不许动");
+    }
+}
+
+#[test]
+fn recovery_appends_note_instead_of_overwriting() {
+    // 人写的备注是转人工时唯一的线索，清扫只许追加
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0273", "2026-12-13").expect("入队");
+    conn.execute(
+        "UPDATE spec_job_item SET state='running', note='等客户确认型号' WHERE sku_id='MODEL-0273'",
+        [],
+    )
+    .expect("造 running + 人备注");
+    assert_eq!(schedule::recover_running(&conn).expect("清扫"), 1);
+    let note = load_spec_job_item(&conn, "MODEL-0273").unwrap().unwrap().note.unwrap_or_default();
+    assert!(note.contains("等客户确认型号"), "人写的备注被抹了：{note}");
+    assert!(note.contains("回收"), "要追加回收说明：{note}");
+}
