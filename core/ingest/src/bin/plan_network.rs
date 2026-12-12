@@ -1005,13 +1005,29 @@ fn main() {
         let form_ref: Vec<&str> = set
             .rows
             .iter()
-            .filter(|r| r.cand.supply.contains_key("form_ref_only"))
+            .filter(|r| {
+                r.cand.supply.contains_key("form_ref_only") && !r.cand.supply.contains_key("pin_clash")
+            })
+            .map(|r| r.label.as_str())
+            .collect();
+        // round 342：同样是框式参考，「库里真缺盒式机」和「点名与硬约束打架把池子清空」
+        // 是两种原因——后者库里明明有盒式机，说成「库里没有」就是把客户往错方向引。
+        let pin_clash: Vec<&str> = set
+            .rows
+            .iter()
+            .filter(|r| r.cand.supply.contains_key("pin_clash"))
             .map(|r| r.label.as_str())
             .collect();
         if !form_ref.is_empty() {
             println!(
                 "  ⚠【形态与需求不符 · 仅供参考】{}：需求是盒式，库里没有能配的盒式机，本档给的是框式装配。需客户明确同意才可交付，不同意就改需求或另行采购。",
                 form_ref.join(" / ")
+            );
+        }
+        if !pin_clash.is_empty() {
+            println!(
+                "  ⚠【点名与硬约束冲突 · 仅供参考】{}：点名的型号达不到这行硬约束，库里另有盒式机满足——本档的框式装配只是参考，撤掉点名或放宽硬约束就能按盒式重出。需客户明确同意才可交付。",
+                pin_clash.join(" / ")
             );
         }
         if !set.is_structurally_complete() {

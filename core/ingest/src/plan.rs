@@ -2500,6 +2500,35 @@ pub fn plan_all_tiers_full(
                 v
             });
             let chassis_src: &[Cand] = chassis_view.as_deref().unwrap_or(&chassis_pool);
+            // round 342（review 339 P3-339-2，归因拆开）：盒式层走到装配，有两种完全不同的原因，
+            // 原来一律写「库里没有能配的盒式机」——第二种情况下这是假话。
+            // ①库里真缺：不点名也没盒式机满足；
+            // ②点名与硬约束打架：点名那台达不到硬约束，池子被点名清空，而库里明明有盒式机满足。
+            // 第二种要单独说清，否则客户照「库里没有」去查产品库，只会查到一堆满足的盒子。
+            let pin_conflict: Option<(String, usize)> = if is_box_line && !line.models.is_empty() {
+                let mut probe = line.clone();
+                probe.models.clear();
+                let box_pool: Vec<Cand> = cands
+                    .iter()
+                    .filter(|c| {
+                        c.cls.as_deref() == Some("switch")
+                            && !is_rigid_chassis(c)
+                            && !is_chassis_form(c, &rig.edges)
+                    })
+                    .cloned()
+                    .collect();
+                let t_probe = triage(&probe, &box_pool);
+                if t_probe.ok.is_empty() {
+                    None
+                } else {
+                    Some((line.models.join(" / "), t_probe.ok.len()))
+                }
+            } else {
+                None
+            };
+            if let Some((named, count)) = &pin_conflict {
+                notices.push(pin_clash_note(&line.label, named, *count));
+            }
             let Some(a) =
                 crate::assemble::assemble_line(line, chassis_src, &rig.parts, &rig.edges)
             else {
@@ -2507,18 +2536,13 @@ pub fn plan_all_tiers_full(
             };
             let label = line.label.clone();
             let mut a = a;
-            // D-553：这句只对**盒式层**成立。OLT 层从来不是「盒式需求」——全光这一级本来
-            // 就有盒式和机框两种形态，用机框装配是正常方案，打「形态与需求不符」会吓客户
-            // 以为方案违规（round 195 实测：装配成功后就是这么打的）。
             if is_box_line {
                 a.supply.insert("form_ref_only".to_string(), 1.0);
-                notices.push(format!(
-                    "【形态与需求不符】{label}：库里没有能配的盒式机，下面这台是框式装配，只能当参考——\
-                     需客户明确同意才可交付"
-                ));
-            }
-            if let Some(note) = a.assembly.clone() {
-                notices.push(format!("{label}：库里没有单机能满足的成品，已按机框装配——{note}"));
+                // round 342：结果页那句「库里没有能配的盒式机」也要能分开说——
+                // 池子被点名清空和库里真缺，是两回事，不能让结果页把假话说第二遍。
+                if pin_conflict.is_some() {
+                    a.supply.insert("pin_clash".to_string(), 1.0);
+                }
             }
             // 装配出来的整机标的是 switch，需求写的是 chassis：它就是按这条需求装的，
             // 品类以需求为准，否则刚装好的机框会被「品类不对」二次挡死。
@@ -2535,7 +2559,24 @@ pub fn plan_all_tiers_full(
             // 覆盖后用户看到「最接近的是一台机箱」——而真实答案是「8 台同品类里 4 台缺电口数」。
             if t2.ok.is_empty() {
                 triages[i].unsure.append(&mut t2.unsure);
+                // round 342（review 339 顺带）：装配产物自己也没通过校验时，原来照旧说
+                // 「下面这台是框式装配」——可这一层最后是「不可交付」，下面根本没有那台。
+                // 现在改成如实说：装配也没过，不作为参考方案。
+                if is_box_line {
+                    notices.push(assembly_failed_note(&label));
+                }
             } else {
+                // D-553：这句只对**盒式层**成立。OLT 层从来不是「盒式需求」——全光这一级本来
+                // 就有盒式和机框两种形态，用机框装配是正常方案，打「形态与需求不符」会吓客户
+                // 以为方案违规（round 195 实测：装配成功后就是这么打的）。
+                if is_box_line {
+                    notices.push(form_ref_note(&label, pin_conflict.is_some()));
+                }
+                if let Some(note) = a.assembly.clone() {
+                    notices.push(format!(
+                        "{label}：库里没有单机能满足的成品，已按机框装配——{note}"
+                    ));
+                }
                 // round 249 Q1：装配结果把盒子池的「证据不足」整批冲掉，客户会读到
                 // 「淘汰 0 / 证据不足 0 / 可选 1」，看不到「另有一台 3,360 的盒子因为容量
                 // 没证据被跳过，补参后可能便宜三万」。这是保守口径的真实代价，必须可见。
@@ -3443,6 +3484,35 @@ let per_splitter = layer_splitters
 /// 改一处忘另一处，配对就静默退化成「整批一条边」——不报假账，但逐层这件事无声消失。
 pub fn splitter_row_label(layer: &str) -> String {
     format!("分光器（{layer} 这一层）")
+}
+
+/// 盒式层走到机框装配时的三种说法（round 342，review 339 P3-339-2 归因拆开）。
+///
+/// 原来两种情况共用一句「库里没有能配的盒式机」：一种是库里真缺，另一种是
+/// **点名机型与硬约束打架**把候选池清空——后者库里明明有盒式机满足硬约束，
+/// 说成「库里没有」会让客户照这句话去查一个不存在的缺口。两种必须分开说。
+pub fn pin_clash_note(label: &str, named: &str, box_count: usize) -> String {
+    format!(
+        "【点名与硬约束冲突】{label}：点名的 {named} 达不到这一行的硬约束——\
+这不是库里缺盒式机，另有 {box_count} 台盒式机满足这条硬约束，只是都不是你点名的型号。\
+两条出路：①撤掉点名，按硬约束在这几台盒式机里选；②把硬约束改到点名机做得到的数，保留点名"
+    )
+}
+
+/// 框式参考那句。`pin_clash` 为真时不许再说「库里没有」——那是把点名冲突说成了库缺。
+pub fn form_ref_note(label: &str, pin_clash: bool) -> String {
+    let why = if pin_clash {
+        "按你点名的机型配不出盒式整机（点名与硬约束冲突，见上一条）"
+    } else {
+        "库里没有能配的盒式机"
+    };
+    format!("【形态与需求不符】{label}：{why}，下面这台是框式装配，只能当参考——需客户明确同意才可交付")
+}
+
+/// 装配产物自己也没过校验时的话。原来这里照旧说「下面这台是框式装配」，
+/// 可这一层最后是「不可交付」，下面根本没有那台（round 342 实测）。
+pub fn assembly_failed_note(label: &str) -> String {
+    format!("{label}：框式装配也过不了这一层的校验，不作为参考方案（原因见下面各档说明）")
 }
 
 /// 「一行写 N 台 OLT」时的台均假设与主备代价（round 340，用户 2026-12-12 拍板）。
@@ -8050,6 +8120,33 @@ mod onu_capacity_tests {
         assert!(s.contains("OLT") && s.contains("按台均摊"), "要点出是哪一行、按什么算：{s}");
         assert!(s.contains("主备") && s.contains("重核"), "主备的路必须给出：{s}");
         assert!(s.contains("一台都扛不住"), "要说清后果，不能只说「请确认」：{s}");
+    }
+
+    // round 342（收 review ROUND 339 P3-339-2）：盒式层走框式装配的原因有两种，
+    // 文案必须分开——「点名与硬约束打架」不是「库里缺盒式机」。
+    #[test]
+    fn 点名与硬约束冲突_必须说清库里另有盒式机() {
+        let s = pin_clash_note("接入交换机1", "某 24 口机", 11);
+        assert!(s.contains("这不是库里缺盒式机"), "不许把点名冲突说成库缺：{s}");
+        assert!(s.contains("11 台盒式机满足"), "要给出库里有货的反证：{s}");
+        assert!(s.contains("撤掉点名") && s.contains("改到点名机做得到的数"), "两条出路都要给：{s}");
+    }
+
+    #[test]
+    fn 形态参考_点名冲突时不许说库里没有盒式机() {
+        let clash = form_ref_note("接入交换机1", true);
+        assert!(!clash.contains("库里没有能配的盒式机"), "点名冲突时这是假话：{clash}");
+        assert!(clash.contains("点名与硬约束冲突"), "要把原因指向冲突那条：{clash}");
+        let gap = form_ref_note("接入交换机1", false);
+        assert!(gap.contains("库里没有能配的盒式机"), "真缺的时候照旧说库缺：{gap}");
+        assert!(!gap.contains("点名与硬约束冲突"), "没有点名冲突就不许乱指：{gap}");
+    }
+
+    #[test]
+    fn 装配没过校验_不许说下面这台() {
+        let s = assembly_failed_note("接入交换机");
+        assert!(!s.contains("下面这台"), "这一层最后不可交付，下面没有那台：{s}");
+        assert!(s.contains("不作为参考方案"), "要说清它不算方案：{s}");
     }
 
     // round 339（收 review ROUND 337–338 P3-338-2）：判「带不带 PoE」必须看数值。
