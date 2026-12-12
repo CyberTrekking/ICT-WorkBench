@@ -2592,6 +2592,38 @@ pub fn plan_all_tiers_full(
         }
         best.map(|(i, _)| i)
     };
+    // round 336（收 review ROUND 329–334 必修 P2-333-1）：原来只有 `poe_layer_idx` **一行**被要求按 AP 摊 PoE，
+    // 而 `mark_poe_budget_required` 标的是**该层所有行**。同层写两行接入时（`q2b`）：
+    // 第一行选了 349 元非 PoE 机、第二行才带 PoE，事后校验「整层合计够」照过，
+    // 同一屏却写着「交换机层已按必须带 PoE 筛」——两处口径分叉。
+    // 现在按「该层所有行」摊：每台的 PoE 预留 = 受电总瓦数 ÷ 该层总台数，层内每行口径一致。
+    // 与 `mark_poe_budget_required` **逐字同源**：判得出层位 → 只摊「最靠终端那一层」的所有行；
+    // 判不出层位（全 rank 0）→ 只摊「最后一个交换行」，不把核心 / 汇聚也拉进 PoE 要求
+    // （第一版按 rank 相等处理，把 `t329c_no_layer` 三行全摊上 PoE，经济档 14,271 → 18,897，属过度要求）。
+    let poe_layer_rows: Vec<usize> = {
+        let sw: Vec<(usize, Option<u8>)> = demand
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
+            .map(|(i, l)| {
+                (
+                    i,
+                    effective_layer(&l.label, l.layer.as_deref()).map(layer_rank),
+                )
+            })
+            .collect();
+        let lowest = sw.iter().filter_map(|(_, r)| *r).min();
+        match lowest {
+            Some(low) => sw
+                .iter()
+                .filter(|(_, r)| *r == Some(low))
+                .map(|(i, _)| *i)
+                .collect(),
+            None => sw.last().map(|(i, _)| vec![*i]).unwrap_or_default(),
+        }
+    };
+    let poe_layer_units: u32 = poe_layer_rows.iter().map(|&i| demand.lines[i].qty).sum();
 let mut sets = Vec::new();
     for tier in Tier::all() {
         let mut rows = Vec::new();
@@ -2625,8 +2657,13 @@ let mut sets = Vec::new();
             }
             // 先按档位排序键排好，再让规则在合规集合内换位
             // 只有最靠终端那层按 AP 摊 PoE 预算，其余交换层按 0（= 不要求）
-            let units_here = if Some(i) == poe_layer_idx { downstream_units } else { 0 };
-            let poe_w_here = if Some(i) == poe_layer_idx { poe_w_total } else { 0.0 };
+            let in_poe_layer = poe_layer_rows.contains(&i);
+            let units_here = if in_poe_layer { downstream_units } else { 0 };
+            let poe_w_here = if in_poe_layer && poe_layer_units > 0 {
+                poe_w_total * f64::from(line.qty) / f64::from(poe_layer_units)
+            } else {
+                0.0
+            };
             let mut ordered: Vec<&Scored> = scored[i].iter().collect();
             ordered.sort_by(|a, b| {
                 let pa = Pick::new(&a.cand.sku, a.score, a.cand.price, a.cand.cost, a.headroom);
@@ -3826,6 +3863,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                     ));
                 }
             }
+            let mut clamped_from = 0.0f64;
             let need = if line_named > 0.0 {
                 line_named
             } else {
@@ -3836,8 +3874,12 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                 // 而同一份硬件只把三行都点名成 32 口机就能出价 239,148。
                 // 行归错层的后果比「要求偏高」轻：夹到库里最宽口数，够不够交给拓扑账判
                 // （`declared_capacity` 会拿各行口数之和跟整单点位比，真不够照样出声）。
-                if row_layer.is_none() && max_downlink > 0.0 {
-                    raw.min(max_downlink)
+                if row_layer.is_none() && max_downlink > 0.0 && raw > max_downlink {
+                    // round 336（收 review 必修）：夹取后必须说清这是「封顶值」。
+                    // 原来同一句里写「按 1 台倒算补上每台 ≥32 口（本单 700 个点位）」，
+                    // 32 与 700 同屏、不解释，客户会算「700 ÷ 1 怎么是 32」。
+                    clamped_from = raw;
+                    max_downlink
                 } else {
                     raw
                 }
@@ -3859,7 +3901,13 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                 ));
             } else {
                 // round 324：多行时把分母说清是哪一层的点位，别让客户以为整单 700 都要这行扛。
-                let scope = if splitter_row_count > 1 && row_layer.is_some() {
+                let scope = if clamped_from > 0.0 {
+                    format!(
+                        "本行那一层分到 {:.0} 个点位，倒算每台要 {clamped_from:.0} 口、超过库里最宽的 {:.0} 口，已按最宽封顶——整单够不够另按各行口数合计判",
+                        alloc_here.unwrap_or(denom_points),
+                        max_downlink
+                    )
+                } else if splitter_row_count > 1 && row_layer.is_some() {
                     format!(
                         "本行那一层分到 {:.0} 个点位",
                         alloc_here.unwrap_or(denom_points)
@@ -7875,6 +7923,65 @@ mod onu_capacity_tests {
         assert_eq!(sps.iter().sum::<u32>(), 20, "两层按分摊点位应 17+3=20 台，实得 {sps:?}");
         assert_eq!(sps.len(), 2, "多层要按层拆行，实得 {sps:?}");
         assert!(sps.contains(&17) && sps.contains(&3), "分光器台数应逐层 17 / 3，实得 {sps:?}");
+    }
+
+    // round 336（收 review ROUND 329–334 必修）：331 的夹取解决了「整单判死」，
+    // 但同一句里写「按客户给的 1 台倒算补上每台 ≥32 口（本单 700 个点位）」——
+    // 32 与 700 同屏、不解释，客户会算「700 ÷ 1 怎么是 32」。夹取必须自称「封顶」。
+    #[test]
+    fn 夹取后的口数要自称库里最宽封顶_不许与整单点位同句() {
+        let mk = |cls: &str, qty: u32, at_least: Option<f64>| LineSpec {
+            auto_added: false,
+            label: cls.into(),
+            class: Some(cls.into()),
+            qty,
+            hard: match at_least {
+                Some(v) => vec![Requirement {
+                    slot: "onu_access_max".into(),
+                    kind: Kind::AtLeast(v),
+                }],
+                None => Vec::new(),
+            },
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+            layer: None,
+        };
+        let mut d = Demand {
+            title: "t".into(),
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: true,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+            // q1a 形状：2 层 OLT（400 / 300）+ 3 行分光器（20 / 6 / 6 台，都没点名）→
+            // 行数≠层数，第 3 行归不到层，分母退回整单 700 → 倒算 700 ÷ 20 = 35 口，超库里最宽 32。
+            lines: vec![
+                mk("ap", 700, None),
+                mk("olt", 1, Some(400.0)),
+                mk("olt", 1, Some(300.0)),
+                mk("splitter", 20, None),
+                mk("splitter", 6, None),
+                mk("splitter", 6, None),
+            ],
+        };
+        let msg = expand_optical(&mut d, &[cand("splitter", "SPL", &[("splitter_downlink_ports", 32.0)])])
+            .expect("该补分光器");
+        let need = d
+            .lines
+            .iter()
+            .filter(|l| l.class.as_deref() == Some("splitter"))
+            .flat_map(|l| l.hard.iter())
+            .filter(|r| r.slot == "splitter_downlink_ports")
+            .filter_map(|r| match r.kind {
+                Kind::AtLeast(v) => Some(v),
+                _ => None,
+            })
+            .fold(0.0f64, f64::max);
+        assert!(need <= 32.0 + 1e-9, "行归错层时口数不得超过库里最宽 32 口，实得 {need}");
+        assert!(msg.contains("封顶"), "夹取要自称封顶，实得：{msg}");
+        assert!(msg.contains("超过库里最宽的"), "要写清为什么是 32，实得：{msg}");
     }
 
     // round 257（review 256 的 P2①）：客户只写「分光器 N 台」没写口数时，
