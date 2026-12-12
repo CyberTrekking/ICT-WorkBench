@@ -42,6 +42,7 @@
 | 2026-12-12 | round 375（收 374 判词） | **`failed` 从可选改必填并校验形状**：`complete:true` 时缺 `failed` 键、非数组、混入非字符串一律拒并给专门 reason；`failed: []` 才表示本批无失败；`load_dump` 补 `is_file` 防 `.json` 目录崩。测试 724/0 | review ROUND 374 P2-374-1 + nit |
 | 2026-12-12 | round 376（收 375 判词） | **manifest 全量也要 ≥1 个型号**：空目录 + `failed:[]` 不再认（抓取全挂的最危险形状）；失败清单点名已抓型号时 reason 提示「可能来自别的批次」；文档写明「机器声明全量的前提是先能统计失败」。测试 724/0 | review ROUND 375 P3-375-1 |
 | 2026-12-12 | round 377（收 376 判词） | **闸门量型号不量文件**：`evaluate_dump_batch` 增 `loaded_models`（来自 `load_dump` 的 `items.len()`），两条路径都要求 ≥1，拦截页 json 不再算抓到；manifest 的 `models: N` 必须与目录 `.json` 数相等，否则拒。测试 724/0 | review ROUND 376 P3-376-1 |
+| 2026-12-13 | round 418（398 P3 收口） | 名单比名归一；护栏按请求原值；771/0 | 398 判词 |
 | 2026-12-13 | round 417（用例属性闸） | `check_test_attrs.py` 进 CI；补齐 402/414 两条用例属性；771/0 | D-588 三实证 |
 | 2026-12-13 | round 416（2.5G 出声） | `two_point_five_g_ports` + 提示；不接判定（rule_only）；770/0 | D-347 边界 |
 | 2026-12-13 | round 415（主备上屏） | 单行路径补 `redundancy`；bin 单列主备行 | 414 收口 |

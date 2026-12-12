@@ -734,9 +734,17 @@ pub fn parse_expect_models(text: &str) -> Vec<String> {
 /// 只看是否出现在本批匹配结果里——**不猜**：名单说的是「我点了名」，
 /// 不是「官网一定有它」，所以缺席只表示「这次没到」，不能拿去判 `not_found`。
 pub fn missing_expect_models(want: &[String], matched_skus: &std::collections::BTreeSet<String>) -> Vec<String> {
+    // round 418（P3-398-1）：比名不能按字面。名单是手抄的，`RG_MODEL_0115` 和 `RG/MODEL-0115`、
+    // 大小写、首尾空白都会出现；字面比对会把**已经导进来**的型号判成缺席，于是整批降级、
+    // `not_found` 通路永久关死——一个下划线就把一条单子废掉。
+    // 归一规则只做「无歧义」的那几件：去空白、转大写、`_`↔`/`↔`-` 视同。
+    fn norm(s: &str) -> String {
+        s.trim().to_uppercase().replace(['_', '/', '－'], "-")
+    }
+    let got: std::collections::BTreeSet<String> = matched_skus.iter().map(|s| norm(s)).collect();
     let mut out: Vec<String> = Vec::new();
     for id in want {
-        if !matched_skus.contains(id) && !out.contains(id) {
+        if !got.contains(&norm(id)) && !out.contains(id) {
             out.push(id.clone());
         }
     }

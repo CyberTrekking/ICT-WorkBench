@@ -1732,6 +1732,17 @@ fn expect_models_list_parsing_and_missing() {
     got.insert("MODEL-0273".to_string());
     let missing = ictwb_ingest::missing_expect_models(&want, &got);
     assert_eq!(missing, vec!["MODEL-0283".to_string()], "只报没到的，且保持名单顺序");
+
+    // round 418（P3-398-1）：名单手抄，`_` / `/` / `-`、大小写、首尾空白都不能算「没到」——
+    // 一个字面差就把整批判成没抓全、`not_found` 通路永久关死。
+    let want2 = ictwb_ingest::parse_expect_models("XX_MODEL_0119\n xx/MODEL-0124 ");
+    let mut got2 = std::collections::BTreeSet::new();
+    got2.insert("XX-MODEL-0119".to_string());
+    got2.insert("XX/MODEL-0124".to_string());
+    assert!(
+        ictwb_ingest::missing_expect_models(&want2, &got2).is_empty(),
+        "归一后应全部命中"
+    );
 }
 
 #[test]

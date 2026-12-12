@@ -98,6 +98,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 为什么降级而不是报错退出：缺席的型号此时还什么都没写，退回 `not_fetched` 会按
     // 次日/第三日重试，是能自愈的路；直接退出会把「这批其余 300 多个型号」也一起挡在门外。
     // 为什么降级而不是判「官网没有」：名单说的是「我点了名要它」，不是「官网一定有它」。
+    // round 418（P3-398-2）：护栏必须按**人写的那一行**判，不能按降级后的值判。
+    // 原来先降级（清空 expect_count）再校验，`--expect 5` 单给 + 名单缺型号 → 护栏看到 None，
+    // 于是「--expect 必须配 --complete」被绕过、误用还 exit 0。
+    let requested_complete = assume_complete;
+    let requested_expect = expect_count;
     let mut expect_models_missing: Vec<String> = Vec::new();
     if let Some(path) = &expect_models {
         let text = std::fs::read_to_string(path)
@@ -211,10 +216,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let today = ictwb_spec_job::schedule::today(conn)?;
     let due_skus = ictwb_spec_job::schedule::at_startup(conn, &today)?;
     // 这批 dump 有没有声明「全量抓过」：没有声明就**不许**把缺席判成「官网没有」
-    if expect_count.is_some() && !assume_complete {
+    if requested_expect.is_some() && !requested_complete {
         return Err("--expect 只在 --complete 下有意义，单独给会被静默忽略，所以这里直接拒".into());
     }
-    if accept_batch.is_some() && (assume_complete || expect_count.is_some()) {
+    if accept_batch.is_some() && (requested_complete || requested_expect.is_some()) {
         return Err("--accept-batch 与 --complete/--expect 不能混用：前者是「明知形状不对但认这批」，\
                     后者是「声明这批抓全了」，混在一起会让人分不清是谁说的全量"
             .into());
