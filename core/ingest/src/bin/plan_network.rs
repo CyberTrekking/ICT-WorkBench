@@ -1006,7 +1006,9 @@ fn main() {
             .rows
             .iter()
             .filter(|r| {
-                r.cand.supply.contains_key("form_ref_only") && !r.cand.supply.contains_key("pin_clash")
+                r.cand.supply.contains_key("form_ref_only")
+                    && !r.cand.supply.contains_key("pin_clash")
+                    && !r.cand.supply.contains_key("pin_retired")
             })
             .map(|r| r.label.as_str())
             .collect();
@@ -1015,13 +1017,29 @@ fn main() {
         let pin_clash: Vec<&str> = set
             .rows
             .iter()
-            .filter(|r| r.cand.supply.contains_key("pin_clash"))
+            .filter(|r| {
+                r.cand.supply.contains_key("pin_clash") && !r.cand.supply.contains_key("pin_retired")
+            })
+            .map(|r| r.label.as_str())
+            .collect();
+        // round 343（review 342 P3-342-1）：点名机型已停售和「点名与硬约束冲突」是两回事，
+        // 结果页不许再套同一句「点名的型号达不到这行硬约束」。
+        let pin_retired: Vec<&str> = set
+            .rows
+            .iter()
+            .filter(|r| r.cand.supply.contains_key("pin_retired"))
             .map(|r| r.label.as_str())
             .collect();
         if !form_ref.is_empty() {
             println!(
                 "  ⚠【形态与需求不符 · 仅供参考】{}：需求是盒式，库里没有能配的盒式机，本档给的是框式装配。需客户明确同意才可交付，不同意就改需求或另行采购。",
                 form_ref.join(" / ")
+            );
+        }
+        if !pin_retired.is_empty() {
+            println!(
+                "  ⚠【点名型号已停售 · 仅供参考】{}：点名的型号已停售，替代表换的那台过不了这行硬约束；库里另有盒式机满足——本档的框式装配只是参考，按替代表重写这行或撤掉点名就能按盒式重出。需客户明确同意才可交付。",
+                pin_retired.join(" / ")
             );
         }
         if !pin_clash.is_empty() {
@@ -1211,11 +1229,16 @@ fn main() {
                         // 「这次到底走没走替代表」必须由**真实替代事件**决定——
                         // 结果行的 note 里写着「X 按替代表换为 Y」才算；不能拿「名字不等于实选」反推，
                         // 那条路上混着规则换型、硬约束顶掉、点名被放开，全算成「官方替代」就是在说假话。
-                        let replaced = row
-                            .note
-                            .as_deref()
-                            .map(|n| n.contains("按替代表换为"))
-                            .unwrap_or(false);
+                        // round 343（review 342 P3-342-1 同族）：光看 note 里那句也不够——
+                        // 替代表把点名换成「24 口那台」之后，24 口仍过不了硬约束，这一层最后走的是
+                        // 机框装配，note 里却还留着「按替代表换为」；照它写就成了
+                        // 「已按替代表换成 <机框>」，把装配说成了官方替代。装配产物一律按「实际配的是」说。
+                        let replaced = row.cand.assembly.is_none()
+                            && row
+                                .note
+                                .as_deref()
+                                .map(|n| n.contains("按替代表换为"))
+                                .unwrap_or(false);
                         warned.push(pinned_no_poe_note(
                             &line.label,
                             &line.models,

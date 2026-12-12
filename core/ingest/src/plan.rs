@@ -2503,9 +2503,17 @@ pub fn plan_all_tiers_full(
             // round 342（review 339 P3-339-2，归因拆开）：盒式层走到装配，有两种完全不同的原因，
             // 原来一律写「库里没有能配的盒式机」——第二种情况下这是假话。
             // ①库里真缺：不点名也没盒式机满足；
-            // ②点名与硬约束打架：点名那台达不到硬约束，池子被点名清空，而库里明明有盒式机满足。
-            // 第二种要单独说清，否则客户照「库里没有」去查产品库，只会查到一堆满足的盒子。
-            let pin_conflict: Option<(String, usize)> = if is_box_line && !line.models.is_empty() {
+            // ②点名把池子清空了：库里明明有盒式机满足。
+            //
+            // round 343（review 342 P3-342-1）：②还要再分一层。池子被点名清空不只「点名机型达不到
+            // 硬约束」一条路，**退市/被替代表接走**是最常见的另一条：点名一台 26 口机、硬约束 ≥26，
+            // 它明明够，只是已停售、替代表把它换成 24 口那台，24 口过不了 ≥26 —— 原来照样断言
+            // 「点名的 X 达不到这一行的硬约束」，等于让客户去放宽一个用不上的条件。
+            // 现在逐台判「它为什不在池子里」：退市（替代表）/ 硬约束 / 缺参 / 不在库。
+            let mut pin_box_count: Option<usize> = None;
+            // (点名的型号们, 逐台原因, 全部退市时的替代目标)
+            let mut pin_why: Option<(String, Vec<String>, Option<String>)> = None;
+            if is_box_line && !line.models.is_empty() {
                 let mut probe = line.clone();
                 probe.models.clear();
                 let box_pool: Vec<Cand> = cands
@@ -2518,16 +2526,52 @@ pub fn plan_all_tiers_full(
                     .cloned()
                     .collect();
                 let t_probe = triage(&probe, &box_pool);
-                if t_probe.ok.is_empty() {
-                    None
-                } else {
-                    Some((line.models.join(" / "), t_probe.ok.len()))
+                if !t_probe.ok.is_empty() {
+                    let mut why: Vec<String> = Vec::new();
+                    let mut all_retired = true;
+                    let mut retired_to: Option<String> = None;
+                    for m in &line.models {
+                        let sub = subs
+                            .get(&m.to_ascii_uppercase())
+                            .and_then(|v| v.iter().find(|s| s.scope == "auto"));
+                        if let Some(s) = sub {
+                            why.push(format!("{m} 已退市/停售，替代表建议换成 {}", s.to));
+                            retired_to = Some(s.to.clone());
+                            continue;
+                        }
+                        all_retired = false;
+                        match cands.iter().find(|c| c.sku.eq_ignore_ascii_case(m)) {
+                            None => why.push(format!("{m} 不在产品库")),
+                            Some(c) => {
+                                let t = triage(&probe, std::slice::from_ref(c));
+                                if !t.ok.is_empty() {
+                                    why.push(format!("{m} 本身过得了这行硬约束，是被这行别的条件挡掉的"));
+                                } else if t.blocked > 0 {
+                                    why.push(format!("{m} 达不到这行的硬约束"));
+                                } else {
+                                    why.push(format!("{m} 缺参数、证据不足，核不了"));
+                                }
+                            }
+                        }
+                    }
+                    pin_box_count = Some(t_probe.ok.len());
+                    pin_why = Some((
+                        line.models.join(" / "),
+                        why,
+                        if all_retired { retired_to } else { None },
+                    ));
                 }
-            } else {
-                None
-            };
-            if let Some((named, count)) = &pin_conflict {
-                notices.push(pin_clash_note(&line.label, named, *count));
+            }
+            let mut pin_retired = false;
+            if let Some(count) = pin_box_count {
+                let (named, why, retired) = pin_why.clone().expect("pin_why 与 pin_box_count 同生");
+                match retired {
+                    Some(to) => {
+                        pin_retired = true;
+                        notices.push(pin_retired_note(&line.label, &named, &to, count))
+                    }
+                    None => notices.push(pin_clash_note(&line.label, &why.join("；"), count)),
+                }
             }
             let Some(a) =
                 crate::assemble::assemble_line(line, chassis_src, &rig.parts, &rig.edges)
@@ -2540,8 +2584,11 @@ pub fn plan_all_tiers_full(
                 a.supply.insert("form_ref_only".to_string(), 1.0);
                 // round 342：结果页那句「库里没有能配的盒式机」也要能分开说——
                 // 池子被点名清空和库里真缺，是两回事，不能让结果页把假话说第二遍。
-                if pin_conflict.is_some() {
+                if pin_box_count.is_some() {
                     a.supply.insert("pin_clash".to_string(), 1.0);
+                }
+                if pin_retired {
+                    a.supply.insert("pin_retired".to_string(), 1.0);
                 }
             }
             // 装配出来的整机标的是 switch，需求写的是 chassis：它就是按这条需求装的，
@@ -2570,7 +2617,16 @@ pub fn plan_all_tiers_full(
                 // 就有盒式和机框两种形态，用机框装配是正常方案，打「形态与需求不符」会吓客户
                 // 以为方案违规（round 195 实测：装配成功后就是这么打的）。
                 if is_box_line {
-                    notices.push(form_ref_note(&label, pin_conflict.is_some()));
+                    notices.push(form_ref_note(
+                        &label,
+                        if pin_box_count.is_none() {
+                            PinRefCause::Gap
+                        } else if pin_retired {
+                            PinRefCause::Retired
+                        } else {
+                            PinRefCause::Clash
+                        },
+                    ));
                 }
                 if let Some(note) = a.assembly.clone() {
                     notices.push(format!(
@@ -3491,20 +3547,40 @@ pub fn splitter_row_label(layer: &str) -> String {
 /// 原来两种情况共用一句「库里没有能配的盒式机」：一种是库里真缺，另一种是
 /// **点名机型与硬约束打架**把候选池清空——后者库里明明有盒式机满足硬约束，
 /// 说成「库里没有」会让客户照这句话去查一个不存在的缺口。两种必须分开说。
-pub fn pin_clash_note(label: &str, named: &str, box_count: usize) -> String {
+pub fn pin_clash_note(label: &str, why: &str, box_count: usize) -> String {
     format!(
-        "【点名与硬约束冲突】{label}：点名的 {named} 达不到这一行的硬约束——\
-这不是库里缺盒式机，另有 {box_count} 台盒式机满足这条硬约束，只是都不是你点名的型号。\
-两条出路：①撤掉点名，按硬约束在这几台盒式机里选；②把硬约束改到点名机做得到的数，保留点名"
+        "【点名与硬约束冲突】{label}：{why}——这不是库里缺盒式机，另有 {box_count} 台盒式机满足这条硬约束，\
+只是都不是你点名的型号。两条出路：①撤掉点名，按硬约束在这几台盒式机里选；\
+②把这行卡住点名机的条件改到它做得到的数，保留点名"
     )
 }
 
-/// 框式参考那句。`pin_clash` 为真时不许再说「库里没有」——那是把点名冲突说成了库缺。
-pub fn form_ref_note(label: &str, pin_clash: bool) -> String {
-    let why = if pin_clash {
-        "按你点名的机型配不出盒式整机（点名与硬约束冲突，见上一条）"
-    } else {
-        "库里没有能配的盒式机"
+/// 点名机型已退市、替代表接走的换型（round 343，review 342 P3-342-1）。
+///
+/// 这类单不能套「点名与硬约束冲突」：点名那台可能口数完全够，只是已停售；
+/// 说成「达不到硬约束」会让客户去放宽一个根本不卡它的条件，方向全错。
+pub fn pin_retired_note(label: &str, named: &str, replacement: &str, box_count: usize) -> String {
+    format!(
+        "【点名型号已退市】{label}：点名的 {named} 已停售，替代表建议换成 {replacement}——\
+换后那台过不了这一行的硬约束，库里另有 {box_count} 台盒式机满足。两条出路：\
+①按 {replacement} 重写这行，并把硬约束改到它做得到的数；②撤掉点名，按硬约束选盒式机"
+    )
+}
+
+/// 框式参考那句的原因。三种：库里真缺 / 点名与硬约束冲突 / 点名型号已停售。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PinRefCause {
+    Gap,
+    Clash,
+    Retired,
+}
+
+/// 框式参考那句。只有 `Gap` 才许说「库里没有」——另外两种都是点名把池子清空了。
+pub fn form_ref_note(label: &str, cause: PinRefCause) -> String {
+    let why = match cause {
+        PinRefCause::Gap => "库里没有能配的盒式机",
+        PinRefCause::Clash => "按你点名的机型配不出盒式整机（点名与硬约束冲突，见上一条）",
+        PinRefCause::Retired => "按你点名的机型配不出盒式整机（点名的型号已停售，见上一条）",
     };
     format!("【形态与需求不符】{label}：{why}，下面这台是框式装配，只能当参考——需客户明确同意才可交付")
 }
@@ -8126,18 +8202,33 @@ mod onu_capacity_tests {
     // 文案必须分开——「点名与硬约束打架」不是「库里缺盒式机」。
     #[test]
     fn 点名与硬约束冲突_必须说清库里另有盒式机() {
-        let s = pin_clash_note("接入交换机1", "某 24 口机", 11);
+        let s = pin_clash_note("接入交换机1", "某 24 口机 达不到这行的硬约束", 11);
         assert!(s.contains("这不是库里缺盒式机"), "不许把点名冲突说成库缺：{s}");
         assert!(s.contains("11 台盒式机满足"), "要给出库里有货的反证：{s}");
-        assert!(s.contains("撤掉点名") && s.contains("改到点名机做得到的数"), "两条出路都要给：{s}");
+        assert!(s.contains("撤掉点名") && s.contains("改到它做得到的数"), "两条出路都要给：{s}");
+    }
+
+    // round 343（收 review ROUND 342 P3-342-1）：点名机型退市、替代表换的那台装不下时，
+    // 不许再说「点名的 X 达不到硬约束」——X 可能口数完全够，只是买不到了。
+    #[test]
+    fn 点名型号已退市_不许说它达不到硬约束() {
+        let s = pin_retired_note("接入交换机1", "某 26 口机", "某 24 口机", 11);
+        assert!(s.contains("已停售"), "要把停售说出来：{s}");
+        assert!(s.contains("某 24 口机") && s.contains("过不了这一行的硬约束"), "要说清是替代表那台装不下：{s}");
+        assert!(!s.contains("点名的 某 26 口机 达不到"), "点名那台够口数，不能赖它：{s}");
+        assert!(s.contains("11 台盒式机满足"), "要给出库里另有货：{s}");
+        assert!(s.contains("按某 24 口机") || s.contains("按 某 24 口机"), "出路要指向替代表那台：{s}");
     }
 
     #[test]
     fn 形态参考_点名冲突时不许说库里没有盒式机() {
-        let clash = form_ref_note("接入交换机1", true);
+        let clash = form_ref_note("接入交换机1", PinRefCause::Clash);
         assert!(!clash.contains("库里没有能配的盒式机"), "点名冲突时这是假话：{clash}");
         assert!(clash.contains("点名与硬约束冲突"), "要把原因指向冲突那条：{clash}");
-        let gap = form_ref_note("接入交换机1", false);
+        let retired = form_ref_note("接入交换机1", PinRefCause::Retired);
+        assert!(!retired.contains("库里没有能配的盒式机"), "退市时也是假话：{retired}");
+        assert!(retired.contains("已停售"), "要指向停售那条：{retired}");
+        let gap = form_ref_note("接入交换机1", PinRefCause::Gap);
         assert!(gap.contains("库里没有能配的盒式机"), "真缺的时候照旧说库缺：{gap}");
         assert!(!gap.contains("点名与硬约束冲突"), "没有点名冲突就不许乱指：{gap}");
     }
