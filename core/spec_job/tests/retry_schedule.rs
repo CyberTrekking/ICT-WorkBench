@@ -227,3 +227,49 @@ fn table_is_in_schema_guard_set() {
     // v10（round 387）：`batch_audit` 形状定稿必须升版本号，这里跟着版本走。
     assert_eq!(ictwb_db::SCHEMA_VERSION, 10, "加表/改表必须升版本号");
 }
+
+#[test]
+fn running_is_written_and_swept_back_at_startup() {
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0273", "2026-12-13").expect("入队");
+
+    // `running` 的唯一写入点：写进去之后 due 查询（只选 pending/failed）就不再捞它。
+    assert!(schedule::begin_attempt(&conn, "MODEL-0273", "2026-12-13").expect("置 running"));
+    assert_eq!(load_spec_job_item(&conn, "MODEL-0273").unwrap().unwrap().state, "running");
+    assert!(ictwb_db::spec_job_due(&conn, "2026-12-13").expect("due").is_empty());
+
+    // 启动清扫：running → pending，due 不变、失败次数不动，随后能被启动列表捞到。
+    assert_eq!(schedule::recover_running(&conn).expect("清扫"), 1);
+    let it = load_spec_job_item(&conn, "MODEL-0273").unwrap().unwrap();
+    assert_eq!(it.state, "pending");
+    assert_eq!(it.attempts, 0);
+    assert_eq!(it.due_on.as_deref(), Some("2026-12-13"));
+    assert!(it.note.unwrap_or_default().contains("回收"));
+
+    let startup = schedule::at_startup(&conn, "2026-12-13").expect("启动列表");
+    assert_eq!(startup, vec!["MODEL-0273".to_string()], "回收后必须重新出现在启动列表里");
+}
+
+#[test]
+fn recovery_keeps_failure_budget_and_due() {
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0283", "2026-12-13").expect("入队");
+    // 失败过两次、正等第三脚的行，被抓到一半进程被杀
+    conn.execute(
+        "UPDATE spec_job_item SET state='running', attempts=2, first_failed_on='2026-12-11',
+         due_on='2026-12-13' WHERE sku_id='MODEL-0283'",
+        [],
+    )
+    .expect("造 running");
+    assert_eq!(schedule::recover_running(&conn).expect("清扫"), 1);
+    let it = load_spec_job_item(&conn, "MODEL-0283").unwrap().unwrap();
+    assert_eq!(it.state, "pending");
+    assert_eq!(it.attempts, 2, "崩溃不是一次失败，不许消耗三次预算");
+    assert_eq!(it.due_on.as_deref(), Some("2026-12-13"), "到期日不许漂");
+}
+
+#[test]
+fn begin_attempt_on_missing_row_reports_false() {
+    let conn = fresh_db();
+    assert!(!schedule::begin_attempt(&conn, "NOT-IN-QUEUE", "2026-12-13").expect("置 running"));
+}

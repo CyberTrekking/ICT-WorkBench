@@ -1855,7 +1855,40 @@ pub mod schedule {
     /// 这就是「App 启动续跑」的入口：壳在启动时传连接与今天，拿到什么就跑什么；
     /// 空表/没到期都返回空 `Vec`（不报错——启动路径上「没事可做」是正常态）。
     pub fn at_startup(conn: &Connection, today: &str) -> SqlResult<Vec<String>> {
+        // 先清扫上次进程死在半路的 `running`：不清的话这些行既不在 due 里（due 只选
+        // pending/failed），也没有任何入口能把它们改回来——永久卡死。启动是最合适的
+        // 清扫点：此刻不可能有「另一个我正在跑」的正当 running（369 起的挂账，round 389）。
+        recover_running(conn)?;
         Ok(spec_job_due(conn, today)?.into_iter().map(|i| i.sku_id).collect())
+    }
+
+    /// 标记「这一行正在抓」——`running` 的唯一写入点。
+    ///
+    /// 写之前先把 `state` 置为 `running`，抓完再走 [`record`] 落终局。进程若在这两步之间
+    /// 被杀，行就停在 `running`；由 `at_startup` 的 [`recover_running`] 收回 `pending`。
+    /// 返回 `false` 表示没有这一行（不是队列成员，调用方不该假装抓了）。
+    pub fn begin_attempt(conn: &Connection, sku: &str, today: &str) -> SqlResult<bool> {
+        let n = conn.execute(
+            "UPDATE spec_job_item SET state = 'running', last_attempt_at = ?2 WHERE sku_id = ?1",
+            rusqlite::params![sku, today],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// 把上次崩溃留下的 `running` 收回 `pending`，返回收回条数。
+    ///
+    /// **不动 `attempts` / `due_on`**：崩在抓取中途不是「一次失败」，不该消耗三次预算；
+    /// `due_on` 也保持原样（它本来就是到期才被捞起来的，收回后仍然到期）。
+    /// `note` 写清「重启回收」，避免下一双眼睛把它当成「抓过但没结果」。
+    pub fn recover_running(conn: &Connection) -> SqlResult<usize> {
+        let n = conn.execute(
+            "UPDATE spec_job_item
+                SET state = 'pending',
+                    note = '上次运行中断（running 未落终局），启动时回收为 pending、不计失败次数'
+              WHERE state = 'running'",
+            [],
+        )?;
+        Ok(n)
     }
 
     /// 新产品入库：入队并**当天就排一次**（`due_on = today`，`attempts = 0`）。
