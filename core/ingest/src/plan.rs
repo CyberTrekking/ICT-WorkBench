@@ -3422,11 +3422,17 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                     } else {
                         let need_if_full = (declared / unit_downlink).ceil() as u32;
                         if need_if_full > n_sp {
+                            // round 326（review 316 P3①）：这层的差额不是「少买了分光器」，是
+                            // **整单点位压根没这么多设备**。原来写成「若这层真要按 800 台落地，
+                            // 还得再补 13 台」——客户没写过 800（他写的是 ≥400 台/台 × 2 台），
+                            // 本层也只有一个 373 的分摊值，照这句话会去多买 13 台分光器。
+                            // 两个数拆开写：单台申报 / 合计、分到的、以及「真要落地时先补什么」。
                             layer_short_txt.push(format!(
-                                "{} 申报 ≥{declared:.0} 台，本单分到 {alloc:.0} 台、{n_sp} 台分光器共 {:.0} 口——若这层真要按 {declared:.0} 台落地，还得再补 {} 台",
+                                "{} 申报 ≥{declared_unit:.0} 台/台 × {qty} 台 = 合计 {declared:.0} 台，本单只分到 {alloc:.0} 台（整单 {points} 个点位不够让每层都挂满）；{n_sp} 台分光器共 {:.0} 口，按分到的 {alloc:.0} 台配够了。若这层真要按 {declared:.0} 台落地，得先把差的那 {:.0} 台设备算进本单点位，分光器那时才要 {need_if_full} 台（现在 {n_sp} 台）",
                                 l.label,
                                 n_sp as f64 * unit_downlink,
-                                need_if_full - n_sp
+                                declared - alloc,
+                                qty = l.qty.max(1)
                             ));
                         }
                     }
@@ -8169,7 +8175,59 @@ mod onu_capacity_tests {
         assert!(note.contains("OLT-A 25 台") && note.contains("OLT-B 10 台"), "按层台数要说对：{note}");
     }
 
-    // round 324（review 316 P2）：没点名的分光器行，口数分母必须取**本层分到的点位**。
+    // round 326（review 316 P3①）：客户写「一行 2 台、每台 ≥400」，两个数必须拆开写。
+    // 原来写成「申报 ≥800 台……还得再补 13 台」：客户没写过 800（那是引擎自己乘出来的合计），
+    // 本层也只有一个分摊值 373，照这句话会去多买 13 台分光器——而那些设备根本不在本单里。
+    #[test]
+    fn 一行写多台时报的是单台申报与合计两个数_不喊补分光器() {
+        let mk = |label: &str, class: &str, qty: u32, hard: Vec<Requirement>| LineSpec {
+            auto_added: false,
+            label: label.into(),
+            class: Some(class.into()),
+            qty,
+            hard,
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+            layer: None,
+        };
+        let mut d = Demand {
+            title: "t".into(),
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: true,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+            lines: vec![
+                mk(
+                    "OLT-A",
+                    "olt",
+                    2,
+                    vec![Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(400.0) }],
+                ),
+                mk(
+                    "OLT-B",
+                    "olt",
+                    1,
+                    vec![Requirement { slot: "onu_access_max".into(), kind: Kind::AtLeast(700.0) }],
+                ),
+                mk("无线覆盖", "ap", 700, Vec::new()),
+            ],
+        };
+        let cs = vec![cand("splitter", "SPL32", &[("splitter_downlink_ports", 32.0)])];
+        let note = expand_optical(&mut d, &cs).expect("该补条件");
+        assert!(
+            note.contains("申报 ≥400 台/台 × 2 台 = 合计 800 台"),
+            "单台申报与合计要分别写出来：{note}"
+        );
+        assert!(note.contains("只分到 373 台"), "本层分摊值要写出来：{note}");
+        assert!(
+            !note.contains("还得再补"),
+            "不能喊「再补分光器」——差的是本单没算进来的设备，不是分光器：{note}"
+        );
+        assert!(note.contains("先把差的那 427 台设备算进本单点位"), "要说清先补什么：{note}");
+    }
     // 原来一律取整单：两层单 B 行 10 台被要求「每台 ≥70 口」（700 ÷ 10），库里最宽 32 口，
     // B 层 0 台可选 → 整单判「不可交付」；而 25×16 + 10×32 = 720 ≥ 700，物理上装得下。
     // 同一份单只把 B 行点名成 32 口机就能交付（234,593）——同一份物理配置，两种写法两种判法。
