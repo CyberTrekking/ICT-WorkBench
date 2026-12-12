@@ -1990,3 +1990,89 @@ pub mod schedule {
         Ok(item)
     }
 }
+
+/// 批次审计账（D-587；review 382/383 定口径）。
+///
+/// 与 `audit_log` 的分工：那边一行一个 SKU 的一次处理（per-SKU 契约），
+/// 这边一行一次 dump 批次（批次事件）。两本账各自 append-only、各自能对齐。
+pub mod batch_audit {
+    use rusqlite::{params, Connection};
+
+    /// 一次 `import_spec_dump` 运行的批次结论。13 个字段与 `batch_audit` 表 13 列一一对应。
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct BatchAuditRecord {
+        pub batch_id: String,
+        pub recorded_at: String,
+        pub dump_dir: String,
+        pub files: u32,
+        pub understood: u32,
+        pub models: u32,
+        /// `manifest` / `flag` / `override`；`None` = 本批被拒（`source=none`）
+        pub source: Option<String>,
+        pub reason: Option<String>,
+        pub due: u32,
+        pub written: u32,
+        pub params_empty: u32,
+        pub not_found: u32,
+        pub not_fetched: u32,
+    }
+
+    impl BatchAuditRecord {
+        /// 不变量：`due = written + params_empty + not_found + not_fetched`。
+        ///
+        /// 为什么当不变量而不是「最好成立」：每个到期行在本次运行里必然且只能落到
+        /// 四个去向之一。对不上就是统计漏了一格，此时写进库的账与 `--report`
+        /// 会一起错，而且错得「看起来很正常」。宁可在写库前炸，也不留糊涂账。
+        pub fn invariant_ok(&self) -> bool {
+            (self.written as u64
+                + self.params_empty as u64
+                + self.not_found as u64
+                + self.not_fetched as u64)
+                == self.due as u64
+        }
+    }
+
+    /// 追加一行批次账。append-only 由库层三条触发器兜底，这里只负责形状与不变量。
+    pub fn append(conn: &Connection, rec: &BatchAuditRecord) -> Result<(), String> {
+        if !rec.invariant_ok() {
+            return Err(format!(
+                "批次账不变量不成立：due={} 应等于 written({}) + params_empty({}) + \
+                 not_found({}) + not_fetched({}) = {}；统计漏了一格，拒绝写账",
+                rec.due,
+                rec.written,
+                rec.params_empty,
+                rec.not_found,
+                rec.not_fetched,
+                rec.written as u64
+                    + rec.params_empty as u64
+                    + rec.not_found as u64
+                    + rec.not_fetched as u64
+            ));
+        }
+        if rec.batch_id.trim().is_empty() || rec.recorded_at.trim().is_empty() {
+            return Err("批次账缺 batch_id 或 recorded_at：没有时间锚的行事后无法与其他账对齐".into());
+        }
+        conn.execute(
+            "INSERT INTO batch_audit (batch_id, recorded_at, dump_dir, files, understood, models, \
+             source, reason, due, written, params_empty, not_found, not_fetched) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                rec.batch_id,
+                rec.recorded_at,
+                rec.dump_dir,
+                rec.files,
+                rec.understood,
+                rec.models,
+                rec.source,
+                rec.reason,
+                rec.due,
+                rec.written,
+                rec.params_empty,
+                rec.not_found,
+                rec.not_fetched,
+            ],
+        )
+        .map(|_| ())
+        .map_err(|e| format!("写批次账失败：{e}"))
+    }
+}

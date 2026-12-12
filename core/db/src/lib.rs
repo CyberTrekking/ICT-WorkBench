@@ -21,6 +21,7 @@ const DDL: &[&str] = &[
     include_str!("../../schema/sql/rule.sql"),
     include_str!("../../schema/sql/case_lib.sql"),
     include_str!("../../schema/sql/spec_job_item.sql"),
+    include_str!("../../schema/sql/batch_audit.sql"),
 ];
 
 /// 库结构版本。改 DDL 必须 +1，并在这里补迁移动作。
@@ -43,7 +44,9 @@ const DDL: &[&str] = &[
 /// v8（2026-12-12，D-587）：新增 `spec_job_item`（补参队列：首次失败日 / 下次 due / 尝试次数）。
 /// 只增表，不改旧表；老库（v7 及以下）按既有 `backup_before_upgrade` 备份后 `migrate` 重放 DDL 即补建。
 /// **注意**：表建了不等于补参在跑——调度入口在 `ictwb_spec_job::schedule`，App 侧调用点仍待壳落地。
-pub const SCHEMA_VERSION: i32 = 8;
+/// v9（2026-12-13，D-587 批次账）：新增 `batch_audit`（13 列）+ 三条 append-only 触发器。
+/// 只增表，不改旧表；旧库按既有备份流程升。
+pub const SCHEMA_VERSION: i32 = 9;
 
 /// 每张表**含主键在内的全部列**数（与 `core/schema/sql/*.sql` 的 DDL 逐表对齐，
 /// 数的是 `pragma_table_info` 的行数，主键列也算一列）。
@@ -60,6 +63,7 @@ pub const TABLE_COLUMNS: &[(&str, i64)] = &[
     ("rule", 9),
     ("case_lib", 10),
     ("spec_job_item", 10),
+    ("batch_audit", 13),
 ];
 
 /// 库内 DDL 对象的「形态指纹」：type + name + 原始 SQL，按名字排序拼成一行。

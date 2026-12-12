@@ -188,6 +188,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let matched_ids: BTreeSet<String> = matched.iter().map(|(_, sid)| sid.clone()).collect();
     let mut queue_report = serde_json::Map::new();
+    // 批次账的四个去向（review 382/383：`due = written + params_empty + not_found + not_fetched`）。
+    // 每个到期行必然落到且只落到四者之一，所以这四个数由同一个循环数出来，不是事后另算一遍。
+    let mut due_written = 0u32;
+    let mut due_params_empty = 0u32;
+    let mut due_not_found = 0u32;
+    let mut due_not_fetched = 0u32;
     for sku in &due_skus {
         let (result, why) = if written_by_sku.get(sku).copied().unwrap_or(0) > 0 {
             (AttemptResult::ParamsWritten, None)
@@ -214,6 +220,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some("这批 dump 未声明全量，型号缺席按「这次没抓到」处理，按次日/第三日重试"),
             )
         };
+        match result {
+            AttemptResult::ParamsWritten => due_written += 1,
+            AttemptResult::Failed(FailReason::ParamsEmpty) => due_params_empty += 1,
+            AttemptResult::Failed(FailReason::NotFound) => due_not_found += 1,
+            AttemptResult::Failed(FailReason::NotFetched) => due_not_fetched += 1,
+            // 其余失败原因走不到这条通路上（dump 是离线产物，没有超时/限流）；
+            // 万一真出现，**不许**默默算进别的桶——那会让四个数之和对不上 due，
+            // 下面写账时的不变量检查会炸，这里先把话说清。
+            other => {
+                return Err(format!(
+                    "到期型号 {sku} 落到了本通路不该出现的结论 {other:?}：\
+                     批次账只有四个去向，多一个就会被静默吞掉，所以直接报错"
+                )
+                .into())
+            }
+        }
         let item = ictwb_spec_job::schedule::record_with_note(conn, sku, &today, result, why)?;
         queue_report.insert(
             sku.clone(),
@@ -225,6 +247,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
         );
     }
+
+    // 一次算、两处落（review 383 §3②）：库表是账，`--report` 是给当次值班的人看的快照。
+    // 两者用**同一份**结构体渲染，任何一处再单独统计都会让两边早晚打架。
+    let recorded_at: String = conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| r.get(0))?;
+    let audit = ictwb_spec_job::batch_audit::BatchAuditRecord {
+        // 毫秒时间戳天然单调，同一毫秒内跑两次的概率可以忽略；真撞上会被主键拒（append-only）。
+        batch_id: format!("{}-{}", today, recorded_at),
+        recorded_at: recorded_at.clone(),
+        dump_dir: dump.display().to_string(),
+        files: evidence.files as u32,
+        understood: evidence.understood as u32,
+        models: evidence.models as u32,
+        // 被拒的批次 `source=none`：用 NULL 而不是字符串 "none"，让「没认」与「认了」在 SQL 里一眼可分
+        source: if batch_complete { Some(batch.source.to_string()) } else { None },
+        reason: batch.reason.clone(),
+        due: due_skus.len() as u32,
+        written: due_written,
+        params_empty: due_params_empty,
+        not_found: due_not_found,
+        not_fetched: due_not_fetched,
+    };
+    ictwb_spec_job::batch_audit::append(conn, &audit)?;
 
     let summary = serde_json::json!({
         "dump_models": models.len(),
@@ -254,6 +298,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "dump_batch_expect": expect_count,
             "due": due_skus.len(),
             "processed": queue_report,
+        },
+        // 与库表 `batch_audit` 那一行同源（同一份 `audit`），单测逐字段比对。
+        "batch_audit": {
+            "batch_id": audit.batch_id,
+            "recorded_at": audit.recorded_at,
+            "dump_dir": audit.dump_dir,
+            "files": audit.files,
+            "understood": audit.understood,
+            "models": audit.models,
+            "source": audit.source,
+            "reason": audit.reason,
+            "due": audit.due,
+            "written": audit.written,
+            "params_empty": audit.params_empty,
+            "not_found": audit.not_found,
+            "not_fetched": audit.not_fetched,
         },
     });
     println!("{}", serde_json::to_string_pretty(&summary)?);
