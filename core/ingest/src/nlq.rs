@@ -514,9 +514,25 @@ fn chassis_negated(p: &str) -> bool {
 /// 只抹「速率词 + 电口」紧邻的写法，`10G SFP+` / `万兆光口` 一律不动。
 fn mask_copper_rate(t: &str) -> String {
     let mut s = t.to_string();
-    for r in ["10GE", "10G", "10ge", "10g", "2.5GE", "2.5G", "2.5ge", "2.5g", "25GE", "25G", "40G", "100G", "万兆", "千兆"] {
+    // round 359：`10GBASE-T` / `10G BASE-T` 是电口的**标准写法**（BASE-T = 双绞线），
+    // 招标清单常这么写；只抹 -T / -TX，`10GBASE-SR` / `10GBASE-LR`（光纤）一律不动。
+    for r in [
+        "10GBASE-TX", "10GBASE-T", "10G BASE-TX", "10G BASE-T",
+        "5GBASE-T", "2.5GBASE-TX", "2.5GBASE-T", "2.5G BASE-T",
+        "10GE", "10G", "10ge", "10g", "2.5GE", "2.5G", "2.5ge", "2.5g",
+        "25GE", "25G", "40G", "100G", "万兆", "千兆",
+    ] {
         s = s.replace(&format!("{r}电口"), "电口");
         s = s.replace(&format!("{r} 电口"), "电口");
+    }
+    // 不带「电口」二字的 `10GBASE-T` 也是电口（BASE-T = 双绞线，没有第二种可能）：
+    // 招标清单会写「24 个 10GBASE-T」直接接下一项，前面那版只抹带「电口」的写法，
+    // 这种裸写法仍被当万兆光口（实测 `24 个 10GBASE-T` 凭空要 24 个万兆光口）。
+    for r in [
+        "10GBASE-TX", "10GBASE-T", "10G BASE-TX", "10G BASE-T",
+        "5GBASE-T", "2.5GBASE-TX", "2.5GBASE-T", "2.5G BASE-T",
+    ] {
+        s = s.replace(r, "电口");
     }
     s
 }
@@ -1718,8 +1734,15 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
             // 交给万兆口径计一次就够；这里再算一遍千兆，等于同一个口要两遍（案例 1 因此把
             // 24 电 + 4 万兆的层逼到「4 千兆 + 4 万兆」，配成 3.7 万的机型）。
             let prefix: String = t[..idx].to_uppercase();
+            // D-584（round 359 补写法）：速率前缀后面跟的是**电口介质**时，速率不改变介质——
+            // `24 个 10GBASE-T电口` 是 24 个万兆**电**口，按普通电口记；
+            // 接口后缀（`-T` / `-TX` / `-SR`）要先剥掉再判。
+            let after_suffix = rest.trim_start_matches(|c: char| c == '-' || c.is_ascii_uppercase());
+            let copper_media = rest.starts_with("电口") || after_suffix.starts_with("电口");
             // D-539：25G/40G/100G 单独一档，既不进千兆光也不进万兆光
-            if ["25G", "40G", "100G"].iter().any(|k| prefix.contains(k)) {
+            if copper_media {
+                Some(Media::Copper)
+            } else if ["25G", "40G", "100G"].iter().any(|k| prefix.contains(k)) {
                 Some(Media::HighSpeed)
             } else if prefix.contains("10G") {
                 Some(Media::TenG)

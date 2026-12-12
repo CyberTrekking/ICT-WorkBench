@@ -1021,3 +1021,43 @@ fn two_point_five_with_trailing_count_is_not_an_error() {
         );
     }
 }
+
+#[test]
+fn ten_gig_copper_base_t_is_counted_as_copper() {
+    // round 359（D-584 的写法覆盖）：`10GBASE-T` 是电口的标准写法（BASE-T = 双绞线），
+    // 招标清单常这么写。改前 `24 个 10GBASE-T电口` / 裸 `24 个 10GBASE-T` 都会
+    // 额外要 24 个万兆**光**口，整层被判成缺万兆。
+    for text in [
+        "接入交换机 24个10GBASE-T电口 2台；核心交换机 48个千兆电口 1台",
+        "接入交换机 24个10G BASE-T电口 2台；核心交换机 48个千兆电口 1台",
+        "接入交换机 24个10GBASE-T 2台；核心交换机 48个千兆电口 1台",
+    ] {
+        let (lines, _) = bom_layers(text).unwrap_or_else(|| panic!("{text} 要能按层解析"));
+        let hard = hard_pairs(&lines[0]);
+        assert!(
+            hard.iter().any(|(s, n)| s == "copper_ports" && *n == 24.0),
+            "{text}：10GBASE-T 是电口，要落 copper_ports：{hard:?}"
+        );
+        assert!(
+            !hard.iter().any(|(s, _)| s == "fiber_10g_ports"),
+            "{text}：电口不许再要万兆光口：{hard:?}"
+        );
+    }
+}
+
+#[test]
+fn ten_gig_fiber_base_sr_stays_ten_gig_fiber() {
+    // 反向守卫：`10GBASE-SR` / `10GBASE-LR` 是光纤接口，必须仍是万兆光口；
+    // 同一句里「4 个 10GBASE-T 电口 + 4 个 10GBASE-SR 光口」要分得开。
+    let (lines, _) = bom_layers("接入交换机 4个10GBASE-T 4个10GBASE-SR光口 2台；核心交换机 48个千兆电口 1台")
+        .expect("要能按层解析");
+    let hard = hard_pairs(&lines[0]);
+    assert!(
+        hard.iter().any(|(s, n)| s == "copper_ports" && *n == 4.0),
+        "10GBASE-T 要落 4 个电口：{hard:?}"
+    );
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n == 4.0),
+        "10GBASE-SR 要落 4 个万兆光口：{hard:?}"
+    );
+}
