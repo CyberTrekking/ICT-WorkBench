@@ -1799,6 +1799,7 @@ fn standby_layers_do_not_double_capacity() {
 
 }
 
+#[test]
 fn multi_unit_port_basis_is_spelled_out() {
     // round 402（P3-395-1）：多台时必须把「合计 / 每台」写出来，客户才能一眼否掉。
     let n = digest("48个电口 3台");

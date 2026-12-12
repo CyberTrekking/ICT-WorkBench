@@ -398,6 +398,15 @@ else
   sed -n '1,6p' /tmp/brand_neutral.log | sed 's/^/      /'
 fi
 
+# 用例属性守卫（round 417，D-588）：`#[test]` 掉了函数照样编译、也不报错，只是不跑。
+# round 402 的一条用例就这么静默躺了 15 轮，414 的又被顶掉一次——全量数字只少 1，看不出来。
+if python3 scripts/check_test_attrs.py >/tmp/test_attrs.log 2>&1; then
+  pass "用例属性守卫（含断言的 fn 必须有 #[test]）"
+else
+  fail "用例属性守卫（有用例不会跑）"
+  sed -n '1,8p' /tmp/test_attrs.log | sed 's/^/      /'
+fi
+
 # 放锁的唯一正常口：走到这里说明所有检查都跑完了，锁可以放。
 CI_REACHED_END=1
 exit "$FAIL"
