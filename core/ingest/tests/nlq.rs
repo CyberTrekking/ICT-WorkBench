@@ -1126,6 +1126,12 @@ fn sfp_plus_is_ten_gig_only_not_double_counted() {
             !hard.iter().any(|(s, _)| s == "copper_ports"),
             "{text}：这层没有电口需求：{hard:?}"
         );
+        // P3-361-1（round 363）：万兆口不许再记一份千兆光。`4个万兆光口` 不管读成「同一批」
+        // 还是「另外 4 口上联」，都只能算万兆——落到 fiber_ports 就是虚账。
+        assert!(
+            !hard.iter().any(|(s, _)| s == "fiber_ports"),
+            "{text}：万兆口不许记成千兆光：{hard:?}"
+        );
     }
     // 「SFP+ 与千兆光口并存」：4 千兆 + 24 万兆，两边各记各的
     let (lines, _) = bom_layers("接入交换机 24个SFP+ 4个千兆光口 2台；核心交换机 48个千兆电口 1台")
@@ -1146,6 +1152,31 @@ fn sfp_plus_is_ten_gig_only_not_double_counted() {
             && hard.iter().any(|(s, v)| s == "fiber_10g_ports" && *v == 4.0),
         "24 千兆光 + 4 万兆光要各记各的：{hard:?}"
     );
+}
+
+#[test]
+fn ten_gig_ports_never_fall_into_gigabit_fiber_slot() {
+    // P3-361-1（round 363）：`24个万兆光口 4个SFP+` 原来只按后置读法取到 4，
+    // 24 个万兆口剩在 fiber_ports 当千兆光，装配时整批下成千兆光板。
+    // 判据：fiber_10g ≥ 24，且不许出现 fiber_ports；顺序无关。
+    for text in [
+        "接入交换机 24个万兆光口 4个SFP+ 2台；核心交换机 48个千兆电口 1台",
+        "接入交换机 24个万兆光口 4个10G SFP+ 2台；核心交换机 48个千兆电口 1台",
+        "接入交换机 24个SFP+ 4个万兆光口 2台；核心交换机 48个千兆电口 1台",
+        "接入交换机 4个SFP+ 24个万兆光口 2台；核心交换机 48个千兆电口 1台",
+        "接入交换机 24个万兆光口 2台；核心交换机 48个千兆电口 1台",
+    ] {
+        let (lines, _) = bom_layers(text).unwrap_or_else(|| panic!("{text} 要能按层解析"));
+        let hard = hard_pairs(&lines[0]);
+        assert!(
+            hard.iter().any(|(s, v)| s == "fiber_10g_ports" && *v >= 24.0),
+            "{text}：万兆口要 ≥24：{hard:?}"
+        );
+        assert!(
+            !hard.iter().any(|(s, _)| s == "fiber_ports"),
+            "{text}：万兆口不许记成千兆光：{hard:?}"
+        );
+    }
 }
 
 #[test]

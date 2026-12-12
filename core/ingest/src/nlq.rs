@@ -104,10 +104,12 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             // 「24个千兆光口 4个万兆光口」被读成 28 个万兆，装配 2 块万兆板（多花 7.2 万），
             // 「24个千兆电口 + 机框式」更直接配了 24 口光板。改成按段内「万兆」的份数拆：
             // 万兆 = min(万兆数, 光口合计)，剩下的是千兆光；有速率词才算万兆。
-            let ten_hint = ten_gig_count(seg).unwrap_or(0).min(fi);
+            // round 363（P3-361-1）：与普通交换机分支同一把尺子——万兆词不管写在数字前还是后，
+            // 都不许留在千兆光里（`24个万兆光口 4个SFP+` 原来拆成 24 千兆光板 + 4 万兆板）。
+            let ten_hint = ten_marked_span(seg, fi, sfp_ports(seg).1.unwrap_or(0));
             let (mut b_gig, mut b_ten) = (
                 fi.saturating_sub(ten_hint),
-                ten_hint + sum_ten_ports(seg),
+                ten_hint.max(sum_ten_ports(seg)),
             );
             if b_gig == 0 && b_ten == 0 {
                 if let Some(board) = segs[seg_i + 1..]
@@ -303,13 +305,13 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // 「24 个千兆光口 + 4 个万兆光口」原来 fi 直接累加成 28，而库里 fiber_ports 只数千兆口，
         // 等于凭空多要 4 个千兆口——案例3 这种写法会因此把 26 口机型判成不够。
         // 按段内「万兆」份数拆出去，剩下的才是千兆光需求。
-        let ten_hint = ten_gig_count(seg).unwrap_or(0).min(fi);
-        // P3-357：`24 个 SFP+` 是万兆口，`sum_ports` 把它算进 `fi`，`sfp_ports` 又给一份万兆，
-        // 于是清单层同时冒出 `fiber_ports=24 + fiber_10g_ports=24`（digest 路径只给万兆）。
-        // SFP+ 的万兆份数超过 `ten_hint` 已扣的部分，就再从千兆里扣掉——同一个口不许记两遍。
+        // P3-361-1（round 363）：`24个万兆光口 4个SFP+` 原来只按**后置**读法取到 4，
+        // 剩下的 24 个万兆口留在 `fiber_ports` 里当千兆光——万兆需求被摊成「24 千兆 + 4 万兆」，
+        // 装配时按千兆光板下单。万兆口不管写成哪一种，都不许记进千兆光：
+        // 剔除份数 = 万兆词份数（前置 / 后置两读法取大）+ SFP+ 份数，上限为光口合计。
         let (gig, ten) = sfp_ports(seg);
-        let extra_ten = ten.unwrap_or(0).saturating_sub(ten_hint);
-        let mut gig_fi = fi.saturating_sub(ten_hint).saturating_sub(extra_ten);
+        let ten_hint = ten_marked_span(seg, fi, ten.unwrap_or(0));
+        let mut gig_fi = fi.saturating_sub(ten_hint);
         // round 185 P2：「48 个光口，其中 4 个万兆」是**合计 + 分项**的写法，
         // 分项已经在合计里了；fi 若把两段都累加就是 52，再扣 4 得 48，多算 4 个千兆。
         // 遇到「其中 / 内含 / 含」时以合计为准：千兆 = 合计 − 万兆。
@@ -369,6 +371,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         let ten_n = {
             let m = ten_gig_count(seg)
                 .unwrap_or(0)
+                .max(ten_gig_prefix_count(seg))
                 .max(ten_from_prefix)
                 .max(ten.unwrap_or(0))
                 .max(coded_ten);
@@ -1687,6 +1690,58 @@ fn total_fiber_count(seg: &str) -> u32 {
 }
 
 /// 段内「速率前缀带 10G」的口数（`4个10GE光口` / `4个1G/10G SFP+端口`）。
+/// 段内「万兆口」的份数，用来从光口合计里剔出去（P3-361-1，round 363）。
+/// 万兆词有两种写法：`4个万兆光口`（前置）与 `万兆光口4个`（后置），同一处取大；
+/// `SFP+` / `10G SFP+` 是另一处字段，单独相加。上限 `fi`——同一批口不许重复剔。
+fn ten_marked_span(seg: &str, fi: u32, sfp_ten: u32) -> u32 {
+    let by_word = ten_gig_count(seg)
+        .unwrap_or(0)
+        .max(ten_gig_prefix_count(seg))
+        .max(sum_ten_ports(seg));
+    by_word.saturating_add(sfp_ten).min(fi)
+}
+
+/// 「N个万兆…」写法里的 N（P3-361-1）。
+/// `ten_gig_count` 后置优先，`24个万兆光口 4个SFP+` 会先拿到后面那 4；
+/// 这里只认数字在「万兆」**前面**、中间只隔「个/空格/≥」的那种，两者取大才不丢量。
+fn ten_gig_prefix_count(seg: &str) -> u32 {
+    let masked = mask_copper_rate(seg);
+    let b: Vec<char> = masked.chars().collect();
+    let key: Vec<char> = "万兆".chars().collect();
+    let mut best = 0u32;
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if b[i] == key[0] && b[i + 1] == key[1] {
+            let mut j = i;
+            let mut steps = 0;
+            while j > 0 && steps < 10 {
+                j -= 1;
+                let c = b[j];
+                if c.is_ascii_digit() {
+                    let mut k = j;
+                    while k > 0 && b[k - 1].is_ascii_digit() {
+                        k -= 1;
+                    }
+                    // 小数是速率（「2.5万兆」不成立，但「2.5」这种前缀不能当口数）
+                    if k > 0 && b[k - 1] == '.' {
+                        break;
+                    }
+                    let n: u32 = b[k..=j].iter().collect::<String>().parse().unwrap_or(0);
+                    best = best.max(n);
+                    break;
+                }
+                if matches!(c, '个' | ' ' | '\u{3000}' | '≥' | '>' | '=' | '*') {
+                    steps += 1;
+                    continue;
+                }
+                break; // 中间夹着实词（电口 / 光口 / 端口）就不是这一处的数字
+            }
+        }
+        i += 1;
+    }
+    best
+}
+
 fn sum_ten_ports(seg: &str) -> u32 {
     ports_in(seg)
         .iter()
