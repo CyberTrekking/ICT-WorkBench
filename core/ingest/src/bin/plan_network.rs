@@ -255,6 +255,32 @@ fn print_links(
     } else {
         println!("  连接：");
     }
+    // round 319（review 310 旁的 P3）：某层没选出机型时，`build_links` 只拿**已选中**的行建边，
+    // 于是「核心交换机」这层空着的时候，接线会打成「出口网关 → 接入交换机」——
+    // 这条边现场根本不存在（接入层该挂在核心上）。缺层本身已经判了不可交付，
+    // 但接线清单没有一句说明，客户照这条施工就接错了。这里把缺的那几层点出来，
+    // 并声明下面的接线只是「把已选中的层连起来看账」。
+    let mut unresolved: Vec<String> = Vec::new();
+    for l in demand.lines.iter() {
+        if !matches!(l.class.as_deref(), Some("switch") | Some("chassis")) {
+            continue;
+        }
+        let got: u32 = set
+            .rows
+            .iter()
+            .filter(|r| r.label == l.label)
+            .map(|r| r.qty)
+            .sum();
+        if got == 0 && !unresolved.contains(&l.label) {
+            unresolved.push(l.label.clone());
+        }
+    }
+    if !unresolved.is_empty() {
+        println!(
+            "    · {} 这层没选出机型：下面的接线只把**已选中的层**连起来看账，缺的就是这一层——别照它施工",
+            unresolved.join("、")
+        );
+    }
     for l in ictwb_ingest::link::visible_links(&links) {
         println!("    {} → {}（{} 个{}）", l.from, l.to, l.ports, l.port_kind);
     }
