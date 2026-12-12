@@ -4,7 +4,7 @@ status: pending
 decision_ref: D-106
 source: "M1 生成；权威实现在 core/registry/slot-registry.yaml，本契约与之逐项一致（门禁 slot_registry_parity 互校）"
 coverage: partial
-planned_total: 36
+planned_total: 42
 partial_rule: "partial 下产出的 R / judged_rate / params_empty 必须带 partial-registry 标记，不得作放行依据（第 82 轮 T12 裁定）"
 required_meta_contract: [slot_id, normalization_target_version]
 missing_policy: E3
@@ -37,6 +37,10 @@ slots:
   - {id: onu_access_max_with_gateway, version: 1, demand_key: null}
   - {id: card_slots, version: 1, demand_key: null}
   - {id: copper_gige_ports, version: 1, demand_key: null}
+  - {id: client_capacity, version: 1, demand_key: terminals}
+  - {id: copper_2_5g_ports, version: 1, demand_key: null}
+  - {id: copper_10g_ports, version: 1, demand_key: null}
+  - {id: combo_ports, version: 1, demand_key: null}
   - {id: mesh_managed_devices, version: 1, demand_key: null}
   - {id: poe_in_ports, version: 1, demand_key: null}
   - {id: pon_ethernet_adaptive, version: 1, demand_key: null}

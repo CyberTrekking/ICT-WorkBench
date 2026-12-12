@@ -3,8 +3,8 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 39
-planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 14 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；D-477 补 layer3（三层路由）；D-478 补 fiber_10g_ports（万兆光口数）——都由案例10 逼出来；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）"
+planned_total: 42
+planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 14 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；D-477 补 layer3（三层路由）；D-478 补 fiber_10g_ports（万兆光口数）——都由案例10 逼出来；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）。round 347 补三个**只入库、未接判定**的端口槽：copper_2_5g_ports（2.5G 电口数）/ copper_10g_ports（万兆电口 RJ45）/ combo_ports（光电复用口，一个物理口光电二选一）。planned_total 由 39 改 42：旧值 = 当时实落 37 + 2 个待落位，本轮实落 40，按同一口径 +3 推断，仍余 2 个待落位。"
 
 slots:
   - id: copper_ports
@@ -114,6 +114,22 @@ slots:
     label: 千兆电口数
     demand_key: null
     reason: "D-514：需求写「24 个 GE 电口」时，GE 是千兆。`copper_ports` 只数总数，百兆机也能过（实测 17 口百兆机过了 12 口千兆需求）。官网「千兆电口/百兆电口」分列，单独成槽才拦得住"
+  - id: copper_2_5g_ports
+    version: 1
+    label: 2.5G 电口数（只入库，未接判定）
+    demand_key: null
+    reason: "round 347：2.5G 电口比千兆更快，但官网「千兆电口」那一栏写 0（实测 33 台 2.5G 机里 21 台如此）。只认千兆列会把更快的手持机判成零千兆、换成更差的机器，所以单独立槽；是否接入判定另行拍板，本轮只入库"
+  - id: copper_10g_ports
+    version: 1
+    label: 万兆电口数（RJ45，只入库，未接判定）
+    demand_key: null
+    reason: "round 347：与「万兆SFP+光口」是两种介质，靠 exclude 光 分开。只入库，暂不接判定"
+  - id: combo_ports
+    version: 1
+    label: 光电复用口数（只入库，未接判定）
+    demand_key: null
+    reason: "round 347：一个物理口、光电二选一，官网同时计入总电口数与总光口数，端口账会重复计。单独成槽才判得出口数真相；是否接入判定另行拍板，本轮只入库"
+
   - id: client_capacity
     version: 1
     label: 推荐整机带终端数（整机带机量）
