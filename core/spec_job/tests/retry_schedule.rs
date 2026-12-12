@@ -430,3 +430,49 @@ fn repeated_crashes_do_not_grow_note_without_bound() {
     assert!(note.chars().count() <= 400, "回收句最多留 400 字，实际 {}", note.chars().count());
     assert!(note.ends_with("不计失败次数"), "截断保尾，最新那句要完整");
 }
+
+#[test]
+fn done_row_with_params_survives_a_retry_failure() {
+    // round 401：`done` 的行被手工重抓、这次失败——参数还在，就只记这一笔错，不踢出 done。
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0273", "2026-12-13").expect("入队");
+    conn.execute(
+        "INSERT INTO sku_param (sku_model, slot_id, normalization_target_version, param_value_raw,
+             source_type, verified, evidence_grade)
+         VALUES ('MODEL-0273', 'port_count', 1, '24', 'official_page_text', 1, 'E1')",
+        [],
+    )
+    .expect("写一条参数");
+    schedule::record(&conn, "MODEL-0273", "2026-12-13", AttemptResult::ParamsWritten).expect("先成功");
+
+    let it = schedule::record(&conn, "MODEL-0273", "2026-12-14", AttemptResult::Failed(FailReason::Timeout))
+        .expect("再失败");
+    assert_eq!(it.state, "done", "参数还在，不该被踢出 done");
+    assert_eq!(it.attempts, 0, "也不该占失败预算");
+    assert_eq!(it.due_on, None, "更不该排下一次");
+    assert!(it.note.unwrap_or_default().contains("保持 done"));
+    assert_eq!(it.last_error.as_deref(), Some("timeout"));
+}
+
+#[test]
+fn done_row_without_params_goes_back_to_queue_on_failure() {
+    // 反方向：`done` 但参数被清空（=「参数又缺了」）→ 仍应回队列试三次，别被上一个守卫挡死。
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0288", "2026-12-13").expect("入队");
+    conn.execute(
+        "INSERT INTO sku_param (sku_model, slot_id, normalization_target_version, param_value_raw,
+             source_type, verified, evidence_grade)
+         VALUES ('MODEL-0288', 'port_count', 1, '24', 'official_page_text', 1, 'E1')",
+        [],
+    )
+    .expect("写一条参数");
+    schedule::record(&conn, "MODEL-0288", "2026-12-13", AttemptResult::ParamsWritten).expect("先成功");
+    conn.execute("DELETE FROM sku_param WHERE sku_model='MODEL-0288'", []).expect("参数被清空");
+
+    let it = schedule::record(&conn, "MODEL-0288", "2026-12-14", AttemptResult::Failed(FailReason::Timeout))
+        .expect("再失败");
+    assert_eq!(it.state, "failed");
+    assert_eq!(it.attempts, 1);
+    // 首次失败 = 第 1 脚，下一脚按 `RETRY_OFFSET_DAYS[1]` 排在次日（不是当天重试）。
+    assert_eq!(it.due_on.as_deref(), Some("2026-12-15"));
+}

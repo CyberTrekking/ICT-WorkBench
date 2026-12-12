@@ -2004,6 +2004,18 @@ pub mod schedule {
         record_with_note(conn, sku, today, result, None)
     }
 
+    /// 这个型号在 `sku_param` 里有没有行——「参数还在不在」的唯一判据。
+    ///
+    /// 只问有没有，不问够不够（D-411：达标口径是「需求用到的参数有值」，不是「参数齐」）。
+    fn params_present(conn: &Connection, sku: &str) -> SqlResult<bool> {
+        let n: i64 = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sku_param WHERE sku_model = ?1)",
+            [sku],
+            |r| r.get(0),
+        )?;
+        Ok(n != 0)
+    }
+
     /// 同 [`record`]，但允许调用方补一句**人话理由**（写进 `note`，覆盖默认文案）。
     ///
     /// 为什么需要（round 371）：`FailReason` 只有 8 个值，「这批 dump 没声明全量、型号缺席」
@@ -2043,6 +2055,20 @@ pub mod schedule {
         // `success_resets_budget_so_next_gap_gets_three_tries_again` 跑挂了，才确认这条边界。
         if let AttemptResult::Failed(reason) = &result {
             let why = reason.as_str();
+            // round 401（397 判词 §2）：`done` 不能只看状态，要看**参数还在不在**。
+            //
+            // 397 的守卫只挡 `manual_required`，`done` 一律放回队列——理由是「失败可能意味着
+            // 参数又缺了」。但常见情形恰相反：一个参数齐全的型号被手工点「官网补参」、官网
+            // 超时，结果状态从 `done` 变成 `failed`、`attempts=1`，次日自动跑、再失败两次就
+            // 判「用满三次转人工」——它的参数从来没缺过，只因为一次网络抖动被踢出 `done`。
+            // 判据就问事实：库里这个型号还有没有 `sku_param` 行。有 → 只记这次的错，不动状态。
+            if item.state == "done" && params_present(conn, sku)? {
+                let extra = format!("这次补参未成功（{why}），但参数仍在库，保持 done、不回自动队列");
+                item.note = Some(join_note(item.note.as_deref(), &extra));
+                item.last_error = Some(why.to_string());
+                upsert_spec_job_item(conn, &item)?;
+                return Ok(item);
+            }
             if item.state == "manual_required" {
                 let extra = format!(
                     "这次补参未成功（{why}），该行已转人工——保持 manual_required，不回到自动队列"
