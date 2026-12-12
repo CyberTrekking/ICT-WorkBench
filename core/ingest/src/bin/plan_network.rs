@@ -1560,6 +1560,17 @@ fn main() {
                 continue;
             }
             let Some(l) = demand.lines.iter().find(|l| l.label == row.label) else { continue };
+            // round 320（三园区自查造单 `t320_campus`）：这条偏离的意思是「客户在标书里写死了 8 口，
+            // 我们给了 16 口」——可网关那行的「要几口」根本不是客户写的：
+            // 要么整行是引擎补的（`auto_added`），要么口数是 `require_ports_for_explicit_gateway`
+            // 按「下游台数 + 1 个上行」倒算出来的。拿引擎自己算出来的 3 口去比库里的 5 口，
+            // 就变成「1.7 倍、需人工确认」——健康单上凭空一条偏离，还占人工确认的位置。
+            // 网关/路由器品类本身只有固定几档口数，1.7 倍没有降价空间，不该进偏离。
+            if l.auto_added
+                || matches!(row.cand.cls.as_deref(), Some("gateway") | Some("router"))
+            {
+                continue;
+            }
             let need = l.hard.iter().find_map(|r| match r.kind {
                 Kind::AtLeast(v) if r.slot == "copper_ports" => Some(v),
                 _ => None,
