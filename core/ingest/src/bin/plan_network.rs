@@ -289,6 +289,12 @@ fn print_links(
             println!("  {msg}");
         }
     }
+    // round 321：上联**速率**账（D-455 只判「有没有通道」，判不了这一条是不是万兆）。
+    for msg in ictwb_ingest::link::check_uplink_speed(set, &links) {
+        if said.insert(msg.clone()) {
+            println!("  {msg}");
+        }
+    }
     // 挂账「N 层共用一台网关」：网关自身也要算口，只在装不下时说。
     // review 275 必修②：写了 ≥2 台网关时，这套账只按第一台算（建边就只用 `gateways.first()`），
     // 18 个净口的两台网关会被报成「差 3 个」——真·假缺口。台数 > 1 时**不出缺口结论**，

@@ -1,8 +1,8 @@
 //! D-570 连接模型：建边与三条校验（plans/040 的 A1~A7）。
 
 use ictwb_ingest::link::{
-    build_links, check_gateway_uplinks, check_gateway_uplinks_with, check_links, downlink_ports,
-    visible_links,
+    build_links, check_gateway_uplinks, check_gateway_uplinks_with, check_links,
+    check_uplink_speed, downlink_ports, visible_links,
 };
 use ictwb_ingest::plan::{PlanRow, PlanSet};
 use ictwb_tier::Tier;
@@ -777,4 +777,37 @@ fn port_needs_multi_layer_does_not_charge_the_controller_to_access() {
 fn port_needs_charges_the_controller_to_access_when_it_hangs_there() {
     let (widest, access) = ictwb_ingest::link::port_needs(115, 1, false);
     assert_eq!((widest, access), (116, 116));
+}
+
+// round 321：D-455 只判「有没有共同可用的口」，判不了**速率**。
+// 4 台汇聚、每台 4 个万兆口 + 24 个千兆电口，下挂 24 台接入 → 每台要下联 6 台，
+// 通道够（28 口），但其中 2 条只能是千兆。不说的结果就是客户以为六条全万兆。
+#[test]
+fn uplink_speed_downgrade_is_reported() {
+    let s = set(vec![
+        row(
+            "汇聚",
+            Some("汇聚"),
+            4,
+            cand("AGG", "switch", &[("copper_ports", 24.0), ("fiber_10g_ports", 4.0)]),
+        ),
+        row("接入", Some("接入"), 24, cand("ACC", "switch", &[("copper_ports", 24.0)])),
+    ]);
+    let links = build_links(&s);
+    assert!(check_links(&s, &links).is_empty(), "口数是够的，缺口账不该报");
+    let msg = check_uplink_speed(&s, &links).join("\n");
+    assert!(msg.contains("4 个万兆口") && msg.contains("至少 2 条"), "实际：{msg}");
+
+    // 每台 8 个万兆口 → 6 条全万兆，不该出声
+    let s2 = set(vec![
+        row(
+            "汇聚",
+            Some("汇聚"),
+            4,
+            cand("AGG", "switch", &[("copper_ports", 24.0), ("fiber_10g_ports", 8.0)]),
+        ),
+        row("接入", Some("接入"), 24, cand("ACC", "switch", &[("copper_ports", 24.0)])),
+    ]);
+    let links2 = build_links(&s2);
+    assert!(check_uplink_speed(&s2, &links2).is_empty());
 }

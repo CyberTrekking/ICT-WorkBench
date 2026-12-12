@@ -687,6 +687,50 @@ pub fn check_gateway_uplinks_with(
 /// 校验：口数够不够、该建的有没有因为判不出而没建。
 ///
 /// **不改任何计划行**，只产出给人看的话。
+/// round 321（三园区自查：4 台汇聚 ×4 个万兆口，下挂 24 台接入）。
+///
+/// 「上联通道」（D-455）只判「有没有共同可用的口」，判不了**速率**：一个汇聚每台 4 个万兆口、
+/// 要下联 6 台接入，通道有（还有 24 个千兆电口），但其中 2 条只能是千兆——带宽掉一个档，
+/// 输出里一个字不说，客户以为六条都是万兆。这与「拒绝小马拉大车」是同一条口径。
+///
+/// 只认「交换 / 机框 → 交换 / 机框」的边（AP / ONU / 网关各有各的账），
+/// 且只在**上游确实有万兆口**时才说（没有万兆口就谈不上降速，电口本来就是本分）。
+pub fn check_uplink_speed(set: &PlanSet, links: &[Link]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut done: Vec<String> = Vec::new();
+    for link in links {
+        if link.silent || done.contains(&link.from_key) {
+            continue;
+        }
+        let Some(up) = set.rows.iter().find(|r| r.label == link.from) else { continue };
+        if !matches!(cls_of(up), "switch" | "chassis") {
+            continue;
+        }
+        let Some(down) = set.rows.iter().find(|r| r.label == link.to) else { continue };
+        if !matches!(cls_of(down), "switch" | "chassis") {
+            continue;
+        }
+        let tens = supply(up, "fiber_10g_ports");
+        if tens <= 0.0 {
+            continue;
+        }
+        let per_unit = (link.ports / up.qty.max(1) as f64).ceil();
+        if per_unit <= tens {
+            continue;
+        }
+        done.push(link.from_key.clone());
+        out.push(format!(
+            "【连接】{} 每台只有 {:.0} 个万兆口，这一层每台要下联 {:.0} 台——其中至少 {:.0} 条走不了万兆（只能千兆电口 / 千兆光口）：要全万兆就换万兆口更多的机型，或多加一台{}",
+            up.label,
+            tens,
+            per_unit,
+            per_unit - tens,
+            up.label
+        ));
+    }
+    out
+}
+
 pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
     let mut out = Vec::new();
     let mut done: Vec<String> = Vec::new();
