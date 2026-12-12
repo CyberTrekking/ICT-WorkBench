@@ -370,6 +370,10 @@ fn configure(conn: &Connection) -> SqlResult<()> {
 
 /// v9 旧形状 `batch_audit`（`source` 可空、非 STRICT）→ v10 的升级入口。
 ///
+/// 这里只做**快速路径**（`source` 可空，最常见的 v9 形状）；其它只差在表体 / 索引 /
+/// 触发器上的形状，由 `migrate` 尾部的指纹分支兜底：**差异只涉及 `batch_audit` 且 0 行
+/// 时同样自动重建**。所以「0 行自动重建」对**所有** batch_audit 形状成立，不只是 source 可空这一种。
+///
 /// 只有「表在 + `source` 可空」才算旧形状：v10 的 `source` 是 `NOT NULL`，`pragma_table_info`
 /// 的 `notnull` 直接可分，不必比对整段 DDL 文本（后者对空白/注释敏感）。
 fn upgrade_legacy_batch_audit(conn: &Connection) -> Result<(), DbError> {
@@ -393,14 +397,26 @@ fn upgrade_legacy_batch_audit(conn: &Connection) -> Result<(), DbError> {
     if !legacy {
         return Ok(());
     }
+    // 计数与 DROP 圈进一个写事务：`migrate` 跑在自动提交态，两句之间若有另一进程塞一行，
+    // 那一行会被 DROP 带走。单进程 App 实际不会发生，但守住只要三行（round 387 审查 §3b）。
+    let own_tx = conn.is_autocommit();
+    if own_tx {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+    }
     let rows: i64 = conn.query_row("SELECT count(*) FROM batch_audit", [], |r| r.get(0))?;
     if rows > 0 {
+        if own_tx {
+            conn.execute_batch("ROLLBACK")?;
+        }
         return Err(DbError::Schema(format!(
             "batch_audit 是 v9 当日未发布的旧形状（`source` 可空、非 STRICT），且已有 {rows} 行审计记录。             **禁止 DROP**：append-only 的账不能靠删表升级。请先跑              `python3 scripts/upgrade_batch_audit_v9.py --db <该库>`：             它会 VACUUM INTO 备份 → 原表数据暂存 → 按 v10 DDL 重建 → 逐行回灌（source NULL → 'none'）"
         )));
     }
     // 零行：没有审计可失，自动重建（下一次 DDL 循环会按新形状建表）。
     conn.execute_batch("DROP TABLE batch_audit")?;
+    if own_tx {
+        conn.execute_batch("COMMIT")?;
+    }
     Ok(())
 }
 
@@ -438,18 +454,51 @@ pub fn migrate(conn: &Connection) -> Result<(), DbError> {
             |r| r.get(0),
         )?;
         if cols != *expect {
+            // append-only 表的列数不符同样不能靠删库解决——那是拿删表升级账本（round 387 审查 §2 同类）。
+            let remedy = if *table == "batch_audit" {
+                "batch_audit 是 append-only 账本，**不得删库/删表解决**：请跑 \
+                 `python3 scripts/upgrade_batch_audit_v9.py --db <该库>`（备份 → 暂存 → 重建 → 回灌）"
+            } else {
+                "旧库不做自动补列（补了也不补 CHECK/索引，等于假升级）；请删库重导或按 docs 人工迁移"
+            };
             return Err(DbError::Schema(format!(
-                "{table} 实际 {cols} 列（应为 {expect}）：结构不是本程序建的那一版。\
-                 旧库不做自动补列（补了也不补 CHECK/索引，等于假升级）；\
-                 请删库重导或按 docs 人工迁移"
+                "{table} 实际 {cols} 列（应为 {expect}）：结构不是本程序建的那一版。{remedy}"
             )));
         }
     }
     // 形态断言（C-95-1）：列数相符不代表表体是新版——表级约束 / 索引定义 / 视图列
     // 都是 `CREATE TABLE IF NOT EXISTS` 改不动的东西。不符即拒开，绝不给旧库盖上
     // 新版版本戳（那正是 `migrate` 上面注释反对的「拿版本戳撒谎」）。
-    let actual = schema_fingerprint(conn).map_err(DbError::Sql)?;
     let expect = expected_schema_fingerprint().map_err(DbError::Sql)?;
+    let mut actual = schema_fingerprint(conn).map_err(DbError::Sql)?;
+    if actual != expect {
+        let diff = fingerprint_diff(&actual, &expect);
+        // 形状只差在 batch_audit、且表里 0 行 → 与 v9 快速路径同一条规则：无审计可失，自动重建。
+        // 有行则一步都不许动，落到下面「禁止删库」的报错里（round 387 审查 §3a：让注释说的
+        // 「0 行自动重建」对所有形状都成立，而不是只对 source 可空那一种）。
+        let only_batch_audit = !diff.is_empty() && diff.iter().all(|d| d.contains("batch_audit"));
+        if only_batch_audit {
+            let rows: i64 = conn.query_row("SELECT count(*) FROM batch_audit", [], |r| r.get(0))?;
+            if rows == 0 {
+                let own_tx = conn.is_autocommit();
+                if own_tx {
+                    conn.execute_batch("BEGIN IMMEDIATE")?;
+                }
+                let still_zero: i64 =
+                    conn.query_row("SELECT count(*) FROM batch_audit", [], |r| r.get(0))?;
+                if still_zero == 0 {
+                    conn.execute_batch("DROP TABLE batch_audit")?;
+                    for ddl in DDL {
+                        conn.execute_batch(ddl)?;
+                    }
+                }
+                if own_tx {
+                    conn.execute_batch("COMMIT")?;
+                }
+                actual = schema_fingerprint(conn).map_err(DbError::Sql)?;
+            }
+        }
+    }
     if actual != expect {
         let diff = fingerprint_diff(&actual, &expect);
         // append-only 表不能「删库重导」解决：那等于拿删表升级账本（386 审查 P3-386-1）。
@@ -728,6 +777,72 @@ mod tests {
         assert!(err.contains("upgrade_batch_audit_v9.py"), "要给出可执行出路：{err}");
         let n: i64 = conn.query_row("SELECT count(*) FROM batch_audit", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1, "拒绝之后那一行必须还在");
+    }
+
+    /// 「中间形状」：`source NOT NULL` 但非 STRICT、无枚举 CHECK——指纹分得出来、v9 快速路径分不出来。
+    const MID_SHAPE_BATCH_AUDIT: &str = "CREATE TABLE batch_audit (
+        batch_id TEXT PRIMARY KEY, recorded_at TEXT NOT NULL, dump_dir TEXT NOT NULL,
+        files INTEGER NOT NULL, understood INTEGER NOT NULL, models INTEGER NOT NULL,
+        source TEXT NOT NULL, reason TEXT, due INTEGER NOT NULL, written INTEGER NOT NULL,
+        params_empty INTEGER NOT NULL, not_found INTEGER NOT NULL, not_fetched INTEGER NOT NULL
+    );";
+
+    fn mid_shape_db(with_row: bool) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MID_SHAPE_BATCH_AUDIT).unwrap();
+        conn.pragma_update(None, "user_version", 9).unwrap();
+        if with_row {
+            conn.execute(
+                "INSERT INTO batch_audit (batch_id, recorded_at, dump_dir, files, understood, models,
+                 source, reason, due, written, params_empty, not_found, not_fetched)
+                 VALUES ('b-mid','2026-12-13T00:00:00Z','d',1,1,1,'flag','x',1,1,0,0,0)",
+                [],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn non_strict_batch_audit_with_zero_rows_is_rebuilt() {
+        let conn = mid_shape_db(false);
+        migrate(&conn).expect("零行 + 差异只在 batch_audit：应自动重建（不只是 source 可空那一种）");
+        let notnull: i64 = conn
+            .query_row(
+                "SELECT \"notnull\" FROM pragma_table_info('batch_audit') WHERE name='source'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(notnull, 1);
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION as i64);
+    }
+
+    #[test]
+    fn non_strict_batch_audit_with_rows_points_to_upgrade_script() {
+        let conn = mid_shape_db(true);
+        let err = migrate(&conn).expect_err("有行时不许自动重建").to_string();
+        assert!(err.contains("upgrade_batch_audit_v9.py"), "{err}");
+        assert!(err.contains("不得删库"), "{err}");
+        let n: i64 = conn.query_row("SELECT count(*) FROM batch_audit", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1, "拒绝之后那一行必须还在");
+    }
+
+    #[test]
+    fn batch_audit_column_mismatch_never_advises_dropping_db() {
+        let conn = Connection::open_in_memory().unwrap();
+        // 少一列：`not_fetched` 缺
+        conn.execute_batch(
+            "CREATE TABLE batch_audit (batch_id TEXT PRIMARY KEY, recorded_at TEXT NOT NULL,
+             dump_dir TEXT NOT NULL, files INTEGER NOT NULL, understood INTEGER NOT NULL,
+             models INTEGER NOT NULL, source TEXT NOT NULL, reason TEXT, due INTEGER NOT NULL,
+             written INTEGER NOT NULL, params_empty INTEGER NOT NULL, not_found INTEGER NOT NULL);",
+        )
+        .unwrap();
+        let err = migrate(&conn).expect_err("列数不符必须拒").to_string();
+        assert!(err.contains("upgrade_batch_audit_v9.py"), "append-only 表要给出可执行出路：{err}");
+        assert!(!err.contains("请删库重导"), "不能建议删库：{err}");
     }
 
     fn registry() -> SlotRegistry {
