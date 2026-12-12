@@ -1344,7 +1344,9 @@ fn is_iso_day(v: &str) -> bool {
         return false;
     }
     let (y, m, d) = match (v[0..4].parse::<i32>(), v[5..7].parse::<u32>(), v[8..10].parse::<u32>()) {
-        (Ok(y), Ok(m), Ok(d)) => (y, m, d),
+        // 年份收在 1900..=9999（review 371 nit）：`0000-01-01`、`-020-12-12` 也是「10 字符带两个横线」，
+        // 放进去会让排期算到史前，且这种行只会被反复选中一次、`record` 后才自愈，不值得留。
+        (Ok(y), Ok(m), Ok(d)) if (1900..=9999).contains(&y) => (y, m, d),
         _ => return false,
     };
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;

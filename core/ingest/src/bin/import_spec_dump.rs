@@ -12,9 +12,10 @@
 //!   --db .local/ictwb.db --dump .local/spec-dump --report .local/spec-import-report.json
 //! ```
 //!
-//! `--complete`：人工声明「这批 dump 抓全了」。补参队列判「官网没有」只认全量批次
-//! （`<dump>/manifest.json` 的 `{"complete": true}` 或这个开关）；不声明时，批次里缺席的型号
-//! 只算「这次没抓到」，按次日/第三日重试。本仓不生产 dump，所以这个开关是「全量」的兜底声明。
+//! `--complete --expect N`：人工声明「这批 dump 抓全了，共 N 个型号」。
+//! 补参队列判「官网没有」只认全量批次：`<dump>/manifest.json` 的 `{"complete": true}`（且无失败标记），
+//! 或本开关（且无失败标记 + 实际 `.json` 条数与 N 一致）。不声明/对不上时，批次里缺席的型号
+//! 只算「这次没抓到」（`not_fetched`），按次日/第三日重试。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -38,6 +39,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 人工声明「这批 dump 是全量」。没有 manifest 时，这是唯一能让「官网没有」这条路走通的开关：
     // 本仓没有 dump 的生产方（抓取脚本在仓外），所以不能指望它一定写 manifest.json。
     let mut assume_complete = false;
+    // `--complete` 必须带这个数：把「声明全量」变成「声明 + 对账」，否则一批只抓一半
+    // 也会被当成全量（review 372 P3-1）。
+    let mut expect_count: Option<usize> = None;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -47,6 +51,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--dump" => { dump = PathBuf::from(&args[i + 1]); i += 2; }
             "--report" => { report = Some(PathBuf::from(&args[i + 1])); i += 2; }
             "--complete" => { assume_complete = true; i += 1; }
+            "--expect" => {
+                expect_count = Some(args[i + 1].parse::<usize>()?);
+                i += 2;
+            }
             other => return Err(format!("未知参数 {other}").into()),
         }
     }
@@ -145,7 +153,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let today = ictwb_spec_job::schedule::today(conn)?;
     let due_skus = ictwb_spec_job::schedule::at_startup(conn, &today)?;
     // 这批 dump 有没有声明「全量抓过」：没有声明就**不许**把缺席判成「官网没有」
-    let batch_complete = assume_complete || ictwb_ingest::dump_batch_is_complete(&dump);
+    let batch = ictwb_ingest::evaluate_dump_batch(&dump, assume_complete, expect_count);
+    let batch_complete = batch.complete;
+    if let Some(why) = &batch.reason {
+        eprintln!("补参队列：本批**不按全量**处理 —— {why}");
+    }
     let matched_ids: BTreeSet<String> = matched.iter().map(|(_, sid)| sid.clone()).collect();
     let mut queue_report = serde_json::Map::new();
     for sku in &due_skus {
@@ -163,9 +175,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         } else {
             // 没有全量声明：缺席只说明「这批没抓到」，不能判成官网没有
-            // （用户 2026-12-12 拍板）。借 timeout 走可重试排期，备注写清真实原因。
+            // （用户 2026-12-12 拍板）。用 `not_fetched` 而不是借 `timeout`：
+            // 这次根本没发请求，写成超时会把排查的人引去查网络。
             (
-                AttemptResult::Failed(FailReason::Timeout),
+                AttemptResult::Failed(FailReason::NotFetched),
                 Some("这批 dump 未声明全量，型号缺席按「这次没抓到」处理，按次日/第三日重试"),
             )
         };
@@ -204,6 +217,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "spec_job": {
             "today": today,
             "dump_batch_complete": batch_complete,
+            "dump_batch_complete_source": batch.source,
+            "dump_batch_complete_reason": batch.reason,
             "due": due_skus.len(),
             "processed": queue_report,
         },

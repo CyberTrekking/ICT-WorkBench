@@ -173,9 +173,29 @@ fn non_iso_dates_are_rejected_at_the_write_boundary() {
         it.due_on = Some(bad.to_string());
         assert!(upsert_spec_job_item(&conn, &it).is_err(), "非 ISO 日期必须被拒：{bad}");
     }
+    // 年份也要收口：`0000-01-01` / 负年同样是「10 字符带两个横线」，排期会算到史前（review 371 nit）
+    for bad in ["0000-01-01", "-020-12-12"] {
+        let mut it = base.clone();
+        it.due_on = Some(bad.to_string());
+        assert!(upsert_spec_job_item(&conn, &it).is_err(), "年域外的日期必须被拒：{bad}");
+    }
     let mut ok = base.clone();
     ok.due_on = Some("2028-02-29".to_string());
     assert!(upsert_spec_job_item(&conn, &ok).is_ok(), "闰年 2/29 是合法日子");
+}
+
+#[test]
+fn not_fetched_is_a_retryable_reason_not_a_permanent_one() {
+    // 「这批没抓到」和「官网没有」是两件事：前者必须回队，后者直接转人工。
+    // 借 timeout 表达时期备注与 fail_reason 打架（review 371 P3-1），本用例钉住新语义。
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0273", "2026-12-12").unwrap();
+    let item = schedule::record(&conn, "MODEL-0273", "2026-12-12", AttemptResult::Failed(FailReason::NotFetched)).unwrap();
+    assert_eq!(item.state, "failed");
+    assert_eq!(item.fail_reason.as_deref(), Some("not_fetched"));
+    assert_eq!(item.due_on.as_deref(), Some("2026-12-13"));
+    assert!(FailReason::NotFetched.auto_resumable());
+    assert!(!FailReason::NotFound.auto_resumable(), "官网没有的不该回队");
 }
 
 #[test]

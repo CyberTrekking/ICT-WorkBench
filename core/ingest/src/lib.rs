@@ -636,27 +636,96 @@ pub fn import_quote(
     Ok(report)
 }
 
-/// dump 批次是否**声明了全量**：`<dir>/manifest.json` 里 `{"complete": true}`。
-///
-/// 为什么需要（round 371，收 review 370 P2-1）：`import_spec_dump` 原来把「这批里没这个型号」
-/// 一律记 `not_found` 并转人工，而 `load_dump` 只认 `.json`——抓取失败留下的 `api-error`
-/// 标记文件、或只抓了一部分的目录，在代码眼里与「官网确实没这型号」长得一模一样。
-/// 一次误判就把型号永久移出自动补参（`not_found` 不可自动重试、`enqueue` 又不会重排老型号）。
-///
-/// 现在只有**明确声明全量**的批次才有资格判「官网没有」；没声明的批次里缺席只算
-/// 「这次没抓到」，按次日/第三日重试（用户 2026-12-12 拍板）。
-pub fn dump_batch_is_complete(dir: &std::path::Path) -> bool {
-    let p = dir.join("manifest.json");
-    let Ok(text) = std::fs::read_to_string(&p) else {
-        return false;
-    };
-    match serde_json::from_str::<serde_json::Value>(&text) {
-        Ok(v) => v.get("complete").and_then(|c| c.as_bool()).unwrap_or(false),
-        Err(_) => false,
-    }
+/// dump 批次的完整性判定结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchCompleteness {
+    /// 这批是否**可以**当作「抓全了」——只有它才允许把批次里缺席的型号判成「官网没有」。
+    pub complete: bool,
+    /// 这个结论从哪来：`manifest` ｜ `flag` ｜ `none`。写进报告，事后能追「谁说的全量」。
+    pub source: &'static str,
+    /// 没认下来的原因（给人看的一句话）。
+    pub reason: Option<String>,
 }
 
-/// 组合依赖图导入结果。
+/// 判定 dump 批次是否抓全。**默认不认**，只有两条路能认：
+///
+/// 1. `<dir>/manifest.json` 里 `{"complete": true}`，且目录里没有 `api-error` / `blocked` 失败标记；
+/// 2. 命令行 `--complete` **同时给了 `--expect N`**：目录里没有失败标记，且 `.json` 个数正好是 N。
+///
+/// 为什么这么严（round 373，收 review 371 P2 + 372 P3）：`manifest` 只是一个布尔自称，
+/// 目录里同时躺着 `api-error` / `blocked` 时它照样是 true——真实 `.local/spec-dump/` 就是
+/// 337 个 json + 这几个失败标记。不核对就把「这批没抓到」判成「官网没有」，是不可逆的误判
+/// （`not_found` 不自动重试，`enqueue` 也不重排老型号）。所以：
+/// - 磁盘上 `complete: false` 时，人工 `--complete` **直接被否决**，不让人手静默推翻机器结论；
+/// - `--complete` 必须带数量，把「声明」变成「声明 + 对账」。
+pub fn evaluate_dump_batch(
+    dir: &std::path::Path,
+    flag_complete: bool,
+    expect: Option<usize>,
+) -> BatchCompleteness {
+    let none = |reason: Option<String>| BatchCompleteness { complete: false, source: "none", reason };
+
+    // 失败标记：抓取方留下的「这次挂了」的证据，任何「全量」声明都不能盖过它。
+    let markers: Vec<String> = std::fs::read_dir(dir)
+        .map(|it| {
+            it.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_lowercase())
+                .filter(|n| n.contains("api-error") || n.contains("blocked"))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let manifest_text = std::fs::read_to_string(dir.join("manifest.json")).ok();
+    let manifest = manifest_text
+        .as_deref()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
+        .and_then(|v| v.get("complete").and_then(|c| c.as_bool()));
+
+    if manifest == Some(false) {
+        return none(Some(
+            "磁盘 manifest 明确写了 complete:false，人工 --complete 不予采纳".to_string(),
+        ));
+    }
+
+    if flag_complete {
+        let Some(n) = expect else {
+            return none(Some("--complete 必须同时给 --expect N（实际 .json 条数）".to_string()));
+        };
+        if !markers.is_empty() {
+            return none(Some(format!(
+                "目录里有失败标记 {}，不能声称为全量",
+                markers.join(", ")
+            )));
+        }
+        let actual = std::fs::read_dir(dir)
+            .map(|it| {
+                it.filter_map(|e| e.ok())
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+                    .count()
+            })
+            .unwrap_or(0);
+        if actual != n {
+            return none(Some(format!(
+                "--expect {n} 与实际 .json 条数 {actual} 对不上"
+            )));
+        }
+        return BatchCompleteness { complete: true, source: "flag", reason: None };
+    }
+
+    if manifest == Some(true) {
+        if !markers.is_empty() {
+            return none(Some(format!(
+                "manifest 声称全量，但目录里有失败标记 {}",
+                markers.join(", ")
+            )));
+        }
+        return BatchCompleteness { complete: true, source: "manifest", reason: None };
+    }
+
+    none(None)
+}
+
+/// 组合依赖图导入结果。/// 组合依赖图导入结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompositionReport {
     /// 新插入的边。
@@ -1582,21 +1651,51 @@ mod tests {
     }
 
     #[test]
-    fn dump_batch_completeness_needs_an_explicit_manifest() {
-        // 没有声明 = 不完整：缺席不许当「官网没有」
-        let dir = std::env::temp_dir().join(format!("ictwb-dump-complete-{}", std::process::id()));
+    fn dump_batch_completeness_needs_declaration_and_reconciliation() {
+        let dir = std::env::temp_dir().join(format!("ictwb-dump-batch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(!dump_batch_is_complete(&dir), "空目录不能算全量");
+        let touch = |name: &str, body: &str| std::fs::write(dir.join(name), body).unwrap();
 
-        std::fs::write(dir.join("manifest.json"), "{\"complete\": false}").unwrap();
-        assert!(!dump_batch_is_complete(&dir), "显式 false 也不算");
+        // 1) 空目录、没声明：不认
+        let r = evaluate_dump_batch(&dir, false, None);
+        assert!(!r.complete && r.source == "none", "{r:?}");
 
-        std::fs::write(dir.join("manifest.json"), "{\"complete\": true}").unwrap();
-        assert!(dump_batch_is_complete(&dir), "显式 true 才算");
+        // 2) 只有 manifest true，没有失败标记：认，来源是 manifest
+        touch("manifest.json", "{\"complete\": true}");
+        let r = evaluate_dump_batch(&dir, false, None);
+        assert!(r.complete && r.source == "manifest", "{r:?}");
 
-        std::fs::write(dir.join("manifest.json"), "not json").unwrap();
-        assert!(!dump_batch_is_complete(&dir), "坏文件按不完整处理，不许猜");
+        // 3) manifest 仍 true，但目录里有抓取失败标记：不认（review 371 P2 的复现面）
+        touch("api-error", "");
+        let r = evaluate_dump_batch(&dir, false, None);
+        assert!(!r.complete, "有失败标记时 manifest 的「全量」不算数：{r:?}");
+        assert!(r.reason.as_deref().unwrap_or("").contains("失败标记"), "{r:?}");
+        std::fs::remove_file(dir.join("api-error")).unwrap();
+
+        // 4) 磁盘明确写 false 时，人工 --complete 也不许推翻
+        touch("manifest.json", "{\"complete\": false}");
+        let r = evaluate_dump_batch(&dir, true, Some(0));
+        assert!(!r.complete && r.source == "none", "机器否决不许被手工声明推翻：{r:?}");
+
+        // 5) 人工声明必须对账：--complete 不带数量不认
+        std::fs::remove_file(dir.join("manifest.json")).unwrap();
+        let r = evaluate_dump_batch(&dir, true, None);
+        assert!(!r.complete, "{r:?}");
+        assert!(r.reason.as_deref().unwrap_or("").contains("--expect"), "{r:?}");
+
+        // 6) 数量对不上不认；对上了才认，来源是 flag
+        touch("A.json", "{}");
+        touch("B.json", "{}");
+        let r = evaluate_dump_batch(&dir, true, Some(3));
+        assert!(!r.complete, "少一个就不算全量：{r:?}");
+        let r = evaluate_dump_batch(&dir, true, Some(2));
+        assert!(r.complete && r.source == "flag", "{r:?}");
+
+        // 7) 人工声明 + 失败标记：不认
+        touch("blocked", "");
+        let r = evaluate_dump_batch(&dir, true, Some(2));
+        assert!(!r.complete, "{r:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

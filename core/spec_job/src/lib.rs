@@ -243,7 +243,10 @@ impl State {
     }
 }
 
-/// 失败原因（8 个，与 §9.2 一致）。
+/// 失败原因（9 个：§9.2 的 8 个 + round 373 按用户拍板加的 `NotFetched`）。
+///
+/// `NotFetched` 不在原 §9.2 枚举里，属**新增口径**：它表达「这批没抓到」，
+/// 与 `NotFound`（官网确实没有）必须分开——前者可重试，后者直接转人工。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailReason {
     RateLimited,
@@ -254,6 +257,12 @@ pub enum FailReason {
     NotFound,
     ParamsEmpty,
     Unknown,
+    /// 这一次**根本没去抓**（批次里没这个型号，且这批没声明抓全）。
+    ///
+    /// 为什么单列一个值（round 373，用户 2026-12-12 拍板「加」）：原来借用 `timeout`，
+    /// 结果 `parse_notes` 写「补参失败（timeout）」、`fail_reason` 也落 timeout，
+    /// 排查的人会去查网络，而真相是这次没发请求。可按原因分开的前提是原因说真话。
+    NotFetched,
 }
 
 impl FailReason {
@@ -273,7 +282,8 @@ impl FailReason {
 
     /// 只有这两类允许自动续跑（过滤键是 fail_reason，不是 state）。
     pub fn auto_resumable(self) -> bool {
-        matches!(self, FailReason::Timeout | FailReason::RateLimited)
+        // NotFetched 也算可重试：这批没抓到不等于官网没有，下次抓全了可能就有了。
+        matches!(self, FailReason::Timeout | FailReason::RateLimited | FailReason::NotFetched)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -286,6 +296,7 @@ impl FailReason {
             FailReason::NotFound => "not_found",
             FailReason::ParamsEmpty => "params_empty",
             FailReason::Unknown => "unknown",
+            FailReason::NotFetched => "not_fetched",
         }
     }
 }
