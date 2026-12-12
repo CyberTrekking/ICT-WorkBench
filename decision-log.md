@@ -41,3 +41,4 @@
 | 2026-12-12 | round 374（收 373 判词） | **批次失败改认清单不认文件名**：`evaluate_dump_batch` 去掉 `api-error`/`blocked` 文件名枚举（误杀历史样本目录、误放改名产物），改读 `manifest.json.failed`（非空即拒并点名）；`--expect` 要求 `>=1`、计数排除 `manifest.json` 且只数文件；manifest 全量优先于人手数错；`--expect` 单给报错；报告记 `dump_batch_expect`。测试 724/0 | review ROUND 373 P2-373-1 + P3×2 |
 | 2026-12-12 | round 375（收 374 判词） | **`failed` 从可选改必填并校验形状**：`complete:true` 时缺 `failed` 键、非数组、混入非字符串一律拒并给专门 reason；`failed: []` 才表示本批无失败；`load_dump` 补 `is_file` 防 `.json` 目录崩。测试 724/0 | review ROUND 374 P2-374-1 + nit |
 | 2026-12-12 | round 376（收 375 判词） | **manifest 全量也要 ≥1 个型号**：空目录 + `failed:[]` 不再认（抓取全挂的最危险形状）；失败清单点名已抓型号时 reason 提示「可能来自别的批次」；文档写明「机器声明全量的前提是先能统计失败」。测试 724/0 | review ROUND 375 P3-375-1 |
+| 2026-12-12 | round 377（收 376 判词） | **闸门量型号不量文件**：`evaluate_dump_batch` 增 `loaded_models`（来自 `load_dump` 的 `items.len()`），两条路径都要求 ≥1，拦截页 json 不再算抓到；manifest 的 `models: N` 必须与目录 `.json` 数相等，否则拒。测试 724/0 | review ROUND 376 P3-376-1 |

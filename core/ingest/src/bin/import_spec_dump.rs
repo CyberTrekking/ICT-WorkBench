@@ -156,7 +156,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if expect_count.is_some() && !assume_complete {
         return Err("--expect 只在 --complete 下有意义，单独给会被静默忽略，所以这里直接拒".into());
     }
-    let batch = ictwb_ingest::evaluate_dump_batch(&dump, assume_complete, expect_count);
+    // 传「真正解析出的型号数」而不是文件数：拦截页也会落成 `<型号>.json`，按文件数算等于没抓也算抓到。
+    let batch = ictwb_ingest::evaluate_dump_batch(&dump, assume_complete, expect_count, items.len());
     let batch_complete = batch.complete;
     if let Some(why) = &batch.reason {
         eprintln!("补参队列：本批**不按全量**处理 —— {why}");

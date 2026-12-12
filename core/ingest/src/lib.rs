@@ -652,6 +652,9 @@ pub struct BatchCompleteness {
 /// 1. `<dir>/manifest.json` 写 `{"complete": true, "failed": []}`——**本批失败清单为空**才算全量；
 /// 2. 命令行 `--complete --expect N`：`.json` 条数（不含 `manifest.json`）正好是 N，且 `N >= 1`。
 ///
+/// 两条路都还要过同一道「型号数」闸门：`loaded_models >= 1`（`load_dump` 真正解析出的型号数）。
+/// 只数文件会把「WAF 拦截页也落成 `<型号>.json`」当成抓到了东西——目录看着是满的，实际一个型号都没解析出来。
+///
 /// 为什么不再按文件名找 `api-error` / `blocked`（round 374，收 review 373 P2-1）：按名字枚举
 /// 两头都错——真实 `.local/spec-dump/` 里那两个是同名**样本目录**（12-08 建的），跟今天这批无关，
 /// 却让 `--complete --expect 337` 永久被拒；反过来把失败产物换个名字（`challenge` / `scrape-failed`）
@@ -665,6 +668,7 @@ pub fn evaluate_dump_batch(
     dir: &std::path::Path,
     flag_complete: bool,
     expect: Option<usize>,
+    loaded_models: usize,
 ) -> BatchCompleteness {
     let none = |reason: Option<String>| BatchCompleteness { complete: false, source: "none", reason };
 
@@ -745,14 +749,28 @@ pub fn evaluate_dump_batch(
     }
 
     if declared == Some(true) {
-        // 数量下限：flag 路径有 `n >= 1`，manifest 路径也必须有——否则「抓取全挂、脚本如实写
-        // failed:[]、目录 0 个型号」会整队判成 not_found（review 375 P3-1，与 --expect 0 同一条原则）。
-        let count = count_model_json(dir);
-        if count == 0 {
+        // 数量闸门量的是「解析出几个型号」，不是「目录里有几个 .json」——后者把拦截页也当成功
+        // （review 376 P3-1：3 个毒 json 就能让整队判死，报告里 dump_models=0 没人看）。
+        // `load_dump` 用 `items.is_empty()` 才跳过，所以「参数为空的真型号」会进 `loaded_models`，不会误杀。
+        if loaded_models == 0 {
             return none(Some(
-                "manifest 声称全量、失败清单为空，但本批 0 个型号 json——不能据此把缺席判成「官网没有」"
+                "manifest 声称全量、失败清单为空，但本批一个型号都没解析出来（json 可能全是拦截页/坏结构）\
+                 ——不能据此把缺席判成「官网没有」"
                     .to_string(),
             ));
+        }
+        // manifest 自带的 `models: N` 要与实际文件数对账：自称 337、目录只有 1 个，说明清单与产物不是同一批。
+        let declared_models = manifest
+            .as_ref()
+            .and_then(|v| v.get("models"))
+            .and_then(|m| m.as_u64());
+        if let Some(n) = declared_models {
+            let actual = count_model_json(dir) as u64;
+            if n != actual {
+                return none(Some(format!(
+                    "manifest 自称 models={n}，目录实际 {actual} 个型号 json，对不上"
+                )));
+            }
         }
         return BatchCompleteness { complete: true, source: "manifest", reason: None };
     }
@@ -764,6 +782,11 @@ pub fn evaluate_dump_batch(
         if n == 0 {
             return none(Some(
                 "--expect 0：这批一个型号都没抓到，不能声明全量".to_string(),
+            ));
+        }
+        if loaded_models == 0 {
+            return none(Some(
+                "--complete 声明的这批，一个型号都没解析出来（json 可能全是拦截页/坏结构）".to_string(),
             ));
         }
         let actual = count_model_json(dir);
@@ -1731,30 +1754,34 @@ mod tests {
         let write = |d: &std::path::Path, name: &str, body: &str| {
             std::fs::write(d.join(name), body).unwrap()
         };
+        // 默认按「目录里每个 .json 都解析成了型号」算；拦截页那类场景再直接调底层函数传 0。
+        let ev = |d: &std::path::Path, flag: bool, expect: Option<usize>| {
+            evaluate_dump_batch(d, flag, expect, count_model_json(d))
+        };
 
         // 1) 空目录、没声明：不认
         let d = mk("empty");
-        let r = evaluate_dump_batch(&d, false, None);
+        let r = ev(&d, false, None);
         assert!(!r.complete && r.source == "none", "{r:?}");
 
         // 2) manifest true + 空失败清单 + 有型号：认，来源 manifest
         let d = mk("manifest-ok");
         write(&d, "M1.json", "{}");
         write(&d, "manifest.json", "{\"complete\": true, \"failed\": []}");
-        let r = evaluate_dump_batch(&d, false, None);
+        let r = ev(&d, false, None);
         assert!(r.complete && r.source == "manifest", "{r:?}");
 
         // 3) 失败清单非空：不认，且点名失败型号
         let d = mk("manifest-failed");
         write(&d, "manifest.json", "{\"complete\": true, \"failed\": [\"MODEL-0273\"]}");
-        let r = evaluate_dump_batch(&d, false, None);
+        let r = ev(&d, false, None);
         assert!(!r.complete && r.reason.as_deref().unwrap_or("").contains("MODEL-0273"), "{r:?}");
 
         // 3b) 清单点名的型号本批其实抓到了：仍拒，但 reason 要提示「可能是别的批的清单」
         let d = mk("manifest-contradict");
         write(&d, "MODEL-0273.json", "{}");
         write(&d, "manifest.json", "{\"complete\": true, \"failed\": [\"MODEL-0273\"]}");
-        let r = evaluate_dump_batch(&d, false, None);
+        let r = ev(&d, false, None);
         assert!(!r.complete, "{r:?}");
         assert!(r.reason.as_deref().unwrap_or("").contains("别的批次"), "{r:?}");
 
@@ -1766,18 +1793,18 @@ mod tests {
         write(&d.join("api-error"), "fake.json", "{}");
         write(&d.join("blocked"), "real.json", "{}");
         write(&d, "M1.json", "{}");
-        let r = evaluate_dump_batch(&d, true, Some(1));
+        let r = ev(&d, true, Some(1));
         assert!(r.complete && r.source == "flag", "同名历史样本目录不该否决本批：{r:?}");
 
         // 5) 文件名的误放面：失败产物改叫 challenge，清单没写 → 数量对上就认（这是「文件名单」的极限，
         //    所以正确做法是抓取方把失败型号写进 manifest.failed，见 3）
         write(&d, "challenge", "<html>");
-        let r = evaluate_dump_batch(&d, true, Some(1));
+        let r = ev(&d, true, Some(1));
         assert!(r.complete, "文件名不参与判定：{r:?}");
 
         // 6) --expect 0（空目录最常见的一格）：拒
         let d = mk("expect-zero");
-        let r = evaluate_dump_batch(&d, true, Some(0));
+        let r = ev(&d, true, Some(0));
         assert!(!r.complete && r.reason.as_deref().unwrap_or("").contains("--expect 0"), "{r:?}");
 
         // 7) manifest 自己不算型号：2 个型号 + manifest，--expect 2 应认
@@ -1785,28 +1812,28 @@ mod tests {
         write(&d, "manifest.json", "{}");
         write(&d, "A.json", "{}");
         write(&d, "B.json", "{}");
-        let r = evaluate_dump_batch(&d, true, Some(2));
+        let r = ev(&d, true, Some(2));
         assert!(r.complete && r.source == "flag", "manifest.json 不该被算进型号数：{r:?}");
 
         // 8) 人为数量对不上：不认，但 manifest 说全量时回落 manifest（多说一句不该把好批次打回）
-        let r = evaluate_dump_batch(&d, true, Some(9));
+        let r = ev(&d, true, Some(9));
         assert!(!r.complete, "{r:?}");
         write(&d, "manifest.json", "{\"complete\": true, \"failed\": []}");
-        let r = evaluate_dump_batch(&d, true, Some(9));
+        let r = ev(&d, true, Some(9));
         assert!(r.complete && r.source == "manifest", "人手数错了应回落 manifest：{r:?}");
 
         // 9) 磁盘明确 false：人手声明不许推翻
         let d = mk("manifest-false");
         write(&d, "A.json", "{}");
         write(&d, "manifest.json", "{\"complete\": false}");
-        let r = evaluate_dump_batch(&d, true, Some(1));
+        let r = ev(&d, true, Some(1));
         assert!(!r.complete && r.source == "none", "{r:?}");
 
         // 10) 声明全量但没给失败清单（最可能的未来抓取脚本写法）：拒，不许读成「没有失败」
         let d = mk("no-failed-key");
         write(&d, "A.json", "{}");
         write(&d, "manifest.json", "{\"complete\": true}");
-        let r = evaluate_dump_batch(&d, false, None);
+        let r = ev(&d, false, None);
         assert!(!r.complete && r.source == "none", "缺 failed 键必须拒：{r:?}");
         assert!(r.reason.as_deref().unwrap_or("").contains("failed"), "{r:?}");
 
@@ -1819,7 +1846,7 @@ mod tests {
             "{\"complete\": true, \"failed\": [\"MODEL-0273\", 3]}",
         ] {
             write(&d, "manifest.json", bad);
-            let r = evaluate_dump_batch(&d, false, None);
+            let r = ev(&d, false, None);
             assert!(!r.complete, "failed 形状不认识就必须拒：{bad} -> {r:?}");
         }
 
@@ -1827,22 +1854,47 @@ mod tests {
         let d = mk("shape-ok");
         write(&d, "A.json", "{}");
         write(&d, "manifest.json", "{\"complete\": true, \"failed\": []}");
-        let r = evaluate_dump_batch(&d, false, None);
+        let r = ev(&d, false, None);
         assert!(r.complete && r.source == "manifest", "{r:?}");
 
         // 13) manifest 说全量、失败清单为空，但本批 0 个型号：拒（与 --expect 0 同一条原则，
         //     review 375 P3-1：「抓取全挂 + 如实写空清单」正是最危险的那一格）
         let d = mk("manifest-zero");
         write(&d, "manifest.json", "{\"complete\": true, \"failed\": []}");
-        let r = evaluate_dump_batch(&d, false, None);
+        let r = ev(&d, false, None);
         assert!(!r.complete && r.source == "none", "{r:?}");
-        assert!(r.reason.as_deref().unwrap_or("").contains("0 个型号"), "{r:?}");
+        assert!(r.reason.as_deref().unwrap_or("").contains("没解析出来"), "{r:?}");
+
+        // 13b) 目录里有 3 个「毒 json」（内容是拦截页、文件名是型号名）：文件数够了，
+        //      但一个型号都没解析出来 —— 必须拒（review 376 P3-1：按文件数算等于没抓也算抓到）
+        let d = mk("poison-json");
+        for m in ["MODEL-0273", "MODEL-0283", "MODEL-0288"] {
+            write(&d, &format!("{m}.json"), "<html>blocked by waf</html>");
+        }
+        write(&d, "manifest.json", "{\"complete\": true, \"failed\": []}");
+        let r = evaluate_dump_batch(&d, false, None, 0);
+        assert!(!r.complete && r.source == "none", "毒 json 不许当型号：{r:?}");
+        assert!(r.reason.as_deref().unwrap_or("").contains("没解析出来"), "{r:?}");
+        let r = evaluate_dump_batch(&d, true, Some(3), 0);
+        assert!(!r.complete, "--complete 也不能按文件数认：{r:?}");
+
+        // 13c) manifest 自称 models=N 要对账：自称 337、目录只有 1 个 → 拒（清单与产物不是同一批）
+        let d = mk("models-mismatch");
+        write(&d, "A.json", "{}");
+        write(&d, "manifest.json", "{\"complete\": true, \"failed\": [], \"models\": 337}");
+        let r = ev(&d, false, None);
+        assert!(!r.complete && r.reason.as_deref().unwrap_or("").contains("models=337"), "{r:?}");
+
+        // 13d) models 对得上就认
+        write(&d, "manifest.json", "{\"complete\": true, \"failed\": [], \"models\": 1}");
+        let r = ev(&d, false, None);
+        assert!(r.complete && r.source == "manifest", "{r:?}");
 
         // 14) 一个型号的真全量：仍要认得下来（下限不能写高）
         let d = mk("one-model");
         write(&d, "A.json", "{}");
         write(&d, "manifest.json", "{\"complete\": true, \"failed\": []}");
-        assert!(evaluate_dump_batch(&d, false, None).complete);
+        assert!(ev(&d, false, None).complete);
 
         let _ = std::fs::remove_dir_all(&root);
     }
