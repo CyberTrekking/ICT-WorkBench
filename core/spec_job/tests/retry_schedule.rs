@@ -363,3 +363,35 @@ fn recovery_appends_note_instead_of_overwriting() {
     assert!(note.contains("等客户确认型号"), "人写的备注被抹了：{note}");
     assert!(note.contains("回收"), "要追加回收说明：{note}");
 }
+
+#[test]
+fn failed_result_does_not_pull_manual_rows_back() {
+    // round 397：已转人工的行，不该因为一次「可自动重试」的失败降回自动队列。
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0283", "2026-12-13").expect("入队");
+    schedule::record(
+        &conn,
+        "MODEL-0283",
+        "2026-12-13",
+        AttemptResult::Failed(FailReason::StructureChanged),
+    )
+    .expect("确定性失败");
+    let manual = schedule::record(
+        &conn,
+        "MODEL-0283",
+        "2026-12-14",
+        AttemptResult::Failed(FailReason::Timeout),
+    )
+    .expect("可重试失败");
+    assert_eq!(manual.state, "manual_required", "转人工是状态跃迁，不许降回自动队列");
+    assert!(manual.due_on.is_none());
+
+    // 反面：`done` 的行再报失败 = 参数又缺了，必须能重新排队（成功清零口径，用户已拍板）
+    schedule::enqueue(&conn, "MODEL-0273", "2026-12-13").expect("入队");
+    schedule::record(&conn, "MODEL-0273", "2026-12-13", AttemptResult::ParamsWritten).expect("成功");
+    let regap = schedule::record(&conn, "MODEL-0273", "2026-12-24", AttemptResult::Failed(FailReason::Timeout))
+        .expect("再缺参");
+    assert_eq!(regap.state, "failed", "done 之后再缺参要能回队列");
+    assert_eq!(regap.attempts, 1);
+    assert_eq!(regap.due_on.as_deref(), Some("2026-12-25"));
+}

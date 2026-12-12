@@ -1981,6 +1981,14 @@ pub mod schedule {
     ///
     /// `first_failed_on` 只在**第一次失败**时落，之后不再动——偏移量的原点一旦漂移，
     /// 「第三日」就变成了「第三次失败后的第三日」，与用户口径不符。
+    /// 备注追加：空则直接用新句，非空用「；」接上。原来的两处写法各拼一次，口径容易分叉。
+    fn join_note(base: Option<&str>, extra: &str) -> String {
+        match base {
+            Some(b) if !b.is_empty() => format!("{b}；{extra}"),
+            _ => extra.to_string(),
+        }
+    }
+
     pub fn record(
         conn: &Connection,
         sku: &str,
@@ -2014,6 +2022,31 @@ pub mod schedule {
             note: None,
         });
         item.last_attempt_at = Some(today.to_string());
+
+        // round 397（自报 (b)/(c)）：**终局态不许被一次失败拉回队列**。
+        //
+        // `record` 原来只看这一次结果：`done` 的行（已有参数）再被手工重抓、这次失败，
+        // 状态会被改回 `failed` 或 `manual_required`，`attempts` 也从 0 加到 1——
+        // 于是一个「有值就够」（D-411）的型号重新进了自动队列，还占了失败预算。
+        // `manual_required` 同理：转人工是**状态跃迁**，不该因为一次「可自动重试」的失败
+        // 降回 `failed` 再次自动跑。
+        // 两种终局态都只记「这次没成」这个事实，不动状态、不动预算、不清参数。
+        // 注意（round 397 自报）：`done` **不在**这个守卫里。`done` 的行再报失败，
+        // 可能是「参数又缺了」（成功清零口径，2026-12-12 用户拍板）——那种情况本来就该
+        // 重新排队试三次。我第一版把 `done` 也挡住，直接把
+        // `success_resets_budget_so_next_gap_gets_three_tries_again` 跑挂了，才确认这条边界。
+        if let AttemptResult::Failed(reason) = &result {
+            let why = reason.as_str();
+            if item.state == "manual_required" {
+                let extra = format!(
+                    "这次补参未成功（{why}），该行已转人工——保持 manual_required，不回到自动队列"
+                );
+                item.note = Some(join_note(item.note.as_deref(), &extra));
+                item.last_error = Some(why.to_string());
+                upsert_spec_job_item(conn, &item)?;
+                return Ok(item);
+            }
+        }
 
         match result {
             AttemptResult::ParamsWritten => {
@@ -2067,8 +2100,7 @@ pub mod schedule {
         }
 
         if let Some(extra) = note {
-            let base = item.note.clone().unwrap_or_default();
-            item.note = Some(if base.is_empty() { extra.to_string() } else { format!("{base}；{extra}") });
+            item.note = Some(join_note(item.note.as_deref(), extra));
         }
 
         upsert_spec_job_item(conn, &item)?;
