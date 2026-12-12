@@ -224,6 +224,6 @@ fn table_is_in_schema_guard_set() {
         .map(|(_, n)| *n)
         .expect("TABLE_COLUMNS 里必须有 spec_job_item");
     assert_eq!(n, expect);
-    // v9（round 385）：新增 `batch_audit`——加表必须升版本号，这里跟着版本走。
-    assert_eq!(ictwb_db::SCHEMA_VERSION, 9, "加表必须升版本号");
+    // v10（round 387）：`batch_audit` 形状定稿必须升版本号，这里跟着版本走。
+    assert_eq!(ictwb_db::SCHEMA_VERSION, 10, "加表/改表必须升版本号");
 }

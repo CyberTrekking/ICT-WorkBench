@@ -44,12 +44,17 @@ const DDL: &[&str] = &[
 /// v8（2026-12-12，D-587）：新增 `spec_job_item`（补参队列：首次失败日 / 下次 due / 尝试次数）。
 /// 只增表，不改旧表；老库（v7 及以下）按既有 `backup_before_upgrade` 备份后 `migrate` 重放 DDL 即补建。
 /// **注意**：表建了不等于补参在跑——调度入口在 `ictwb_spec_job::schedule`，App 侧调用点仍待壳落地。
-/// v9（2026-12-13，D-587 批次账）：新增 `batch_audit`（13 列）+ 三条 append-only 触发器。
-/// **形状于 round 386 定稿**（STRICT + `source` 四值枚举 NOT NULL）；round 385 当天产生的
-/// v9 库若表体是旧形状（`source TEXT` 可空），指纹自检会拦下，人工 `DROP TABLE batch_audit`
-/// 后重开即可（该表当天零行；`.local/ictwb.db` 已就地重建）。
+/// v9（2026-12-13，round 385 当日、**从未发布**）：`batch_audit` 的首版形状（`source TEXT` 可空、
+/// 非 STRICT）。**v9 形状自 round 387 起作废**——它只活过同一天、没出过仓，不构成兼容承诺。
+/// v10（2026-12-13，round 387，D-587 批次账定稿）：`batch_audit` 改 STRICT + `source` 四值枚举
+/// NOT NULL。**v9 形状的库不再靠「删表」升级**：`migrate` 见 v9 旧形状时——
+///   ① 表里 0 行 → 自动 DROP 后按新 DDL 重建（无审计可失，零成本）；
+///   ② 表里有行 → **拒绝打开**并指向 `scripts/upgrade_batch_audit_v9.py`：
+///      先 `VACUUM INTO` 备份、`CREATE TABLE batch_audit_keep AS SELECT`、再按新 DDL 重建、
+///      逐行回灌（`source NULL → 'none'`）。**有行的库禁止 DROP**——append-only 的账
+///      不能靠删表升级（round 386 审查 P3-386-1）。
 /// 只增表，不改旧表；旧库按既有备份流程升。
-pub const SCHEMA_VERSION: i32 = 9;
+pub const SCHEMA_VERSION: i32 = 10;
 
 /// 每张表**含主键在内的全部列**数（与 `core/schema/sql/*.sql` 的 DDL 逐表对齐，
 /// 数的是 `pragma_table_info` 的行数，主键列也算一列）。
@@ -363,6 +368,42 @@ fn configure(conn: &Connection) -> SqlResult<()> {
     Ok(())
 }
 
+/// v9 旧形状 `batch_audit`（`source` 可空、非 STRICT）→ v10 的升级入口。
+///
+/// 只有「表在 + `source` 可空」才算旧形状：v10 的 `source` 是 `NOT NULL`，`pragma_table_info`
+/// 的 `notnull` 直接可分，不必比对整段 DDL 文本（后者对空白/注释敏感）。
+fn upgrade_legacy_batch_audit(conn: &Connection) -> Result<(), DbError> {
+    let exists: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='batch_audit'",
+        [],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        return Ok(());
+    }
+    let notnull: Option<i64> = conn
+        .query_row(
+            "SELECT \"notnull\" FROM pragma_table_info('batch_audit') WHERE name='source'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    // `source` 列不在（更早的试验形状）也按旧形状处理：一律走同一条升级路径。
+    let legacy = notnull.map(|n| n == 0).unwrap_or(true);
+    if !legacy {
+        return Ok(());
+    }
+    let rows: i64 = conn.query_row("SELECT count(*) FROM batch_audit", [], |r| r.get(0))?;
+    if rows > 0 {
+        return Err(DbError::Schema(format!(
+            "batch_audit 是 v9 当日未发布的旧形状（`source` 可空、非 STRICT），且已有 {rows} 行审计记录。             **禁止 DROP**：append-only 的账不能靠删表升级。请先跑              `python3 scripts/upgrade_batch_audit_v9.py --db <该库>`：             它会 VACUUM INTO 备份 → 原表数据暂存 → 按 v10 DDL 重建 → 逐行回灌（source NULL → 'none'）"
+        )));
+    }
+    // 零行：没有审计可失，自动重建（下一次 DDL 循环会按新形状建表）。
+    conn.execute_batch("DROP TABLE batch_audit")?;
+    Ok(())
+}
+
 /// 建表 + 补列 + 记版本（幂等）。
 ///
 /// 三件事缺一不可：
@@ -377,6 +418,9 @@ pub fn migrate(conn: &Connection) -> Result<(), DbError> {
             "库结构版本 {found} 高于本程序支持的 {SCHEMA_VERSION}：请升级程序，勿用旧版写新库"
         )));
     }
+    // v9 旧形状 → v10：必须是**升级动作**，不是「删库重导」的注释建议（round 387，收 386 P3）。
+    // 空表自动重建（无审计可失）；有行拒绝打开并指向带备份与逐行回灌的脚本——账不能靠删表升级。
+    upgrade_legacy_batch_audit(conn)?;
     for ddl in DDL {
         conn.execute_batch(ddl)?;
     }
@@ -408,8 +452,16 @@ pub fn migrate(conn: &Connection) -> Result<(), DbError> {
     let expect = expected_schema_fingerprint().map_err(DbError::Sql)?;
     if actual != expect {
         let diff = fingerprint_diff(&actual, &expect);
+        // append-only 表不能「删库重导」解决：那等于拿删表升级账本（386 审查 P3-386-1）。
+        let hint = if diff.iter().any(|d| d.contains("batch_audit")) {
+            "batch_audit 是 append-only 账本，**不得删库/删表解决**：请跑 \
+             `python3 scripts/upgrade_batch_audit_v9.py --db <该库>`（VACUUM INTO 备份 → 暂存数据 → \
+             按 v10 DDL 重建 → 逐行回灌）；其它表可删库重导或按 docs 人工迁移"
+        } else {
+            "旧库不做自动改表；请删库重导，或按 docs 人工迁移"
+        };
         return Err(DbError::Schema(format!(
-            "库对象形态与源码不一致（{} 处）：{}。             旧库不做自动改表；请删库重导，或按 docs 人工迁移",
+            "库对象形态与源码不一致（{} 处）：{}。             {hint}",
             diff.len(),
             diff.join("；")
         )));
@@ -625,6 +677,57 @@ mod tests {
             source_count: 1,
             source_domains: vec!["example.invalid".into()],
         }
+    }
+
+    /// v9 当日未发布形状（`source` 可空、非 STRICT）。升级用例只在这里出现这份 DDL，
+    /// 别处只认 v10——它是一条**历史形状**，不是可继续使用的第二个版本。
+    const LEGACY_V9_BATCH_AUDIT: &str = "CREATE TABLE batch_audit (
+        batch_id TEXT PRIMARY KEY, recorded_at TEXT NOT NULL, dump_dir TEXT NOT NULL,
+        files INTEGER NOT NULL, understood INTEGER NOT NULL, models INTEGER NOT NULL,
+        source TEXT, reason TEXT, due INTEGER NOT NULL, written INTEGER NOT NULL,
+        params_empty INTEGER NOT NULL, not_found INTEGER NOT NULL, not_fetched INTEGER NOT NULL
+    );";
+
+    fn legacy_db(with_row: bool) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(LEGACY_V9_BATCH_AUDIT).unwrap();
+        conn.pragma_update(None, "user_version", 9).unwrap();
+        if with_row {
+            conn.execute(
+                "INSERT INTO batch_audit (batch_id, recorded_at, dump_dir, files, understood, models,
+                 source, reason, due, written, params_empty, not_found, not_fetched)
+                 VALUES ('b-legacy','2026-12-13T00:00:00Z','d',1,1,1,NULL,'rejected',1,0,0,0,1)",
+                [],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn empty_v9_batch_audit_is_rebuilt_by_migrate() {
+        let conn = legacy_db(false);
+        migrate(&conn).expect("零行旧形状应自动重建");
+        let notnull: i64 = conn
+            .query_row(
+                "SELECT \"notnull\" FROM pragma_table_info('batch_audit') WHERE name='source'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(notnull, 1, "重建后 source 必须 NOT NULL");
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION as i64);
+    }
+
+    #[test]
+    fn v9_batch_audit_with_rows_refuses_instead_of_dropping() {
+        let conn = legacy_db(true);
+        let err = migrate(&conn).expect_err("有行的旧账必须拒绝，不许 DROP").to_string();
+        assert!(err.contains("禁止 DROP"), "{err}");
+        assert!(err.contains("upgrade_batch_audit_v9.py"), "要给出可执行出路：{err}");
+        let n: i64 = conn.query_row("SELECT count(*) FROM batch_audit", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1, "拒绝之后那一行必须还在");
     }
 
     fn registry() -> SlotRegistry {
