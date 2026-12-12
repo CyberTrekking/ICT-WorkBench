@@ -568,7 +568,13 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 )
             })
             .and_then(|r| r["at_least"].as_u64());
+        // round 414：写了「主备」的层，口径句不能再说「合计 96 口」——那读起来像要 96 口容量。
+        let standby = layer_is_standby(&seg);
         let port_basis = match per_cap {
+            Some(k) if qty > 1 && standby => json!(format!(
+                "按 {} 台主备：每台 ≥{} 口，同时在用的只有 {} 口（容量按 {} 口算，不乘台数）",
+                qty, k, k, k
+            )),
             Some(k) if qty > 1 => json!(format!(
                 "按 {} 台分：每台 ≥{} 口、合计 {} 口（原文口数按**每台**读；若那是整单合计，请写「合计 {} 口、{} 台」）",
                 qty,
@@ -579,7 +585,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             )),
             _ => json!(null),
         };
-        lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect, "port_basis": port_basis}));
+        lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect, "port_basis": port_basis, "redundancy": if standby && qty > 1 { json!("active_standby") } else { json!(null) }}));
 
         // 剩下的功能要求只提示、不判定：这几个词在库里还没有对应槽位，硬套会误杀。
         // （三层路由已升为 hard 判定，见上面 D-477。）
@@ -1107,6 +1113,17 @@ fn mask_ultra_rate_as_skip(t: &str) -> String {
 /// round 410（392 判词 nit 2）：400G / 100G 这类层原来和「网线、机柜」一起列在
 /// 「另需采购（库里没有）」下面。文案方向是错的：网线是去五金店买，400G 交换机是
 /// 产品池里根本没有、要单独立项另找供应商——混在一句里，客户会以为「再买一台」就完事。
+/// 这一层明说了「主备 / 热备 / 冗余」吗（round 414）。
+///
+/// 实测：`核心交换机 48个千兆电口 2台（主备）` 原来给的口径是「每台 ≥48、合计 96 口」——
+/// 数字没错（两台各自都得能带 48 口），但「合计 96」读起来像「要 96 口的容量」，
+/// 主备的心思是「一台倒了另一台顶」，容量只算 48。交出口径要说出这一点。
+pub fn layer_is_standby(seg: &str) -> bool {
+    ["主备", "热备", "一主一备", "1主1备", "双机", "冗余", "备份", "容灾"]
+        .iter()
+        .any(|k| seg.contains(k))
+}
+
 pub fn layer_beyond_capacity(label: &str) -> bool {
     ["25G", "40G", "50G", "100G", "200G", "400G", "800G", "高速"]
         .iter()
@@ -3324,7 +3341,13 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // 而交付页一个数字都不解释。这里不改猜测规则（改成「一律按每台」会把「60 个网口
         // 3 台」这种说点位的单子放大三倍），只把**怎么读的**写出来给人看：
         // 结果页照抄这句，客户一眼能看出口径不对、改一句话再说。
-        let basis = if qty > 1 {
+        let standby = layer_is_standby(title);
+        let basis = if qty > 1 && standby {
+            json!(format!(
+                "按 {} 台主备：每台 ≥{} 口，同时在用的只有 {} 口（容量按 {} 口算，不乘台数）",
+                qty, per_cap, per_cap, per_cap
+            ))
+        } else if qty > 1 {
             json!(format!(
                 "按 {} 台分：合计 {} 口、每台 {} 口（原文口数按合计读；若那是每台口数，请写「每台 {} 口」）",
                 qty, total, per_cap, total / qty.max(1)

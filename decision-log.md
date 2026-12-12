@@ -42,6 +42,7 @@
 | 2026-12-12 | round 375（收 374 判词） | **`failed` 从可选改必填并校验形状**：`complete:true` 时缺 `failed` 键、非数组、混入非字符串一律拒并给专门 reason；`failed: []` 才表示本批无失败；`load_dump` 补 `is_file` 防 `.json` 目录崩。测试 724/0 | review ROUND 374 P2-374-1 + nit |
 | 2026-12-12 | round 376（收 375 判词） | **manifest 全量也要 ≥1 个型号**：空目录 + `failed:[]` 不再认（抓取全挂的最危险形状）；失败清单点名已抓型号时 reason 提示「可能来自别的批次」；文档写明「机器声明全量的前提是先能统计失败」。测试 724/0 | review ROUND 375 P3-375-1 |
 | 2026-12-12 | round 377（收 376 判词） | **闸门量型号不量文件**：`evaluate_dump_batch` 增 `loaded_models`（来自 `load_dump` 的 `items.len()`），两条路径都要求 ≥1，拦截页 json 不再算抓到；manifest 的 `models: N` 必须与目录 `.json` 数相等，否则拒。测试 724/0 | review ROUND 376 P3-376-1 |
+| 2026-12-13 | round 414（主备口径） | `layer_is_standby` + 口径句不乘台数 + `redundancy` 标记；判定不变 | 案例需求常写主备 |
 | 2026-12-13 | round 413（旧口径遗留行） | 导入报 `stale_param_rows`，不删行 | 事实层 49 行 |
 | 2026-12-13 | round 412（mask 合并） | `mask_ultra_rate(t, mode)` 单点；两包装保留；769/0 | 392 nit |
 | 2026-12-13 | round 411（干跑计数） | `unwrap_or(-1)` 改失败退出，不打印占位值；769/0 | 391 挂账 |

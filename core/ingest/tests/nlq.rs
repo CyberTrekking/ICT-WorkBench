@@ -1735,6 +1735,42 @@ fn expect_models_list_parsing_and_missing() {
 }
 
 #[test]
+fn standby_layers_do_not_double_capacity() {
+    // round 414：`48个千兆电口 2台（主备）` 原来给「合计 96 口」，读起来像要 96 口容量。
+    // 主备的意思是「一台倒了另一台顶」，容量按 48 算；口径句必须说清，且要标出主备。
+    // 清单路径（真实需求走这条）先判：口径改成主备、并且带 redundancy 标记
+    let layers = bom_layers("核心交换机 48个千兆电口 2台（主备）").expect("清单路径");
+    let one = layers.0.first().unwrap();
+    let lb = one["port_basis"].as_str().expect("多台要有口径");
+    assert_eq!(one["redundancy"], "active_standby", "{}", one);
+    assert!(lb.contains("主备"), "{}", lb);
+    assert!(lb.contains("不乘台数"), "必须说清容量不翻倍：{}", lb);
+    assert!(!lb.contains("合计 96 口"), "主备不许再写合计翻倍：{}", lb);
+
+    // 单行路径：`to_demand` 拿不到整段原文，只能从 title 判主备——同样要说出「不乘台数」
+    let d = to_demand(
+        &digest("48个电口 2台（主备）"),
+        "48个电口 2台（主备）",
+    )
+    .expect("配得出来");
+    let line = &d["lines"][0];
+    let basis = line["port_basis"].as_str().expect("多台要有口径");
+    assert!(basis.contains("主备"), "{}", basis);
+    assert!(basis.contains("不乘台数"), "{}", basis);
+
+    // 反例：没写主备的两台，口径句保持原样、不许乱标主备。
+    let d2 = to_demand(&digest("48个电口 3台"), "测试单").expect("配得出来");
+    let l2 = d2["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["label"] == "有线接入")
+        .expect("有线接入层");
+    assert!(l2["redundancy"].is_null(), "没写主备就不是主备");
+    assert!(l2["port_basis"].as_str().unwrap().contains("合计 48 口"));
+
+}
+
 fn multi_unit_port_basis_is_spelled_out() {
     // round 402（P3-395-1）：多台时必须把「合计 / 每台」写出来，客户才能一眼否掉。
     let n = digest("48个电口 3台");
