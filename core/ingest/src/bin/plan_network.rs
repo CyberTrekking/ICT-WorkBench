@@ -17,7 +17,7 @@ use ictwb_delivery::{export_rows, totals, Deviation, Direction};
 use ictwb_ingest::plan::{
     apply_gateway_capacity, count_cases, decide_gateways, economy_cost_tolerance, is_optical_family, load_candidates,
     load_cases, load_cases_excluding, load_class, optical_filtered_count, parse_demand, pd_watts, plan_all_tiers_full,
-    Cand, Demand, GatewayNeed, LineSpec,
+    poe_layer_rows, Cand, Demand, GatewayNeed, LineSpec,
 };
 use ictwb_match::{Kind, Requirement};
 use ictwb_scoring::{Config, Expectation};
@@ -1170,6 +1170,36 @@ fn main() {
                 } else if r.cand.supply.contains_key("poe") {
                     // 会 PoE 但预算没写：算不出来，按未知处理
                     supplied = false;
+                }
+            }
+            // round 338（收 337 挂账）：337 让「点名了型号的行」豁免 PoE 筛选与分摊，
+            // 好处是点名一写不再整单判死；代价是「点名一台不带 PoE 的交换机、又把 AP 挂它下面」
+            // 会静默通过。这里把话说明白：这行没有 PoE，挂在它下面的受电设备取不到电。
+            {
+                let layer = poe_layer_rows(&demand);
+                let mut warned: Vec<String> = Vec::new();
+                for i in layer {
+                    let line = &demand.lines[i];
+                    if line.models.is_empty() {
+                        continue;
+                    }
+                    let row = set.rows.iter().find(|r| r.label == line.label);
+                    let Some(row) = row else { continue };
+                    let has_poe = row.cand.supply.contains_key("poe")
+                        || row.cand.supply.contains_key("poe_budget_w");
+                    if !has_poe {
+                        warned.push(format!(
+                            "「{}」点名了 {}，它不带 PoE",
+                            line.label, row.cand.sku
+                        ));
+                    }
+                }
+                if !warned.is_empty() {
+                    println!(
+                        "  [POE_PINNED_NO_POE] 提示：{}。带终端的那一层里这台取不到电——如果 {} 台无线/摄像头里有一部分挂在这台下面，它们只能改挂到带 PoE 的那一层；或把这行换成带 PoE 的机型（点位不变、只换供电）",
+                        warned.join("；"),
+                        powered_downstream
+                    );
                 }
             }
             // 需求侧取数顺序：型号真值 → 客户声明 → 都没有就报未知
