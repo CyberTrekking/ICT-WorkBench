@@ -461,7 +461,20 @@ fn digest_path_reads_copper_with_rate_word() {
     // D-577（round 351，用户拍板「只认千兆电口那一列」）：
     // 写了「GE / 千兆」的电口改落 `copper_gige_ports`——`copper_ports` 是千兆+百兆的合计，
     // 速率被抹平，16 个百兆口 + 1 个千兆口也能过 24 口千兆需求。
-    for text in ["24个GE电口", "24个千兆电口", "下行24个GE电口+上行4个2.5GE光口"] {
+    // round 352（review 351 P2-1）：五种最常见的千兆写法必须都落 `copper_gige_ports`。
+    // 原来的判据只看「数字与电口之间」「紧贴数字前面」两个位置，`1000BASE-T`/`1000M`
+    // 里的 `1000` 会被当成口数吃掉，`24口千兆`（数字在前、速率在后）整句读不出层。
+    for text in [
+        "24个GE电口",
+        "24个千兆电口",
+        "下行24个GE电口+上行4个2.5GE光口",
+        "24个1000BASE-T电口",
+        "24个1000M电口",
+        "24个1000Mbps电口",
+        "24口千兆",
+        "24个千兆口",
+        "24个千兆电口（RJ45）",
+    ] {
         let n = digest(text);
         let d = to_demand(&n, "t").expect("应当成层");
         let hard = hard_pairs(&d["lines"][0]);
@@ -508,6 +521,41 @@ fn mixed_gige_and_plain_copper_falls_back_to_total() {
         !hard.iter().any(|(s, _)| s == "copper_gige_ports"),
         "混写不许换千兆槽（会把 4 个普通电口也当千兆）：{hard:?}"
     );
+}
+
+#[test]
+fn digest_path_mixed_gige_and_plain_aligns_with_bom() {
+    // round 352（review 351 P2-3）：同一句「24个千兆电口+4个电口」，
+    // 清单路径给 28 落总电口，自然语言路径却给 24 落千兆槽、4 个普通口被静默丢掉。
+    // 两条路径必须给同一个答案：总电口 28、不换千兆槽。
+    let text = "24个千兆电口+4个电口";
+    let d = to_demand(&digest(text), "t").expect("应当成层");
+    let line = &d["lines"][0];
+    let hard = hard_pairs(line);
+    assert!(
+        !hard.iter().any(|(s, _)| s == "copper_gige_ports"),
+        "混写不许换千兆槽：{hard:?}"
+    );
+    assert!(
+        hard.iter().any(|(s, v)| s == "copper_ports" && *v == 24.0),
+        "2 台 × 24 口 ≥ 28 口，单台硬约束应为 24：{hard:?}"
+    );
+    let demand: Vec<f64> = line["expect"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|r| { if r["slot"] == "copper_ports" { r["demand"].as_f64() } else { None } }).collect())
+        .unwrap_or_default();
+    assert_eq!(demand, vec![28.0], "总电口需求应为 28（24 千兆 + 4 普通）");
+}
+
+#[test]
+fn digest_path_total_with_gige_breakdown_is_not_summed() {
+    // 反向守卫：「48个电口，其中24个千兆」是「合计 + 分项」，不是 48+24=72。
+    let d = to_demand(&digest("48个电口，其中24个千兆"), "t").expect("应当成层");
+    let line = &d["lines"][0];
+    let total: Vec<f64> = line["expect"].as_array().map(|a| a.iter().filter_map(|r| {
+        if r["slot"] == "copper_ports" { r["demand"].as_f64() } else { None }
+    }).collect()).unwrap_or_default();
+    assert_eq!(total, vec![48.0], "合计写法不应被加成 72");
 }
 
 #[test]

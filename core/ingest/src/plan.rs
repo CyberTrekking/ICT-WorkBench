@@ -939,6 +939,9 @@ pub fn slot_label(slot: &str) -> &str {
         "client_capacity" => "推荐整机带终端数",
         "wifi_rate_mbps" => "整机速率(Mbps)",
         "fw_throughput_gbps" => "防火墙吞吐(Gbps)",
+        // round 352（review 351 P3-2）：联合账的淘汰理由要能进「为什么淘汰这台」面板，
+        // 否则会把 `port_budget` 原词甩给客户。
+        "port_budget" => "端口合计（电+光）",
         other => other,
     }
 }

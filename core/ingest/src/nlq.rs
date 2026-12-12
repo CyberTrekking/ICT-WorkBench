@@ -859,62 +859,97 @@ fn copper_count_with_rate(t: &str) -> Option<u32> {
 /// 「24 个电口」不带速率词不算（不知道要的是千兆还是百兆，仍走总电口口径，避免把
 /// 只说「电口」的需求判成必须千兆，凭空淘汰一批机器）。
 fn gige_copper_count(t: &str) -> u32 {
-    const GIGE: [&str; 5] = ["千兆", "GE", "GbE", "1000M", "1000BASE"];
+    // 千兆速率词（按长度降序，长的先匹配：「1000Mbps」不要被「1000M」截走）。
+    const TOKENS: [&str; 6] = ["10/100/1000", "1000mbps", "1000base", "1000m", "千兆", "ge"];
     let b: Vec<char> = t.chars().collect();
+    // 只把 ASCII 字母折成小写，字符数不变（`to_lowercase` 可能改变长度，索引就对不上了）
+    let low: Vec<char> = b.iter().map(|c| c.to_ascii_lowercase()).collect();
+    let starts_with = |i: usize, pat: &str| -> bool {
+        let p: Vec<char> = pat.chars().map(|c| c.to_ascii_lowercase()).collect();
+        i + p.len() <= b.len() && p.iter().enumerate().all(|(k, pc)| low[i + k] == *pc)
+    };
     let mut seen: Vec<u32> = Vec::new();
     let mut i = 0usize;
-    while i + 1 < b.len() {
-        if !(b[i] == '电' && b[i + 1] == '口') {
+    while i < b.len() {
+        let Some(tok) = TOKENS.iter().find(|t| starts_with(i, t)) else {
             i += 1;
             continue;
+        };
+        // 「ge」可能是英文单词的一部分（page / huge），要求前面不是字母
+        if *tok == "ge" && i > 0 && b[i - 1].is_ascii_alphabetic() {
+            i += 2;
+            continue;
         }
-        // 从「电」往前最多看 16 个字找数字（中间允许夹「个」和速率词）
+        let j = i + tok.chars().count();
+        // ① 介质归属：速率词**后面**紧跟介质词 → 以介质为准（光/ SFP 一律不算铜口）
+        let mut k = j;
+        while k < b.len() && (b[k] == ' ' || b[k] == '个') {
+            k += 1;
+        }
+        // 「-T / -TX」这类接口后缀先跳过（「1000BASE-T电口」）
+        if k < b.len() && b[k] == '-' {
+            k += 1;
+            if k < b.len() && matches!(b[k], 'T' | 't') {
+                k += 1;
+                if k < b.len() && matches!(b[k], 'X' | 'x') {
+                    k += 1;
+                }
+            }
+        }
+        let tail: String = b[k..(k + 3).min(b.len())].iter().collect();
+        let fiber_after = tail.starts_with('光')
+            || tail.to_ascii_uppercase().starts_with("SFP")
+            || tail.starts_with("光纤");
+        // ② 速率词**前面**紧挨着「口 / 个」也算端口数载体（「24口千兆」「24个千兆」）
+        let unit_before = i > 0 && matches!(b[i - 1], '口' | '个');
+        let media_after = tail.starts_with("电口") || tail.starts_with("端口") || tail.starts_with('口');
+        if fiber_after {
+            i = j;
+            continue;
+        }
+        if !media_after && !unit_before {
+            // 「千兆上联」这种不是端口数：既没介质词、前面也没有「口/个」，不认
+            i = j;
+            continue;
+        }
+        // ③ 往前找**真正的口数**：跳过「个 / 口 / 空格」和速率自身的数字段
+        //    （「24个1000BASE-T电口」里紧贴电口的 1000 是速率，不是口数——round 352 修）
         let mut k = i;
+        let mut n: u32 = 0;
         let mut steps = 0usize;
-        while k > 0 && steps < 16 && !b[k - 1].is_ascii_digit() {
-            if matches!(b[k - 1], '，' | '。' | '；' | '、' | ',' | ';' | '|') {
+        while k > 0 && steps < 24 {
+            let c = b[k - 1];
+            if matches!(c, '，' | '。' | '；' | '、' | ',' | ';' | '|') || c == '\n' {
                 break;
             }
-            k -= 1;
-            steps += 1;
+            if c.is_ascii_digit() {
+                let end = k;
+                let mut st = k;
+                while st > 0 && b[st - 1].is_ascii_digit() {
+                    st -= 1;
+                }
+                // 这段数字后面紧跟字母 / 点 / 斜杠 → 它本身就是速率，继续往前找
+                let next = b.get(end).copied().unwrap_or(' ');
+                let is_rate = next.is_ascii_alphabetic() || next == '.' || next == '/';
+                if is_rate {
+                    k = st;
+                    steps += 1;
+                    continue;
+                }
+                n = b[st..end].iter().collect::<String>().parse().unwrap_or(0);
+                break;
+            }
+            if c == ' ' || c == '个' || c == '口' || c == '.' || c == '/' || c == '-' || c.is_ascii_alphabetic() {
+                k -= 1;
+                steps += 1;
+                continue;
+            }
+            break;
         }
-        if k == 0 || !b[k - 1].is_ascii_digit() {
-            i += 2;
-            continue;
-        }
-        let end = k;
-        let mut start = k;
-        while start > 0 && b[start - 1].is_ascii_digit() {
-            start -= 1;
-        }
-        let n: u32 = b[start..end].iter().collect::<String>().parse().unwrap_or(0);
-        if n == 0 {
-            i += 2;
-            continue;
-        }
-        // 速率词可能写在数字与「电口」之间（「24个GE电口」），也可能紧挨数字前面
-        // （「GE电口 24」「10/100/1000BASE-T电口」——后者数字段只抓到 1000，前缀要一起看）
-        let between: String = b[end..i].iter().collect();
-        // 数字**前面**的速率词只认「紧贴数字」的那一段：`GE电口 24`、`千兆 24 口`。
-        // 必须先按介质词/分隔符截断——不截断会把上一项的「千兆电口+4个电口」里的「千兆」
-        // 算到这个 4 头上，等于把普通电口也当千兆（round 351 自测当场抓到）。
-        let pre_raw: String = b[start.saturating_sub(8)..start].iter().collect();
-        let pre: String = match pre_raw
-            .char_indices()
-            .rev()
-            .find(|(_, c)| matches!(c, '口' | '个' | '+' | '、' | '，' | ',' | ';' | '；'))
-        {
-            Some((p, c)) => pre_raw[p + c.len_utf8()..].to_string(),
-            None => pre_raw,
-        };
-        let joined = format!("{pre}{between}");
-        // 「10/100/1000BASE-T」这种速率列表：数字段抓到的是 1000，前缀被截在 10/100/ 里，
-        // 单看 1000BASE 命中不了，所以额外认「10/100」这个速率列表写法。
-        let gige = GIGE.iter().any(|g| joined.contains(g)) || joined.contains("10/100");
-        if gige && !seen.contains(&n) {
+        if n > 0 && !seen.contains(&n) {
             seen.push(n);
         }
-        i += 2;
+        i = j;
     }
     seen.iter().sum()
 }
@@ -1586,6 +1621,18 @@ pub fn digest(text: &str) -> Nlq {
     let gige_cu = gige_copper_count(t);
     if gige_cu > 0 {
         n.gige_copper = Some(gige_cu);
+        // round 352（review 351 P2-1）：「24个千兆口」「24口千兆」这类**没写「电口」**的写法，
+        // `copper_count_with_rate` 一个字都不认，整段连层都出不来。千兆口数本身就是端口数，
+        // 补一条回落：还没解析出端口数时，用它顶上（光口已在 gige_copper_count 里被排除）。
+        if n.ports.is_none() {
+            n.hits.push(Hit {
+                slot: "ports".into(),
+                value: gige_cu.to_string(),
+                evidence: "千兆口".into(),
+                how: "stated",
+            });
+            n.ports = Some(gige_cu);
+        }
     }
     if let Some((v, ev)) = grab_num(t, &["个网口", "个端口", "个口", "口", "点位", "个信息点"]) {
         n.hits.push(Hit {
@@ -1595,6 +1642,19 @@ pub fn digest(text: &str) -> Nlq {
             how: "stated",
         });
         n.ports = Some(v);
+    }
+    // round 352（review 351 P2-3）：同一句话走两条路给了两个答案——
+    // 「24个千兆电口+4个电口」在清单路径是 28 落总电口，在自然语言路径却是 24 落千兆槽、
+    // 那 4 个普通电口被静默丢掉。这里对齐清单路径：全段还有不带速率词的电口时，
+    // 数量取合计（`sum_ports`），槽位回落总电口。
+    // 只在「千兆数已经盖住了已解析的端口数」时才动——「48个电口，其中24个千兆」这种
+    // 「合计 + 分项」写法不能把 48+24 加成 72。
+    if let (Some(p), Some(g)) = (n.ports, n.gige_copper) {
+        let total_cu = sum_ports(t).0;
+        if total_cu > p && g >= p {
+            n.ports = Some(total_cu);
+            n.gige_copper = None;
+        }
     }
     if let Some((v, ev)) = grab_num(t, &["个员工", "个人", "位员工", "名学生", "人"]) {
         n.hits.push(Hit {
@@ -2249,3 +2309,4 @@ mod rate_word_probes {
         assert_eq!(copper_count_with_rate("24个GE电口"), Some(24));
     }
 }
+

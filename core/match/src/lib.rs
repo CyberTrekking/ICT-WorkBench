@@ -332,6 +332,9 @@ fn shared_port_budget(reqs: &[Requirement], facts: &[Fact]) -> Option<Verdict> {
         }
         f.value
     };
+    // 容量侧刻意取**总电口**（含 2.5G/10G 电口）：这些口物理上都能跑千兆，
+    // 取窄（只认千兆口那一列）会把「2.5G 电口 + 千兆电口凑够 24 口」的机器误杀。
+    // 需求真写千兆时由 `copper_gige_ports` 先拦，轮不到这里放水——不是笔误，别改成窄口径。
     let copper = veto_value("copper_ports")?;
     let fiber = veto_value("fiber_ports")?;
     let combo = veto_value("combo_ports").unwrap_or(0.0);
