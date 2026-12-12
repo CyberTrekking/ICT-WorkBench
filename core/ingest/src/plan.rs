@@ -3431,6 +3431,10 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                             l.label
                         ));
                     } else {
+                        // round 332（收 review 326 P3-326-1）：`need_if_full = 申报 ÷ 单台口数` 是
+                        // 「这层独吞整笔申报」的算法，而引擎自己的分摊规则会把点位按各层容量比摊开：
+                        // 实测把差的 427 台真加进本单（AP 1127），这层只分到 601 台、要 19 台，
+                        // 不是这条文案写的 25 台——照它买会多买 6 台。这句不再承诺具体台数。
                         let need_if_full = (declared / unit_downlink).ceil() as u32;
                         if need_if_full > n_sp {
                             // round 326（review 316 P3①）：这层的差额不是「少买了分光器」，是
@@ -3439,7 +3443,7 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                             // 本层也只有一个 373 的分摊值，照这句话会去多买 13 台分光器。
                             // 两个数拆开写：单台申报 / 合计、分到的、以及「真要落地时先补什么」。
                             layer_short_txt.push(format!(
-                                "{} 申报 ≥{declared_unit:.0} 台/台 × {qty} 台 = 合计 {declared:.0} 台，本单只分到 {alloc:.0} 台（整单 {points} 个点位不够让每层都挂满）；{n_sp} 台分光器共 {:.0} 口，按分到的 {alloc:.0} 台配够了。若这层真要按 {declared:.0} 台落地，得先把差的那 {:.0} 台设备算进本单点位，分光器那时才要 {need_if_full} 台（现在 {n_sp} 台）",
+                                "{} 申报 ≥{declared_unit:.0} 台/台 × {qty} 台 = 合计 {declared:.0} 台，本单只分到 {alloc:.0} 台（整单 {points} 个点位不够让每层都挂满）；{n_sp} 台分光器共 {:.0} 口，按分到的 {alloc:.0} 台配够了。若这层真要按 {declared:.0} 台落地，得先把差的那 {:.0} 台设备算进本单点位——点位一变，整单会按各层申报容量的比重**重新分摊**，分光器要跟着重算，不是按今天的 {n_sp} 台往上加几台",
                                 l.label,
                                 n_sp as f64 * unit_downlink,
                                 declared - alloc,
@@ -8410,6 +8414,12 @@ mod onu_capacity_tests {
             "不能喊「再补分光器」——差的是本单没算进来的设备，不是分光器：{note}"
         );
         assert!(note.contains("先把差的那 427 台设备算进本单点位"), "要说清先补什么：{note}");
+        // round 332（review 326 P3-326-1）：不许承诺「那时才要 N 台」——分摊规则会跟着变，
+    // 实测同单把 427 台加进去，这层只分到 601 台、要 19 台（不是 25 台）。
+    assert!(
+        note.contains("重新分摊") && !note.contains("才要"),
+        "不许给一个按「独吞申报」算出来的台数：{note}"
+    );
     }
     // 原来一律取整单：两层单 B 行 10 台被要求「每台 ≥70 口」（700 ÷ 10），库里最宽 32 口，
     // B 层 0 台可选 → 整单判「不可交付」；而 25×16 + 10×32 = 720 ≥ 700，物理上装得下。
