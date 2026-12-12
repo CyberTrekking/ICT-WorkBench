@@ -636,6 +636,26 @@ pub fn import_quote(
     Ok(report)
 }
 
+/// dump 批次是否**声明了全量**：`<dir>/manifest.json` 里 `{"complete": true}`。
+///
+/// 为什么需要（round 371，收 review 370 P2-1）：`import_spec_dump` 原来把「这批里没这个型号」
+/// 一律记 `not_found` 并转人工，而 `load_dump` 只认 `.json`——抓取失败留下的 `api-error`
+/// 标记文件、或只抓了一部分的目录，在代码眼里与「官网确实没这型号」长得一模一样。
+/// 一次误判就把型号永久移出自动补参（`not_found` 不可自动重试、`enqueue` 又不会重排老型号）。
+///
+/// 现在只有**明确声明全量**的批次才有资格判「官网没有」；没声明的批次里缺席只算
+/// 「这次没抓到」，按次日/第三日重试（用户 2026-12-12 拍板）。
+pub fn dump_batch_is_complete(dir: &std::path::Path) -> bool {
+    let p = dir.join("manifest.json");
+    let Ok(text) = std::fs::read_to_string(&p) else {
+        return false;
+    };
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(v) => v.get("complete").and_then(|c| c.as_bool()).unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
 /// 组合依赖图导入结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompositionReport {
@@ -1559,6 +1579,26 @@ mod tests {
 
         let again = import_quote(conn, "qf-2", "brand-neutral", "sha-1", None, "{}", &parsed);
         assert!(again.is_err(), "同 sha256 重复导入必须被 UNIQUE 挡住");
+    }
+
+    #[test]
+    fn dump_batch_completeness_needs_an_explicit_manifest() {
+        // 没有声明 = 不完整：缺席不许当「官网没有」
+        let dir = std::env::temp_dir().join(format!("ictwb-dump-complete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!dump_batch_is_complete(&dir), "空目录不能算全量");
+
+        std::fs::write(dir.join("manifest.json"), "{\"complete\": false}").unwrap();
+        assert!(!dump_batch_is_complete(&dir), "显式 false 也不算");
+
+        std::fs::write(dir.join("manifest.json"), "{\"complete\": true}").unwrap();
+        assert!(dump_batch_is_complete(&dir), "显式 true 才算");
+
+        std::fs::write(dir.join("manifest.json"), "not json").unwrap();
+        assert!(!dump_batch_is_complete(&dir), "坏文件按不完整处理，不许猜");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

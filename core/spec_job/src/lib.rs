@@ -1877,7 +1877,7 @@ pub mod schedule {
     /// 记一次尝试，返回写回库里的那一行（调用方可以直接拿去更新界面）。
     ///
     /// 规则（D-587）：
-    /// - 成功 → `done`、清 `due_on`；`attempts` 照增（它是「跑过几次」，不是「失败几次」）。
+    /// - 成功 → `done`、清 `due_on`；`attempts`（连续失败次数）与 `first_failed_on` **一起清零**。
     /// - 失败且原因不属 `timeout / rate_limited` → 直接 `manual_required`，**不排三天**
     ///   （型号不存在、结构变了这类再试三次也是白试）。
     /// - 失败且可自动重试 → `attempts+1`；还有下一脚就把 `due_on` 定在
@@ -1891,6 +1891,21 @@ pub mod schedule {
         today: &str,
         result: AttemptResult,
     ) -> SqlResult<SpecJobItem> {
+        record_with_note(conn, sku, today, result, None)
+    }
+
+    /// 同 [`record`]，但允许调用方补一句**人话理由**（写进 `note`，覆盖默认文案）。
+    ///
+    /// 为什么需要（round 371）：`FailReason` 只有 8 个值，「这批 dump 没声明全量、型号缺席」
+    /// 在枚举里只能借 `timeout` 表达，默认文案会写「第 1 次补参失败（timeout）」——
+    /// 那是假话（根本没发请求）。库里的备注是给人排查用的，不能让它指错方向。
+    pub fn record_with_note(
+        conn: &Connection,
+        sku: &str,
+        today: &str,
+        result: AttemptResult,
+        note: Option<&str>,
+    ) -> SqlResult<SpecJobItem> {
         let mut item = load_spec_job_item(conn, sku)?.unwrap_or(SpecJobItem {
             sku_id: sku.to_string(),
             state: "pending".to_string(),
@@ -1902,7 +1917,6 @@ pub mod schedule {
             last_error: None,
             note: None,
         });
-        item.attempts += 1;
         item.last_attempt_at = Some(today.to_string());
 
         match result {
@@ -1911,9 +1925,15 @@ pub mod schedule {
                 item.fail_reason = None;
                 item.due_on = None;
                 item.last_error = None;
-                item.note = Some("补参成功".to_string());
+                // 成功即清预算（round 371，用户 2026-12-12 拍板「成功清零，只算连续失败」）：
+                // `attempts` 记的是**连续失败次数**，不是总跑次数。否则「失败两次 + 成功一次」
+                // 之后，该型号下次再缺参会被直接判用满三次、跳过自动重试。
+                item.attempts = 0;
+                item.first_failed_on = None;
+                item.note = Some("补参成功，失败计数清零".to_string());
             }
             AttemptResult::Failed(reason) => {
+                item.attempts += 1;
                 item.fail_reason = Some(reason.as_str().to_string());
                 item.first_failed_on = item.first_failed_on.or(Some(today.to_string()));
                 if !reason.auto_resumable() {
@@ -1948,6 +1968,11 @@ pub mod schedule {
                     }
                 }
             }
+        }
+
+        if let Some(extra) = note {
+            let base = item.note.clone().unwrap_or_default();
+            item.note = Some(if base.is_empty() { extra.to_string() } else { format!("{base}；{extra}") });
         }
 
         upsert_spec_job_item(conn, &item)?;

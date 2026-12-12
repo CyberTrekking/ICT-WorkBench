@@ -4,7 +4,7 @@
 //! 桩能过、真库过的概率不高——`due_on` 是 TEXT、`state` 有 CHECK、外键引用 `sku`，
 //! 任何一处对不上，桩都不会告诉你。
 
-use ictwb_db::{load_spec_job_item, migrate};
+use ictwb_db::{SpecJobItem, load_spec_job_item, migrate, upsert_spec_job_item};
 use ictwb_spec_job::schedule::{self, AttemptResult};
 use ictwb_spec_job::{FailReason, State};
 use rusqlite::Connection;
@@ -127,8 +127,55 @@ fn success_clears_schedule_and_enqueue_does_not_reset_progress() {
     assert_eq!(it.state, State::Done.as_str());
     assert_eq!(it.due_on, None);
     assert_eq!(it.fail_reason, None);
-    assert_eq!(it.attempts, 2, "attempts 记的是跑过几次，含成功那次");
+    assert_eq!(it.attempts, 0, "成功即清预算：attempts 记的是连续失败次数");
     assert!(schedule::at_startup(&conn, "2026-12-14").unwrap().is_empty());
+}
+
+#[test]
+fn success_resets_budget_so_next_gap_gets_three_tries_again() {
+    // 用户 2026-12-12 拍板「成功清零，只算连续失败」：
+    // 失败两次 + 成功一次之后，下次再缺参必须重新有三次机会，而不是直接判「用满」。
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0273", "2026-12-01").unwrap();
+    schedule::record(&conn, "MODEL-0273", "2026-12-01", AttemptResult::Failed(FailReason::Timeout)).unwrap();
+    schedule::record(&conn, "MODEL-0273", "2026-12-02", AttemptResult::Failed(FailReason::RateLimited)).unwrap();
+    let it = schedule::record(&conn, "MODEL-0273", "2026-12-04", AttemptResult::ParamsWritten).unwrap();
+    assert_eq!(it.state, State::Done.as_str());
+    assert_eq!(it.attempts, 0, "成功要把连续失败计数清零");
+    assert_eq!(it.first_failed_on, None, "原点也要清，否则下一次会锚到老日期");
+
+    // 20 天后再缺参：重新从第 1 次算，排次日，而不是直接人工
+    let it = schedule::record(&conn, "MODEL-0273", "2026-12-24", AttemptResult::Failed(FailReason::Timeout)).unwrap();
+    assert_eq!(it.state, State::Failed.as_str(), "成功过之后不该被旧预算判死");
+    assert_eq!(it.attempts, 1);
+    assert_eq!(it.first_failed_on.as_deref(), Some("2026-12-24"));
+    assert_eq!(it.due_on.as_deref(), Some("2026-12-25"));
+    assert!(schedule::at_startup(&conn, "2026-12-25").unwrap().contains(&"MODEL-0273".to_string()));
+}
+
+#[test]
+fn non_iso_dates_are_rejected_at_the_write_boundary() {
+    // due_on 是裸串比较：斜杠/带时刻的写法会让该行永远不被选中且不报错，所以写入即拒。
+    let conn = fresh_db();
+    let base = SpecJobItem {
+        sku_id: "MODEL-0273".to_string(),
+        state: "pending".to_string(),
+        fail_reason: None,
+        attempts: 0,
+        first_failed_on: None,
+        due_on: None,
+        last_attempt_at: None,
+        last_error: None,
+        note: None,
+    };
+    for bad in ["2026/12/12", "2026-12-12T09:00:00", "2026-13-01", "2026-02-30", "20261212"] {
+        let mut it = base.clone();
+        it.due_on = Some(bad.to_string());
+        assert!(upsert_spec_job_item(&conn, &it).is_err(), "非 ISO 日期必须被拒：{bad}");
+    }
+    let mut ok = base.clone();
+    ok.due_on = Some("2028-02-29".to_string());
+    assert!(upsert_spec_job_item(&conn, &ok).is_ok(), "闰年 2/29 是合法日子");
 }
 
 #[test]

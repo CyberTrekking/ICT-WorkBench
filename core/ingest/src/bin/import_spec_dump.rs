@@ -136,17 +136,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 与用户 2026-12-12 拍板「按原因分开」一致。
     let today = ictwb_spec_job::schedule::today(conn)?;
     let due_skus = ictwb_spec_job::schedule::at_startup(conn, &today)?;
+    // 这批 dump 有没有声明「全量抓过」：没有声明就**不许**把缺席判成「官网没有」
+    let batch_complete = ictwb_ingest::dump_batch_is_complete(&dump);
     let matched_ids: BTreeSet<String> = matched.iter().map(|(_, sid)| sid.clone()).collect();
     let mut queue_report = serde_json::Map::new();
     for sku in &due_skus {
-        let result = if written_by_sku.get(sku).copied().unwrap_or(0) > 0 {
-            AttemptResult::ParamsWritten
+        let (result, why) = if written_by_sku.get(sku).copied().unwrap_or(0) > 0 {
+            (AttemptResult::ParamsWritten, None)
         } else if matched_ids.contains(sku) {
-            AttemptResult::Failed(FailReason::ParamsEmpty)
+            (
+                AttemptResult::Failed(FailReason::ParamsEmpty),
+                Some("这批 dump 里有这个型号，但一条参数都没取到"),
+            )
+        } else if batch_complete {
+            (
+                AttemptResult::Failed(FailReason::NotFound),
+                Some("这批 dump 声明了全量，仍没有这个型号 → 按「官网没有」转人工"),
+            )
         } else {
-            AttemptResult::Failed(FailReason::NotFound)
+            // 没有全量声明：缺席只说明「这批没抓到」，不能判成官网没有
+            // （用户 2026-12-12 拍板）。借 timeout 走可重试排期，备注写清真实原因。
+            (
+                AttemptResult::Failed(FailReason::Timeout),
+                Some("这批 dump 未声明全量，型号缺席按「这次没抓到」处理，按次日/第三日重试"),
+            )
         };
-        let item = ictwb_spec_job::schedule::record(conn, sku, &today, result)?;
+        let item = ictwb_spec_job::schedule::record_with_note(conn, sku, &today, result, why)?;
         queue_report.insert(
             sku.clone(),
             serde_json::json!({
@@ -180,6 +195,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "failed": failed,
         "spec_job": {
             "today": today,
+            "dump_batch_complete": batch_complete,
             "due": due_skus.len(),
             "processed": queue_report,
         },

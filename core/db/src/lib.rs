@@ -1336,9 +1336,44 @@ pub fn load_spec_job_item(conn: &Connection, sku: &str) -> SqlResult<Option<Spec
     }
 }
 
+/// 只认 `YYYY-MM-DD`（且月日合法）。**不抛「格式错误」以外的解释**，也不做修正——
+/// 猜出来的日期比没有日期更坏：它会让 `due_on <= 今天` 的字符串比较静默算错一天。
+fn is_iso_day(v: &str) -> bool {
+    let b = v.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let (y, m, d) = match (v[0..4].parse::<i32>(), v[5..7].parse::<u32>(), v[8..10].parse::<u32>()) {
+        (Ok(y), Ok(m), Ok(d)) => (y, m, d),
+        _ => return false,
+    };
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let dim = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=dim).contains(&d)
+}
+
 /// 整行写入（按 sku_id 覆盖）。`updated_at` 交给 DDL 默认值之外的显式赋值，
 /// 让「改没改」在库里有痕：`updated_at = datetime('now')`。
+///
+/// 日期列在**写入口**校验（round 371，收 review 369 P3-1）：`due_on` 是裸串比较，
+/// 一旦落进 `2026/12/12` 或带时刻的写法，该行此后永远不会被 `spec_job_due` 选中，
+/// 也不报错——静默卡死比直接失败更危险。这里宁可让写入失败，也不收一个读不出来的日子。
 pub fn upsert_spec_job_item(conn: &Connection, it: &SpecJobItem) -> SqlResult<()> {
+    for (col, v) in [("due_on", &it.due_on), ("first_failed_on", &it.first_failed_on)] {
+        if let Some(v) = v {
+            if !is_iso_day(v) {
+                return Err(rusqlite::Error::InvalidParameterName(format!(
+                    "{col} 必须是 YYYY-MM-DD（收到 {v:?}）：补参排期按字典序比日期，非 ISO 会静默不跑"
+                )));
+            }
+        }
+    }
     conn.execute(
         "INSERT INTO spec_job_item
              (sku_id, state, fail_reason, attempts, first_failed_on, due_on,
