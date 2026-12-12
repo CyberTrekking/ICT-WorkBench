@@ -1913,6 +1913,35 @@ pub mod schedule {
         )
     }
 
+    /// 存量回填：把「成品型号、参数表为空、还没进队列」的 SKU 一次性排进今天。
+    ///
+    /// 为什么要它：`enqueue` 只在**新产品入库**时被调用；437/537 个存量型号是在补参队列
+    /// 建表（369）之前导进来的，库里 `spec_job_item` 一直是 0 行——「补参」这条路对存量
+    /// 型号从未启动过。没有回填入口，就只能等人一个个点「官网补参」。
+    ///
+    /// 判据只取「`sku_param` 里该型号**一行都没有**」：有值的（哪怕只有一条 E1）不动——
+    /// 补参的达标口径是「需求用到的参数有值」（D-411），不是「参数必须齐」，把有值的行
+    /// 重抓一遍只会覆盖已验证数据。
+    ///
+    /// 幂等：已在 `spec_job_item` 里的型号跳过（含 `done` / `manual_required`），
+    /// 不会把「已经转人工」的行偷偷拉回自动队列。返回新入队条数。
+    pub fn backfill_missing(conn: &Connection, today: &str) -> SqlResult<usize> {
+        let mut stmt = conn.prepare(
+            "SELECT s.sku_id FROM sku s
+              WHERE s.role = 'finished'
+                AND NOT EXISTS (SELECT 1 FROM sku_param p WHERE p.sku_model = s.sku_id)
+                AND NOT EXISTS (SELECT 1 FROM spec_job_item j WHERE j.sku_id = s.sku_id)
+              ORDER BY s.sku_id ASC",
+        )?;
+        let ids: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<SqlResult<Vec<_>>>()?;
+        for id in &ids {
+            enqueue(conn, id, today)?;
+        }
+        Ok(ids.len())
+    }
+
     /// 产品库里「补参失败、要转人工」的那批（提示位的数据源）。
     pub fn manual_required(conn: &Connection) -> SqlResult<Vec<SpecJobItem>> {
         spec_job_manual_required(conn)

@@ -273,3 +273,39 @@ fn begin_attempt_on_missing_row_reports_false() {
     let conn = fresh_db();
     assert!(!schedule::begin_attempt(&conn, "NOT-IN-QUEUE", "2026-12-13").expect("置 running"));
 }
+
+#[test]
+fn backfill_enqueues_only_unparameterized_finished_skus() {
+    let conn = fresh_db();
+    // MODEL-0273 已有参数（有值就够）→ 不该被重抓；MODEL-0283 空 → 该入队；MODEL-0288 已在队列 → 不动
+    conn.execute(
+        "INSERT INTO sku_param (sku_model, slot_id, normalization_target_version, param_value_raw,
+         norm_value, source_type, verified, evidence_grade, source_count, source_domains)
+         VALUES ('MODEL-0273','poe_budget_w',2,'370','370','official_field',1,'E1',1,'[\"example.invalid\"]')",
+        [],
+    )
+    .expect("参数");
+    schedule::enqueue(&conn, "MODEL-0288", "2026-12-12").expect("先入队");
+    let n = schedule::backfill_missing(&conn, "2026-12-13").expect("回填");
+    assert_eq!(n, 1);
+    assert_eq!(load_spec_job_item(&conn, "MODEL-0283").unwrap().unwrap().due_on.as_deref(), Some("2026-12-13"));
+    assert!(load_spec_job_item(&conn, "MODEL-0273").unwrap().is_none(), "有参数的不许重抓");
+    let c = load_spec_job_item(&conn, "MODEL-0288").unwrap().unwrap();
+    assert_eq!(c.due_on.as_deref(), Some("2026-12-12"), "已在队列的到期日不许被改");
+    // 再跑一次：没有新增（幂等）
+    assert_eq!(schedule::backfill_missing(&conn, "2026-12-13").expect("二次回填"), 0);
+}
+
+#[test]
+fn backfill_does_not_resurrect_manual_required_rows() {
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0283", "2026-12-13").expect("入队");
+    schedule::record(&conn, "MODEL-0283", "2026-12-13", AttemptResult::Failed(FailReason::StructureChanged))
+        .expect("确定性失败转人工");
+    assert_eq!(load_spec_job_item(&conn, "MODEL-0283").unwrap().unwrap().state, "manual_required");
+    // 回填会入队 MODEL-0273 / MODEL-0288（这两个是空的），但 MODEL-0283 已转人工必须原样不动
+    schedule::backfill_missing(&conn, "2026-12-13").expect("回填");
+    let b = load_spec_job_item(&conn, "MODEL-0283").unwrap().unwrap();
+    assert_eq!(b.state, "manual_required");
+    assert_eq!(b.due_on, None, "转人工的行不许被回填塞回排期");
+}
