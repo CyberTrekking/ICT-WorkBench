@@ -727,6 +727,8 @@ pub fn evaluate_dump_batch(
 ///
 /// 为什么要有出口（review 380 P3-379-2）：三道闸全硬拒绝，撞上任一档这批就永远声明不了全量，
 /// 型号退回 `not_fetched`、试满三次转人工，而人工在仓内没有出口——一次形状意外等于整队卡死。
+/// 覆盖**只在正常判定不通过时生效**：这批本来就合规，就直接按 `manifest` / `flag` 返回，
+/// 不记成 `override`——否则报告里全是 override，「哪次是人真拍了板」就再也查不出来（review 381 P3-381-1）。
 /// 覆盖**不越过「有没有产物」**：`models == 0` 一律拒（空目录 / 全拦截页 / 全空壳），
 /// 否则一句人写的理由就能宣称「官网一个型号都没有」。它只越过「证据形状」与「`--expect` 对账」这两类**人的声明**问题；
 /// manifest 写 `complete:false`、`failed` 非空这两类是**机器对这批的事实陈述**，覆盖也不越过——
@@ -739,6 +741,7 @@ pub fn evaluate_dump_batch_with_override(
     override_reason: Option<&str>,
 ) -> BatchCompleteness {
     // 三个数传反了不能「安静地按看到的数判」：release 也拒（review 380 nit，debug_assert 线上不生效）。
+    // 也不许被 override 吞掉：证据自己不自洽时，「人确认过」这句话没有对象。
     if !evidence.is_consistent() {
         return BatchCompleteness {
             complete: false,
@@ -748,105 +751,65 @@ pub fn evaluate_dump_batch_with_override(
             )),
         };
     }
-    let none = |reason: Option<String>| BatchCompleteness { complete: false, source: "none", reason };
 
-    let manifest = std::fs::read_to_string(dir.join("manifest.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-
-    let declared = manifest.as_ref().and_then(|v| v.get("complete").and_then(|c| c.as_bool()));
-    // `failed` 不是「可选」：声明全量时必须明说本批失败清单为空（`[]`）。
-    // 缺键、给字符串、给对象数组——全都拒（round 375，收 review 374 P2-1）：
-    // 省一个键比写对清单容易得多，可选就等于「只认 complete:true 这一句」，
-    // 373 的误放只是从文件名搬到了 JSON 结构上。
-    let failed_field = manifest.as_ref().and_then(|v| v.get("failed"));
-    let mut failed: Vec<String> = Vec::new();
-    let mut failed_shape: Option<String> = None;
-    if declared == Some(true) {
-        match failed_field {
-            None => {
-                failed_shape = Some(
-                    "manifest 写了 complete:true 却没给 failed 清单——声明全量必须带 \
-                     `failed: []`（本批无失败型号）；拿不到失败统计就用 --complete --expect N"
-                        .to_string(),
-                );
-            }
-            Some(v) => match v.as_array() {
-                None => {
-                    failed_shape = Some(format!(
-                        "manifest 的 failed 不是数组（应是型号字符串数组，实际是 {v}）"
-                    ));
-                }
-                Some(a) => {
-                    for it in a {
-                        match it.as_str() {
-                            Some(m) => failed.push(m.to_string()),
-                            None => {
-                                failed_shape = Some(format!(
-                                    "manifest 的 failed 数组里混了非字符串项（{it}），无法核对失败型号"
-                                ));
-                                break;
-                            }
-                        }
-                    }
-                }
-            },
-        }
+    // **正常判定先跑**：这批本来就合规，就直接按 manifest / flag 返回，override 视为未使用。
+    // 否则「带不带开关都记成 override」，每天的 report 全是 override，「哪次是真拍板」就查不出来了，
+    // stderr 天天喊「人工覆盖放行」也会喊到没人看（review 381 P3-381-1）。
+    let normal = evaluate_dump_batch_normal(dir, flag_complete, expect, evidence);
+    if normal.complete {
+        return normal;
     }
 
-    if declared == Some(false) {
+    let Some(why) = override_reason else {
+        return normal;
+    };
+    // 机器事实（这批没抓全 / 有失败型号）连覆盖也越不过：那两档缺席只会重试，不是死路。
+    if let Some(machine) = machine_refusal(dir) {
+        return BatchCompleteness { complete: false, source: "none", reason: Some(machine) };
+    }
+    let none = |reason: Option<String>| BatchCompleteness { complete: false, source: "none", reason };
+    if why.trim().is_empty() {
         return none(Some(
-            "磁盘 manifest 明确写了 complete:false，人工 --complete 不予采纳".to_string(),
+            "--accept-batch 必须写清原因（谁、为什么认这批），空原因不予采纳".to_string(),
         ));
     }
+    if evidence.models == 0 {
+        // 覆盖是「形状有瑕疵、但确有人确认过这批产物」；`0 个型号带参数` 不是瑕疵，是**没有产物**。
+        // 让它过等于用一句人写的理由宣称「官网一个型号都没有」（review 380 P2-380-1）。
+        return none(Some(
+            "覆盖只接受「有产物但形状有瑕疵」的批次：本批 0 个型号带参数（空目录 / 全是拦截页 / \
+             全是空壳），不能据此把缺席判成「官网没有」"
+                .to_string(),
+        ));
+    }
+    BatchCompleteness {
+        complete: true,
+        source: "override",
+        reason: Some(format!(
+            "人工覆盖接受本批全量：{}（正常判定本来不认：{}）",
+            why.trim(),
+            normal.reason.as_deref().unwrap_or("未给出理由")
+        )),
+    }
+}
 
-    if let Some(why) = failed_shape {
+/// 正常判定：manifest 声明 → `--complete --expect` 对账 → 证据闸门。**不含人工覆盖。**
+fn evaluate_dump_batch_normal(
+    dir: &std::path::Path,
+    flag_complete: bool,
+    expect: Option<usize>,
+    evidence: &BatchEvidence,
+) -> BatchCompleteness {
+    let none = |reason: Option<String>| BatchCompleteness { complete: false, source: "none", reason };
+
+    // 机器对这批的事实陈述（manifest 写了没抓全 / 有失败型号）：normal 先挡；
+    // 外层的 override 分支在放行前也会调一次同样的函数，保证「人的覆盖」越不过机器事实。
+    if let Some(why) = machine_refusal(dir) {
         return none(Some(why));
     }
 
-    if !failed.is_empty() {
-        let shown: Vec<String> = failed.iter().take(5).cloned().collect();
-        // 清单点名的型号若本批其实抓到了，多半是别的批的清单粘过来了——这不改判定（已拒），
-        // 但要在 reason 里说一句，否则下一个人只会以为「抓取方写错了」而查不出根因。
-        let present: Vec<String> = failed
-            .iter()
-            .filter(|m| dir.join(format!("{m}.json")).is_file())
-            .take(3)
-            .cloned()
-            .collect();
-        let hint = if present.is_empty() {
-            String::new()
-        } else {
-            format!("（注意：{} 的 json 就在本目录里，这份失败清单可能来自别的批次）", present.join("、"))
-        };
-        return none(Some(format!(
-            "manifest 的失败清单非空（{}{}），不能声称为全量{hint}",
-            shown.join(", "),
-            if failed.len() > shown.len() { " 等" } else { "" }
-        )));
-    }
-
-    if let Some(why) = override_reason {
-        if why.trim().is_empty() {
-            return none(Some(
-                "--accept-batch 必须写清原因（谁、为什么认这批），空原因不予采纳".to_string(),
-            ));
-        }
-        if evidence.models == 0 {
-            // 覆盖是「形状有瑕疵、但确有人确认过这批产物」；`0 个型号带参数` 不是瑕疵，是**没有产物**。
-            // 让它过等于用一句人写的理由宣称「官网一个型号都没有」（review 380 P2-380-1）。
-            return none(Some(
-                "覆盖只接受「有产物但形状有瑕疵」的批次：本批 0 个型号带参数（空目录 / 全是拦截页 / \
-                 全是空壳），不能据此把缺席判成「官网没有」"
-                    .to_string(),
-            ));
-        }
-        return BatchCompleteness {
-            complete: true,
-            source: "override",
-            reason: Some(format!("人工覆盖接受本批全量：{}", why.trim())),
-        };
-    }
+    let manifest = read_manifest(dir);
+    let declared = manifest.as_ref().and_then(|v| v.get("complete").and_then(|c| c.as_bool()));
 
     if declared == Some(true) {
         // 数量闸门量的是「解析出几个型号」，不是「目录里有几个 .json」——后者把拦截页也当成功
@@ -893,6 +856,83 @@ pub fn evaluate_dump_batch_with_override(
     }
 
     none(None)
+}
+
+fn read_manifest(dir: &std::path::Path) -> Option<serde_json::Value> {
+    std::fs::read_to_string(dir.join("manifest.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+}
+
+/// manifest 里「机器说这批没抓全」的那几档：写 `complete:false`、失败清单非空、失败清单形状不对。
+/// 单独抽出来是因为**两处都要问同一个问题**——正常判定要挡，人工覆盖放行前也要挡
+/// （review 380 定的边界：覆盖只越「人的声明」，不越「机器的事实」）。
+fn machine_refusal(dir: &std::path::Path) -> Option<String> {
+    let manifest = read_manifest(dir);
+    let declared = manifest.as_ref().and_then(|v| v.get("complete").and_then(|c| c.as_bool()));
+    if declared == Some(false) {
+        return Some(
+            "磁盘 manifest 明确写了 complete:false，人工 --complete 不予采纳".to_string(),
+        );
+    }
+
+    // `failed` 不是「可选」：声明全量时必须明说本批失败清单为空（`[]`）。
+    // 缺键、给字符串、给对象数组——全都拒（round 375，收 review 374 P2-1）。
+    let failed_field = manifest.as_ref().and_then(|v| v.get("failed"));
+    let mut failed: Vec<String> = Vec::new();
+    if declared == Some(true) {
+        match failed_field {
+            None => {
+                return Some(
+                    "manifest 写了 complete:true 却没给 failed 清单——声明全量必须带 \
+                     `failed: []`（本批无失败型号）；拿不到失败统计就用 --complete --expect N"
+                        .to_string(),
+                );
+            }
+            Some(v) => match v.as_array() {
+                None => {
+                    return Some(format!(
+                        "manifest 的 failed 不是数组（应是型号字符串数组，实际是 {v}）"
+                    ));
+                }
+                Some(a) => {
+                    for it in a {
+                        match it.as_str() {
+                            Some(m) => failed.push(m.to_string()),
+                            None => {
+                                return Some(format!(
+                                    "manifest 的 failed 数组里混了非字符串项（{it}），无法核对失败型号"
+                                ));
+                            }
+                        }
+                    }
+                }
+            },
+        }
+    }
+
+    if !failed.is_empty() {
+        let shown: Vec<String> = failed.iter().take(5).cloned().collect();
+        // 清单点名的型号若本批其实抓到了，多半是别的批的清单粘过来了——不改判定，但要说一句。
+        let present: Vec<String> = failed
+            .iter()
+            .filter(|m| dir.join(format!("{m}.json")).is_file())
+            .take(3)
+            .cloned()
+            .collect();
+        let hint = if present.is_empty() {
+            String::new()
+        } else {
+            format!("（注意：{} 的 json 就在本目录里，这份失败清单可能来自别的批次）", present.join("、"))
+        };
+        return Some(format!(
+            "manifest 的失败清单非空（{}{}），不能声称为全量{hint}",
+            shown.join(", "),
+            if failed.len() > shown.len() { " 等" } else { "" }
+        ));
+    }
+
+    None
 }
 
 /// 证据不够时的说明；够则 `None`。缺口分两种，话术要分开，否则排查方向会错。
@@ -2153,16 +2193,23 @@ mod tests {
         let r = evaluate_dump_batch(&d, false, None, &all_real);
         assert!(r.complete && r.source == "manifest", "全都有参数时照认：{r:?}");
 
-        // 3) 显式覆盖：认，来源 override，原因进 reason
+        // 3) 本来合规的批次带开关：照 manifest 返回，不许被打成 override（review 381 P3-381-1）
+        let r = evaluate_dump_batch_with_override(&d, false, None, &all_real, Some("习惯性带上"));
+        assert!(r.complete && r.source == "manifest", "干净批不该被记成覆盖：{r:?}");
+        assert!(r.reason.is_none(), "干净批不该带理由：{r:?}");
+        let r = evaluate_dump_batch_with_override(&d, true, Some(4), &all_real, Some("习惯性带上"));
+        assert!(r.complete && r.source == "manifest", "manifest 优先于 --complete：{r:?}");
+
+        // 4) 显式覆盖：认，来源 override，原因进 reason
         let r = evaluate_dump_batch_with_override(&d, false, None, &ev, Some("抓取方确认这 3 个型号官网确实无参数"));
         assert!(r.complete && r.source == "override", "{r:?}");
         assert!(r.reason.as_deref().unwrap_or("").contains("官网确实无参数"), "{r:?}");
 
-        // 4) 空原因不认（覆盖开关不能当日常开关用）
+        // 5) 空原因不认（覆盖开关不能当日常开关用）
         let r = evaluate_dump_batch_with_override(&d, false, None, &ev, Some("   "));
         assert!(!r.complete, "空原因不许覆盖：{r:?}");
 
-        // 5) 覆盖越不过「机器说这批没抓全」：complete:false 与 failed 非空照拒
+        // 6) 覆盖越不过「机器说这批没抓全」：complete:false 与 failed 非空照拒
         std::fs::write(d.join("manifest.json"), "{\"complete\": false}").unwrap();
         let r = evaluate_dump_batch_with_override(&d, false, None, &ev, Some("人工确认"));
         assert!(!r.complete && r.reason.as_deref().unwrap_or("").contains("complete:false"), "{r:?}");
@@ -2170,7 +2217,7 @@ mod tests {
         let r = evaluate_dump_batch_with_override(&d, false, None, &ev, Some("人工确认"));
         assert!(!r.complete, "失败清单非空时覆盖也不认：{r:?}");
 
-        // 6) 覆盖不能越过「没有产物」：0 个型号带参数时，一句人写的理由也不认（review 380 P2-380-1）
+        // 7) 覆盖不能越过「没有产物」：0 个型号带参数时，一句人写的理由也不认（review 380 P2-380-1）
         //    先把 manifest 恢复成干净的全量声明，否则会先撞上「失败清单非空」那一档，测不到本档。
         std::fs::write(d.join("manifest.json"), "{\"complete\": true, \"failed\": []}").unwrap();
         let zero = BatchEvidence {
@@ -2184,7 +2231,7 @@ mod tests {
         assert!(!r.complete && r.source == "none", "零产物不许覆盖成全量：{r:?}");
         assert!(r.reason.as_deref().unwrap_or("").contains("0 个型号带参数"), "{r:?}");
 
-        // 7) 「有参数」的判据是「有一条解析器认得的参数行」，不是「数组非空」
+        // 8) 「有参数」的判据是「有一条解析器认得的参数行」，不是「数组非空」
         assert!(!is_known_spec_item(&serde_json::json!({})), "空对象不算参数行");
         assert!(!is_known_spec_item(&serde_json::json!({"t": "PoE"})), "键名不对不算");
         assert!(
@@ -2194,7 +2241,7 @@ mod tests {
         assert!(is_known_spec_item(&serde_json::json!({"title": "PoE", "val": "30W"})));
         assert!(!is_known_spec_item(&serde_json::json!({"title": "PoE"})), "缺值不算");
 
-        // 8) 证据自相矛盾（三个数传反）：硬拒，不靠 debug_assert
+        // 9) 证据自相矛盾（三个数传反）：硬拒，不靠 debug_assert
         let bad = BatchEvidence { files: 3, understood: 5, models: 5, ..Default::default() };
         let r = evaluate_dump_batch(&d, false, None, &bad);
         assert!(!r.complete, "{r:?}");
