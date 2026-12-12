@@ -23,8 +23,12 @@ const DDL: &[&str] = &[
     include_str!("../../schema/sql/spec_job_item.sql"),
     include_str!("../../schema/sql/batch_audit.sql"),
     include_str!("../../schema/sql/param_stale.sql"),
+    include_str!("../../schema/sql/sku_param_live.sql"),
 ];
 
+/// v12（2026-12-13，round 422）：新增视图 `sku_param_live`（排除 `param_stale` 登记过的行）。
+/// 读能力一律走视图，`FROM sku_param` 只留给写入/登记/存在性检查（`check_param_reads.py` 守）。
+///
 /// v11（2026-12-13，round 421）：新增 `param_stale`（旧口径遗留行登记簿，只登记不删行）。
 /// 引擎取参时排除登记过的那几行——否则 D-528 作废的口径还让机型满足硬约束（P2-413-1）。
 ///
@@ -58,7 +62,7 @@ const DDL: &[&str] = &[
 ///      逐行回灌（`source NULL → 'none'`）。**有行的库禁止 DROP**——append-only 的账
 ///      不能靠删表升级（round 386 审查 P3-386-1）。
 /// 只增表，不改旧表；旧库按既有备份流程升。
-pub const SCHEMA_VERSION: i32 = 11;
+pub const SCHEMA_VERSION: i32 = 12;
 
 /// 每张表**含主键在内的全部列**数（与 `core/schema/sql/*.sql` 的 DDL 逐表对齐，
 /// 数的是 `pragma_table_info` 的行数，主键列也算一列）。

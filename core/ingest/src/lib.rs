@@ -1562,7 +1562,7 @@ mod tests {
         let err = import_params(conn, &empty, &[p]).unwrap_err();
         assert!(matches!(err, IngestError::RegistryEmpty), "{err}");
         let n: i64 = conn
-            .query_row("SELECT count(*) FROM sku_param", [], |r| r.get(0))
+            .query_row("SELECT count(*) FROM sku_param", [], |r| r.get(0)) // param-reads: raw 统计
             .unwrap();
         assert_eq!(n, 0, "被护栏拒绝时不得留下任何行");
     }
@@ -1612,7 +1612,7 @@ mod tests {
         import_params(conn, &test_registry(), &[clue]).unwrap();
         let n: i64 = conn
             .query_row(
-                "SELECT count(*) FROM sku_param WHERE slot_id IS NULL",
+                "SELECT count(*) FROM sku_param WHERE slot_id IS NULL", // param-reads: raw 统计
                 [],
                 |r| r.get(0),
             )

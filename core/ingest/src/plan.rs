@@ -666,7 +666,7 @@ impl Rig {
         }
         let mut with_engine_slot = std::collections::BTreeSet::new();
         if let Ok(mut st) = conn.prepare(
-            "SELECT DISTINCT sku_model FROM sku_param \
+            "SELECT DISTINCT sku_model FROM sku_param_live \
              WHERE slot_id = 'card_slots' AND param_value_raw LIKE '%主控引擎插槽%'",
         ) {
             if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
@@ -717,11 +717,8 @@ impl Rig {
             // round 421（P2-413-1）：登记在 `param_stale` 的旧口径值不进能力面。
             // 只报不删不够——这些行 verified=1、official_field，不过滤就继续让机型
             // 凭已作废的口径满足硬约束（方向是虚报能力）。
-            "SELECT sku_model, slot_id, norm_value FROM sku_param \
-             WHERE slot_id IS NOT NULL AND norm_value IS NOT NULL \
-               AND NOT EXISTS (SELECT 1 FROM param_stale s \
-                               WHERE s.sku_model = sku_param.sku_model \
-                                 AND s.slot_id = sku_param.slot_id)",
+            "SELECT sku_model, slot_id, norm_value FROM sku_param_live \
+             WHERE slot_id IS NOT NULL AND norm_value IS NOT NULL",
         ) {
             if let Ok(rows) = st.query_map([], |r| {
                 Ok((
@@ -832,7 +829,7 @@ pub fn load_candidates(
     let mut pstmt = conn
         .prepare(
             "SELECT sku_model, slot_id, norm_value, evidence_grade, verified, manual_entry
-             FROM sku_param WHERE slot_id IS NOT NULL AND norm_value IS NOT NULL",
+             FROM sku_param_live WHERE slot_id IS NOT NULL AND norm_value IS NOT NULL",
         )
         .expect("读 sku_param");
     let mut params: BTreeMap<String, Vec<(String, f64, ictwb_schema::Grade, bool, bool)>> =
@@ -2057,7 +2054,7 @@ pub fn plan_all_tiers_with_rules(
 fn gateway_models_of(conn: &rusqlite::Connection) -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     if let Ok(mut st) = conn.prepare(
-        "SELECT sku_model, param_value_raw FROM sku_param \
+        "SELECT sku_model, param_value_raw FROM sku_param_live \
          WHERE slot_id = 'onu_access_max_with_gateway' AND param_value_raw IS NOT NULL",
     ) {
         if let Ok(rows) = st.query_map([], |r| {
@@ -5983,9 +5980,15 @@ mod tests {
             "登记之后同一个值不能再当能力（只报不滤等于没修）"
         );
         let still: i64 = conn
-            .query_row("SELECT count(*) FROM sku_param WHERE sku_model='XX-A'", [], |r| r.get(0))
+            .query_row("SELECT count(*) FROM sku_param WHERE sku_model='XX-A'", [], |r| r.get(0)) // param-reads: raw 统计
             .expect("行数");
         assert_eq!(still, 1, "登记不是删行：原值与来源要留档");
+        let live: i64 = conn
+            .query_row("SELECT count(*) FROM sku_param_live WHERE sku_model='XX-A'", [], |r| {
+                r.get(0)
+            })
+            .expect("视图");
+        assert_eq!(live, 0, "视图是读能力那一道口：登记过的行不许从它露出来");
 
         // 反向：有了新值就得撤登记，否则一条过期登记会把真值也挡在门外
         conn.execute(

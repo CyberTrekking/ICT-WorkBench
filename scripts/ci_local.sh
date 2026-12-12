@@ -407,6 +407,15 @@ else
   sed -n '1,8p' /tmp/test_attrs.log | sed 's/^/      /'
 fi
 
+# 取参入口守卫（round 422，P2-413-1 第二半）：作废行只能从「读能力」这一面挡住，
+# 挡一处不算——同一台机器装配路径看不见、选型路径看得见，比两边都错更难查。
+if python3 scripts/check_param_reads.py >/tmp/param_reads.log 2>&1; then
+  pass "取参入口守卫（读能力一律走 sku_param_live）"
+else
+  fail "取参入口守卫（有人绕过视图直接读 sku_param）"
+  sed -n '1,10p' /tmp/param_reads.log | sed 's/^/      /'
+fi
+
 # 放锁的唯一正常口：走到这里说明所有检查都跑完了，锁可以放。
 CI_REACHED_END=1
 exit "$FAIL"

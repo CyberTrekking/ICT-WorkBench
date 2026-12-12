@@ -2431,7 +2431,25 @@ fn append_modules(
         if !matches!(r.cand.cls.as_deref(), Some("switch") | Some("chassis")) {
             continue;
         }
-        match r.cand.supply.get("fiber_ports").copied() {
+        // round 423：`fiber_ports`（总光口数）是按「官网总光口」口径采的，缺了不等于没有光口。
+        // 已知各速率的实数（万兆/40G/100G 与 25G 落在两个槽里）加起来同样能定模块数；
+        // 只有连速率都不全时才认「取不到」——否则客户写了「满配」，我们却因为一个总数字
+        // 缺失而把模块当成不用算，等于少报钱（案例3 的 64 个模块就是这种漏法）。
+        let total_ports = r.cand.supply.get("fiber_ports").copied().or_else(|| {
+            // 只取在册且按速率分开的槽；`high_speed_fiber_count` 是「25G/40G/100G 合计」的
+            // 提示桶，与 fiber_40g_ports 可能重叠，不当数用（宁可少算也不重复计）。
+            let parts = ["fiber_10g_ports", "fiber_40g_ports"];
+            let vals: Vec<f64> = parts
+                .iter()
+                .filter_map(|k| r.cand.supply.get(*k).copied())
+                .collect();
+            if vals.is_empty() {
+                None
+            } else {
+                Some(vals.iter().sum())
+            }
+        });
+        match total_ports {
             Some(v) => {
                 let total = (v * f64::from(r.qty)).round() as u32;
                 let t = (r
