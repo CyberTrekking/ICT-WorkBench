@@ -1945,6 +1945,24 @@ fn main() {
                 if d.needs_human { "【需人工确认】" } else { "" }
             );
         }
+        // round 424：机框被选进非核心层（接入 / 汇聚）必须出声。
+        // 422 摘掉作废行之后，16 台「≥44 光口」的接入层最后只剩机框方案，成本翻到 38 万；
+        // 报告当时只有一行装配说明，客户看不到「这层原本该买固定口机、现在买的是一台台机框」。
+        // 不是不让选——是没有固定机可选时的兜底，必须写清代价并给出人工确认的口子。
+        let chassis_counter: Vec<String> = set
+            .rows
+            .iter()
+            .filter(|r| r.cand.assembly.is_some())
+            .filter(|r| !r.label.contains("核心") && !r.label.contains("汇聚"))
+            .map(|r| format!("{}×{}", r.label, r.qty))
+            .collect();
+        if !chassis_counter.is_empty() {
+            println!(
+                "  ⚠【需人工确认】这些层选到机框（组合型整机）：{}——机框+板卡按整机容量选中，\
+                 成本与部署形态都和固定口机不同（要插板、占机柜）；接受就按此出，不接受请补采固定口数够的机型",
+                chassis_counter.join("、")
+            );
+        }
         // round 187 P1：成本未知的层不能静默按 0 混进合计——那等于把未知当已知。
         let cost_unknown: Vec<&str> = lines
             .iter()
