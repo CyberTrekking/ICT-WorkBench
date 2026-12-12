@@ -213,7 +213,10 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // round 365：数量写在速率后的 25G/40G 电口（「25G电口×4」）在 ports_in 里既不是铜也不是光，
         // 要在这里先认一眼，否则整层掉「另需采购」。
         let hs_copper_pre: u32 = high_speed_copper_counts(seg).iter().map(|(_, c)| *c).sum();
-        if cu == 0 && fi == 0 && ten_pre == 0 && hs_copper_pre == 0 {
+        // round 367：写了「25G电口」但没写口数的层也不能掉「另需采购」——
+        // 它确实是本单要配的设备，只是端口数未知，要在结果页说清而不是静默。
+        let hs_copper_unknown = !high_speed_copper_unnumbered(seg).is_empty();
+        if cu == 0 && fi == 0 && ten_pre == 0 && hs_copper_pre == 0 && !hs_copper_unknown {
             // 「防火墙 1 台」这种：没有端口数，但它是真需求，不能静默丢掉。
             // 只放行出口类（网关/路由/防火墙），其余（摄像机等）仍交给 out_of_scope 那条路。
             // D-487：网桥 2 对、机柜 2 台、硬盘 20 块、电源模块 1 块这类没有端口数的行，
@@ -1488,12 +1491,47 @@ fn high_speed_copper_unnumbered(t: &str) -> Vec<String> {
     if !out.is_empty() {
         return Vec::new();
     }
-    // 只有「速率 + 电口」同时出现、且数量读不出来时才算
-    let up = t.to_uppercase();
-    for rate in ["25G", "40G"] {
-        if up.contains(rate) && t.contains("电") {
-            out.push(rate.to_string());
+    // P2-366-1（round 367）：判据必须是「速率词**紧接**电口」，不能是全段子串碰撞——
+    // 原来 `24个千兆电口 4个25G光口` 也会命中 `contains("25G") && contains("电")`，
+    // 于是一台纯千兆机 + 4 个 25G 光口的单子被写成「写了 25G 电口但没写口数」，客户根本没写。
+    let b: Vec<char> = t.chars().collect();
+    let mut i = 0usize;
+    while i < b.len() {
+        let up: String = b[i..(i + 7).min(b.len())]
+            .iter()
+            .collect::<String>()
+            .to_uppercase();
+        let (rate, tok_len) = if up.starts_with("25GBASE") {
+            ("25G", 7)
+        } else if up.starts_with("40GBASE") {
+            ("40G", 7)
+        } else if up.starts_with("25GE") {
+            ("25G", 4)
+        } else if up.starts_with("40GE") {
+            ("40G", 4)
+        } else if up.starts_with("25G") {
+            ("25G", 3)
+        } else if up.starts_with("40G") {
+            ("40G", 3)
+        } else {
+            i += 1;
+            continue;
+        };
+        let end = i + tok_len;
+        let left_ok = i == 0 || !b[i - 1].is_ascii_alphanumeric();
+        let right_ok = end >= b.len() || !b[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            // 速率后只许跳过空格与量词「个」，必须紧跟「电口」才算这一段说的是电口
+            let mut k = end;
+            while k < b.len() && matches!(b[k], ' ' | '\u{3000}' | '个') {
+                k += 1;
+            }
+            let tail: String = b[k..(k + 2).min(b.len())].iter().collect();
+            if tail.starts_with("电口") && !out.iter().any(|r| r == rate) {
+                out.push(rate.to_string());
+            }
         }
+        i = end;
     }
     out
 }
@@ -1571,7 +1609,11 @@ fn high_speed_copper_counts(t: &str) -> Vec<(String, u32)> {
         if n == 0 {
             let mut k = end;
             while k < b.len()
-                && matches!(b[k], ' ' | '\u{3000}' | '×' | '*' | '个' | '口' | '电' | '≥' | '>' | '=')
+                && matches!(
+                    b[k],
+                    ' ' | '\u{3000}' | '×' | '*' | 'x' | 'X' | '个' | '口' | '电' | '≥' | '>' | '='
+                        | '（' | '(' | '）' | ')'
+                )
             {
                 k += 1;
             }
@@ -2029,6 +2071,18 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
         // 端口数后面跟的是「个」或直接介质词。
         if i < chars.len() && chars[i].is_ascii_alphabetic() {
             continue;
+        }
+        // round 367：`25G SFP28光口 4个` 里的 28 是光模块代次，不是 28 个口。
+        // 判据同 `bare_fiber_count`：数字紧贴 SFP/QSFP 时属型号。
+        {
+            let prev: String = chars[start.saturating_sub(4)..start]
+                .iter()
+                .collect::<String>()
+                .to_uppercase();
+            if prev.ends_with("SFP") || prev.ends_with("QSFP") {
+                i += 1;
+                continue;
+            }
         }
         let num: String = chars[start..i].iter().filter(|c| c.is_ascii_digit()).collect();
         // 数字后面允许跟 " 个" 或直接 "口"

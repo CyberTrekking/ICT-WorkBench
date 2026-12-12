@@ -1496,3 +1496,61 @@ fn high_speed_copper_does_not_steal_next_field_count() {
     })));
     assert!(notes.iter().any(|n| n.contains("25G 电口")));
 }
+
+// ---------- round 367：P2-366-1 口数未知误报 / SFP28 代次 ----------
+
+#[test]
+fn unnumbered_high_speed_copper_needs_adjacent_copper_word() {
+    // 客户只写了 25G 光口：不许冒出「写了 25G 电口但没写口数」
+    for text in [
+        "接入交换机 24个千兆电口 4个25G光口 2台；核心交换机 48个千兆电口 1台；",
+        "接入交换机 24个电口 4个40GBASE-SR光口 2台；核心交换机 48个千兆电口 1台；",
+    ] {
+        let (_, notes) = bom_layers(text).expect("要成层");
+        assert!(
+            !notes.iter().any(|n| n.contains("25G 电口") || n.contains("40G 电口")),
+            "{text} 没写高速电口，不许报「没写口数」：{notes:?}"
+        );
+    }
+    // 真写了「25G电口」但读不出口数：仍要出声
+    for text in [
+        "接入交换机 25G电口 4个SFP+ 2台；核心交换机 48个千兆电口 1台；",
+        "接入交换机 25G电口 2台；核心交换机 48个千兆电口 1台；",
+    ] {
+        let (_, notes) = bom_layers(text).expect("要成层");
+        assert!(
+            notes.iter().any(|n| n.contains("没写口数")),
+            "{text} 写了 25G 电口却读不出口数，必须明说：{notes:?}"
+        );
+    }
+    // 能读出口数的不许再出「没写口数」
+    let (_, notes) = bom_layers("接入交换机 24个25G电口 2台；核心交换机 48个千兆电口 1台；")
+        .expect("要成层");
+    assert!(!notes.iter().any(|n| n.contains("没写口数")), "{notes:?}");
+}
+
+#[test]
+fn sfp28_generation_is_not_a_port_count() {
+    let hard = hard_of("接入交换机 25G SFP28光口 4个 2台；核心交换机 48个千兆电口 1台；");
+    assert!(
+        !hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 28.0),
+        "SFP28 的 28 不是 28 个光口：{hard:?}"
+    );
+}
+
+#[test]
+fn high_speed_copper_accepts_x_and_parenthesised_counts() {
+    for text in [
+        "接入交换机 25G电口 x4 2台；核心交换机 48个千兆电口 1台；",
+        "接入交换机 25G电口（4个） 2台；核心交换机 48个千兆电口 1台；",
+    ] {
+        let (lines, notes) = bom_layers(text).expect("要成层");
+        assert!(
+            lines.iter().any(|l| l["hard"].as_array().unwrap().iter().any(|h| {
+                h["slot"] == "copper_ports" && h["at_least"].as_f64() == Some(4.0)
+            })),
+            "{text} 应记 4 个 25G 电口：{lines:?}"
+        );
+        assert!(notes.iter().any(|n| n.contains("速率不足")), "{text} {notes:?}");
+    }
+}
