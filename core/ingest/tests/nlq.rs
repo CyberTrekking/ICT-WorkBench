@@ -1897,3 +1897,13 @@ fn long_layer_label_is_clipped_with_ellipsis() {
     let label2 = l2[0]["label"].as_str().unwrap();
     assert!(!label2.ends_with('…'), "没超长就不许加省略号：{label2}");
 }
+
+#[test]
+fn beyond_capacity_layers_are_classified_apart() {
+    // round 410：25G/40G 这类层不是「另买一台」，要单列超库能力（判据是纯函数，单测钉住）。
+    assert!(ictwb_ingest::nlq::layer_beyond_capacity("核心 24个40G口 2台"));
+    assert!(ictwb_ingest::nlq::layer_beyond_capacity("汇聚 4个100G口 1台"));
+    assert!(!ictwb_ingest::nlq::layer_beyond_capacity("网线 50 箱"));
+    assert!(!ictwb_ingest::nlq::layer_beyond_capacity("接入交换机 48个千兆电口 1台"));
+    assert!(!ictwb_ingest::nlq::layer_beyond_capacity("光模块 48个"));
+}

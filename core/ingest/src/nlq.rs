@@ -1171,6 +1171,17 @@ fn clip(t: &str, n: usize) -> String {
     out
 }
 
+/// 这一层是不是「超出产品库能力」而不是「另买一台就行」。
+///
+/// round 410（392 判词 nit 2）：400G / 100G 这类层原来和「网线、机柜」一起列在
+/// 「另需采购（库里没有）」下面。文案方向是错的：网线是去五金店买，400G 交换机是
+/// 产品池里根本没有、要单独立项另找供应商——混在一句里，客户会以为「再买一台」就完事。
+pub fn layer_beyond_capacity(label: &str) -> bool {
+    ["25G", "40G", "50G", "100G", "200G", "400G", "800G", "高速"]
+        .iter()
+        .any(|k| label.contains(k))
+}
+
 fn sum_ports(seg: &str) -> (u32, u32) {
     let mut cu = 0u32;
     let mut fi = 0u32;

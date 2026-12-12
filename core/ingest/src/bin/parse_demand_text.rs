@@ -33,6 +33,8 @@ fn main() {
             .partition(|l| l.get("class").and_then(|v| v.as_str()) == Some("out_of_scope"));
         let mut os: Vec<String> = Vec::new();
         let mut parts: Vec<String> = Vec::new();
+        // round 410：超出产品库能力的层（25G/40G/100G…）单列，不和「网线机柜」混在一起。
+        let mut beyond: Vec<String> = Vec::new();
         for l in &skip {
             let label = l.get("label").and_then(|v| v.as_str()).unwrap_or("");
             let qty = l.get("qty").and_then(|v| v.as_u64()).unwrap_or(1);
@@ -40,7 +42,9 @@ fn main() {
             // 电源模块/板卡/引擎是**随主机配套**的配件，不是要另买的东西（R-06 配件不单独推荐）
             // D-493：光模块**不属于**这一类——它是单独计价、要按光口数量配的（案例 3 光模块
             // 花了 64,000，占整单 38%）。把它塞进「不单独计价」等于白送，漏一笔大钱。
-            if label.contains("光模块") || label.contains("SFP") {
+            if nlq::layer_beyond_capacity(label) {
+                beyond.push(item);
+            } else if label.contains("光模块") || label.contains("SFP") {
                 os.push(item);
             } else if ["电源模块", "电源", "板卡", "引擎", "模块", "授权"].iter().any(|k| label.contains(k)) {
                 parts.push(item);
@@ -51,6 +55,12 @@ fn main() {
         println!("【识别为按层清单】{} 层（每层按端口数与介质选型）", keep.len());
         if !parts.is_empty() {
             println!("  · 随主机配套的配件（不单独计价）：{}", parts.join("、"));
+        }
+        if !beyond.is_empty() {
+            println!(
+                "  · 超出产品库能力（需单独立项 / 另行选购，不是「再买一台」就行）：{}",
+                beyond.join("、")
+            );
         }
         if !os.is_empty() {
             println!("  · 另需采购（库里没有）：{}", os.join("、"));
@@ -85,6 +95,9 @@ fn main() {
         }
         if !oos.is_empty() {
             obj["out_of_scope"] = serde_json::json!(oos);
+        }
+        if !beyond.is_empty() {
+            obj["beyond_capacity"] = serde_json::json!(beyond);
         }
         let body = serde_json::to_string_pretty(&obj).expect("序列化失败");
         println!("\n【需求 JSON】");
