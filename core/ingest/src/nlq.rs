@@ -568,6 +568,15 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 )
             })
             .and_then(|r| r["at_least"].as_u64());
+        // round 416：2.5G 口不能只算进电口合计、把速率吞掉。
+        if let Some(n) = two_point_five_g_ports(&seg) {
+            notes.push(format!(
+                "「{}」里那 {} 个 2.5G 电口只按「电口总数」算进去了，**没有单独卡速率**——\
+                 2.5G 这一栏目前只入库、没接判定（要卡得先拍板）；如果要保证真 2.5G 口，请人工核型号",
+                clip(&seg, 16),
+                n
+            ));
+        }
         // round 414：写了「主备」的层，口径句不能再说「合计 96 口」——那读起来像要 96 口容量。
         let standby = layer_is_standby(&seg);
         let port_basis = match per_cap {
@@ -1118,6 +1127,37 @@ fn mask_ultra_rate_as_skip(t: &str) -> String {
 /// 实测：`核心交换机 48个千兆电口 2台（主备）` 原来给的口径是「每台 ≥48、合计 96 口」——
 /// 数字没错（两台各自都得能带 48 口），但「合计 96」读起来像「要 96 口的容量」，
 /// 主备的心思是「一台倒了另一台顶」，容量只算 48。交出口径要说出这一点。
+/// 这一段写了几个 2.5G 电口（round 416）。
+///
+/// 实测：`4个2.5G电口 24个千兆电口` 里那 4 个 2.5G 口只被算进「电口合计 28」，
+/// **速率被吞掉了**——一台 28 口全千兆的机器照样能满足「电口 ≥28、千兆 ≥24」，
+/// 客户要的 2.5G 口一个都没有。2.5G 槽位（`copper_2_5g_ports`）目前是 `rule_only`
+/// （D-347 定的「只入库、未接判定」），**不能在本轮私自接进淘汰线**（属口径变更，
+/// 要人拍板）；但也不能继续静默——至少把话说出来，让人知道这条单子 2.5G 没被卡。
+pub fn two_point_five_g_ports(seg: &str) -> Option<u32> {
+    for pat in ["2.5G", "2.5g"] {
+        if let Some(i) = seg.find(pat) {
+            let head: Vec<char> = seg[..i].chars().collect();
+            let mut j = head.len();
+            while j > 0 && matches!(head[j - 1], '个' | '口' | ' ' | '\u{3000}') {
+                j -= 1;
+            }
+            let mut k = j;
+            while k > 0 && head[k - 1].is_ascii_digit() {
+                k -= 1;
+            }
+            if k < j {
+                let num: String = head[k..j].iter().collect();
+                if let Ok(n) = num.parse::<u32>() {
+                    return Some(n);
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
 pub fn layer_is_standby(seg: &str) -> bool {
     ["主备", "热备", "一主一备", "1主1备", "双机", "冗余", "备份", "容灾"]
         .iter()
@@ -3245,6 +3285,8 @@ fn ceil_div(a: u32, b: u32) -> u32 {
 /// 一层都出不来就返回 `Err`，让调用方去问人，而不是配一个空方案。
 pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     let mut lines: Vec<Value> = Vec::new();
+    // round 416：2.5G 电口数——只在函数末尾随 notes 提示，不参与淘汰（DUY：槽位 rule_only）
+    let two_five_copper = two_point_five_g_ports(title);
     // D-485：客户要了摄像机，库里没有这个品类。**不能悄悄不配**——那等于让客户以为方案含摄像机。
     // 写进 `ctx.out_of_scope`，由 plan_network 在结果里单列「另需采购」。
     let mut out_of_scope: Vec<String> = Vec::new();
@@ -3444,6 +3486,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         || !n.high_speed_copper.is_empty()
         || n.two_five_fiber > 0
         || n.copper_contra
+        || two_five_copper.is_some()
     {
         // D-539：解析窗口的提示原来进不了结果页（D-523 同一个坑）。
         // 高速光口配不出来必须写在交付页上，否则客户按方案施工会当场缺口。
@@ -3463,6 +3506,13 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
             let two_five = n.two_five_fiber;
             notes.push(format!(
                 "{two_five} 个 2.5G 光口：库里没有 2.5G 光口槽位，当前已按千兆光口数顶（**速率不足**：千兆口跑不到 2.5G），下单前须人工核或换型号池"
+            ));
+        }
+        if let Some(cnt) = two_five_copper {
+            notes.push(format!(
+                "「{}」里那 {cnt} 个 2.5G 电口只按「电口总数」算进去了，**没有单独卡速率**——\
+                 2.5G 这一栏目前只入库、没接判定（要卡得先拍板）；要保证真 2.5G 口，请人工核型号",
+                title
             ));
         }
         if n.copper_contra {

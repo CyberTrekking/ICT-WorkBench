@@ -1735,6 +1735,32 @@ fn expect_models_list_parsing_and_missing() {
 }
 
 #[test]
+fn two_point_five_gig_ports_are_not_silently_dropped() {
+    // round 416：`4个2.5G电口 24个千兆电口` 那 4 口只进「电口合计 28」，速率被吞了，
+    // 一台 28 口全千兆机照样过。槽位是 rule_only、不能私自卡死，至少要出声。
+    let layers = bom_layers("接入交换机 4个2.5G电口 24个千兆电口 1台").expect("清单路径");
+    let notes = &layers.1;
+    assert!(
+        notes.iter().any(|n| n.contains("2.5G") && n.contains("没有单独卡速率")),
+        "{}",
+        notes.join(" / ")
+    );
+    // 反例：没写 2.5G 的单子不许冒这条提示
+    let plain = bom_layers("接入交换机 24个千兆电口 1台").expect("清单路径");
+    assert!(!plain.1.iter().any(|n| n.contains("2.5G")), "{}", plain.1.join(" / "));
+
+    // 单行路径同样要出声
+    let d = to_demand(&digest("48个电口 4个2.5G电口 1台"), "48个电口 4个2.5G电口 1台")
+        .expect("配得出来");
+    let ns = d["parse_notes"].as_array().cloned().unwrap_or_default();
+    assert!(
+        ns.iter().any(|v| v.as_str().unwrap_or("").contains("2.5G")),
+        "{}",
+        d["parse_notes"]
+    );
+}
+
+#[test]
 fn standby_layers_do_not_double_capacity() {
     // round 414：`48个千兆电口 2台（主备）` 原来给「合计 96 口」，读起来像要 96 口容量。
     // 主备的意思是「一台倒了另一台顶」，容量按 48 算；口径句必须说清，且要标出主备。
