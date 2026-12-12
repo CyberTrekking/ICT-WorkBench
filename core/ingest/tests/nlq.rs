@@ -1669,3 +1669,26 @@ fn ultra_rate_before_port_word_is_not_port_count() {
     let why = ictwb_ingest::nlq::explain(&n);
     assert!(why.contains("400G 光口"), "要明说 400G 没配：{why}");
 }
+
+#[test]
+fn bare_g_port_without_e_means_gigabit() {
+    // round 394：`24G口`（无 E、无「个」）与 `24GE口` 是同一件事，一直整段读不出。
+    let n = digest("接入交换机 24G口 1台；");
+    let v = to_demand(&n, "接入交换机 24G口 1台；").expect("要能出需求");
+    let s = serde_json::to_string(&v).expect("序列化");
+    assert!(s.contains("copper_gige_ports"), "24G口 应落千兆电口：{s}");
+    assert!(s.contains("\"demand\":24"), "{s}");
+}
+
+#[test]
+fn rate_g_port_is_not_port_count() {
+    // 反面：`10G口` / `400G口` 里的 10 / 400 是速率，不许被当口数记成千兆
+    for text in ["核心交换机 10G口 1台；", "核心交换机 400G口 1台；"] {
+        let n = digest(text);
+        let why = ictwb_ingest::nlq::explain(&n);
+        assert!(
+            !why.contains("ports = 10") && !why.contains("ports = 400"),
+            "{text} 的速率不许当口数：{why}"
+        );
+    }
+}

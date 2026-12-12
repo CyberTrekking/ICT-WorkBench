@@ -1175,9 +1175,55 @@ fn copper_count_with_rate(t: &str) -> Option<u32> {
 /// 只认「数字与电口之间 / 数字前紧邻处」写了千兆速率的写法：
 /// 「24 个电口」不带速率词不算（不知道要的是千兆还是百兆，仍走总电口口径，避免把
 /// 只说「电口」的需求判成必须千兆，凭空淘汰一批机器）。
+/// `24G口`（G 后面直接是「口」、数字紧贴在 G 前）与 `24GE口` 是同一件事。
+///
+/// round 394：`GE` 有词表、`G口` 没有——`24G口` 一直整段读不出。判据：
+/// 数字 + 单个 `G/g` + 紧接「口」，且那串数字**不是**已知速率档
+/// （`10G口` / `25G口` 这类是速率，不是口数）。只改写成 `GE口`，后续判据一套到底。
+fn mask_gig_g_with_port_as_ge(t: &str) -> String {
+    const RATE_DIGITS: [&str; 9] = ["5", "10", "25", "40", "50", "100", "200", "400", "800"];
+    let b: Vec<char> = t.chars().collect();
+    let mut out: Vec<char> = Vec::with_capacity(b.len() + 4);
+    let mut i = 0usize;
+    while i < b.len() {
+        let c = b[i];
+        let is_g = matches!(c, 'G' | 'g');
+        // `G口` / `G 口`，且 G 前面是数字、数字前不是字母/小数点（`2.5G` 走浮点判定，别碰）
+        if is_g
+            && i > 0
+            && b[i - 1].is_ascii_digit()
+            && (i < 2 || !b[i - 2].is_ascii_alphanumeric() || b[i - 2].is_ascii_digit())
+            && !(i >= 2 && b[i - 2] == '.')
+        {
+            let mut next = i + 1;
+            while next < b.len() && b[next] == ' ' {
+                next += 1;
+            }
+            let port_next = matches!(b.get(next), Some('口'));
+            // 数字段
+            let mut st = i - 1;
+            while st > 0 && b[st - 1].is_ascii_digit() {
+                st -= 1;
+            }
+            let digits: String = b[st..i].iter().collect();
+            let is_rate = RATE_DIGITS.contains(&digits.as_str());
+            let left_ok = st == 0 || !b[st - 1].is_ascii_alphanumeric();
+            if port_next && !is_rate && left_ok {
+                out.push('G');
+                out.push('E');
+                i += 1;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out.into_iter().collect()
+}
+
 fn gige_copper_count(t: &str) -> u32 {
     // 千兆速率词（按长度降序，长的先匹配：「1000Mbps」不要被「1000M」截走）。
-    let __masked = mask_ultra_rate_as_fiber(t);
+    let __masked = mask_gig_g_with_port_as_ge(&mask_ultra_rate_as_fiber(t));
     let t: &str = &__masked;
     const TOKENS: [&str; 6] = ["10/100/1000", "1000mbps", "1000base", "1000m", "千兆", "ge"];
     let b: Vec<char> = t.chars().collect();
