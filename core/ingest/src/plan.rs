@@ -3617,7 +3617,7 @@ pub fn pin_clash_note(label: &str, why: &str, box_count: usize) -> String {
 pub fn pin_retired_note(label: &str, named: &str, replacement: &str, box_count: usize) -> String {
     format!(
         "【点名型号已退市】{label}：点名的 {named} 已停售，替代表建议换成 {replacement}——\
-换后那台过不了这一行的硬约束，库里另有 {box_count} 台盒式机满足。两条出路：\
+替代表指向的那台过不了这一行的硬约束，库里另有 {box_count} 台盒式机满足。两条出路：\
 ①按 {replacement} 重写这行，并把硬约束改到它做得到的数；②撤掉点名，按硬约束选盒式机"
     )
 }
