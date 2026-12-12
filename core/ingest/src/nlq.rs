@@ -108,8 +108,14 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             // 都不许留在千兆光里（`24个万兆光口 4个SFP+` 原来拆成 24 千兆光板 + 4 万兆板）。
             let ten_hint = ten_marked_span(seg, fi, sfp_ports(seg).1.unwrap_or(0));
             // round 365：与普通交换机分支同一条规则——千兆自带标签时两批口是分开写的。
-            let explicit_gig = bare_fiber_count(seg).map(|(_, e)| e).unwrap_or(0);
-            let gig_base = if explicit_gig > 0 && ten_hint > 0 {
+            // round 366：与交换机分支同一条规则——有通用合计时「千兆」只是分项标签。
+            let (generic_fiber, explicit_gig) =
+                bare_fiber_count(seg).map(|(g, e)| (g, e)).unwrap_or((0, 0));
+            let gig_base = if generic_fiber > 0 && ten_hint > 0 {
+                generic_fiber
+                    .saturating_sub(ten_hint)
+                    .max(explicit_gig.min(fi))
+            } else if explicit_gig > 0 && ten_hint > 0 {
                 explicit_gig.min(fi)
             } else {
                 fi.saturating_sub(ten_hint)
@@ -328,8 +334,16 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // P2-363-1（round 365）：千兆光口自己写了「千兆」标签，就是**独立字段**——
         // 「24个千兆光口 4个10GE光口」是 24 千兆 + 4 万兆 = 28 个光口，不是从 24 里再扣 4。
         // 只有「48个光口 4个10G SFP+」这种**通用合计**才需要扣掉其中的万兆。
-        let explicit_gig = bare_fiber_count(seg).map(|(_, e)| e).unwrap_or(0);
-        let mut gig_fi = if explicit_gig > 0 && ten_hint > 0 {
+        // P2-365-1（round 366）：`48个光口 4个千兆光口 4个万兆光口` 是「合计 + 千兆分项 + 万兆分项」
+        // 三写，这时「千兆」只是**分项标签**，不是独立字段——按独立字段取会让 44 个千兆光需求整批
+        // 静默消失（实测配出 48 口 MG 电口机、一个千兆光口都没有）。判据改成：
+        // 有通用合计就以「合计 − 万兆」为主，分项标签只能把它抬高到 `max(合计−万兆, 千兆标签数)`。
+        let (generic_fiber, explicit_gig) = bare_fiber_count(seg).map(|(g, e)| (g, e)).unwrap_or((0, 0));
+        let mut gig_fi = if generic_fiber > 0 && ten_hint > 0 {
+            generic_fiber
+                .saturating_sub(ten_hint)
+                .max(explicit_gig.min(fi))
+        } else if explicit_gig > 0 && ten_hint > 0 {
             explicit_gig.min(fi)
         } else {
             fi.saturating_sub(ten_hint)
@@ -373,6 +387,12 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         }
         // D-586（2026-12-12 用户拍板「按建议」）：25G / 40G 电口按 D-584 相加当普通电口记账（不漏单），
         // 但库里没有这两个速率的电口槽位——普通电口跑不到，必须明示，不许静默降级。
+        for rate in high_speed_copper_unnumbered(seg) {
+            notes.push(format!(
+                "「{}」写了 {rate} 电口但没写口数（数量可能落在后面的 SFP/万兆字段里）：这一段没法按口数记账，请补口数或人工核",
+                seg.chars().take(16).collect::<String>()
+            ));
+        }
         for (rate, cnt) in high_speed_copper_counts(seg) {
             notes.push(format!(
                 "「{}」写了 {cnt} 个 {rate} 电口：产品库里没有 {rate} 电口槽位，已按普通电口计入（**速率不足**，普通电口跑不到 {rate}），下单前须人工核或换型号池",
@@ -1454,6 +1474,30 @@ fn high_speed_fiber_count(t: &str) -> Vec<(String, u32)> {
 /// D-584 已把这类写法按普通电口相加（不漏单），但库里没有 25G / 40G 电口槽位：
 /// 普通电口跑不到这个速率，必须明示「速率不足、下单前人工核」，不许静默降级。
 /// 判据只看**电口侧**——25G / 40G 光口走 `high_speed_fiber_count`，两条账不许互相抢。
+/// 写了 25G / 40G 电口、但**没写口数**的层（「25G电口 4个SFP+」这种，4 属于 SFP 字段）。
+///
+/// round 366：守卫住「前向抢数」之后，这类层会彻底不出声——口数未知又不提示，
+/// 客户以为 25G 已经算进去了。所以单独返回速率名，让两条路径都能写一句「没写口数、请人工核」。
+fn high_speed_copper_unnumbered(t: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (rate, _) in high_speed_copper_counts(t) {
+        if !out.contains(&rate) {
+            out.push(rate);
+        }
+    }
+    if !out.is_empty() {
+        return Vec::new();
+    }
+    // 只有「速率 + 电口」同时出现、且数量读不出来时才算
+    let up = t.to_uppercase();
+    for rate in ["25G", "40G"] {
+        if up.contains(rate) && t.contains("电") {
+            out.push(rate.to_string());
+        }
+    }
+    out
+}
+
 fn high_speed_copper_counts(t: &str) -> Vec<(String, u32)> {
     let b: Vec<char> = t.chars().collect();
     let mut out: Vec<(String, u32)> = Vec::new();
@@ -1548,7 +1592,19 @@ fn high_speed_copper_counts(t: &str) -> Vec<(String, u32)> {
                     b.get(m).copied(),
                     Some('台') | Some('块') | Some('套') | Some('条') | Some('人') | Some('间') | Some('层')
                 );
-                if !counting_unit && !unit_after_space {
+                // P3-365-1：后面这个数字属于**下一个介质字段**时不许抢——
+                // 「25G电口 4个SFP+」「25G电口 其中4个万兆」里的 4 是 SFP/万兆 的口数，
+                // 抢过来会让页面写「写了 4 个 25G 电口」，事实是错的。
+                let tail: String = b[k..(k + 5).min(b.len())].iter().collect();
+                let tail = tail.trim_start_matches([' ', '\u{3000}']);
+                let next_field = tail.starts_with("个SFP")
+                    || tail.starts_with("SFP")
+                    || tail.starts_with("个万兆")
+                    || tail.starts_with("万兆")
+                    || tail.starts_with("个光")
+                    || tail.starts_with("光口")
+                    || tail.starts_with("光");
+                if !counting_unit && !unit_after_space && !next_field {
                     n = b[st..k].iter().collect::<String>().parse().unwrap_or(0);
                 }
             }
@@ -1980,8 +2036,11 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
         while k < chars.len() && (chars[k] == ' ' || chars[k] == '≥' || chars[k] == '>') {
             k += 1;
         }
-        // 「4光口 / 2电口」这种数字直接跟介质的写法（真实需求里最常见）
-        let suffix3: String = chars[k..(k + 3).min(chars.len())].iter().collect();
+        // 「4光口 / 2电口」这种数字直接跟介质的写法（真实需求里最常见）。
+        // round 366（P3-365-1）：`4个万兆` 里的「个」只是个量词，介质词在它后面——
+        // 不跳过去时这一段会被回退到前一个「电口」字段，4 个万兆口被记成 4 个电口。
+        let k_media = if chars.get(k) == Some(&'个') { k + 1 } else { k };
+        let suffix3: String = chars[k_media..(k_media + 3).min(chars.len())].iter().collect();
         let direct_media = if suffix3.starts_with("光口") || suffix3.starts_with("万兆") {
             Some(Media::Fiber)
         } else if suffix3.starts_with("电口") {
@@ -2573,6 +2632,12 @@ pub fn digest(text: &str) -> Nlq {
     n.high_speed = high_speed_fiber_count(t);
     // D-586：25G / 40G 电口同样没有槽位，按普通电口记账但必须在结果页说清速率不足
     n.high_speed_copper = high_speed_copper_counts(t);
+    // round 366：写了速率没写口数时也要出声，否则「25G电口 4个SFP+」整段静默
+    for rate in high_speed_copper_unnumbered(t) {
+        n.unsure.push(format!(
+            "需求写了 {rate} 电口但没写口数（数量可能属于后面的 SFP/万兆字段）：这一段没法按口数记账，请补口数或人工核"
+        ));
+    }
     for (rate, cnt) in n.high_speed_copper.clone() {
         n.unsure.push(format!(
             "需求写了 {cnt} 个 {rate} 电口，产品库里没有 {rate} 电口槽位（普通电口跑不到 {rate}）——已按普通电口计入，下单前须人工核或换型号池"
@@ -3312,5 +3377,6 @@ mod rate_word_probes {
         assert_eq!(copper_count_with_rate("24个GE电口"), Some(24));
     }
 }
+
 
 

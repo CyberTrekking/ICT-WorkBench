@@ -1442,3 +1442,57 @@ fn high_speed_copper_with_quantity_after_rate_is_named() {
         "4个25G光口 不该出电口提示：{notes:?}"
     );
 }
+
+// ---------- round 366：P2-365-1 三写合计 / P3-365-1 前向抢数 ----------
+
+#[test]
+fn generic_fiber_total_wins_over_subitem_labels() {
+    // 48 个光口 + 4 个千兆分项 + 4 个万兆分项：千兆只是分项标签，不能把 44 整批吞掉
+    let hard = hard_of("接入交换机 48个光口 4个千兆光口 4个万兆光口 16台；核心交换机 48个千兆电口 1台；");
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_ports" && *n >= 44.0),
+        "千兆光口至少 44：{hard:?}"
+    );
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n == 4.0),
+        "万兆 4 口：{hard:?}"
+    );
+    // 同句框式
+    let hard = hard_of("框式核心 48个光口 4个千兆光口 4个万兆光口 2台；");
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_ports" && *n >= 44.0),
+        "框式也要 ≥44 千兆光：{hard:?}"
+    );
+}
+
+#[test]
+fn high_speed_copper_does_not_steal_next_field_count() {
+    for text in [
+        "接入交换机 25G电口 4个SFP+ 2台；核心交换机 48个千兆电口 1台；",
+        "接入交换机 25G电口 其中4个万兆 2台；核心交换机 48个千兆电口 1台；",
+    ] {
+        let (lines, notes) = bom_layers(text).expect("要成层");
+        assert!(
+            !lines.iter().any(|l| l["hard"].as_array().unwrap().iter().any(|h| {
+                h["slot"] == "copper_ports" && h["at_least"].as_f64() == Some(4.0)
+            })),
+            "{text} 那个 4 属于后面的 SFP/万兆字段，不许记成 4 个 25G 电口：{lines:?}"
+        );
+        // 不该说「写了 N 个 25G 电口」；口数未知时允许且应当说「没写口数」
+        assert!(
+            !notes.iter().any(|n| n.contains("个 25G 电口")),
+            "{text} 不该按 4 口记账：{notes:?}"
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("没写口数")),
+            "{text} 口数读不出来要明说：{notes:?}"
+        );
+    }
+    // 正向仍要成立
+    let (lines, notes) = bom_layers("接入交换机 25G电口×4 2台；核心交换机 48个千兆电口 1台；")
+        .expect("要成层");
+    assert!(lines.iter().any(|l| l["hard"].as_array().unwrap().iter().any(|h| {
+        h["slot"] == "copper_ports" && h["at_least"].as_f64() == Some(4.0)
+    })));
+    assert!(notes.iter().any(|n| n.contains("25G 电口")));
+}
