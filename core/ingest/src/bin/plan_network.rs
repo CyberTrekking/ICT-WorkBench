@@ -1191,9 +1191,21 @@ fn main() {
                     // 提示正好在最该响的那一类机型上哑掉。与淘汰判据共用 `has_poe_supply`。
                     let has_poe = has_poe_supply(&row.cand);
                     if !has_poe {
-                        // round 339（收 338 P3-338-1）：文案抽进 plan.rs 单测（换过型号要写清 A→B），
-                        // 这里只负责把行名、点名清单和实选型号喂进去。
-                        warned.push(pinned_no_poe_note(&line.label, &line.models, &row.cand.sku));
+                        // round 339/341（收 338 P3-338-1、review 339 P3-339-1）：文案抽进 plan.rs 单测，
+                        // 「这次到底走没走替代表」必须由**真实替代事件**决定——
+                        // 结果行的 note 里写着「X 按替代表换为 Y」才算；不能拿「名字不等于实选」反推，
+                        // 那条路上混着规则换型、硬约束顶掉、点名被放开，全算成「官方替代」就是在说假话。
+                        let replaced = row
+                            .note
+                            .as_deref()
+                            .map(|n| n.contains("按替代表换为"))
+                            .unwrap_or(false);
+                        warned.push(pinned_no_poe_note(
+                            &line.label,
+                            &line.models,
+                            &row.cand.sku,
+                            replaced,
+                        ));
                     }
                 }
                 if !warned.is_empty() {

@@ -177,9 +177,11 @@ pub fn has_poe_supply(c: &Cand) -> bool {
 ///
 /// 点名机型若被替代表**自动换过**，只报换后的型号等于替客户改口——那个名字他从来没写过。
 /// 换过就必须同时写出「点的是 A、给的是 B」，让人看得见改口是引擎做的。
-pub fn pinned_no_poe_note(label: &str, named: &[String], sku: &str) -> String {
-    let replaced = !named.iter().any(|m| m.eq_ignore_ascii_case(sku));
-    if replaced {
+pub fn pinned_no_poe_note(label: &str, named: &[String], sku: &str, replaced: bool) -> String {
+    let is_named = named.iter().any(|m| m.eq_ignore_ascii_case(sku));
+    if is_named {
+        format!("「{}」点名了 {}，它不带 PoE", label, sku)
+    } else if replaced {
         let list: Vec<&str> = named.iter().map(|m| m.as_str()).collect();
         format!(
             "「{}」点名了 {}（已按替代表换成 {}），它不带 PoE",
@@ -188,7 +190,16 @@ pub fn pinned_no_poe_note(label: &str, named: &[String], sku: &str) -> String {
             sku
         )
     } else {
-        format!("「{}」点名了 {}，它不带 PoE", label, sku)
+        // round 341（收 review 339 P3-339-1）：换型不一定走替代表——点名自己满足不了硬约束时，
+        // 引擎会按规则选别的机型，输出里连一条 `[替代]` 都没有。这时再把账算在替代表头上，
+        // 就是把一次「规则换型」说成「官方替代」，客户按这句话去查替代表会查不到。
+        let list: Vec<&str> = named.iter().map(|m| m.as_str()).collect();
+        format!(
+            "「{}」点名了 {}，实际配的是 {}，它不带 PoE",
+            label,
+            list.join("、"),
+            sku
+        )
     }
 }
 
@@ -3521,7 +3532,10 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             let units = l.qty.max(1) as f64;
             let per_unit_points = (alloc / units).ceil();
             let per_unit_split = (layer_splitters_need / units).ceil();
-            if units > 1.0 {
+            // round 341（收 review 340 P3-340-1）：这句的前半段要**成立**才能说。
+            // 台均容量 = ceil(点位/台数)，只有 点位 ≥ 2 时才必然小于全量；
+            // 1 个点位分 2 台时每台仍是 1，一台本来就扛得住全量，再说「一台都扛不住」就是假话。
+            if units > 1.0 && per_unit_points < alloc {
                 multi_unit_txt.push(format!(
                     "「{}」一行写了 {units:.0} 台，本层分到 {alloc:.0} 个点位",
                     l.label
@@ -8058,16 +8072,31 @@ mod onu_capacity_tests {
     #[test]
     fn 点名机型被替代表换过_提示必须同时写出原名与换后名() {
         let named = vec!["A-旧型号".to_string()];
-        let s = pinned_no_poe_note("接入1", &named, "B-替代型号");
+        // 真的走了替代表（由调用方按 `[替代]` 事件传进来）
+        let s = pinned_no_poe_note("接入1", &named, "B-替代型号", true);
         assert!(
             s.contains("A-旧型号") && s.contains("B-替代型号") && s.contains("已按替代表换成"),
             "换过型号必须两头都写清：{s}"
         );
         // 没换过（点名就是实选，大小写不同也算同一台）：只报一个型号，不许多一句「换成」
         let same = vec!["c-型号".to_string()];
-        let s2 = pinned_no_poe_note("接入1", &same, "C-型号");
+        let s2 = pinned_no_poe_note("接入1", &same, "C-型号", false);
         assert!(!s2.contains("换成"), "没换过就不该出现「换成」：{s2}");
         assert!(s2.contains("C-型号"), "要点出实选型号：{s2}");
+    }
+
+    // round 341（收 review 339 P3-339-1）：点名被换掉不止替代表一条路——
+    // 点名自己满足不了硬约束时，引擎按规则另选一台，输出里连 `[替代]` 都没有。
+    // 这种单把账算在替代表头上，客户拿这句话去查替代表会查不到。
+    #[test]
+    fn 点名被规则换掉而不是替代_不许说成按替代表换过() {
+        let named = vec!["A-24口机".to_string()];
+        let s = pinned_no_poe_note("接入1", &named, "B-26口机", false);
+        assert!(!s.contains("按替代表"), "没走替代表就不许提替代表：{s}");
+        assert!(
+            s.contains("A-24口机") && s.contains("实际配的是") && s.contains("B-26口机"),
+            "要写清「你点的」与「实际配的」两台：{s}"
+        );
     }
 
     // round 336（收 review ROUND 329–334 必修）：331 的夹取解决了「整单判死」，
