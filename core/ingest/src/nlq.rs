@@ -132,8 +132,11 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                     };
                     let mut hard: Vec<serde_json::Value> = Vec::new();
                     let mut expect: Vec<serde_json::Value> = Vec::new();
-                    if cu > 0 {
-                        hard.push(json!({"slot": copper_slot_for(seg, cu), "at_least": cu}));
+                    // round 354（review 353 P2-1）：清单路径与 digest 路径共用一套读法，
+                    // 同一句「48 个电口，其中 24 个千兆」两条路必须给同一个答案。
+                    let outer = copper_count_with_rate(seg).unwrap_or(0);
+                    for (slot, n) in copper_reqs(seg, outer) {
+                        hard.push(json!({"slot": slot, "at_least": n}));
                     }
                     if b_gig > 0 {
                         hard.push(json!({"slot": "fiber_ports", "at_least": b_gig}));
@@ -278,8 +281,9 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         let mut hard = Vec::new();
         // D-517：非招标单里，「交换容量 / 包转发率」进这里（可降项），由结果页写偏离，不进淘汰。
         let mut expect: Vec<serde_json::Value> = Vec::new();
-        if cu > 0 {
-            hard.push(json!({"slot": copper_slot_for(seg, cu), "at_least": cu}));
+        let outer = copper_count_with_rate(seg).unwrap_or(0);
+        for (slot, n) in copper_reqs(seg, outer) {
+            hard.push(json!({"slot": slot, "at_least": n}));
         }
         // D-530：与框式分支同一个坑（D-521 当时只修了框式那侧，普通交换机漏了）。
         // 「24 个千兆光口 + 4 个万兆光口」原来 fi 直接累加成 28，而库里 fiber_ports 只数千兆口，
@@ -886,17 +890,17 @@ fn gige_copper_count(t: &str) -> u32 {
         while k < b.len() && (b[k] == ' ' || b[k] == '个') {
             k += 1;
         }
-        // 「-T / -TX」这类接口后缀先跳过（「1000BASE-T电口」）
+        // 「-T / -TX / -SX / -LX」这类接口后缀先跳过（「1000BASE-T电口」「GE-SX光口」）
+        // round 354（review 352 P2-1）：只跳 T/TX 时，`GE-SX光口` 的 S、`1000BASE-LX光口`
+        // 的 L 留在后面，向后看 3 个字符落在「SX光」「LX光」上判不出光口——介质判反，
+        // 24 个光口被当成 24 个千兆电口，交给客户一台没有光口的机器。
         if k < b.len() && b[k] == '-' {
             k += 1;
-            if k < b.len() && matches!(b[k], 'T' | 't') {
+            while k < b.len() && b[k].is_ascii_alphabetic() {
                 k += 1;
-                if k < b.len() && matches!(b[k], 'X' | 'x') {
-                    k += 1;
-                }
             }
         }
-        let tail: String = b[k..(k + 3).min(b.len())].iter().collect();
+        let tail: String = b[k..(k + 4).min(b.len())].iter().collect();
         let fiber_after = tail.starts_with('光')
             || tail.to_ascii_uppercase().starts_with("SFP")
             || tail.starts_with("光纤");
@@ -907,7 +911,38 @@ fn gige_copper_count(t: &str) -> u32 {
             i = j;
             continue;
         }
-        if !media_after && !unit_before {
+        // round 354：「千兆24个」这类**只有速率词 + 数量**的写法，前面没有「口/个」、
+        // 后面也没有介质词，但数量后面跟着「个/口」，仍然是口数。先往后探一次，
+        // 探到就认（「千兆上联」「千兆 4 台」探到的是「上联」「台」，不认）。
+        let mut fnum: u32 = 0;
+        {
+            let mut k2 = j;
+            loop {
+                if k2 + 1 < b.len() && b[k2] == '端' && b[k2 + 1] == '口' {
+                    k2 += 2;
+                } else if matches!(b.get(k2), Some('口') | Some('个') | Some(' ') | Some('电') | Some('端')) {
+                    k2 += 1;
+                } else {
+                    break;
+                }
+            }
+            let st = k2;
+            while k2 < b.len() && b[k2].is_ascii_digit() {
+                k2 += 1;
+            }
+            if k2 > st {
+                let v: u32 = b[st..k2].iter().collect::<String>().parse().unwrap_or(0);
+                // 数字后面要跟「个 / 口」才算口数（「4 台」是台数、「4 个万兆」是别的介质）
+                let mut k3 = k2;
+                while k3 < b.len() && b[k3] == ' ' {
+                    k3 += 1;
+                }
+                if matches!(b.get(k3), Some('个') | Some('口')) || k3 >= b.len() {
+                    fnum = v;
+                }
+            }
+        }
+        if !media_after && !unit_before && fnum == 0 {
             // 「千兆上联」这种不是端口数：既没介质词、前面也没有「口/个」，不认
             i = j;
             continue;
@@ -948,18 +983,9 @@ fn gige_copper_count(t: &str) -> u32 {
         }
         // round 353：「千兆口 4 个」——速率词写在「口」**前面**、数量写在后面，
         // 往前找不到数字就往后找一次（跳过「口 / 个 / 空格」）。
-        if n == 0 && media_after {
-            let mut k2 = j;
-            while k2 < b.len() && matches!(b[k2], '口' | '个' | ' ') {
-                k2 += 1;
-            }
-            let st = k2;
-            while k2 < b.len() && b[k2].is_ascii_digit() {
-                k2 += 1;
-            }
-            if k2 > st {
-                n = b[st..k2].iter().collect::<String>().parse().unwrap_or(0);
-            }
+        // 「千兆口 4 个」「千兆电口24个」：数量写在速率词后面，往前找不到就用正查值
+        if n == 0 {
+            n = fnum;
         }
         if n > 0 && !seen.contains(&n) {
             seen.push(n);
@@ -969,17 +995,71 @@ fn gige_copper_count(t: &str) -> u32 {
     seen.iter().sum()
 }
 
-/// 电口需求该落哪个槽位（D-577，用户拍板：只认千兆口径时按千兆列判）。
+/// 一段文字里的电口：(总电口数, 其中千兆口数)。round 354 统一 digest 与清单两条路径。
 ///
-/// 只有**这一段里的电口数全部带千兆速率词**才换槽：「24 个千兆电口 + 4 个电口」这种混写
-/// 仍走总电口口径（合计 28），因为需求模型一层只有一个电口槽，拆不开；
-/// 这种混写在真实清单里罕见，宁可按宽的一侧算，也不凭空把整层判成必须千兆。
-fn copper_slot_for(seg: &str, cu: u32) -> &'static str {
-    if cu > 0 && gige_copper_count(seg) >= cu {
-        "copper_gige_ports"
-    } else {
-        "copper_ports"
+/// D-577 原本写的是「混写回落总电口口径」，实际执行下来那条回落会**抹掉千兆**：
+/// 「24 个 GE 口 + 4 个电口」只留 `copper_ports=28`，一台 28 口百兆机能过 24 口千兆的需求。
+/// 现在改成两条约束并存，代价是可能更严（配不出），换来的是不把百兆机当千兆机交付。
+///
+/// 合计怎么算（这是 review 353 P2-1 的洞：`48 个电口（24 个千兆）` 被加成 72）：
+/// - 有加法连接词（+ / 和 / 另有 / 、）→ 两段是并列的，合计 = 各段相加；
+/// - 有子集标记（其中 / 包含 / 括号 / 冒号）或「千兆数 < 已解析总数」→ 是「合计 + 分项」，
+///   合计 = 总数（`sum` 里把分项又加了一遍，减掉千兆那份才是真合计）；
+/// - 其余（整段都是千兆）→ 合计就是千兆数。
+fn copper_pair(seg: &str, stated: u32) -> (u32, u32) {
+    let g = gige_copper_count(seg);
+    if g == 0 {
+        // 完全没写千兆：总电口就是逐段合计（清单路径传进来的 `stated` 可能是 0）
+        return (stated.max(sum_ports(seg).0), 0);
     }
+    let sum = sum_ports(seg).0;
+    let p = stated;
+    // 并列连接词，或明写了「普通口 / 百兆口」这种另一段（「千兆 4 个，普通 20 个」= 24），
+    // 都按相加算；只有「48 个电口（24 个千兆）」这种纯分项才当子集。
+    let additive = ["+", "＋", "和", "以及", "另有", "还有", "、", "普通", "百兆", "十兆"]
+        .iter()
+        .any(|k| seg.contains(k));
+    let mark = ["其中", "里有", "当中", "包含", "内含", "（", "(", "【", "：", ":"]
+        .iter()
+        .any(|k| seg.contains(k));
+    // `p`：单独解析出来的「外层总数」（「48 个电口」那个 48），可能为 0。
+    // `sum`：逐段加起来的口数，子集写法会把分项又加一遍（48+24=72）。
+    let total = if additive {
+        // 并列（24 个千兆 + 4 个普通）：直接相加
+        sum.max(p).max(g)
+    } else if p > 0 && p < sum {
+        // 总数比逐段合计小 → `sum` 里有重复计数（「48 个电口（24 个千兆）」那种）
+        sum.saturating_sub(g).max(g).max(p)
+    } else if p >= g && p > 0 {
+        // 外层总数就是真合计，分项本来就没被重复计（「48 个电口，千兆 24 个」）
+        sum.max(p)
+    } else if mark || g < sum {
+        sum.saturating_sub(g).max(g)
+    } else {
+        sum.max(g)
+    };
+    (total, g)
+}
+
+/// 电口需求该落哪几条约束（D-577，用户拍板 + round 354 混写修正）。
+///
+/// - 整段都是千兆口 → 只落 `copper_gige_ports`（只认千兆那一列，百兆机不许进来）；
+/// - 混写（有千兆分项也有普通口）→ `copper_ports` 与 `copper_gige_ports` **并存**，
+///   既卡总口数也卡千兆口数；
+/// - 完全没写千兆 → 只落 `copper_ports`。
+fn copper_reqs(seg: &str, stated: u32) -> Vec<(&'static str, u32)> {
+    let (total, g) = copper_pair(seg, stated);
+    if total == 0 {
+        return Vec::new();
+    }
+    if g >= total {
+        return vec![("copper_gige_ports", total)];
+    }
+    let mut v = vec![("copper_ports", total)];
+    if g > 0 {
+        v.push(("copper_gige_ports", g));
+    }
+    v
 }
 
 /// 「48 个光口」这种**不带速率的通用光口总数**。
@@ -1693,20 +1773,11 @@ pub fn digest(text: &str) -> Nlq {
     // ② 千兆数比已解析口数还多 → 千兆数就是漏掉的口数下限，顶上去（「24个GE口+4个电口」原来只留 4）；
     // ③ 「48个电口，其中24个千兆」这种合计+分项：合计 72 是重复计数，`g >= p` 不成立，保持 48。
     if let Some(g) = n.gige_copper {
-        let total_cu = sum_ports(t).0;
+        // round 354：合计与千兆分项统一走 `copper_pair`（与清单路径同一套判据），
+        // 不再把 `gige_copper` 清空——清空等于丢掉「这层必须有 24 个千兆口」这条硬约束。
         let p = n.ports.unwrap_or(0);
-        // 「48个电口，其中24个千兆」是**合计 + 分项**：`sum_ports` 把分项又加了一次（48+24=72），
-        // 合计不可信，保持已解析的 48。靠子集标记认，不靠数字比大小——数字比大小会把
-        // 「4 个千兆口 + 20 个普通口」这种真合计（24）当成重复计数。
-        let subset = ["其中", "里有", "当中", "包含", "内含"]
-            .iter()
-            .any(|k| t.contains(k));
-        if !subset && total_cu > p {
-            n.ports = Some(total_cu);
-            n.gige_copper = None;
-        } else if g > p {
-            n.ports = Some(g);
-        }
+        let (total_cu, _g) = copper_pair(t, p);
+        n.ports = Some(total_cu.max(g));
     }
     // round 353：「千兆口 4 个」「普通口 20 个」这类数字写在「口」后面的写法，
     // 没有任何一条既有通道会产出 `ports`（`copper_count_with_rate` 只认「电口」、
@@ -1942,11 +2013,23 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         .max(total.min(per));
         let mut hard: Vec<serde_json::Value> = Vec::new();
         if ports > 0 {
-            // D-577（用户拍板）：客户明确写「千兆电口 / GE 电口」时，只按千兆那一列判。
-            // 条件：这一段里带千兆速率词的电口数 ≥ 客户说的电口总数（全段都是千兆口）。
-            let gige = n.gige_copper.unwrap_or(0);
-            let slot = if gige > 0 && gige >= ports { "copper_gige_ports" } else { "copper_ports" };
-            hard.push(json!({"slot": slot, "at_least": per_cap}));
+            // D-577（用户拍板）：客户明确写「千兆电口 / GE 电口」时，只按千兆那一列判；
+            // 全段都是千兆口时不落总电口槽，否则百兆机会从总口数那一侧混进来。
+            // round 354（review 353 P2-2）：混写时原来只落 `copper_ports`，把千兆这条硬约束
+            // 抹平了——28 口百兆机能过「24 个千兆口」的需求。现在两条并存。
+            let gige = n.gige_copper.unwrap_or(0).min(ports);
+            if gige >= ports {
+                hard.push(json!({"slot": "copper_gige_ports", "at_least": per_cap}));
+            } else {
+                hard.push(json!({"slot": "copper_ports", "at_least": per_cap}));
+                if gige > 0 {
+                    // 每台摊到的千兆口数（整层合计不缩水即可；多台时可以混编，
+                    // 不能要求每台都带满整层的千兆数——48 口里 24 个千兆配 2 台时，
+                    // 每台要 24 个千兆会把总千兆抬到 48，凭空贵一倍）
+                    let per_gige = ceil_div(gige.max(1), qty.max(1));
+                    hard.push(json!({"slot": "copper_gige_ports", "at_least": per_gige}));
+                }
+            }
         }
         if n.poe {
             hard.push(json!({"slot": "poe", "present": true}));

@@ -505,46 +505,111 @@ fn plain_copper_without_rate_word_stays_total_slot() {
 }
 
 #[test]
-fn mixed_gige_and_plain_copper_falls_back_to_total() {
-    // D-577 边界：一段里既有千兆电口又有不带速率的电口时，需求模型一层只有一个电口槽，
-    // 拆不开；宁可按宽的一侧（合计）算，也不把整层判成必须千兆。
-    // `bom_layers` 要求 ≥2 层才认清单（单层会被当一句话需求交回场景解析），
-    // 所以这里给两层，只看第一层：
+fn mixed_gige_and_plain_copper_keeps_both_constraints() {
+    // round 354（review 353 P2-2）：混写不再「回落总电口就完事」。
+    // D-577 原来只落 `copper_ports=28`，千兆那条硬约束被抹平——一台 28 口百兆机
+    // 就能过「24 个千兆口」的需求。现在总口数与千兆口数两条并存。
+    // `bom_layers` 要求 ≥2 层才认清单（单层会被当一句话需求交回场景解析）。
     let text = "接入交换机 24个千兆电口+4个电口 3台；核心交换机 48个千兆电口 1台";
     let (lines, _) = bom_layers(text).expect("应能按层解析");
     let hard = hard_pairs(&lines[0]);
     assert!(
         hard.iter().any(|(s, v)| s == "copper_ports" && *v == 28.0),
-        "混写应回落总电口 28：{hard:?}"
+        "混写应落总电口 28：{hard:?}"
     );
     assert!(
-        !hard.iter().any(|(s, _)| s == "copper_gige_ports"),
-        "混写不许换千兆槽（会把 4 个普通电口也当千兆）：{hard:?}"
+        hard.iter().any(|(s, v)| s == "copper_gige_ports" && *v == 24.0),
+        "混写也要保住千兆硬约束 24（否则百兆机能过）：{hard:?}"
     );
 }
 
 #[test]
 fn digest_path_mixed_gige_and_plain_aligns_with_bom() {
     // round 352（review 351 P2-3）：同一句「24个千兆电口+4个电口」，
-    // 清单路径给 28 落总电口，自然语言路径却给 24 落千兆槽、4 个普通口被静默丢掉。
-    // 两条路径必须给同一个答案：总电口 28、不换千兆槽。
+    // 清单路径与自然语言路径必须给同一个答案。
+    // round 354：这个答案改成「总口数 28 + 千兆 24」两条并存（review 353 P2-2）。
     let text = "24个千兆电口+4个电口";
     let d = to_demand(&digest(text), "t").expect("应当成层");
     let line = &d["lines"][0];
     let hard = hard_pairs(line);
     assert!(
-        !hard.iter().any(|(s, _)| s == "copper_gige_ports"),
-        "混写不许换千兆槽：{hard:?}"
-    );
-    assert!(
         hard.iter().any(|(s, v)| s == "copper_ports" && *v == 24.0),
         "2 台 × 24 口 ≥ 28 口，单台硬约束应为 24：{hard:?}"
+    );
+    assert!(
+        hard.iter().any(|(s, v)| s == "copper_gige_ports" && *v == 12.0),
+        "2 台 × 12 个千兆 ≥ 24 个千兆：{hard:?}"
     );
     let demand: Vec<f64> = line["expect"]
         .as_array()
         .map(|a| a.iter().filter_map(|r| { if r["slot"] == "copper_ports" { r["demand"].as_f64() } else { None } }).collect())
         .unwrap_or_default();
     assert_eq!(demand, vec![28.0], "总电口需求应为 28（24 千兆 + 4 普通）");
+}
+
+#[test]
+fn subset_writes_keep_total_and_gige_on_both_paths() {
+    // round 354（review 353 P2-1）：子集写法（括号 / 冒号 / 数量在口后）原来被加成 48+24=72，
+    // 常见客户写法直接配不出。九句都要求：总电口 48、千兆 24，两条约束并存，
+    // 而且清单路径与自然语言路径给同一个答案。
+    let cases = [
+        "48个电口（24个千兆）",
+        "48个电口：24个千兆",
+        "48个电口(24个千兆)",
+        "48个电口中24个千兆",
+        "48口，千兆口24个",
+        "电口48个，其中千兆口24个",
+        "48个电口，千兆24个",
+    ];
+    for text in cases {
+        let d = to_demand(&digest(text), "t").expect("自然语言路径应当成层");
+        let line = &d["lines"][0];
+        let total: Vec<f64> = line["expect"].as_array().map(|a| a.iter().filter_map(|r| {
+            if r["slot"] == "copper_ports" { r["demand"].as_f64() } else { None }
+        }).collect()).unwrap_or_default();
+        assert_eq!(total, vec![48.0], "{text} 合计应为 48，不许加成 72");
+        let hard = hard_pairs(line);
+        let qty = line["qty"].as_f64().unwrap_or(1.0);
+        let gige: f64 = hard.iter().filter(|(s, _)| s == "copper_gige_ports").map(|(_, v)| *v).sum();
+        assert!(gige * qty >= 24.0, "{text} 千兆合计应为 24（每台 {gige} × {qty} 台）：{hard:?}");
+
+        // 清单路径要 ≥2 层才认，所以补一层核心交换机，只看第一层
+        let bom_text = format!("接入交换机 {text} 2台；核心交换机 48个千兆电口 1台");
+        let (blines, _) = bom_layers(&bom_text).expect("清单路径应能按层解析");
+        let bhard = hard_pairs(&blines[0]);
+        let btotal: f64 = bhard.iter().filter(|(s, _)| s == "copper_ports").map(|(_, v)| *v).sum();
+        let bgige: f64 = bhard.iter().filter(|(s, _)| s == "copper_gige_ports").map(|(_, v)| *v).sum();
+        assert_eq!(btotal, 48.0, "{text} 清单路径合计应为 48：{bhard:?}");
+        assert_eq!(bgige, 24.0, "{text} 清单路径千兆应为 24：{bhard:?}");
+    }
+}
+
+#[test]
+fn gige_suffix_like_sx_and_lx_reads_as_fiber() {
+    // round 354（review 352 P2-1，逾期两轮）：`-SX` / `-LX` 这类接口后缀没被跳过，
+    // 24 个光口被读成 24 个千兆电口，交出去一台没有光口的机器。
+    for text in ["24个GE-SX光口 1台", "24个1000BASE-LX光口 1台"] {
+        // 只有光口的整句在 digest 路径不成层（没有端口/无线），走清单路径
+        let (lines, _) = bom_layers(text).expect("应能按层解析");
+        let line = &lines[0];
+        assert!(
+            hard_pairs(line).iter().any(|(s, v)| s == "fiber_ports" && *v == 24.0),
+            "{text} 应落 24 个光口：{:?}", hard_pairs(line)
+        );
+        assert!(
+            !hard_pairs(line).iter().any(|(s, _)| s == "copper_gige_ports"),
+            "{text} 不许按铜口算：{:?}", hard_pairs(line)
+        );
+    }
+    // 反向守卫：真电口后缀仍按铜口
+    for text in ["24个1000BASE-T电口", "24个GE口"] {
+        let d = to_demand(&digest(text), "t").expect("应当成层");
+        let hard = hard_pairs(&d["lines"][0]);
+        assert!(
+            hard.iter().any(|(s, _)| s == "copper_gige_ports"),
+            "{text} 应仍按千兆电口：{hard:?}"
+        );
+    }
 }
 
 #[test]
@@ -569,15 +634,15 @@ fn bare_gige_port_without_dian_kou_counts_as_port() {
     }).collect()).unwrap_or_default();
     assert_eq!(total, vec![28.0], "24 个 GE 口 + 4 个普通电口 = 28 口");
     assert!(
-        !hard_pairs(line).iter().any(|(s, _)| s == "copper_gige_ports"),
-        "混写不许换千兆槽：{:?}", hard_pairs(line)
+        hard_pairs(line).iter().any(|(s, _)| s == "copper_gige_ports"),
+        "混写的千兆硬约束不能丢：{:?}", hard_pairs(line)
     );
 }
 
 #[test]
-fn hundred_mb_ports_count_as_copper_and_force_total_slot() {
+fn hundred_mb_ports_count_as_copper_and_keep_gige_constraint() {
     // round 353：「24口千兆+4口百兆」——百兆口也是电口，必须计入合计；
-    // 有百兆口就说明整段不都是千兆 → 回落总电口（D-577 混写口径）。
+    // round 354：整段不都是千兆时，千兆那条硬约束仍然要在（否则百兆机混得过）。
     for text in ["24口千兆+4口百兆", "24个千兆电口，另有4个百兆电口"] {
         let d = to_demand(&digest(text), "t").expect("应当成层");
         let line = &d["lines"][0];
@@ -586,8 +651,8 @@ fn hundred_mb_ports_count_as_copper_and_force_total_slot() {
         }).collect()).unwrap_or_default();
         assert_eq!(total, vec![28.0], "{text} 合计应为 28 口");
         assert!(
-            !hard_pairs(line).iter().any(|(s, _)| s == "copper_gige_ports"),
-            "{text} 有百兆口，不许换千兆槽：{:?}", hard_pairs(line)
+            hard_pairs(line).iter().any(|(s, _)| s == "copper_gige_ports"),
+            "{text} 千兆硬约束不能丢：{:?}", hard_pairs(line)
         );
     }
 }
