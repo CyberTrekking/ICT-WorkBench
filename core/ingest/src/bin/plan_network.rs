@@ -1252,9 +1252,20 @@ fn main() {
                         blocked = true;
                     }
                 }
-                None => println!(
-                    "  PoE 预算够：{basis} ≤ 供给 {supply:.0} W"
-                ),
+                None => {
+                    // round 335（用户 2026-12-12 拍板「优先用真实受电功率」，并要求把临界值说出来）：
+                    // 口径改成真实功率后，省钱和省风险贴得很近——余量不足两成时单独点一句，
+                    // 免得「够」这个字让客户以为还有富余（上电峰值、线损、后期加机器都吃这点余量）。
+                    let thin = need.map(|n| n > 0.0 && supply < n * 1.2).unwrap_or(false);
+                    if thin {
+                        let n = need.unwrap_or(0.0);
+                        println!(
+                            "  [POE_MARGIN_THIN] 提示：{basis}，供给 {supply:.0} W——余量只有 {:.0}%（不到两成），上电峰值 / 后期加机器要留意；要更稳就换 PoE 预算更大的一档",
+                            (supply - n) / n * 100.0
+                        );
+                    }
+                    println!("  PoE 预算够：{basis} ≤ 供给 {supply:.0} W");
+                }
             }
         }
 

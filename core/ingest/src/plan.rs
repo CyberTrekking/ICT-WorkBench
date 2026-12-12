@@ -2596,6 +2596,28 @@ let mut sets = Vec::new();
     for tier in Tier::all() {
         let mut rows = Vec::new();
         let mut missing = Vec::new();
+        // round 335：本档「受电设备总瓦数」= 各路 AP / 摄像头按**本档最可能选中的那台**的真实功率加总。
+        // 取不到功率的机型按每台 25.5 W 兜底（结果页会说明这个数是怎么来的）。
+        let poe_w_total: f64 = demand
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| matches!(l.class.as_deref(), Some("ap") | Some("camera")))
+            .map(|(i, l)| {
+                let mut v: Vec<&Scored> = scored[i].iter().collect();
+                v.sort_by(|a, b| {
+                    let pa = Pick::new(&a.cand.sku, a.score, a.cand.price, a.cand.cost, a.headroom);
+                    let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.cand.cost, b.headroom);
+                    compare(tier, &pa, &pb)
+                });
+                if tier == Tier::Economy {
+                    let tol_here = economy_cost_tolerance(cfg);
+                    sort_economy(&mut v, tol_here);
+                }
+                let w = v.first().and_then(|s| pd_watts(&s.cand.supply)).unwrap_or(POE_RESERVE_W);
+                w * f64::from(l.qty)
+            })
+            .sum();
         for (i, line) in demand.lines.iter().enumerate() {
             if scored[i].is_empty() {
                 missing.push(line.label.clone());
@@ -2604,6 +2626,7 @@ let mut sets = Vec::new();
             // 先按档位排序键排好，再让规则在合规集合内换位
             // 只有最靠终端那层按 AP 摊 PoE 预算，其余交换层按 0（= 不要求）
             let units_here = if Some(i) == poe_layer_idx { downstream_units } else { 0 };
+            let poe_w_here = if Some(i) == poe_layer_idx { poe_w_total } else { 0.0 };
             let mut ordered: Vec<&Scored> = scored[i].iter().collect();
             ordered.sort_by(|a, b| {
                 let pa = Pick::new(&a.cand.sku, a.score, a.cand.price, a.cand.cost, a.headroom);
@@ -2634,7 +2657,7 @@ let mut sets = Vec::new();
             let ordered: Vec<&Scored> = perf_groups
                 .into_iter()
                 .flat_map(|pg| {
-                    budget_port_split(&pg, line, units_here)
+                    budget_port_split(&pg, line, units_here, poe_w_here)
                         .into_iter()
                         .flat_map(|g| {
                             if !apply_fit {
@@ -5402,11 +5425,16 @@ fn budget_port_split<'a>(
     ordered: &[&'a Scored],
     line: &LineSpec,
     downstream_units: u32,
+    downstream_poe_w: f64,
 ) -> Vec<Vec<&'a Scored>> {
     if !is_switch_line(line) || downstream_units == 0 || line.qty == 0 {
         return vec![ordered.to_vec()];
     }
-    let per_unit_need = f64::from(downstream_units) * POE_RESERVE_W / f64::from(line.qty);
+    // round 335（用户 2026-12-12 拍板「优先用型号真实受电功率」）：
+    // 原来是 `台数 × 25.5 W` 的假设值。实测库里 AP 整机功耗 6 W，按 25.5 摊等于把需求放大四倍：
+    // 60 台 AP 分 8 台接入，预留口径要 191 W/台 → 180 W 那台（718 元）出局、换 836 元那台，多花 944 元。
+    // 现在按**最可能选中的那台受电设备**的真实功率（`pd_watts`）摊，取不到才退回 25.5 W。
+    let per_unit_need = downstream_poe_w / f64::from(line.qty);
     let budget_ok = |s: &Scored| {
         s.cand
             .supply
@@ -5837,14 +5865,14 @@ cls: Some("switch".into()),
         ];
         let ordered: Vec<&Scored> = ordered_vec.iter().collect();
 
-        let groups = budget_port_split(&ordered, &line8(), 12);
+        let groups = budget_port_split(&ordered, &line8(), 12, 12.0 * POE_RESERVE_W);
         assert_eq!(groups.len(), 2, "预算/端口不达标的那台要被分到第二组");
         assert_eq!(groups[0][0].cand.sku, "B-24P", "第一组（能带 12 台 AP 的）只能是大口机");
         assert_eq!(groups[1][0].cand.sku, "A-8P", "8 口机退到第二组，但仍保留在候选里");
 
         // 反证：12 台 AP 对 4 台 8 口机是「端口够、预算不够」，退化成单组时必须还排在前面，
         // 说明这条用例真的在测分组，而不是碰巧通过。
-        let single = budget_port_split(&ordered, &line8(), 0);
+        let single = budget_port_split(&ordered, &line8(), 0, 0.0);
         assert_eq!(single.len(), 1, "没有下游设备时不分组");
         assert_eq!(single[0][0].cand.sku, "A-8P", "不分组时便宜的排第一（这就是回退后的样子）");
     }
@@ -5867,7 +5895,7 @@ cls: Some("switch".into()),
         let v = vec![mk("A-6P", 100.0, 6.0, 60.0), mk("B-24P", 500.0, 24.0, 150.0), mk("C-48P", 2000.0, 48.0, 500.0)];
         let ordered: Vec<&Scored> = v.iter().collect();
 
-        let g = budget_port_split(&ordered, &line8(), 8);
+        let g = budget_port_split(&ordered, &line8(), 8, 8.0 * POE_RESERVE_W);
         assert_eq!(g.len(), 3, "两样都够 / 只差预算 / 端口不够，必须分三组");
         assert_eq!(g[0][0].cand.sku, "C-48P", "第一组是两样都够的");
         assert_eq!(g[1][0].cand.sku, "B-24P", "只差 PoE 预算但插得下的，排第二组、不能被丢掉");
@@ -5875,7 +5903,7 @@ cls: Some("switch".into()),
 
         // 谁都插不下（200 台）时只剩一组，这一组必须按**口最多**排，不能退回价格序：
         // 否则提示会写成「可用 20 口、差 181」，客户以为整单要推翻，实际只差 13 口。
-        let g2 = budget_port_split(&ordered, &line8(), 200);
+        let g2 = budget_port_split(&ordered, &line8(), 200, 200.0 * POE_RESERVE_W);
         assert_eq!(g2.len(), 1, "全都不够端口时只有一组");
         assert_eq!(g2[0][0].cand.sku, "C-48P", "组内按铜口降序，不按价格");
     }
