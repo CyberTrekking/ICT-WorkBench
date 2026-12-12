@@ -72,7 +72,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rows.collect::<Result<_, _>>()?
     };
 
-    let items = load_dump(&dump)?;
+    let (items, evidence) = load_dump(&dump)?;
     let models: BTreeSet<String> = items.keys().cloned().collect();
     // 精确匹配之上再加一层**归一匹配**：dump 文件名把型号里的 `/` 落成 `_`
     // （`...-10GT_1SFP-P` vs 报价单 `...-10GT/1SFP-P`），精确比对上就整份跳过，
@@ -157,7 +157,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("--expect 只在 --complete 下有意义，单独给会被静默忽略，所以这里直接拒".into());
     }
     // 传「真正解析出的型号数」而不是文件数：拦截页也会落成 `<型号>.json`，按文件数算等于没抓也算抓到。
-    let batch = ictwb_ingest::evaluate_dump_batch(&dump, assume_complete, expect_count, items.len());
+    // 传证据而不是一个数：文件数、识别成功数、有参数数必须分开（review 377 P2-1——
+    // 只看「有一个型号」会放过「2 个真型号 + 3 个拦截页」）。
+    let batch = ictwb_ingest::evaluate_dump_batch(&dump, assume_complete, expect_count, &evidence);
     let batch_complete = batch.complete;
     if let Some(why) = &batch.reason {
         eprintln!("补参队列：本批**不按全量**处理 —— {why}");
@@ -285,10 +287,19 @@ fn norm_key(s: &str) -> String {
 /// 归组时，带前缀的子件（线卡 / 电源 / 引擎）会与库内型号对不上，整批 dump 落成
 /// `unmatched_dump_models` 却没有任何报错——2026-12-09 抓 49 个机框子件时实测踩到。
 /// 文件名缺失或明显是错误页（`api-error` 等）时跳过，不猜。
-fn load_dump(dir: &Path) -> Result<BTreeMap<String, (Vec<Value>, String, Option<String>)>, Box<dyn std::error::Error>> {
+fn load_dump(
+    dir: &Path,
+) -> Result<
+    (
+        BTreeMap<String, (Vec<Value>, String, Option<String>)>,
+        ictwb_ingest::BatchEvidence,
+    ),
+    Box<dyn std::error::Error>,
+> {
     // 每个型号带上落盘时刻：`fetched_at` 的全部意义就是「这条是上周的还是去年的」（D-404），
     // 写死一个常量等于把这个能力废掉。用 dump 文件 mtime 作抓取时刻。
     let mut out: BTreeMap<String, (Vec<Value>, String, Option<String>)> = BTreeMap::new();
+    let mut evidence = ictwb_ingest::BatchEvidence::default();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -299,6 +310,11 @@ fn load_dump(dir: &Path) -> Result<BTreeMap<String, (Vec<Value>, String, Option<
         if !std::fs::metadata(&path).map(|m| m.is_file()).unwrap_or(false) {
             continue;
         }
+        // manifest 是声明不是型号，既不解析也不参与计数。
+        if path.file_name().is_some_and(|n| n == "manifest.json") {
+            continue;
+        }
+        evidence.files += 1;
         let mtime = std::fs::metadata(&path)
             .and_then(|m| m.modified())
             .map(rfc3339_utc)
@@ -308,15 +324,20 @@ fn load_dump(dir: &Path) -> Result<BTreeMap<String, (Vec<Value>, String, Option<
             Ok(v) => v,
             Err(_) => continue, // 解析失败不静默改判，只是不参与
         };
-        let items = if v.is_array() {
-            v.as_array().cloned().unwrap_or_default()
+        // 「被识别成型号响应」：顶层数组，或带 `data.specItems` 数组。空 `specItems` 也算识别成功
+        // （型号在、只是没参数），但不算 `models`。
+        let items_opt = if v.is_array() {
+            Some(v.as_array().cloned().unwrap_or_default())
         } else {
             v.get("data")
                 .and_then(|d| d.get("specItems"))
                 .and_then(Value::as_array)
                 .cloned()
-                .unwrap_or_default()
         };
+        let Some(items) = items_opt else {
+            continue; // 拦截页 / 坏结构：计入 files，不计入 understood
+        };
+        evidence.understood += 1;
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").trim();
         if stem.is_empty() || stem == "api-error" || stem == "blocked" {
             continue;
@@ -325,6 +346,7 @@ fn load_dump(dir: &Path) -> Result<BTreeMap<String, (Vec<Value>, String, Option<
         if items.is_empty() {
             continue;
         }
+        evidence.models += 1;
         // 抓取时一并落盘的取数地址（`_source.url`）；老 dump 没有这一项就留空，不猜、不拼。
         let src = v
             .get("_source")
@@ -341,7 +363,7 @@ fn load_dump(dir: &Path) -> Result<BTreeMap<String, (Vec<Value>, String, Option<
             slot.0.push(it);
         }
     }
-    Ok(out)
+    Ok((out, evidence))
 }
 
 /// 「参考整机XX」「详见安装手册」这类指向文字：不含本条型号的数值，不能当值解析。
