@@ -636,13 +636,28 @@ pub fn import_quote(
     Ok(report)
 }
 
+/// dump 里一条参数行的键名。**解析器与闸门必须共用这两个常量**：
+/// 闸门问「这个型号有没有一条认得出的参数」，解析器写库时读的也是这两个键，
+/// 两处各写各的字符串，字段一改名就变成「闸门说有、解析器说没有」（review 380 P3-2）。
+pub const SPEC_ITEM_TITLE_KEY: &str = "title";
+pub const SPEC_ITEM_VALUE_KEY: &str = "val";
+
+/// 这一条 item 是解析器认得的参数行吗（两个键都在、都是字符串）。
+/// 纯 `{}`、`{"t":"PoE"}`、`{"attrName":"PoE","attrValue":"30W"}`（字段改名漂移）都不算——
+/// 「有参数」不能用「数组非空」冒充（review 380 P3-380-2）。
+pub fn is_known_spec_item(v: &serde_json::Value) -> bool {
+    v.get(SPEC_ITEM_TITLE_KEY).and_then(|x| x.as_str()).is_some()
+        && v.get(SPEC_ITEM_VALUE_KEY).and_then(|x| x.as_str()).is_some()
+}
+
 /// 一批 dump 的「看懂了几个」证据。三个数必须分开记，不能再用裸 `usize`：
 ///
 /// - `files`：目录顶层参与补参的 `.json` 文件数（不含 `manifest.json`）；
 /// - `understood`：其中**被识别成型号响应**的数量（顶层数组，或带 `data.specItems` 数组）——
 ///   拦截页 / 坏结构落成 `.json` 的，计进 `files` 但不计进 `understood`；
-/// - `models`：`understood` 里**真有参数**的数量（`specItems` 非空）；
-/// - `shells`：识别成型号响应、但 `specItems` 为空的文件名（空壳，够点名就行）；
+/// - `models`：`understood` 里**真有参数**的数量（至少一条带 `title`/`val` 的参数行；空数组、
+///   纯 `{}`、字段改名都不算）；
+/// - `shells`：识别成型号响应、但一条参数行都没有的文件名（空壳，够点名就行）；
 /// - `unrecognized`：没被识别成型号响应的文件名（只留前几个，够点名就行）。
 ///
 /// 闸门三件事一起看：`files == understood`（每个文件都看懂）、`models == understood`
@@ -712,7 +727,8 @@ pub fn evaluate_dump_batch(
 ///
 /// 为什么要有出口（review 380 P3-379-2）：三道闸全硬拒绝，撞上任一档这批就永远声明不了全量，
 /// 型号退回 `not_fetched`、试满三次转人工，而人工在仓内没有出口——一次形状意外等于整队卡死。
-/// 覆盖只越过「证据形状」与「`--expect` 对账」这两类**人的声明**问题；
+/// 覆盖**不越过「有没有产物」**：`models == 0` 一律拒（空目录 / 全拦截页 / 全空壳），
+/// 否则一句人写的理由就能宣称「官网一个型号都没有」。它只越过「证据形状」与「`--expect` 对账」这两类**人的声明**问题；
 /// manifest 写 `complete:false`、`failed` 非空这两类是**机器对这批的事实陈述**，覆盖也不越过——
 /// 那两档本来就只是「这批没抓全」，缺席走 `not_fetched` 会重试，不是死路。
 pub fn evaluate_dump_batch_with_override(
@@ -816,6 +832,15 @@ pub fn evaluate_dump_batch_with_override(
                 "--accept-batch 必须写清原因（谁、为什么认这批），空原因不予采纳".to_string(),
             ));
         }
+        if evidence.models == 0 {
+            // 覆盖是「形状有瑕疵、但确有人确认过这批产物」；`0 个型号带参数` 不是瑕疵，是**没有产物**。
+            // 让它过等于用一句人写的理由宣称「官网一个型号都没有」（review 380 P2-380-1）。
+            return none(Some(
+                "覆盖只接受「有产物但形状有瑕疵」的批次：本批 0 个型号带参数（空目录 / 全是拦截页 / \
+                 全是空壳），不能据此把缺席判成「官网没有」"
+                    .to_string(),
+            ));
+        }
         return BatchCompleteness {
             complete: true,
             source: "override",
@@ -902,7 +927,7 @@ fn evidence_gap(ev: &BatchEvidence) -> Option<String> {
     if ev.models == 0 {
         // 接口 200、字段名没变、数组恒空：文件数、识别数全对得上，只有「一个型号都没参数」。
         return Some(
-            "本批每个 json 都长得像型号响应，但没有一个型号带参数（specItems 全空）——不能据此把缺席判成「官网没有」"
+            "本批每个 json 都长得像型号响应，但没有一个型号带参数（空数组、纯 {}、或字段改名这类漂移）——不能据此把缺席判成「官网没有」"
                 .to_string(),
         );
     }
@@ -920,7 +945,7 @@ fn evidence_gap(ev: &BatchEvidence) -> Option<String> {
             )
         };
         return Some(format!(
-            "本批 {} 个型号响应里有 {} 个没带参数（specItems 空）{hint}——空壳型号不许混进全量批，\
+            "本批 {} 个型号响应里有 {} 个没带参数（没有一条解析器认得的参数行）{hint}——空壳型号不许混进全量批，\
              否则它们会被判成「官网没有」；整批重抓，或确认这批就是抓不全时用 --accept-batch 写明原因",
             ev.understood,
             ev.understood - ev.models
@@ -2145,7 +2170,31 @@ mod tests {
         let r = evaluate_dump_batch_with_override(&d, false, None, &ev, Some("人工确认"));
         assert!(!r.complete, "失败清单非空时覆盖也不认：{r:?}");
 
-        // 6) 证据自相矛盾（三个数传反）：硬拒，不靠 debug_assert
+        // 6) 覆盖不能越过「没有产物」：0 个型号带参数时，一句人写的理由也不认（review 380 P2-380-1）
+        //    先把 manifest 恢复成干净的全量声明，否则会先撞上「失败清单非空」那一档，测不到本档。
+        std::fs::write(d.join("manifest.json"), "{\"complete\": true, \"failed\": []}").unwrap();
+        let zero = BatchEvidence {
+            files: 3,
+            understood: 3,
+            models: 0,
+            shells: vec!["TEST-S1.json".into(), "TEST-S2.json".into(), "TEST-S3.json".into()],
+            ..Default::default()
+        };
+        let r = evaluate_dump_batch_with_override(&d, false, None, &zero, Some("兜底"));
+        assert!(!r.complete && r.source == "none", "零产物不许覆盖成全量：{r:?}");
+        assert!(r.reason.as_deref().unwrap_or("").contains("0 个型号带参数"), "{r:?}");
+
+        // 7) 「有参数」的判据是「有一条解析器认得的参数行」，不是「数组非空」
+        assert!(!is_known_spec_item(&serde_json::json!({})), "空对象不算参数行");
+        assert!(!is_known_spec_item(&serde_json::json!({"t": "PoE"})), "键名不对不算");
+        assert!(
+            !is_known_spec_item(&serde_json::json!({"attrName": "PoE", "attrValue": "30W"})),
+            "字段改名（attrName/attrValue）不算——解析器读的是 title/val"
+        );
+        assert!(is_known_spec_item(&serde_json::json!({"title": "PoE", "val": "30W"})));
+        assert!(!is_known_spec_item(&serde_json::json!({"title": "PoE"})), "缺值不算");
+
+        // 8) 证据自相矛盾（三个数传反）：硬拒，不靠 debug_assert
         let bad = BatchEvidence { files: 3, understood: 5, models: 5, ..Default::default() };
         let r = evaluate_dump_batch(&d, false, None, &bad);
         assert!(!r.complete, "{r:?}");

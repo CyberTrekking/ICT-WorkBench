@@ -197,10 +197,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some("这批 dump 里有这个型号，但一条参数都没取到"),
             )
         } else if batch_complete {
-            (
-                AttemptResult::Failed(FailReason::NotFound),
-                Some("这批 dump 声明了全量，仍没有这个型号 → 按「官网没有」转人工"),
-            )
+            // 备注要按「谁说的全量」分开：人工覆盖批次写「声明了全量」会让下一个人以为机器说的
+            // （review 380 nit）。
+            let why = if batch.source == "override" {
+                "这批 dump 经**人工覆盖**认成全量（原因见报告 dump_batch_complete_reason），仍没有这个型号 → 按「官网没有」转人工"
+            } else {
+                "这批 dump 声明了全量，仍没有这个型号 → 按「官网没有」转人工"
+            };
+            (AttemptResult::Failed(FailReason::NotFound), Some(why))
         } else {
             // 没有全量声明：缺席只说明「这批没抓到」，不能判成官网没有
             // （用户 2026-12-12 拍板）。用 `not_fetched` 而不是借 `timeout`：
@@ -383,8 +387,9 @@ fn load_dump(
             continue;
         }
         let key = stem.to_string();
-        if items.is_empty() {
-            // 空壳：识别成功、但零参数。留名，闸门拒的时候点名（review 380 P3-379-1）。
+        // 空壳：识别成功，但**一条解析器认得的参数行都没有**——空数组、纯 `{}`、字段改名（`attrName`）
+        // 都算。不能用 `items.is_empty()` 判，那等于让「有参数」=「数组非空」（review 380 P3-380-2）。
+        if !items.iter().any(ictwb_ingest::is_known_spec_item) {
             evidence
                 .shells
                 .push(path.file_name().unwrap_or_default().to_string_lossy().to_string());
@@ -429,8 +434,9 @@ fn evaluate(rule: &SlotRule, rows: &[Value]) -> Option<(String, String)> {
     let mut hits_rows: Vec<(&str, &str)> = rows
         .iter()
         .filter_map(|it| {
-            let title = it.get("title").and_then(Value::as_str)?;
-            let val = it.get("val").and_then(Value::as_str)?;
+            // 键名与闸门共用常量：两处各写各的，字段一改名就变成「闸门说有、这里说没有」。
+            let title = it.get(ictwb_ingest::SPEC_ITEM_TITLE_KEY).and_then(Value::as_str)?;
+            let val = it.get(ictwb_ingest::SPEC_ITEM_VALUE_KEY).and_then(Value::as_str)?;
             // 子件页常把数值写成指向文字：「整机包转发率 = 参考整机某型号」。
             // 规则里的 `exclude: ["参考"]` 只查标题，查不到这里，于是 `first_int` 从型号名里
             // 抽出 7006 当包转发率（2026-12-09 抓机框子件实测）。指向文字不算值，整行跳过。
