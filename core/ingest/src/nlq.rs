@@ -1047,30 +1047,43 @@ fn bid_spec(seg: &str, prev: Option<&str>) -> bool {
     })
 }
 
-/// round 392：把 `400GE口` / `50GE口` 这类**≥50G 速率代号 + 裸口**改写成「速率 + 光口」。
+/// 高速率裸口改写的**两种用法**（round 412 合并）。
+enum UltraMask {
+    /// 改写成「速率 + 光口」：光口账（`rate_coded_fiber_counts`）要看到「光口」才记账。
+    AsFiber,
+    /// 改写成「高速」：端口合计（`ports_in`）看到「口」就会当成一个普通口，必须抹掉。
+    AsSkip,
+}
+
+/// round 392 / 412：把 `400GE口` / `50GE口` 这类**≥50G 速率代号 + 裸口**改写掉。
 ///
-/// 50G 以上没有商用铜介质，`400GE 口` 只可能是光口；不先改写，下游三条路径
+/// 50G 以上没有商用铜介质，`400GE 口` 只可能是光口；不改写，下游三条路径
 /// （`grab_num` 的「口」、`ports_in` 的端口合计、`gige_copper_count` 的千兆词）
-/// 都会把它当铜口：实测 `4 个 400GE 口` 出的是「4 个千兆电口」，
-/// 客户要的是 400G 上联，给的是一台千兆接入机——方向反了。
-/// 改写保留速率词，`rate_coded_fiber_counts` 才能照旧读出「400G × 4」并写缺口提示。
-fn mask_ultra_rate_as_fiber(t: &str) -> String {
+/// 都会把它当铜口：实测 `4 个 400GE 口` 出的是「4 个千兆电口」。
+///
+/// 原来这里有两个函数，靠「谁先调」分工（一个保「光口」、一个抹成「高速」），
+/// 改一个忘另一个就会在另一条路上复发。合并成一个带参函数，两种改写并排写死。
+fn mask_ultra_rate(t: &str, mode: UltraMask) -> String {
     const RATES: [&str; 4] = ["50", "200", "400", "800"];
     let mut s = t.to_string();
     for r in RATES {
         for suffix in ["GE口", "G口", "GE 口", "G 口"] {
             let from = format!("{r}{suffix}");
-            // 前面紧贴数字/字母的（`2400GE口`）不是整词，不碰
             let mut out = String::with_capacity(s.len());
             let mut rest = s.as_str();
             while let Some(pos) = rest.find(&from) {
                 let (head, tail) = rest.split_at(pos);
-                let prev_ok = !head.chars().last().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false);
+                // 前面紧贴数字/字母的（`2400GE口`）不是整词，不碰
+                let prev_ok = !head
+                    .chars()
+                    .last()
+                    .map(|c| c.is_ascii_alphanumeric())
+                    .unwrap_or(false);
                 out.push_str(head);
-                if prev_ok {
-                    out.push_str(&format!("{r}G光口"));
-                } else {
-                    out.push_str(&from);
+                match mode {
+                    UltraMask::AsFiber if prev_ok => out.push_str(&format!("{r}G光口")),
+                    UltraMask::AsSkip => out.push_str("高速"),
+                    _ => out.push_str(&from),
                 }
                 rest = &tail[from.len()..];
             }
@@ -1081,26 +1094,29 @@ fn mask_ultra_rate_as_fiber(t: &str) -> String {
     s
 }
 
-/// `ports_in` 专用：把 `400GE口` 这类抹成「高速」，让端口合计直接跳过它。
-///
-/// 与 `mask_ultra_rate_as_fiber` 的区别是**保留还是抹掉「口」**：
-/// 光口账需要「光口」两字才能记账；端口合计只要看到「口」就会把它算成一个口，
-/// 于是 4 个 400G 口又被加进「≥N 个千兆光口」这条假约束里。
+fn mask_ultra_rate_as_fiber(t: &str) -> String {
+    mask_ultra_rate(t, UltraMask::AsFiber)
+}
+
 fn mask_ultra_rate_as_skip(t: &str) -> String {
-    const RATES: [&str; 4] = ["50", "200", "400", "800"];
-    let mut s = t.to_string();
-    for r in RATES {
-        for suffix in ["GE口", "G口", "GE 口", "G 口"] {
-            s = s.replace(&format!("{r}{suffix}"), "高速");
-        }
-    }
-    s
+    mask_ultra_rate(t, UltraMask::AsSkip)
+}
+
+/// 这一层是不是「超出产品库能力」而不是「另买一台就行」。
+///
+/// round 410（392 判词 nit 2）：400G / 100G 这类层原来和「网线、机柜」一起列在
+/// 「另需采购（库里没有）」下面。文案方向是错的：网线是去五金店买，400G 交换机是
+/// 产品池里根本没有、要单独立项另找供应商——混在一句里，客户会以为「再买一台」就完事。
+pub fn layer_beyond_capacity(label: &str) -> bool {
+    ["25G", "40G", "50G", "100G", "200G", "400G", "800G", "高速"]
+        .iter()
+        .any(|k| label.contains(k))
 }
 
 /// round 406：`125G电口` 这类「三位数 + G」既不是口数也不是合法速率，整段被当 125 个电口。
 ///
-/// 已知速率档（10/25/40/50/100/200/400/800、2.5）之外的 3 位及以上数字紧跟 `G`，
-/// 只可能是笔误（`125G`≈`12.5G`？）或库里根本没有的速率。抹成「未知速率」：
+/// 已知速率档（10/25/40/50/100/200/400/800）之外的 3 位及以上数字紧跟 `G`，
+/// 只可能是笔误（`125G`≈`12.5G`？）或库里根本没有的速率。抹成「未知高速率」：
 /// 端口账不再把它当口数，`unknown_huge_rate_tokens` 另外负责把它报给客户。
 fn mask_unknown_huge_rate(t: &str) -> String {
     const KNOWN: [&str; 8] = ["100", "200", "400", "800", "10", "25", "40", "50"];
@@ -1169,17 +1185,6 @@ fn clip(t: &str, n: usize) -> String {
     let mut out: String = t.chars().take(n.saturating_sub(1)).collect();
     out.push('…');
     out
-}
-
-/// 这一层是不是「超出产品库能力」而不是「另买一台就行」。
-///
-/// round 410（392 判词 nit 2）：400G / 100G 这类层原来和「网线、机柜」一起列在
-/// 「另需采购（库里没有）」下面。文案方向是错的：网线是去五金店买，400G 交换机是
-/// 产品池里根本没有、要单独立项另找供应商——混在一句里，客户会以为「再买一台」就完事。
-pub fn layer_beyond_capacity(label: &str) -> bool {
-    ["25G", "40G", "50G", "100G", "200G", "400G", "800G", "高速"]
-        .iter()
-        .any(|k| label.contains(k))
 }
 
 fn sum_ports(seg: &str) -> (u32, u32) {
