@@ -43,9 +43,11 @@ merge:
 
 # 四、槽位资格（白名单，fail-closed）
 slot_eligibility:
-  rule: "判定权只发给**已在 slot-registry 在册**的槽位；不在册（含拼错）一律 Unknown(unregistered)"
+  rule: "判定权只发给**在 slot-registry 在册、且 `consumer` 不是 `rule_only`** 的槽位；不在册（含拼错）一律 Unknown(unregistered)。在册但标 `rule_only` 的（上下文槽、只入库待拍板的槽）**不发判定权**，报同一句「该槽位未接入判定」"
   why: "反着写（没有 FieldRule 就放行）是 fail-open：槽位名少打一个 _w 也照判，没有任何东西会红（C-108-3）"
-  whitelist_source: "contracts/slot-registry.yaml（core/match 的 REGISTERED_SLOTS 常量由单测与该文件逐项互校）"
+  whitelist_source: "contracts/slot-registry.yaml 去掉 `consumer: rule_only` 之后的 id 集合（core/match 的 REGISTERED_SLOTS 常量由单测与该文件逐项互校；契约与本契约的 consumer 字段同由 `scripts/check_slot_registry_parity.py` 互校）"
+  not_judging_but_registered: "[scene, scene_area_band, copper_2_5g_ports, copper_10g_ports, combo_ports]"
+  not_judging_reason: "前两个是规则/上下文槽（D-419）；后三个是 round 347 入库、口径待拍板的端口证据面——登记了但**不发判定权**，移出白名单是 review 347 P2-347-1 的必修项，等拍板那轮再移进来"
   current_unregistered: [uplink_speed]
   reason: "`uplink_speed` 还没发判定权（`slot_unregistered: true`），登记属口径变更，须 1.3 + 1.5；登记前它只作诊断。`poe_port_w` 已于 D-507 发判定权（2026-12-09 用户拍板），本行动态同步（R-176 审查指出未同步）"
 

@@ -2,7 +2,8 @@
 """槽位注册表一致性（D-106 / 第 82 轮 T12 裁定）。
 
 契约 `contracts/slot-registry.yaml` 与权威实现 `core/registry/slot-registry.yaml`
-必须逐项一致：id 集合相同、同 id 的 version 相同；partial 必须写明 partial_rule。
+必须逐项一致：id 集合相同、同 id 的 version 相同、consumer 相同（rule_only = 在册但不发判定权）；
+partial 必须写明 partial_rule。
 
 为什么要这道闸：两份 YAML 是同一事实的两个面，改一边忘另一边，判级侧（读权威实现）
 与契约侧（门禁读）就会各说各话——这正是 7.8「双栈写两遍必然 drift」的同类。
@@ -46,6 +47,14 @@ def compare(contract: dict, authority: dict) -> list[str]:
     diff = [(k, cs[k], as_[k]) for k in sorted(set(cs) & set(as_)) if cs[k] != as_[k]]
     if diff:
         fails.append(f"版本不一致（id, 契约, 实现）：{diff}")
+    # consumer 也要比：`rule_only` = 在册但**不发判定权**（只供规则 / 上下文）。
+    # 只比 id 与 version 抓不到这个语义差——契约里看着有判定权、实现里其实不给，
+    # 读契约的人会按错的口径做决定（review 348 P3-1）。
+    cc = {s["id"]: (s.get("consumer") or "") for s in (contract.get("slots") or [])}
+    ac = {s["id"]: (s.get("consumer") or "") for s in (authority.get("slots") or [])}
+    cdiff = [(k, cc[k], ac[k]) for k in sorted(set(cc) & set(ac)) if cc[k] != ac[k]]
+    if cdiff:
+        fails.append(f"consumer 不一致（id, 契约, 实现）：{cdiff}")
     if (contract.get("coverage") or "") != (authority.get("coverage") or ""):
         fails.append(f"coverage 不一致：契约={contract.get('coverage')} 实现={authority.get('coverage')}")
     if authority.get("coverage") == "partial":
@@ -72,6 +81,11 @@ def self_test() -> int:
         ("契约多一个", {**base, "slots": base["slots"] + [{"id": "c", "version": 1}]}, None, False),
         ("版本漂移", {**base, "slots": [{"id": "a", "version": 2}]}, None, False),
         ("partial 缺规则", {**base, "partial_rule": ""}, None, False),
+        ("只入库标了 rule_only、契约没标",
+         {**base, "slots": [{"id": "a", "version": 1}, {"id": "b", "version": 1, "consumer": "rule_only"}]},
+         {"coverage": "partial", "planned_total": 14, "slots": [{"id": "a", "version": 1},
+                                                                {"id": "b", "version": 1}]},
+         False),
     ]
     fails = 0
     for name, contract, _, expect_ok in cases:

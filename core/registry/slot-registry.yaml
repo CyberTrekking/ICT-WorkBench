@@ -3,8 +3,8 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 44
-planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 14 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；D-477 补 layer3（三层路由）；D-478 补 fiber_10g_ports（万兆光口数）——都由案例10 逼出来；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）。round 347 补三个**只入库、未接判定**的端口槽：copper_2_5g_ports（2.5G 电口数）/ copper_10g_ports（万兆电口 RJ45）/ combo_ports（光电复用口，一个物理口光电二选一）。planned_total 由 42 改 44 = 实落 40 + 上面点名的 4 个待落位（uplink_peer_type / need_antenna_pattern / need_sdwan / mesh）。**不再用「实落 + 2」这种无名单的推算**：旧值 39 就是这么来的（37+2），实落到 40 时门禁当场变红，同一个坑不踩第二次（review 347 ④）。"
+planned_total: 43
+planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 14 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；D-477 补 layer3（三层路由）；D-478 补 fiber_10g_ports（万兆光口数）——都由案例10 逼出来；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）。round 347 补三个**只入库、未接判定**的端口槽：copper_2_5g_ports（2.5G 电口数）/ copper_10g_ports（万兆电口 RJ45）/ combo_ports（光电复用口，一个物理口光电二选一）。planned_total = 实落 40 + 点名的 3 个待落位（uplink_peer_type / need_antenna_pattern / need_sdwan，均在 contracts/demand-schema.yaml 有条目）= 43。**不用「实落 + N」这种无名单的推算**：旧值 39 就是这么来的（37+2），实落到 40 时门禁当场变红（review 347 ④）。round 348 曾写 44 并把 mesh 算进去，round 349 查明 `mesh` 在整个 demand-schema 里 0 次命中、git 历史也查不到，是凭空多算的一个，改回 43（review 348 P3-2）。"
 
 slots:
   - id: copper_ports
