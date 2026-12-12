@@ -1115,6 +1115,7 @@ fn main() {
             .map(|v| v == "false")
             .unwrap_or(false);
         let mut fact_load = 0.0f64;
+        let mut fact_detail: Vec<String> = Vec::new();
         let mut fact_all_known = true;
         let mut has_power_fact = false;
         for r in &set.rows {
@@ -1126,6 +1127,10 @@ fn main() {
                 Some(w) => {
                     fact_load += w * f64::from(r.qty);
                     has_power_fact = true;
+                    // round 337（收 review ROUND 335–336 必修 2）：预算现在是按**这台机型**的真实功率摊的，
+                    // 但结果页只写「合计 240 W」，看不出这个数来自哪台——一旦规则或档位把 6 W 的机型换成
+                    // 18 W 的，客户和审查都发现不了。这里把「型号 6 W/台 × 40 台」记下来写进结论。
+                    fact_detail.push(format!("{} {w:.0} W/台 × {} 台", r.cand.sku, r.qty));
                 }
                 None => fact_all_known = false,
             }
@@ -1168,8 +1173,21 @@ fn main() {
                 }
             }
             // 需求侧取数顺序：型号真值 → 客户声明 → 都没有就报未知
+            // 机型多了就别全列，免得一句话糊成一片；3 种以内点名，超过就说几种
+            fact_detail.sort();
+            fact_detail.dedup();
+            let detail_txt = if fact_detail.is_empty() {
+                String::new()
+            } else if fact_detail.len() <= 2 {
+                format!("（{}）", fact_detail.join("、"))
+            } else {
+                format!("（{} 种机型，明细见 BOM 的功耗项）", fact_detail.len())
+            };
             let (need, basis) = if has_power_fact && fact_all_known {
-                (Some(fact_load), format!("按所选型号参数合计 {fact_load:.0} W"))
+                (
+                    Some(fact_load),
+                    format!("按所选型号参数合计 {fact_load:.0} W{detail_txt}"),
+                )
             } else if let Some(w) = demand.poe_load_w {
                 let b = if demand
                     .ctx

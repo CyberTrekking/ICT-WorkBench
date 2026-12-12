@@ -118,38 +118,48 @@ pub fn mark_poe_budget_required(demand: &mut Demand) {
     // 这两层也被按「必须带 PoE」筛。250 台 AP 的单里核心只剩 1 台可选（那台恰好带 PoE），
     // 接着 24 个万兆口没了，上联通道判「上层光口 0」，整单被拦成不可交付。
     // AP / 摄像头只挂在**最靠近终端的那层交换**上：只有它需要 PoE 预算参数。
-    let layer_of = |l: &LineSpec| -> Option<u8> {
-        effective_layer(&l.label, l.layer.as_deref()).map(layer_rank)
-    };
-    let switch_idx: Vec<usize> = demand
+    for i in poe_layer_rows(demand) {
+        // 客户点名了型号的行不置真：点名是「就按这台买」，它带不带 PoE 是客户的选择，
+        // 不该被「这层必须带 PoE」整行淘汰（round 337 实测 `t337_pin_nonpoe`：
+        // 一行点名非 PoE 机型、另一行正常，整单被判 NotSelfConsistent，等于点名一写就死）。
+        if !demand.lines[i].models.is_empty() {
+            continue;
+        }
+        demand.lines[i].need_poe_budget = true;
+    }
+}
+
+/// 「PoE 预算该摊在哪几行」的唯一实现。标记（`mark_poe_budget_required`）与选型期
+/// （`poe_layer_rows` 的调用点）必须共用这一份，否则两处口径会分叉。
+///
+/// round 337（收 review ROUND 335–336 必修 1）：336 当时把这段逻辑抄了一份到选型期，
+/// 今天两处等价，但已经出现细微差别（标记函数在「整单没人要 PoE」时提前返回，选型期不判），
+/// 抄第二份就是下一次分叉的入口，所以抽成共用函数。
+///
+/// 口径（322 / 333 定，勿改）：
+/// - 判得出层位 → 只摊「最靠终端那一层」的**所有**行（多个接入行都摊）；
+/// - 判不出层位（全 rank 0）→ 只摊「最后一个交换行」（客户习惯从高到低写）。
+pub fn poe_layer_rows(demand: &Demand) -> Vec<usize> {
+    let sw: Vec<(usize, Option<u8>)> = demand
         .lines
         .iter()
         .enumerate()
         .filter(|(_, l)| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
-        .map(|(i, _)| i)
+        .map(|(i, l)| {
+            (
+                i,
+                effective_layer(&l.label, l.layer.as_deref()).map(layer_rank),
+            )
+        })
         .collect();
-    if switch_idx.is_empty() {
-        return;
-    }
-    let lowest = switch_idx
-        .iter()
-        .filter_map(|&i| layer_of(&demand.lines[i]))
-        .min();
+    let lowest = sw.iter().filter_map(|(_, r)| *r).min();
     match lowest {
-        // 判得出层位：只标最靠终端的那一层（多个接入行都标）
-        Some(low) => {
-            for &i in &switch_idx {
-                if layer_of(&demand.lines[i]) == Some(low) {
-                    demand.lines[i].need_poe_budget = true;
-                }
-            }
-        }
-        // 判不出层位：按行序取最后一个交换层（客户习惯从高到低写）
-        None => {
-            if let Some(&i) = switch_idx.last() {
-                demand.lines[i].need_poe_budget = true;
-            }
-        }
+        Some(low) => sw
+            .iter()
+            .filter(|(_, r)| *r == Some(low))
+            .map(|(i, _)| *i)
+            .collect(),
+        None => sw.last().map(|(i, _)| vec![*i]).unwrap_or_default(),
     }
 }
 
@@ -2600,29 +2610,12 @@ pub fn plan_all_tiers_full(
     // 与 `mark_poe_budget_required` **逐字同源**：判得出层位 → 只摊「最靠终端那一层」的所有行；
     // 判不出层位（全 rank 0）→ 只摊「最后一个交换行」，不把核心 / 汇聚也拉进 PoE 要求
     // （第一版按 rank 相等处理，把 `t329c_no_layer` 三行全摊上 PoE，经济档 14,271 → 18,897，属过度要求）。
-    let poe_layer_rows: Vec<usize> = {
-        let sw: Vec<(usize, Option<u8>)> = demand
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
-            .map(|(i, l)| {
-                (
-                    i,
-                    effective_layer(&l.label, l.layer.as_deref()).map(layer_rank),
-                )
-            })
-            .collect();
-        let lowest = sw.iter().filter_map(|(_, r)| *r).min();
-        match lowest {
-            Some(low) => sw
-                .iter()
-                .filter(|(_, r)| *r == Some(low))
-                .map(|(i, _)| *i)
-                .collect(),
-            None => sw.last().map(|(i, _)| vec![*i]).unwrap_or_default(),
-        }
-    };
+    // 点名了型号的行不参与摊（它带不带 PoE 是客户定的），台数也不进分母：
+    // 否则分母偏大、其余行的每台预留被摊薄，到了事后校验反而「不够」。
+    let poe_layer_rows: Vec<usize> = poe_layer_rows(demand)
+        .into_iter()
+        .filter(|&i| demand.lines[i].models.is_empty())
+        .collect();
     let poe_layer_units: u32 = poe_layer_rows.iter().map(|&i| demand.lines[i].qty).sum();
 let mut sets = Vec::new();
     for tier in Tier::all() {
@@ -4609,12 +4602,15 @@ fn gateway_downstream_units(demand: &Demand, cands: &[Cand]) -> (u32, bool) {
         if !demand.optical_ok || demand.legacy_ethernet {
             return false;
         }
-        let pins_ethernet_only = !l.models.is_empty()
+        // round 337（收 review 328 建议、原地改名）：原名 `pins_ethernet_only` 说的是
+        // 「点名了型号」+「姓以太网」，读起来像「这一行只点了以太网机型」；
+        // 实际判的是**点名清单里一台光族都没有**（点了几台、有没有混着光机都不影响这一句）。
+        let pinned_without_any_optical = !l.models.is_empty()
             && !l
                 .models
                 .iter()
                 .any(|sku| cands.iter().any(|c| &c.sku == sku && c.is_optical()));
-        if pins_ethernet_only {
+        if pinned_without_any_optical {
             return false;
         }
         let accessish = rank_of(l) == layer_rank("access") || rank_of(l) == 0;
@@ -7923,6 +7919,50 @@ mod onu_capacity_tests {
         assert_eq!(sps.iter().sum::<u32>(), 20, "两层按分摊点位应 17+3=20 台，实得 {sps:?}");
         assert_eq!(sps.len(), 2, "多层要按层拆行，实得 {sps:?}");
         assert!(sps.contains(&17) && sps.contains(&3), "分光器台数应逐层 17 / 3，实得 {sps:?}");
+    }
+
+    // round 337（收 review ROUND 335–336 必修 1）：336 把「PoE 摊哪几行」抄了一份到选型期，
+    // 240 条探针上零差异，改回去也没有任何单会失败——等于这条修复只能靠读代码相信。
+    // 这条单测直接钉住语义：同层两行必须都返回（老的单行实现只会返回 1 行）。
+    #[test]
+    fn 同层两行接入_poe_层要返回两行而不是一行() {
+        let mk = |label: &str, layer: Option<&str>| LineSpec {
+            auto_added: false,
+            label: label.into(),
+            class: Some("switch".into()),
+            qty: 2,
+            hard: Vec::new(),
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+            layer: layer.map(str::to_string),
+        };
+        let d = Demand {
+            title: "t".into(),
+            rules: Vec::new(),
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+            lines: vec![
+                mk("接入交换机1", Some("access")),
+                mk("接入交换机2", Some("access")),
+                LineSpec {
+                   auto_added: false,
+                    label: "无线覆盖".into(),
+                    class: Some("ap".into()),
+                    qty: 40,
+                    hard: Vec::new(),
+                    expect: Vec::new(),
+                    models: Vec::new(),
+                    need_poe_budget: false,
+                    layer: None,
+                },
+            ],
+        };
+        let rows = poe_layer_rows(&d);
+        assert_eq!(rows, vec![0, 1], "同层两行都要摊 PoE，实得 {rows:?}");
     }
 
     // round 336（收 review ROUND 329–334 必修）：331 的夹取解决了「整单判死」，
