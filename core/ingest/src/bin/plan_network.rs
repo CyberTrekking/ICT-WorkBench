@@ -1237,8 +1237,10 @@ fn main() {
                             if *best_per > 0.0 {
                                 let need_units = (need_w / best_per).ceil() as u32;
                                 if need_units > now {
+                                    // round 328：这单可能根本没有接入层（终端直接压在汇聚上），
+                                    // 再喊「接入层」会让人以为漏写了一行。一律说「带终端的那一层」。
                                     println!(
-                                        "    按每台 {best_per:.0} W 算（参考「{best_label}」），接入层至少要 {need_units} 台（现在 {now} 台）；也可以换 PoE 预算更大的机型。"
+                                        "    按每台 {best_per:.0} W 算（参考「{best_label}」），带终端的那一层至少要 {need_units} 台（现在 {now} 台）；也可以换 PoE 预算更大的机型。"
                                     );
                                 } else {
                                     println!("    可以换 PoE 预算更大的接入交换机，或把接入拆成更多台分摊。");
@@ -1330,6 +1332,16 @@ fn main() {
                     }
                 }
                 if !sw_layers.is_empty() {
+                    // round 328（自查造单 `t328_ap_on_agg`）：核心 1 + 汇聚 4 + 200 台 AP，
+                    // 需求里**没有接入层**，200 台终端全压在 4 台汇聚上。提示只喊「接入层至少要 20 台」，
+                    // 客户回头找「接入层」那一行——单里并没有。多层单缺接入层、且真的装不下时，先把这件事说出来
+                    // （装得下就不说，否则每个「核心 + 汇聚 + 20 台 AP」的健康单都会多一句废话）。
+                    let no_access_row = !demand.lines.iter().any(|l| {
+                        matches!(l.class.as_deref(), Some("switch") | Some("chassis"))
+                            && ictwb_ingest::plan::effective_layer(&l.label, l.layer.as_deref())
+                                == Some("access")
+                    });
+                    let mut said_missing_access = false;
                     // 核心 = 台数最少的层；台数并列时取口数多的那层当核心
                     let mut order: Vec<usize> = (0..sw_layers.len()).collect();
                     order.sort_by(|&a, &b| {
@@ -1382,6 +1394,12 @@ fn main() {
                         println!(
                             "  [PORT_SHORT] 拦 · 端口账：最大的一层「{widest_label}」可用 {best_usable:.0} 口（已扣每台 1 口上联），下游要 {widest_need} 台{ac_hint}"
                         );
+                        if no_access_row && terminals > 0 && sw_layers.len() >= 2 && !said_missing_access {
+                            println!(
+                                "    这单没有单独的接入层：{terminals} 台终端直接压在交换层上，要装下只能把带终端那一层的台数加够，或另加一行接入交换机"
+                            );
+                            said_missing_access = true;
+                        }
                         blocked = true;
                     } else if access_total + 1e-9 < f64::from(access_need) {
                         let d = f64::from(access_need);
@@ -1395,6 +1413,12 @@ fn main() {
                             access_names.join(" / "),
                             d - access_total
                         );
+                        if no_access_row && terminals > 0 && sw_layers.len() >= 2 && !said_missing_access {
+                            println!(
+                                "    这单没有单独的接入层：{terminals} 台终端直接压在交换层上，要装下只能把带终端那一层的台数加够，或另加一行接入交换机"
+                            );
+                            said_missing_access = true;
+                        }
                         blocked = true;
                     }
                 }

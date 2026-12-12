@@ -2566,7 +2566,15 @@ pub fn plan_all_tiers_full(
                 .unwrap_or(0);
             best = match best {
                 // 同层取靠后那行（客户习惯从高到低写，最后一行离终端最近）
-                Some((_, br)) if br <= r => Some((i, r)),
+                //
+                // round 328（自查造单 `t328b_ap40`，P1）：这里原来写的是 `br <= r`，
+                // 也就是「新行不比旧的更靠下就保留旧的」→ 一路保留**rank 最大**那行，
+                // 最终选中**核心**：40 台 AP 直挂 4 台汇聚时，PoE 预算被摊到核心头上
+                // （核心要有 PoE、汇聚反而不要求），端口账于是按 6 口机算、判不可交付。
+                // 三园区单（核心/汇聚/接入）同样摊错，只是被 322 的「只摊一层」掩盖了。
+                // 现在改成「新行不比旧的更靠上就换掉」，落到 rank 最小的那行；
+                // 判不出层位（rank 0）时保持「取最后一行开关层」的旧口径（0 最小，总会换）。
+                Some((_, br)) if br >= r => Some((i, r)),
                 Some((bi, br)) => Some((bi, br)),
                 None => Some((i, r)),
             };
@@ -5341,12 +5349,42 @@ fn budget_port_split<'a>(
         let cu = s.cand.supply.get("copper_ports").copied().unwrap_or(0.0);
         (cu - 1.0).max(0.0) * f64::from(line.qty) + 1e-9 >= f64::from(downstream_units)
     };
-    let (fits, rest): (Vec<&Scored>, Vec<&Scored>) =
-        ordered.iter().partition(|s| budget_ok(s) && ports_ok(s));
-    if fits.is_empty() || rest.is_empty() {
+    // round 328（自查造单 `t328b_ap40`，P2）：端口是**硬的**（插不下就是插不下），
+    // PoE 预留是**软的**（每台 25.5 W 的假设值）。原来两者合成一个 partition，
+    // 一旦「预算够」一台都没有，整张表原样返回、端口约束被一起丢掉：
+    // 40 台 AP 直挂 4 台汇聚时，库里 24 口 PoE 机（240W）明明插得下，却因为
+    // 4 台要各摊 255W 的预留没人满足，回退到最便宜的 6 口机 → 端口账判不可交付。
+    // 现在分两级：端口够的先保，再在端口够的里面挑预算够的；都不满足才垫到最后。
+    let (both, ports_short): (Vec<&Scored>, Vec<&Scored>) =
+        ordered.iter().partition(|s| ports_ok(s));
+    let (fits, budget_short): (Vec<&Scored>, Vec<&Scored>) =
+        both.iter().partition(|s| budget_ok(s));
+    let mut groups: Vec<Vec<&Scored>> = Vec::new();
+    if !fits.is_empty() {
+        groups.push(fits);
+    }
+    if !budget_short.is_empty() {
+        groups.push(budget_short);
+    }
+    if !ports_short.is_empty() {
+        // round 328：谁都插不下时，排**口最多**的那台在前面，不排最便宜的。
+        // 200 台 AP 直挂 4 台汇聚：库里最宽 48 口 → (48−1)×4 = 188 口，差 13 个；
+        // 原来按价格排会选出 6 口机，提示写成「可用 20 口、要 201 台、差 181」，
+        // 客户以为整单要推翻重来，实际只差 13 口（加一台或换 48 口机）。
+        let mut wide = ports_short;
+        wide.sort_by(|a, b| {
+            let ca = a.cand.supply.get("copper_ports").copied().unwrap_or(0.0);
+            let cb = b.cand.supply.get("copper_ports").copied().unwrap_or(0.0);
+            cb.partial_cmp(&ca).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        groups.push(wide);
+    }
+    // round 328：只剩一组时（比如谁都插不下）**返回这一组**，不退回原顺序——
+    // 退回原顺序等于把「口最多优先」也一起丢掉，200 台 AP 的单又会选 6 口机。
+    if groups.is_empty() {
         return vec![ordered.to_vec()];
     }
-    vec![fits, rest]
+    groups
 }
 
 /// 某层「0 台可选」时到底该说哪句。
@@ -5737,6 +5775,37 @@ cls: Some("switch".into()),
         let single = budget_port_split(&ordered, &line8(), 0);
         assert_eq!(single.len(), 1, "没有下游设备时不分组");
         assert_eq!(single[0][0].cand.sku, "A-8P", "不分组时便宜的排第一（这就是回退后的样子）");
+    }
+
+    /// round 328（自查造单 `t328_ap_on_agg`，P1/P2）：端口是硬的、PoE 预留是软的，两级不能合并。
+    ///
+    /// `line8()` 是 1 台，8 台下游每台要摊 204 W 预留：
+    /// - 6 口 / 60 W（最便宜）：端口、预算都不够；
+    /// - 24 口 / 150 W：**端口够（23 ≥ 8）、预算差 54 W**；
+    /// - 48 口 / 500 W：两样都够。
+    /// 合并成一个 partition 时「预算够」一台都没有 → 整表原样返回 → 选到 6 口机、整单判不可交付；
+    /// 两级分组的第一组必须是 48 口机，第二组是「只差预算」的 24 口机，6 口机垫最后。
+    #[test]
+    fn poe_budget_shortfall_does_not_drop_the_port_constraint() {
+        let mk = |sku: &str, cost: f64, cu: f64, w: f64| {
+            let mut c = cand(sku, cost, cu, cu);
+            c.supply.insert("poe_budget_w".into(), w);
+            Scored { cand: c, score: 100.0, headroom: Some(1.0) }
+        };
+        let v = vec![mk("A-6P", 100.0, 6.0, 60.0), mk("B-24P", 500.0, 24.0, 150.0), mk("C-48P", 2000.0, 48.0, 500.0)];
+        let ordered: Vec<&Scored> = v.iter().collect();
+
+        let g = budget_port_split(&ordered, &line8(), 8);
+        assert_eq!(g.len(), 3, "两样都够 / 只差预算 / 端口不够，必须分三组");
+        assert_eq!(g[0][0].cand.sku, "C-48P", "第一组是两样都够的");
+        assert_eq!(g[1][0].cand.sku, "B-24P", "只差 PoE 预算但插得下的，排第二组、不能被丢掉");
+        assert_eq!(g[2][0].cand.sku, "A-6P", "6 口机垫最后");
+
+        // 谁都插不下（200 台）时只剩一组，这一组必须按**口最多**排，不能退回价格序：
+        // 否则提示会写成「可用 20 口、差 181」，客户以为整单要推翻，实际只差 13 口。
+        let g2 = budget_port_split(&ordered, &line8(), 200);
+        assert_eq!(g2.len(), 1, "全都不够端口时只有一组");
+        assert_eq!(g2[0][0].cand.sku, "C-48P", "组内按铜口降序，不按价格");
     }
 
     /// 光口堆太多也算超配：8 电 + 24 光 对 8 电 + 2 光，合计 32/10 = 3.2。
