@@ -741,10 +741,17 @@ pub fn missing_expect_models(want: &[String], matched_skus: &std::collections::B
     fn norm(s: &str) -> String {
         s.trim().to_uppercase().replace(['_', '/', '－'], "-")
     }
-    let got: std::collections::BTreeSet<String> = matched_skus.iter().map(|s| norm(s)).collect();
+    // 归一可能把两个**不同**型号折成同一个名字（`A_B` 与 `A-B`）。那种情况下不能认：
+    // 认了就是让其中一个冒充另一个「已经抓到」，名单漏报、批次误判全量。
+    // 只在「归一后唯一命中」时算命中；撞名按缺席处理（宁严）。
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for s in matched_skus {
+        *counts.entry(norm(s)).or_insert(0) += 1;
+    }
     let mut out: Vec<String> = Vec::new();
     for id in want {
-        if !got.contains(&norm(id)) && !out.contains(id) {
+        let hit = counts.get(&norm(id)).copied().unwrap_or(0) == 1;
+        if !hit && !out.contains(id) {
             out.push(id.clone());
         }
     }

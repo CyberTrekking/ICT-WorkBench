@@ -3322,7 +3322,12 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // demand 12 / at_least 12 / qty 2 三个数互相矛盾（12≠12×2）。
         let explicit_qty = matches!(n.units, Some(u) if u > 0);
         let mut total = total;
-        if explicit_qty && qty > 1 && total <= per {
+        // round 419（P2-418-1）：主备是「两台各带满」，不是「两台分 48」。
+        // 原来只有「口数 ≤ 24」才按每台读，`48GE口 2台（主备）` 落进 ceil(48/2)=24 那一支，
+        // 每台只要 24 口——主备最关键的那个双份能力被腰斩，而且两条入口给的 BOM 不一样
+        // （清单路径 48/台、单行路径 24/台）。主备标记在，就按「客户写的数是每台」读。
+        let standby_here = layer_is_standby(title);
+        if explicit_qty && qty > 1 && (total <= per || standby_here) {
             total *= qty;
         }
         let per_cap = if qty > 0 {
@@ -3383,7 +3388,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // 而交付页一个数字都不解释。这里不改猜测规则（改成「一律按每台」会把「60 个网口
         // 3 台」这种说点位的单子放大三倍），只把**怎么读的**写出来给人看：
         // 结果页照抄这句，客户一眼能看出口径不对、改一句话再说。
-        let standby = layer_is_standby(title);
+        let standby = standby_here;
         let basis = if qty > 1 && standby {
             json!(format!(
                 "按 {} 台主备：每台 ≥{} 口，同时在用的只有 {} 口（容量按 {} 口算，不乘台数）",

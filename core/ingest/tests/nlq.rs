@@ -1743,6 +1743,18 @@ fn expect_models_list_parsing_and_missing() {
         ictwb_ingest::missing_expect_models(&want2, &got2).is_empty(),
         "归一后应全部命中"
     );
+
+    // 归一撞名（`A_B` 与 `A-B` 两个不同型号都折成 `A-B`）不许认：认了就是让一个冒充另一个，
+    // 名单漏报、批次误判全量（round 418 判词 nit）。撞名一律按缺席。
+    let want3 = ictwb_ingest::parse_expect_models("A_B");
+    let mut got3 = std::collections::BTreeSet::new();
+    got3.insert("A-B".to_string());
+    got3.insert("A_B".to_string());
+    assert_eq!(
+        ictwb_ingest::missing_expect_models(&want3, &got3),
+        vec!["A_B".to_string()],
+        "撞名时必须报缺席，不能靠猜"
+    );
 }
 
 #[test]
