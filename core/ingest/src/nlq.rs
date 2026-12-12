@@ -213,10 +213,12 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // round 365：数量写在速率后的 25G/40G 电口（「25G电口×4」）在 ports_in 里既不是铜也不是光，
         // 要在这里先认一眼，否则整层掉「另需采购」。
         let hs_copper_pre: u32 = high_speed_copper_counts(seg).iter().map(|(_, c)| *c).sum();
-        // round 367：写了「25G电口」但没写口数的层也不能掉「另需采购」——
-        // 它确实是本单要配的设备，只是端口数未知，要在结果页说清而不是静默。
-        let hs_copper_unknown = !high_speed_copper_unnumbered(seg).is_empty();
-        if cu == 0 && fi == 0 && ten_pre == 0 && hs_copper_pre == 0 && !hs_copper_unknown {
+        // P2-367-1（round 368）：不放行「只写了高速电口、口数未知」的层。
+        // 上一轮为了让这类层出声把它放进了交换机层，结果「40G 电口模块」「25G电口线缆」
+        // 这种**配件行**被当成整机配了一台 1611 元的交换机（R-06：配件不单独推荐）；
+        // 「25G电口 2台」也被静默配上最便宜的 5 口机、方案行还写「2 个电口/光口」，
+        // 等于告诉客户 25G 已满足。改为留在 out_of_scope（另需采购），但**必须写提示**。
+        if cu == 0 && fi == 0 && ten_pre == 0 && hs_copper_pre == 0 {
             // 「防火墙 1 台」这种：没有端口数，但它是真需求，不能静默丢掉。
             // 只放行出口类（网关/路由/防火墙），其余（摄像机等）仍交给 out_of_scope 那条路。
             // D-487：网桥 2 对、机柜 2 台、硬盘 20 块、电源模块 1 块这类没有端口数的行，
@@ -272,6 +274,51 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             }
             if !(seg.contains("防火墙") || seg.contains("路由器") || seg.contains("网关")) {
                 let label: String = seg.chars().take(18).collect();
+                // round 368：「另需采购」不等于「不用解释」。这一层如果写了高速率端口，
+                // 必须把「库里没有该速率 / 口数未知」说出来，否则客户以为已经配上了。
+                // 配件行（模块/线缆/配线架…）另按配件口径说，不冒充端口需求。
+                let accessory = ["模块", "线缆", "跳线", "配线架", "光纤", "电源", "板卡", "授权"]
+                    .iter()
+                    .any(|k| seg.contains(k));
+                if accessory {
+                    notes.push(format!(
+                        "「{label}」按配件处理（随主机配套、不单独推荐）；若它写成端口需求，请按整机重写这一行"
+                    ));
+                } else {
+                    for (rate, cnt) in high_speed_fiber_count(seg) {
+                        notes.push(format!(
+                            "「{label}」写了 {cnt} 个 {rate} 光口：产品库里没有能配 {rate} 光口的机型，这 {cnt} 个口**没配**、也没建约束，{}",
+                            high_speed_advice(&rate)
+                        ));
+                    }
+                    for (rate, cnt) in high_speed_copper_counts(seg) {
+                        notes.push(format!(
+                            "「{label}」写了 {cnt} 个 {rate} 电口：库里没有 {rate} 电口槽位，这一段**没配**（**速率不足**），下单前须人工核或换型号池"
+                        ));
+                    }
+                    for rate in high_speed_copper_unnumbered(seg) {
+                        notes.push(format!(
+                            "「{label}」写了 {rate} 电口但没写口数（数量可能落在后面的 SFP/万兆字段里）：这一段没法按口数记账，请补口数或人工核"
+                        ));
+                    }
+                    // 兜底：`4个25G SFP28光口` 这种「速率 + 光模块代次 + 光口」的写法，
+                    // 上游按代号取不到 25G（代次 28 已判为型号），但这一层仍然是 25G 光口需求，
+                    // 不能因为读不出数量就一个字不提。
+                    let fiber_rate_unknown = !notes.iter().any(|n| n.contains("光口"))
+                        && seg.contains("光口")
+                        && ["25G", "40G", "100G"]
+                            .iter()
+                            .any(|r| seg.to_uppercase().contains(r));
+                    if fiber_rate_unknown {
+                        let rate = ["25G", "40G", "100G"]
+                            .iter()
+                            .find(|r| seg.to_uppercase().contains(*r))
+                            .unwrap_or(&"25G");
+                        notes.push(format!(
+                            "「{label}」写了 {rate} 光口：产品库里没有能配 {rate} 光口的机型，这一段**没配**、也没建约束，数量与方案请人工核"
+                        ));
+                    }
+                }
                 lines.push(json!({"label": label, "class": "out_of_scope", "qty": qty, "hard": []}));
                 continue;
             }
@@ -3431,6 +3478,7 @@ mod rate_word_probes {
         assert_eq!(copper_count_with_rate("24个GE电口"), Some(24));
     }
 }
+
 
 
 

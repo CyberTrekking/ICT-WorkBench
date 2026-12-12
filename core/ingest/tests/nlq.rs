@@ -1554,3 +1554,58 @@ fn high_speed_copper_accepts_x_and_parenthesised_counts() {
         assert!(notes.iter().any(|n| n.contains("速率不足")), "{text} {notes:?}");
     }
 }
+
+// ---------- round 368：P2-367-1 配件行不许被当成整机 ----------
+
+#[test]
+fn accessory_rows_are_not_promoted_to_switches() {
+    for text in [
+        "接入交换机 40G 电口模块 4个 2台；核心交换机 48个千兆电口 1台；",
+        "接入交换机 25G电口模块 4个 2台；核心交换机 48个千兆电口 1台；",
+        "接入交换机 25G电口线缆 2条；核心交换机 48个千兆电口 1台；",
+    ] {
+        let (lines, notes) = bom_layers(text).expect("要成层");
+        assert!(
+            lines.iter().any(|l| l["class"] == "out_of_scope"),
+            "{text} 配件行必须是库外/配件占位：{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l["class"] == "switch" && l["hard"].as_array().unwrap().is_empty()),
+            "{text} 不许把配件行配成没有端口约束的整机：{lines:?}"
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("按配件处理")),
+            "{text} 要说清是配件：{notes:?}"
+        );
+    }
+}
+
+#[test]
+fn unknown_port_count_layer_is_not_silently_satisfied() {
+    // 只有「25G电口 2台」、没写口数：不能静默配一台最便宜的 5 口机冒充满足
+    let (lines, notes) = bom_layers("接入交换机 25G电口 2台；核心交换机 48个千兆电口 1台；")
+        .expect("要成层");
+    assert!(
+        !lines.iter().any(|l| l["class"] == "switch" && l["hard"].as_array().unwrap().is_empty()),
+        "口数未知的层不许进自动选型：{lines:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("没写口数")),
+        "必须明说口数未知：{notes:?}"
+    );
+}
+
+#[test]
+fn out_of_scope_high_speed_fiber_says_so() {
+    // 25G 光口整层进「另需采购」时也要说明是没配，不能一个字不提
+    for text in [
+        "接入交换机 4个25G光口 2台；核心交换机 48个千兆电口 1台；",
+        "接入交换机 4个25G SFP28光口 2台；核心交换机 48个千兆电口 1台；",
+    ] {
+        let (_, notes) = bom_layers(text).expect("要成层");
+        assert!(
+            notes.iter().any(|n| n.contains("25G 光口")),
+            "{text} 要说清 25G 光口没配：{notes:?}"
+        );
+    }
+}
