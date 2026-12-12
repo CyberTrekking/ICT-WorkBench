@@ -507,7 +507,23 @@ fn chassis_negated(p: &str) -> bool {
     NEG.iter().any(|k| p.contains(k))
 }
 
+/// D-584（2026-12-12 用户拍板「2.5G / 万兆电口都当普通电口，相加」）：
+/// 把「万兆电口 / 10G 电口 / 2.5G 电口」这类**写明电口**的速率写法抹成「电口」，
+/// 好让下面所有「光口」计数函数看不见它——不然 `24 个 10G 电口` 会既给电口 24、
+/// 又凭空多要 24 个万兆光口（实测把接入层整层判成配不出）。
+/// 只抹「速率词 + 电口」紧邻的写法，`10G SFP+` / `万兆光口` 一律不动。
+fn mask_copper_rate(t: &str) -> String {
+    let mut s = t.to_string();
+    for r in ["10GE", "10G", "10ge", "10g", "2.5GE", "2.5G", "2.5ge", "2.5g", "25GE", "25G", "40G", "100G", "万兆", "千兆"] {
+        s = s.replace(&format!("{r}电口"), "电口");
+        s = s.replace(&format!("{r} 电口"), "电口");
+    }
+    s
+}
+
 fn ten_gig_count(seg: &str) -> Option<u32> {
+    let seg = mask_copper_rate(seg);
+    let seg: &str = &seg;
     let b: Vec<char> = seg.chars().collect();
     let key: Vec<char> = "万兆".chars().collect();
     let mut i = 0;
@@ -1184,7 +1200,10 @@ fn copper_reqs(seg: &str, stated: u32) -> Vec<(&'static str, u32)> {
 ///
 /// 只认「数字 + 个? + 光口」，并且**数字与「光口」之间、以及数字前面**不许出现速率词——
 /// 否则「4 个万兆光口」「24 个千兆光口」会被当成通用总数重复计一遍。
+
 fn rate_coded_fiber_counts(t: &str) -> Vec<(String, u32)> {
+    let __m = mask_copper_rate(t);
+    let t: &str = &__m;
     // 返回 [(速率, 口数)]，速率为 `2.5G` / `10G` / `25G` / `40G` / `100G`。
     // 千兆（`GE` / `1000BASE`）不在这里——它有槽位，走 `coded_fiber_count`，混进来会重复记账。
     // round 356（review 355 P3-1 / P3-2）：
@@ -1373,7 +1392,10 @@ fn high_speed_advice(rate: &str) -> String {
     }
 }
 
+
 fn bare_fiber_count(t: &str) -> Option<(u32, u32)> {
+    let __m = mask_copper_rate(t);
+    let t: &str = &__m;
     // 返回 (通用光口总数, 明确写了「千兆 / 2.5GE / SFP」这类等速或更低速的光口数)。
     // 前者要扣掉其中说好的万兆（「48 个光口，其中 4 个万兆」= 44+4），
     // 后者本身就是千兆账，不能再扣（「24 个千兆光口」= 24，不是 20）。
@@ -1470,7 +1492,10 @@ fn bare_fiber_count(t: &str) -> Option<(u32, u32)> {
 /// `24 个 GE-SX 光口 4 个千兆电口` 只读出 4 个电口，光口整段消失，实跑配一台 5 口机。
 /// 这里只认「数字 + 个? + 含字母或连字符的代号 + 光口」，不会和「24 个千兆光口」
 /// （中文速率词）、「24 个万兆光口」撞车。
+
 fn coded_fiber_count(seg: &str) -> u32 {
+    let __m = mask_copper_rate(seg);
+    let seg: &str = &__m;
     let b: Vec<char> = seg.chars().collect();
     let mut sum = 0u32;
     let mut i = 0usize;
@@ -1556,6 +1581,9 @@ fn sum_ten_ports(seg: &str) -> u32 {
 }
 
 fn ports_in(seg: &str) -> Vec<(u32, Media)> {
+    // D-584：`24 个 10G 电口` 里的 10G 是速率、介质是电口，端口要落铜口，
+    // 不能因为带 `10G` 就判成万兆光口（实测同时给铜口 24 + 万兆光口 24）。
+    let seg = mask_copper_rate(seg);
     let chars: Vec<char> = seg.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -2658,7 +2686,10 @@ fn value_after(seg: &str, key: &str) -> Option<f32> {
 /// 这两项都是**光口**，而 `digest` 原来只认「个口」，把 24 个 SFP 当成 24 个电口，
 /// 于是要求 24 个光口的核心交换机被塞进一台 24 电口的接入机。
 /// 返回 (千兆光口下限, 万兆光口下限)。
+
 fn sfp_ports(seg: &str) -> (Option<u32>, Option<u32>) {
+    let __m = mask_copper_rate(seg);
+    let seg: &str = &__m;
     let b: Vec<char> = seg.chars().collect();
     let mut gig: Option<u32> = None;
     let mut ten: Option<u32> = None;

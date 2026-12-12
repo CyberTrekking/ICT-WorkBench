@@ -2890,9 +2890,11 @@ let mut sets = Vec::new();
                             if !apply_fit {
                                 return g;
                             }
+                            // D-584（2026-12-12 用户拍板）：超配线从 2.0 倍收到 1.5 倍。
+                            // 26 口需求配 48 口机是 1.85 倍，原来夹在缝里不降档、成本多 68%。
                             let (fit_port, over_port): (Vec<&Scored>, Vec<&Scored>) = g
                                 .iter()
-                                .partition(|s| port_over_ratio(line, &s.cand) <= 2.0);
+                                .partition(|s| port_over_ratio(line, &s.cand) <= 1.5);
                             if fit_port.is_empty() || over_port.is_empty() {
                                 g
                             } else {
@@ -6161,13 +6163,15 @@ cls: Some("switch".into()),
         assert!(t.ok[0].supply.get("gig_via_40g").is_none());
     }
 
-    /// D-520：8 口需求下，8 口机 = 1 倍、16 口机 = 2 倍（不判超配）、24 口机 = 3 倍（判超配）。
+    /// D-584（原 D-520，2026-12-12 用户把阈值从 2.0 收到 1.5）：
+    /// 8 口需求下 8 口 = 1 倍（贴合）、12 口 = 1.5 倍（仍算贴合）、16 口 = 2 倍（判超配）、24 口 = 3 倍。
     #[test]
-    fn port_over_two_times_is_flagged() {
+    fn port_over_one_and_half_times_is_flagged() {
         let l = line8();
         assert!((port_over_ratio(&l, &cand("A-8", 100.0, 8.0, 8.0)) - 1.0).abs() < 1e-9);
-        assert!((port_over_ratio(&l, &cand("B-16", 90.0, 16.0, 16.0)) - 2.0).abs() < 1e-9);
-        assert!((port_over_ratio(&l, &cand("C-24", 80.0, 24.0, 24.0)) - 3.0).abs() < 1e-9);
+        assert!((port_over_ratio(&l, &cand("B-12", 95.0, 12.0, 12.0)) - 1.5).abs() < 1e-9);
+        assert!((port_over_ratio(&l, &cand("C-16", 90.0, 16.0, 16.0)) - 2.0).abs() < 1e-9);
+        assert!((port_over_ratio(&l, &cand("D-24", 80.0, 24.0, 24.0)) - 3.0).abs() < 1e-9);
     }
 
     /// D-523（round 181 P2）：分组那两条线必须有单测，否则删掉分组也照样全绿。
