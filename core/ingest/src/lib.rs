@@ -671,21 +671,53 @@ pub fn evaluate_dump_batch(
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
 
     let declared = manifest.as_ref().and_then(|v| v.get("complete").and_then(|c| c.as_bool()));
-    let failed: Vec<String> = manifest
-        .as_ref()
-        .and_then(|v| v.get("failed"))
-        .and_then(|f| f.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
+    // `failed` 不是「可选」：声明全量时必须明说本批失败清单为空（`[]`）。
+    // 缺键、给字符串、给对象数组——全都拒（round 375，收 review 374 P2-1）：
+    // 省一个键比写对清单容易得多，可选就等于「只认 complete:true 这一句」，
+    // 373 的误放只是从文件名搬到了 JSON 结构上。
+    let failed_field = manifest.as_ref().and_then(|v| v.get("failed"));
+    let mut failed: Vec<String> = Vec::new();
+    let mut failed_shape: Option<String> = None;
+    if declared == Some(true) {
+        match failed_field {
+            None => {
+                failed_shape = Some(
+                    "manifest 写了 complete:true 却没给 failed 清单——声明全量必须带 \
+                     `failed: []`（本批无失败型号）；拿不到失败统计就用 --complete --expect N"
+                        .to_string(),
+                );
+            }
+            Some(v) => match v.as_array() {
+                None => {
+                    failed_shape = Some(format!(
+                        "manifest 的 failed 不是数组（应是型号字符串数组，实际是 {v}）"
+                    ));
+                }
+                Some(a) => {
+                    for it in a {
+                        match it.as_str() {
+                            Some(m) => failed.push(m.to_string()),
+                            None => {
+                                failed_shape = Some(format!(
+                                    "manifest 的 failed 数组里混了非字符串项（{it}），无法核对失败型号"
+                                ));
+                                break;
+                            }
+                        }
+                    }
+                }
+            },
+        }
+    }
 
     if declared == Some(false) {
         return none(Some(
             "磁盘 manifest 明确写了 complete:false，人工 --complete 不予采纳".to_string(),
         ));
+    }
+
+    if let Some(why) = failed_shape {
+        return none(Some(why));
     }
 
     if !failed.is_empty() {
@@ -1716,7 +1748,7 @@ mod tests {
         // 8) 人为数量对不上：不认，但 manifest 说全量时回落 manifest（多说一句不该把好批次打回）
         let r = evaluate_dump_batch(&dir, true, Some(9));
         assert!(!r.complete, "{r:?}");
-        touch("manifest.json", "{\"complete\": true}");
+        touch("manifest.json", "{\"complete\": true, \"failed\": []}");
         let r = evaluate_dump_batch(&dir, true, Some(9));
         assert!(r.complete && r.source == "manifest", "人手数错了应回落 manifest：{r:?}");
 
@@ -1724,6 +1756,28 @@ mod tests {
         touch("manifest.json", "{\"complete\": false}");
         let r = evaluate_dump_batch(&dir, true, Some(2));
         assert!(!r.complete && r.source == "none", "{r:?}");
+
+        // 10) 声明全量但没给失败清单（最可能的未来抓取脚本写法）：拒，不许读成「没有失败」
+        touch("manifest.json", "{\"complete\": true}");
+        let r = evaluate_dump_batch(&dir, false, None);
+        assert!(!r.complete && r.source == "none", "缺 failed 键必须拒：{r:?}");
+        assert!(r.reason.as_deref().unwrap_or("").contains("failed"), "{r:?}");
+
+        // 11) failed 形状不对：字符串 / 对象数组 / 混入非字符串，一律拒
+        for bad in [
+            "{\"complete\": true, \"failed\": \"none\"}",
+            "{\"complete\": true, \"failed\": [{\"model\": \"MODEL-0620\"}]}",
+            "{\"complete\": true, \"failed\": [\"MODEL-0273\", 3]}",
+        ] {
+            touch("manifest.json", bad);
+            let r = evaluate_dump_batch(&dir, false, None);
+            assert!(!r.complete, "failed 形状不认识就必须拒：{bad} -> {r:?}");
+        }
+
+        // 12) 形状对 + 空清单：认（别把「缺键」和「空表」混成一回事）
+        touch("manifest.json", "{\"complete\": true, \"failed\": []}");
+        let r = evaluate_dump_batch(&dir, false, None);
+        assert!(r.complete && r.source == "manifest", "{r:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -293,6 +293,11 @@ fn load_dump(dir: &Path) -> Result<BTreeMap<String, (Vec<Value>, String, Option<
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
         }
+        // 只读文件：名字以 `.json` 结尾的目录会让 read_to_string 直接 IsADirectory 崩，
+        // 且崩溃点在校验之后，等于「判定认了、进程却死了」（review 374 nit）。
+        if !std::fs::metadata(&path).map(|m| m.is_file()).unwrap_or(false) {
+            continue;
+        }
         let mtime = std::fs::metadata(&path)
             .and_then(|m| m.modified())
             .map(rfc3339_utc)
