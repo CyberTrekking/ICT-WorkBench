@@ -269,7 +269,11 @@ fn chassis_title_line_scopes_next_detail_line() {
     assert_eq!(lines[0]["class"], "chassis", "标题行写了框式，明细行必须按框式装配");
     assert_eq!(lines[0]["label"], "框式核心交换机", "层名取标题行，不取明细行的端口串");
     let hard = lines[0]["hard"].as_array().unwrap();
-    assert!(hard.iter().any(|r| r["slot"] == "copper_ports" && r["at_least"] == 48), "{hard:?}");
+    // D-577（round 351，用户拍板「只认千兆电口那一列」）：写「千兆电口」改落千兆槽。
+    assert!(
+        hard.iter().any(|r| r["slot"] == "copper_gige_ports" && r["at_least"] == 48),
+        "{hard:?}"
+    );
     assert!(hard.iter().any(|r| r["slot"] == "fiber_10g_ports" && r["at_least"] == 4), "{hard:?}");
     assert!(!notes.is_empty(), "按框式处理要留提示");
 
@@ -331,7 +335,11 @@ fn speed_prefix_before_media_is_read_as_ports() {
     // 24 被丢、4 因窗口回退算成电口，整层需求变成 4 个电口。
     let (lines, _) = bom_layers("交换机 下行24个GE电口+上行4个2.5GE光口 5台；").expect("要成层");
     let hard = hard_pairs(&lines[0]);
-    assert!(hard.iter().any(|(s, n)| s == "copper_ports" && *n == 24.0), "24 个 GE 电口：{hard:?}");
+    // D-577：GE = 千兆，落千兆列；总电口列会把百兆口算进来（D-514 的洞）
+    assert!(
+        hard.iter().any(|(s, n)| s == "copper_gige_ports" && *n == 24.0),
+        "24 个 GE 电口应落千兆槽：{hard:?}"
+    );
     assert!(hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 4.0), "4 个光口：{hard:?}");
     assert!(!hard.iter().any(|(_, n)| *n == 29.0), "2.5 里的 2 不许变成端口：{hard:?}");
 }
@@ -343,7 +351,11 @@ fn rate_list_is_not_counted_as_ports() {
     let (lines, _) = bom_layers("交换机 24个10/100/1000BASE-T电口 4个1G/10G BASE-X SFP+端口 1台；")
         .expect("要成层");
     let hard = hard_pairs(&lines[0]);
-    assert!(hard.iter().any(|(s, n)| s == "copper_ports" && *n == 24.0), "电口只算 24：{hard:?}");
+    // D-577：「10/100/1000BASE-T」= 千兆，落千兆列（`copper_ports` 会把百兆口也算进来）
+    assert!(
+        hard.iter().any(|(s, n)| s == "copper_gige_ports" && *n == 24.0),
+        "电口只算 24 且是千兆：{hard:?}"
+    );
     assert!(
         !hard.iter().any(|(_, n)| *n > 30.0),
         "速率列表不许变端口：{hard:?}"
@@ -355,7 +367,10 @@ fn media_word_after_rate_belongs_to_nearest_number() {
     // 「…BASE-T电口 4个SFP+光口」：24 的介质是紧邻的电口，不许把后面的光口算到它头上。
     let (lines, _) = bom_layers("交换机 24个10/100/1000BASE-T电口 4个SFP+光口 1台；").expect("要成层");
     let hard = hard_pairs(&lines[0]);
-    assert!(hard.iter().any(|(s, n)| s == "copper_ports" && *n == 24.0), "24 电口：{hard:?}");
+    assert!(
+        hard.iter().any(|(s, n)| s == "copper_gige_ports" && *n == 24.0),
+        "24 个千兆电口：{hard:?}"
+    );
     assert!(hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 4.0), "4 光口：{hard:?}");
     assert!(!hard.iter().any(|(_, n)| *n == 28.0), "不许凑 28：{hard:?}");
 }
@@ -442,16 +457,57 @@ fn digest_path_reads_bare_fiber_total() {
 
 #[test]
 fn digest_path_reads_copper_with_rate_word() {
-    // 同族缺口：「24 个 GE 电口」被速率词隔开，grab_num 抓不到，整层连电口都没有
+    // 同族缺口：「24 个 GE 电口」被速率词隔开，grab_num 抓不到，整层连电口都没有。
+    // D-577（round 351，用户拍板「只认千兆电口那一列」）：
+    // 写了「GE / 千兆」的电口改落 `copper_gige_ports`——`copper_ports` 是千兆+百兆的合计，
+    // 速率被抹平，16 个百兆口 + 1 个千兆口也能过 24 口千兆需求。
     for text in ["24个GE电口", "24个千兆电口", "下行24个GE电口+上行4个2.5GE光口"] {
         let n = digest(text);
         let d = to_demand(&n, "t").expect("应当成层");
         let hard = hard_pairs(&d["lines"][0]);
         assert!(
-            hard.iter().any(|(s, v)| s == "copper_ports" && *v == 24.0),
-            "{text} 应读出 24 个电口：{hard:?}"
+            hard.iter().any(|(s, v)| s == "copper_gige_ports" && *v == 24.0),
+            "{text} 应读出 24 个千兆电口：{hard:?}"
+        );
+        assert!(
+            !hard.iter().any(|(s, _)| s == "copper_ports"),
+            "{text} 不该再落总电口槽（会把百兆口算成千兆）：{hard:?}"
         );
     }
+}
+
+#[test]
+fn plain_copper_without_rate_word_stays_total_slot() {
+    // D-577 反向守卫：只写「电口」、没写千兆时**不许**换槽。
+    // 换槽等于凭空要求千兆，会把一批只说「电口」的真实单判死。
+    for text in ["24个电口", "接入交换机 24 个电口"] {
+        let n = digest(text);
+        let d = to_demand(&n, "t").expect("应当成层");
+        let hard = hard_pairs(&d["lines"][0]);
+        assert!(
+            hard.iter().any(|(s, v)| s == "copper_ports" && *v == 24.0),
+            "{text} 没写速率词，应仍落总电口槽：{hard:?}"
+        );
+    }
+}
+
+#[test]
+fn mixed_gige_and_plain_copper_falls_back_to_total() {
+    // D-577 边界：一段里既有千兆电口又有不带速率的电口时，需求模型一层只有一个电口槽，
+    // 拆不开；宁可按宽的一侧（合计）算，也不把整层判成必须千兆。
+    // `bom_layers` 要求 ≥2 层才认清单（单层会被当一句话需求交回场景解析），
+    // 所以这里给两层，只看第一层：
+    let text = "接入交换机 24个千兆电口+4个电口 3台；核心交换机 48个千兆电口 1台";
+    let (lines, _) = bom_layers(text).expect("应能按层解析");
+    let hard = hard_pairs(&lines[0]);
+    assert!(
+        hard.iter().any(|(s, v)| s == "copper_ports" && *v == 28.0),
+        "混写应回落总电口 28：{hard:?}"
+    );
+    assert!(
+        !hard.iter().any(|(s, _)| s == "copper_gige_ports"),
+        "混写不许换千兆槽（会把 4 个普通电口也当千兆）：{hard:?}"
+    );
 }
 
 #[test]
@@ -483,9 +539,10 @@ fn adaptive_copper_with_rate_list_is_read() {
     // round 187：「24 个 10/100/1000M 自适应电口」卡在「自适应」上，整句识别不出。
     let out = to_demand(&digest("24个10/100/1000M自适应电口"), "t").expect("应能出方案骨架");
     let pairs = hard_pairs(&out["lines"][0]);
+    // D-577：速率列表 10/100/1000 即千兆，落千兆列
     assert!(
-        pairs.iter().any(|(s, v)| s == "copper_ports" && *v == 24.0),
-        "应读出 24 个电口，实际 {pairs:?}"
+        pairs.iter().any(|(s, v)| s == "copper_gige_ports" && *v == 24.0),
+        "应读出 24 个千兆电口，实际 {pairs:?}"
     );
 }
 

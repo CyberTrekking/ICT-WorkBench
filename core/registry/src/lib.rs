@@ -207,10 +207,12 @@ mod tests {
         //   **只入库、不接判定**：consumer=rule_only，不进判定白名单（review 347 P2-347-1：
         //   这三个槽归属口径未拍板，进了白名单就等于提前把判定权发出去——实测同一个
         //   手写需求因多登记一行会多淘汰 5 台）。等口径拍板那轮再移进白名单并改这里的数。
+        // round 351（D-578，用户拍板复用口进联合账）：combo_ports 从「只入库」移进判定白名单，
+        // 判定面 35 → 36。它不单独当硬约束槽，值由 `core/match::shared_port_budget` 读。
         // 新增槽位时这两个数要同步改——它们是「注册表没被偷偷加塞」的守卫，不是估算值
-        assert_eq!(r.slots.len(), 40, "35 判定 + 2 上下文 + 3 只入库");
+        assert_eq!(r.slots.len(), 40, "36 判定 + 2 上下文 + 2 只入库");
         let judgeable = r.slots.iter().filter(|s| s.consumer.as_deref() != Some("rule_only")).count();
-        assert_eq!(judgeable, 35, "参与硬约束判定的 35 个");
+        assert_eq!(judgeable, 36, "参与硬约束判定的 36 个");
         assert!(r.is_partial());
         assert!(r.planned_total > 12);
         assert!(r.slots.iter().any(|s| s.id == "poe_in_w"), "T12 建议换入 poe_in_w");

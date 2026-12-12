@@ -128,10 +128,9 @@ slots:
     reason: "round 347：与「万兆SFP+光口」是两种介质，靠 exclude 光 分开。只入库，暂不接判定"
   - id: combo_ports
     version: 1
-    label: 光电复用口数（只入库，未接判定）
+    label: 光电复用口数
     demand_key: null
-    consumer: rule_only
-    reason: "round 347：一个物理口、光电二选一，官网同时计入总电口数与总光口数，端口账会重复计。单独成槽才判得出口数真相；是否接入判定另行拍板，本轮只入库"
+    reason: "round 347 入库、round 351 接判定（用户拍板「复用口单列、按真实物理口合成」）。一个物理口、光电二选一，官网同时计入总电口数与总光口数；判据落在联合账里：铜需求 + 光需求 ≤ 铜口 + 光口 − 复用口（`core/match` 的 `shared_port_budget`），不单独当硬约束槽用"
 
   - id: client_capacity
     version: 1

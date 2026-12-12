@@ -40,7 +40,7 @@ slots:
   - {id: client_capacity, version: 1, demand_key: terminals}
   - {id: copper_2_5g_ports, version: 1, demand_key: null, consumer: rule_only}
   - {id: copper_10g_ports, version: 1, demand_key: null, consumer: rule_only}
-  - {id: combo_ports, version: 1, demand_key: null, consumer: rule_only}
+  - {id: combo_ports, version: 1, demand_key: null}
   - {id: mesh_managed_devices, version: 1, demand_key: null}
   - {id: poe_in_ports, version: 1, demand_key: null}
   - {id: pon_ethernet_adaptive, version: 1, demand_key: null}

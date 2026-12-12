@@ -133,7 +133,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                     let mut hard: Vec<serde_json::Value> = Vec::new();
                     let mut expect: Vec<serde_json::Value> = Vec::new();
                     if cu > 0 {
-                        hard.push(json!({"slot": "copper_ports", "at_least": cu}));
+                        hard.push(json!({"slot": copper_slot_for(seg, cu), "at_least": cu}));
                     }
                     if b_gig > 0 {
                         hard.push(json!({"slot": "fiber_ports", "at_least": b_gig}));
@@ -279,7 +279,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // D-517：非招标单里，「交换容量 / 包转发率」进这里（可降项），由结果页写偏离，不进淘汰。
         let mut expect: Vec<serde_json::Value> = Vec::new();
         if cu > 0 {
-            hard.push(json!({"slot": "copper_ports", "at_least": cu}));
+            hard.push(json!({"slot": copper_slot_for(seg, cu), "at_least": cu}));
         }
         // D-530：与框式分支同一个坑（D-521 当时只修了框式那侧，普通交换机漏了）。
         // 「24 个千兆光口 + 4 个万兆光口」原来 fi 直接累加成 28，而库里 fiber_ports 只数千兆口，
@@ -848,6 +848,90 @@ fn copper_count_with_rate(t: &str) -> Option<u32> {
     best
 }
 
+/// 「千兆电口 / GE 电口 / 1000M 电口」这种**明确写了千兆**的电口数。
+///
+/// D-577（round 351，用户拍板口径「只认千兆电口那一列」）：
+/// 客户写「24 个千兆电口」时，`copper_ports` 是「千兆+百兆」的合计，速率被抹平，
+/// 「16 个百兆口 + 1 个千兆口」也能过 24 口千兆需求（D-514 记录的洞）。
+/// 所以把**带千兆速率词**的电口单独数一份，交给 `copper_gige_ports` 判。
+///
+/// 只认「数字与电口之间 / 数字前紧邻处」写了千兆速率的写法：
+/// 「24 个电口」不带速率词不算（不知道要的是千兆还是百兆，仍走总电口口径，避免把
+/// 只说「电口」的需求判成必须千兆，凭空淘汰一批机器）。
+fn gige_copper_count(t: &str) -> u32 {
+    const GIGE: [&str; 5] = ["千兆", "GE", "GbE", "1000M", "1000BASE"];
+    let b: Vec<char> = t.chars().collect();
+    let mut seen: Vec<u32> = Vec::new();
+    let mut i = 0usize;
+    while i + 1 < b.len() {
+        if !(b[i] == '电' && b[i + 1] == '口') {
+            i += 1;
+            continue;
+        }
+        // 从「电」往前最多看 16 个字找数字（中间允许夹「个」和速率词）
+        let mut k = i;
+        let mut steps = 0usize;
+        while k > 0 && steps < 16 && !b[k - 1].is_ascii_digit() {
+            if matches!(b[k - 1], '，' | '。' | '；' | '、' | ',' | ';' | '|') {
+                break;
+            }
+            k -= 1;
+            steps += 1;
+        }
+        if k == 0 || !b[k - 1].is_ascii_digit() {
+            i += 2;
+            continue;
+        }
+        let end = k;
+        let mut start = k;
+        while start > 0 && b[start - 1].is_ascii_digit() {
+            start -= 1;
+        }
+        let n: u32 = b[start..end].iter().collect::<String>().parse().unwrap_or(0);
+        if n == 0 {
+            i += 2;
+            continue;
+        }
+        // 速率词可能写在数字与「电口」之间（「24个GE电口」），也可能紧挨数字前面
+        // （「GE电口 24」「10/100/1000BASE-T电口」——后者数字段只抓到 1000，前缀要一起看）
+        let between: String = b[end..i].iter().collect();
+        // 数字**前面**的速率词只认「紧贴数字」的那一段：`GE电口 24`、`千兆 24 口`。
+        // 必须先按介质词/分隔符截断——不截断会把上一项的「千兆电口+4个电口」里的「千兆」
+        // 算到这个 4 头上，等于把普通电口也当千兆（round 351 自测当场抓到）。
+        let pre_raw: String = b[start.saturating_sub(8)..start].iter().collect();
+        let pre: String = match pre_raw
+            .char_indices()
+            .rev()
+            .find(|(_, c)| matches!(c, '口' | '个' | '+' | '、' | '，' | ',' | ';' | '；'))
+        {
+            Some((p, c)) => pre_raw[p + c.len_utf8()..].to_string(),
+            None => pre_raw,
+        };
+        let joined = format!("{pre}{between}");
+        // 「10/100/1000BASE-T」这种速率列表：数字段抓到的是 1000，前缀被截在 10/100/ 里，
+        // 单看 1000BASE 命中不了，所以额外认「10/100」这个速率列表写法。
+        let gige = GIGE.iter().any(|g| joined.contains(g)) || joined.contains("10/100");
+        if gige && !seen.contains(&n) {
+            seen.push(n);
+        }
+        i += 2;
+    }
+    seen.iter().sum()
+}
+
+/// 电口需求该落哪个槽位（D-577，用户拍板：只认千兆口径时按千兆列判）。
+///
+/// 只有**这一段里的电口数全部带千兆速率词**才换槽：「24 个千兆电口 + 4 个电口」这种混写
+/// 仍走总电口口径（合计 28），因为需求模型一层只有一个电口槽，拆不开；
+/// 这种混写在真实清单里罕见，宁可按宽的一侧算，也不凭空把整层判成必须千兆。
+fn copper_slot_for(seg: &str, cu: u32) -> &'static str {
+    if cu > 0 && gige_copper_count(seg) >= cu {
+        "copper_gige_ports"
+    } else {
+        "copper_ports"
+    }
+}
+
 /// 「48 个光口」这种**不带速率的通用光口总数**。
 ///
 /// round 186 P2 抓到的塌点：digest 这条路径（客户整段描述、不带「N 台」）从来没解析过
@@ -1279,6 +1363,9 @@ pub struct Nlq {
     pub rooms: Option<u32>,
     pub aps: Option<u32>,
     pub ports: Option<u32>,
+    /// D-577：全段电口里「明确写了千兆」的那部分口数（`gige_copper_count` 的结果）。
+    /// 与 `ports` 相等时，需求侧改落 `copper_gige_ports`（用户拍板：只认千兆那一列）。
+    pub gige_copper: Option<u32>,
     pub people: Option<u32>,
     pub wifi: bool,
     pub poe: bool,
@@ -1493,6 +1580,12 @@ pub fn digest(text: &str) -> Nlq {
             });
             n.ports = Some(v);
         }
+    }
+    // D-577：全段「带千兆速率词的电口」数量。只在它**覆盖了全部电口需求**时才换槽，
+    // 混写（「24 个千兆电口 + 4 个电口」）仍走总电口口径。
+    let gige_cu = gige_copper_count(t);
+    if gige_cu > 0 {
+        n.gige_copper = Some(gige_cu);
     }
     if let Some((v, ev)) = grab_num(t, &["个网口", "个端口", "个口", "口", "点位", "个信息点"]) {
         n.hits.push(Hit {
@@ -1721,7 +1814,11 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         .max(total.min(per));
         let mut hard: Vec<serde_json::Value> = Vec::new();
         if ports > 0 {
-            hard.push(json!({"slot": "copper_ports", "at_least": per_cap}));
+            // D-577（用户拍板）：客户明确写「千兆电口 / GE 电口」时，只按千兆那一列判。
+            // 条件：这一段里带千兆速率词的电口数 ≥ 客户说的电口总数（全段都是千兆口）。
+            let gige = n.gige_copper.unwrap_or(0);
+            let slot = if gige > 0 && gige >= ports { "copper_gige_ports" } else { "copper_ports" };
+            hard.push(json!({"slot": slot, "at_least": per_cap}));
         }
         if n.poe {
             hard.push(json!({"slot": "poe", "present": true}));

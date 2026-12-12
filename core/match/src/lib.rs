@@ -136,6 +136,11 @@ pub const REGISTERED_SLOTS: &[&str] = &[
     // 实测把容量/转发放开后会选到「16 个百兆口 + 1 个千兆口」的机型去接千兆需求。
     // 官网把两种口分列写着，单独存一列才判得出来。
     "copper_gige_ports",
+    // D-578（round 351，用户拍板「复用口单列、按真实物理口合成」）：
+    // 复用口要进联合账（铜需求 + 光需求 ≤ 铜口 + 光口 − 复用口），就得能读它的值；
+    // 读值走判断题的同一套证据权力，所以移进白名单。round 347 时它标注 pending，
+    // 是因为当时口径未定，进了白名单等于提前发判定权（review 347 P2-347-1）。
+    "combo_ports",
     // D-575：整机带机量（官网「推荐整机带终端数」）。round 281 补了数据却没登记，
     // `judge()` 对未登记槽位一律不出判定 → 凡写了 terminals 的需求整层不可交付。
     "client_capacity",
@@ -279,7 +284,65 @@ pub fn judge_all(reqs: &[Requirement], facts: &[Fact]) -> Judgement {
             Verdict::Unknown(u) => out.needs_review.push((req.slot.clone(), u)),
         }
     }
+    // D-578（round 351，用户拍板「复用口单列、按真实物理口合成」）：
+    // 单个槽位各自够，合起来可能插不下——复用口是一个物理口、光电二选一，
+    // 官网却同时把它算进总电口数和总光口数。实测一台「26 个电口 + 2 个光口」的机器，
+    // 26 个电口里就有 2 个复用口，客户要「26 电口 + 2 光口」时两个单项都过、物理上却少 2 个口。
+    // 所以补一条联合账：铜需求 + 光需求 ≤ 铜口 + 光口 − 复用口。
+    if let Some(verdict) = shared_port_budget(reqs, facts) {
+        match verdict {
+            Verdict::Satisfied => {}
+            Verdict::Violated(v) => out.blocked.push((PORT_BUDGET_SLOT.to_string(), v)),
+            Verdict::Unknown(u) => out.needs_review.push((PORT_BUDGET_SLOT.to_string(), u)),
+        }
+    }
     out
+}
+
+/// 联合端口账的伪槽位名（进偏离清单时用这个名，便于现场看懂「不是某一列不够，是加起来插不下」）。
+pub const PORT_BUDGET_SLOT: &str = "port_budget";
+
+/// 联合端口账：**只在需求同时要电口和光口时才判**。
+///
+/// 判据（全部取证据权力允许的值，缺一项就不判、不制造假淘汰）：
+/// - 铜需求 = `copper_ports` / `copper_gige_ports` 里最大的 `AtLeast`；
+/// - 光需求 = `fiber_ports` 的 `AtLeast`；
+/// - 物理口数 = 总电口 + 千兆光口 − 复用口（复用口在两边各记了一次，扣一次才是真实口数）。
+///
+/// 复用口缺值按 0 算：**方向是宽的一侧**（不扣、容量偏大），只会少拦、不会凭空淘汰——
+/// 真正会误伤的是「把缺值当 0 口」，那会把有复用口的机器全判死。
+fn shared_port_budget(reqs: &[Requirement], facts: &[Fact]) -> Option<Verdict> {
+    let need_of = |slots: &[&str]| -> Option<f64> {
+        reqs.iter()
+            .filter(|r| slots.contains(&r.slot.as_str()))
+            .filter_map(|r| match r.kind {
+                Kind::AtLeast(n) if n > 0.0 => Some(n),
+                _ => None,
+            })
+            .reduce(f64::max)
+    };
+    let copper_need = need_of(&["copper_ports", "copper_gige_ports"])?;
+    let fiber_need = need_of(&["fiber_ports"])?;
+
+    // 有淘汰权的值才算数（E0/E1）；E1-s 人工补录、E2/E3 都不能淘汰人
+    let veto_value = |slot: &str| -> Option<f64> {
+        let f = conservative_fact(slot, &Kind::AtLeast(0.0), facts)?;
+        if !matches!(f.effective_grade(), Grade::E0 | Grade::E1) {
+            return None;
+        }
+        f.value
+    };
+    let copper = veto_value("copper_ports")?;
+    let fiber = veto_value("fiber_ports")?;
+    let combo = veto_value("combo_ports").unwrap_or(0.0);
+
+    let capacity = (copper + fiber - combo).max(0.0);
+    let need = copper_need + fiber_need;
+    if need > capacity {
+        Some(Verdict::Violated(Violation::Below { have: capacity, need }))
+    } else {
+        Some(Verdict::Satisfied)
+    }
 }
 
 /// 同槽位多行时的合并：**方向随 `kind` 变**（C-107-1）。
@@ -475,6 +538,56 @@ mod tests {
             judge(&need10, Some(&no_tier)),
             Verdict::Unknown(Unknown::NoTier)
         );
+    }
+
+    #[test]
+    fn combo_ports_make_copper_and_fiber_share_one_budget() {
+        // D-578（round 351，用户拍板「复用口单列、按真实物理口合成」）。
+        // 实测机型：总电口 26（含 2 个复用口）、千兆光口 2（就是那 2 个复用口）、复用口 2
+        // → 物理口 = 26 + 2 − 2 = 26。客户要「26 电口 + 2 光口」时两个单项都过，物理上少 2 个口。
+        let facts = vec![
+            fact("copper_ports", Some(26.0), Grade::E1),
+            fact("fiber_ports", Some(2.0), Grade::E1),
+            fact("combo_ports", Some(2.0), Grade::E1),
+        ];
+        let over = vec![req_at_least("copper_ports", 26.0), req_at_least("fiber_ports", 2.0)];
+        let j = judge_all(&over, &facts);
+        assert!(j.is_blocked(), "26 电 + 2 光 超过 26 个物理口就该淘汰：{j:?}");
+        assert_eq!(j.blocked[0].0, PORT_BUDGET_SLOT);
+
+        // 24 电 + 2 光 = 26，正好插得下
+        let fit = vec![req_at_least("copper_ports", 24.0), req_at_least("fiber_ports", 2.0)];
+        assert!(judge_all(&fit, &facts).is_clean(), "24+2 应通过");
+
+        // 只电口、不写光口：联合账不参与（单列槽位自己的判定照旧）
+        let cu_only = vec![req_at_least("copper_ports", 26.0)];
+        assert!(judge_all(&cu_only, &facts).is_clean(), "不同时要求光口时不该多判一条");
+    }
+
+    #[test]
+    fn missing_combo_fact_is_lenient_not_a_false_kill() {
+        // 复用口没值按 0 算（宽的一侧）：库里 268 台整机里只有 11 台有这一列，
+        // 若把缺值当「这台没有光口」或直接判死，会把一批真机器淘汰掉。
+        let facts = vec![
+            fact("copper_ports", Some(26.0), Grade::E1),
+            fact("fiber_ports", Some(2.0), Grade::E1),
+        ];
+        let reqs = vec![req_at_least("copper_ports", 26.0), req_at_least("fiber_ports", 2.0)];
+        assert!(judge_all(&reqs, &facts).is_clean(), "缺复用口值应当放宽，不淘汰");
+    }
+
+    #[test]
+    fn combo_budget_does_not_veto_with_manual_entry_value() {
+        // 复用口若是人工补录（E1-s，无淘汰权），不许拿它去淘汰别人；方向仍是宽的一侧。
+        let mut combo = fact("combo_ports", Some(8.0), Grade::E1);
+        combo.manual_entry = true;
+        let facts = vec![
+            fact("copper_ports", Some(26.0), Grade::E1),
+            fact("fiber_ports", Some(2.0), Grade::E1),
+            combo,
+        ];
+        let reqs = vec![req_at_least("copper_ports", 26.0), req_at_least("fiber_ports", 2.0)];
+        assert!(judge_all(&reqs, &facts).is_clean(), "人工补录的复用口不得用于淘汰");
     }
 
     #[test]
