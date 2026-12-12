@@ -1587,7 +1587,7 @@ fn main() {
                     item: format!("{} 板卡超配", row.label),
                     direction: Direction::Above,
                     magnitude: format!(
-                        "{:.1} 倍（{cn}：需求 {need:.0} 口，板卡合计 {total:.0} 口）",
+                        "{:.1} 倍（{cn}：单台需求 {need:.0} 口、单台板卡 {total:.0} 口）",
                         total / need
                     ),
                     basis: "线卡按整块出货，没有更小规格的板可选".into(),
