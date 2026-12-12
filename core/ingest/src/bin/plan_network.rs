@@ -281,8 +281,39 @@ fn print_links(
             unresolved.join("、")
         );
     }
+    // round 327（review 319 P3②）：上面那句只是「整体声明」，客户一眼看见的仍是那条
+    // 「出口网关 → 接入交换机」的实在边。跨过了缺的那层，必须**就地**标出来，
+    // 否则照清单施工就是接错。层位口径与 `build_links` / 网关账同一套。
+    let rank_for = |label: &str| -> Option<u8> {
+        let l = demand.lines.iter().find(|l| l.label == label)?;
+        if matches!(l.class.as_deref(), Some("gateway") | Some("router")) {
+            return Some(u8::MAX);
+        }
+        ictwb_ingest::plan::effective_layer(&l.label, l.layer.as_deref())
+            .map(ictwb_ingest::plan::layer_rank)
+    };
+    let missing: Vec<(String, u8)> = unresolved
+        .iter()
+        .filter_map(|lbl| rank_for(lbl).map(|r| (lbl.clone(), r)))
+        .collect();
     for l in ictwb_ingest::link::visible_links(&links) {
-        println!("    {} → {}（{} 个{}）", l.from, l.to, l.ports, l.port_kind);
+        let jumped: Vec<&str> = match (rank_for(&l.from), rank_for(&l.to)) {
+            (Some(a), Some(b)) => missing
+                .iter()
+                .filter(|(_, r)| *r > b && *r < a)
+                .map(|(s, _)| s.as_str())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mark = if jumped.is_empty() {
+            String::new()
+        } else {
+            format!("（这条跨过了没选出的「{}」这层，暂挂）", jumped.join("、"))
+        };
+        println!(
+            "    {} → {}（{} 个{}）{}",
+            l.from, l.to, l.ports, l.port_kind, mark
+        );
     }
     for msg in ictwb_ingest::link::check_links(set, &links) {
         if said.insert(msg.clone()) {
