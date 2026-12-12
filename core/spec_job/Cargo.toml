@@ -10,10 +10,12 @@ path = "src/lib.rs"
 
 [dependencies]
 ictwb-fetch = { path = "../fetch" }
+# D-587 接线：补参队列的库表读写走 core/db（本 crate 只放排期口径，不写 SQL）
+ictwb-db = { path = "../db" }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 
 [dev-dependencies]
 # N-171-1：kill9 用例要把「真 SIGKILL → 恢复 → 补账 → 库里几行」走成一条链，
 # 所以测试期内要能开库并调 flush。只在 dev 依赖里成环，正式依赖仍单向。
 ictwb-audit = { path = "../audit" }
-ictwb-db = { path = "../db" }
 ictwb-schema = { path = "../schema" }

@@ -20,6 +20,7 @@ const DDL: &[&str] = &[
     include_str!("../../schema/sql/substitution_graph.sql"),
     include_str!("../../schema/sql/rule.sql"),
     include_str!("../../schema/sql/case_lib.sql"),
+    include_str!("../../schema/sql/spec_job_item.sql"),
 ];
 
 /// 库结构版本。改 DDL 必须 +1，并在这里补迁移动作。
@@ -39,7 +40,10 @@ const DDL: &[&str] = &[
 /// （只要 `user_version <= SCHEMA_VERSION`），不必为「加触发器」单独升版本号。
 /// v6（2026-12-09，D-440）：新增 `substitution_graph`（替代关系图）与 `rule`（自然语言规则），
 /// 两张都是 M2 主链要用而库里一直缺的表。只增表，不改旧表，旧库按备份流程升。
-pub const SCHEMA_VERSION: i32 = 7;
+/// v8（2026-12-12，D-587）：新增 `spec_job_item`（补参队列：首次失败日 / 下次 due / 尝试次数）。
+/// 只增表，不改旧表；老库（v7 及以下）按既有 `backup_before_upgrade` 备份后 `migrate` 重放 DDL 即补建。
+/// **注意**：表建了不等于补参在跑——调度入口在 `ictwb_spec_job::schedule`，App 侧调用点仍待壳落地。
+pub const SCHEMA_VERSION: i32 = 8;
 
 /// 每张表**含主键在内的全部列**数（与 `core/schema/sql/*.sql` 的 DDL 逐表对齐，
 /// 数的是 `pragma_table_info` 的行数，主键列也算一列）。
@@ -55,6 +59,7 @@ pub const TABLE_COLUMNS: &[(&str, i64)] = &[
     ("substitution_graph", 9),
     ("rule", 9),
     ("case_lib", 10),
+    ("spec_job_item", 10),
 ];
 
 /// 库内 DDL 对象的「形态指纹」：type + name + 原始 SQL，按名字排序拼成一行。
@@ -1285,4 +1290,112 @@ pub fn parse_param_fields_tsv(text: &str) -> Result<Vec<ParamField>, String> {
         return Err("种子文件里没有数据行".to_string());
     }
     Ok(out)
+}
+
+/// 补参队列的一行（D-587）。**只放库里的原样值**，不算日期、不判「该不该跑」——
+/// 排期口径在 `ictwb_spec_job::retry` / `schedule`，本 crate 只管存取（R-01/R-02 同族：
+/// 判定不写进存储层）。`attempts` = 已经做过几次（含首次），`due_on` 是下限不是定时器。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecJobItem {
+    pub sku_id: String,
+    pub state: String,
+    pub fail_reason: Option<String>,
+    pub attempts: u32,
+    pub first_failed_on: Option<String>,
+    pub due_on: Option<String>,
+    pub last_attempt_at: Option<String>,
+    pub last_error: Option<String>,
+    pub note: Option<String>,
+}
+
+fn spec_job_from_row(r: &rusqlite::Row<'_>) -> SqlResult<SpecJobItem> {
+    Ok(SpecJobItem {
+        sku_id: r.get(0)?,
+        state: r.get(1)?,
+        fail_reason: r.get(2)?,
+        attempts: r.get::<_, i64>(3)? as u32,
+        first_failed_on: r.get(4)?,
+        due_on: r.get(5)?,
+        last_attempt_at: r.get(6)?,
+        last_error: r.get(7)?,
+        note: r.get(8)?,
+    })
+}
+
+const SPEC_JOB_COLS: &str =
+    "sku_id, state, fail_reason, attempts, first_failed_on, due_on, last_attempt_at, last_error, note";
+
+/// 读一行补参队列；没有就是 `None`（不造假行——「没排过」和「排了但到期」是两回事）。
+pub fn load_spec_job_item(conn: &Connection, sku: &str) -> SqlResult<Option<SpecJobItem>> {
+    let sql = format!("SELECT {SPEC_JOB_COLS} FROM spec_job_item WHERE sku_id = ?1");
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query(params![sku])?;
+    match rows.next()? {
+        Some(r) => Ok(Some(spec_job_from_row(r)?)),
+        None => Ok(None),
+    }
+}
+
+/// 整行写入（按 sku_id 覆盖）。`updated_at` 交给 DDL 默认值之外的显式赋值，
+/// 让「改没改」在库里有痕：`updated_at = datetime('now')`。
+pub fn upsert_spec_job_item(conn: &Connection, it: &SpecJobItem) -> SqlResult<()> {
+    conn.execute(
+        "INSERT INTO spec_job_item
+             (sku_id, state, fail_reason, attempts, first_failed_on, due_on,
+              last_attempt_at, last_error, note)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT (sku_id) DO UPDATE SET
+             state = excluded.state,
+             fail_reason = excluded.fail_reason,
+             attempts = excluded.attempts,
+             first_failed_on = excluded.first_failed_on,
+             due_on = excluded.due_on,
+             last_attempt_at = excluded.last_attempt_at,
+             last_error = excluded.last_error,
+             note = excluded.note,
+             updated_at = datetime('now')",
+        params![
+            it.sku_id,
+            it.state,
+            it.fail_reason,
+            it.attempts as i64,
+            it.first_failed_on,
+            it.due_on,
+            it.last_attempt_at,
+            it.last_error,
+            it.note,
+        ],
+    )?;
+    Ok(())
+}
+
+/// 启动续跑要跑的那些行：还欠着（`pending` / `failed`）且 `due_on` 已到（`<= 今天`）。
+/// `due_on IS NULL` 的 pending 也收——首次补参刚入队、还没算过日子的行不该被静默漏掉。
+/// 排序固定（到期先后，再按 sku_id）：两次启动的跑序必须一样，否则「同一库两次跑出两种顺序」
+/// 会让审计与 diff 全是假差异。
+pub fn spec_job_due(conn: &Connection, today: &str) -> SqlResult<Vec<SpecJobItem>> {
+    let sql = format!(
+        "SELECT {SPEC_JOB_COLS} FROM spec_job_item
+         WHERE state IN ('pending', 'failed')
+           AND (due_on IS NULL OR due_on <= ?1)
+         ORDER BY COALESCE(due_on, '') ASC, sku_id ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![today], |r| spec_job_row_owned(r))?;
+    rows.collect()
+}
+
+/// 产品库要挂「补参失败、转人工」提示的那些行（三次自动尝试用完或确定性失败）。
+pub fn spec_job_manual_required(conn: &Connection) -> SqlResult<Vec<SpecJobItem>> {
+    let sql = format!(
+        "SELECT {SPEC_JOB_COLS} FROM spec_job_item
+         WHERE state = 'manual_required' ORDER BY sku_id ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |r| spec_job_row_owned(r))?;
+    rows.collect()
+}
+
+fn spec_job_row_owned(r: &rusqlite::Row<'_>) -> SqlResult<SpecJobItem> {
+    spec_job_from_row(r)
 }

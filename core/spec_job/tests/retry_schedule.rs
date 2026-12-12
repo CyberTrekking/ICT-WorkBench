@@ -1,0 +1,153 @@
+//! D-587 接线（库表 + 排期）的机检：日期算术、三脚排期、顺延、确定性失败。
+//!
+//! 这些用例全部走**真库**（内存 SQLite + 真 `migrate`），不是桩：
+//! 桩能过、真库过的概率不高——`due_on` 是 TEXT、`state` 有 CHECK、外键引用 `sku`，
+//! 任何一处对不上，桩都不会告诉你。
+
+use ictwb_db::{load_spec_job_item, migrate};
+use ictwb_spec_job::schedule::{self, AttemptResult};
+use ictwb_spec_job::{FailReason, State};
+use rusqlite::Connection;
+
+fn fresh_db() -> Connection {
+    let conn = Connection::open_in_memory().expect("内存库");
+    conn.pragma_update(None, "foreign_keys", "ON").expect("外键");
+    migrate(&conn).expect("迁移");
+    conn.execute(
+        "INSERT INTO quote_file (quote_file_id, brand, file_sha256, column_map_json, row_count)
+         VALUES ('qf1', 'neutral', 'sha1', '{}', 1)",
+        [],
+    )
+    .expect("报价单");
+    for sku in ["MODEL-0273", "MODEL-0283", "MODEL-0288"] {
+        conn.execute(
+            "INSERT INTO sku (sku_id, brand, role, price, quote_file_id)
+             VALUES (?1, 'neutral', 'finished', 100, 'qf1')",
+            [sku],
+        )
+        .expect("sku");
+    }
+    conn
+}
+
+#[test]
+fn date_math_crosses_month_and_leap_year() {
+    assert_eq!(schedule::add_days("2026-12-12", 1).as_deref(), Some("2026-12-13"));
+    assert_eq!(schedule::add_days("2026-12-31", 1).as_deref(), Some("2027-01-01"));
+    // 2028 是闰年：2/28 +1 必须落在 2/29，不是 3/1
+    assert_eq!(schedule::add_days("2028-02-28", 1).as_deref(), Some("2028-02-29"));
+    assert_eq!(schedule::add_days("2027-02-28", 1).as_deref(), Some("2027-03-01"));
+    assert_eq!(schedule::add_days("2026-03-01", -1).as_deref(), Some("2026-02-28"));
+    assert_eq!(schedule::add_days("2026-03-01", 0).as_deref(), Some("2026-03-01"));
+    // 非法日期一律拒答，不猜
+    assert_eq!(schedule::add_days("2026-13-01", 1), None);
+    assert_eq!(schedule::add_days("2026-02-30", 1), None);
+    assert_eq!(schedule::add_days("2026-2-3", 1), None);
+    assert_eq!(schedule::add_days("", 1), None);
+}
+
+#[test]
+fn three_attempts_land_on_day0_day1_day3_then_manual() {
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0273", "2026-12-12").expect("入队");
+
+    // 当天：入队即到期，启动就该跑
+    assert_eq!(schedule::at_startup(&conn, "2026-12-12").unwrap(), vec!["MODEL-0273".to_string()]);
+
+    // 第一次失败（超时）→ 次日再试
+    let it = schedule::record(&conn, "MODEL-0273", "2026-12-12", AttemptResult::Failed(FailReason::Timeout)).unwrap();
+    assert_eq!(it.state, State::Failed.as_str());
+    assert_eq!(it.attempts, 1);
+    assert_eq!(it.first_failed_on.as_deref(), Some("2026-12-12"));
+    assert_eq!(it.due_on.as_deref(), Some("2026-12-13"), "第一次失败后是次日");
+    assert!(schedule::at_startup(&conn, "2026-12-12").unwrap().is_empty(), "同一天不许连跑两脚");
+
+    // 次日跑第二脚，失败 → 第三日（D+3，从首次失败日算）
+    let it = schedule::record(&conn, "MODEL-0273", "2026-12-13", AttemptResult::Failed(FailReason::RateLimited)).unwrap();
+    assert_eq!(it.attempts, 2);
+    assert_eq!(it.due_on.as_deref(), Some("2026-12-15"), "第三日 = 12-12 + 3");
+    assert!(schedule::at_startup(&conn, "2026-12-14").unwrap().is_empty(), "第三日那脚不能提前");
+
+    // 第三日仍失败 → 转人工、不再排期
+    let it = schedule::record(&conn, "MODEL-0273", "2026-12-15", AttemptResult::Failed(FailReason::Timeout)).unwrap();
+    assert_eq!(it.state, State::ManualRequired.as_str());
+    assert_eq!(it.attempts, 3);
+    assert_eq!(it.due_on, None);
+    assert!(schedule::at_startup(&conn, "2026-12-16").unwrap().is_empty(), "转人工后不许再自动跑");
+    assert_eq!(schedule::manual_required(&conn).unwrap().len(), 1);
+}
+
+#[test]
+fn missed_day_runs_on_next_launch_instead_of_skipping() {
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0283", "2026-12-12").unwrap();
+    schedule::record(&conn, "MODEL-0283", "2026-12-12", AttemptResult::Failed(FailReason::Timeout)).unwrap();
+
+    // 第二天没开 App，第五天才开：次日那一脚仍算到期，要补跑
+    assert_eq!(schedule::at_startup(&conn, "2026-12-17").unwrap(), vec!["MODEL-0283".to_string()]);
+}
+
+#[test]
+fn deterministic_failure_goes_manual_immediately() {
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0288", "2026-12-12").unwrap();
+    let it = schedule::record(&conn, "MODEL-0288", "2026-12-12", AttemptResult::Failed(FailReason::StructureChanged)).unwrap();
+    assert_eq!(it.state, State::ManualRequired.as_str());
+    assert_eq!(it.due_on, None, "结构性失败不该排三天");
+    assert!(schedule::at_startup(&conn, "2026-12-13").unwrap().is_empty());
+
+    // 型号不存在同理（not_found 不是 auto_resumable）
+    schedule::enqueue(&conn, "MODEL-0273", "2026-12-12").unwrap();
+    let it = schedule::record(&conn, "MODEL-0273", "2026-12-12", AttemptResult::Failed(FailReason::NotFound)).unwrap();
+    assert_eq!(it.state, State::ManualRequired.as_str());
+}
+
+#[test]
+fn success_clears_schedule_and_enqueue_does_not_reset_progress() {
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0273", "2026-12-12").unwrap();
+    schedule::record(&conn, "MODEL-0273", "2026-12-12", AttemptResult::Failed(FailReason::Timeout)).unwrap();
+
+    // 重复入库（同一型号再次出现在新报价单）不得把进度清零
+    schedule::enqueue(&conn, "MODEL-0273", "2026-12-13").unwrap();
+    let before = load_spec_job_item(&conn, "MODEL-0273").unwrap().unwrap();
+    assert_eq!(before.attempts, 1);
+    assert_eq!(before.due_on.as_deref(), Some("2026-12-13"));
+
+    // 次日成功 → done、无 due，启动不再跑
+    let it = schedule::record(&conn, "MODEL-0273", "2026-12-13", AttemptResult::ParamsWritten).unwrap();
+    assert_eq!(it.state, State::Done.as_str());
+    assert_eq!(it.due_on, None);
+    assert_eq!(it.fail_reason, None);
+    assert_eq!(it.attempts, 2, "attempts 记的是跑过几次，含成功那次");
+    assert!(schedule::at_startup(&conn, "2026-12-14").unwrap().is_empty());
+}
+
+#[test]
+fn due_list_order_is_stable() {
+    let conn = fresh_db();
+    schedule::enqueue(&conn, "MODEL-0288", "2026-12-12").unwrap();
+    schedule::enqueue(&conn, "MODEL-0273", "2026-12-12").unwrap();
+    schedule::enqueue(&conn, "MODEL-0283", "2026-12-12").unwrap();
+    // 同一天到期：按 sku_id 升序，两次调用必须同序（否则跑序随库内行序漂）
+    let a = schedule::at_startup(&conn, "2026-12-12").unwrap();
+    let b = schedule::at_startup(&conn, "2026-12-12").unwrap();
+    assert_eq!(a, vec!["MODEL-0273".to_string(), "MODEL-0283".to_string(), "MODEL-0288".to_string()]);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn table_is_in_schema_guard_set() {
+    // 版本号 / 列数 / 指纹三者任一漏改，这里就该红：只加 DDL 不进 TABLE_COLUMNS 是「局部绿灯」。
+    let conn = fresh_db();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pragma_table_info('spec_job_item')", [], |r| r.get(0))
+        .unwrap();
+    let expect = ictwb_db::TABLE_COLUMNS
+        .iter()
+        .find(|(t, _)| *t == "spec_job_item")
+        .map(|(_, n)| *n)
+        .expect("TABLE_COLUMNS 里必须有 spec_job_item");
+    assert_eq!(n, expect);
+    assert_eq!(ictwb_db::SCHEMA_VERSION, 8, "加表必须升版本号");
+}

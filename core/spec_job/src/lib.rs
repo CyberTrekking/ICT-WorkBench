@@ -1744,3 +1744,204 @@ mod retry_tests {
         assert!(!is_due(30, 3), "转人工后不再自动跑");
     }
 }
+
+/// 补参队列的**排期与落库接线**（D-587，2026-12-12）。
+///
+/// 分工：日期算术与「该不该跑」在 [`retry`]；库里怎么存由 `ictwb_db` 提供；本模块只把它们
+/// 串成两条可调用的通路——**启动续跑**（`at_startup`）与**记录一次结果**（`record`）。
+///
+/// 为什么日期要自己算（不引 chrono）：本仓只认「日历日」，不涉及时区/时刻。
+/// `due_on` 是下限语义（App 当天没开，次日启动仍算到期），用 ISO 串字典序比较即可；
+/// 引一个时间库只会把「本地时区凌晨跑偏一天」这类问题带进来。
+///
+/// **没做（不许当成已上线）**：产品库内的提示位 UI 还没做——`manual_required()` 只是
+/// 「该提示哪些 SKU」的数据源；App 壳不在本仓，启动点由壳调用 `at_startup`。
+pub mod schedule {
+    use ictwb_db::{SpecJobItem, load_spec_job_item, spec_job_due, spec_job_manual_required, upsert_spec_job_item};
+    use rusqlite::{Connection, Result as SqlResult};
+
+    use crate::{FailReason, retry};
+
+    /// 把 `YYYY-MM-DD` 换成「距 1970-01-01 的天数」（Howard Hinnant 的 civil 算法）。
+    /// 非法日期返回 `None`：宁可报错，也不拿一个猜出来的日子去排期。
+    pub fn day_number(date: &str) -> Option<i64> {
+        let b = date.as_bytes();
+        if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+            return None;
+        }
+        let y: i64 = date[0..4].parse().ok()?;
+        let m: i64 = date[5..7].parse().ok()?;
+        let d: i64 = date[8..10].parse().ok()?;
+        if !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
+            return None;
+        }
+        let y2 = if m <= 2 { y - 1 } else { y };
+        let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
+        let yoe = y2 - era * 400;
+        let mp = (m + 9) % 12;
+        let doy = (153 * mp + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        Some(era * 146_097 + doe - 719_468)
+    }
+
+    /// 反过来：天数 → `YYYY-MM-DD`。
+    pub fn date_of_day(days: i64) -> String {
+        let z = days + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = if m <= 2 { y + 1 } else { y };
+        format!("{y:04}-{m:02}-{d:02}")
+    }
+
+    fn is_leap(y: i64) -> bool {
+        (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    }
+
+    fn days_in_month(y: i64, m: i64) -> i64 {
+        match m {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 if is_leap(y) => 29,
+            2 => 28,
+            _ => 0,
+        }
+    }
+
+    /// `date + n` 天（n 可为负）。非法入参返回 `None`，不猜。
+    pub fn add_days(date: &str, n: i64) -> Option<String> {
+        Some(date_of_day(day_number(date)? + n))
+    }
+
+    /// 一次尝试的结果（`record` 的唯一入参形状）。
+    ///
+    /// 用枚举而不是「bool + 一堆 Option」：补参只有「拿到参数」「确定失败」两种终局，
+    /// 中间态（超时）属于失败的一种。多一个布尔就多一种没人测的组合。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum AttemptResult {
+        /// 拿到可用参数：转 `done`，不再排期。
+        ParamsWritten,
+        /// 抓取/参数失败：按 D-587 排期或转人工。
+        Failed(FailReason),
+    }
+
+    /// 启动时该跑的那批 SKU（按 due 先后、再按 sku_id 的固定序）。
+    ///
+    /// 这就是「App 启动续跑」的入口：壳在启动时传连接与今天，拿到什么就跑什么；
+    /// 空表/没到期都返回空 `Vec`（不报错——启动路径上「没事可做」是正常态）。
+    pub fn at_startup(conn: &Connection, today: &str) -> SqlResult<Vec<String>> {
+        Ok(spec_job_due(conn, today)?.into_iter().map(|i| i.sku_id).collect())
+    }
+
+    /// 新产品入库：入队并**当天就排一次**（`due_on = today`，`attempts = 0`）。
+    /// 已存在的行不动——重复入库不该把「已经失败两次」的进度清零。
+    pub fn enqueue(conn: &Connection, sku: &str, today: &str) -> SqlResult<()> {
+        if load_spec_job_item(conn, sku)?.is_some() {
+            return Ok(());
+        }
+        upsert_spec_job_item(
+            conn,
+            &SpecJobItem {
+                sku_id: sku.to_string(),
+                state: "pending".to_string(),
+                fail_reason: None,
+                attempts: 0,
+                first_failed_on: None,
+                due_on: Some(today.to_string()),
+                last_attempt_at: None,
+                last_error: None,
+                note: None,
+            },
+        )
+    }
+
+    /// 产品库里「补参失败、要转人工」的那批（提示位的数据源）。
+    pub fn manual_required(conn: &Connection) -> SqlResult<Vec<SpecJobItem>> {
+        spec_job_manual_required(conn)
+    }
+
+    /// 记一次尝试，返回写回库里的那一行（调用方可以直接拿去更新界面）。
+    ///
+    /// 规则（D-587）：
+    /// - 成功 → `done`、清 `due_on`；`attempts` 照增（它是「跑过几次」，不是「失败几次」）。
+    /// - 失败且原因不属 `timeout / rate_limited` → 直接 `manual_required`，**不排三天**
+    ///   （型号不存在、结构变了这类再试三次也是白试）。
+    /// - 失败且可自动重试 → `attempts+1`；还有下一脚就把 `due_on` 定在
+    ///   `first_failed_on + 偏移`（0/1/3），三脚用完转 `manual_required`。
+    ///
+    /// `first_failed_on` 只在**第一次失败**时落，之后不再动——偏移量的原点一旦漂移，
+    /// 「第三日」就变成了「第三次失败后的第三日」，与用户口径不符。
+    pub fn record(
+        conn: &Connection,
+        sku: &str,
+        today: &str,
+        result: AttemptResult,
+    ) -> SqlResult<SpecJobItem> {
+        let mut item = load_spec_job_item(conn, sku)?.unwrap_or(SpecJobItem {
+            sku_id: sku.to_string(),
+            state: "pending".to_string(),
+            fail_reason: None,
+            attempts: 0,
+            first_failed_on: None,
+            due_on: None,
+            last_attempt_at: None,
+            last_error: None,
+            note: None,
+        });
+        item.attempts += 1;
+        item.last_attempt_at = Some(today.to_string());
+
+        match result {
+            AttemptResult::ParamsWritten => {
+                item.state = "done".to_string();
+                item.fail_reason = None;
+                item.due_on = None;
+                item.last_error = None;
+                item.note = Some("补参成功".to_string());
+            }
+            AttemptResult::Failed(reason) => {
+                item.fail_reason = Some(reason.as_str().to_string());
+                item.first_failed_on = item.first_failed_on.or(Some(today.to_string()));
+                if !reason.auto_resumable() {
+                    item.state = "manual_required".to_string();
+                    item.due_on = None;
+                    item.note = Some(format!(
+                        "{} 属确定性失败，不排自动重试，直接转人工补参",
+                        reason.as_str()
+                    ));
+                } else {
+                    match retry::next_attempt_offset_days(item.attempts) {
+                        Some(offset) => {
+                            let base = item.first_failed_on.clone().unwrap_or_else(|| today.to_string());
+                            item.due_on = add_days(&base, offset as i64);
+                            item.state = "failed".to_string();
+                            item.note = Some(format!(
+                                "第 {} 次补参失败（{}），下次自动重试日 {}",
+                                item.attempts,
+                                reason.as_str(),
+                                item.due_on.clone().unwrap_or_else(|| "未定".to_string())
+                            ));
+                        }
+                        None => {
+                            item.state = "manual_required".to_string();
+                            item.due_on = None;
+                            item.note = Some(format!(
+                                "自动补参已用满 {} 次（最后一次：{}），转人工补参",
+                                item.attempts,
+                                reason.as_str()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        upsert_spec_job_item(conn, &item)?;
+        Ok(item)
+    }
+}
