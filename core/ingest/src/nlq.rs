@@ -946,6 +946,21 @@ fn gige_copper_count(t: &str) -> u32 {
             }
             break;
         }
+        // round 353：「千兆口 4 个」——速率词写在「口」**前面**、数量写在后面，
+        // 往前找不到数字就往后找一次（跳过「口 / 个 / 空格」）。
+        if n == 0 && media_after {
+            let mut k2 = j;
+            while k2 < b.len() && matches!(b[k2], '口' | '个' | ' ') {
+                k2 += 1;
+            }
+            let st = k2;
+            while k2 < b.len() && b[k2].is_ascii_digit() {
+                k2 += 1;
+            }
+            if k2 > st {
+                n = b[st..k2].iter().collect::<String>().parse().unwrap_or(0);
+            }
+        }
         if n > 0 && !seen.contains(&n) {
             seen.push(n);
         }
@@ -1271,8 +1286,12 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
             //  ① 速率前缀后**紧跟**介质词 → 归本数字（「24个GE电口」「4个2.5GE光口」）；
             //  ② 前缀与介质词间还夹着接口标准（「4个1G/10G BASE-X SFP+端口」）→ 只要这段没再出现数字
             //    （出现数字即已跨到下一字段，如「电口+上行4个2.5GE光口」），也归本数字。
-            let starts_media =
-                rest.starts_with("电口") || rest.starts_with("光口") || rest.starts_with("端口");
+            // round 353：裸「口」也算介质载体（「24个GE口+4个电口」的 `GE` 后面就是「口」）。
+            // 只认「口」本身，不认「端口」以外的长词；介质仍由后面 judge 判，认不出就是 Ambiguous。
+            let starts_media = rest.starts_with("电口")
+                || rest.starts_with("光口")
+                || rest.starts_with("端口")
+                || rest.starts_with('口');
             // 只检查首个介质词**之前**有没有数字：台数写在后面（「…端口 1台」）不影响归属。
             let first_media = ["电口", "光口", "端口"]
                 .iter()
@@ -1310,14 +1329,19 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
                 None
             }
         };
+        // round 353：「千兆口 4 个」「普通口 20 个」——数字写在「口」**后面**，
+        // 旧逻辑只看数字后面跟着什么，这类整句读不出端口。判据：单位是「个」且数字前一位是「口」。
+        let num_after_kou = unit == Some('个') && start > 0 && chars[start - 1] == '口';
         let is_port = speed_media.is_some()
             || direct_media.is_some()
             || pre_media.is_some()
+            || num_after_kou
             || unit == Some('口')
             || (unit == Some('个')
                 && (matches!(
                     chars.get(k + 1),
-                    Some('1') | Some('2') | Some('4') | Some('8') | Some('S') | Some('s') | Some('万') | Some('千')
+                    Some('1') | Some('2') | Some('4') | Some('8') | Some('S') | Some('s') | Some('万')
+                        | Some('千') | Some('百') | Some('十')
                 ) || matches!(chars.get(k + 1), Some('电') | Some('光'))));
         if !is_port {
             // "≤50ms"、"1000Mbps" 之类不是端口
@@ -1362,6 +1386,9 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
             if up.contains("SFP") || w.contains('光') {
                 Some(Media::Fiber)
             } else if w.contains('电')
+                || w.contains("千兆")
+                || w.contains("百兆")
+                || w.contains("十兆")
                 || up.contains("BASE-T")
                 || up.contains("RJ45")
                 || up.contains("POE")
@@ -1372,7 +1399,19 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
                 None
             }
         };
-        let media = if let Some(m) = speed_media {
+        let media = if num_after_kou && speed_media.is_none() && pre_media.is_none() {
+            // 「千兆口 4 个」：介质/速率写在数字前面那个「口」之前，往前多看几个字。
+            // 只写了速率（千兆 / 百兆 / GE）没写「电口」的，按铜口算——光口会写「光」。
+            let pre2: String = chars[start.saturating_sub(6)..start].iter().collect();
+            let up2 = pre2.to_uppercase();
+            let speed_copper = pre2.contains("千兆")
+                || pre2.contains("百兆")
+                || pre2.contains("十兆")
+                || up2.contains("GE");
+            judge(&pre2)
+                .or(if speed_copper { Some(Media::Copper) } else { None })
+                .unwrap_or(Media::Ambiguous)
+        } else if let Some(m) = speed_media {
             // 「个GE电口 / 个2.5GE光口」：介质词与数字之间只有速率前缀，归属最确定
             m
         } else if let Some(m) = pre_media {
@@ -1649,11 +1688,40 @@ pub fn digest(text: &str) -> Nlq {
     // 数量取合计（`sum_ports`），槽位回落总电口。
     // 只在「千兆数已经盖住了已解析的端口数」时才动——「48个电口，其中24个千兆」这种
     // 「合计 + 分项」写法不能把 48+24 加成 72。
-    if let (Some(p), Some(g)) = (n.ports, n.gige_copper) {
+    // round 353：三件事一起判，顺序不能反。
+    // ① 有非千兆电口（合计 > 千兆数）且已解析的口数没超过千兆数 → 回落总电口（D-577 混写口径）；
+    // ② 千兆数比已解析口数还多 → 千兆数就是漏掉的口数下限，顶上去（「24个GE口+4个电口」原来只留 4）；
+    // ③ 「48个电口，其中24个千兆」这种合计+分项：合计 72 是重复计数，`g >= p` 不成立，保持 48。
+    if let Some(g) = n.gige_copper {
         let total_cu = sum_ports(t).0;
-        if total_cu > p && g >= p {
+        let p = n.ports.unwrap_or(0);
+        // 「48个电口，其中24个千兆」是**合计 + 分项**：`sum_ports` 把分项又加了一次（48+24=72），
+        // 合计不可信，保持已解析的 48。靠子集标记认，不靠数字比大小——数字比大小会把
+        // 「4 个千兆口 + 20 个普通口」这种真合计（24）当成重复计数。
+        let subset = ["其中", "里有", "当中", "包含", "内含"]
+            .iter()
+            .any(|k| t.contains(k));
+        if !subset && total_cu > p {
             n.ports = Some(total_cu);
             n.gige_copper = None;
+        } else if g > p {
+            n.ports = Some(g);
+        }
+    }
+    // round 353：「千兆口 4 个」「普通口 20 个」这类数字写在「口」后面的写法，
+    // 没有任何一条既有通道会产出 `ports`（`copper_count_with_rate` 只认「电口」、
+    // `grab_num` 只认「个口 / 口」），整句连层都出不来。铜口合计是零风险的下限：
+    // 只在还没解析出端口数时用它顶上，不覆盖任何已解析的值。
+    if n.ports.is_none() {
+        let total_cu = sum_ports(t).0;
+        if total_cu > 0 {
+            n.hits.push(Hit {
+                slot: "ports".into(),
+                value: total_cu.to_string(),
+                evidence: "端口合计".into(),
+                how: "stated",
+            });
+            n.ports = Some(total_cu);
         }
     }
     if let Some((v, ev)) = grab_num(t, &["个员工", "个人", "位员工", "名学生", "人"]) {

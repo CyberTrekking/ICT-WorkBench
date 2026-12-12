@@ -559,6 +559,52 @@ fn digest_path_total_with_gige_breakdown_is_not_summed() {
 }
 
 #[test]
+fn bare_gige_port_without_dian_kou_counts_as_port() {
+    // round 353：「24个GE口+4个电口」——`GE` 后面只有裸「口」，旧逻辑不认这个端口，
+    // 整句只剩那个 4，需求从 28 口缩成 4 口（能把 4 口机放进 24 口的单）。
+    let d = to_demand(&digest("24个GE口+4个电口"), "t").expect("应当成层");
+    let line = &d["lines"][0];
+    let total: Vec<f64> = line["expect"].as_array().map(|a| a.iter().filter_map(|r| {
+        if r["slot"] == "copper_ports" { r["demand"].as_f64() } else { None }
+    }).collect()).unwrap_or_default();
+    assert_eq!(total, vec![28.0], "24 个 GE 口 + 4 个普通电口 = 28 口");
+    assert!(
+        !hard_pairs(line).iter().any(|(s, _)| s == "copper_gige_ports"),
+        "混写不许换千兆槽：{:?}", hard_pairs(line)
+    );
+}
+
+#[test]
+fn hundred_mb_ports_count_as_copper_and_force_total_slot() {
+    // round 353：「24口千兆+4口百兆」——百兆口也是电口，必须计入合计；
+    // 有百兆口就说明整段不都是千兆 → 回落总电口（D-577 混写口径）。
+    for text in ["24口千兆+4口百兆", "24个千兆电口，另有4个百兆电口"] {
+        let d = to_demand(&digest(text), "t").expect("应当成层");
+        let line = &d["lines"][0];
+        let total: Vec<f64> = line["expect"].as_array().map(|a| a.iter().filter_map(|r| {
+            if r["slot"] == "copper_ports" { r["demand"].as_f64() } else { None }
+        }).collect()).unwrap_or_default();
+        assert_eq!(total, vec![28.0], "{text} 合计应为 28 口");
+        assert!(
+            !hard_pairs(line).iter().any(|(s, _)| s == "copper_gige_ports"),
+            "{text} 有百兆口，不许换千兆槽：{:?}", hard_pairs(line)
+        );
+    }
+}
+
+#[test]
+fn rate_word_before_kou_and_number_after_is_read() {
+    // round 353：「千兆口 4 个，普通口 20 个」——数量和「口」顺序反过来。
+    // 旧逻辑一条通道都不出端口，整句连层都没有。
+    let d = to_demand(&digest("千兆口4个，普通口20个"), "t").expect("应当成层");
+    let line = &d["lines"][0];
+    let total: Vec<f64> = line["expect"].as_array().map(|a| a.iter().filter_map(|r| {
+        if r["slot"] == "copper_ports" { r["demand"].as_f64() } else { None }
+    }).collect()).unwrap_or_default();
+    assert_eq!(total, vec![24.0], "4 + 20 = 24 口");
+}
+
+#[test]
 fn chinese_numerals_become_digits_before_parsing() {
     // round 187 对抗探针：「四十八个光口」整句识别不出（中文数字没换算）。
     let out = to_demand(&digest("四十八个光口"), "t").expect("应能出方案骨架");
