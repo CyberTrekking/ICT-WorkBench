@@ -65,29 +65,29 @@ fn main() -> ExitCode {
         .unwrap_or(-1);
 
     if dry_run {
-        // 干跑只数不写：回填是会改库的动作，先让人看一眼规模。
-        let n: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM sku s
-                  WHERE s.role='finished'
-                    AND NOT EXISTS (SELECT 1 FROM sku_param p WHERE p.sku_model=s.sku_id)
-                    AND NOT EXISTS (SELECT 1 FROM spec_job_item j WHERE j.sku_id=s.sku_id)",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(-1);
-        println!("dry-run：将入队 {n} 个型号（今天 {today}，队列现有待跑 {pending}）");
-        return ExitCode::SUCCESS;
-    }
-
-    match ictwb_spec_job::schedule::backfill_missing(&conn, &today) {
-        Ok(n) => {
-            println!("回填完成：新入队 {n} 个型号（今天 {today}）；此前待跑 {pending}");
-            ExitCode::SUCCESS
+        // 干跑只数不写：回填是会改库的动作，先让人看一眼规模。判据与实跑共用同一个函数，
+        // 不许在这里再写一份 SQL（写两份就会有一天干跑说 8、实跑入队 7）。
+        match ictwb_spec_job::schedule::backfill_candidates(&conn) {
+            Ok(ids) => {
+                println!("dry-run：将入队 {} 个型号（今天 {today}，队列现有待跑 {pending}）", ids.len());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("干跑失败：{e}");
+                ExitCode::from(1)
+            }
         }
-        Err(e) => {
-            eprintln!("回填失败：{e}");
-            ExitCode::from(1)
+    } else {
+
+        match ictwb_spec_job::schedule::backfill_missing(&conn, &today) {
+            Ok(n) => {
+                println!("回填完成：新入队 {n} 个型号（今天 {today}）；此前待跑 {pending}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("回填失败：{e}");
+                ExitCode::from(1)
+            }
         }
     }
 }

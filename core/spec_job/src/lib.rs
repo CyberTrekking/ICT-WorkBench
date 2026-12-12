@@ -1926,6 +1926,19 @@ pub mod schedule {
     /// 幂等：已在 `spec_job_item` 里的型号跳过（含 `done` / `manual_required`），
     /// 不会把「已经转人工」的行偷偷拉回自动队列。返回新入队条数。
     pub fn backfill_missing(conn: &Connection, today: &str) -> SqlResult<usize> {
+        let ids = backfill_candidates(conn)?;
+        for id in &ids {
+            enqueue(conn, id, today)?;
+        }
+        Ok(ids.len())
+    }
+
+    /// 回填判据的**唯一来源**：dry-run 与实跑都调它。
+    ///
+    /// 曾经 bin 的 `--dry-run` 里内联了同一段 SQL（round 390 自报的重复点）：两处字符串
+    /// 一旦分叉，干跑报的规模与实跑入队的条数就会不一致，而「先看规模再决定要不要开」
+    /// 正是这个开关唯一的用途。收回一处，改判据只改这里。
+    pub fn backfill_candidates(conn: &Connection) -> SqlResult<Vec<String>> {
         let mut stmt = conn.prepare(
             "SELECT s.sku_id FROM sku s
               WHERE s.role = 'finished'
@@ -1933,13 +1946,8 @@ pub mod schedule {
                 AND NOT EXISTS (SELECT 1 FROM spec_job_item j WHERE j.sku_id = s.sku_id)
               ORDER BY s.sku_id ASC",
         )?;
-        let ids: Vec<String> = stmt
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<SqlResult<Vec<_>>>()?;
-        for id in &ids {
-            enqueue(conn, id, today)?;
-        }
-        Ok(ids.len())
+        stmt.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<SqlResult<Vec<_>>>()
     }
 
     /// 产品库里「补参失败、要转人工」的那批（提示位的数据源）。

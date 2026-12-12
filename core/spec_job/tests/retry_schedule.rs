@@ -309,3 +309,13 @@ fn backfill_does_not_resurrect_manual_required_rows() {
     assert_eq!(b.state, "manual_required");
     assert_eq!(b.due_on, None, "转人工的行不许被回填塞回排期");
 }
+
+#[test]
+fn dry_run_count_equals_enqueued_count() {
+    // 干跑与实跑共用 backfill_candidates：两者的数字必须永远相等（round 390 自报的重复点）。
+    let conn = fresh_db();
+    let preview = schedule::backfill_candidates(&conn).expect("干跑列表");
+    let n = schedule::backfill_missing(&conn, "2026-12-13").expect("回填");
+    assert_eq!(preview.len(), n, "干跑报多少就必须入队多少");
+    assert!(schedule::backfill_candidates(&conn).expect("二次干跑").is_empty());
+}
