@@ -3098,12 +3098,26 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         };
         // 单台至少要能装下「总口数 ÷ 台数」：客户写「一台 48 口」时 qty=1，
         // 若还按 min(总口数, 24) 卡，就会配一台 24 口出来——round 187 实测踩到。
+        // round 395：客户**写明台数**且口数不超过单台典型口数（24）时，口数是「每台口数」——
+        // 「12G口 2台」= 每台 12、合计 24。原来把它当「合计 12」，每台又因 24 的下限被抬到 12，
+        // demand 12 / at_least 12 / qty 2 三个数互相矛盾（12≠12×2）。
+        let explicit_qty = matches!(n.units, Some(u) if u > 0);
+        let mut total = total;
+        if explicit_qty && qty > 1 && total <= per {
+            total *= qty;
+        }
         let per_cap = if qty > 0 {
-            ceil_div(total.max(1), qty)
+            let q = ceil_div(total.max(1), qty);
+            // 台数写明时不再套「单台至少 min(总口数,24)」的下限——那条是为**按口数反推台数**
+            // 准备的（96 个点不许推成 4 台 8 口），客户自己写了台数就该按他写的分。
+            if explicit_qty {
+                q
+            } else {
+                q.max(total.min(per))
+            }
         } else {
             total
-        }
-        .max(total.min(per));
+        };
         let mut hard: Vec<serde_json::Value> = Vec::new();
         if ports > 0 {
             // D-577（用户拍板）：客户明确写「千兆电口 / GE 电口」时，只按千兆那一列判；

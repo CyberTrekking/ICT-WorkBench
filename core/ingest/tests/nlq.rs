@@ -1692,3 +1692,30 @@ fn rate_g_port_is_not_port_count() {
         );
     }
 }
+
+#[test]
+fn explicit_unit_count_means_ports_per_unit() {
+    // round 395：客户写明台数、口数不超过单台典型口数（24）时，口数是「每台口数」。
+    // 「12G口 2台」= 每台 12、合计 24。原来读成合计 12、每台又抬到 12，三个数互相矛盾。
+    for (text, want_total, want_per) in [
+        ("接入交换机 12G口 2台；", 24u32, 12u32),
+        ("接入交换机 24GE口 2台；", 48, 24),
+    ] {
+        let n = digest(text);
+        let v = to_demand(&n, text.trim()).expect("要能出需求");
+        let s = serde_json::to_string(&v).expect("序列化");
+        assert!(s.contains(&format!("\"demand\":{want_total}")), "{text} 合计应 {want_total}：{s}");
+        assert!(s.contains(&format!("\"at_least\":{want_per}")), "{text} 每台应 {want_per}：{s}");
+        assert!(s.contains("\"qty\":2"), "{s}");
+    }
+}
+
+#[test]
+fn derived_unit_count_still_floors_each_unit() {
+    // 反面：没写台数时仍按「每台至少 min(总口数,24)」推——96 个点不许推成 4 台 8 口
+    let n = digest("接入交换机 96 个电口");
+    let v = to_demand(&n, "接入交换机 96 个电口").expect("要能出需求");
+    let s = serde_json::to_string(&v).expect("序列化");
+    assert!(s.contains("\"qty\":4"), "96 口应推 4 台：{s}");
+    assert!(s.contains("\"at_least\":24"), "每台至少 24 口：{s}");
+}
