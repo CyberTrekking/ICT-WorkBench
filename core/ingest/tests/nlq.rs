@@ -1355,3 +1355,90 @@ fn high_speed_copper_is_named_not_silently_downgraded() {
         "25G 光口不能记成电口：{notes:?}"
     );
 }
+
+// ---------- round 365：P2-363-1 双扣回归 + 数量写在速率后面 ----------
+
+fn hard_of(text: &str) -> Vec<(String, f64)> {
+    let (lines, _) = bom_layers(text).expect("要成层");
+    lines[0]["hard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| Some((r["slot"].as_str()?.to_string(), r["at_least"].as_f64()?)))
+        .collect()
+}
+
+#[test]
+fn gigabit_fiber_is_not_subtracted_twice_by_sfp_family() {
+    // P2-363-1：`sum_ten_ports` 与 `sfp_ten` 是同一批口的两种读法，相加会把 4 口万兆扣两遍
+    for text in [
+        "接入交换机 24个千兆光口 4个10GE光口 1台；",
+        "接入交换机 24个千兆光口 4个10G SFP+ 1台；",
+    ] {
+        let hard = hard_of(text);
+        assert!(
+            hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 24.0),
+            "{text} 千兆光口必须还是 24：{hard:?}"
+        );
+        assert!(
+            hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n == 4.0),
+            "{text} 万兆口是 4：{hard:?}"
+        );
+    }
+    let hard = hard_of("接入交换机 48个光口 4个10G SFP+ 1台；");
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 44.0),
+        "48 个光口含 4 个万兆 SFP+ → 千兆光 44：{hard:?}"
+    );
+}
+
+#[test]
+fn ten_gig_word_keeps_its_own_count_when_followed_by_sfp_field() {
+    // 24 个万兆光口 + 4 个 SFP+（SFP+ 未标速率）：那个 4 属于 SFP 字段，不能被万兆词抢走
+    let hard = hard_of("接入交换机 24个万兆光口 4个SFP+ 1台；");
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n == 24.0),
+        "万兆口是 24 不是 4：{hard:?}"
+    );
+    assert!(
+        !hard.iter().any(|(s, _)| s == "fiber_ports"),
+        "万兆口不应留在千兆光里：{hard:?}"
+    );
+}
+
+#[test]
+fn high_speed_copper_with_quantity_after_rate_is_named() {
+    // 缺口：清单常把数量写在速率后（25G电口×4），原来两条路径都零提示
+    for text in [
+        "接入交换机 25G电口×4 2台；核心交换机 48个千兆电口 1台；",
+        "接入交换机 25G 电口 4 个 2台；核心交换机 48个千兆电口 1台；",
+    ] {
+        let (lines, notes) = bom_layers(text).expect("要成层");
+        assert!(
+            lines.iter().any(|l| l["hard"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["slot"] == "copper_ports" && h["at_least"].as_f64() == Some(4.0))),
+            "{text} 4 口 25G 电口要落 copper_ports：{lines:?}"
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("25G 电口") && n.contains("速率不足")),
+            "{text} 必须明示速率不足：{notes:?}"
+        );
+    }
+    // 自然语言路径同样要出声
+    let d = to_demand(&digest("要 4 个 25G 电口"), "t").expect("应当成层");
+    let dnotes = d["parse_notes"].as_array().cloned().unwrap_or_default();
+    assert!(
+        dnotes.iter().any(|x| x.as_str().unwrap_or("").contains("25G 电口")),
+        "自然语言路径也要提示：{dnotes:?}"
+    );
+    // 反向：光口不被记成电口账
+    let (_, notes) = bom_layers("接入交换机 4个25G光口 2台；核心交换机 48个千兆电口 1台；")
+        .expect("要成层");
+    assert!(
+        !notes.iter().any(|n| n.contains("25G 电口")),
+        "4个25G光口 不该出电口提示：{notes:?}"
+    );
+}

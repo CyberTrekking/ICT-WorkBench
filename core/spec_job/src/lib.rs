@@ -1681,3 +1681,66 @@ mod tests {
         assert!(raw.lines().count() > 1, "原始串本身必须能劈行，否则这条测试没意义");
     }
 }
+
+/// 补参失败后的重试排期（D-587：用户 2026-12-12「新型号自动补参」要求）。
+///
+/// 口径：首次自动补参失败 → **次日**再试一次 → **第三日**再试一次（共 3 次尝试）；
+/// App 没启动就顺延到下次启动（due 日是下限，不是定时器）；三次都失败 → 产品库里挂提示、转人工。
+///
+/// 这里只放**纯策略**：第几次尝试、下一脚该落在第几天、以及「现在该不该跑」。
+/// 天数从首次尝试当天算起（0 = 当天），不依赖本地时钟与时区，便于测试与库外调度复用。
+pub mod retry {
+    /// 首次补参算第 0 天；`RETRY_OFFSET_DAYS[n]` 是第 n 次尝试的偏移。
+    /// 长度即「最多自动尝试次数」——再加一格就等于改口径，必须同时改条款。
+    pub const RETRY_OFFSET_DAYS: [u32; 3] = [0, 1, 3];
+
+    /// 下一次自动尝试的日期偏移（距首次尝试当天）。`None` = 自动次数用完，转人工。
+    ///
+    /// `attempts_done` 已经做过几次（含首次）。1 → 次日（+1）；2 → 第三日（+3）；
+    /// 3 次用完 → None。
+    pub fn next_attempt_offset_days(attempts_done: u32) -> Option<u32> {
+        RETRY_OFFSET_DAYS.get(attempts_done as usize).copied()
+    }
+
+    /// 现在（距首次当天的天数 `now_offset`）该不该跑这一项。
+    ///
+    /// 用 `>=` 而不是 `==`：App 那天没开，due 已过也要在下次启动补跑（顺延语义）。
+    pub fn is_due(now_offset: u32, attempts_done: u32) -> bool {
+        match next_attempt_offset_days(attempts_done) {
+            Some(due) => now_offset >= due,
+            None => false,
+        }
+    }
+
+    /// 三次自动尝试都失败：产品库里要出提示、转人工。
+    pub fn needs_manual(attempts_done: u32) -> bool {
+        next_attempt_offset_days(attempts_done).is_none()
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::retry::*;
+
+    #[test]
+    fn three_attempts_on_day0_day1_day3_then_manual() {
+        assert_eq!(next_attempt_offset_days(0), Some(0), "首次补参就在当天");
+        assert_eq!(next_attempt_offset_days(1), Some(1), "第一次失败后次日在试");
+        assert_eq!(next_attempt_offset_days(2), Some(3), "第二次失败后第三日再试");
+        assert_eq!(next_attempt_offset_days(3), None, "三次用完不再自动");
+        assert!(needs_manual(3), "三次失败必须转人工");
+        assert!(!needs_manual(2), "还有一次机会时不能报人工");
+    }
+
+    #[test]
+    fn missed_day_resumes_on_next_launch() {
+        // App 第二天没开，第四天启动：第二天那脚仍算到期，要补跑（顺延而不是跳过）
+        assert!(is_due(4, 1));
+        // 当天就启动、还没到次日：不提前跑
+        assert!(!is_due(0, 1));
+        assert!(is_due(1, 1));
+        assert!(!is_due(2, 2), "第三日那脚不能提前到第二天");
+        assert!(is_due(9, 2), "过期也要跑");
+        assert!(!is_due(30, 3), "转人工后不再自动跑");
+    }
+}
