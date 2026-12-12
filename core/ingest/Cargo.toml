@@ -23,6 +23,8 @@ path = "src/bin/plan_network.rs"
 [dependencies]
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 ictwb-db = { path = "../db" }
+# D-587 接线：新品入库即入补参队列
+ictwb-spec-job = { path = "../spec_job" }
 ictwb-schema = { path = "../schema" }
 # D-422：读 config/ask-flow.json；与 core/fetch 同一锁点（R-14）
 serde_json = "=1.0.154"

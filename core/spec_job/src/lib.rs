@@ -1830,6 +1830,15 @@ pub mod schedule {
         Failed(FailReason),
     }
 
+    /// 今天的日历日（`YYYY-MM-DD`，本地时区）。
+    ///
+    /// 为什么问 SQLite 而不是问系统时钟：库里的 `due_on` 也是按 SQLite 的本地日期写的
+    /// （`date('now','localtime')`），两处取同一个来源，「今天到期」才不会被
+    /// 时区/UTC 差一天拆开。Rust 侧不引时间库的理由见本模块头。
+    pub fn today(conn: &Connection) -> SqlResult<String> {
+        conn.query_row("SELECT date('now','localtime')", [], |r| r.get(0))
+    }
+
     /// 启动时该跑的那批 SKU（按 due 先后、再按 sku_id 的固定序）。
     ///
     /// 这就是「App 启动续跑」的入口：壳在启动时传连接与今天，拿到什么就跑什么；

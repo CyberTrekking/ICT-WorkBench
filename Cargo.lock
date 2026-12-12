@@ -211,6 +211,7 @@ dependencies = [
  "ictwb-registry",
  "ictwb-schema",
  "ictwb-scoring",
+ "ictwb-spec-job",
  "ictwb-tier",
  "rusqlite",
  "serde_json",

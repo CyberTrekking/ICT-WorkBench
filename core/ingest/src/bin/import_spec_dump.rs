@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use ictwb_db::upsert_param;
+use ictwb_spec_job::schedule::{self, AttemptResult};
+use ictwb_spec_job::FailReason;
 use rusqlite;
 use ictwb_match::slot_map::{SlotFieldMap, SlotRule};
 use ictwb_normalize::{poe_standards, speeds_gbps, watts, PoeStandard};
@@ -63,6 +65,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (matched, ambiguous, unmatched) = map_dump_models(&models, &skus);
 
     let mut written = 0usize;
+    // D-587：每个 sku 这次到底写进去几条参数——补参队列判「成功 / 没参数」只看这个数，
+    // 不看全局 written（全局数会被别的型号带高）。
+    let mut written_by_sku: BTreeMap<String, usize> = BTreeMap::new();
     let mut skipped_no_value: BTreeMap<String, usize> = BTreeMap::new();
     let mut unregistered: BTreeMap<String, usize> = BTreeMap::new();
     let mut per_slot: BTreeMap<String, usize> = BTreeMap::new();
@@ -111,11 +116,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             match upsert_param(&conn, &p, &reg) {
                 Ok(()) => {
                     written += 1;
+                    *written_by_sku.entry(sku_id.clone()).or_default() += 1;
                     *per_slot.entry(rule.slot.clone()).or_default() += 1;
                 }
                 Err(e) => failed.push(format!("{model}/{}: {e}", rule.slot)),
             }
         }
+    }
+
+    // D-587：把这次跑的结果记回补参队列。
+    //
+    // 只处理**到期**的型号（`at_startup`）：没到期的行不许因为「这次刚好导了 dump」就提前跑，
+    // 否则次日/第三日的间隔形同虚设。三类终局对应三种原因：
+    //   ① 写进了参数            → 成功，出队；
+    //   ② 型号在 dump 里、但一条没写 → `params_empty`（确定性失败，直接转人工）；
+    //   ③ 型号压根不在 dump 里      → `not_found`（确定性失败，直接转人工）。
+    // 超时/限流这类「这次没抓到」不在这条通路上出现（dump 是离线抓取产物），
+    // 真要重试三天的是抓取层，不是这里——所以本工具写下的一定是确定性结论，
+    // 与用户 2026-12-12 拍板「按原因分开」一致。
+    let today = ictwb_spec_job::schedule::today(conn)?;
+    let due_skus = ictwb_spec_job::schedule::at_startup(conn, &today)?;
+    let matched_ids: BTreeSet<String> = matched.iter().map(|(_, sid)| sid.clone()).collect();
+    let mut queue_report = serde_json::Map::new();
+    for sku in &due_skus {
+        let result = if written_by_sku.get(sku).copied().unwrap_or(0) > 0 {
+            AttemptResult::ParamsWritten
+        } else if matched_ids.contains(sku) {
+            AttemptResult::Failed(FailReason::ParamsEmpty)
+        } else {
+            AttemptResult::Failed(FailReason::NotFound)
+        };
+        let item = ictwb_spec_job::schedule::record(conn, sku, &today, result)?;
+        queue_report.insert(
+            sku.clone(),
+            serde_json::json!({
+                "state": item.state,
+                "fail_reason": item.fail_reason,
+                "attempts": item.attempts,
+                "due_on": item.due_on,
+            }),
+        );
     }
 
     let summary = serde_json::json!({
@@ -138,6 +178,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "no_value_models": skipped_no_value,
         "slot_not_registered": unregistered,
         "failed": failed,
+        "spec_job": {
+            "today": today,
+            "due": due_skus.len(),
+            "processed": queue_report,
+        },
     });
     println!("{}", serde_json::to_string_pretty(&summary)?);
     if let Some(path) = report {

@@ -31,6 +31,14 @@ fn fresh_db() -> Connection {
 }
 
 #[test]
+fn today_is_a_valid_iso_day() {
+    let conn = fresh_db();
+    let t = schedule::today(&conn).expect("今天");
+    assert_eq!(t.len(), 10, "必须是 YYYY-MM-DD");
+    assert!(schedule::day_number(&t).is_some(), "today() 自己产出的日子必须能被 day_number 认");
+}
+
+#[test]
 fn date_math_crosses_month_and_leap_year() {
     assert_eq!(schedule::add_days("2026-12-12", 1).as_deref(), Some("2026-12-13"));
     assert_eq!(schedule::add_days("2026-12-31", 1).as_deref(), Some("2027-01-01"));

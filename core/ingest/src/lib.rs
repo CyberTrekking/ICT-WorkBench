@@ -566,6 +566,7 @@ pub fn import_quote(
     parsed: &ParsedQuote,
 ) -> Result<ImportReport, String> {
     let mut report = ImportReport::default();
+    let today = ictwb_spec_job::schedule::today(conn).map_err(|e| e.to_string())?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     tx.execute(
         "INSERT INTO quote_file (quote_file_id, brand, file_sha256, quote_date, column_map_json, row_count)
@@ -615,6 +616,11 @@ pub fn import_quote(
             ],
         )
         .map_err(|e| format!("sku `{}` 写入失败：{e}", row.model))?;
+        // D-587：新型号入库即入补参队列（当天就排一次）。只对新插入的行排队——
+        // 老型号重复导入不重排、更不清零已有进度（`enqueue` 自己也是幂等的）。
+        // 用 `date('now','localtime')` 而不是系统时钟：与库里的 `due_on` 同源。
+        ictwb_spec_job::schedule::enqueue(&tx, &row.model, &today)
+            .map_err(|e| format!("型号 `{}` 入补参队列失败：{e}", row.model))?;
         report.inserted += 1;
     }
 
@@ -1553,6 +1559,35 @@ mod tests {
 
         let again = import_quote(conn, "qf-2", "brand-neutral", "sha-1", None, "{}", &parsed);
         assert!(again.is_err(), "同 sha256 重复导入必须被 UNIQUE 挡住");
+    }
+
+    #[test]
+    fn new_skus_enter_spec_job_queue_but_old_ones_do_not() {
+        // D-587 接线：新型号入库即排队（当天到期）；老型号重复导入不重排、不清零进度。
+        let db = ictwb_db::Db::open_in_memory(&test_registry()).unwrap();
+        let conn = db.connection();
+        let first = parse_csv(&csv_7col("TEST-Q1,甲,100,80,x,交换机,1\nTEST-Q2,乙,200,,y,交换机,1")).unwrap();
+        import_quote(conn, "qf-q1", "brand-neutral", "sha-q1", None, "{}", &first).unwrap();
+        let today = ictwb_spec_job::schedule::today(conn).unwrap();
+        let due = ictwb_spec_job::schedule::at_startup(conn, &today).unwrap();
+        assert_eq!(due, vec!["TEST-Q1".to_string(), "TEST-Q2".to_string()], "新型号要当天就排上");
+
+        // 第一次补参失败（可重试原因）→ 次日再试
+        ictwb_spec_job::schedule::record(
+            conn, "TEST-Q1", &today,
+            ictwb_spec_job::schedule::AttemptResult::Failed(ictwb_spec_job::FailReason::Timeout),
+        ).unwrap();
+        let due = ictwb_spec_job::schedule::at_startup(conn, &today).unwrap();
+        assert_eq!(due, vec!["TEST-Q2".to_string()], "失败排到次日后，今天不该再跑");
+
+        // 老型号再次出现在新报价单：进度不得被清零，也不得重新排到「今天」
+        // 同型号改价会撞冲突检查（整份不导入），所以这里用「价格一致」的版本重导一次
+        let same = parse_csv(&csv_7col("TEST-Q1,甲,100,80,x,交换机,1")).unwrap();
+        let rep = import_quote(conn, "qf-q2", "brand-neutral", "sha-q2", None, "{}", &same).unwrap();
+        assert_eq!(rep.merged_identical, 1, "同价同型号只并账");
+        let row = ictwb_db::load_spec_job_item(conn, "TEST-Q1").unwrap().unwrap();
+        assert_eq!(row.attempts, 1, "重复导入不得把进度清零");
+        assert_ne!(row.due_on.as_deref(), Some(today.as_str()), "也不得把已排期的行拉回今天");
     }
 
     #[test]
