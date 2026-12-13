@@ -103,7 +103,24 @@ def main(allow_changed: bool = False) -> int:
         print(f"PROBE_BASELINE_NOTE：{FIX.relative_to(ROOT)} 还没建，本轮只做自证（{len(rows)} 条）")
         return 0
 
-    _, old = parse(FIX)
+    fix_head, old = parse(FIX)
+    # round 460（review 457 P3-457-3）：fixture 头的 `from <hash>` 原来只是自由文本，写哪个 sha 都行——
+    # 那个 sha 才是「这份基线是哪个提交跑出来的」唯一凭据，不核等于没写。
+    upd = fix_head.get("UPDATED", "")
+    m = re.search(r"from\s+([0-9a-f]{6,40})", upd)
+    if not m:
+        print(
+            "PROBE_BASELINE_FAIL：fixture 头缺 `from <short sha>`"
+            "（没有它，这份基线是谁跑的就无从核对）——用 `--update` 重收一遍"
+        )
+        return 1
+    if git("cat-file", "-e", f"{m.group(1)}^{{commit}}").returncode != 0:
+        print(
+            f"PROBE_BASELINE_FAIL：fixture 头写的 `from {m.group(1)}` 在仓库里找不到这个提交"
+            "——基线归属是假的，先用 `--update` 重收"
+        )
+        return 1
+
     changed = [k for k in old if k in rows and rows[k] != old[k]]
     removed = [k for k in old if k not in rows]
     added = [k for k in rows if k not in old]

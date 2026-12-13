@@ -156,26 +156,10 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
         DEVICES.iter().any(|d| cleaned.contains(d))
     }
     // 「N 台」后面可能还挂着端口（`2 台 8 口交换机`），端口再后面才是设备名。
-    fn starts_qty_device(s: &str) -> bool {
-        let s = s.trim_start();
-        let mut end = 0usize;
-        let mut digits = 0usize;
-        for (i, c) in s.char_indices() {
-            if c.is_ascii_digit() {
-                digits += 1;
-                end = i + c.len_utf8();
-            } else {
-                break;
-            }
-        }
-        if digits == 0 {
-            return false;
-        }
-        let rest = s[end..].trim_start();
-        let Some(rest) = rest.strip_prefix('台') else {
-            return false;
-        };
-        let mut rest = rest.trim_start();
+    /// 「台」之后到设备名之间的一切（速率词 / 修饰语 / 中段端口）——`starts_qty_device` 的尾部判定，
+    /// 单独抽出来是为了让中文数字台数（`两台交换机`）和阿拉伯数字走**同一套**判定（round 460）。
+    fn tail_after_tai_is_device(after_tai: &str) -> bool {
+        let mut rest = after_tai.trim_start();
         // round 458：台数后面先跳过速率词——`2 台 25G 交换机` 原来在「台」后读到 `25G` 就放弃，
         // 整句又并回一段（`30 台 AP 和 2 台 25G 交换机` 于是判不出 AP、直接配不出来）。
         // 只认这几个速率写法，认不出就当没有，别把任意英文缩写都吞掉。
@@ -220,6 +204,40 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
         }
         DEVICES.iter().any(|d| strip_modifiers(rest).starts_with(d))
     }
+
+    fn starts_qty_device(s: &str) -> bool {
+        let s = s.trim_start();
+        // round 460：`两台交换机` 也是「N 台 + 设备」，切分点要认得出（否则整句并回一段）。
+        if let Some((_, used)) = cn_numeral_prefix(s) {
+            if s[used..].trim_start().starts_with('台') {
+                let rest = s[used..].trim_start();
+                return tail_after_tai_is_device(rest.strip_prefix('台').unwrap_or(""));
+            }
+        }
+        let mut end = 0usize;
+        let mut digits = 0usize;
+        for (i, c) in s.char_indices() {
+            if c.is_ascii_digit() {
+                digits += 1;
+                end = i + c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if digits == 0 {
+            return false;
+        }
+        let rest = s[end..].trim_start();
+        let Some(rest) = rest.strip_prefix('台') else {
+            return false;
+        };
+        let rest = s[end..].trim_start();
+        let Some(rest) = rest.strip_prefix('台') else {
+            return false;
+        };
+        tail_after_tai_is_device(rest)
+    }
+
     // round 456（review 454 P2-454-1）：连带词也不切，`30 台 AP 和 2 台交换机` 整句丢。
     // 只在「连词左边写了台数、右边是 N 台+设备」时把连词换成逗号，交给下面的统一逻辑判断。
     let mut norm = String::with_capacity(text.len());
@@ -1302,6 +1320,53 @@ fn ten_gig_count(seg: &str) -> Option<u32> {
 }
 
 /// 抽「K 台」。认 `9台` / `9 台` / `×9` / `*9`。没有就不算层。
+/// 中文数字字符集（`两` 按 `二` 算）。
+fn is_cn_num(c: char) -> bool {
+    matches!(
+        c,
+        '零' | '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '百' | '两'
+    )
+}
+
+/// 中文数字串取值（支持 `两 / 十二 / 二十 / 一百二十三`）。
+fn cn_value(t: &str) -> Option<u32> {
+    if t.is_empty() {
+        return None;
+    }
+    let s = t.replace('两', "二");
+    let digit = |c: char| "零一二三四五六七八九".chars().position(|x| x == c).map(|i| i as u32);
+    let mut section = 0u32;
+    let mut num: Option<u32> = None;
+    for c in s.chars() {
+        match c {
+            '十' => section += num.take().unwrap_or(1) * 10,
+            '百' => section += num.take().unwrap_or(1) * 100,
+            _ => num = Some(digit(c)?),
+        }
+    }
+    let total = section + num.unwrap_or(0);
+    if total == 0 {
+        None
+    } else {
+        Some(total)
+    }
+}
+
+/// 前缀形式的中文数字：返回 (值, 用掉的字节数)。
+fn cn_numeral_prefix(s: &str) -> Option<(u32, usize)> {
+    let mut used = 0usize;
+    let mut take = String::new();
+    for c in s.chars() {
+        if is_cn_num(c) {
+            take.push(c);
+            used += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    cn_value(&take).map(|v| (v, used))
+}
+
 fn qty_of(seg: &str) -> Option<u32> {
     let chars: Vec<char> = seg.chars().collect();
     // D-489：整机优先按「台」认。清单里「配置3块48万兆板卡…1台」会先撞上「3块」，
@@ -1404,6 +1469,18 @@ fn qty_of_with(chars: &[char], only_tai: bool) -> Option<u32> {
         }
         if let Ok(n) = digits.parse::<u32>() {
             if n > 0 {
+                return Some(n);
+            }
+        }
+        // round 460（review 457 Q4 的方向）：**中文数字台数进 qty**。
+        // `交换机 两台` 原来 qty 抽不到 → 整行被当 1 台，客户写「两台」等于没写。
+        let mut k = j;
+        while k > 0 && is_cn_num(chars[k - 1]) {
+            k -= 1;
+        }
+        if k < j {
+            let t: String = chars[k..j].iter().collect();
+            if let Some(n) = cn_value(&t) {
                 return Some(n);
             }
         }
@@ -4031,31 +4108,15 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // round 456（review 454 第 3 条）：客户写了「5 台接入交换机」却被回「既没说端口，也没说无线」——
         // 他明明说了设备和台数，缺的只是端口数。拒答没问题，说错话才是问题。
         if title.contains("交换机") || title.contains("路由器") || title.contains("防火墙") {
-            // 台数取「台」前面那串数字（`共 5 台` / `5 台交换机` 都认），取不到就说「这台」。
-            let qty = {
-                let b: Vec<char> = title.chars().collect();
-                let mut got: Option<u32> = None;
-                for i in 0..b.len() {
-                    if b[i] != '台' {
-                        continue;
-                    }
-                    let mut j = i;
-                    while j > 0 && b[j - 1].is_whitespace() {
-                        j -= 1;
-                    }
-                    let end = j;
-                    while j > 0 && b[j - 1].is_ascii_digit() {
-                        j -= 1;
-                    }
-                    if j < end {
-                        let num: String = b[j..end].iter().collect();
-                        if let Ok(v) = num.parse::<u32>() {
-                            got = Some(v);
-                        }
-                    }
-                }
-                got.map(|v| format!("{v} 台")).unwrap_or_else(|| "这台".to_string())
-            };
+            // 台数取「台」前面那串数字（`共 5 台` / `5 台交换机` / `两台` 都认），取不到就说「这台」。
+            // round 460：这里原来自己抄了一份「只认阿拉伯数字」的扫描，`交换机 两台` 于是一直回
+            // 「你写了 这台交换机」；改成和 qty 同一个实现，中文数字也认。
+            // round 460：取不到台数就别硬说「这台」——「你写了交换机，但没写要几个口」更直白，
+            // 也不会在客户写了 2 台时冒出单数。
+            let qty = qty_of(&title).map(|v| format!("{v} 台")).unwrap_or_default();
+            // 没写台数就只写设备名（`你写了交换机`），写了台数才拼「2 台交换机」——
+            // 直接用 `"你写了 {qty}{what}"` 会在空台数时留下「你写了 交换机」这种多出来的空格。
+
             let what = if title.contains("交换机") {
                 "交换机"
             } else if title.contains("路由器") {
@@ -4063,8 +4124,13 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
             } else {
                 "防火墙"
             };
+            let subject = if qty.is_empty() {
+                what.to_string()
+            } else {
+                format!(" {qty}{what}")
+            };
             return Err(format!(
-                "你写了 {qty}{what}，但没写要几个口——补一句「24 个电口 / 8 个光口」就能配；若只是要这台机器且端口由现场定，写「按 XX 口」或直接说型号也行"
+                "你写了{subject}，但没写要几个口——补一句「24 个电口 / 8 个光口」就能配；若只是要这批机器、端口由现场定，写「按 XX 口」或直接说型号也行"
             ));
         }
         return Err("没能从这段话里定出要配什么（既没说端口，也没说无线）".into());

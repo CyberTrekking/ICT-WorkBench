@@ -2375,6 +2375,34 @@ fn refusal_says_counts_ports_not_wireless() {
     assert!(d.contains("你写了 5 台交换机"), "要点名客户写过的设备和台数：{d}");
     assert!(d.contains("没写要几个口"), "要说清缺什么：{d}");
     assert!(!d.contains("也没说无线"), "不许再说「既没说端口，也没说无线」：{d}");
+
+    // round 460：中文数字台数也要认（原来这里自己抄了一份只认阿拉伯数字的扫描）。
+    let two = demand_of_err("交换机 两台").expect_err("这句也该拒答");
+    assert!(two.contains("你写了 2 台交换机"), "「两台」要读成 2 台：{two}");
+    // 一个数字都没写时不许硬说「这台」（量词错，且客户可能写了好几台）
+    let bare = demand_of_err("交换机").expect_err("这句也该拒答");
+    assert!(!bare.contains("这台"), "没写台数就别替他说「这台」：{bare}");
+    assert!(bare.contains("你写了交换机"), "{bare}");
+}
+
+#[test]
+fn chinese_numerals_reach_qty() {
+    // round 460：客户口语写「两台」，原来 qty 抽不到 → 整行按 1 台算，等于台数被吞。
+    for (t, want) in [
+        ("24 口交换机 两台", 2.0),
+        ("24 口交换机两台", 2.0),
+        ("24 口交换机 十二台", 12.0),
+        ("24 口交换机 二十台", 20.0),
+    ] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        assert_eq!(lines[0]["qty"], want, "中文数字台数没进 qty：{t} → {d}");
+    }
+    // 中文数字也要能当切分点：`30 台 AP 和 两台交换机`
+    let d = demand_of("30 台 AP 和 两台交换机");
+    let lines = d["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "AP 层出来、交换机缺端口走追问：{d}");
+    assert_eq!(lines[0]["qty"], 30.0, "{d}");
 }
 
 #[test]
