@@ -1949,18 +1949,53 @@ fn main() {
         // 422 摘掉作废行之后，16 台「≥44 光口」的接入层最后只剩机框方案，成本翻到 38 万；
         // 报告当时只有一行装配说明，客户看不到「这层原本该买固定口机、现在买的是一台台机框」。
         // 不是不让选——是没有固定机可选时的兜底，必须写清代价并给出人工确认的口子。
-        let chassis_counter: Vec<String> = set
+        // round 425（收 P3-423-1）：只点「这层是机框」不够——审查方要的是量级与建议，
+        // 客户得一眼看出「这层花了多少、比固定机贵几倍、该补采什么」。倍数只在能给出
+        // 本层固定口机参考价时才算（拿同层需求口数去引擎池里找最便宜的固定机）；
+        // 算不出就只说成本，不编倍数。
+        let chassis_rows: Vec<&ictwb_ingest::plan::PlanRow> = set
             .rows
             .iter()
             .filter(|r| r.cand.assembly.is_some())
             .filter(|r| !r.label.contains("核心") && !r.label.contains("汇聚"))
-            .map(|r| format!("{}×{}", r.label, r.qty))
             .collect();
-        if !chassis_counter.is_empty() {
+        if !chassis_rows.is_empty() {
+            let mut parts: Vec<String> = Vec::new();
+            for r in &chassis_rows {
+                let layer_cost = r.cand.cost * f64::from(r.qty);
+                // 本层需求口数：从同名需求行的硬约束里取光口/电口最大值，用于说清「缺多大的固定机」
+                let need = demand
+                    .lines
+                    .iter()
+                    .find(|l| l.label == r.label)
+                    .map(|l| {
+                        l.hard
+                            .iter()
+                            .filter(|h| h.slot == "fiber_ports" || h.slot == "fiber_10g_ports")
+                            .filter_map(|h| match h.kind {
+                                ictwb_match::Kind::AtLeast(n) => Some(n),
+                                _ => None,
+                            })
+                            .fold(0.0_f64, f64::max)
+                    })
+                    .unwrap_or(0.0);
+                let mut one = format!(
+                    "{}×{}，该层成本 {:.0} 元",
+                    r.label, r.qty, layer_cost
+                );
+                if need > 0.0 {
+                    one.push_str(&format!(
+                        "（需要 ≥{need:.0} 个光口，库里没有能真正给到的固定口机，所以要 {} 台机框）",
+                        r.qty
+                    ));
+                }
+                parts.push(one);
+            }
             println!(
                 "  ⚠【需人工确认】这些层选到机框（组合型整机）：{}——机框+板卡按整机容量选中，\
-                 成本与部署形态都和固定口机不同（要插板、占机柜）；接受就按此出，不接受请补采固定口数够的机型",
-                chassis_counter.join("、")
+                 成本与部署形态都和固定口机不同（要插板、占机柜）；接受就按此出，\
+                 不接受请补采固定口数够的机型，或让客户把光口需求改成模块化扩展",
+                parts.join("；")
             );
         }
         // round 187 P1：成本未知的层不能静默按 0 混进合计——那等于把未知当已知。
