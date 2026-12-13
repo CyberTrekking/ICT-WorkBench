@@ -232,7 +232,9 @@ if __name__ == "__main__":
         # ②数据确实变了 → prev 取**上一轮的提交**（`git show <旧头 hash>:fixtures/...`），
         # 拿不到才回落到拷旧 fixture。
         old_rows = [ln for ln in FIX.read_text(encoding="utf-8").splitlines() if ln and not ln.startswith("#")]
+        prev_kept = False
         if old_rows == rows:
+            prev_kept = True
             print("PROBE_PREV_KEPT：本轮只刷头、数据行未变，prev 保留上一轮那份")
         else:
             old_head = ""
@@ -249,9 +251,12 @@ if __name__ == "__main__":
             PREV.write_text(prev_text, encoding="utf-8")
         FIX.write_text("\n".join(lines + rows) + "\n", encoding="utf-8")
         fresh.unlink(missing_ok=True)
+        # round 467（review 466 P3）：prev 被保留时原来还写「旧版存入 prev」，与实际不符——
+        # 话术跟着行为走，别让下一轮的人拿着这句话去 diff 一份根本没变的文件。
+        tail_msg = "prev 未动（只刷头）" if prev_kept else f"旧版存入 {PREV.name}"
         print(
             f"PROBE_BASELINE_UPDATED：{latest.name} 与重跑结果逐行一致，收编 {len(b)} 条 → "
-            f"{FIX.relative_to(ROOT)}（HEAD {cur} / 旧版存入 {PREV.name}）"
+            f"{FIX.relative_to(ROOT)}（HEAD {cur} / {tail_msg}）"
         )
         raise SystemExit(0)
     raise SystemExit(main())

@@ -376,6 +376,22 @@ fn ap_followed_by_area(s: &str) -> bool {
     })
 }
 
+/// round 467（review 466 P3-466-4）：地名式两段句的提示原来一律写「这层楼」——`AP 区` 不是楼。
+/// 按句子里实际出现的区域词（区/厅/楼/栋/层/座）取一个字回来，取不到就说「块地方」。
+fn place_word(s: &str) -> Option<&'static str> {
+    // 返回的是接在「这」后面的那块词：`这层楼` / `这个区域` / `这栋楼` / `这个厅` / `这层` / `这座楼`。
+    // 只写「这楼」或「这区」都不像人说的话。
+    const AREA_WORDS: [(&str, &str); 6] = [
+        ("楼", "层楼"),
+        ("栋", "栋楼"),
+        ("区", "个区域"),
+        ("厅", "个厅"),
+        ("层", "层"),
+        ("座", "座楼"),
+    ];
+    AREA_WORDS.iter().find(|(w, _)| s.contains(*w)).map(|(_, p)| *p)
+}
+
 /// 左段那批**电口**到底归谁：AP 自己，还是接 AP 的交换机？
 ///
 /// round 463（review 457 Q1）：一台 AP 只有 1～2 个网口，`AP 24 个电口` 现实里是接它的交换机的口。
@@ -452,9 +468,34 @@ fn unreadable_cn_qty(t: &str) -> Option<String> {
     };
     let is_mag = |c: char| matches!(c, '十' | '百' | '千' | '万');
     // 模糊字够不够格算进数字段（review 465 §6 的可证伪预测就按这四条判）。
+    // round 467（review 466 P2-466-1）：判邻位前**先跳过空格**。上一版数词段回扫把空格当允许字
+    // （所以 `20 万 台` 能读对），可锚点判定却拿**紧邻原字符**看——`上 百台` 里「上」右边一格
+    // 是空格 → 判成「不是模糊量词」→ 整段当边界停住 → 静默出 100 台/34900（465 同句是拒答）。
+    // 同一句只要在模糊字旁边敲个空格，判定就翻。中文报价单从 OCR / 招标文档 / Word 粘过来，
+    // 字间夹空格是常态，不能靠「客户别敲空格」兜。两条语义对齐：段里折叠空格，锚点也折叠。
+    let left_ns = |b: &[char], p: usize| -> Option<char> {
+        let mut i = p;
+        while i > 0 {
+            i -= 1;
+            if b[i] != ' ' {
+                return Some(b[i]);
+            }
+        }
+        None
+    };
+    let right_ns = |b: &[char], p: usize| -> Option<char> {
+        let mut i = p + 1;
+        while i < b.len() {
+            if b[i] != ' ' {
+                return Some(b[i]);
+            }
+            i += 1;
+        }
+        None
+    };
     let fuzzy_counts = |b: &[char], p: usize| -> bool {
-        let left = if p > 0 { Some(b[p - 1]) } else { None };
-        let right = b.get(p + 1).copied();
+        let left = left_ns(b, p);
+        let right = right_ns(b, p);
         match b[p] {
             // 「上百 / 上千 / 上万」——上 只在量级前才是模糊量词；「上 2 台」的 上 是修饰语。
             '上' => right.is_some_and(|c| matches!(c, '百' | '千' | '万')),
@@ -497,6 +538,34 @@ fn unreadable_cn_qty(t: &str) -> Option<String> {
         if hit {
             let tok: String = b[k..=i].iter().collect();
             return Some(tok.trim().to_string());
+        }
+        // round 467（review 466 P3-466-2）：`百米台` 这类「数字 + 不认识的修饰字 + 量词」，
+        // 回扫第一步就撞在不认识的字上（米），hit=false，台数回落 1 台、349 元——静默。
+        // 判词说现实里构造不出这种句子，但口径必须写明：量词左边紧挨的字不认识、
+        // 而它左边几步之内确实有数字/量级 → 判「读不出」，不回落 1 台。
+        // 收窄成「数字 + 恰好一个字 + 量词」：中间只能隔一个不认识的字，且它的左边紧挨数字/量级。
+        // 放宽成「四步内找到数字」会误伤产品名词——`24个2.5G光模块 2台` 里「块」的左边是「模」、
+        // 再左边是「光」，第四步才碰到「5」，于是整句被判读不出（round 467 自测就撞上了）。
+        // 判词说这类真句子构造不出，兜底的边界就该窄到只兜它点名的那一种形状。
+        if let Some(c0) = left_ns(&b, i) {
+            let unknown = !(is_num(c0)
+                || is_mag(c0)
+                || c0 == '.'
+                || BAD.contains(&c0)
+                || FUZZY.contains(&c0));
+            if unknown {
+                if let Some(c1) = left_ns(&b, i - 1) {
+                    if is_num(c1) || is_mag(c1) {
+                        // 从数字/量级那一格起引，客户看到的是「百米台」而不是「米台」。
+                        let start = b[..i - 1]
+                            .iter()
+                            .rposition(|c| is_num(*c) || is_mag(*c))
+                            .unwrap_or(i - 1);
+                        let tok: String = b[start..=i].iter().collect();
+                        return Some(tok.trim().to_string());
+                    }
+                }
+            }
         }
     }
     None
@@ -625,7 +694,8 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         if place_only && ap_copper_ports_without_qty(p) {
             let (cu, _) = sum_ports(p);
             notes.push(format!(
-                "「{p}」是地点 + 口数——已按「这层楼要 {cu} 个电口、由同句的交换机接入」算，没把这 {cu} 口记到 AP 头上（一台 AP 只有 1～2 个网口）；若 {cu} 是每台 AP 的口数，请写「每台 AP {cu} 个电口」后重出"
+                "「{p}」是地点 + 口数——已按「这{area}要 {cu} 个电口、由同句的交换机接入」算，没把这 {cu} 口记到 AP 头上（一台 AP 只有 1～2 个网口）；若 {cu} 是每台 AP 的口数，请写「每台 AP {cu} 个电口」后重出",
+                area = place_word(p).unwrap_or("块地方")
             ));
             continue;
         }
