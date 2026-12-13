@@ -738,11 +738,18 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
     // 整批结账本来就是对的，不该打提示。
     // 只认「引擎拆出来的行」（`分光器（X 这一层）`）：客户手写两行分光器从没说要按层，
     // 对它说「确认明细是按层拆的行」是噪声（review 264 建议①）。
-    let looks_split = |label: &str| label.starts_with("分光器（") && label.ends_with(" 这一层）");
+    // round 445（P3-443-3）：原来靠「以『分光器（』开头、以『 这一层）』结尾」判，
+    // 改一个字就静默失效。现在看 `layer` 字段（拆行时由 `plan` 写入），
+    // 名字只用来做一次「生成与比对同源」的确认——两侧都调 `splitter_row_label()`。
+    let looks_split = |r: &PlanRow| {
+        r.layer
+            .as_deref()
+            .map_or(false, |ly| r.label == splitter_row_label(ly))
+    };
     let split_rows = set
         .rows
         .iter()
-        .filter(|r| cls_of(r) == "splitter" && looks_split(&r.label))
+        .filter(|r| cls_of(r) == "splitter" && looks_split(r))
         .count();
     for link in links {
         // 同一上联方的所有下联行共用同一批口：按用量合计比容量，且每个上联方只报一次。

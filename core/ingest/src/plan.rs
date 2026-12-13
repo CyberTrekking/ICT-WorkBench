@@ -4383,6 +4383,10 @@ pub fn expand_optical(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
                 for (k, (label, n, need)) in per_layer.iter().enumerate() {
                     let mut row = base.clone();
                     row.label = splitter_row_label(label);
+                    // round 445（P3-443-3）：拆行这件事**挂在 layer 字段上**，不再只靠名字。
+                    // 下游要问「这行是不是引擎按层拆出来的」，看 `layer` 是否有值，
+                    // 比对时仍调 `splitter_row_label()`——模板改了，生成与比对一起改，不会一边静默失效。
+                    row.layer = Some(label.clone());
                     row.qty = *n;
                     // 硬条件也换成本层的：这一行的每台只要挂满本层分到的点位。
                     for r in row.hard.iter_mut() {

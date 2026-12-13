@@ -85,12 +85,23 @@ def _prefixes(models: list[str]) -> set[str]:
     """
     from collections import Counter
 
+    lists = [_tokens(m) for m in models]
     cnt: Counter[str] = Counter()
-    for m in models:
-        toks = _tokens(m)
-        if len(toks) > 1 and toks[0].isalpha() and len(toks[0]) <= 3:
+    for toks in lists:
+        if len(toks) > 1 and toks[0].isascii() and toks[0].isalpha() and len(toks[0]) <= 3:
             cnt[toks[0]] += 1
-    return {q for q, n in cnt.items() if n >= 5}
+    # round 445（P3-444-1）：光「出现 ≥5 次」不够——`ge` / `nis` / `os` / `sfp` 这些是**系列名**，
+    # 报价单再多两台就会越线，把 `MODEL-0240` 和 `MODEL-0114` 并成一台。
+    # 真正的厂商前缀必须**成对出现**：既有 `前缀-余下`，也有单独写「余下」的。没有成对写法就不剥。
+    whole = {tuple(t) for t in lists}
+    prefixes: set[str] = set()
+    for q, n in cnt.items():
+        if n < 5:
+            continue
+        tails = {tuple(t[1:]) for t in lists if t and t[0] == q and len(t) > 1}
+        if tails & whole:
+            prefixes.add(q)
+    return prefixes
 
 
 def _canon2(x: str, prefixes: set[str] | None = None) -> str:
@@ -115,7 +126,16 @@ def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], dict[str,
     if not DUMP.exists():
         return {}, {}
     uniq = list(dict.fromkeys(models))  # 去重：data 与 sku 表有重叠，重复会把「唯一命中」判成撞名
-    prefixes = _prefixes(uniq)
+    # 前缀要在**库内名 ∪ dump 名**上统计：库内全写全称、dump 常省前缀，
+    # 只看库内名就永远凑不出「成对写法」，于是什么前缀都剥不掉（445 实测正是这样，退回 7 台）。
+    files: list[tuple[Path, dict[str, str]]] = []
+    for f in sorted(DUMP.glob("*.json")):
+        try:
+            files.append((f, _leaves(json.load(open(f, encoding="utf-8")), {})))
+        except (OSError, json.JSONDecodeError):
+            continue
+    dump_names = [(lv.get("型号") or lv.get("产品型号") or f.stem) for f, lv in files]
+    prefixes = _prefixes(uniq + [n for n in dump_names if n])
     by_canon: dict[str, list[str]] = {}
     for m in uniq:
         by_canon.setdefault(_canon2(m, prefixes), []).append(m)
@@ -129,13 +149,10 @@ def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], dict[str,
         "port_dumps": 0,       # 带端口字段的份数（口径：含「总光口数」或「千兆SFP光口」字段）
         "multi_write": 0,      # 同一台有多写法（全称 / 省略前缀），去掉前缀后同串，取其一
         "ambiguous": [],       # 同键命中多台不同名字，报歧义、不猜
+        "needs_split": [],     # 官网给了万兆复用口——必须拆槽，不许并进千兆口径
         "not_quoted": [],      # 库内查无此型号（不在报价单）
     }
-    for f in sorted(DUMP.glob("*.json")):
-        try:
-            lv = _leaves(json.load(open(f, encoding="utf-8")), {})
-        except (OSError, json.JSONDecodeError):
-            continue
+    for f, lv in files:
         stats["dump_total"] += 1
         # round 444（P3-443-1）：口径写死——「带端口字段」= 含 `总光口数` 或 `千兆SFP光口` 字段。
         # 442/443 报的 186 就是这个口径；换成「任一光/电口字段」会变成 292，两个数都真、但含义不同。
@@ -163,12 +180,16 @@ def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], dict[str,
             stats["card_hit"] += 1
             stats["card_models"].add(hit[0])
         gig, ten = lv.get("千兆光电复用口", ""), lv.get("万兆光电复用口", "")
+        # round 445（P3-444-2）：万兆复用口**不能**并进 `combo_ports`（那是千兆口径）。
+        # 并进来会让「电口 + 千兆光口 − 复用」算出比真实更小的物理口，结果页还写「千兆光口」。
+        # 今天 0 台；一旦出现就停下来报「需拆 combo_10g_ports」，不静默错。
+        mt = re.match(r"\s*(\d+)", ten or "")
+        if mt and int(mt.group(1)) > 0:
+            stats["needs_split"].append(f"{name}：万兆光电复用口={ten}")
         got: tuple[int, str] | None = None
-        for field, val in (("千兆光电复用口", gig), ("万兆光电复用口", ten)):
-            m = re.match(r"\s*(\d+)", val or "")
-            if m and int(m.group(1)) > 0:
-                got = (int(m.group(1)), f"{field}={val}")
-                break
+        m = re.match(r"\s*(\d+)", gig or "")
+        if m and int(m.group(1)) > 0:
+            got = (int(m.group(1)), f"千兆光电复用口={gig}")
         # 两侧都写「不支持」才算官否认复用（26 口那台就是这种：26 = 24 千兆 + 2 万兆）
         if got is None and not (gig.strip() == "不支持" and ten.strip() == "不支持"):
             total = lv.get("总光口数", "") or lv.get("千兆SFP光口", "")
@@ -249,6 +270,8 @@ def main() -> int:
         data.setdefault("__SELFTEST__", {"combo_ports": 9.0, "copper_ports": 8.0, "fiber_ports": 8.0})
         dumps["__SELFTEST_DUMP__"] = (8, "自测注入")
     bad = violations(data) + reverse_missing(data, dumps)
+    for item in stats.get("needs_split") or []:
+        bad.append(f"{item}（`combo_ports` 是千兆口径，万兆复用必须拆槽后再说）")
     if self_test:
         hit_a = any("__SELFTEST__" in b for b in bad)
         hit_d = any("__SELFTEST_DUMP__" in b for b in bad)
@@ -262,9 +285,15 @@ def main() -> int:
                 print(f"  {b}")
             return 1
         # round 443（P3-442-2）：前缀/分隔符/大小写归一到同一个键，但相邻编号绝不许归一。
-        fake = [f"PFX-60{n:02d}" for n in range(10)]  # 造一批同前缀名字，让前缀统计自己认出来
+        # 造「有前缀 + 无前缀」成对写法：只有成对出现才认前缀（P3-444-1）
+        fake = [f"PFX-60{n:02d}" for n in range(10)] + [f"60{n:02d}" for n in range(10)]
         pfx = _prefixes(fake)
         assert pfx == {"pfx"}, pfx
+        # 反例：系列名光出现、没有成对写法 → 不许当厂商前缀（否则 MODEL-0241 与 GE-X 会被并成一台）
+        series = [f"PFX-GE-SFP-{n}" for n in range(10)] + [f"PFX-GE-{n}" for n in range(10)]
+        assert "ge" not in _prefixes(series), _prefixes(series)
+        # 中文首段不许当前缀（`包-…` 这类）
+        assert "包" not in _prefixes([f"包-ZJHK-{n:03d}" for n in range(10)]), _prefixes([f"包-ZJHK-{n:03d}" for n in range(10)])
         assert _canon2("PFX-6002", pfx) == _canon2("6002", pfx) == _canon2("pfx 6002", pfx)
         assert _canon2("PFX-6002", pfx) != _canon2("PFX-6003", pfx)
         assert _canon2("PFX-310 V2", pfx) == _canon2("310_V2", pfx), "分隔符与大小写也要统一"
