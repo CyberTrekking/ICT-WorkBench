@@ -249,6 +249,14 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
 
     fn starts_qty_device(s: &str) -> bool {
         let s = s.trim_start();
+        // round 464（review 462 P3-462-1）：`30 台 AP，共 2 台交换机` 里的「共」会把句首的后缀吃掉，
+        // `"共 2 台交换机"` 不以数字开头 → 不拆 → 整句并成一段 → 拒答只提交换机，AP 那半无声消失。
+        // 「共 / 合计 / 总共」只是语气词，去掉不影响台数。
+        let s = ["一共", "合计", "总共", "共"]
+            .iter()
+            .find_map(|w| s.strip_prefix(*w))
+            .map(|r| r.trim_start())
+            .unwrap_or(s);
         // round 460：`两台交换机` 也是「N 台 + 设备」，切分点要认得出（否则整句并回一段）。
         if let Some((_, used)) = cn_numeral_prefix(s) {
             if s[used..].trim_start().starts_with('台') {
@@ -355,30 +363,87 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
     (out, changed)
 }
 
-/// `AP 24 个电口`：点名了 AP、只写电口、又没写台数。
-///
-/// round 463（review 457 Q1 指的方向）：一台 AP 只有 1～2 个网口，24 个电口现实里是**接 AP 的交换机**的口。
-/// 这种左段不能当「写了设备」用来拆段——按设备名拆，24 口会被记成「1 台 AP 要 24 个电口」，
-/// 库里一台 AP 都没这个数，整单直接配不出来（`AP 24 个电口，2 台交换机` 实测 0 可选）。
-fn ap_copper_ports_without_qty(s: &str) -> bool {
-    if s.contains('台') {
-        return false;
-    }
-    // `AP 区 / AP 厅 / AP 楼` 里的 AP 是地名（见 `strip_ap_place`），跟「AP 要几个口」不是一回事，
-    // 别给地名句子也加一条「按交换机算」的提示。
+/// `AP` 后面紧跟区域词（区/厅/楼/栋/层/座）——这个 AP 是地名的一部分，不是设备。
+fn ap_followed_by_area(s: &str) -> bool {
     const AREA_WORDS: [&str; 6] = ["区", "厅", "楼", "栋", "层", "座"];
-    if let Some(i) = s.find("AP") {
-        let tail = s[i + 2..].trim_start();
-        if AREA_WORDS.iter().any(|w| tail.starts_with(*w)) {
-            return false;
+    // 大小写都要认：客户写 `ap 楼` 和 `AP 楼` 是同一句（本文件其他地方也同时认 AP/ap）。
+    ["AP", "ap"].iter().any(|w| match s.find(*w) {
+        Some(i) => {
+            let tail = s[i + w.len()..].trim_start();
+            AREA_WORDS.iter().any(|a| tail.starts_with(*a))
         }
-    }
+        None => false,
+    })
+}
+
+/// 左段那批**电口**到底归谁：AP 自己，还是接 AP 的交换机？
+///
+/// round 463（review 457 Q1）：一台 AP 只有 1～2 个网口，`AP 24 个电口` 现实里是接它的交换机的口。
+/// 这种左段不能当「写了设备」用来拆段——按设备名拆，24 口会被记成「1 台 AP 要 24 个电口」，
+/// 库里一台 AP 都没这个数，整单直接配不出来。
+///
+/// round 464（review 462 P2-462-2）：`台 + 修饰语 + AP 楼` 被上一轮放宽修饰语认成了设备名，
+/// 于是 `2 台双频 AP 楼 24 个电口，2 台交换机` 从 461 的 `switch×2 / 698` 退成 `ap×2 / 无金额`。
+/// 判定补一条：**AP 后面跟区域词时（AP 楼 = 地名），这批电口也不归 AP**——地名里的 AP 不是设备，
+/// 台数记在 AP 上只是客户写句子的习惯。
+///
+/// 只看电口：写光口的仍是 AP 上联（`AP 要 4 个千兆光口` 老行为不动）。
+fn ap_copper_ports_without_qty(s: &str) -> bool {
     if !["AP", "ap", "无线"].iter().any(|w| s.contains(w)) {
         return false;
     }
     let (cu, fi) = sum_ports(s);
-    cu > 0 && fi == 0
+    if cu == 0 || fi > 0 {
+        return false;
+    }
+    !s.contains('台') || ap_followed_by_area(s)
 }
+
+/// round 464（review 462 P3-462-2）：句尾只有台数、没写设备（`30 台 AP，共 5 台`）。
+/// 这段原来被静默丢掉——30 台 AP 的账照出，尾巴的 5 台一声不响。
+/// 判据：去掉「共/合计/总共」后只剩数字 + 量词，没有设备词也没有口数。
+fn tail_only_qty_seg(s: &str) -> bool {
+    let mut rest = s.trim();
+    for p in ["一共", "合计", "总共", "共"] {
+        if let Some(t) = rest.strip_prefix(p) {
+            rest = t.trim_start();
+        }
+    }
+    rest.chars().any(|c| c.is_ascii_digit())
+        && rest.chars().all(|c| {
+            c.is_ascii_digit()
+                || c.is_whitespace()
+                || matches!(c, '台' | '只' | '套' | '块' | '条' | '对' | '根' | '箱' | '张' | '片')
+        })
+}
+
+/// round 464（review 462 P3-462-3）：**读不出来的台数必须拒答，不许回落 1 台**。
+///
+/// 判词给的口径（§6）：「读得出」= 整段中文数字能被文法完整覆盖；「读不出」= 出现文法外字符
+/// （廿/俩/壹/佰/〇/半/几/数）——那就说出读不出来，让人改成阿拉伯数字。
+/// 现状是 `24 口交换机 廿台` 静默读成 1 台（349 元），少 19 台比拒答危险得多。
+fn unreadable_cn_qty(t: &str) -> Option<String> {
+    const BAD: [char; 19] = [
+        '廿', '卅', '俩', '仨', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖', '拾', '佰', '仟',
+        '〇', '半', '几',
+    ];
+    let b: Vec<char> = t.chars().collect();
+    for i in 0..b.len() {
+        if !BAD.contains(&b[i]) {
+            continue;
+        }
+        let mut j = i + 1;
+        while j < b.len() && (b[j] == ' ' || BAD.contains(&b[j]) || is_cn_num(b[j])) {
+            j += 1;
+        }
+        if j < b.len() && b[j] == '台' {
+            let tok: String = b[i..=j].iter().collect();
+            return Some(tok);
+        }
+    }
+    None
+}
+
 pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     // D-494：只写了数量的段（「1台」「2 台」）是上一段的尾巴，要并回去，不能丢。
     // 真实清单按行写时就是「名称 规格」换行「1台」——丢掉尾巴，整行就没有台数，
@@ -401,6 +466,33 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     }
     let mut lines: Vec<Value> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
+    // round 464（review 462 P3-462-2）：句尾一段只有台数、没写设备时不能静默丢——出声，但不猜它归谁。
+    // 逗号没被拆开时（右边不是「N 台+设备」），尾巴会留在最后一段里面，也要查一次。
+    {
+        let mut tail_piece: Option<String> = None;
+        if let Some(last) = segs.last().cloned() {
+            let pieces: Vec<&str> = last
+                .split(['，', ',', '、'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if pieces.len() > 1 {
+                if let Some(p) = pieces.last() {
+                    if *p != last.trim() && tail_only_qty_seg(p) {
+                        tail_piece = Some((*p).to_string());
+                    }
+                }
+            } else if segs.len() > 1 && tail_only_qty_seg(&last) {
+                tail_piece = Some(last.trim().to_string());
+                segs.pop();
+            }
+        }
+        if let Some(p) = tail_piece {
+            notes.push(format!(
+                "句尾「{p}」只写了台数、没写是哪样设备，没算进任何一层——若它就是上面那批的合计，请写成一句（如「5 台交换机」）重出"
+            ));
+        }
+    }
     // round 456（review 453 P2-453-2）：「已按两段读」这句话原来拼在待解析文本尾部，
     // 客户一个字也看不到（grep 整份输出零命中）。现在直接进 notes，结果页能看见。
     if comma_split {
@@ -413,7 +505,8 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     // 这个替换必须说出来：客户写的是 AP，账记在交换机上，不说就是他看不懂的账。
     for part in text.split(['，', ',', '、', '；', ';']) {
         let p = part.trim();
-        if ap_copper_ports_without_qty(p) {
+        let place_only = !p.contains('台') && ap_followed_by_area(p);
+        if ap_copper_ports_without_qty(p) && !place_only {
             let (cu, _) = sum_ports(p);
             notes.push(format!(
                 "「{p}」的 {cu} 个电口已按「接 AP 的那台交换机」算（一台 AP 只有 1～2 个网口，{cu} 口不是 AP 的口）；\
@@ -1614,6 +1707,31 @@ fn qty_of_with(chars: &[char], only_tai: bool) -> Option<u32> {
         if k < j {
             let t: String = chars[k..j].iter().collect();
             if let Some(n) = cn_value(&t) {
+                // round 464（review 462 P2-462-1）：从「台」往前只扫中文，`20 万台` 只吃到「万」=10000，
+                // 前面的 20 被丢掉——20 万台读成 1 万台，金额差 19 倍且不出声。
+                // 「只有单位」的中文段（十/百/千/万）要跟紧贴的阿拉伯数字（可带小数点）相乘。
+                let scale_only = t.chars().all(|c| matches!(c, '十' | '百' | '千' | '万'));
+                if scale_only {
+                    let mut d = k;
+                    while d > 0 && chars[d - 1] == ' ' {
+                        d -= 1;
+                    }
+                    let mut tail: Vec<char> = Vec::new();
+                    while d > 0 && (chars[d - 1].is_ascii_digit() || chars[d - 1] == '.') {
+                        tail.push(chars[d - 1]);
+                        d -= 1;
+                    }
+                    tail.reverse();
+                    let num: String = tail.iter().collect();
+                    if !num.is_empty() && num != "." {
+                        if let Ok(f) = num.parse::<f64>() {
+                            let total = (f * n as f64).round();
+                            if (1.0..1e9).contains(&total) {
+                                return Some(total as u32);
+                            }
+                        }
+                    }
+                }
                 return Some(n);
             }
         }
@@ -3608,6 +3726,11 @@ const SCENES: &[(&str, &str)] = &[
 /// round 462（review 460 的另一个点）：这里原来**自己算了一遍**中文数字（`DIGITS` 表 + 百），
 /// 和 `cn_value` 是两套实现——`cn_value` 认得的一改，这里就跟不上（`一万台` 正是这么漏的）。
 /// 现在统一调 `cn_value`：只有一个读数口径，单位词表仍按「后面紧跟量词才换」这条老规则。
+///
+/// round 464（review 462 P2-462-1）：**阿拉伯数字 + 千/万 要相乘**。
+/// `24 口交换机 20 万台` 原来把「万」当成独立的 10000，输出「20 10000台」，`qty_of_with`
+/// 从「台」往前只吃到紧贴的 10000 → 读成 10000 台、金额 349 万（应 6980 万），**静默少 19/20**。
+/// 判据：中文段只剩单位字（千/万/十/百）且前面紧挨 ASCII 数字（可带小数点）时，按倍数相乘。
 fn cn_to_arabic(t: &str) -> String {
     let units = ['个', '台', '口', '条', '只', '块', '套'];
     let b: Vec<char> = t.chars().collect();
@@ -3625,10 +3748,40 @@ fn cn_to_arabic(t: &str) -> String {
         }
         let seg: String = b[start..i].iter().collect();
         let next_is_unit = i < b.len() && units.contains(&b[i]);
-        match cn_value(&seg) {
-            Some(v) if next_is_unit => out.push_str(&v.to_string()),
-            _ => out.push_str(&seg),
+        let Some(v) = cn_value(&seg) else {
+            out.push_str(&seg);
+            continue;
+        };
+        if !next_is_unit {
+            out.push_str(&seg);
+            continue;
         }
+        // `万` / `千` / `十万` 这种「只有单位、没有个位」的段：前面紧挨阿拉伯数字就相乘。
+        let scale_only = seg.chars().all(|c| matches!(c, '十' | '百' | '千' | '万'));
+        if scale_only {
+            let chars: Vec<char> = out.chars().collect();
+            let mut d = chars.len();
+            while d > 0 && chars[d - 1] == ' ' {
+                d -= 1;
+            }
+            let mut e = d;
+            while e > 0 && (chars[e - 1].is_ascii_digit() || chars[e - 1] == '.') {
+                e -= 1;
+            }
+            let tail: String = chars[e..d].iter().collect();
+            if !tail.is_empty() && tail != "." {
+                if let Ok(f) = tail.parse::<f64>() {
+                    let total = (f * v as f64).round();
+                    if (1.0..1e9).contains(&total) {
+                        let prefix: String = chars[..e].iter().collect();
+                        out = prefix;
+                        out.push_str(&format!("{}", total as u64));
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push_str(&v.to_string());
     }
     out
 }
@@ -4008,6 +4161,29 @@ fn ceil_div(a: u32, b: u32) -> u32 {
 /// 只在有依据时才生成层：说了端口才出交换层，说了无线才出 AP 层。
 /// 一层都出不来就返回 `Err`，让调用方去问人，而不是配一个空方案。
 pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
+    // round 464（review 462 P3-462-2）：句尾只有台数、没写设备的段不能静默丢。
+    // bom_layers 走不到时（单层直读路径）这条提示由这里出，两处同文案。
+    let tail_qty_note: Option<String> = {
+        let parts: Vec<&str> = title
+            .split(['，', ',', '、', '；', ';'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        match parts.last() {
+            Some(last) if parts.len() > 1 && tail_only_qty_seg(last) => {
+                Some(format!(
+                    "句尾「{last}」只写了台数、没写是哪样设备，没算进任何一层——若它就是上面那批的合计，请写成一句（如「5 台交换机」）重出"
+                ))
+            }
+            _ => None,
+        }
+    };
+    // round 464（review 462 P3-462-3）：台数读不出来就拒答，不许当 1 台往下算。
+    if let Some(tok) = unreadable_cn_qty(title) {
+        return Err(format!(
+            "这句的台数写法认不出来（「{tok}」）——廿 / 俩 / 壹佰 / 〇 / 半 这类写法不清楚是几台，请改成阿拉伯数字（如「20 台」）后重出"
+        ));
+    }
     let mut lines: Vec<Value> = Vec::new();
     // D-588（round 453）：原话里逗号连写了两种设备时，必须让客户知道这句被读成了两段。
     let (_, comma_split) = split_comma_layers(title);
@@ -4280,6 +4456,8 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         || ap_only_line_used
         // round 453：逗号连写被拆成两段，也要在结果页说一句。
         || comma_split
+        // round 464：句尾只有台数的段被丢掉时也要出声。
+        || tail_qty_note.is_some()
     {
         // D-539：解析窗口的提示原来进不了结果页（D-523 同一个坑）。
         // 高速光口配不出来必须写在交付页上，否则客户按方案施工会当场缺口。
@@ -4339,6 +4517,9 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 "需求里出现「BASE-T（网线标准）＋ 光口/SFP」：这是自相矛盾的写法，BASE-T 只能走网线，光纤那边是 BASE-SR / BASE-LR。这一段按**电口**记，若客户真要光口，请改写成「万兆光口」或「10GBASE-SR」再出一版"
                     .to_string(),
             );
+        }
+        if let Some(t) = &tail_qty_note {
+            notes.push(t.clone());
         }
         out["parse_notes"] = json!(notes);
     }

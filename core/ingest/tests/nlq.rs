@@ -2423,6 +2423,37 @@ fn chinese_numerals_reach_qty() {
         let lines = d["lines"].as_array().expect("要有层");
         assert_eq!(lines[0]["qty"], want, "万/千台数没进 qty：{t} → {d}");
     }
+
+    // round 464（review 462 P2-462-1）：阿拉伯数字 + 千/万 必须**相乘**。
+    // 原来 `20 万台` 只读到「万」=10000，前面的 20 被丢掉：20000 台的单子读成 10000 台
+    // （24 口机差 349 万 vs 698 万），而且一声不响。判据就是乘法本身。
+    for (t, want) in [
+        ("24 口交换机 20 万台", 200000.0),
+        ("24 口交换机 2 万台", 20000.0),
+        ("24 口交换机 1.5 万台", 15000.0),
+        ("24 口交换机 2 千台", 2000.0),
+        ("24 口交换机 二十万台", 200000.0),
+    ] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        assert_eq!(lines[0]["qty"], want, "阿拉伯+千/万 没相乘：{t} → {d}");
+    }
+
+    // round 464（review 462 P3-462-3）：读不出来的写法必须拒答，**不许回落 1 台**。
+    // 判词 §6 的口径：出现文法外字符（廿/俩/壹佰/〇/半）就是「读不出」，要说出读不出来。
+    for t in [
+        "24 口交换机 廿台",
+        "24 口交换机 俩台",
+        "24 口交换机 壹佰台",
+        "24 口交换机 二〇台",
+        "24 口交换机 半台",
+    ] {
+        let err = demand_of_err(t).expect_err(&format!("读不出的台数必须拒答，不能当 1 台：{t}"));
+        assert!(err.contains("台数写法认不出来"), "拒答要说清是台数读不出：{t} → {err}");
+    }
+    // 别打偏：`AP 几个口` 问的是端口数，不是台数读不出——这句不许被台数拒答顶掉
+    let e = demand_of_err("AP 几个口").expect_err("这句本来也配不出来");
+    assert!(!e.contains("台数写法认不出来"), "端口提问不该被台数拒答顶掉：{e}");
 }
 
 #[test]
@@ -2600,6 +2631,72 @@ fn ap_with_copper_ports_only_is_the_switch_that_feeds_it() {
         assert!(
             !d["parse_notes"].to_string().contains("接 AP 的那台交换机"),
             "地名不该出这条提示：{t} → {d}"
+        );
+    }
+
+    // round 464（review 462 P2-462-2）：上一轮把「台 + 修饰语 + AP」放宽成设备名后，
+    // `2 台双频 AP 楼 24 个电口，2 台交换机` 从 461 的 switch×2/698 退成 ap×2/无金额——
+    // 地名里的 AP 被当设备，24 口记到 AP 头上，客户明写的 2 台交换机也丢了。
+    // 判据：三种修饰语都必须回到「一层 switch、24 口、2 台」。
+    for t in [
+        "2 台双频 AP 楼 24 个电口，2 台交换机",
+        "2 台无线 AP 楼 24 个电口，2 台交换机",
+        "2 台千兆 AP 楼 24 个电口，2 台交换机",
+    ] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        assert_eq!(lines.len(), 1, "地名里的 AP 不许单独成层：{t} → {d}");
+        assert_eq!(lines[0]["class"], "switch", "{t} → {d}");
+        assert_eq!(lines[0]["qty"], 2.0, "台数取交换机那半：{t} → {d}");
+        assert_eq!(lines[0]["hard"][0]["at_least"], 24.0, "24 口要落在这层：{t} → {d}");
+        assert!(
+            d["parse_notes"].to_string().contains("接 AP 的那台交换机"),
+            "换了账必须说出来：{t} → {d}"
+        );
+    }
+
+    // 小写 `ap 楼` 是同一句话（大小写不该改变账）：电口同样归交换机，并出声
+    let small = demand_of("2 台双频 ap 楼 24 个电口，2 台交换机");
+    assert_eq!(small["lines"][0]["class"], "switch", "{small}");
+    assert_eq!(small["lines"][0]["qty"], 2.0, "{small}");
+    assert!(
+        small["parse_notes"].to_string().contains("接 AP 的那台交换机"),
+        "小写 ap 也要说明换账：{small}"
+    );
+
+    // 没有电口时不许多嘴：`30 台 AP 楼，2 台交换机` 仍是 AP 层（461 的老口径）
+    let d = demand_of("30 台 AP 楼，2 台交换机");
+    assert_eq!(d["lines"][0]["class"], "ap", "{d}");
+    assert_eq!(d["lines"][0]["qty"], 30.0, "{d}");
+}
+
+#[test]
+fn gong_and_bare_qty_tail_are_not_silent() {
+    // round 464（review 462 P3-462-1）：「共」只是语气词，不许把拆分打掉。
+    // 原来 `30 台 AP，共 2 台交换机` 整句拒答（只提交换机，AP 那半无声消失）；
+    // 去掉「共」就正常——同一句话，不能因为多一个「共」结果不同。
+    for t in [
+        "30 台 AP，共 2 台交换机",
+        "30 台 AP，合计 2 台交换机",
+        "30 台 AP，一共 2 台交换机",
+    ] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        assert_eq!(lines.len(), 1, "AP 层要出来、交换机缺端口走追问：{t} → {d}");
+        assert_eq!(lines[0]["class"], "ap", "{t} → {d}");
+        assert_eq!(lines[0]["qty"], 30.0, "{t} → {d}");
+        assert!(
+            d["parse_notes"].to_string().contains("2 台交换机"),
+            "被放到一边的那半必须点名：{t} → {d}"
+        );
+    }
+
+    // round 464（review 462 P3-462-2）：句尾只有台数、没写设备，不能静默丢。
+    for t in ["30 台 AP，共 5 台", "30 台 AP，2 台交换机，共 5 台"] {
+        let d = demand_of(t);
+        assert!(
+            d["parse_notes"].to_string().contains("只写了台数"),
+            "句尾台数丢了要出声：{t} → {d}"
         );
     }
 }
