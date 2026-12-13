@@ -423,28 +423,102 @@ fn tail_only_qty_seg(s: &str) -> bool {
 /// （廿/俩/壹/佰/〇/半/几/数）——那就说出读不出来，让人改成阿拉伯数字。
 /// 现状是 `24 口交换机 廿台` 静默读成 1 台（349 元），少 19 台比拒答危险得多。
 fn unreadable_cn_qty(t: &str) -> Option<String> {
-    const BAD: [char; 19] = [
+    // round 465（review 464 P2-464-1）：上一版是「**从怪字往右**扫到紧邻的『台』」，于是
+    // `几十台`（怪字「几」后面还夹着「十」）扫到「十」就停了，漏掉——客户写「几十」，
+    // 系统静默按 10 台出价（3490 元）。`上百台`/`几百台` 同理静默 100。
+    // 现在反过来：**从量词往左**回扫那一段数字串，段里有任何「读不出」的字就拒答。
+    // 量词集合与 `qty_of_with` 对齐（台/套/对/块/条/根/箱/只/张/片）——`廿套` 也是整机台数。
+    const UNITS: [char; 10] = ['台', '套', '对', '块', '条', '根', '箱', '只', '张', '片'];
+    // 读不出的字：繁写数字、五以上大写（壹/贰/叁/肆…）、〇、半、口语「俩/仨」、廿/卅。
+    const BAD: [char; 20] = [
         '廿', '卅', '俩', '仨', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖', '拾', '佰', '仟',
-        '〇', '半', '几',
+        '〇', '半', '几', '余',
     ];
+    // 模糊量词：几/数/多/上（「几十」「数十」「上百」「上千」）——同样给不出一个确定的台数。
+    const FUZZY: [char; 4] = ['几', '数', '多', '上'];
+    // 回扫时允许出现在这一串里的字（数字、数量级、怪字、疑问/模糊词、小数点、空格）。
+    let in_span = |c: char| {
+        c.is_ascii_digit()
+            || c == '.'
+            || c == ' '
+            || c == '零'
+            || matches!(c, '十' | '百' | '千' | '万')
+            || BAD.contains(&c)
+            || FUZZY.contains(&c)
+    };
     let b: Vec<char> = t.chars().collect();
     for i in 0..b.len() {
-        if !BAD.contains(&b[i]) {
+        if !UNITS.contains(&b[i]) {
             continue;
         }
-        let mut j = i + 1;
-        while j < b.len() && (b[j] == ' ' || BAD.contains(&b[j]) || is_cn_num(b[j])) {
-            j += 1;
+        let mut k = i;
+        while k > 0 && in_span(b[k - 1]) {
+            k -= 1;
         }
-        if j < b.len() && b[j] == '台' {
-            let tok: String = b[i..=j].iter().collect();
-            return Some(tok);
+        if k == i {
+            continue;
+        }
+        let span = &b[k..i];
+        // 只有「阿拉伯数字 + 小数点」的串是正常写法（`2`、`1.5`），放行。
+        let has_bad = span.iter().any(|c| BAD.contains(c) || FUZZY.contains(c));
+        if has_bad {
+            let tok: String = b[k..=i].iter().collect();
+            return Some(tok.trim().to_string());
+        }
+    }
+    None
+}
+
+/// round 465（review 464 P3）：`24 口交换机 20 万个` —— 「20 万个」既可能是 20 万个**端口**，
+/// 也可能是 20 万台设备（写错了量词）。现状是两样都没读出来，静默按 1 台出 349 元。
+/// 判据：数字 + 千/万 + 「个」，且「个」后面不是电/光/口/点/房/间（那是端口或点位，合法）；
+/// 命中就拒答，问清是「20 万台」还是「20 万个电口」。
+fn ambiguous_ge_units(t: &str) -> Option<String> {
+    let ok_after: [char; 6] = ['电', '光', '口', '点', '房', '间'];
+    let b: Vec<char> = t.chars().collect();
+    for i in 0..b.len() {
+        if b[i] != '个' {
+            continue;
+        }
+        if i + 1 < b.len() && ok_after.contains(&b[i + 1]) {
+            continue;
+        }
+        // 往左回扫数字串，必须同时含数字与「千/万」才算这种写法
+        let mut k = i;
+        let mut has_scale = false;
+        let mut has_digit = false;
+        while k > 0 {
+            let c = b[k - 1];
+            if c.is_ascii_digit() {
+                has_digit = true;
+                k -= 1;
+            } else if matches!(c, '十' | '百' | '千' | '万') {
+                if c == '千' || c == '万' {
+                    has_scale = true;
+                }
+                k -= 1;
+            } else if c == ' ' || c == '.' {
+                k -= 1;
+            } else {
+                break;
+            }
+        }
+        if has_scale && (has_digit || k < i) {
+            let tok: String = b[k..=i].iter().collect();
+            return Some(tok.trim().to_string());
         }
     }
     None
 }
 
 pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
+    // round 465（review 464 P2-464-1）：`几十台` / `上百台` 这类给不出确定台数的写法，
+    // 原来走分层路径时**绕过了 `to_demand` 的拒答**——`24 口交换机 几十台` 直接出 10 台/3490 元。
+    // 台数读不出就没有「按层清单」这回事：这里返回 None，把这句话交回 `to_demand`，
+    // 由它统一出一句「台数写法认不出来」（一条判据、一个出口，不再各走各的）。
+    if unreadable_cn_qty(text).is_some() {
+        return None;
+    }
     // D-494：只写了数量的段（「1台」「2 台」）是上一段的尾巴，要并回去，不能丢。
     // 真实清单按行写时就是「名称 规格」换行「1台」——丢掉尾巴，整行就没有台数，
     // 等于整行没写，9 行的整网清单会被判成「只有 1 层」。
@@ -508,9 +582,19 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         let place_only = !p.contains('台') && ap_followed_by_area(p);
         if ap_copper_ports_without_qty(p) && !place_only {
             let (cu, _) = sum_ports(p);
+            // round 465（review 463 P3）：原话只说「归谁」，没说「几台」和「每台还是合计」——
+            // 客户写 2 台交换机，note 却讲「那台」（单数）；「每台 ≥24 口、合计 48 口」的口径
+            // 又只写在 port_basis 里，两处分开容易被只读到一处。这里把三个数一次说全。
+            let sw_qty = qty_of_device(text, "交换机");
+            let qty_part = match sw_qty {
+                Some(q) if q > 0 => format!(
+                    "台数取自同句的 {q} 台交换机，按「每台 ≥{cu} 口、合计 {cu2} 口」算；若 {cu} 是整单合计，请写「合计 {cu} 口、{q} 台」",
+                    cu2 = cu * q
+                ),
+                _ => format!("没写几台——若是一次装 N 台，请写「N 台 {cu} 口交换机」"),
+            };
             notes.push(format!(
-                "「{p}」的 {cu} 个电口已按「接 AP 的那台交换机」算（一台 AP 只有 1～2 个网口，{cu} 口不是 AP 的口）；\
-                 若确实是每台 AP 都要 {cu} 个电口，请写成「每台 AP {cu} 个电口」后重出"
+                "「{p}」的 {cu} 个电口已按「接 AP 的交换机」算（一台 AP 只有 1～2 个网口，{cu} 口不是 AP 的口）；{qty_part}；若确实是每台 AP 都要 {cu} 个电口，请写成「每台 AP {cu} 个电口」后重出"
             ));
             break;
         }
@@ -4218,8 +4302,17 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     // round 464（review 462 P3-462-3）：台数读不出来就拒答，不许当 1 台往下算。
     if let Some(tok) = unreadable_cn_qty(title) {
         return Err(format!(
-            "这句的台数写法认不出来（「{tok}」）——廿 / 俩 / 壹佰 / 〇 / 半 这类写法不清楚是几台，请改成阿拉伯数字（如「20 台」）后重出"
+            "这句的台数写法认不出来（「{tok}」）——几 / 几十 / 上百 / 廿 / 俩 / 壹佰 / 〇 / 半 这类写法给不出一个确定的台数，请改成阿拉伯数字（如「20 台」）后重出"
         ));
+    }
+    // round 465（review 464 P3）：`20 万个` 没说清是台还是口——不许静默按 1 台出价。
+    if qty_of(title).is_none() {
+        if let Some(tok) = ambiguous_ge_units(title) {
+            return Err(format!(
+                "「{tok}」没写清是「多少个什么」——若是设备台数请写「{}台」，若是端口请写「{}个电口 / 光口」，两种读法价差上千倍",
+                tok.trim_end_matches('个'), tok.trim_end_matches('个')
+            ));
+        }
     }
     let mut lines: Vec<Value> = Vec::new();
     // D-588（round 453）：原话里逗号连写了两种设备时，必须让客户知道这句被读成了两段。
@@ -4233,6 +4326,14 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     let mut standby_single = false;
     // round 452：AP 只写了端口没写台数时切成 ap 层并 qty=1，这个占位要在 parse_notes 里说清。
     let mut ap_only_line_used = false;
+    // round 465（review 464 P2-463-1）：`AP 楼 24 个电口` / `AP 24 个电口` 这类**单段句**，
+    // 463 的换账 note 只挂在 `bom_layers`（要有右半「2 台交换机」才走那条），单段走的是这里，
+    // 于是方案里凭空出现一台 24 口交换机、349 元、零提示——客户问的是 AP。
+    // 一条判据：点名 AP、只有电口、没写台数 → 这台交换机是「接 AP 用的」，必须说出来。
+    let ap_copper_placeholder = looks_like_ap(title)
+        && sum_ports(title).0 > 0
+        && sum_ports(title).1 == 0
+        && n.units.is_none();
     // round 430：速率前置写法（「24G口 4个」）也要进结果页
     let rate_leading = rate_leading_ports(title);
     if let Some(c) = n.cameras {
@@ -4452,6 +4553,20 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 "你写了{subject}，但没写要几个口——补一句「24 个电口 / 8 个光口」就能配；若只是要这批机器、端口由现场定，写「按 XX 口」或直接说型号也行"
             ));
         }
+        // round 465（review 464 P3，旧账）：`AP 几个口` 被回「既没说端口，也没说无线」——
+        // 客户问的就是端口，这句自相矛盾。按「说了哪一半」分别作答。
+        if ap_word(title) || title.contains("无线") {
+            return Err(
+                "你写了要 AP / 无线，但没写几台（也没写几个点位）——补一句「N 台 AP」或「N 个房间」就能配；若要指定端口，再写「每台 N 个电口 / 光口」"
+                    .into(),
+            );
+        }
+        if title.contains("口") {
+            return Err(
+                "你写了要几个口，但没写这些口是什么设备上的、要几台——补一句「N 台交换机，每台 N 个电口」就能配"
+                    .into(),
+            );
+        }
         return Err("没能从这段话里定出要配什么（既没说端口，也没说无线）".into());
     }
 
@@ -4495,6 +4610,8 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         || comma_split
         // round 464：句尾只有台数的段被丢掉时也要出声。
         || tail_qty_note.is_some()
+        // round 465：AP 只写电口、没写台数时的占位也要出声。
+        || ap_copper_placeholder
     {
         // D-539：解析窗口的提示原来进不了结果页（D-523 同一个坑）。
         // 高速光口配不出来必须写在交付页上，否则客户按方案施工会当场缺口。
@@ -4554,6 +4671,12 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 "需求里出现「BASE-T（网线标准）＋ 光口/SFP」：这是自相矛盾的写法，BASE-T 只能走网线，光纤那边是 BASE-SR / BASE-LR。这一段按**电口**记，若客户真要光口，请改写成「万兆光口」或「10GBASE-SR」再出一版"
                     .to_string(),
             );
+        }
+        if ap_copper_placeholder {
+            let (cu, _) = sum_ports(title);
+            notes.push(format!(
+                "这句只写了 AP 和 {cu} 个电口，没写几台、也没写是哪台交换机——已按 1 台 {cu} 口交换机（接 AP 用）出价；一台 AP 只有 1～2 个网口，{cu} 口不是 AP 的口。若现场是一次装好几台，请写「N 台 {cu} 口交换机」后重出"
+            ));
         }
         if let Some(t) = &tail_qty_note {
             notes.push(t.clone());

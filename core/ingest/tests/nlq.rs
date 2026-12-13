@@ -2574,7 +2574,7 @@ fn ap_place_words_are_not_device_names() {
     let d = demand_of("AP 24 个电口，2 台交换机");
     assert_eq!(d["lines"][0]["class"], "switch", "24 口归交换机：{d}");
     assert!(
-        d["parse_notes"].to_string().contains("接 AP 的那台交换机"),
+        d["parse_notes"].to_string().contains("已按「接 AP 的交换机」算"),
         "真 AP（非地名）要出这条提示：{d}"
     );
 
@@ -2616,7 +2616,7 @@ fn ap_with_copper_ports_only_is_the_switch_that_feeds_it() {
     assert_eq!(lines[0]["qty"], 2.0, "台数取交换机那半：{d}");
     assert_eq!(lines[0]["hard"][0]["at_least"], 24.0, "24 口要落在这层：{d}");
     assert!(
-        d["parse_notes"].to_string().contains("接 AP 的那台交换机"),
+        d["parse_notes"].to_string().contains("已按「接 AP 的交换机」算"),
         "换了账必须说出来：{d}"
     );
 
@@ -2633,7 +2633,7 @@ fn ap_with_copper_ports_only_is_the_switch_that_feeds_it() {
         let d = demand_of(t);
         assert_eq!(d["lines"][0]["class"], "switch", "{t} → {d}");
         assert!(
-            !d["parse_notes"].to_string().contains("接 AP 的那台交换机"),
+            !d["parse_notes"].to_string().contains("已按「接 AP 的交换机」算"),
             "地名不该出这条提示：{t} → {d}"
         );
     }
@@ -2654,7 +2654,7 @@ fn ap_with_copper_ports_only_is_the_switch_that_feeds_it() {
         assert_eq!(lines[0]["qty"], 2.0, "台数取交换机那半：{t} → {d}");
         assert_eq!(lines[0]["hard"][0]["at_least"], 24.0, "24 口要落在这层：{t} → {d}");
         assert!(
-            d["parse_notes"].to_string().contains("接 AP 的那台交换机"),
+            d["parse_notes"].to_string().contains("已按「接 AP 的交换机」算"),
             "换了账必须说出来：{t} → {d}"
         );
     }
@@ -2664,7 +2664,7 @@ fn ap_with_copper_ports_only_is_the_switch_that_feeds_it() {
     assert_eq!(small["lines"][0]["class"], "switch", "{small}");
     assert_eq!(small["lines"][0]["qty"], 2.0, "{small}");
     assert!(
-        small["parse_notes"].to_string().contains("接 AP 的那台交换机"),
+        small["parse_notes"].to_string().contains("已按「接 AP 的交换机」算"),
         "小写 ap 也要说明换账：{small}"
     );
 
@@ -2844,4 +2844,75 @@ fn switch_word_keeps_port_line_as_switch() {
         lines.iter().all(|l| l["class"] != "ap"),
         "写了交换机就不该判成 ap 层：{d}"
     );
+}
+
+#[test]
+fn fuzzy_and_unreadable_qty_are_refused_not_guessed() {
+    // round 465（review 464 P2-464-1 / P3-464 ①②）：这几句原来都静默出数：
+    // `几十台`→10 台 3490、`上百台`→100 台 34900、`廿套`→1 台 349、`20 万个`→1 台 349。
+    // 给不出确定台数就拒答——静默编一个数写进方案，比拒答坏得多。
+    for t in [
+        "24 口交换机 几十台",
+        "24 口交换机 上百台",
+        "24 口交换机 廿套",
+        "24 口交换机 20 万个",
+    ] {
+        let e = to_demand(&digest(t), t).expect_err(&format!("「{t}」必须拒答"));
+        assert!(
+            e.contains("认不出来") || e.contains("没写清"),
+            "拒答要说清是台数写法认不出来 / 没说清单位：{e}"
+        );
+    }
+    // 不误伤：中文数字照读 / 端口读法照读 / 地名里的「壹号」「廿号」「半岛」照常
+    for (t, cls, q) in [
+        ("24 口交换机 二十台", "switch", 20.0),
+        ("24 口交换机 20 万个电口", "switch", 8334.0),
+        ("壹号厂房 24 口交换机 2 台", "switch", 2.0),
+        ("廿号机房 24 口交换机 2 台", "switch", 2.0),
+        ("半岛机房 24 口交换机 2 台", "switch", 2.0),
+        ("2 台上联交换机 24 个电口", "switch", 2.0),
+    ] {
+        let d = demand_of(t);
+        assert_eq!(d["lines"][0]["class"], cls, "「{t}」判类不能被误伤：{d}");
+        assert_eq!(d["lines"][0]["qty"], q, "「{t}」台数不能被误伤：{d}");
+    }
+}
+
+#[test]
+fn single_ap_copper_line_says_switch_is_a_placeholder() {
+    // round 465（review 464 P2-463-1）：`AP 楼 24 个电口` 单段句走的是 to_demand 这条路，
+    // 463 的换账 note 只挂在 bom_layers（要有右半「2 台交换机」），于是凭空出一台交换机、零提示。
+    for t in ["AP 楼 24 个电口", "AP 24 个电口", "AP 区 24 个电口"] {
+        let d = demand_of(t);
+        assert_eq!(d["lines"][0]["class"], "switch", "「{t}」归交换机：{d}");
+        assert_eq!(d["lines"][0]["qty"], 1.0, "「{t}」按 1 台占位：{d}");
+        let notes = d["parse_notes"].to_string();
+        assert!(
+            notes.contains("没写几台、也没写是哪台交换机"),
+            "「{t}」凭空出交换机必须说出来：{d}"
+        );
+    }
+    // 反例：没点 AP 的「机房 24 个电口」是客户要的交换机，不该套这条占位提示
+    let d = demand_of("机房 24 个电口");
+    assert_eq!(d["lines"][0]["class"], "switch", "{d}");
+    assert!(
+        !d["parse_notes"].to_string().contains("接 AP 用"),
+        "非 AP 句不许套占位提示：{d}"
+    );
+}
+
+#[test]
+fn ap_port_question_is_answered_in_kind() {
+    // round 465（review 464 P3-464 ③，旧账）：「AP 几个口」被回「既没说端口，也没说无线」——自相矛盾。
+    for t in ["AP 几个口", "AP 要几个电口"] {
+        let e = to_demand(&digest(t), t).expect_err(&format!("「{t}」要追问"));
+        assert!(
+            e.contains("要 AP / 无线"),
+            "「{t}」问的是端口，要先认下 AP 那半个：{e}"
+        );
+        assert!(
+            !e.contains("既没说端口，也没说无线"),
+            "「{t}」不许回自相矛盾的旧文案：{e}"
+        );
+    }
 }
