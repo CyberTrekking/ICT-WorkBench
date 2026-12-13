@@ -2383,6 +2383,14 @@ fn refusal_says_counts_ports_not_wireless() {
     let bare = demand_of_err("交换机").expect_err("这句也该拒答");
     assert!(!bare.contains("这台"), "没写台数就别替他说「这台」：{bare}");
     assert!(bare.contains("你写了交换机"), "{bare}");
+
+    // round 462（review 461 P2-461-1）：台数必须来自**这台设备自己那一段**。
+    // 原来拿全句台数配「句里有交换机」：`30 台无线AP楼，2 台交换机` 被回成「你写了 30 台交换机」，
+    // 台数是 AP 的、设备名是交换机的，一句话两处都说错。这句修完后已能出 AP 层，
+    // 所以换一句仍会拒答的写法钉住口径。
+    let d = demand_of_err("30 台服务器，2 台交换机").expect_err("应当拒答");
+    assert!(d.contains("你写了 2 台交换机"), "台数要取交换机自己那一段：{d}");
+    assert!(!d.contains("30 台交换机"), "不许把 30 台安到交换机头上：{d}");
 }
 
 #[test]
@@ -2403,6 +2411,18 @@ fn chinese_numerals_reach_qty() {
     let lines = d["lines"].as_array().unwrap();
     assert_eq!(lines.len(), 1, "AP 层出来、交换机缺端口走追问：{d}");
     assert_eq!(lines[0]["qty"], 30.0, "{d}");
+
+    // round 462（review 460 P2-460-2）：`千 / 万` 原来不认——`24 口交换机 一万台` 抽不到台数，
+    // 整行按 **1 台** 出，少 9999 台还不吭声。这类静默错数比拒答危险。
+    for (t, want) in [
+        ("24 口交换机 一万台", 10000.0),
+        ("24 口交换机 三千五百台", 3500.0),
+        ("24 口交换机 一千台", 1000.0),
+    ] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        assert_eq!(lines[0]["qty"], want, "万/千台数没进 qty：{t} → {d}");
+    }
 }
 
 #[test]
@@ -2526,6 +2546,20 @@ fn ap_place_words_are_not_device_names() {
         assert_eq!(lines[0]["qty"], 30.0, "30 台不许丢：{t} → {d}");
         let notes = d["parse_notes"].to_string();
         assert!(notes.contains("没写端口数"), "后半要点名追问：{t} → {d}");
+    }
+
+    // round 462（review 461 P2-461-1）：台和 AP 之间夹修饰语（`无线 AP`）也是同一件事。
+    // 原来判不出设备名 → 不拆段 → 整句丢弃，拒答还写成「你写了 30 台交换机」。
+    for t in ["30 台无线AP楼，2 台交换机", "30 台无线 AP 楼，2 台交换机"] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("这句必须还能配：{t}");
+        assert_eq!(lines.len(), 1, "只出 AP 层（交换机缺端口走追问）：{t} → {d}");
+        assert_eq!(lines[0]["class"], "ap", "{t} → {d}");
+        assert_eq!(lines[0]["qty"], 30.0, "30 台 AP 不许丢：{t} → {d}");
+        assert!(
+            d["parse_notes"].to_string().contains("没写端口数"),
+            "交换机那半仍要追问：{t} → {d}"
+        );
     }
 }
 

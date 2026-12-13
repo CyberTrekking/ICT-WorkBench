@@ -6138,23 +6138,76 @@ mod tests {
         assert_eq!(d3.lines[0].hard.len(), 1, "class=None 不动");
     }
 
-    /// round 461（review 459 P2-459-2）：**放宽逻辑必须接在主入口上**。
-    /// 459 的用例直接调 `relax_slots_no_class_has`（测函数），review 把主入口里的调用摘掉后
-    /// 811 条测试 + 50 项 CI 全绿，只有探针矩阵能抓——这条闸就是补那根线。
+    /// round 461（review 459 P2-459-2）、round 462 改成端到端。
+    ///
+    /// 459 的用例直接调 `relax_slots_no_class_has`（测函数）；461 改成扫 `plan.rs` 源码字面量，
+    /// **review 461 当场构造出假绿**：把真实调用那三行换成一行注释、注释里原样写上那段字面量，
+    /// 用例照样 ok，而同一棵树上 `机房 4 个光口，2 台路由器` 已经从有金额退回无金额。
+    /// 结论：护栏必须判**行为**。这里直接拿「gateway 一台都没登记光口」的需求跑主入口——
+    /// 摘掉那三行调用，这句必然配不出来 / 不出声，这条就红。
     #[test]
     fn 放宽逻辑必须接在配单主入口上() {
-        let all = include_str!("plan.rs");
-        // 只看实现部分：`#[cfg(test)]` 之后是本文件，断言字符串本身就在里面，
-        // 不切掉的话 `contains` 永远为真（第一版就这么假绿过，负向自测抓到的）。
-        let src = all
-            .split("#[cfg(test)]")
-            .next()
-            .expect("plan.rs 一定有实现段");
-        // 用拼接构造 needle：源码里不存在这段连续字面量，删掉调用点就真的匹配不到。
-        let needle = ["for note in relax_slots_no_class_has(", "&mut demand_owned, cands) {"].concat();
+        let gw = Cand {
+            sku: "GW-ONLY-COPPER".into(),
+            series: None,
+            cls: Some("gateway".into()),
+            price: 100.0,
+            cost: 50.0,
+            grade: ictwb_schema::Grade::E1,
+            supply: Supply::new(),
+            facts: vec![Fact {
+                slot: "copper_ports".into(),
+                value: Some(8.0),
+                tier: None,
+                grade: ictwb_evidence::Grade::E1,
+                manual_entry: false,
+                verified: true,
+            }],
+            assembly: None,
+            over: vec![],
+            no_engine: false,
+            gateway_model: None,
+            gateway_lock: None,
+        };
+        let demand = Demand {
+            title: "机房 4 个光口，2 台路由器".into(),
+            lines: vec![LineSpec {
+                label: "机房 4 个光口，2 台路由器".into(),
+                class: Some("gateway".into()),
+                qty: 2,
+                hard: vec![Requirement {
+                    slot: "fiber_ports".into(),
+                    kind: Kind::AtLeast(4.0),
+                }],
+                expect: vec![],
+                models: vec![],
+                need_poe_budget: false,
+                layer: None,
+                auto_added: false,
+            }],
+            rules: vec![],
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        };
+        let rig = Rig {
+            parts: Default::default(),
+            edges: Vec::new(),
+            with_engine_slot: Default::default(),
+        };
+        let cfg = ictwb_scoring::Config::default();
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let (_, sets, notices) =
+            plan_all_tiers_full(&demand, &[gw], &cfg, &known, None, &[], &rig);
         assert!(
-            src.contains(&needle),
-            "放宽逻辑没接在 `plan_all_tiers_full` 上——摘掉它，`机房 4 个光口，2 台路由器` 又会变回无金额"
+            !sets.is_empty() && sets.iter().all(|s| !s.rows.is_empty()),
+            "放宽逻辑没接在配单主入口上——这句会退回「配不出来」：{notices:?}"
+        );
+        assert!(
+            notices.iter().any(|n| n.contains("都没有登记光口")),
+            "放宽接通了就必须明说「这品类没登记光口」，不许静默降级：{notices:?}"
         );
     }
 
