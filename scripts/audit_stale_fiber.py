@@ -102,38 +102,47 @@ def main() -> int:
     for m, s, old, why in c:
         print(f"  {m} {s}: 旧 {old} — {why}")
 
-    # round 432（收 P3-427-2）：「官网给了总光口数、库里却是 0」不只登记行里有。
-    # 这里只**列事实**、不写库——`fiber_ports` 到底含不含万兆，全库口径还没统一，
-    # 现在动它会和 fiber_10g_ports 叠成双计（MODEL-0223 的 26 = 24 万兆 + 2×40G 就是这种）。
-    mism: list[tuple[str, object, float]] = []
+    # round 433（P1-口径-1 落地后）：口径统一成「千兆」，这里改查**三槽合计 == 官网总光口数**。
+    # 排除 PON ONU（它的「总光口数」是分光口，不是以太网口）与库里没有该型号的行。
+    onu: set[str] = set()
+    cf = Path(".local/device-class.tsv")
+    if cf.exists():
+        for line in cf.read_text(encoding="utf-8").splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 2 and parts[1].strip() == "onu":
+                onu.add(parts[0].strip())
+    bad: list[tuple[str, float, float]] = []
+    checked = 0
     if db.exists():
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        stored = {
-            m: v
-            for m, v in conn.execute(
-                "select sku_model, norm_value from sku_param where slot_id='fiber_ports'"
-            )
-        }
+        rows: dict[str, dict[str, float]] = {}
+        for m, slot, v in conn.execute(
+            "select sku_model, slot_id, cast(norm_value as real) from sku_param "
+            "where slot_id in ('fiber_ports','fiber_10g_ports','fiber_40g_ports')"
+        ):
+            rows.setdefault(m, {})[slot] = v
         conn.close()
+        by_stem = {m.replace("/", "_"): m for m in rows}
         for f in sorted(dump.glob("*.json")):
-            m = f.stem
-            if m not in stored:
+            m = by_stem.get(f.stem, f.stem)
+            if m not in rows or m in onu:
                 continue
             try:
                 lv = leaves(json.loads(f.read_text(encoding="utf-8")))
             except Exception:
                 continue
             tot = num(lv.get("总光口数", ""))
-            if tot is None:
+            if not tot:
                 continue
-            old = num(str(stored[m]))
-            if old is not None and str(old) != str(tot):
-                mism.append((m, stored[m], tot))
-    print(f"\n== 官网总数与库值不一致（只列不改，口径待定）：{len(mism)} 行 ==")
-    for m, old, tot in mism[:20]:
-        print(f"  {m}: 库 {old}，官网总光口数 {tot}")
-    if len(mism) > 20:
-        print(f"  … 另 {len(mism) - 20} 行")
+            checked += 1
+            have = sum(rows[m].get(k, 0.0) for k in ("fiber_ports", "fiber_10g_ports", "fiber_40g_ports"))
+            if abs(have - tot) > 1e-6:
+                bad.append((m, have, tot))
+    print(f"\n== 口径核对（千兆+万兆+40G == 官网总光口数，排 ONU）：{checked} 行，不符合 {len(bad)} 行 ==")
+    for m, have, tot in bad[:20]:
+        print(f"  {m}: 三槽合计 {have:.0f} vs 官网总数 {tot:.0f}")
+    if len(bad) > 20:
+        print(f"  … 另 {len(bad) - 20} 行")
     return 0
 
 

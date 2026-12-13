@@ -2528,39 +2528,36 @@ fn append_modules(
         if !matches!(r.cand.cls.as_deref(), Some("switch") | Some("chassis")) {
             continue;
         }
-        // round 423：`fiber_ports`（总光口数）是按「官网总光口」口径采的，缺了不等于没有光口。
-        // 已知各速率的实数（万兆/40G/100G 与 25G 落在两个槽里）加起来同样能定模块数；
-        // 只有连速率都不全时才认「取不到」——否则客户写了「满配」，我们却因为一个总数字
-        // 缺失而把模块当成不用算，等于少报钱（案例3 的 64 个模块就是这种漏法）。
-        let total_ports = r.cand.supply.get("fiber_ports").copied().or_else(|| {
-            // 只取在册且按速率分开的槽；`high_speed_fiber_count` 是「25G/40G/100G 合计」的
-            // 提示桶，与 fiber_40g_ports 可能重叠，不当数用（宁可少算也不重复计）。
-            let parts = ["fiber_10g_ports", "fiber_40g_ports"];
-            let vals: Vec<f64> = parts
-                .iter()
-                .filter_map(|k| r.cand.supply.get(*k).copied())
-                .collect();
-            if vals.is_empty() {
-                None
-            } else {
-                Some(vals.iter().sum())
-            }
-        });
-        match total_ports {
-            Some(v) => {
-                let total = (v * f64::from(r.qty)).round() as u32;
-                let t = (r
-                    .cand
-                    .supply
-                    .get("fiber_10g_ports")
-                    .copied()
-                    .unwrap_or(0.0)
-                    * f64::from(r.qty))
-                .round() as u32;
+        // round 433（P1-口径-1）：`fiber_ports` 是**千兆光口**，不是「总光口数」。
+        // 端口账一直按分槽比（fiber_ports 对千兆需求、fiber_10g 对万兆需求），
+        // 原来的 `total = fiber_ports; gig = total − ten` 在「4 个千兆 + 4 个万兆」的单上
+        // 会让一台只有 4 个万兆口的机器同时顶掉 4 千兆 + 4 万兆（同一批口卖两次），
+        // 而全程不出声。这里改成三个槽各算各的：千兆 = fiber_ports，万兆 = fiber_10g，
+        // 25/40/100G 不配模块（库里没有对应模块价），只在提示里说清。
+        let q = f64::from(r.qty);
+        let port = |slot: &str| {
+            r.cand
+                .supply
+                .get(slot)
+                .map(|v| (v * q).round() as u32)
+        };
+        let g = port("fiber_ports");
+        let t = port("fiber_10g_ports").unwrap_or(0);
+        match g {
+            Some(g) => {
                 ten += t;
-                gig += total.saturating_sub(t);
+                gig += g;
             }
-            None => no_port_data.push(r.label.clone()),
+            None => {
+                // 千兆槽取不到：万兆/40G 的口还是能数出来，但**不能拿它冒充千兆**
+                // （423 的回退当时把分项之和当总数，正好是这次要改掉的错）。
+                ten += t;
+                if t == 0 {
+                    no_port_data.push(r.label.clone());
+                } else {
+                    no_port_data.push(format!("{}（只数到万兆 {} 个）", r.label, t));
+                }
+            }
         }
     }
     if ten + gig == 0 {
@@ -2571,6 +2568,12 @@ fn append_modules(
             ));
         }
         return;
+    }
+    if !no_port_data.is_empty() {
+        notes.push(format!(
+            "这些交换层只数到万兆/40G 口、千兆光口数取不到，千兆模块未计入：{}——请人工补参或按现场确认",
+            no_port_data.join("、")
+        ));
     }
 
     let full = demand.ctx.get("modules").map(|v| v == "full").unwrap_or(false);

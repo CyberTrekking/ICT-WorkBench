@@ -296,6 +296,13 @@ else
   fail "egress 三桶互斥"
 fi
 
+echo "== 光口三槽口径（千兆/万兆/40G）=="
+if python3 scripts/check_fiber_caliber.py; then
+  pass "光口三槽合计 == 官网总光口数"
+else
+  fail "光口三槽口径不一致"
+fi
+
 echo "== 族兼容契约 ↔ 引擎一致性 =="
 if python3 scripts/check_family_compat.py; then
   pass "族兼容契约（关键词逐字一致 / 落点存在 / 无散落字面量）"
