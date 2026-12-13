@@ -1,29 +1,35 @@
 #!/usr/bin/env python3
-"""round 440（review 439 D-建议①）：端口账第一片——同口复用的不变量守卫。
+"""round 440/441：端口账——光电复用口（`combo_ports`）的不变量守卫 + 官网反向核对。
 
-背景：`combo_ports`（光电复用口）在库里只有 11 行，既没进结果页，也没有任何断言；
-同一个物理口被同时登记成电口和光口这件事，之前只在 434 那 4 台 ONU 上偶然暴露过一次。
-本脚本把「复用口不能比两边都多」「复用口必须有电口和光口行」做成数据断言，
-先把口径钉住，再谈把它算进端口账。
+背景：`combo_ports` 是同一个物理口（插电口是电口、插光模块是千兆光口）。440 只做了
+「已经登记的行彼此不矛盾」——审查方 440 指出这是顺风局：官网写着「总光口数 28（含 8 个光电复用口）」
+的两台，库里 `combo_ports` 一行都没有，断言照样全绿。441 补上反向。
 
-不变量：
-  A. `combo_ports ≤ min(copper_ports, fiber_ports)`——复用的是同一批物理口，
-     不可能比任何一边还多。
-  B. 有 `combo_ports` 就必须同时有 `copper_ports` 与 `fiber_ports` 行（否则无法解释复用的是什么）。
-  C. `combo_ports ≥ 0`，且不是光口三槽之和的重复统计（combo 不许大于千兆光口数）。
+正向（库里已有的行，A/B/C）：
+  A. `combo_ports ≤ min(copper_ports, fiber_ports)`——复用口不可能比任何一边还多。
+  B. 有 `combo_ports` 就必须同时有 `copper_ports` 与 `fiber_ports` 行。
+  C. `combo_ports ≥ 0` 且 `≤ fiber_ports`（复用口也是千兆光口）。
 
-没有 `.local/ictwb.db` 时直接判 OK（干净 clone 不拦人）。
-`--self-test`：往内存里注入一行违例，必须被抓住；干净库必须全绿。
+反向（官网 → 库，D）：
+  D. 官网给了复用口数（`千兆/万兆光电复用口` 是数字，或总光口数括注「含 N 个光电复用口」）
+     ⇒ 库里必须有 `combo_ports` 行；缺行即 FAIL（不许靠「没登记就不检查」蒙过去）。
+
+没有 `.local/ictwb.db` / `.local/spec-dump` 时直接判 OK（干净 clone 不拦人）。
+`--self-test`：注入一行违例 + 一条「官网有、库里无」的假型号，两者都必须被抓；干净库必须全绿。
 """
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DB = ROOT / ".local" / "ictwb.db"
+DUMP = ROOT / ".local" / "spec-dump"
 SLOTS = ("copper_ports", "fiber_ports", "fiber_10g_ports", "fiber_40g_ports", "combo_ports")
+PAREN = re.compile(r"含\s*(\d+)\s*个(?:千兆)?光电复用口")
 
 
 def load(conn: sqlite3.Connection) -> dict[str, dict[str, float]]:
@@ -41,6 +47,57 @@ def load(conn: sqlite3.Connection) -> dict[str, dict[str, float]]:
             continue
         m = out.setdefault(model, {})
         m[slot] = max(m.get(slot, 0.0), v)
+    return out
+
+
+def _leaves(obj, out: dict[str, str]) -> dict[str, str]:
+    if isinstance(obj, dict):
+        t, v = obj.get("title"), obj.get("val")
+        if isinstance(t, str) and isinstance(v, str):
+            out.setdefault(t, v.strip())
+        for x in obj.values():
+            _leaves(x, out)
+    elif isinstance(obj, list):
+        for x in obj:
+            _leaves(x, out)
+    return out
+
+
+def _canon(x: str) -> str:
+    return re.sub(r"[^0-9a-z]", "", (x or "").lower())
+
+
+def dump_combo(models: list[str]) -> dict[str, tuple[int, str]]:
+    """官网侧：sku_id -> (复用口数, 依据)。判不出来就不进字典（不猜）。"""
+    if not DUMP.exists():
+        return {}
+    by_canon: dict[str, list[str]] = {}
+    for m in dict.fromkeys(models):  # 去重：data 与 sku 表有重叠，重复会让「唯一命中」判成撞名
+        by_canon.setdefault(_canon(m), []).append(m)
+    out: dict[str, tuple[int, str]] = {}
+    for f in sorted(DUMP.glob("*.json")):
+        try:
+            lv = _leaves(json.load(open(f, encoding="utf-8")), {})
+        except (OSError, json.JSONDecodeError):
+            continue
+        hit = by_canon.get(_canon(lv.get("型号") or lv.get("产品型号") or f.stem), [])
+        if len(hit) != 1:
+            continue
+        gig, ten = lv.get("千兆光电复用口", ""), lv.get("万兆光电复用口", "")
+        got: tuple[int, str] | None = None
+        for field, val in (("千兆光电复用口", gig), ("万兆光电复用口", ten)):
+            m = re.match(r"\s*(\d+)", val or "")
+            if m and int(m.group(1)) > 0:
+                got = (int(m.group(1)), f"{field}={val}")
+                break
+        # 两侧都写「不支持」才算官否认复用（MODEL-0115 就是这种：总数 26 只是 24 千兆 + 2 万兆）
+        if got is None and not (gig.strip() == "不支持" and ten.strip() == "不支持"):
+            total = lv.get("总光口数", "") or lv.get("千兆SFP光口", "")
+            m = PAREN.search(total)
+            if m:
+                got = (int(m.group(1)), f"官网括注「{total}」")
+        if got:
+            out[hit[0]] = got
     return out
 
 
@@ -67,6 +124,17 @@ def violations(data: dict[str, dict[str, float]]) -> list[str]:
     return bad
 
 
+def reverse_missing(data: dict[str, dict[str, float]], dumps: dict[str, tuple[int, str]]) -> list[str]:
+    bad: list[str] = []
+    for model, (n, why) in sorted(dumps.items()):
+        got = data.get(model, {}).get("combo_ports")
+        if got is None:
+            bad.append(f"{model}: 官网给了复用口 {n}（{why}），库里没有 combo_ports 行")
+        elif got + 1e-9 < n:
+            bad.append(f"{model}: 官网复用口 {n}（{why}），库里只有 {got:.0f}")
+    return bad
+
+
 def main() -> int:
     self_test = "--self-test" in sys.argv
     if not DB.exists():
@@ -74,30 +142,35 @@ def main() -> int:
         return 0
     conn = sqlite3.connect(str(DB))
     data = load(conn)
+    dumps = dump_combo(sorted(data) + sorted(r[0] for r in conn.execute("select sku_id from sku")))
     if self_test:
-        # 注入一行「复用口比两边都多」的违例：断言必须抓住它
         data.setdefault("__SELFTEST__", {"combo_ports": 9.0, "copper_ports": 8.0, "fiber_ports": 8.0})
-    bad = violations(data)
+        dumps["__SELFTEST_DUMP__"] = (8, "自测注入")
+    bad = violations(data) + reverse_missing(data, dumps)
     if self_test:
-        hit = any("__SELFTEST__" in b for b in bad)
-        if not hit:
-            print("PORT_LEDGER_FAIL：自测注入的违例没被抓住（断言失效）")
+        hit_a = any("__SELFTEST__" in b for b in bad)
+        hit_d = any("__SELFTEST_DUMP__" in b for b in bad)
+        if not (hit_a and hit_d):
+            print(f"PORT_LEDGER_FAIL：自测没抓住注入项（正向 {'ok' if hit_a else '漏'} / 反向 {'ok' if hit_d else '漏'}）")
             return 1
-        bad = [b for b in bad if "__SELFTEST__" not in b]
+        bad = [b for b in bad if "__SELFTEST" not in b]
         if bad:
             print("PORT_LEDGER_FAIL：自测时干净库也有违例：")
             for b in bad:
                 print(f"  {b}")
             return 1
-        print("PORT_LEDGER_SELFTEST_OK：注入违例被抓住，干净库全绿")
+        print("PORT_LEDGER_SELFTEST_OK：正向违例与「官网有、库里无」都被抓住，干净库全绿")
         return 0
     combos = sum(1 for m in data.values() if "combo_ports" in m)
     if bad:
-        print(f"PORT_LEDGER_FAIL：{len(bad)} 处违例（combo 行 {combos} 台）")
+        print(f"PORT_LEDGER_FAIL：{len(bad)} 处违例（combo 行 {combos} 台，官网给了复用口数的 {len(dumps)} 台）")
         for b in bad:
             print(f"  {b}")
         return 1
-    print(f"PORT_LEDGER_OK：combo 行 {combos} 台，三条不变量全过（复用口 ≤ min(电口, 千兆光口)）")
+    print(
+        f"PORT_LEDGER_OK：combo 行 {combos} 台，官网给了复用口数的 {len(dumps)} 台——"
+        "三条正向不变量 + 反向「官网有 ⇒ 库里必须有」全过"
+    )
     return 0
 
 

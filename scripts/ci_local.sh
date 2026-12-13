@@ -308,6 +308,12 @@ else
   fail "光口三槽口径不一致"
 fi
 
+if python3 scripts/prompt_fingerprint.py --self-test >/tmp/prompt-fp-selftest.log 2>&1; then
+  pass "提示指纹自测（重复行只算一次 / 措辞微调不改计数）"
+else
+  fail "提示指纹自测"
+fi
+
 echo "== 端口账：同口复用不变量 =="
 if python3 scripts/check_port_ledger.py --self-test >/tmp/port-ledger-selftest.log 2>&1; then
   pass "端口账门禁自测（复用口超 min(电口,光口) 必须红）"
