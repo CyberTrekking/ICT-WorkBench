@@ -177,6 +177,50 @@ def rerun_probe() -> Path | None:
     return out
 
 
+def from_hash(text: str) -> str:
+    for line in text.splitlines():
+        if line.startswith("# UPDATED") and "from" in line:
+            return line.split("from", 1)[1].strip().split("+")[0].strip()
+    return ""
+
+
+def round_token(subject: str) -> str:
+    m = re.search(r"round (\d+)", subject)
+    return m.group(1) if m else ""
+
+
+def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
+    """prev 只认「上一轮」的那份基线（review 467 P3-467-1）。
+
+    467 暴露的病：一轮里改了**两次**数据（`2b13711` 加 9 条、`c6db234` 再加 2 条），
+    第二次 `--update` 把 prev 取成了本轮自己的中间版（368 条），于是「上一轮」从 466 的 359
+    悄悄变成了「本轮的上一版」——下一轮做 diff 时对照的不是上一轮，跨轮账目丢失。
+
+    判据用提交标题里的 `round NNN` 认轮次：从 fixtures 的提交历史往回翻，
+    **跳过本轮的提交**，取第一份不是本轮写下的基线。认不出轮次就返回 None，由调用方回落。
+    """
+    tok = round_token(git("log", "-1", "--format=%s").stdout.strip())
+    if not tok:
+        return None, "（HEAD 提交标题里没有 round 号）"
+    log = git("log", "--format=%H|%s", "--", "fixtures/probe-baseline.txt").stdout.splitlines()
+    for line in log:
+        h, _, subj = line.partition("|")
+        if not h:
+            continue
+        if round_token(subj) == tok:
+            continue
+        r = git("show", f"{h}:fixtures/probe-baseline.txt")
+        if r.returncode != 0 or not r.stdout.strip():
+            continue
+        blob_rows = [ln for ln in r.stdout.splitlines() if ln and not ln.startswith("#")]
+        if blob_rows == new_rows:
+            # 内容与本轮新账一模一样：这份是「已经收编过的自己」，不是上一轮。
+            continue
+        head_note = from_hash(r.stdout)
+        return r.stdout, f"提交 {h[:7]}（round {round_token(subj) or '?'}，{len(blob_rows)} 条，from {head_note or '?'}）"
+    return None, "（历史里找不到上一轮的基线）"
+
+
 if __name__ == "__main__":
     if "--update" in sys.argv:
         # 先按只读口径自证一遍，红了就拒写——不然 `--update` 就是一键洗白。
@@ -237,18 +281,12 @@ if __name__ == "__main__":
             prev_kept = True
             print("PROBE_PREV_KEPT：本轮只刷头、数据行未变，prev 保留上一轮那份")
         else:
-            old_head = ""
-            for line in FIX.read_text(encoding="utf-8").splitlines():
-                if line.startswith("# UPDATED") and "from" in line:
-                    old_head = line.split("from", 1)[1].strip().split("+")[0].strip()
-            prev_text = None
-            if old_head:
-                r = git("show", f"{old_head}:fixtures/probe-baseline.txt")
-                if r.returncode == 0 and r.stdout.strip():
-                    prev_text = r.stdout
+            prev_text, prev_src = prev_from_previous_round(rows)
             if prev_text is None:
                 prev_text = FIX.read_text(encoding="utf-8")
+                prev_src = "旧 fixture（找不到上一轮提交，回落）"
             PREV.write_text(prev_text, encoding="utf-8")
+            print(f"PROBE_PREV_ROUND：prev 取自{prev_src}")
         FIX.write_text("\n".join(lines + rows) + "\n", encoding="utf-8")
         fresh.unlink(missing_ok=True)
         # round 467（review 466 P3）：prev 被保留时原来还写「旧版存入 prev」，与实际不符——

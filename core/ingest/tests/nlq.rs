@@ -3070,3 +3070,39 @@ fn place_note_uses_the_place_word_said_in_the_sentence() {
         );
     }
 }
+
+#[test]
+fn unknown_char_after_number_is_refused_even_with_spaces() {
+    // review 467 P3-467-2：`百米 台` 这类「未知字与量词之间夹空白」整族漏网——
+    // 兜底那一步回看在 `i-1` 上，空白把它顶偏了，于是静默按 1 台（349）。
+    // 同一句不敲空格是拒的（`百米台`），敲了就过——和本轮主活（空格翻转判定）是同一个病。
+    for t in [
+        "24 口交换机 百米 台",
+        "24 口交换机 百 米 台",
+        "24 口交换机 十 米 台",
+        "24 口交换机 20 个 台",
+    ] {
+        let e = to_demand(&digest(t), t)
+            .expect_err(&format!("「{t}」给不出确定台数，空格不许让它回落 1 台"));
+        assert!(e.contains("认不出来"), "「{t}」要点明台数写法认不出来：{e}");
+    }
+    // review 467 P3-467-3：引文从「最后一个数字字符」起引，`100 米台` 会报成「0 米台」。
+    let e = to_demand(&digest("24 口交换机 100 米台"), "24 口交换机 100 米台")
+        .expect_err("多位数 + 未知字 + 量词必须拒答");
+    assert!(
+        e.contains("「100 米台」"),
+        "引文要从数字段头起引，客户能照抄回原话：{e}"
+    );
+    // 反例：产品名词与「数字 + 量词」的正常写法不许被这轮收窄误伤。
+    for t in [
+        "接入交换机 24个2.5G光模块 2台；核心交换机 48个千兆电口 1台",
+        "24 个千兆光口 2 台交换机",
+        "三号楼 2 台 24 口交换机",
+    ] {
+        let d = demand_of(t);
+        assert!(
+            !d["lines"].as_array().map(|a| a.is_empty()).unwrap_or(true),
+            "「{t}」是正常写法，不许判读不出：{d}"
+        );
+    }
+}

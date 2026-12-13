@@ -363,33 +363,40 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
     (out, changed)
 }
 
-/// `AP` 后面紧跟区域词（区/厅/楼/栋/层/座）——这个 AP 是地名的一部分，不是设备。
+/// 区域词表。**只有这一份**：判定（`ap_followed_by_area`）与措辞（`place_word`）都从这里取。
+///
+/// review 467 P3-467-4 抓到的正是「两份一模一样的表」——将来加一个词只改一处，就会出现
+/// 「地名支进去了、措辞却回落」的无声漂移。表里两列：第一列是原话里的区域词，
+/// 第二列是它在提示里接在「这」后面的写法（`这层楼` / `这个区域` / `这栋楼` / `这个厅` / `这层` / `这座楼`）。
+/// 只写「这楼」或「这区」都不像人说的话；顺序是先楼后栋，因为 `楼层` 该说成「这层楼」。
+const AREA_WORDS: [(&str, &str); 6] = [
+    ("楼", "层楼"),
+    ("栋", "栋楼"),
+    ("区", "个区域"),
+    ("厅", "个厅"),
+    ("层", "层"),
+    ("座", "座楼"),
+];
+
+/// `AP` 后面紧跟区域词——这个 AP 是地名的一部分，不是设备。
 fn ap_followed_by_area(s: &str) -> bool {
-    const AREA_WORDS: [&str; 6] = ["区", "厅", "楼", "栋", "层", "座"];
     // 大小写都要认：客户写 `ap 楼` 和 `AP 楼` 是同一句（本文件其他地方也同时认 AP/ap）。
     ["AP", "ap"].iter().any(|w| match s.find(*w) {
         Some(i) => {
             let tail = s[i + w.len()..].trim_start();
-            AREA_WORDS.iter().any(|a| tail.starts_with(*a))
+            AREA_WORDS.iter().any(|(a, _)| tail.starts_with(*a))
         }
         None => false,
     })
 }
 
 /// round 467（review 466 P3-466-4）：地名式两段句的提示原来一律写「这层楼」——`AP 区` 不是楼。
-/// 按句子里实际出现的区域词（区/厅/楼/栋/层/座）取一个字回来，取不到就说「块地方」。
+/// 按句子里实际出现的区域词取一个字回来。
 fn place_word(s: &str) -> Option<&'static str> {
-    // 返回的是接在「这」后面的那块词：`这层楼` / `这个区域` / `这栋楼` / `这个厅` / `这层` / `这座楼`。
-    // 只写「这楼」或「这区」都不像人说的话。
-    const AREA_WORDS: [(&str, &str); 6] = [
-        ("楼", "层楼"),
-        ("栋", "栋楼"),
-        ("区", "个区域"),
-        ("厅", "个厅"),
-        ("层", "层"),
-        ("座", "座楼"),
-    ];
-    AREA_WORDS.iter().find(|(w, _)| s.contains(*w)).map(|(_, p)| *p)
+    AREA_WORDS
+        .iter()
+        .find(|(w, _)| s.contains(*w))
+        .map(|(_, p)| *p)
 }
 
 /// 左段那批**电口**到底归谁：AP 自己，还是接 AP 的交换机？
@@ -550,21 +557,33 @@ fn unreadable_cn_qty(t: &str) -> Option<String> {
         // 放宽成「四步内找到数字」会误伤产品名词——`24个2.5G光模块 2台` 里「块」的左边是「模」、
         // 再左边是「光」，第四步才碰到「5」，于是整句被判读不出（round 467 自测就撞上了）。
         // 判词说这类真句子构造不出，兜底的边界就该窄到只兜它点名的那一种形状。
-        if let Some(c0) = left_ns(&b, i) {
+        // review 467 P3-467-2：这里原来写着 `left_ns(&b, i - 1)`——未知字与量词之间一夹空白，
+        // `i-1` 还落在空档里，回看得到的不是「未知字左边那一格」，于是 `百米 台` 静默 1 台。
+        // 同一个病在本轮主活（空格翻转判定）刚修过，兜底这一支却没跟着改，表里不一。
+        // 现在先把「量词左边最近的非空白字」的**实际下标**求出来，再从它往左看一格。
+        if let Some(j) = (0..i).rev().find(|&k| !is_gap(b[k])) {
+            let c0 = b[j];
             let unknown = !(is_num(c0)
                 || is_mag(c0)
                 || c0 == '.'
                 || BAD.contains(&c0)
                 || FUZZY.contains(&c0));
             if unknown {
-                if let Some(c1) = left_ns(&b, i - 1) {
-                    if is_num(c1) || is_mag(c1) {
-                        // 从数字/量级那一格起引，客户看到的是「百米台」而不是「米台」。
-                        let start = b[..i - 1]
-                            .iter()
-                            .rposition(|c| is_num(*c) || is_mag(*c))
-                            .unwrap_or(i - 1);
-                        let tok: String = b[start..=i].iter().collect();
+                if let Some(k) = (0..j).rev().find(|&k| !is_gap(b[k])) {
+                    if is_num(b[k]) || is_mag(b[k]) {
+                        // review 467 P3-467-3：引文原来从「最后一个数字字符」起引，
+                        // `100 米台` 报成「0 米台」（P3-465-3 的截断同族）。
+                        // 现在从数字段头起引，客户能照抄回自己的原话。
+                        let mut s0 = k;
+                        while s0 > 0 {
+                            let q = b[s0 - 1];
+                            if is_num(q) || is_mag(q) || q == '.' || is_gap(q) {
+                                s0 -= 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        let tok: String = b[s0..=i].iter().collect();
                         return Some(tok.trim().to_string());
                     }
                 }
