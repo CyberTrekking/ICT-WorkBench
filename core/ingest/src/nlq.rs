@@ -473,11 +473,14 @@ fn unreadable_cn_qty(t: &str) -> Option<String> {
     // 是空格 → 判成「不是模糊量词」→ 整段当边界停住 → 静默出 100 台/34900（465 同句是拒答）。
     // 同一句只要在模糊字旁边敲个空格，判定就翻。中文报价单从 OCR / 招标文档 / Word 粘过来，
     // 字间夹空格是常态，不能靠「客户别敲空格」兜。两条语义对齐：段里折叠空格，锚点也折叠。
+    // 「空格」是**任何空白**，不是只有 ASCII 半角那一个：招标文档里 `上　百台`（全角空格 U+3000）、
+    // Excel 单元格里 `上\t百台` 都出现过。只认半角空格等于把同一族漏洞留给下一份文档。
+    let is_gap = |c: char| c.is_whitespace();
     let left_ns = |b: &[char], p: usize| -> Option<char> {
         let mut i = p;
         while i > 0 {
             i -= 1;
-            if b[i] != ' ' {
+            if !is_gap(b[i]) {
                 return Some(b[i]);
             }
         }
@@ -486,7 +489,7 @@ fn unreadable_cn_qty(t: &str) -> Option<String> {
     let right_ns = |b: &[char], p: usize| -> Option<char> {
         let mut i = p + 1;
         while i < b.len() {
-            if b[i] != ' ' {
+            if !is_gap(b[i]) {
                 return Some(b[i]);
             }
             i += 1;
@@ -518,7 +521,7 @@ fn unreadable_cn_qty(t: &str) -> Option<String> {
         let mut hit = false;
         while k > 0 {
             let c = b[k - 1];
-            if is_num(c) || c == '.' || c == ' ' || is_mag(c) || BAD.contains(&c) {
+            if is_num(c) || c == '.' || is_gap(c) || is_mag(c) || BAD.contains(&c) {
                 if BAD.contains(&c) {
                     hit = true;
                 }
