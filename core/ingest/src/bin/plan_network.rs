@@ -137,8 +137,13 @@ fn evidence_gaps(line: &LineSpec, cands: &[Cand]) -> Vec<String> {
 /// 排序**不能按价格**：第一版就踩了——「1392Gbps 的汇聚」筛空后，
 /// 排在最前的是 42 元的 5 口小交换机（差 2 项、最便宜），等于把最没用的推荐摆在第一位。
 /// 按「差几项 → 差距多大（缺额/需求的比例）」排，缺一半和缺一千倍不是一回事。
-fn nearest<'a>(line: &LineSpec, cands: &'a [Cand]) -> Vec<(&'a Cand, Vec<String>, f64)> {
-    let mut v: Vec<(&Cand, Vec<String>, f64)> = cands
+/// 返回（候选, 人话差异, **被卡的槽位 id**, 差多远）。
+///
+/// round 443（P2-442-1）：槽位 id 必须单独带出来。442 的归因句是拿「差异文案里有没有『端口合计』」
+/// 认 port_budget 的——那四个字是 bin 侧 `slot_cn` 拼的显示词，等于让 core 的业务判断去吃 UI 文案，
+/// 下次谁改文案，归因就静默消失，783 条用例一条都不会红。
+fn nearest<'a>(line: &LineSpec, cands: &'a [Cand]) -> Vec<(&'a Cand, Vec<String>, Vec<String>, f64)> {
+    let mut v: Vec<(&'a Cand, Vec<String>, Vec<String>, f64)> = cands
         .iter()
         .filter(|c| match (&line.class, &c.cls) {
             (Some(w), Some(h)) => w == h,
@@ -157,6 +162,7 @@ fn nearest<'a>(line: &LineSpec, cands: &'a [Cand]) -> Vec<(&'a Cand, Vec<String>
             Some((
                 c,
                 j.blocked.iter().map(|(s, v)| slot_diff(s, v)).collect(),
+                j.blocked.iter().map(|(s, _)| s.to_string()).collect(),
                 worst,
             ))
         })
@@ -164,7 +170,8 @@ fn nearest<'a>(line: &LineSpec, cands: &'a [Cand]) -> Vec<(&'a Cand, Vec<String>
     v.sort_by(|a, b| {
         a.1.len()
             .cmp(&b.1.len())
-            .then(a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
+            // 元组加了槽位 id，「差多远」从下标 2 挪到 3——改元组别忘了这里。
+            .then(a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal))
             .then(a.0.price.partial_cmp(&b.0.price).unwrap_or(std::cmp::Ordering::Equal))
     });
     v.truncate(3);
@@ -488,7 +495,7 @@ fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Can
         if !gaps.is_empty() {
             println!("    本档这层同样有 {} 处参数缺证据（补参后可能就够，明细见首档 ①）", gaps.len());
         }
-        if let Some((c, diffs, _)) = near.first() {
+        if let Some((c, diffs, _, _)) = near.first() {
             println!(
                 "    本档这层同样不够：最接近的是 {}（差 {} 项：{}）；逐台明细在首档 ② 已列",
                 c.sku,
@@ -546,7 +553,7 @@ fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Can
                 ictwb_ingest::plan::slot_label(&req)
             );
         }
-        for (c, diffs, _) in near {
+        for (c, diffs, slots, _) in near {
             // D-555（round 197 Q3）：整机上限卡住时给一条出路。
             // round 251 必修②：这行必须跟着本单的容量准入结论说话。
             // 原来是无条件写「本单没选那台网关」——锁定生效时同一屏上方正写着
@@ -593,7 +600,7 @@ fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Can
             // round 442（P3-441-2）：端口合计不够而拒绝一台「有复用口」的机器时，必须把复用关系写出来，
             // 否则客户拿「24 光 + 8 电」一加就是 32，只会怀疑型号池筛错了。
             let combo_note = ictwb_ingest::plan::port_budget_note(
-                &diffs,
+                &slots,
                 c.supply.get("copper_ports").copied().unwrap_or(0.0),
                 c.supply.get("fiber_ports").copied().unwrap_or(0.0),
                 c.supply.get("combo_ports").copied().unwrap_or(0.0),

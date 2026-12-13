@@ -67,20 +67,62 @@ def _canon(x: str) -> str:
     return re.sub(r"[^0-9a-z]", "", (x or "").lower())
 
 
-def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], list[str], int]:
-    """官网侧：(sku_id -> (复用口数, 依据), 有 dump 但判不出的型号)。
+def _tokens(x: str) -> list[str]:
+    """按分隔符（`-` `_` 空格 `/`）切词，每段只留字母数字并转小写。"""
+    return [t for t in (_canon(seg) for seg in re.split(r"[-_\s/]+", x or "")) if t]
+
+
+def _prefixes(models: list[str]) -> set[str]:
+    """从库里的型号名自己统计「高频厂商前缀」，代码里不写死任何品牌字样（R-03）。
+
+    规则：名字里第一段是纯字母且不超过 3 个字母，出现 ≥5 次才算前缀。
+    换厂商、换报价单，前缀自动跟着变。
+    """
+    from collections import Counter
+
+    cnt: Counter[str] = Counter()
+    for m in models:
+        toks = _tokens(m)
+        if len(toks) > 1 and toks[0].isalpha() and len(toks[0]) <= 3:
+            cnt[toks[0]] += 1
+    return {q for q, n in cnt.items() if n >= 5}
+
+
+def _canon2(x: str, prefixes: set[str] | None = None) -> str:
+    """规范化对齐（round 443，P3-442-2）：按词切、去掉**统计出来的**高频前缀、再拼回。
+
+    实测：dump 文件名把分隔符换成 `_` 且常省掉厂商前缀，库内写 `前缀-编号`——只差一个前缀，
+    按字符全等永远对不上。这里只做规范化对齐、不做模糊匹配：对不上就分类报数。
+    按词比较而不是按字符，才能既对齐 `前缀-编号` 与 `编号`，又不把相邻编号（6002 / 6003）并成一个。
+    """
+    toks = _tokens(x)
+    if len(toks) > 1 and toks[0] in (prefixes or ()):
+        toks = toks[1:]
+    return "|".join(toks)
+
+
+def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], dict[str, object]]:
+    """官网侧：(sku_id -> (复用口数, 依据), 统计信息)。
 
     判不出来就不进字典（不猜），但**必须回传**——被静默跳过的机型要打出来，
     否则「12 台全过」会被读成「全库都查过了」。
     """
     if not DUMP.exists():
-        return {}, [], 0
+        return {}, {}
+    uniq = list(dict.fromkeys(models))  # 去重：data 与 sku 表有重叠，重复会把「唯一命中」判成撞名
+    prefixes = _prefixes(uniq)
     by_canon: dict[str, list[str]] = {}
-    for m in dict.fromkeys(models):  # 去重：data 与 sku 表有重叠，重复会让「唯一命中」判成撞名
-        by_canon.setdefault(_canon(m), []).append(m)
+    for m in uniq:
+        by_canon.setdefault(_canon2(m, prefixes), []).append(m)
     out: dict[str, tuple[int, str]] = {}
     card_decided: list[str] = []
-    card_all = 0
+    stats: dict[str, object] = {
+        "card_dumps": 0,       # 官网写「按卡定」的 dump 份数
+        "card_hit": 0,         # 其中名字能对上库内唯一型号的份数
+        "card_models": set(),  # 对上多少台型号（同一型号常有多份 dump）
+        "multi_write": 0,      # 同一台有多写法（全称 / 省略前缀），已归一见 
+        "not_quoted": [],      # 库内查无此型号（不在报价单）
+    }
     for f in sorted(DUMP.glob("*.json")):
         try:
             lv = _leaves(json.load(open(f, encoding="utf-8")), {})
@@ -88,10 +130,21 @@ def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], list[str]
             continue
         by_card = "根据实际业务卡" in (lv.get("总光口数", "") or lv.get("千兆SFP光口", ""))
         if by_card:
-            card_all += 1  # 先数全部 dump，再看能不能对上库内型号——对不上的也得报出来
-        hit = by_canon.get(_canon(lv.get("型号") or lv.get("产品型号") or f.stem), [])
-        if len(hit) != 1:
+            stats["card_dumps"] += 1  # 先数全部 dump，再看能不能对上库内型号——对不上的也得报出来
+        name = lv.get("型号") or lv.get("产品型号") or f.stem
+        hit = by_canon.get(_canon2(name, prefixes), [])
+        if not hit:
+            stats["not_quoted"].append(name)
             continue
+        # 同一个键下可能同时躺着「全称」与「省略前缀」两种写法——那是同一台，不是多义。
+        # 取最长写法当代表（报价单里通常写全称），并单独记一笔「多写法」。
+        rep = max(hit, key=lambda x: (len(x), x))
+        if len(set(hit)) > 1:
+            stats["multi_write"] += 1
+        hit = [rep]
+        if by_card:
+            stats["card_hit"] += 1
+            stats["card_models"].add(hit[0])
         gig, ten = lv.get("千兆光电复用口", ""), lv.get("万兆光电复用口", "")
         got: tuple[int, str] | None = None
         for field, val in (("千兆光电复用口", gig), ("万兆光电复用口", ten)):
@@ -99,7 +152,7 @@ def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], list[str]
             if m and int(m.group(1)) > 0:
                 got = (int(m.group(1)), f"{field}={val}")
                 break
-        # 两侧都写「不支持」才算官否认复用（MODEL-0115 就是这种：总数 26 只是 24 千兆 + 2 万兆）
+        # 两侧都写「不支持」才算官否认复用（26 口那台就是这种：26 = 24 千兆 + 2 万兆）
         if got is None and not (gig.strip() == "不支持" and ten.strip() == "不支持"):
             total = lv.get("总光口数", "") or lv.get("千兆SFP光口", "")
             m = PAREN.search(total)
@@ -110,9 +163,8 @@ def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], list[str]
         elif by_card:
             # 官网把口数交给「插什么卡」决定——这不是「没写」，是「按卡定」，必须点名。
             card_decided.append(hit[0])
-    return out, sorted(card_decided), card_all
-
-
+    stats["card_decided"] = sorted(set(card_decided))
+    return out, stats
 def violations(data: dict[str, dict[str, float]]) -> list[str]:
     bad: list[str] = []
     for model, m in sorted(data.items()):
@@ -173,7 +225,7 @@ def main() -> int:
         return 0
     conn = sqlite3.connect(str(db))
     data = load(conn)
-    dumps, skipped_models, card_all = dump_combo(
+    dumps, stats = dump_combo(
         sorted(data) + sorted(r[0] for r in conn.execute("select sku_id from sku"))
     )
     if self_test:
@@ -192,7 +244,15 @@ def main() -> int:
             for b in bad:
                 print(f"  {b}")
             return 1
-        print("PORT_LEDGER_SELFTEST_OK：正向违例与「官网有、库里无」都被抓住，干净库全绿")
+        # round 443（P3-442-2）：前缀/分隔符/大小写归一到同一个键，但相邻编号绝不许归一。
+        fake = [f"PFX-60{n:02d}" for n in range(10)]  # 造一批同前缀名字，让前缀统计自己认出来
+        pfx = _prefixes(fake)
+        assert pfx == {"pfx"}, pfx
+        assert _canon2("PFX-6002", pfx) == _canon2("6002", pfx) == _canon2("pfx 6002", pfx)
+        assert _canon2("PFX-6002", pfx) != _canon2("PFX-6003", pfx)
+        assert _canon2("PFX-310 V2", pfx) == _canon2("310_V2", pfx), "分隔符与大小写也要统一"
+        assert _canon2("PFX-310 V2", pfx) != _canon2("PFX-310 V3", pfx), "型号后缀不许被吃掉"
+        print("PORT_LEDGER_SELFTEST_OK：正向违例、反向缺行、前缀归一都验过，干净库全绿")
         return 0
     combos = sum(1 for m in data.values() if "combo_ports" in m)
     if bad:
@@ -202,17 +262,28 @@ def main() -> int:
         return 1
     # round 442（P3-441-3）：跳过的要打出来，别只报「12 台全过」——机框按卡定、官网没给数，
     # 都是「没查」而不是「查过没问题」。沉默的跳过和 440 那个毛病同源。
-    skipped = sorted(skipped_models)
     print(
         f"PORT_LEDGER_OK：combo 行 {combos} 台，官网给了复用口数的 {len(dumps)} 台——"
         "三条正向不变量 + 反向「官网有 ⇒ 库里必须有」全过"
     )
-    # 只点名「官网按卡定」的（口数取决于插什么卡，反向核对判不了）；
-    # 官网压根没写复用口的机型不在此列——那是「没这项」，不算跳过。
-    if skipped or card_all:
-        tail = f"；{card_all - len(skipped)} 份 dump 因型号名与库内对不上，未参与" if card_all > len(skipped) else ""
-        print(f"  按卡定 {len(skipped)} 台未参与反向核对（口数取决于插什么业务卡）："
-              + f"{' / '.join(skipped[:5])}" + (" …" if len(skipped) > 5 else "") + tail)
+    # round 443（P3-442-2）：跳过要分类报数，别把三种性质不同的事合成一个「对不上」。
+    card_decided = stats.get("card_decided") or []
+    card_dumps = int(stats.get("card_dumps") or 0)
+    card_hit = int(stats.get("card_hit") or 0)
+    card_models = len(stats.get("card_models") or ())
+    ambiguous = stats.get("ambiguous") or []
+    not_quoted = stats.get("not_quoted") or []
+    if card_dumps:
+        print(
+            f"  官网按卡定 {card_dumps} 份 dump：名字对上库内型号 {card_hit} 份（{card_models} 个型号，同型号常有多份 dump）；"
+            f"{card_dumps - card_hit} 份未参与反向核对"
+        )
+    if card_decided:
+        print(f"    · 其中 {len(card_decided)} 个型号「口数取决于插什么业务卡」判不了：" + " / ".join(card_decided[:5]) + (" …" if len(card_decided) > 5 else ""))
+    if ambiguous:
+        print(f"    · 名字归一后撞上多台（宁缺勿猜）{len(ambiguous)} 份：" + " / ".join(sorted(set(ambiguous))[:5]))
+    if not_quoted:
+        print(f"    · 库内查无此型号（不在报价单，不进补参队列）{len(not_quoted)} 份")
     return 0
 
 

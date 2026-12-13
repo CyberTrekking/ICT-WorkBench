@@ -927,8 +927,9 @@ fn describe(u: &ictwb_match::Unknown) -> String {
 /// 实测现场：一台「24 个千兆 SFP + 8 个千兆电」的机器被 `port_budget` 判死，结果页只写
 /// 「端口合计要 ≥28，它只有 24」。客户手里两个数一加就是 32，只会怀疑型号池筛错了；
 /// 真相是那 24 个 SFP 里有 8 个和 8 个电口是同一批物理口，整机只有 24 个口位。
-pub fn port_budget_note(diffs: &[String], copper: f64, fiber: f64, combo: f64) -> Option<String> {
-    if combo <= 0.0 || !diffs.iter().any(|d| d.contains("端口合计")) {
+/// round 443（P2-442-1）：判据吃**槽位 id**，不吃显示文案。
+pub fn port_budget_note(slots: &[String], copper: f64, fiber: f64, combo: f64) -> Option<String> {
+    if combo <= 0.0 || !slots.iter().any(|s| s == "port_budget") {
         return None;
     }
     let phys = (copper + fiber - combo).max(0.0);
@@ -9871,16 +9872,20 @@ mod onu_capacity_tests {
     #[test]
     fn port_budget_note_names_combo_when_ports_run_out() {
         // round 442（P3-441-2）：24 千兆 SFP（含 8 复用）+ 8 电口，客户要 24 光 + 4 电。
-        let diffs = vec!["端口合计（电+光） 要 ≥28，它只有 24".to_string()];
-        let note = crate::plan::port_budget_note(&diffs, 8.0, 24.0, 8.0).expect("必须出声");
+        // 判据吃槽位 id：文案怎么改都不影响（这正是 P2-442-1 要的）。
+        let slots = vec!["port_budget".to_string()];
+        let note = crate::plan::port_budget_note(&slots, 8.0, 24.0, 8.0).expect("必须出声");
         assert!(note.contains("光电复用口"), "要说清复用关系：{note}");
         assert!(note.contains("共用物理口"), "要说清共用：{note}");
         assert!(note.contains("物理口只有 24 个"), "要给出真实物理口数：{note}");
 
         // 没有复用口：不许编理由
-        assert!(crate::plan::port_budget_note(&diffs, 8.0, 24.0, 0.0).is_none());
-        // 不是因为端口合计被判死：不掺这一句
-        assert!(crate::plan::port_budget_note(&["电口数 要 ≥48，它只有 24".to_string()], 8.0, 24.0, 8.0).is_none());
+        assert!(crate::plan::port_budget_note(&slots, 8.0, 24.0, 0.0).is_none());
+        // 不是因为端口合计被判死：不掺这一句（旧写法按文案「端口合计」认槽位，这里会误触发）
+        assert!(crate::plan::port_budget_note(&["copper_ports".to_string()], 8.0, 24.0, 8.0).is_none());
+        // 槽位列表里既有别的、又含 port_budget：仍要出声
+        let mixed = vec!["copper_ports".to_string(), "port_budget".to_string()];
+        assert!(crate::plan::port_budget_note(&mixed, 8.0, 24.0, 8.0).is_some());
     }
 
 }
