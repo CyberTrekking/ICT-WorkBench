@@ -424,6 +424,23 @@ fn downlink_total(links: &[ictwb_ingest::link::Link], label: &str) -> f64 {
 /// 于是点名型号不在库的单，后面会打出「117 台候选连差一点就够的都没有」：
 /// 既和首档那句「点名了 X，不在库里」互相矛盾，那个 117 又是整个品类池、不是本层参与比较的池。
 /// 现在两条路径共用这里，后续档也不说「见首档」——它自己就有理由。
+/// round 438（P3-437-2）：缺层只报「没有」不给出路，客户只能干瞪眼。
+/// 40G 是典型：库里只有 1 台带 2×40G，还得同时满足别的口数，十有八九配不出。
+/// 这时直接算出「去掉 40G 要求能出哪台、多少钱」——40G 诉求多半是「将来要上」，
+/// 客户要的是一个能先落地的型号，不是一句不可交付。
+fn relief_without_40g(ln: &LineSpec, cands: &[Cand]) -> Option<(String, f64, f64)> {
+    if !ln.hard.iter().any(|r| r.slot == "fiber_40g_ports") {
+        return None;
+    }
+    let mut relaxed = ln.clone();
+    relaxed.hard.retain(|r| r.slot != "fiber_40g_ports");
+    let t = ictwb_ingest::plan::triage(&relaxed, cands);
+    t.ok
+        .iter()
+        .min_by(|a, b| a.price.total_cmp(&b.price))
+        .map(|c| (c.sku.clone(), c.price, c.cost))
+}
+
 fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Cand], gw: &GatewayNeed) {
     let Some(l) = demand.lines.iter().find(|l| &l.label == miss) else { return };
     // D-484：需求写的是库内根本没有的品类（GPON 光单元、监控摄像机这类外购设备）时，
@@ -453,6 +470,14 @@ fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Can
         return;
     }
     let ln = line_of(miss, demand);
+    if detail {
+        if let Some((sku, price, cost)) = relief_without_40g(ln, cands) {
+            println!(
+                "    ⚠ 这层写了 40G 光口，库里没有同时满足的机型：**去掉 40G 要求**就能出 {}（报价 {:.0} / 成本 {:.0} 元每台）。40G 若是将来要上，先按这台落地、40G 单独立项核；若要现在就上，只能外采或改机型池",
+                sku, price, cost
+            );
+        }
+    }
     let gaps = evidence_gaps(ln, cands);
     let near = nearest(ln, cands);
     if !detail {
@@ -1033,6 +1058,8 @@ fn main() {
     // 「原因见下」，而下面已经没有原因了——句子指着空气。改成按**层名**记录：
     // 首档展开逐台差项，后面的档各给一行**本档自己的**理由（候选几台、最接近的差几项）。
     let mut expanded: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // round 438（P3-437-3）：超配/降档只在一档说一次，但**必须说**。
+    let mut over_said: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     // round 251 必修②：容量准入的结论要拿到结果页来用。不同步这一步，同一屏会出现
     // 「已锁定为 X（不可替换）」和「本单没选那台网关，选了要另算钱」两句并存。
     // round 255（P1）：**按层**拿结论，不再是「整单一个」。两级 OLT 的单子里，
@@ -1130,6 +1157,17 @@ fn main() {
             // 「下面要 24 个口、这台只有 23 个」这类话客户正需要（round 217 审查点出的哑火）。
             print_links(set, true, &demand, &cands, &mut link_said);
             continue;
+        }
+        // round 438（P3-437-3）：选中的机型口数远超需求时必须出声（D-585 收线的本意）。
+        for r in &set.rows {
+            if !over_said.insert(r.label.clone()) {
+                continue;
+            }
+            if let Some(ln) = demand.lines.iter().find(|l| l.label == r.label) {
+                if let Some(n) = ictwb_ingest::plan::port_over_note(ln, &r.cand) {
+                    println!("  · 端口富余：{}", n);
+                }
+            }
         }
         let mut lines = set.delivery_lines();
         // D-493：光模块按光口数配齐（客户写了「满配光模块」才配，没写就只报数不猜链路）

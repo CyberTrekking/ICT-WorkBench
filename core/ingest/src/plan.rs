@@ -1551,6 +1551,44 @@ const PORT_OVER_MAX: f64 = 1.5;
 /// 超配机永远选不到（哪怕它更便宜）。这是 433 那 4 台「不出现」的真实机理——
 /// 不是被拒之门外，而是排到了贴合组后面。把这层说成「进不了池」会误导下一轮
 /// （以为有条淘汰规则，去找却找不到）。
+/// round 438（P3-437-3）：超配不是淘汰，但**选中了就必须说**。
+/// D-585 把 1.5 倍收线的本意是「别无声多花钱」；现在超配机在贴合组为空时会上场，
+/// 客户看到一台 48 口机顶 26 口需求，却一个字不提——回到老毛病。
+/// 返回 Some 时 caller 必须打出来，别当备注藏。
+pub fn port_over_note(line: &LineSpec, c: &Cand) -> Option<String> {
+    let need = line
+        .hard
+        .iter()
+        .filter_map(|r| match r.kind {
+            Kind::AtLeast(v) if r.slot == "copper_ports" || r.slot == "copper_gige_ports" => Some((r.slot.clone(), v)),
+            _ => None,
+        })
+        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))?;
+    // 槽位名两边都有：需求写「千兆电口」，机型可能只登记了 `copper_ports`（电口总数）。
+    // 取不到同名就退回电口总数，别因为命名不同就当「没口」而静默。
+    let have = c
+        .supply
+        .get(&need.0)
+        .copied()
+        .or_else(|| c.supply.get("copper_ports").copied())
+        .unwrap_or(0.0);
+    if have <= 0.0 || need.1 <= 0.0 {
+        return None;
+    }
+    let ratio = have / need.1;
+    if ratio <= PORT_OVER_MAX + 1e-9 {
+        return None;
+    }
+    Some(format!(
+        "这层要 {:.0} 个{}，选的是 {} 个口的机型（{:.2} 倍，超过 {:.1} 倍贴合线）——库里没有更贴合的，多花的钱在这里",
+        need.1,
+        if need.0 == "copper_gige_ports" { "千兆电口" } else { "电口" },
+        have,
+        ratio,
+        PORT_OVER_MAX
+    ))
+}
+
 pub fn order_by_port_fit<'a>(group: Vec<&'a Scored>, line: &LineSpec) -> Vec<&'a Scored> {
     let (fit, over): (Vec<&Scored>, Vec<&Scored>) =
         group.into_iter().partition(|s| port_fits(line, &s.cand));
@@ -6328,6 +6366,22 @@ cls: Some("switch".into()),
         let ordinal = order_by_port_fit(vec![&fixed600, &fit970], &l);
         assert_eq!(ordinal[0].cand.sku, "FIXED-600", "两台都贴合时不该被分区挪动");
         assert!(port_fits(&l, &fixed600.cand) && port_fits(&l, &fit970.cand));
+    }
+
+    /// round 438（P3-437-3）：超配机被选中时必须有话说——D-585 收 1.5 倍线的本意是
+    /// 「别无声多花钱」，静默地把 48 口机当 26 口需求用，等于回到老毛病。
+    #[test]
+    fn over_port_pick_must_say_it_out_loud() {
+        let mut l = line8();
+        l.hard = vec![Requirement { slot: "copper_gige_ports".into(), kind: Kind::AtLeast(26.0) }];
+        let big = scored_of("BIG-48", 100.0, 48.0, 0.0);
+        let tight = scored_of("TIGHT-28", 100.0, 28.0, 0.0);
+        let note = port_over_note(&l, &big.cand).expect("1.85 倍必须出声");
+        assert!(note.contains("1.85") && note.contains("26") && note.contains("48"), "{note}");
+        assert!(
+            port_over_note(&l, &tight.cand).is_none(),
+            "1.08 倍在贴合线内，不该唠叨"
+        );
     }
 
     fn scored_of(sku: &str, price: f64, cu: f64, gig: f64) -> Scored {

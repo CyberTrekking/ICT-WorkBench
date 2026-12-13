@@ -448,8 +448,23 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // 435 之前这里只出声不约束，于是「2 个 40G 光口」的单照样出 0 个 40G 口的方案，
         // 合计成本照报、也不标「不含 40G」。现在按口数建约束，25G/100G 仍无槽位（照旧明示）。
         let mut fiber40_built = 0.0_f64;
+        // round 438（P2-437-1）：客户自己写了「40G 可用万兆替代」就必须照办。
+        // 435 的提示语教客户这么说，但解析层从来不认——照旧硬卡 40G，整单判不可交付，
+        // 还把「可用万兆替代」读成「要万兆上联」，多出一条驴唇不对马嘴的提示。
+        // 折法：1 个 40G 口按 4 个万兆口顶（同带宽），记进 `fiber_10g_ports`，并明说是降速。
+        let allow_ten_for_40g = seg.contains("可用万兆替代") || seg.contains("可用万兆顶");
+        let mut ten_from_40g: u32 = 0;
         for (rate, cnt) in high_speed_fiber_count(seg) {
             if rate == "40G" {
+                if allow_ten_for_40g {
+                    ten_from_40g += cnt.saturating_mul(4);
+                    notes.push(format!(
+                        "「{}」写了 {cnt} 个 40G 光口，并明说可用万兆替代：已折成 {} 个万兆口（1 个 40G 口按 4 个万兆口顶，**速率下降**，现场需确认能不能接受）",
+                        clip(seg, 16),
+                        cnt.saturating_mul(4)
+                    ));
+                    continue;
+                }
                 hard.push(json!({"slot": "fiber_40g_ports", "at_least": cnt as f64}));
                 fiber40_built += cnt as f64;
                 notes.push(format!(
@@ -511,6 +526,8 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 .max(coded_ten);
             (m > 0).then_some(m)
         };
+        // round 438：40G 折成万兆的那部分要并进来（取大，不叠加——同一批口）
+        let ten_n = ten_n.max((ten_from_40g > 0).then_some(ten_from_40g));
         // D-477：需求明确写「三层」就真的当硬条件筛，不再只写一行提示。
         // 只有需求侧要求才加，「二层网管」不会被误判（判据是含「三层」，不是含「网管」）。
         if seg.contains("三层") || seg.contains("OSPF") || seg.contains("静态路由") {

@@ -2072,3 +2072,27 @@ fn 四十G光口要建约束而不是只出声() {
         "25G 不许记成 40G 槽位：{hard25:?}"
     );
 }
+
+// round 438（P2-437-1）：客户写下「40G 可用万兆替代」就必须照办——1 个 40G 口折 4 个万兆口，
+// 不再硬卡 `fiber_40g_ports` 把整单判死，也不许把这句读成「要万兆上联」。
+#[test]
+fn 四十G明说可万兆替代就折成万兆口() {
+    let text = "接入交换机 48个千兆电口 2个40G光口（40G可用万兆替代） 1台；";
+    let hard = hard_of(text);
+    assert!(
+        !hard.iter().any(|(s, _)| s == "fiber_40g_ports"),
+        "明说可替代时不该再卡 40G 槽位：{hard:?}"
+    );
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_10g_ports" && *n == 8.0),
+        "2 个 40G 口要折成 8 个万兆口：{hard:?}"
+    );
+    let (_, notes) = bom_layers(text).expect("清单路径");
+    assert!(
+        notes.iter().any(|n| n.contains("折成 8 个万兆口") && n.contains("速率下降")),
+        "折算与降速必须说清：{notes:?}"
+    );
+    // 没写「可用万兆替代」的仍然硬卡 40G（不许一放宽就全松）
+    let strict = hard_of("接入交换机 48个千兆电口 2个40G光口 1台；");
+    assert!(strict.iter().any(|(s, n)| s == "fiber_40g_ports" && *n == 2.0), "{strict:?}");
+}
