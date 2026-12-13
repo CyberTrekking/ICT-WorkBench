@@ -8,9 +8,14 @@ use ictwb_ingest::nlq::{ap_word, bom_layers, digest, to_demand};
 /// 与 `parse_demand_text` 同一条路：先按层清单，不成再走场景解析。
 /// round 453 起用例统一走这里——只测 `to_demand` 会绕开清单那条路（451 的教训）。
 fn demand_of(t: &str) -> serde_json::Value {
+    demand_of_err(t).expect("要能成需求")
+}
+
+/// 同一条路，但把 `to_demand` 的拒答原话交回来（round 457：拒答文案也要有守卫）。
+fn demand_of_err(t: &str) -> Result<serde_json::Value, String> {
     match bom_layers(t) {
-        Some((lines, notes)) => serde_json::json!({"lines": lines, "parse_notes": notes}),
-        None => to_demand(&digest(t), t).expect("要能成需求"),
+        Some((lines, notes)) => Ok(serde_json::json!({"lines": lines, "parse_notes": notes})),
+        None => to_demand(&digest(t), t),
     }
 }
 
@@ -2264,9 +2269,16 @@ fn ap_and_switch_in_one_sentence_keeps_both() {
             .find(|l| l["class"] == "ap")
             .unwrap_or_else(|| panic!("30 台 AP 那半要出来：{t} → {d}"));
         assert_eq!(ap["qty"], 30.0, "AP 台数不许丢：{t} → {d}");
+        // round 457（review 456 P2-456-1）：没写端口的那半**不许**掉进「另需采购（库里没有）」——
+        // 库里明明有交换机，客户会被劝去别家买。改走追问：notes 里点名这半句缺端口数。
         assert!(
-            lines.iter().any(|l| l["class"] == "switch" || l["class"] == "out_of_scope"),
-            "交换机那半也要留个位置（没写口数时进「另需采购」）：{t} → {d}"
+            d.get("out_of_scope").is_none(),
+            "库里明明有交换机，不许说成「另需采购」：{t} → {d}"
+        );
+        let notes = d["parse_notes"].to_string();
+        assert!(
+            notes.contains("没写端口数"),
+            "缺端口的那半要明说要补端口：{t} → {d}"
         );
     }
     // 交换机带口数的写法：两层，AP 那半仍是 30 台，交换机 2 台 8 口。
@@ -2282,6 +2294,118 @@ fn ap_and_switch_in_one_sentence_keeps_both() {
     assert_eq!(sw["qty"], 2.0, "交换机台数是 2 台：{d}");
 }
 
+/// round 457（review 455 Q1）：判「是不是 AP」只许走 `nlq::ap_word` / `ap_like`，
+/// **不许在别处再写一次 `contains("AP")`**。
+///
+/// 理由是可机检的历史：450 用裸 `contains("AP")` 判类，`CAPWAP` / `MAP` 全被当成 AP，
+/// 一台带 CAPWAP 的 8 口交换机被判成 AP 层、按 AP 口径 0 台可选、客户拿到「配不出来」；
+/// 452/454 两轮才把三处判类收干净。收干净不等于不会复发——455 的判词实测过：
+/// 把 `ap_word` 换回裸 `contains("AP")`，只有一个用例红，探针会跟着变。
+/// 这条用例把「词表只写一份」变成仓库级断言：谁再抄一份，最后一个参数都不用传就红。
+///
+/// 白名单按「文件 + 函数」而非行号：只放行 `nlq.rs` 里 `fn ap_word` 内部那一次。
+#[test]
+fn contains_ap_is_centralized() {
+    use std::path::PathBuf;
+    // core/ingest/tests/nlq.rs → CARGO_MANIFEST_DIR = core/ingest → 上两级 = 仓库根
+    let root: PathBuf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("仓库根")
+        .to_path_buf();
+    let mut offenders: Vec<String> = Vec::new();
+    let mut checked = 0usize;
+    let mut stack = vec![root.join("core")];
+    let mut files: Vec<PathBuf> = Vec::new();
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                // 只扫 src/：tests/ 里出现这个字符串是注释或断言文本，不算实现
+                if p.file_name().is_some_and(|n| n == "target") {
+                    continue;
+                }
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") && p.to_string_lossy().contains("/src/") {
+                files.push(p);
+            }
+        }
+    }
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        checked += 1;
+        let mut in_ap_word = false;
+        let mut depth: i32 = 0;
+        let mut ap_word_depth: i32 = -1;
+        let mut inside_ap_word = false;
+        for (i, line) in text.lines().enumerate() {
+            let t = line.trim_start();
+            if t.starts_with("fn ap_word") {
+                in_ap_word = true;
+                ap_word_depth = depth;
+            }
+            if in_ap_word && t.starts_with('}') && depth == ap_word_depth + 1 {
+                in_ap_word = false;
+            }
+            inside_ap_word = in_ap_word;
+            if !t.starts_with("//") && line.contains("contains(\"AP\")") && !inside_ap_word {
+                offenders.push(format!("{}:{}: {}", f.display(), i + 1, t));
+            }
+            depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+            if in_ap_word && depth <= ap_word_depth {
+                in_ap_word = false;
+            }
+        }
+    }
+    assert!(checked > 10, "一个源文件都没扫到，路径算错了：只扫到 {checked} 个");
+    assert!(
+        offenders.is_empty(),
+        "判类词表又抄了一份——只许在 nlq.rs 的 fn ap_word 里出现一次 `contains(\"AP\")`：\n{}",
+        offenders.join("\n")
+    );
+}
+
+#[test]
+fn refusal_says_counts_ports_not_wireless() {
+    // round 457（review 456 P3-456-3）：这条新拒答句是客户唯一读到的东西，却没有任何守卫
+    // （`prompt-lines.txt` 跑的是 `plan_network`，看不到解析阶段的拒答——所以守在这里）。
+    let t = "接入层交换机 支持 CAPWAP 管理，共 5 台";
+    let d = demand_of_err(t).expect_err("这句应当拒答（没写端口数）");
+    assert!(d.contains("你写了 5 台交换机"), "要点名客户写过的设备和台数：{d}");
+    assert!(d.contains("没写要几个口"), "要说清缺什么：{d}");
+    assert!(!d.contains("也没说无线"), "不许再说「既没说端口，也没说无线」：{d}");
+}
+
+#[test]
+fn district_ap_word_is_not_a_device_name() {
+    // round 457（review 456 P3-456-1）：「AP 区」是区域名，不是无线接入点。
+    // 456 与 455 都把它判成 ap ×1 + 另需采购 2 台交换机，plan 一条都配不出来。
+    let t = "AP 区 24 个电口，2 台交换机";
+    let d = demand_of(t);
+    let lines = d["lines"].as_array().expect("要有层");
+    assert_eq!(lines.len(), 1, "一句就是一层的账：{d}");
+    assert_eq!(lines[0]["class"], "switch", "「AP 区」里的 AP 不是设备：{d}");
+    assert_eq!(lines[0]["qty"], 2.0, "台数落在这一层：{d}");
+    assert!(d.get("out_of_scope").is_none(), "不许冒出另需采购：{d}");
+}
+
+#[test]
+fn port_owners_include_firewall_and_router() {
+    // round 457（review 456 P3-456-2）：防火墙/路由器也有端口，不能把口记到「交换机 ×1」头上。
+    for (t, want) in [("机房 4 个光口，2 台防火墙", "firewall"), ("机房 4 个光口，2 台路由器", "gateway")] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        assert_eq!(lines.len(), 1, "口与台数是同一台设备的：{t} → {d}");
+        assert_eq!(lines[0]["class"], want, "品类：{t} → {d}");
+        assert_eq!(lines[0]["qty"], 2.0, "台数：{t} → {d}");
+        assert!(
+            lines[0]["hard"].as_array().unwrap().iter().any(|r| r["slot"] == "fiber_ports"),
+            "4 个光口要落在这一层：{t} → {d}"
+        );
+    }
+}
+
 #[test]
 fn ap_like_and_looks_like_ap_are_two_steps() {
     // round 456（review 455 P3-455-2）：`ap_like` 只判「是不是在说 AP 这个东西」，
@@ -2289,6 +2413,10 @@ fn ap_like_and_looks_like_ap_are_two_steps() {
     assert!(ictwb_ingest::nlq::ap_like("无线接入点 30 台"));
     assert!(ictwb_ingest::nlq::ap_like("吸顶 AP 30 台"));
     assert!(!ictwb_ingest::nlq::ap_like("无线控制器 1 台"), "控制器不是 AP");
+    // round 457（review 456 P3-456-4）：上一版这条用的是「无线控制器」——本来就没有 AP 字母，
+    // 删掉排除词也照样 false，用例名叫 ap_like 却没测到排除词。补两条**带 AP 字母**的。
+    assert!(!ictwb_ingest::nlq::ap_like("AP 控制器 1 台"), "带 AP 字母的控制器仍不是 AP");
+    assert!(!ictwb_ingest::nlq::ap_like("无线控制器 AP 授权 3 个"), "授权行不是 AP");
     assert!(!ictwb_ingest::nlq::ap_like("CAPWAP 管理 5 台"), "CAPWAP 里的 AP 不算");
     assert!(ictwb_ingest::nlq::ap_like("30 台 AP 和 2 台交换机"), "混写时 ap_like 仍为真，由 looks_like_ap 收口");
 }

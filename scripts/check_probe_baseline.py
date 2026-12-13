@@ -190,12 +190,15 @@ if __name__ == "__main__":
             fresh.unlink(missing_ok=True)
             raise SystemExit(1)
         # 头统一由这里重写：HEAD 写**收编时**的 short HEAD，TREE 用刚跑出来的真实状态。
-        head, _ = parse(fresh)
+        # round 457（review 456 P3-455-3）：fixture 里**不再写 `# HEAD` / `# TREE`**。
+        # 那两行天生滞后：收编发生在提交之前，写进去的永远是上一个提交 + 本机脏树计数，
+        # 而「这份账属于哪个提交」的真正证据是 `临时/now*.txt`（走只读自证的那份）。
+        # fixture 只声明两件可核对的事：多少条、哪一天从哪个提交之后收的。
         cur = git("rev-parse", "--short", "HEAD").stdout.strip()
+        today = __import__("datetime").date.today().isoformat()
         lines = [
-            f"# HEAD {cur}",
-            f"# TREE {head.get('TREE', 'dirty+?')}",
             f"# PROBES {len(b)}",
+            f"# UPDATED {today} from {cur}",
         ]
         body = fresh.read_text(encoding="utf-8").splitlines()
         rows = [ln for ln in body if ln and not ln.startswith("#")]

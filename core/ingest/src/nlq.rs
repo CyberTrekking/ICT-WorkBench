@@ -97,9 +97,16 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
     // 所以「右上段设备是端口天然主人 + 左上段没写任何设备名」时不拆。
     // 但左上段自己写了设备（`30 台 AP，2 台 8 口交换机`）就说明这是两样东西，照拆——
     // 453/454 实测这句原来整段判成 `switch ×30`，客户写的 30 台 AP 反而丢了。
-    const PORT_OWNERS: [&str; 4] = ["交换机", "网桥", "OLT", "机框"];
+    // round 457（review 456 P3-456-2）：原来只有交换机/网桥/OLT/机框，`机房 4 个光口，2 台防火墙`
+    // 会把 4 个光口记到「交换机 ×1」头上，防火墙那 2 台反而没端口。防火墙/路由器/网关也有端口，
+    // 同样算「这批口的主人」。
+    const PORT_OWNERS: [&str; 7] = ["交换机", "网桥", "OLT", "机框", "防火墙", "路由器", "网关"];
     fn has_device(s: &str) -> bool {
-        DEVICES.iter().any(|d| s.contains(d))
+        // round 457（review 456 P3-456-1）：`AP 区 24 个电口，2 台交换机` 里的 `AP` 是**区域名**，
+        // 却被当成「左段写了设备」，于是 owner 规则没参与、整句判成 ap ×1 + 另需采购、plan 配不出来。
+        // 先抹掉「AP 区 / AP区」再判设备名。
+        let cleaned = s.replace("AP 区", "").replace("AP区", "");
+        DEVICES.iter().any(|d| cleaned.contains(d))
     }
     // 「N 台」后面可能还挂着端口（`2 台 8 口交换机`），端口再后面才是设备名。
     fn starts_qty_device(s: &str) -> bool {
@@ -538,6 +545,20 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                             "「{label}」写了 {rate} 光口：解析层没有这一档速率的判定槽位，这一段**没建约束**，数量、机型与货期请人工核"
                         ));
                     }
+                }
+                // round 457（review 456 P2-456-1）：这句是**逗号拆出来的**、而且写的是库里明明有的设备
+                // （`30 台 AP 和 2 台交换机` 的后半），掉进「另需采购（库里没有）」是错归因——
+                // 客户会被劝去别家买两台交换机。缺的只是端口数，走追问。
+                if comma_split
+                    && (seg.contains("交换机")
+                        || seg.contains("路由器")
+                        || seg.contains("防火墙")
+                        || seg.contains("网关"))
+                {
+                    notes.push(format!(
+                        "另外「{label}」这台没写端口数——补一句「N 个电口 / N 个光口」就能和上面几项一起配（本句暂未计入价格）"
+                    ));
+                    continue;
                 }
                 lines.push(json!({"label": label, "class": "out_of_scope", "qty": qty, "hard": []}));
                 continue;
