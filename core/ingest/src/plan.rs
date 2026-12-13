@@ -1545,6 +1545,21 @@ fn headroom(expect: &[Expectation], supply: &Supply) -> Option<f64> {
 /// 单测要能验到「谓词本身」，所以把阈值和判定提出来，别只测比值。
 const PORT_OVER_MAX: f64 = 1.5;
 
+/// round 437（P3-436-2 的返工）：把「超配线」从内联闭包提成可测函数。
+///
+/// **它不是淘汰线，是排序分区**：贴合的先排、超配的垫后；只要贴合组非空，
+/// 超配机永远选不到（哪怕它更便宜）。这是 433 那 4 台「不出现」的真实机理——
+/// 不是被拒之门外，而是排到了贴合组后面。把这层说成「进不了池」会误导下一轮
+/// （以为有条淘汰规则，去找却找不到）。
+pub fn order_by_port_fit<'a>(group: Vec<&'a Scored>, line: &LineSpec) -> Vec<&'a Scored> {
+    let (fit, over): (Vec<&Scored>, Vec<&Scored>) =
+        group.into_iter().partition(|s| port_fits(line, &s.cand));
+    if fit.is_empty() || over.is_empty() {
+        return if fit.is_empty() { over } else { fit };
+    }
+    fit.into_iter().chain(over).collect()
+}
+
 fn port_fits(line: &LineSpec, c: &Cand) -> bool {
     port_over_ratio(line, c) <= PORT_OVER_MAX
 }
@@ -2903,14 +2918,7 @@ let mut sets = Vec::new();
                             }
                             // D-585（2026-12-12 用户拍板）：超配线从 2.0 倍收到 1.5 倍。
                             // 26 口需求配 48 口机是 1.85 倍，原来夹在缝里不降档、成本多 68%。
-                            let (fit_port, over_port): (Vec<&Scored>, Vec<&Scored>) = g
-                                .iter()
-                                .partition(|s| port_fits(line, &s.cand));
-                            if fit_port.is_empty() || over_port.is_empty() {
-                                g
-                            } else {
-                                fit_port.into_iter().chain(over_port).collect()
-                            }
+                            order_by_port_fit(g, line)
                         })
                         .collect::<Vec<_>>()
                 })
@@ -6272,8 +6280,10 @@ cls: Some("switch".into()),
     /// 现场是 4 台 ONU 的 `fiber_ports` 从 2 改成 0（官网「千兆SFP=2」与「总数=2」冲突，取 0）。
     /// 它们此前不是被某一族闸口挡掉，而是被**端口超配线**挡住：需求写「8 个电口」时，
     /// 超配比按 `电口 + 千兆光口` 算——
-    ///   旧数据：12 电 + 2 千兆光 = 14，14/8 = 1.75 > 1.5 → 判超配，整台不进池；
-    ///   新数据：12 电 + 0 = 12，12/8 = 1.5 → 正好在线上，算贴合，进池后比 970 元那台便宜。
+    ///   旧数据：12 电 + 2 千兆光 = 14，14/8 = 1.75 > 1.5 → 判超配，排到贴合组之后；
+    ///   新数据：12 电 + 0 = 12，12/8 = 1.5 → 两台都贴合，600 元才靠价格胜出。
+    /// （437 实测修正：这不是淘汰线——`triage` 两个口径都放行，见
+    ///  `over_port_machine_sorts_behind_fit_machine_but_is_not_dropped`。）
     /// 也就是说：这 2 个口以前被**同时算进千兆光口和万兆光口**，虚高了总口数。
     /// 这条测试同时守住「`port_over_ratio` 的分子只有电口 + 千兆光口」——一旦有人把万兆
     /// 也加进分子，`zero_gig` 会变成 14/8=1.75，与旧数据的错误行为一起复活。
@@ -6290,9 +6300,40 @@ cls: Some("switch".into()),
             (port_over_ratio(&l, &old_shape) - 1.75).abs() < 1e-9,
             "旧口径把 2 个万兆口也当千兆光口，总口数虚高到 14"
         );
-        assert!(!port_fits(&l, &old_shape), "1.75 倍必须判超配（这就是 433 进不了池的原因）");
+        assert!(!port_fits(&l, &old_shape), "1.75 倍必须判超配（433 时它被排到贴合组之后）");
         assert!((port_over_ratio(&l, &new_shape) - 1.5).abs() < 1e-9);
-        assert!(port_fits(&l, &new_shape), "1.5 倍在线上算贴合（434 能进池的原因）");
+        assert!(port_fits(&l, &new_shape), "1.5 倍在线上算贴合（434 才轮得到比价）");
+    }
+
+    /// round 437（P3-436-2 返工）：上一轮我说「超配线把整台挡在门外」，实测是错的——
+    /// `port_fits` 只在排序里做分区，**不淘汰**（`triage` 两个口径都放行，我验过）。
+    /// 真实机理是：超配机排到贴合组后面，只要贴合组非空就永远轮不到它（哪怕更便宜）。
+    /// 这条用例走真实排序入口 `order_by_port_fit`，把两件事钉住：
+    ///   ① 600 元的超配机必须排在 970 元的贴合机后面；
+    ///   ② 数据修正后（12 电 + 0 千兆光 = 1.5 倍）两台都贴合，顺序交回调用方（价格/分数），
+    ///     不能再被超配分区打乱。
+    #[test]
+    fn over_port_machine_sorts_behind_fit_machine_but_is_not_dropped() {
+        let l = line8();
+        let fit970 = scored_of("FIT-970", 970.0, 8.0, 0.0);
+        let over600 = scored_of("OVER-600", 600.0, 12.0, 2.0);
+        let fixed600 = scored_of("FIXED-600", 600.0, 12.0, 0.0);
+
+        let ordered = order_by_port_fit(vec![&over600, &fit970], &l);
+        assert_eq!(ordered.len(), 2, "超配机不许被丢掉，只是排后面");
+        assert_eq!(ordered[0].cand.sku, "FIT-970", "贴合机先排，哪怕贵 370 元");
+        assert_eq!(ordered[1].cand.sku, "OVER-600");
+
+        // 修数据后两台都贴合：顺序原样交回（调用方按分数/成本排），不再有分区效果
+        let ordinal = order_by_port_fit(vec![&fixed600, &fit970], &l);
+        assert_eq!(ordinal[0].cand.sku, "FIXED-600", "两台都贴合时不该被分区挪动");
+        assert!(port_fits(&l, &fixed600.cand) && port_fits(&l, &fit970.cand));
+    }
+
+    fn scored_of(sku: &str, price: f64, cu: f64, gig: f64) -> Scored {
+        let mut c = cand(sku, price, cu, 8.0);
+        c.supply.insert("fiber_ports".into(), gig);
+        Scored { cand: c, score: 100.0, headroom: None }
     }
 
     /// D-523（round 181 P2）：分组那两条线必须有单测，否则删掉分组也照样全绿。

@@ -2046,3 +2046,29 @@ fn 小数台数向上取整并出声() {
     assert_eq!(l2[0]["qty"].as_u64(), Some(2));
     assert!(n2.iter().all(|n| !n.contains("向上取整")), "{n2:?}");
 }
+
+// round 437（P3-435-1）：40G 有真槽位 `fiber_40g_ports`，写了 2 个 40G 光口就必须**建约束**，
+// 不能再像 435 那样只出声——那样会出一份 0 个 40G 口的方案、合计照报还不标「不含 40G」。
+#[test]
+fn 四十G光口要建约束而不是只出声() {
+    let hard = hard_of("接入交换机 48个千兆电口 2个40G光口 1台；");
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_40g_ports" && *n == 2.0),
+        "40G 口数必须建约束：{hard:?}"
+    );
+    let (_, notes) = bom_layers("接入交换机 48个千兆电口 2个40G光口 1台；").expect("清单路径");
+    assert!(
+        notes.iter().any(|n| n.contains("2 个 40G 光口") && n.contains("已按 40G 口数建约束")),
+        "必须说清已经建了约束：{notes:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("合计成本不含 40G 光模块价")),
+        "合计不含 40G 模块价必须明说：{notes:?}"
+    );
+    // 25G 仍无槽位：不许被这条顺手「建约束」成假约束
+    let hard25 = hard_of("接入交换机 48个千兆电口 2个25G光口 1台；");
+    assert!(
+        !hard25.iter().any(|(s, _)| s == "fiber_40g_ports"),
+        "25G 不许记成 40G 槽位：{hard25:?}"
+    );
+}

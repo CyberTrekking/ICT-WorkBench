@@ -1134,7 +1134,7 @@ fn main() {
         let mut lines = set.delivery_lines();
         // D-493：光模块按光口数配齐（客户写了「满配光模块」才配，没写就只报数不猜链路）
         let mut mod_notes: Vec<String> = Vec::new();
-        append_modules(&mut lines, &set, &demand, &db, &mut mod_notes);
+        let mod_high = append_modules(&mut lines, &set, &demand, &db, &mut mod_notes);
         let tot = totals(&lines);
         // D-546：全光拓扑四级链（路由器 → OLT → 分光器 → ONU/光AP）必须接得上。
         // 任一条件不满足，这一档不能当成品交付——分光口不够/下联口不够，
@@ -2048,8 +2048,18 @@ fn main() {
             .filter(|l| l.unit_cost <= 0.0)
             .map(|l| l.layer.as_deref().unwrap_or("（未命名层）"))
             .collect();
+        // round 437（P3-435-1）：合计成本里不含 25G/40G/100G 模块价，合计这一行必须自己说，
+        // 不能让读者从提示区去猜（提示区可能被折叠，合计这一行永远在第一屏）。
+        let high_tag = if mod_high > 0 {
+            format!("（**不含** {mod_high} 个 25G/40G/100G 光口的模块价）")
+        } else {
+            String::new()
+        };
         if cost_unknown.is_empty() {
-            println!("  合计单价 {:.2} / 合计成本 {:.2}", tot.price, tot.cost);
+            println!(
+                "  合计单价 {:.2} / 合计成本 {:.2}{high_tag}",
+                tot.price, tot.cost
+            );
         } else {
             println!(
                 "  合计单价 {:.2} / 合计成本 {:.2}（另有 {} 层成本未知、未计入：{}）",
@@ -2521,7 +2531,7 @@ fn append_modules(
     demand: &Demand,
     db: &ictwb_db::Db,
     notes: &mut Vec<String>,
-) {
+) -> u32 {
     let (mut ten, mut gig, mut high) = (0u32, 0u32, 0u32);
     let mut no_port_data: Vec<String> = Vec::new();
     for r in &set.rows {
@@ -2578,7 +2588,7 @@ fn append_modules(
                 no_port_data.join("、")
             ));
         }
-        return;
+        return high;
     }
     if !no_port_data.is_empty() {
         notes.push(format!(
@@ -2605,7 +2615,7 @@ fn append_modules(
             price_of(true),
             price_of(false)
         ));
-        return;
+        return high;
     }
 
     for (is_ten, n, name) in [(true, ten, "万兆"), (false, gig, "千兆")] {
@@ -2626,6 +2636,7 @@ fn append_modules(
             ));
         }
     }
+    high
 }
 
 /// 挑模块：只按速率（万兆/千兆）+ 单模筛，取**成本**最低的一个。

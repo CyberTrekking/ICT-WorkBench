@@ -444,11 +444,29 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 clip(seg, 16)
             ));
         }
+        // round 437（P3-435-1）：40G 有真槽位 `fiber_40g_ports`，不能再写「没建约束」——
+        // 435 之前这里只出声不约束，于是「2 个 40G 光口」的单照样出 0 个 40G 口的方案，
+        // 合计成本照报、也不标「不含 40G」。现在按口数建约束，25G/100G 仍无槽位（照旧明示）。
+        let mut fiber40_built = 0.0_f64;
         for (rate, cnt) in high_speed_fiber_count(seg) {
+            if rate == "40G" {
+                hard.push(json!({"slot": "fiber_40g_ports", "at_least": cnt as f64}));
+                fiber40_built += cnt as f64;
+                notes.push(format!(
+                    "「{}」写了 {cnt} 个 40G 光口：已按 40G 口数建约束（槽位 `fiber_40g_ports`；库里只有极少数机型带这个口，选不出来就是真的没有）",
+                    clip(seg, 16)
+                ));
+                continue;
+            }
             notes.push(format!(
                 "「{}」写了 {cnt} 个 {rate} 光口：解析层没有这一档速率的判定槽位，这 {cnt} 个口没建约束（库里有对应机型与货期请人工核），{}",
                 clip(seg, 16),
                 high_speed_advice(&rate)
+            ));
+        }
+        if fiber40_built > 0.0 {
+            notes.push(format!(
+                "40G 光口 {fiber40_built:.0} 个已计入端口账；**合计成本不含 40G 光模块价**（库里没有这一档模块），下单前补价"
             ));
         }
         // D-586（2026-12-12 用户拍板「按建议」）：25G / 40G 电口按 D-584 相加当普通电口记账（不漏单），
