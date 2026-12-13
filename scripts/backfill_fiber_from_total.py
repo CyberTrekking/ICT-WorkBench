@@ -24,10 +24,23 @@ from audit_stale_fiber import RATE_FIELDS, leaves, num  # noqa: E402
 
 
 def main() -> int:
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    dry = "--dry-run" in sys.argv
-    db = Path(args[0] if args else ".local/ictwb.db")
-    dump = Path(args[1] if len(args) > 1 else ".local/spec-dump")
+    argv = sys.argv[1:]
+    dry = "--dry-run" in argv
+    pos: list[str] = []
+    kv: dict[str, str] = {}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--db", "--dump") and i + 1 < len(argv):
+            kv[a[2:]] = argv[i + 1]
+            i += 2
+        elif a.startswith("--"):
+            i += 1
+        else:
+            pos.append(a)
+            i += 1
+    db = Path(kv.get("db") or (pos[0] if pos else ".local/ictwb.db"))
+    dump = Path(kv.get("dump") or (pos[1] if len(pos) > 1 else ".local/spec-dump"))
     conn = sqlite3.connect(str(db))
     rows = conn.execute(
         "SELECT s.sku_model, s.slot_id, p.norm_value FROM param_stale s "
@@ -42,14 +55,20 @@ def main() -> int:
         lv = leaves(json.loads(f.read_text(encoding="utf-8")))
         nums = {k: num(lv.get(k, "")) for k in RATE_FIELDS if num(lv.get(k, "")) is not None}
         total = num(lv.get("总光口数", ""))
-        if nums:
+        # round 427（收 P2-426-1）：同一份 dump 只能有一套规则。
+        # 官网「总光口数」是唯一能覆盖光电复用口 / 未分类 SFP 的口径，全库 337 台都按它存；
+        # 分项只是它的分解，不能因为分解里缺一项就把总数判成不可信。
+        # 因此：总数是数字 → 写回总数；没有总数才退回分项合计；两者都没有才算缺口。
+        if total is not None:
+            detail = f"{total}"
+            if nums:
+                s = sum(nums.values())
+                if s != total:
+                    detail = f"{total}（分项合计 {s}，按总数写回并留观）"
+            plan.append((model, f"按官网总光口数写回 {detail}", total))
+        elif nums:
             s = sum(nums.values())
-            if str(s) == str(old):
-                plan.append((model, "撤登记（分项合计与旧值一致）", None))
-            else:
-                gaps.append((model, f"分项合计 {s} ≠ 旧值 {old}（官网总数 {total}）"))
-        elif total is not None and total > 0:
-            plan.append((model, f"按官网总光口数写回 {total}", total))
+            plan.append((model, f"无总数，按分项合计写回 {s}", s))
         else:
             gaps.append((model, "无任何口数字段"))
     print(f"登记 {len(rows)} 行：可处理 {len(plan)} / 缺口 {len(gaps)}")
@@ -59,7 +78,8 @@ def main() -> int:
         print(f"  [缺口] {m}: {why}")
     if dry:
         return 0
-    now = "2026-12-13"
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
     for m, why, val in plan:
         if val is not None:
             conn.execute(
