@@ -156,22 +156,25 @@ def main() -> int:
         return 1
     gone = [h for h in old if h not in now]
     new = [h for h in now if h not in old]
+    # round 450（review 449 P3-449-2/449-3）：①文案别再说「所有探针」——这里只跑 len(PROBES) 条，
+    # 说成全量会让人以为 305 条都被这张网罩住了；②两层都跑完再退：COVER 先红时不再 return，
+    # 否则修的人得跑两遍才知道「哪一类缺了」和「具体哪句没了」。
     if missing:
-        print("PROMPT_COVER_FAIL：这几类句子在所有探针里一句都没有了——客户会以为「都合规、都含在价里」")
+        print(f"PROMPT_COVER_FAIL：这几类句子在这 {len(PROBES)} 条探针里一句都没有了——客户会以为「都合规、都含在价里」")
         for m in missing:
             print(f"  缺：{m}")
         print("  先查是不是改文案时把整句删了；确实要删 → 同时改 COVER 并在 AGENTS 写清为什么客户不再需要这句话。")
+    if gone or new:
+        print(f"PROMPT_LINES_FAIL：骨架变了（旧 {len(old)} 条 / 新 {len(now)} 条）")
+        for h in gone:
+            print(f"  没了：{old[h]}")
+        for h in new:
+            print(f"  新增：{now[h]}")
+        print("  文案是有意改的 → 跑 --update，并在 AGENTS 本轮段写清改了哪句、为什么；不是 → 改回去。")
+    if missing or gone or new:
         return 1
-    if not gone and not new:
-        print(f"PROMPT_LINES_OK：{len(now)} 条关键句型骨架逐条一致")
-        return 0
-    print(f"PROMPT_LINES_FAIL：骨架变了（旧 {len(old)} 条 / 新 {len(now)} 条）")
-    for h in gone:
-        print(f"  没了：{old[h]}")
-    for h in new:
-        print(f"  新增：{now[h]}")
-    print("  文案是有意改的 → 跑 --update，并在 AGENTS 本轮段写清改了哪句、为什么；不是 → 改回去。")
-    return 1
+    print(f"PROMPT_LINES_OK：{len(now)} 条关键句型骨架逐条一致，八类免责/否定/有条件交付句都在")
+    return 0
 
 
 if __name__ == "__main__":

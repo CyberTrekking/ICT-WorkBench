@@ -577,6 +577,18 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // 否则会拿一台普通 24 口 PoE 交换机去顶人家的光网络单元。
         // D-486：路由器/防火墙不是交换机。原来一律 class=switch，
         // 「路由器 6 个千兆电口」会配一台交换机过去，端口对得上、东西不对。
+        // round 450（review 448 的「最强反对」+ 448 Q4）：带端口的 AP 层原来落到 `switch`——
+        // 「AP 要 4 个千兆光口 1 台」判成交换机，447 把 22 台 AP 的 `fiber_ports` 写成 0 之后，
+        // 端到端结果一个字都没变（审查方实测 139/35/29 两库一致）。根因不在参数面，在这一跳：
+        // AP 分支只写在「本段没写端口」那条路上，写了光口就永远走不到。
+        // 判据刻意窄：**只有点名 AP 才算 AP**，控制器 / 授权 / 面板这些同段出现时一律不算，
+        // 宁可漏判成交换机（有「端口合计」兜着），也不能把一台控制器当 AP 配 30 台出去（D-495 的教训）。
+        let ap_named = (up.contains("AP") || seg.contains("无线接入点") || seg.contains("无线AP"))
+            && !(seg.contains("控制器")
+                || seg.contains("管理平台")
+                || seg.contains("授权")
+                || seg.contains("License")
+                || seg.contains("license"));
         let cls = if seg.contains("防火墙") {
             "firewall"
         } else if seg.contains("路由器") || seg.contains("网关") {
@@ -586,6 +598,8 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             .any(|k| seg.contains(k))
         {
             "pon"
+        } else if ap_named {
+            "ap"
         } else {
             "switch"
         };

@@ -2117,3 +2117,31 @@ fn 万兆已进端口账就不再提万兆上联没槽位() {
         "没给口数的万兆上联仍要提示：{ok:?}"
     );
 }
+
+// ---------- round 450：带端口的 AP 层不许落成交换机 ----------
+
+#[test]
+fn ap_with_ports_stays_ap_not_switch() {
+    // 448 的最强反对：「AP 要 4 个千兆光口 1 台」判成 switch，447 写 0 的改善在这句话上等于零。
+    // 根因是 AP 分支只写在「本段没写端口」那条路上，写了光口就走不到。
+    let (lines, _) = bom_layers("AP 要 4 个千兆光口 1 台").expect("要成层");
+    assert_eq!(lines[0]["class"], "ap", "点名 AP 的层必须是 ap：{lines:?}");
+    let hard: Vec<(String, f64)> = lines[0]["hard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| Some((r["slot"].as_str()?.to_string(), r["at_least"].as_f64()?)))
+        .collect();
+    assert!(
+        hard.iter().any(|(s, n)| s == "fiber_ports" && *n == 4.0),
+        "4 个千兆光口要进 fiber_ports，不能因为换了类就丢：{hard:?}"
+    );
+}
+
+#[test]
+fn controller_with_ports_is_not_ap() {
+    // D-495 的教训：一段里有「AP」二字就把控制器当 30 台 AP 配出去。判类放宽到「带端口的层」时
+    // 必须把这条挡住，否则这个放宽会重开旧洞。
+    let (lines, _) = bom_layers("无线控制器 4个千兆光口 1台").expect("要成层");
+    assert_ne!(lines[0]["class"], "ap", "控制器不是 AP：{lines:?}");
+}
