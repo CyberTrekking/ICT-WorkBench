@@ -296,13 +296,23 @@ def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
     want = str(int(tok) - 1) if tok.isdigit() else ""
     if want and not has_round_baseline_commit(want):
         got, h, blob = cands[0]
-        return blob, detail(got, h, blob) + f"（round {want} 没动基线，退一格取）"
+        # review 472 §4：只写「没动基线」时，读者得自己把两个轮次相减才知道差几轮，
+        # 而「差几轮」正是判断这份 prev 能不能接受的唯一量——补一次减法。
+        gap = (
+            f"；距本轮差 {int(tok) - int(got)} 轮"
+            if tok.isdigit() and got.isdigit() else ""
+        )
+        return blob, detail(got, h, blob) + f"（round {want} 没动基线，退一格取{gap}）"
+    # 走到这里只剩一种事实：round <want> 确实动过基线，但那份**读不出来**（该提交里文件为空 / 被删 /
+    # 部分克隆）。原来这里打印「上一轮动过基线，prev 不许跨轮取」——归因错了，会把人往「查轮次」带，
+    # 而真实原因在「那份文件读不出」（review 472 P3-472-1）。两句分开写。
     got, h, _ = cands[0]
     print(
-        f"PROBE_PREV_ROUND_OFF：本轮 round {tok}，可选的 prev 里没有 round {want}"
-        f"（最新的非本轮是 round {got}）——上一轮动过基线，prev 不许跨轮取"
+        f"PROBE_PREV_UNREADABLE：round {want} 动过基线，但那份基线读不出来"
+        f"（该提交里 fixtures/probe-baseline.txt 为空/被删，或克隆不全）；最新可读的是 round {got}"
+        "——fail-closed：不拿别的轮次顶「上一轮」"
     )
-    return None, f"（prev 轮次不对：最新可选 round {got}，应为 round {want}）"
+    return None, f"（round {want} 动过基线但读不出；最新可读 round {got}）"
 
 
 def has_round_baseline_commit(tok: str) -> bool:
