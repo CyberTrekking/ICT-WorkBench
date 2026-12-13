@@ -2533,9 +2533,15 @@ fn ap_place_words_are_not_device_names() {
         assert_eq!(lines[0]["class"], "switch", "品类：{t} → {d}");
         assert_eq!(lines[0]["qty"], 2.0, "台数：{t} → {d}");
     }
-    // 反例：AP 后面不是区域词就还是设备（`AP 24 个电口` = 一台 AP 要 24 个电口）
+    // 反例：AP 后面不是区域词就不是地名——但 round 463 起，这里**不再**记成「一台 AP 要 24 个电口」
+    // （一台 AP 只有 1～2 个网口，24 口是接它的交换机的），改记到交换机那半并出声。
+    // 判「是不是地名」与「口算谁的」是两件事：地名句不出那条提示，见 `ap_with_copper_ports_only_is_the_switch_that_feeds_it`。
     let d = demand_of("AP 24 个电口，2 台交换机");
-    assert_eq!(d["lines"][0]["class"], "ap", "别把真 AP 当地名：{d}");
+    assert_eq!(d["lines"][0]["class"], "switch", "24 口归交换机：{d}");
+    assert!(
+        d["parse_notes"].to_string().contains("接 AP 的那台交换机"),
+        "真 AP（非地名）要出这条提示：{d}"
+    );
 
     // round 461（review 459 P2-459-1）：`N 台 AP 楼` 的 AP 仍是设备——抹掉它以后不能把整句判死。
     for t in ["30 台 AP 楼，2 台交换机", "30 台 AP 园区，2 台交换机"] {
@@ -2559,6 +2565,41 @@ fn ap_place_words_are_not_device_names() {
         assert!(
             d["parse_notes"].to_string().contains("没写端口数"),
             "交换机那半仍要追问：{t} → {d}"
+        );
+    }
+}
+
+#[test]
+fn ap_with_copper_ports_only_is_the_switch_that_feeds_it() {
+    // round 463（review 457 Q1 指的方向）：`AP 24 个电口，2 台交换机` 原来把 24 口记成「1 台 AP 要 24 口」，
+    // 库里 0 台 AP 能过这条硬约束 → 整单配不出来（端到端实测「可选 0」）。
+    // 现实里一台 AP 只有 1～2 个网口，24 个电口是**接它的那台交换机**的。
+    let d = demand_of("AP 24 个电口，2 台交换机");
+    let lines = d["lines"].as_array().expect("要有层");
+    assert_eq!(lines.len(), 1, "并成一层，不许凭空多一层 AP：{d}");
+    assert_eq!(lines[0]["class"], "switch", "{d}");
+    assert_eq!(lines[0]["qty"], 2.0, "台数取交换机那半：{d}");
+    assert_eq!(lines[0]["hard"][0]["at_least"], 24.0, "24 口要落在这层：{d}");
+    assert!(
+        d["parse_notes"].to_string().contains("接 AP 的那台交换机"),
+        "换了账必须说出来：{d}"
+    );
+
+    // 光口仍是 AP 上联（`AP 要 4 个千兆光口` → AP 层 4 个光口）——老行为不许被顺手改掉
+    let f = demand_of("AP 要 4 个千兆光口");
+    assert_eq!(f["lines"][0]["class"], "ap", "{f}");
+    assert_eq!(f["lines"][0]["hard"][0]["at_least"], 4.0, "{f}");
+
+    // 地名写法（`AP 区 / AP 楼`）不该多出一条「按交换机算」的提示
+    for t in [
+        "AP 区 24 个电口，2 台交换机",
+        "AP 楼 24 个电口，2 台交换机",
+    ] {
+        let d = demand_of(t);
+        assert_eq!(d["lines"][0]["class"], "switch", "{t} → {d}");
+        assert!(
+            !d["parse_notes"].to_string().contains("接 AP 的那台交换机"),
+            "地名不该出这条提示：{t} → {d}"
         );
     }
 }

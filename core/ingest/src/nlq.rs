@@ -330,7 +330,7 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             let prev = parts[i - 1].trim_end();
             let port_word = prev.contains('口');
             let owner = PORT_OWNERS.iter().any(|d| part.contains(d));
-            let left_named = has_device(prev);
+            let left_named = has_device(prev) && !ap_copper_ports_without_qty(prev);
             // round 458（D-590 解除）：反向写法 `30 台 AP，机房 4 个光口` —— 左边是带台数的设备，
             // 右边是「场所 + 纯端口」。整段并成一层时，4 个口被按 30 台摊成「每台 ≥4 口」，
             // 客户实际要的是机房那一台交换机有 4 个光口。
@@ -355,6 +355,30 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
     (out, changed)
 }
 
+/// `AP 24 个电口`：点名了 AP、只写电口、又没写台数。
+///
+/// round 463（review 457 Q1 指的方向）：一台 AP 只有 1～2 个网口，24 个电口现实里是**接 AP 的交换机**的口。
+/// 这种左段不能当「写了设备」用来拆段——按设备名拆，24 口会被记成「1 台 AP 要 24 个电口」，
+/// 库里一台 AP 都没这个数，整单直接配不出来（`AP 24 个电口，2 台交换机` 实测 0 可选）。
+fn ap_copper_ports_without_qty(s: &str) -> bool {
+    if s.contains('台') {
+        return false;
+    }
+    // `AP 区 / AP 厅 / AP 楼` 里的 AP 是地名（见 `strip_ap_place`），跟「AP 要几个口」不是一回事，
+    // 别给地名句子也加一条「按交换机算」的提示。
+    const AREA_WORDS: [&str; 6] = ["区", "厅", "楼", "栋", "层", "座"];
+    if let Some(i) = s.find("AP") {
+        let tail = s[i + 2..].trim_start();
+        if AREA_WORDS.iter().any(|w| tail.starts_with(*w)) {
+            return false;
+        }
+    }
+    if !["AP", "ap", "无线"].iter().any(|w| s.contains(w)) {
+        return false;
+    }
+    let (cu, fi) = sum_ports(s);
+    cu > 0 && fi == 0
+}
 pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     // D-494：只写了数量的段（「1台」「2 台」）是上一段的尾巴，要并回去，不能丢。
     // 真实清单按行写时就是「名称 规格」换行「1台」——丢掉尾巴，整行就没有台数，
@@ -384,6 +408,19 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             "这句原话用逗号连写了两种设备，已按两段分别算——若本来就指同一样东西，请改成一句重出"
                 .to_string(),
         );
+    }
+    // round 463：`AP 24 个电口，2 台交换机` 里的 24 口按「接 AP 的交换机」算，**不是** AP 自己的口。
+    // 这个替换必须说出来：客户写的是 AP，账记在交换机上，不说就是他看不懂的账。
+    for part in text.split(['，', ',', '、', '；', ';']) {
+        let p = part.trim();
+        if ap_copper_ports_without_qty(p) {
+            let (cu, _) = sum_ports(p);
+            notes.push(format!(
+                "「{p}」的 {cu} 个电口已按「接 AP 的那台交换机」算（一台 AP 只有 1～2 个网口，{cu} 口不是 AP 的口）；\
+                 若确实是每台 AP 都要 {cu} 个电口，请写成「每台 AP {cu} 个电口」后重出"
+            ));
+            break;
+        }
     }
     for (seg_i, seg) in segs.iter().enumerate() {
         let Some(qty) = qty_of(seg) else {
