@@ -253,6 +253,18 @@ def current_round() -> tuple[str, str]:
     return tok, "显式 --round"
 
 
+def gap_phrase(tok: str, got: str) -> str:
+    """「距本轮差几轮」的统一说法（review 473 P3-473-1 / P3-473-2）。
+
+    473 只在这一支拼了减法、KEPT/STALE 还叫「上一轮」，且 got 不是数字时整段静默消失——
+    屏幕上的句子随数据质量忽长忽短，读的人分不清是「没差几轮」还是「算不出」。
+    现在一处定义：两个轮次号都读得出才算，否则明说「算不出」，不许静默变短。
+    """
+    if tok.isdigit() and got.isdigit():
+        return f"；距本轮差 {int(tok) - int(got)} 轮"
+    return "；轮次号读不出，算不出差几轮"
+
+
 def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
     """prev 只认「上一轮」的那份基线（review 467 P3-467-1 / 468 P2-468-1）。
 
@@ -298,18 +310,17 @@ def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
         got, h, blob = cands[0]
         # review 472 §4：只写「没动基线」时，读者得自己把两个轮次相减才知道差几轮，
         # 而「差几轮」正是判断这份 prev 能不能接受的唯一量——补一次减法。
-        gap = (
-            f"；距本轮差 {int(tok) - int(got)} 轮"
-            if tok.isdigit() and got.isdigit() else ""
-        )
-        return blob, detail(got, h, blob) + f"（round {want} 没动基线，退一格取{gap}）"
-    # 走到这里只剩一种事实：round <want> 确实动过基线，但那份**读不出来**（该提交里文件为空 / 被删 /
-    # 部分克隆）。原来这里打印「上一轮动过基线，prev 不许跨轮取」——归因错了，会把人往「查轮次」带，
+        # review 473 §5：退格是静默自愈，只靠人读括号里的后缀；再落一行机读标记。
+        print(f"PROBE_PREV_GAP={int(tok) - int(got) if tok.isdigit() and got.isdigit() else '?'}")
+        return blob, detail(got, h, blob) + f"（round {want} 没动基线，退一格取{gap_phrase(tok, got)}）"
+    # 走到这里（cands 非空）只剩一种事实：round <want> 确实动过基线，但那份**读不出来**（该提交里文件为空 / 被删 /
+    # 部分克隆）。注意「只剩一种」只在 cands 非空时成立——tok 空、cands 空另有两条到 None 的路（review 473 §2）。原来这里打印「上一轮动过基线，prev 不许跨轮取」——归因错了，会把人往「查轮次」带，
     # 而真实原因在「那份文件读不出」（review 472 P3-472-1）。两句分开写。
     got, h, _ = cands[0]
     print(
         f"PROBE_PREV_UNREADABLE：round {want} 动过基线，但那份基线读不出来"
-        f"（该提交里 fixtures/probe-baseline.txt 为空/被删，或克隆不全）；最新可读的是 round {got}"
+        f"（该提交里 fixtures/probe-baseline.txt 为空/被删，或克隆不全）；"
+        f"最新可读的是 {('round ' + got) if got else '某一轮（轮次号读不出）'}"
         "——fail-closed：不拿别的轮次顶「上一轮」"
     )
     return None, f"（round {want} 动过基线但读不出；最新可读 round {got}）"
@@ -417,11 +428,17 @@ if __name__ == "__main__":
                 print(f"PROBE_PREV_UNRESOLVED：核不了 prev 是不是上一轮那份{src}——保留磁盘上这份（未改）")
                 tail_msg = "prev 未动（只刷头，未能核对）"
             elif cur_prev == expected:
-                print("PROBE_PREV_KEPT：本轮只刷头、数据行未变，prev 保留上一轮那份（已核对：与上一轮基线逐字节相同）")
+                # review 473 P3-473-2：退格之后 prev 可能是 ≥2 轮前那份，再说「上一轮」就是这轮口径要消的错位。
+                g_tok = (re.search(r"本轮 round (\d+)", src) or [None, ""])[1]
+                g_got = (re.search(r"round (\d+)", src) or [None, ""])[1]
+                print(
+                    "PROBE_PREV_KEPT：本轮只刷头、数据行未变，prev 保留「最近一次发布的基线」"
+                    f"（已核对：逐字节相同{gap_phrase(g_tok, g_got)}）"
+                )
             else:
                 PREV.write_text(expected, encoding="utf-8")
-                print(f"PROBE_PREV_STALE：磁盘上的 prev 与上一轮基线不一致，已按上一轮重取——{src}")
-                tail_msg = "prev 已按上一轮重取"
+                print(f"PROBE_PREV_STALE：磁盘上的 prev 与「最近一次发布的基线」不一致，已按它重取——{src}")
+                tail_msg = "prev 已按最近一次发布的基线重取"
         else:
             prev_text, prev_src = prev_from_previous_round(rows)
             if prev_text is None:
