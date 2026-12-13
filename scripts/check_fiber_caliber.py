@@ -116,6 +116,20 @@ def _self_test() -> int:
         if with_two and without_ten and onu_model:
             break
 
+    # 总数写「不支持」的机型里，挑一台已入库的：给它塞 1 个千兆口，必须判红
+    no_support: str | None = None
+    for f in sorted(DUMP.glob("*.json")):
+        model = by_stem.get(f.stem)
+        if model is None:
+            continue
+        try:
+            lv = leaves(json.loads(f.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if (lv.get("总光口数") or "").strip().startswith("不支持"):
+            no_support = model
+            break
+
     cases: list[tuple[str, str, str]] = []
     if with_two:
         cases.append(("超总数（同口重复）", with_two[0], str(with_two[1] + 1)))
@@ -123,6 +137,8 @@ def _self_test() -> int:
         cases.append(("欠总数（千兆缺数）", without_ten[0], "0"))
     if onu_model:
         cases.append(("ONU 改正数（不再整类豁免）", onu_model, "999"))
+    if no_support:
+        cases.append(("总数=不支持却给了口数", no_support, "1"))
     if len(cases) < 3:
         print(f"FIBER_CALIBER_SELFTEST_SKIP：候选不足（{len(cases)}/3）")
         return 0
@@ -145,7 +161,7 @@ def _self_test() -> int:
         if _run(DB, DUMP) != 0:
             print("FIBER_CALIBER_SELFTEST_FAIL：干净库被判 FAIL")
             return 1
-    print("FIBER_CALIBER_SELFTEST_OK：3 条变异全红，干净库全绿")
+    print(f"FIBER_CALIBER_SELFTEST_OK：{len(cases)} 条变异全红，干净库全绿")
     return 0
 
 
@@ -178,23 +194,39 @@ def _check(db: Path, dump: Path) -> int:
     by_stem = {m.replace("/", "_"): m for m in rows}
     checked = 0
     pon_skipped = 0
+    pending = 0                   # 总数写明「根据实际业务卡…」：端口由卡决定，判不了
+    no_slot: list[str] = []       # 总数写「不支持」却有光口数：自相矛盾
     over: list[str] = []          # 合计 > 总数：物理上不可能，任何类都算错
     under: list[str] = []         # 合计 < 总数：有速率字段却对不上
     for f in sorted(dump.glob("*.json")):
         model = by_stem.get(f.stem, f.stem)
-        if model not in rows:
-            continue
+        has_row = model in rows
         try:
             lv = leaves(json.loads(f.read_text(encoding="utf-8")))
         except (OSError, json.JSONDecodeError):
             continue
-        total = num(lv.get("总光口数", ""))
+        raw_total = (lv.get("总光口数") or "").strip()
+        total = num(raw_total)
         if total is None:
+            # round 436（P3-434-1）：总数不是数字的 37 行原来整批进黑洞。拆两类：
+            #   · 「不支持」= 官网明说没有光口 ⇒ 三槽必须全 0，否则自相矛盾（强断言）
+            #   · 「根据实际业务卡类型和数量确定个数」= 机框按卡算 ⇒ 判不了，只计数待核
+            if raw_total.startswith("不支持"):
+                have0 = sum(rows.get(model, {}).get(slot, 0.0) for slot in SLOTS)
+                if have0 > 1e-6:
+                    no_slot.append(
+                        f"  {model}: 官网「总光口数=不支持」，库里三槽合计却是 {have0:.0f}"
+                    )
+            elif raw_total:
+                pending += 1
             continue
         # round 434（P3-433-1）：不再按「类=onu」整类豁免。判据只看数：
         #   · 一个速率字段都没有、总数却 >0 → 那个总数是 PON 分光口，跳过（计数）
         #   · 合计 > 总数 → 同口重复登记，任何类都 FAIL
         #   · 合计 < 总数 → 有速率字段还少，FAIL
+        if not has_row:
+            # 没入库的型号没有可比的数据；不拿「库外」当口径错误（否则会把没导入的全判红）
+            continue
         has_rate = any(k in lv for k in RATE_FIELDS)
         if not has_rate:
             pon_skipped += 1
@@ -206,14 +238,20 @@ def _check(db: Path, dump: Path) -> int:
         elif total - have > 1e-6:
             under.append(f"  {model}: 三槽合计 {have:.0f} < 官网总光口数 {total:.0f}")
 
-    bad = over + under
+    bad = no_slot + over + under
     if bad:
-        print(f"FIBER_CALIBER_FAIL：{len(bad)} 行口径不一致（检查 {checked} 行，PON 跳过 {pon_skipped} 台）")
+        print(
+            f"FIBER_CALIBER_FAIL：{len(bad)} 行口径不一致"
+            f"（检查 {checked} 行，无速率字段跳过 {pon_skipped} 台，按卡定端口待核 {pending} 台）"
+        )
         print("\n".join(bad[:20]))
         if len(bad) > 20:
             print(f"  … 另 {len(bad) - 20} 行")
         return 1
-    print(f"FIBER_CALIBER_OK：{checked} 行三槽合计 == 官网总光口数（另 PON 跳过 {pon_skipped} 台）")
+    print(
+        f"FIBER_CALIBER_OK：{checked} 行三槽合计 == 官网总光口数"
+        f"（另无速率字段跳过 {pon_skipped} 台，按卡定端口待核 {pending} 台）"
+    )
     return 0
 
 

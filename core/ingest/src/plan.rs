@@ -6267,6 +6267,34 @@ cls: Some("switch".into()),
         assert!(!port_fits(&l, &c) && !port_fits(&l, &d), "2.0 与 3.0 倍必须判超配");
     }
 
+    /// round 436（P3-434-2）：把「433 进不了池、434 就进池」这条行为变化钉成可读判据。
+    ///
+    /// 现场是 4 台 ONU 的 `fiber_ports` 从 2 改成 0（官网「千兆SFP=2」与「总数=2」冲突，取 0）。
+    /// 它们此前不是被某一族闸口挡掉，而是被**端口超配线**挡住：需求写「8 个电口」时，
+    /// 超配比按 `电口 + 千兆光口` 算——
+    ///   旧数据：12 电 + 2 千兆光 = 14，14/8 = 1.75 > 1.5 → 判超配，整台不进池；
+    ///   新数据：12 电 + 0 = 12，12/8 = 1.5 → 正好在线上，算贴合，进池后比 970 元那台便宜。
+    /// 也就是说：这 2 个口以前被**同时算进千兆光口和万兆光口**，虚高了总口数。
+    /// 这条测试同时守住「`port_over_ratio` 的分子只有电口 + 千兆光口」——一旦有人把万兆
+    /// 也加进分子，`zero_gig` 会变成 14/8=1.75，与旧数据的错误行为一起复活。
+    #[test]
+    fn gig_ports_double_counted_as_ten_gig_pushes_candidate_over_port_limit() {
+        let l = line8();
+        let mut old_shape = cand("ONU-old", 600.0, 12.0, 8.0); // 千兆 2 与万兆 2 是同一批口
+        old_shape.supply.insert("fiber_ports".into(), 2.0);
+        old_shape.supply.insert("fiber_10g_ports".into(), 2.0);
+        let mut new_shape = cand("ONU-new", 600.0, 12.0, 8.0);
+        new_shape.supply.insert("fiber_ports".into(), 0.0);
+        new_shape.supply.insert("fiber_10g_ports".into(), 2.0);
+        assert!(
+            (port_over_ratio(&l, &old_shape) - 1.75).abs() < 1e-9,
+            "旧口径把 2 个万兆口也当千兆光口，总口数虚高到 14"
+        );
+        assert!(!port_fits(&l, &old_shape), "1.75 倍必须判超配（这就是 433 进不了池的原因）");
+        assert!((port_over_ratio(&l, &new_shape) - 1.5).abs() < 1e-9);
+        assert!(port_fits(&l, &new_shape), "1.5 倍在线上算贴合（434 能进池的原因）");
+    }
+
     /// D-523（round 181 P2）：分组那两条线必须有单测，否则删掉分组也照样全绿。
     ///
     /// 场景照搬 x1 反例：1 台 8 口 POE 带 12 个 AP。

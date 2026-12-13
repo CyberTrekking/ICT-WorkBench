@@ -111,14 +111,18 @@ def main() -> int:
         old = num(str(stored[m]))
         if old is not None and int(old) == int(target):
             continue
-        why = (
-            f"万兆 {ten}/40G+ {high}，千兆字段 {gig_fields}，官网总数 {total}"
-            if int(target) != int(gig_fields)
-            else f"千兆字段 {gig_fields}"
-        )
+        if gig_fields > residual:
+            why = (
+                f"官网口径冲突：千兆字段 {gig_fields} 与总数 {total} 容不下"
+                f"（万兆 {ten}、40G+ {high}），按余量 {target} 计"
+            )
+        elif int(target) != int(gig_fields):
+            why = f"万兆 {ten}/40G+ {high}，千兆字段 {gig_fields}，官网总数 {total}"
+        else:
+            why = f"千兆字段 {gig_fields}"
         plan.append((m, stored[m], int(target), why))
 
-    print(f"待改 {len(plan)} 行（跳过纯 PON ONU {len(skipped_onu)} 台）")
+    print(f"待改 {len(plan)} 行（跳过无速率字段的 ONU {len(skipped_onu)} 台）")
     for m, old, new, why in plan:
         print(f"  [{'计划' if dry else '执行'}] {m}: {old} → {new}（{why}）")
     if dry:
@@ -133,6 +137,8 @@ def main() -> int:
                 "where sku_model=? and slot_id='fiber_ports'",
                 (str(new), now, m),
             )
+            # round 436（P3-433-2 补）：`params_basis` 前缀用 `derived:` 而不是 `official_field:`——
+            # 按前缀筛「直读」的对账脚本会把推算值一起捞走，口径要能一眼分开。
             # round 434（P3-433-3）：写回必须留机器可查的痕迹。audit_log 是 append-only，
             # 这里一行一个型号，note 里写清算式（详情页看不到 norm 是怎么来的，这条能兜住）。
             conn.execute(
@@ -143,7 +149,7 @@ def main() -> int:
                     now,
                     m,
                     "param_derived",
-                    "official_field:总光口数-万兆-25/40/100G",
+                    "derived:总光口数-万兆-25/40/100G",
                     1,
                     1,
                     1,
