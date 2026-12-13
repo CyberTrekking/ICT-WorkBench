@@ -584,12 +584,15 @@ fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Can
 /// 现在只认「核心 / 汇聚 / 核心层 / 汇聚层 / 核心交换机 / 汇聚交换机」这几种完整写法，
 /// 后面必须紧跟边界（结尾、空格、×、括号），多一个字就不算。
 fn layer_is_core_or_agg(label: &str) -> bool {
+    // round 432（收 P3-428-1）：空格不能算边界——「核心 接入交换机」「核心层 接入交换机」
+    // 都表示「核心层 + 接入层」，按空格截断会把接入层的机框提示吞掉。
+    // 真正的边界只有三种：到结尾 / 紧跟 × or 括号 / 紧跟需求数字（「核心交换机 48口」）。
     fn boundary(rest: &str) -> bool {
-        rest.is_empty()
-            || rest.starts_with(' ')
-            || rest.starts_with('×')
-            || rest.starts_with('（')
-            || rest.starts_with('(')
+        let r = rest.trim_start_matches(' ');
+        if r.is_empty() || r.starts_with('×') || r.starts_with('（') || r.starts_with('(') {
+            return true;
+        }
+        r.chars().next().is_some_and(|c| c.is_ascii_digit())
     }
     let t = label.trim_start();
     for kw in ["核心", "汇聚"] {
@@ -600,6 +603,13 @@ fn layer_is_core_or_agg(label: &str) -> bool {
         if let Some(r2) = rest.strip_prefix("层") {
             if boundary(r2) {
                 return true;
+            }
+            // round 432：`核心层交换机 48口` 是完整的核心层写法，原来「层」和「交换机」
+            // 只能二选一，这种写法落到「不该豁免」那一侧，成了误报。
+            if let Some(r3) = r2.strip_prefix("交换机") {
+                if boundary(r3) {
+                    return true;
+                }
             }
         }
         if let Some(r3) = rest.strip_prefix("交换机") {
@@ -2626,10 +2636,30 @@ mod layer_name_tests {
 
     #[test]
     fn 层级豁免只认完整写法_不误豁免核心层接入() {
-        for ok in ["核心", "汇聚", "核心层", "汇聚层", "核心交换机", "汇聚交换机", "核心交换机 48口", "汇聚×2"] {
+        for ok in [
+            "核心",
+            "汇聚",
+            "核心层",
+            "汇聚层",
+            "核心交换机",
+            "汇聚交换机",
+            "核心层交换机 48口",
+            "核心交换机 48口",
+            "汇聚×2",
+        ] {
             assert!(layer_is_core_or_agg(ok), "应豁免：{ok}");
         }
-        for bad in ["核心层接入", "核心层接入交换机 24口", "汇聚接入", "接入交换机", "核心接入"] {
+        // round 432（P3-428-1）：空格后面接实词 = 另一个层，不许豁免
+        for bad in [
+            "核心层接入",
+            "核心层接入交换机 24口",
+            "核心 接入交换机 24口",
+            "核心层 接入交换机 24口",
+            "汇聚层 接入交换机 24口",
+            "汇聚接入",
+            "接入交换机",
+            "核心接入",
+        ] {
             assert!(!layer_is_core_or_agg(bad), "不该豁免：{bad}");
         }
     }
