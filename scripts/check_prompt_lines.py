@@ -36,6 +36,13 @@ PROBES = (
     "t355_coded_fiber",     # 端口不够 → 合计与归因
     "t368_acc_module",      # 光模块未计价 → 免责句 + 金额句
     "t447_ap_fiber",        # AP 要光口 → 否定句（「确实不支持」这条归因）
+    # round 449（review 448 P3-448-1）：448 的基线只护「未计入」一种免责，
+    # 「不含」（16 条探针有）、「另行采购」（5 条）、「需客户明确同意才可交付」全是 0 命中；
+    # 更糟的是带括注的金额句——`合计单价 N / 合计成本 N（**不含** …模块价）`，
+    # 骨架只护了不带括注的前半句，括注丢了不红，而「看起来含了」正是要防的事。
+    "t357_10ge_bom",        # 金额句带「（**不含** N 个 NG/NG/NG 光口的模块价）」括注
+    "t297_noclass",         # 「属于要另行采购的物料」+「需客户明确同意才可交付」
+    "t365_total_sfp",       # 同上两条在另一条路径上再各打一次
 )
 # round 448（review 447 Q1）：原来只护 5 条「我最常看」的句子，漏了三类**客户会拿去做决定**的：
 #   ① 金额句（合计单价/合计成本）——排版改一个字，客户看到的价就可能是另一个意思；
@@ -44,6 +51,22 @@ PROBES = (
 KEEP = ("[端口账]", "[偏离]", "[光模块]", "端口合计")
 MONEY = ("合计单价", "合计成本", "元/台")
 NEG = ("不含", "未计入", "另行采购", "不支持", "不可交付", "不能同时用", "不允许", "库外")
+# round 449（review 448 P3-448-1）：光有「逐条骨架一致」不够——某一句**整段消失**时，
+# 旧骨架匹配不上任何输出，但集合里剩下的还是全对，看起来照样 OK（只是少一条，报「没了」也算红）。
+# 真正要防的是「这一类免责句再也没人写」：所以按类做覆盖率断言，一类零命中即 FAIL。
+# 「需客户明确同意才可交付」是 review 448 Q2 点出的**有条件交付句**——能卖但要客户点头，
+# 既不是免责也不是否定，最容易被销售当成已通过。
+# 「库外」不进 COVER：它只出现在代码注释与 demand 字段里，结果页渲染成「另行采购」那一句，
+# 按词断言会永远红——门槛要卡在客户能读到的那层，不卡内部词。
+COVER = {
+    "未计入": "光模块未计价的总括免责",
+    "另行采购": "库外物料 / 库里没有的品类",
+    "不支持": "能力确实不支持（不是型号池筛错）",
+    "不可交付": "整层没选出机型的否定结论",
+    "不含": "金额句的括注（模块价不含在合计里）",
+    "不能同时用": "复用口二选一的约束",
+    "需客户明确同意才可交付": "形态不符的**有条件交付**（能卖但要点头）",
+}
 
 
 def keep(line: str) -> bool:
@@ -125,12 +148,20 @@ def main() -> int:
         BASELINE.write_text(body, encoding="utf-8")
         print(f"PROMPT_LINES_UPDATED：{len(now)} 条骨架写入 {BASELINE.relative_to(ROOT)}")
         return 0
+    # round 449：类覆盖率断言（见 COVER）。缺一整类 = 客户再也看不到那句话，必须红。
+    missing = [f"{k}（{COVER[k]}）" for k in COVER if not any(k in sk for sk in found)]
     old = load_baseline()
     if not old:
         print("PROMPT_LINES_FAIL：还没有基线，先跑 --update 并确认每条骨架是对的")
         return 1
     gone = [h for h in old if h not in now]
     new = [h for h in now if h not in old]
+    if missing:
+        print("PROMPT_COVER_FAIL：这几类句子在所有探针里一句都没有了——客户会以为「都合规、都含在价里」")
+        for m in missing:
+            print(f"  缺：{m}")
+        print("  先查是不是改文案时把整句删了；确实要删 → 同时改 COVER 并在 AGENTS 写清为什么客户不再需要这句话。")
+        return 1
     if not gone and not new:
         print(f"PROMPT_LINES_OK：{len(now)} 条关键句型骨架逐条一致")
         return 0

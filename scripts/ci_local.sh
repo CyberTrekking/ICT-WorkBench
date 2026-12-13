@@ -458,6 +458,15 @@ else
   sed -n '1,10p' /tmp/param_reads.log | sed 's/^/      /'
 fi
 
+# 出处账（round 449，review 448 Q3）：22 台「总光口数=不支持」写 0 有留痕、有 E1、但没有 source_url。
+# 只写文档等于「165 行空出处永远没人看见」，所以放进输出并卡新增：有值涨、有出处不涨即红。
+if python3 scripts/check_param_provenance.py >/tmp/provenance.log 2>&1; then
+  pass "端口槽出处账（有出处不倒退，新增值必须带 URL）"
+else
+  fail "端口槽出处账（新写进去的值没有 source_url）"
+  sed -n '1,10p' /tmp/provenance.log | sed 's/^/      /'
+fi
+
 # 放锁的唯一正常口：走到这里说明所有检查都跑完了，锁可以放。
 CI_REACHED_END=1
 exit "$FAIL"

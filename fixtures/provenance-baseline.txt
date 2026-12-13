@@ -1,0 +1,5 @@
+# 端口账四槽 有值 / 有出处（source_url 非空）。只在补到 URL 之后 --update。
+copper_ports 268 31
+fiber_ports 197 32
+combo_ports 13 0
+combo_10g_ports 0 0
