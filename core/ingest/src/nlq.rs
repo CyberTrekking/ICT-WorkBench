@@ -423,28 +423,50 @@ fn tail_only_qty_seg(s: &str) -> bool {
 /// （廿/俩/壹/佰/〇/半/几/数）——那就说出读不出来，让人改成阿拉伯数字。
 /// 现状是 `24 口交换机 廿台` 静默读成 1 台（349 元），少 19 台比拒答危险得多。
 fn unreadable_cn_qty(t: &str) -> Option<String> {
-    // round 465（review 464 P2-464-1）：上一版是「**从怪字往右**扫到紧邻的『台』」，于是
-    // `几十台`（怪字「几」后面还夹着「十」）扫到「十」就停了，漏掉——客户写「几十」，
-    // 系统静默按 10 台出价（3490 元）。`上百台`/`几百台` 同理静默 100。
-    // 现在反过来：**从量词往左**回扫那一段数字串，段里有任何「读不出」的字就拒答。
-    // 量词集合与 `qty_of_with` 对齐（台/套/对/块/条/根/箱/只/张/片）——`廿套` 也是整机台数。
+    // round 466（review 465 P2-465-1 / P2-465-2 / P3-465-3）：上一版按**枚举字表**判——
+    // 回扫时把 BAD/FUZZY 字无条件算进数字段。枚举法的代价是双向的，两轮实测各撞一次：
+    //   漏 → `十来台`/`二十来台`/`百来台`/`几十来台`：「来」不在字表里，回扫右邻就是「来」，
+    //        当场停住 → 静默按 1 台出 349 元（`百来台` 低估 100 倍）；
+    //   误伤 → `剩余 2 台…`/`多余 2 台…`/`上 2 台…`：`余`/`上` 在字表里，且紧挨数字，
+    //        被一并吃进数字段 → 能读的 2 台反被判成「读不出来」拒答。
+    // 现在改成**数词段判据**：从量词往左只吃「数字 / 中文数位 / 十百千万 / 零 / 小数点 / 空格」，
+    // 模糊字（几/数/多/来/余/上）只有在**数字或量级旁边**才算进数字段，否则当边界停住——
+    // 「剩余 2 台」的「余」左边是「剩」不是数字，于是只读「2」；「十来台」的「来」左边是「十」，
+    // 于是整段判为读不出。同一条规则顺带修好引用截断（P3-465-3：原来 `三十几台` 只引到「十几台」，
+    // 因为「三」当时不在允许字里）——现在整段数字都进 token，客户能照抄回自己的原话。
     const UNITS: [char; 10] = ['台', '套', '对', '块', '条', '根', '箱', '只', '张', '片'];
     // 读不出的字：繁写数字、五以上大写（壹/贰/叁/肆…）、〇、半、口语「俩/仨」、廿/卅。
-    const BAD: [char; 20] = [
+    const BAD: [char; 18] = [
         '廿', '卅', '俩', '仨', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖', '拾', '佰', '仟',
-        '〇', '半', '几', '余',
+        '〇', '半',
     ];
-    // 模糊量词：几/数/多/上（「几十」「数十」「上百」「上千」）——同样给不出一个确定的台数。
-    const FUZZY: [char; 4] = ['几', '数', '多', '上'];
-    // 回扫时允许出现在这一串里的字（数字、数量级、怪字、疑问/模糊词、小数点、空格）。
-    let in_span = |c: char| {
+    // 模糊字。注意 **`两` 既不是怪字也不是模糊字**（`两套`=2 台，是正常写法），它只在
+    // `is_num` 里当数位用——上一版把它放进 BAD 就会把「两台」整句判成读不出，别再加回去。
+    const FUZZY: [char; 6] = ['几', '数', '多', '来', '余', '上'];
+    let is_num = |c: char| {
         c.is_ascii_digit()
-            || c == '.'
-            || c == ' '
-            || c == '零'
-            || matches!(c, '十' | '百' | '千' | '万')
-            || BAD.contains(&c)
-            || FUZZY.contains(&c)
+            || matches!(
+                c,
+                '零' | '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '两'
+            )
+    };
+    let is_mag = |c: char| matches!(c, '十' | '百' | '千' | '万');
+    // 模糊字够不够格算进数字段（review 465 §6 的可证伪预测就按这四条判）。
+    let fuzzy_counts = |b: &[char], p: usize| -> bool {
+        let left = if p > 0 { Some(b[p - 1]) } else { None };
+        let right = b.get(p + 1).copied();
+        match b[p] {
+            // 「上百 / 上千 / 上万」——上 只在量级前才是模糊量词；「上 2 台」的 上 是修饰语。
+            '上' => right.is_some_and(|c| matches!(c, '百' | '千' | '万')),
+            // 「百余台」——余 只在数字/量级之后才是「多出来」；「剩余 2 台」的 余 是词头。
+            '余' => left.is_some_and(|c| is_num(c) || is_mag(c)),
+            // 几 / 数 / 多 / 来：左右任一侧挨着数字或量级就算（「几十」「十几」「十来」「四十来」）；
+            // 直接跟在量词前（「几台」「数台」）同样算——那也读不出确定数。
+            _ => {
+                left.is_some_and(|c| is_num(c) || is_mag(c))
+                    || right.is_some_and(|c| is_mag(c) || UNITS.contains(&c))
+            }
+        }
     };
     let b: Vec<char> = t.chars().collect();
     for i in 0..b.len() {
@@ -452,16 +474,27 @@ fn unreadable_cn_qty(t: &str) -> Option<String> {
             continue;
         }
         let mut k = i;
-        while k > 0 && in_span(b[k - 1]) {
-            k -= 1;
+        let mut hit = false;
+        while k > 0 {
+            let c = b[k - 1];
+            if is_num(c) || c == '.' || c == ' ' || is_mag(c) || BAD.contains(&c) {
+                if BAD.contains(&c) {
+                    hit = true;
+                }
+                k -= 1;
+                continue;
+            }
+            if FUZZY.contains(&c) {
+                if fuzzy_counts(&b, k - 1) {
+                    hit = true;
+                    k -= 1;
+                    continue;
+                }
+                break; // 不构成数字段的词头（剩余/多余/上次/上 2 台）就地停住
+            }
+            break;
         }
-        if k == i {
-            continue;
-        }
-        let span = &b[k..i];
-        // 只有「阿拉伯数字 + 小数点」的串是正常写法（`2`、`1.5`），放行。
-        let has_bad = span.iter().any(|c| BAD.contains(c) || FUZZY.contains(c));
-        if has_bad {
+        if hit {
             let tok: String = b[k..=i].iter().collect();
             return Some(tok.trim().to_string());
         }
@@ -517,6 +550,11 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     // 台数读不出就没有「按层清单」这回事：这里返回 None，把这句话交回 `to_demand`，
     // 由它统一出一句「台数写法认不出来」（一条判据、一个出口，不再各走各的）。
     if unreadable_cn_qty(text).is_some() {
+        return None;
+    }
+    // round 466（review 465 Q1 ②）：这道守卫原来只挂在 `to_demand`，分层路径接走句子后
+    // `交换机 24 口 2 台；20 万个` 直接出 349 元、`20 万个` 无声消失。同一道守卫两处都挂。
+    if ambiguous_ge_units(text).is_some() {
         return None;
     }
     // D-494：只写了数量的段（「1台」「2 台」）是上一段的尾巴，要并回去，不能丢。
@@ -580,6 +618,17 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     for part in text.split(['，', ',', '、', '；', ';']) {
         let p = part.trim();
         let place_only = !p.contains('台') && ap_followed_by_area(p);
+        // round 466（review 465 P3-465-4）：地名式两段句（`AP 楼 24 个电口，2 台交换机`）原来
+        // 完全不出声——那一支被 `!place_only` 抑制掉了。可这 24 口同样没记到 AP 头上（记给了
+        // 同句交换机），客户的「楼里 24 个电口」被算成了「整层 24 口、由 2 台交换机接入」，
+        // 口径换过一遍却不解释。地名句不该套「每台 AP」的措辞（那不是 AP 的口数），但换账本身要说。
+        if place_only && ap_copper_ports_without_qty(p) {
+            let (cu, _) = sum_ports(p);
+            notes.push(format!(
+                "「{p}」是地点 + 口数——已按「这层楼要 {cu} 个电口、由同句的交换机接入」算，没把这 {cu} 口记到 AP 头上（一台 AP 只有 1～2 个网口）；若 {cu} 是每台 AP 的口数，请写「每台 AP {cu} 个电口」后重出"
+            ));
+            continue;
+        }
         if ap_copper_ports_without_qty(p) && !place_only {
             let (cu, _) = sum_ports(p);
             // round 465（review 463 P3）：原话只说「归谁」，没说「几台」和「每台还是合计」——
@@ -4306,13 +4355,15 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         ));
     }
     // round 465（review 464 P3）：`20 万个` 没说清是台还是口——不许静默按 1 台出价。
-    if qty_of(title).is_none() {
-        if let Some(tok) = ambiguous_ge_units(title) {
-            return Err(format!(
-                "「{tok}」没写清是「多少个什么」——若是设备台数请写「{}台」，若是端口请写「{}个电口 / 光口」，两种读法价差上千倍",
-                tok.trim_end_matches('个'), tok.trim_end_matches('个')
-            ));
-        }
+    // round 466（review 465 Q1 ①）：原来这道守卫挂在「全句一个台数都没读出来」之下，
+    // 于是 `2 台 24 口交换机，20 万个` 里那个「20 万个」被静默丢掉（698 元的单子里凭空少一句）。
+    // 「读不出来」跟「别处有没有能读的数」是两件事，前置条件拆掉——只要有没说清单位的量，
+    // 就拒答问清，跟别处能不能读无关。
+    if let Some(tok) = ambiguous_ge_units(title) {
+        return Err(format!(
+            "「{tok}」没写清是「多少个什么」——若是设备台数请写「{}台」，若是端口请写「{}个电口 / 光口」，两种读法价差上千倍",
+            tok.trim_end_matches('个'), tok.trim_end_matches('个')
+        ));
     }
     let mut lines: Vec<Value> = Vec::new();
     // D-588（round 453）：原话里逗号连写了两种设备时，必须让客户知道这句被读成了两段。

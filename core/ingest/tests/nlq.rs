@@ -2916,3 +2916,90 @@ fn ap_port_question_is_answered_in_kind() {
         );
     }
 }
+
+#[test]
+fn fuzzy_lai_family_is_refused_and_prefix_words_are_not() {
+    // round 466（review 465 P2-465-1 / P2-465-2）：判据从「枚举字表」改成「数词段」。
+    // 「来」不在旧字表里 → `十来台` 静默按 1 台（349 元，`百来台` 低估 100 倍）；
+    // 「余」「上」在旧字表里、又紧挨数字 → `剩余 2 台` / `上 2 台` 反被误拒。
+    for t in [
+        "24 口交换机 十来台",
+        "24 口交换机 二十来台",
+        "24 口交换机 百来台",
+        "24 口交换机 几十来台",
+        "24 口交换机 十来套",
+        "交换机 24 个电口 十余台",
+    ] {
+        let e = to_demand(&digest(t), t).expect_err(&format!("「{t}」给不出确定台数，必须拒答"));
+        assert!(e.contains("认不出来"), "「{t}」要说清是台数写法认不出来：{e}");
+    }
+    // 词头的「余 / 上 / 次」不是模糊量词——数字在它后面，必须照读
+    for t in [
+        "剩余 2 台交换机 24 个电口",
+        "机房 24 个电口，剩余 2 台交换机",
+        "多余 2 台 24 口交换机",
+        "上 2 台 24 口交换机",
+        "还有 2 台 24 口交换机",
+        "上次 2 台 24 口交换机",
+    ] {
+        let d = demand_of(t);
+        assert_eq!(d["lines"][0]["class"], "switch", "「{t}」判类：{d}");
+        assert_eq!(d["lines"][0]["qty"], 2.0, "「{t}」2 台必须读出来，不许误拒：{d}");
+    }
+    // 量级前的「上」仍算模糊；约数「左右」不算
+    for t in ["24 口交换机 上百台", "24 口交换机 上千台"] {
+        assert!(to_demand(&digest(t), t).is_err(), "「{t}」仍要拒答");
+    }
+    let d = demand_of("24 口交换机 十台左右");
+    assert_eq!(d["lines"][0]["qty"], 10.0, "约数不是怪字：{d}");
+}
+
+#[test]
+fn refusal_quotes_the_customers_own_words() {
+    // round 466（review 465 P3-465-3）：旧实现回扫时「三」「二」不在允许字里，token 从中间截断——
+    // `三十几台` 报「十几台」、`二〇台` 报「〇台」，客户照着这句话改都不知道改哪儿。
+    for (t, want) in [
+        ("三十几台", "三十几台"),
+        ("二十多台", "二十多台"),
+        ("二〇台", "二〇台"),
+    ] {
+        let e = to_demand(&digest(t), t).expect_err(&format!("「{t}」要拒答"));
+        assert!(e.contains(want), "「{t}」的拒答必须原样引到「{want}」：{e}");
+    }
+}
+
+#[test]
+fn ambiguous_wan_ge_is_refused_even_when_a_qty_is_readable() {
+    // round 466（review 465 Q1）：`20 万个` 的守卫原来挂在「全句没有台数」之下，
+    // 于是 `2 台 24 口交换机，20 万个` 里那个量被静默丢掉（698 的单子少一句）。
+    for t in ["2 台 24 口交换机，20 万个", "交换机 24 口 2 台；20 万个"] {
+        let e = to_demand(&digest(t), t).expect_err(&format!("「{t}」要问清 20 万个是什么"));
+        assert!(e.contains("没写清"), "「{t}」要问清单位：{e}");
+    }
+    // 端口 / 点位写法照读
+    let d = demand_of("20 万个电口");
+    assert_eq!(d["lines"][0]["class"], "switch", "{d}");
+    let d = demand_of("30 台 AP，20 万个点");
+    assert_eq!(d["lines"][0]["class"], "ap", "{d}");
+    assert_eq!(d["lines"][0]["qty"], 30.0, "点位不是台数：{d}");
+}
+
+#[test]
+fn ap_area_ports_two_segment_line_says_ports_moved_to_switch() {
+    // round 466（review 465 P3-465-4）：地名式两段句（`AP 楼 24 个电口，2 台交换机`）
+    // 原来 n0——24 口被记到同句交换机上、口径换过一遍，却一个字不解释。
+    for t in ["AP 楼 24 个电口，2 台交换机", "AP 区 24 个电口，2 台交换机"] {
+        let d = demand_of(t);
+        assert_eq!(d["lines"][0]["class"], "switch", "「{t}」：{d}");
+        assert_eq!(d["lines"][0]["qty"], 2.0, "「{t}」：{d}");
+        let notes = d["parse_notes"].to_string();
+        assert!(
+            notes.contains("是地点 + 口数"),
+            "「{t}」换账必须说出来：{d}"
+        );
+        assert!(
+            !notes.contains("接 AP 的交换机」算"),
+            "「{t}」地名句不许套「接 AP 的交换机」措辞（那不是 AP 的口数）：{d}"
+        );
+    }
+}

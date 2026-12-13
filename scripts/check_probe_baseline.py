@@ -225,8 +225,28 @@ if __name__ == "__main__":
         ]
         body = fresh.read_text(encoding="utf-8").splitlines()
         rows = [ln for ln in body if ln and not ln.startswith("#")]
-        if FIX.exists():
-            PREV.write_text(FIX.read_text(encoding="utf-8"), encoding="utf-8")
+        # round 466（review 465 P3-465-5）：原来「收编就把旧 fixture 拷进 prev」——同一轮里
+        # 第二次 `--update`（只刷头不改数据）会把 prev 也覆盖成**本轮自己**，于是 `prev`→`new`
+        # 这对文件从这一轮起漂移恒为空，上一轮的真账（464 的 346 条）被自己的头刷新吃掉。
+        # 现在两条：①只改头不改数据（数据行逐行相同）→ prev 一个字不动；
+        # ②数据确实变了 → prev 取**上一轮的提交**（`git show <旧头 hash>:fixtures/...`），
+        # 拿不到才回落到拷旧 fixture。
+        old_rows = [ln for ln in FIX.read_text(encoding="utf-8").splitlines() if ln and not ln.startswith("#")]
+        if old_rows == rows:
+            print("PROBE_PREV_KEPT：本轮只刷头、数据行未变，prev 保留上一轮那份")
+        else:
+            old_head = ""
+            for line in FIX.read_text(encoding="utf-8").splitlines():
+                if line.startswith("# UPDATED") and "from" in line:
+                    old_head = line.split("from", 1)[1].strip().split("+")[0].strip()
+            prev_text = None
+            if old_head:
+                r = git("show", f"{old_head}:fixtures/probe-baseline.txt")
+                if r.returncode == 0 and r.stdout.strip():
+                    prev_text = r.stdout
+            if prev_text is None:
+                prev_text = FIX.read_text(encoding="utf-8")
+            PREV.write_text(prev_text, encoding="utf-8")
         FIX.write_text("\n".join(lines + rows) + "\n", encoding="utf-8")
         fresh.unlink(missing_ok=True)
         print(
