@@ -28,6 +28,15 @@ FIX = ROOT / "fixtures" / "probe-baseline.txt"
 PREV = ROOT / "fixtures" / "probe-baseline-prev.txt"
 
 
+def _sha_in_header(upd: str) -> re.Match[str] | None:
+    """从 fixture 头的 UPDATED 文本里取 `from <sha>[+dirty]`。
+
+    477 的守卫要求 `re.*` 的入参只能是常量或**当前函数的形参**（`round_token(subject)`
+    这类合法解析才不会被误伤）；所以这里把「头文本」显式当形参传进来，不靠闭包里的局部变量。
+    """
+    return re.search(r"from\s+([0-9a-f]{6,40})(\+dirty)?", upd)
+
+
 def newest_baseline() -> Path | None:
     files = sorted(TMP.glob("now*.txt"), key=lambda p: p.stat().st_mtime, reverse=True)
     return files[0] if files else None
@@ -128,7 +137,7 @@ def main(allow_changed: bool = False) -> int:
     # round 460（review 457 P3-457-3）：fixture 头的 `from <hash>` 原来只是自由文本，写哪个 sha 都行——
     # 那个 sha 才是「这份基线是哪个提交跑出来的」唯一凭据，不核等于没写。
     upd = fix_head.get("UPDATED", "")
-    m = re.search(r"from\s+([0-9a-f]{6,40})(\+dirty)?", upd)
+    m = _sha_in_header(upd)
     if not m:
         print(
             "PROBE_BASELINE_FAIL：fixture 头缺 `from <short sha>`"
@@ -288,6 +297,47 @@ class PrevPick:
         )
 
 
+def _regex_arg_violations(src_text: str) -> list[str]:
+    """返回「`re.*` 用了非法入参」的行号+表达式（review 476 P3-476-1 / §3）。
+
+    允许：字面常量、当前函数的形参（含 *args/**kwargs 名）。
+    其余（局部变量、`pick.src` 这类属性链、闭包变量）一律算违例——这正是把
+    「从说明里抠轮次号」挡在结构层的方式：不管变量叫什么、是属性还是别名，都过不去。
+    """
+    allowed = {"search", "findall", "match", "sub", "finditer", "split"}
+    out: list[str] = []
+
+    def walk(node: ast.AST, params: set[str]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            names = {a.arg for a in node.args.args}
+            names |= {a.arg for a in node.args.kwonlyargs}
+            if node.args.vararg:
+                names.add(node.args.vararg.arg)
+            if node.args.kwarg:
+                names.add(node.args.kwarg.arg)
+            for child in node.body:
+                walk(child, names)
+            return
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "re"
+            and node.func.attr in allowed
+        ):
+            for a in node.args:
+                fine = isinstance(a, ast.Constant) or (
+                    isinstance(a, ast.Name) and a.id in params
+                )
+                if not fine:
+                    out.append(f"{node.lineno}:{ast.unparse(a)}")
+        for child in ast.iter_child_nodes(node):
+            walk(child, params)
+
+    walk(ast.parse(src_text), set())
+    return out
+
+
 def selftest() -> int:
     """把「读不出轮次号时不许报差 0 轮」钉成机检（review 474 P3-474-1 的回归）。
 
@@ -311,26 +361,22 @@ def selftest() -> int:
     ok("差 0 轮" not in unread, "KEPT 读不出：不许报差 0 轮")
     ok("差 1 轮" in PrevPick(blob=None, src="", got="475", tok="476").kept_line(), "KEPT 数字对：差 1 轮")
 
-    # 接线守卫（review 475 P3-475-1）：回抠只可能出现在**本文件**里，所以查本文件的 AST——
-    # 任何「对 src 用 re.search / re.findall / re.match」的调用一律红。用 AST 而不是查字符串，
-    # 是因为守卫自己的源码、以及合法的「解析提交标题」正则都不该被误伤。
+    # 接线守卫（review 475 P3-475-1 → 476 P3-476-1）：476 那版只判 `Name(id="src")`，
+    # `re.search(..., pick.src)`（Attribute）与 `prose = pick.src` 后改名（Name(id="prose")）
+    # 两种旁路都穿过去了——dataclass 落地后最自然的写法反而把守卫绕开。现在**认形不认名**：
+    # `re.*` 的每个入参只许「字面常量」或「当前函数的形参」（`round_token(subject)` 因此不误伤），
+    # 属性链、局部变量、闭包变量一律红。
     src_text = Path(__file__).read_text(encoding="utf-8")
-    bad = []
-    for node in ast.walk(ast.parse(src_text)):
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "re"
-            and node.func.attr in ("search", "findall", "match")
-            and any(isinstance(a, ast.Name) and a.id == "src" for a in node.args)
-        ):
-            bad.append(str(node.lineno))
-    ok(not bad, f"接线守卫：不许对 src 用正则（行 {bad}）——轮次号只能来自 PrevPick")
+    bad = _regex_arg_violations(src_text)
+    ok(not bad, f"接线守卫：re.* 入参只许常量或形参（违例 {bad}）——轮次号只能来自 PrevPick")
     ann = str(getattr(prev_from_previous_round, "__annotations__", {}).get("return", ""))
     ok("PrevPick" in ann, "返回类型守卫：prev_from_previous_round 必须返回 PrevPick")
+    # review 476 §4：KEPT 那一行文案全文件只许一处，抄第二份再自己拼 gap 等于把方法架空。
+    # 针串拆开拼，免得守卫自己的源码把它数进去。
+    needle = '"' + "PROBE_PREV_" + "KEPT：" 
+    ok(src_text.count(needle) == 1, "文案唯一性：PROBE_PREV_KEPT 的字符串字面量全文件只一处")
 
-    print(f"PROBE_SELFTEST_OK：{n} 项（gap_phrase / PrevPick.kept_line 两种 + 接线/返回类型守卫）")
+    print(f"PROBE_SELFTEST_OK：{n} 项（gap/KEPT 两种 + 接线守卫（认形）+ 返回类型 + 文案唯一）")
     return 0
 
 
