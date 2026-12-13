@@ -294,7 +294,7 @@ def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
     if not cands:
         return None, "（历史里找不到上一轮的基线）"
     want = str(int(tok) - 1) if tok.isdigit() else ""
-    if want and not has_round_commit(want):
+    if want and not has_round_baseline_commit(want):
         got, h, blob = cands[0]
         return blob, detail(got, h, blob) + f"（round {want} 没动基线，退一格取）"
     got, h, _ = cands[0]
@@ -305,9 +305,19 @@ def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
     return None, f"（prev 轮次不对：最新可选 round {got}，应为 round {want}）"
 
 
-def has_round_commit(tok: str) -> bool:
-    """仓库历史里有没有 round <tok> 的提交（用来区分「上一轮没动基线」与「取错轮次」）。"""
-    log = git("log", "--format=%s", "-n", "200").stdout.splitlines()
+def has_round_baseline_commit(tok: str) -> bool:
+    """round <tok> 有没有**动过基线**的提交（review 471 P3-471-1）。
+
+    原来这里数的是「有没有 round <tok> 的提交」——可一轮里只改文档、不碰 fixtures 的提交也算「有提交」，
+    于是「上一轮有提交但没动基线」被误判成「上一轮动过了、只是取错」，走进 OFF/None，而不是退一格取
+    最新发布的那份。审查方在 clone 里用「标题写 round 472 的文档提交」构造出这一支：prev 停在 470 那份、
+    比最近一次发布的基线旧一轮，且 rc=0；把 prev 换成 466 的 359 条时也原样保留——等于默认放行错账。
+    现在只认「在 fixtures/probe-baseline.txt 历史上真出现过 round <tok>」：
+    没出现过就是「那一轮没动基线」，按退一格取 `cands[0]`（最新发布的基线）处理。
+    """
+    log = git(
+        "log", "--format=%s", "-n", "200", "--", "fixtures/probe-baseline.txt"
+    ).stdout.splitlines()
     return any(round_token(subj) == tok for subj in log)
 
 
