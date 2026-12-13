@@ -2522,7 +2522,7 @@ fn append_modules(
     db: &ictwb_db::Db,
     notes: &mut Vec<String>,
 ) {
-    let (mut ten, mut gig) = (0u32, 0u32);
+    let (mut ten, mut gig, mut high) = (0u32, 0u32, 0u32);
     let mut no_port_data: Vec<String> = Vec::new();
     for r in &set.rows {
         if !matches!(r.cand.cls.as_deref(), Some("switch") | Some("chassis")) {
@@ -2543,15 +2543,21 @@ fn append_modules(
         };
         let g = port("fiber_ports");
         let t = port("fiber_10g_ports").unwrap_or(0);
+        // round 435（收 ROUND 433 最强反对）：25G/40G/100G 口**没有模块价**，append_modules 一直
+        // 只数千兆/万兆，于是「口在方案里、钱没算」且不出声。这里把高倍口也数出来，只出声、不编价：
+        // 库内 sku 里没有任何 25G/40G 模块，硬写价格等于造假。
+        let h = port("fiber_40g_ports").unwrap_or(0);
         match g {
             Some(g) => {
                 ten += t;
                 gig += g;
+                high += h;
             }
             None => {
                 // 千兆槽取不到：万兆/40G 的口还是能数出来，但**不能拿它冒充千兆**
                 // （423 的回退当时把分项之和当总数，正好是这次要改掉的错）。
                 ten += t;
+                high += h;
                 if t == 0 {
                     no_port_data.push(r.label.clone());
                 } else {
@@ -2559,6 +2565,11 @@ fn append_modules(
                 }
             }
         }
+    }
+    if high > 0 {
+        notes.push(format!(
+            "这些交换层含 25G/40G/100G 光口 {high} 个：库里没有这一档的模块价，**这部分光模块未计价**——请按现场模块型号与货期人工补价（口数已计入端口账，不会当千兆/万兆重复算）"
+        ));
     }
     if ten + gig == 0 {
         if !no_port_data.is_empty() {
@@ -2584,8 +2595,13 @@ fn append_modules(
     };
     if !full {
         notes.push(format!(
-            "整单光口：万兆 {ten} 个、千兆 {gig} 个。客户没写「满配光模块」，**模块未计入报价**——\
+            "整单光口：万兆 {ten} 个、千兆 {gig} 个{}。客户没写「满配光模块」，**模块未计入报价**——\
              按实际链路定数（万兆单模 {} / 千兆单模 {} 一个），要满配请把这句话写进需求",
+            if high > 0 {
+                format!("、25G/40G/100G {high} 个（库里无该档模块价）")
+            } else {
+                String::new()
+            },
             price_of(true),
             price_of(false)
         ));

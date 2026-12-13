@@ -287,7 +287,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 } else {
                     for (rate, cnt) in high_speed_fiber_count(seg) {
                         notes.push(format!(
-                            "「{label}」写了 {cnt} 个 {rate} 光口：产品库里没有能配 {rate} 光口的机型，这 {cnt} 个口**没配**、也没建约束，{}",
+                            "「{label}」写了 {cnt} 个 {rate} 光口：解析层没有这一档速率的判定槽位，这 {cnt} 个口**没建约束**（库里有对应机型与货期请人工核），{}",
                             high_speed_advice(&rate)
                         ));
                     }
@@ -315,7 +315,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                             .find(|r| seg.to_uppercase().contains(*r))
                             .unwrap_or(&"25G");
                         notes.push(format!(
-                            "「{label}」写了 {rate} 光口：产品库里没有能配 {rate} 光口的机型，这一段**没配**、也没建约束，数量与方案请人工核"
+                            "「{label}」写了 {rate} 光口：解析层没有这一档速率的判定槽位，这一段**没建约束**，数量、机型与货期请人工核"
                         ));
                     }
                 }
@@ -446,7 +446,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         }
         for (rate, cnt) in high_speed_fiber_count(seg) {
             notes.push(format!(
-                "「{}」写了 {cnt} 个 {rate} 光口：产品库里没有能配 {rate} 光口的机型（无该速率槽位，或库内无货），这 {cnt} 个口没配、也没建约束，{}",
+                "「{}」写了 {cnt} 个 {rate} 光口：解析层没有这一档速率的判定槽位，这 {cnt} 个口没建约束（库里有对应机型与货期请人工核），{}",
                 clip(seg, 16),
                 high_speed_advice(&rate)
             ));
@@ -3264,7 +3264,7 @@ pub fn digest(text: &str) -> Nlq {
     // 不能再当「库里没有的速率」报配不出——先摘出来并进万兆，其余才进缺口记账。
     for (rate, cnt) in n.high_speed.clone() {
         n.unsure.push(format!(
-            "需求写了 {cnt} 个 {rate} 光口，产品库里没有能配 {rate} 光口的机型（无该速率槽位，或库内无货）——这 {cnt} 个口配不出来（不是漏读，是没货）；{}",
+            "需求写了 {cnt} 个 {rate} 光口，解析层没有这一档速率的判定槽位——这 {cnt} 个口没建约束（不是漏读；库里是否有货请人工核）；{}",
             high_speed_advice(&rate)
         ));
     }
@@ -3615,7 +3615,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 .map(|(r, c)| format!("{c} 个 {r} 光口"))
                 .collect();
             return Err(format!(
-                "这段话只写了 {}，产品库里没有能配的机型（无该速率槽位，或库内无货）。\
+                "这段话只写了 {}，解析层没有这一档速率的判定槽位。\
                  请补一句电口/千兆光口数，或{}",
                 what.join("、"),
                 high_speed_advice(&n.high_speed[0].0)
@@ -3664,7 +3664,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         let mut notes: Vec<String> = Vec::new();
         for (rate, cnt) in &n.high_speed {
             notes.push(format!(
-                "{cnt} 个 {rate} 光口：产品库里没有能配的机型（无该速率槽位，或库内无货），未建约束、未配；已计入缺口，{}",
+                "{cnt} 个 {rate} 光口：解析层没有这一档速率的判定槽位，未建约束、未配；已计入缺口（库里有货请人工核），{}",
                 high_speed_advice(rate)
             ));
         }

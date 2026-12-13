@@ -838,9 +838,12 @@ fn high_speed_fiber_is_not_counted_as_gigabit() {
             .as_array()
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
             .unwrap_or_default();
+        // round 435：「没有能配」是假话（库里确实有 40G 机型），改成说清「解析层没槽位」。
+        // 保证不变：必须出声，且必须说清这不是漏读。
         assert!(
-            notes.iter().any(|s| s.contains("光口") && s.contains("没有能配")),
-            "{text} 必须明示配不出来，不能静默：{notes:?}"
+            notes.iter().any(|s| s.contains("光口")
+                && s.contains("没有这一档速率的判定槽位")),
+            "{text} 必须明示这一档没槽位，不能静默：{notes:?}"
         );
     }
 }
@@ -1869,7 +1872,7 @@ fn bare_25_40_100g_ports_are_read_not_silent() {
         let n = digest(&text);
         let err = to_demand(&n, &text).expect_err("库里没有该速率，必须拒");
         assert!(err.contains("光口"), "{rate}: {err}");
-        assert!(err.contains("没有能配"), "{rate} 要说清是没货不是漏读: {err}");
+        assert!(err.contains("没有这一档速率的判定槽位"), "{rate} 要说清是没槽位不是漏读: {err}");
     }
     // `24 个 GE 口` 仍走电口账，不被这条截走
     let n = digest("交换机 24个GE口 1台");
