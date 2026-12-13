@@ -583,12 +583,16 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // AP 分支只写在「本段没写端口」那条路上，写了光口就永远走不到。
         // 判据刻意窄：**只有点名 AP 才算 AP**，控制器 / 授权 / 面板这些同段出现时一律不算，
         // 宁可漏判成交换机（有「端口合计」兜着），也不能把一台控制器当 AP 配 30 台出去（D-495 的教训）。
+        // round 451：再补一条排除——段里同时写了「交换机」就不算 AP。
+        // `AP 要 4 个光口，交换机 24 个电口 2 台` 这种用逗号（不是分号）连写的句子会被并成一段，
+        // 判成 AP 就把交换机的 24 个电口算到 AP 头上；判成 switch 至少和改动前一致（那本来就是并段的毛病）。
         let ap_named = (up.contains("AP") || seg.contains("无线接入点") || seg.contains("无线AP"))
             && !(seg.contains("控制器")
                 || seg.contains("管理平台")
                 || seg.contains("授权")
                 || seg.contains("License")
-                || seg.contains("license"));
+                || seg.contains("license")
+                || seg.contains("交换机"));
         let cls = if seg.contains("防火墙") {
             "firewall"
         } else if seg.contains("路由器") || seg.contains("网关") {
@@ -3621,9 +3625,25 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         } else {
             json!(null)
         };
+        // round 451（450 自己留的自问点 4：另一条文本路径没验过）：
+        // `办公区无线覆盖，AP 要 4 个千兆光口` 走的是 to_demand（没有「N 台」→ bom_layers 不接），
+        // 这一跳原来只会生成 switch 层，于是「AP 要几个光口」被当成一台交换机的端口需求，
+        // 450 刚接通的判类在这条路上等于没接。
+        // 判据同 450 那跳同一把尺子、再收紧一格：**点名 AP**且**没写交换机/网口/电口**且**没给台数**，
+        // 才把这条端口需求记成 AP 层（qty=1，并在 notes 里请补台数）；只要提到交换机就仍按 switch 算，
+        // 因为「机房里 4 个光口 + 30 台 AP」里的 4 个光口是交换机的。
+        let up_title = title.to_uppercase();
+        let ap_named_t = up_title.contains("AP")
+            || title.contains("无线接入点")
+            || title.contains("无线AP");
+        let switch_named_t = title.contains("交换机")
+            || title.contains("网口")
+            || title.contains("电口")
+            || title.contains("接入口");
+        let ap_only_line = ap_named_t && !switch_named_t && n.aps.is_none();
         lines.push(json!({
-            "label": "有线接入",
-            "class": if n.pon { "pon" } else { "switch" },
+            "label": if ap_only_line { "AP（按端口写的）" } else { "有线接入" },
+            "class": if n.pon { "pon" } else if ap_only_line { "ap" } else { "switch" },
             "qty": qty,
             "hard": hard,
             "expect": expect,

@@ -2145,3 +2145,36 @@ fn controller_with_ports_is_not_ap() {
     let (lines, _) = bom_layers("无线控制器 4个千兆光口 1台").expect("要成层");
     assert_ne!(lines[0]["class"], "ap", "控制器不是 AP：{lines:?}");
 }
+
+// ---------- round 451：to_demand 这条路上的 AP 判类 ----------
+
+#[test]
+fn ap_port_only_text_is_ap_layer_not_switch() {
+    // 「办公区无线覆盖，AP 要 4 个千兆光口」走 to_demand（没有「N 台」）：
+    // 原来只会生成 switch 层，「AP 要几个光口」被当成一台交换机，450 接通的判类在这条路上等于没接。
+    let t = "办公区无线覆盖，AP 要 4 个千兆光口";
+    let d = to_demand(&digest(t), t).expect("要能成需求");
+    let lines = d["lines"].as_array().expect("要有层");
+    assert!(
+        lines.iter().any(|l| l["class"] == "ap"),
+        "点名 AP 且没写交换机，必须是 ap 层：{d}"
+    );
+    let ap = lines.iter().find(|l| l["class"] == "ap").unwrap();
+    let hard = ap["hard"].as_array().unwrap();
+    assert!(
+        hard.iter().any(|r| r["slot"] == "fiber_ports" && r["at_least"] == 4.0),
+        "4 个千兆光口要落在 AP 这层的 hard 里：{ap}"
+    );
+}
+
+#[test]
+fn switch_word_keeps_port_line_as_switch() {
+    // 反例：同一段里写了「交换机」，那几个光口是交换机的，不能算到 AP 头上。
+    let t = "AP 要 4 个千兆光口，交换机 24 个电口 2 台";
+    let d = to_demand(&digest(t), t).expect("要能成需求");
+    let lines = d["lines"].as_array().expect("要有层");
+    assert!(
+        lines.iter().all(|l| l["class"] != "ap"),
+        "写了交换机就不该判成 ap 层：{d}"
+    );
+}
