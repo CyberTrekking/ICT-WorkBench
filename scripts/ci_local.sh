@@ -330,6 +330,13 @@ if python3 scripts/three_source_table.py >/tmp/three-source.log 2>&1; then
 else
   fail "端口账三源对不上（dump 有库里无 / 两边数不同）"
 fi
+# round 447（review 446 P3-446-2）：结果页关键句型的骨架基线。文案是客户唯一读到的东西，
+# 446 改了一行措辞、九个计数一个没动，全绿过去——这条补的就是那个洞。
+if python3 scripts/check_prompt_lines.py >/tmp/prompt-lines.log 2>&1; then
+  pass "结果页关键句型基线（文案改动须人工确认）"
+else
+  fail "结果页关键句型变了，先确认是有意改的再 --update"
+fi
 
 echo "== 族兼容契约 ↔ 引擎一致性 =="
 if python3 scripts/check_family_compat.py; then

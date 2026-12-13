@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""结果页关键句型基线（round 447，收 review 446 P3-446-2）。
+
+起因：round 446 把结果页那行从「− 光电复用 8」改成「− 千兆复用 8」，这是有意改的，
+**但没有任何基线在盯**——探针的九个计数只数「复用」出现几次，条数没变、指纹没变，
+改措辞可以一路绿灯过去。文案是客户唯一能读到的东西，不该比代码更没有守卫。
+
+做法不是「把整段输出存下来比」（那会因为换了台机器、金额末位而天天红），
+而是只抓**关键句型**（端口账 / 偏离 / 光模块 / 端口合计 / 不可交付），把数字和型号
+抹成占位符，留一个「骨架」的指纹：
+
+  · 数字 → `N`：金额、口数换了不算文案变；
+  · 型号 → `<型号>`：换机型不算文案变；
+  · 骨架变了 = 有人改了措辞 → 必须人工确认是「改对了」还是「说漏了」。
+
+`--update` 才重写基线；直接跑只比对，不一致就 exit 1 并打印新旧骨架。
+没有库或没有二进制时跳过（干净 clone 不拦人），与 port_ledger 同一套口径。
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BASELINE = ROOT / "fixtures" / "prompt-lines.txt"
+BIN = ROOT / "target" / "debug" / "plan_network"
+DB = ROOT / ".local" / "ictwb.db"
+CLASS = ROOT / ".local" / "device-class.tsv"
+# 挑三条覆盖面不同的单：有复用口被选中（打端口账行）、有端口不够（打合计与归因）、
+# 有一条能出「不可交付」或「不含模块」的合计行。
+PROBES = ("t444_combo_selected", "t355_coded_fiber", "t368_acc_module")
+MARKERS = ("[端口账]", "[偏离]", "[光模块]", "端口合计", "不可交付")
+
+NUM = re.compile(r"\d[\d,\.]*")
+# 型号：大写字母开头、含至少一个连字符的长串（如「前缀-编号123」这类写法）→ 占位符。
+MODEL = re.compile(r"\b[A-Z][A-Z0-9]{1,}(?:[-/][A-Z0-9]+)+\b")
+
+
+def skeleton(line: str) -> str:
+    s = MODEL.sub("<型号>", line.strip())
+    s = NUM.sub("N", s)
+    return re.sub(r"\s+", " ", s)
+
+
+def key_lines(text: str) -> list[str]:
+    out: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or not any(m in line for m in MARKERS):
+            continue
+        # 只留句子本体（去掉 `[端口账] 接入层：` 这种前缀里的层名差异，层名不进骨架主体）
+        sk = skeleton(line)
+        if sk not in out:
+            out.append(sk)
+    return out
+
+
+def collect() -> tuple[list[str], str]:
+    if not BIN.exists() or not DB.exists() or not CLASS.exists():
+        return [], "SKIP"
+    found: list[str] = []
+    for name in PROBES:
+        f = ROOT / "临时" / "probes" / f"{name}.json"
+        if not f.exists():
+            continue
+        r = subprocess.run(
+            [str(BIN), "--demand", str(f), "--db", str(DB), "--class-file", str(CLASS)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for sk in key_lines(r.stdout + "\n" + r.stderr):
+            if sk not in found:
+                found.append(sk)
+    return found, "OK"
+
+
+def digest(s: str) -> str:
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()[:16]
+
+
+def load_baseline() -> dict[str, str]:
+    if not BASELINE.exists():
+        return {}
+    out: dict[str, str] = {}
+    for line in BASELINE.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        h, _, sk = line.partition("\t")
+        out[h] = sk
+    return out
+
+
+def main() -> int:
+    found, why = collect()
+    if why == "SKIP":
+        print("PROMPT_LINES_SKIP：没有库或二进制，跳过（干净 clone 不拦人）")
+        return 0
+    if not found:
+        print("PROMPT_LINES_FAIL：一条关键句型都没抓到——装配器的输出格式可能整体变了，先查这个")
+        return 1
+    now = {digest(sk): sk for sk in found}
+    if "--update" in sys.argv:
+        BASELINE.parent.mkdir(parents=True, exist_ok=True)
+        body = "# 结果页关键句型骨架（数字→N、型号→<型号>）。改文案必须 --update 并说明理由。\n"
+        body += "\n".join(f"{h}\t{now[h]}" for h in sorted(now)) + "\n"
+        BASELINE.write_text(body, encoding="utf-8")
+        print(f"PROMPT_LINES_UPDATED：{len(now)} 条骨架写入 {BASELINE.relative_to(ROOT)}")
+        return 0
+    old = load_baseline()
+    if not old:
+        print("PROMPT_LINES_FAIL：还没有基线，先跑 --update 并确认每条骨架是对的")
+        return 1
+    gone = [h for h in old if h not in now]
+    new = [h for h in now if h not in old]
+    if not gone and not new:
+        print(f"PROMPT_LINES_OK：{len(now)} 条关键句型骨架逐条一致")
+        return 0
+    print(f"PROMPT_LINES_FAIL：骨架变了（旧 {len(old)} 条 / 新 {len(now)} 条）")
+    for h in gone:
+        print(f"  没了：{old[h]}")
+    for h in new:
+        print(f"  新增：{now[h]}")
+    print("  文案是有意改的 → 跑 --update，并在 AGENTS 本轮段写清改了哪句、为什么；不是 → 改回去。")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
