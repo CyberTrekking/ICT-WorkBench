@@ -2378,6 +2378,55 @@ fn refusal_says_counts_ports_not_wireless() {
 }
 
 #[test]
+fn site_ports_after_device_are_a_second_layer() {
+    // round 458（D-590 解除）：`30 台 AP，机房 4 个光口` 原来并成一层，4 个口被按 30 台摊成
+    // 「每台 ≥4 口、合计 120 口」——客户要的其实是机房那一台交换机有 4 个光口。
+    let d = demand_of("30 台 AP，机房 4 个光口");
+    let lines = d["lines"].as_array().expect("要有层");
+    assert_eq!(lines.len(), 2, "两样东西要出两层：{d}");
+    let ap = lines.iter().find(|l| l["class"] == "ap").expect("AP 层");
+    assert_eq!(ap["qty"], 30.0, "AP 台数：{d}");
+    assert!(
+        ap["hard"].as_array().map(|h| h.is_empty()).unwrap_or(true),
+        "4 个光口不许摊到 AP 头上：{d}"
+    );
+    let sw = lines.iter().find(|l| l["class"] == "switch").expect("机房那台");
+    assert_eq!(sw["qty"], 1.0, "没写台数按 1 台占位：{d}");
+    assert!(
+        sw["hard"].as_array().unwrap().iter().any(|r| r["slot"] == "fiber_ports"),
+        "4 个光口落在机房那台上：{d}"
+    );
+}
+
+#[test]
+fn per_ap_ports_are_not_split() {
+    // 反例（D-590 的判据里写明的不许拆）：
+    // ① `30 台 AP，4 个千兆光口` 没有场所词 → 是「每台 4 个口」；
+    // ② 带「每台」的更明确 → 也不许拆。
+    for t in ["30 台 AP，4 个千兆光口", "30 台 AP，机房 4 个光口 每台"] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        assert_eq!(lines.len(), 1, "每台几口是一层：{t} → {d}");
+        assert_eq!(lines[0]["class"], "ap", "仍是 AP 层：{t} → {d}");
+        assert!(
+            lines[0]["hard"].as_array().unwrap().iter().any(|r| r["slot"] == "fiber_ports"),
+            "每台 ≥4 口要留在 AP 层：{t} → {d}"
+        );
+    }
+}
+
+#[test]
+fn speed_word_after_qty_keeps_the_split() {
+    // round 458：`30 台 AP 和 2 台 25G 交换机` 原来在「台」后读到 `25G` 就放弃拆段，
+    // 整句并回一段、判不出 AP、直接配不出来。现在台数与设备名之间允许速率词。
+    let d = demand_of("30 台 AP 和 2 台 25G 交换机");
+    let lines = d["lines"].as_array().expect("要有层");
+    let ap = lines.iter().find(|l| l["class"] == "ap").expect("AP 那半要出来");
+    assert_eq!(ap["qty"], 30.0, "AP 台数不许丢：{d}");
+    assert!(d.get("out_of_scope").is_none(), "库里有的品类不许说成另需采购：{d}");
+}
+
+#[test]
 fn district_ap_word_is_not_a_device_name() {
     // round 457（review 456 P3-456-1）：「AP 区」是区域名，不是无线接入点。
     // 456 与 455 都把它判成 ap ×1 + 另需采购 2 台交换机，plan 一条都配不出来。

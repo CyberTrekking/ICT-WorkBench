@@ -129,6 +129,15 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             return false;
         };
         let mut rest = rest.trim_start();
+        // round 458：台数后面先跳过速率词——`2 台 25G 交换机` 原来在「台」后读到 `25G` 就放弃，
+        // 整句又并回一段（`30 台 AP 和 2 台 25G 交换机` 于是判不出 AP、直接配不出来）。
+        // 只认这几个速率写法，认不出就当没有，别把任意英文缩写都吞掉。
+        for rs in ["100G", "40G", "25G", "10G", "2.5G", "千兆", "万兆", "百兆"] {
+            if let Some(t) = rest.strip_prefix(rs) {
+                rest = t.trim_start();
+                break;
+            }
+        }
         // 跳过「8 口」「8 个电口」「24 个光口」这类中段端口描述
         loop {
             let mut e = 0usize;
@@ -189,6 +198,22 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
         norm.push('，');
         rest = rest[pos + len..].trim_start();
     }
+    const SITES: [&str; 8] = ["机房", "弱电间", "机柜", "楼层", "竖井", "井道", "弱电箱", "配电间"];
+    /// 右段是不是「场所 + 纯端口」（`机房 4 个光口`）：带口、带场所词、不含「每」、且不是 `N 台+设备`。
+    fn right_is_site_ports(s: &str) -> bool {
+        let s = s.trim_start();
+        s.contains('口')
+            && !s.contains('每')
+            && !starts_qty_device(s)
+            && SITES.iter().any(|w| s.contains(w))
+    }
+    /// 左段写了台数（`30 台 AP`）。没有台数就不是「设备 + 场所端口」的写法。
+    fn prev_qty(s: &str) -> bool {
+        let b: Vec<char> = s.chars().collect();
+        b.windows(2).any(|w| w[0] == '台' || w[1] == '台')
+            && b.iter().any(|c| c.is_ascii_digit())
+            && s.contains('台')
+    }
     let parts: Vec<&str> = norm.split('，').collect();
     if parts.len() < 2 {
         return (text.to_string(), false);
@@ -201,9 +226,19 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             let port_word = prev.contains('口');
             let owner = PORT_OWNERS.iter().any(|d| part.contains(d));
             let left_named = has_device(prev);
+            // round 458（D-590 解除）：反向写法 `30 台 AP，机房 4 个光口` —— 左边是带台数的设备，
+            // 右边是「场所 + 纯端口」。整段并成一层时，4 个口被按 30 台摊成「每台 ≥4 口」，
+            // 客户实际要的是机房那一台交换机有 4 个光口。
+            // 只在这种边界上拆：右边必须带**场所词**（机房/弱电间/机柜/楼层…）且**没有「每」**
+            // ——`30 台 AP，4 个千兆光口` 没场所词，是「每台 4 个口」，不许拆。
+            let site_ports = right_is_site_ports(part);
+            let prev_has_qty = prev_qty(prev);
             // 左边自己写了设备名（`30 台 AP`）时，就算没写「口」也说明这是两样东西，照拆；
             // 纯端口段（`机房 24 个电口`）才受「端口主人」保护。
-            if (port_word || left_named) && starts_qty_device(part) && !(owner && !left_named) {
+            if site_ports && left_named && prev_has_qty {
+                out.push('；');
+                changed = true;
+            } else if (port_word || left_named) && starts_qty_device(part) && !(owner && !left_named) {
                 out.push('；');
                 changed = true;
             } else {
