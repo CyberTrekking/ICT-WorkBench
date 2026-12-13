@@ -577,6 +577,40 @@ fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Can
     }
 }
 
+/// 层名是不是「核心 / 汇聚」（机框在这两层可用，不提示）。
+///
+/// round 428（收 424 nit）：原来用 `label.contains("核心")`，而层名是解析器从需求原文
+/// 截出来的自由文本——「核心层接入」这种标签会被误豁免，把机框悄悄放进接入层。
+/// 现在只认「核心 / 汇聚 / 核心层 / 汇聚层 / 核心交换机 / 汇聚交换机」这几种完整写法，
+/// 后面必须紧跟边界（结尾、空格、×、括号），多一个字就不算。
+fn layer_is_core_or_agg(label: &str) -> bool {
+    fn boundary(rest: &str) -> bool {
+        rest.is_empty()
+            || rest.starts_with(' ')
+            || rest.starts_with('×')
+            || rest.starts_with('（')
+            || rest.starts_with('(')
+    }
+    let t = label.trim_start();
+    for kw in ["核心", "汇聚"] {
+        let Some(rest) = t.strip_prefix(kw) else { continue };
+        if boundary(rest) {
+            return true;
+        }
+        if let Some(r2) = rest.strip_prefix("层") {
+            if boundary(r2) {
+                return true;
+            }
+        }
+        if let Some(r3) = rest.strip_prefix("交换机") {
+            if boundary(r3) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn main() {
     let db_path = arg("--db").unwrap_or_else(|| ".local/ictwb.db".into());
     let registry =
@@ -1957,7 +1991,7 @@ fn main() {
             .rows
             .iter()
             .filter(|r| r.cand.assembly.is_some())
-            .filter(|r| !r.label.contains("核心") && !r.label.contains("汇聚"))
+            .filter(|r| !layer_is_core_or_agg(&r.label))
             .collect();
         if !chassis_rows.is_empty() {
             let mut parts: Vec<String> = Vec::new();
@@ -2584,4 +2618,19 @@ fn pick_module(db: &ictwb_db::Db, ten_gig: bool) -> Option<(String, f64, f64)> {
         Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))
     })
     .ok()
+}
+
+#[cfg(test)]
+mod layer_name_tests {
+    use super::layer_is_core_or_agg;
+
+    #[test]
+    fn 层级豁免只认完整写法_不误豁免核心层接入() {
+        for ok in ["核心", "汇聚", "核心层", "汇聚层", "核心交换机", "汇聚交换机", "核心交换机 48口", "汇聚×2"] {
+            assert!(layer_is_core_or_agg(ok), "应豁免：{ok}");
+        }
+        for bad in ["核心层接入", "核心层接入交换机 24口", "汇聚接入", "接入交换机", "核心接入"] {
+            assert!(!layer_is_core_or_agg(bad), "不该豁免：{bad}");
+        }
+    }
 }
