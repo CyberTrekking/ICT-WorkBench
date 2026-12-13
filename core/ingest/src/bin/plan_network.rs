@@ -1982,6 +1982,7 @@ fn main() {
                 row.cand.supply.get("copper_ports").copied().unwrap_or(0.0),
                 row.cand.supply.get("fiber_ports").copied().unwrap_or(0.0),
                 row.cand.supply.get("combo_ports").copied().unwrap_or(0.0),
+                row.cand.supply.get("combo_10g_ports").copied().unwrap_or(0.0),
             ) {
                 println!("  [端口账] {}：{}", row.label, line);
             }

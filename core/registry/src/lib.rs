@@ -210,7 +210,8 @@ mod tests {
         // round 351（D-578，用户拍板复用口进联合账）：combo_ports 从「只入库」移进判定白名单，
         // 判定面 35 → 36。它不单独当硬约束槽，值由 `core/match::shared_port_budget` 读。
         // 新增槽位时这两个数要同步改——它们是「注册表没被偷偷加塞」的守卫，不是估算值
-        assert_eq!(r.slots.len(), 40, "36 判定 + 2 上下文 + 2 只入库");
+        // round 446（P3-444-2）再补 combo_10g_ports（万兆复用单列，consumer=rule_only）
+        assert_eq!(r.slots.len(), 41, "36 判定 + 2 上下文 + 3 只入库");
         let judgeable = r.slots.iter().filter(|s| s.consumer.as_deref() != Some("rule_only")).count();
         assert_eq!(judgeable, 36, "参与硬约束判定的 36 个");
         assert!(r.is_partial());

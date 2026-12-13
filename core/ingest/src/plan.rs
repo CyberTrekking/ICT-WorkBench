@@ -933,13 +933,32 @@ fn describe(u: &ictwb_match::Unknown) -> String {
 /// 444 之前复用口只在两处出现：匹配层的联合账（用来淘汰）、以及淘汰时的解释句。
 /// 被**选中**的机器一个字都不提：客户看到「24 光 + 8 电」会当成 32 个口，装机时才发现有 8 个共用。
 /// 这一行进入结果页的每台整机（只要它有复用口），与选没选中、跟哪一档都无关。
-pub fn port_ledger_line(copper: f64, fiber: f64, combo: f64) -> Option<String> {
-    if combo <= 0.0 {
+pub fn port_ledger_line(
+    copper: f64,
+    fiber: f64,
+    combo: f64,
+    combo_10g: f64,
+) -> Option<String> {
+    if combo <= 0.0 && combo_10g <= 0.0 {
         return None;
     }
-    let physical = (copper + fiber - combo).max(0.0);
+    // 千兆与万兆在两段里各自算、**一行输出**（round 446，P3-445-3）：
+    // 拆成两行等于把加法丢回给客户；混进同一个减法又会把万兆当千兆减、物理口算少。
+    let mut parts: Vec<String> = Vec::new();
+    if combo > 0.0 {
+        let physical = (copper + fiber - combo).max(0.0);
+        parts.push(format!(
+            "电口 {copper:.0} + 千兆光口 {fiber:.0} − 千兆复用 {combo:.0} = 物理口 {physical:.0}"
+        ));
+    }
+    if combo_10g > 0.0 {
+        parts.push(format!(
+            "另有 {combo_10g:.0} 个万兆光电复用口（万兆电口与万兆光口二选一，单独算，不占上面那笔账）"
+        ));
+    }
     Some(format!(
-        "电口 {copper:.0} + 千兆光口 {fiber:.0} − 光电复用 {combo:.0} = 物理口 {physical:.0}（复用口插电口还是插光模块二选一，不能同时用）"
+        "{}（复用口插电口还是插光模块二选一，不能同时用）",
+        parts.join("；")
     ))
 }
 
@@ -959,6 +978,8 @@ pub fn slot_label(slot: &str) -> &str {
         "copper_ports" => "电口数",
         "fiber_ports" => "光口数",
         "fiber_10g_ports" => "万兆光口数",
+        "combo_ports" => "千兆光电复用口数",
+        "combo_10g_ports" => "万兆光电复用口数",
         "switch_capacity_gbps" => "交换容量(Gbps)",
         "forwarding_mpps" => "包转发率(Mpps)",
         "poe_budget_w" => "PoE 总功率(W)",
@@ -9891,14 +9912,28 @@ mod onu_capacity_tests {
     #[test]
     fn port_ledger_line_shows_physical_ports_for_selected_machine() {
         // round 444（P3-427-3）：被**选中**的机器也要说清物理口，不能只在淘汰时提复用。
-        let s = crate::plan::port_ledger_line(8.0, 24.0, 8.0).expect("有复用口就必须出声");
+        let s = crate::plan::port_ledger_line(8.0, 24.0, 8.0, 0.0).expect("有复用口就必须出声");
         assert!(s.contains("物理口 24"), "{s}");
         assert!(s.contains("二选一"), "要说清复用口只能当电口或光口之一：{s}");
         // 没复用口：不掺这句
-        assert!(crate::plan::port_ledger_line(24.0, 4.0, 0.0).is_none());
+        assert!(crate::plan::port_ledger_line(24.0, 4.0, 0.0, 0.0).is_none());
         // 复用口比两边都多（脏数据）：不许算出负数物理口
-        let dirty = crate::plan::port_ledger_line(2.0, 2.0, 9.0).expect("仍要出声");
+        let dirty = crate::plan::port_ledger_line(2.0, 2.0, 9.0, 0.0).expect("仍要出声");
         assert!(dirty.contains("物理口 0"), "{dirty}");
+    }
+
+    #[test]
+    fn port_ledger_line_splits_gigabit_and_ten_gig_combo_in_one_line() {
+        // round 446（P3-445-3）：万兆复用**不许**混进千兆那笔减法，但也**不许**另起一行。
+        // 一台「8 电 + 24 千兆光（含 8 复用）+ 4 万兆复用」真实物理口是 24（千兆侧）+ 万兆侧另算。
+        let s = crate::plan::port_ledger_line(8.0, 24.0, 8.0, 4.0).expect("两侧都有复用就必须出声");
+        assert!(s.contains("物理口 24"), "千兆账只减千兆复用，不许被万兆影响：{s}");
+        assert!(s.contains("4 个万兆光电复用口"), "万兆那一段必须单独写出来：{s}");
+        assert_eq!(s.matches('；').count(), 1, "两段之间只用一个分号，仍是一行：{s}");
+        // 只有万兆复用：千兆那段不出现（不许打「电口 0 + 千兆光口 0 − …」这种空账）
+        let only10 = crate::plan::port_ledger_line(0.0, 0.0, 0.0, 4.0).expect("只有万兆复用也要出声");
+        assert!(!only10.contains("物理口"), "{only10}");
+        assert!(only10.contains("4 个万兆光电复用口"), "{only10}");
     }
 
     #[test]

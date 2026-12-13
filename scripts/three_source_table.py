@@ -24,11 +24,14 @@ def collect(db: Path) -> tuple[list[tuple], dict[str, int]]:
     conn = sqlite3.connect(str(db))
     data = ledger.load(conn)
     models = sorted(data) + sorted(r[0] for r in conn.execute("select sku_id from sku"))
-    dumps, _stats = ledger.dump_combo(models)
+    dumps, tens, _stats = ledger.dump_combo(models)
     db_combo = {m: v["combo_ports"] for m, v in data.items() if "combo_ports" in v}
+    # round 446：万兆复用单列一栏。它今天 0 台，摆出来是为了「出现时会自己冒头」，
+    # 而不是等有人想起来加一行——三源表的意义就是三个口径同处一张。
+    db_combo10 = {m: v["combo_10g_ports"] for m, v in data.items() if "combo_10g_ports" in v}
     rows: list[tuple] = []
     stat = {"一致": 0, "仅库": 0, "仅官网": 0, "不一致": 0, "零值": 0}
-    for model in sorted(set(db_combo) | set(dumps)):
+    for model in sorted(set(db_combo) | set(dumps) | set(db_combo10) | set(tens)):
         have_db = db_combo.get(model)
         have_dump = dumps.get(model, (None, ""))[0]
         if have_db is not None and have_dump is not None:
@@ -45,13 +48,17 @@ def collect(db: Path) -> tuple[list[tuple], dict[str, int]]:
         else:
             stat["仅官网"] += 1
             verdict = "官网有、库里无（缺行）"
+        d10 = tens[model][0] if model in tens else "-"
+        db10 = int(float(db_combo10[model])) if model in db_combo10 else "-"
         rows.append(
             (
                 model,
                 "-" if have_dump is None else int(have_dump),
                 "-" if have_db is None else int(float(have_db)),
                 dumps.get(model, (None, "-"))[1] or "-",
-                "会（选中即打印端口账行）" if have_db else "不会",
+                d10,
+                db10,
+                "会（选中即打印端口账行）" if (have_db or model in db_combo10) else "不会",
                 verdict,
             )
         )
@@ -64,7 +71,10 @@ def main() -> int:
         print(f"THREE_SOURCE_FAIL：没有库 {db}")
         return 1
     rows, stat = collect(db)
-    header = ("型号", "官网 dump 复用口", "库 combo_ports", "官网依据", "结果页", "判定")
+    header = (
+        "型号", "官网 dump 复用口", "库 combo_ports", "官网依据",
+        "官网 dump 万兆复用", "库 combo_10g_ports", "结果页", "判定",
+    )
     if "--write" in sys.argv:
         out = Path("临时/port-ledger-three-source.tsv")
         out.parent.mkdir(exist_ok=True)

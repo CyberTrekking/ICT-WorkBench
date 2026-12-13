@@ -28,7 +28,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DB = ROOT / ".local" / "ictwb.db"
 DUMP = ROOT / ".local" / "spec-dump"
-SLOTS = ("copper_ports", "fiber_ports", "fiber_10g_ports", "fiber_40g_ports", "combo_ports")
+SLOTS = (
+    "copper_ports", "fiber_ports", "fiber_10g_ports", "fiber_40g_ports",
+    "combo_ports", "combo_10g_ports", "copper_10g_ports",
+)
 PAREN = re.compile(r"含\s*(\d+)\s*个(?:千兆)?光电复用口")
 
 
@@ -117,14 +120,16 @@ def _canon2(x: str, prefixes: set[str] | None = None) -> str:
     return "|".join(toks)
 
 
-def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], dict[str, object]]:
+def dump_combo(
+    models: list[str],
+) -> tuple[dict[str, tuple[int, str]], dict[str, tuple[int, str]], dict[str, object]]:
     """官网侧：(sku_id -> (复用口数, 依据), 统计信息)。
 
     判不出来就不进字典（不猜），但**必须回传**——被静默跳过的机型要打出来，
     否则「12 台全过」会被读成「全库都查过了」。
     """
     if not DUMP.exists():
-        return {}, {}
+        return {}, {}, {}
     uniq = list(dict.fromkeys(models))  # 去重：data 与 sku 表有重叠，重复会把「唯一命中」判成撞名
     # 前缀要在**库内名 ∪ dump 名**上统计：库内全写全称、dump 常省前缀，
     # 只看库内名就永远凑不出「成对写法」，于是什么前缀都剥不掉（445 实测正是这样，退回 7 台）。
@@ -140,6 +145,7 @@ def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], dict[str,
     for m in uniq:
         by_canon.setdefault(_canon2(m, prefixes), []).append(m)
     out: dict[str, tuple[int, str]] = {}
+    ten_out: dict[str, tuple[int, str]] = {}
     card_decided: list[str] = []
     stats: dict[str, object] = {
         "card_dumps": 0,       # 官网写「按卡定」的 dump 份数
@@ -149,8 +155,10 @@ def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], dict[str,
         "port_dumps": 0,       # 带端口字段的份数（口径：含「总光口数」或「千兆SFP光口」字段）
         "multi_write": 0,      # 同一台有多写法（全称 / 省略前缀），去掉前缀后同串，取其一
         "ambiguous": [],       # 同键命中多台不同名字，报歧义、不猜
-        "needs_split": [],     # 官网给了万兆复用口——必须拆槽，不许并进千兆口径
-        "not_quoted": [],      # 库内查无此型号（不在报价单）
+        "ten_quoted": 0,       # 官网给了万兆复用口数的台数（独立槽 combo_10g_ports）
+        "not_quoted": [],      # 库内查无此型号（不在报价单）——已按有无端口字段分栏
+        "not_quoted_port": 0,  # 其中带端口字段的（真缺口）
+        "not_quoted_other": 0, # 其中不带端口字段的（光模块/电源等配件，不是缺口）
     }
     for f, lv in files:
         stats["dump_total"] += 1
@@ -164,7 +172,16 @@ def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], dict[str,
         name = lv.get("型号") or lv.get("产品型号") or f.stem
         hit = by_canon.get(_canon2(name, prefixes), [])
         if not hit:
+            # round 446（P3-445-1）：查无要分栏。带端口字段的才是「该有却缺」，
+            # 光模块 / 电源这类配件本来就没有端口字段，混在一起会把 5 台查无读成 5 个缺口。
             stats["not_quoted"].append(name)
+            # 分栏口径**故意比 186 那份宽**：这里问的是「这台是不是一台带网口的设备」，
+            # 所以任一带「电口 / 光口」的字段都算（网桥写「百兆电口」，按 186 的口径会被判成配件）。
+            # 两个数含义不同，各自带口径印出来，不许并排摆着让人以为漏了。
+            if any(("电口" in k or "光口" in k) for k in lv):
+                stats["not_quoted_port"] += 1
+            else:
+                stats["not_quoted_other"] += 1
             continue
         # 同一键下命中多台就报歧义、**不取代表**（round 444，P2-443-1）：
         # 443 取最长写法当代表，把「真机」换成了等长套包里的一条，且等于列表序、不稳定。
@@ -180,12 +197,13 @@ def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], dict[str,
             stats["card_hit"] += 1
             stats["card_models"].add(hit[0])
         gig, ten = lv.get("千兆光电复用口", ""), lv.get("万兆光电复用口", "")
-        # round 445（P3-444-2）：万兆复用口**不能**并进 `combo_ports`（那是千兆口径）。
-        # 并进来会让「电口 + 千兆光口 − 复用」算出比真实更小的物理口，结果页还写「千兆光口」。
-        # 今天 0 台；一旦出现就停下来报「需拆 combo_10g_ports」，不静默错。
+        # round 446（收 P3-444-2）：万兆复用口单独立槽，**不进** `combo_ports`、也不从千兆账里减。
+        # 445 是「遇到就 FAIL、等人拆槽」，那等于把一个已知问题挂在门禁上；
+        # 现在槽位已登记（`combo_10g_ports`，rule_only），有值就落库、缺行就报，不再靠红灯笼记事。
         mt = re.match(r"\s*(\d+)", ten or "")
         if mt and int(mt.group(1)) > 0:
-            stats["needs_split"].append(f"{name}：万兆光电复用口={ten}")
+            ten_out[hit[0]] = (int(mt.group(1)), f"万兆光电复用口={ten}")
+            stats["ten_quoted"] += 1
         got: tuple[int, str] | None = None
         m = re.match(r"\s*(\d+)", gig or "")
         if m and int(m.group(1)) > 0:
@@ -202,27 +220,40 @@ def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], dict[str,
             # 官网把口数交给「插什么卡」决定——这不是「没写」，是「按卡定」，必须点名。
             card_decided.append(hit[0])
     stats["card_decided"] = sorted(set(card_decided))
-    return out, stats
+    return out, ten_out, stats
 def violations(data: dict[str, dict[str, float]]) -> list[str]:
+    """千兆账与万兆账**分开算**（round 446）。
+
+    千兆：combo_ports ≤ min(电口, 千兆光口)，且 ≤ 千兆光口。
+    万兆：combo_10g_ports ≤ 万兆光口（有值才判）。**万兆绝不进千兆的减法**——
+    445 之前两段合在一槽，一台「8 电 + 24 千兆光 + 4 万兆复用」会被算成物理口 28（真实 32）。
+    """
     bad: list[str] = []
     for model, m in sorted(data.items()):
         combo = m.get("combo_ports")
-        if combo is None:
-            continue
         cu, fi = m.get("copper_ports"), m.get("fiber_ports")
-        if combo < 0:
-            bad.append(f"{model}: combo_ports={combo:.0f} 为负")
-        if cu is None or fi is None:
-            bad.append(
-                f"{model}: 有 combo_ports={combo:.0f}，但缺 {'copper_ports' if cu is None else 'fiber_ports'} 行（复用的是什么说不清）"
-            )
+        if combo is not None:
+            if combo < 0:
+                bad.append(f"{model}: combo_ports={combo:.0f} 为负")
+            if cu is None or fi is None:
+                bad.append(
+                    f"{model}: 有 combo_ports={combo:.0f}，但缺 {'copper_ports' if cu is None else 'fiber_ports'} 行（复用的是什么说不清）"
+                )
+            else:
+                if combo - min(cu, fi) > 1e-9:
+                    bad.append(
+                        f"{model}: combo_ports={combo:.0f} > min(电口 {cu:.0f}, 千兆光口 {fi:.0f})——复用口不可能比两边都多"
+                    )
+                if combo - fi > 1e-9:
+                    bad.append(f"{model}: combo_ports={combo:.0f} > 千兆光口 {fi:.0f}——复用口也是光口，不能多于光口")
+        ten = m.get("combo_10g_ports")
+        if ten is None:
             continue
-        if combo - min(cu, fi) > 1e-9:
-            bad.append(
-                f"{model}: combo_ports={combo:.0f} > min(电口 {cu:.0f}, 千兆光口 {fi:.0f})——复用口不可能比两边都多"
-            )
-        if combo - fi > 1e-9:
-            bad.append(f"{model}: combo_ports={combo:.0f} > 千兆光口 {fi:.0f}——复用口也是光口，不能多于光口")
+        if ten < 0:
+            bad.append(f"{model}: combo_10g_ports={ten:.0f} 为负")
+        f10 = m.get("fiber_10g_ports")
+        if f10 is not None and ten - f10 > 1e-9:
+            bad.append(f"{model}: combo_10g_ports={ten:.0f} > 万兆光口 {f10:.0f}——万兆复用口也是万兆光口")
     return bad
 
 
@@ -234,6 +265,20 @@ def reverse_missing(data: dict[str, dict[str, float]], dumps: dict[str, tuple[in
             bad.append(f"{model}: 官网给了复用口 {n}（{why}），库里没有 combo_ports 行")
         elif got + 1e-9 < n:
             bad.append(f"{model}: 官网复用口 {n}（{why}），库里只有 {got:.0f}")
+    return bad
+
+
+def reverse_missing_ten(
+    data: dict[str, dict[str, float]], tens: dict[str, tuple[int, str]]
+) -> list[str]:
+    """官网给了万兆复用口 ⇒ 库里必须有 `combo_10g_ports` 行（与千兆侧同一条反向规则）。"""
+    bad: list[str] = []
+    for model, (n, why) in sorted(tens.items()):
+        got = data.get(model, {}).get("combo_10g_ports")
+        if got is None:
+            bad.append(f"{model}: 官网给了万兆复用口 {n}（{why}），库里没有 combo_10g_ports 行")
+        elif got + 1e-9 < n:
+            bad.append(f"{model}: 官网万兆复用口 {n}（{why}），库里只有 {got:.0f}")
     return bad
 
 
@@ -263,21 +308,36 @@ def main() -> int:
         return 0
     conn = sqlite3.connect(str(db))
     data = load(conn)
-    dumps, stats = dump_combo(
+    dumps, tens, stats = dump_combo(
         sorted(data) + sorted(r[0] for r in conn.execute("select sku_id from sku"))
     )
     if self_test:
         data.setdefault("__SELFTEST__", {"combo_ports": 9.0, "copper_ports": 8.0, "fiber_ports": 8.0})
         dumps["__SELFTEST_DUMP__"] = (8, "自测注入")
-    bad = violations(data) + reverse_missing(data, dumps)
-    for item in stats.get("needs_split") or []:
-        bad.append(f"{item}（`combo_ports` 是千兆口径，万兆复用必须拆槽后再说）")
+        # 万兆侧：库里只有 1 个，官网 5 个 → 反向必须报；另有一台 combo_10g > 万兆光口 → 正向必须报
+        data.setdefault("__SELFTEST10__", {"combo_10g_ports": 1.0, "fiber_10g_ports": 4.0})
+        tens["__SELFTEST10_DUMP__"] = (5, "自测注入")
+        data.setdefault("__SELFTEST10_BAD__", {"combo_10g_ports": 6.0, "fiber_10g_ports": 4.0})
+    bad = violations(data) + reverse_missing(data, dumps) + reverse_missing_ten(data, tens)
     if self_test:
         hit_a = any("__SELFTEST__" in b for b in bad)
         hit_d = any("__SELFTEST_DUMP__" in b for b in bad)
-        if not (hit_a and hit_d):
-            print(f"PORT_LEDGER_FAIL：自测没抓住注入项（正向 {'ok' if hit_a else '漏'} / 反向 {'ok' if hit_d else '漏'}）")
+        hit_10 = any("__SELFTEST10_DUMP__" in b for b in bad)
+        hit_10a = any("__SELFTEST10_BAD__" in b for b in bad)
+        if not (hit_a and hit_d and hit_10 and hit_10a):
+            print(
+                "PORT_LEDGER_FAIL：自测没抓住注入项"
+                f"（千兆正向 {'ok' if hit_a else '漏'} / 千兆反向 {'ok' if hit_d else '漏'}"
+                f" / 万兆反向 {'ok' if hit_10 else '漏'} / 万兆正向 {'ok' if hit_10a else '漏'}）"
+            )
             return 1
+        # 边界断言（P3-445-3）：万兆复用在**一行里分段**显示，但账必须分开算。
+        # 验法：千兆侧本来合规的参数，塞一个很大的 combo_10g_ports 进来，不许冒出任何千兆违例；
+        # 反过来万兆侧自己超了万兆光口，必须报。
+        quiet = violations({"X": {"copper_ports": 8.0, "fiber_ports": 8.0, "combo_ports": 2.0, "combo_10g_ports": 99.0}})
+        assert not quiet, f"万兆复用不许算进千兆账：{quiet}"
+        loud = violations({"X": {"combo_10g_ports": 6.0, "fiber_10g_ports": 4.0}})
+        assert any("combo_10g_ports" in b for b in loud), loud
         bad = [b for b in bad if "__SELFTEST" not in b]
         if bad:
             print("PORT_LEDGER_FAIL：自测时干净库也有违例：")
@@ -301,16 +361,22 @@ def main() -> int:
         print("PORT_LEDGER_SELFTEST_OK：正向违例、反向缺行、前缀归一都验过，干净库全绿")
         return 0
     combos = sum(1 for m in data.values() if "combo_ports" in m)
+    combos10 = sum(1 for m in data.values() if "combo_10g_ports" in m)
     if bad:
-        print(f"PORT_LEDGER_FAIL：{len(bad)} 处违例（combo 行 {combos} 台，官网给了复用口数的 {len(dumps)} 台）")
+        print(
+            f"PORT_LEDGER_FAIL：{len(bad)} 处违例"
+            f"（千兆 combo 行 {combos} 台 / 官网给了 {len(dumps)} 台；"
+            f"万兆 combo 行 {combos10} 台 / 官网给了 {len(tens)} 台）"
+        )
         for b in bad:
             print(f"  {b}")
         return 1
     # round 442（P3-441-3）：跳过的要打出来，别只报「12 台全过」——机框按卡定、官网没给数，
     # 都是「没查」而不是「查过没问题」。沉默的跳过和 440 那个毛病同源。
     print(
-        f"PORT_LEDGER_OK：combo 行 {combos} 台，官网给了复用口数的 {len(dumps)} 台——"
-        "三条正向不变量 + 反向「官网有 ⇒ 库里必须有」全过"
+        f"PORT_LEDGER_OK：千兆 combo 行 {combos} 台（官网给了 {len(dumps)} 台）、"
+        f"万兆 combo 行 {combos10} 台（官网给了 {len(tens)} 台）——"
+        "三条千兆不变量 + 万兆不越万兆光口 + 两侧反向「官网有 ⇒ 库里必须有」全过"
     )
     # round 443（P3-442-2）：跳过要分类报数，别把三种性质不同的事合成一个「对不上」。
     card_decided = stats.get("card_decided") or []
@@ -333,7 +399,13 @@ def main() -> int:
     if ambiguous:
         print(f"    · 名字归一后撞上多台（宁缺勿猜）{len(ambiguous)} 份：" + " / ".join(sorted(set(ambiguous))[:5]))
     if not_quoted:
-        print(f"    · 库内查无此型号（不在报价单，不进补参队列）{len(not_quoted)} 份")
+        # round 446（P3-445-1）：分两栏。带端口字段的是「该有却缺」，其余是配件（本来没有端口）。
+        print(
+            f"    · 库内查无此型号（不在报价单，不进补参队列）{len(not_quoted)} 份："
+            f"带网口字段 {int(stats.get('not_quoted_port') or 0)} 份（真缺口，口径：任一「电口/光口」字段，"
+            "比上面 186 的宽）/ "
+            f"不带 {int(stats.get('not_quoted_other') or 0)} 份（光模块/电源等配件，本来没有网口）"
+        )
     return 0
 
 
