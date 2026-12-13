@@ -590,6 +590,14 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 clip(&seg, 20)
             ));
         }
+        // round 431：小数台数（「2.5 台」）向上取整必须说出来，否则客户对不上自己的原话。
+        if let Some(f) = fractional_qty(&seg) {
+            notes.push(format!(
+                "「{}」写了「{f} 台」——整机买不到半台，已按 {} 台向上取整出单，请确认是不是这个意思",
+                clip(&seg, 20),
+                qty
+            ));
+        }
         // round 414：写了「主备」的层，口径句不能再说「合计 96 口」——那读起来像要 96 口容量。
         let standby = layer_is_standby(&seg);
         // round 429：写了「主备」却只写 1 台——主备至少要两台，按 1 台出等于把这条要求吞了。
@@ -939,6 +947,39 @@ fn qty_of(seg: &str) -> Option<u32> {
     None
 }
 
+/// 「2.5 台」这种小数台数，返回原文数字串（用于出声「已向上取整」）。
+fn fractional_qty(t: &str) -> Option<String> {
+    let b: Vec<char> = t.chars().collect();
+    let mut i = 0usize;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let st = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i < b.len() && b[i] == '.' {
+            let mut k = i + 1;
+            while k < b.len() && b[k].is_ascii_digit() {
+                k += 1;
+            }
+            if k > i + 1 {
+                let mut j = k;
+                while j < b.len() && b[j] == ' ' {
+                    j += 1;
+                }
+                if j < b.len() && b[j] == '台' {
+                    return Some(b[st..k].iter().collect());
+                }
+            }
+        }
+        i = st + 1;
+    }
+    None
+}
+
 fn qty_of_with(chars: &[char], only_tai: bool) -> Option<u32> {
     for i in 0..chars.len() {
         // D-487：量词不止「台」——网桥按「对」、硬盘按「块」、线缆按「条」、机柜按「台」。
@@ -964,6 +1005,21 @@ fn qty_of_with(chars: &[char], only_tai: bool) -> Option<u32> {
         while j > 0 && chars[j - 1].is_ascii_digit() {
             j -= 1;
             digits.insert(0, chars[j]);
+        }
+        // round 431：「2.5 台」原来只回读到小数点后面的 5，台数变成 5 台（实际要 3 台）。
+        // 小数部分照收，整机台数向上取整——半台机器买不到。
+        if j > 1 && chars[j - 1] == '.' && chars[j - 2].is_ascii_digit() {
+            let mut k = j - 1;
+            let mut whole = String::new();
+            while k > 0 && chars[k - 1].is_ascii_digit() {
+                k -= 1;
+                whole.insert(0, chars[k]);
+            }
+            if let Ok(w) = whole.parse::<u32>() {
+                if w > 0 {
+                    return Some(w + 1);
+                }
+            }
         }
         if let Ok(n) = digits.parse::<u32>() {
             if n > 0 {
@@ -2879,13 +2935,33 @@ fn grab_num(text: &str, tails: &[&str]) -> Option<(u32, String)> {
             while i < chars.len() && chars[i].is_ascii_digit() {
                 i += 1;
             }
-            let num: String = chars[start..i].iter().collect();
-            let rest: String = chars[i..].iter().take(4).collect();
+            // round 431：「2.5 台」原来把小数点和整数切开，只读到后面的 5，台数变成 5 台。
+            // 台数没有半台，向上取整到 3；证据保留原文，别让客户以为我们凭空加了一台。
+            let mut stop = i;
+            if stop + 1 < chars.len() && chars[stop] == '.' {
+                let mut k = stop + 1;
+                while k < chars.len() && chars[k].is_ascii_digit() {
+                    k += 1;
+                }
+                if k > stop + 1 {
+                    stop = k;
+                }
+            }
+            let num: String = chars[start..stop].iter().collect();
+            let rest: String = chars[stop..].iter().take(4).collect();
             for t in tails {
                 if rest.starts_with(t) {
-                    let ev: String = chars[start..(i + t.chars().count()).min(chars.len())]
+                    let ev: String = chars[start..(stop + t.chars().count()).min(chars.len())]
                         .iter()
                         .collect();
+                    if let Ok(f) = num.parse::<f64>() {
+                        let n = if (f - f.floor()).abs() > f64::EPSILON {
+                            f.ceil() as u32
+                        } else {
+                            f as u32
+                        };
+                        return Some((n, ev));
+                    }
                     return num.parse().ok().map(|n| (n, ev));
                 }
             }

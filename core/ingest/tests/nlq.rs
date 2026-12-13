@@ -2028,3 +2028,18 @@ fn 速率前置写法要出声且不改口数() {
     // 数字照旧不动：这条是「出声」，不是替他改需求
     assert_eq!(layers[0]["qty"].as_u64(), Some(2));
 }
+
+// round 431：「2.5 台」原来只读到小数点后的 5，台数变 5 台；应向上取整 3 台并出声。
+#[test]
+fn 小数台数向上取整并出声() {
+    let (layers, notes) = bom_layers("接入交换机 24口 4个SFP 2.5 台").expect("清单路径");
+    assert_eq!(layers[0]["qty"].as_u64(), Some(3), "2.5 台应取整成 3：{}", layers[0]);
+    assert!(
+        notes.iter().any(|n| n.contains("2.5 台") && n.contains("向上取整")),
+        "取整必须出声：{notes:?}"
+    );
+    // 整数台数不许被这条误伤
+    let (l2, n2) = bom_layers("接入交换机 24口 4个SFP 2台").expect("清单路径");
+    assert_eq!(l2[0]["qty"].as_u64(), Some(2));
+    assert!(n2.iter().all(|n| !n.contains("向上取整")), "{n2:?}");
+}
