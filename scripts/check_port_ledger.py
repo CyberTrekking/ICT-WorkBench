@@ -67,19 +67,28 @@ def _canon(x: str) -> str:
     return re.sub(r"[^0-9a-z]", "", (x or "").lower())
 
 
-def dump_combo(models: list[str]) -> dict[str, tuple[int, str]]:
-    """官网侧：sku_id -> (复用口数, 依据)。判不出来就不进字典（不猜）。"""
+def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], list[str], int]:
+    """官网侧：(sku_id -> (复用口数, 依据), 有 dump 但判不出的型号)。
+
+    判不出来就不进字典（不猜），但**必须回传**——被静默跳过的机型要打出来，
+    否则「12 台全过」会被读成「全库都查过了」。
+    """
     if not DUMP.exists():
-        return {}
+        return {}, [], 0
     by_canon: dict[str, list[str]] = {}
     for m in dict.fromkeys(models):  # 去重：data 与 sku 表有重叠，重复会让「唯一命中」判成撞名
         by_canon.setdefault(_canon(m), []).append(m)
     out: dict[str, tuple[int, str]] = {}
+    card_decided: list[str] = []
+    card_all = 0
     for f in sorted(DUMP.glob("*.json")):
         try:
             lv = _leaves(json.load(open(f, encoding="utf-8")), {})
         except (OSError, json.JSONDecodeError):
             continue
+        by_card = "根据实际业务卡" in (lv.get("总光口数", "") or lv.get("千兆SFP光口", ""))
+        if by_card:
+            card_all += 1  # 先数全部 dump，再看能不能对上库内型号——对不上的也得报出来
         hit = by_canon.get(_canon(lv.get("型号") or lv.get("产品型号") or f.stem), [])
         if len(hit) != 1:
             continue
@@ -98,7 +107,10 @@ def dump_combo(models: list[str]) -> dict[str, tuple[int, str]]:
                 got = (int(m.group(1)), f"官网括注「{total}」")
         if got:
             out[hit[0]] = got
-    return out
+        elif by_card:
+            # 官网把口数交给「插什么卡」决定——这不是「没写」，是「按卡定」，必须点名。
+            card_decided.append(hit[0])
+    return out, sorted(card_decided), card_all
 
 
 def violations(data: dict[str, dict[str, float]]) -> list[str]:
@@ -135,14 +147,35 @@ def reverse_missing(data: dict[str, dict[str, float]], dumps: dict[str, tuple[in
     return bad
 
 
+def db_path() -> tuple[Path, bool]:
+    """返回（库路径, 是否显式给了 --db）。
+
+    round 442（P2-441-1）：原来 `DB` 写死、`--db` 被静默忽略——`--db /tmp/nope.db` 照样报 OK，
+    任何「我拿旧库验过」的结论都不成立。现在显式给了就用它，且文件不存在必须 FAIL。
+    """
+    args = sys.argv[1:]
+    for i, a in enumerate(args):
+        if a == "--db" and i + 1 < len(args):
+            return Path(args[i + 1]).expanduser(), True
+        if a.startswith("--db="):
+            return Path(a.split("=", 1)[1]).expanduser(), True
+    return DB, False
+
+
 def main() -> int:
     self_test = "--self-test" in sys.argv
-    if not DB.exists():
+    db, explicit = db_path()
+    if not db.exists():
+        if explicit:
+            print(f"PORT_LEDGER_FAIL：指定的库不存在：{db}")
+            return 1
         print("PORT_LEDGER_OK：没有 .local/ictwb.db，跳过（干净 clone 不拦人）")
         return 0
-    conn = sqlite3.connect(str(DB))
+    conn = sqlite3.connect(str(db))
     data = load(conn)
-    dumps = dump_combo(sorted(data) + sorted(r[0] for r in conn.execute("select sku_id from sku")))
+    dumps, skipped_models, card_all = dump_combo(
+        sorted(data) + sorted(r[0] for r in conn.execute("select sku_id from sku"))
+    )
     if self_test:
         data.setdefault("__SELFTEST__", {"combo_ports": 9.0, "copper_ports": 8.0, "fiber_ports": 8.0})
         dumps["__SELFTEST_DUMP__"] = (8, "自测注入")
@@ -167,10 +200,19 @@ def main() -> int:
         for b in bad:
             print(f"  {b}")
         return 1
+    # round 442（P3-441-3）：跳过的要打出来，别只报「12 台全过」——机框按卡定、官网没给数，
+    # 都是「没查」而不是「查过没问题」。沉默的跳过和 440 那个毛病同源。
+    skipped = sorted(skipped_models)
     print(
         f"PORT_LEDGER_OK：combo 行 {combos} 台，官网给了复用口数的 {len(dumps)} 台——"
         "三条正向不变量 + 反向「官网有 ⇒ 库里必须有」全过"
     )
+    # 只点名「官网按卡定」的（口数取决于插什么卡，反向核对判不了）；
+    # 官网压根没写复用口的机型不在此列——那是「没这项」，不算跳过。
+    if skipped or card_all:
+        tail = f"；{card_all - len(skipped)} 份 dump 因型号名与库内对不上，未参与" if card_all > len(skipped) else ""
+        print(f"  按卡定 {len(skipped)} 台未参与反向核对（口数取决于插什么业务卡）："
+              + f"{' / '.join(skipped[:5])}" + (" …" if len(skipped) > 5 else "") + tail)
     return 0
 
 

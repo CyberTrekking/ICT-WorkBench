@@ -309,7 +309,7 @@ else
 fi
 
 if python3 scripts/prompt_fingerprint.py --self-test >/tmp/prompt-fp-selftest.log 2>&1; then
-  pass "提示指纹自测（重复行只算一次 / 措辞微调不改计数）"
+  pass "提示指纹自测（段内去重 / 措辞微调不改 / 删一档会掉）"
 else
   fail "提示指纹自测"
 fi

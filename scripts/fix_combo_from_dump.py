@@ -114,7 +114,22 @@ def main() -> int:
                 "param_value_raw, norm_value, source_type, fetched_at, verified, manual_entry, "
                 "evidence_grade, source_count, source_domains) "
                 "values (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (m, "combo_ports", 1, str(n), str(n), "official_field", now, 1, 0, "E1", 1, "[]"),
+                (
+                    m,
+                    "combo_ports",
+                    1,
+                    str(n),
+                    str(n),
+                    # round 442（P3-441-3）：source_type 要跟取数方式一致——
+                    # 从「含 N 个光电复用口」这类页面括注推出来的，是页面文字，不是结构化字段。
+                    "official_page_text" if "括注" in why else "official_field",
+                    now,
+                    1,
+                    0,
+                    "E1",
+                    1,
+                    "[]",
+                ),
             )
             conn.execute(
                 "insert into audit_log (schema_v, recorded_at, sku, state, params_basis, "

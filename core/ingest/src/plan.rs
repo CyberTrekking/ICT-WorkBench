@@ -922,6 +922,21 @@ fn describe(u: &ictwb_match::Unknown) -> String {
     }
 }
 
+/// round 442（P3-441-2）：端口合计不够时，**如果这台有光电复用口，必须说清为什么只有这么点口**。
+///
+/// 实测现场：一台「24 个千兆 SFP + 8 个千兆电」的机器被 `port_budget` 判死，结果页只写
+/// 「端口合计要 ≥28，它只有 24」。客户手里两个数一加就是 32，只会怀疑型号池筛错了；
+/// 真相是那 24 个 SFP 里有 8 个和 8 个电口是同一批物理口，整机只有 24 个口位。
+pub fn port_budget_note(diffs: &[String], copper: f64, fiber: f64, combo: f64) -> Option<String> {
+    if combo <= 0.0 || !diffs.iter().any(|d| d.contains("端口合计")) {
+        return None;
+    }
+    let phys = (copper + fiber - combo).max(0.0);
+    Some(format!(
+        "（这台的 {fiber:.0} 个千兆光口里有 {combo:.0} 个是光电复用口，与 {copper:.0} 个电口共用物理口，整机物理口只有 {phys:.0} 个——不是型号池筛错，是插不下）"
+    ))
+}
+
 /// 槽位名翻成人话。结果页给客户看，不能直接甩 `switch_capacity_gbps`。
 pub fn slot_label(slot: &str) -> &str {
     match slot {
@@ -9852,4 +9867,20 @@ mod onu_capacity_tests {
         // 句中「这个品类没货」是正常措辞；不许出现的是「没有 这个 品类的成品」这种拼接。
         assert!(!s0.contains("没有 这个"), "{s0}");
     }
+
+    #[test]
+    fn port_budget_note_names_combo_when_ports_run_out() {
+        // round 442（P3-441-2）：24 千兆 SFP（含 8 复用）+ 8 电口，客户要 24 光 + 4 电。
+        let diffs = vec!["端口合计（电+光） 要 ≥28，它只有 24".to_string()];
+        let note = crate::plan::port_budget_note(&diffs, 8.0, 24.0, 8.0).expect("必须出声");
+        assert!(note.contains("光电复用口"), "要说清复用关系：{note}");
+        assert!(note.contains("共用物理口"), "要说清共用：{note}");
+        assert!(note.contains("物理口只有 24 个"), "要给出真实物理口数：{note}");
+
+        // 没有复用口：不许编理由
+        assert!(crate::plan::port_budget_note(&diffs, 8.0, 24.0, 0.0).is_none());
+        // 不是因为端口合计被判死：不掺这一句
+        assert!(crate::plan::port_budget_note(&["电口数 要 ≥48，它只有 24".to_string()], 8.0, 24.0, 8.0).is_none());
+    }
+
 }

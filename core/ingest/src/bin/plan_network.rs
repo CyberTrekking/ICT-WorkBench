@@ -209,6 +209,9 @@ fn slot_cn(s: &str) -> &str {
         "ap_capacity" => "带机量",
         // review 286 P3：汇总行改中文了，逐台那行还在甩槽位名，两行并排不一致。
         "client_capacity" => "推荐整机带终端数",
+        // round 442：这张表漏了联合账槽位，结果页直接甩 `port_budget`——也正因为这样，
+        // 「复用口插不下」的归因一直挂不上去（判断句是找「端口合计」四个字）。
+        "port_budget" => "端口合计（电+光）",
         other => other,
     }
 }
@@ -587,13 +590,23 @@ fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Can
                     _ => String::new(),
                 }
             };
+            // round 442（P3-441-2）：端口合计不够而拒绝一台「有复用口」的机器时，必须把复用关系写出来，
+            // 否则客户拿「24 光 + 8 电」一加就是 32，只会怀疑型号池筛错了。
+            let combo_note = ictwb_ingest::plan::port_budget_note(
+                &diffs,
+                c.supply.get("copper_ports").copied().unwrap_or(0.0),
+                c.supply.get("fiber_ports").copied().unwrap_or(0.0),
+                c.supply.get("combo_ports").copied().unwrap_or(0.0),
+            )
+            .unwrap_or_default();
             println!(
-                "      · {}（{:.0} 元/台）差 {}：{}{}",
+                "      · {}（{:.0} 元/台）差 {}：{}{}{}",
                 c.sku,
                 c.price,
                 diffs.len(),
                 diffs.join("；"),
-                way
+                way,
+                combo_note
             );
         }
     }
