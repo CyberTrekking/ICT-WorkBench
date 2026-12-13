@@ -481,7 +481,7 @@ fi
 # `round ?` 被跳过、抓到「本轮 round N」，刷头支打出「距本轮差 0 轮」而机读行是 GAP=?。
 # 这条把「读不出就明说算不出、不许出现差 0 轮」钉成机检，别只靠人读。
 if python3 scripts/check_probe_baseline.py --selftest >/tmp/probe_selftest.log 2>&1; then
-  pass "探针基线自检（轮次号读不出时不许报「差 0 轮」）"
+  pass "探针基线自检（读不出不许报「差 0 轮」，且不许对 src 回抠）"
 else
   fail "探针基线自检（gap/KEPT 文案退化，读不出时可能又报差 0 轮）"
   sed -n '1,8p' /tmp/probe_selftest.log | sed 's/^/      /'

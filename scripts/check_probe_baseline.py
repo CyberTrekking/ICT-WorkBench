@@ -15,9 +15,11 @@ review 450 P3 / 451 P3 两次点到同一件事：**基线自己说的话没人�
 """
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -265,12 +267,25 @@ def gap_phrase(tok: str, got: str) -> str:
     return "；轮次号读不出，算不出差几轮"
 
 
-def kept_text(tok: str, got: str) -> str:
-    """KEPT 那一行的整句。入参是**轮次值**，不是从说明里抠出来的字符串（review 474 P3-474-1）。"""
-    return (
-        "PROBE_PREV_KEPT：本轮只刷头、数据行未变，prev 保留「最近一次发布的基线」"
-        f"（已核对：逐字节相同{gap_phrase(tok, got)}）"
-    )
+@dataclass(frozen=True)
+class PrevPick:
+    """prev 的取值结果：值、说明、取到轮次、本轮轮次都只在这里（review 475 P3-475-1）。
+
+    475 把轮次号搬进了返回值，可「谁把值递给谁」还是各写各的：KEPT 那一行只要有人改回
+    正则从 `src` 抠号，纯函数测试照样全绿（审查方把回抠搬回呼叫点，selftest 6/6、CI 51/0 都绿，
+    e2e 又打出「差 0 轮」）。现在「怎么说这一行」收成方法——**方法没有参数**，调用点没有可抠的东西；
+    selftest 再加一条静态守卫：本文件里不许出现「用正则从说明里找 round」。
+    """
+    blob: str | None
+    src: str
+    got: str
+    tok: str
+
+    def kept_line(self) -> str:
+        return (
+            "PROBE_PREV_KEPT：本轮只刷头、数据行未变，prev 保留「最近一次发布的基线」"
+            f"（已核对：逐字节相同{gap_phrase(self.tok, self.got)}）"
+        )
 
 
 def selftest() -> int:
@@ -291,17 +306,37 @@ def selftest() -> int:
     ok(gap_phrase("476", "475") == "；距本轮差 1 轮", "数字对：差 1 轮")
     ok(gap_phrase("476", "472") == "；距本轮差 4 轮", "数字对：差 4 轮")
     ok(gap_phrase("476", "") == "；轮次号读不出，算不出差几轮", "读不出：算不出")
-    unread = kept_text("476", "")
+    unread = PrevPick(blob=None, src="", got="", tok="476").kept_line()
     ok("算不出差几轮" in unread, "KEPT 读不出：说算不出")
     ok("差 0 轮" not in unread, "KEPT 读不出：不许报差 0 轮")
-    ok("差 1 轮" in kept_text("476", "475"), "KEPT 数字对：差 1 轮")
-    print(f"PROBE_SELFTEST_OK：{n} 项（gap_phrase / kept_text 的读不出与数字两种）")
+    ok("差 1 轮" in PrevPick(blob=None, src="", got="475", tok="476").kept_line(), "KEPT 数字对：差 1 轮")
+
+    # 接线守卫（review 475 P3-475-1）：回抠只可能出现在**本文件**里，所以查本文件的 AST——
+    # 任何「对 src 用 re.search / re.findall / re.match」的调用一律红。用 AST 而不是查字符串，
+    # 是因为守卫自己的源码、以及合法的「解析提交标题」正则都不该被误伤。
+    src_text = Path(__file__).read_text(encoding="utf-8")
+    bad = []
+    for node in ast.walk(ast.parse(src_text)):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "re"
+            and node.func.attr in ("search", "findall", "match")
+            and any(isinstance(a, ast.Name) and a.id == "src" for a in node.args)
+        ):
+            bad.append(str(node.lineno))
+    ok(not bad, f"接线守卫：不许对 src 用正则（行 {bad}）——轮次号只能来自 PrevPick")
+    ann = str(getattr(prev_from_previous_round, "__annotations__", {}).get("return", ""))
+    ok("PrevPick" in ann, "返回类型守卫：prev_from_previous_round 必须返回 PrevPick")
+
+    print(f"PROBE_SELFTEST_OK：{n} 项（gap_phrase / PrevPick.kept_line 两种 + 接线/返回类型守卫）")
     return 0
 
 
 def prev_from_previous_round(
     new_rows: list[str],
-) -> tuple[str | None, str, str, str]:
+) -> PrevPick:
     """prev 只认「上一轮」的那份基线（review 467 P3-467-1 / 468 P2-468-1）。
 
     467 暴露的病：一轮里改了两次数据时，prev 被写成「本轮自己的中间版」，跨轮 diff 恒空。
@@ -310,13 +345,13 @@ def prev_from_previous_round(
     并且**优先精确取 round 本轮−1**；只有仓库里确实没有那一轮的提交（上一轮没动基线）才退一格。
     取到的轮次既不是本轮−1、而那一轮又确实存在 → 判 OFF（不许跨轮取，也别装作成功）。
 
-    返回 `(基线全文, 说明, 取到的轮次号, 本轮轮次号)`。轮次号必须是**值**，不能让调用方拿正则
-    从说明里抠（review 474 P3-474-1：抠人话时 `round ?` 不匹配只认数字的正则、被跳过，抓到「本轮 round N」，
-    刷头支于是打出「距本轮差 0 轮」，与同次 `PROBE_PREV_GAP=?` 自相矛盾）。
+    返回 `PrevPick`（全文 / 说明 / 取到轮次 / 本轮轮次）。轮次号只以**值**的形式给，说这一行的话
+    由 `PrevPick.kept_line()` 负责——方法无参数，调用点没有可抠的东西（review 474 P3-474-1 →
+    475 P3-475-1：474 把值搬进返回值，但「谁递给谁」没约束，回抠搬回呼叫点后纯函数测试照样全绿）。
     """
     tok, how = current_round()
     if not tok:
-        return None, f"（认不出本轮轮次：{how}）", "", ""
+        return PrevPick(None, f"（认不出本轮轮次：{how}）", "", "")
     cands: list[tuple[str, str, str]] = []  # (轮次, 提交, 基线全文)
     for line in git("log", "--format=%H|%s", "--", "fixtures/probe-baseline.txt").stdout.splitlines():
         h, _, subj = line.partition("|")
@@ -342,9 +377,9 @@ def prev_from_previous_round(
 
     for got, h, blob in cands:
         if tok.isdigit() and got.isdigit() and int(got) == int(tok) - 1:
-            return blob, detail(got, h, blob), got, tok
+            return PrevPick(blob, detail(got, h, blob), got, tok)
     if not cands:
-        return None, "（历史里找不到上一轮的基线）", "", tok
+        return PrevPick(None, "（历史里找不到上一轮的基线）", "", tok)
     want = str(int(tok) - 1) if tok.isdigit() else ""
     if want and not has_round_baseline_commit(want):
         got, h, blob = cands[0]
@@ -352,7 +387,12 @@ def prev_from_previous_round(
         # 而「差几轮」正是判断这份 prev 能不能接受的唯一量——补一次减法。
         # review 473 §5：退格是静默自愈，只靠人读括号里的后缀；再落一行机读标记。
         print(f"PROBE_PREV_GAP={int(tok) - int(got) if tok.isdigit() and got.isdigit() else '?'}")
-        return blob, detail(got, h, blob) + f"（round {want} 没动基线，退一格取{gap_phrase(tok, got)}）", got, tok
+        return PrevPick(
+            blob,
+            detail(got, h, blob) + f"（round {want} 没动基线，退一格取{gap_phrase(tok, got)}）",
+            got,
+            tok,
+        )
     # 走到这里（cands 非空）只剩一种事实：round <want> 确实动过基线，但那份**读不出来**（该提交里文件为空 / 被删 /
     # 部分克隆）。注意「只剩一种」只在 cands 非空时成立——tok 空、cands 空另有两条到 None 的路（review 473 §2）。原来这里打印「上一轮动过基线，prev 不许跨轮取」——归因错了，会把人往「查轮次」带，
     # 而真实原因在「那份文件读不出」（review 472 P3-472-1）。两句分开写。
@@ -363,7 +403,7 @@ def prev_from_previous_round(
         f"最新可读的是 {('round ' + got) if got else '某一轮（轮次号读不出）'}"
         "——fail-closed：不拿别的轮次顶「上一轮」"
     )
-    return None, f"（round {want} 动过基线但读不出；最新可读 round {got}）", "", tok
+    return PrevPick(None, f"（round {want} 动过基线但读不出；最新可读 round {got}）", "", tok)
 
 
 def has_round_baseline_commit(tok: str) -> bool:
@@ -464,7 +504,8 @@ if __name__ == "__main__":
             # 审查方实测：把 prev 换成 466 的 359 条（from 6b4c37f）后再 `--update --round 470` →
             # rc=0、prev 一个字没改、屏幕上一句提醒都没有。
             # 现在即使「只刷头」也比一次：磁盘 prev 与「round 本轮−1 那份基线」逐字节不同 → 重取。
-            expected, src, p_got, p_tok = prev_from_previous_round(rows)
+            pick = prev_from_previous_round(rows)
+            expected, src = pick.blob, pick.src
             cur_prev = PREV.read_text(encoding="utf-8") if PREV.exists() else ""
             if expected is None:
                 print(f"PROBE_PREV_UNRESOLVED：核不了 prev 是不是上一轮那份{src}——保留磁盘上这份（未改）")
@@ -473,13 +514,14 @@ if __name__ == "__main__":
                 # review 473 P3-473-2：退格之后 prev 可能是 ≥2 轮前那份，再说「上一轮」就是这轮口径要消的错位。
                 # review 474 P3-474-1：轮次号必须用函数返回的**值**，不许拿正则从说明里抠——
                 # 抠的时候 `round ?` 会被 `\d+` 跳过、抓到「本轮 round N」，打出「差 0 轮」。
-                print(kept_text(p_tok, p_got))
+                print(pick.kept_line())
             else:
                 PREV.write_text(expected, encoding="utf-8")
                 print(f"PROBE_PREV_STALE：磁盘上的 prev 与「最近一次发布的基线」不一致，已按它重取——{src}")
                 tail_msg = "prev 已按最近一次发布的基线重取"
         else:
-            prev_text, prev_src, _, _ = prev_from_previous_round(rows)
+            pick = prev_from_previous_round(rows)
+            prev_text, prev_src = pick.blob, pick.src
             if prev_text is None:
                 # review 469 P3-469-1 同族：原来这里回落成「拷旧 fixture」，可旧 fixture 就是
                 # 本轮的账（数据刚变）——prev 会变成自己的中间版，而且只印一句 OFF 就继续写。
