@@ -308,6 +308,18 @@ else
   fail "光口三槽口径不一致"
 fi
 
+echo "== 端口账：同口复用不变量 =="
+if python3 scripts/check_port_ledger.py --self-test >/tmp/port-ledger-selftest.log 2>&1; then
+  pass "端口账门禁自测（复用口超 min(电口,光口) 必须红）"
+else
+  fail "端口账门禁自测"
+fi
+if python3 scripts/check_port_ledger.py; then
+  pass "复用口 ≤ min(电口, 千兆光口)"
+else
+  fail "端口账不变量违例"
+fi
+
 echo "== 族兼容契约 ↔ 引擎一致性 =="
 if python3 scripts/check_family_compat.py; then
   pass "族兼容契约（关键词逐字一致 / 落点存在 / 无散落字面量）"
