@@ -49,14 +49,24 @@ pub fn ap_word(s: &str) -> bool {
     })
 }
 
+/// 只判「这段是不是在说无线接入点这个**东西**」：字母边界 + 控制器/管理平台/授权排除。
+///
+/// round 456（review 455 P3-455-2）：三层判类必须共用同一份词表——
+/// `ap_word`（字母边界）→ `ap_like`（再叠排除词）→ `looks_like_ap = ap_like && !交换机`。
+/// 原来 `ask.rs` 里是 `ap_word(&raw) || raw.contains("无线")`，客户答「无线控制器 1 台」
+/// 照样被记成 `load_type=ap`，供电按 AP 估。**别再复制这段逻辑。**
+pub fn ap_like(s: &str) -> bool {
+    (ap_word(s) || s.contains("无线接入点") || s.contains("无线AP"))
+        && !(s.contains("控制器")
+            || s.contains("管理平台")
+            || s.contains("授权")
+            || s.contains("License")
+            || s.contains("license"))
+}
+
+/// 这一段能不能整段当 AP 配。段里同时写了交换机的，说明口是交换机的事（`looks_like_ap` 的历史口径）。
 fn looks_like_ap(seg: &str) -> bool {
-    (ap_word(seg) || seg.contains("无线接入点") || seg.contains("无线AP"))
-        && !(seg.contains("控制器")
-            || seg.contains("管理平台")
-            || seg.contains("授权")
-            || seg.contains("License")
-            || seg.contains("license")
-            || seg.contains("交换机"))
+    ap_like(seg) && !seg.contains("交换机")
 }
 
 /// 按层列出来的设备清单（BOM）→ 需求层。
@@ -81,12 +91,22 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
     const DEVICES: [&str; 8] = [
         "AP", "无线接入点", "无线AP", "交换机", "路由器", "防火墙", "网关", "面板",
     ];
+    // round 456（review 453 P2-453-1）：「N 个口，M 台交换机」里的交换机**就是这批口的主人**，
+    // 拆开等于把台数从端口层上剥走——453 实测：`机房 24 个电口，2 台交换机`
+    // 变成 1 台占位 + 「另需采购 2 台交换机 ×2」，客户要 2 台却拿到 1 台。
+    // 所以「右上段设备是端口天然主人 + 左上段没写任何设备名」时不拆。
+    // 但左上段自己写了设备（`30 台 AP，2 台 8 口交换机`）就说明这是两样东西，照拆——
+    // 453/454 实测这句原来整段判成 `switch ×30`，客户写的 30 台 AP 反而丢了。
+    const PORT_OWNERS: [&str; 4] = ["交换机", "网桥", "OLT", "机框"];
+    fn has_device(s: &str) -> bool {
+        DEVICES.iter().any(|d| s.contains(d))
+    }
+    // 「N 台」后面可能还挂着端口（`2 台 8 口交换机`），端口再后面才是设备名。
     fn starts_qty_device(s: &str) -> bool {
         let s = s.trim_start();
-        let mut it = s.char_indices();
         let mut end = 0usize;
         let mut digits = 0usize;
-        for (i, c) in it.by_ref() {
+        for (i, c) in s.char_indices() {
             if c.is_ascii_digit() {
                 digits += 1;
                 end = i + c.len_utf8();
@@ -101,10 +121,68 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
         let Some(rest) = rest.strip_prefix('台') else {
             return false;
         };
-        let rest = rest.trim_start();
+        let mut rest = rest.trim_start();
+        // 跳过「8 口」「8 个电口」「24 个光口」这类中段端口描述
+        loop {
+            let mut e = 0usize;
+            let mut d = 0usize;
+            for (i, c) in rest.char_indices() {
+                if c.is_ascii_digit() {
+                    d += 1;
+                    e = i + c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if d == 0 {
+                break;
+            }
+            let mut tail = rest[e..].trim_start();
+            if let Some(t) = tail.strip_prefix("个") {
+                tail = t.trim_start();
+            }
+            if let Some(t) = tail.strip_prefix('电').or_else(|| tail.strip_prefix('光')) {
+                tail = t.trim_start();
+            }
+            let Some(t) = tail.strip_prefix('口') else {
+                break;
+            };
+            let t = t.trim_start();
+            if t == rest {
+                break;
+            }
+            rest = t;
+        }
         DEVICES.iter().any(|d| rest.starts_with(d))
     }
-    let parts: Vec<&str> = text.split('，').collect();
+    // round 456（review 454 P2-454-1）：连带词也不切，`30 台 AP 和 2 台交换机` 整句丢。
+    // 只在「连词左边写了台数、右边是 N 台+设备」时把连词换成逗号，交给下面的统一逻辑判断。
+    let mut norm = String::with_capacity(text.len());
+    let conns = ["以及", "还有", "和", "加", "及", "与", "、"];
+    let mut rest = text;
+    loop {
+        let mut hit: Option<(usize, usize)> = None;
+        for c in conns {
+            if let Some(pos) = rest.find(c) {
+                let left = &rest[..pos];
+                let right = &rest[pos + c.len()..];
+                if left.contains('台') && starts_qty_device(right) {
+                    match hit {
+                        Some((p, _)) if p <= pos => {}
+                        _ => hit = Some((pos, c.len())),
+                    }
+                }
+            }
+        }
+        let Some((pos, len)) = hit else {
+            norm.push_str(rest);
+            break;
+        };
+        norm.push_str(rest[..pos].trim_end());
+        norm.push('，');
+        rest = rest[pos + len..].trim_start();
+    }
+    let parts: Vec<&str> = norm.split('，').collect();
     if parts.len() < 2 {
         return (text.to_string(), false);
     }
@@ -114,7 +192,11 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
         if i > 0 {
             let prev = parts[i - 1].trim_end();
             let port_word = prev.contains('口');
-            if port_word && starts_qty_device(part) {
+            let owner = PORT_OWNERS.iter().any(|d| part.contains(d));
+            let left_named = has_device(prev);
+            // 左边自己写了设备名（`30 台 AP`）时，就算没写「口」也说明这是两样东西，照拆；
+            // 纯端口段（`机房 24 个电口`）才受「端口主人」保护。
+            if (port_word || left_named) && starts_qty_device(part) && !(owner && !left_named) {
                 out.push('；');
                 changed = true;
             } else {
@@ -122,9 +204,6 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             }
         }
         out.push_str(part);
-    }
-    if changed {
-        out.push_str("；这段原话用逗号连写了两种设备，已按两段读");
     }
     (out, changed)
 }
@@ -151,6 +230,14 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     }
     let mut lines: Vec<Value> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
+    // round 456（review 453 P2-453-2）：「已按两段读」这句话原来拼在待解析文本尾部，
+    // 客户一个字也看不到（grep 整份输出零命中）。现在直接进 notes，结果页能看见。
+    if comma_split {
+        notes.push(
+            "这句原话用逗号连写了两种设备，已按两段分别算——若本来就指同一样东西，请改成一句重出"
+                .to_string(),
+        );
+    }
     for (seg_i, seg) in segs.iter().enumerate() {
         let Some(qty) = qty_of(seg) else {
             // D-588（round 453）：逗号连写拆出来的「机房 4 个光口」这类段——只写了口、没写台数。
@@ -3421,13 +3508,13 @@ pub fn digest(text: &str) -> Nlq {
     n.ten_gig = ten_gig_count(t);
     n.cameras = num_after(t, "摄像机").or_else(|| num_after(t, "摄像头"));
     if n.aps.is_none() {
+        // round 456（review 455 P3-455-1）：注释原来挂在上面那个**空 `if` 块**里（块内只有注释、
+        // 没有语句），真正兜底的是这一句。台账点得对，已挪下来。
         // 「吸顶AP 3 台」这种写法（案例 2 就是）
         // round 455（review 451 P3-451-3 + 452 Q4）：**这是防御性冗余**，当前 317 条探针里
         // 走不到——含「N 台」的句子都先被 `bom_layers` 接走了（452 实测：去掉这四条重编译，
         // 307 条 + 10 句手写全零差异）。保留是因为它兜的是「`num_after` 没抓到但 `grab_num` 抓到了」
         // 这一类未来写法；**不要把它当成已验证的护栏**。
-    }
-    if n.aps.is_none() {
         n.units = grab_num(t, &["台"]).map(|x| x.0);
     }
     // D-493：「满配光模块等全套」（案例 3 原文）——每口都要配，不是随机器送几个
@@ -3830,6 +3917,45 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                  请补一句电口/千兆光口数，或{}",
                 what.join("、"),
                 high_speed_advice(&n.high_speed[0].0)
+            ));
+        }
+        // round 456（review 454 第 3 条）：客户写了「5 台接入交换机」却被回「既没说端口，也没说无线」——
+        // 他明明说了设备和台数，缺的只是端口数。拒答没问题，说错话才是问题。
+        if title.contains("交换机") || title.contains("路由器") || title.contains("防火墙") {
+            // 台数取「台」前面那串数字（`共 5 台` / `5 台交换机` 都认），取不到就说「这台」。
+            let qty = {
+                let b: Vec<char> = title.chars().collect();
+                let mut got: Option<u32> = None;
+                for i in 0..b.len() {
+                    if b[i] != '台' {
+                        continue;
+                    }
+                    let mut j = i;
+                    while j > 0 && b[j - 1].is_whitespace() {
+                        j -= 1;
+                    }
+                    let end = j;
+                    while j > 0 && b[j - 1].is_ascii_digit() {
+                        j -= 1;
+                    }
+                    if j < end {
+                        let num: String = b[j..end].iter().collect();
+                        if let Ok(v) = num.parse::<u32>() {
+                            got = Some(v);
+                        }
+                    }
+                }
+                got.map(|v| format!("{v} 台")).unwrap_or_else(|| "这台".to_string())
+            };
+            let what = if title.contains("交换机") {
+                "交换机"
+            } else if title.contains("路由器") {
+                "路由器"
+            } else {
+                "防火墙"
+            };
+            return Err(format!(
+                "你写了 {qty}{what}，但没写要几个口——补一句「24 个电口 / 8 个光口」就能配；若只是要这台机器且端口由现场定，写「按 XX 口」或直接说型号也行"
             ));
         }
         return Err("没能从这段话里定出要配什么（既没说端口，也没说无线）".into());

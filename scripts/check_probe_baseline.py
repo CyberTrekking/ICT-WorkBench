@@ -51,7 +51,7 @@ def git(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
 
 
-def main() -> int:
+def main(allow_changed: bool = False) -> int:
     latest = newest_baseline()
     if latest is None:
         print("PROBE_BASELINE_NOTE：临时/ 下没有 now*.txt，本轮跳过（先跑 scripts 之外的手工基线）")
@@ -107,9 +107,9 @@ def main() -> int:
     changed = [k for k in old if k in rows and rows[k] != old[k]]
     removed = [k for k in old if k not in rows]
     added = [k for k in rows if k not in old]
-    if changed or removed:
+    if (changed and not allow_changed) or removed:
         msg = []
-        if changed:
+        if changed and not allow_changed:
             msg.append(f"改了口径 {len(changed)} 条：{', '.join(changed[:8])}")
         if removed:
             msg.append(f"少了 {len(removed)} 条：{', '.join(removed[:8])}")
@@ -120,7 +120,7 @@ def main() -> int:
         )
         return 1
 
-    if tree == "clean" and (changed or removed or added):
+    if tree == "clean" and ((changed and not allow_changed) or removed or added):
         print(
             "PROBE_BASELINE_FAIL：头里声称 TREE clean，却与 fixtures 基线有差异"
             f"（改 {len(changed)} / 删 {len(removed)} / 增 {len(added)}）"
@@ -136,19 +136,76 @@ def main() -> int:
     return 0
 
 
+def rerun_probe() -> Path | None:
+    """亲自跑一遍探针，拿到「现在这一刻」的账（round 456，review 454 P3）。
+
+    审查方实测：`--update` 只要「同名探针文件存在 + 改 `# PROBES`」就能把编的行写成 canon。
+    根因是 `--update` 相信传进来的那份 txt。现在它不信了——自己跑，逐行比，
+    对不上就拒写。这样「编一行」必须先让仓库真跑出这一行。
+    """
+    out = TMP / ".fresh-probe.txt"
+    try:
+        r = subprocess.run(
+            ["bash", str(TMP / "probe_amounts.sh"), "-o", str(out)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as e:  # 没有 bash / 脚本不在
+        print(f"PROBE_BASELINE_REFUSE：跑不了探针脚本（{e}），拒绝收编")
+        return None
+    if r.returncode != 0 or not out.exists():
+        print(f"PROBE_BASELINE_REFUSE：探针脚本跑失败（exit {r.returncode}），拒绝收编")
+        return None
+    return out
+
+
 if __name__ == "__main__":
     if "--update" in sys.argv:
         # 先按只读口径自证一遍，红了就拒写——不然 `--update` 就是一键洗白。
-        if main() != 0:
+        # round 456（review 453 P3 / 454 P3）：`--update` 允许「已有行的行内容变了」（口径真改时
+        # 本来就会变），但**不许删行**，而且下面一定会跟「刚跑出来的这份」逐行比——
+        # 编出来的行仍然进不来（审查方上一轮实测的绕过口已堵）。
+        if main(allow_changed=True) != 0:
             print("PROBE_BASELINE_REFUSE：基线没通过自证，拒绝收编（先修基线再 --update）")
             raise SystemExit(1)
         latest = newest_baseline()
         if latest is None:
             print("PROBE_BASELINE_FAIL：没有可收的基线文件")
             raise SystemExit(1)
+        fresh = rerun_probe()
+        if fresh is None:
+            raise SystemExit(1)
+        # 收编的是「刚跑出来的这一份」，且逐行与待收那份比过——两边不一致说明中间有人动过手脚。
+        _, a = parse(latest)
+        _, b = parse(fresh)
+        diff = sorted(set(a) ^ set(b)) + [k for k in a if k in b and a[k] != b[k]]
+        if diff:
+            print(
+                "PROBE_BASELINE_REFUSE：待收基线（{}）与刚刚重跑的结果不一致（{} 行差：{}）"
+                "——基线不是这份代码跑出来的".format(
+                    latest.name, len(diff), "、".join(diff[:6])
+                )
+            )
+            fresh.unlink(missing_ok=True)
+            raise SystemExit(1)
+        # 头统一由这里重写：HEAD 写**收编时**的 short HEAD，TREE 用刚跑出来的真实状态。
+        head, _ = parse(fresh)
+        cur = git("rev-parse", "--short", "HEAD").stdout.strip()
+        lines = [
+            f"# HEAD {cur}",
+            f"# TREE {head.get('TREE', 'dirty+?')}",
+            f"# PROBES {len(b)}",
+        ]
+        body = fresh.read_text(encoding="utf-8").splitlines()
+        rows = [ln for ln in body if ln and not ln.startswith("#")]
         if FIX.exists():
             PREV.write_text(FIX.read_text(encoding="utf-8"), encoding="utf-8")
-        FIX.write_text(latest.read_text(encoding="utf-8"), encoding="utf-8")
-        print(f"PROBE_BASELINE_UPDATED：{latest.name} → {FIX.relative_to(ROOT)}（旧版存入 {PREV.name}）")
+        FIX.write_text("\n".join(lines + rows) + "\n", encoding="utf-8")
+        fresh.unlink(missing_ok=True)
+        print(
+            f"PROBE_BASELINE_UPDATED：{latest.name} 与重跑结果逐行一致，收编 {len(b)} 条 → "
+            f"{FIX.relative_to(ROOT)}（HEAD {cur} / 旧版存入 {PREV.name}）"
+        )
         raise SystemExit(0)
     raise SystemExit(main())

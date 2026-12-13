@@ -2228,6 +2228,72 @@ fn comma_before_tail_qty_is_not_split() {
 }
 
 #[test]
+fn ports_then_switches_are_one_layer_not_two() {
+    // round 456（review 453 P2-453-1，两轮未动的最高优先项）：
+    // 453 按「右段以 N 台+设备开头」就拆，把 `机房 24 个电口，2 台交换机` 拆成
+    // 「24 口 1 台」+「另需采购 2 台交换机 ×2」——客户要 2 台，拿到 1 台，还得自己去买 2 台。
+    // 判据改成：右段是「端口天然主人」（交换机/网桥/OLT/机框）且左段没写设备名 → 不拆，台数并回端口层。
+    for (t, qty) in [
+        ("机房 24 个电口，2 台交换机", 2.0),
+        ("机房 24 个电口，1 台交换机", 1.0),
+        ("机房 24 个电口，2 台 POE 交换机", 2.0),
+        ("机房 24 个电口，2 台核心交换机", 2.0),
+    ] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        assert_eq!(lines.len(), 1, "同一台交换机的口数与台数不许拆开：{t} → {d}");
+        assert_eq!(lines[0]["qty"], qty, "台数要落在这一层：{t} → {d}");
+        assert_eq!(lines[0]["class"], "switch", "别判成别的品类：{t} → {d}");
+        assert!(
+            d.get("out_of_scope").is_none(),
+            "不许再冒出「另需采购 N 台交换机」：{t} → {d}"
+        );
+    }
+}
+
+#[test]
+fn ap_and_switch_in_one_sentence_keeps_both() {
+    // round 456（review 454 P2-454-1，审查方点的「最强反对」）：
+    // 454 把「段里有交换机就不算 AP」执行到底，于是 `30 台 AP 和 2 台交换机`
+    // 整句配不出来——客户明明写了 30 台 AP。现在先按设备词切开再判类。
+    for t in ["30 台 AP 和 2 台交换机", "30 台 AP 加 2 台交换机", "30 台 AP、2 台交换机"] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        let ap = lines
+            .iter()
+            .find(|l| l["class"] == "ap")
+            .unwrap_or_else(|| panic!("30 台 AP 那半要出来：{t} → {d}"));
+        assert_eq!(ap["qty"], 30.0, "AP 台数不许丢：{t} → {d}");
+        assert!(
+            lines.iter().any(|l| l["class"] == "switch" || l["class"] == "out_of_scope"),
+            "交换机那半也要留个位置（没写口数时进「另需采购」）：{t} → {d}"
+        );
+    }
+    // 交换机带口数的写法：两层，AP 那半仍是 30 台，交换机 2 台 8 口。
+    let t = "30 台 AP，2 台 8 口交换机";
+    let d = demand_of(t);
+    let lines = d["lines"].as_array().expect("要有层");
+    assert_eq!(lines.len(), 2, "两样设备要出两层：{d}");
+    assert!(
+        lines.iter().any(|l| l["class"] == "ap" && l["qty"] == 30.0),
+        "30 台 AP 不许被整段判成交换机：{d}"
+    );
+    let sw = lines.iter().find(|l| l["class"] == "switch").expect("交换机那层");
+    assert_eq!(sw["qty"], 2.0, "交换机台数是 2 台：{d}");
+}
+
+#[test]
+fn ap_like_and_looks_like_ap_are_two_steps() {
+    // round 456（review 455 P3-455-2）：`ap_like` 只判「是不是在说 AP 这个东西」，
+    // `looks_like_ap` 再叠「段里有交换机不算」——两层分开，`ask.rs` 也能用同一份。
+    assert!(ictwb_ingest::nlq::ap_like("无线接入点 30 台"));
+    assert!(ictwb_ingest::nlq::ap_like("吸顶 AP 30 台"));
+    assert!(!ictwb_ingest::nlq::ap_like("无线控制器 1 台"), "控制器不是 AP");
+    assert!(!ictwb_ingest::nlq::ap_like("CAPWAP 管理 5 台"), "CAPWAP 里的 AP 不算");
+    assert!(ictwb_ingest::nlq::ap_like("30 台 AP 和 2 台交换机"), "混写时 ap_like 仍为真，由 looks_like_ap 收口");
+}
+
+#[test]
 fn capwap_and_map_words_are_not_ap() {
     // round 452（review 450 P2-450-1）：450 用 `contains("AP")` 判 AP，
     // 「CAPWAP」「MAP」里都含 AP——客户问一台带 CAPWAP 的 8 口接入交换机，却被判成 AP 层，

@@ -391,7 +391,10 @@ pub fn apply_answers(demand: &mut crate::plan::Demand, path: &str) -> Result<Vec
                     kinds.push("access");
                 }
                 // round 454（review 452 P3）：这里也在判「是不是 AP」，同样不许把 CAPWAP/MAP 里那两个字母当成 AP。
-                if crate::nlq::ap_word(&raw) || raw.contains("无线") {
+                // round 456（review 455 P3-455-2）：原来这里是 `ap_word(&raw) || raw.contains("无线")`，
+                // `无线` 是裸判——客户答「无线控制器 1 台」也会记成 ap，供电按 AP 估。
+                // 现在走 `ap_like`（字母边界 + 控制器/管理平台/授权排除），与另外两处判类同一份实现。
+                if crate::nlq::ap_like(&raw) {
                     kinds.push("ap");
                 }
                 if !kinds.is_empty() {
