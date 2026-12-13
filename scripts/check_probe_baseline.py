@@ -265,7 +265,43 @@ def gap_phrase(tok: str, got: str) -> str:
     return "；轮次号读不出，算不出差几轮"
 
 
-def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
+def kept_text(tok: str, got: str) -> str:
+    """KEPT 那一行的整句。入参是**轮次值**，不是从说明里抠出来的字符串（review 474 P3-474-1）。"""
+    return (
+        "PROBE_PREV_KEPT：本轮只刷头、数据行未变，prev 保留「最近一次发布的基线」"
+        f"（已核对：逐字节相同{gap_phrase(tok, got)}）"
+    )
+
+
+def selftest() -> int:
+    """把「读不出轮次号时不许报差 0 轮」钉成机检（review 474 P3-474-1 的回归）。
+
+    474 那一版用 `re.search(r"round (\\d+)")` 从人话里抠轮次号：`round ?` 不匹配，正则跳过去
+    抓到「本轮 round N」，刷头支于是打「距本轮差 0 轮」，同一次运行里机读行却是 `PROBE_PREV_GAP=?`。
+    这里不重构 git：只钉最容易退化的那一段纯函数。
+    """
+    n = 0
+
+    def ok(cond: bool, what: str) -> None:
+        nonlocal n
+        if not cond:
+            raise SystemExit(f"PROBE_SELFTEST_FAIL：{what}")
+        n += 1
+
+    ok(gap_phrase("476", "475") == "；距本轮差 1 轮", "数字对：差 1 轮")
+    ok(gap_phrase("476", "472") == "；距本轮差 4 轮", "数字对：差 4 轮")
+    ok(gap_phrase("476", "") == "；轮次号读不出，算不出差几轮", "读不出：算不出")
+    unread = kept_text("476", "")
+    ok("算不出差几轮" in unread, "KEPT 读不出：说算不出")
+    ok("差 0 轮" not in unread, "KEPT 读不出：不许报差 0 轮")
+    ok("差 1 轮" in kept_text("476", "475"), "KEPT 数字对：差 1 轮")
+    print(f"PROBE_SELFTEST_OK：{n} 项（gap_phrase / kept_text 的读不出与数字两种）")
+    return 0
+
+
+def prev_from_previous_round(
+    new_rows: list[str],
+) -> tuple[str | None, str, str, str]:
     """prev 只认「上一轮」的那份基线（review 467 P3-467-1 / 468 P2-468-1）。
 
     467 暴露的病：一轮里改了两次数据时，prev 被写成「本轮自己的中间版」，跨轮 diff 恒空。
@@ -273,10 +309,14 @@ def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
     → 认出的轮次恒小 1，prev 恒取「上上轮」。469 两条一起修：轮次来源改「显式 / 脏树+1 / 干净用 HEAD」，
     并且**优先精确取 round 本轮−1**；只有仓库里确实没有那一轮的提交（上一轮没动基线）才退一格。
     取到的轮次既不是本轮−1、而那一轮又确实存在 → 判 OFF（不许跨轮取，也别装作成功）。
+
+    返回 `(基线全文, 说明, 取到的轮次号, 本轮轮次号)`。轮次号必须是**值**，不能让调用方拿正则
+    从说明里抠（review 474 P3-474-1：抠人话时 `round ?` 不匹配只认数字的正则、被跳过，抓到「本轮 round N」，
+    刷头支于是打出「距本轮差 0 轮」，与同次 `PROBE_PREV_GAP=?` 自相矛盾）。
     """
     tok, how = current_round()
     if not tok:
-        return None, f"（认不出本轮轮次：{how}）"
+        return None, f"（认不出本轮轮次：{how}）", "", ""
     cands: list[tuple[str, str, str]] = []  # (轮次, 提交, 基线全文)
     for line in git("log", "--format=%H|%s", "--", "fixtures/probe-baseline.txt").stdout.splitlines():
         h, _, subj = line.partition("|")
@@ -302,9 +342,9 @@ def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
 
     for got, h, blob in cands:
         if tok.isdigit() and got.isdigit() and int(got) == int(tok) - 1:
-            return blob, detail(got, h, blob)
+            return blob, detail(got, h, blob), got, tok
     if not cands:
-        return None, "（历史里找不到上一轮的基线）"
+        return None, "（历史里找不到上一轮的基线）", "", tok
     want = str(int(tok) - 1) if tok.isdigit() else ""
     if want and not has_round_baseline_commit(want):
         got, h, blob = cands[0]
@@ -312,7 +352,7 @@ def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
         # 而「差几轮」正是判断这份 prev 能不能接受的唯一量——补一次减法。
         # review 473 §5：退格是静默自愈，只靠人读括号里的后缀；再落一行机读标记。
         print(f"PROBE_PREV_GAP={int(tok) - int(got) if tok.isdigit() and got.isdigit() else '?'}")
-        return blob, detail(got, h, blob) + f"（round {want} 没动基线，退一格取{gap_phrase(tok, got)}）"
+        return blob, detail(got, h, blob) + f"（round {want} 没动基线，退一格取{gap_phrase(tok, got)}）", got, tok
     # 走到这里（cands 非空）只剩一种事实：round <want> 确实动过基线，但那份**读不出来**（该提交里文件为空 / 被删 /
     # 部分克隆）。注意「只剩一种」只在 cands 非空时成立——tok 空、cands 空另有两条到 None 的路（review 473 §2）。原来这里打印「上一轮动过基线，prev 不许跨轮取」——归因错了，会把人往「查轮次」带，
     # 而真实原因在「那份文件读不出」（review 472 P3-472-1）。两句分开写。
@@ -323,7 +363,7 @@ def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
         f"最新可读的是 {('round ' + got) if got else '某一轮（轮次号读不出）'}"
         "——fail-closed：不拿别的轮次顶「上一轮」"
     )
-    return None, f"（round {want} 动过基线但读不出；最新可读 round {got}）"
+    return None, f"（round {want} 动过基线但读不出；最新可读 round {got}）", "", tok
 
 
 def has_round_baseline_commit(tok: str) -> bool:
@@ -343,6 +383,8 @@ def has_round_baseline_commit(tok: str) -> bool:
 
 
 if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        raise SystemExit(selftest())
     if "--update" in sys.argv:
         # review 469 P3-469-1：轮次必填。理由见 `guessed_round()`：一轮里的第二次提交会让
         # 「脏树 +1」把本轮算成下一轮，prev 于是写成自己的账，而且断言对得上、静默。
@@ -422,25 +464,22 @@ if __name__ == "__main__":
             # 审查方实测：把 prev 换成 466 的 359 条（from 6b4c37f）后再 `--update --round 470` →
             # rc=0、prev 一个字没改、屏幕上一句提醒都没有。
             # 现在即使「只刷头」也比一次：磁盘 prev 与「round 本轮−1 那份基线」逐字节不同 → 重取。
-            expected, src = prev_from_previous_round(rows)
+            expected, src, p_got, p_tok = prev_from_previous_round(rows)
             cur_prev = PREV.read_text(encoding="utf-8") if PREV.exists() else ""
             if expected is None:
                 print(f"PROBE_PREV_UNRESOLVED：核不了 prev 是不是上一轮那份{src}——保留磁盘上这份（未改）")
                 tail_msg = "prev 未动（只刷头，未能核对）"
             elif cur_prev == expected:
                 # review 473 P3-473-2：退格之后 prev 可能是 ≥2 轮前那份，再说「上一轮」就是这轮口径要消的错位。
-                g_tok = (re.search(r"本轮 round (\d+)", src) or [None, ""])[1]
-                g_got = (re.search(r"round (\d+)", src) or [None, ""])[1]
-                print(
-                    "PROBE_PREV_KEPT：本轮只刷头、数据行未变，prev 保留「最近一次发布的基线」"
-                    f"（已核对：逐字节相同{gap_phrase(g_tok, g_got)}）"
-                )
+                # review 474 P3-474-1：轮次号必须用函数返回的**值**，不许拿正则从说明里抠——
+                # 抠的时候 `round ?` 会被 `\d+` 跳过、抓到「本轮 round N」，打出「差 0 轮」。
+                print(kept_text(p_tok, p_got))
             else:
                 PREV.write_text(expected, encoding="utf-8")
                 print(f"PROBE_PREV_STALE：磁盘上的 prev 与「最近一次发布的基线」不一致，已按它重取——{src}")
                 tail_msg = "prev 已按最近一次发布的基线重取"
         else:
-            prev_text, prev_src = prev_from_previous_round(rows)
+            prev_text, prev_src, _, _ = prev_from_previous_round(rows)
             if prev_text is None:
                 # review 469 P3-469-1 同族：原来这里回落成「拷旧 fixture」，可旧 fixture 就是
                 # 本轮的账（数据刚变）——prev 会变成自己的中间版，而且只印一句 OFF 就继续写。

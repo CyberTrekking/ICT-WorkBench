@@ -477,6 +477,16 @@ else
   sed -n '1,10p' /tmp/probe_baseline.log | sed 's/^/      /'
 fi
 
+# 探针基线自检（round 475，review 474 P3-474-1）：474 那版 KEPT 支用正则从人话抠轮次号，
+# `round ?` 被跳过、抓到「本轮 round N」，刷头支打出「距本轮差 0 轮」而机读行是 GAP=?。
+# 这条把「读不出就明说算不出、不许出现差 0 轮」钉成机检，别只靠人读。
+if python3 scripts/check_probe_baseline.py --selftest >/tmp/probe_selftest.log 2>&1; then
+  pass "探针基线自检（轮次号读不出时不许报「差 0 轮」）"
+else
+  fail "探针基线自检（gap/KEPT 文案退化，读不出时可能又报差 0 轮）"
+  sed -n '1,8p' /tmp/probe_selftest.log | sed 's/^/      /'
+fi
+
 # 放锁的唯一正常口：走到这里说明所有检查都跑完了，锁可以放。
 CI_REACHED_END=1
 exit "$FAIL"
