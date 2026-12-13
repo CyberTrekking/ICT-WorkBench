@@ -325,9 +325,18 @@ def _regex_arg_violations(src_text: str) -> list[str]:
             and node.func.value.id == "re"
             and node.func.attr in allowed
         ):
-            for a in node.args:
-                fine = isinstance(a, ast.Constant) or (
-                    isinstance(a, ast.Name) and a.id in params
+            # 477 P3-477-1：原来只查位置参数，`re.search(string=pick.src, pattern=...)`
+            # 整条从 node.keywords 绕过去——同一条 bug 第四次复活。关键字值按同一判据查。
+            for a in list(node.args) + [kw.value for kw in node.keywords if kw.arg]:
+                fine = (
+                    isinstance(a, ast.Constant)
+                    or (isinstance(a, ast.Name) and a.id in params)
+                    # `flags=re.IGNORECASE` 这类模块常量属性放行；`pick.src` 之类不放。
+                    or (
+                        isinstance(a, ast.Attribute)
+                        and isinstance(a.value, ast.Name)
+                        and a.value.id == "re"
+                    )
                 )
                 if not fine:
                     out.append(f"{node.lineno}:{ast.unparse(a)}")
@@ -376,7 +385,18 @@ def selftest() -> int:
     needle = '"' + "PROBE_PREV_" + "KEPT：" 
     ok(src_text.count(needle) == 1, "文案唯一性：PROBE_PREV_KEPT 的字符串字面量全文件只一处")
 
-    print(f"PROBE_SELFTEST_OK：{n} 项（gap/KEPT 两种 + 接线守卫（认形）+ 返回类型 + 文案唯一）")
+    # 守卫元测试（review 477 §3）：守卫自己的匹配面也要有机检，否则「空跑」或「漏一半」
+    # 只能靠人手改一行再跑才发现。喂合成源码，四条各盯一种形态。
+    meta_attr = 'def f(pick):\n    return re.search(r"x", pick.src)\n'
+    meta_kw = 'def f(pick):\n    return re.search(pattern=r"x", string=pick.src)\n'
+    meta_ok_const = 'def f():\n    return re.search(r"x", "abc")\n'
+    meta_ok_param = 'def round_token(subject):\n    return re.search(r"x", subject)\n'
+    ok(bool(_regex_arg_violations(meta_attr)), "元测试：属性链必须红")
+    ok(bool(_regex_arg_violations(meta_kw)), "元测试：关键字传参必须红")
+    ok(not _regex_arg_violations(meta_ok_const), "元测试：纯常量必须绿")
+    ok(not _regex_arg_violations(meta_ok_param), "元测试：形参必须绿")
+
+    print(f"PROBE_SELFTEST_OK：{n} 项（gap/KEPT 两种 + 接线守卫与元测试 + 返回类型 + 文案唯一）")
     return 0
 
 
