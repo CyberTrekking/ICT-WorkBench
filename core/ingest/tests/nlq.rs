@@ -5,6 +5,15 @@
 
 use ictwb_ingest::nlq::{bom_layers, digest, to_demand};
 
+/// 与 `parse_demand_text` 同一条路：先按层清单，不成再走场景解析。
+/// round 453 起用例统一走这里——只测 `to_demand` 会绕开清单那条路（451 的教训）。
+fn demand_of(t: &str) -> serde_json::Value {
+    match bom_layers(t) {
+        Some((lines, notes)) => serde_json::json!({"lines": lines, "parse_notes": notes}),
+        None => to_demand(&digest(t), t).expect("要能成需求"),
+    }
+}
+
 #[test]
 fn hotel_rooms_derives_one_ap_per_room() {
     let n = digest("酒店130间客房，要无线覆盖");
@@ -2164,6 +2173,42 @@ fn ap_port_only_text_is_ap_layer_not_switch() {
     assert!(
         hard.iter().any(|r| r["slot"] == "fiber_ports" && r["at_least"] == 4.0),
         "4 个千兆光口要落在 AP 这层的 hard 里：{ap}"
+    );
+}
+
+#[test]
+fn comma_joined_ports_and_ap_split_into_two_layers() {
+    // D-588（round 453，review 451 未做项）：分段符只有 `；;\n。`，
+    // 「机房 4 个光口，30 台 AP」被当成一段，整段判成 AP、4 个光口落到 AP 头上
+    // （等于 30 台 AP 每台要 4 个光口）。现在在「左边提到口 + 右边 N 台设备」这个边界上拆开。
+    let t = "机房 4 个光口，30 台 AP";
+    // 走命令行同一条路（`parse_demand_text` 是先 `bom_layers`、不成再 `to_demand`）；
+    // 只测 `to_demand` 会绕开清单那条路，那是 451 犯过的错。
+    let d = demand_of(t);
+    let lines = d["lines"].as_array().expect("要有层");
+    assert_eq!(lines.len(), 2, "一句里两种设备必须拆成两层：{d}");
+    let sw = lines.iter().find(|l| l["class"] == "switch").expect("机房要 4 个光口 → 交换机层");
+    assert_eq!(sw["qty"], 1.0, "没写台数按 1 台占位");
+    assert!(
+        sw["hard"].as_array().unwrap().iter().any(|r| r["slot"] == "fiber_ports"),
+        "4 个光口要落在交换机这层：{sw}"
+    );
+    let ap = lines.iter().find(|l| l["class"] == "ap").expect("30 台 AP → AP 层");
+    assert_eq!(ap["qty"], 30.0);
+    assert!(ap["hard"].as_array().unwrap().is_empty(), "光口不是 AP 的：{ap}");
+}
+
+#[test]
+fn comma_before_tail_qty_is_not_split() {
+    // 反例：单位跟在规格后面的正常写法，「交换机 24 个电口，2 台」不能拆成两层。
+    let t = "交换机 24 个电口，2 台";
+    let d = demand_of(t);
+    let lines = d["lines"].as_array().expect("要有层");
+    assert_eq!(lines.len(), 1, "同一台设备的规格与台数不许拆开：{d}");
+    assert_eq!(lines[0]["qty"], 2.0, "台数要跟着那一层走：{d}");
+    assert!(
+        lines[0]["hard"].as_array().unwrap().iter().any(|r| r["slot"] == "copper_ports"),
+        "24 个电口要留在同一层：{d}"
     );
 }
 

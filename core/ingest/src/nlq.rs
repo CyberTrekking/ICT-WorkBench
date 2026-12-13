@@ -60,12 +60,74 @@ fn looks_like_ap(seg: &str) -> bool {
 ///
 /// 判据很硬：一段话里必须同时有「N 口」和「K 台」才算一层；一层都没有就返回 `None`，
 /// 交回场景解析，不抢活。识别到 ≥2 层才认为这是清单，避免把普通一句话需求误判成清单。
+/// D-588（round 453）：逗号连写会把两样东西并成一段。
+///
+/// 分段符只有 `；;\n。`，于是「机房 4 个光口，30 台 AP」是一段：段里既有 4 个光口、又有 30 台 AP，
+/// 判类按段给答案——整段判成 AP，`fiber_ports=4` 落到 AP 头上，等于 30 台 AP 每台要 4 个光口
+/// （review 451 实测就是这个账）。客户这句话的意思显然是「机房要 4 个光口」＋「30 台 AP」。
+///
+/// 不把逗号一律当分段符（那会拆坏「交换机 24 个电口，2 台」这类正常写法），
+/// 只在这一种边界上拆：**右边以「N 台 + 设备名」开头**，且**左边提到口**。
+/// 拆了就记一条 note，让客户知道这句话被读成了两段。
+pub fn split_comma_layers(text: &str) -> (String, bool) {
+    const DEVICES: [&str; 8] = [
+        "AP", "无线接入点", "无线AP", "交换机", "路由器", "防火墙", "网关", "面板",
+    ];
+    fn starts_qty_device(s: &str) -> bool {
+        let s = s.trim_start();
+        let mut it = s.char_indices();
+        let mut end = 0usize;
+        let mut digits = 0usize;
+        for (i, c) in it.by_ref() {
+            if c.is_ascii_digit() {
+                digits += 1;
+                end = i + c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if digits == 0 {
+            return false;
+        }
+        let rest = s[end..].trim_start();
+        let Some(rest) = rest.strip_prefix('台') else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        DEVICES.iter().any(|d| rest.starts_with(d))
+    }
+    let parts: Vec<&str> = text.split('，').collect();
+    if parts.len() < 2 {
+        return (text.to_string(), false);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            let prev = parts[i - 1].trim_end();
+            let port_word = prev.contains('口');
+            if port_word && starts_qty_device(part) {
+                out.push('；');
+                changed = true;
+            } else {
+                out.push('，');
+            }
+        }
+        out.push_str(part);
+    }
+    if changed {
+        out.push_str("；这段原话用逗号连写了两种设备，已按两段读");
+    }
+    (out, changed)
+}
+
 pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     // D-494：只写了数量的段（「1台」「2 台」）是上一段的尾巴，要并回去，不能丢。
     // 真实清单按行写时就是「名称 规格」换行「1台」——丢掉尾巴，整行就没有台数，
     // 等于整行没写，9 行的整网清单会被判成「只有 1 层」。
     let mut segs: Vec<String> = Vec::new();
-    for raw in text.split(['；', ';', '\n', '。']) {
+    let (split_text, comma_split) = split_comma_layers(text);
+    for raw in split_text.split(['；', ';', '\n', '。']) {
         let t = raw.trim();
         if t.is_empty() {
             continue;
@@ -82,7 +144,36 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     let mut lines: Vec<Value> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     for (seg_i, seg) in segs.iter().enumerate() {
-        let Some(qty) = qty_of(seg) else { continue };
+        let Some(qty) = qty_of(seg) else {
+            // D-588（round 453）：逗号连写拆出来的「机房 4 个光口」这类段——只写了口、没写台数。
+            // 以前直接跳过：于是 30 台 AP 那层还在、4 个光口那层凭空消失，客户看到的方案里
+            // 机房那台交换机根本不存在。只在「原话确实被逗号拆过」时补，且按 1 台占位并说明，
+            // 不去动正常清单里那些本来就该跳过的规格行。
+            if comma_split {
+                let (cu, fi) = sum_ports(seg);
+                if cu > 0 || fi > 0 {
+                    let mut hard: Vec<Value> = Vec::new();
+                    if cu > 0 {
+                        hard.push(json!({"slot": "copper_ports", "at_least": cu}));
+                    }
+                    if fi > 0 {
+                        hard.push(json!({"slot": "fiber_ports", "at_least": fi}));
+                    }
+                    let class = if looks_like_ap(seg) { "ap" } else { "switch" };
+                    lines.push(json!({
+                        "class": class,
+                        "qty": 1,
+                        "label": format!("{seg}（按 1 台占位）"),
+                        "hard": hard,
+                        "expect": Vec::<Value>::new()
+                    }));
+                    notes.push(format!(
+                        "「{seg}」只写了口数、没写台数——已按 1 台占位；要几台请补「N 台」"
+                    ));
+                }
+            }
+            continue;
+        };
         // 招标文件的常见版式：「技术规范（必须满足）：」单独成段、指标写在下一段。
         // 只读本段会把这种单子当普通清单，把废标线当可降项——所以要能看见上一段。
         let prev_seg = seg_i.checked_sub(1).and_then(|k| segs.get(k)).map(|s| s.as_str());
@@ -3159,7 +3250,11 @@ fn cn_to_arabic(t: &str) -> String {
 pub fn digest(text: &str) -> Nlq {
     let mut n = Nlq::default();
     // 「四十八个光口」「一台」这类中文数字先换成阿拉伯数字，后面所有解析共享一份口径
-    let owned = cn_to_arabic(text.trim());
+    // D-588（round 453）：逗号连写的两种设备先拆成两段再解析（只在「左边提到口 + 右边 N 台设备」这个边界上拆）。
+    let owned = {
+        let (split, _) = split_comma_layers(&cn_to_arabic(text.trim()));
+        split
+    };
     // round 406：先把「125G」这类非速率数抹掉再解析；提示用未抹的原文生成（见下）。
     let masked = mask_unknown_huge_rate(&owned);
     let t = masked.as_str();
@@ -3525,6 +3620,8 @@ fn ceil_div(a: u32, b: u32) -> u32 {
 /// 一层都出不来就返回 `Err`，让调用方去问人，而不是配一个空方案。
 pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     let mut lines: Vec<Value> = Vec::new();
+    // D-588（round 453）：原话里逗号连写了两种设备时，必须让客户知道这句被读成了两段。
+    let (_, comma_split) = split_comma_layers(title);
     // round 416：2.5G 电口数——只在函数末尾随 notes 提示，不参与淘汰（DUY：槽位 rule_only）
     let two_five_copper = two_point_five_g_ports(title);
     // D-485：客户要了摄像机，库里没有这个品类。**不能悄悄不配**——那等于让客户以为方案含摄像机。
@@ -3760,6 +3857,8 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         || rate_leading.is_some()
         // round 452：AP 只写端口没写台数也要出声——这个「1 台」是占位，会带出「不用配 AC」的结论。
         || ap_only_line_used
+        // round 453：逗号连写被拆成两段，也要在结果页说一句。
+        || comma_split
     {
         // D-539：解析窗口的提示原来进不了结果页（D-523 同一个坑）。
         // 高速光口配不出来必须写在交付页上，否则客户按方案施工会当场缺口。
@@ -3805,6 +3904,12 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         if ap_only_line_used {
             notes.push(
                 "这一层只写了 AP 要几个口，**没写几台**——已按 1 台占位算价；请补「N 台」或按现场点位核，台数变了无线管理（要不要 AC）的结论也会变"
+                    .to_string(),
+            );
+        }
+        if comma_split {
+            notes.push(
+                "这句原话用逗号连写了两种设备（一边说口、一边说台数），已按两段分别算——若本来就指同一样东西，请改成一句重出"
                     .to_string(),
             );
         }
