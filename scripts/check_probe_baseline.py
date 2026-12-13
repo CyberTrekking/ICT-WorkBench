@@ -208,25 +208,49 @@ def round_token(subject: str) -> str:
     return m.group(1) if m else ""
 
 
-def current_round() -> tuple[str, str]:
-    """本轮是第几轮（review 468 P2-468-1）。
+def explicit_round() -> str:
+    """显式 `--round N`（review 469 P3-469-1：轮次由人说，脚本不许猜）。
 
-    468 的修法押在「HEAD 提交标题里的 round NNN」上，可 `--update` 结构性地跑在**提交之前**
-    （fixture 得和代码进同一个提交），那时 HEAD 标题还是上一轮 → 认出的轮次恒小 1，
-    prev 恒取到「上上轮」：交付的 prev 是 466 的 359，而上一轮是 467 的 370。
-    现在三条：①显式 `--round N` 最优先；②树脏（= 本轮还在做）就取 HEAD 标题的轮次 +1；
-    ③树干净就用 HEAD 标题（此时本轮提交已经在了）。
+    只认纯数字；写成 `--round 47o` 这类当没给，后面的必填检查会拒跑。
     """
     for i, a in enumerate(sys.argv):
-        if a == "--round" and i + 1 < len(sys.argv):
-            return sys.argv[i + 1], "显式 --round"
+        if a == "--round":
+            nxt = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+            return nxt if nxt.isdigit() else ""
         if a.startswith("--round="):
-            return a.split("=", 1)[1], "显式 --round"
+            val = a.split("=", 1)[1]
+            return val if val.isdigit() else ""
+    return ""
+
+
+def guessed_round() -> tuple[str, str]:
+    """不给 `--round` 时「本轮可能是第几轮」的推断——**只用来写提示，不许写进账**。
+
+    468 靠这条自动认轮次，469 实测出它的前提「本轮还没提交过」在本仓库流程里不总成立
+    （每轮的「基线归属头刷新」就是本轮的一次提交）：HEAD 已经是本轮、树又脏时，
+    `HEAD+1` 会把本轮算成下一轮，prev 于是取到本轮自己的基线，而且 `got == tok-1` 对得上、
+    断言一声不响。所以推断降级成提示，`--update` 必须显式带轮次。
+    """
     tok = round_token(git("log", "-1", "--format=%s").stdout.strip())
     dirty = bool(git("status", "--porcelain", "--untracked-files=no").stdout.strip())
     if tok and dirty and tok.isdigit():
-        return str(int(tok) + 1), f"HEAD 是 round {tok} 且树脏 → 本轮记 {int(tok) + 1}"
-    return tok, f"HEAD 标题（round {tok or '?'}，树{'脏' if dirty else '干净'}）"
+        return str(int(tok) + 1), f"HEAD 是 round {tok} 且树脏 → 推断本轮 round {int(tok) + 1}"
+    return tok, f"HEAD 标题是 round {tok or '?'}，树{'脏' if dirty else '干净'}"
+
+
+def current_round() -> tuple[str, str]:
+    """本轮是第几轮——**只认显式 `--round N`**（review 469 P3-469-1）。
+
+    468 押在「HEAD 标题的 round NNN」上，可 `--update` 结构性地跑在提交之前，恒小 1。
+    469 改成「显式 / 脏树+1 / 干净用 HEAD」，正常流程确实对上了（判词 §1 四组实测），
+    但「脏树+1」仍是猜：本轮已经提交过、又在脏树里改一次数据时，它把本轮算成下一轮，
+    prev 写成本轮自己的基线，`got == tok-1` 还让它一声不响（判词 P3-469-1 的实测）。
+    真正可靠的只有显式轮次，所以这里只认显式；推断挪到 `guessed_round()`，只进提示。
+    """
+    tok = explicit_round()
+    if not tok:
+        return "", "未给显式 `--round N`"
+    return tok, "显式 --round"
 
 
 def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
@@ -258,7 +282,11 @@ def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
 
     def detail(got: str, h: str, blob: str) -> str:
         n = len([ln for ln in blob.splitlines() if ln and not ln.startswith("#")])
-        return f"提交 {h[:7]}（round {got or '?'}，{n} 条，from {from_hash(blob) or '?'}；本轮 round {tok}）"
+        # review 469 P3-469-1：原来只印「本轮 round N」，不印 N 是怎么来的——推断偏了人看不出来。
+        return (
+            f"提交 {h[:7]}（round {got or '?'}，{n} 条，from {from_hash(blob) or '?'}；"
+            f"本轮 round {tok}，来源 {how}）"
+        )
 
     for got, h, blob in cands:
         if tok.isdigit() and got.isdigit() and int(got) == int(tok) - 1:
@@ -285,6 +313,21 @@ def has_round_commit(tok: str) -> bool:
 
 if __name__ == "__main__":
     if "--update" in sys.argv:
+        # review 469 P3-469-1：轮次必填。理由见 `guessed_round()`：一轮里的第二次提交会让
+        # 「脏树 +1」把本轮算成下一轮，prev 于是写成自己的账，而且断言对得上、静默。
+        if not explicit_round():
+            guess, why = guessed_round()
+            print(
+                "PROBE_ROUND_REQUIRED：`--update` 必须显式给 `--round NNN`"
+                "（本轮轮次由人说，脚本不猜——猜错时 prev 会写成自己的账且不报）。"
+            )
+            print(f"  推断（仅是提示，不写进账）：{why}")
+            if guess:
+                print(
+                    f"  若本轮是 round {guess}：python3 scripts/check_probe_baseline.py "
+                    f"--update --round {guess}"
+                )
+            raise SystemExit(1)
         # 先按只读口径自证一遍，红了就拒写——不然 `--update` 就是一键洗白。
         # round 456（review 453 P3 / 454 P3）：`--update` 允许「已有行的行内容变了」（口径真改时
         # 本来就会变），但**不许删行**，而且下面一定会跟「刚跑出来的这份」逐行比——
@@ -346,8 +389,14 @@ if __name__ == "__main__":
         else:
             prev_text, prev_src = prev_from_previous_round(rows)
             if prev_text is None:
-                prev_text = FIX.read_text(encoding="utf-8")
-                prev_src = "旧 fixture（找不到上一轮提交，回落）"
+                # review 469 P3-469-1 同族：原来这里回落成「拷旧 fixture」，可旧 fixture 就是
+                # 本轮的账（数据刚变）——prev 会变成自己的中间版，而且只印一句 OFF 就继续写。
+                # 现在 fail-closed：一条都不写。
+                print(
+                    f"PROBE_PREV_REFUSE：找不到可用的上一轮基线{prev_src}"
+                    "——prev 不许写成自己的账，拒绝收编（核一下 --round 是不是本轮）"
+                )
+                raise SystemExit(1)
             PREV.write_text(prev_text, encoding="utf-8")
             print(f"PROBE_PREV_ROUND：prev 取自{prev_src}")
         FIX.write_text("\n".join(lines + rows) + "\n", encoding="utf-8")
