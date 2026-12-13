@@ -577,6 +577,19 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 n
             ));
         }
+        // round 430：「24G口 4个」这种速率前置写法。字面是「4 个 24G 口」，但 `24G口` 会被当
+        // 「24 个千兆口」计入，再与后面的数相加——同一批口算两遍，客户按 72 口买多了。
+        // 24G 不是库里的速率档，没法按速率卡，也不猜客户原意；把「读成了多少」说清，请改写。
+        if let Some((rate, cnt)) = rate_leading_ports(&seg) {
+            let now = match per_cap {
+                Some(n) => format!("现按每台 {n} 口出"),
+                None => "现按解析出的口数出".to_string(),
+            };
+            notes.push(format!(
+                "「{}」里的「{rate}口 {cnt}个」：字面是「{cnt} 个 {rate} 口」，但解析层把 {rate} 读成了口数，本层电口合计里可能把它和后面的口数加了两遍（{now}）；库里没有 {rate} 速率槽位，请改写成「{cnt} 个 {rate} 口」或删掉重复那一段再出一版",
+                clip(&seg, 20)
+            ));
+        }
         // round 414：写了「主备」的层，口径句不能再说「合计 96 口」——那读起来像要 96 口容量。
         let standby = layer_is_standby(&seg);
         // round 429：写了「主备」却只写 1 台——主备至少要两台，按 1 台出等于把这条要求吞了。
@@ -1584,6 +1597,66 @@ fn gige_copper_count(t: &str) -> u32 {
         i = j;
     }
     seen.iter().sum()
+}
+
+/// 「24G口 4个」这种「速率在前、数量在后」的写法，返回 (速率, 数量)。
+///
+/// round 430：这句的字面意思是「4 个 24G 口」，但解析层把 `24G口` 当成了「24 个千兆口」，
+/// 再与后面的数和成 28 / 72，等于把同一批口算两遍。24G 不是库里的速率档（2.5/10/25/40/100G），
+/// 引擎没法按速率卡，也不该猜——只把「我读成了多少」说出来，请客户改写成明确写法。
+fn rate_leading_ports(t: &str) -> Option<(String, u32)> {
+    let b: Vec<char> = t.chars().collect();
+    let mut i = 0usize;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let st = i;
+        while i < b.len() && (b[i].is_ascii_digit() || b[i] == '.') {
+            i += 1;
+        }
+        let num: String = b[st..i].iter().collect();
+        let mut k = i;
+        while k < b.len() && b[k] == ' ' {
+            k += 1;
+        }
+        if k >= b.len() || !matches!(b[k], 'G' | 'g') {
+            continue;
+        }
+        let mut m = k + 1;
+        while m < b.len() && b[m] == ' ' {
+            m += 1;
+        }
+        if m >= b.len() || b[m] != '口' {
+            continue;
+        }
+        let mut n = m + 1;
+        while n < b.len() && b[n] == ' ' {
+            n += 1;
+        }
+        if n >= b.len() || !b[n].is_ascii_digit() {
+            continue;
+        }
+        let qs = n;
+        while n < b.len() && b[n].is_ascii_digit() {
+            n += 1;
+        }
+        let qty: String = b[qs..n].iter().collect();
+        let mut q = n;
+        while q < b.len() && b[q] == ' ' {
+            q += 1;
+        }
+        if q < b.len() && b[q] == '个' {
+            if let Ok(qty) = qty.parse::<u32>() {
+                if qty > 0 {
+                    return Some((format!("{num}G"), qty));
+                }
+            }
+        }
+        i = st + 1;
+    }
+    None
 }
 
 /// 一段文字里的电口：(总电口数, 其中千兆口数)。round 354 统一 digest 与清单两条路径。
@@ -3300,6 +3373,8 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     let mut out_of_scope: Vec<String> = Vec::new();
     // round 429：写了主备却只写 1 台——to_demand 的提示统一在末尾拼，这里先记一笔
     let mut standby_single = false;
+    // round 430：速率前置写法（「24G口 4个」）也要进结果页
+    let rate_leading = rate_leading_ports(title);
     if let Some(c) = n.cameras {
         out_of_scope.push(format!("监控摄像机 × {c}"));
     }
@@ -3506,6 +3581,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         || n.copper_contra
         || two_five_copper.is_some()
         || standby_single
+        || rate_leading.is_some()
     {
         // D-539：解析窗口的提示原来进不了结果页（D-523 同一个坑）。
         // 高速光口配不出来必须写在交付页上，否则客户按方案施工会当场缺口。
@@ -3532,6 +3608,11 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 "「{}」里那 {cnt} 个 2.5G 电口只按「电口总数」算进去了，**没有单独卡速率**——\
                  2.5G 这一栏目前只入库、没接判定（要卡得先拍板）；要保证真 2.5G 口，请人工核型号",
                 title
+            ));
+        }
+        if let Some((rate, cnt)) = &rate_leading {
+            notes.push(format!(
+                "需求里的「{rate}口 {cnt}个」：字面是「{cnt} 个 {rate} 口」，但解析层把 {rate} 读成了口数，                 可能与后面的口数加了两遍；库里没有 {rate} 速率槽位，请改写成「{cnt} 个 {rate} 口」或删掉重复那一段再出一版"
             ));
         }
         if standby_single {
