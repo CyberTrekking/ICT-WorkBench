@@ -94,3 +94,4 @@
 | 2026-12-12 | round 378（收 377 判词） | **证据三数并列**：`BatchEvidence{files, understood, models}`，闸门要求 `understood>=1 && understood==files`，「2 真 + 3 拦截」不再放行；`models: N` 对账对象改 `understood`；空 `specItems` 真型号恢复认（377 的 `models>=1` 误杀）。测试 724/0 | review ROUND 377 P2-377-1 + 自纠 |
 | 2026-12-13 | round 427（收 P2-426-1） | **总数优先，一套规则**：官网「总光口数」是数字就写回 `fiber_ports` 并撤登记，不再因分项缺失把它判成矛盾保留；无总数才退回分项合计；`--db/--dump` 具名参数、`fetched_at` 用真实时间；`param_stale` 4→0、`t365/t366` 381063→136647 | review ROUND 426 P2-426-1 + 3 nit |
 | 2026-12-13 | round 428（收 424 nit） | **层名豁免改完整匹配**：`label.contains("核心")` 会误豁免「核心层接入」，改 `layer_is_core_or_agg()`（核心/汇聚/核心层/汇聚层/核心交换机/汇聚交换机 + 边界）；773/0，探针零差异 | review ROUND 424 nit |
+| 2026-12-13 | round 429（解析层挂账） | **主备 1 台必须出声**：两条解析路径判 `standby && qty<=1`，提示「主备至少要两台，已按 1 台出」，不擅自加倍；774/0，探针零差异 | 解析层挂账（两行各 1 台写主备） |

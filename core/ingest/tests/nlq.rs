@@ -1995,3 +1995,20 @@ fn beyond_capacity_layers_are_classified_apart() {
     assert!(!ictwb_ingest::nlq::layer_beyond_capacity("接入交换机 48个千兆电口 1台"));
     assert!(!ictwb_ingest::nlq::layer_beyond_capacity("光模块 48个"));
 }
+
+// round 429：写了「主备」只写 1 台，原来静默按 1 台出——主备至少要两台，这条要求被吞了。
+#[test]
+fn 主备只写一台要出声且不擅自加倍() {
+    let (layers, notes) = bom_layers("核心交换机 48口 1台 主备").expect("清单路径");
+    assert_eq!(layers[0]["qty"].as_u64(), Some(1), "不许擅自加倍：{}", layers[0]);
+    assert!(
+        notes.iter().any(|n| n.contains("主备") && n.contains("1 台")),
+        "主备 1 台必须出声：{notes:?}"
+    );
+    // 正常两台主备不该报这条
+    let (_, ok) = bom_layers("接入交换机 24口 2台 主备").expect("清单路径");
+    assert!(
+        ok.iter().all(|n| !n.contains("只写了 1 台")),
+        "两台主备不该出声：{ok:?}"
+    );
+}

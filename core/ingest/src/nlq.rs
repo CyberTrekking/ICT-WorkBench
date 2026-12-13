@@ -579,6 +579,14 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         }
         // round 414：写了「主备」的层，口径句不能再说「合计 96 口」——那读起来像要 96 口容量。
         let standby = layer_is_standby(&seg);
+        // round 429：写了「主备」却只写 1 台——主备至少要两台，按 1 台出等于把这条要求吞了。
+        // 不擅自加倍（客户可能就是让我们建议台数），只出声并说明现在按 1 台出。
+        if standby && qty <= 1 {
+            notes.push(format!(
+                "「{}」写了主备，但只写了 1 台——主备至少要两台，已按 1 台出，请确认是否补第二台",
+                clip(&seg, 20)
+            ));
+        }
         let port_basis = match per_cap {
             Some(k) if qty > 1 && standby => json!(format!(
                 "按 {} 台主备：每台 ≥{} 口，同时在用的只有 {} 口（容量按 {} 口算，不乘台数）",
@@ -3290,6 +3298,8 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     // D-485：客户要了摄像机，库里没有这个品类。**不能悄悄不配**——那等于让客户以为方案含摄像机。
     // 写进 `ctx.out_of_scope`，由 plan_network 在结果里单列「另需采购」。
     let mut out_of_scope: Vec<String> = Vec::new();
+    // round 429：写了主备却只写 1 台——to_demand 的提示统一在末尾拼，这里先记一笔
+    let mut standby_single = false;
     if let Some(c) = n.cameras {
         out_of_scope.push(format!("监控摄像机 × {c}"));
     }
@@ -3389,6 +3399,9 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // 3 台」这种说点位的单子放大三倍），只把**怎么读的**写出来给人看：
         // 结果页照抄这句，客户一眼能看出口径不对、改一句话再说。
         let standby = standby_here;
+        if standby && qty <= 1 {
+            standby_single = true;
+        }
         let basis = if qty > 1 && standby {
             json!(format!(
                 "按 {} 台主备：每台 ≥{} 口，同时在用的只有 {} 口（容量按 {} 口算，不乘台数）",
@@ -3492,6 +3505,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         || n.two_five_fiber > 0
         || n.copper_contra
         || two_five_copper.is_some()
+        || standby_single
     {
         // D-539：解析窗口的提示原来进不了结果页（D-523 同一个坑）。
         // 高速光口配不出来必须写在交付页上，否则客户按方案施工会当场缺口。
@@ -3519,6 +3533,12 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                  2.5G 这一栏目前只入库、没接判定（要卡得先拍板）；要保证真 2.5G 口，请人工核型号",
                 title
             ));
+        }
+        if standby_single {
+            notes.push(
+                "需求写了主备，但只写了 1 台——主备至少要两台，已按 1 台出，请确认是否补第二台"
+                    .to_string(),
+            );
         }
         if n.copper_contra {
             notes.push(
