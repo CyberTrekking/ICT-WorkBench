@@ -230,49 +230,51 @@ def current_round() -> tuple[str, str]:
 
 
 def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
-    """prev 只认「上一轮」的那份基线（review 467 P3-467-1）。
+    """prev 只认「上一轮」的那份基线（review 467 P3-467-1 / 468 P2-468-1）。
 
-    467 暴露的病：一轮里改了**两次**数据（`2b13711` 加 9 条、`c6db234` 再加 2 条），
-    第二次 `--update` 把 prev 取成了本轮自己的中间版（368 条），于是「上一轮」从 466 的 359
-    悄悄变成了「本轮的上一版」——下一轮做 diff 时对照的不是上一轮，跨轮账目丢失。
-
-    判据用提交标题里的 `round NNN` 认轮次：从 fixtures 的提交历史往回翻，
-    **跳过本轮的提交**，取第一份不是本轮写下的基线。认不出轮次就返回 None，由调用方回落。
+    467 暴露的病：一轮里改了两次数据时，prev 被写成「本轮自己的中间版」，跨轮 diff 恒空。
+    468 的修法改去读别人的提交标题，但 `--update` 结构性地跑在提交之前，HEAD 标题还是上一轮
+    → 认出的轮次恒小 1，prev 恒取「上上轮」。469 两条一起修：轮次来源改「显式 / 脏树+1 / 干净用 HEAD」，
+    并且**优先精确取 round 本轮−1**；只有仓库里确实没有那一轮的提交（上一轮没动基线）才退一格。
+    取到的轮次既不是本轮−1、而那一轮又确实存在 → 判 OFF（不许跨轮取，也别装作成功）。
     """
     tok, how = current_round()
     if not tok:
         return None, f"（认不出本轮轮次：{how}）"
-    log = git("log", "--format=%H|%s", "--", "fixtures/probe-baseline.txt").stdout.splitlines()
-    for line in log:
+    cands: list[tuple[str, str, str]] = []  # (轮次, 提交, 基线全文)
+    for line in git("log", "--format=%H|%s", "--", "fixtures/probe-baseline.txt").stdout.splitlines():
         h, _, subj = line.partition("|")
         if not h:
             continue
-        if round_token(subj) == tok:
+        got = round_token(subj)
+        if got == tok:
             continue
         r = git("show", f"{h}:fixtures/probe-baseline.txt")
         if r.returncode != 0 or not r.stdout.strip():
             continue
-        blob_rows = [ln for ln in r.stdout.splitlines() if ln and not ln.startswith("#")]
-        # 不按「内容与本轮新账相同就跳过」判：数据没变的那一轮，上一轮的账与本轮**理应一模一样**，
-        # 那条规则会把真正的上一轮当成「自己」跳过去，落到上上轮（468 的 prev 记成 466 就是这么来的）。
-        # 「是不是本轮自己」由提交标题的 round 号判，那才是唯一可靠的身份。
-        head_note = from_hash(r.stdout)
-        got = round_token(subj)
-        # review 468 P2-468-1 的解除判据：选中的 prev 轮次必须是「本轮 -1」。
-        # 唯一的例外是上一轮压根没动基线（那一轮没有 fixtures 提交），这时才允许再往前一轮。
-        if tok.isdigit() and got.isdigit() and int(tok) - int(got) != 1:
-            want = str(int(tok) - 1)
-            if has_round_commit(want):
-                print(
-                    f"PROBE_PREV_ROUND_OFF：本轮 round {tok}，选中的 prev 是 round {got}"
-                    f"（应为 round {want}）——上一轮动过基线，prev 不许跨轮取"
-                )
-                return None, f"（prev 轮次不对：选中 round {got}，应为 round {want}）"
-        return (
-            r.stdout,
-            f"提交 {h[:7]}（round {got or '?'}，{len(blob_rows)} 条，from {head_note or '?'}；本轮 round {tok}）",
-        )
-    return None, "（历史里找不到上一轮的基线）"
+        cands.append((got, h, r.stdout))
+        if tok.isdigit() and got.isdigit() and int(got) == int(tok) - 1:
+            break  # 精确命中上一轮就停，不再往回翻
+
+    def detail(got: str, h: str, blob: str) -> str:
+        n = len([ln for ln in blob.splitlines() if ln and not ln.startswith("#")])
+        return f"提交 {h[:7]}（round {got or '?'}，{n} 条，from {from_hash(blob) or '?'}；本轮 round {tok}）"
+
+    for got, h, blob in cands:
+        if tok.isdigit() and got.isdigit() and int(got) == int(tok) - 1:
+            return blob, detail(got, h, blob)
+    if not cands:
+        return None, "（历史里找不到上一轮的基线）"
+    want = str(int(tok) - 1) if tok.isdigit() else ""
+    if want and not has_round_commit(want):
+        got, h, blob = cands[0]
+        return blob, detail(got, h, blob) + f"（round {want} 没动基线，退一格取）"
+    got, h, _ = cands[0]
+    print(
+        f"PROBE_PREV_ROUND_OFF：本轮 round {tok}，可选的 prev 里没有 round {want}"
+        f"（最新的非本轮是 round {got}）——上一轮动过基线，prev 不许跨轮取"
+    )
+    return None, f"（prev 轮次不对：最新可选 round {got}，应为 round {want}）"
 
 
 def has_round_commit(tok: str) -> bool:
