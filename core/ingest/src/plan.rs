@@ -948,7 +948,7 @@ pub fn port_ledger_line(
     if combo > 0.0 {
         let physical = (copper + fiber - combo).max(0.0);
         parts.push(format!(
-            "电口 {copper:.0} + 千兆光口 {fiber:.0} − 千兆复用 {combo:.0} = 物理口 {physical:.0}"
+            "电口 {copper:.0} + 千兆光口 {fiber:.0} − 千兆光电复用口 {combo:.0} = 物理口 {physical:.0}"
         ));
     }
     if combo_10g > 0.0 {
@@ -968,7 +968,7 @@ pub fn port_budget_note(slots: &[String], copper: f64, fiber: f64, combo: f64) -
     }
     let phys = (copper + fiber - combo).max(0.0);
     Some(format!(
-        "（这台的 {fiber:.0} 个千兆光口里有 {combo:.0} 个是光电复用口，与 {copper:.0} 个电口共用物理口，整机物理口只有 {phys:.0} 个——不是型号池筛错，是插不下）"
+        "（这台的 {fiber:.0} 个千兆光口里有 {combo:.0} 个是千兆光电复用口，与 {copper:.0} 个电口共用物理口，整机物理口只有 {phys:.0} 个——不是型号池筛错，是插不下）"
     ))
 }
 

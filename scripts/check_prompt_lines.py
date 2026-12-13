@@ -31,8 +31,23 @@ DB = ROOT / ".local" / "ictwb.db"
 CLASS = ROOT / ".local" / "device-class.tsv"
 # 挑三条覆盖面不同的单：有复用口被选中（打端口账行）、有端口不够（打合计与归因）、
 # 有一条能出「不可交付」或「不含模块」的合计行。
-PROBES = ("t444_combo_selected", "t355_coded_fiber", "t368_acc_module")
-MARKERS = ("[端口账]", "[偏离]", "[光模块]", "端口合计", "不可交付")
+PROBES = (
+    "t444_combo_selected",  # 有复用口被选中 → 端口账行
+    "t355_coded_fiber",     # 端口不够 → 合计与归因
+    "t368_acc_module",      # 光模块未计价 → 免责句 + 金额句
+    "t447_ap_fiber",        # AP 要光口 → 否定句（「确实不支持」这条归因）
+)
+# round 448（review 447 Q1）：原来只护 5 条「我最常看」的句子，漏了三类**客户会拿去做决定**的：
+#   ① 金额句（合计单价/合计成本）——排版改一个字，客户看到的价就可能是另一个意思；
+#   ② 免责句（不含 / 未计入 / 另行采购 / 库外）——丢了就变成「看起来含在价里」；
+#   ③ 否定句（不支持 / 不可交付 / 不能同时用）——丢了就变成「能做」。
+KEEP = ("[端口账]", "[偏离]", "[光模块]", "端口合计")
+MONEY = ("合计单价", "合计成本", "元/台")
+NEG = ("不含", "未计入", "另行采购", "不支持", "不可交付", "不能同时用", "不允许", "库外")
+
+
+def keep(line: str) -> bool:
+    return any(m in line for m in KEEP + MONEY + NEG)
 
 NUM = re.compile(r"\d[\d,\.]*")
 # 型号：大写字母开头、含至少一个连字符的长串（如「前缀-编号123」这类写法）→ 占位符。
@@ -49,7 +64,7 @@ def key_lines(text: str) -> list[str]:
     out: list[str] = []
     for raw in text.splitlines():
         line = raw.strip()
-        if not line or not any(m in line for m in MARKERS):
+        if not line or not keep(line):
             continue
         # 只留句子本体（去掉 `[端口账] 接入层：` 这种前缀里的层名差异，层名不进骨架主体）
         sk = skeleton(line)
