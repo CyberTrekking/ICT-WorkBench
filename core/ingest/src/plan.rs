@@ -2422,6 +2422,14 @@ pub fn plan_all_tiers_full(
     // 这是**准入**，不是预算让位：让位产出的是一档缺点位的方案，那是不合格品，不是便宜货。
     // 判断只看「点数 vs 官网容量」，不看分数，所以三档结论天然一致——不存在某一档锁、某一档不锁。
     let mut demand_owned = demand.clone();
+    // round 459（review 457 P2-457-1）：**品类根本没有这条参数时，别把硬约束压上去**。
+    // 实测：`机房 4 个光口，2 台路由器` —— 库里 23 台 gateway 型号、`fiber_ports` 记录 **0 条**，
+    // 光口一进硬约束，这句在任何库状态下都必然配不出来（不是缺货，是这品类没这号参数）。
+    // 判据：该层的品类里**没有任何一台**登记过这个槽位 → 不作为硬约束，出层 + 明说「这项参数未登记」。
+    // 只对点名了品类的层做（`class=None` 时整池都可能登记，别替他决定）。
+    for note in relax_slots_no_class_has(&mut demand_owned, cands) {
+        notices.push(note);
+    }
     // round 255（P1）：**逐层判**。一单两级 OLT 时，每级按自己的点位需求各自定夺；
     // 旧写法只问第一层，第二层「必须配网关」的出路从来没被打开过。
     let decisions = decide_gateways(&demand_owned.lines, cands);
@@ -4919,6 +4927,62 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
     ))
 }
 
+/// 该品类一台都没登记过的槽位，不作为硬约束。
+///
+/// round 459（review 457 P2-457-1）：review 拍的点是对的——`机房 4 个光口，2 台路由器`
+/// 在 457 变成「无金额」，而 gateway 23 个型号里 `fiber_ports` 记录是 **0 条**。
+/// 那不是「这台没有」，是「这个品类没有这条参数」：把没有的槽位当硬约束，等于把句子判死，
+/// 而且补参也补不出来（补参只能补个别型号，改不了品类字段）。
+///
+/// 只降「整层品类一台都没有」的槽位；有任何一台登记过就不动（缺值进人工，那是另一回事）。
+fn relax_slots_no_class_has(demand: &mut Demand, cands: &[Cand]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for line in demand.lines.iter_mut() {
+        let Some(cls) = line.class.clone() else { continue };
+        let pool: Vec<&Cand> = cands.iter().filter(|c| c.cls.as_deref() == Some(cls.as_str())).collect();
+        if pool.is_empty() {
+            continue;
+        }
+        let mut kept = Vec::new();
+        for req in std::mem::take(&mut line.hard) {
+            // **只在「端口类槽位」上放行**，而且是「整类一台都没有」那种。
+            // 459 实测两个反例把边界钉住了：
+            //   ① `poe_budget` 全库 0 行（这是按机型算出来的派生量，不是漏抓）——放松它等于
+            //      把「整网要 700W PoE」这条悄悄丢掉（t284 从配不出来变成有价，就是这么来的）；
+            //   ② `chassis` 的端口来自线卡，整机层本来就没有 `fiber_10g_ports` 行——放松它
+            //      反而把框式机的万兆要求抹了（t363 从 39880 变成无价）。
+            // 所以：非 `*_ports` 槽位一律不动；机框（端口在线卡上）一律不动。
+            let is_port_slot = req.slot.ends_with("ports");
+            if !is_port_slot || cls == "chassis" {
+                kept.push(req);
+                continue;
+            }
+            let any_data = pool.iter().any(|c| c.facts.iter().any(|f| f.slot == req.slot));
+            if any_data {
+                kept.push(req);
+            } else {
+                let want = match &req.kind {
+                    Kind::AtLeast(n) => format!(" {n:.0} 个"),
+                    Kind::AtMost(n) => format!(" 不超过 {n:.0} 个"),
+                    _ => String::new(),
+                };
+                let human = match req.slot.as_str() {
+                    "fiber_ports" => "光口",
+                    "copper_ports" => "电口",
+                    "ten_g_ports" => "万兆口",
+                    other => other,
+                };
+                notes.push(format!(
+                    "「{}」写了{want}{human}：这一品类的型号库里**都没有登记{human}这项参数**（不是缺货，是官网/参数表里没有这一项）——本层按台数先出，{}个{human}的落点请装机前人工核，别默认已满足",
+                    line.label, want.trim().trim_end_matches('个').trim()
+                ));
+            }
+        }
+        line.hard = kept;
+    }
+    notes
+}
+
 /// 这一行在库里**有没有一台能过硬约束**（证据不足也算——补参后可能就过了）。
 ///
 /// 与 `triage` 判「可选」用的是同一个 `judge_all`，不是自己近似一遍；`cands` 为空时
@@ -5997,6 +6061,80 @@ pub fn drift_notice(class: &str, drift: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// round 459（review 457 P2-457-1）：**品类一台都没登记过的槽位，不作为硬约束**。
+    /// 反例就是这句：`机房 4 个光口，2 台路由器` —— gateway 23 个型号里 `fiber_ports` 0 条，
+    /// 压成硬约束后在任何库状态下都必然配不出来（补参也补不出来，那是品类字段缺失）。
+    #[test]
+    fn 品类没有该参数的槽位不压成硬约束() {
+        let cls = |c: Option<&str>, qty: u32, slot: &str| LineSpec {
+            label: "机房 4 个光口，2 台路由器".into(),
+            class: c.map(str::to_string),
+            qty,
+            hard: vec![Requirement {
+                slot: slot.into(),
+                kind: Kind::AtLeast(4.0),
+            }],
+            expect: vec![],
+            models: vec![],
+            need_poe_budget: false,
+            layer: None,
+            auto_added: false,
+        };
+        let mk = || Demand {
+            title: "t".into(),
+            lines: vec![cls(Some("gateway"), 2, "fiber_ports")],
+            rules: vec![],
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        };
+        let mut d = mk();
+        let fact = |slot: &str| Fact {
+            slot: slot.into(),
+            value: Some(8.0),
+            tier: None,
+            grade: ictwb_evidence::Grade::E1,
+            manual_entry: false,
+            verified: true,
+        };
+        // 库里 gateway 只有 copper_ports：光口这条不存在 → 不压硬约束 + 明说「未登记」
+        let gw = Cand {
+            sku: "GW-1".into(),
+            series: None,
+            cls: Some("gateway".into()),
+            price: 100.0,
+            cost: 50.0,
+            grade: ictwb_schema::Grade::E1,
+            supply: Supply::new(),
+            facts: vec![fact("copper_ports")],
+            assembly: None,
+            over: vec![],
+            no_engine: false,
+            gateway_model: None,
+            gateway_lock: None,
+        };
+        let notes = relax_slots_no_class_has(&mut d, std::slice::from_ref(&gw));
+        assert!(d.lines[0].hard.is_empty(), "光口不该留在硬约束里");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("都没有登记光口"), "{notes:?}");
+
+        // 只要有一台登记过这条参数 → 保持原样（缺值是另一回事，进人工，不是品类缺参数）
+        let mut with = gw.clone();
+        with.facts.push(fact("fiber_ports"));
+        let mut d2 = mk();
+        let notes = relax_slots_no_class_has(&mut d2, &[gw, with]);
+        assert_eq!(d2.lines[0].hard.len(), 1, "有一台登记过就不能降");
+        assert!(notes.is_empty(), "{notes:?}");
+
+        // 没点名品类的层不替他决定
+        let mut d3 = mk();
+        d3.lines[0].class = None;
+        relax_slots_no_class_has(&mut d3, &[]);
+        assert_eq!(d3.lines[0].hard.len(), 1, "class=None 不动");
+    }
 
     /// review 298 P3：客户看到的品类名不许是英文原词。这里把库里真在用的品类逐个钉住。
     #[test]

@@ -88,9 +88,31 @@ fn looks_like_ap(seg: &str) -> bool {
 /// 只在这一种边界上拆：**右边以「N 台 + 设备名」开头**，且**左边提到口**。
 /// 拆了就记一条 note，让客户知道这句话被读成了两段。
 pub fn split_comma_layers(text: &str) -> (String, bool) {
-    const DEVICES: [&str; 8] = [
-        "AP", "无线接入点", "无线AP", "交换机", "路由器", "防火墙", "网关", "面板",
+    const DEVICES: [&str; 10] = [
+        "AP", "无线接入点", "无线AP", "交换机", "路由器", "防火墙", "网关", "面板", "OLT", "机框",
     ];
+    // round 459（review 457 P2-457-2）：`N 台` 和设备名之间允许**修饰语**。
+    // 457 之前只认「N 台 + 设备词打头」，于是：
+    //   `30 台 AP 和 2 台万兆/PoE/核心/三层交换机` → 右边认不出 → 整句并回一段 → 连 30 台 AP 一起丢掉（REFUSE）；
+    //   `30 台 AP 和 2 台 OLT/机框` → 右边不是设备词 → 整句判 AP，另外半句一个字都不提。
+    // 现在先跳过这些修饰语再判设备名；设备词表补 OLT / 机框。
+    const MODIFIERS: [&str; 12] = [
+        "万兆", "千兆", "百兆", "PoE", "POE", "poe", "核心", "汇聚", "接入", "三层", "二层", "网管",
+    ];
+    fn strip_modifiers(mut s: &str) -> &str {
+        loop {
+            let mut hit = false;
+            for m in MODIFIERS {
+                if let Some(t) = s.strip_prefix(m) {
+                    s = t.trim_start();
+                    hit = true;
+                }
+            }
+            if !hit {
+                return s;
+            }
+        }
+    }
     // round 456（review 453 P2-453-1）：「N 个口，M 台交换机」里的交换机**就是这批口的主人**，
     // 拆开等于把台数从端口层上剥走——453 实测：`机房 24 个电口，2 台交换机`
     // 变成 1 台占位 + 「另需采购 2 台交换机 ×2」，客户要 2 台却拿到 1 台。
@@ -101,11 +123,36 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
     // 会把 4 个光口记到「交换机 ×1」头上，防火墙那 2 台反而没端口。防火墙/路由器/网关也有端口，
     // 同样算「这批口的主人」。
     const PORT_OWNERS: [&str; 7] = ["交换机", "网桥", "OLT", "机框", "防火墙", "路由器", "网关"];
+    /// 抹掉「AP + 区域词」里的 `AP`（`AP 区 / AP区 / AP 厅 / AP 楼` 都是地名，不是设备名）。
+    fn strip_ap_place(s: &str, area: &[&str]) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut rest = s;
+        while let Some(i) = rest.find("AP") {
+            out.push_str(&rest[..i]);
+            let tail = rest[i + 2..].trim_start();
+            match area.iter().find(|w| tail.starts_with(*w)) {
+                // 地名：把 `AP` 丢掉，区域词保留（`24 个电口` 还在）
+                Some(_) => rest = tail,
+                None => {
+                    out.push_str("AP");
+                    rest = tail;
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
     fn has_device(s: &str) -> bool {
         // round 457（review 456 P3-456-1）：`AP 区 24 个电口，2 台交换机` 里的 `AP` 是**区域名**，
         // 却被当成「左段写了设备」，于是 owner 规则没参与、整句判成 ap ×1 + 另需采购、plan 配不出来。
         // 先抹掉「AP 区 / AP区」再判设备名。
-        let cleaned = s.replace("AP 区", "").replace("AP区", "");
+        // round 459（review 457 P3-457-1）：**别再枚举字面**（上一版只抹了「区」，`AP 厅 / AP 楼` 照样漏）。
+        // 改成：`AP` 后面紧跟区域词（区/厅/楼/栋/层/座/馆/园/院/机房/楼层/弱电间/机柜）时，
+        // 这个 `AP` 是地名的一部分，不算设备名——判的是「后面跟的是什么」，不是「有没有这个字」。
+        const AREA_WORDS: [&str; 12] = [
+            "区", "厅", "楼", "栋", "层", "座", "馆", "园", "院", "机房", "楼层", "弱电间",
+        ];
+        let cleaned = strip_ap_place(s, &AREA_WORDS);
         DEVICES.iter().any(|d| cleaned.contains(d))
     }
     // 「N 台」后面可能还挂着端口（`2 台 8 口交换机`），端口再后面才是设备名。
@@ -138,6 +185,8 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
                 break;
             }
         }
+        // 先剥掉修饰语（`2 台 PoE 核心交换机`），再判后面的端口/设备
+        rest = strip_modifiers(rest);
         // 跳过「8 口」「8 个电口」「24 个光口」这类中段端口描述
         loop {
             let mut e = 0usize;
@@ -169,7 +218,7 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             }
             rest = t;
         }
-        DEVICES.iter().any(|d| rest.starts_with(d))
+        DEVICES.iter().any(|d| strip_modifiers(rest).starts_with(d))
     }
     // round 456（review 454 P2-454-1）：连带词也不切，`30 台 AP 和 2 台交换机` 整句丢。
     // 只在「连词左边写了台数、右边是 N 台+设备」时把连词换成逗号，交给下面的统一逻辑判断。
@@ -584,14 +633,18 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 // round 457（review 456 P2-456-1）：这句是**逗号拆出来的**、而且写的是库里明明有的设备
                 // （`30 台 AP 和 2 台交换机` 的后半），掉进「另需采购（库里没有）」是错归因——
                 // 客户会被劝去别家买两台交换机。缺的只是端口数，走追问。
+                // round 459：OLT / 机框 同样在库里（OLT 有 100+ 型号），拆出来缺端口时也不能说「库里没有」。
+                // 它们和交换机一样**只缺端口数**，走同一句追问。
                 if comma_split
                     && (seg.contains("交换机")
                         || seg.contains("路由器")
                         || seg.contains("防火墙")
-                        || seg.contains("网关"))
+                        || seg.contains("网关")
+                        || seg.contains("OLT")
+                        || seg.contains("机框"))
                 {
                     notes.push(format!(
-                        "另外「{label}」这台没写端口数——补一句「N 个电口 / N 个光口」就能和上面几项一起配（本句暂未计入价格）"
+                        "另外「{label}」这一项没写端口数——补一句「N 个电口 / N 个光口」就能和上面几项一起配（本句暂未计入价格）"
                     ));
                     continue;
                 }

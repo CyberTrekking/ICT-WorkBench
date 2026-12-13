@@ -2440,6 +2440,57 @@ fn district_ap_word_is_not_a_device_name() {
 }
 
 #[test]
+fn modifiers_before_device_name_keep_both_halves() {
+    // round 459（review 457 P2-457-2）：`N 台` 与设备名之间的修饰语（万兆/PoE/核心/三层…）不许把整句并回去。
+    // 457 实测：这四句整句 REFUSE，连 30 台 AP 一起丢。
+    for t in [
+        "30 台 AP 和 2 台万兆交换机",
+        "30 台 AP 和 2 台 PoE 交换机",
+        "30 台 AP 和 2 台核心交换机",
+        "30 台 AP 和 2 台三层交换机",
+    ] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        assert_eq!(lines.len(), 1, "只出 AP 层（交换机缺端口不算层）：{t} → {d}");
+        assert_eq!(lines[0]["class"], "ap", "{t} → {d}");
+        assert_eq!(lines[0]["qty"], 30.0, "30 台 AP 不许丢：{t} → {d}");
+    }
+    // 带端口的修饰语句仍要出两层
+    let d = demand_of("30 台 AP 和 2 台 24 口万兆交换机");
+    assert_eq!(d["lines"].as_array().unwrap().len(), 2, "两层：{d}");
+}
+
+#[test]
+fn olt_or_chassis_half_is_asked_not_dropped() {
+    // round 459：OLT / 机框 库里都有（OLT 100+ 型号），拆出来的后半缺端口只能追问，不能说「库里没有」。
+    for t in ["30 台 AP 和 2 台 OLT", "30 台 AP 和 2 台机框"] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 1, "只出 AP 层：{t} → {d}");
+        assert_eq!(lines[0]["qty"], 30.0, "{t} → {d}");
+        let oos = d["out_of_scope"].as_array().cloned().unwrap_or_default();
+        assert!(oos.is_empty(), "不许落进「另需采购」：{t} → {d}");
+        let notes = d["parse_notes"].to_string();
+        assert!(notes.contains("没写端口数"), "要点名追问端口：{t} → {d}");
+    }
+}
+
+#[test]
+fn ap_place_words_are_not_device_names() {
+    // round 459（review 457 P3-457-1）：判「AP 后面跟的是不是区域词」，不再枚举字面。
+    for t in ["AP 区 24 个电口，2 台交换机", "AP 厅 24 个电口，2 台交换机", "AP 楼 24 个电口，2 台交换机"] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 1, "地名不算设备：{t} → {d}");
+        assert_eq!(lines[0]["class"], "switch", "品类：{t} → {d}");
+        assert_eq!(lines[0]["qty"], 2.0, "台数：{t} → {d}");
+    }
+    // 反例：AP 后面不是区域词就还是设备（`AP 24 个电口` = 一台 AP 要 24 个电口）
+    let d = demand_of("AP 24 个电口，2 台交换机");
+    assert_eq!(d["lines"][0]["class"], "ap", "别把真 AP 当地名：{d}");
+}
+
+#[test]
 fn port_owners_include_firewall_and_router() {
     // round 457（review 456 P3-456-2）：防火墙/路由器也有端口，不能把口记到「交换机 ×1」头上。
     for (t, want) in [("机房 4 个光口，2 台防火墙", "firewall"), ("机房 4 个光口，2 台路由器", "gateway")] {
