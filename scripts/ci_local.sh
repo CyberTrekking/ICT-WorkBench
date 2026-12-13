@@ -467,6 +467,16 @@ else
   sed -n '1,10p' /tmp/provenance.log | sed 's/^/      /'
 fi
 
+# 探针基线自证（round 452，review 450 P3-450-3 / 451 P3-451-1）：
+# 451 那份基线头里写着 afec1cf，而当轮提交是 df9aa51——数据没错，错的是"这份账属于谁"。
+# 这里机检三件：sha 真实存在、dirty/clean 声称不撒谎、已有行只许新增不许改。
+if python3 scripts/check_probe_baseline.py >/tmp/probe_baseline.log 2>&1; then
+  pass "探针基线自证（HEAD 真实、脏树不冒充干净、已有行不许改）"
+else
+  fail "探针基线自证（基线声称与仓库事实对不上，或老行被改）"
+  sed -n '1,10p' /tmp/probe_baseline.log | sed 's/^/      /'
+fi
+
 # 放锁的唯一正常口：走到这里说明所有检查都跑完了，锁可以放。
 CI_REACHED_END=1
 exit "$FAIL"

@@ -20,6 +20,37 @@ pub struct Hit {
     pub how: &'static str,
 }
 
+/// 这一段是不是在说 AP（round 452，收 review 450 P2-450-1 / 451 P2-451-2）。
+///
+/// 两条文本入口（`bom_layers` 按层清单 / `to_demand` 自由文本）原来各写一份判据，
+/// 于是同一句「无线控制器，AP 要 4 个千兆光口」在一条路上是 ap、另一条路上是 switch——
+/// 客户看到「配不出」还是「29 个可选」取决于写没写台数。这里只留一份。
+///
+/// 三条硬约束：
+/// ① **`AP` 两侧不能是 ASCII 字母**：`CAPWAP` / `MAP` 里的 AP 不算点名 AP
+///    （实测「支持 CAPWAP 集中管理的接入层 8个千兆电口」被误判成 ap，客户拿到「可选 0」，
+///    按 switch 口径是「可选 81」）；
+/// ② 控制器 / 管理平台 / 授权 / License 一律不算 AP（D-495：一段里有「AP」二字就把整台控制器
+///    当 30 台 AP 配出去）；
+/// ③ 段里出现「交换机」也不算——`AP 要 4 个光口，交换机 24 个电口` 这种逗号并段的句子，
+///    那几个口是交换机的。
+fn looks_like_ap(seg: &str) -> bool {
+    let up = seg.to_uppercase();
+    let ap_token = up.match_indices("AP").any(|(i, _)| {
+        let prev = up[..i].chars().next_back();
+        let next = up[i + 2..].chars().next();
+        let ascii = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic());
+        !ascii(prev) && !ascii(next)
+    });
+    (ap_token || seg.contains("无线接入点") || seg.contains("无线AP"))
+        && !(seg.contains("控制器")
+            || seg.contains("管理平台")
+            || seg.contains("授权")
+            || seg.contains("License")
+            || seg.contains("license")
+            || seg.contains("交换机"))
+}
+
 /// 按层列出来的设备清单（BOM）→ 需求层。
 ///
 /// 真实案例里客户常常不是描述场景，而是直接给一张清单：
@@ -583,16 +614,9 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         // AP 分支只写在「本段没写端口」那条路上，写了光口就永远走不到。
         // 判据刻意窄：**只有点名 AP 才算 AP**，控制器 / 授权 / 面板这些同段出现时一律不算，
         // 宁可漏判成交换机（有「端口合计」兜着），也不能把一台控制器当 AP 配 30 台出去（D-495 的教训）。
-        // round 451：再补一条排除——段里同时写了「交换机」就不算 AP。
-        // `AP 要 4 个光口，交换机 24 个电口 2 台` 这种用逗号（不是分号）连写的句子会被并成一段，
-        // 判成 AP 就把交换机的 24 个电口算到 AP 头上；判成 switch 至少和改动前一致（那本来就是并段的毛病）。
-        let ap_named = (up.contains("AP") || seg.contains("无线接入点") || seg.contains("无线AP"))
-            && !(seg.contains("控制器")
-                || seg.contains("管理平台")
-                || seg.contains("授权")
-                || seg.contains("License")
-                || seg.contains("license")
-                || seg.contains("交换机"));
+        // round 452：判据收进 looks_like_ap()，与 to_demand 共用——上面那段「只有点名 AP」的注释
+        // 继续有效，边界（CAPWAP / MAP）与排除词（控制器 / 授权 / 交换机）都在函数里。
+        let ap_named = looks_like_ap(seg);
         let cls = if seg.contains("防火墙") {
             "firewall"
         } else if seg.contains("路由器") || seg.contains("网关") {
@@ -3508,6 +3532,8 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     let mut out_of_scope: Vec<String> = Vec::new();
     // round 429：写了主备却只写 1 台——to_demand 的提示统一在末尾拼，这里先记一笔
     let mut standby_single = false;
+    // round 452：AP 只写了端口没写台数时切成 ap 层并 qty=1，这个占位要在 parse_notes 里说清。
+    let mut ap_only_line_used = false;
     // round 430：速率前置写法（「24G口 4个」）也要进结果页
     let rate_leading = rate_leading_ports(title);
     if let Some(c) = n.cameras {
@@ -3632,15 +3658,14 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // 判据同 450 那跳同一把尺子、再收紧一格：**点名 AP**且**没写交换机/网口/电口**且**没给台数**，
         // 才把这条端口需求记成 AP 层（qty=1，并在 notes 里请补台数）；只要提到交换机就仍按 switch 算，
         // 因为「机房里 4 个光口 + 30 台 AP」里的 4 个光口是交换机的。
-        let up_title = title.to_uppercase();
-        let ap_named_t = up_title.contains("AP")
-            || title.contains("无线接入点")
-            || title.contains("无线AP");
+        let ap_named_t = looks_like_ap(title);
         let switch_named_t = title.contains("交换机")
             || title.contains("网口")
             || title.contains("电口")
             || title.contains("接入口");
         let ap_only_line = ap_named_t && !switch_named_t && n.aps.is_none();
+        // round 452：这个占位要写进 parse_notes（见函数末尾），所以提到外层记一笔。
+        ap_only_line_used = ap_only_line;
         lines.push(json!({
             "label": if ap_only_line { "AP（按端口写的）" } else { "有线接入" },
             "class": if n.pon { "pon" } else if ap_only_line { "ap" } else { "switch" },
@@ -3733,6 +3758,8 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         || two_five_copper.is_some()
         || standby_single
         || rate_leading.is_some()
+        // round 452：AP 只写端口没写台数也要出声——这个「1 台」是占位，会带出「不用配 AC」的结论。
+        || ap_only_line_used
     {
         // D-539：解析窗口的提示原来进不了结果页（D-523 同一个坑）。
         // 高速光口配不出来必须写在交付页上，否则客户按方案施工会当场缺口。
@@ -3769,6 +3796,15 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         if standby_single {
             notes.push(
                 "需求写了主备，但只写了 1 台——主备至少要两台，已按 1 台出，请确认是否补第二台"
+                    .to_string(),
+            );
+        }
+        // round 452（review 451 P3）：「AP 要 4 个千兆光口」没写台数，我按 1 台占位；
+        // 结果页那句「本方案 1 台 AP，不到 100 台，所以不配控制器」把编出来的 1 台当事实用了。
+        // 不改默认（拒出方案更糟，这种写法太常见），但必须让客户看见这个 1 是占位。
+        if ap_only_line_used {
+            notes.push(
+                "这一层只写了 AP 要几个口，**没写几台**——已按 1 台占位算价；请补「N 台」或按现场点位核，台数变了无线管理（要不要 AC）的结论也会变"
                     .to_string(),
             );
         }

@@ -2168,6 +2168,58 @@ fn ap_port_only_text_is_ap_layer_not_switch() {
 }
 
 #[test]
+fn capwap_and_map_words_are_not_ap() {
+    // round 452（review 450 P2-450-1）：450 用 `contains("AP")` 判 AP，
+    // 「CAPWAP」「MAP」里都含 AP——客户问一台带 CAPWAP 的 8 口接入交换机，却被判成 AP 层，
+    // 按 AP 口径可选 0 台（配不出来）；按 switch 口径可选 81 台。
+    // 现在判据要求 AP 两侧不能是 ASCII 字母，两条都要回 switch。
+    for t in [
+        "支持 CAPWAP 集中管理的接入层 8个千兆电口 1台",
+        "接入层 MAP 交换机 24个千兆电口 1台",
+    ] {
+        let d = to_demand(&digest(t), t).expect("要能成需求");
+        let lines = d["lines"].as_array().expect("要有层");
+        assert!(
+            !lines.iter().any(|l| l["class"] == "ap"),
+            "「{t}」里的 AP 是 CAPWAP/MAP 的一部分，不是无线接入点：{d}"
+        );
+    }
+}
+
+#[test]
+fn controller_and_license_do_not_make_ap_layer() {
+    // round 452（review 451 P2-451-2）：`to_demand` 这条路上没继承控制器的排除——
+    // 同一句「无线控制器，AP 要 4 个千兆光口」，写「1 台」走 bom_layers 判 switch（可选 29），
+    // 不写台数走 to_demand 判 ap（可选 0）。同一句话两个答案，取决于客户写没写台数。
+    for t in [
+        "无线控制器，AP 要 4 个千兆光口",
+        "AP 要 4 个千兆光口，带 License",
+        "AP 要 4 个千兆光口，管理平台统一管",
+    ] {
+        let d = to_demand(&digest(t), t).expect("要能成需求");
+        let lines = d["lines"].as_array().expect("要有层");
+        assert!(
+            !lines.iter().any(|l| l["class"] == "ap"),
+            "「{t}」是在说控制器/授权/管理平台，不是 AP 本体：{d}"
+        );
+    }
+}
+
+#[test]
+fn ap_port_only_line_says_qty_is_placeholder() {
+    // round 452（review 451 P3-451-2）：「AP 要 4 个千兆光口」没写台数，我按 1 台占位；
+    // 结果页那句「本方案 1 台 AP，不到 100 台，所以不配控制器」把编出来的 1 台当成了事实。
+    // 台数仍按 1 台出（这种写法太常见，拒出方案更糟），但必须在 parse_notes 里说清这是占位。
+    let t = "办公区无线覆盖，AP 要 4 个千兆光口";
+    let d = to_demand(&digest(t), t).expect("要能成需求");
+    let notes = d["parse_notes"].as_array().expect("要有 parse_notes");
+    assert!(
+        notes.iter().any(|n| n.as_str().unwrap_or("").contains("没写几台")),
+        "占位台数必须写明，否则客户会以为 1 台是他自己说的：{d}"
+    );
+}
+
+#[test]
 fn switch_word_keeps_port_line_as_switch() {
     // 反例：同一段里写了「交换机」，那几个光口是交换机的，不能算到 AP 头上。
     let t = "AP 要 4 个千兆光口，交换机 24 个电口 2 台";
