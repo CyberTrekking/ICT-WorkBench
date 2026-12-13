@@ -2096,3 +2096,24 @@ fn 四十G明说可万兆替代就折成万兆口() {
     let strict = hard_of("接入交换机 48个千兆电口 2个40G光口 1台；");
     assert!(strict.iter().any(|(s, n)| s == "fiber_40g_ports" && *n == 2.0), "{strict:?}");
 }
+
+// round 439（P3-438-2）：万兆已经当端口需求进 hard 之后，不许再冒出一句「万兆上联没有判定槽位」——
+// 同一页一边「已按万兆 SFP+ 数筛」一边「没槽位」，客户不知道信哪句。
+#[test]
+fn 万兆已进端口账就不再提万兆上联没槽位() {
+    let (_, notes) = bom_layers("接入交换机 48个千兆电口 8个万兆光口 1台；").expect("清单路径");
+    assert!(
+        notes.iter().any(|n| n.contains("已按官网「万兆SFP+光口」数筛")),
+        "端口账那句要在：{notes:?}"
+    );
+    assert!(
+        !notes.iter().any(|n| n.contains("万兆上联")),
+        "万兆已进端口账，不该再说上联没槽位：{notes:?}"
+    );
+    // 反过来：只写「上联要万兆」但没写口数的，仍然要提示没槽位（不许一改就全静音）
+    let (_, ok) = bom_layers("接入交换机 24个千兆电口 上联要万兆 1台；").expect("清单路径");
+    assert!(
+        ok.iter().any(|n| n.contains("万兆上联")),
+        "没给口数的万兆上联仍要提示：{ok:?}"
+    );
+}

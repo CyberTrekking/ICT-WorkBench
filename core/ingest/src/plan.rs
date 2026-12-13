@@ -1579,13 +1579,20 @@ pub fn port_over_note(line: &LineSpec, c: &Cand) -> Option<String> {
     if ratio <= PORT_OVER_MAX + 1e-9 {
         return None;
     }
+    // round 439（P3-438-3）：比值只说明「不贴合」，不说明「值得唠叨」。
+    // 2 口需求配 5 口机也是 2.5 倍，喊「多花的钱在这里」纯噪音——加绝对门槛：
+    // 多出 8 口以上才报（小单、几口之差不值得占客户注意力）。
+    if have - need.1 < 8.0 {
+        return None;
+    }
     Some(format!(
-        "这层要 {:.0} 个{}，选的是 {} 个口的机型（{:.2} 倍，超过 {:.1} 倍贴合线）——库里没有更贴合的，多花的钱在这里",
+        "这层要 {:.0} 个{}，选的是 {} 个口的机型（{:.2} 倍，超过 {:.1} 倍贴合线，多 {:.0} 个口）——更贴合的档位这次没进候选（可能缺参或不满足其他条件），钱多花在这里",
         need.1,
         if need.0 == "copper_gige_ports" { "千兆电口" } else { "电口" },
         have,
         ratio,
-        PORT_OVER_MAX
+        PORT_OVER_MAX,
+        have - need.1
     ))
 }
 
@@ -6381,6 +6388,15 @@ cls: Some("switch".into()),
         assert!(
             port_over_note(&l, &tight.cand).is_none(),
             "1.08 倍在贴合线内，不该唠叨"
+        );
+        // round 439（P3-438-3）：2 口需求配 5 口机是 2.5 倍，但只多 3 个口——这种小单不许喊
+        // 「多花的钱在这里」，否则提示在大量小单上刷屏，久了没人看。
+        let mut tiny = l.clone();
+        tiny.hard = vec![Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(2.0) }];
+        let five = scored_of("FIVE", 100.0, 5.0, 0.0);
+        assert!(
+            port_over_note(&tiny, &five.cand).is_none(),
+            "只多 3 个口不该报：比值大但绝对差小"
         );
     }
 

@@ -669,7 +669,13 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         if seg.contains("网管") || seg.contains("管理") {
             wants.push("可管理");
         }
-        if seg.contains("万兆") || seg.contains("SFP+") || seg.contains("10G") {
+        // round 439（P3-438-2）：万兆已经当**端口需求**进 hard 了，就不许再说「万兆上联没有
+        // 判定槽位」——同一页一边说「已按万兆 SFP+ 数筛」一边说「没槽位」，客户不知道信哪句。
+        // 只有「万兆」没被解析成口数（纯形容上联）时才提示。
+        let ten_accounted = hard
+            .iter()
+            .any(|r| r.get("slot").and_then(|v| v.as_str()) == Some("fiber_10g_ports"));
+        if !ten_accounted && (seg.contains("万兆") || seg.contains("SFP+") || seg.contains("10G")) {
             wants.push("万兆上联");
         }
         if !wants.is_empty() {
