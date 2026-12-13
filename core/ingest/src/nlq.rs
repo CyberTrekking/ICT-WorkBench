@@ -34,15 +34,23 @@ pub struct Hit {
 ///    当 30 台 AP 配出去）；
 /// ③ 段里出现「交换机」也不算——`AP 要 4 个光口，交换机 24 个电口` 这种逗号并段的句子，
 ///    那几个口是交换机的。
-fn looks_like_ap(seg: &str) -> bool {
-    let up = seg.to_uppercase();
-    let ap_token = up.match_indices("AP").any(|(i, _)| {
+/// `AP` 这两个字母单独出现才算——`CAPWAP` / `MAP` 里的 AP 不是无线接入点。
+///
+/// round 455（review 452 自问点 2）：这判据原来有两份（`nlq.rs` 一份、`ask.rs` 一份），
+/// 「判类只有一处」这话就又不成立了。现在只有这一份：`looks_like_ap` 与 `ask.rs`
+/// 的「要供电的设备」回答都调它。**别再复制这段逻辑。**
+pub fn ap_word(s: &str) -> bool {
+    let up = s.to_uppercase();
+    up.match_indices("AP").any(|(i, _)| {
         let prev = up[..i].chars().next_back();
         let next = up[i + 2..].chars().next();
         let ascii = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic());
         !ascii(prev) && !ascii(next)
-    });
-    (ap_token || seg.contains("无线接入点") || seg.contains("无线AP"))
+    })
+}
+
+fn looks_like_ap(seg: &str) -> bool {
+    (ap_word(seg) || seg.contains("无线接入点") || seg.contains("无线AP"))
         && !(seg.contains("控制器")
             || seg.contains("管理平台")
             || seg.contains("授权")
@@ -3414,7 +3422,10 @@ pub fn digest(text: &str) -> Nlq {
     n.cameras = num_after(t, "摄像机").or_else(|| num_after(t, "摄像头"));
     if n.aps.is_none() {
         // 「吸顶AP 3 台」这种写法（案例 2 就是）
-        n.aps = num_after(t, "AP").or_else(|| num_after(t, "ap"));
+        // round 455（review 451 P3-451-3 + 452 Q4）：**这是防御性冗余**，当前 317 条探针里
+        // 走不到——含「N 台」的句子都先被 `bom_layers` 接走了（452 实测：去掉这四条重编译，
+        // 307 条 + 10 句手写全零差异）。保留是因为它兜的是「`num_after` 没抓到但 `grab_num` 抓到了」
+        // 这一类未来写法；**不要把它当成已验证的护栏**。
     }
     if n.aps.is_none() {
         n.units = grab_num(t, &["台"]).map(|x| x.0);

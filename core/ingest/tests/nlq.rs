@@ -3,7 +3,7 @@
 //! 钉的是「有依据才说」这条：能推的要标 derived，推不出的要进 unsure，
 //! 定不出层要直接 Err，而不是配一个客户没要的方案。
 
-use ictwb_ingest::nlq::{bom_layers, digest, to_demand};
+use ictwb_ingest::nlq::{ap_word, bom_layers, digest, to_demand};
 
 /// 与 `parse_demand_text` 同一条路：先按层清单，不成再走场景解析。
 /// round 453 起用例统一走这里——只测 `to_demand` 会绕开清单那条路（451 的教训）。
@@ -2174,6 +2174,21 @@ fn ap_port_only_text_is_ap_layer_not_switch() {
         hard.iter().any(|r| r["slot"] == "fiber_ports" && r["at_least"] == 4.0),
         "4 个千兆光口要落在 AP 这层的 hard 里：{ap}"
     );
+}
+
+#[test]
+fn ap_word_is_one_implementation() {
+    // round 455：判据原来有两份（nlq 的 looks_like_ap 内联一份、ask.rs 一份）。
+    // 现在 `ap_word` 是唯一一份，`looks_like_ap` 与 ask 的「要供电的设备」都调它。
+    for (s, want) in [
+        ("AP 要 4 个千兆光口", true),
+        ("吸顶ap 3 台", true),
+        ("支持 CAPWAP 集中管理", false),
+        ("接入层 MAP 交换机", false),
+        ("capwap", false),
+    ] {
+        assert_eq!(ap_word(s), want, "ap_word(「{s}」) 判错了");
+    }
 }
 
 #[test]
