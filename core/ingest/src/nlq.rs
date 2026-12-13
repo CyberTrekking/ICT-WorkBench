@@ -372,9 +372,12 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 ));
                 continue;
             }
-            if seg.contains("AP")
-                || seg.contains("ap")
-                || seg.contains("无线接入点")
+            // round 454（review 452 P2-452-1）：这里是**第三处**判类，之前还是裸 `contains("AP")`。
+            // 后果比「配不出」重：`机房核心交换机 支持 CAPWAP 管理 2 台` 判成 ap ×2，
+            // 方案直接给出两台 AP 的报价（错品类，还带价）。
+            // 现在统一走 `looks_like_ap`（字母边界 + 控制器/授权排除 + 段里有交换机不算），
+            // 「吸顶 / 面板」这类明确的 AP 形态词仍然算 AP。
+            if looks_like_ap(seg)
                 || seg.contains("吸顶")
                 || seg.contains("面板")
             {

@@ -2218,17 +2218,63 @@ fn capwap_and_map_words_are_not_ap() {
     // 「CAPWAP」「MAP」里都含 AP——客户问一台带 CAPWAP 的 8 口接入交换机，却被判成 AP 层，
     // 按 AP 口径可选 0 台（配不出来）；按 switch 口径可选 81 台。
     // 现在判据要求 AP 两侧不能是 ASCII 字母，两条都要回 switch。
+    // round 454（review 452 P2-452-2）：上一版这两句走的是 `to_demand`，而真实入口里
+    // 它们先被 `bom_layers` 接走——把 `looks_like_ap` 的字母边界删掉，用例照样全绿。
+    // 现在断言 `bom_layers` 这条路，并且换成**不带电口/网口字样**的句子：
+    // 带「电口」时 `to_demand` 那条排除会兜住，测不出边界。
     for t in [
-        "支持 CAPWAP 集中管理的接入层 8个千兆电口 1台",
+        "支持 CAPWAP 集中管理的接入层 8 口 1 台",
         "接入层 MAP 交换机 24个千兆电口 1台",
     ] {
-        let d = to_demand(&digest(t), t).expect("要能成需求");
-        let lines = d["lines"].as_array().expect("要有层");
+        let (lines, _) = bom_layers(t).expect("这两句都是按层清单");
         assert!(
             !lines.iter().any(|l| l["class"] == "ap"),
-            "「{t}」里的 AP 是 CAPWAP/MAP 的一部分，不是无线接入点：{d}"
+            "「{t}」里的 AP 是 CAPWAP/MAP 的一部分，不是无线接入点：{lines:?}"
+        );
+        let d = demand_of(t);
+        assert!(
+            !d["lines"].as_array().unwrap().iter().any(|l| l["class"] == "ap"),
+            "真实入口（先 bom_layers 再 to_demand）也不许判成 AP：{d}"
         );
     }
+}
+
+#[test]
+fn capwap_managed_core_switch_is_not_quoted_as_ap() {
+    // round 454（review 452 P2-452-1）：`bom_layers` 里「本段没写端口」那一支还是裸 `contains("AP")`，
+    // 「机房核心交换机 支持 CAPWAP 管理 2 台」判成 ap ×2——方案真的给出两台 AP 的报价（错品类、带价）。
+    // 现在三处判类同一条尺子：这一段即便定不出端口，也绝不按 AP 层报价。
+    for t in [
+        "机房核心交换机 支持 CAPWAP 管理 2 台",
+        "接入层交换机 支持 CAPWAP 管理，共 5 台",
+    ] {
+        // 两句都没写端口：可以「配不出来并问客户」（这是诚实的），
+        // 但绝不许按 AP 层给一个错品类的报价。
+        if let Some((lines, _)) = bom_layers(t) {
+            assert!(
+                !lines.iter().any(|l| l["class"] == "ap"),
+                "CAPWAP 交换机不许按 AP 层出：{lines:?}"
+            );
+        } else if let Ok(d) = to_demand(&digest(t), t) {
+            let has_ap = d["lines"]
+                .as_array()
+                .map(|ls| ls.iter().any(|l| l["class"] == "ap"))
+                .unwrap_or(false);
+            assert!(!has_ap, "CAPWAP 交换机不许按 AP 层出：{d}");
+        }
+    }
+}
+
+#[test]
+fn map_gateway_is_gateway_not_ap() {
+    // 「MAP 网关 3 台」：MAP 里的 AP 不是无线接入点，这台是网关。
+    let d = demand_of("MAP 网关 3 台");
+    let lines = d["lines"].as_array().expect("要有层");
+    assert!(
+        lines.iter().any(|l| l["class"] == "gateway"),
+        "MAP 网关要按网关出：{d}"
+    );
+    assert!(!lines.iter().any(|l| l["class"] == "ap"), "不许出 AP 层：{d}");
 }
 
 #[test]

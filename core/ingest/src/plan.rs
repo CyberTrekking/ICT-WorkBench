@@ -4822,6 +4822,12 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
             .iter()
             .any(|l| matches!(l.class.as_deref(), Some("optical_ap") | Some("olt")));
     const GATEWAY_MAX_APS: u32 = 200;
+    // AP 台数是否只是占位（客户只写了「AP 要几个口」没写台数）：
+    // 判据取层标签里的占位标记，不猜台数——占位时 AC 结论必须降成条件句。
+    let placeholder_ap_qty = demand.lines.iter().any(|l| {
+        matches!(l.class.as_deref(), Some("ap") | Some("optical_ap"))
+            && (l.label.contains("按端口写的") || l.label.contains("按 1 台占位"))
+    });
     let floor = if optical_day { GATEWAY_MAX_APS + 1 } else { 100 };
     if aps < floor {
         // D-358：不足 100 台不单独配，由出口网关自带 AC 承担——但必须把「谁在管」说出来（D-276②）。
@@ -4846,7 +4852,14 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
                 "按用户口径（光 AP 单不超过 {GATEWAY_MAX_APS} 台）不单独配控制器——**这是整网口径、不是本机型号口径**：网关官网有「最大可管理 AP 数」这项参数、各型号差别很大，但库里还没按型号入库，本单这台具体多少现在算不出来；光 AP 是否走同一口径官网也没写，请按设备版本现场确认"
             )
         } else {
-            "不到 100 台，按口径不单独配无线控制器（D-358）：网关自带 AC 能管多少台**官网没登记、无法核**；选云平台管理则无需本地 AC".to_string()
+            // round 454（review 452 P3-452-4）：这句原来一律写成定论。可当 AP 台数是占位
+            // （「AP 要 4 个千兆光口」没写几台、按 1 台算）时，台数本身就还没定，
+            // 「不到 100 台，不配 AC」就成了拿编出来的数下结论——降成条件句。
+            if placeholder_ap_qty {
+                "AP 台数现在是**按 1 台占位**算的，所以「不到 100 台、不单独配无线控制器（D-358）」只是占位口径下的结论——**实际台数过 100 台就要单独配 AC**；网关自带 AC 能管多少台官网没登记、无法核，选云平台管理则无需本地 AC".to_string()
+            } else {
+                "不到 100 台，按口径不单独配无线控制器（D-358）：网关自带 AC 能管多少台**官网没登记、无法核**；选云平台管理则无需本地 AC".to_string()
+            }
         };
         return Some(format!(
             "· 本方案 {aps} 台 AP，{why}。若客户要求本地集中管理、或现场设备版本需要独立控制器，{price_hint}并重新核价"

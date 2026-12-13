@@ -390,7 +390,8 @@ pub fn apply_answers(demand: &mut crate::plan::Demand, path: &str) -> Result<Vec
                 if raw.contains("门禁") || low.contains("access") {
                     kinds.push("access");
                 }
-                if raw.contains("AP") || raw.contains("ap") || raw.contains("无线") {
+                // round 454（review 452 P3）：这里也在判「是不是 AP」，同样不许把 CAPWAP/MAP 里那两个字母当成 AP。
+                if ap_word(&raw) || raw.contains("无线") {
                     kinds.push("ap");
                 }
                 if !kinds.is_empty() {
@@ -561,4 +562,20 @@ fn digits_in(win: &[char]) -> Option<f64> {
         }
     }
     cur.parse::<f64>().ok().filter(|v| *v > 0.0)
+}
+
+/// `AP` 两侧不能是 ASCII 字母——`CAPWAP` / `MAP` 里的 AP 不是无线接入点。
+/// （round 454：`nlq.rs` 有 `looks_like_ap`，这里是问句回答那条入口，判据必须同一条。）
+fn ap_word(s: &str) -> bool {
+    let b: Vec<char> = s.chars().collect();
+    for i in 0..b.len() {
+        if b[i] == 'A' && i + 1 < b.len() && b[i + 1] == 'P' {
+            let left_ok = i == 0 || !b[i - 1].is_ascii_alphabetic();
+            let right_ok = i + 2 >= b.len() || !b[i + 2].is_ascii_alphabetic();
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+    }
+    false
 }

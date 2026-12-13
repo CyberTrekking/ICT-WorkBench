@@ -83,6 +83,18 @@ def main() -> int:
     if claimed != len(rows):
         bad.append(f"`# PROBES {head.get('PROBES')}` 与实有 {len(rows)} 行对不上")
 
+    # round 454（review 452 P3-452-1）：`--update` 曾经能把手写的假行洗成永久 canon。
+    # 这里加一条硬门槛：每一行都必须对应一个真实存在的探针文件
+    # （`临时/probes/<name>.json` 或 `.txt`）——没有出处的行不是「新探针」，是编的。
+    probes = TMP / "probes"
+    known = {p.stem for p in probes.glob("*.json")} | {p.stem for p in probes.glob("*.txt")}
+    if not known:
+        bad.append(f"临时/probes 下没有任何探针文件，无法核对 {len(rows)} 行的出处")
+    else:
+        orphans = [k for k in rows if k not in known]
+        if orphans:
+            bad.append(f"{len(orphans)} 行找不到探针文件（编的行）：{', '.join(orphans[:6])}")
+
     if bad:
         print("PROBE_BASELINE_FAIL：" + "；".join(bad))
         return 1
@@ -126,6 +138,10 @@ def main() -> int:
 
 if __name__ == "__main__":
     if "--update" in sys.argv:
+        # 先按只读口径自证一遍，红了就拒写——不然 `--update` 就是一键洗白。
+        if main() != 0:
+            print("PROBE_BASELINE_REFUSE：基线没通过自证，拒绝收编（先修基线再 --update）")
+            raise SystemExit(1)
         latest = newest_baseline()
         if latest is None:
             print("PROBE_BASELINE_FAIL：没有可收的基线文件")
