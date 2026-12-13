@@ -1712,6 +1712,23 @@ fn qty_of_with(chars: &[char], only_tai: bool) -> Option<u32> {
                 // 「只有单位」的中文段（十/百/千/万）要跟紧贴的阿拉伯数字（可带小数点）相乘。
                 let scale_only = t.chars().all(|c| matches!(c, '十' | '百' | '千' | '万'));
                 if scale_only {
+                    // `二十 万台`：中文数字与「万」之间隔了个空格，回扫会断成「二十」+「万」，
+                    // 只读到「万」=10000。跨空格拼回去整段再读一次（`二十万`=200000）。
+                    let mut k2 = k;
+                    while k2 > 0 && chars[k2 - 1] == ' ' {
+                        k2 -= 1;
+                    }
+                    if k2 > 0 && is_cn_num(chars[k2 - 1]) {
+                        let mut k3 = k2;
+                        while k3 > 0 && is_cn_num(chars[k3 - 1]) {
+                            k3 -= 1;
+                        }
+                        let whole: String =
+                            chars[k3..j].iter().filter(|c| **c != ' ').collect();
+                        if let Some(v) = cn_value(&whole) {
+                            return Some(v);
+                        }
+                    }
                     let mut d = k;
                     while d > 0 && chars[d - 1] == ' ' {
                         d -= 1;
@@ -3759,6 +3776,26 @@ fn cn_to_arabic(t: &str) -> String {
         // `万` / `千` / `十万` 这种「只有单位、没有个位」的段：前面紧挨阿拉伯数字就相乘。
         let scale_only = seg.chars().all(|c| matches!(c, '十' | '百' | '千' | '万'));
         if scale_only {
+            // `二十 万个口`：中文数字与「万」之间隔空格时会断成两段，跨空格拼回来读。
+            let out_chars: Vec<char> = out.chars().collect();
+            let mut p = out_chars.len();
+            while p > 0 && out_chars[p - 1] == ' ' {
+                p -= 1;
+            }
+            if p > 0 && is_cn_num(out_chars[p - 1]) {
+                let mut q = p;
+                while q > 0 && is_cn_num(out_chars[q - 1]) {
+                    q -= 1;
+                }
+                let mut merged: String = out_chars[q..p].iter().filter(|c| **c != ' ').collect();
+                merged.push_str(&seg);
+                if let Some(v) = cn_value(&merged) {
+                    let prefix: String = out_chars[..q].iter().collect();
+                    out = prefix;
+                    out.push_str(&v.to_string());
+                    continue;
+                }
+            }
             let chars: Vec<char> = out.chars().collect();
             let mut d = chars.len();
             while d > 0 && chars[d - 1] == ' ' {
