@@ -74,7 +74,26 @@ def main(allow_changed: bool = False) -> int:
         # （只比 sha 没用：脏树生成时 HEAD 也等于当前提交，照样能"声称干净"——注入实测漏过。）
         cur = git("rev-parse", "--short", "HEAD").stdout.strip()
         if sha and sha != cur:
-            bad.append(f"头里声称 TREE clean 属于 {sha}，可当前 HEAD 是 {cur}")
+            # review 468 P3-468-2：收编之后又提了一个只改基线头的提交，`now*.txt` 就永远"落后一个提交"，
+            # 交付头上 CI 必红一条（468 实测 49/1）。红的原因不是账错，是证据文件与 HEAD 脱节。
+            # 现在这种「now 声称的提交是 HEAD 的祖先、且两者之间基线一个字节没变」的情况算合法：
+            # 账仍然对得上，只是头号晚了一拍。
+            anc = git("merge-base", "--is-ancestor", sha, "HEAD").returncode == 0
+            # 判的是**现在这份基线**与 now 文件的数据行是否一致，不是「now 声称的那个提交里存着什么」。
+            # 收编发生在提交之前：`now` 写 HEAD=d329a0a 时，d329a0a 里还只有 370 条，
+            # 376 条要等随后的「基线头」提交才进仓——拿 sha 那次提交里的 blob 比会一律不等，等于没放宽。
+            # 账对不对由下面「与 fixtures 逐字比」兜着（改行/删行/增行在干净树下一律红）。
+            fix_rows = [
+                ln for ln in FIX.read_text(encoding="utf-8").splitlines() if ln and not ln.startswith("#")
+            ]
+            same = anc and fix_rows == list(rows.values())
+            if not (anc and same):
+                bad.append(
+                    f"头里声称 TREE clean 属于 {sha}，可当前 HEAD 是 {cur}"
+                    "（且这不是「收编后又只改了基线头」那种情况：祖先关系或基线未变二者不成立）"
+                )
+            else:
+                print(f"PROBE_HEAD_TRAIL：now 头 {sha} 是 HEAD {cur} 的祖先，之间基线未变，按合法处理")
 
     try:
         claimed = int(head.get("PROBES", "0"))
@@ -189,6 +208,27 @@ def round_token(subject: str) -> str:
     return m.group(1) if m else ""
 
 
+def current_round() -> tuple[str, str]:
+    """本轮是第几轮（review 468 P2-468-1）。
+
+    468 的修法押在「HEAD 提交标题里的 round NNN」上，可 `--update` 结构性地跑在**提交之前**
+    （fixture 得和代码进同一个提交），那时 HEAD 标题还是上一轮 → 认出的轮次恒小 1，
+    prev 恒取到「上上轮」：交付的 prev 是 466 的 359，而上一轮是 467 的 370。
+    现在三条：①显式 `--round N` 最优先；②树脏（= 本轮还在做）就取 HEAD 标题的轮次 +1；
+    ③树干净就用 HEAD 标题（此时本轮提交已经在了）。
+    """
+    for i, a in enumerate(sys.argv):
+        if a == "--round" and i + 1 < len(sys.argv):
+            return sys.argv[i + 1], "显式 --round"
+        if a.startswith("--round="):
+            return a.split("=", 1)[1], "显式 --round"
+    tok = round_token(git("log", "-1", "--format=%s").stdout.strip())
+    dirty = bool(git("status", "--porcelain", "--untracked-files=no").stdout.strip())
+    if tok and dirty and tok.isdigit():
+        return str(int(tok) + 1), f"HEAD 是 round {tok} 且树脏 → 本轮记 {int(tok) + 1}"
+    return tok, f"HEAD 标题（round {tok or '?'}，树{'脏' if dirty else '干净'}）"
+
+
 def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
     """prev 只认「上一轮」的那份基线（review 467 P3-467-1）。
 
@@ -199,9 +239,9 @@ def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
     判据用提交标题里的 `round NNN` 认轮次：从 fixtures 的提交历史往回翻，
     **跳过本轮的提交**，取第一份不是本轮写下的基线。认不出轮次就返回 None，由调用方回落。
     """
-    tok = round_token(git("log", "-1", "--format=%s").stdout.strip())
+    tok, how = current_round()
     if not tok:
-        return None, "（HEAD 提交标题里没有 round 号）"
+        return None, f"（认不出本轮轮次：{how}）"
     log = git("log", "--format=%H|%s", "--", "fixtures/probe-baseline.txt").stdout.splitlines()
     for line in log:
         h, _, subj = line.partition("|")
@@ -213,12 +253,32 @@ def prev_from_previous_round(new_rows: list[str]) -> tuple[str | None, str]:
         if r.returncode != 0 or not r.stdout.strip():
             continue
         blob_rows = [ln for ln in r.stdout.splitlines() if ln and not ln.startswith("#")]
-        if blob_rows == new_rows:
-            # 内容与本轮新账一模一样：这份是「已经收编过的自己」，不是上一轮。
-            continue
+        # 不按「内容与本轮新账相同就跳过」判：数据没变的那一轮，上一轮的账与本轮**理应一模一样**，
+        # 那条规则会把真正的上一轮当成「自己」跳过去，落到上上轮（468 的 prev 记成 466 就是这么来的）。
+        # 「是不是本轮自己」由提交标题的 round 号判，那才是唯一可靠的身份。
         head_note = from_hash(r.stdout)
-        return r.stdout, f"提交 {h[:7]}（round {round_token(subj) or '?'}，{len(blob_rows)} 条，from {head_note or '?'}）"
+        got = round_token(subj)
+        # review 468 P2-468-1 的解除判据：选中的 prev 轮次必须是「本轮 -1」。
+        # 唯一的例外是上一轮压根没动基线（那一轮没有 fixtures 提交），这时才允许再往前一轮。
+        if tok.isdigit() and got.isdigit() and int(tok) - int(got) != 1:
+            want = str(int(tok) - 1)
+            if has_round_commit(want):
+                print(
+                    f"PROBE_PREV_ROUND_OFF：本轮 round {tok}，选中的 prev 是 round {got}"
+                    f"（应为 round {want}）——上一轮动过基线，prev 不许跨轮取"
+                )
+                return None, f"（prev 轮次不对：选中 round {got}，应为 round {want}）"
+        return (
+            r.stdout,
+            f"提交 {h[:7]}（round {got or '?'}，{len(blob_rows)} 条，from {head_note or '?'}；本轮 round {tok}）",
+        )
     return None, "（历史里找不到上一轮的基线）"
+
+
+def has_round_commit(tok: str) -> bool:
+    """仓库历史里有没有 round <tok> 的提交（用来区分「上一轮没动基线」与「取错轮次」）。"""
+    log = git("log", "--format=%s", "-n", "200").stdout.splitlines()
+    return any(round_token(subj) == tok for subj in log)
 
 
 if __name__ == "__main__":
@@ -277,7 +337,8 @@ if __name__ == "__main__":
         # 拿不到才回落到拷旧 fixture。
         old_rows = [ln for ln in FIX.read_text(encoding="utf-8").splitlines() if ln and not ln.startswith("#")]
         prev_kept = False
-        if old_rows == rows:
+        force_prev = "--refresh-prev" in sys.argv
+        if old_rows == rows and not force_prev:
             prev_kept = True
             print("PROBE_PREV_KEPT：本轮只刷头、数据行未变，prev 保留上一轮那份")
         else:
