@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -40,8 +41,9 @@ def leaves(obj):
 
 
 def num(v: str) -> int | None:
-    v = v.strip()
-    return int(v) if v.isdigit() else None
+    # round 434：官网总数常带附件说明，如「28（含8个光电复用口）」，只认开头整数
+    m = re.match(r"\s*(\d+)", v)
+    return int(m.group(1)) if m else None
 
 
 def main() -> int:

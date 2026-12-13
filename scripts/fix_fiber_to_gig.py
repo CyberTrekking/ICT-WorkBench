@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -32,6 +33,9 @@ from audit_stale_fiber import leaves, num  # noqa: E402
 GIG_FIELDS = ("千兆SFP光口", "千兆SC光口", "千兆光电复用口")
 TEN_FIELDS = ("万兆SFP+光口", "万兆光电复用口")
 HIGH_FIELDS = ("25G SFP光口", "40G SFP光口", "100G SFP光口")
+
+
+SCHEMA_V = 12
 
 
 def parse_args() -> tuple[Path, Path, bool]:
@@ -99,7 +103,11 @@ def main() -> int:
         if m in onu and ten + high + gig_fields == 0:
             skipped_onu.append(m)
             continue
-        target = max(gig_fields, total - ten - high)
+        # round 434（P3-433-1）：分项和总数**取小**，不是取大。
+        # 官网会把同一批口在两个字段里各登记一次（「千兆SFP=2」+「万兆SFP+=2」，总数却只有 2），
+        # 取 max 等于宣布这台机器有 4 个口——物理上不可能，也正是 433 修掉的「同一批口卖两次」。
+        residual = max(total - ten - high, 0)
+        target = min(gig_fields, residual) if gig_fields > 0 else residual
         old = num(str(stored[m]))
         if old is not None and int(old) == int(target):
             continue
@@ -119,11 +127,28 @@ def main() -> int:
 
     now = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
     with conn:
-        for m, _old, new, _why in plan:
+        for m, _old, new, why in plan:
             conn.execute(
                 "update sku_param set norm_value=?, fetched_at=?, verified=1 "
                 "where sku_model=? and slot_id='fiber_ports'",
                 (str(new), now, m),
+            )
+            # round 434（P3-433-3）：写回必须留机器可查的痕迹。audit_log 是 append-only，
+            # 这里一行一个型号，note 里写清算式（详情页看不到 norm 是怎么来的，这条能兜住）。
+            conn.execute(
+                "insert into audit_log (schema_v, recorded_at, sku, state, params_basis, "
+                "params_written, attempts, fetch_calls, note) values (?,?,?,?,?,?,?,?,?)",
+                (
+                    SCHEMA_V,
+                    now,
+                    m,
+                    "param_derived",
+                    "official_field:总光口数-万兆-25/40/100G",
+                    1,
+                    1,
+                    1,
+                    f"fiber_ports 由 {_old} 改为 {new}：{why}；原值 param_value_raw 保留官网原文",
+                ),
             )
     print(f"已写回 {len(plan)} 行")
     return 0

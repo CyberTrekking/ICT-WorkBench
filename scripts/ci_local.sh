@@ -297,6 +297,11 @@ else
 fi
 
 echo "== 光口三槽口径（千兆/万兆/40G）=="
+if python3 scripts/check_fiber_caliber.py --self-test >/tmp/fiber-caliber-selftest.log 2>&1; then
+  pass "口径门禁自测（超总数/欠总数/PON 改正数 3 条变异全红）"
+else
+  fail "口径门禁自测"
+fi
 if python3 scripts/check_fiber_caliber.py; then
   pass "光口三槽合计 == 官网总光口数"
 else
