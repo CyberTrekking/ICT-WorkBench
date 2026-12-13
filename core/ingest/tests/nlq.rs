@@ -2516,6 +2516,17 @@ fn ap_place_words_are_not_device_names() {
     // 反例：AP 后面不是区域词就还是设备（`AP 24 个电口` = 一台 AP 要 24 个电口）
     let d = demand_of("AP 24 个电口，2 台交换机");
     assert_eq!(d["lines"][0]["class"], "ap", "别把真 AP 当地名：{d}");
+
+    // round 461（review 459 P2-459-1）：`N 台 AP 楼` 的 AP 仍是设备——抹掉它以后不能把整句判死。
+    for t in ["30 台 AP 楼，2 台交换机", "30 台 AP 园区，2 台交换机"] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("这句必须还能配：{t}");
+        assert_eq!(lines.len(), 1, "只出 AP 层（交换机缺端口走追问）：{t} → {d}");
+        assert_eq!(lines[0]["class"], "ap", "{t} → {d}");
+        assert_eq!(lines[0]["qty"], 30.0, "30 台不许丢：{t} → {d}");
+        let notes = d["parse_notes"].to_string();
+        assert!(notes.contains("没写端口数"), "后半要点名追问：{t} → {d}");
+    }
 }
 
 #[test]

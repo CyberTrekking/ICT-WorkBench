@@ -107,7 +107,7 @@ def main(allow_changed: bool = False) -> int:
     # round 460（review 457 P3-457-3）：fixture 头的 `from <hash>` 原来只是自由文本，写哪个 sha 都行——
     # 那个 sha 才是「这份基线是哪个提交跑出来的」唯一凭据，不核等于没写。
     upd = fix_head.get("UPDATED", "")
-    m = re.search(r"from\s+([0-9a-f]{6,40})", upd)
+    m = re.search(r"from\s+([0-9a-f]{6,40})(\+dirty)?", upd)
     if not m:
         print(
             "PROBE_BASELINE_FAIL：fixture 头缺 `from <short sha>`"
@@ -213,9 +213,15 @@ if __name__ == "__main__":
         # fixture 只声明两件可核对的事：多少条、哪一天从哪个提交之后收的。
         cur = git("rev-parse", "--short", "HEAD").stdout.strip()
         today = __import__("datetime").date.today().isoformat()
+        # round 461（review 459 P3-459-1）：`from <hash>` 记的是「收编那一刻的 HEAD」，
+        # 而收编通常发生在提交之前——工作树里还带着这一轮的改动，那批数**不是**这个提交跑出来的。
+        # 旧写法把两件事混成一句，review 实测抓到实例（head 写 3382605，可里面有一行只有 459 的代码能跑出来）。
+        # 现在树不干净就明写 `from <hash>+dirty`：hash 是基线，`+dirty` 是说「还叠了工作树改动」。
+        fresh_tree = (parse(fresh)[0].get("TREE", "") or "").strip()
+        suffix = "+dirty" if fresh_tree.startswith("dirty") else ""
         lines = [
             f"# PROBES {len(b)}",
-            f"# UPDATED {today} from {cur}",
+            f"# UPDATED {today} from {cur}{suffix}",
         ]
         body = fresh.read_text(encoding="utf-8").splitlines()
         rows = [ln for ln in body if ln and not ln.startswith("#")]

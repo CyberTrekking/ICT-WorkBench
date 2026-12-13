@@ -4961,20 +4961,22 @@ fn relax_slots_no_class_has(demand: &mut Demand, cands: &[Cand]) -> Vec<String> 
             if any_data {
                 kept.push(req);
             } else {
-                let want = match &req.kind {
-                    Kind::AtLeast(n) => format!(" {n:.0} 个"),
-                    Kind::AtMost(n) => format!(" 不超过 {n:.0} 个"),
-                    _ => String::new(),
-                };
                 let human = match req.slot.as_str() {
                     "fiber_ports" => "光口",
                     "copper_ports" => "电口",
                     "ten_g_ports" => "万兆口",
                     other => other,
                 };
+                // round 461（review 459 P3-459-2）：量词和数字别再拼两次——上一版第二处
+                // `{}个{human}` 会把「4 个光口」渲染成「4个光口」，`AtMost` 分支同样贴死。
+                let spec = match &req.kind {
+                    Kind::AtLeast(n) => format!("{n:.0} 个{human}"),
+                    Kind::AtMost(n) => format!("不超过 {n:.0} 个{human}"),
+                    _ => human.to_string(),
+                };
                 notes.push(format!(
-                    "「{}」写了{want}{human}：这一品类的型号库里**都没有登记{human}这项参数**（不是缺货，是官网/参数表里没有这一项）——本层按台数先出，{}个{human}的落点请装机前人工核，别默认已满足",
-                    line.label, want.trim().trim_end_matches('个').trim()
+                    "「{}」写了 {spec}：这一品类的型号库里**都没有登记{human}这项参数**（不是缺货，是官网/参数表里没有这一项）——本层按台数先出，{spec}的落点请装机前人工核，别默认已满足",
+                    line.label
                 ));
             }
         }
@@ -6134,6 +6136,26 @@ mod tests {
         d3.lines[0].class = None;
         relax_slots_no_class_has(&mut d3, &[]);
         assert_eq!(d3.lines[0].hard.len(), 1, "class=None 不动");
+    }
+
+    /// round 461（review 459 P2-459-2）：**放宽逻辑必须接在主入口上**。
+    /// 459 的用例直接调 `relax_slots_no_class_has`（测函数），review 把主入口里的调用摘掉后
+    /// 811 条测试 + 50 项 CI 全绿，只有探针矩阵能抓——这条闸就是补那根线。
+    #[test]
+    fn 放宽逻辑必须接在配单主入口上() {
+        let all = include_str!("plan.rs");
+        // 只看实现部分：`#[cfg(test)]` 之后是本文件，断言字符串本身就在里面，
+        // 不切掉的话 `contains` 永远为真（第一版就这么假绿过，负向自测抓到的）。
+        let src = all
+            .split("#[cfg(test)]")
+            .next()
+            .expect("plan.rs 一定有实现段");
+        // 用拼接构造 needle：源码里不存在这段连续字面量，删掉调用点就真的匹配不到。
+        let needle = ["for note in relax_slots_no_class_has(", "&mut demand_owned, cands) {"].concat();
+        assert!(
+            src.contains(&needle),
+            "放宽逻辑没接在 `plan_all_tiers_full` 上——摘掉它，`机房 4 个光口，2 台路由器` 又会变回无金额"
+        );
     }
 
     /// review 298 P3：客户看到的品类名不许是英文原词。这里把库里真在用的品类逐个钉住。

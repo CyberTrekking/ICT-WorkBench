@@ -123,6 +123,24 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
     // 会把 4 个光口记到「交换机 ×1」头上，防火墙那 2 台反而没端口。防火墙/路由器/网关也有端口，
     // 同样算「这批口的主人」。
     const PORT_OWNERS: [&str; 7] = ["交换机", "网桥", "OLT", "机框", "防火墙", "路由器", "网关"];
+    /// `AP` 紧接着「台」之前的写法（`30 台 AP 楼` / `共 5 台 AP`）：这是设备名，不是地名。
+    fn ap_after_tai(s: &str) -> bool {
+        let b: Vec<char> = s.chars().collect();
+        for i in 0..b.len().saturating_sub(1) {
+            if b[i] != 'A' || b[i + 1] != 'P' {
+                continue;
+            }
+            let mut j = i;
+            while j > 0 && b[j - 1].is_whitespace() {
+                j -= 1;
+            }
+            if j > 0 && b[j - 1] == '台' {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 抹掉「AP + 区域词」里的 `AP`（`AP 区 / AP区 / AP 厅 / AP 楼` 都是地名，不是设备名）。
     fn strip_ap_place(s: &str, area: &[&str]) -> String {
         let mut out = String::with_capacity(s.len());
@@ -153,7 +171,12 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             "区", "厅", "楼", "栋", "层", "座", "馆", "园", "院", "机房", "楼层", "弱电间",
         ];
         let cleaned = strip_ap_place(s, &AREA_WORDS);
-        DEVICES.iter().any(|d| cleaned.contains(d))
+        // round 461（review 459 P2-459-1）：**抹掉 AP 之后要回填语义**。
+        // `30 台 AP 楼，2 台交换机`：抹掉 `AP` 后左段只剩「30 台 楼」→ has_device=false →
+        // 拆分条件里的 left_named 不成立 → 整段并成一句 → 含「交换机」→ 判不出 AP → **整句丢弃**。
+        // 但 AP 前面紧跟着「N 台/共 N 台」时，这个 AP 明明是设备，后面的「楼」只是多写的字：
+        // 设备名判定不该被地名规则吃掉。判据 = 「台」紧邻 AP 之前（台本身就带台数语义）。
+        DEVICES.iter().any(|d| cleaned.contains(d)) || ap_after_tai(s)
     }
     // 「N 台」后面可能还挂着端口（`2 台 8 口交换机`），端口再后面才是设备名。
     /// 「台」之后到设备名之间的一切（速率词 / 修饰语 / 中段端口）——`starts_qty_device` 的尾部判定，
