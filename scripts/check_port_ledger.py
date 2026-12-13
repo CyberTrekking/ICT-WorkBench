@@ -64,7 +64,12 @@ def _leaves(obj, out: dict[str, str]) -> dict[str, str]:
 
 
 def _canon(x: str) -> str:
-    return re.sub(r"[^0-9a-z]", "", (x or "").lower())
+    """只留字母数字与汉字（round 444，P2-443-1）。
+
+    443 版把汉字整个抹掉，"6003" 与 "6003套包二" 落到同一个键——
+    结果「取最长当代表」把 13,371 的真机换成了 17 万的套包。汉字必须参与比较。
+    """
+    return re.sub(r"[^0-9a-z\u4e00-\u9fff]", "", (x or "").lower())
 
 
 def _tokens(x: str) -> list[str]:
@@ -120,7 +125,10 @@ def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], dict[str,
         "card_dumps": 0,       # 官网写「按卡定」的 dump 份数
         "card_hit": 0,         # 其中名字能对上库内唯一型号的份数
         "card_models": set(),  # 对上多少台型号（同一型号常有多份 dump）
-        "multi_write": 0,      # 同一台有多写法（全称 / 省略前缀），已归一见 
+        "dump_total": 0,       # 全部 dump 份数
+        "port_dumps": 0,       # 带端口字段的份数（口径：含「总光口数」或「千兆SFP光口」字段）
+        "multi_write": 0,      # 同一台有多写法（全称 / 省略前缀），去掉前缀后同串，取其一
+        "ambiguous": [],       # 同键命中多台不同名字，报歧义、不猜
         "not_quoted": [],      # 库内查无此型号（不在报价单）
     }
     for f in sorted(DUMP.glob("*.json")):
@@ -128,6 +136,11 @@ def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], dict[str,
             lv = _leaves(json.load(open(f, encoding="utf-8")), {})
         except (OSError, json.JSONDecodeError):
             continue
+        stats["dump_total"] += 1
+        # round 444（P3-443-1）：口径写死——「带端口字段」= 含 `总光口数` 或 `千兆SFP光口` 字段。
+        # 442/443 报的 186 就是这个口径；换成「任一光/电口字段」会变成 292，两个数都真、但含义不同。
+        if "总光口数" in lv or "千兆SFP光口" in lv:
+            stats["port_dumps"] += 1
         by_card = "根据实际业务卡" in (lv.get("总光口数", "") or lv.get("千兆SFP光口", ""))
         if by_card:
             stats["card_dumps"] += 1  # 先数全部 dump，再看能不能对上库内型号——对不上的也得报出来
@@ -136,12 +149,16 @@ def dump_combo(models: list[str]) -> tuple[dict[str, tuple[int, str]], dict[str,
         if not hit:
             stats["not_quoted"].append(name)
             continue
-        # 同一个键下可能同时躺着「全称」与「省略前缀」两种写法——那是同一台，不是多义。
-        # 取最长写法当代表（报价单里通常写全称），并单独记一笔「多写法」。
-        rep = max(hit, key=lambda x: (len(x), x))
-        if len(set(hit)) > 1:
+        # 同一键下命中多台就报歧义、**不取代表**（round 444，P2-443-1）：
+        # 443 取最长写法当代表，把「真机」换成了等长套包里的一条，且等于列表序、不稳定。
+        # 命中的写法只有「全称 / 省前缀」之别时（去掉前缀后完全同串）才算同一台。
+        if len(hit) > 1:
+            variants = {_canon2(x, prefixes) for x in hit}
+            if len(variants) > 1:
+                stats["ambiguous"].append(f"{name}->{sorted(set(hit))[:3]}")
+                continue
             stats["multi_write"] += 1
-        hit = [rep]
+        hit = [max(hit, key=len)]
         if by_card:
             stats["card_hit"] += 1
             stats["card_models"].add(hit[0])
@@ -273,6 +290,10 @@ def main() -> int:
     card_models = len(stats.get("card_models") or ())
     ambiguous = stats.get("ambiguous") or []
     not_quoted = stats.get("not_quoted") or []
+    print(
+        f"  dump 共 {stats['dump_total']} 份，带端口字段 {stats['port_dumps']} 份"
+        "（口径：含「总光口数」或「千兆SFP光口」字段；换成任一光/电口字段会是另一个数）"
+    )
     if card_dumps:
         print(
             f"  官网按卡定 {card_dumps} 份 dump：名字对上库内型号 {card_hit} 份（{card_models} 个型号，同型号常有多份 dump）；"

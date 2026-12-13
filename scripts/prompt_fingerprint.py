@@ -90,7 +90,13 @@ def main() -> int:
             return 1
         print("PROMPT_FP_SELFTEST_OK：段内去重、跨档挪动会变、删一档会变、措辞变哈希变")
         return 0
-    print(fingerprint(sys.stdin.read()))
+    text = sys.stdin.read()
+    fp = fingerprint(text)
+    if "--no-hash" in sys.argv:
+        # round 444（P3-443-2）：哈希进了探针基线就等于断言（逐字节 diff）。
+        # 比对时用 `--no-hash` 只比计数；哈希单独看，变了要人工确认是「措辞改了」而不是「提示丢了」。
+        fp = fp.split("@")[0]
+    print(fp)
     return 0
 
 

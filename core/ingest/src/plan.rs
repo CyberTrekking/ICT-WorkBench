@@ -928,6 +928,21 @@ fn describe(u: &ictwb_match::Unknown) -> String {
 /// 「端口合计要 ≥28，它只有 24」。客户手里两个数一加就是 32，只会怀疑型号池筛错了；
 /// 真相是那 24 个 SFP 里有 8 个和 8 个电口是同一批物理口，整机只有 24 个口位。
 /// round 443（P2-442-1）：判据吃**槽位 id**，不吃显示文案。
+/// round 444（P3-427-3）：把复用口摆到结果页——**这台机器到底有几个物理口**。
+///
+/// 444 之前复用口只在两处出现：匹配层的联合账（用来淘汰）、以及淘汰时的解释句。
+/// 被**选中**的机器一个字都不提：客户看到「24 光 + 8 电」会当成 32 个口，装机时才发现有 8 个共用。
+/// 这一行进入结果页的每台整机（只要它有复用口），与选没选中、跟哪一档都无关。
+pub fn port_ledger_line(copper: f64, fiber: f64, combo: f64) -> Option<String> {
+    if combo <= 0.0 {
+        return None;
+    }
+    let physical = (copper + fiber - combo).max(0.0);
+    Some(format!(
+        "电口 {copper:.0} + 千兆光口 {fiber:.0} − 光电复用 {combo:.0} = 物理口 {physical:.0}（复用口插电口还是插光模块二选一，不能同时用）"
+    ))
+}
+
 pub fn port_budget_note(slots: &[String], copper: f64, fiber: f64, combo: f64) -> Option<String> {
     if combo <= 0.0 || !slots.iter().any(|s| s == "port_budget") {
         return None;
@@ -9867,6 +9882,19 @@ mod onu_capacity_tests {
         assert!(s0.contains("库里**没有该品类的成品**"), "{s0}");
         // 句中「这个品类没货」是正常措辞；不许出现的是「没有 这个 品类的成品」这种拼接。
         assert!(!s0.contains("没有 这个"), "{s0}");
+    }
+
+    #[test]
+    fn port_ledger_line_shows_physical_ports_for_selected_machine() {
+        // round 444（P3-427-3）：被**选中**的机器也要说清物理口，不能只在淘汰时提复用。
+        let s = crate::plan::port_ledger_line(8.0, 24.0, 8.0).expect("有复用口就必须出声");
+        assert!(s.contains("物理口 24"), "{s}");
+        assert!(s.contains("二选一"), "要说清复用口只能当电口或光口之一：{s}");
+        // 没复用口：不掺这句
+        assert!(crate::plan::port_ledger_line(24.0, 4.0, 0.0).is_none());
+        // 复用口比两边都多（脏数据）：不许算出负数物理口
+        let dirty = crate::plan::port_ledger_line(2.0, 2.0, 9.0).expect("仍要出声");
+        assert!(dirty.contains("物理口 0"), "{dirty}");
     }
 
     #[test]

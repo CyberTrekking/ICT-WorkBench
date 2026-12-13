@@ -325,6 +325,11 @@ if python3 scripts/check_port_ledger.py; then
 else
   fail "端口账不变量违例"
 fi
+if python3 scripts/three_source_table.py >/tmp/three-source.log 2>&1; then
+  pass "端口账三源对齐（dump / 库 / 结果页）"
+else
+  fail "端口账三源对不上（dump 有库里无 / 两边数不同）"
+fi
 
 echo "== 族兼容契约 ↔ 引擎一致性 =="
 if python3 scripts/check_family_compat.py; then

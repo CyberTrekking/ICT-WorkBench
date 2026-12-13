@@ -1975,6 +1975,17 @@ fn main() {
         for n in &mod_notes {
             println!("  [光模块] {n}");
         }
+        // round 444（P3-427-3）：复用口进结果页。被**选中**的整机只要有复用口，就把真实物理口数写出来；
+        // 以前这句只在「被端口合计淘汰」时出现，客户买了之后翻说明书才发现口数对不上。
+        for row in &set.rows {
+            if let Some(line) = ictwb_ingest::plan::port_ledger_line(
+                row.cand.supply.get("copper_ports").copied().unwrap_or(0.0),
+                row.cand.supply.get("fiber_ports").copied().unwrap_or(0.0),
+                row.cand.supply.get("combo_ports").copied().unwrap_or(0.0),
+            ) {
+                println!("  [端口账] {}：{}", row.label, line);
+            }
+        }
         // D-517：可降项（非招标单的交换容量 / 包转发率）不淘汰，但账必须写清楚：
         // 要求多少、实配多少、差多少。不写这一行，就等于偷偷把客户的指标降了。
         for l in &demand.lines {
