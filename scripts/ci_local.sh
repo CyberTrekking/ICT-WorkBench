@@ -487,6 +487,22 @@ else
   sed -n '1,8p' /tmp/probe_selftest.log | sed 's/^/      /'
 fi
 
+# 解析层无云端路径（round 492，review 490 P3-490-3 / D-626）：
+# D-626 写了两条禁令（扫描件不许走 hosted OCR、解析层无网络无 key），当时仓里一条断言都没有——
+# 禁令没有断言就只是一行注释。判据只看 core/ingest 与 core/model，`core/fetch` 是官网抓取的独立模块不在内。
+if python3 scripts/check_no_hosted_ocr.py >/tmp/hosted_ocr.log 2>&1; then
+  pass "解析层无云端/网络/凭据（hosted OCR、HTTP 客户端、api key 一律禁）"
+else
+  fail "解析层出现 hosted OCR / 网络客户端 / api key（R-15 / D-626）"
+  sed -n '1,10p' /tmp/hosted_ocr.log | sed 's/^/      /'
+fi
+if python3 scripts/check_no_hosted_ocr.py --self-test >/tmp/hosted_ocr_self.log 2>&1; then
+  pass "解析层禁令判据自检（正例命中 / 反例不误伤）"
+else
+  fail "解析层禁令判据自检失败（判据本身不可信）"
+  sed -n '1,8p' /tmp/hosted_ocr_self.log | sed 's/^/      /'
+fi
+
 # 放锁的唯一正常口：走到这里说明所有检查都跑完了，锁可以放。
 CI_REACHED_END=1
 exit "$FAIL"

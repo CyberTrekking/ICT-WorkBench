@@ -560,11 +560,14 @@ def compat_coverage(edges: list[dict]) -> dict[str, dict]:
         r = e["relation"]
         d = out.setdefault(r, {"total": 0, "E1": 0, "E1-s": 0, "other": 0})
         d["total"] += 1
-        g = (e.get("evidence_grade") or "").strip()
+        g = canon_grade(e.get("evidence_grade") or "")
         if g in ("E0", "E1"):
             d["E1"] += 1
-        elif g == "E1s":
-            d[canon_grade("E1s")] += 1
+        elif g == "E1-s":
+            # round 492（review 490 P2-490-1）：这里原来写 `g == "E1s"`，而装载层（第 129 行）
+            # 已把别名归一成 `E1-s` —— 于是每一条 E1-s 边都落进 other，同一份报告既打
+            # 「E1s 边 48 条」又打「[requires] E1 14 / E1s 0」。判据必须认归一后的写法。
+            d["E1-s"] += 1
         else:
             d["other"] += 1
     for d in out.values():
@@ -1260,14 +1263,22 @@ def self_test(contract_path: Path | None = None) -> int:
         dict(_mk("BOARD-1", "CH-A", relation="fits_chassis", part_kind="board"), evidence_grade="E1"),
         dict(_mk("BOARD-2", "CH-A", relation="fits_chassis", part_kind="board"), evidence_grade="E1s"),  # grade-literal-ok
     ])
+    # round 492（review 490 P2-490-1）：对偶用例——真实管线里装载层归一后是 `E1-s`。
+    # 原来只喂 `E1s` 这个「管线里不会出现」的写法，所以判据认错字也一直是绿的。
+    cov_hyphen = compat_coverage([
+        dict(_mk("CH-A", "PSU-1", part_kind="psu"), evidence_grade="E1-s"),
+    ])
     ok = (cov["fits_chassis"]["compat_data"] == "source_asserted"
           and cov["license_for"]["compat_data"] == "no_compat_data"
           and cov["requires"]["compat_data"] == "no_compat_data"
           and cov["requires"]["E1-s"] == 1 and cov["requires"]["E1"] == 0
           # 混等级不许只报 source_asserted —— 那会把「一半没出处」藏进绿里
           and cov_mixed["fits_chassis"]["compat_data"] == "partial_compat_data"
-          and cov_mixed["fits_chassis"]["E1-s"] == 1)
-    print(f"  {'PASS' if ok else 'FAIL'}  T70 兼容层三级：source_asserted / partial / no_compat_data")
+          and cov_mixed["fits_chassis"]["E1-s"] == 1
+          # 归一后的规范写法必须同样计入（喂 `E1-s` 与喂 `E1s` 结果一致）
+          and cov_hyphen["requires"]["E1-s"] == 1
+          and cov_hyphen["requires"]["other"] == 0)
+    print(f"  {'PASS' if ok else 'FAIL'}  T70 兼容层三级：source_asserted / partial / no_compat_data（含 E1-s/E1s 对偶）")
     if not ok:
         failed += 1
     cases.append(("", True))
