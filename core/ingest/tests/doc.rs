@@ -207,3 +207,53 @@ fn title_row_with_gongchengliang_does_not_hijack_qty_column() {
     assert_eq!(d.models[0].qty.as_deref(), Some("5"), "标题行不许抢走数量列：{d:?}");
     assert_eq!(d.models[0].model.as_deref(), Some("24口接入层交换机POE"), "名称列也不许被标题行抢走");
 }
+
+// ------------------------------------------------ round 496：T28 round 494 两条 P2
+#[test]
+fn desc_tbps_scales_to_gbps_same_as_headerless() {
+    // P2-494-1：desc 通道与 infer_headerless 必须同口径（Gbps 为存储单位）
+    let a = infer_from_desc("交换容量68.2Tbps，包转发率51200Mpps", None);
+    let cap = a.iter().find(|x| x.slot == Some("switch_capacity_gbps")).unwrap();
+    assert_eq!(cap.value, "68200", "68.2Tbps 必须是 68200 Gbps");
+    let small = infer_from_desc("交换容量 1.2 Tbps", None);
+    assert_eq!(
+        small.iter().find(|x| x.slot == Some("switch_capacity_gbps")).unwrap().value,
+        "1200",
+        "1.2Tbps 不许缩成 1"
+    );
+    // 同一条文本在竖表通道里的答案必须一致
+    let h = infer_headerless(&rows(&[&["交换容量", "68.2Tbps"]]));
+    assert_eq!(h[0].value, "68200", "两条通道同一事实只能有一个答案");
+}
+
+#[test]
+fn port_values_reject_rate_strings() {
+    // P2-494-2：速率不是口数
+    let t = rows(&[
+        &["电口", "1000M"],
+        &["网口", "10/100/1000M"],
+        &["光口", "10GbE"],
+    ]);
+    let out = infer_headerless(&t);
+    assert!(
+        out.iter().all(|x| x.grade == Grade::Manual),
+        "速率串一律不认证为口数：{out:?}"
+    );
+    assert!(out.iter().all(|x| x.slot.is_none()), "更不许落到端口槽：{out:?}");
+}
+
+#[test]
+fn port_rate_header_maps_to_uplink_speed_not_port_count() {
+    let t = rows(&[&["光口速率", "10G"]]);
+    let out = infer_headerless(&t);
+    assert_eq!(out[0].slot, Some("uplink_speed"), "「光口速率」是速率槽：{out:?}");
+    assert_eq!(out[0].grade, Grade::Auto);
+}
+
+#[test]
+fn port_count_with_unit_still_auto() {
+    // 反例不许误伤：真口数（24 / 24口 / 4个）仍是 A 档
+    let t = rows(&[&["电口", "24"], &["光口", "4个"]]);
+    let out = infer_headerless(&t);
+    assert!(out.iter().all(|x| x.grade == Grade::Auto), "真口数不许被拦：{out:?}");
+}

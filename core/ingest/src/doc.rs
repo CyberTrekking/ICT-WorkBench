@@ -55,7 +55,7 @@ fn grade_of(slot: Option<&'static str>, ambiguous: bool) -> Grade {
 
 /// 参数名别名 → 槽位。**只收能落到现有 `slot-registry.yaml` 的写法**，
 /// 认不出的写法一律走 B（转人工），不许硬猜。
-const ALIASES: [(&str, &str); 22] = [
+const ALIASES: [(&str, &str); 25] = [
     ("千兆电口", "copper_gige_ports"),
     ("ge电口", "copper_gige_ports"),
     ("万兆光口", "fiber_10g_ports"),
@@ -78,6 +78,9 @@ const ALIASES: [(&str, &str); 22] = [
     ("包转发率", "forwarding_mpps"),
     ("转发率", "forwarding_mpps"),
     ("无线速率", "wifi_rate_mbps"),
+    ("光口速率", "uplink_speed"),
+    ("端口速率", "uplink_speed"),
+    ("上联速率", "uplink_speed"),
 ];
 
 /// 值里抽「数字 + 单位」，并按槽位语义换算。
@@ -113,7 +116,20 @@ fn parse_value(slot: &str, raw: &str) -> Option<String> {
 
     match slot {
         s if s.ends_with("_ports") => {
-            if num < 0.0 || num.fract() != 0.0 {
+            if num < 0.0 || num.fract() != 0.0 || num > 4096.0 {
+                return None;
+            }
+            // 端口是「计数」，值域只认整数 + 可选计数单位；`1000M` / `10/100/1000M` / `10GbE`
+            // 是速率不是口数（T28 round 494 P2-494-2 的实测反例）。
+            let rest: String = b[end..].iter().collect();
+            let rest = rest.trim().to_lowercase();
+            let ok_rest = rest.is_empty()
+                || rest == "口"
+                || rest == "个"
+                || rest == "端口"
+                || rest == "个端口"
+                || rest == "口sfp";
+            if !ok_rest {
                 return None;
             }
             Some(format!("{}", num as i64))
@@ -159,7 +175,13 @@ fn parse_value(slot: &str, raw: &str) -> Option<String> {
 fn alias_slot(name: &str) -> Vec<&'static str> {
     let n = name.replace(' ', "").to_lowercase();
     let mut hits: Vec<&'static str> = Vec::new();
+    // 「光口速率 / 端口速率 / 光口带宽」说的是速率不是口数：端口类别名遇到这类后缀必须让位，
+    // 否则 `光口速率 | 10G` 会被算成 10 个光口（T28 round 494 P2-494-2）。
+    let rate_word = n.contains("速率") || n.contains("带宽") || n.contains("speed");
     for (alias, slot) in ALIASES {
+        if rate_word && slot.ends_with("_ports") {
+            continue;
+        }
         if n.contains(alias) && !hits.contains(&slot) {
             hits.push(slot);
         }
@@ -350,8 +372,16 @@ fn push_slot<'a>(
     if !unit_follows(text, end, units) {
         return;
     }
-    let v = (num * scale).round();
-    let v = if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") };
+    // 单位自带量级：`68.2Tbps` 必须落 68200 Gbps（与 `parse_value` 同口径），
+    // 否则同一句话在两条通道差 1000 倍（T28 round 494 P2-494-1）。
+    let tail: String = text[end..].chars().take(8).collect::<String>().to_lowercase();
+    let unit_scale = if tail.contains("tbps") { 1000.0 } else { 1.0 };
+    let v = num * scale * unit_scale;
+    let v = if (v - v.round()).abs() < 1e-9 {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{:.1}", v)
+    };
     out.push(Inferred {
         slot: Some(slot),
         slot_version: 1,

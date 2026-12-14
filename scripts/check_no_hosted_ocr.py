@@ -109,30 +109,33 @@ def main() -> int:
 
 
 def self_test() -> int:
-    fails = 0
-    # 正例：三条必须命中
-    for t, want in [
+    # 分母由用例表长出来，不写死：写死会在删用例后打出「7/8」这种假账
+    # （T28 round 494 P3-494-5，同仓 check_consistency.py 末尾刚修过同类）。
+    positives = [
         ("anydoc::to_markdown_bytes(&b, Some(Format::Csv)).map(|_| Ocr::Hosted)", "Ocr::Hosted"),
         ("let x = firecrawl_parse(url)", "firecrawl"),
         ("cfg: {ocr: hosted}", "ocr: hosted"),
-    ]:
+    ]
+    negatives = [
+        "anydoc::to_markdown_bytes(&bytes, None)",
+        "// 扫描件返回 NeedsOcr，不重建单元格",
+        "parse_demand_text(&text)",
+    ]
+    total = len(positives) + len(negatives)
+    fails = 0
+    for t, want in positives:
         got = scan(t)
         if want not in got:
             print(f"  FAIL 自测正例没命中：{t} → {got}")
             fails += 1
-    # 反例：三条必须干净
-    for t in [
-        "anydoc::to_markdown_bytes(&bytes, None)",
-        "// 扫描件返回 NeedsOcr，不重建单元格",
-        "parse_demand_text(&text)",
-    ]:
+    for t in negatives:
         if scan(t):
             print(f"  FAIL 自测反例被误伤：{t} → {scan(t)}")
             fails += 1
     if fails:
-        print(f"self-test: {6 + 2 - fails}/8 passed")
+        print(f"self-test: {total - fails}/{total} passed")
         return 1
-    print("self-test: 6/6 passed")
+    print(f"self-test: {total}/{total} passed")
     return 0
 
 
