@@ -12,6 +12,8 @@
 # `scripts/check_family_compat.py` 会逐字比对下面两个关键词列表与 Rust 常量
 # （`core/ingest/src/plan.rs` 的 `OPTICAL_SERIES_KEYWORDS` / `OPTICAL_DEMAND_KEYWORDS`），
 # 单边改动即失败。写在契约里、代码里没接，等于没做 —— 项目里已经有 5 份契约是这么烂掉的。
+contract_id: family-compat
+schema_version: 1
 version: 6
 decided_by: D-552
 decided_at: 2026-12-09
