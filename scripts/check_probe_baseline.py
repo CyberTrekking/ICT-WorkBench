@@ -298,14 +298,45 @@ class PrevPick:
 
 
 def _regex_arg_violations(src_text: str) -> list[str]:
-    """返回「`re.*` 用了非法入参」的行号+表达式（review 476 P3-476-1 / §3）。
+    """返回「`re.*` 用了非法入参」的行号+表达式（review 476 P3-476-1 / 477 P3-477-1 / 478 P3-478-1）。
 
-    允许：字面常量、当前函数的形参（含 *args/**kwargs 名）。
-    其余（局部变量、`pick.src` 这类属性链、闭包变量）一律算违例——这正是把
-    「从说明里抠轮次号」挡在结构层的方式：不管变量叫什么、是属性还是别名，都过不去。
+    允许：字面常量、当前函数的形参（含 *args/**kwargs 名）、`re` 命名空间里的常量属性。
+    其余（局部变量、`pick.src` 这类属性链、闭包变量、`**` 展开）一律算违例——这正是把
+    「从说明里抠轮次号」挡在结构层的方式。
+
+    调用形状（478 P3-478-1：判据的适用域，未枚举即放行——发现新形状要加元测试再修判据）：
+    `re.f(…)` / `import re as rr` 后的 `rr.f(…)` / `from re import f` 后的裸名 `f(…)`。
     """
     allowed = {"search", "findall", "match", "sub", "finditer", "split"}
     out: list[str] = []
+
+    # 478：别名与裸名必须一起认。`from re import search` 自 477 起一直静默放行。
+    tree = ast.parse(src_text)
+    re_names = {"re"}
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for al in node.names:
+                if al.name == "re":
+                    re_names.add(al.asname or "re")
+        elif isinstance(node, ast.ImportFrom) and node.module == "re":
+            for al in node.names:
+                imported.add(al.asname or al.name)
+
+    def _is_re_call(
+        node: ast.AST, re_names: set[str], imported: set[str], allowed: set[str]
+    ) -> bool:
+        if not isinstance(node, ast.Call):
+            return False
+        f = node.func
+        if (
+            isinstance(f, ast.Attribute)
+            and isinstance(f.value, ast.Name)
+            and f.value.id in re_names
+            and f.attr in allowed
+        ):
+            return True
+        return isinstance(f, ast.Name) and f.id in imported
 
     def walk(node: ast.AST, params: set[str]) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -318,24 +349,22 @@ def _regex_arg_violations(src_text: str) -> list[str]:
             for child in node.body:
                 walk(child, names)
             return
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "re"
-            and node.func.attr in allowed
-        ):
-            # 477 P3-477-1：原来只查位置参数，`re.search(string=pick.src, pattern=...)`
-            # 整条从 node.keywords 绕过去——同一条 bug 第四次复活。关键字值按同一判据查。
+        if _is_re_call(node, re_names, imported, allowed):
+            # 477 P3-477-1：关键字值按同一判据查（`string=pick.src` 原先从这里穿过去）。
+            # 478 P3-478-1：`**{…}` 展开的值证明不了是常量，失败关闭直接记违例。
+            for kw in node.keywords:
+                if kw.arg is None:
+                    out.append(f"{node.lineno}:**{ast.unparse(kw.value)}")
             for a in list(node.args) + [kw.value for kw in node.keywords if kw.arg]:
                 fine = (
                     isinstance(a, ast.Constant)
                     or (isinstance(a, ast.Name) and a.id in params)
                     # `flags=re.IGNORECASE` 这类模块常量属性放行；`pick.src` 之类不放。
+                    # 前提：`re` 命名空间里没有装业务数据的名字（review 478 §3）。
                     or (
                         isinstance(a, ast.Attribute)
                         and isinstance(a.value, ast.Name)
-                        and a.value.id == "re"
+                        and a.value.id in re_names
                     )
                 )
                 if not fine:
@@ -395,8 +424,15 @@ def selftest() -> int:
     ok(bool(_regex_arg_violations(meta_kw)), "元测试：关键字传参必须红")
     ok(not _regex_arg_violations(meta_ok_const), "元测试：纯常量必须绿")
     ok(not _regex_arg_violations(meta_ok_param), "元测试：形参必须绿")
+    # 478 P3-478-1：判据的适用域也是形状。这三种 477/478 实测都是 []，各补一条盯住。
+    meta_star = 'def f(pick):\n    return re.search(**{"string": pick.src})\n'
+    meta_alias = 'import re as rr\ndef f(pick):\n    return rr.search(r"x", pick.src)\n'
+    meta_bare = 'from re import search\ndef f(pick):\n    return search(r"x", pick.src)\n'
+    ok(bool(_regex_arg_violations(meta_star)), "元测试：** 展开必须红")
+    ok(bool(_regex_arg_violations(meta_alias)), "元测试：别名 import 必须红")
+    ok(bool(_regex_arg_violations(meta_bare)), "元测试：from re import 裸名必须红")
 
-    print(f"PROBE_SELFTEST_OK：{n} 项（gap/KEPT 两种 + 接线守卫与元测试 + 返回类型 + 文案唯一）")
+    print(f"PROBE_SELFTEST_OK：{n} 项（gap/KEPT 两种 + 接线守卫（三种调用形状）+ 元测试 7 条 + 返回类型 + 文案唯一）")
     return 0
 
 
