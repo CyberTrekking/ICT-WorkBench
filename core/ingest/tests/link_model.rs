@@ -655,7 +655,11 @@ fn unknown_layer_rows_tell_the_assumption_instead_of_claiming_no_link() {
     let links = build_links(&s);
     assert_eq!(links.len(), 2, "两行都按「各自直连网关」建边");
     let msgs = check_links(&s, &links).join("\n");
-    assert!(msgs.contains("已按各自直连网关算"), "要说清这是假设：{msgs}");
+    // round 528（D-665）：话术从「已按各自直连网关算」改成**按实际建出来的边说**——
+    // 这两行确实各接在出口下，所以点名到「接在「出口」下」；关键是既要说出接在哪，
+    // 又要说清这不是客户声明的分层（上表是假设，不是事实）。
+    assert!(msgs.contains("接在「出口」下"), "要说出实际接在谁下面：{msgs}");
+    assert!(msgs.contains("不是客户声明的分层"), "要标明这是假设：{msgs}");
     assert!(!msgs.contains("没建连"), "建了边就不许说没建连：{msgs}");
     assert!(!msgs.contains("层序不明"), "同上：{msgs}");
 }

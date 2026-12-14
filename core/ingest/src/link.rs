@@ -989,11 +989,7 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
         // 「建了连」= 这行有上游（作为 `to`）或有下游（作为 `from`）。
         // 只查 `from` 会把最后一层接入交换机全判成「没建连」——它本来就该没有下游。
         let is_wired = |r: &PlanRow| links.iter().any(|l| l.to == r.label || l.from == r.label);
-        let wired: Vec<&str> = unknown
-            .iter()
-            .filter(|r| is_wired(r))
-            .map(|r| r.label.as_str())
-            .collect();
+        let wired: Vec<&PlanRow> = unknown.iter().copied().filter(|r| is_wired(r)).collect();
         let orphan: Vec<&str> = unknown
             .iter()
             .filter(|r| !is_wired(r))
@@ -1001,13 +997,31 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
             .collect();
         // 建了边的：把「这是假设」讲出来，别让客户按假缺口去改一张对的单（review 275 必修③）。
         if !wired.is_empty() {
-            out.push(format!(
-                "【连接】这几层没写层位：{}——已按各自直连网关算（共 {} 条上联，不是逐级串接）；若现场其实是分层串接，把层名写成接入 / 汇聚 / 核心后重出方案",
-                wired.join("、"),
+            // round 528（D-665）：原来这句一律写「已按各自直连网关算（共 N 条上联）」，N 取的是
+            // 全单从网关/路由器出发的边数——和上表实际的父子关系是两回事。案例1 里这两层
+            // 明明接在「8口接入层交换机」下面，屏幕上一句说「直连网关」、一张表说「挂在交换机下」，
+            // 客户只能二选一信。改成**按实际建出来的边说**：接在谁下面就写谁，顶层就写顶层。
+            let parents_of = |label: &str| -> Vec<String> {
                 links
                     .iter()
-                    .filter(|l| matches!(l.from_cls.as_str(), "gateway" | "router"))
-                    .count()
+                    .filter(|l| l.to == label)
+                    .map(|l| l.from.clone())
+                    .collect()
+            };
+            let desc: Vec<String> = wired
+                .iter()
+                .map(|r| {
+                    let p = parents_of(r.label.as_str());
+                    if p.is_empty() {
+                        format!("{}（顶层：没接在谁下面）", r.label)
+                    } else {
+                        format!("{}（接在「{}」下）", r.label, p.join("」「"))
+                    }
+                })
+                .collect();
+            out.push(format!(
+                "【连接】这几层没写层位：{}——上表里的父子关系是按现有顺序排的，**不是客户声明的分层**；若现场是另一种接法，把层名写成接入 / 汇聚 / 核心后重出方案",
+                desc.join("、")
             ));
         }
         if !orphan.is_empty() {
