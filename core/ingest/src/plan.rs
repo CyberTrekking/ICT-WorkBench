@@ -510,6 +510,10 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
     let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("未命名需求").to_string();
 
     let mut lines = Vec::new();
+    // round 509（P2-506-1 的下游尾巴）：`pending_spec` 行是「库里有、但客户没写端口数」的占位，
+    // 解析层已经出声说「未定价」——这里**绝不能**把它当成正常层去选型，否则会挑一台 5 口小交换机顶上，
+    // 把「没定价」变成「定错价」。跳过它，把标签收进 ctx 交给规划层统一出声。
+    let mut pending: Vec<String> = Vec::new();
     let raw_lines = v.get("lines").and_then(|x| x.as_array()).cloned().unwrap_or_default();
     if raw_lines.is_empty() {
         let hard = parse_hard(&v)?;
@@ -527,6 +531,16 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
         });
     } else {
         for (i, item) in raw_lines.iter().enumerate() {
+            if item.get("pending_spec").and_then(|x| x.as_bool()).unwrap_or(false) {
+                let label = item
+                    .get("label")
+                    .and_then(|x| x.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("第{}项", i + 1));
+                let qty = item.get("qty").and_then(|x| x.as_u64()).unwrap_or(1);
+                pending.push(format!("{label}（{qty} 台）"));
+                continue;
+            }
             let hard = parse_hard(item)?;
             let expect =
                 parse_expect(&item.get("expect").and_then(|x| x.as_array()).cloned().unwrap_or_default())?;
@@ -547,7 +561,7 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
             });
         }
     }
-    if lines.is_empty() {
+    if lines.is_empty() && pending.is_empty() {
         return Err("需求里没有任何一层".into());
     }
     let mut rules = Vec::new();
@@ -568,6 +582,9 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
                 ctx.insert(k.clone(), sv.to_string());
             }
         }
+    }
+    if !pending.is_empty() {
+        ctx.insert("pending_spec".to_string(), pending.join("、"));
     }
     let poe_load_w = v.get("poe_load_w").and_then(|x| x.as_f64());
     let optical_ok = v.get("optical").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -2395,6 +2412,11 @@ pub fn plan_all_tiers_full(
     // 规则先解析：解析不了的直接说原因，不进择优（D-415 不猜）
     let mut prefs = Vec::new();
     let mut notices = Vec::new();
+    if let Some(p) = demand.ctx.get("pending_spec") {
+        notices.push(format!(
+            "这些项目前**没有计入报价**：{p}——写清「N 个电口 / N 个光口」后才进选型，别按现在的合计下单"
+        ));
+    }
     for (id, text) in &demand.rules {
         match ictwb_match::rule_text::parse(text, known) {
             Ok(mut p) => {

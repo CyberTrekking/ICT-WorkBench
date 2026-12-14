@@ -649,3 +649,19 @@ fn plain_list_rates_are_degradable_but_tender_rates_are_hard() {
         "招标清单的两率也要进可降项记账，实际 expect={expect:?}"
     );
 }
+
+#[test]
+fn pending_spec_line_is_not_priced_and_says_so() {
+    // round 509：`pending_spec` 是「库里有、但客户没写端口数」的占位。
+    // 解析层已经出声「未定价」，规划层若把它当正常层选型，会挑一台 5 口小机顶上——
+    // 那是把「没定价」变成「定错价」（实测挑中一台 5 口小机 ×2 = 160 元）。
+    let json = r#"{"title":"t","lines":[
+        {"label":"交换机 2 台（端口待定）","class":"switch","qty":2,"hard":[],"pending_spec":true},
+        {"label":"1 台网关","class":"gateway","qty":1,"hard":[]}
+    ]}"#;
+    let d = ictwb_ingest::plan::parse_demand(json).expect("应能解析");
+    assert_eq!(d.lines.len(), 1, "pending_spec 不得进选型行");
+    assert_eq!(d.lines[0].class.as_deref(), Some("gateway"));
+    let p = d.ctx.get("pending_spec").expect("须把未定价项记进 ctx");
+    assert!(p.contains("交换机"), "ctx 里要能看出是哪一项：{p}");
+}
