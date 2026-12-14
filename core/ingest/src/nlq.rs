@@ -1332,7 +1332,19 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 let acc_here = ["模块", "线缆", "跳线", "配线架", "光纤", "电源", "板卡", "授权"]
                     .iter()
                     .any(|k| seg.contains(k));
-                if comma_split && is_netdev && !(plain_wired && host_here && !acc_here) {
+                // round 516：写了**高速率**的段不许走「待定行」这条路——`400G` 是「超出产品库能力」，
+                // `25G电口 2台` 是「口数未知」，两者各有自己的出声口径，落成待定行会把
+                // 「另需采购 / 超出库能力」这条既有出口整段吞掉（两条老用例当场红）。
+                // round 518：它同时也**不许进上面那个 continue 丢弃口**（P1-516-1）。
+                let rate_word = ["G电口", "G光口", "GBASE", "SFP"]
+                    .iter()
+                    .any(|k| seg.contains(k))
+                    || layer_beyond_capacity(seg);
+                // round 518（T28 P1-516-1）：写了高速率的段**不许进这个 continue**——
+                // 这里是「本段只出声、不落行」的丢弃口。`2 台 100G 交换机，1 台网关` 原来
+                // 交换机整段被吞、方案页照出仅网关价，客户以为交换机不用买。
+                // 高速率段有自己的出口（high_speed 提示 + out_of_scope），交给下面的正常路径。
+                if comma_split && is_netdev && !rate_word && !(plain_wired && host_here && !acc_here) {
                     notes.push(format!(
                         "另外「{label}」这一项没写端口数——补一句「N 个电口 / N 个光口」就能和上面几项一起配（本句暂未计入价格）"
                     ));
@@ -1344,13 +1356,6 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 // 台数于是从 2 折成 1，且零提示。分号在这里和「再要」是同一种「另起一段」，
                 // 直接并进窄口子：先落待定行（台数保住），后半段纯端口再挂回它。
                 let semi_split = text.contains('；') || text.contains(';');
-                // round 516：写了**高速率**的段不许走这条路——`400G` 这种是「超出产品库能力」，
-                // `25G电口 2台` 是「口数未知」，两者都有自己的出声口径，落成待定行会把
-                // 「另需采购 / 超出库能力」这条既有出口整段吞掉（两条老用例当场红）。
-                let rate_word = ["G电口", "G光口", "GBASE", "SFP"]
-                    .iter()
-                    .any(|k| seg.contains(k))
-                    || layer_beyond_capacity(seg);
                 if (comma_split || semi_split) && plain_wired && host_here && !acc_here && !rate_word {
                     had_zaiyao = true; // 复用下方窄口子：落待定行、pricing=excluded
                 }

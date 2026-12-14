@@ -717,6 +717,22 @@ fn main() {
         }
         println!();
     }
+    // round 518（T28 P1-516-1 的实质）：需求里**超出产品库能力**的项（100G/40G 这类没有槽位的速率）
+    // 原来只在 parse_demand_text 的屏上打一行，`beyond_capacity` 这个字段到了方案页没人读——
+    // 客户看到的就是一份只有网关的报价，以为交换机不用买。现在原样搬到结果页最前面。
+    let beyond: Vec<String> = arg("--demand")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("beyond_capacity").cloned())
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+        .unwrap_or_default();
+    if !beyond.is_empty() {
+        println!("⚠ 这几项超出产品库能力，本单**没有配**（不是不用买，是库里没有对应槽位，须单独立项或换型号池）：");
+        for b in &beyond {
+            println!("  · {b}");
+        }
+        println!();
+    }
 
     let mut cands = load_candidates(&db, &classes, demand.optical_ok);
     // review 297 必修②：判「库里到底有没有这个品类」必须用**全库**，不能用处理后的池子。
@@ -1956,7 +1972,20 @@ fn main() {
         let rows = match export_rows(&lines, &devs, !blocked) {
             Ok(r) => r,
             Err(e) => {
-                println!("  不可交付（自洽校验未过）：{e:?}");
+                // round 518（T28 P2-516-3）：原来不管哪种导出错误都打成「自洽校验未过」。
+                // `Empty`（本单所有行都是待定/没有可配的行）根本不是自洽问题——这样写等于
+                // 把「还没定价」说成「方案接不上」，客户和工程师都会照错的方向去查。
+                match &e {
+                    ictwb_delivery::ExportError::Empty => {
+                        println!("  本档没有可交付的行：这一单的项都还没法定价（见上面「未计入报价」/待定清单），不是自洽校验没过");
+                    }
+                    ictwb_delivery::ExportError::NotSelfConsistent => {
+                        println!("  不可交付（自洽校验未过）");
+                    }
+                    ictwb_delivery::ExportError::IncompleteDeviation { item, missing } => {
+                        println!("  不可交付（偏离没写全）：「{item}」缺 {}", missing.join(" / "));
+                    }
+                }
                 // 连接账照样打：自洽没过往往正是「接不上」或「口不够」，客户要看的就是这句
                 print_links(set, true, &demand, &cands, &mut link_said);
                 continue;

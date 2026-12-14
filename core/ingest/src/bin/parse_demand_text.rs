@@ -38,7 +38,13 @@ fn main() {
         for l in &skip {
             let label = l.get("label").and_then(|v| v.as_str()).unwrap_or("");
             let qty = l.get("qty").and_then(|v| v.as_u64()).unwrap_or(1);
-            let item = format!("{label} × {qty}");
+            // round 518：label 里常常已经带着台数（「2 台 100G 交换机」），再拼「× 2」就成了
+            // 「2 台 100G 交换机 × 2」——同一个数说了两遍，读者会以为要买 4 台。
+            let item = if label.chars().any(|c| c.is_ascii_digit()) && label.contains('台') {
+                label.to_string()
+            } else {
+                format!("{label} × {qty}")
+            };
             // 电源模块/板卡/引擎是**随主机配套**的配件，不是要另买的东西（R-06 配件不单独推荐）
             // D-493：光模块**不属于**这一类——它是单独计价、要按光口数量配的（案例 3 光模块
             // 花了 64,000，占整单 38%）。把它塞进「不单独计价」等于白送，漏一笔大钱。

@@ -3455,3 +3455,33 @@ fn exact_qty_has_parse_notes_field_even_when_empty_of_range_words() {
         "没有区间说法也要写这个字段（空数组），分得清「本来没提示」与「提示丢了」：{d:?}"
     );
 }
+
+// round 518（T28 P1-516-1）：写了高速率的设备段**不许**被逗号拆段那条「只出声不落行」的口子吞掉。
+// 允许它进 beyond_capacity（超库能力，结果页会明说「本单没有配」），但不许既不出行、也不出声。
+#[test]
+fn rate_coded_segment_is_never_silently_dropped() {
+    for t in ["2 台 100G 交换机，1 台网关", "2 台 25G 交换机，1 台网关"] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().cloned().unwrap_or_default();
+        let notes = d["parse_notes"].as_array().cloned().unwrap_or_default();
+        // 走 `bom_layers` 这条测试路径时，超库能力的项是 class=out_of_scope 的占位层
+        // （bin 再把它分到 beyond_capacity）；两条都算「说出去了」。
+        let in_lines = lines.iter().any(|l| {
+            l["class"] == "switch"
+                || (l["class"] == "out_of_scope"
+                    && l["label"].as_str().unwrap_or("").contains("交换机"))
+        });
+        let said = notes.iter().any(|n| {
+            let s = n.as_str().unwrap_or("");
+            s.contains("交换机") && (s.contains("暂未计入") || s.contains("另需采购") || s.contains("超出"))
+        }) || d
+            .get("beyond_capacity")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().any(|x| x.as_str().unwrap_or("").contains("交换机")))
+            .unwrap_or(false);
+        assert!(
+            in_lines || said,
+            "{t}：交换机既没落行、也没出声——整段被吞了：{d:?}"
+        );
+    }
+}
