@@ -259,7 +259,9 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             .unwrap_or(s);
         // round 489：`24 口交换机，再要 11 台 8 口交换机`——「再要 / 还要 / 另要」同样是语气词，
         // 不剥掉右边就不以数字开头，整句并成一段：24 + 8 被加成 32 口、11 台 8 口交换机整个消失。
-        let s = ["再需要", "还需要", "另需要", "再要", "还要", "另要", "另加", "再加", "再来", "另外", "需要", "再", "另"]
+        // round 491（review 489 P3-489-1）：`另有 20 台 AP` / `另需 5 台交换机` 这类前缀没进词表，
+        // 右边不以数字开头 → 不拆 → 整段并回上一段，20 台 AP 一个字都不剩。
+        let s = ["再需要", "还需要", "另需要", "另需", "还需", "再需", "另有", "额外", "再要", "还要", "另要", "另加", "再加", "再来", "另外", "需要", "再", "另"]
             .iter()
             .find_map(|w| s.strip_prefix(*w))
             .map(|r| r.trim_start())
@@ -306,8 +308,12 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
     // round 456（review 454 P2-454-1）：连带词也不切，`30 台 AP 和 2 台交换机` 整句丢。
     // 只在「连词左边写了台数、右边是 N 台+设备」时把连词换成逗号，交给下面的统一逻辑判断。
     let mut norm = String::with_capacity(text.len());
-    let conns = ["以及", "还有", "和", "加", "及", "与", "、"];
+    // round 491（review 489 P3-489-1）：`另加 5 台 48 口交换机` 里「加」被当连词换成逗号，
+    // 只剩一个孤零零的「另」，右侧这句就再也拼不回「5 台+设备」——24 口和 48 口被加成为 72 口。
+    // 多字连词必须整体消费（长的先命中，按位置取最左）。
+    let conns = ["以及", "还有", "另有", "另加", "再加", "另需", "还需", "和", "加", "及", "与", "、"];
     let mut rest = text;
+    let mut conn_split = false;
     loop {
         let mut hit: Option<(usize, usize)> = None;
         for c in conns {
@@ -326,9 +332,17 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             norm.push_str(rest);
             break;
         };
-        norm.push_str(rest[..pos].trim_end());
-        norm.push('，');
+        // round 491（review 489 P3-489-1）：连词两边都是「N 台+设备」（连词命中条件已保证），
+        // 这就是两样东西，直接落成段分隔符 `；`。原来换成 `，` 再交给下面的逐段判据，
+        // 可连词前本来就有一个逗号 → 出现空段 → 右段失去「左段上下文」→ 判据失效，两段又并回去。
+        let left = rest[..pos].trim_end();
+        norm.push_str(left.trim_end_matches(|c| matches!(c, '，' | ',' | '、')));
+        norm.push('；');
+        conn_split = true;
         rest = rest[pos + len..].trim_start();
+        if let Some(t) = rest.strip_prefix('，').or_else(|| rest.strip_prefix(',')) {
+            rest = t.trim_start();
+        }
     }
     const SITES: [&str; 8] = ["机房", "弱电间", "机柜", "楼层", "竖井", "井道", "弱电箱", "配电间"];
     /// 右段是不是「场所 + 纯端口」（`机房 4 个光口`）：带口、带场所词、不含「每」、且不是 `N 台+设备`。
@@ -346,12 +360,35 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             && b.iter().any(|c| c.is_ascii_digit())
             && s.contains('台')
     }
+    /// 右段是不是「层名 + 端口 + 台数」（`汇聚层需要 48 口 1 台`）。
+    ///
+    /// round 491：端口写在台数**前面**的按层清单（`接入层需要 24 口 2 台，汇聚层需要 48 口 1 台`）
+    /// 原来右段不以「N 台」开头 → 不拆 → 两层的口数被加在一起（24+48=72 口、2 台），
+    /// 汇聚层整层消失。层名是这段自己的主语，带层名的段一定不是上一层的尾巴。
+    fn starts_layer_clause(s: &str) -> bool {
+        const LEADS: [&str; 6] = ["接入层", "汇聚层", "核心层", "接入", "汇聚", "核心"];
+        let s = s.trim_start();
+        let Some(r) = LEADS.iter().find_map(|w| s.strip_prefix(*w)) else {
+            return false;
+        };
+        let r = ["需要", "还要", "还需", "要", "带"]
+            .iter()
+            .find_map(|w| r.trim_start().strip_prefix(*w))
+            .map(|t| t.trim_start())
+            .unwrap_or_else(|| r.trim_start());
+        r.contains('口') && r.contains('台')
+    }
     let parts: Vec<&str> = norm.split('，').collect();
     if parts.len() < 2 {
+        // round 491：连词已直接落成 `；` 时，句子里可能一个逗号都没有——
+        // 原逻辑会把 norm 整个丢掉、返回原文（等于这次拆分白做）。
+        if conn_split {
+            return (norm, true);
+        }
         return (text.to_string(), false);
     }
     let mut out = String::with_capacity(text.len());
-    let mut changed = false;
+    let mut changed = conn_split;
     for (i, part) in parts.iter().enumerate() {
         if i > 0 {
             let prev = parts[i - 1].trim_end();
@@ -368,6 +405,11 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             // 左边自己写了设备名（`30 台 AP`）时，就算没写「口」也说明这是两样东西，照拆；
             // 纯端口段（`机房 24 个电口`）才受「端口主人」保护。
             if site_ports && left_named && prev_has_qty {
+                out.push('；');
+                changed = true;
+            } else if starts_layer_clause(part) && port_word && prev_has_qty {
+                // round 491：`接入层需要 24 口 2 台，汇聚层需要 48 口 1 台`——右段自己带层名、
+                // 自己带口数和台数，一定是另一层，不是上一层的尾巴。
                 out.push('；');
                 changed = true;
             } else if (port_word || left_named) && starts_qty_device(part) && !(owner && !left_named) {
@@ -1758,6 +1800,14 @@ fn is_cn_num(c: char) -> bool {
         '零' | '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '百' | '千'
             | '万' | '两' | '廿' | '卅' | '卌'
     )
+}
+
+/// 单个中文数字字（`一`～`九`）——只用来识别「三五个」这种连写区间，不参与取值。
+fn cn_single_digit(c: char) -> Option<u32> {
+    "一二三四五六七八九"
+        .chars()
+        .position(|x| x == c)
+        .map(|i| i as u32 + 1)
 }
 
 /// 中文数字串取值（支持 `两 / 十二 / 二十 / 一百二十三 / 一万 / 三千五百`）。
@@ -4143,7 +4193,7 @@ fn unit_is_tai(b: &[char], i: usize) -> bool {
 /// 词里**不带量词**（`二十来个` = 词「二十来」+ 个）：带进去会让「十几个 8 口交换机」里那个「个」
 /// 被词吃掉、后面再找不到量词而漏判。
 /// 拆段（`starts_qty_device`）与改写（`expand_fuzzy_qty`）共用这一份——两处各写一份迟早漂。
-const FUZZY_QTY: [(&str, u32); 8] = [
+const FUZZY_QTY: [(&str, u32); 9] = [
     ("二十来", 20),
     ("三十来", 30),
     ("二十几", 21),
@@ -4151,17 +4201,47 @@ const FUZZY_QTY: [(&str, u32); 8] = [
     ("十来", 11),
     ("十几", 11),
     ("几十", 20),
+    ("百来", 100),
     ("几", 2),
 ];
 
 fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
     // 长的先匹配（`二十几个` 不能被 `几` 抢走）；下限取「至少这么多台」里最保守的一个。
-    const FUZZY: [(&str, u32); 8] = FUZZY_QTY;
+    const FUZZY: [(&str, u32); 9] = FUZZY_QTY;
     let b: Vec<char> = t.chars().collect();
     let mut out = String::with_capacity(t.len());
     let mut notes: Vec<String> = Vec::new();
     let mut i = 0usize;
     'outer: while i < b.len() {
+        // round 491（review 489 P3-489-2）：`三五个 / 四五个 / 五六台 / 七八个` 是两个数字连写的区间说法。
+        // 原来交给 `cn_to_arabic` 取值，它只认末位 —— 实测「三五个」读出 5 台、「三四个」读出 4 台，
+        // 静默取大数、零提示。这里先按区间吃掉：两个数字都必须是单字数字且升序，
+        // 后面紧跟量词且量词后确实是设备，才按下限出声。
+        if let Some(mut lo) = cn_single_digit(b[i]) {
+            let mut j = i + 1;
+            while j < b.len() && b[j] == ' ' {
+                j += 1;
+            }
+            if let Some(mut hi) = b.get(j).and_then(|c| cn_single_digit(*c)) {
+                j += 1;
+                while j < b.len() && b[j] == ' ' {
+                    j += 1;
+                }
+                if hi < lo {
+                    std::mem::swap(&mut lo, &mut hi);
+                }
+                if matches!(b.get(j), Some('个') | Some('台')) && unit_is_tai(&b, j) {
+                    let w: String = b[i..j].iter().collect::<String>().replace(' ', "");
+                    out.push_str(&lo.to_string());
+                    out.push('台');
+                    notes.push(format!(
+                        "「{w}」是两头都能读的区间说法（{lo}～{hi} 台）——台数已按下限 {lo} 台算，实际请确认；要准数请直接写「{lo} 台」或「N 台」重出"
+                    ));
+                    i = j + 1;
+                    continue 'outer;
+                }
+            }
+        }
         for (w, lo) in FUZZY {
             let wc: Vec<char> = w.chars().collect();
             if i + wc.len() > b.len() || b[i..i + wc.len()] != wc[..] {

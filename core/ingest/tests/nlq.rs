@@ -3106,3 +3106,105 @@ fn unknown_char_after_number_is_refused_even_with_spaces() {
         );
     }
 }
+
+/// round 491（review 489 P3-489-1 / P3-489-2 / 老账「层名清单只出一行」）：
+/// 一句里两样东西被并成一段的三种写法，逐条钉住。
+#[test]
+fn extra_prefix_and_layer_clause_split_into_two_layers() {
+    // ① `另有 20 台 AP`：前缀词没进词表 → 右段不以数字开头 → 整段并回交换机，AP 一个字不剩。
+    let d = demand_of("需要 20 台 24 口交换机，另有 20 台 AP");
+    let lines = d["lines"].as_array().expect("要有层");
+    assert_eq!(lines.len(), 2, "另有 20 台 AP 必须自己成一层：{d}");
+    let ap = lines
+        .iter()
+        .find(|l| l["class"] == "ap")
+        .unwrap_or_else(|| panic!("AP 那半要出来：{d}"));
+    assert_eq!(ap["qty"], 20.0, "AP 台数不许丢：{d}");
+    let sw = lines
+        .iter()
+        .find(|l| l["class"] == "switch")
+        .expect("交换机那半");
+    assert_eq!(sw["qty"], 20.0);
+    assert!(
+        sw["hard"].as_array().unwrap().iter().any(|r| r["slot"] == "copper_ports"
+            && r["at_least"] == 24.0),
+        "24 口只属于交换机，不许把 AP 也按 24 口算：{d}"
+    );
+    assert!(
+        ap["hard"].as_array().unwrap().is_empty(),
+        "AP 头上不许挂端口：{d}"
+    );
+
+    // ② `另加 5 台 48 口交换机`：多字连词被当「加」切断，右段只剩一个「另」→ 24 与 48 相加成 72。
+    for t in [
+        "要 100 台 24 口交换机，另加 5 台 48 口交换机",
+        "要 100 台 24 口交换机，另需 5 台 48 口交换机",
+    ] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        assert_eq!(lines.len(), 2, "两批不同口数的交换机要出两层：{t} → {d}");
+        let ports: Vec<f64> = lines
+            .iter()
+            .filter_map(|l| {
+                l["hard"]
+                    .as_array()?
+                    .iter()
+                    .find(|r| r["slot"] == "copper_ports")
+                    .map(|r| r["at_least"].as_f64().unwrap())
+            })
+            .collect();
+        assert_eq!(ports, vec![24.0, 48.0], "口数不许相加：{t} → {d}");
+    }
+
+    // ③ 端口写在台数前面的按层清单：`接入层需要 24 口 2 台，汇聚层需要 48 口 1 台`
+    let d = demand_of("接入层需要 24 口 2 台，汇聚层需要 48 口 1 台");
+    let lines = d["lines"].as_array().expect("要有层");
+    assert_eq!(lines.len(), 2, "两层各自的台数与口数要分开：{d}");
+    assert_eq!(lines[0]["qty"], 2.0, "接入层 2 台：{d}");
+    assert_eq!(lines[1]["qty"], 1.0, "汇聚层 1 台：{d}");
+    assert!(
+        lines[1]["label"].as_str().unwrap_or("").contains("汇聚"),
+        "第二层要带上层名，客户认得出哪一行是哪层：{d}"
+    );
+
+    // 反例：同一台设备的规格 + 台数不许被这轮拆开。
+    for t in ["交换机 24 个电口，2 台", "机房 24 个电口，2 台交换机"] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        assert_eq!(lines.len(), 1, "规格与台数是同一层：{t} → {d}");
+    }
+}
+
+/// round 491（review 489 P3-489-2）：连写区间与「百来」。
+/// 原来 `三五个` 读 5 台、`七八个` 读 8 台（只认末位），静默取大数零提示；
+/// `百来个 8 口交换机` 更是台数整个丢掉、按 1 台出。
+#[test]
+fn consecutive_digit_ranges_take_lower_bound_with_note() {
+    for (t, want, lo, hi) in [
+        ("三五个 24 口交换机", 3.0, "3", "5"),
+        ("四五个 8 口交换机", 4.0, "4", "5"),
+        ("七八个 24 口交换机", 7.0, "7", "8"),
+        ("五六台 48 口交换机", 5.0, "5", "6"),
+    ] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        assert_eq!(lines[0]["qty"], want, "要取下限：{t} → {d}");
+        let notes = d["parse_notes"].to_string();
+        assert!(
+            notes.contains(lo) && notes.contains(hi),
+            "区间说法要出声，把两头都写出来：{t} → {d}"
+        );
+    }
+    // `百来个` 是区间词，按 100 台下限算，且必须出声。
+    let d = demand_of("百来个 8 口交换机");
+    let lines = d["lines"].as_array().expect("要有层");
+    assert_eq!(lines[0]["qty"], 100.0, "百来按下限 100 台：{d}");
+    assert!(
+        d["parse_notes"].to_string().contains("区间"),
+        "区间词要出声：{d}"
+    );
+    // 反例：单个确定数字不许被区间逻辑吃掉。
+    let d = demand_of("三个 24 口交换机");
+    let lines = d["lines"].as_array().expect("要有层");
+    assert_eq!(lines[0]["qty"], 3.0, "确定值照旧：{d}");
+}
