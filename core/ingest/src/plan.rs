@@ -4727,6 +4727,32 @@ pub fn note_wireless_uplink_unmodelled(demand: &Demand) -> Option<String> {
     ))
 }
 
+/// round 525（D-661）：AP 这层一条无线指标都没写时，选型只能在价上比——
+/// 照样出方案，但必须说清「按成本最低配、不校验制式」，否则客户会以为配到的是 Wi-Fi 6。
+/// 判据只看槽位，不猜文案：hard / expect 里一个 `wifi*` 槽或带机量都没有，才算「没写无线指标」。
+pub fn note_ap_without_wireless_spec(demand: &Demand) -> Option<String> {
+    let ap_lines: Vec<&LineSpec> = demand
+        .lines
+        .iter()
+        .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("optical_ap")))
+        .collect();
+    if ap_lines.is_empty() {
+        return None;
+    }
+    let wireless_slot = |slot: &str| slot.starts_with("wifi") || slot == "mesh_managed_devices";
+    let has_spec = ap_lines.iter().any(|l| {
+        l.hard.iter().any(|r| wireless_slot(&r.slot))
+            || l.expect.iter().any(|e| wireless_slot(&e.slot))
+    });
+    if has_spec {
+        return None;
+    }
+    let aps: u32 = ap_lines.iter().map(|l| l.qty).sum();
+    Some(format!(
+        "· {aps} 台 AP 这层没写无线制式或速率（比如「Wi-Fi 6」「1200Mbps」），现在只按成本最低选、**不校验制式**——可能配到老一代（不一定是 Wi-Fi 6）；要 Wi-Fi 6 / 802.11ax 或按终端数配，请补一句"
+    ))
+}
+
 /// D-358（现行）+ D-276②（现行）：无线控制器（AC）的补层与披露。
 ///
 /// **为什么必须做**：400 台 AP 的单里，出口是一台小型商用网关，它自带的那点 AC 能力
@@ -7337,6 +7363,37 @@ cls: Some("switch".into()),
             layer: None,
         });
         assert!(note_wireless_uplink_unmodelled(&d).is_none());
+    }
+
+    // round 525（D-661）：AP 层没写无线指标，选型只在价格上比，必须出声
+    #[test]
+    fn ap_line_without_wireless_spec_says_selection_is_price_only() {
+        let mut d = dem("office", false);
+        d.lines = vec![LineSpec {
+            auto_added: false,
+            label: "6 台 AP".into(),
+            class: Some("ap".into()),
+            qty: 6,
+            hard: vec![],
+            expect: vec![],
+            models: vec![],
+            need_poe_budget: false,
+            layer: None,
+        }];
+        let msg = note_ap_without_wireless_spec(&d).expect("要出声");
+        assert!(
+            msg.contains("6 台 AP") && msg.contains("不校验制式") && msg.contains("Wi-Fi 6"),
+            "{msg}"
+        );
+        // 写了制式 / 速率就不该再说「没写无线指标」
+        d.lines[0].hard = vec![Requirement {
+            slot: "wifi_rate_mbps".into(),
+            kind: Kind::AtLeast(1200.0),
+        }];
+        assert!(note_ap_without_wireless_spec(&d).is_none());
+        // 没有 AP 层的单也不出这句
+        d.lines[0].class = Some("switch".into());
+        assert!(note_ap_without_wireless_spec(&d).is_none());
     }
 
     // review 281 必修②：点名的机型正好是被规则踢掉的家用路由，要说「它在库、按口径不承接」

@@ -909,6 +909,10 @@ fn main() {
         if let Some(msg) = ictwb_ingest::plan::note_wireless_uplink_unmodelled(&demand) {
             println!("{msg}");
         }
+        // round 525（D-661）：AP 层没写无线指标时，选型只在价格上比，必须说出来
+        if let Some(msg) = ictwb_ingest::plan::note_ap_without_wireless_spec(&demand) {
+            println!("{msg}");
+        }
         // D-575：需求给了终端数，带机量进硬门槛
         if let Some(msg) = ictwb_ingest::plan::apply_terminal_capacity(&mut demand) {
             println!("{msg}");
