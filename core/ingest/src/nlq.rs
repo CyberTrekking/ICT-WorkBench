@@ -1316,11 +1316,29 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 // 前半段于是只留在 note 里、报价里根本没有这台交换机。现在交给下面的窄口子统一处理：
                 // 有台数 + 是库里有的设备 + 没写端口数 → 落一行 `pricing=excluded` 的待定行，
                 // 既不像旧版那样消失，也不像 507 试改那样把配件行 / 标题行一起误判。
-                if comma_split && is_netdev {
+                // round 514（T28 P2-504-1 残余）：逗号连写的**两台有线设备**（`2 台交换机，1 台网关`）
+                // 旧版只在前半段出声、不落行，报价里没有那台交换机。现在只放宽一种情形：
+                // 整句里没有 AP / 面板 / OLT / 机框 / 服务器 / 存储（也就是没有「一台喂另一台」的上下级语境），
+                // 且这一段是网关 / 路由 / 防火墙 / 交换机、带台数、无配件词——才落到下面的待定行。
+                // `30 台 AP，2 台交换机` 这类维持原口径（只追问）。
+                let plain_wired = !["AP", "无线接入点", "面板", "OLT", "机框", "服务器", "存储"]
+                    .iter()
+                    .any(|k| text.contains(k));
+                let host_here = ["交换机", "网关", "路由器", "防火墙"]
+                    .iter()
+                    .any(|d| seg.contains(d));
+                let acc_here = ["模块", "线缆", "跳线", "配线架", "光纤", "电源", "板卡", "授权"]
+                    .iter()
+                    .any(|k| seg.contains(k));
+                if comma_split && is_netdev && !(plain_wired && host_here && !acc_here) {
                     notes.push(format!(
                         "另外「{label}」这一项没写端口数——补一句「N 个电口 / N 个光口」就能和上面几项一起配（本句暂未计入价格）"
                     ));
                     continue;
+                }
+                let mut had_zaiyao = had_zaiyao;
+                if comma_split && plain_wired && host_here && !acc_here {
+                    had_zaiyao = true; // 复用下方窄口子：落待定行、pricing=excluded
                 }
                 // round 508（T28 P2-506-1 窄口子）：库里有这类设备、只是没写端口数，不许归成
                 // 「另需采购（库里没有）」——那会把客户劝去别家买交换机。

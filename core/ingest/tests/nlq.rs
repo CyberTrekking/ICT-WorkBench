@@ -3392,3 +3392,29 @@ fn port_tail_with_two_candidates_is_not_left_to_guessing() {
         "两可时必须出声问：{notes:?}"
     );
 }
+
+// round 514（T28 P2-504-1 残余）：逗号连写的两台有线设备，各成一行；
+// 但 `30 台 AP，2 台交换机` 这种「一台喂另一台」的不能跟着放宽。
+#[test]
+fn comma_two_wired_hosts_each_keep_a_line() {
+    let d = demand_of("2 台交换机，1 台网关");
+    let lines = d["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "两台设备都要有行：{lines:?}");
+    let sw = lines.iter().find(|l| l["class"] == "switch").expect("交换机要落行");
+    assert_eq!(sw["qty"], 2);
+    assert_eq!(sw["pricing"], "excluded", "缺端口数按待定、不进价：{sw:?}");
+    assert!(
+        lines.iter().any(|l| l["class"] == "gateway"),
+        "网关也保留：{lines:?}"
+    );
+}
+
+#[test]
+fn comma_ap_with_switch_still_only_asks() {
+    let d = demand_of("30 台 AP，2 台交换机");
+    let lines = d["lines"].as_array().unwrap();
+    assert!(
+        !lines.iter().any(|l| l["class"] == "switch"),
+        "AP 语境下交换机只追问不出行（老口径）：{lines:?}"
+    );
+}
