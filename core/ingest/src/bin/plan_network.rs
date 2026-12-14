@@ -2004,7 +2004,17 @@ fn main() {
                 let perf_pair =
                     e.slot == "switch_capacity_gbps" || e.slot == "forwarding_mpps";
                 let cn = slot_cn(&e.slot);
-                match row.cand.supply.get(&e.slot).copied() {
+                // round 488（review 487 P3-487-2，P2）：端口类期望是**整单合计**，实配是**单台**——
+                // 拿合计去比单台，10 台 × 24 口（240 口）会报「要求 ≥240、实配 24、缺口 10 倍」。
+                // 端口槽位一律按「单台 × 台数」比；容量 / 转发率仍是单台指标，不乘。
+                let have = row.cand.supply.get(&e.slot).copied().map(|h| {
+                    if e.slot.ends_with("_ports") {
+                        h * (row.qty.max(1) as f64)
+                    } else {
+                        h
+                    }
+                });
+                match have {
                     Some(have) if e.demand > 0.0 && have + 1e-9 < e.demand => {
                         let ratio = e.demand / have.max(1e-9);
                         if ratio > 2.0 {

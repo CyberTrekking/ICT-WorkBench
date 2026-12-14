@@ -1325,7 +1325,9 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 hard.push(json!({"slot": "poe", "present": true}));
             }
         }
-        let label: String = clip(&disp, 24);
+        let label: String = canonical_switch_label(seg)
+            .map(str::to_string)
+            .unwrap_or_else(|| clip(&disp, 24));
         // D-484：GPON/EPON 光单元不是交换机，标成 pon 让品类准入直接挡掉，
         // 否则会拿一台普通 24 口 PoE 交换机去顶人家的光网络单元。
         // D-486：路由器/防火墙不是交换机。原来一律 class=switch，
@@ -4037,6 +4039,37 @@ fn collapse_unit_space(t: &str) -> String {
         out.push(' ');
     }
     out
+}
+
+/// 交换机段的**规范层名**（round 488，review 487 P3-487-1）。
+///
+/// 层名不是展示字段：`plan.rs::effective_layer(&label)` 靠「接入 / 汇聚 / 核心」判层位，
+/// `onu_layer_block_reason` 又据此决定「要不要拿 ONU 顶接入层」（D-559）。
+/// 487 把层名换成客户原句（「需要十个 24 口接入交换机」），层位于是从 `Some(access)` 变 `None`。
+/// 判据：**写了设备名 + 台数**（是一句需求）才给规范名；清单式规格行（`24口+4光口 9台`）保留原文——
+/// 那些行常常一层一种口数，canonical 化会把不同层并成同一个名字。
+fn canonical_switch_label(seg: &str) -> Option<&'static str> {
+    const DEV: [&str; 8] = [
+        "交换机", "路由器", "网关", "防火墙", "网桥", "OLT", "服务器", "机框",
+    ];
+    if !DEV.iter().any(|d| seg.contains(d)) || !seg.contains('台') {
+        return None;
+    }
+    // 写了层级词（二层 / 三层 / 接入层 / 汇聚层 / 核心层）的段保留原文——那是最值钱的信息，
+    // canonical 成「有线接入」等于把「二层」丢了（round 408 的截断测试就是这条）。
+    if ["二层", "三层", "接入层", "汇聚层", "核心层"]
+        .iter()
+        .any(|k| seg.contains(k))
+    {
+        return None;
+    }
+    if seg.contains("核心") {
+        Some("核心层")
+    } else if seg.contains("汇聚") {
+        Some("汇聚层")
+    } else {
+        Some("有线接入")
+    }
 }
 
 fn ge_unit_to_tai(t: &str) -> String {
