@@ -45,6 +45,7 @@ REGISTRY: dict[str, str] = {
     "import_spec_dump": "dealer",    # 官网参数导入（导入层，代理商口径）
     "load_rule": "dealer",           # 规则导入
     "parse_demand_text": "dealer",   # 需求文本解析工具
+    "parse_doc_table": "customer",   # 无头参数表反推 CLI（D-629 客户上传入口）
     "backfill_spec_queue": "dealer",  # 存量补参回填（运维侧，不进客户界面）
 }
 

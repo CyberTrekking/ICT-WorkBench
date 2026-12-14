@@ -12,8 +12,9 @@
   ② `core/` 下任何 `Cargo.toml` 不许引入网络 HTTP 客户端
      （reqwest / ureq / hyper / isahc / surf / attohttpc），也不许出现 api key 字段名
      （`api_key` / `firecrawl_api_key`）。
-  ③ 唯一允许的解析入口签名是 `to_markdown_bytes(&bytes, None)`——第二参必须是 `None`；
-     传 `Some(...)` 视为启用 OCR 配置，直接失败。
+  ③ （round 494 撤回）原「`to_markdown_bytes` 第二参必须是 `None`」这条判据**本身是错的**：
+     该参数是 `Option<Format>`（CSV 这类无签名格式必须显式给），与 OCR 无关。
+     真正的禁令是「不许出现 hosted / 云端 / key」，留在 ①②。
 
 退出码：0 = 干净；1 = 命中。`--self-test` 先自证判据（正例三条必须命中、反例三条必须干净）。
 
@@ -42,8 +43,6 @@ FORBIDDEN_TEXT = [
 # ② 解析层（core/）不许引入的 HTTP 客户端
 FORBIDDEN_CRATES = ["reqwest", "ureq", "hyper", "isahc", "surf", "attohttpc"]
 
-# ③ 唯一允许的 anydoc 调用形状：第二参必须是 None
-CALL_RE = re.compile(r"to_markdown_bytes\s*\(\s*[^,]+,\s*(Some\s*\(|None\s*\))")
 
 SKIP_DIRS = {"target", "node_modules", ".git", "临时", ".local", "reports", "docs"}
 
@@ -75,12 +74,6 @@ def scan(text: str) -> list[str]:
     return hits
 
 
-def check_call_shape(text: str) -> list[str]:
-    bad: list[str] = []
-    for m in CALL_RE.finditer(text):
-        if m.group(1).startswith("Some"):
-            bad.append(m.group(0))
-    return bad
 
 
 def main() -> int:
@@ -93,8 +86,6 @@ def main() -> int:
         text = p.read_text(encoding="utf-8", errors="ignore")
         for hit in scan(text):
             problems.append(f"{rel}: 出现禁用字样「{hit}」")
-        for bad in check_call_shape(text):
-            problems.append(f"{rel}: anydoc 调用形状不对「{bad}」——第二参必须是 None（无 OCR 配置）")
     for toml in (ROOT / "core").rglob("Cargo.toml"):
         if any(part in SKIP_DIRS for part in toml.parts):
             continue
@@ -121,7 +112,7 @@ def self_test() -> int:
     fails = 0
     # 正例：三条必须命中
     for t, want in [
-        ("anydoc::to_markdown_bytes(&b, Some(Ocr::Hosted))", "Ocr::Hosted"),
+        ("anydoc::to_markdown_bytes(&b, Some(Format::Csv)).map(|_| Ocr::Hosted)", "Ocr::Hosted"),
         ("let x = firecrawl_parse(url)", "firecrawl"),
         ("cfg: {ocr: hosted}", "ocr: hosted"),
     ]:
@@ -138,17 +129,10 @@ def self_test() -> int:
         if scan(t):
             print(f"  FAIL 自测反例被误伤：{t} → {scan(t)}")
             fails += 1
-    # 调用形状：None 干净、Some 报
-    if check_call_shape("to_markdown_bytes(&b, None)"):
-        print("  FAIL 自测：None 形状被误判")
-        fails += 1
-    if not check_call_shape("to_markdown_bytes(&b, Some(cfg))"):
-        print("  FAIL 自测：Some 形状没被拦")
-        fails += 1
     if fails:
         print(f"self-test: {6 + 2 - fails}/8 passed")
         return 1
-    print("self-test: 8/8 passed")
+    print("self-test: 6/6 passed")
     return 0
 
 

@@ -100,3 +100,83 @@ fn bool_words_are_conservative() {
     assert_eq!(maybe_bool("是否PoE", "视型号"), None, "说不清的写法不许猜");
     assert_eq!(maybe_bool("端口数", "8"), None, "非布尔参数名不折布尔");
 }
+
+// ------------------------------------------------ round 494：真实工程量清单接入
+use ictwb_ingest::doc::{infer_from_desc, is_bom_grid, markdown_tables, tables_to_demand, Table};
+
+#[test]
+fn markdown_tables_splits_rows_and_drops_alignment() {
+    let md = "前言\n\n| 型号 | 参数 | 值 |\n| --- | :---: | --- |\n| S5735 | 电口 | 24 |\n\n| 另表 |\n| --- |\n| 空 |  | 24 |\n";
+    let ts = markdown_tables(md);
+    assert_eq!(ts.len(), 2, "两张表要分开：{ts:?}");
+    assert_eq!(ts[0].rows.len(), 2, "对齐行不算数据行");
+    assert_eq!(ts[0].rows[0], vec!["型号", "参数", "值"]);
+    // 空单元格必须保留，否则「空 | 24」会错位成两列
+    assert_eq!(ts[1].rows[1], vec!["空", "", "24"]);
+}
+
+#[test]
+fn desc_sentence_yields_switch_slots() {
+    // 原句来自案例5 真实需求表（项目特征栏）
+    let text = "二层网管交换机，交换容量336Gbps，包转发率78Mpps，24口10/100/1000Mbps自适应电口交换机，固化4个SFP千兆光口，支持VLAN、ACL、端口镜像、端口聚合等功能";
+    let out = infer_from_desc(text, Some("交换机"));
+    let get = |s: &str| out.iter().find(|x| x.slot == Some(s)).map(|x| x.value.clone());
+    assert_eq!(get("switch_capacity_gbps").as_deref(), Some("336"));
+    assert_eq!(get("forwarding_mpps").as_deref(), Some("78"));
+    assert_eq!(get("copper_ports").as_deref(), Some("24"), "「24口…电口」要就近归槽：{out:?}");
+    assert_eq!(get("fiber_ports").as_deref(), Some("4"));
+    assert!(out.iter().all(|x| x.grade == Grade::Auto));
+}
+
+#[test]
+fn desc_requires_unit_right_after_number() {
+    // 「24 个机柜」不是电口；「交换容量」后面没单位也不许当 Gbps
+    let out = infer_from_desc("机房共 24 个机柜，交换容量待定", None);
+    assert!(out.is_empty(), "没有「指标名+数值+单位」就什么都不出：{out:?}");
+}
+
+#[test]
+fn bom_grid_names_each_row_and_skips_code_lines() {
+    // 案例1/5 的形状：子目编码 | 子目名称 | 项目特征 | 单位 | 合同数量
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量"],
+            &["916-10-2-1", "24口接入层交换机POE", "1.名称:24口接入层交换机POE 2.规格、型号:交换容量：336Gbps，包转发率：108Mpps，支持24个10/100/1000BASE-T电口,支持4个1G/10G BASE-X SFP+端口", "台", "5.00"],
+            &["916-3-2", "信息插座", "1.名称:单口六类有线数据信息插座 2.安装方式:综合考虑", "个", "109.00"],
+        ]),
+    }];
+    assert!(is_bom_grid(&t[0].rows), "名称 + 数量 列 = 清单网格");
+    let d = tables_to_demand(&t);
+    assert!(!d.refused);
+    let sw = d.models.iter().find(|m| m.model.as_deref() == Some("24口接入层交换机POE")).expect("要按名称分组");
+    assert_eq!(sw.slots.len(), 4, "容量/转发率/电口/光口四项：{sw:?}");
+    // 编码+数量那种行不许变成「有数字没参数名」的假待办
+    let names: Vec<_> = d.models.iter().filter_map(|m| m.model.clone()).collect();
+    assert!(names.contains(&"信息插座".to_string()));
+}
+
+#[test]
+fn name_and_desc_port_mismatch_is_flagged() {
+    // 案例1 原表 916-10-2-3：名称写 12 口，特征却写 24 个电口（客户表自身矛盾）
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量"],
+            &["916-10-2-3", "12口接入层交换机POE", "1.名称:12口接入层交换机POE 2.规格、型号:交换容量：336Gbps，包转发率：108Mpps，支持24个10/100/1000BASE-T电口", "台", "1.00"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let sw = &d.models[0];
+    assert_eq!(sw.model.as_deref(), Some("12口接入层交换机POE"));
+    assert!(
+        sw.unresolved.iter().any(|u| u.contains("名称写「12口」")),
+        "差异必须出声：{sw:?}"
+    );
+}
+
+#[test]
+fn text_only_doc_still_refuses() {
+    let t = vec![Table { rows: rows(&[&["说明"], &["本表仅描述安装要求，无参数"]]) }];
+    let d = tables_to_demand(&t);
+    assert!(d.refused, "整份文档无「参数名+值」依据 → C 档：{d:?}");
+    assert!(d.notes.iter().any(|n| n.contains(NO_HEAD_TABLE)));
+}

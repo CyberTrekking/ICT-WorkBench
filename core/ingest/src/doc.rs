@@ -189,8 +189,21 @@ pub fn infer_headerless(rows: &[Vec<String>]) -> Vec<Inferred> {
     let mut out: Vec<Inferred> = Vec::new();
     let mut any_signal = false;
     for row in rows {
-        let cells: Vec<&str> = row.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        // 长格（>20 字）是「项目特征」式描述句，交给 infer_from_desc 单独抽，
+        // 不在这里当参数名/值配对——否则一句话会被当成「同时命中多个槽位」的假待办。
+        let cells: Vec<&str> = row
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && s.chars().count() <= 20)
+            .collect();
         if cells.len() < 2 {
+            continue;
+        }
+        // 表头行 / 纯文字行（既没数字、别名也 0 命中）不算「参数表信号」，
+        // 也不许当 B 档塞人工队列——否则带表头的表会先冒出一堆假待办。
+        let has_num = cells.iter().any(|c| c.chars().any(|x| x.is_ascii_digit()));
+        let has_alias = cells.iter().any(|c| !alias_slot(*c).is_empty());
+        if !has_num && !has_alias {
             continue;
         }
         any_signal = true;
@@ -239,17 +252,12 @@ pub fn infer_headerless(rows: &[Vec<String>]) -> Vec<Inferred> {
         }
         if !emitted {
             // 有数字但认不出参数名 —— B 档（存疑转人工），不是拒答。
-            let has_num = cells.iter().any(|c| c.chars().any(|x| x.is_ascii_digit()));
             out.push(Inferred {
                 slot: None,
                 slot_version: 1,
                 value: cells.last().copied().unwrap_or("").to_string(),
                 grade: Grade::Manual,
-                why: if has_num {
-                    "这一行有数值，但没有可识别的参数名（别名表 0 命中）——转人工，不猜列义".to_string()
-                } else {
-                    "这一行没有数值也没有参数名——不构成参数表行".to_string()
-                },
+                why: "这一行有数值，但没有可识别的参数名（别名表 0 命中）——转人工，不猜列义".to_string(),
                 model_hint,
             });
         }
@@ -279,4 +287,455 @@ pub fn maybe_bool(name: &str, value: &str) -> Option<bool> {
         v if ["不支持", "否", "无", "no", "false", "0"].iter().any(|w| v.eq_ignore_ascii_case(w)) => Some(false),
         _ => None,
     }
+}
+
+
+// -------------------------------------------------------- 「项目特征」长文本 → 槽位
+//
+// 真实工程量清单里参数不在「参数名 | 值」这种竖表里，而是塞在一格长中文里：
+// 「二层网管交换机，交换容量336Gbps，包转发率78Mpps，24口10/100/1000Mbps自适应电口交换机，
+//  固化4个SFP千兆光口…」。这一节只做**就近**抽取：数值必须紧跟在指标名后面、
+// 单位对得上才落 A 档；对不上就什么都不出（宁可漏，不许猜）。
+
+/// 在 `text` 里找关键字后最近的一个数字，返回 `(数值, 数字结束位置)`。
+fn number_after(text: &str, kw: &str, win: usize) -> Option<(f64, usize)> {
+    let start = text.find(kw)? + kw.len();
+    let tail = &text[start..];
+    let mut begin: Option<usize> = None;
+    let mut stray = 0usize;
+    for (i, c) in tail.char_indices().take(win) {
+        if c.is_ascii_digit() {
+            begin = Some(i);
+            break;
+        }
+        if !"最大为约≥≤>=:：".contains(c) {
+            stray += 1;
+            if stray > 4 {
+                return None;
+            }
+        }
+    }
+    let b = begin?;
+    let mut end = b;
+    let mut seen_dot = false;
+    for c in tail[b..].chars() {
+        if c.is_ascii_digit() || (!seen_dot && c == '.') {
+            seen_dot |= c == '.';
+            end += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let num: f64 = tail[b..end].trim_end_matches('.').parse().ok()?;
+    Some((num, start + end))
+}
+
+/// 数值后面必须出现的单位（允许几个同义写法）。
+fn unit_follows(text: &str, at: usize, units: &[&str]) -> bool {
+    let tail: String = text[at..].chars().take(8).collect();
+    units.iter().any(|u| tail.contains(u))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_slot<'a>(
+    out: &mut Vec<Inferred>,
+    text: &str,
+    kw: &str,
+    units: &[&str],
+    scale: f64,
+    slot: &'static str,
+    model: Option<&'a str>,
+) {
+    let Some((num, end)) = number_after(text, kw, 12) else { return };
+    if !unit_follows(text, end, units) {
+        return;
+    }
+    let v = (num * scale).round();
+    let v = if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") };
+    out.push(Inferred {
+        slot: Some(slot),
+        slot_version: 1,
+        value: v,
+        grade: Grade::Auto,
+        why: format!("「{kw}」后紧接数值并带单位，直接归槽"),
+        model_hint: model.map(|s| s.to_string()),
+    });
+}
+
+/// 端口类：`N 口/个 …（电口|光口|SFP|RJ45）` 的「数字 + 量词 + 介质」就近匹配。
+fn push_ports(out: &mut Vec<Inferred>, text: &str, model: Option<&str>) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let b = i;
+        while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
+            i += 1;
+        }
+        let raw: String = chars[b..i].iter().collect();
+        let Ok(n) = raw.trim_end_matches('.').parse::<i64>() else { continue };
+        if i >= chars.len() || (chars[i] != '口' && chars[i] != '个') {
+            continue;
+        }
+        // 拿「量词后到标点为止」那一段判介质：真实写法是「24个10/100/1000BASE-T电口」，
+        // 中间隔了 10 个字符的速率串，固定窗口会切掉介质词。
+        let mut end = i + 1;
+        while end < chars.len() && end < i + 25 && !"，,。；;、".contains(chars[end]) {
+            end += 1;
+        }
+        let tail: String = chars[i + 1..end].iter().collect();
+        let slot = if tail.contains("万兆") && tail.contains('光') {
+            "fiber_10g_ports"
+        } else if tail.contains("光口") || tail.contains("SFP") || tail.contains("光纤") {
+            "fiber_ports"
+        } else if tail.contains("电口")
+            || tail.contains("以太网口")
+            || tail.contains("RJ45")
+            || tail.contains("网口")
+        {
+            "copper_ports"
+        } else {
+            i += 1;
+            continue;
+        };
+        out.push(Inferred {
+            slot: Some(slot),
+            slot_version: 1,
+            value: format!("{n}"),
+            grade: Grade::Auto,
+            why: "「数字+口/个」后接介质词，就近归槽".to_string(),
+            model_hint: model.map(|s| s.to_string()),
+        });
+        i += 1;
+    }
+}
+
+/// 一格长中文（项目特征列）→ 若干槽位。只认「指标名 + 数值 + 单位」紧邻的情形。
+pub fn infer_from_desc(text: &str, model: Option<&str>) -> Vec<Inferred> {
+    let mut out: Vec<Inferred> = Vec::new();
+    push_slot(&mut out, text, "交换容量", &["Gbps", "Tbps"], 1.0, "switch_capacity_gbps", model);
+    push_slot(&mut out, text, "背板带宽", &["Gbps", "Tbps"], 1.0, "switch_capacity_gbps", model);
+    push_slot(&mut out, text, "包转发率", &["Mpps"], 1.0, "forwarding_mpps", model);
+    push_slot(&mut out, text, "整机最大PoE输出", &["W"], 1.0, "poe_budget_w", model);
+    push_slot(&mut out, text, "PoE输出", &["W"], 1.0, "poe_budget_w", model);
+    push_slot(&mut out, text, "PoE供电功率", &["W"], 1.0, "poe_budget_w", model);
+    push_slot(&mut out, text, "终端带机量", &["台", "个"], 1.0, "client_capacity", model);
+    push_slot(&mut out, text, "带机量", &["台", "个"], 1.0, "client_capacity", model);
+    push_slot(&mut out, text, "无线速率", &["Mbps"], 1.0, "wifi_rate_mbps", model);
+    push_ports(&mut out, text, model);
+    // 同一 (槽位, 值) 只留第一条，避免一句话里重复描述翻倍
+    let mut seen: Vec<String> = Vec::new();
+    out.retain(|x| {
+        let k = format!("{:?}:{}", x.slot, x.value);
+        if seen.contains(&k) {
+            false
+        } else {
+            seen.push(k);
+            true
+        }
+    });
+    out
+}
+
+
+/// 表头里「名称/型号」所在列（用于把长描述归到某个设备名下）。
+fn name_column(rows: &[Vec<String>]) -> Option<usize> {
+    for r in rows.iter().take(10) {
+        for (i, c) in r.iter().enumerate() {
+            let c = c.trim();
+            if c.contains("项目名称") || c.contains("设备名称") || c.contains("名称") || c.contains("型号") {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// 长描述格通道：每行取最长的、>20 字的格，用 `infer_from_desc` 就近抽槽位。
+/// 一个都没抽到时报 B（「长描述里没抽到可识别指标」），不静默吞掉。
+pub fn desc_rows(rows: &[Vec<String>]) -> Vec<Inferred> {
+    let name_col = name_column(rows);
+    let mut out: Vec<Inferred> = Vec::new();
+    for row in rows {
+        let name = name_col
+            .and_then(|i| row.get(i))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let Some(desc) = row
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| s.chars().count() > 20)
+            .max_by_key(|s| s.chars().count())
+        else {
+            continue;
+        };
+        let got = infer_from_desc(desc, name.as_deref());
+        if got.is_empty() {
+            out.push(Inferred {
+                slot: None,
+                slot_version: 1,
+                value: desc.chars().take(40).collect(),
+                grade: Grade::Manual,
+                why: "长描述里没抽到可识别的指标（交换容量/包转发率/口数/PoE 功率都没对上）——转人工".to_string(),
+                model_hint: name.clone(),
+            });
+        } else {
+            out.extend(got);
+        }
+    }
+    out
+}
+
+
+/// 型号/条目名里的「N口」（`24口接入层交换机POE` → 24）。
+fn label_ports(label: &str) -> Option<i64> {
+    let chars: Vec<char> = label.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let b = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i < chars.len() && (chars[i] == '口' || chars[i] == '个') {
+                let n: String = chars[b..i].iter().collect();
+                return n.parse().ok();
+            }
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+// ---------------------------------------------------------------- Markdown 表格 → 行
+
+/// 一张表：逐行单元格（已去掉 Markdown 的竖线与对齐行）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Table {
+    pub rows: Vec<Vec<String>>,
+}
+
+/// 从 AnyDoc 产出的 GFM Markdown 里切表格。
+///
+/// 只认 `|` 打头的行；`|---|---|` 这类分隔行丢掉。表格之间以非 `|` 行断开。
+/// 空单元格保留成空串（不吞），否则「型号 | 空 | 24」会错位成两列。
+pub fn markdown_tables(md: &str) -> Vec<Table> {
+    let mut out: Vec<Table> = Vec::new();
+    let mut cur: Vec<Vec<String>> = Vec::new();
+    for line in md.lines() {
+        let t = line.trim();
+        if !t.starts_with('|') {
+            if !cur.is_empty() {
+                out.push(Table { rows: std::mem::take(&mut cur) });
+            }
+            continue;
+        }
+        // 去掉首尾竖线后按 `|` 切
+        let inner = t.trim_matches('|');
+        let cells: Vec<String> = inner.split('|').map(|c| c.trim().to_string()).collect();
+        // 对齐分隔行：全是 --- / :--- / ---:
+        let is_sep = cells.iter().all(|c| {
+            let c = c.trim();
+            !c.is_empty() && c.chars().all(|x| x == '-' || x == ':')
+        });
+        if is_sep {
+            continue;
+        }
+        cur.push(cells);
+    }
+    if !cur.is_empty() {
+        out.push(Table { rows: cur });
+    }
+    out
+}
+
+/// 一个型号下面归到的槽位（A 档）与待人工确认项（B 档）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelDraft {
+    /// 型号线索；没有型号列时是 `None`（汇总里写成「未标注型号」）。
+    pub model: Option<String>,
+    /// `(slot, 归一值)`。
+    pub slots: Vec<(String, String)>,
+    /// B 档待确认（理由原样带出，客户能复核）。
+    pub unresolved: Vec<String>,
+}
+
+/// 整份文档的反推结果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocDemand {
+    pub models: Vec<ModelDraft>,
+    /// 给结果页/日志的总账（含 C 档拒答码与 B 档计数）。
+    pub notes: Vec<String>,
+    /// 是否整份文档没有任何可归槽依据（C 档）。
+    pub refused: bool,
+}
+
+/// 表格 → 需求草稿。**按型号分组，不按列位置归槽**（归属来自 `infer_headerless`）。
+pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
+    let mut models: Vec<ModelDraft> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut refused_tables = 0usize;
+    let mut b_count = 0usize;
+    let mut conflict = 0usize;
+
+    for tb in tables {
+        let grid = is_bom_grid(&tb.rows);
+        let name_col = name_column(&tb.rows);
+        let mut any_slot = false;
+
+        for row in &tb.rows {
+            let cells: Vec<&str> = row.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+            if cells.len() < 2 {
+                continue;
+            }
+            // 名称：清单网格取「名称列」那一格；其它表沿用型号样单元格的识别。
+            let label = name_col
+                .and_then(|i| row.get(i))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| cells.iter().find(|c| looks_like_model(*c)).map(|s| s.to_string()));
+
+            let short: Vec<&str> = cells.iter().copied().filter(|c| c.chars().count() <= 20).collect();
+            let long = cells.iter().copied().filter(|c| c.chars().count() > 20).max_by_key(|c| c.chars().count());
+
+            let mut items: Vec<Inferred> = Vec::new();
+            // ① 短格「参数名 → 值」通道
+            let has_alias = short.iter().any(|c| !alias_slot(*c).is_empty());
+            if has_alias {
+                items.extend(infer_headerless(std::slice::from_ref(row)).into_iter().filter(|x| x.grade != Grade::Refuse));
+            }
+            // ② 长描述通道（项目特征栏）
+            if let Some(desc) = long {
+                let got = infer_from_desc(desc, label.as_deref());
+                if got.is_empty() && !has_alias {
+                    items.push(Inferred {
+                        slot: None,
+                        slot_version: 1,
+                        value: desc.chars().take(40).collect(),
+                        grade: Grade::Manual,
+                        why: "长描述里没抽到可识别的指标（交换容量/包转发率/口数/PoE 功率都没对上）——转人工"
+                            .to_string(),
+                        model_hint: label.clone(),
+                    });
+                } else {
+                    items.extend(got);
+                }
+            }
+            // ③ 都没有：清单网格里的纯编码/数量行不是参数表行，静默跳过；
+            //    非网格表才算「有数字没参数名」的 B 档。
+            if items.is_empty() && !has_alias && !grid {
+                let has_num = cells.iter().any(|c| c.chars().any(|x| x.is_ascii_digit()));
+                if has_num {
+                    items.push(Inferred {
+                        slot: None,
+                        slot_version: 1,
+                        value: cells.last().copied().unwrap_or("").to_string(),
+                        grade: Grade::Manual,
+                        why: "这一行有数值，但没有可识别的参数名（别名表 0 命中）——转人工，不猜列义".to_string(),
+                        model_hint: label.clone(),
+                    });
+                }
+            }
+
+            for item in items {
+                any_slot |= item.grade == Grade::Auto;
+                let key = item.model_hint.clone();
+                let idx = match models.iter().position(|m| m.model == key) {
+                    Some(i) => i,
+                    None => {
+                        models.push(ModelDraft { model: key, slots: Vec::new(), unresolved: Vec::new() });
+                        models.len() - 1
+                    }
+                };
+                match item.grade {
+                    Grade::Auto => {
+                        let slot = item.slot.expect("A 档必有槽位").to_string();
+                        let prev = models[idx]
+                            .slots
+                            .iter()
+                            .find(|(k, _)| *k == slot)
+                            .map(|(_, v)| v.clone());
+                        if let Some(prev_v) = prev {
+                            if prev_v != item.value {
+                                // 同一设备同一槽位两个口径：留第一个，第二个报冲突（不静默覆盖）。
+                                conflict += 1;
+                                let note = format!(
+                                    "「{slot}」出现两个取值（{prev_v} / {}），已取前者，后者需人工确认",
+                                    item.value
+                                );
+                                models[idx].unresolved.push(note);
+                            }
+                        }
+                        if models[idx].slots.iter().all(|(k, _)| *k != slot) {
+                            if slot == "copper_ports" {
+                                if let (Some(named), Ok(found)) =
+                                    (models[idx].model.as_deref().and_then(label_ports), item.value.parse::<i64>())
+                                {
+                                    if named != found {
+                                        conflict += 1;
+                                        let note = format!(
+                                            "名称写「{named}口」，特征里抽到电口 {found} 个——以特征为准，差异需人工确认"
+                                        );
+                                        models[idx].unresolved.push(note);
+                                    }
+                                }
+                            }
+                            models[idx].slots.push((slot, item.value));
+                        }
+                    }
+                    Grade::Manual => {
+                        b_count += 1;
+                        models[idx].unresolved.push(item.why);
+                    }
+                    Grade::Refuse => unreachable!("上面已过滤"),
+                }
+            }
+        }
+
+        if !any_slot {
+            refused_tables += 1;
+        }
+    }
+
+    // 全是「有名字没参数」的空壳型号，不算归槽成功（C 档：整份文档无依据）。
+    let has_any = models.iter().any(|m| !m.slots.is_empty());
+    if !has_any {
+        notes.push(format!("整份文档没有任何「参数名 + 值」结构，无法归槽（{NO_HEAD_TABLE}）"));
+        return DocDemand { models, notes, refused: true };
+    }
+    if b_count > 0 {
+        notes.push(format!(
+            "{b_count} 项参数名/取值认不准，已转人工确认（不阻断；清单见各型号 unresolved）"
+        ));
+    }
+    if conflict > 0 {
+        notes.push(format!("{conflict} 处同一槽位两个取值，已取前者并留冲突记录"));
+    }
+    if refused_tables > 0 {
+        notes.push(format!("{refused_tables} 张表没有任何可归槽依据，已跳过（{NO_HEAD_TABLE}）"));
+    }
+    DocDemand { models, notes, refused: false }
+}
+
+/// 工程量清单网格：表头同时有「名称/品名」与「数量或单位」列。
+/// 这类表的每一行是**一个条目**（名称 + 长特征 + 数量），不是「参数名 | 值」。
+pub fn is_bom_grid(rows: &[Vec<String>]) -> bool {
+    let mut has_name = false;
+    let mut has_qty = false;
+    for r in rows.iter().take(10) {
+        for c in r.iter() {
+            let c = c.trim();
+            if c.contains("名称") || c.contains("品名") || c.contains("子目") {
+                has_name = true;
+            }
+            if c.contains("数量") || c == "单位" || c.contains("工程量") {
+                has_qty = true;
+            }
+        }
+    }
+    has_name && has_qty
 }
