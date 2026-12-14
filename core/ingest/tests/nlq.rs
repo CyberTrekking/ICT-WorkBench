@@ -3208,3 +3208,26 @@ fn consecutive_digit_ranges_take_lower_bound_with_note() {
     let lines = d["lines"].as_array().expect("要有层");
     assert_eq!(lines[0]["qty"], 3.0, "确定值照旧：{d}");
 }
+
+#[test]
+fn hundred_prefix_fuzzy_qty_takes_lower_bound_with_note() {
+    // round 497（T28 round 494 P2-491-2 / P3-491-3）：`一百来 / 一百多 / 几百` 这一族原来被
+    // 「前面紧贴数字的区间词跳过」的守卫挡掉——`一百来个` 读成 1 台且静默，`一百来台` 直接 ERR。
+    for (t, lo, hi) in [
+        ("一百来个 8 口交换机", "100", "199"),
+        ("一百多个 8 口交换机", "100", "199"),
+        ("几百个 24 口交换机", "100", "999"),
+    ] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        assert_eq!(lines[0]["qty"], 100.0, "按下限 100 台：{t} → {d}");
+        let notes = d["parse_notes"].to_string();
+        assert!(
+            notes.contains(lo) && notes.contains(hi),
+            "区间说法要出声并写明上下限：{t} → {d}"
+        );
+    }
+    // 反例：`一百二十个` 是准数，不许被前缀规则吃掉。
+    let d = demand_of("一百二十个 8 口交换机");
+    assert_eq!(d["lines"][0]["qty"], 120.0, "一百二十个 = 120 台：{d}");
+}

@@ -4242,6 +4242,35 @@ fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
                 }
             }
         }
+        // round 497（T28 round 494 P2-491-2 / P3-491-3）：`一百来 / 一百多 / 几百 / 几百来` 这一族
+        // 原来一头撞在「前面紧贴数字的区间词跳过」的守卫上——`一百来个` 被读成 1 台且不出声，
+        // `一百来台` 直接 ERR，`几百个` 读到 100 但不出声。这里先按前缀整段吃掉，统一按下限出声。
+        for (w, lo, hi) in [
+            ("一百来", 100u32, 199u32),
+            ("一百多", 100u32, 199u32),
+            ("几百来", 100u32, 999u32),
+            ("几百多", 100u32, 999u32),
+            ("几百", 100u32, 999u32),
+        ] {
+            let wc: Vec<char> = w.chars().collect();
+            if i + wc.len() > b.len() || b[i..i + wc.len()] != wc[..] {
+                continue;
+            }
+            let mut j = i + wc.len();
+            while j < b.len() && b[j] == ' ' {
+                j += 1;
+            }
+            if !matches!(b.get(j), Some('个') | Some('台')) || !unit_is_tai(&b, j) {
+                continue;
+            }
+            out.push_str(&lo.to_string());
+            out.push('台');
+            notes.push(format!(
+                "「{w}」是区间说法（{lo}～{hi} 台）——台数已按下限 {lo} 台算，实际请确认；要准数请直接写「{lo} 台」或「N 台」重出"
+            ));
+            i = j + 1;
+            continue 'outer;
+        }
         for (w, lo) in FUZZY {
             let wc: Vec<char> = w.chars().collect();
             if i + wc.len() > b.len() || b[i..i + wc.len()] != wc[..] {
