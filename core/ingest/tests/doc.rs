@@ -542,6 +542,38 @@ fn ten_gig_combo_does_not_come_back_as_gigabit_combo() {
     assert!(of("combo_ports").is_empty(), "万兆复用不许落到千兆槽：{got:?}");
 }
 
+// ── round 539：无线制式（Wi-Fi 4/5/6/7）要读得出来，兼容列表不许当上限 ────────
+#[test]
+fn wifi_standard_is_read_from_the_highest_grade_mentioned() {
+    use ictwb_ingest::doc::wifi_standard_in;
+    // 真实清单三种写法
+    assert_eq!(wifi_standard_in("支持Wi-Fi 6 协议"), Some(6), "Wi-Fi 空格写法");
+    assert_eq!(wifi_standard_in("802.11ax双频四流WIFI6"), Some(6), "无空格大写 + IEEE 代号");
+    assert_eq!(wifi_standard_in("支持802.11a/b/g/n/ac Wave2"), Some(5), "只有 ac");
+    // 兼容列表不能当上限：这是官网原值里最常见的写法
+    assert_eq!(
+        wifi_standard_in("Wi-Fi 6（IEEE 802.11ax）标准，兼容IEEE 802.11a/b/g/n/ac标准"),
+        Some(6),
+        "兼容 802.11ac 不等于它是 Wi-Fi 5"
+    );
+    assert_eq!(wifi_standard_in("Wi-Fi 7（IEEE 802.11be）"), Some(7));
+    assert_eq!(wifi_standard_in("Wi-Fi 4（IEEE 802.11b/g/n）"), Some(4));
+    // 认不出就不猜：只写 a/b/g 的老机型不给档位，别臆造 4
+    assert_eq!(wifi_standard_in("支持802.11a/b/g"), None);
+    assert_eq!(wifi_standard_in("完成本清单项目所需的一切相关工作"), None);
+}
+
+#[test]
+fn wifi_standard_lands_in_its_own_slot_from_a_bill_row() {
+    let got = ictwb_ingest::doc::infer_from_desc("放装AP | 支持Wi-Fi 6 协议 | 整机速率2.975Gbps", Some("AP"));
+    let std: Vec<&String> = got
+        .iter()
+        .filter(|i| i.slot == Some("wifi_standard"))
+        .map(|i| &i.value)
+        .collect();
+    assert_eq!(std, vec![&"6".to_string()], "整单特征里写的制式要落到 wifi_standard：{got:?}");
+}
+
 // ── round 532（T28 P3-527-1）：汇总那个数必须等于各型号明细之和 ────────────────
 #[test]
 fn the_summary_count_equals_the_sum_of_every_model_s_unresolved() {

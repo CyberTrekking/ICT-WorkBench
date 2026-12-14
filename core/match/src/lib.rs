@@ -141,6 +141,10 @@ pub const REGISTERED_SLOTS: &[&str] = &[
     // 读值走判断题的同一套证据权力，所以移进白名单。round 347 时它标注 pending，
     // 是因为当时口径未定，进了白名单等于提前发判定权（review 347 P2-347-1）。
     "combo_ports",
+    // D-676（round 539）：无线制式（Wi-Fi 4/5/6/7 → 4/5/6/7）。库里 50 台 AP / 无线网关的
+    // 官网「Wi-Fi标准」一直没接；客户写「802.11ax / Wi-Fi 6」时引擎只按速率卡，速度够但制式
+    // 不对的机（Wi-Fi 5 也能跑 1775Mbps）照样中标。它是单调量（越高越好），适合 at_least。
+    "wifi_standard",
     // D-575：整机带机量（官网「推荐整机带终端数」）。round 281 补了数据却没登记，
     // `judge()` 对未登记槽位一律不出判定 → 凡写了 terminals 的需求整层不可交付。
     "client_capacity",
@@ -905,6 +909,15 @@ pub const FIELD_RULES: &[FieldRule] = &[
         // 等级 E1、已验证、非人工补录；其中 74 台 30W、1 台 90W。
         // 放开后「单口 ≥30W」这类要求能正常筛，不再整层判不出。
         exclude: &[],
+        slot_unregistered: false,
+    },
+    // D-676（round 539）：无线制式。**必须排除分频段那两个标题**——官网三行：
+    // 「Wi-Fi标准」（整机）、「Wi-Fi标准（2.4GHz）」、「Wi-Fi标准（5GHz）」。
+    // 只按 include 取第一行，撞上分频段那行就会把「2.4G 只到 Wi-Fi 4」的整机判成 Wi-Fi 4。
+    FieldRule {
+        slot: "wifi_standard",
+        include: &["Wi-Fi标准", "Wi-Fi 标准"],
+        exclude: &["2.4GHz", "5GHz"],
         slot_unregistered: false,
     },
     FieldRule {

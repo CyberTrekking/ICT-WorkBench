@@ -29,6 +29,9 @@ slots:
   - {id: uplink_speed, version: 1, demand_key: null}
   - {id: ap_capacity, version: 1, demand_key: ap_capacity}
   - {id: wifi_rate_mbps, version: 1, demand_key: wifi_rate_mbps}
+  # round 539：无线制式（Wi-Fi 4/5/6/7 记 4/5/6/7）。库里有 50 台 AP/网关的官网「Wi-Fi标准」，
+  # 之前一条都没接：案例 5/6/11 写「802.11ax / Wi-Fi 6」，引擎只按速率卡，等于没看见这条硬要求。
+  - {id: wifi_standard, version: 1, demand_key: wifi_standard}
   - {id: scene, version: 1, demand_key: scene, consumer: rule_only}
   - {id: scene_area_band, version: 1, demand_key: scene_area_band, consumer: rule_only}
   - {id: onu_port_max, version: 1, demand_key: null}

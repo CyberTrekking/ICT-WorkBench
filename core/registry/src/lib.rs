@@ -211,9 +211,11 @@ mod tests {
         // 判定面 35 → 36。它不单独当硬约束槽，值由 `core/match::shared_port_budget` 读。
         // 新增槽位时这两个数要同步改——它们是「注册表没被偷偷加塞」的守卫，不是估算值
         // round 446（P3-444-2）再补 combo_10g_ports（万兆复用单列，consumer=rule_only）
-        assert_eq!(r.slots.len(), 41, "36 判定 + 2 上下文 + 3 只入库");
+        // round 539（D-676）：再补 wifi_standard（无线制式），既入库也接判定 → 37 判定，
+        // 总数 42 = 37 判定 + 2 上下文 + 3 只入库。
+        assert_eq!(r.slots.len(), 42, "37 判定 + 2 上下文 + 3 只入库");
         let judgeable = r.slots.iter().filter(|s| s.consumer.as_deref() != Some("rule_only")).count();
-        assert_eq!(judgeable, 36, "参与硬约束判定的 36 个");
+        assert_eq!(judgeable, 37, "参与硬约束判定的 37 个");
         assert!(r.is_partial());
         assert!(r.planned_total > 12);
         assert!(r.slots.iter().any(|s| s.id == "poe_in_w"), "T12 建议换入 poe_in_w");

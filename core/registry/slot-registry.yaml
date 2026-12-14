@@ -82,6 +82,11 @@ slots:
     label: 整机最大无线速率
     demand_key: wifi_rate_mbps
     reason: "D-442：官网「整机最大无线速率」，soft 槽位，只用于偏离注明与打分"
+  - id: wifi_standard
+    version: 1
+    label: 无线制式（Wi-Fi N）
+    demand_key: wifi_standard
+    reason: "D-676（round 539）：官网「Wi-Fi标准」（整机口径，排除 2.4GHz/5GHz 分频段两行），Wi-Fi 4/5/6/7 记 4/5/6/7，取最高制式、兼容列表不当上限。硬槽位：客户写「Wi-Fi 6 / 802.11ax」时只按速率卡会放过 Wi-Fi 5 机型。数据 48 台（official_field / E1），由 scripts/import_wifi_standard.py 导入。**不是「必须有值」**：AP 层没写制式就不加这条要求"
   - id: need_ac
     version: 1
     label: 是否需要 AC

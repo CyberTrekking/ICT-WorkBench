@@ -1428,6 +1428,12 @@ pub fn bom_layers_with_capacity(
                     hard.push(json!({"slot": "wifi_rate_mbps", "at_least": m}));
                     notes.push(format!("「{label}」按整机速率 ≥ {m} Mbps 卡"));
                 }
+                // round 539（D-676）：客户写「Wi-Fi 6 / 802.11ax」时原来一个字都没读，
+                // 只按速率卡——Wi-Fi 5 的机器跑到同样的速率照样中标。制式是硬指标，单列。
+                if let Some(std) = crate::doc::wifi_standard_in(seg) {
+                    hard.push(json!({"slot": "wifi_standard", "at_least": std}));
+                    notes.push(format!("「{label}」按无线制式 ≥ Wi-Fi {std} 卡（描述里写到的最高制式）"));
+                }
                 lines.push(json!({"label": label, "class": "ap", "qty": qty, "hard": hard}));
                 continue;
             }
@@ -1874,6 +1880,21 @@ pub fn bom_layers_with_capacity(
         } else {
             "switch"
         };
+        // round 539（D-676）：AP 层的无线制式。先看本段，本段没写就看整单——「Wi-Fi 6」常常
+        // 只在标题或备注里写一次，段内一个字没有；整单写了就当整单的 AP 都要这个档。
+        if cls == "ap"
+            && !hard.iter().any(|r| r["slot"].as_str() == Some("wifi_standard"))
+        {
+            if let Some(std) =
+                crate::doc::wifi_standard_in(seg).or_else(|| crate::doc::wifi_standard_in(text))
+            {
+                hard.push(json!({"slot": "wifi_standard", "at_least": std}));
+                notes.push(format!(
+                    "「{item_label}」按无线制式 ≥ Wi-Fi {std} 卡（写到的最高制式；兼容写法不算上限）",
+                    item_label = label
+                ));
+            }
+        }
         // round 402（P3-395-1，清单路径）：多台时把「每台 / 合计」写出来。
         //
         // `to_demand` 那条路已经补了 `port_basis`；但真实需求（`48个电口 3台`）走的是**清单

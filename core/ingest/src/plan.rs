@@ -1020,6 +1020,8 @@ pub fn slot_label(slot: &str) -> &str {
         // D-575 补的槽位漏了中文名，结果页直接甩出 `client_capacity`（review 283 建议①顺带）。
         "client_capacity" => "推荐整机带终端数",
         "wifi_rate_mbps" => "整机速率(Mbps)",
+        // round 539：需求侧写「Wi-Fi 6」时参数表里得看得懂这一列
+        "wifi_standard" => "无线制式(Wi-Fi N)",
         "fw_throughput_gbps" => "防火墙吞吐(Gbps)",
         // round 352（review 351 P3-2）：联合账的淘汰理由要能进「为什么淘汰这台」面板，
         // 否则会把 `port_budget` 原词甩给客户。

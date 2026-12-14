@@ -426,6 +426,62 @@ fn bare_port_count(name: &str) -> Option<i64> {
     None
 }
 
+/// 无线制式（Wi-Fi 4/5/6/7）→ 4/5/6/7。round 539（D-676）。
+///
+/// 真实清单的写法五花八门：`支持Wi-Fi 6 协议`、`802.11ax双频四流WIFI6`、
+/// `支持802.11a/b/g/n/ac Wave2`。一律按**最高**制式取——兼容列表是往下兼容，不是上限；
+/// 把「Wi-Fi 6，兼容 802.11a/b/g/n」读成 4 会白白淘汰对的机器。
+/// 只认得出 ≥4 的档；`802.11a/b/g`（Wi-Fi 3 及更早）不认，返回 None 不臆造档位。
+pub fn wifi_standard_in(text: &str) -> Option<u8> {
+    let low = text.to_lowercase();
+    // 去掉空白再找：「Wi-Fi 6」「Wi - Fi 6」「WiFi6」都得认（真实清单三种写法都有）
+    let compact: String = low.chars().filter(|c| !c.is_whitespace()).collect();
+    let chars: Vec<char> = compact.chars().collect();
+    let mut best: Option<u8> = None;
+    let mut bump = |n: u8| {
+        if best.is_none_or(|b| n > b) {
+            best = Some(n);
+        }
+    };
+    for pat in ["wi-fi", "wifi"] {
+        let p: Vec<char> = pat.chars().collect();
+        let mut i = 0usize;
+        while i + p.len() < chars.len() {
+            if chars[i..i + p.len()] == p[..] {
+                let n = chars[i + p.len()];
+                if ('4'..='7').contains(&n) {
+                    bump(n as u8 - b'0');
+                }
+            }
+            i += 1;
+        }
+    }
+    // IEEE 代号：`802.11ax` / `802.11a/b/g/n/ac` 这类斜杠串一起处理——
+    // 从每个 `802.11` 起，取到下一个非 [ASCII 字母数字 / . ] 为止的**词**，再看词尾是什么。
+    // 逐个代号配子串会漏「/ac」写法（`802.11a/b/g/n/ac` 里根本没有 `802.11ac`）。
+    for (idx, _) in low.match_indices("802.11") {
+        let tail: String = low[idx + 6..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '/' || *c == '.')
+            .collect();
+        let n = if tail.contains("be") {
+            Some(7u8)
+        } else if tail.contains("ax") {
+            Some(6)
+        } else if tail.contains("ac") {
+            Some(5)
+        } else if tail.ends_with('n') {
+            Some(4)
+        } else {
+            None
+        };
+        if let Some(n) = n {
+            bump(n);
+        }
+    }
+    best
+}
+
 fn push_ports(out: &mut Vec<Inferred>, text: &str, model: Option<&str>) {
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0usize;
@@ -501,6 +557,17 @@ pub fn infer_from_desc(text: &str, model: Option<&str>) -> Vec<Inferred> {
     push_slot(&mut out, text, "终端带机量", &["台", "个"], 1.0, "client_capacity", model);
     push_slot(&mut out, text, "带机量", &["台", "个"], 1.0, "client_capacity", model);
     push_slot(&mut out, text, "无线速率", &["Mbps"], 1.0, "wifi_rate_mbps", model);
+    // round 539：先按制式识别（它不依赖「指标名+数字+单位」那种句式），再走端口
+    if let Some(std) = wifi_standard_in(text) {
+        out.push(Inferred {
+            slot: Some("wifi_standard"),
+            slot_version: 1,
+            value: std.to_string(),
+            grade: Grade::Auto,
+            why: format!("描述里写了 Wi-Fi {} 制式（含兼容写法，取最高档）", std),
+            model_hint: model.map(|s| s.to_string()),
+        });
+    }
     push_ports(&mut out, text, model);
     // 同一 (槽位, 值) 只留第一条，避免一句话里重复描述翻倍
     let mut seen: Vec<String> = Vec::new();
