@@ -252,6 +252,33 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
 
     fn starts_qty_device(s: &str) -> bool {
         let s = s.trim_start();
+        // round 504（T28 P3-499-1）：原来只认「N 台 + 设备」这一个语序，
+        // `2 台 24 口交换机，服务器 1 台` 的右段写成「设备 + 台数」，判不成独立段 →
+        // 并回左段 → 服务器那台一个字都不剩。这里补「设备名 + 数字 + 台」这一种语序。
+        {
+            let dev = strip_modifiers(s);
+            if let Some(d) = DEVICES.iter().find(|d| dev.starts_with(**d)) {
+                let rest = dev[d.len()..].trim_start();
+                let mut e = 0usize;
+                let mut cnt = 0usize;
+                for (i, c) in rest.char_indices() {
+                    if c.is_ascii_digit() {
+                        cnt += 1;
+                        e = i + c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if cnt > 0 && rest[e..].trim_start().starts_with('台') {
+                    return true;
+                }
+                if let Some((_, used)) = cn_numeral_prefix(rest) {
+                    if rest[used..].trim_start().starts_with('台') {
+                        return true;
+                    }
+                }
+            }
+        }
         // round 464（review 462 P3-462-1）：`30 台 AP，共 2 台交换机` 里的「共」会把句首的后缀吃掉，
         // `"共 2 台交换机"` 不以数字开头 → 不拆 → 整句并成一段 → 拒答只提交换机，AP 那半无声消失。
         // 「共 / 合计 / 总共」只是语气词，去掉不影响台数。
