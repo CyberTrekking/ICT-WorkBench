@@ -3822,3 +3822,33 @@ fn segments_with_different_port_wording_are_not_split() {
     let qty = lines[0]["qty"].as_f64().unwrap_or(0.0);
     assert_eq!(qty, 2.0, "台数不许被拆到别的层：{lines:?}");
 }
+
+// round 552（自查，T28 未覆）：「每台 …」续句不能把后面的设备吃掉。
+// 456 的「端口主人」规则本意是 `机房 24 个电口，2 台交换机`（这批口归后面那台），
+// 但 `40 台接入交换机，每台 24 个电口，1 台核心交换机 24 个电口` 里「每台 24 个电口」
+// 是前一行的单机规格，不是「这批口归核心」。不区分就整句并成一层：
+// 层名取「核心层」、台数取 40、口数 24+24=48——客户要 1 台核心，方案给 40 台核心。
+#[test]
+fn a_per_unit_clause_does_not_swallow_the_next_device() {
+    let d = demand_of("40 台接入交换机，每台 24 个电口，1 台核心交换机 24 个电口");
+    let lines = d["lines"].as_array().expect("要成层");
+    assert_eq!(lines.len(), 2, "两台设备要成两层：{lines:?}");
+    assert_eq!(lines[0]["label"], "有线接入");
+    assert_eq!(lines[1]["label"], "核心层");
+    let qty: Vec<f64> = lines.iter().filter_map(|l| l["qty"].as_f64()).collect();
+    assert_eq!(qty, vec![40.0, 1.0], "台数不许串台：{qty:?}");
+    assert!(
+        lines[0]["port_basis"].as_str().unwrap_or("").contains("每台"),
+        "第一层要按每台读：{:?}",
+        lines[0]["port_basis"]
+    );
+}
+
+// 反向：真正的「场所 + 纯端口」仍归后面那台设备（456 的老口径不许被本轮改坏）。
+#[test]
+fn site_ports_still_belong_to_the_device_after_the_comma() {
+    let d = demand_of("机房 24 个电口，2 台交换机");
+    let lines = d["lines"].as_array().expect("要成层");
+    assert_eq!(lines.len(), 1, "这是「这批口由 2 台交换机接」：{lines:?}");
+    assert_eq!(lines[0]["qty"], 2.0);
+}

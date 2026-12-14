@@ -432,6 +432,14 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             let port_word = prev.contains('口');
             let owner = PORT_OWNERS.iter().any(|d| part.contains(d));
             let left_named = has_device(prev) && !ap_copper_ports_without_qty(prev);
+            // round 552（自查，T28 未覆）：左段是「每台 …」的**续句**时，它描述的是上一台设备的
+            // 单机规格，不是「这批口归右边那台」（456 的端口主人规则）。不区分的话
+            // `40 台接入交换机，每台 24 个电口，1 台核心交换机 24 个电口` 里最后那个逗号不拆，
+            // 整句并成一层：层名取「核心层」、台数取 40、口数 24+24=48 —— 客户要 1 台核心变 40 台核心。
+            let prev_per_unit = {
+                let p = prev.trim_start();
+                p.starts_with('每') || p.contains("每台") || p.contains("单台")
+            };
             // round 458（D-590 解除）：反向写法 `30 台 AP，机房 4 个光口` —— 左边是带台数的设备，
             // 右边是「场所 + 纯端口」。整段并成一层时，4 个口被按 30 台摊成「每台 ≥4 口」，
             // 客户实际要的是机房那一台交换机有 4 个光口。
@@ -449,7 +457,10 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
                 // 自己带口数和台数，一定是另一层，不是上一层的尾巴。
                 out.push('；');
                 changed = true;
-            } else if (port_word || left_named) && starts_qty_device(part) && !(owner && !left_named) {
+            } else if (port_word || left_named)
+                && starts_qty_device(part)
+                && !(owner && !left_named && !prev_per_unit)
+            {
                 out.push('；');
                 changed = true;
             } else {
@@ -1027,7 +1038,18 @@ pub fn bom_layers_with_capacity(
             // 只在**确实被逗号拆过**的句子里拆尾巴（`comma_split`）：`2 台交换机，24 个电口` 这种
             // 右边不是设备的句子，split_comma_layers 不动它，整段本来就该按「2 台、24 口」读；
             // 在这里拆反而把台数那半送进「没有端口数」的出口，2 台会丢掉（round 522 实测撞过）。
-            if let Some((head, tail)) = if comma_split { split_port_tail(&piece) } else { None } {
+            // round 552（自查）：「每台 …」是上一台设备的单机规格，不是另一样设备。
+            // 拆出去之后它会被记到「本单唯一的这台设备」上、还多一条误导提示，层名也退化成
+            // 「交换机 40 台」。整段留着，才会走「按 40 台分：每台 ≥24 口」和「有线接入」。
+            let tail_split = if comma_split {
+                split_port_tail(&piece).filter(|(_, tail)| {
+                    let t = tail.trim_start();
+                    !(t.starts_with('每') || t.contains("每台") || t.contains("单台"))
+                })
+            } else {
+                None
+            };
+            if let Some((head, tail)) = tail_split {
                 // 两半各用自己那段当层名：`1 台网关，24 个电口` 不能整串当一层的名字。
                 origs.push(head.clone());
                 segs.push(head);
