@@ -531,7 +531,9 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
         });
     } else {
         for (i, item) in raw_lines.iter().enumerate() {
-            if item.get("pending_spec").and_then(|x| x.as_bool()).unwrap_or(false) {
+            let excluded = item.get("pending_spec").and_then(|x| x.as_bool()).unwrap_or(false)
+                || item.get("pricing").and_then(|x| x.as_str()) == Some("excluded");
+            if excluded {
                 let label = item
                     .get("label")
                     .and_then(|x| x.as_str())

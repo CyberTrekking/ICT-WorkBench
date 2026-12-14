@@ -3263,6 +3263,7 @@ fn zaiyao_device_without_ports_stays_as_line_not_out_of_scope() {
     assert_eq!(sw.len(), 1, "交换机应成一行：{lines:?}");
     assert_eq!(sw[0]["qty"], 2);
     assert_eq!(sw[0]["pending_spec"], true);
+    assert_eq!(sw[0]["pricing"], "excluded", "契约字段 pricing 必须写\"excluded\"");
     let gw: Vec<_> = lines.iter().filter(|l| l["class"] == "gateway").collect();
     assert_eq!(gw.len(), 1);
     assert_eq!(gw[0]["qty"], 1);

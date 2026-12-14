@@ -1304,7 +1304,10 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                             "class": class,
                             "qty": qty,
                             "hard": [],
-                            "pending_spec": true
+                            "pending_spec": true,
+                            // 契约字段（contracts/demand-schema.yaml `line_fields.pricing`）：
+                            // excluded 的行只进待定清单，不得进入候选召回 / 打分 / 计价。
+                            "pricing": "excluded"
                         }));
                         continue;
                     }
