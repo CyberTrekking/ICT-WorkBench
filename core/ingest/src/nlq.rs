@@ -1756,7 +1756,7 @@ fn is_cn_num(c: char) -> bool {
     matches!(
         c,
         '零' | '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '百' | '千'
-            | '万' | '两'
+            | '万' | '两' | '廿' | '卅' | '卌'
     )
 }
 
@@ -1769,7 +1769,13 @@ fn cn_value(t: &str) -> Option<u32> {
     if t.is_empty() {
         return None;
     }
-    let s = t.replace('两', "二");
+    // round 490：`廿 / 卅 / 卌` 是**确定值**（20 / 30 / 40），不是区间词——484 交接里把它
+    // 混进「区间/模糊不猜」一起拒答，是把词表缺字当成安全边界。这里先展开成标准写法再走同一套取值。
+    let s = t
+        .replace('两', "二")
+        .replace('廿', "二十")
+        .replace('卅', "三十")
+        .replace('卌', "四十");
     let digit = |c: char| "零一二三四五六七八九".chars().position(|x| x == c).map(|i| i as u32);
     // section 是「万」以下的这一段（如 `三千五百`），total 是已经进位的万级部分。
     let mut total = 0u32;
