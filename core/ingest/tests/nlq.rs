@@ -3294,3 +3294,24 @@ fn server_stays_out_of_scope_with_visible_reason() {
     assert_eq!(oos.len(), 1, "服务器须落 out_of_scope：{lines:?}");
     assert!(oos[0]["label"].as_str().unwrap().contains("服务器"));
 }
+
+#[test]
+fn semicolon_port_tail_attaches_to_previous_switch() {
+    // round 510 / P2-506-2：`要 2 台交换机；再要 24 个电口` 旧版把 2 台折成 1 台、24 口静默消失。
+    let d = demand_of("要 2 台交换机；再要 24 个电口");
+    let lines = d["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "只该有一行交换机：{lines:?}");
+    assert_eq!(lines[0]["class"], "switch");
+    assert_eq!(lines[0]["qty"], 2);
+    assert!(lines[0].get("pending_spec").is_none(), "补到端口数后不该再是待定");
+    let hard = lines[0]["hard"].as_array().unwrap();
+    assert!(
+        hard.iter().any(|h| h["slot"] == "copper_ports" && h["at_least"].as_f64() == Some(24.0)),
+        "24 口必须挂到这一行：{hard:?}"
+    );
+    assert!(
+        d["parse_notes"].to_string().contains("纯端口要求"),
+        "挂账要有说法：{}",
+        d["parse_notes"]
+    );
+}

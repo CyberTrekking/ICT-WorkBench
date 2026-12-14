@@ -915,6 +915,46 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     for (seg_i, seg) in segs.iter().enumerate() {
         let disp: String = origs.get(seg_i).cloned().unwrap_or_else(|| seg.clone());
         let Some(qty) = qty_of(seg) else {
+            // round 510（T28 P2-506-2）：`要 2 台交换机；再要 24 个电口` 里，后半段是纯端口要求，
+            // 分号已经把它切开，但上一行的端口槽没被补上——结果是「2 台交换机（端口待定）」+ 24 口
+            // 静默消失（旧版更糟：2 台被折成 1 台）。这里只做一件事：**纯端口段紧跟一行交换机时，
+            // 把端口挂回那一行**，并把 pending_spec 摘掉（有了端口数就能定价）。
+            // 只认「上一行是 switch」——网关/AP 的纯端口语义另有口径，不在这一条里猜。
+            {
+                let (cu, fi) = sum_ports(seg);
+                if (cu > 0 || fi > 0) && !looks_like_ap(seg) {
+                    let mut attached = false;
+                    if let Some(last) = lines.last_mut() {
+                        if last.get("class").and_then(|x| x.as_str()) == Some("switch") {
+                            let obj = last.as_object_mut();
+                            if let Some(o) = obj {
+                                let hard = o
+                                    .entry("hard".to_string())
+                                    .or_insert_with(|| json!(Vec::<Value>::new()));
+                                if let Some(arr) = hard.as_array_mut() {
+                                    if cu > 0 {
+                                        arr.push(json!({"slot": "copper_ports", "at_least": cu}));
+                                    }
+                                    if fi > 0 {
+                                        arr.push(json!({"slot": "fiber_ports", "at_least": fi}));
+                                    }
+                                }
+                                o.remove("pending_spec");
+                                if let Some(lb) = o.get_mut("label").and_then(|x| x.as_str()).map(|x| x.replace("（端口待定）", "")) {
+                                    o.insert("label".to_string(), json!(lb));
+                                }
+                                attached = true;
+                                notes.push(format!(
+                                    "「{seg}」是纯端口要求，已算到上一行的交换机上（不是另加一台设备）——若这是另一台设备的端口，请单独写一行「N 台 … {cu} 口」"
+                                ));
+                            }
+                        }
+                    }
+                    if attached {
+                        continue;
+                    }
+                }
+            }
             // D-588（round 453）：逗号连写拆出来的「机房 4 个光口」这类段——只写了口、没写台数。
             // 以前直接跳过：于是 30 台 AP 那层还在、4 个光口那层凭空消失，客户看到的方案里
             // 机房那台交换机根本不存在。只在「原话确实被逗号拆过」时补，且按 1 台占位并说明，
