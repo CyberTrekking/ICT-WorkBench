@@ -761,7 +761,27 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     // round 503（T28 P2-499-2 同族）：`要 2 台 24 口交换机 再要 1 台网关` 里没有逗号，
     // 「再要」后面那台网关整段消失、零提示。这里把「再要」当成显式分段词（它语义就是「另加一样」）。
     // 只替换「再要」——「还要」常接同一台的端口要求（`…还要 24 个电口`），拆它会拆坏。
-    let clause_text = text.replace("再要", "；");
+    // round 505（T28 P2-503-1）：`再要` 后面如果只是端口要求（`再要 24 个电口`），
+    // 它是同一台的规格，不是另一样设备——一律替换会把它拆出去、端口槽静默消失。
+    // 只在「`再要` 后一段里确实带台数」时才当分段词。
+    let clause_text = {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(i) = rest.find("再要") {
+            let (head, tail) = rest.split_at(i);
+            out.push_str(head);
+            let after = &tail["再要".len()..];
+            let window: String = after.chars().take(16).collect();
+            if window.contains('台') {
+                out.push('；');
+            } else {
+                out.push_str("再要");
+            }
+            rest = after;
+        }
+        out.push_str(rest);
+        out
+    };
     let (split_text, comma_split) = split_comma_layers(&clause_text);
     let mut fuzzy_notes: Vec<String> = Vec::new();
     for raw in split_text.split(['；', ';', '\n', '。']) {
@@ -4311,7 +4331,12 @@ fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
             }
         }
         // round 500：`五十来台 / 四十多个` 这类「数位 + 十 + 来/多」同样按区间取下限。
-        if let Some(d) = cn_single_digit(b[i]) {
+        if let Some(d) = cn_single_digit(b[i])
+            // round 505（T28 P2-502-1）：`一百五十来` / `一千两百来` 里十位族会把前面的
+            // 「一百 / 一千」吞掉，读成 50 / 200（3～6 倍低估）。前一位是量级字就跳过，
+            // 让百/千族去处理整段。
+            && !(i > 0 && matches!(b[i - 1], '十' | '百' | '千' | '万'))
+        {
             let mut k = i + 1;
             while k < b.len() && b[k] == ' ' {
                 k += 1;
@@ -4325,6 +4350,19 @@ fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
                     let mut after = k2 + 1;
                     while after < b.len() && b[after] == ' ' {
                         after += 1;
+                    }
+                    // round 505（T28 P2-502-2）：`三十多个信息点` / `五十多个` 原来整句读不出，
+                    // 十位族也要认「个 + 信息点/点位」这种口数语境。
+                    if matches!(b.get(after), Some('个')) && is_info_point_tail(&b, after) {
+                        let base = d * 10;
+                        let w: String = b[i..=k2].iter().collect::<String>().replace(' ', "");
+                        out.push_str(&base.to_string());
+                        out.push('个');
+                        i = after + 1;
+                        notes.push(format!(
+                            "「{w}」是区间说法、没说准数——信息点/口数已按「≥ {base}」起算，实际数量请确认"
+                        ));
+                        continue 'outer;
                     }
                     if matches!(b.get(after), Some('个') | Some('台')) && unit_is_tai(&b, after) {
                         let base = d * 10;
@@ -4347,7 +4385,13 @@ fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
         // 交回既有守卫按原样拒答——半改写（只换数字不换量词）会拼出 `100 8 口交换机` 这种
         // 非法串，下游把 100 和 8 胡乱折成 5 台 24 口（T28 P2-498-2 实测）。
         {
-            let digit = if b[i] == '几' { Some(1u32) } else { cn_single_digit(b[i]) };
+            let digit: Option<u32> = if i > 0 && matches!(b[i - 1], '十' | '百' | '千' | '万') {
+                None
+            } else if b[i] == '几' {
+                Some(1)
+            } else {
+                cn_single_digit(b[i])
+            };
             if let Some(d) = digit {
                 let mut k = i + 1;
                 while k < b.len() && b[k] == ' ' {
