@@ -416,9 +416,12 @@ def _regex_arg_violations(src_text: str) -> list[str]:
 
 
 def _underscore_src_violations(src_text: str) -> list[str]:
-    """`_src` 只许出现在 `class PrevPick` 的方法体内（review 480 P3-480-1）。
+    _SRC_KEY = "_" + "src"
+    """`_src` 只许出现在 `class PrevPick` 的方法体内（review 480 P3-480-1 / 481 P3-481-1）。
 
-    守的是**属性访问**，不是局部变量名——换名躲不掉：要回抠就必须先碰 `pick._src`。
+    守两样：**属性访问**（`pick._src`）与**字面量 `"_src"`**。后者是 481 的漏——
+    `getattr(pick, "_src")` / `dataclasses.asdict(pick)["_src"]` / `vars(pick)["_src"]`
+    都不碰属性，结构守原来全绿；改禁字面量后一条规则盖住四种写法，不用认识它们的名字。
     """
     module = ast.parse(src_text)
     cls = next(
@@ -427,15 +430,19 @@ def _underscore_src_violations(src_text: str) -> list[str]:
     )
     allowed_ids: set[int] = set()
     if cls is not None:
-        for fn in cls.body:
-            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                for a in ast.walk(fn):
-                    if isinstance(a, ast.Attribute) and a.attr == "_src":
-                        allowed_ids.add(id(a))
+        for node in ast.walk(cls):
+            if isinstance(node, ast.Attribute) and node.attr == _SRC_KEY:
+                allowed_ids.add(id(node))
+            elif isinstance(node, ast.Constant) and node.value == _SRC_KEY:
+                allowed_ids.add(id(node))
     return [
-        f"{a.lineno}:{ast.unparse(a)}"
-        for a in ast.walk(module)
-        if isinstance(a, ast.Attribute) and a.attr == "_src" and id(a) not in allowed_ids
+        f"{node.lineno}:{ast.unparse(node)}"
+        for node in ast.walk(module)
+        if id(node) not in allowed_ids
+        and (
+            (isinstance(node, ast.Attribute) and node.attr == _SRC_KEY)
+            or (isinstance(node, ast.Constant) and node.value == _SRC_KEY)
+        )
     ]
 
 
@@ -517,8 +524,15 @@ def selftest() -> int:
     ok(not _underscore_src_violations(src_text), "结构守卫：_src 只许在 PrevPick 方法内出现")
     meta_out = 'class Other:\n    pass\n\ndef f(pick):\n    return re.search(r"x", pick._src)\n'
     ok(bool(_underscore_src_violations(meta_out)), "元测试：_src 出类必须红")
+    # 481 P3-481-1：四种「不碰属性」的读法原来全绿。禁字面量后一条规则盖住。
+    meta_getattr = 'def f(pick):\n    return re.search(r"x", getattr(pick, "_src"))\n'
+    meta_asdict = 'import dataclasses\ndef f(pick):\n    return re.search(r"x", dataclasses.asdict(pick)["_src"])\n'
+    meta_vars = 'def f(pick):\n    return re.search(r"x", vars(pick)["_src"])\n'
+    ok(bool(_underscore_src_violations(meta_getattr)), "元测试：getattr(_src) 必须红")
+    ok(bool(_underscore_src_violations(meta_asdict)), "元测试：asdict[_src] 必须红")
+    ok(bool(_underscore_src_violations(meta_vars)), "元测试：vars[_src] 必须红")
 
-    print(f"PROBE_SELFTEST_OK：{n} 项（gap/KEPT 两种 + 接线守卫（三种调用形状）+ 元测试 15 条 + 返回类型 + 文案唯一 + _src 不出类）")
+    print(f"PROBE_SELFTEST_OK：{n} 项（gap/KEPT 两种 + 接线守卫（三种调用形状）+ 元测试 18 条 + 返回类型 + 文案唯一 + _src 不出类（含字面量））")
     return 0
 
 
