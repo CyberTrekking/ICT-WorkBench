@@ -1048,6 +1048,51 @@ pub fn device_class_of(name: &str) -> Option<&'static str> {
 /// 三件事刻意不做：① 不猜品类——名称里没有设备词的行整行跳过并列进 `out_of_scope`；
 /// ② 不把容量/转发率当硬约束（D-525 是期望项，超了写偏离，不淘汰）；
 /// ③ 不替客户补端口数——缺端口的那层照样出，交给下游出声。
+/// round 527（D-664）：型号草稿 → JSON 的**唯一**实现，放这里才测得到。
+///
+/// 原来这段字符串拼装在 `bin/parse_doc_table.rs` 里：`unresolved` 只写计数，可 notes 里
+/// 明写着「清单见各型号 unresolved」——JSON 这条路上一份清单都拿不到，是句空承诺。
+/// 现在两边字段都给：`unresolved`（计数，老读取方不破）+ `unresolved_items`（清单）。
+/// 用 serde_json 序列化清单，避免手拼引号时踩到含 `"` 或反斜杠的说明文字。
+pub fn models_json(d: &DocDemand) -> String {
+    let mut buf = String::from("{\"models\":[");
+    for (i, m) in d.models.iter().enumerate() {
+        if i > 0 {
+            buf.push(',');
+        }
+        let slots: Vec<String> = m
+            .slots
+            .iter()
+            .map(|(k, v)| format!("{{\"slot\":\"{k}\",\"value\":\"{}\"}}", v.replace('"', "\\\"")))
+            .collect();
+        let unresolved_items = serde_json::to_string(&m.unresolved).unwrap_or_else(|_| "[]".into());
+        buf.push_str(&format!(
+            "{{\"model\":{},\"qty\":{},\"slots\":[{}],\"unresolved\":{},\"unresolved_items\":{}}}",
+            m.model
+                .as_ref()
+                .map(|s| format!("\"{}\"", s.replace('"', "\\\"")))
+                .unwrap_or_else(|| "null".to_string()),
+            m.qty
+                .as_ref()
+                .map(|q| format!("\"{q}\""))
+                .unwrap_or_else(|| "null".to_string()),
+            slots.join(","),
+            m.unresolved.len(),
+            unresolved_items
+        ));
+    }
+    buf.push_str("],\"notes\":[");
+    buf.push_str(
+        &d.notes
+            .iter()
+            .map(|s| format!("\"{}\"", s.replace('"', "\\\"")))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    buf.push_str("]}");
+    buf
+}
+
 pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<String>) {
     let mut lines: Vec<serde_json::Value> = Vec::new();
     // 两类都算「另需采购」：① 解析阶段就判成库外物料的（线材/施工…）；② 有型号但名称里没有设备词的。

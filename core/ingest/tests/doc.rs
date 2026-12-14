@@ -462,3 +462,32 @@ fn port_count_with_space_before_the_unit_is_read() {
         "应抽到 4 个万兆光口：{got:?}"
     );
 }
+
+// round 527（D-664）：JSON 里那条「清单见各型号 unresolved」的承诺必须兑现。
+// 以前 `unresolved` 只有计数，JSON 这条路一份清单都没有；还要证明含引号的说明文字不会把 JSON 拼坏。
+#[test]
+fn models_json_carries_the_unresolved_list_and_stays_parseable() {
+    let d = ictwb_ingest::doc::DocDemand {
+        models: vec![ictwb_ingest::doc::ModelDraft {
+            model: Some("弱电交换机".into()),
+            qty: Some("1".into()),
+            slots: vec![("copper_ports".to_string(), "24".to_string())],
+            unresolved: vec![
+                "长描述里没抽到可识别的指标（交换容量/包转发率/口数/PoE 功率都没对上）——转人工".to_string(),
+                "这里有个引号 \" 和反斜杠 \\ 也不能把 JSON 拼坏".to_string(),
+            ],
+        }],
+        notes: vec!["一条说明".to_string()],
+        refused: false,
+        out_of_scope: Vec::new(),
+    };
+    let json = ictwb_ingest::doc::models_json(&d);
+    let v: serde_json::Value = serde_json::from_str(&json).expect("必须是合法 JSON");
+    let m = &v["models"][0];
+    assert_eq!(m["unresolved"], 2, "计数保留，老读取方不破");
+    assert_eq!(m["unresolved_items"].as_array().map(|a| a.len()), Some(2), "{json}");
+    assert!(
+        m["unresolved_items"][1].as_str().unwrap().contains("引号"),
+        "清单里的原文要原样带出来：{json}"
+    );
+}

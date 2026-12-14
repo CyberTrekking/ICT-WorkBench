@@ -73,39 +73,9 @@ fn main() {
         }
     }
     if let Some(p) = json_out {
-        let mut buf = String::from("{\"models\":[");
-        for (i, m) in d.models.iter().enumerate() {
-            if i > 0 {
-                buf.push(',');
-            }
-            let slots: Vec<String> = m
-                .slots
-                .iter()
-                .map(|(k, v)| format!("{{\"slot\":\"{k}\",\"value\":\"{}\"}}", v.replace('"', "\\\"")))
-                .collect();
-            buf.push_str(&format!(
-                "{{\"model\":{},\"qty\":{},\"slots\":[{}],\"unresolved\":{}}}",
-                m.model
-                    .as_ref()
-                    .map(|s| format!("\"{}\"", s.replace('"', "\\\"")))
-                    .unwrap_or_else(|| "null".to_string()),
-                m.qty
-                    .as_ref()
-                    .map(|q| format!("\"{q}\""))
-                    .unwrap_or_else(|| "null".to_string()),
-                slots.join(","),
-                m.unresolved.len()
-            ));
-        }
-        buf.push_str("],\"notes\":[");
-        buf.push_str(
-            &d.notes
-                .iter()
-                .map(|s| format!("\"{}\"", s.replace('"', "\\\"")))
-                .collect::<Vec<_>>()
-                .join(","),
-        );
-        buf.push_str("]}");
+        // round 527（D-664）：拼装搬到 `doc::models_json`，带 `unresolved_items` 清单；
+        // 搬出 bin 的唯一原因是这里有单测拿不到——拼错一个引号整份 JSON 就废了。
+        let buf = doc::models_json(&d);
         if let Err(e) = std::fs::write(&p, buf) {
             eprintln!("写不了 {}：{e}", p.display());
             std::process::exit(2);
