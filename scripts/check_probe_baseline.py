@@ -286,7 +286,10 @@ class PrevPick:
     selftest 再加一条静态守卫：本文件里不许出现「用正则从说明里找 round」。
     """
     blob: str | None
-    src: str
+    # review 479 §4：说明文本改名 `_src`，让人一眼看出「这不是给你拼文案用的」。
+    # 主调处一律走下面几个方法，不再绑局部变量——要回抠必须显式写 `pick._src`，
+    # 属「显式设计动作」，review 一眼能看见。
+    _src: str
     got: str
     tok: str
 
@@ -295,6 +298,27 @@ class PrevPick:
             "PROBE_PREV_KEPT：本轮只刷头、数据行未变，prev 保留「最近一次发布的基线」"
             f"（已核对：逐字节相同{gap_phrase(self.tok, self.got)}）"
         )
+
+    def stale_line(self) -> str:
+        return (
+            "PROBE_PREV_STALE：磁盘上的 prev 与「最近一次发布的基线」不一致，"
+            f"已按它重取——{self._src}"
+        )
+
+    def unresolved_line(self) -> str:
+        return (
+            f"PROBE_PREV_UNRESOLVED：核不了 prev 是不是上一轮那份{self._src}"
+            "——保留磁盘上这份（未改）"
+        )
+
+    def refuse_line(self) -> str:
+        return (
+            f"PROBE_PREV_REFUSE：找不到可用的上一轮基线{self._src}"
+            "——prev 不许写成自己的账，拒绝收编（核一下 --round 是不是本轮）"
+        )
+
+    def origin_line(self) -> str:
+        return f"PROBE_PREV_ROUND：prev 取自{self._src}"
 
 
 def _regex_arg_violations(src_text: str) -> list[str]:
@@ -338,7 +362,7 @@ def _regex_arg_violations(src_text: str) -> list[str]:
             return True
         return isinstance(f, ast.Name) and f.id in imported
 
-    def walk(node: ast.AST, params: set[str]) -> None:
+    def walk(node: ast.AST, params: set[str], shadow: set[str]) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             names = {a.arg for a in node.args.args}
             names |= {a.arg for a in node.args.kwonlyargs}
@@ -346,8 +370,17 @@ def _regex_arg_violations(src_text: str) -> list[str]:
                 names.add(node.args.vararg.arg)
             if node.args.kwarg:
                 names.add(node.args.kwarg.arg)
+            # 479 P3-479-1：名字 ≠ 绑定。形参或局部赋值若遮蔽了 re 的别名，`rr.X` 就不能再当
+            # 「re 命名空间里的常量」放行——否则 `def f(rr): rr.search(r"x", rr.field)` 全绿，
+            # 数据真的进了正则。失败关闭。局部赋值名从函数体里收（`rr = object()` 也算）。
+            local_shadow = shadow | (names & re_names)
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Assign):
+                    for t in sub.targets:
+                        if isinstance(t, ast.Name) and t.id in re_names:
+                            local_shadow.add(t.id)
             for child in node.body:
-                walk(child, names)
+                walk(child, names, local_shadow)
             return
         if _is_re_call(node, re_names, imported, allowed):
             # 477 P3-477-1：关键字值按同一判据查（`string=pick.src` 原先从这里穿过去）。
@@ -360,19 +393,21 @@ def _regex_arg_violations(src_text: str) -> list[str]:
                     isinstance(a, ast.Constant)
                     or (isinstance(a, ast.Name) and a.id in params)
                     # `flags=re.IGNORECASE` 这类模块常量属性放行；`pick.src` 之类不放。
-                    # 前提：`re` 命名空间里没有装业务数据的名字（review 478 §3）。
+                    # 前提：`re` 命名空间里没有装业务数据的名字（review 478 §3），且这个别名
+                    # 没有被形参/局部赋值遮蔽（review 479 Q2/§2）。
                     or (
                         isinstance(a, ast.Attribute)
                         and isinstance(a.value, ast.Name)
                         and a.value.id in re_names
+                        and a.value.id not in shadow
                     )
                 )
                 if not fine:
                     out.append(f"{node.lineno}:{ast.unparse(a)}")
         for child in ast.iter_child_nodes(node):
-            walk(child, params)
+            walk(child, params, shadow)
 
-    walk(ast.parse(src_text), set())
+    walk(ast.parse(src_text), set(), set())
     return out
 
 
@@ -394,10 +429,10 @@ def selftest() -> int:
     ok(gap_phrase("476", "475") == "；距本轮差 1 轮", "数字对：差 1 轮")
     ok(gap_phrase("476", "472") == "；距本轮差 4 轮", "数字对：差 4 轮")
     ok(gap_phrase("476", "") == "；轮次号读不出，算不出差几轮", "读不出：算不出")
-    unread = PrevPick(blob=None, src="", got="", tok="476").kept_line()
+    unread = PrevPick(blob=None, _src="", got="", tok="476").kept_line()
     ok("算不出差几轮" in unread, "KEPT 读不出：说算不出")
     ok("差 0 轮" not in unread, "KEPT 读不出：不许报差 0 轮")
-    ok("差 1 轮" in PrevPick(blob=None, src="", got="475", tok="476").kept_line(), "KEPT 数字对：差 1 轮")
+    ok("差 1 轮" in PrevPick(blob=None, _src="", got="475", tok="476").kept_line(), "KEPT 数字对：差 1 轮")
 
     # 接线守卫（review 475 P3-475-1 → 476 P3-476-1）：476 那版只判 `Name(id="src")`，
     # `re.search(..., pick.src)`（Attribute）与 `prose = pick.src` 后改名（Name(id="prose")）
@@ -431,8 +466,21 @@ def selftest() -> int:
     ok(bool(_regex_arg_violations(meta_star)), "元测试：** 展开必须红")
     ok(bool(_regex_arg_violations(meta_alias)), "元测试：别名 import 必须红")
     ok(bool(_regex_arg_violations(meta_bare)), "元测试：from re import 裸名必须红")
+    # 479 P3-479-1：名字 ≠ 绑定。形参遮蔽别名后 `rr.field` 曾被当成 `re.*` 常量放行，
+    # 数据真的进了正则而守卫全绿。现在遮蔽失败关闭。
+    meta_shadow = 'import re as rr\ndef f(rr):\n    return rr.search(r"x", rr.field)\n'
+    ok(bool(_regex_arg_violations(meta_shadow)), "元测试：形参遮蔽别名必须红")
 
-    print(f"PROBE_SELFTEST_OK：{n} 项（gap/KEPT 两种 + 接线守卫（三种调用形状）+ 元测试 7 条 + 返回类型 + 文案唯一）")
+    # review 479 §4：结构上让主调处拿不到说明文本——`main()` 里不许再出现名叫 `src` 的局部变量，
+    # 要说这一行只能调 PrevPick 的方法。形状枚举到此收手，这条才是「结构性不可能」。
+    main_src = ast.parse(src_text)
+    main_fn = next(
+        n for n in main_src.body if isinstance(n, ast.FunctionDef) and n.name == "main"
+    )
+    no_bind = [x.id for x in ast.walk(main_fn) if isinstance(x, ast.Name) and x.id == "src"]
+    ok(not no_bind, "结构守卫：main() 不许绑名叫 src 的局部变量（文案只能从 PrevPick 方法出）")
+
+    print(f"PROBE_SELFTEST_OK：{n} 项（gap/KEPT 两种 + 接线守卫（三种调用形状）+ 元测试 8 条 + 返回类型 + 文案唯一 + 主调处不绑 src）")
     return 0
 
 
@@ -607,34 +655,31 @@ if __name__ == "__main__":
             # rc=0、prev 一个字没改、屏幕上一句提醒都没有。
             # 现在即使「只刷头」也比一次：磁盘 prev 与「round 本轮−1 那份基线」逐字节不同 → 重取。
             pick = prev_from_previous_round(rows)
-            expected, src = pick.blob, pick.src
+            # review 479 §4：主调处不再绑说明文本（原 `expected, src = pick.blob, pick.src`）。
+            # 要说这一行就调方法；要回抠必须显式写 `pick._src`，藏不住。
             cur_prev = PREV.read_text(encoding="utf-8") if PREV.exists() else ""
-            if expected is None:
-                print(f"PROBE_PREV_UNRESOLVED：核不了 prev 是不是上一轮那份{src}——保留磁盘上这份（未改）")
+            if pick.blob is None:
+                print(pick.unresolved_line())
                 tail_msg = "prev 未动（只刷头，未能核对）"
-            elif cur_prev == expected:
+            elif cur_prev == pick.blob:
                 # review 473 P3-473-2：退格之后 prev 可能是 ≥2 轮前那份，再说「上一轮」就是这轮口径要消的错位。
                 # review 474 P3-474-1：轮次号必须用函数返回的**值**，不许拿正则从说明里抠——
                 # 抠的时候 `round ?` 会被 `\d+` 跳过、抓到「本轮 round N」，打出「差 0 轮」。
                 print(pick.kept_line())
             else:
-                PREV.write_text(expected, encoding="utf-8")
-                print(f"PROBE_PREV_STALE：磁盘上的 prev 与「最近一次发布的基线」不一致，已按它重取——{src}")
+                PREV.write_text(pick.blob, encoding="utf-8")
+                print(pick.stale_line())
                 tail_msg = "prev 已按最近一次发布的基线重取"
         else:
             pick = prev_from_previous_round(rows)
-            prev_text, prev_src = pick.blob, pick.src
-            if prev_text is None:
+            if pick.blob is None:
                 # review 469 P3-469-1 同族：原来这里回落成「拷旧 fixture」，可旧 fixture 就是
                 # 本轮的账（数据刚变）——prev 会变成自己的中间版，而且只印一句 OFF 就继续写。
                 # 现在 fail-closed：一条都不写。
-                print(
-                    f"PROBE_PREV_REFUSE：找不到可用的上一轮基线{prev_src}"
-                    "——prev 不许写成自己的账，拒绝收编（核一下 --round 是不是本轮）"
-                )
+                print(pick.refuse_line())
                 raise SystemExit(1)
-            PREV.write_text(prev_text, encoding="utf-8")
-            print(f"PROBE_PREV_ROUND：prev 取自{prev_src}")
+            PREV.write_text(pick.blob, encoding="utf-8")
+            print(pick.origin_line())
         FIX.write_text("\n".join(lines + rows) + "\n", encoding="utf-8")
         fresh.unlink(missing_ok=True)
         # round 467（review 466 P3）：prev 被保留时原来还写「旧版存入 prev」，与实际不符——
