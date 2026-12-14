@@ -399,6 +399,34 @@ fn push_slot<'a>(
 }
 
 /// 端口类：`N 口/个 …（电口|光口|SFP|RJ45）` 的「数字 + 量词 + 介质」就近匹配。
+/// 名称里「N口」的 N（取第一个数字段，允许 `24口`、`18 口`、`24口(非POE)`）。
+/// 只给「名称栏当参数读」那条路用：口径由调用方把住（必须是整机、且名字里没有介质词）。
+fn bare_port_count(name: &str) -> Option<i64> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let b = i;
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        let raw: String = chars[b..i].iter().collect();
+        let Ok(n) = raw.parse::<i64>() else { continue };
+        // 数字后允许一个空格再跟「口」
+        let mut j = i;
+        while j < chars.len() && chars[j] == ' ' {
+            j += 1;
+        }
+        if j < chars.len() && chars[j] == '口' {
+            return Some(n);
+        }
+    }
+    None
+}
+
 fn push_ports(out: &mut Vec<Inferred>, text: &str, model: Option<&str>) {
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0usize;
@@ -675,6 +703,42 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             let long = cells.iter().copied().filter(|c| c.chars().count() > 20).max_by_key(|c| c.chars().count());
 
             let mut items: Vec<Inferred> = Vec::new();
+            // round 517（M3 真实清单）：**名称栏也要当参数读**。
+            // 工程量清单的写法是「名称=18口全千兆POE交换机」，口数就写在名字里；
+            // 只看「项目特征」那一栏，这类行会被判成「没抽到任何指标」整行转人工
+            // （案例2 的 18口/8口 POE 交换机、案例5 的 24口 交换机都是这样丢的）。
+            // 名字里的值先放，特征里的值后放——同一槽位以特征为准（与下面「以特征为准」的口径一致）。
+            let mut name_items: Vec<Inferred> = Vec::new();
+            if let Some(name) = label.as_deref() {
+                if name.chars().count() <= 20 {
+                    let mut got: Vec<Inferred> = infer_from_desc(name, Some(name))
+                        .into_iter()
+                        .filter(|x| x.grade == Grade::Auto)
+                        .collect();
+                    // 清单的命名惯例：「18口全千兆POE交换机」「8口POE交换机」「24口(非POE)」——
+                    // 光写「N口」不写介质，指的就是电口；写了光/SFP/万兆才算光。
+                    // 只在名字确实是整机（含交换机/路由器/网关）且没出现介质词时才这么读，
+                    // 免得把「24口配线架」「4芯光缆」也读成交换机端口。
+                    let has_port_slot = got
+                        .iter()
+                        .any(|x| matches!(x.slot, Some("copper_ports") | Some("fiber_ports")));
+                    let media_word = ["光", "SFP", "万兆", "光纤"].iter().any(|k| name.contains(k));
+                    let is_box = ["交换机", "路由器", "网关"].iter().any(|k| name.contains(k));
+                    if !has_port_slot && !media_word && is_box {
+                        if let Some(n) = bare_port_count(name) {
+                            got.push(Inferred {
+                                slot: Some("copper_ports"),
+                                slot_version: 1,
+                                value: format!("{n}"),
+                                grade: Grade::Auto,
+                                why: "名称里的「N口」没写介质，按电口读（清单命名惯例）".to_string(),
+                                model_hint: Some(name.to_string()),
+                            });
+                        }
+                    }
+                    name_items = got;
+                }
+            }
             // ① 短格「参数名 → 值」通道
             let has_alias = short.iter().any(|c| !alias_slot(*c).is_empty());
             if has_alias {
@@ -683,7 +747,9 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             // ② 长描述通道（项目特征栏）
             if let Some(desc) = long {
                 let got = infer_from_desc(desc, label.as_deref());
-                if got.is_empty() && !has_alias {
+                // round 517：名称栏已经抽到指标时，就不能再说「长描述里一个指标都没抽到」——
+                // 同一行既报「1 项归槽」又报「什么都没抽到」，等于自己打自己。
+                if got.is_empty() && !has_alias && items.is_empty() && name_items.is_empty() {
                     items.push(Inferred {
                         slot: None,
                         slot_version: 1,
@@ -696,6 +762,14 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                 } else {
                     items.extend(got);
                 }
+            }
+            // ②' 名称栏兜底：只在特征/别名都没给出这个槽位时才用名字里的值——
+            // 两边口径不一致时以特征为准，并由上面的「名称写 N 口 / 特征抽到 M 口」出声。
+            for ni in name_items {
+                if items.iter().any(|x| x.slot == ni.slot) {
+                    continue;
+                }
+                items.push(ni);
             }
             // ③ 都没有：清单网格里的纯编码/数量行不是参数表行，静默跳过；
             //    非网格表才算「有数字没参数名」的 B 档。

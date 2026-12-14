@@ -268,3 +268,69 @@ fn port_value_accepts_medium_word_after_count() {
     assert_eq!(vals[0].1, "4");
     assert_eq!(vals[1].1, "24");
 }
+
+// round 517（M3 真实清单）：口数常写在**名称栏**里，不写在项目特征里。
+#[test]
+fn port_count_in_name_column_is_read_when_desc_has_nothing() {
+    // 案例2 原表的形状：名称「18口全千兆POE交换机」，项目特征只有「符合设计图纸」这类空话
+    let t = vec![Table {
+        rows: rows(&[
+            &["序号", "项目编码", "项目名称", "项目特征描述", "计量单位", "工程量"],
+            &["7", "030501015001", "18口全千兆POE交换机", "符合设计图纸、施工规范要求", "台", "1"],
+            &["9", "030501015002", "8口POE交换机", "符合设计图纸、施工规范要求", "台", "1"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let a = d.models.iter().find(|m| m.model.as_deref() == Some("18口全千兆POE交换机")).expect("按名称分组");
+    assert!(
+        a.slots.iter().any(|(k, v)| k == "copper_ports" && v == "18"),
+        "名称写 18 口要读成电口：{a:?}"
+    );
+    assert!(
+        a.unresolved.iter().all(|u| !u.contains("没抽到可识别的指标")),
+        "已经抽到口数，就不能再说「什么都没抽到」：{a:?}"
+    );
+    let b = d.models.iter().find(|m| m.model.as_deref() == Some("8口POE交换机")).expect("按名称分组");
+    assert!(b.slots.iter().any(|(k, v)| k == "copper_ports" && v == "8"), "{b:?}");
+}
+
+#[test]
+fn name_ports_do_not_override_desc_ports() {
+    // 名称与特征两个口径时以特征为准，并保留既有的「名称写 N 口」差异提示
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量"],
+            &["916-10-2-3", "12口接入层交换机POE", "1.名称:12口接入层交换机POE 2.规格、型号:交换容量：336Gbps，包转发率：108Mpps，支持24个10/100/1000BASE-T电口", "台", "1.00"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let sw = &d.models[0];
+    assert!(
+        sw.slots.iter().any(|(k, v)| k == "copper_ports" && v == "24"),
+        "以特征为准：{sw:?}"
+    );
+    assert!(
+        !sw.slots.iter().any(|(k, v)| k == "copper_ports" && v == "12"),
+        "名称的口数不许盖掉特征：{sw:?}"
+    );
+}
+
+#[test]
+fn distribution_patch_panel_name_port_is_not_a_switch_port() {
+    // 「24口配线架」「4芯光缆」不是交换机：名称兜底只在整机（含交换机/路由器/网关）时生效
+    let t = vec![Table {
+        rows: rows(&[
+            &["序号", "项目名称", "项目特征描述", "计量单位", "工程量"],
+            &["1", "24口配线架", "含安装", "个", "3"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    // 这一行没有任何参数名+值结构，连型号都建不起来（正常）；关键是**不许**凭空多出一个电口槽
+    assert!(
+        d.models
+            .iter()
+            .all(|m| !m.slots.iter().any(|(k, _)| k == "copper_ports")),
+        "配线架的口数不能当交换机端口：{:?}",
+        d.models
+    );
+}
