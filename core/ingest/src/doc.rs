@@ -818,6 +818,9 @@ pub struct ModelDraft {
     pub slots: Vec<(String, String)>,
     /// B 档待确认（理由原样带出，客户能复核）。
     pub unresolved: Vec<String>,
+    /// 这一行的「项目特征描述」原文（round 555）。品类判定要看它：
+    /// 工程项目清单常把真实设备写在特征里（名称列写「路由器」、特征写「名称:无线网络(AP)」）。
+    pub desc: Option<String>,
 }
 
 /// 整份文档的反推结果。
@@ -1023,6 +1026,7 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                                 qty: row_qty.clone(),
                                 slots: Vec::new(),
                                 unresolved: Vec::new(),
+                                desc: long.map(str::to_string),
                             }),
                         }
                         continue;
@@ -1046,7 +1050,13 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                         i
                     }
                     None => {
-                        models.push(ModelDraft { model: key, qty: row_qty.clone(), slots: Vec::new(), unresolved: Vec::new() });
+                        models.push(ModelDraft {
+                            model: key,
+                            qty: row_qty.clone(),
+                            slots: Vec::new(),
+                            unresolved: Vec::new(),
+                            desc: long.map(str::to_string),
+                        });
                         models.len() - 1
                     }
                 };
@@ -1274,6 +1284,50 @@ fn dedup_names(rows: &[String]) -> Vec<String> {
 ///
 /// 顺序有意义：`无线控制器` / `机框` 必须先于 `AP` / `交换机` 判，否则会被更大的词吃掉
 /// （`AC控制器` 里没有「AP」，但 `无线AP控制器` 这类写法会被 `AP` 抢走）。
+/// 项目特征描述里的「名称：」子字段（`(1)名称:无线网络(AP) (2)规格:…`）。
+///
+/// round 555：工程量清单里**名称列**写的是清单项目名，真实设备常写在特征第一项里。
+/// 案例5 实测：21 行名称「路由器」、特征「名称:无线网络(AP) 规格:802.11ax…」，
+/// 按名称判成路由器 → 13 台 AP 被当路由器配，和人工成品（13 台吸顶 AP）差一个品类。
+fn feature_name(desc: &str) -> Option<&str> {
+    let i = desc.find("名称:").or_else(|| desc.find("名称："))?;
+    let rest = &desc[i + "名称:".len()..];
+    // 截到下一个字段标记为止：`2.` / `（2）` / `(2)` / `;` / `；`。
+    // 不能截在任意括号上——`名称:无线网络(AP)` 的括号是名字的一部分，截了就只剩「无线网络」，
+    // 品类判不出来（案例5 的 13 台 AP 就是这么漏的）。
+    // 也不能一路读到底——`名称:10口全千兆PoE一体化路由器 2.类别:…集成统一网络控制器功能…`
+    // 在整段里搜类别词，会先命中「网络控制器」→ 判成 AC（案例2 实测）。
+    let bytes = rest.as_bytes();
+    let mut end = rest.len();
+    for (idx, ch) in rest.char_indices() {
+        if idx == 0 {
+            continue;
+        }
+        let prev = rest[..idx].chars().next_back().unwrap_or(' ');
+        let field_mark = matches!(ch, ';' | '；')
+            || (ch.is_ascii_digit()
+                && idx + 1 < rest.len()
+                && matches!(bytes[idx + 1] as char, '.' | '．' | '、' | ')' | '）')
+                && (prev.is_whitespace() || matches!(prev, '（' | '(' | '、')));
+        if field_mark {
+            end = idx;
+            break;
+        }
+    }
+    // 截点常在字段号前，会把字段号的左括号留下（`无线网络(AP) (`）——收尾时抹掉。
+    let v = rest[..end]
+        .trim()
+        .trim_end_matches(['(', '（', '、', ',', '，', ' '])
+        .trim();
+    (!v.is_empty()).then_some(v)
+}
+
+/// 品类判定：特征里的「名称:」优先，其次名称列。
+pub fn device_class_of_desc(name: &str, desc: Option<&str>) -> Option<&'static str> {
+    let by_desc = desc.and_then(feature_name).and_then(device_class_of);
+    by_desc.or_else(|| device_class_of(name))
+}
+
 pub fn device_class_of(name: &str) -> Option<&'static str> {
     for (k, c) in [
         ("网络控制器", "ac"),
@@ -1374,9 +1428,23 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
     // 两类都算「另需采购」：① 解析阶段就判成库外物料的（线材/施工…）；② 有型号但名称里没有设备词的。
     let mut skipped: Vec<String> = d.out_of_scope.clone();
     let mut lost_slots: Vec<String> = Vec::new();
+    let mut class_clashes: Vec<String> = Vec::new();
     for m in &d.models {
         let Some(name) = m.model.clone() else { continue };
-        let Some(class) = device_class_of(&name) else {
+        // round 555：特征里的「名称:」优先于名称列（见 device_class_of_desc）。
+        let class = device_class_of_desc(&name, m.desc.as_deref());
+        // 冲突时层名也换成特征里的写法：`路由器（13 台）` 实际是 AP，结果页照名称写会让人
+        // 以为配错了品类；写「无线网络(AP)」才对得上客户手里的清单。
+        let mut label = name.clone();
+        if let (Some(by_name), Some(by_desc)) = (device_class_of(&name), class) {
+            if by_name != by_desc {
+                if let Some(fname) = m.desc.as_deref().and_then(feature_name) {
+                    label = fname.to_string();
+                }
+                class_clashes.push(format!("{name}（名称读作 {by_name}，特征写的是 {by_desc}：{label}）"));
+            }
+        }
+        let Some(class) = class else {
             if !skipped.iter().any(|x| x == &name) {
                 skipped.push(name);
             }
@@ -1411,7 +1479,7 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
             }
         }
         lines.push(serde_json::json!({
-            "label": name,
+            "label": label,
             "class": class,
             "qty": qty,
             "hard": hard,
@@ -1460,6 +1528,12 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
         notes.push(format!(
             "这几行名称与项目特征的口数对不上，硬约束按特征配（规格优先、不欠功能，但可能买贵）：{}——请核对是不是同一项",
             clashes.join("；")
+        ));
+    }
+    if !class_clashes.is_empty() {
+        notes.push(format!(
+            "这几行的名称与项目特征写的品类不一样，已按**特征**判（工程项目清单常在特征里写真实设备）：{}——请核对，若确实是名称那样请改特征",
+            class_clashes.join("；")
         ));
     }
     if !dup_names.is_empty() {

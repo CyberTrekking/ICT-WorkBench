@@ -506,6 +506,7 @@ fn port_count_with_space_before_the_unit_is_read() {
 fn models_json_carries_the_unresolved_list_and_stays_parseable() {
     let d = ictwb_ingest::doc::DocDemand {
         models: vec![ictwb_ingest::doc::ModelDraft {
+            desc: None,
             model: Some("弱电交换机".into()),
             qty: Some("1".into()),
             slots: vec![("copper_ports".to_string(), "24".to_string())],
@@ -615,6 +616,7 @@ fn wifi_standard_lands_in_its_own_slot_from_a_bill_row() {
 #[test]
 fn the_summary_count_equals_the_sum_of_every_model_s_unresolved() {
     let mk = |name: &str, un: Vec<&str>| ictwb_ingest::doc::ModelDraft {
+        desc: None,
         model: Some(name.into()),
         qty: Some("1".into()),
         slots: vec![],
@@ -724,4 +726,47 @@ fn same_name_rows_with_different_quantity_are_not_merged() {
         notes.iter().any(|n| n.contains("路由器") && n.contains("多行")),
         "要在结果页点名同名多行：{notes:?}"
     );
+}
+
+// round 555：工程项目清单的名称列写的是清单项目名，真实设备常写在「项目特征」第一项
+// （`1.名称:无线网络(AP) 2.类别:802.11ax…`）。按名称判品类会把 13 台 AP 当路由器配，
+// 跟人工成品（13 台吸顶 AP）差一个品类。特征里的「名称:」优先，并且要点名这个冲突。
+#[test]
+fn feature_name_wins_over_the_bill_item_name() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量"],
+            &["51", "路由器", "1.名称:无线网络(AP) 2.规格:802.11ax双频四流,2.4G/5.8G 1775Mbps", "台", "13.00"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let (json, notes) = to_demand_json(std::path::Path::new("清单.xlsx"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let l = &v["lines"][0];
+    assert_eq!(l["class"], "ap", "特征写的是 AP：{v}");
+    assert_eq!(l["qty"], 13.0);
+    assert!(
+        l["label"].as_str().unwrap_or("").contains("AP"),
+        "层名要跟着特征走，不能还写路由器：{l}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("特征") && n.contains("品类")),
+        "冲突要点名：{notes:?}"
+    );
+}
+
+// 反向：特征里的「类别:」整段不该被当名字读——`名称:10口全千兆PoE一体化路由器 2.类别:…集成统一网络控制器功能…`
+// 一路读到底会先命中「网络控制器」判成 AC（案例2 实测），必须截在字段标记上。
+#[test]
+fn the_feature_name_stops_at_the_next_field() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量"],
+            &["1", "网关", "1.名称:10口全千兆PoE一体化路由器 2.类别:集成统一网络控制器功能，最大可管理150台", "台", "1.00"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let (json, _notes) = to_demand_json(std::path::Path::new("清单.xlsx"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["lines"][0]["class"], "gateway", "不许读成 AC：{v}");
 }
