@@ -3844,6 +3844,67 @@ fn a_per_unit_clause_does_not_swallow_the_next_device() {
     );
 }
 
+// round 556（T28 P1-551-1）：同一句意思，分号写法早就对、逗号写法整层消失。
+// `核心交换机1台，8个电口，接入交换机40台，24个电口` 原来并成一层「核心层 1 台、铜 32 口」，
+// 40 台接入一个字都不剩——而且端口账自洽（8+24=32），看数字发现不了。
+#[test]
+fn a_comma_written_core_and_access_are_still_two_layers() {
+    let d = demand_of("核心交换机1台，8个电口，接入交换机40台，24个电口");
+    let lines = d["lines"].as_array().expect("要成层");
+    assert_eq!(lines.len(), 2, "两层设备不许并成一层：{lines:?}");
+    assert_eq!(lines[0]["qty"], 1.0);
+    assert_eq!(lines[1]["qty"], 40.0, "40 台接入不许消失：{lines:?}");
+    assert_eq!(
+        lines[1]["hard"][0]["at_least"], 24.0,
+        "那 24 口要落在 40 台那层、且按每台读：{lines:?}"
+    );
+}
+
+// round 556（T28 P2-551-1）：写了「合计」的口数是整层合计。原来一模一样的句子只差这两个字，
+// 10 台机按每台 60 口出（合计 600 口），比客户要的 60 口贵一个量级；而输出里那句
+// 「若那是整单合计，请写「合计 60 口、10 台」」照写一遍，结果一字不差——提示在骗人。
+#[test]
+fn a_whole_total_port_count_is_split_across_the_units() {
+    let d = demand_of("办公楼10台交换机，合计60个电口");
+    let lines = d["lines"].as_array().expect("要成层");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["qty"], 10.0);
+    assert_eq!(
+        lines[0]["hard"][0]["at_least"], 6.0,
+        "合计 60 口 ÷ 10 台 = 每台 6 口：{lines:?}"
+    );
+    let basis = lines[0]["port_basis"].as_str().unwrap_or("");
+    assert!(basis.contains("整单合计"), "口径句要说清按合计读：{basis}");
+}
+
+// 提示教客户写的那一句，必须真的生效（否则「照它改一句」等于白改）。
+#[test]
+fn the_whole_total_wording_the_note_suggests_actually_works() {
+    let d = demand_of("合计 60 口、10 台");
+    let lines = d["lines"].as_array().expect("要成层");
+    assert_eq!(lines[0]["qty"], 10.0);
+    assert_eq!(lines[0]["hard"][0]["at_least"], 6.0, "{lines:?}");
+}
+
+// 反向：没写「合计」的仍按每台读——`办公楼10台交换机，60个电口` 是每台 60 口。
+// 这条守住「不写合计就别自作聪明」，也守住 395 那条老口径。
+#[test]
+fn a_bare_port_count_is_still_read_per_unit() {
+    let d = demand_of("办公楼10台交换机，60个电口");
+    let lines = d["lines"].as_array().expect("要成层");
+    assert_eq!(lines[0]["qty"], 10.0);
+    assert_eq!(lines[0]["hard"][0]["at_least"], 60.0, "{lines:?}");
+}
+
+// 反向：`共` 管的是台数（`共 2 台交换机，24 个电口`），不是「合计 2 个口」。
+#[test]
+fn a_total_word_on_the_unit_count_does_not_change_the_port_reading() {
+    let d = demand_of("共 2 台交换机，24 个电口");
+    let lines = d["lines"].as_array().expect("要成层");
+    assert_eq!(lines[0]["qty"], 2.0);
+    assert_eq!(lines[0]["hard"][0]["at_least"], 24.0, "{lines:?}");
+}
+
 // 反向：真正的「场所 + 纯端口」仍归后面那台设备（456 的老口径不许被本轮改坏）。
 #[test]
 fn site_ports_still_belong_to_the_device_after_the_comma() {

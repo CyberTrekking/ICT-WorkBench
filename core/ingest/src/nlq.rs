@@ -440,6 +440,15 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
                 let p = prev.trim_start();
                 p.starts_with('每') || p.contains("每台") || p.contains("单台")
             };
+            // round 556（T28 P1-551-1）：`核心交换机1台，8个电口，接入交换机40台，24个电口`——
+            // 左段「8 个电口」纯端口、没设备名，456 的端口主人规则就判这 8 口「归后面那台接入」，
+            // 三个逗号一个都不拆：整句并成「核心 1 台、铜 8+24=32 口」，40 台接入整层静默消失。
+            // 可再往前一段明明写着「核心交换机 1 台」——这 8 口是有主人的，右段那台接入不是它的主人。
+            // 判据：前两段是「设备 + 台数」→ 端口主人豁免不生效（只前推一段，不做链式回溯）。
+            let left_ports_have_owner = i >= 2
+                && has_device(parts[i - 2])
+                && !ap_copper_ports_without_qty(parts[i - 2])
+                && prev_qty(parts[i - 2]);
             // round 458（D-590 解除）：反向写法 `30 台 AP，机房 4 个光口` —— 左边是带台数的设备，
             // 右边是「场所 + 纯端口」。整段并成一层时，4 个口被按 30 台摊成「每台 ≥4 口」，
             // 客户实际要的是机房那一台交换机有 4 个光口。
@@ -459,7 +468,7 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
                 changed = true;
             } else if (port_word || left_named)
                 && starts_qty_device(part)
-                && !(owner && !left_named && !prev_per_unit)
+                && !(owner && !left_named && !prev_per_unit && !left_ports_have_owner)
             {
                 out.push('；');
                 changed = true;
@@ -1041,7 +1050,13 @@ pub fn bom_layers_with_capacity(
             // round 552（自查）：「每台 …」是上一台设备的单机规格，不是另一样设备。
             // 拆出去之后它会被记到「本单唯一的这台设备」上、还多一条误导提示，层名也退化成
             // 「交换机 40 台」。整段留着，才会走「按 40 台分：每台 ≥24 口」和「有线接入」。
-            let tail_split = if comma_split {
+            // round 556（T28 P1-551-1 的另一半）：前面还有别的层时，`接入交换机40台，24个电口`
+            // 的尾巴会被拆成独立段，40 台那层变成「端口待定」、24 口落进「没说给哪台」——
+            // 同一句话去掉前面那段（`接入交换机40台，24个电口`）反而是「每台 ≥24 口」。
+            // 逗号拆不拆不该改变口径。判据：**多台**设备的纯端口尾巴一律跟着它，不拆。
+            // （522 的 `1 台网关，24 个电口` 是单台，仍然拆开走「候选唯一才挂」。）
+            let multi_unit_head = qty_of(&piece).map(|q| q > 1).unwrap_or(false);
+            let tail_split = if comma_split && !multi_unit_head {
                 split_port_tail(&piece).filter(|(_, tail)| {
                     let t = tail.trim_start();
                     !(t.starts_with('每') || t.contains("每台") || t.contains("单台"))
@@ -2041,6 +2056,32 @@ pub fn bom_layers_with_capacity(
         // `to_demand` 那条路已经补了 `port_basis`；但真实需求（`48个电口 3台`）走的是**清单
         // 解析**这条路——不写出来，客户在结果页只看得到「3 台」，看不出系统把 48 当每台
         // 还是当合计。这里不改判定，只把口径随层一起交出去，让结果页照抄。
+        // round 556（T28 P2-551-1）：写了「合计 / 共 / 整单」的层，口数是整层合计，不是每台。
+        // 本路径的 hard 一律按**每台**存，所以这里先把合计除回每台（向上取整，宁可多要半个口）。
+        let whole_total = port_count_is_whole_total(&seg);
+        if whole_total && qty > 1 {
+            let mut scaled: Vec<String> = Vec::new();
+            for h in hard.iter_mut() {
+                let slot = h["slot"].as_str().unwrap_or("").to_string();
+                if matches!(
+                    slot.as_str(),
+                    "copper_ports" | "copper_gige_ports" | "fiber_ports" | "fiber_10g_ports"
+                ) {
+                    if let Some(n) = h["at_least"].as_u64() {
+                        let per = ceil_div(n as u32, qty).max(1) as u64;
+                        h["at_least"] = json!(per);
+                        scaled.push(format!("{slot} 合计 {n} → 每台 {per}"));
+                    }
+                }
+            }
+            if !scaled.is_empty() {
+                notes.push(format!(
+                    "「{}」写的是整单合计口数，已按 {qty} 台平摊成每台（{}）；若其实是每台这么多，请去掉「合计」重出",
+                    clip(&disp, 20),
+                    scaled.join("、")
+                ));
+            }
+        }
         let per_cap: Option<u64> = hard
             .iter()
             .find(|r| {
@@ -2094,6 +2135,12 @@ pub fn bom_layers_with_capacity(
             Some(k) if qty > 1 && standby => json!(format!(
                 "按 {} 台主备：每台 ≥{} 口，同时在用的只有 {} 口（容量按 {} 口算，不乘台数）",
                 qty, k, k, k
+            )),
+            Some(k) if qty > 1 && whole_total => json!(format!(
+                "按 {} 台分：合计 {} 口、每台 ≥{} 口（原文写了「合计」，按整单合计读）",
+                qty,
+                k.saturating_mul(qty as u64),
+                k
             )),
             Some(k) if qty > 1 => json!(format!(
                 "按 {} 台分：每台 ≥{} 口、合计 {} 口（原文口数按**每台**读；若那是整单合计，请写「合计 {} 口、{} 台」）",
@@ -3158,6 +3205,50 @@ fn combo_count(seg: &str) -> Option<u32> {
 ///
 /// 现在看写法：`口` 后面紧跟（允许空格）`交换机 / 接入 / 汇聚 / 核心 / 设备`，且 `口` 前面是数字
 /// → 这是「每台 N 口」的规格写法。`60 个网口 3 台`（口后面是「3」）与 `60 个点位` 都不算。
+/// 口数前面紧贴「合计 / 共 / 整单 / 总共 / 一共」——这个数是**整层合计**，不是每台。
+///
+/// round 556（T28 P2-551-1）：`办公楼10台交换机，合计60个电口` 原来按每台 60 口读（合计 600 口），
+/// 10 台机按 60 口配，合计成本 279950；按整单 60 口只需要每台 6 口。
+/// 更要紧的是同一份输出里还写着「若那是整单合计，请写「合计 60 口、10 台」」——照它改一句重跑，结果一字不差。
+/// 判据刻意窄：标记必须**紧挨着端口数字**（`共 2 台，24 个电口` 里的「共」管的是台数，不算）。
+fn port_count_is_whole_total(text: &str) -> bool {
+    const MARKS: [&str; 6] = ["合计", "总共", "一共", "整单", "整层", "共"];
+    let cs: Vec<char> = text.chars().collect();
+    for m in MARKS {
+        let mc: Vec<char> = m.chars().collect();
+        let mut i = 0;
+        while i + mc.len() <= cs.len() {
+            if cs[i..i + mc.len()] == mc[..] {
+                let mut j = i + mc.len();
+                while j < cs.len() && cs[j].is_whitespace() {
+                    j += 1;
+                }
+                let mut k = j;
+                let mut digits = 0;
+                while k < cs.len() && (cs[k].is_ascii_digit() || cs[k] == '.') {
+                    if cs[k].is_ascii_digit() {
+                        digits += 1;
+                    }
+                    k += 1;
+                }
+                if digits > 0 {
+                    while k < cs.len() && cs[k].is_whitespace() {
+                        k += 1;
+                    }
+                    let tail: String = cs[k..].iter().take(4).collect();
+                    let rest = tail.strip_prefix('个').unwrap_or(&tail);
+                    let rest = rest.strip_prefix('电').or_else(|| rest.strip_prefix('光')).unwrap_or(rest);
+                    if rest.starts_with('口') {
+                        return true;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
 fn port_spec_attached_to_device(text: &str) -> bool {
     let cs: Vec<char> = text.chars().collect();
     for (i, c) in cs.iter().enumerate() {
@@ -6062,7 +6153,10 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // round 551（T28 P1-549-1）：「N 口」贴在设备名前当规格写时，一律按**每台**读，
         // 不再看 24 那个门槛——`10台48口交换机` 曾经被读成「合计 48 → 每台 5 口」。
         let spec_per_unit = port_spec_attached_to_device(title);
-        if explicit_qty && qty > 1 && (total <= per || standby_here || spec_per_unit) {
+        // round 556（T28 P2-551-1）：写了「合计 / 共 / 整单」的，口数是整层合计——
+        // 不许再乘台数（这条与上面的 spec_per_unit 打架时，明写的「合计」优先）。
+        let whole_total = port_count_is_whole_total(title);
+        if explicit_qty && qty > 1 && !whole_total && (total <= per || standby_here || spec_per_unit) {
             total *= qty;
         }
         let per_cap = if qty > 0 {
