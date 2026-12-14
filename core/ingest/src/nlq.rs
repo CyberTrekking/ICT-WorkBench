@@ -1229,15 +1229,6 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                     ));
                     continue;
                 }
-                // round 501（T28 P3-499-1）：出声不能只挂在「交换机」那一种段形态上——
-                // 拆出来的右段不管是 AP、服务器还是别的没认出的东西，只要没落价格行就必须有一条提示，
-                // 否则客户看到的仍是「少了一项、零提示」。
-                if comma_split {
-                    notes.push(format!(
-                        "另外「{label}」这一项没认出可配单依据（缺端口数或型号），**暂未计入价格**——补一句「N 个电口 / N 个光口」或具体型号即可一起配"
-                    ));
-                    continue;
-                }
                 lines.push(json!({"label": label, "class": "out_of_scope", "qty": qty, "hard": []}));
                 continue;
             }
@@ -4398,7 +4389,10 @@ fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
                     let mut after = k2 + 1;
                     while after < b.len() && b[after] == ' ' { after += 1; }
                     if matches!(b.get(after), Some('个') | Some('台')) && unit_is_tai(&b, after) {
-                        let hi = base + 9;
+                        // round 507（T28 P3-506-4）：区间宽度＝最低已述数位。
+                        // `一百五十来` 最低是十 → 宽 10（159）；`一千两百来` 最低是百 → 宽 100（1299）。
+                        let width = if base % 100 == 0 { 100 } else { 10 };
+                        let hi = base + width - 1;
                         let w: String = b[i..=k2].iter().collect::<String>().replace(' ', "");
                         out.push_str(&base.to_string());
                         out.push('台');
