@@ -1000,6 +1000,16 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                             hosts.len()
                         ));
                         continue;
+                    } else if !comma_split {
+                        // round 519（T28 round 510 §3 的「0 个」那一档）：本单根本没有带端口的设备，
+                        // 这句纯端口既挂不上、也不能当一台设备配出去（`2 台 25G 交换机；24 个电口`
+                        // 原来就是靠自由文本兜底凭空造了一台 24 口机，25G 也一起没了）。
+                        let n = if cu > 0 { cu } else { fi };
+                        let media = if cu > 0 { "电口" } else { "光口" };
+                        notes.push(format!(
+                            "「{seg}」只写了 {n} 口、没说给哪台设备——本单没有可挂的设备，这 {n} 口没计入，请写成「N 台 … {n} 个{media}」"
+                        ));
+                        continue;
                     }
                 }
             }
@@ -1378,7 +1388,14 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 let looks_accessory = ["模块", "线缆", "跳线", "配线架", "光纤", "电源", "板卡", "授权"]
                     .iter()
                     .any(|k| seg.contains(k));
-                if (had_zaiyao || compound_pieces.contains(seg.as_str())) && !looks_accessory && qty > 0 {
+                // round 519（T28 P2-516-2）：带速率的段（`2 台 100G 交换机`）也不许落成待定行——
+                // 落进去就把「超库能力」这条出口整段吞掉，方案页只出「交换机 2 台（端口待定）」，
+                // 客户以为买台千兆机就能顶上 100G。
+                if (had_zaiyao || compound_pieces.contains(seg.as_str()))
+                    && !looks_accessory
+                    && !rate_word
+                    && qty > 0
+                {
                     if let Some((dev, class)) = ["交换机", "网关", "路由器", "防火墙", "AP", "无线接入点", "面板", "OLT", "机框"]
                         .iter()
                         .filter(|d| seg.contains(**d))
@@ -1852,7 +1869,24 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             )
         })
         .count();
-    if real == 0 {
+    // round 519（T28 P2-516-2）：`real` 只数能选型的品类，可「超出产品库能力」的层（100G/25G…）
+    // 也是**读出来的结果**。原来这里一律 None → 上层退回自由文本解析，于是
+    // `2 台 25G 交换机；24 个电口` 被重读成「一台 24 口机」：25G 与 2 台一起消失、一个字不提。
+    // 有占位层就照结构返回，让「另需采购 / 超库能力」那条出口把话说完。
+    // 只认「超出产品库能力」这一种占位层（25G/40G/100G…）：那是**读准了、库里没有**的确定结论。
+    // 其余「另需采购」占位层不放行——`接入层交换机 支持 CAPWAP 管理，共 5 台` 这种是
+    // 库里有这台机器、只是口数没读出来，交回自由文本才能给出「你写了 5 台交换机，但没写要几个口」
+    // 这句可执行的追问，落成「库里没有」反而是错归因（P2-506-1 同族）。
+    let beyond = lines
+        .iter()
+        .filter(|l| {
+            l.get("class").and_then(|v| v.as_str()) == Some("out_of_scope")
+                && l.get("label")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(layer_beyond_capacity)
+        })
+        .count();
+    if real == 0 && beyond == 0 {
         return None;
     }
     Some((lines, notes))

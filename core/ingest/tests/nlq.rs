@@ -3485,3 +3485,47 @@ fn rate_coded_segment_is_never_silently_dropped() {
         );
     }
 }
+
+// round 519（T28 P2-516-2）：「写了高速率的段」不许被待定行吃掉。
+// `2 台 100G 交换机；再要 24 个电口` 原来落成「交换机 2 台（端口待定）」+ 24 口，
+// 100G 一个字不提，方案页给出千兆机的价。
+#[test]
+fn rate_segment_is_not_swallowed_by_pending_row() {
+    for t in [
+        "2 台 100G 交换机；再要 24 个电口",
+        "2 台 25G 交换机；24 个电口",
+    ] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().cloned().unwrap_or_default();
+        let placeholder = lines.iter().any(|l| {
+            l["class"] == "out_of_scope" && l["label"].as_str().unwrap_or("").contains("G")
+        });
+        assert!(placeholder, "{t}：高速率段没进「超出产品库能力」占位层：{d:?}");
+        assert!(
+            !lines.iter().any(|l| l["class"] == "switch"),
+            "{t}：高速率段不许落成可定价的交换机行（等于用千兆机顶）：{d:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.get("pending_spec").and_then(|v| v.as_bool()) == Some(true)),
+            "{t}：高速率段也不许落成待定行（会把超库出口整段吞掉）：{d:?}"
+        );
+    }
+}
+
+// round 519：本单一台带端口的设备都没有时，纯端口段要出声——不许静默、也不许凭空造一台设备。
+#[test]
+fn orphan_port_tail_without_any_host_is_said_out() {
+    let d = demand_of("2 台 25G 交换机；24 个电口");
+    let notes = d["parse_notes"].as_array().cloned().unwrap_or_default();
+    assert!(
+        notes.iter().any(|n| n.as_str().unwrap_or("").contains("没说给哪台设备")),
+        "24 口没有可挂的设备，必须说出来：{d:?}"
+    );
+    let lines = d["lines"].as_array().cloned().unwrap_or_default();
+    assert!(
+        !lines.iter().any(|l| l["class"] == "switch"),
+        "不许把纯端口段凭空配成一台交换机：{d:?}"
+    );
+}

@@ -677,10 +677,6 @@ fn main() {
     // 品类表漂移提醒按品类记账（review 305 P3②）：同一句全会话只说一次。
     let mut drift_said: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
-    let demand = match arg("--demand") {
-        Some(p) => parse_demand(&std::fs::read_to_string(&p).expect("需求文件读不到")).expect("需求格式错"),
-        None => demo(),
-    };
     let out_prefix = arg("--out");
 
     // D-485：库外物料（摄像机、GPON 光单元这类）不参与选型，但必须让客户看到，
@@ -733,6 +729,24 @@ fn main() {
         }
         println!();
     }
+
+    // round 519：需求解析放在提示打印**之后**——原来解析报错是个 `expect` panic，
+    // 客户连「为什么没配」都看不到。现在：能选型的层一条都没有时，先把解析提示与超库清单说完，
+    // 再明说这一单没得配，退出码 2（探针记 ERR，与「这句没出方案」同义）。
+    let demand = match arg("--demand") {
+        Some(p) => {
+            let text = std::fs::read_to_string(&p).expect("需求文件读不到");
+            match parse_demand(&text) {
+                Ok(d) => d,
+                Err(e) => {
+                    println!("【这一单配不出来】{e}");
+                    println!("（上面列的就是全部读出来的东西：能单独立项/另行选购的按那两张清单办，没有别的可配）");
+                    std::process::exit(2);
+                }
+            }
+        }
+        None => demo(),
+    };
 
     let mut cands = load_candidates(&db, &classes, demand.optical_ok);
     // review 297 必修②：判「库里到底有没有这个品类」必须用**全库**，不能用处理后的池子。

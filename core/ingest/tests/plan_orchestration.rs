@@ -698,3 +698,21 @@ fn pending_label_never_reaches_any_tier_row() {
         }
     }
 }
+
+// round 519：`"lines": []` 是明确结论「没有能选型的行」，不许拿 title 造一层。
+// 原来 `2 台 25G 交换机；24 个电口` 的 demand JSON 只有占位层，于是拿整句当层名，
+// 配出 42 元的 5 口小机（均衡档还换了台 AP）——超库的东西被一套廉价机器「顶上」。
+#[test]
+fn empty_lines_json_does_not_fabricate_a_layer() {
+    let j = serde_json::json!({
+        "title": "2 台 25G 交换机；24 个电口",
+        "lines": [],
+        "parse_notes": ["「24 个电口」只写了 24 口、没说给哪台设备"]
+    })
+    .to_string();
+    let e = match parse_demand(&j) {
+        Ok(_) => panic!("没有能选型的层，必须报错而不是造一层"),
+        Err(e) => e,
+    };
+    assert!(e.contains("没有能选型的层"), "报错要说清是哪一类：{e}");
+}

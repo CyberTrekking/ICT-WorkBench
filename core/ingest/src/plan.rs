@@ -515,7 +515,11 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
     // 把「没定价」变成「定错价」。跳过它，把标签收进 ctx 交给规划层统一出声。
     let mut pending: Vec<String> = Vec::new();
     let raw_lines = v.get("lines").and_then(|x| x.as_array()).cloned().unwrap_or_default();
-    if raw_lines.is_empty() {
+    // round 519：`"lines": []`（字段在、但一条都没有）是**明确结论**「没有能选型的行」，
+    // 不能再拿 title 造一层——`2 台 25G 交换机；24 个电口` 就是这样被配出 42 元的 5 口小机，
+    // 还打上了整句原文做层名。只有**没有 lines 字段**的旧格式 / 单件需求才走下面的兜底。
+    let has_lines_key = v.get("lines").and_then(|x| x.as_array()).is_some();
+    if raw_lines.is_empty() && !has_lines_key {
         let hard = parse_hard(&v)?;
         let expect = parse_expect(&v.get("expect").and_then(|x| x.as_array()).cloned().unwrap_or_default())?;
         lines.push(LineSpec {
@@ -564,7 +568,11 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
         }
     }
     if lines.is_empty() && pending.is_empty() {
-        return Err("需求里没有任何一层".into());
+        return Err(if has_lines_key {
+            "需求里没有能选型的层（解析出来的都进了「超出产品库能力」/「另需采购」清单）".into()
+        } else {
+            "需求里没有任何一层".to_string()
+        });
     }
     let mut rules = Vec::new();
     for item in v.get("rules").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
