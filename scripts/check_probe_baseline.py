@@ -373,12 +373,16 @@ def _regex_arg_violations(src_text: str) -> list[str]:
             # 479 P3-479-1：名字 ≠ 绑定。形参或局部赋值若遮蔽了 re 的别名，`rr.X` 就不能再当
             # 「re 命名空间里的常量」放行——否则 `def f(rr): rr.search(r"x", rr.field)` 全绿，
             # 数据真的进了正则。失败关闭。局部赋值名从函数体里收（`rr = object()` 也算）。
+            # 480 P3-480-2：绑定形态是枚举，没收到的就静默放行——`for rr in …` / `with … as rr` /
+            # `if (rr := …)` / 推导式 / `except … as rr` / 元组目标六种实测全绿。改收「任何同名绑定」：
+            # 扫 Store/Del 上下文的 Name（含元组/推导式/with/walrus 的目标）+ except 的字符串名。
             local_shadow = shadow | (names & re_names)
             for sub in ast.walk(node):
-                if isinstance(sub, ast.Assign):
-                    for t in sub.targets:
-                        if isinstance(t, ast.Name) and t.id in re_names:
-                            local_shadow.add(t.id)
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+                    if sub.id in re_names:
+                        local_shadow.add(sub.id)
+                elif isinstance(sub, ast.ExceptHandler) and sub.name in re_names:
+                    local_shadow.add(sub.name)
             for child in node.body:
                 walk(child, names, local_shadow)
             return
@@ -409,6 +413,30 @@ def _regex_arg_violations(src_text: str) -> list[str]:
 
     walk(ast.parse(src_text), set(), set())
     return out
+
+
+def _underscore_src_violations(src_text: str) -> list[str]:
+    """`_src` 只许出现在 `class PrevPick` 的方法体内（review 480 P3-480-1）。
+
+    守的是**属性访问**，不是局部变量名——换名躲不掉：要回抠就必须先碰 `pick._src`。
+    """
+    module = ast.parse(src_text)
+    cls = next(
+        (n for n in module.body if isinstance(n, ast.ClassDef) and n.name == "PrevPick"),
+        None,
+    )
+    allowed_ids: set[int] = set()
+    if cls is not None:
+        for fn in cls.body:
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for a in ast.walk(fn):
+                    if isinstance(a, ast.Attribute) and a.attr == "_src":
+                        allowed_ids.add(id(a))
+    return [
+        f"{a.lineno}:{ast.unparse(a)}"
+        for a in ast.walk(module)
+        if isinstance(a, ast.Attribute) and a.attr == "_src" and id(a) not in allowed_ids
+    ]
 
 
 def selftest() -> int:
@@ -470,17 +498,27 @@ def selftest() -> int:
     # 数据真的进了正则而守卫全绿。现在遮蔽失败关闭。
     meta_shadow = 'import re as rr\ndef f(rr):\n    return rr.search(r"x", rr.field)\n'
     ok(bool(_regex_arg_violations(meta_shadow)), "元测试：形参遮蔽别名必须红")
+    # 480 P3-480-2：绑定的形态也是枚举。六种实测全绿过，各补一条。
+    shadow_forms = {
+        "for": 'import re as rr\ndef f(lst):\n    for rr in lst:\n        return rr.search(r"x", rr.field)\n',
+        "with": 'import re as rr\ndef f(cm):\n    with cm as rr:\n        return rr.search(r"x", rr.field)\n',
+        "walrus": 'import re as rr\ndef f(v):\n    if (rr := v):\n        return rr.search(r"x", rr.field)\n',
+        "comp": 'import re as rr\ndef f(lst):\n    return [rr.search(r"x", rr.field) for rr in lst]\n',
+        "except": 'import re as rr\ndef f():\n    try:\n        pass\n    except Exception as rr:\n        return rr.search(r"x", rr.field)\n',
+        "tuple": 'import re as rr\ndef f(a, b):\n    rr, x = a, b\n    return rr.search(r"x", rr.field)\n',
+    }
+    for form, code in shadow_forms.items():
+        ok(bool(_regex_arg_violations(code)), f"元测试：{form} 绑定遮蔽必须红")
 
-    # review 479 §4：结构上让主调处拿不到说明文本——`main()` 里不许再出现名叫 `src` 的局部变量，
-    # 要说这一行只能调 PrevPick 的方法。形状枚举到此收手，这条才是「结构性不可能」。
-    main_src = ast.parse(src_text)
-    main_fn = next(
-        n for n in main_src.body if isinstance(n, ast.FunctionDef) and n.name == "main"
-    )
-    no_bind = [x.id for x in ast.walk(main_fn) if isinstance(x, ast.Name) and x.id == "src"]
-    ok(not no_bind, "结构守卫：main() 不许绑名叫 src 的局部变量（文案只能从 PrevPick 方法出）")
+    # 480 P3-480-1：上一版守的是 `def main`（它从不持有 src），真正的主调处在 `__main__` 块——
+    # 把 `expected, src = pick.blob, pick._src` 加回去，18 项全绿。守错对象等于空断言。
+    # 正解：`_src` 这个属性只许出现在 `class PrevPick` 的方法体内；主调处一碰 `pick._src` 就红。
+    # 这样即使接线守卫被删，回抠也必须先改 dataclass——显式设计动作，躲不掉。
+    ok(not _underscore_src_violations(src_text), "结构守卫：_src 只许在 PrevPick 方法内出现")
+    meta_out = 'class Other:\n    pass\n\ndef f(pick):\n    return re.search(r"x", pick._src)\n'
+    ok(bool(_underscore_src_violations(meta_out)), "元测试：_src 出类必须红")
 
-    print(f"PROBE_SELFTEST_OK：{n} 项（gap/KEPT 两种 + 接线守卫（三种调用形状）+ 元测试 8 条 + 返回类型 + 文案唯一 + 主调处不绑 src）")
+    print(f"PROBE_SELFTEST_OK：{n} 项（gap/KEPT 两种 + 接线守卫（三种调用形状）+ 元测试 15 条 + 返回类型 + 文案唯一 + _src 不出类）")
     return 0
 
 
