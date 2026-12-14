@@ -511,6 +511,37 @@ fn port_media_written_as_jie_kou_is_read() {
     assert!(of("fiber_10g_ports").contains(&"6".to_string()), "6 个万兆光接口要读成万兆光口：{got:?}");
 }
 
+// ── round 536：Combo 口是另一种物理口，不许和固定铜口撞成一个槽 ──────────────
+#[test]
+fn combo_ports_get_their_own_slot_instead_of_colliding_with_copper() {
+    let got = ictwb_ingest::doc::infer_from_desc(
+        "支持16个千兆电接口,4个千兆光接口,6个万兆光接口,4个Combo电接口",
+        Some("防火墙"),
+    );
+    let of = |slot: &str| -> Vec<String> {
+        got.iter()
+            .filter(|i| i.slot == Some(slot))
+            .map(|i| i.value.clone())
+            .collect()
+    };
+    assert_eq!(of("copper_ports"), vec!["16".to_string()], "固定铜口只该有 16：{got:?}");
+    assert_eq!(of("combo_ports"), vec!["4".to_string()], "4 个 Combo 口要单独立槽：{got:?}");
+}
+
+#[test]
+fn ten_gig_combo_does_not_come_back_as_gigabit_combo() {
+    // 万兆复用口减的是万兆那侧的账，不能混进千兆组合账（D-444 口径）
+    let got = ictwb_ingest::doc::infer_from_desc("2个万兆光电复用口", Some("交换机"));
+    let of = |slot: &str| -> Vec<String> {
+        got.iter()
+            .filter(|i| i.slot == Some(slot))
+            .map(|i| i.value.clone())
+            .collect()
+    };
+    assert_eq!(of("combo_10g_ports"), vec!["2".to_string()], "{got:?}");
+    assert!(of("combo_ports").is_empty(), "万兆复用不许落到千兆槽：{got:?}");
+}
+
 // ── round 532（T28 P3-527-1）：汇总那个数必须等于各型号明细之和 ────────────────
 #[test]
 fn the_summary_count_equals_the_sum_of_every_model_s_unresolved() {

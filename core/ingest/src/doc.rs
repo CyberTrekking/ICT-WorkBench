@@ -457,7 +457,13 @@ fn push_ports(out: &mut Vec<Inferred>, text: &str, model: Option<&str>) {
             end += 1;
         }
         let tail: String = chars[i + 1..end].iter().collect();
-        let slot = if tail.contains("万兆") && tail.contains('光') {
+        // round 536：`4个Combo电接口` 与 `16个千兆电接口` 本是两种物理口，原来都归 copper_ports
+        // 撞成一个槽两个值，白让人判一次。Combo / 复用口单独立槽（千兆进 combo_ports、万兆进
+        // combo_10g_ports），两个槽都已登记在 slot-registry。
+        let combo = tail.contains("Combo") || tail.contains("combo") || tail.contains("复用");
+        let slot = if combo {
+            if tail.contains("万兆") { "combo_10g_ports" } else { "combo_ports" }
+        } else if tail.contains("万兆") && tail.contains('光') {
             "fiber_10g_ports"
         } else if tail.contains("光口") || tail.contains("光接口") || tail.contains("SFP") || tail.contains("光纤") {
             "fiber_ports"
