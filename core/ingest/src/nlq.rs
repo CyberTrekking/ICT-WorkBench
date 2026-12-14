@@ -376,7 +376,14 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             .find_map(|w| r.trim_start().strip_prefix(*w))
             .map(|t| t.trim_start())
             .unwrap_or_else(|| r.trim_start());
-        r.contains('口') && r.contains('台')
+        // round 499（T28 P2-491-1）：原来要求同段既有「口」又有「台」，于是
+        // `2 台 24 口交换机，核心层交换机再 1 台` 的右半段（有台、无口数）并回左段，
+        // 整句只剩 2 台、后半段整段消失、零提示。有「台」加上设备词或口数即可拆段。
+        r.contains('台')
+            && (r.contains('口')
+                || ["交换机", "AP", "路由器", "防火墙", "网关", "机框", "OLT"]
+                    .iter()
+                    .any(|d| r.contains(d)))
     }
     let parts: Vec<&str> = norm.split('，').collect();
     if parts.len() < 2 {
