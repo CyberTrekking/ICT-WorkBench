@@ -68,3 +68,6 @@ tests/**/*.orphan.*
 # D-416：重要参数字段清单属参数库（R-18），只在本地生成、不入库（名字里带厂商词）
 config/param-field-important.tsv
 .local/param-field-important.tsv
+# 审查方会在仓库根下开 worktree（.t28w547/.t28w549…）；那种目录自带 .git，
+# `git add -A` 会把整棵工作树当子模块塞进索引（round 550 实测撞到一次）。
+.t28w*/

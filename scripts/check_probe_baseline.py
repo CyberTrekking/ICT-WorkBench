@@ -44,7 +44,12 @@ def newest_baseline() -> Path | None:
 
 def has_edge_column(line: str) -> bool:
     """这一行是否带 `|e:<sha6>` 边哈希（round 533）。单独成函数：`re.*` 只吃常量或形参。"""
-    return re.search(r"\|e:[0-9a-f]{6}$", line) is not None
+    return re.search(r"\|e:[0-9a-f]{6}(\|c:[0-9a-f]{6})?$", line) is not None
+
+
+def has_capacity_column(line: str) -> bool:
+    """这一行是否带 `|c:<sha6>` 产能哈希（round 550）。缺列 = 这条判据被悄悄关掉。"""
+    return re.search(r"\|c:[0-9a-f]{6}$", line) is not None
 
 
 def parse(path: Path) -> tuple[dict[str, str], dict[str, str]]:
@@ -84,6 +89,14 @@ def main(allow_changed: bool = False) -> int:
         bad.append(
             f"这些行缺 `|e:<sha6>` 边哈希列（拓扑变了也看不出来）：{', '.join(no_edge[:5])}"
             f"{' 等' if len(no_edge) > 5 else ''}"
+        )
+    # round 550（T28 P3-547-1）：`c:<sha6>` 是每条的「口数与口型」哈希。`e:` 只管拓扑之后，
+    # 产能变化必须有另一列接住，否则「换台口更多的机器」这种改动两边都不响。
+    no_cap = [ln.split("|", 1)[0] for ln in rows.values() if not has_capacity_column(ln)]
+    if no_cap:
+        bad.append(
+            f"这些行缺 `|c:<sha6>` 产能哈希列（换了机型、口数变了也看不出来）：{', '.join(no_cap[:5])}"
+            f"{' 等' if len(no_cap) > 5 else ''}"
         )
 
     sha = head.get("HEAD", "")
@@ -508,6 +521,10 @@ def selftest() -> int:
     # 元测试：`|e:<sha6>` 缺列必须被认出来（否则这条判据删了也没人知道）
     ok(not has_edge_column("x|1|h:0|n0"), "元测试：没有 e 列的行必须判缺")
     ok(has_edge_column("x|1|h:0|n0|e:14a049"), "元测试：带 e 列的行必须判有")
+    # round 550：c 列同样必须有——「缺列等于判据被关掉」这条对它一样成立
+    ok(not has_capacity_column("x|1|h:0|n0|e:14a049"), "元测试：没有 c 列的行必须判缺")
+    ok(has_capacity_column("x|1|h:0|n0|e:14a049|c:aa11bb"), "元测试：带 c 列的行必须判有")
+    ok(has_edge_column("x|1|h:0|n0|e:14a049|c:aa11bb"), "元测试：带 c 列的行 e 判据仍认")
     meta_attr = 'def f(pick):\n    return re.search(r"x", pick.src)\n'
     meta_kw = 'def f(pick):\n    return re.search(pattern=r"x", string=pick.src)\n'
     meta_ok_const = 'def f():\n    return re.search(r"x", "abc")\n'
@@ -646,43 +663,58 @@ def has_round_baseline_commit(tok: str) -> bool:
     return any(round_token(subj) == tok for subj in log)
 
 
-FIELD_NAMES = ("金额", "措辞指纹", "提示条数", "边哈希")
+def split_fields(line: str) -> tuple[str, str, str, str, str, str]:
+    """把一行拆成 (名字, 金额, 措辞指纹, 提示条数, 边哈希, 产能哈希)。
+
+    不能按位置取：`h:` 那一列本身含 4 段（用 `|` 分隔），位置一变全错位——
+    round 550 第一版就是这么写的，于是「e 变了」被判成没变（差 0 项）。
+    这里按前缀认列，缺列的返回空串，由调用方说「缺列」。
+    """
+    f = line.split("|")
+    name = f[0] if f else ""
+    amount = f[1] if len(f) > 1 else ""
+    h = "|".join(x for x in f[2:] if x.startswith("h:"))
+    n = next((x for x in f if x.startswith("n") and x[1:].isdigit()), "")
+    e = next((x for x in f if x.startswith("e:")), "")
+    c = next((x for x in f if x.startswith("c:")), "")
+    return name, amount, h, n, e, c
 
 
 def diff_lines(old: dict[str, str], new: dict[str, str]) -> tuple[list[str], dict[str, int]]:
-    """逐字段分类两份基线的差异（round 549，收 T28 P3-547-1）。
+    """逐字段分类两份基线的差异（round 549 新增，550 改成按前缀认列）。
 
     为什么需要它：`--update` 收编之后「与基线逐字一致」是**恒真的**——基线就是刚跑出来的这份。
     T28 实测 547 就是被这条空判据放过的：3 条变了，其中 2 条金额不同，屏幕上却只有「逐字一致」。
     真判据只能是「**旧基线 → 新账单**逐字段分类」，把「金额变了」和「只是措辞/边哈希变了」分开，
     因为前者是钱，后者是话。
     """
+    labels = ("金额", "措辞指纹", "提示条数", "边哈希", "产能口径", "缺列")
     out: list[str] = []
-    tally = {"金额": 0, "措辞指纹": 0, "提示条数": 0, "边哈希": 0, "新增": 0, "删除": 0}
+    tally = {k: 0 for k in labels}
+    tally["新增"] = 0
+    tally["删除"] = 0
     for name in old:
         if name not in new:
             tally["删除"] += 1
-            out.append(f"[删除] {name}：{old[name].split('|')[1]} → （这条不再出账）")
+            out.append(f"[删除] {name}：{old[name].split('|')[1] if '|' in old[name] else ''} → （这条不再出账）")
             continue
-        a = old[name].split("|")
-        b = new[name].split("|")
-        diffs = []
-        for idx, label in enumerate(FIELD_NAMES, start=1):
-            if idx < len(a) and idx < len(b) and a[idx] != b[idx]:
+        a = split_fields(old[name])
+        b = split_fields(new[name])
+        diffs: list[str] = []
+        for i, label in enumerate(labels[:5], start=1):
+            if a[i] != b[i]:
                 diffs.append(label)
                 tally[label] += 1
-        # 列数变了（少一列 = 某档不再输出，多一列 = 新加的口径）单独说，否则上面按位比会静默跳过
-        if len(a) != len(b):
-            diffs.append(f"列数 {len(a)}→{len(b)}")
+        if not b[5]:
+            diffs.append("缺列 c")
+            tally["缺列"] += 1
         if diffs:
-            out.append(
-                f"[{'/'.join(diffs)}] {name}："
-                f"{a[1] if len(a) > 1 else ''} → {b[1] if len(b) > 1 else ''}"
-            )
+            out.append(f"[{'/'.join(diffs)}] {name}：{a[1]} → {b[1]}")
     for name in new:
         if name not in old:
             tally["新增"] += 1
-            out.append(f"[新增] {name}：{new[name].split('|')[1]}")
+            f = name
+            out.append(f"[新增] {f}：{new[name].split('|')[1] if '|' in new[name] else ''}")
     return out, tally
 
 
@@ -694,7 +726,9 @@ def report_diff(path: Path) -> int:
     _, old = parse(FIX)
     _, new = parse(path)
     lines, tally = diff_lines(old, new)
-    n = sum(tally.values())
+    # round 550 修：原来 n 只数 tally，而「列数变了」不进 tally —— 整份基线加列时
+    # 屏幕上会打「差 0 项 / 逐字段一致」，等于把一次全表变更说成没有变化。
+    n = len(lines)
     print(f"PROBE_DIFF：{path.name} 对比 {FIX.name}，{len(old)} → {len(new)} 条，差 {n} 项")
     if n == 0:
         print("PROBE_DIFF_CLEAN：逐字段一致")
