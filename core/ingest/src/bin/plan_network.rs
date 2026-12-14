@@ -930,6 +930,11 @@ fn main() {
         println!("{msg}");
     }
 
+    // round 526（D-663）：有线层一条要求都没写，选型只在价格上比，必须说出来
+    if let Some(msg) = ictwb_ingest::plan::note_wired_layer_without_requirement(&demand) {
+        println!("{msg}");
+    }
+
     // 需求侧还缺什么：只问客户答得上的生意问题（D-422），不问参数名。
     // 判据是「这单里引擎要判的槽位，需求一个字没提」，不是「产品侧哪个字段没值」——
     // 后者客户答不了，问了也白问。

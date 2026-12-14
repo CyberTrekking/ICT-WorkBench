@@ -4753,6 +4753,36 @@ pub fn note_ap_without_wireless_spec(demand: &Demand) -> Option<String> {
     ))
 }
 
+/// round 526（D-663）：有线层一条要求都没写时，同样是「按最便宜选」，必须说出来。
+///
+/// 实测 `弱电交换机 1 台`（名称/台数齐全、特征栏空白）会配成 **42 元的 5 口小机**，
+/// 方案页一个字不提；叫「办公网核心交换机」也一样——一台 5 口机被叫核心。
+/// 端口、容量、带机量一个都没约束，就没法说「这层配得对」，只能说「这层是照价配的」。
+/// 网关（`require_ports_for_explicit_gateway` 会按下游补）与 AP（D-662 单管）不在这里重复念。
+pub fn note_wired_layer_without_requirement(demand: &Demand) -> Option<String> {
+    let naked: Vec<String> = demand
+        .lines
+        .iter()
+        .filter(|l| {
+            matches!(
+                l.class.as_deref(),
+                Some("switch") | Some("chassis") | Some("olt") | Some("router") | Some("firewall")
+            ) && l.hard.is_empty()
+                && l.expect.is_empty()
+                // 引擎自己补出来的层（网关 / AC / OLT）不算「客户没写」
+                && !l.auto_added
+        })
+        .map(|l| format!("{}（{} 台）", l.label, l.qty))
+        .collect();
+    if naked.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "· 这几层没写端口数也没写规格：{}。现在只按成本最低选、**不校验口数**——可能配到口数最少的那款；请按现场补一句「N 个电口 / N 个光口」，或直接点名型号",
+        naked.join("、")
+    ))
+}
+
 /// D-358（现行）+ D-276②（现行）：无线控制器（AC）的补层与披露。
 ///
 /// **为什么必须做**：400 台 AP 的单里，出口是一台小型商用网关，它自带的那点 AC 能力
@@ -7363,6 +7393,35 @@ cls: Some("switch".into()),
             layer: None,
         });
         assert!(note_wireless_uplink_unmodelled(&d).is_none());
+    }
+
+    // round 526（D-663）：有线层一条要求都没写，点名说出来
+    #[test]
+    fn wired_layer_without_any_requirement_is_named() {
+        let mut d = dem("office", false);
+        d.lines = vec![LineSpec {
+            auto_added: false,
+            label: "弱电交换机".into(),
+            class: Some("switch".into()),
+            qty: 1,
+            hard: vec![],
+            expect: vec![],
+            models: vec![],
+            need_poe_budget: false,
+            layer: None,
+        }];
+        let msg = note_wired_layer_without_requirement(&d).expect("要出声");
+        assert!(msg.contains("弱电交换机（1 台）") && msg.contains("不校验口数"), "{msg}");
+        // 写了端口要求就不再说
+        d.lines[0].hard = vec![Requirement {
+            slot: "copper_ports".into(),
+            kind: Kind::AtLeast(24.0),
+        }];
+        assert!(note_wired_layer_without_requirement(&d).is_none());
+        // 网关 / AP 由别的提示管，不在这里重复
+        d.lines[0].class = Some("gateway".into());
+        d.lines[0].hard.clear();
+        assert!(note_wired_layer_without_requirement(&d).is_none());
     }
 
     // round 525（D-661）：AP 层没写无线指标，选型只在价格上比，必须出声
