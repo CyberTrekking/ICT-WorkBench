@@ -4216,7 +4216,10 @@ fn unit_is_tai(b: &[char], i: usize) -> bool {
 /// 词里**不带量词**（`二十来个` = 词「二十来」+ 个）：带进去会让「十几个 8 口交换机」里那个「个」
 /// 被词吃掉、后面再找不到量词而漏判。
 /// 拆段（`starts_qty_device`）与改写（`expand_fuzzy_qty`）共用这一份——两处各写一份迟早漂。
-const FUZZY_QTY: [(&str, u32); 9] = [
+const FUZZY_QTY: [(&str, u32); 10] = [
+    // round 502（T28 P2-500-1）：`几十来台` 里的 `十来` 会被当成 11 台（比 `几十` 下限 20 还低）。
+    // 长词优先放在最前，同时把「词条起点前一位是量级字」纳入下面的守卫。
+    ("几十来", 20),
     ("二十来", 20),
     ("三十来", 30),
     ("二十几", 21),
@@ -4228,9 +4231,20 @@ const FUZZY_QTY: [(&str, u32); 9] = [
     ("几", 2),
 ];
 
+
+/// `个` 后面紧跟「信息点 / 点位」时，这个「个」记的是口数（`几十个信息点`）。
+fn is_info_point_tail(b: &[char], j: usize) -> bool {
+    let mut k = j + 1;
+    while k < b.len() && b[k] == ' ' {
+        k += 1;
+    }
+    let tail: String = b[k..(k + 4).min(b.len())].iter().collect();
+    tail.starts_with("信息点") || tail.starts_with("点位")
+}
+
 fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
     // 长的先匹配（`二十几个` 不能被 `几` 抢走）；下限取「至少这么多台」里最保守的一个。
-    const FUZZY: [(&str, u32); 9] = FUZZY_QTY;
+    const FUZZY: [(&str, u32); 10] = FUZZY_QTY;
     let b: Vec<char> = t.chars().collect();
     let mut out = String::with_capacity(t.len());
     let mut notes: Vec<String> = Vec::new();
@@ -4337,6 +4351,15 @@ fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
                         }
                         let w: String = b[i..=w_end].iter().collect::<String>().replace(' ', "");
                         // 只改「个/台 + 后面确实是设备」这一种；信息点/米/块/口一律原样不动。
+                        if matches!(b.get(after), Some('个')) && is_info_point_tail(&b, after) {
+                            out.push_str(&base.to_string());
+                            out.push('个');
+                            i = after + 1;
+                            notes.push(format!(
+                                "「{w}」是区间说法（≥ {base} 个信息点/口）——数量已按下限 {base} 起算，实际请确认"
+                            ));
+                            continue 'outer;
+                        }
                         if matches!(b.get(after), Some('个') | Some('台')) && unit_is_tai(&b, after) {
                             out.push_str(&base.to_string());
                             out.push('台');
@@ -4356,12 +4379,30 @@ fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
                 continue;
             }
             // 前面紧贴数字的不算区间词（`一百二十几个` 由 cn_to_arabic 处理）
-            if i > 0 && (b[i - 1].is_ascii_digit() || is_cn_num(b[i - 1])) {
+            // round 502（T28 P2-500-1）：`几十来台` 的 `十来` 前面是量级字「十」，
+            // 旧守卫只挡数字/数位，于是 `十来` 被当独立词条命中 → 11 台（低于 `几十` 的 20）。
+            // 量级字（十百千万）紧贴前面，说明这个区间词是更大数的一部分，不算独立区间词。
+            if i > 0
+                && (b[i - 1].is_ascii_digit()
+                    || is_cn_num(b[i - 1])
+                    || matches!(b[i - 1], '十' | '百' | '千' | '万'))
+            {
                 continue;
             }
             let mut j = i + wc.len();
             while j < b.len() && b[j] == ' ' {
                 j += 1;
+            }
+            // round 502（T28 P3-500-4 / P3-500-5）：`几十个信息点` 原来被读成 10 口（`十` 顶上来、
+            // `几` 丢掉），`一百多个信息点` 整句 ERR。信息点本质是端口数，同样按区间下限出声。
+            if matches!(b.get(j), Some('个')) && is_info_point_tail(&b, j) {
+                out.push_str(&lo.to_string());
+                out.push('个');
+                i = j + 1;
+                notes.push(format!(
+                    "「{w}」是区间说法、没说准数——信息点/口数已按「≥ {lo}」起算，实际数量请确认；要准数请直接写「{lo} 个」重出"
+                ));
+                continue 'outer;
             }
             if !matches!(b.get(j), Some('个') | Some('台')) || !unit_is_tai(&b, j) {
                 continue;
