@@ -3973,6 +3973,68 @@ const SCENES: &[(&str, &str)] = &[
 /// `24 口交换机 20 万台` 原来把「万」当成独立的 10000，输出「20 10000台」，`qty_of_with`
 /// 从「台」往前只吃到紧贴的 10000 → 读成 10000 台、金额 349 万（应 6980 万），**静默少 19/20**。
 /// 判据：中文段只剩单位字（千/万/十/百）且前面紧挨 ASCII 数字（可带小数点）时，按倍数相乘。
+/// 「N 个」当**整机量词**时改写成「N 台」（round 486，review 484 P3-484-2）。
+///
+/// `九个 24 口交换机` 原来把「9」当端口数：24 + 9 = 33 口，台数再从 33/24 反推出 2 台——
+/// 客户要 9 台 24 口，拿到 2 台 33 口。「个」在中文里既可以是端口量词（`24 个电口`），
+/// 也可以是台数量词（`三个交换机`），唯一的判据是**「个」后面跟的是什么**：
+///
+/// - 后面是「数 + 口」（`9 个 24 口交换机`）→ 台数（这层的主人是那台交换机，不是 24 口里的 24）；
+/// - 后面直接是设备名（`5 个交换机` / `3 个 AP`）→ 台数；
+/// - 后面是口族（`口 / 电口 / 千兆电口 / 网口 / 端口 / 信息点`）→ 端口，保留原样；
+/// - 后面是速率词再接板卡（`3 个 48 万兆板卡`）→ 板卡数，不动（改台数会把板卡算成整机）。
+///
+/// 只改「阿拉伯数字 + 个」这一种（`九个` 已在 `cn_to_arabic` 里变成 `9个`）；
+/// 区间词（`几个 / 十几个 / 二十来个`）不在这里猜，另走提示线。
+fn ge_unit_to_tai(t: &str) -> String {
+    const DEVICES: [&str; 14] = [
+        "交换机", "路由器", "网关", "防火墙", "机柜", "网桥", "OLT", "服务器", "面板", "摄像机",
+        "光猫", "无线", "AC", "AP",
+    ];
+    let b: Vec<char> = t.chars().collect();
+    let mut out = String::with_capacity(t.len());
+    for i in 0..b.len() {
+        if b[i] != '个' {
+            out.push(b[i]);
+            continue;
+        }
+        // 往前找紧贴的数字（允许中间有空格）
+        let mut k = i;
+        while k > 0 && b[k - 1] == ' ' {
+            k -= 1;
+        }
+        let num_end = k;
+        while k > 0 && b[k - 1].is_ascii_digit() {
+            k -= 1;
+        }
+        if k == num_end {
+            out.push('个');
+            continue;
+        }
+        let mut j = i + 1;
+        while j < b.len() && b[j] == ' ' {
+            j += 1;
+        }
+        let is_unit = if b.get(j).is_some_and(|c| c.is_ascii_digit()) {
+            // 「N 个 M 口」——数字后面紧跟「口」才算台数；「N 个 48 万兆板卡」是板卡
+            let mut d = j;
+            while d < b.len() && (b[d].is_ascii_digit() || b[d] == '.') {
+                d += 1;
+            }
+            let mut e = d;
+            while e < b.len() && b[e] == ' ' {
+                e += 1;
+            }
+            b.get(e) == Some(&'口')
+        } else {
+            let rest: String = b[j..b.len().min(j + 8)].iter().collect();
+            DEVICES.iter().any(|dw| rest.starts_with(dw))
+        };
+        out.push(if is_unit { '台' } else { '个' });
+    }
+    out
+}
+
 fn cn_to_arabic(t: &str) -> String {
     let units = ['个', '台', '口', '条', '只', '块', '套'];
     let b: Vec<char> = t.chars().collect();
@@ -4053,7 +4115,9 @@ pub fn digest(text: &str) -> Nlq {
     // 「四十八个光口」「一台」这类中文数字先换成阿拉伯数字，后面所有解析共享一份口径
     // D-588（round 453）：逗号连写的两种设备先拆成两段再解析（只在「左边提到口 + 右边 N 台设备」这个边界上拆）。
     let owned = {
-        let (split, _) = split_comma_layers(&cn_to_arabic(text.trim()));
+        // round 486：`九个 24 口交换机` 的「个」是台数，先统一成「台」再拆段/解析
+        let joined = ge_unit_to_tai(&cn_to_arabic(text.trim()));
+        let (split, _) = split_comma_layers(&joined);
         split
     };
     // round 406：先把「125G」这类非速率数抹掉再解析；提示用未抹的原文生成（见下）。
