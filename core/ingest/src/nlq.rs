@@ -733,6 +733,50 @@ fn ambiguous_ge_units(t: &str) -> Option<String> {
     None
 }
 
+/// 段里「设备 + 逗号 + 纯端口尾巴」的拆分（round 522，闭 T28 P2-513-1 残余）。
+///
+/// `1 台网关，24 个电口` 原来整段并成一条，24 口直接记到网关头上——网关这个品类压根没有 24 电口的机器，
+/// 三档全变「不可交付」且一句话都不说。按 T28 round 510 §3 的判据，这段口该走「候选唯一才挂」：
+/// 拆出来之后本单有几台能接端口的设备一目了然，≥2 台就出声问、不替客户挑。
+///
+/// 只在 ①尾巴是纯端口（有口数、无设备词、无台数、无配件词）②头部有台数且有主机类设备词（交换机/
+/// 网关/路由器/防火墙/OLT/机框/网桥）时拆。`机房 4 个光口，30 台 AP` 这类尾巴是设备的，不动。
+fn split_port_tail(seg: &str) -> Option<(String, String)> {
+    let cut = seg
+        .char_indices()
+        .filter(|(_, c)| *c == '，' || *c == ',')
+        .map(|(i, _)| i)
+        .last()?;
+    // 逗号本身可能是 3 字节（`，`），按字符宽度跳过，不能 `+1`。
+    let w = seg[cut..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+    let (head, tail) = (&seg[..cut], &seg[cut + w..]);
+    let tail = tail.trim();
+    let head = head.trim();
+    if head.is_empty() || tail.is_empty() {
+        return None;
+    }
+    let (cu, fi) = sum_ports(tail);
+    if cu == 0 && fi == 0 {
+        return None;
+    }
+    const ANY_DEV: [&str; 10] = ["交换机", "网关", "路由器", "防火墙", "OLT", "机框", "网桥", "AP", "服务器", "存储"];
+    if ANY_DEV.iter().any(|d| tail.contains(d)) {
+        return None;
+    }
+    const ACC: [&str; 8] = ["模块", "线缆", "跳线", "配线架", "光纤", "电源", "板卡", "授权"];
+    if ACC.iter().any(|k| tail.contains(k)) {
+        return None;
+    }
+    if qty_of(tail).is_some() {
+        return None;
+    }
+    const HOST: [&str; 7] = ["交换机", "网关", "路由器", "防火墙", "OLT", "机框", "网桥"];
+    if qty_of(head).is_none() || !HOST.iter().any(|d| head.contains(d)) {
+        return None;
+    }
+    Some((head.to_string(), tail.to_string()))
+}
+
 pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     // round 465（review 464 P2-464-1）：`几十台` / `上百台` 这类给不出确定台数的写法，
     // 原来走分层路径时**绕过了 `to_demand` 的拒答**——`24 口交换机 几十台` 直接出 10 台/3490 元。
@@ -856,8 +900,17 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             for p in &pieces { compound_pieces.insert(p.clone()); }
         }
         for piece in pieces {
-            segs.push(piece.clone());
-            origs.push(piece);
+            // round 522：`1 台网关，24 个电口` 拆成两段，让 24 口走「候选唯一才挂」而不是硬贴网关。
+            if let Some((head, tail)) = split_port_tail(&piece) {
+                // 两半各用自己那段当层名：`1 台网关，24 个电口` 不能整串当一层的名字。
+                origs.push(head.clone());
+                segs.push(head);
+                origs.push(tail.clone());
+                segs.push(tail);
+            } else {
+                segs.push(piece.clone());
+                origs.push(piece);
+            }
         }
     }
     let mut lines: Vec<Value> = Vec::new();
@@ -975,10 +1028,19 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                                 .entry("hard".to_string())
                                 .or_insert_with(|| json!(Vec::<Value>::new()));
                             if let Some(arr) = hard.as_array_mut() {
-                                if cu > 0 {
+                                // round 522：`2 台 24 口交换机，24 个电口` 会把同一条硬约束塞两遍
+                                // （24 口 ≤ 已写的 24 口），方案页里看着像两项要求。同槽位已有
+                                // 不小于它的值就跳过。
+                                let already = |arr: &Vec<Value>, slot: &str, n: f64| -> bool {
+                                    arr.iter().any(|h| {
+                                        h.get("slot").and_then(|x| x.as_str()) == Some(slot)
+                                            && h.get("at_least").and_then(|x| x.as_f64()).map(|v| v >= n).unwrap_or(false)
+                                    })
+                                };
+                                if cu > 0 && !already(arr, "copper_ports", cu as f64) {
                                     arr.push(json!({"slot": "copper_ports", "at_least": cu}));
                                 }
-                                if fi > 0 {
+                                if fi > 0 && !already(arr, "fiber_ports", fi as f64) {
                                     arr.push(json!({"slot": "fiber_ports", "at_least": fi}));
                                 }
                             }

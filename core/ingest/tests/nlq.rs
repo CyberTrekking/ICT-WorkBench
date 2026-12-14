@@ -3529,3 +3529,33 @@ fn orphan_port_tail_without_any_host_is_said_out() {
         "不许把纯端口段凭空配成一台交换机：{d:?}"
     );
 }
+
+#[test]
+fn comma_port_tail_is_not_pinned_on_one_of_two_candidates() {
+    // round 522 / T28 P2-513-1 残余：`2 台交换机，1 台网关，24 个电口` 旧版把 24 口直接贴给网关，
+    // 网关没有 24 电口的机器 → 三档全「不可交付」，还一句原因都不说。
+    let d = demand_of("2 台交换机，1 台网关，24 个电口");
+    let lines = d["lines"].as_array().unwrap();
+    for l in lines {
+        let hard = l["hard"].as_array().cloned().unwrap_or_default();
+        assert!(
+            !hard.iter().any(|h| h["slot"] == "copper_ports"),
+            "本单有 2 台候选，24 口不许替客户挑一台贴上去：{l}"
+        );
+    }
+    let notes = d["parse_notes"].to_string();
+    assert!(notes.contains("没说这 24 口给哪台"), "要出声问归属：{notes}");
+}
+
+#[test]
+fn comma_port_tail_with_single_candidate_attaches_once_and_says() {
+    // 唯一候选才挂（D-650 的判据），且不许把同一条硬约束塞两遍。
+    let d = demand_of("2 台 24 口交换机，24 个电口");
+    let lines = d["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let hard = lines[0]["hard"].as_array().unwrap();
+    let cu: Vec<&serde_json::Value> = hard.iter().filter(|h| h["slot"] == "copper_ports").collect();
+    assert_eq!(cu.len(), 1, "同一条硬约束只留一条：{hard:?}");
+    assert_eq!(cu[0]["at_least"].as_f64(), Some(24.0));
+    assert!(d["parse_notes"].to_string().contains("纯端口要求"), "{}", d["parse_notes"]);
+}
