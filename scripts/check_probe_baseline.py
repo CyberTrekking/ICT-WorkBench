@@ -42,6 +42,11 @@ def newest_baseline() -> Path | None:
     return files[0] if files else None
 
 
+def has_edge_column(line: str) -> bool:
+    """这一行是否带 `|e:<sha6>` 边哈希（round 533）。单独成函数：`re.*` 只吃常量或形参。"""
+    return re.search(r"\|e:[0-9a-f]{6}$", line) is not None
+
+
 def parse(path: Path) -> tuple[dict[str, str], dict[str, str]]:
     head: dict[str, str] = {}
     rows: dict[str, str] = {}
@@ -70,6 +75,16 @@ def main(allow_changed: bool = False) -> int:
 
     head, rows = parse(latest)
     bad: list[str] = []
+
+    # round 533（T28 P2-528-1）：第 5 列 `e:<sha6>` 是「连接表父子边全集」的哈希。
+    # 措辞指纹看不见「接在谁下面」，这一列专门盯拓扑；**缺列就等于这条判据被悄悄关掉**，
+    # 所以每行都必须带，少一行就红（防的是「下次改脚本顺手删了」）。
+    no_edge = [ln.split("|", 1)[0] for ln in rows.values() if not has_edge_column(ln)]
+    if no_edge:
+        bad.append(
+            f"这些行缺 `|e:<sha6>` 边哈希列（拓扑变了也看不出来）：{', '.join(no_edge[:5])}"
+            f"{' 等' if len(no_edge) > 5 else ''}"
+        )
 
     sha = head.get("HEAD", "")
     if not sha:
@@ -490,6 +505,9 @@ def selftest() -> int:
 
     # 守卫元测试（review 477 §3）：守卫自己的匹配面也要有机检，否则「空跑」或「漏一半」
     # 只能靠人手改一行再跑才发现。喂合成源码，四条各盯一种形态。
+    # 元测试：`|e:<sha6>` 缺列必须被认出来（否则这条判据删了也没人知道）
+    ok(not has_edge_column("x|1|h:0|n0"), "元测试：没有 e 列的行必须判缺")
+    ok(has_edge_column("x|1|h:0|n0|e:14a049"), "元测试：带 e 列的行必须判有")
     meta_attr = 'def f(pick):\n    return re.search(r"x", pick.src)\n'
     meta_kw = 'def f(pick):\n    return re.search(pattern=r"x", string=pick.src)\n'
     meta_ok_const = 'def f():\n    return re.search(r"x", "abc")\n'
