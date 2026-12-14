@@ -1007,7 +1007,12 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             if items.is_empty() {
                 if let Some(name) = label.as_deref() {
                     if device_class_of(name).is_some() {
-                        match models.iter().position(|m| m.model.as_deref() == Some(name)) {
+                        // round 554：同名同数量才算同一样；同名**不同数量**是清单里的两行
+                        // （工程量清单同一个项目名称常出现多次，规格各不相同）。
+                        match models
+                            .iter()
+                            .position(|m| m.model.as_deref() == Some(name) && m.qty == row_qty)
+                        {
                             Some(i) => {
                                 if models[i].qty.is_none() && row_qty.is_some() {
                                     models[i].qty = row_qty.clone();
@@ -1027,7 +1032,13 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             for item in items {
                 any_slot |= item.grade == Grade::Auto;
                 let key = item.model_hint.clone();
-                let idx = match models.iter().position(|m| m.model == key) {
+                // round 554：同上——同名但数量不同就各算一行，别把后一行并进前一行。
+                // 案例5 实测：`路由器` 两行（1 台 / 13 台，第二行规格其实是 802.11ax 无线 AP），
+                // 按名字合并后只剩 1 台，13 台整段静默消失，连提示都没有。
+                let idx = match models
+                    .iter()
+                    .position(|m| m.model == key && m.qty == row_qty)
+                {
                     Some(i) => {
                         if models[i].qty.is_none() && row_qty.is_some() {
                             models[i].qty = row_qty.clone();
@@ -1425,6 +1436,19 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
     // 冲突提示必须先于 `obj` 构建——早先放在 `obj` 之后，结果只出现在解析窗口，
     // 需求 JSON 的 `parse_notes` 里一条都没有，方案页照样看不见。
     // 结果页要看到的全部提示 = 解析层自带的（d.notes）+ 本函数新加的，先拼好再写进 JSON。
+    // round 554：清单里同一个项目名称常常出现好几行（不同规格、不同工程量）。
+    // 以前按名字合并，后面几行只留下端口、台数被前一行吃掉——案例5 的 `路由器` 两行
+    // （1 台 / 13 台）实测只剩 1 台，13 台一个字都不剩。现在同名不同量各算一层，
+    // 但必须点名，否则结果页会出现两个同名层、客户以为是重复出单。
+    let mut dup_names: Vec<(String, usize)> = Vec::new();
+    for l in &lines {
+        let Some(name) = l["label"].as_str() else { continue };
+        match dup_names.iter_mut().find(|(n, _)| n == name) {
+            Some((_, c)) => *c += 1,
+            None => dup_names.push((name.to_string(), 1)),
+        }
+    }
+    let dup_names: Vec<(String, usize)> = dup_names.into_iter().filter(|(_, c)| *c > 1).collect();
     let mut obj_notes: Vec<String> = d.notes.clone();
     let mut notes = vec![format!(
         "需求 JSON：{} 层（有设备词的行），{} 项进「另需采购」（库外物料，或名称里没有可判的设备词）",
@@ -1436,6 +1460,16 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
         notes.push(format!(
             "这几行名称与项目特征的口数对不上，硬约束按特征配（规格优先、不欠功能，但可能买贵）：{}——请核对是不是同一项",
             clashes.join("；")
+        ));
+    }
+    if !dup_names.is_empty() {
+        notes.push(format!(
+            "这几样在清单里出现了多行（同名、工程量不同），已各算一层、台数不相加：{}——若其实是同一项，请把两行合并后重出",
+            dup_names
+                .iter()
+                .map(|(n, c)| format!("{n}×{c} 行"))
+                .collect::<Vec<_>>()
+                .join("、")
         ));
     }
     if !lost_slots.is_empty() {

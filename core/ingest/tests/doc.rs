@@ -699,3 +699,29 @@ fn an_empty_quantity_cell_is_not_a_quantity() {
     let m = d.models.iter().find(|m| m.model.as_deref() == Some("办公网核心交换机")).expect("这行是设备");
     assert!(m.qty.is_none(), "空数量格不许读成空串数量：{m:?}");
 }
+
+// round 554：同一个项目名称在清单里出现多行（工程量不同）时，不许按名字合并。
+// 案例5 实测：`路由器` 两行（1 台 / 13 台，第二行的规格其实是 802.11ax 无线 AP），
+// 合并后只剩 1 台，13 台整段静默消失，连提示都没有；`交换机` 两行（1 台 / 3 台）
+// 也一样，端口被并到 1 台那行上。
+#[test]
+fn same_name_rows_with_different_quantity_are_not_merged() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量"],
+            &["1", "路由器", "按设计图纸配置", "台", "1.00"],
+            &["2", "路由器", "802.11ax 双频四流，最大接入速率 1775Mbps", "台", "13.00"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let (json, notes) = to_demand_json(std::path::Path::new("清单.xlsx"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let lines = v["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "两行要各算一层：{v}");
+    let qty: Vec<f64> = lines.iter().filter_map(|l| l["qty"].as_f64()).collect();
+    assert_eq!(qty, vec![1.0, 13.0], "13 台不许被 1 台吃掉：{qty:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("路由器") && n.contains("多行")),
+        "要在结果页点名同名多行：{notes:?}"
+    );
+}
