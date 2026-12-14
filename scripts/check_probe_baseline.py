@@ -646,7 +646,76 @@ def has_round_baseline_commit(tok: str) -> bool:
     return any(round_token(subj) == tok for subj in log)
 
 
+FIELD_NAMES = ("金额", "措辞指纹", "提示条数", "边哈希")
+
+
+def diff_lines(old: dict[str, str], new: dict[str, str]) -> tuple[list[str], dict[str, int]]:
+    """逐字段分类两份基线的差异（round 549，收 T28 P3-547-1）。
+
+    为什么需要它：`--update` 收编之后「与基线逐字一致」是**恒真的**——基线就是刚跑出来的这份。
+    T28 实测 547 就是被这条空判据放过的：3 条变了，其中 2 条金额不同，屏幕上却只有「逐字一致」。
+    真判据只能是「**旧基线 → 新账单**逐字段分类」，把「金额变了」和「只是措辞/边哈希变了」分开，
+    因为前者是钱，后者是话。
+    """
+    out: list[str] = []
+    tally = {"金额": 0, "措辞指纹": 0, "提示条数": 0, "边哈希": 0, "新增": 0, "删除": 0}
+    for name in old:
+        if name not in new:
+            tally["删除"] += 1
+            out.append(f"[删除] {name}：{old[name].split('|')[1]} → （这条不再出账）")
+            continue
+        a = old[name].split("|")
+        b = new[name].split("|")
+        diffs = []
+        for idx, label in enumerate(FIELD_NAMES, start=1):
+            if idx < len(a) and idx < len(b) and a[idx] != b[idx]:
+                diffs.append(label)
+                tally[label] += 1
+        # 列数变了（少一列 = 某档不再输出，多一列 = 新加的口径）单独说，否则上面按位比会静默跳过
+        if len(a) != len(b):
+            diffs.append(f"列数 {len(a)}→{len(b)}")
+        if diffs:
+            out.append(
+                f"[{'/'.join(diffs)}] {name}："
+                f"{a[1] if len(a) > 1 else ''} → {b[1] if len(b) > 1 else ''}"
+            )
+    for name in new:
+        if name not in old:
+            tally["新增"] += 1
+            out.append(f"[新增] {name}：{new[name].split('|')[1]}")
+    return out, tally
+
+
+def report_diff(path: Path) -> int:
+    """`--diff`：只读地把「最新 now 文件」与 fixtures 基线分类比一遍，不写任何东西。"""
+    if not FIX.exists():
+        print(f"PROBE_DIFF_NOTE：{FIX.name} 还不存在，无从比")
+        return 0
+    _, old = parse(FIX)
+    _, new = parse(path)
+    lines, tally = diff_lines(old, new)
+    n = sum(tally.values())
+    print(f"PROBE_DIFF：{path.name} 对比 {FIX.name}，{len(old)} → {len(new)} 条，差 {n} 项")
+    if n == 0:
+        print("PROBE_DIFF_CLEAN：逐字段一致")
+        return 0
+    for ln in lines:
+        print("  " + ln)
+    print(
+        "PROBE_DIFF_TALLY="
+        + ",".join(f"{k}:{v}" for k, v in tally.items() if v)
+        + ("  ← 金额变了，必须写清是哪条判据改的" if tally["金额"] else "")
+    )
+    return 0
+
+
 if __name__ == "__main__":
+    if "--diff" in sys.argv:
+        latest = newest_baseline()
+        if latest is None:
+            print("PROBE_DIFF_NOTE：临时/ 下没有 now*.txt")
+            raise SystemExit(0)
+        raise SystemExit(report_diff(latest))
     if "--selftest" in sys.argv:
         raise SystemExit(selftest())
     if "--update" in sys.argv:
@@ -754,6 +823,16 @@ if __name__ == "__main__":
                 raise SystemExit(1)
             PREV.write_text(pick.blob, encoding="utf-8")
             print(pick.origin_line())
+        # round 549（T28 P3-547-1）：收编**之前**把「旧基线 → 这一份」分类打出来。
+        # 否则收编后的自证恒真，金额变了也看不见（547 就漏了 2 条）。
+        _, old_rows_map = parse(FIX)
+        _, new_rows_map = parse(fresh)
+        dlines, dtally = diff_lines(old_rows_map, new_rows_map)
+        print(f"PROBE_DIFF_BEFORE_UPDATE：{sum(dtally.values())} 项差异")
+        for ln in dlines:
+            print("  " + ln)
+        if dtally["金额"]:
+            print("PROBE_DIFF_AMOUNT_CHANGED：金额变了——AGENTS 必须写清是哪条判据改的、影响哪些单")
         FIX.write_text("\n".join(lines + rows) + "\n", encoding="utf-8")
         fresh.unlink(missing_ok=True)
         # round 467（review 466 P3）：prev 被保留时原来还写「旧版存入 prev」，与实际不符——

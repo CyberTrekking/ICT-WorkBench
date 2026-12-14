@@ -111,11 +111,12 @@ fn unknown_layers_hang_under_the_top_switch() {
         row("B 层", None, 1, cand("S2", "switch", &[("copper_ports", 24.0)])),
     ]);
     let links = build_links(&s);
-    // round 547：两台都判不出层位时，谁当最上面那台仍按**行序第一台**（客户列在最前的那台）。
-    // 只有写了层位的同层行才按标签字节序定父——没写层位的行按标签排会把 8 口接入机
-    // 压到 24 口核心头上（实测探针 385 条边哈希全变，金额一分不动）。
+    // round 549（T28 P2-547-2）：两台都判不出层位时，谁当最上面那台按**下联口多少**定；
+    // 口一样多再按标签字节序。这一版两台都是 24 口（净下联 23），于是标签大的「B 层」当父。
+    // 原来取「行序第一台」：同一份单把 9 口那行挪到最前，整单从不可交付变成正常出价
+    // （T28 实测 14271/15814/20034 ↔ 拦）——可交付性不能由电子表格的行序决定。
     assert!(
-        links.iter().any(|l| l.from == "A 层" && l.to == "B 层"),
+        links.iter().any(|l| l.from == "B 层" && l.to == "A 层"),
         "判不出层位的两台要挂成「上面那台 → 下面那台」，不许各挂网关：{links:?}"
     );
     let msg = check_links(&s, &links).join("\n");
@@ -123,6 +124,46 @@ fn unknown_layers_hang_under_the_top_switch() {
     assert!(
         msg.contains("没写层位") && msg.contains("A 层") && msg.contains("B 层"),
         "这条假设要出声、并点名到层：{msg}"
+    );
+}
+
+// round 549（T28 P2-547-2）：没写层位的行，可交付性也不许随行序翻转。
+// T28 实测的原始形状：三行都叫「交换机」，9 口那行排第一时整单判不可交付，
+// 挪到最后就正常出价（14271/15814/20034）。现在按**净下联口**选父，两种行序结果一致。
+#[test]
+fn rows_without_layers_pick_the_same_parent_whatever_the_row_order() {
+    let build = |nine_first: bool| {
+        let mut rows = vec![
+            row("交换机 A", None, 1, cand("S9", "switch", &[("copper_ports", 9.0)])),
+            row("交换机 B", None, 2, cand("S24", "switch", &[("copper_ports", 24.0)])),
+            row("交换机 C", None, 8, cand("S24", "switch", &[("copper_ports", 24.0)])),
+        ];
+        if !nine_first {
+            rows.rotate_left(1);
+        }
+        let s = set(rows);
+        let links = build_links(&s);
+        let msg = check_links(&s, &links).join("\n");
+        let mut sig: Vec<String> = links
+            .iter()
+            .filter(|l| cls_of_label(&l.from) == "sw")
+            .map(|l| format!("{}->{}", l.from, l.to))
+            .collect();
+        sig.sort();
+        (sig, msg)
+    };
+    // 只比「交换机 → 交换机」那些边：网关边随行序本来就不一样，不在这条判据的射程内
+    fn cls_of_label(_s: &str) -> &'static str {
+        "sw"
+    }
+    let (a, msg_a) = build(true);
+    let (b, _) = build(false);
+    assert_eq!(a, b, "行序换了，父子边必须一样：{a:?} vs {b:?}");
+    // 8 台 24 口（净下联 184）足够装下另两台 + 自身级联，不该再判不可交付
+    assert!(!msg_a.contains("不可交付"), "口最多那台当父就不该判死：{msg_a}");
+    assert!(
+        a.iter().any(|e| e.starts_with("交换机 C->")),
+        "24 口 ×8 那台下联最多，要当父：{a:?}"
     );
 }
 

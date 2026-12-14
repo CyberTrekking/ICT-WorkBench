@@ -427,7 +427,23 @@ pub fn check_uplink_path(up: UplinkPorts, down: UplinkPorts) -> Option<Finding> 
         // 这种情况不是"接不上"，是"接法还没定"：要么给下层补光口数，要么给上层补电口。
         // 原来一律 block，整单判不可交付，人还得回头猜是哪一项缺；现在降成提示，
         // 把两条出路直接写出来。真·两边都只有一种介质且对不上，仍然 block。
+        // round 549（T28 P2-547-1）：上面那条豁免只能是"接法没定"，不能变成"随便超配都出价"。
+        // 物理上限是死的：上层的口（电 + 光）总数必须够接完下联再加自身级联。
+        // `copper_spare = 电口总数 − 下联 − 台数`，所以 `copper_spare + fiber` 就是
+        // 「电光合计余量」——为负说明把光口全算上也插不完，这时豁免不成立，仍旧拦。
+        // 实测案例1：8 电 + 24 光接 15 台 → 余 16 ≥ 0，放行；同一单写 40 台 → 余 −9，拦。
         if up.fiber >= 1.0 && down.fiber < 1.0 && up.copper_spare < 0.0 {
+            if up.copper_spare + up.fiber < 0.0 {
+                return Some(Finding::block(
+                    "UPLINK_PORTS_SHORT",
+                    format!(
+                        "上层电口被下联占穿（余 {:.0}），光口 {:.0} 个全算上也还差 {:.0} 个口：下联加自身级联已经超过这台上层设备的物理端口总数。要么加一台上层设备，要么把下联拆到多台",
+                        up.copper_spare,
+                        up.fiber,
+                        -(up.copper_spare + up.fiber)
+                    ),
+                ));
+            }
             return Some(Finding::flag(
                 "UPLINK_MEDIA_UNSURE",
                 format!(

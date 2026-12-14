@@ -317,6 +317,28 @@ fn port_shortage_is_not_reported_twice_as_uplink() {
     assert_eq!(check_uplink_path(up, down), None);
 }
 
+// round 549（T28 P2-547-1）：豁免只能是"接法没定"，不能变成"随便超配都出价"。
+// 上层 8 电 + 24 光接 15 台：copper_spare = 8 − 15 − 1 = −8，加光口 24 → 余 16 ≥ 0，放行成提示。
+#[test]
+fn media_unsure_survives_when_total_ports_still_cover_the_downlink() {
+    let up = UplinkPorts { fiber: 24.0, copper_spare: -8.0, speed_mbps: Some(10000.0) };
+    let down = UplinkPorts { fiber: 0.0, copper_spare: 0.0, speed_mbps: Some(1000.0) };
+    let f = check_uplink_path(up, down).expect("要提示");
+    assert_eq!(f.code, "UPLINK_MEDIA_UNSURE");
+    assert_eq!(f.severity, Severity::Flag);
+}
+
+// 同一台上层、写 40 台下联：copper_spare = 8 − 40 − 1 = −33，加光口 24 → 余 −9，物理上插不完，必须拦。
+#[test]
+fn media_unsure_is_capped_by_the_physical_port_count() {
+    let up = UplinkPorts { fiber: 24.0, copper_spare: -33.0, speed_mbps: Some(10000.0) };
+    let down = UplinkPorts { fiber: 0.0, copper_spare: 0.0, speed_mbps: Some(1000.0) };
+    let f = check_uplink_path(up, down).expect("要拦");
+    assert_eq!(f.code, "UPLINK_PORTS_SHORT");
+    assert_eq!(f.severity, Severity::Block);
+    assert!(f.detail.contains("还差 9 个口"), "要说清差几个：{}", f.detail);
+}
+
 #[test]
 fn exactly_full_is_connectable() {
     // N-174-2：24 口接 23 台下游 + 1 上联，spare = 24 − 23 − 1 = 0。

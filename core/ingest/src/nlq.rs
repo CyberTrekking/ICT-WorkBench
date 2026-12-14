@@ -875,8 +875,25 @@ pub fn bom_layers_with_capacity(
             }
             // 层名带上段里的地点/用途（`办公楼10台无线AP` → 「办公楼 无线AP」）：
             // 两段都叫「无线覆盖」时分不清哪层是楼里、哪层是厂房。
-            let mut named = seg.clone();
-            named.retain(|c| !c.is_ascii_digit() && c != '台' && c != '、');
+            // round 549：段里带端口时（`办公楼10台24口交换机`）只抹数字会剩下「办公楼口交换机」，
+            // 数字后面那个量词/口数一起抹掉，才读得出是人写的层名。
+            let named = seg
+                .chars()
+                .fold(String::new(), |mut acc, c| {
+                    if c.is_ascii_digit() {
+                        // 数字照吃，且连吃整个数字串
+                        acc.push('\u{0}');
+                    } else if c == '台' || c == '口' || c == '、' {
+                        // 量词与口数单位不进口语化的层名
+                        if !acc.ends_with('\u{0}') {
+                            acc.push(c);
+                        }
+                    } else {
+                        acc.push(c);
+                    }
+                    acc
+                });
+            let named = named.replace('\u{0}', "");
             let named = named.trim().to_string();
             if !named.is_empty() && lines.len() == before + 1 {
                 if let Some(l) = lines.last_mut() {
@@ -5734,6 +5751,20 @@ fn ceil_div(a: u32, b: u32) -> u32 {
 /// 比 round 526 的「台数重复」更糟：那是多算，这是少配。
 /// 判据只有两条：逗号（或分号/顿号）切出 ≥2 段，且每段都同时有「设备词」和「N 台」。
 /// 「机房 24 个电口，2 台交换机」左段没有「台」→ 不归这里，仍走 D-485 的并段口径。
+/// 一句话里「地点 + 数字」以外的部分（round 549）。
+///
+/// 用来判两段是不是**同一层写了两遍**：`办公楼10台24口交换机` 与 `厂房10台24口交换机`
+/// 抹掉地点与数字后都是 `N台N口交换机`，算同构；`接入交换机 48个电口` 与
+/// `核心交换机 48个千兆电口` 骨架不同，不算。
+fn skeleton(part: &str) -> String {
+    let head_end = part.find(|c: char| c.is_ascii_digit()).unwrap_or(0);
+    let rest = &part[head_end..];
+    rest.chars()
+        .map(|c| if c.is_ascii_digit() { 'N' } else { c })
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
 fn qty_device_segments(text: &str) -> Option<Vec<String>> {
     const DEV: [&str; 12] = [
         "交换机", "无线接入点", "无线AP", "AP", "路由器", "防火墙", "网关", "面板", "OLT", "机框",
@@ -5761,11 +5792,12 @@ fn qty_device_segments(text: &str) -> Option<Vec<String>> {
         if !has_qty {
             return None;
         }
-        // 同一段里既写端口又写台数（`2 台 24 口交换机`）时不动：那是"这一层要几台几口"，
-        // 拆开会把端口从台数上剥走（D-485）。
-        if p.contains('口') {
-            return None;
-        }
+        // round 549（T28 P2-547-3）：547 为了躲 25 条老用例，把「带口」的段整段排除在拆分之外，
+        // 于是 `办公楼10台24口交换机，厂房10台24口交换机` 只配 1 层 10 台——客户要 20，方案给 10，
+        // 一句提示都没有，价格链条还完全自洽。可这恰恰是最常见的写法。
+        // 判据换成「**同构**」：把地点与数字都抹掉之后，各段的骨架必须一模一样，才算
+        // 「同一层按地点写了两遍」。写法不同的两段（`接入交换机 48个电口（24个千兆）2台；
+        // 核心交换机 48个千兆电口 1台`）骨架不同，不拆——那是两行不同设备，交给原有逻辑。
         common = Some(match common {
             None => devs,
             Some(prev) => prev.into_iter().filter(|d| devs.contains(d)).collect(),
@@ -5774,6 +5806,11 @@ fn qty_device_segments(text: &str) -> Option<Vec<String>> {
             return None;
         }
         out.push(p.clone());
+    }
+    // 骨架必须一致：只差地点与台数的重复写法才算同一层写了两遍
+    let first = skeleton(&out[0]);
+    if out.iter().any(|p| skeleton(p) != first) {
+        return None;
     }
     Some(out)
 }

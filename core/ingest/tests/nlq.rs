@@ -3732,3 +3732,40 @@ fn unattached_ports_are_marked_for_the_result_page() {
         );
     }
 }
+
+// round 549（T28 P2-547-3）：每段都写了「N 台 + 端口 + 设备」、且各段只差地点与台数时，
+// 原来整句被当成一层、台数只取第一段（`办公楼10台24口交换机，厂房10台24口交换机`
+// → 1 层 10 台、零提示，客户要 20 方案给 10，价格链条还完全自洽）。
+// 547 曾把「带口」的段整段排除在拆分之外来躲老用例；现在改用「同构骨架」判据。
+#[test]
+fn repeated_layers_with_ports_are_counted_once_per_segment() {
+    let d = demand_of("办公楼10台24口交换机，厂房10台24口交换机");
+    let lines = d["lines"].as_array().expect("要成层");
+    assert_eq!(lines.len(), 2, "两段各算一层：{lines:?}");
+    let labels: Vec<&str> = lines.iter().filter_map(|l| l["label"].as_str()).collect();
+    assert_eq!(labels, vec!["办公楼交换机", "厂房交换机"], "层名要带地点、不许留「口」字");
+    let total: f64 = lines.iter().filter_map(|l| l["qty"].as_f64()).sum();
+    assert_eq!(total, 20.0, "客户要 20 台，不许只配 10 台");
+}
+
+// 反向：两段写法不同（端口规格不一样）就不拆——那是两行不同设备，交给原有分层逻辑。
+// 拆了会把「48 个电口里的 24 个千兆」这种子集写法拆到两段里去，端口口径当场乱。
+#[test]
+fn segments_with_different_port_wording_are_not_split() {
+    let d = demand_of("接入交换机 48个电口（24个千兆）2台；核心交换机 48个千兆电口 1台");
+    let lines = d["lines"].as_array().expect("要成层");
+    let labels: Vec<&str> = lines.iter().filter_map(|l| l["label"].as_str()).collect();
+    assert_eq!(labels, vec!["有线接入", "核心层"], "不许拆成两段：{lines:?}");
+    let copper: f64 = lines[0]["hard"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|r| r["slot"] == "copper_ports")
+                .filter_map(|r| r["at_least"].as_f64())
+                .sum()
+        })
+        .unwrap_or(0.0);
+    assert_eq!(copper, 48.0, "接入层每台电口仍是 48：{lines:?}");
+    let qty = lines[0]["qty"].as_f64().unwrap_or(0.0);
+    assert_eq!(qty, 2.0, "台数不许被拆到别的层：{lines:?}");
+}

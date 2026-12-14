@@ -543,10 +543,24 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
             best = Some(match best {
                 None => i,
                 Some(b) => {
-                    // 没写层位：保持行序第一台（客户列在最前面的那台）；
                     // 写了层位：取标签最大的那台，对调行序不影响结果。
+                    // round 549（T28 P2-547-2）：没写层位时**按下联口多少**选，不再取行序第一台。
+                    // 行序是电子表格的产物：同一份单把 9 口那行挪到最前，整单从「不可交付」
+                    // 变成正常出价（T28 实测 14271/15814/20034 ↔ 拦）。541 定的「不确定就挂
+                    // 最上层」本身没错，错在「谁是最上层」用行序猜。下联口是已选机型的真值
+                    // （`downlink_ports` → `row.cand.supply`），口多的那台当父，至少装得下。
+                    // 并列再按标签字节序，对调行序不影响结果。
                     if top_rank == 0 {
-                        b
+                        let (ca, cb) = (downlink_ports(r), downlink_ports(switches[b]));
+                        if ca > cb + 1e-9 {
+                            i
+                        } else if (ca - cb).abs() <= 1e-9
+                            && r.label.as_str() > switches[b].label.as_str()
+                        {
+                            i
+                        } else {
+                            b
+                        }
                     } else if r.label.as_str() > switches[b].label.as_str() {
                         i
                     } else {
