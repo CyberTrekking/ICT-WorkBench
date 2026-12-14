@@ -1976,13 +1976,54 @@ fn main() {
         // round 444（P3-427-3）：复用口进结果页。被**选中**的整机只要有复用口，就把真实物理口数写出来；
         // 以前这句只在「被端口合计淘汰」时出现，客户买了之后翻说明书才发现口数对不上。
         for row in &set.rows {
+            let combo = row.cand.supply.get("combo_ports").copied().unwrap_or(0.0);
+            let combo10g = row.cand.supply.get("combo_10g_ports").copied().unwrap_or(0.0);
             if let Some(line) = ictwb_ingest::plan::port_ledger_line(
                 row.cand.supply.get("copper_ports").copied().unwrap_or(0.0),
                 row.cand.supply.get("fiber_ports").copied().unwrap_or(0.0),
-                row.cand.supply.get("combo_ports").copied().unwrap_or(0.0),
-                row.cand.supply.get("combo_10g_ports").copied().unwrap_or(0.0),
+                combo,
+                combo10g,
             ) {
                 println!("  [端口账] {}：{}", row.label, line);
+            }
+            // round 543（收 T28 round 535 的 Combo 裁定第②条）：需求没提复用口时，
+            // 这台机器上还没派上用场的复用口必须写在页面上——否则等于静默丢弃
+            // （客户以为 16 电口就是全部，其实还有 4 个能当电口或光口用）。
+            // 反过来，需求写了复用口、这台却一个都没登记，也不能沉默。
+            // 两段都放在 `if let` 外面：没有 [端口账] 行时（这台没登记复用口）同样要说。
+            let wants_combo = demand
+                .lines
+                .iter()
+                .find(|l| l.label == row.label)
+                .map(|l| {
+                    let in_hard = l
+                        .hard
+                        .iter()
+                        .any(|h| h.slot == "combo_ports" || h.slot == "combo_10g_ports");
+                    let in_expect = l
+                        .expect
+                        .iter()
+                        .any(|e| e.slot == "combo_ports" || e.slot == "combo_10g_ports");
+                    in_hard || in_expect
+                })
+                .unwrap_or(false);
+            if wants_combo && combo <= 0.0 && combo10g <= 0.0 {
+                println!(
+                    "  [端口账] {}：需求写了复用口，但这台的复用口数**库里没登记**——没参与选型，装机前要按官网核实际有几个",
+                    row.label
+                );
+            }
+            if !wants_combo && combo > 0.0 {
+                println!(
+                    "  [端口账] {}：还有 {combo:.0} 个千兆复用口**本单没用上**（需求没写要复用口）——可当电口或光口，二选一，别当成额外电口算",
+                    row.label
+                );
+            }
+            if !wants_combo && combo10g > 0.0 {
+                println!(
+                    "  [端口账] {}：还有 {combo10g:.0} 个万兆复用口**本单没用上**（需求没写要复用口）——可当万兆电口或万兆光口，二选一",
+                    row.label
+                );
             }
         }
         // D-517：可降项（非招标单的交换容量 / 包转发率）不淘汰，但账必须写清楚：

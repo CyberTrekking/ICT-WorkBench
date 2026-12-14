@@ -1671,6 +1671,15 @@ pub fn bom_layers_with_capacity(
             }
             continue;
         }
+        // round 543（T28 round 535 的 Combo 裁定）：客户写了「4 个 Combo 电接口」时，
+        // 复用口与电口/光口共用物理口，**不能并进电口数**（并进去就是 16+4=20 个电口，
+        // 凭空多出一条假冲突），也不能静默丢。这里只出声，不立需求槽。
+        if let Some(n) = combo_count(seg) {
+            notes.push(format!(
+                "「{}」写了 {n} 个 Combo 复用口：复用口与电口/光口二选一，没并进电口数、也没单独当需求卡型号——选完机型后要按官网核这台到底有几个复用口、够不够用",
+                clip(&disp, 24)
+            ));
+        }
         let mut hard = Vec::new();
         // D-517：非招标单里，「交换容量 / 包转发率」进这里（可降项），由结果页写偏离，不进淘汰。
         let mut expect: Vec<serde_json::Value> = Vec::new();
@@ -3013,6 +3022,36 @@ fn clip(t: &str, n: usize) -> String {
     out
 }
 
+/// round 543：`4 个 Combo 电接口` / `4个复用口` 里的复用口数。数不出来返回 None。
+fn combo_count(seg: &str) -> Option<u32> {
+    let b: Vec<char> = seg.chars().collect();
+    let mut i = 0usize;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        let num: String = b[start..i].iter().collect();
+        let mut k = i;
+        while k < b.len() && (b[k] == ' ' || b[k] == '个' || b[k] == '\u{3000}') {
+            k += 1;
+        }
+        let tail: String = b[k..(k + 6).min(b.len())].iter().collect::<String>().to_lowercase();
+        if tail.starts_with("combo") || tail.starts_with("复用") {
+            if let Ok(n) = num.parse::<u32>() {
+                if n > 0 && n <= 96 {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn sum_ports(seg: &str) -> (u32, u32) {
     let mut cu = 0u32;
     let mut fi = 0u32;
@@ -4325,9 +4364,15 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
         // 不跳过去时这一段会被回退到前一个「电口」字段，4 个万兆口被记成 4 个电口。
         let k_media = if chars.get(k) == Some(&'个') { k + 1 } else { k };
         let suffix3: String = chars[k_media..(k_media + 3).min(chars.len())].iter().collect();
+        // round 543：清单/技术规格里写的是「4个千兆光接口」「16个千兆电接口」——
+        // 只认「光口/电口」时这两种写法一个字都抓不到（案例1 的 4 个千兆光就这么消失的）。
         let direct_media = if suffix3.starts_with("光口") || suffix3.starts_with("万兆") {
             Some(Media::Fiber)
         } else if suffix3.starts_with("电口") {
+            Some(Media::Copper)
+        } else if suffix3.starts_with("光接") {
+            Some(Media::Fiber)
+        } else if suffix3.starts_with("电接") {
             Some(Media::Copper)
         } else {
             None

@@ -375,6 +375,43 @@ fn out_of_scope_material_rows_do_not_enter_the_manual_queue() {
     assert!(sw.slots.iter().any(|(k, v)| k == "copper_ports" && v == "24"), "{sw:?}");
 }
 
+// round 544（T28 P2-539-1）：人工队列只收「本该是网络设备、但参数读不出来」的行。
+// 案例1 待人工 26 条里 19 条是 `电控锁 / 开门按钮 / 双门控制器 / 发卡器 / 一卡通卡片 /
+// 流媒体服务器 / 视频综合管理服务器 / 系统电源 / 数据采集器 / 远程抄表` —— 它们按名字就不是
+// 网络设备（也不是线材，进不了库外词表），抽不出交换容量是正常的；各占一条「转人工」会把真正的
+// 7 条缺口（无线AP/12口/8口/路由器/AC/广播/照明网关）淹掉。
+#[test]
+fn non_network_rows_do_not_take_a_manual_queue_slot() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["序号", "项目编码", "项目名称", "项目特征描述", "计量单位", "工程量"],
+            &["1", "030506001001", "电控锁", "单门磁力锁 12V 含安装附件及调试", "把", "8"],
+            &["2", "030506002001", "发卡器", "USB 接口 读写 IC 卡 含驱动软件", "台", "2"],
+            &["3", "030503001001", "流媒体服务器", "机架式 2U 含流媒体转发软件与三年质保", "台", "1"],
+            &["4", "030501001001", "无线AP", "室内放装型 支持双频并发 含安装支架", "台", "20"],
+            // 整表必须有一条能归槽的行，否则这张表会被判成「没有任何参数名+值」（E_NO_HEAD_TABLE）
+            &["5", "030501015001", "24口接入交换机", "24 个千兆电口 4 个万兆光口 支持堆叠", "台", "2"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let manual: Vec<String> = d
+        .models
+        .iter()
+        .filter(|m| m.slots.is_empty())
+        .map(|m| m.model.clone().unwrap_or_default())
+        .collect();
+    for name in ["电控锁", "发卡器", "流媒体服务器"] {
+        assert!(!manual.contains(&name.to_string()), "{name} 不该占人工队列：{manual:?}");
+    }
+    assert!(
+        d.notes.iter().any(|n| n.contains("看不出是网络设备") && n.contains("电控锁")),
+        "要单列一句点名这些非网络设备行：{:?}",
+        d.notes
+    );
+    // 真设备（无线AP）照旧进人工队列 —— 它参数确实没抽出来，缺口要留着
+    assert!(manual.contains(&"无线AP".to_string()), "无线AP 的缺口要留着：{manual:?}");
+}
+
 // round 521（M3 端到端）：清单 → 需求 JSON，直接喂 `plan_network --demand`。
 // 这条链路原来不存在——解析完就停在半路，方案页永远拿不到清单里读出来的东西。
 #[test]
@@ -629,6 +666,23 @@ fn a_bom_section_header_is_not_a_device() {
         "跳过了什么要出声：{:?}",
         d.notes
     );
+}
+
+// round 543（收 T28 P3-534-1）：标题行在单位栏写了「项」也一样是标题。
+// 原来判据是硬等号「有内容格 == 2」，多出一格就漏判、回落成「配一台」且不出声。
+#[test]
+fn a_section_header_with_a_unit_word_is_still_a_header() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量", "金额"],
+            &["916-10-2", "弱电交换机", "", "项", "", "0"],
+            &["916-10-2-1", "24口接入层交换机", "1.名称:24口接入层交换机 2.规格、型号:支持24个10/100/1000BASE-T电口", "台", "5.00", ""],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let names: Vec<_> = d.models.iter().filter_map(|m| m.model.clone()).collect();
+    assert!(!names.contains(&"弱电交换机".to_string()), "单位栏写「项」的标题行也不许变成设备：{names:?}");
+    assert!(d.notes.iter().any(|n| n.contains("分部标题")), "跳过了什么要出声：{:?}", d.notes);
 }
 
 #[test]

@@ -610,6 +610,26 @@ fn out_of_scope_material(name: &str) -> bool {
         || name.contains("摄像头")
 }
 
+/// 这行像不像网络设备（round 544，T28 P2-539-1）。
+///
+/// 只看名称里有没有品类词，**不猜型号、不看参数**。用途是把人工队列收紧到
+/// 「本该是网络设备、但参数读不出来」：`电控锁`/`开门按钮`/`双门控制器`/`发卡器`/
+/// `一卡通卡片`/`流媒体服务器`/`视频综合管理服务器`/`系统电源`/`数据采集器`/`远程抄表`
+/// 这类按名字就不是网络设备，也不是线材（进不了库外词表），抽不出交换容量是**正常的**；
+/// 它们各占一条「转人工」只会把真正的 7 条缺口（无线AP/路由器/AC/广播/网关…）淹掉。
+/// 名称里带「口」（`12口`）一律算网络设备——清单常用纯口数当设备名。
+fn looks_like_network_device(name: &str) -> bool {
+    const KEYS: [&str; 23] = [
+        "交换机", "路由", "网关", "防火墙", "无线", "AP", "OLT", "ONU", "光猫",
+        "面板", "摄像头", "摄像机", "网桥", "收发器", "光模块", "网管", "集线器",
+        "上网行为", "PoE",
+        // 宁可多留几条人工队列，也别把网络设备静默丢进「另行采购」：
+        // `多链路负载设备` / `网络音频管理器` 这类名字里没有标准品类词的，留着让人看一眼。
+        "网络", "负载", "广播", "音频",
+    ];
+    name.contains('口') || KEYS.iter().any(|k| name.contains(k))
+}
+
 /// 表头里「名称/型号」所在列（用于把长描述归到某个设备名下）。
 fn name_column(rows: &[Vec<String>]) -> Option<usize> {
     for r in rows.iter().take(10) {
@@ -795,6 +815,8 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
     let mut refused_tables = 0usize;
     let mut b_count = 0usize;
     let mut oos_rows: Vec<String> = Vec::new();
+    // round 544：按名称就不是网络设备的行（电控锁/发卡器/流媒体服务器…）——单列，不占人工队列。
+    let mut nonnet_rows: Vec<String> = Vec::new();
     let mut conflict = 0usize;
     let mut section_rows = 0usize;
 
@@ -826,7 +848,13 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             // 以前按「只写名字就当要一台」配出去——案例1 白配了一台 1503 元的网关，
             // 客户拿到会问「这台是什么」。判据刻意窄：**只有两格** + 没有数量，才当标题。
             // 表格里金额格常写成 `0`，不算「有内容」，否则这条判据永远不成立（案例1 实测）。
-            let meaningful = cells.iter().filter(|c| **c != "0" && **c != "0.00").count();
+            // round 543（收 T28 P3-534-1）：判据原来硬等号「有内容格 == 2」，于是标题行一旦
+            // 在单位栏写了「项 / 个」，多出一格就漏判、回落成「配一台」——而且**不出声**。
+            // 现在把纯单位词先从计数里剔掉再数（单位栏写什么不该决定这是不是标题）。
+            let meaningful = cells
+                .iter()
+                .filter(|c| **c != "0" && **c != "0.00" && !is_unit_token(c))
+                .count();
             if meaningful == 2 && row_qty.is_none() && is_bom_grid_row(&cells) {
                 section_rows += 1;
                 continue;
@@ -921,6 +949,15 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                 }
             }
 
+            // round 544（T28 P2-539-1）：按名称就不是网络设备、而且这行一个网络槽位都没读出来的
+            // （`电控锁 12V` / `发卡器 USB 接口` / `流媒体服务器 2U`…），不占人工队列那一条。
+            // 判据用「有没有读到槽位」兜底：名字不像设备但写出了 `24 个千兆电口` 的，照旧按设备走。
+            if label.as_deref().is_some_and(|n| !looks_like_network_device(n))
+                && !items.iter().any(|x| x.slot.is_some())
+            {
+                nonnet_rows.push(label.clone().unwrap_or_default());
+                continue;
+            }
             // round 521：清单里「只有名称和台数、一个参数都没写」的设备行也要成层。
             // `吸顶AP 6 台` 原来在这一步被静默丢掉（items 空、网格表又不进 B 档），
             // 于是整份清单的 AP 全不见了——AP 只要台数就能配（D-488 同一口径）。
@@ -1055,7 +1092,29 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             more
         ));
     }
-    DocDemand { models, notes, refused: false, out_of_scope: dedup_names(&oos_rows) }
+    if !nonnet_rows.is_empty() {
+        let mut seen: Vec<&str> = Vec::new();
+        for r in &nonnet_rows {
+            if !seen.contains(&r.as_str()) {
+                seen.push(r.as_str());
+            }
+        }
+        let preview: Vec<&str> = seen.iter().take(8).copied().collect();
+        let more = if seen.len() > preview.len() {
+            format!("…等 {} 类", seen.len())
+        } else {
+            String::new()
+        };
+        notes.push(format!(
+            "另有 {} 行按名称看不出是网络设备（不是线材那类库外物料，是弱电/安防/机房配套）：{}{}——没进选型，也没占人工队列；若其中确有要买的设备，补一下品类就行",
+            nonnet_rows.len(),
+            preview.join("、"),
+            more
+        ));
+    }
+    let mut out_of_scope = oos_rows.clone();
+    out_of_scope.extend(nonnet_rows.iter().cloned());
+    DocDemand { models, notes, refused: false, out_of_scope: dedup_names(&out_of_scope) }
 }
 
 /// 工程量清单网格：表头同时有「名称/品名」与「数量或单位」列。
@@ -1064,6 +1123,17 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
 ///
 /// round 534（用户 2026-12-14 拍板）：这种行是分类标题，不是设备——案例1 的
 /// `916-10-2 弱电交换机` 底下一行台设备都没有，专家成品里它也没有型号。
+/// round 543：工程量清单的单位栏可能写「项 / 个 / 台 / 套 / 批…」。
+/// 分部标题行只在单位栏写这类词，不该因为多这一格就判成设备行。
+fn is_unit_token(c: &str) -> bool {
+    const UNITS: [&str; 22] = [
+        "项", "个", "台", "套", "批", "组", "条", "只", "根", "块", "张", "座", "间", "处", "点",
+        "站", "樘", "米", "m", "mm", "平方米", "m2",
+    ];
+    let c = c.trim();
+    UNITS.iter().any(|u| c.eq_ignore_ascii_case(u))
+}
+
 fn is_bom_grid_row(cells: &[&str]) -> bool {
     let Some(code) = cells.first() else { return false };
     !code.is_empty()
