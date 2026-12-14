@@ -731,7 +731,11 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     // round 487（review 486 P3-486-1）：分层路径的段文本仍是原文，段内「N 个」没被改写——
     // `九个 24 口交换机，20 台 AP` 于是按 1 台占位、还提示「没写台数」。入口与每段各做一次。
     // 拆段仍用原文（层名要来自原文），段内解析各自改写
-    let (split_text, comma_split) = split_comma_layers(text);
+    // round 503（T28 P2-499-2 同族）：`要 2 台 24 口交换机 再要 1 台网关` 里没有逗号，
+    // 「再要」后面那台网关整段消失、零提示。这里把「再要」当成显式分段词（它语义就是「另加一样」）。
+    // 只替换「再要」——「还要」常接同一台的端口要求（`…还要 24 个电口`），拆它会拆坏。
+    let clause_text = text.replace("再要", "；");
+    let (split_text, comma_split) = split_comma_layers(&clause_text);
     let mut fuzzy_notes: Vec<String> = Vec::new();
     for raw in split_text.split(['；', ';', '\n', '。']) {
         let (fuzzy_seg, fnotes) = expand_fuzzy_qty(&collapse_unit_space(raw));
