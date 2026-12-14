@@ -416,13 +416,15 @@ def _regex_arg_violations(src_text: str) -> list[str]:
 
 
 def _underscore_src_violations(src_text: str) -> list[str]:
-    _SRC_KEY = "_" + "src"
     """`_src` 只许出现在 `class PrevPick` 的方法体内（review 480 P3-480-1 / 481 P3-481-1）。
 
     守两样：**属性访问**（`pick._src`）与**字面量 `"_src"`**。后者是 481 的漏——
     `getattr(pick, "_src")` / `dataclasses.asdict(pick)["_src"]` / `vars(pick)["_src"]`
     都不碰属性，结构守原来全绿；改禁字面量后一条规则盖住四种写法，不用认识它们的名字。
     """
+    # 482 P3-482-1 小瑕疵：常量必须在 docstring 之后，否则 __doc__ 变 None。
+    # 另：运行期拼接 `"_" + "src"` 仍能绕——绊线不是证明，docs 已写明。
+    _SRC_KEY = "_" + "src"
     module = ast.parse(src_text)
     cls = next(
         (n for n in module.body if isinstance(n, ast.ClassDef) and n.name == "PrevPick"),
