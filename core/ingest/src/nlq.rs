@@ -753,6 +753,9 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     // 真实清单按行写时就是「名称 规格」换行「1台」——丢掉尾巴，整行就没有台数，
     // 等于整行没写，9 行的整网清单会被判成「只有 1 层」。
     let mut segs: Vec<String> = Vec::new();
+    // round 512：被「一句里两样设备」拆出来的段——这些段没有逗号、也没有「再要」，
+    // 但同样是「库里有、只是没写端口数」的形状，必须和「再要」那段共用同一个窄口子。
+    let mut compound_pieces: std::collections::HashSet<String> = std::collections::HashSet::new();
     // round 487（review 486 Q1）：改写只作用于解析副本，层名/标题必须来自原文
     let mut origs: Vec<String> = Vec::new();
     // round 487（review 486 P3-486-1）：分层路径的段文本仍是原文，段内「N 个」没被改写——
@@ -834,8 +837,23 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             }
             continue;
         }
-        segs.push(t.to_string());
-        origs.push(raw.trim().to_string());
+        // round 512（T28 P2-504-1）：`2 台交换机 1 台网关` 这种「一句话里两样设备、只隔空格」的写法，
+        // 原来整段按「网关优先」判类、台数取第一个数 → 只出一行「网关 2 台」，交换机整台消失且零提示。
+        // 这里按「数字+台+设备词」再次切开；切不动就原样保留（不猜）。
+        // 段里有口数语境（`AP 24 个电口 2 台交换机`）时**不拆**：那是「这 24 口由 2 台交换机接」，
+        // 拆开就把口数和它该落的那台机器分到两段去了（round 512 撞出的用例）。
+        let pieces = if ["电口", "光口", "口"].iter().any(|k| t.contains(k)) {
+            vec![t.to_string()]
+        } else {
+            split_compound_device(seg_of(t), t)
+        };
+        if pieces.len() > 1 {
+            for p in &pieces { compound_pieces.insert(p.clone()); }
+        }
+        for piece in pieces {
+            segs.push(piece.clone());
+            origs.push(piece);
+        }
     }
     let mut lines: Vec<Value> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
@@ -1264,6 +1282,10 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 ]
                 .iter()
                 .any(|d| seg.contains(d));
+                // round 512：这句话（T28 P2-504-1）原来只出声、不落行，`2 台交换机，1 台网关` 的
+                // 前半段于是只留在 note 里、报价里根本没有这台交换机。现在交给下面的窄口子统一处理：
+                // 有台数 + 是库里有的设备 + 没写端口数 → 落一行 `pricing=excluded` 的待定行，
+                // 既不像旧版那样消失，也不像 507 试改那样把配件行 / 标题行一起误判。
                 if comma_split && is_netdev {
                     notes.push(format!(
                         "另外「{label}」这一项没写端口数——补一句「N 个电口 / N 个光口」就能和上面几项一起配（本句暂未计入价格）"
@@ -1289,7 +1311,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 let looks_accessory = ["模块", "线缆", "跳线", "配线架", "光纤", "电源", "板卡", "授权"]
                     .iter()
                     .any(|k| seg.contains(k));
-                if had_zaiyao && !looks_accessory && qty > 0 {
+                if (had_zaiyao || compound_pieces.contains(seg.as_str())) && !looks_accessory && qty > 0 {
                     if let Some((dev, class)) = ["交换机", "网关", "路由器", "防火墙", "AP", "无线接入点", "面板", "OLT", "机框"]
                         .iter()
                         .filter(|d| seg.contains(**d))
@@ -2044,6 +2066,68 @@ fn cn_numeral_prefix(s: &str) -> Option<(u32, usize)> {
     }
     cn_value(&take).map(|v| (v, used))
 }
+
+
+/// round 512：把一个段里「多处设备 + 台数」切开。
+/// 判据：出现「数字(+个)台」且其后紧跟设备词，并且它**前面还有别的设备词**时，就在这个数字处切。
+/// 只认这几种设备词，判不出来不切——切错会把一台设备的端口拆给另一台。
+fn split_compound_device(seg: &str, disp: &str) -> Vec<String> {
+    const DEVS: [&str; 11] = ["交换机", "网关", "路由器", "防火墙", "AP", "无线接入点", "面板", "OLT", "服务器", "存储", "机框"];
+    let body: Vec<char> = seg.chars().collect();
+    let mut cuts: Vec<usize> = Vec::new();
+    let mut i = 0usize;
+    let mut seen_dev = false;
+    while i < body.len() {
+        if body[i].is_ascii_digit() {
+            let mut j = i;
+            while j < body.len() && body[j].is_ascii_digit() { j += 1; }
+            let mut k = j;
+            while k < body.len() && body[k].is_whitespace() { k += 1; }
+            if k < body.len() && body[k] == '个' { k += 1; }
+            while k < body.len() && body[k].is_whitespace() { k += 1; }
+            if k < body.len() && body[k] == '台' {
+                let mut m = k + 1;
+                while m < body.len() && body[m].is_whitespace() { m += 1; }
+                let tail: String = body[m..(m + 6).min(body.len())].iter().collect();
+                if seen_dev && DEVS.iter().any(|d| tail.starts_with(d)) {
+                    cuts.push(i);
+                }
+            }
+            i = j;
+            continue;
+        }
+        let tail: String = body[i..(i + 6).min(body.len())].iter().collect();
+        if DEVS.iter().any(|d| tail.starts_with(d)) {
+            seen_dev = true;
+        }
+        i += 1;
+    }
+    if cuts.is_empty() {
+        return vec![disp.to_string()];
+    }
+    let mut out = Vec::new();
+    let mut prev = 0usize;
+    for c in cuts {
+        let piece: String = body[prev..c].iter().collect();
+        let piece = piece.trim().to_string();
+        if !piece.is_empty() {
+            out.push(piece);
+        }
+        prev = c;
+    }
+    let last: String = body[prev..].iter().collect();
+    let last = last.trim().to_string();
+    if !last.is_empty() {
+        out.push(last);
+    }
+    if out.is_empty() {
+        vec![disp.to_string()]
+    } else {
+        out
+    }
+}
+
+fn seg_of(t: &str) -> &str { t }
 
 fn qty_of(seg: &str) -> Option<u32> {
     let chars: Vec<char> = seg.chars().collect();

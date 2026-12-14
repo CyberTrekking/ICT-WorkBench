@@ -3316,3 +3316,33 @@ fn semicolon_port_tail_attaches_to_previous_switch() {
         d["parse_notes"]
     );
 }
+
+#[test]
+fn two_devices_in_one_phrase_each_keep_their_own_line() {
+    // round 512 / P2-504-1：`2 台交换机 1 台网关` 旧版整段按「网关优先」判类、台数取第一个数，
+    // 只出一行「网关 2 台」，交换机整台消失且零提示。
+    let d = demand_of("2 台交换机 1 台网关");
+    let lines = d["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "两样设备各一行：{lines:?}");
+    assert_eq!(lines[0]["class"], "switch");
+    assert_eq!(lines[0]["qty"], 2);
+    assert_eq!(lines[0]["pricing"], "excluded", "缺端口数的交换机只能进待定清单");
+    assert_eq!(lines[1]["class"], "gateway");
+    assert_eq!(lines[1]["qty"], 1);
+    assert!(
+        d.get("out_of_scope").is_none(),
+        "库里有的设备不许进「另需采购」：{:?}",
+        d.get("out_of_scope")
+    );
+}
+
+#[test]
+fn ap_port_context_is_not_split_from_its_switch() {
+    // 回归护栏：`AP 24 个电口，2 台交换机` 里 24 口是给交换机口的，不能被「两样设备」拆走。
+    let d = demand_of("AP 24 个电口，2 台交换机");
+    let lines = d["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "只该有交换机一行：{lines:?}");
+    assert_eq!(lines[0]["qty"], 2);
+    let hard = lines[0]["hard"].as_array().unwrap();
+    assert!(hard.iter().any(|h| h["slot"] == "copper_ports" && h["at_least"].as_f64() == Some(24.0)));
+}
