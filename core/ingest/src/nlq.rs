@@ -88,8 +88,11 @@ fn looks_like_ap(seg: &str) -> bool {
 /// 只在这一种边界上拆：**右边以「N 台 + 设备名」开头**，且**左边提到口**。
 /// 拆了就记一条 note，让客户知道这句话被读成了两段。
 pub fn split_comma_layers(text: &str) -> (String, bool) {
-    const DEVICES: [&str; 10] = [
+    const DEVICES: [&str; 12] = [
         "AP", "无线接入点", "无线AP", "交换机", "路由器", "防火墙", "网关", "面板", "OLT", "机框",
+        // round 501（T28 P3-499-1）：`2 台 24 口交换机，服务器 1 台` 原来右段连拆都不拆，
+        // 整段并进左段、服务器那台一个字都不提。补「服务器 / 存储」让右段至少被拆出来出声。
+        "服务器", "存储",
     ];
     // round 459（review 457 P2-457-2）：`N 台` 和设备名之间允许**修饰语**。
     // 457 之前只认「N 台 + 设备词打头」，于是：
@@ -1134,16 +1137,23 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 // 客户会被劝去别家买两台交换机。缺的只是端口数，走追问。
                 // round 459：OLT / 机框 同样在库里（OLT 有 100+ 型号），拆出来缺端口时也不能说「库里没有」。
                 // 它们和交换机一样**只缺端口数**，走同一句追问。
-                if comma_split
-                    && (seg.contains("交换机")
-                        || seg.contains("路由器")
-                        || seg.contains("防火墙")
-                        || seg.contains("网关")
-                        || seg.contains("OLT")
-                        || seg.contains("机框"))
-                {
+                let is_netdev = [
+                    "交换机", "路由器", "防火墙", "网关", "OLT", "机框", "AP", "无线接入点", "面板",
+                ]
+                .iter()
+                .any(|d| seg.contains(d));
+                if comma_split && is_netdev {
                     notes.push(format!(
                         "另外「{label}」这一项没写端口数——补一句「N 个电口 / N 个光口」就能和上面几项一起配（本句暂未计入价格）"
+                    ));
+                    continue;
+                }
+                // round 501（T28 P3-499-1）：出声不能只挂在「交换机」那一种段形态上——
+                // 拆出来的右段不管是 AP、服务器还是别的没认出的东西，只要没落价格行就必须有一条提示，
+                // 否则客户看到的仍是「少了一项、零提示」。
+                if comma_split {
+                    notes.push(format!(
+                        "另外「{label}」这一项没认出可配单依据（缺端口数或型号），**暂未计入价格**——补一句「N 个电口 / N 个光口」或具体型号即可一起配"
                     ));
                     continue;
                 }
