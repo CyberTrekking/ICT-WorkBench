@@ -3418,3 +3418,27 @@ fn comma_ap_with_switch_still_only_asks() {
         "AP 语境下交换机只追问不出行（老口径）：{lines:?}"
     );
 }
+
+// round 515（T28 P2-502-2）：区间说法的值按 ≥下限 起算是早就有的事，
+// 但「这是区间、请确认」那句原来只打在解析窗口，需求 JSON 里一条都没有，交付页看不见。
+#[test]
+fn fuzzy_qty_range_note_reaches_parse_notes() {
+    let d = demand_of("三十多个信息点，要 24 口交换机");
+    let notes = d["parse_notes"].as_array().expect("parse_notes 必须无条件存在");
+    assert!(
+        notes.iter().any(|n| {
+            let s = n.as_str().unwrap_or("");
+            s.contains("三十多") && s.contains("区间") && s.contains("30")
+        }),
+        "区间提示要带下去，且写明按下限：{notes:?}"
+    );
+}
+
+#[test]
+fn exact_qty_has_parse_notes_field_even_when_empty_of_range_words() {
+    let d = demand_of("要 1 台网关");
+    assert!(
+        d.get("parse_notes").is_some(),
+        "没有区间说法也要写这个字段（空数组），分得清「本来没提示」与「提示丢了」：{d:?}"
+    );
+}

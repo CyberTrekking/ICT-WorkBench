@@ -5588,6 +5588,17 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // 库外物料单列，不参与选型、不参与自洽判定（D-024），但必须出现在结果里
         out["out_of_scope"] = json!(out_of_scope);
     }
+    // round 515（T28 P2-502-2）：解析阶段的软提示原来只打屏（`explain` 的「还需要问客户」）、
+    // 不进需求 JSON，交付页于是看不到。`三十多个信息点` 就是典型：值按 ≥30 起算是对的，
+    // 但「这是区间说法、请确认」这句一句都没带下去。
+    // 现在把 `n.unsure` 里的解析软提示一起收进 `parse_notes`，并且**无条件**写这个字段
+    // （空就写空数组，D-524 的口径：分得清「本来没提示」和「提示丢了」）。
+    let mut notes: Vec<String> = Vec::new();
+    for u in &n.unsure {
+        if !notes.contains(u) {
+            notes.push(u.clone());
+        }
+    }
     if !n.high_speed.is_empty()
         || !n.high_speed_copper.is_empty()
         || n.two_five_fiber > 0
@@ -5606,7 +5617,6 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     {
         // D-539：解析窗口的提示原来进不了结果页（D-523 同一个坑）。
         // 高速光口配不出来必须写在交付页上，否则客户按方案施工会当场缺口。
-        let mut notes: Vec<String> = Vec::new();
         for (rate, cnt) in &n.high_speed {
             notes.push(format!(
                 "{cnt} 个 {rate} 光口：解析层没有这一档速率的判定槽位，未建约束、未配；已计入缺口（库里有货请人工核），{}",
@@ -5672,7 +5682,15 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         if let Some(t) = &tail_qty_note {
             notes.push(t.clone());
         }
-        out["parse_notes"] = json!(notes);
+    }
+    {
+        let mut uniq: Vec<String> = Vec::new();
+        for x in notes.drain(..) {
+            if !uniq.contains(&x) {
+                uniq.push(x);
+            }
+        }
+        out["parse_notes"] = json!(uniq);
     }
     if n.poe {
         // 摄像头按常见 8W 估：这是假设，必须标出来，否则会被当成客户说的。
