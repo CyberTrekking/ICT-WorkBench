@@ -4,7 +4,11 @@
 //! → `doc::markdown_tables` 切行切格 → `doc::tables_to_demand` 按 A/B/C 三档归槽。
 //!
 //! 用法：
-//!   ./target/debug/parse_doc_table "<xlsx|csv|docx|…>" [--json 输出路径]
+//!   ./target/debug/parse_doc_table "<xlsx|csv|docx|…>" [--json 输出路径] [--demand-out 需求JSON路径]
+//!
+//! `--demand-out`（round 521）把归槽结果转成 `plan_network --demand` 能吃的需求 JSON：
+//! 清单里一行 = 一层（class 由名称判、台数由数量列、端口进硬约束、容量进期望项），
+//! 这样「清单文件 → 方案页」才是一条真链路，而不是解析完就停在半路。
 //!
 //! 退出码：0 = 有归槽结果（B 档转人工不算失败）；1 = 整份文档 C 档（无任何归槽依据）；
 //!         2 = 文件读不了 / AnyDoc 需要 OCR（扫描件，不在本路径）。
@@ -20,9 +24,13 @@ fn main() {
         std::process::exit(2);
     };
     let mut json_out: Option<PathBuf> = None;
+    let mut demand_out: Option<PathBuf> = None;
     while let Some(a) = args.next() {
         if a == "--json" {
             json_out = args.next().map(PathBuf::from);
+        }
+        if a == "--demand-out" {
+            demand_out = args.next().map(PathBuf::from);
         }
     }
     let md = match anydoc::to_markdown(&path) {
@@ -51,6 +59,18 @@ fn main() {
     }
     for n in &d.notes {
         println!("· {n}");
+    }
+    // round 521（M3 端到端）：清单 → 需求 JSON。只做**搬运**，不在这里判类或改数：
+    // class 看名称里的设备词，台数取数量列，端口进硬约束，交换容量/包转发率进期望项（D-525）。
+    if let Some(p) = &demand_out {
+        let (json, notes) = doc::to_demand_json(std::path::Path::new(&path), &d);
+        if let Err(e) = std::fs::write(p, json) {
+            eprintln!("需求 JSON 写不了：{e}");
+            std::process::exit(2);
+        }
+        for n in notes {
+            println!("{n}");
+        }
     }
     if let Some(p) = json_out {
         let mut buf = String::from("{\"models\":[");

@@ -700,6 +700,8 @@ pub struct DocDemand {
     pub notes: Vec<String>,
     /// 是否整份文档没有任何可归槽依据（C 档）。
     pub refused: bool,
+    /// 库外物料行名（D-657）：不进选型，但要能带进方案页「另需采购」，整行去重。
+    pub out_of_scope: Vec<String>,
 }
 
 /// 表格 → 需求草稿。**按型号分组，不按列位置归槽**（归属来自 `infer_headerless`）。
@@ -823,6 +825,29 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                 }
             }
 
+            // round 521：清单里「只有名称和台数、一个参数都没写」的设备行也要成层。
+            // `吸顶AP 6 台` 原来在这一步被静默丢掉（items 空、网格表又不进 B 档），
+            // 于是整份清单的 AP 全不见了——AP 只要台数就能配（D-488 同一口径）。
+            if items.is_empty() {
+                if let Some(name) = label.as_deref() {
+                    if device_class_of(name).is_some() {
+                        match models.iter().position(|m| m.model.as_deref() == Some(name)) {
+                            Some(i) => {
+                                if models[i].qty.is_none() && row_qty.is_some() {
+                                    models[i].qty = row_qty.clone();
+                                }
+                            }
+                            None => models.push(ModelDraft {
+                                model: Some(name.to_string()),
+                                qty: row_qty.clone(),
+                                slots: Vec::new(),
+                                unresolved: Vec::new(),
+                            }),
+                        }
+                        continue;
+                    }
+                }
+            }
             for item in items {
                 any_slot |= item.grade == Grade::Auto;
                 let key = item.model_hint.clone();
@@ -892,7 +917,7 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
     let has_any = models.iter().any(|m| !m.slots.is_empty());
     if !has_any {
         notes.push(format!("整份文档没有任何「参数名 + 值」结构，无法归槽（{NO_HEAD_TABLE}）"));
-        return DocDemand { models, notes, refused: true };
+        return DocDemand { models, notes, refused: true, out_of_scope: dedup_names(&oos_rows) };
     }
     if b_count > 0 {
         notes.push(format!(
@@ -926,7 +951,7 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             more
         ));
     }
-    DocDemand { models, notes, refused: false }
+    DocDemand { models, notes, refused: false, out_of_scope: dedup_names(&oos_rows) }
 }
 
 /// 工程量清单网格：表头同时有「名称/品名」与「数量或单位」列。
@@ -946,4 +971,175 @@ pub fn is_bom_grid(rows: &[Vec<String>]) -> bool {
         }
     }
     has_name && has_qty
+}
+
+/// 名称里的裸「N口」（`8口接入层交换机`）——只认 1~3 位数字紧跟「口」，配线架/光缆不是口数，
+/// 但这条只用于「与特征比对」，不参与取值，所以不必像 `infer_from_desc` 那样严格排除。
+fn bare_port_in_name(name: &str) -> Option<u32> {
+    let b: Vec<char> = name.chars().collect();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_digit() {
+            let st = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            let n: String = b[st..i].iter().collect();
+            if i < b.len() && b[i] == '口' {
+                if let Ok(v) = n.parse::<u32>() {
+                    if (1..=999).contains(&v) {
+                        return Some(v);
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn dedup_names(rows: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in rows {
+        let r = r.trim();
+        if !r.is_empty() && !out.iter().any(|x| x == r) {
+            out.push(r.to_string());
+        }
+    }
+    out
+}
+
+/// 行名 → 需求层品类（`plan_network` 用的那一套 class）。
+///
+/// 顺序有意义：`无线控制器` / `机框` 必须先于 `AP` / `交换机` 判，否则会被更大的词吃掉
+/// （`AC控制器` 里没有「AP」，但 `无线AP控制器` 这类写法会被 `AP` 抢走）。
+pub fn device_class_of(name: &str) -> Option<&'static str> {
+    for (k, c) in [
+        ("网络控制器", "ac"),
+        ("无线控制器", "ac"),
+        ("AC控制器", "ac"),
+        ("机框", "chassis"),
+        ("框式", "chassis"),
+        ("OLT", "olt"),
+        ("防火墙", "firewall"),
+        ("网桥", "bridge"),
+        ("面板", "ap"),
+        ("吸顶", "ap"),
+        ("无线AP", "ap"),
+        ("AP", "ap"),
+        ("路由器", "gateway"),
+        ("网关", "gateway"),
+        ("交换机", "switch"),
+    ] {
+        if name.contains(k) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// 清单 → 需求 JSON（`plan_network --demand` 的输入）。
+///
+/// 三件事刻意不做：① 不猜品类——名称里没有设备词的行整行跳过并列进 `out_of_scope`；
+/// ② 不把容量/转发率当硬约束（D-525 是期望项，超了写偏离，不淘汰）；
+/// ③ 不替客户补端口数——缺端口的那层照样出，交给下游出声。
+pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<String>) {
+    let mut lines: Vec<serde_json::Value> = Vec::new();
+    // 两类都算「另需采购」：① 解析阶段就判成库外物料的（线材/施工…）；② 有型号但名称里没有设备词的。
+    let mut skipped: Vec<String> = d.out_of_scope.clone();
+    let mut lost_slots: Vec<String> = Vec::new();
+    for m in &d.models {
+        let Some(name) = m.model.clone() else { continue };
+        let Some(class) = device_class_of(&name) else {
+            if !skipped.iter().any(|x| x == &name) {
+                skipped.push(name);
+            }
+            continue;
+        };
+        let qty = m
+            .qty
+            .as_deref()
+            .and_then(|q| q.trim().parse::<f64>().ok())
+            .map(|q| q.round().max(1.0) as u64)
+            .unwrap_or(1);
+        let mut hard: Vec<serde_json::Value> = Vec::new();
+        let mut expect: Vec<serde_json::Value> = Vec::new();
+        for (slot, v) in &m.slots {
+            let n: Option<f64> = v.trim().parse().ok();
+            match slot.as_str() {
+                // 端口 = 硬约束（不满足就淘汰）
+                // `copper_gige_ports` 是引擎认的独立硬约束（`24 个千兆电口`≠`24 个电口`），原样透传；
+                // `poe_in_ports` 是**设备的 PoE 受电口数**（供给侧语义），当需求读是错义，留在 lost_slots。
+                "copper_ports" | "copper_gige_ports" | "fiber_ports" | "fiber_10g_ports" | "poe_ports" => {
+                    if let Some(n) = n {
+                        hard.push(serde_json::json!({"slot": slot, "at_least": n}));
+                    }
+                }
+                // 容量 / 转发率 = 期望项（D-525：不进淘汰线）
+                "switch_capacity_gbps" | "forwarding_mpps" | "client_capacity" => {
+                    if let Some(n) = n {
+                        expect.push(serde_json::json!({"slot": slot, "demand": n}));
+                    }
+                }
+                _ => lost_slots.push(format!("{name}:{slot}")),
+            }
+        }
+        lines.push(serde_json::json!({
+            "label": name,
+            "class": class,
+            "qty": qty,
+            "hard": hard,
+            "expect": expect
+        }));
+    }
+    // round 521：名称写「8口」、项目特征写「24 口」这种自相矛盾，硬约束仍按特征配（规格优先），
+    // 但必须在结果页点名——否则「8 口机被要求 24 口」这件事没人看得见，客户只会看到一台贵机器。
+    let mut clashes: Vec<String> = Vec::new();
+    for m in &d.models {
+        let (Some(name), Some(v)) = (m.model.as_deref(), m.slots.iter().find(|(k, _)| k == "copper_ports")) else {
+            continue;
+        };
+        let Some(in_name) = bare_port_in_name(name) else { continue };
+        let in_desc: Option<u32> = v.1.trim().parse::<f64>().ok().map(|x| x.round() as u32);
+        if let Some(in_desc) = in_desc {
+            if in_name != in_desc {
+                clashes.push(format!("{name}：名称 {in_name} 口 / 特征 {in_desc} 口"));
+            }
+        }
+    }
+    // 冲突提示必须先于 `obj` 构建——早先放在 `obj` 之后，结果只出现在解析窗口，
+    // 需求 JSON 的 `parse_notes` 里一条都没有，方案页照样看不见。
+    // 结果页要看到的全部提示 = 解析层自带的（d.notes）+ 本函数新加的，先拼好再写进 JSON。
+    let mut obj_notes: Vec<String> = d.notes.clone();
+    let mut notes = vec![format!(
+        "需求 JSON：{} 层（有设备词的行），{} 项进「另需采购」（库外物料，或名称里没有可判的设备词）",
+        lines.len(),
+        skipped.len()
+    )];
+    obj_notes.extend(notes.iter().cloned());
+    if !clashes.is_empty() {
+        notes.push(format!(
+            "这几行名称与项目特征的口数对不上，硬约束按特征配（规格优先、不欠功能，但可能买贵）：{}——请核对是不是同一项",
+            clashes.join("；")
+        ));
+    }
+    if !lost_slots.is_empty() {
+        notes.push(format!(
+            "另有 {} 项参数没有对应的需求槽位（不进选型，人工核）：{}",
+            lost_slots.len(),
+            lost_slots.iter().take(6).cloned().collect::<Vec<_>>().join("、")
+        ));
+    }
+    // 除了第一条「需求 JSON：N 层」是解析窗口自用，其余（冲突、丢槽、层数）方案页都要看见。
+    obj_notes.extend(notes.iter().skip(1).cloned());
+    let mut obj = serde_json::json!({
+        "title": path.file_name().and_then(|s| s.to_str()).unwrap_or("清单"),
+        "lines": lines,
+        "parse_notes": obj_notes
+    });
+    if !skipped.is_empty() {
+        obj["out_of_scope"] = serde_json::json!(skipped);
+    }
+    (obj.to_string(), notes)
 }

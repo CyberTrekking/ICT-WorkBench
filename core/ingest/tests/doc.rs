@@ -5,7 +5,7 @@
 //! 这些用例钉住三件事：① 三列无头表能归槽；② 认不出参数名时是转人工、不是拒答；
 //! ③ 不许按列位置猜列义。
 
-use ictwb_ingest::doc::{infer_headerless, maybe_bool, Grade, NO_HEAD_TABLE};
+use ictwb_ingest::doc::{infer_headerless, maybe_bool, to_demand_json, Grade, NO_HEAD_TABLE};
 
 fn rows(v: &[&[&str]]) -> Vec<Vec<String>> {
     v.iter().map(|r| r.iter().map(|s| s.to_string()).collect()).collect()
@@ -373,4 +373,72 @@ fn out_of_scope_material_rows_do_not_enter_the_manual_queue() {
     // 真设备照旧归槽，不许被这条规则一起吞掉
     let sw = d.models.iter().find(|m| m.model.as_deref() == Some("24口接入交换机")).expect("交换机要留下");
     assert!(sw.slots.iter().any(|(k, v)| k == "copper_ports" && v == "24"), "{sw:?}");
+}
+
+// round 521（M3 端到端）：清单 → 需求 JSON，直接喂 `plan_network --demand`。
+// 这条链路原来不存在——解析完就停在半路，方案页永远拿不到清单里读出来的东西。
+#[test]
+fn doc_demand_json_carries_class_qty_and_ports() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量"],
+            &["1", "24口接入交换机", "24 个千兆电口 4 个万兆光口 交换容量 336Gbps", "台", "2.00"],
+            &["2", "吸顶AP", "支持双频 802.11ax", "台", "6.00"],
+            &["3", "双绞线缆", "UTP CAT6 低烟无卤 穿管敷设", "m", "1200.00"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let (json, notes) = to_demand_json(std::path::Path::new("清单.xlsx"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let lines = v["lines"].as_array().unwrap();
+    let sw = lines
+        .iter()
+        .find(|l| l["label"] == "24口接入交换机")
+        .expect("交换机要成一层");
+    assert_eq!(sw["class"], "switch");
+    assert_eq!(sw["qty"], 2.0, "台数取数量列：{sw}");
+    assert!(
+        sw["hard"].as_array().unwrap().iter().any(|h| h["slot"] == "copper_ports" && h["at_least"] == 24.0),
+        "端口进硬约束：{sw}"
+    );
+    assert!(
+        sw["expect"].as_array().unwrap().iter().any(|h| h["slot"] == "switch_capacity_gbps"),
+        "容量是期望项不是硬约束（D-525）：{sw}"
+    );
+    let ap = lines.iter().find(|l| l["label"] == "吸顶AP").expect("AP 要成一层");
+    assert_eq!(ap["class"], "ap");
+    assert_eq!(ap["qty"], 6.0);
+    // 线材不进层，进「另需采购」
+    assert!(
+        v["out_of_scope"].as_array().map(|a| a.iter().any(|x| x == "双绞线缆")).unwrap_or(false),
+        "没有设备词的行进另需采购：{v}"
+    );
+    assert!(notes.iter().any(|n| n.contains("需求 JSON")), "{notes:?}");
+}
+
+// 名称说 8 口、项目特征说 24 口：硬约束按特征配（规格优先），但必须点名，不许静默买贵。
+#[test]
+fn name_feature_port_clash_is_named_on_the_results_page() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量"],
+            &["1", "8口接入层交换机", "24个千兆电口，4个万兆光口，交换容量336Gbps", "台", "1.00"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let (json, notes) = to_demand_json(std::path::Path::new("清单.xlsx"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let hard = v["lines"][0]["hard"].as_array().unwrap();
+    let cu = hard.iter().find(|h| h["slot"] == "copper_ports").unwrap();
+    assert_eq!(cu["at_least"], 24.0, "硬约束取特征：{v}");
+    assert!(
+        notes.iter().any(|n| n.contains("名称 8 口 / 特征 24 口")),
+        "冲突要出声：{notes:?} / {json}"
+    );
+    // 光进解析窗口不够——方案页读的是 JSON 里的 `parse_notes`，这里必须有。
+    let jn: Vec<String> = serde_json::from_value(v["parse_notes"].clone()).unwrap();
+    assert!(
+        jn.iter().any(|n| n.contains("名称 8 口 / 特征 24 口")),
+        "冲突提示要进需求 JSON：{jn:?}"
+    );
 }
