@@ -771,8 +771,38 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             let (head, tail) = rest.split_at(i);
             out.push_str(head);
             let after = &tail["再要".len()..];
-            let window: String = after.chars().take(16).collect();
-            if window.contains('台') {
+            // round 506（T28 P2-505-1）：原来只看「后 16 字里有没有台」，会跨到后文另一段
+            // （`再要 24 个电口 给 3 台服务器` 把 3 台挪成交换机）。现在三条限制：
+            // ① 窗口到下一个分隔（，,；;。 或下一个「再要」）为止；② 窗口以「纯端口」开头就不拆；
+            // ③ 必须出现「台 + 设备词」才算另一样设备。
+            const DEV: [&str; 13] = ["交换机", "路由器", "防火墙", "网关", "OLT", "机框", "AP", "面板", "服务器", "存储", "网桥", "无线接入点", "无线AP"];
+            let window: String = after
+                .chars()
+                .take_while(|c| !matches!(c, '，' | ',' | '；' | ';' | '。'))
+                .take(16)
+                .collect();
+            let wc: Vec<char> = window.chars().collect();
+            // ② 以端口数开头（`24 个电口` / `24 口`）→ 是同一台的端口要求
+            let mut k = 0usize;
+            while k < wc.len() && wc[k].is_whitespace() { k += 1; }
+            let mut digits = 0;
+            while k < wc.len() && wc[k].is_ascii_digit() { k += 1; digits += 1; }
+            let port_first = digits > 0 && {
+                let mut j = k;
+                while j < wc.len() && wc[j].is_whitespace() { j += 1; }
+                let mut j2 = j;
+                if j2 < wc.len() && wc[j2] == '个' { j2 += 1; }
+                while j2 < wc.len() && wc[j2].is_whitespace() { j2 += 1; }
+                matches!(wc.get(j2), Some('电') | Some('光') | Some('口'))
+            };
+            // ③ 「台」后紧跟设备词
+            let tai_then_dev = wc.iter().enumerate().any(|(idx, c)| {
+                if *c != '台' { return false; }
+                let tail: String = wc[idx + 1..(idx + 5).min(wc.len())].iter().collect();
+                let tail = tail.trim_start();
+                DEV.iter().any(|d| tail.starts_with(d))
+            });
+            if window.contains('台') && tai_then_dev && !port_first {
                 out.push('；');
             } else {
                 out.push_str("再要");
@@ -4327,6 +4357,57 @@ fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
                     ));
                     i = j + 1;
                     continue 'outer;
+                }
+            }
+        }
+        // round 506（T28 P2-505-2 / P2-502-1）：`一百五十来个` / `一千两百来台` 是三数连写。
+        // 505 只加了守卫（不再误读成 50/200），但没补词条 → 整句回落成 1 台（比错读更糟）。
+        // 这里按「区间宽度＝最低已述数位」补两条：d百d十来（150～159）、d千d百来（1200～1299）。
+        {
+            let mut base: Option<u32> = None;
+            let mut end = i;
+            if let Some(d1) = cn_single_digit(b[i]) {
+                let mut k = i + 1;
+                while k < b.len() && b[k] == ' ' { k += 1; }
+                match b.get(k) {
+                    Some('百') => {
+                        if let (Some(d2), Some('十')) = (
+                            b.get(k + 1).and_then(|c| cn_single_digit(*c)),
+                            b.get(k + 2),
+                        ) {
+                            base = Some(d1 * 100 + d2 * 10);
+                            end = k + 2;
+                        }
+                    }
+                    Some('千') => {
+                        if let (Some(d2), Some('百')) = (
+                            b.get(k + 1).and_then(|c| cn_single_digit(*c)),
+                            b.get(k + 2),
+                        ) {
+                            base = Some(d1 * 1000 + d2 * 100);
+                            end = k + 2;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(base) = base {
+                let mut k2 = end + 1;
+                while k2 < b.len() && b[k2] == ' ' { k2 += 1; }
+                if matches!(b.get(k2), Some('来') | Some('多')) {
+                    let mut after = k2 + 1;
+                    while after < b.len() && b[after] == ' ' { after += 1; }
+                    if matches!(b.get(after), Some('个') | Some('台')) && unit_is_tai(&b, after) {
+                        let hi = base + 9;
+                        let w: String = b[i..=k2].iter().collect::<String>().replace(' ', "");
+                        out.push_str(&base.to_string());
+                        out.push('台');
+                        i = after + 1;
+                        notes.push(format!(
+                            "「{w}」是区间说法（{base}～{hi} 台）——台数已按下限 {base} 台算，实际请确认"
+                        ));
+                        continue 'outer;
+                    }
                 }
             }
         }
