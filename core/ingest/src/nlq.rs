@@ -806,7 +806,12 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 let tail = tail.trim_start();
                 DEV.iter().any(|d| tail.starts_with(d))
             });
-            if window.contains('台') && tai_then_dev && !port_first {
+            // round 513（T28 P2-506-3）：`再要 24 个电口` 这种纯端口尾巴也要单独切出来——
+            // 切出来之后才谈得上「本单有几台候选」，否则它会被并进前一台设备的段里、
+            // 那台设备自动多出 24 口（`…再要 1 台网关 再要 24 个电口` 就是这么让网关吃掉的）。
+            // 前提是前面已经写过台数（说明确实已有设备），防止 `再要 24 个电口` 开头就切开。
+            let has_prior_device = head.contains('台');
+            if (window.contains('台') && tai_then_dev && !port_first) || (port_first && has_prior_device) {
                 out.push('；');
             } else {
                 out.push_str("再要");
@@ -933,42 +938,67 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     for (seg_i, seg) in segs.iter().enumerate() {
         let disp: String = origs.get(seg_i).cloned().unwrap_or_else(|| seg.clone());
         let Some(qty) = qty_of(seg) else {
-            // round 510（T28 P2-506-2）：`要 2 台交换机；再要 24 个电口` 里，后半段是纯端口要求，
-            // 分号已经把它切开，但上一行的端口槽没被补上——结果是「2 台交换机（端口待定）」+ 24 口
-            // 静默消失（旧版更糟：2 台被折成 1 台）。这里只做一件事：**纯端口段紧跟一行交换机时，
-            // 把端口挂回那一行**，并把 pending_spec 摘掉（有了端口数就能定价）。
-            // 只认「上一行是 switch」——网关/AP 的纯端口语义另有口径，不在这一条里猜。
+            // round 510 / 513（T28 P2-506-2 / P2-506-3 / P2-510-2）：
+            // 纯端口段（`要 2 台交换机；再要 24 个电口`）不能静默消失，也不能替客户猜归属。
+            // 判据（T28 round 510 §3 定的）：**候选唯一才挂**——
+            // 候选 = 本单里 class ∈ {switch/router/firewall/gateway/olt/chassis} 的行（AP 不算）。
+            //   恰好 1 个 → 挂到那行；≥2 个 → 不挂，出声问「这口给哪台」；0 个 → 维持旧行为。
             {
                 let (cu, fi) = sum_ports(seg);
                 if (cu > 0 || fi > 0) && !looks_like_ap(seg) {
-                    let mut attached = false;
-                    if let Some(last) = lines.last_mut() {
-                        if last.get("class").and_then(|x| x.as_str()) == Some("switch") {
-                            let obj = last.as_object_mut();
-                            if let Some(o) = obj {
-                                let hard = o
-                                    .entry("hard".to_string())
-                                    .or_insert_with(|| json!(Vec::<Value>::new()));
-                                if let Some(arr) = hard.as_array_mut() {
-                                    if cu > 0 {
-                                        arr.push(json!({"slot": "copper_ports", "at_least": cu}));
-                                    }
-                                    if fi > 0 {
-                                        arr.push(json!({"slot": "fiber_ports", "at_least": fi}));
-                                    }
+                    const HOSTS: [&str; 6] = ["switch", "router", "firewall", "gateway", "olt", "chassis"];
+                    let hosts: Vec<usize> = lines
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, l)| {
+                            l.get("class")
+                                .and_then(|x| x.as_str())
+                                .map(|c| HOSTS.contains(&c))
+                                .unwrap_or(false)
+                        })
+                        .map(|(k, _)| k)
+                        .collect();
+                    if hosts.len() == 1 {
+                        let k = hosts[0];
+                        // round 513（T28 P3-510-1）：挂回后必须撤掉那条「未定价」提示，
+                        // 否则同一行既说未定价又说已算上。
+                        let host_label = lines[k]
+                            .get("label")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        // 本单只有这一台 host：那条「未定价」提示必然就是这台的，撤掉。
+                        let _ = host_label;
+                        notes.retain(|n| !n.contains("未定价"));
+                        if let Some(o) = lines[k].as_object_mut() {
+                            let hard = o
+                                .entry("hard".to_string())
+                                .or_insert_with(|| json!(Vec::<Value>::new()));
+                            if let Some(arr) = hard.as_array_mut() {
+                                if cu > 0 {
+                                    arr.push(json!({"slot": "copper_ports", "at_least": cu}));
                                 }
-                                o.remove("pending_spec");
-                                if let Some(lb) = o.get_mut("label").and_then(|x| x.as_str()).map(|x| x.replace("（端口待定）", "")) {
-                                    o.insert("label".to_string(), json!(lb));
+                                if fi > 0 {
+                                    arr.push(json!({"slot": "fiber_ports", "at_least": fi}));
                                 }
-                                attached = true;
-                                notes.push(format!(
-                                    "「{seg}」是纯端口要求，已算到上一行的交换机上（不是另加一台设备）——若这是另一台设备的端口，请单独写一行「N 台 … {cu} 口」"
-                                ));
+                            }
+                            o.remove("pending_spec");
+                            o.remove("pricing");
+                            if let Some(lb) = o.get("label").and_then(|x| x.as_str()).map(|x| x.replace("（端口待定）", "")) {
+                                o.insert("label".to_string(), json!(lb));
                             }
                         }
-                    }
-                    if attached {
+                        notes.push(format!(
+                            "「{seg}」是纯端口要求，已算到本单唯一的这台设备上（不是另加一台）——若这是另一台设备的端口，请单独写一行「N 台 … {} 口」",
+                            if cu > 0 { cu } else { fi }
+                        ));
+                        continue;
+                    } else if hosts.len() > 1 {
+                        notes.push(format!(
+                            "「{seg}」没说这 {} 口给哪台（交换机 / 网关 / 路由器 / 防火墙 / OLT / 机框都合法，本单有 {} 台候选）——没有替你挑，这口没计入，请写明是给谁的",
+                            if cu > 0 { cu } else { fi },
+                            hosts.len()
+                        ));
                         continue;
                     }
                 }

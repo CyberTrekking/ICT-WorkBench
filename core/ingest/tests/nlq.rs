@@ -3346,3 +3346,49 @@ fn ap_port_context_is_not_split_from_its_switch() {
     let hard = lines[0]["hard"].as_array().unwrap();
     assert!(hard.iter().any(|h| h["slot"] == "copper_ports" && h["at_least"].as_f64() == Some(24.0)));
 }
+
+// round 513（T28 P2-510-2 / P2-506-3 / P3-510-1）：
+// 纯端口段挂不挂，看「本单有几台候选」，不看语序、也不看「上一行是谁」。
+#[test]
+fn port_tail_attaches_to_the_only_candidate_gateway() {
+    let d = demand_of("要 1 台网关；再要 24 个电口");
+    let lines = d["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "网关只有一台，不该出现第二行：{lines:?}");
+    assert_eq!(lines[0]["class"], "gateway");
+    let hard = lines[0]["hard"].as_array().unwrap();
+    assert!(
+        hard.iter().any(|h| h["slot"] == "copper_ports" && h["at_least"].as_f64() == Some(24.0)),
+        "唯一候选是网关，24 口要挂上去：{hard:?}"
+    );
+    let notes = d["parse_notes"].as_array().unwrap();
+    assert!(
+        notes.iter().any(|n| n.as_str().unwrap_or("").contains("已算到")),
+        "挂回要出声：{notes:?}"
+    );
+    assert!(
+        !notes.iter().any(|n| n.as_str().unwrap_or("").contains("未定价")),
+        "挂回之后那条「未定价」必须撤掉，不能同一行两个说法：{notes:?}"
+    );
+}
+
+#[test]
+fn port_tail_with_two_candidates_is_not_left_to_guessing() {
+    let d = demand_of("要 2 台交换机 再要 1 台网关 再要 24 个电口");
+    let lines = d["lines"].as_array().unwrap();
+    let with_ports: Vec<_> = lines
+        .iter()
+        .filter(|l| l["hard"].as_array().map(|h| !h.is_empty()).unwrap_or(false))
+        .collect();
+    assert!(
+        with_ports.is_empty(),
+        "交换机、网关都合法，24 口不能偷偷挂给任一台：{lines:?}"
+    );
+    let notes = d["parse_notes"].as_array().unwrap();
+    assert!(
+        notes.iter().any(|n| {
+            let s = n.as_str().unwrap_or("");
+            s.contains("没说这 24 口给哪台") || s.contains("请写明是给谁的")
+        }),
+        "两可时必须出声问：{notes:?}"
+    );
+}
