@@ -1118,6 +1118,7 @@ pub fn bom_layers_with_capacity(
                             .to_string();
                         // 本单只有这一台 host：那条「未定价」提示必然就是这台的，撤掉。
                         let _ = host_label;
+                        let mut dup_all = false;
                         notes.retain(|n| !n.contains("未定价"));
                         if let Some(o) = lines[k].as_object_mut() {
                             let hard = o
@@ -1133,12 +1134,17 @@ pub fn bom_layers_with_capacity(
                                             && h.get("at_least").and_then(|x| x.as_f64()).map(|v| v >= n).unwrap_or(false)
                                     })
                                 };
-                                if cu > 0 && !already(arr, "copper_ports", cu as f64) {
+                                let cu_dup = cu > 0 && already(arr, "copper_ports", cu as f64);
+                                let fi_dup = fi > 0 && already(arr, "fiber_ports", fi as f64);
+                                if cu > 0 && !cu_dup {
                                     arr.push(json!({"slot": "copper_ports", "at_least": cu}));
                                 }
-                                if fi > 0 && !already(arr, "fiber_ports", fi as f64) {
+                                if fi > 0 && !fi_dup {
                                     arr.push(json!({"slot": "fiber_ports", "at_least": fi}));
                                 }
+                                // round 530（T28 第 3 步）：这句口数一个字没加进去，就不能再说
+                                // 「已算到这台设备上」——那是同一屏第二种说法。说清「和上面重复」。
+                                dup_all = (cu == 0 || cu_dup) && (fi == 0 || fi_dup);
                             }
                             o.remove("pending_spec");
                             o.remove("pricing");
@@ -1146,10 +1152,19 @@ pub fn bom_layers_with_capacity(
                                 o.insert("label".to_string(), json!(lb));
                             }
                         }
-                        notes.push(format!(
-                            "「{seg}」是纯端口要求，已算到本单唯一的这台设备上（不是另加一台）——若这是另一台设备的端口，请单独写一行「N 台 … {} 口」",
-                            if cu > 0 { cu } else { fi }
-                        ));
+                        if dup_all {
+                            let n = if cu > 0 { cu } else { fi };
+                            let media = if cu > 0 { "电口" } else { "光口" };
+                            notes.push(format!(
+                                "「{seg}」和这行上面已经写过的 {n} 个{media}是同一个要求，没有再加（再加会算成 {} 个）——若确实是另一组口，请单独写一行「N 台 … {n} 个{media}」",
+                                n * 2
+                            ));
+                        } else {
+                            notes.push(format!(
+                                "「{seg}」是纯端口要求，已算到本单唯一的这台设备上（不是另加一台）——若这是另一台设备的端口，请单独写一行「N 台 … {} 口」",
+                                if cu > 0 { cu } else { fi }
+                            ));
+                        }
                         continue;
                     } else if hosts.len() > 1 {
                         notes.push(format!(

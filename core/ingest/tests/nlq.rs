@@ -3620,3 +3620,40 @@ fn port_tail_skips_the_class_that_physically_cannot_take_it() {
     );
     std::fs::remove_file(&p).ok();
 }
+
+// ── round 530（T28 第 3 步）：口数一个没加进去，就不许说「已算到这台设备上」 ────
+#[test]
+fn a_repeated_port_tail_is_called_duplicate_not_counted() {
+    // 带能力表才走「只剩一台」那条路：网关接不了 24 口，被剔掉（round 529）
+    let p = std::env::temp_dir().join("cap_530.tsv");
+    std::fs::write(&p, "class\tslot\tmax\ngateway\tcopper_ports\t10\nswitch\tcopper_ports\t48\n").unwrap();
+    let cap = ictwb_ingest::nlq::PortCapacity::load(&p).expect("这份表要能读");
+    let (lines, notes) =
+        ictwb_ingest::nlq::bom_layers_with_capacity("2 台 24 口交换机，1 台网关，24 个电口", &cap)
+            .expect("要成层");
+    let d = serde_json::json!({"lines": lines, "parse_notes": notes});
+    std::fs::remove_file(&p).ok();
+    let sw = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["class"] == "switch")
+        .expect("交换机这层要在");
+    let hard = sw["hard"].as_array().cloned().unwrap_or_default();
+    let cu: Vec<f64> = hard
+        .iter()
+        .filter(|h| h["slot"] == "copper_ports")
+        .map(|h| h["at_least"].as_f64().unwrap_or(0.0))
+        .collect();
+    assert_eq!(cu, vec![24.0], "同一槽位同值只该有一条 24 口：{sw}");
+    let notes = d["parse_notes"].as_array().cloned().unwrap_or_default();
+    let txt: Vec<String> = notes.iter().map(|n| n.as_str().unwrap_or("").to_string()).collect();
+    assert!(
+        txt.iter().any(|n| n.contains("同一个要求") && n.contains("48")),
+        "要说清是重复、且再加会变 48：{txt:?}"
+    );
+    assert!(
+        !txt.iter().any(|n| n.contains("已算到本单唯一的这台设备上")),
+        "一个字没加进去就不许说已算到：{txt:?}"
+    );
+}
