@@ -901,7 +901,10 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         }
         for piece in pieces {
             // round 522：`1 台网关，24 个电口` 拆成两段，让 24 口走「候选唯一才挂」而不是硬贴网关。
-            if let Some((head, tail)) = split_port_tail(&piece) {
+            // 只在**确实被逗号拆过**的句子里拆尾巴（`comma_split`）：`2 台交换机，24 个电口` 这种
+            // 右边不是设备的句子，split_comma_layers 不动它，整段本来就该按「2 台、24 口」读；
+            // 在这里拆反而把台数那半送进「没有端口数」的出口，2 台会丢掉（round 522 实测撞过）。
+            if let Some((head, tail)) = if comma_split { split_port_tail(&piece) } else { None } {
                 // 两半各用自己那段当层名：`1 台网关，24 个电口` 不能整串当一层的名字。
                 origs.push(head.clone());
                 segs.push(head);
@@ -2855,6 +2858,9 @@ fn sum_ports(seg: &str) -> (u32, u32) {
             Media::HighSpeed => {}
             Media::Fiber => fi += n,
             Media::Copper => {
+                // 同值重复相加是 **D-355 的既定口径**（`千兆电口24个，百兆电口24个` 必须合计 48），
+                // 不能在这里按数值去重。代价：`2 台 24 口交换机，24 个电口` 这种同一要求写两遍的句子
+                // 会被读成 48（round 523 实测，见 D-660 的未闭项）。
                 cu_seen.push(n);
                 cu += n;
             }

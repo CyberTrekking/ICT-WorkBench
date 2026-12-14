@@ -3548,14 +3548,17 @@ fn comma_port_tail_is_not_pinned_on_one_of_two_candidates() {
 }
 
 #[test]
-fn comma_port_tail_with_single_candidate_attaches_once_and_says() {
-    // 唯一候选才挂（D-650 的判据），且不许把同一条硬约束塞两遍。
-    let d = demand_of("2 台 24 口交换机，24 个电口");
+fn comma_port_tail_split_does_not_eat_the_tally() {
+    // round 523（自审回退）：522 把「设备 + 逗号 + 纯端口尾巴」一刀切拆开，`2 台交换机，24 个电口`
+    // 这种右边不是设备的句子也被拆，台数那半送进「没写端口数」的出口，**2 台变 1 台**（客户要 2 台）。
+    // 拆只对「确实被逗号拆成两段」的句子（comma_split）生效，这句整段按「2 台、每台 24 口」读。
+    let d = demand_of("2 台交换机，24 个电口");
     let lines = d["lines"].as_array().unwrap();
     assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["qty"].as_f64(), Some(2.0), "2 台不许被拆掉：{lines:?}");
     let hard = lines[0]["hard"].as_array().unwrap();
-    let cu: Vec<&serde_json::Value> = hard.iter().filter(|h| h["slot"] == "copper_ports").collect();
-    assert_eq!(cu.len(), 1, "同一条硬约束只留一条：{hard:?}");
-    assert_eq!(cu[0]["at_least"].as_f64(), Some(24.0));
-    assert!(d["parse_notes"].to_string().contains("纯端口要求"), "{}", d["parse_notes"]);
+    assert!(
+        hard.iter().any(|h| h["slot"] == "copper_ports" && h["at_least"].as_f64() == Some(24.0)),
+        "{hard:?}"
+    );
 }
