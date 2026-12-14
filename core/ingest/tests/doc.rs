@@ -544,3 +544,41 @@ fn the_summary_count_equals_the_sum_of_every_model_s_unresolved() {
     assert_eq!(listed, 3, "JSON 明细也必须是 3 条：{json}");
     assert!(ictwb_ingest::doc::unresolved_note(&[]).is_none(), "没有明细就不该有这句话");
 }
+
+// ── round 534（用户 2026-12-14 拍板）：分部标题行不是设备 ────────────────────────
+#[test]
+fn a_bom_section_header_is_not_a_device() {
+    // 案例1 原表：916-10-2 只有「编码 + 名称」，没有单位/数量/特征，底下的 -2-1 才是设备。
+    // 以前按「只写名字就当要一台」配出去（白配 1503 元的机器）。
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量", "金额"],
+            &["916-10-2", "弱电交换机", "", "", "", "0"],
+            &["916-10-2-1", "24口接入层交换机", "1.名称:24口接入层交换机 2.规格、型号:支持24个10/100/1000BASE-T电口", "台", "5.00", ""],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let names: Vec<_> = d.models.iter().filter_map(|m| m.model.clone()).collect();
+    assert!(!names.contains(&"弱电交换机".to_string()), "分部标题不许变成设备：{names:?}");
+    assert!(names.contains(&"24口接入层交换机".to_string()), "底下的真设备要留着：{names:?}");
+    assert!(
+        d.notes.iter().any(|n| n.contains("分部标题")),
+        "跳过了什么要出声：{:?}",
+        d.notes
+    );
+}
+
+#[test]
+fn an_empty_quantity_cell_is_not_a_quantity() {
+    // round 534：空数量格原来被读成 Some("")（`"".chars().all(..)` 空真），
+    // 于是「数量」后面跟着空白打出来，分部标题判据也永远不成立。
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量"],
+            &["916-10-2-9", "办公网核心交换机", "1.名称:办公网核心交换机", "台", ""],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let m = d.models.iter().find(|m| m.model.as_deref() == Some("办公网核心交换机")).expect("这行是设备");
+    assert!(m.qty.is_none(), "空数量格不许读成空串数量：{m:?}");
+}

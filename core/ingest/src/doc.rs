@@ -635,6 +635,11 @@ fn qty_column(rows: &[Vec<String>]) -> Option<usize> {
 
 /// 数量格：`5.00` → `5`，`12` → `12`；带非数字尾巴一律不认（宁可空着，不猜）。
 fn qty_value(cell: &str) -> Option<String> {
+    // round 534：空单元格经 `trim_end_matches` 后仍是空串，而 `"".chars().all(..)` 恒为真（空真），
+    // 于是「没有数量」被读成 `Some("")`——既有「数量 空」这种鬼话，也让分部标题判据永远不成立。
+    if cell.trim().is_empty() {
+        return None;
+    }
     let t = cell.trim().trim_end_matches(['.', '0']);
     let t = if t.is_empty() { cell.trim() } else { t };
     if !t.chars().all(|c| c.is_ascii_digit()) {
@@ -718,6 +723,7 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
     let mut b_count = 0usize;
     let mut oos_rows: Vec<String> = Vec::new();
     let mut conflict = 0usize;
+    let mut section_rows = 0usize;
 
     for tb in tables {
         let grid = is_bom_grid(&tb.rows);
@@ -741,6 +747,17 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             let short: Vec<&str> = cells.iter().copied().filter(|c| c.chars().count() <= 20).collect();
             let long = cells.iter().copied().filter(|c| c.chars().count() > 20).max_by_key(|c| c.chars().count());
 
+            // round 534（用户 2026-12-14 拍板「当分部标题，不配设备」）：
+            // 工程量清单的**分部标题行**只写「编码 + 名称」，没有单位、数量、项目特征
+            // （案例1 的 `916-10-2 弱电交换机`，下面 -2-1…-2-12 才是设备）。
+            // 以前按「只写名字就当要一台」配出去——案例1 白配了一台 1503 元的网关，
+            // 客户拿到会问「这台是什么」。判据刻意窄：**只有两格** + 没有数量，才当标题。
+            // 表格里金额格常写成 `0`，不算「有内容」，否则这条判据永远不成立（案例1 实测）。
+            let meaningful = cells.iter().filter(|c| **c != "0" && **c != "0.00").count();
+            if meaningful == 2 && row_qty.is_none() && is_bom_grid_row(&cells) {
+                section_rows += 1;
+                continue;
+            }
             // round 520：库外物料整行跳过（不进人工队列），最后按一条总账说清「这些要另行采购」。
             if label.as_deref().is_some_and(out_of_scope_material) {
                 oos_rows.push(label.clone().unwrap_or_default());
@@ -933,6 +950,11 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
     if let Some(n) = unresolved_note(&models) {
         notes.push(n);
     }
+    if section_rows > 0 {
+        notes.push(format!(
+            "{section_rows} 行只有编码和名称（分部标题），按分类处理、没配设备——若其中某项真要买，请补上单位与数量后重出"
+        ));
+    }
     if conflict > 0 {
         notes.push(format!("{conflict} 处同一槽位两个取值，已取前者并留冲突记录"));
     }
@@ -965,6 +987,17 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
 
 /// 工程量清单网格：表头同时有「名称/品名」与「数量或单位」列。
 /// 这类表的每一行是**一个条目**（名称 + 长特征 + 数量），不是「参数名 | 值」。
+/// 一行是不是「工程量清单里的分部标题」：只有「子目编码 + 名称」两格，没有单位/数量/特征。
+///
+/// round 534（用户 2026-12-14 拍板）：这种行是分类标题，不是设备——案例1 的
+/// `916-10-2 弱电交换机` 底下一行台设备都没有，专家成品里它也没有型号。
+fn is_bom_grid_row(cells: &[&str]) -> bool {
+    let Some(code) = cells.first() else { return false };
+    !code.is_empty()
+        && code.chars().all(|c| c.is_ascii_digit() || c == '-')
+        && code.chars().filter(char::is_ascii_digit).count() >= 3
+}
+
 pub fn is_bom_grid(rows: &[Vec<String>]) -> bool {
     let mut has_name = false;
     let mut has_qty = false;
