@@ -510,3 +510,37 @@ fn port_media_written_as_jie_kou_is_read() {
     assert!(of("fiber_ports").contains(&"4".to_string()), "4 个千兆光接口要读成千兆光口：{got:?}");
     assert!(of("fiber_10g_ports").contains(&"6".to_string()), "6 个万兆光接口要读成万兆光口：{got:?}");
 }
+
+// ── round 532（T28 P3-527-1）：汇总那个数必须等于各型号明细之和 ────────────────
+#[test]
+fn the_summary_count_equals_the_sum_of_every_model_s_unresolved() {
+    let mk = |name: &str, un: Vec<&str>| ictwb_ingest::doc::ModelDraft {
+        model: Some(name.into()),
+        qty: Some("1".into()),
+        slots: vec![],
+        unresolved: un.into_iter().map(|x| x.to_string()).collect(),
+    };
+    let models = vec![
+        mk("甲", vec!["认不准 A", "认不准 B"]),
+        mk("乙", vec!["认不准 C"]),
+    ];
+    let note = ictwb_ingest::doc::unresolved_note(&models).expect("有明细就要有汇总");
+    assert!(note.starts_with("3 项"), "汇总要等于明细之和 3：{note}");
+
+    let d = ictwb_ingest::doc::DocDemand {
+        models,
+        notes: vec![],
+        refused: false,
+        out_of_scope: Vec::new(),
+    };
+    let json = ictwb_ingest::doc::models_json(&d);
+    let v: serde_json::Value = serde_json::from_str(&json).expect("合法 JSON");
+    let listed: usize = v["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["unresolved_items"].as_array().map(|a| a.len()).unwrap_or(0))
+        .sum();
+    assert_eq!(listed, 3, "JSON 明细也必须是 3 条：{json}");
+    assert!(ictwb_ingest::doc::unresolved_note(&[]).is_none(), "没有明细就不该有这句话");
+}

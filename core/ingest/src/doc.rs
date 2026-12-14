@@ -925,10 +925,13 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
         notes.push(format!("整份文档没有任何「参数名 + 值」结构，无法归槽（{NO_HEAD_TABLE}）"));
         return DocDemand { models, notes, refused: true, out_of_scope: dedup_names(&oos_rows) };
     }
-    if b_count > 0 {
-        notes.push(format!(
-            "{b_count} 项参数名/取值认不准，已转人工确认（不阻断；清单见各型号 unresolved）"
-        ));
+    // round 532（T28 P3-527-1）：这句话以前数的是 `b_count`（只数 Manual 分支），而
+    // `models[].unresolved` 另有来源（同槽位冲突、名称/特征口数冲突）也在往里 push——
+    // 于是文本说「24 项」、JSON 明细求和 26 条，客户照 24 去核会核出 26。
+    // 汇总口径统一为「各型号 unresolved 之和」：一句话一个数，且能逐条对上。
+    let _ = b_count;
+    if let Some(n) = unresolved_note(&models) {
+        notes.push(n);
     }
     if conflict > 0 {
         notes.push(format!("{conflict} 处同一槽位两个取值，已取前者并留冲突记录"));
@@ -1056,6 +1059,21 @@ pub fn device_class_of(name: &str) -> Option<&'static str> {
 /// 明写着「清单见各型号 unresolved」——JSON 这条路上一份清单都拿不到，是句空承诺。
 /// 现在两边字段都给：`unresolved`（计数，老读取方不破）+ `unresolved_items`（清单）。
 /// 用 serde_json 序列化清单，避免手拼引号时踩到含 `"` 或反斜杠的说明文字。
+/// 一份清单里「待人工」的总条数，口径**等于各型号 `unresolved` 之和**。
+///
+/// round 532（T28 P3-527-1）：这句话以前数的是 `b_count`（只数「参数名/取值认不准」那一支），
+/// 而 `models[].unresolved` 另有来源（同槽位冲突、名称与特征口数冲突）也往里 push——
+/// 于是文本说「24 项」、JSON 明细求和 26 条。汇总与明细必须同源，客户才能逐条核。
+pub fn unresolved_note(models: &[ModelDraft]) -> Option<String> {
+    let total: usize = models.iter().map(|m| m.unresolved.len()).sum();
+    if total == 0 {
+        return None;
+    }
+    Some(format!(
+        "{total} 项参数名/取值认不准，已转人工确认（不阻断；清单见各型号 unresolved）"
+    ))
+}
+
 pub fn models_json(d: &DocDemand) -> String {
     let mut buf = String::from("{\"models\":[");
     for (i, m) in d.models.iter().enumerate() {
