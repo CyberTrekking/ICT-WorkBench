@@ -708,7 +708,10 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     // 原来走分层路径时**绕过了 `to_demand` 的拒答**——`24 口交换机 几十台` 直接出 10 台/3490 元。
     // 台数读不出就没有「按层清单」这回事：这里返回 None，把这句话交回 `to_demand`，
     // 由它统一出一句「台数写法认不出来」（一条判据、一个出口，不再各走各的）。
-    if unreadable_cn_qty(text).is_some() {
+    // round 500（T28 P2-497-2）：守卫原先跑在 `expand_fuzzy_qty` 之前，于是「X百来台」这类
+    // 可按下限读出的写法在改写前就被判死。先改写副本、再判守卫。
+    let (guard_text, _) = expand_fuzzy_qty(text);
+    if unreadable_cn_qty(&guard_text).is_some() {
         return None;
     }
     // round 466（review 465 Q1 ②）：这道守卫原来只挂在 `to_demand`，分层路径接走句子后
@@ -4252,10 +4255,42 @@ fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
                 }
             }
         }
-        // round 498（T28 round 496 P2-497-1 / P2-497-2）：`X百来/多`、`X千来/多`、`几百/几百来`
-        // 这一族不能靠枚举字面（497 只盖住「一百/几百」）。这里统一按「数位 + 百|千 + 来|多」取
-        // 下限并出声；量词跟「个/台」就走台数，跟别的（信息点/米/口）只换数字、不落台数，
-        // 免得把「一百多个信息点」当成 100 台交换机。
+        // round 500：`五十来台 / 四十多个` 这类「数位 + 十 + 来/多」同样按区间取下限。
+        if let Some(d) = cn_single_digit(b[i]) {
+            let mut k = i + 1;
+            while k < b.len() && b[k] == ' ' {
+                k += 1;
+            }
+            if matches!(b.get(k), Some('十')) {
+                let mut k2 = k + 1;
+                while k2 < b.len() && b[k2] == ' ' {
+                    k2 += 1;
+                }
+                if matches!(b.get(k2), Some('来') | Some('多')) {
+                    let mut after = k2 + 1;
+                    while after < b.len() && b[after] == ' ' {
+                        after += 1;
+                    }
+                    if matches!(b.get(after), Some('个') | Some('台')) && unit_is_tai(&b, after) {
+                        let base = d * 10;
+                        let w: String = b[i..=k2].iter().collect::<String>().replace(' ', "");
+                        out.push_str(&base.to_string());
+                        out.push('台');
+                        i = after + 1;
+                        notes.push(format!(
+                            "「{w}」是区间说法（{base}～{} 台）——台数已按下限 {base} 台算，实际请确认；要准数请直接写「{base} 台」或「N 台」重出",
+                            base + 9
+                        ));
+                        continue 'outer;
+                    }
+                }
+            }
+        }
+        // round 498 / 500（T28 P2-497-1、P2-498-1、P2-498-2、P3-498-3）：`X百来/多`、`X千来/多`、`几百`
+        // 这一族不能靠枚举字面（497 只盖住「一百/几百」）。这里按「数位 + 百|千 + 来|多」取
+        // 下限并出声。**只有「量词是 个/台 且后面确实是设备」才改写**；否则整段原样不动，
+        // 交回既有守卫按原样拒答——半改写（只换数字不换量词）会拼出 `100 8 口交换机` 这种
+        // 非法串，下游把 100 和 8 胡乱折成 5 台 24 口（T28 P2-498-2 实测）。
         {
             let digit = if b[i] == '几' { Some(1u32) } else { cn_single_digit(b[i]) };
             if let Some(d) = digit {
@@ -4278,12 +4313,12 @@ fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
                     // `几百` 不带模糊字也算区间；`一百` 不带就不算（那是准数）。
                     if has_fuzzy_word || bare_ji {
                         let base = d * m;
-                        let hi = if bare_ji {
+                        // 上限取「下一个整档之前」：两百来 = 200～299，一千来 = 1000～1999，
+                        // 几百 = 100～999（T28 P3-498-3：原公式 base*2-1 只在一百时才等 299 前的 199）。
+                        let hi = if bare_ji && !has_fuzzy_word {
                             base * 10 - 1
-                        } else if m == 100 {
-                            base * 2 - 1
                         } else {
-                            base + 999
+                            base + m - 1
                         };
                         let w_end = if has_fuzzy_word { k2 } else { k };
                         let mut after = if has_fuzzy_word { k2 + 1 } else { k + 1 };
@@ -4291,19 +4326,16 @@ fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
                             after += 1;
                         }
                         let w: String = b[i..=w_end].iter().collect::<String>().replace(' ', "");
-                        if matches!(b.get(after), Some('个') | Some('台')) {
+                        // 只改「个/台 + 后面确实是设备」这一种；信息点/米/块/口一律原样不动。
+                        if matches!(b.get(after), Some('个') | Some('台')) && unit_is_tai(&b, after) {
                             out.push_str(&base.to_string());
                             out.push('台');
                             i = after + 1;
-                        } else {
-                            // 量词不是「个/台」（信息点、米、块…）或干脆没有：只换数字，不落台数。
-                            out.push_str(&base.to_string());
-                            i = if has_fuzzy_word { k2 + 1 } else { k + 1 };
+                            notes.push(format!(
+                                "「{w}」是区间说法（{base}～{hi} 台）——台数已按下限 {base} 台算，实际请确认；要准数请直接写「{base} 台」或「N 台」重出"
+                            ));
+                            continue 'outer;
                         }
-                        notes.push(format!(
-                            "「{w}」是区间说法（{base}～{hi} 台）——台数已按下限 {base} 台算，实际请确认；要准数请直接写「{base} 台」或「N 台」重出"
-                        ));
-                        continue 'outer;
                     }
                 }
             }
@@ -4840,7 +4872,8 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         }
     };
     // round 464（review 462 P3-462-3）：台数读不出来就拒答，不许当 1 台往下算。
-    if let Some(tok) = unreadable_cn_qty(title) {
+    let (guard_title, _) = expand_fuzzy_qty(title);
+    if let Some(tok) = unreadable_cn_qty(&guard_title) {
         return Err(format!(
             "这句的台数写法认不出来（「{tok}」）——几 / 几十 / 上百 / 廿 / 俩 / 壹佰 / 〇 / 半 这类写法给不出一个确定的台数，请改成阿拉伯数字（如「20 台」）后重出"
         ));
