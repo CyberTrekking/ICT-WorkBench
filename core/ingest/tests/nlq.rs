@@ -3706,3 +3706,29 @@ fn fiber_interface_wording_counts_as_gigabit_fiber_ports() {
     assert_eq!(get("fiber_10g_ports"), 6, "万兆光接口仍是万兆：{hard:?}");
     assert_eq!(get("copper_gige_ports"), 16, "16 个千兆电接口不能被记成光口：{hard:?}");
 }
+
+// round 548（T28 P3-542-1）：纯端口没挂到任何设备上时，除了提示，还要带出结构化字段，
+// 方案页的缺口区才列得出来（`＠未挂：` 标记由 parse_demand_text 拆成 `unattached_ports`）。
+#[test]
+fn unattached_ports_are_marked_for_the_result_page() {
+    let t = "2 台 48 口交换机，1 台 48 口防火墙，16 个电口";
+    let (lines, notes) = bom_layers(t).expect("应能按层解析");
+    // 16 口不是任何一行写过的值，两行都能接 → 不替客户挑
+    let marked: Vec<&String> = notes.iter().filter(|n| n.starts_with("＠未挂：")).collect();
+    assert_eq!(marked.len(), 1, "未挂端口要带标记：{notes:?}");
+    assert!(marked[0].contains("电口 16"), "要点名口数与介质：{marked:?}");
+    assert!(marked[0].contains("2 台候选"), "要说清本单有几台候选：{marked:?}");
+    // 标记不能留在「给客户看的提示」里
+    assert!(
+        !notes.iter().any(|n| n.contains("＠未挂：") && !n.starts_with("＠未挂：")),
+        "标记只许出现在句首"
+    );
+    // 端口既没贴到任何一行上（贴上去就会多出 16 口的硬约束）
+    for l in &lines {
+        let hard = l.get("hard").and_then(|h| h.as_array()).cloned().unwrap_or_default();
+        assert!(
+            !hard.iter().any(|x| x.get("at_least").and_then(|v| v.as_f64()) == Some(16.0)),
+            "16 口没说是谁的，就不许贴到任何一行上：{l}"
+        );
+    }
+}

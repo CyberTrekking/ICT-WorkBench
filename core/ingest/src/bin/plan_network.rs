@@ -713,6 +713,22 @@ fn main() {
         }
         println!();
     }
+    // round 548（T28 P3-542-1）：纯端口尾巴没挂到任何设备上时，原来只有解析提示里一句，
+    // 翻到报价页的人看不到——现在单独占一块「缺口」，跟「超出库能力」「另需采购」并列。
+    let unattached: Vec<String> = arg("--demand")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("unattached_ports").cloned())
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+        .unwrap_or_default();
+    if !unattached.is_empty() {
+        println!("【缺口】这几项写了口数、但没挂到任何设备上，**没计入报价**：");
+        for u in &unattached {
+            println!("  · {u}");
+        }
+        println!("  补一句「这 N 口给哪台」或单独写一行「N 台 … N 个口」，重出才有这段端口账。\n");
+    }
+
     // round 518（T28 P1-516-1 的实质）：需求里**超出产品库能力**的项（100G/40G 这类没有槽位的速率）
     // 原来只在 parse_demand_text 的屏上打一行，`beyond_capacity` 这个字段到了方案页没人读——
     // 客户看到的就是一份只有网关的报价，以为交换机不用买。现在原样搬到结果页最前面。

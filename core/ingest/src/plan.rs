@@ -2628,6 +2628,12 @@ pub fn plan_all_tiers_full(
     // 客户照这句去补 37 台「更便宜的出口网关」，补完一台也进不来——方向被带偏。
     // 现在两类分开算：品类未定按全库去重报一句，不再挂到某一层名下。
     let mut unclassified: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // round 548（T28 P3-545-1）：两层都叫「无线AP」时，缺参那句各出一条一模一样的
+    // 「无线AP 1 台（缺 无线制式 1 台）」，客户分不清是哪一层。
+    // 同名层按出现顺序标「第 k 层」（只在同名时标，单层不加），两句就分得开了。
+    let dup_suffix: Vec<Option<String>> =
+        dup_layer_tags(demand.lines.iter().map(|l| l.label.as_str()));
+    let tag_of = |i: usize| dup_suffix.get(i).cloned().flatten().unwrap_or_default();
     let typed_unsure = |t: &Triage| -> usize {
         t.unsure.iter().filter(|(c, _)| c.cls.is_some()).count()
     };
@@ -2663,7 +2669,7 @@ pub fn plan_all_tiers_full(
                 } else {
                     format!("（缺 {}）", detail.join("、"))
                 };
-                hidden_gaps.push(format!("{short} {unsure} 台{tail}"));
+                hidden_gaps.push(format!("{short}{} {unsure} 台{tail}", tag_of(i)));
             }
             continue;
         }
@@ -2687,7 +2693,7 @@ pub fn plan_all_tiers_full(
                 parts.join("；")
             }
         };
-        notices.push(format!("{}：{}", line.label, reason));
+        notices.push(format!("{}{}：{}", line.label, tag_of(i), reason));
     }
     if !hidden_gaps.is_empty() {
         notices.push(format!(
@@ -4761,6 +4767,33 @@ pub fn note_wireless_uplink_unmodelled(demand: &Demand) -> Option<String> {
     Some(format!(
         "· 这单没写接入交换机，{aps} 台 AP 怎么上联没算（网关电口够不够、要不要加 PoE 交换机，请人工确认）；连接账里也不会出现「网关 → AP」这条边"
     ))
+}
+
+/// 同名层要能分得开：两层都叫「无线AP」时，给出「（第 1 层）」「（第 2 层）」。
+///
+/// round 548（T28 P3-545-1）：缺参那句话原来两层各出一条一模一样的
+/// 「无线AP 1 台（缺 无线制式 1 台）」，客户没法判断是哪一层要补数据。
+/// 只在**同名**时加序号——单层不加，免得每句话后面都拖个「（第 1 层）」。
+fn dup_layer_tags<'a>(labels: impl Iterator<Item = &'a str>) -> Vec<Option<String>> {
+    let shorts: Vec<&str> = labels
+        .map(|l| l.split(['（', '(', '：']).next().unwrap_or(l).trim())
+        .collect();
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for x in &shorts {
+        *counts.entry(x).or_insert(0) += 1;
+    }
+    let mut seen: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    shorts
+        .iter()
+        .map(|x| {
+            if counts.get(x).copied().unwrap_or(1) < 2 {
+                return None;
+            }
+            let k = seen.entry(x).or_insert(0);
+            *k += 1;
+            Some(format!("（第 {} 层）", *k))
+        })
+        .collect()
 }
 
 /// round 525（D-661）：AP 这层一条无线指标都没写时，选型只能在价上比——
@@ -7507,6 +7540,28 @@ cls: Some("switch".into()),
         assert!(
             msgs.iter().any(|m| m.contains("商用网关")),
             "要给出可行出路：{msgs:?}"
+        );
+    }
+
+    // round 548（T28 P3-545-1）：同名层要能分得开
+    #[test]
+    fn duplicate_layer_labels_get_an_index_only_when_needed() {
+        // 只有一层叫「无线AP」→ 不加序号（免得每句都拖「（第 1 层）」）
+        assert_eq!(dup_layer_tags(["无线AP"].into_iter()), vec![None]);
+        // 两层同名 → 第 1 / 第 2
+        assert_eq!(
+            dup_layer_tags(["无线AP", "无线AP"].into_iter()),
+            vec![Some("（第 1 层）".to_string()), Some("（第 2 层）".to_string())]
+        );
+        // 括号里的补充说明不参与比较：短名相同就算同名
+        assert_eq!(
+            dup_layer_tags(["无线AP（楼里）", "无线AP（厂房）"].into_iter()),
+            vec![Some("（第 1 层）".to_string()), Some("（第 2 层）".to_string())]
+        );
+        // 名字本来就不同 → 都加
+        assert_eq!(
+            dup_layer_tags(["无线AP", "交换机"].into_iter()),
+            vec![None, None]
         );
     }
 

@@ -140,7 +140,17 @@ fn main() {
         // D-524（round 182 P2）：没有提示也要写空数组。原来无提示就整个字段不写，
         // plan_network 读不到就静默跳过——旧文件/手工 JSON 一跑，「解析提示 0 条」
         // 分不清是「本来没提示」还是「提示在这一步丢了」。
-        obj["parse_notes"] = serde_json::json!(notes);
+        // round 548（T28 P3-542-1）：`＠未挂：` 开头的提示（纯端口尾巴挂不上任何设备）
+        // 结构化带进 `unattached_ports`，方案页的缺口区要列，不能只在解析提示里说一句。
+        let (un, rest): (Vec<String>, Vec<String>) =
+            notes.into_iter().partition(|n| n.starts_with("＠未挂："));
+        obj["parse_notes"] = serde_json::json!(rest);
+        if !un.is_empty() {
+            obj["unattached_ports"] = serde_json::json!(un
+                .into_iter()
+                .map(|n| n.trim_start_matches("＠未挂：").to_string())
+                .collect::<Vec<_>>());
+        }
         let mut oos = os.clone();
         if !parts.is_empty() {
             oos.extend(parts.iter().map(|p| format!("（配件，随主机配）{p}")));

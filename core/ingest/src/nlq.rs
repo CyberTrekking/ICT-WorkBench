@@ -1247,6 +1247,12 @@ pub fn bom_layers_with_capacity(
                             if cu > 0 { cu } else { fi },
                             hosts.len()
                         ));
+                        notes.push(format!(
+                            "＠未挂：{} {}（原话「{seg}」，本单有 {} 台候选设备，没说给哪台）",
+                            if cu > 0 { "电口" } else { "光口" },
+                            if cu > 0 { cu } else { fi },
+                            hosts.len()
+                        ));
                         continue;
                     } else if !comma_split {
                         // round 519（T28 round 510 §3 的「0 个」那一档）：本单根本没有带端口的设备，
@@ -1256,6 +1262,9 @@ pub fn bom_layers_with_capacity(
                         let media = if cu > 0 { "电口" } else { "光口" };
                         notes.push(format!(
                             "「{seg}」只写了 {n} 口、没说给哪台设备——本单没有可挂的设备，这 {n} 口没计入，请写成「N 台 … {n} 个{media}」"
+                        ));
+                        notes.push(format!(
+                            "＠未挂：{media} {n}（原话「{seg}」，本单没有可挂的设备）"
                         ));
                         continue;
                     }
@@ -6237,7 +6246,18 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 uniq.push(x);
             }
         }
-        out["parse_notes"] = json!(uniq);
+        // round 548（T28 P3-542-1）：`＠未挂：` 开头的提示是「口数没挂到任何设备上」，
+        // 除了在解析提示里说，还要结构化带进 `unattached_ports`——方案页的缺口区
+        // 要能列出来，否则客户翻到报价页只会觉得那 24 口不翼而飞。
+        let (un, rest): (Vec<String>, Vec<String>) =
+            uniq.into_iter().partition(|n| n.starts_with("＠未挂："));
+        out["parse_notes"] = json!(rest);
+        if !un.is_empty() {
+            out["unattached_ports"] = json!(un
+                .into_iter()
+                .map(|n| n.trim_start_matches("＠未挂：").to_string())
+                .collect::<Vec<_>>());
+        }
     }
     if n.poe {
         // 摄像头按常见 8W 估：这是假设，必须标出来，否则会被当成客户说的。
