@@ -764,6 +764,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     // round 505（T28 P2-503-1）：`再要` 后面如果只是端口要求（`再要 24 个电口`），
     // 它是同一台的规格，不是另一样设备——一律替换会把它拆出去、端口槽静默消失。
     // 只在「`再要` 后一段里确实带台数」时才当分段词。
+    let had_zaiyao = text.contains("再要");
     let clause_text = {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
@@ -1228,6 +1229,45 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                         "另外「{label}」这一项没写端口数——补一句「N 个电口 / N 个光口」就能和上面几项一起配（本句暂未计入价格）"
                     ));
                     continue;
+                }
+                // round 508（T28 P2-506-1 窄口子）：库里有这类设备、只是没写端口数，不许归成
+                // 「另需采购（库里没有）」——那会把客户劝去别家买交换机。
+                // 只对「再要」拆出来的段生效，且要求有设备词、无配件词、无端口数（三个条件缺一不进），
+                // 这样标题行继承 / 配件行 / 裸高速口三条老路径天然不受影响。
+                let class_of = |d: &str| -> &'static str {
+                    match d {
+                        "交换机" => "switch",
+                        "网关" => "gateway",
+                        "路由器" => "router",
+                        "防火墙" => "firewall",
+                        "AP" | "无线接入点" | "无线AP" | "面板" => "ap",
+                        "OLT" => "olt",
+                        "机框" => "chassis",
+                        _ => "",
+                    }
+                };
+                let looks_accessory = ["模块", "线缆", "跳线", "配线架", "光纤", "电源", "板卡", "授权"]
+                    .iter()
+                    .any(|k| seg.contains(k));
+                if had_zaiyao && !looks_accessory && qty > 0 {
+                    if let Some((dev, class)) = ["交换机", "网关", "路由器", "防火墙", "AP", "无线接入点", "面板", "OLT", "机框"]
+                        .iter()
+                        .filter(|d| seg.contains(**d))
+                        .map(|d| (*d, class_of(d)))
+                        .find(|(_, c)| !c.is_empty())
+                    {
+                        notes.push(format!(
+                            "「{label}」没写端口数，暂按 {qty} 台保留、未定价——补一句「N 个电口 / N 个光口」就能定价"
+                        ));
+                        lines.push(json!({
+                            "label": format!("{dev} {qty} 台（端口待定）"),
+                            "class": class,
+                            "qty": qty,
+                            "hard": [],
+                            "pending_spec": true
+                        }));
+                        continue;
+                    }
                 }
                 lines.push(json!({"label": label, "class": "out_of_scope", "qty": qty, "hard": []}));
                 continue;

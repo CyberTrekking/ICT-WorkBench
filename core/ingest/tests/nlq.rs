@@ -3253,3 +3253,44 @@ fn any_hundred_or_thousand_fuzzy_takes_lower_bound() {
     }
 }
 
+
+#[test]
+fn zaiyao_device_without_ports_stays_as_line_not_out_of_scope() {
+    // round 508 / P2-506-1：库里有这类设备、只是没写端口数，不能归成「另需采购（库里没有）」
+    let d = demand_of("要 2 台交换机 再要 1 台网关");
+    let lines = d["lines"].as_array().unwrap();
+    let sw: Vec<_> = lines.iter().filter(|l| l["class"] == "switch").collect();
+    assert_eq!(sw.len(), 1, "交换机应成一行：{lines:?}");
+    assert_eq!(sw[0]["qty"], 2);
+    assert_eq!(sw[0]["pending_spec"], true);
+    let gw: Vec<_> = lines.iter().filter(|l| l["class"] == "gateway").collect();
+    assert_eq!(gw.len(), 1);
+    assert_eq!(gw[0]["qty"], 1);
+    assert!(
+        !lines.iter().any(|l| l["class"] == "out_of_scope" && l["label"].as_str().unwrap_or("").contains("交换机")),
+        "交换机不得再进 out_of_scope：{lines:?}"
+    );
+    let notes = d["parse_notes"].to_string();
+    assert!(notes.contains("端口数"), "须给出「没写端口数」提示：{notes}");
+}
+
+#[test]
+fn zaiyao_switch_with_ports_is_not_split_into_two_lines() {
+    // 同一出口的回归护栏：写了端口数的正常行不得被窄口子截走
+    let d = demand_of("要 2 台 24 口交换机 再要 1 台网关");
+    let lines = d["lines"].as_array().unwrap();
+    let sw: Vec<_> = lines.iter().filter(|l| l["class"] == "switch").collect();
+    assert_eq!(sw.len(), 1, "24 口交换机应仍是一行：{lines:?}");
+    assert_eq!(sw[0]["qty"], 2);
+    assert!(sw[0].get("pending_spec").is_none(), "有端口数不该标 pending_spec");
+}
+
+#[test]
+fn server_stays_out_of_scope_with_visible_reason() {
+    // round 507 / P3-507-1：501 的 note 块已移除，改由 out_of_scope 承载（方案页可见）
+    let d = demand_of("2 台 24 口交换机，服务器 1 台");
+    let lines = d["lines"].as_array().unwrap();
+    let oos: Vec<_> = lines.iter().filter(|l| l["class"] == "out_of_scope").collect();
+    assert_eq!(oos.len(), 1, "服务器须落 out_of_scope：{lines:?}");
+    assert!(oos[0]["label"].as_str().unwrap().contains("服务器"));
+}
