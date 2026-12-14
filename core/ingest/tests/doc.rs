@@ -150,9 +150,17 @@ fn bom_grid_names_each_row_and_skips_code_lines() {
     assert!(!d.refused);
     let sw = d.models.iter().find(|m| m.model.as_deref() == Some("24口接入层交换机POE")).expect("要按名称分组");
     assert_eq!(sw.slots.len(), 4, "容量/转发率/电口/光口四项：{sw:?}");
-    // 编码+数量那种行不许变成「有数字没参数名」的假待办
+    // 编码+数量那种行不许变成「有数字没参数名」的假待办。
+    // round 520（D-657）口径变更：`信息插座` 是**库外物料**（六类信息插座不在本产品库里），
+    // 现在不再按型号建条目，改为进「另有 N 行属于库外物料…」这条总账——
+    // 旧断言「models 里有信息插座」记录的是当时「建空条目」的行为，随口径更新。
     let names: Vec<_> = d.models.iter().filter_map(|m| m.model.clone()).collect();
-    assert!(names.contains(&"信息插座".to_string()));
+    assert!(!names.contains(&"信息插座".to_string()), "库外物料不建型号条目：{names:?}");
+    assert!(
+        d.notes.iter().any(|n| n.contains("信息插座") && n.contains("库外物料")),
+        "要写明它按另需采购处理：{:?}",
+        d.notes
+    );
 }
 
 #[test]
@@ -333,4 +341,36 @@ fn distribution_patch_panel_name_port_is_not_a_switch_port() {
         "配线架的口数不能当交换机端口：{:?}",
         d.models
     );
+}
+
+// round 520：库外物料（线材/管材/空调/弱电系统/施工调试）不许塞进人工队列。
+// 案例1 原来一次给 68 条「长描述里没抽到可识别的指标」，其中大半是「双绞线缆 / 配管 / 出入口系统调试」
+// 这种永远抽不出网络参数的项——人工队列被淹，真缺口看不见。
+#[test]
+fn out_of_scope_material_rows_do_not_enter_the_manual_queue() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["序号", "项目编码", "项目名称", "项目特征描述", "计量单位", "工程量"],
+            &["1", "030502001001", "双绞线缆", "UTP CAT6 4P 非屏蔽 低烟无卤 穿管敷设 按设计图纸施工", "m", "3200"],
+            &["2", "030502003001", "配管", "JDG20 镀锌钢管 明配 含固定支架", "m", "860"],
+            &["3", "030501015001", "24口接入交换机", "24 个千兆电口 4 个万兆光口 支持堆叠", "台", "2"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    // 线材/管材两行不进人工队列
+    for name in ["双绞线缆", "配管"] {
+        assert!(
+            d.models.iter().all(|m| m.model.as_deref() != Some(name)),
+            "库外物料不该按型号建条目：{name} / {:#?}",
+            d.models.iter().map(|m| m.model.clone()).collect::<Vec<_>>()
+        );
+    }
+    assert!(
+        d.notes.iter().any(|n| n.contains("库外物料")),
+        "要有一条总账说明这些另行采购：{:?}",
+        d.notes
+    );
+    // 真设备照旧归槽，不许被这条规则一起吞掉
+    let sw = d.models.iter().find(|m| m.model.as_deref() == Some("24口接入交换机")).expect("交换机要留下");
+    assert!(sw.slots.iter().any(|(k, v)| k == "copper_ports" && v == "24"), "{sw:?}");
 }

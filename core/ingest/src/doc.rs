@@ -505,6 +505,32 @@ pub fn infer_from_desc(text: &str, model: Option<&str>) -> Vec<Inferred> {
 }
 
 
+/// 库外物料：库里**不经营**的品类（线材、管材、空调、强弱电施工、软件与调试…）。
+///
+/// round 520（M3 真实清单）：这些行原来一律落成「长描述里没抽到可识别的指标——转人工」，
+/// 于是 案例1 一次塞给人工 68 条、案例5 32 条，全是「双绞线缆 / 配管 / 出入口系统调试」这种
+/// 永远抽不出网络参数的项——人工队列被淹，真正的缺口反而看不见。
+/// 它们不是「参数没读出来」，是**本来就不该按设备读**：按「另需采购」单列即可。
+/// 词表刻意窄：只收与网络设备无关的品类（`面板`/`模块`/`电源`/`授权` 这些库里有的不动）。
+fn out_of_scope_material(name: &str) -> bool {
+    // 词表是**绊线**不是证明：命中即判「库外物料」；没命中的仍按原路转人工（不猜它的品类）。
+    const KEYS: [&str; 50] = [
+        "双绞线", "网线", "网络线", "光缆", "跳线", "配管", "桥架", "线槽", "穿管", "开槽",
+        "空调", "新风", "排风", "消防", "灭火", "软件", "调试", "安装", "施工", "辅材",
+        "接地", "防雷", "理线", "机柜",
+        // 案例1 实测补的 15 类：信息插座 / 语音模块 / 尾纤 / 配线 / 配线架 / 分纤箱 / 弱电箱 /
+        // 光纤测试 / 铠装光缆 / UTP·CAT6 线材 / 插箱·台架（案例5）。
+        "信息插座", "插座", "语音模块", "尾纤", "配线", "分纤箱", "弱电箱", "光纤测试",
+        "铠装", "UTP", "CAT6", "CAT5", "插箱", "台架",
+        // 案例1 的弱电系统（视频监控 / 门禁 / 广播 / 智能照明）——同样不是本产品库经营的品类。
+        "NVR", "读卡器", "LCD", "屏幕", "功放", "解码器", "视频分析", "模块箱", "开关模块",
+        "对讲", "道闸", "报警",
+    ];
+    KEYS.iter().any(|k| name.contains(k))
+        || name.contains("摄像机")
+        || name.contains("摄像头")
+}
+
 /// 表头里「名称/型号」所在列（用于把长描述归到某个设备名下）。
 fn name_column(rows: &[Vec<String>]) -> Option<usize> {
     for r in rows.iter().take(10) {
@@ -539,6 +565,10 @@ pub fn desc_rows(rows: &[Vec<String>]) -> Vec<Inferred> {
         else {
             continue;
         };
+        // round 520：库外物料（线材/管材/空调/施工调试…）不按设备读，也就不该进人工队列。
+        if name.as_deref().is_some_and(out_of_scope_material) {
+            continue;
+        }
         let got = infer_from_desc(desc, name.as_deref());
         if got.is_empty() {
             out.push(Inferred {
@@ -678,6 +708,7 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
     let mut notes: Vec<String> = Vec::new();
     let mut refused_tables = 0usize;
     let mut b_count = 0usize;
+    let mut oos_rows: Vec<String> = Vec::new();
     let mut conflict = 0usize;
 
     for tb in tables {
@@ -702,6 +733,11 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             let short: Vec<&str> = cells.iter().copied().filter(|c| c.chars().count() <= 20).collect();
             let long = cells.iter().copied().filter(|c| c.chars().count() > 20).max_by_key(|c| c.chars().count());
 
+            // round 520：库外物料整行跳过（不进人工队列），最后按一条总账说清「这些要另行采购」。
+            if label.as_deref().is_some_and(out_of_scope_material) {
+                oos_rows.push(label.clone().unwrap_or_default());
+                continue;
+            }
             let mut items: Vec<Inferred> = Vec::new();
             // round 517（M3 真实清单）：**名称栏也要当参数读**。
             // 工程量清单的写法是「名称=18口全千兆POE交换机」，口数就写在名字里；
@@ -868,6 +904,27 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
     }
     if refused_tables > 0 {
         notes.push(format!("{refused_tables} 张表没有任何可归槽依据，已跳过（{NO_HEAD_TABLE}）"));
+    }
+    if !oos_rows.is_empty() {
+        // 去重保序：同一份清单里「双绞线缆」常常出现十几行，逐个列出去只会把屏刷满。
+        let mut seen: Vec<&str> = Vec::new();
+        for r in &oos_rows {
+            if !seen.contains(&r.as_str()) {
+                seen.push(r.as_str());
+            }
+        }
+        let preview: Vec<&str> = seen.iter().take(8).copied().collect();
+        let more = if seen.len() > preview.len() {
+            format!("…等 {} 类", seen.len())
+        } else {
+            String::new()
+        };
+        notes.push(format!(
+            "另有 {} 行属于库外物料（线材/管材/空调/强弱电施工/软件调试这类，库里不经营）：{}{}——按「另需采购」单列，不需要抽网络参数，也没进人工队列",
+            oos_rows.len(),
+            preview.join("、"),
+            more
+        ));
     }
     DocDemand { models, notes, refused: false }
 }
