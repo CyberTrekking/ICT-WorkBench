@@ -39,3 +39,4 @@ ictwb-evidence = { path = "../evidence" }
 ictwb-consistency = { path = "../consistency" }
 # D-512：交付前的孤儿守卫（子件在、父整机不在 → 拦）
 ictwb-aggregation-check = { path = "../aggregation_check" }
+anydoc = "0.2.5"

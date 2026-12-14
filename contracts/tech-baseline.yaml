@@ -76,3 +76,14 @@ toolchain:
 forbidden: [alpha, beta, preview, "Tauri 3", "TypeScript 7.1", "Svelte 6"]
 region_availability: user-configured
 lock_note: "按 3.12 本地实测锁定（candidate_evidence/local_cli/npm_latest）；地域可用性仅登记为 user-configured，不写品牌/地区细节；status=locked 仅表技术版本锁点，不构成 M0 放行"
+
+m3_ingest_parsers:
+  decided_by: D-626
+  status: pending_review
+  note: "M0 未 ALLOW 前不接生产路径；spike 走 core/ingest/examples/doc_spike.rs"
+  primary: { crate: anydoc, locked: "0.2.5", license: MIT, capability: "Office+CSV+文本PDF → GFM；表格带表头/合并单元格", network: none, ml_models: none }
+  transitive: { zip: "9.5.1", zeroize: "1.9.2" }
+  zeroize_bump: "1.8.1 → 1.9.2（anydoc→zip 9.5.1 要求 ^1.9；本项目不直接使用；cargo test 825/0 通过；待 T28 复核，违规则回退 anydoc）"
+  optional_off_by_default: { crate: xberg, locked: "1.5.5", license: MIT, why_off: "布局/表格为 ML 模型，权重需 cache warm 预置或 Hugging Face 获取；随包即第三方权重数≠0，撞 M6 指标" }
+  rejected: { extractous: "0.3.0 Apache-2.0，Tika 原生 FFI 构建重、表格弱" }
+  ocr_scan: { backend: tesseract, mode: "本地；不重建单元格；结构缺失明示缺口", packaging: "macOS 不自带，包体 ≤150MB 需实测" }
