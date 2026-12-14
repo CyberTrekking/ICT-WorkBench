@@ -610,6 +610,30 @@ fn out_of_scope_material(name: &str) -> bool {
         || name.contains("摄像头")
 }
 
+/// 结构件 / 安装配件（round 547，T28 P2-544-2）。
+///
+/// `交换机支架`、`AP 底座`、`立杆抱箍` 这类名字里带品类词，`device_class_of` 会判成设备，
+/// 于是一行「交换机支架 个 12」被配成 **12 台交换机**（T28 实测小计 4188）。
+/// 清单里这类行不少，判据优先于「有没有口」：
+/// 词尾命中结构件表，且单位不是「台」（单位写成台的多半真是设备，宁可留给人工）。
+fn is_part_row(name: &str, unit: Option<&str>) -> bool {
+    const TAILS: [&str; 10] = [
+        "支架", "底座", "立杆", "抱箍", "托盘", "导轨", "护罩", "挂架", "卡箍", "扣板",
+    ];
+    let hit = TAILS.iter().any(|t| name.ends_with(t) || name.contains(t));
+    if !hit {
+        return false;
+    }
+    // 单位写「台」的多半真是设备；「套」要排除机柜那类成套件（机柜不在结构件表里，这里再兜一层）
+    if unit == Some("台") {
+        return false;
+    }
+    if unit == Some("套") && name.contains("机柜") {
+        return false;
+    }
+    true
+}
+
 /// 这行像不像网络设备（round 544，T28 P2-539-1）。
 ///
 /// 只看名称里有没有品类词，**不猜型号、不看参数**。用途是把人工队列收紧到
@@ -817,6 +841,8 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
     let mut oos_rows: Vec<String> = Vec::new();
     // round 544：按名称就不是网络设备的行（电控锁/发卡器/流媒体服务器…）——单列，不占人工队列。
     let mut nonnet_rows: Vec<String> = Vec::new();
+    // round 547：结构件/安装配件（交换机支架、AP 底座…）——不进选型，单列。
+    let mut part_rows: Vec<String> = Vec::new();
     let mut conflict = 0usize;
     let mut section_rows = 0usize;
 
@@ -858,6 +884,17 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             if meaningful == 2 && row_qty.is_none() && is_bom_grid_row(&cells) {
                 section_rows += 1;
                 continue;
+            }
+            // round 547（T28 P2-544-2）：结构件/安装配件先拦——`交换机支架 个 12` 不能被配成 12 台交换机。
+            // 单位取「个/根/副/套/块/只」那一格；判不出单位就看词尾（宁可当配件，也不按设备报价）。
+            let unit_cell = cells
+                .iter()
+                .find(|c| matches!(**c, "个" | "根" | "副" | "套" | "块" | "只" | "台" | "米" | "m"));
+            if let Some(name) = label.as_deref() {
+                if is_part_row(name, unit_cell.copied()) {
+                    part_rows.push(name.to_string());
+                    continue;
+                }
             }
             // round 520：库外物料整行跳过（不进人工队列），最后按一条总账说清「这些要另行采购」。
             if label.as_deref().is_some_and(out_of_scope_material) {
@@ -952,11 +989,17 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             // round 544（T28 P2-539-1）：按名称就不是网络设备、而且这行一个网络槽位都没读出来的
             // （`电控锁 12V` / `发卡器 USB 接口` / `流媒体服务器 2U`…），不占人工队列那一条。
             // 判据用「有没有读到槽位」兜底：名字不像设备但写出了 `24 个千兆电口` 的，照旧按设备走。
-            if label.as_deref().is_some_and(|n| !looks_like_network_device(n))
-                && !items.iter().any(|x| x.slot.is_some())
-            {
-                nonnet_rows.push(label.clone().unwrap_or_default());
-                continue;
+            // round 547（T28 P2-544-1）：判据从「名字不像网络设备」扩到「连品类都判不出来」。
+            // 原来 `上网行为管理 / 多链路负载设备 / 单模万兆光模块 / 出入口控制服务器` 这几行
+            // 既进了 `models`（转人工）又进了 `out_of_scope`（另需采购）—— 同一行两处都算，
+            // 12 台变 13 条、客户还得在人工队列里读它一遍。判不出品类 → 归「另需采购」，不进 models。
+            if !items.iter().any(|x| x.slot.is_some()) {
+                let no_class = label.as_deref().is_some_and(|n| device_class_of(n).is_none());
+                let not_net = label.as_deref().is_some_and(|n| !looks_like_network_device(n));
+                if no_class || not_net {
+                    nonnet_rows.push(label.clone().unwrap_or_default());
+                    continue;
+                }
             }
             // round 521：清单里「只有名称和台数、一个参数都没写」的设备行也要成层。
             // `吸顶AP 6 台` 原来在这一步被静默丢掉（items 空、网格表又不进 B 档），
@@ -1092,6 +1135,26 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             more
         ));
     }
+    if !part_rows.is_empty() {
+        let mut seen: Vec<&str> = Vec::new();
+        for r in &part_rows {
+            if !seen.contains(&r.as_str()) {
+                seen.push(r.as_str());
+            }
+        }
+        let preview: Vec<&str> = seen.iter().take(8).copied().collect();
+        let more = if seen.len() > preview.len() {
+            format!("…等 {} 类", seen.len())
+        } else {
+            String::new()
+        };
+        notes.push(format!(
+            "另有 {} 行是安装配件/结构件（支架、底座、立杆这类）：{}{}——不是设备，没按台数配机器；要买请走辅材",
+            part_rows.len(),
+            preview.join("、"),
+            more
+        ));
+    }
     if !nonnet_rows.is_empty() {
         let mut seen: Vec<&str> = Vec::new();
         for r in &nonnet_rows {
@@ -1114,6 +1177,7 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
     }
     let mut out_of_scope = oos_rows.clone();
     out_of_scope.extend(nonnet_rows.iter().cloned());
+    out_of_scope.extend(part_rows.iter().cloned());
     DocDemand { models, notes, refused: false, out_of_scope: dedup_names(&out_of_scope) }
 }
 
@@ -1204,6 +1268,11 @@ pub fn device_class_of(name: &str) -> Option<&'static str> {
         ("网络控制器", "ac"),
         ("无线控制器", "ac"),
         ("AC控制器", "ac"),
+        // round 547（T28 P1-521-2）：上网行为管理是库内品类（库里有两型整机 + 三个授权 SKU），
+        // 类词表里一直没有它，于是这行判不出品类、被当「另需采购」，46221/17465 的机型从来没被选过。
+        ("上网行为管理", "uac"),
+        ("上网行为", "uac"),
+        ("行为管理", "uac"),
         ("机框", "chassis"),
         ("框式", "chassis"),
         ("OLT", "olt"),

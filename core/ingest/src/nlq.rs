@@ -860,6 +860,45 @@ pub fn bom_layers_with_capacity(
     if ambiguous_ge_units(text).is_some() {
         return None;
     }
+    // round 547（T28 P2-NLQ-量）：每段都写了台数和设备的句子（`办公楼10台无线AP，厂房10台无线AP`），
+    // 走分层路径时原来整句被当成**一层**、台数只取第一个，第二段整段消失（写 20 也只配 10）。
+    // 这种形状不需要再猜层次：一段就是一层，各自解析后按层拼起来。
+    if let Some(segs) = qty_device_segments(text) {
+        let mut lines: Vec<Value> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        for seg in &segs {
+            let d = digest(seg);
+            let v = to_demand(&d, seg).ok()?;
+            let before = lines.len();
+            if let Some(a) = v["lines"].as_array() {
+                lines.extend(a.iter().cloned());
+            }
+            // 层名带上段里的地点/用途（`办公楼10台无线AP` → 「办公楼 无线AP」）：
+            // 两段都叫「无线覆盖」时分不清哪层是楼里、哪层是厂房。
+            let mut named = seg.clone();
+            named.retain(|c| !c.is_ascii_digit() && c != '台' && c != '、');
+            let named = named.trim().to_string();
+            if !named.is_empty() && lines.len() == before + 1 {
+                if let Some(l) = lines.last_mut() {
+                    l["label"] = json!(named);
+                }
+            }
+            if let Some(a) = v["parse_notes"].as_array() {
+                notes.extend(a.iter().filter_map(|n| n.as_str().map(str::to_string)));
+            }
+        }
+        let total: f64 = lines.iter().filter_map(|l| l["qty"].as_f64()).sum();
+        notes.insert(
+            0,
+            format!(
+                "这句被逗号切成了 {} 段，每段各写了台数和设备（{}），按段各算一层、合计 {:.0} 台",
+                segs.len(),
+                segs.join(" / "),
+                total
+            ),
+        );
+        return Some((lines, notes));
+    }
     // D-494：只写了数量的段（「1台」「2 台」）是上一段的尾巴，要并回去，不能丢。
     // 真实清单按行写时就是「名称 规格」换行「1台」——丢掉尾巴，整行就没有台数，
     // 等于整行没写，9 行的整网清单会被判成「只有 1 层」。
@@ -4376,6 +4415,18 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
         // round 366（P3-365-1）：`4个万兆` 里的「个」只是个量词，介质词在它后面——
         // 不跳过去时这一段会被回退到前一个「电口」字段，4 个万兆口被记成 4 个电口。
         let k_media = if chars.get(k) == Some(&'个') { k + 1 } else { k };
+        // round 547（T28 P2-543-1）：`4个Combo口` 原来落到默认铜口——`24口 + 4 个 Combo` 读成 28 口，
+        // 正好是 536 判掉的「把复用口并进电口」B 方案，还和 543 自己那句「没并进电口数」自相矛盾。
+        // 复用口与电口/光口二选一，不并进任何一边：这里整段跳过，只由 `combo_count()` 记提示。
+        {
+            let combo_head: String = chars[k_media..(k_media + 6).min(chars.len())]
+                .iter()
+                .collect::<String>()
+                .to_lowercase();
+            if combo_head.starts_with("combo") || combo_head.starts_with("复用") {
+                continue;
+            }
+        }
         let suffix3: String = chars[k_media..(k_media + 3).min(chars.len())].iter().collect();
         // round 543：清单/技术规格里写的是「4个千兆光接口」「16个千兆电接口」——
         // 只认「光口/电口」时这两种写法一个字都抓不到（案例1 的 4 个千兆光就这么消失的）。
@@ -5667,7 +5718,105 @@ fn ceil_div(a: u32, b: u32) -> u32 {
 ///
 /// 只在有依据时才生成层：说了端口才出交换层，说了无线才出 AP 层。
 /// 一层都出不来就返回 `Err`，让调用方去问人，而不是配一个空方案。
+/// 「办公楼10台无线AP，厂房10台无线AP」这种**每段都写了台数和设备**的句子。
+///
+/// round 547（T28 P2-NLQ-量）：这句原来整句当一层读，台数只取第一个 10，
+/// 第二段「厂房10台无线AP」整段消失——报价链条完全自洽，看的人根本发现不了少配 10 台。
+/// 比 round 526 的「台数重复」更糟：那是多算，这是少配。
+/// 判据只有两条：逗号（或分号/顿号）切出 ≥2 段，且每段都同时有「设备词」和「N 台」。
+/// 「机房 24 个电口，2 台交换机」左段没有「台」→ 不归这里，仍走 D-485 的并段口径。
+fn qty_device_segments(text: &str) -> Option<Vec<String>> {
+    const DEV: [&str; 12] = [
+        "交换机", "无线接入点", "无线AP", "AP", "路由器", "防火墙", "网关", "面板", "OLT", "机框",
+        "服务器", "存储",
+    ];
+    let parts: Vec<String> = text
+        .split(['，', ',', '、', '；', ';'])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let mut out: Vec<String> = Vec::new();
+    // 每段认出来的设备词；最后取交集——**同一品类**才算「同一件事分几处写」。
+    // 混品类（`30 台 AP，2 台交换机`）不归这里：那有 D-485 的并段/端口主人口径，
+    // 拆了会把 AP 的上联口从交换机身上剥走（review 456/457 的老账）。
+    let mut common: Option<Vec<&'static str>> = None;
+    for p in &parts {
+        let devs: Vec<&'static str> = DEV.iter().copied().filter(|d| p.contains(d)).collect();
+        if devs.is_empty() {
+            return None;
+        }
+        let has_qty = p.contains('台') && p.chars().any(|c| c.is_ascii_digit());
+        if !has_qty {
+            return None;
+        }
+        // 同一段里既写端口又写台数（`2 台 24 口交换机`）时不动：那是"这一层要几台几口"，
+        // 拆开会把端口从台数上剥走（D-485）。
+        if p.contains('口') {
+            return None;
+        }
+        common = Some(match common {
+            None => devs,
+            Some(prev) => prev.into_iter().filter(|d| devs.contains(d)).collect(),
+        });
+        if common.as_ref().map(|c| c.is_empty()).unwrap_or(true) {
+            return None;
+        }
+        out.push(p.clone());
+    }
+    Some(out)
+}
+
 pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
+    // round 547（T28 P2-NLQ-量）：每段各带台数的多段句，按段各算一层再合并。
+    // 递归只有两层：每段自身不再含逗号，第二次进来 `qty_device_segments` 返回 None。
+    if let Some(segs) = qty_device_segments(title) {
+        let mut lines: Vec<Value> = Vec::new();
+        let mut notes: Vec<Value> = Vec::new();
+        let mut oos: Vec<Value> = Vec::new();
+        let mut base: Option<Value> = None;
+        for seg in &segs {
+            let d = digest(seg);
+            let v = to_demand(&d, seg)?;
+            if let Some(a) = v["lines"].as_array() {
+                lines.extend(a.iter().cloned());
+            }
+            if let Some(a) = v["parse_notes"].as_array() {
+                notes.extend(a.iter().cloned());
+            }
+            if let Some(a) = v["out_of_scope"].as_array() {
+                oos.extend(a.iter().cloned());
+            }
+            if base.is_none() {
+                base = Some(v);
+            }
+        }
+        let mut out = base.unwrap_or_else(|| json!({"title": title, "lines": []}));
+        out["title"] = json!(title);
+        out["lines"] = json!(lines);
+        let total: f64 = out["lines"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|l| l["qty"].as_f64())
+                    .sum::<f64>()
+            })
+            .unwrap_or(0.0);
+        let mut all = vec![json!(format!(
+            "这句被逗号切成了 {} 段，每段各写了台数和设备（{}），按段各算一层、合计 {:.0} 台；若其实是一层分两地放，写成「共 N 台…」重出",
+            segs.len(),
+            segs.join(" / "),
+            total
+        ))];
+        all.extend(notes);
+        out["parse_notes"] = json!(all);
+        if !oos.is_empty() {
+            out["out_of_scope"] = json!(oos);
+        }
+        return Ok(out);
+    }
     // round 464（review 462 P3-462-2）：句尾只有台数、没写设备的段不能静默丢。
     // bom_layers 走不到时（单层直读路径）这条提示由这里出，两处同文案。
     let tail_qty_note: Option<String> = {

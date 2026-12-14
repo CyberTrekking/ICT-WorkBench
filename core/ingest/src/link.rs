@@ -506,10 +506,16 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         .filter(|r| matches!(cls_of(r), "switch" | "chassis"))
         .collect();
     // 层位判得出的排前面（rank 大的在上），判不出的保持原序垫底——**不猜层级**。
+    // 排序是全序：先按层位降序；**写了层位**的同层再按标签字节序（与行序无关）。
+    // 没写层位（rank=0）的同层行保持客户原来的先后——那批行本来就分不清谁上谁下，
+    // 按标签重排只会让「8 口接入机」压到「24 口核心」头上（round 547 实测探针 385 条边哈希全变）。
     switches.sort_by(|a, b| {
         let ra = effective_layer(&a.label, a.layer.as_deref()).map(layer_rank).unwrap_or(0);
         let rb = effective_layer(&b.label, b.layer.as_deref()).map(layer_rank).unwrap_or(0);
-        rb.cmp(&ra)
+        match rb.cmp(&ra) {
+            std::cmp::Ordering::Equal if ra > 0 => a.label.as_str().cmp(b.label.as_str()),
+            other => other,
+        }
     });
     // review 274 后续（round 275）：原来这里只按**相邻两行**串边，有两个洞：
     // ① 以太网单（没有 OLT）里网关一条边都不建——网关净下联口从来没参与过校验，
@@ -537,8 +543,11 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
             best = Some(match best {
                 None => i,
                 Some(b) => {
-                    let (nb, ob) = (downlink_ports(r), downlink_ports(switches[b]));
-                    if nb > ob || (nb == ob && r.label.as_str() < switches[b].label.as_str()) {
+                    // 没写层位：保持行序第一台（客户列在最前面的那台）；
+                    // 写了层位：取标签最大的那台，对调行序不影响结果。
+                    if top_rank == 0 {
+                        b
+                    } else if r.label.as_str() > switches[b].label.as_str() {
                         i
                     } else {
                         b
@@ -548,7 +557,33 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         }
         best.unwrap_or(0)
     };
-    let mut last_by_rank: Vec<Option<usize>> = vec![None; 4]; // rank 0..3
+    // round 547（T28 P2-541-1）：541 只修了「没写层位」那一档（rank=0 挂 top_idx），
+    // 写了层位的层还在用「最近出现过的同层核心」——那是行序的另一种写法。
+    // T28 把两台同型号核心**对调两行**（其余一字不动）：4 个接入层 + 广播全部改挂另一台，
+    // 15 台下联压到只有 8 个电口的机器上，三档全变「不可交付」（e: 40d335 → d7f927）。
+    // 现在每个层位都先算出「这一层里最该当父的那台」（下联口最多，并列按标签字节序），
+    // 上层一律取它，与行序无关。
+    let mut best_by_rank: Vec<Option<usize>> = vec![None; 4]; // rank 0..3
+    for (i, r) in switches.iter().enumerate() {
+        let rk = effective_layer(&r.label, r.layer.as_deref())
+            .map(layer_rank)
+            .unwrap_or(0) as usize;
+        if rk > 3 {
+            continue;
+        }
+        best_by_rank[rk] = Some(match best_by_rank[rk] {
+            None => i,
+            Some(b) => {
+                if rk == 0 {
+                    b
+                } else if r.label.as_str() > switches[b].label.as_str() {
+                    i
+                } else {
+                    b
+                }
+            }
+        });
+    }
     for (si, row) in switches.iter().enumerate() {
         let rank = effective_layer(&row.label, row.layer.as_deref())
             .map(layer_rank)
@@ -567,9 +602,8 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
                 None
             }
         } else {
-            ((rank + 1)..4).find_map(|r| last_by_rank[r])
+            ((rank + 1)..4).find_map(|r| best_by_rank[r])
         };
-        last_by_rank[rank] = Some(si);
         match upper_idx {
             Some(ui) => {
                 let upper = switches[ui];
@@ -1185,11 +1219,19 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
                 .map(|x| x.0)
                 .collect();
             if tops.len() > 1 {
+                // round 547（T28 P2-541-2）：这句原来取 `tops[0]`（行序第一台），而父边取
+                // `top_idx`（下联口最多→标签字典序）——537 的用例里两条判据恰好重合，没抓到。
+                // 现在直接读上表那条真实边：挂的是谁就写谁，读不到才退回 `tops[0]`。
+                let real_parent = wired
+                    .iter()
+                    .flat_map(|r| parents_of(r.label.as_str()))
+                    .find(|p| tops.iter().any(|t| *t == p.as_str()))
+                    .unwrap_or_else(|| tops[0].to_string());
                 out.push(format!(
                     "【连接】清单里有 {} 台并列在最上层：{}——没写层位的层只能挂在其中一台（上面表里挂的是「{}」）；若这几台其实分属两张网，给它们写上各自的分网名或层位后重出，端口账才准",
                     tops.len(),
                     tops.iter().map(|t| format!("「{}」", t)).collect::<Vec<_>>().join("、"),
-                    tops[0]
+                    real_parent
                 ));
             }
         }

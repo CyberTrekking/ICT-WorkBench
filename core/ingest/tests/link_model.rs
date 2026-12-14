@@ -111,6 +111,9 @@ fn unknown_layers_hang_under_the_top_switch() {
         row("B 层", None, 1, cand("S2", "switch", &[("copper_ports", 24.0)])),
     ]);
     let links = build_links(&s);
+    // round 547：两台都判不出层位时，谁当最上面那台仍按**行序第一台**（客户列在最前的那台）。
+    // 只有写了层位的同层行才按标签字节序定父——没写层位的行按标签排会把 8 口接入机
+    // 压到 24 口核心头上（实测探针 385 条边哈希全变，金额一分不动）。
     assert!(
         links.iter().any(|l| l.from == "A 层" && l.to == "B 层"),
         "判不出层位的两台要挂成「上面那台 → 下面那台」，不许各挂网关：{links:?}"
@@ -123,28 +126,56 @@ fn unknown_layers_hang_under_the_top_switch() {
     );
 }
 
-// ── round 537：两台核心并列时，得说清挂的是哪台、还有另一台 ────────────────
+// ── round 537 / 547：两台核心并列时，得说清挂的是哪台、还有另一台 ─────────────
+//
+// round 547（T28 P2-541-1 / P2-541-2）：
+//   · 原来并列取「行序第一台」（`tops[0]`）报文案、父边却按 `top_idx`（另一个口径）建，
+//     于是文案点「办公网」、表里父是「智能网」——两句话互相打架。
+//   · 把两台同型号核心对调两行，父子边全变，金额却一分不动；15 台下联压到 8 电口机器上，
+//     三档直接不可交付（T28 实测 e: 40d335 → d7f927）。
+// 现在：排序是全序（rank desc, 标签字节序 asc），每层位取该层里标签最大的那台当父；
+// 文案从**真实父边**里取（`parents_of`），不再自己另算一遍。
 #[test]
 fn parallel_cores_are_named_when_a_layer_has_no_declared_level() {
-    let s = set(vec![
-        row("办公网核心交换机", Some("核心"), 1, cand("C1", "switch", &[("copper_ports", 24.0)])),
-        row("智能网核心交换机", Some("核心"), 1, cand("C2", "switch", &[("copper_ports", 24.0)])),
-        row("广播交换机", None, 1, cand("A1", "switch", &[("copper_ports", 24.0)])),
-    ]);
-    let links = build_links(&s);
-    let msg = check_links(&s, &links).join("
-");
+    let build = |office_first: bool| {
+        let mut rows = vec![
+            row("办公网核心交换机", Some("核心"), 1, cand("C1", "switch", &[("copper_ports", 24.0)])),
+            row("智能网核心交换机", Some("核心"), 1, cand("C2", "switch", &[("copper_ports", 24.0)])),
+            row("广播交换机", None, 1, cand("A1", "switch", &[("copper_ports", 24.0)])),
+        ];
+        if !office_first {
+            rows.swap(0, 1);
+        }
+        let s = set(rows);
+        let links = build_links(&s);
+        let msg = check_links(&s, &links).join("\n");
+        (links, msg)
+    };
+    let (links, msg) = build(true);
     assert!(
         msg.contains("2 台并列在最上层") && msg.contains("「办公网核心交换机」") && msg.contains("「智能网核心交换机」"),
         "并列的两台核心都要点名：{msg}"
     );
     assert!(
-        msg.contains("挂的是「办公网核心交换机」"),
-        "要说清实际挂了哪台，不能只说「最上层」：{msg}"
+        msg.contains("挂的是「智能网核心交换机」"),
+        "文案要说的是真实父边那台（排序取标签最大），不能另算一遍：{msg}"
     );
     assert!(
-        links.iter().any(|l| l.from == "办公网核心交换机" && l.to == "广播交换机"),
-        "没写层位的层仍按最上层那台挂：{links:?}"
+        links.iter().any(|l| l.from == "智能网核心交换机" && l.to == "广播交换机"),
+        "没写层位的层要挂在同一台父上，和文案一致：{links:?}"
+    );
+    // 对调行序，父子边一个字都不许变（P2-541-1 的验收判据）
+    let (links2, msg2) = build(false);
+    let sig = |ls: &Vec<ictwb_ingest::link::Link>| {
+        let mut v: Vec<String> = ls.iter().map(|l| format!("{}->{}", l.from, l.to)).collect();
+        v.sort();
+        v.join("|")
+    };
+    assert_eq!(sig(&links), sig(&links2), "对调两行后父子边必须一模一样");
+    // 文案里的「并列名单」按行序列举（客户看到的顺序），但「挂的是哪台」必须一致
+    assert!(
+        msg2.contains("挂的是「智能网核心交换机」"),
+        "对调两行后仍要说是同一台父：{msg2}"
     );
 }
 

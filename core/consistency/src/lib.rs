@@ -422,6 +422,20 @@ pub fn check_uplink_path(up: UplinkPorts, down: UplinkPorts) -> Option<Finding> 
     // 原来要求 ≥1，等于强留一口空着，于是「24 口 + 23 台 AP + 1 上联」被误拦 UPLINK_NONE。
     let by_copper = down.copper_spare >= 0.0 && up.copper_spare >= 0.0;
     if !by_fiber && !by_copper {
+        // round 547（案例1 实测）：上层电口被下联占穿、只剩光口，而下层这层**没写光口数**
+        // （`down.fiber = 0` 是"没申报"，不等于机器没有光口——接入交换机普遍带 SFP）。
+        // 这种情况不是"接不上"，是"接法还没定"：要么给下层补光口数，要么给上层补电口。
+        // 原来一律 block，整单判不可交付，人还得回头猜是哪一项缺；现在降成提示，
+        // 把两条出路直接写出来。真·两边都只有一种介质且对不上，仍然 block。
+        if up.fiber >= 1.0 && down.fiber < 1.0 && up.copper_spare < 0.0 {
+            return Some(Finding::flag(
+                "UPLINK_MEDIA_UNSURE",
+                format!(
+                    "上层电口被下联占穿（余 {:.0}），只剩 {:.0} 个光口；下层这层没写光口数，光口够不够未知。两条路选一条：给下层补「N 个光口」，或给上层补电口；光模块与上联介质请装机前定",
+                    up.copper_spare, up.fiber
+                ),
+            ));
+        }
         return Some(Finding::block(
             "UPLINK_NONE",
             format!(
