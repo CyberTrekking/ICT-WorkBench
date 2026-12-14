@@ -19,7 +19,33 @@ except ImportError as exc:  # pragma: no cover - 环境依赖缺失时给出明�
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV_PATH = ROOT / ".env.local"
-DEFAULT_XLSX = ROOT.parent.parent / "Desktop" / "交接" / "golden案例集.xlsx"
+def _find_handover_dir() -> Path | None:
+    """从仓库根往上找 `Desktop/交接`，再退回用户主目录。
+
+    round 553（T28 P3-550-3）：原来写死 `ROOT.parent.parent / "Desktop" / "交接"`，
+    只在「仓库恰好位于 `~/X/Y`」时成立。审查方一律在**仓外**开 worktree
+    （`~/t28w550`、`~/Coding/t28w550`），前者推出来是 `~/Desktop` 的上一级，直接找不到，
+    golden_drift 就报 REFERENCE/BLOCKED——审查方拿到的是一条假红。
+    """
+    seen: set[Path] = set()
+    for base in [ROOT, *ROOT.parents][:8]:
+        cand = base / "Desktop" / "交接"
+        if cand in seen:
+            continue
+        seen.add(cand)
+        if (cand / "golden案例集.xlsx").is_file():
+            return cand
+    home = Path.home() / "Desktop" / "交接"
+    if (home / "golden案例集.xlsx").is_file():
+        return home
+    return None
+
+
+_HANDOVER = _find_handover_dir()
+# 找不到就保留旧推导结果：报错信息里要能看见一个具体路径，而不是 "None"。
+DEFAULT_XLSX = (
+    _HANDOVER if _HANDOVER is not None else ROOT.parent.parent / "Desktop" / "交接"
+) / "golden案例集.xlsx"
 CONTRACT_PATH = ROOT / "contracts" / "golden-baseline.yaml"
 
 # 「空白案例集」A~L 列，按 D-E1 实测表头逐字登记（中性表头，无品牌字样）。

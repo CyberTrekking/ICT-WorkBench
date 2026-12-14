@@ -1426,6 +1426,15 @@ def _check_golden_adjudication(root: Path) -> Dict[str, str]:
             + "；".join(missing)
             + "（不参与放行）",
         )
+    # round 553（T28 P3-550-3）：案例集根本没找到（仓外 worktree 的老路径推法）时，
+    # 这不是「漂移诊断有差异」，是**输入缺失**——报 BLOCKED 会让审查方以为整线红了。
+    if "golden 案例集不存在" in output or "FileNotFoundError" in output:
+        return _check(
+            "golden_drift",
+            EXEMPT,
+            "D-222 漂移诊断：输入缺失（找不到 golden 案例集 xlsx），未做诊断；"
+            "本机不影响放行，如需诊断请设 SPEC_GOLDEN_XLSX",
+        )
     codes = ""
     match = re.search(r"失败码:\s*(.+)", output)
     if match:

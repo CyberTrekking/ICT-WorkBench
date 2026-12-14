@@ -743,7 +743,38 @@ def report_diff(path: Path) -> int:
     return 0
 
 
+def _reject_stray_args() -> None:
+    """位置参数没人消费——不许静默忽略。
+
+    round 553（T28 P3-550-1）：`--diff A B` 传了两个路径，脚本一声不响照样拿「最新 now
+    文件」跟 fixtures 比，还打一句「逐字段一致」。T28 差点把它当成「加列不影响判据」的证据。
+    没撒谎（输出里写了参与比较的文件名），但界面会误导，那就直说读不懂。
+    """
+    takes_value = {"--now", "--round", "--refresh-prev"}
+    stray: list[str] = []
+    skip = False
+    for a in sys.argv[1:]:
+        if skip:
+            skip = False
+            continue
+        if a in takes_value:
+            skip = True
+            continue
+        if a.startswith("-"):
+            continue
+        stray.append(a)
+    if stray:
+        print(
+            "PROBE_DIFF_ARGS：这些参数没人消费："
+            + " ".join(stray)
+            + "\n  本脚本只认 --diff / --update --round N / --selftest / --now <文件>；"
+            "要比对指定文件请写 --now <文件>（上一版会静默忽略并照样打「逐字段一致」）"
+        )
+        raise SystemExit(2)
+
+
 if __name__ == "__main__":
+    _reject_stray_args()
     if "--diff" in sys.argv:
         latest = newest_baseline()
         if latest is None:
