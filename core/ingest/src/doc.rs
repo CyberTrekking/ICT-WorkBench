@@ -846,6 +846,8 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
     let mut nonnet_rows: Vec<String> = Vec::new();
     // round 547：结构件/安装配件（交换机支架、AP 底座…）——不进选型，单列。
     let mut part_rows: Vec<String> = Vec::new();
+    // round 557：电话交换设备（程控交换机）——名字带「交换机」但不是数据网设备。
+    let mut telephony_rows: Vec<String> = Vec::new();
     let mut conflict = 0usize;
     let mut section_rows = 0usize;
 
@@ -996,6 +998,14 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             // 原来 `上网行为管理 / 多链路负载设备 / 单模万兆光模块 / 出入口控制服务器` 这几行
             // 既进了 `models`（转人工）又进了 `out_of_scope`（另需采购）—— 同一行两处都算，
             // 12 台变 13 条、客户还得在人工队列里读它一遍。判不出品类 → 归「另需采购」，不进 models。
+            // round 557：电话交换（程控交换机 / 集团电话）先单独捞出来——它名字里有「交换机」，
+            // 上面几条判据都会把它当数据交换机放过去。案例5 因此多出一层「交换机 1 台」。
+            let telephony_row = label.as_deref().is_some_and(is_telephony_switch)
+                || long.is_some_and(|d| feature_name(d).is_some_and(is_telephony_switch));
+            if telephony_row {
+                telephony_rows.push(label.clone().unwrap_or_else(|| "电话交换设备".to_string()));
+                continue;
+            }
             if !items.iter().any(|x| x.slot.is_some()) {
                 let no_class = label.as_deref().is_some_and(|n| device_class_of(n).is_none());
                 let not_net = label.as_deref().is_some_and(|n| !looks_like_network_device(n));
@@ -1196,9 +1206,25 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             more
         ));
     }
+    // round 557：电话交换设备单列一句——它名字里有「交换机」，混进「看不出是网络设备」那一句
+    // 会让人以为自己写错了名字；实际是这东西本来就不在数据网络设备库里。
+    if !telephony_rows.is_empty() {
+        let mut seen: Vec<&str> = Vec::new();
+        for r in &telephony_rows {
+            if !seen.contains(&r.as_str()) {
+                seen.push(r.as_str());
+            }
+        }
+        notes.push(format!(
+            "另有 {} 行是电话交换设备（{}）：程控交换机/集团电话走的是语音系统，不是数据交换机，库里也没有这一类——没进选型，也没占人工队列；要买请单独走电话系统采购",
+            telephony_rows.len(),
+            seen.join("、")
+        ));
+    }
     let mut out_of_scope = oos_rows.clone();
     out_of_scope.extend(nonnet_rows.iter().cloned());
     out_of_scope.extend(part_rows.iter().cloned());
+    out_of_scope.extend(telephony_rows.iter().cloned());
     DocDemand { models, notes, refused: false, out_of_scope: dedup_names(&out_of_scope) }
 }
 
@@ -1290,8 +1316,17 @@ fn dedup_names(rows: &[String]) -> Vec<String> {
 /// 案例5 实测：21 行名称「路由器」、特征「名称:无线网络(AP) 规格:802.11ax…」，
 /// 按名称判成路由器 → 13 台 AP 被当路由器配，和人工成品（13 台吸顶 AP）差一个品类。
 fn feature_name(desc: &str) -> Option<&str> {
-    let i = desc.find("名称:").or_else(|| desc.find("名称："))?;
-    let rest = &desc[i + "名称:".len()..];
+    // round 557：全角冒号的写法（`名称：程控交换机`）原来会 panic——`find` 到的是
+    // 「名称：」的位置，却按半角「名称:」的长度（7 字节）往后切，正好切进「：」的中间
+    // （`start byte index 9 is not a char boundary`）。案例1 一跑就崩，557 才撞到。
+    let (marker, i) = if let Some(i) = desc.find("名称:") {
+        ("名称:", i)
+    } else if let Some(i) = desc.find("名称：") {
+        ("名称：", i)
+    } else {
+        return None;
+    };
+    let rest = &desc[i + marker.len()..];
     // 截到下一个字段标记为止：`2.` / `（2）` / `(2)` / `;` / `；`。
     // 不能截在任意括号上——`名称:无线网络(AP)` 的括号是名字的一部分，截了就只剩「无线网络」，
     // 品类判不出来（案例5 的 13 台 AP 就是这么漏的）。
@@ -1324,11 +1359,35 @@ fn feature_name(desc: &str) -> Option<&str> {
 
 /// 品类判定：特征里的「名称:」优先，其次名称列。
 pub fn device_class_of_desc(name: &str, desc: Option<&str>) -> Option<&'static str> {
-    let by_desc = desc.and_then(feature_name).and_then(device_class_of);
-    by_desc.or_else(|| device_class_of(name))
+    if let Some(f) = desc.and_then(feature_name) {
+        // 特征说是电话交换，就不许拿名称列的「交换机」二字把它救回 switch——
+        // 案例5 那行正是「名称 交换机 / 特征 程控交换机」，两边都含「交换机」。
+        if is_telephony_switch(f) {
+            return None;
+        }
+        if let Some(c) = device_class_of(f) {
+            return Some(c);
+        }
+    }
+    device_class_of(name)
+}
+
+/// 电话交换设备（程控交换机 / 集团电话 / 语音交换 / 话务台）**不是**数据交换机。
+///
+/// round 557（案例5 第 38 行）：名称列写「交换机」、特征写「(1)名称:程控交换机
+/// (2)规格:按系统配置，接入通信网络」——`交换机` 这个字把它判成 switch，于是配了一台
+/// 数据交换机过去（案例5 多出「交换机 1 台」这一层，人工成品的 BOM 里根本没有它，
+/// 那是电话系统，不在网络设备库里）。名字里带「交换机」不等于就是数据网交换机。
+pub fn is_telephony_switch(s: &str) -> bool {
+    ["程控", "电话交换", "集团电话", "语音交换", "话务", "PBX", "pbx", "电话机"]
+        .iter()
+        .any(|k| s.contains(k))
 }
 
 pub fn device_class_of(name: &str) -> Option<&'static str> {
+    if is_telephony_switch(name) {
+        return None;
+    }
     for (k, c) in [
         ("网络控制器", "ac"),
         ("无线控制器", "ac"),

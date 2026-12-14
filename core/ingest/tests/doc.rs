@@ -728,6 +728,50 @@ fn same_name_rows_with_different_quantity_are_not_merged() {
     );
 }
 
+// round 557：项目特征用**全角冒号**写「名称：」时，原来的字节切法会切进「：」中间并 panic
+// （`start byte index 9 is not a char boundary`）——案例1 一跑就崩。
+#[test]
+fn a_full_width_colon_in_the_feature_name_does_not_panic() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量"],
+            &["7", "路由器", "1.名称：无线网络(AP) 2.规格:802.11ax 双频四流", "台", "13.00"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let (json, _notes) = to_demand_json(std::path::Path::new("清单.xlsx"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["lines"][0]["class"], "ap", "全角冒号也要能读出特征名：{v}");
+}
+
+// round 557：名字里带「交换机」不等于就是数据交换机。案例5 第 38 行名称列写「交换机」、
+// 特征写「(1)名称:程控交换机 (2)规格:按系统配置，接入通信网络」——程控交换机是电话系统（PBX），
+// 人工成品的 BOM 里根本没有这一项。原来它被判成 switch，凭空多出一层「交换机 1 台」。
+#[test]
+fn a_program_controlled_pbx_is_not_a_network_switch() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量"],
+            &["38", "交换机", "1.名称:程控交换机 2.规格:按系统配置，接入通信网络 3.安装方式:机柜内安装", "台", "1.00"],
+            &["39", "交换机", "1.名称:24口网络交换机 2.规格:24个千兆电口，4个SFP光口", "台", "3.00"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let (json, notes) = to_demand_json(std::path::Path::new("清单.xlsx"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let lines = v["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "程控交换机不许成层：{v}");
+    assert_eq!(lines[0]["class"], "switch");
+    assert_eq!(lines[0]["qty"], 3.0, "只剩那 3 台真的数据交换机：{v}");
+    // 这句在 tables_to_demand 的 notes 里（to_demand_json 只拼需求侧那几条）。
+    assert!(
+        d.notes.iter().any(|n| n.contains("电话交换")),
+        "要说清程控交换机为什么没进选型：{:?}",
+        d.notes
+    );
+    let _ = notes;
+}
+
 // round 555：工程项目清单的名称列写的是清单项目名，真实设备常写在「项目特征」第一项
 // （`1.名称:无线网络(AP) 2.类别:802.11ax…`）。按名称判品类会把 13 台 AP 当路由器配，
 // 跟人工成品（13 台吸顶 AP）差一个品类。特征里的「名称:」优先，并且要点名这个冲突。
