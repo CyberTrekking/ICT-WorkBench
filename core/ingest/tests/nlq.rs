@@ -3687,3 +3687,22 @@ fn a_repeated_port_tail_is_called_duplicate_not_counted() {
         "一个字没加进去就不许说已算到：{txt:?}"
     );
 }
+
+// round 546：`4个千兆光接口` 这种写法整条丢掉，4 个千兆光口静默消失（文本路径）。
+// 根因：`bare_fiber_count` 只认「光口」两个字；「光接口」第三个字是「接」就 continue，
+// 于是 fi 只剩万兆 6、ten_hint 也是 6，`gig_fi = 4 ≤ 6` 又被「SFP+ 残片」守卫抹成 0。
+#[test]
+fn fiber_interface_wording_counts_as_gigabit_fiber_ports() {
+    let t = "1 台防火墙，16个千兆电接口，4个千兆光接口，6个万兆光接口，4个Combo电接口";
+    let d = to_demand(&digest(t), t).expect("应能出方案");
+    let hard = d["lines"][0]["hard"].as_array().expect("hard 要是数组");
+    let get = |slot: &str| {
+        hard.iter()
+            .find(|h| h.get("slot").and_then(|v| v.as_str()) == Some(slot))
+            .and_then(|h| h.get("at_least").and_then(|v| v.as_u64()))
+            .unwrap_or(0)
+    };
+    assert_eq!(get("fiber_ports"), 4, "4 个千兆光接口要记成千兆光口：{hard:?}");
+    assert_eq!(get("fiber_10g_ports"), 6, "万兆光接口仍是万兆：{hard:?}");
+    assert_eq!(get("copper_gige_ports"), 16, "16 个千兆电接口不能被记成光口：{hard:?}");
+}

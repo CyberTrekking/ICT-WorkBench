@@ -4109,8 +4109,12 @@ fn bare_fiber_count(t: &str) -> Option<(u32, u32)> {
         while j < b.len() && (b[j] == ' ' || b[j] == '个') {
             j += 1;
         }
-        let tail: String = b[j..(j + 2).min(b.len())].iter().collect();
-        if tail != "光口" {
+        // round 546：「4个千兆光接口」这种写法原来整条跳过（只认「光口」两个字），
+        // 于是 fi 里只剩万兆那 6 个、ten_hint 也是 6，`gig_fi = 4 ≤ 6` 被 round 407 那条
+        // 「SFP+ 残片」守卫抹成 0——4 个千兆光口静默消失，方案只按电口 16 + 万兆 6 选。
+        // 现在认「光口」与「光接口」两种写法；「光接入」这类不算（要求第三个字是「口」）。
+        let tl: String = b[j..(j + 3).min(b.len())].iter().collect();
+        if !(tl.starts_with("光口") || tl.starts_with("光接口")) {
             continue;
         }
         let bridge: String = b[i..j].iter().collect();
