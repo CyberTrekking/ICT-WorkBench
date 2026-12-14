@@ -899,3 +899,46 @@ fn a_row_without_parent_edge_is_not_judged() {
         .collect();
     assert_eq!(a, b, "多一行没写层位的设备不该改变任何一对的上联结论");
 }
+
+// round 541（收 T28 round 535 裁定）：并列最上层时，挂给**下联口最多**的那台；
+// 并列再按标签字典序。行序不是判据——行序是电子表格的产物。
+#[test]
+fn parallel_cores_host_unknown_layer_by_downlink_ports() {
+    // 行序：先小口数、后大口数。判据要求挂到 48 口那台（后面那行）。
+    let s = set(vec![
+        row("核心X", Some("核心"), 1, cand("C8", "switch", &[("copper_ports", 8.0)])),
+        row("核心Y", Some("核心"), 1, cand("C48", "switch", &[("copper_ports", 48.0)])),
+        row("广播", None, 3, cand("BC", "switch", &[("copper_ports", 4.0)])),
+    ]);
+    let links = build_links(&s);
+    let e = links
+        .iter()
+        .find(|l| l.to == "广播")
+        .map(|l| l.from.clone())
+        .expect("广播交换机必须有一条上联边");
+    assert_eq!(e, "核心Y", "应挂到下联口更多的核心，实际挂在 {e}");
+}
+
+// 反例（同型号并列）：必须按标签字典序，不许按行序——对调行序结论不许变。
+#[test]
+fn tied_parallel_cores_fall_back_to_label_order() {
+    let mk = |swap: bool| {
+        let mut rows = vec![
+            row("办公网核心", Some("核心"), 1, cand("C24", "switch", &[("copper_ports", 24.0)])),
+            row("智能网核心", Some("核心"), 1, cand("C24", "switch", &[("copper_ports", 24.0)])),
+            row("广播", None, 2, cand("BC", "switch", &[("copper_ports", 4.0)])),
+        ];
+        if swap {
+            rows.swap(0, 1);
+        }
+        set(rows)
+    };
+    let pick = |s: &PlanSet| {
+        build_links(s)
+            .into_iter()
+            .find(|l| l.to == "广播")
+            .map(|l| l.from)
+            .expect("广播交换机必须有一条上联边")
+    };
+    assert_eq!(pick(&mk(false)), pick(&mk(true)), "对调行序不该换父节点");
+}

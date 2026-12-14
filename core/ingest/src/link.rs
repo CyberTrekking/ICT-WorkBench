@@ -517,6 +517,37 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
     // ② 同层的多行（10 台汇聚平铺）被串成 10 级链：断一环整片掉，且网关只看到 1 条边。
     // 现在改成「按层位挂到上层，挂不上就挂网关」：每行找它前面**层位更高**的那行当上游，
     // 找不到就挂网关；同层位互不串接。
+    // round 541（收 T28 round 535 裁定）：并列在最上层时挂给**下联口最多**的那台，
+    // 并列再按标签字典序（`<` 按字节比，稳定可复现）。
+    // 为什么不是行序：行序是电子表格的产物——同一份单把两台同型号核心对调行序，
+    // 金额一分不动、父子边却全变（T28 实测 40d335 → bdb074）。也不是按名称分域
+    // （「办公网/智能网」是客户自定义词，词表无界）。
+    let top_idx = if switches.is_empty() {
+        0
+    } else {
+        let top_rank = effective_layer(&switches[0].label, switches[0].layer.as_deref())
+            .map(layer_rank)
+            .unwrap_or(0);
+        let mut best: Option<usize> = None;
+        for (i, r) in switches.iter().enumerate() {
+            let rk = effective_layer(&r.label, r.layer.as_deref()).map(layer_rank).unwrap_or(0);
+            if rk != top_rank {
+                continue;
+            }
+            best = Some(match best {
+                None => i,
+                Some(b) => {
+                    let (nb, ob) = (downlink_ports(r), downlink_ports(switches[b]));
+                    if nb > ob || (nb == ob && r.label.as_str() < switches[b].label.as_str()) {
+                        i
+                    } else {
+                        b
+                    }
+                }
+            });
+        }
+        best.unwrap_or(0)
+    };
     let mut last_by_rank: Vec<Option<usize>> = vec![None; 4]; // rank 0..3
     for (si, row) in switches.iter().enumerate() {
         let rank = effective_layer(&row.label, row.layer.as_deref())
@@ -529,8 +560,9 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
         // 客户没写层位 ≠ 它是接入层的下一级；默认当接入层，挂到**最上面那台交换机**，
         // 没有交换机才挂网关。每层仍只有一条上联，网关口不会按台数涨。
         let upper_idx = if rank == 0 {
-            if si > 0 {
-                Some(0)
+            // round 541：挂的是 `top_idx`（下联口最多的那台），不再是「排第 0 位」。
+            if si != top_idx {
+                Some(top_idx)
             } else {
                 None
             }
