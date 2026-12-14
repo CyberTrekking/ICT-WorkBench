@@ -167,11 +167,13 @@ def main(allow_changed: bool = False) -> int:
         )
         return 1
 
-    if tree == "clean" and ((changed and not allow_changed) or removed or added):
+    # round 487（review 485 P3-485-1）：**新增**探针不进 git（`临时/` 被忽略），干净树多出条目
+    # 是合法组合；改口径 / 删条目才是「脚本说假话」，仍然拦。
+    if tree == "clean" and ((changed and not allow_changed) or removed):
         print(
             "PROBE_BASELINE_FAIL：头里声称 TREE clean，却与 fixtures 基线有差异"
             f"（改 {len(changed)} / 删 {len(removed)} / 增 {len(added)}）"
-            "——干净树不可能跑出不同的账；要么树当时是脏的（该写 dirty+N），要么这笔差异没记账"
+            "——改口径或删条目不可能出在干净树上；要么树当时是脏的（该写 dirty+N），要么这笔差异没记账"
         )
         return 1
 

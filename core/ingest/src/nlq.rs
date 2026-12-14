@@ -652,9 +652,15 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     // 真实清单按行写时就是「名称 规格」换行「1台」——丢掉尾巴，整行就没有台数，
     // 等于整行没写，9 行的整网清单会被判成「只有 1 层」。
     let mut segs: Vec<String> = Vec::new();
+    // round 487（review 486 Q1）：改写只作用于解析副本，层名/标题必须来自原文
+    let mut origs: Vec<String> = Vec::new();
+    // round 487（review 486 P3-486-1）：分层路径的段文本仍是原文，段内「N 个」没被改写——
+    // `九个 24 口交换机，20 台 AP` 于是按 1 台占位、还提示「没写台数」。入口与每段各做一次。
+    // 拆段仍用原文（层名要来自原文），段内解析各自改写
     let (split_text, comma_split) = split_comma_layers(text);
     for raw in split_text.split(['；', ';', '\n', '。']) {
-        let t = raw.trim();
+        let rewritten = ge_unit_to_tai(&cn_to_arabic(&collapse_unit_space(raw)));
+        let t = rewritten.trim();
         if t.is_empty() {
             continue;
         }
@@ -663,9 +669,14 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 last.push(' ');
                 last.push_str(t);
             }
+            if let Some(last) = origs.last_mut() {
+                last.push(' ');
+                last.push_str(raw.trim());
+            }
             continue;
         }
         segs.push(t.to_string());
+        origs.push(raw.trim().to_string());
     }
     let mut lines: Vec<Value> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
@@ -688,6 +699,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             } else if segs.len() > 1 && tail_only_qty_seg(&last) {
                 tail_piece = Some(last.trim().to_string());
                 segs.pop();
+                origs.pop();
             }
         }
         if let Some(p) = tail_piece {
@@ -741,6 +753,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
         }
     }
     for (seg_i, seg) in segs.iter().enumerate() {
+        let disp: String = origs.get(seg_i).cloned().unwrap_or_else(|| seg.clone());
         let Some(qty) = qty_of(seg) else {
             // D-588（round 453）：逗号连写拆出来的「机房 4 个光口」这类段——只写了口、没写台数。
             // 以前直接跳过：于是 30 台 AP 那层还在、4 个光口那层凭空消失，客户看到的方案里
@@ -760,7 +773,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                     lines.push(json!({
                         "class": class,
                         "qty": 1,
-                        "label": format!("{seg}（按 1 台占位）"),
+                        "label": format!("{disp}（按 1 台占位）"),
                         "hard": hard,
                         "expect": Vec::<Value>::new()
                     }));
@@ -859,7 +872,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                     // 层名优先用标题行（「框式核心交换机」），明细行开头是端口数，当层名不好认。
                     let label: String = match prev_seg {
                         Some(p) if prev_chassis_title => clip(p.trim_end_matches(['：', ':', ' ', '\u{3000}']), 24),
-                        _ => clip(seg, 24),
+                        _ => clip(&disp, 24),
                     };
                     let mut hard: Vec<serde_json::Value> = Vec::new();
                     let mut expect: Vec<serde_json::Value> = Vec::new();
@@ -953,7 +966,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 || seg.contains("管理平台")
                 || seg.contains("AC控制器")
             {
-                let label: String = clip(seg, 24);
+                let label: String = clip(&disp, 24);
                 let mut hard = Vec::new();
                 // D-508：按官网原字段比，不用「AP 带机量」。
                 // 官网页上这一项叫「WLAN / 自组网 / 最大可管理设备数量」，含义是**设备合计**
@@ -978,7 +991,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 || seg.contains("吸顶")
                 || seg.contains("面板")
             {
-                let label: String = clip(seg, 24);
+                let label: String = clip(&disp, 24);
                 let mut hard = Vec::new();
                 if let Some(m) = mbps_after(seg, "速率") {
                     hard.push(json!({"slot": "wifi_rate_mbps", "at_least": m}));
@@ -989,13 +1002,13 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
             }
             // 网桥是库内有的品类（bridge），不能当库外物料
             if seg.contains("网桥") {
-                let label: String = clip(seg, 24);
+                let label: String = clip(&disp, 24);
                 lines.push(json!({"label": label, "class": "bridge", "qty": qty, "hard": []}));
                 notes.push(format!("「{label}」按网桥品类配，一台对装算一对，请核配对数量"));
                 continue;
             }
             if !(seg.contains("防火墙") || seg.contains("路由器") || seg.contains("网关")) {
-                let label: String = clip(seg, 24);
+                let label: String = clip(&disp, 24);
                 // round 368：「另需采购」不等于「不用解释」。这一层如果写了高速率端口，
                 // 必须把「库里没有该速率 / 口数未知」说出来，否则客户以为已经配上了。
                 // 配件行（模块/线缆/配线架…）另按配件口径说，不冒充端口需求。
@@ -1063,7 +1076,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 continue;
             }
             if seg.contains("防火墙") || seg.contains("路由器") || seg.contains("网关") {
-                let label: String = clip(seg, 24);
+                let label: String = clip(&disp, 24);
                 let mut hard: Vec<serde_json::Value> = Vec::new();
                 // D-486：防火墙必须按吞吐量卡，否则 189 元的家用无线路由器也能"满足"
                 // 防火墙的吞吐**不进硬约束**（D-503）。理由是可机检的事实：
@@ -1312,7 +1325,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 hard.push(json!({"slot": "poe", "present": true}));
             }
         }
-        let label: String = clip(seg, 24);
+        let label: String = clip(&disp, 24);
         // D-484：GPON/EPON 光单元不是交换机，标成 pon 让品类准入直接挡掉，
         // 否则会拿一台普通 24 口 PoE 交换机去顶人家的光网络单元。
         // D-486：路由器/防火墙不是交换机。原来一律 class=switch，
@@ -3986,6 +3999,46 @@ const SCENES: &[(&str, &str)] = &[
 ///
 /// 只改「阿拉伯数字 + 个」这一种（`九个` 已在 `cn_to_arabic` 里变成 `9个`）；
 /// 区间词（`几个 / 十几个 / 二十来个`）不在这里猜，另走提示线。
+/// 中文数字与量词之间的空格（`九 个` / `十 台`）先合上（round 487，review 486 P3-486-2）。
+///
+/// `cn_to_arabic` 要求数字与量词**紧邻**，`九 个` 于是不转换，后面 `ge_unit_to_tai`
+/// 也只看阿拉伯数字，两边都漏 → 9 台读成 1 台、零提示。空格是人手打字的噪声，不是语义。
+fn collapse_unit_space(t: &str) -> String {
+    let b: Vec<char> = t.chars().collect();
+    let mut out = String::with_capacity(t.len());
+    let mut pending_space = false;
+    let mut last_nonspace: Option<char> = None;
+    for i in 0..b.len() {
+        let c = b[i];
+        if c == ' ' {
+            pending_space = true;
+            continue;
+        }
+        let unit = matches!(c, '个' | '台' | '口' | '块' | '套' | '条' | '只');
+        // 判「空格前是数字」要看**空格之前的那个非空格字符**，不是 b[i-1]（那是空格本身）。
+        // 只合**纯中文数字**（`九 个` / `十 台`）：`20 万个电口` 这种「阿拉伯数字 + 中文量级」
+        // 合上会把「20 万」的乘法拆掉（round 487 回归：8334 台变 1 台）。
+        let tight = pending_space && last_nonspace.is_some_and(is_cn_num) && {
+            // 中文数字段之前若是阿拉伯数字，就是混合写法，不合
+            let mut q = i;
+            while q > 0 && (b[q - 1] == ' ' || is_cn_num(b[q - 1])) {
+                q -= 1;
+            }
+            !(q > 0 && (b[q - 1].is_ascii_digit() || b[q - 1] == '.'))
+        };
+        if pending_space && !(unit && tight) {
+            out.push(' ');
+        }
+        pending_space = false;
+        last_nonspace = Some(c);
+        out.push(c);
+    }
+    if pending_space {
+        out.push(' ');
+    }
+    out
+}
+
 fn ge_unit_to_tai(t: &str) -> String {
     const DEVICES: [&str; 14] = [
         "交换机", "路由器", "网关", "防火墙", "机柜", "网桥", "OLT", "服务器", "面板", "摄像机",
@@ -4116,7 +4169,7 @@ pub fn digest(text: &str) -> Nlq {
     // D-588（round 453）：逗号连写的两种设备先拆成两段再解析（只在「左边提到口 + 右边 N 台设备」这个边界上拆）。
     let owned = {
         // round 486：`九个 24 口交换机` 的「个」是台数，先统一成「台」再拆段/解析
-        let joined = ge_unit_to_tai(&cn_to_arabic(text.trim()));
+        let joined = ge_unit_to_tai(&cn_to_arabic(&collapse_unit_space(text.trim())));
         let (split, _) = split_comma_layers(&joined);
         split
     };
