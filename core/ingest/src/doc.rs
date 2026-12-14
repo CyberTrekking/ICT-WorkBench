@@ -90,7 +90,6 @@ const ALIASES: [(&str, &str); 25] = [
 fn parse_value(slot: &str, raw: &str) -> Option<String> {
     let t = raw.trim();
     let num_start = t.find(|c: char| c.is_ascii_digit())?;
-    let mut end = num_start;
     let b: Vec<char> = t.chars().collect();
     // 数字段（含小数点）
     let mut i = 0usize;
@@ -110,7 +109,7 @@ fn parse_value(slot: &str, raw: &str) -> Option<String> {
     while j < b.len() && (b[j].is_ascii_digit() || b[j] == '.') {
         j += 1;
     }
-    end = j;
+    let end = j;
     let num: f64 = b[i..end].iter().collect::<String>().parse().ok()?;
     let unit: String = b[end..].iter().take(10).collect::<String>().to_lowercase();
 
@@ -441,9 +440,16 @@ fn push_ports(out: &mut Vec<Inferred>, text: &str, model: Option<&str>) {
         }
         let raw: String = chars[b..i].iter().collect();
         let Ok(n) = raw.trim_end_matches('.').parse::<i64>() else { continue };
-        if i >= chars.len() || (chars[i] != '口' && chars[i] != '个') {
+        // round 524：真实清单写「24 个千兆电口」「8 个万兆光口」——数字与量词之间有空格，
+        // 原来要求量词紧贴数字，这类行整条抽不到口数（案例1 实测）。跳过空白再判量词。
+        let mut q = i;
+        while q < chars.len() && chars[q].is_whitespace() {
+            q += 1;
+        }
+        if q >= chars.len() || (chars[q] != '口' && chars[q] != '个') {
             continue;
         }
+        let i = q;
         // 拿「量词后到标点为止」那一段判介质：真实写法是「24个10/100/1000BASE-T电口」，
         // 中间隔了 10 个字符的速率串，固定窗口会切掉介质词。
         let mut end = i + 1;
@@ -462,7 +468,6 @@ fn push_ports(out: &mut Vec<Inferred>, text: &str, model: Option<&str>) {
         {
             "copper_ports"
         } else {
-            i += 1;
             continue;
         };
         out.push(Inferred {
@@ -473,7 +478,6 @@ fn push_ports(out: &mut Vec<Inferred>, text: &str, model: Option<&str>) {
             why: "「数字+口/个」后接介质词，就近归槽".to_string(),
             model_hint: model.map(|s| s.to_string()),
         });
-        i += 1;
     }
 }
 

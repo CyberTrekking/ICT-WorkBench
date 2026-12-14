@@ -442,3 +442,23 @@ fn name_feature_port_clash_is_named_on_the_results_page() {
         "冲突提示要进需求 JSON：{jn:?}"
     );
 }
+
+// round 524：清单里「24 个千兆电口」这种「数字 + 空格 + 量词 + 速率词」的写法，
+// 原来要求量词紧贴数字，整条抽不到口数（案例1 实测）。doc 层按铜口记，
+// 「千兆」这一层细化由文本解析层（nlq）负责，口径仍是请求「≥24 个电口」。
+#[test]
+fn port_count_with_space_before_the_unit_is_read() {
+    let out = infer_from_desc("24 个千兆电口，4 个万兆光口", Some("交换机"));
+    let got: Vec<(&str, String)> = out
+        .iter()
+        .filter_map(|x| x.slot.map(|s| (s, x.value.clone())))
+        .collect();
+    assert!(
+        got.iter().any(|(s, v)| *s == "copper_ports" && v == "24"),
+        "应抽到 24 个铜口：{got:?}"
+    );
+    assert!(
+        got.iter().any(|(s, v)| *s == "fiber_10g_ports" && v == "4"),
+        "应抽到 4 个万兆光口：{got:?}"
+    );
+}
