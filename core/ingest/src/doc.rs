@@ -459,9 +459,11 @@ fn push_ports(out: &mut Vec<Inferred>, text: &str, model: Option<&str>) {
         let tail: String = chars[i + 1..end].iter().collect();
         let slot = if tail.contains("万兆") && tail.contains('光') {
             "fiber_10g_ports"
-        } else if tail.contains("光口") || tail.contains("SFP") || tail.contains("光纤") {
+        } else if tail.contains("光口") || tail.contains("光接口") || tail.contains("SFP") || tail.contains("光纤") {
             "fiber_ports"
         } else if tail.contains("电口")
+            || tail.contains("电接口")
+            || tail.contains("Combo")
             || tail.contains("以太网口")
             || tail.contains("RJ45")
             || tail.contains("网口")

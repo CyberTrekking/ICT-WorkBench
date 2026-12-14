@@ -491,3 +491,22 @@ fn models_json_carries_the_unresolved_list_and_stays_parseable() {
         "清单里的原文要原样带出来：{json}"
     );
 }
+
+// ── round 531：真实清单写「16个千兆电接口」，不写「电口」 ─────────────────────
+#[test]
+fn port_media_written_as_jie_kou_is_read() {
+    // 案例1 防火墙原文：`16个千兆电接口,4个千兆光接口,6个万兆光接口,4个Combo电接口`
+    let got = ictwb_ingest::doc::infer_from_desc(
+        "支持16个千兆电接口,4个千兆光接口,6个万兆光接口,4个Combo电接口",
+        Some("防火墙"),
+    );
+    let of = |slot: &str| -> Vec<String> {
+        got.iter()
+            .filter(|i| i.slot == Some(slot))
+            .map(|i| i.value.clone())
+            .collect()
+    };
+    assert!(of("copper_ports").contains(&"16".to_string()), "16 个千兆电接口要读成铜口：{got:?}");
+    assert!(of("fiber_ports").contains(&"4".to_string()), "4 个千兆光接口要读成千兆光口：{got:?}");
+    assert!(of("fiber_10g_ports").contains(&"6".to_string()), "6 个万兆光接口要读成万兆光口：{got:?}");
+}
