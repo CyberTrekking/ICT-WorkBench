@@ -100,16 +100,27 @@ fn reversed_row_order_still_links_by_layer() {
     assert!(check_links(&s, &links).is_empty(), "行序反了不是矛盾，是排序问题");
 }
 
-// A5：多层单里判不出层位 → 不建连、不猜，明确说不建
+// A5（round 535 按用户口径改写）：判不出层位**不再串成「接入接接入」**，
+// 默认按接入层处理、挂到最上面那台交换机，并且把这条假设说出来。
+// 旧断言要求出「层序不明」——那是「不建连、留给人工」时代的口径，已被用户 2026-12-14 的
+// 「按角色分层，未知层挂最上层交换机」取代（案例1 原来把弱电/广播串在 8 口接入机下面）。
 #[test]
-fn unknown_layers_are_not_guessed() {
+fn unknown_layers_hang_under_the_top_switch() {
     let s = set(vec![
         row("A 层", None, 1, cand("S1", "switch", &[("copper_ports", 24.0)])),
         row("B 层", None, 1, cand("S2", "switch", &[("copper_ports", 24.0)])),
     ]);
-    let msg = check_links(&s, &build_links(&s)).join("\n");
-    assert!(msg.contains("层序不明"), "实际：{msg}");
-    assert!(msg.contains("A 层") && msg.contains("B 层"));
+    let links = build_links(&s);
+    assert!(
+        links.iter().any(|l| l.from == "A 层" && l.to == "B 层"),
+        "判不出层位的两台要挂成「上面那台 → 下面那台」，不许各挂网关：{links:?}"
+    );
+    let msg = check_links(&s, &links).join("\n");
+    assert!(!msg.contains("层序不明"), "不许再说层序不明：{msg}");
+    assert!(
+        msg.contains("没写层位") && msg.contains("A 层") && msg.contains("B 层"),
+        "这条假设要出声、并点名到层：{msg}"
+    );
 }
 
 // A6：只报缺口不换型号——连接层不改行数与型号

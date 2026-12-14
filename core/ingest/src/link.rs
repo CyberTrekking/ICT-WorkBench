@@ -523,7 +523,20 @@ pub fn build_links(set: &PlanSet) -> Vec<Link> {
             .map(layer_rank)
             .unwrap_or(0) as usize;
         // 上层 = 层位比本行高的、最近出现过的那行（核心 → 汇聚 → 接入）。
-        let upper_idx = ((rank + 1)..4).find_map(|r| last_by_rank[r]);
+        // round 535（用户 2026-12-14 拍板「按角色分层，挂最上层交换机」）：
+        // 层位**判不出来**的行（rank=0），以前按「最近出现过的更高层」挂——案例1 于是
+        // 串成「接入接接入」（弱电/广播挂在 8 口接入机下），还白占它两个下联口。
+        // 客户没写层位 ≠ 它是接入层的下一级；默认当接入层，挂到**最上面那台交换机**，
+        // 没有交换机才挂网关。每层仍只有一条上联，网关口不会按台数涨。
+        let upper_idx = if rank == 0 {
+            if si > 0 {
+                Some(0)
+            } else {
+                None
+            }
+        } else {
+            ((rank + 1)..4).find_map(|r| last_by_rank[r])
+        };
         last_by_rank[rank] = Some(si);
         match upper_idx {
             Some(ui) => {
