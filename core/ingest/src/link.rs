@@ -744,6 +744,100 @@ pub fn check_uplink_speed(set: &PlanSet, links: &[Link]) -> Vec<String> {
     out
 }
 
+/// round 540（收 T28 P2-535-1 必修）：上联通道校验必须吃**连接表的真实父边**。
+///
+/// 原来 `plan_network` 里这段拿 `set.rows` 里**相邻两行**当上下层，`build_links` 的父边
+/// 却是按层位排出来的——两套拓扑。实测（T28 round 535）：把一行「弱电交换机」放回原件位置
+/// （各接入层之前），经济档被判 `[UPLINK_NONE] …上层余电口 -1` 不可交付；只把它挪到第 5 位
+/// 就正常出 71673——而连接表里**根本没有**那条父子边。同一份清单，两个答案。
+///
+/// 现在只判 `build_links` 真有的边；没有父边就不判（未知层挂最上层那条边照样会出）。
+/// 余量调 `kids`：一台上层的下游是它**全部**子边的台数之和，不是相邻那一个。
+pub struct UplinkFinding {
+    pub up: String,
+    pub down: String,
+    pub blocked: bool,
+    pub code: &'static str,
+    pub detail: String,
+}
+
+pub fn uplink_findings(set: &PlanSet) -> Vec<UplinkFinding> {
+    use ictwb_consistency::UplinkPorts;
+    let links = build_links(set);
+    // 父边按名字聚合。两层同名（都叫「OLT」/「交换机」）时这里会合并——与连接表的口径一致，
+    // 只是别把它当「按唯一键分组」（那本账在 `check_links` 里用 `from_key`）。
+    let mut kids: std::collections::BTreeMap<&str, f64> = std::collections::BTreeMap::new();
+    for l in &links {
+        *kids.entry(l.from.as_str()).or_default() += l.ports;
+    }
+    let optics = |r: &PlanRow| -> f64 {
+        (r.cand.supply.get("fiber_ports").copied().unwrap_or(0.0)
+            + r.cand.supply.get("fiber_10g_ports").copied().unwrap_or(0.0))
+            * f64::from(r.qty)
+    };
+    let mut out: Vec<UplinkFinding> = Vec::new();
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for l in &links {
+        let (Some(up), Some(down)) = (
+            set.rows.iter().find(|r| r.label == l.from),
+            set.rows.iter().find(|r| r.label == l.to),
+        ) else {
+            continue;
+        };
+        if !matches!(cls_of(up), "switch" | "chassis") || !matches!(cls_of(down), "switch" | "chassis")
+        {
+            continue;
+        }
+        if seen.iter().any(|(a, b)| a == &l.from && b == &l.to) {
+            continue;
+        }
+        seen.push((l.from.clone(), l.to.clone()));
+        let up_dn = kids.get(l.from.as_str()).copied().unwrap_or(l.ports);
+        // 下游台数一律取连接表的子边（leaf 就是 0）。
+        // round 540：原来 leaf 兜底成「全单 AP 台数」（round 322 的写法），三层并列时
+        // 那 60 台 AP 会被算到**每一台** leaf 头上——实测 t329c 里 B 的余电口被算成 -10，
+        // 指到的却是 B，真正的短板是 A（9 口要接 10 台）。终端装不装得下归端口账
+        // （PORT_SHORT）管，这里只问「两层之间接不接得上」。
+        let down_dn = kids.get(l.to.as_str()).copied().unwrap_or(0.0);
+        let (Some(up_c), Some(dn_c)) = (
+            up.cand.supply.get("copper_ports").copied(),
+            down.cand.supply.get("copper_ports").copied(),
+        ) else {
+            continue; // 电口数取不到，不判
+        };
+        // 光口要算**万兆 SFP+**（round 322）：万兆口插千兆模块就是千兆光口。
+        let up_ports = UplinkPorts {
+            fiber: optics(up),
+            copper_spare: up_c * f64::from(up.qty) - up_dn - f64::from(up.qty),
+            speed_mbps: up.cand.supply.get("uplink_speed").copied(),
+        };
+        let down_ports = UplinkPorts {
+            fiber: optics(down),
+            copper_spare: dn_c * f64::from(down.qty) - down_dn - f64::from(down.qty),
+            speed_mbps: down.cand.supply.get("uplink_speed").copied(),
+        };
+        if let Some(f) = ictwb_consistency::check_uplink_path(up_ports, down_ports) {
+            // round 540：余电口为负时把账摊开，指到具体那台。「余电口 -2」读者没法照着改单。
+            let mut detail = f.detail;
+            if up_ports.copper_spare < 0.0 {
+                detail.push_str(&format!(
+                    "（「{}」电口 {}×{} 台 = {:.0}，要接 {:.0} 台下联 + {} 个上联，差 {:.0} 个）",
+                    up.label, up_c, up.qty, up_c * f64::from(up.qty), up_dn, up.qty,
+                    -up_ports.copper_spare
+                ));
+            }
+            out.push(UplinkFinding {
+                up: up.label.clone(),
+                down: down.label.clone(),
+                blocked: f.severity == ictwb_consistency::Severity::Block,
+                code: f.code,
+                detail,
+            });
+        }
+    }
+    out
+}
+
 pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
     let mut out = Vec::new();
     let mut done: Vec<String> = Vec::new();

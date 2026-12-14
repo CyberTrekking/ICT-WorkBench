@@ -852,3 +852,50 @@ fn uplink_speed_downgrade_is_reported() {
     let links2 = build_links(&s2);
     assert!(check_uplink_speed(&s2, &links2).is_empty());
 }
+
+// round 540（收 T28 P2-535-1）：上联校验必须按连接表的父边判，不能按 `set.rows` 的相邻行。
+// 反例台账：`弱电交换机` 放最前面时经济档被判 UPLINK_NONE，可连接表里没有那条边。
+#[test]
+fn uplink_check_follows_links_not_adjacent_rows() {
+    use ictwb_ingest::link::uplink_findings;
+    // 行序故意与拓扑相反：接入写在核心前面。
+    let s = set(vec![
+        row("接入A", Some("接入"), 2, cand("ACC", "switch", &[("copper_ports", 24.0)])),
+        row("核心B", Some("核心"), 1, cand("CORE", "switch", &[("copper_ports", 24.0)])),
+    ]);
+    let links = build_links(&s);
+    assert_eq!((links[0].from.as_str(), links[0].to.as_str()), ("核心B", "接入A"));
+    // 判据一侧：绝不能出现「接入A 当上层、核心B 当下层」这种按行序捏出来的对。
+    let f = uplink_findings(&s);
+    assert!(
+        f.iter().all(|x| !(x.up == "接入A" && x.down == "核心B")),
+        "还在按行序判：{:?}",
+        f.iter().map(|x| (x.up.as_str(), x.down.as_str())).collect::<Vec<_>>()
+    );
+}
+
+// 反例②：没有父边的行一律不判（挪位置不改结论）。
+#[test]
+fn a_row_without_parent_edge_is_not_judged() {
+    use ictwb_ingest::link::uplink_findings;
+    let mk = |first: bool| {
+        let mut rows = vec![
+            row("24口接入", Some("接入"), 5, cand("ACC", "switch", &[("copper_ports", 24.0)])),
+            row("核心", Some("核心"), 1, cand("CORE", "switch", &[("copper_ports", 24.0)])),
+        ];
+        if first {
+            // 8 口、没写层位的「弱电交换机」放在最前面——台账里的触发器。
+            rows.insert(0, row("弱电交换机", None, 1, cand("WK", "switch", &[("copper_ports", 8.0)])));
+        }
+        set(rows)
+    };
+    let a: Vec<_> = uplink_findings(&mk(true))
+        .into_iter()
+        .map(|x| (x.up, x.down, x.blocked))
+        .collect();
+    let b: Vec<_> = uplink_findings(&mk(false))
+        .into_iter()
+        .map(|x| (x.up, x.down, x.blocked))
+        .collect();
+    assert_eq!(a, b, "多一行没写层位的设备不该改变任何一对的上联结论");
+}
