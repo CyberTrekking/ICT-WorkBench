@@ -3562,3 +3562,61 @@ fn comma_port_tail_split_does_not_eat_the_tally() {
         "{hard:?}"
     );
 }
+
+// ── round 529（D-666）：端口归属先按「库里接不接得了」筛 ─────────────────────
+#[test]
+fn capacity_table_tells_whether_a_class_can_host_the_ports() {
+    let p = std::env::temp_dir().join("cap_529.tsv");
+    std::fs::write(&p, "class\tslot\tmax\ngateway\tcopper_ports\t10\nswitch\tcopper_ports\t48\n").unwrap();
+    let cap = ictwb_ingest::nlq::PortCapacity::load(&p).expect("这份表要能读");
+    assert!(!cap.can_host("gateway", "copper_ports", 24.0), "网关最大 10 口，接不了 24");
+    assert!(cap.can_host("gateway", "copper_ports", 8.0), "8 口接得了");
+    assert!(cap.can_host("switch", "copper_ports", 24.0));
+    assert!(cap.can_host("olt", "copper_ports", 24.0), "表里查不到 = 未知 = 不剔人");
+    assert!(cap.can_host("switch", "fiber_ports", 24.0), "该槽位没登记也算未知，不剔人");
+    assert_eq!(cap.ceiling("gateway", "copper_ports"), Some(10.0));
+    std::fs::remove_file(&p).ok();
+}
+
+#[test]
+fn port_tail_skips_the_class_that_physically_cannot_take_it() {
+    let p = std::env::temp_dir().join("cap_529b.tsv");
+    std::fs::write(&p, "class\tslot\tmax\ngateway\tcopper_ports\t10\nswitch\tcopper_ports\t48\n").unwrap();
+    let cap = ictwb_ingest::nlq::PortCapacity::load(&p).expect("这份表要能读");
+
+    // 只有网关 + 24 口：网关接不了，就不许贴给网关，也不许静默丢，要出声说清
+    let (lines, notes) =
+        ictwb_ingest::nlq::bom_layers_with_capacity("要 1 台网关；再要 24 个电口", &cap).expect("要成层");
+    let gw = lines
+        .iter()
+        .find(|l| l.get("class").and_then(|v| v.as_str()) == Some("gateway"))
+        .expect("网关这层要在");
+    let gw_ports = gw
+        .get("hard")
+        .and_then(|h| h.as_array())
+        .map(|a| a.iter().any(|h| h.get("slot").and_then(|v| v.as_str()) == Some("copper_ports")))
+        .unwrap_or(false);
+    assert!(!gw_ports, "不许把 24 口贴到接不了的网关上：{gw}");
+    assert!(notes.iter().any(|n| n.contains("接不了") && n.contains("10")), "要说出上限：{notes:?}");
+
+    // 交换机 + 网关 + 24 口：网关先被剔掉，只剩交换机 → 直接挂，不再问客户
+    let (lines, notes) = ictwb_ingest::nlq::bom_layers_with_capacity(
+        "2 台交换机，1 台网关，24 个电口",
+        &cap,
+    )
+    .expect("要成层");
+    let sw = lines
+        .iter()
+        .find(|l| l.get("class").and_then(|v| v.as_str()) == Some("switch"))
+        .expect("交换机这层要在");
+    let hard = sw.get("hard").and_then(|h| h.as_array()).cloned().unwrap_or_default();
+    assert!(
+        hard.iter().any(|h| h.get("slot").and_then(|v| v.as_str()) == Some("copper_ports")),
+        "唯一接得了的那台要拿到 24 口：{sw}"
+    );
+    assert!(
+        !notes.iter().any(|n| n.contains("没说这") && n.contains("给哪台")),
+        "剔掉接不了的后只剩一台，不该再问客户：{notes:?}"
+    );
+    std::fs::remove_file(&p).ok();
+}

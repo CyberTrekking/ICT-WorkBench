@@ -26,7 +26,20 @@ fn main() {
 
     // 先看是不是「按层列的清单」。真实案例里这种写法很常见（案例10 就是），
     // 场景解析对它只会抓第一个数字，把几层压成一层。
-    if let Some((lines, notes)) = nlq::bom_layers(&text) {
+    // round 529（D-666）：端口归属先按「库里接不接得了」筛。能力表由
+    // `scripts/export_port_capacity.py` 从库导出；**没给/读不到就退回旧行为**（不剔人），
+    // 不因为少一个文件就把可能接得了的设备排除掉。
+    let cap = match arg("--capacity") {
+        Some(p) => match nlq::PortCapacity::load(std::path::Path::new(&p)) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("能力表读不了（{e}）——本轮按不剔人处理");
+                nlq::PortCapacity::default()
+            }
+        },
+        None => nlq::PortCapacity::default(),
+    };
+    if let Some((lines, notes)) = nlq::bom_layers_with_capacity(&text, &cap) {
         // D-487：把「库外物料」占位层抽出来单列，不参与选型
         let (skip, keep): (Vec<_>, Vec<_>) = lines
             .into_iter()

@@ -777,7 +777,64 @@ fn split_port_tail(seg: &str) -> Option<(String, String)> {
     Some((head.to_string(), tail.to_string()))
 }
 
+/// round 529（D-666，用户 2026-12-14 拍板「先按库里接不接得了筛」）：
+/// 品类能接多少口，决定「这口给谁」要不要问客户。
+///
+/// 事实层（`scripts/export_port_capacity.py` 从库导出）：网关全系最大 10 个电口、
+/// 防火墙 20、交换机 48——把网关算成一个候选，客户就得多答一轮「24 口给谁」，
+/// 答不出来这 24 口就白丢。装了这张表，解析层先剔掉**物理上接不了**的行，只剩一台就直接挂。
+/// **表里查不到的品类 = 未知 = 不剔人**（宁可多问一句，也不许把可能接得了的排除掉）。
+#[derive(Default, Clone, Debug)]
+pub struct PortCapacity {
+    max: std::collections::BTreeMap<(String, String), f64>,
+}
+
+impl PortCapacity {
+    pub fn load(path: &std::path::Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("读不了 {}：{e}", path.display()))?;
+        let mut max = std::collections::BTreeMap::new();
+        for (i, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || (i == 0 && line.starts_with("class")) {
+                continue;
+            }
+            let mut it = line.split('\t');
+            let (Some(c), Some(slot), Some(v)) = (it.next(), it.next(), it.next()) else {
+                return Err(format!("第 {} 行不是三列：{line}", i + 1));
+            };
+            let v: f64 = v.trim().parse().map_err(|_| format!("第 {} 行上限不是数字：{line}", i + 1))?;
+            max.insert((c.trim().to_string(), slot.trim().to_string()), v);
+        }
+        Ok(Self { max })
+    }
+
+    /// 这个品类能不能接 `n` 个该槽位的口。查不到品类 → `true`（不剔人）。
+    pub fn can_host(&self, class: &str, slot: &str, n: f64) -> bool {
+        match self.max.get(&(class.to_string(), slot.to_string())) {
+            Some(&cap) => cap + 1e-9 >= n,
+            None => true,
+        }
+    }
+
+    /// 空表 = 没配能力表 = 旧行为（不剔人）。
+    pub fn is_empty(&self) -> bool {
+        self.max.is_empty()
+    }
+
+    /// 该品类该槽位的上限（给「库里最大只有 X 口」这类话术用）。
+    pub fn ceiling(&self, class: &str, slot: &str) -> Option<f64> {
+        self.max.get(&(class.to_string(), slot.to_string())).copied()
+    }
+}
+
 pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
+    bom_layers_with_capacity(text, &PortCapacity::default())
+}
+
+pub fn bom_layers_with_capacity(
+    text: &str,
+    cap: &PortCapacity,
+) -> Option<(Vec<Value>, Vec<String>)> {
     // round 465（review 464 P2-464-1）：`几十台` / `上百台` 这类给不出确定台数的写法，
     // 原来走分层路径时**绕过了 `to_demand` 的拒答**——`24 口交换机 几十台` 直接出 10 台/3490 元。
     // 台数读不出就没有「按层清单」这回事：这里返回 None，把这句话交回 `to_demand`，
@@ -1003,7 +1060,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 let (cu, fi) = sum_ports(seg);
                 if (cu > 0 || fi > 0) && !looks_like_ap(seg) {
                     const HOSTS: [&str; 6] = ["switch", "router", "firewall", "gateway", "olt", "chassis"];
-                    let hosts: Vec<usize> = lines
+                    let hosts_all: Vec<usize> = lines
                         .iter()
                         .enumerate()
                         .filter(|(_, l)| {
@@ -1014,6 +1071,42 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                         })
                         .map(|(k, _)| k)
                         .collect();
+                    // round 529（D-666）：先按**库里接不接得了**剔人，再谈「唯一才挂」。
+                    // 网关全系最大 10 个电口，客户写 24 口时它不是候选，问了也答不出结果。
+                    let (need_n, need_slot, need_media) = if cu > 0 {
+                        (cu as f64, "copper_ports", "电口")
+                    } else {
+                        (fi as f64, "fiber_ports", "光口")
+                    };
+                    let mut dropped: Vec<(String, Option<f64>)> = Vec::new();
+                    let mut hosts = hosts_all.clone();
+                    if !cap.is_empty() && !hosts_all.is_empty() {
+                        hosts.retain(|&k| {
+                            let cl = lines[k].get("class").and_then(|x| x.as_str()).unwrap_or("");
+                            if cap.can_host(cl, need_slot, need_n) {
+                                true
+                            } else {
+                                dropped.push((cl.to_string(), cap.ceiling(cl, need_slot)));
+                                false
+                            }
+                        });
+                    }
+                    if hosts.is_empty() && !hosts_all.is_empty() {
+                        // 本单有能接端口的设备，但没有一类接得了这么多口：说清是「库里没有」，
+                        // 不硬贴、也不假装配得出来（用户 2026-12-14 拍板：先按库里接不接得了筛）。
+                        let why = dropped
+                            .iter()
+                            .map(|(c, top)| match top {
+                                Some(t) => format!("{c} 最多 {} 个{}", *t as i64, need_media),
+                                None => format!("{c} 的上限库里没登记"),
+                            })
+                            .collect::<Vec<_>>()
+                            .join("、");
+                        notes.push(format!(
+                            "「{seg}」要 {need_n} 个{need_media}，但本单这几类设备都接不了（{why}）——没有替你贴到接不了的机器上，这 {need_n} 口没计入：请换形态（比如用交换机堆叠 / 加一台接入交换机）后重出"
+                        ));
+                        continue;
+                    }
                     if hosts.len() == 1 {
                         let k = hosts[0];
                         // round 513（T28 P3-510-1）：挂回后必须撤掉那条「未定价」提示，
