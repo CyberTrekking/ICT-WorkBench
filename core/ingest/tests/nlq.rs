@@ -2386,11 +2386,24 @@ fn refusal_says_counts_ports_not_wireless() {
 
     // round 462（review 461 P2-461-1）：台数必须来自**这台设备自己那一段**。
     // 原来拿全句台数配「句里有交换机」：`30 台无线AP楼，2 台交换机` 被回成「你写了 30 台交换机」，
-    // 台数是 AP 的、设备名是交换机的，一句话两处都说错。这句修完后已能出 AP 层，
-    // 所以换一句仍会拒答的写法钉住口径。
-    let d = demand_of_err("30 台服务器，2 台交换机").expect_err("应当拒答");
-    assert!(d.contains("你写了 2 台交换机"), "台数要取交换机自己那一段：{d}");
-    assert!(!d.contains("30 台交换机"), "不许把 30 台安到交换机头上：{d}");
+    // 台数是 AP 的、设备名是交换机的，一句话两处都说错。
+    // round 516：这句不再拒答了——服务器不是端口提供方，交换机该落一行（待定、不计价），
+    // 服务器进「另需采购」。拒答口径改由**台数落点**守住：交换机必须是 2 台，绝不能是 30 台。
+    let d = demand_of("30 台服务器，2 台交换机");
+    let lines = d["lines"].as_array().unwrap();
+    let sw = lines.iter().find(|l| l["class"] == "switch").expect("交换机要落行");
+    assert_eq!(sw["qty"], 2, "台数要取交换机自己那一段，不是服务器的 30：{sw:?}");
+    // 测试走 `bom_layers` 这条路，库外物料是 class=out_of_scope 的占位层（由 bin 抽成「另需采购」）
+    assert!(
+        lines.iter().any(|l| {
+            l["class"] == "out_of_scope"
+                && l["label"].as_str().unwrap_or("").contains("服务器")
+        }),
+        "服务器要进另需采购占位层：{lines:?}"
+    );
+    // 真·无端口无台数的那句仍拒答，且不许把量词说错
+    let still = demand_of_err("交换机").expect_err("没台数没口数该拒答");
+    assert!(still.contains("你写了交换机"), "{still}");
 }
 
 #[test]

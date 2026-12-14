@@ -1321,7 +1321,9 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                 // 整句里没有 AP / 面板 / OLT / 机框 / 服务器 / 存储（也就是没有「一台喂另一台」的上下级语境），
                 // 且这一段是网关 / 路由 / 防火墙 / 交换机、带台数、无配件词——才落到下面的待定行。
                 // `30 台 AP，2 台交换机` 这类维持原口径（只追问）。
-                let plain_wired = !["AP", "无线接入点", "面板", "OLT", "机框", "服务器", "存储"]
+                // round 516（T28 round 514 §2）：服务器 / 存储**不是**端口提供方，它们是被接的那一头，
+                // 不该把「交换机缺口数」判成上下级语境（`2 台交换机，1 台服务器` 原来整句 ERR）。
+                let plain_wired = !["AP", "无线接入点", "面板", "OLT", "机框"]
                     .iter()
                     .any(|k| text.contains(k));
                 let host_here = ["交换机", "网关", "路由器", "防火墙"]
@@ -1337,7 +1339,19 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
                     continue;
                 }
                 let mut had_zaiyao = had_zaiyao;
-                if comma_split && plain_wired && host_here && !acc_here {
+                // round 516（T28 round 514 §2 / P2-506-2 同族）：分号分段、且没有「再要」字样时，
+                // `要 2 台交换机；24 个电口` 的第一段原来被整段丢掉，后半段 24 口再自建一台交换机，
+                // 台数于是从 2 折成 1，且零提示。分号在这里和「再要」是同一种「另起一段」，
+                // 直接并进窄口子：先落待定行（台数保住），后半段纯端口再挂回它。
+                let semi_split = text.contains('；') || text.contains(';');
+                // round 516：写了**高速率**的段不许走这条路——`400G` 这种是「超出产品库能力」，
+                // `25G电口 2台` 是「口数未知」，两者都有自己的出声口径，落成待定行会把
+                // 「另需采购 / 超出库能力」这条既有出口整段吞掉（两条老用例当场红）。
+                let rate_word = ["G电口", "G光口", "GBASE", "SFP"]
+                    .iter()
+                    .any(|k| seg.contains(k))
+                    || layer_beyond_capacity(seg);
+                if (comma_split || semi_split) && plain_wired && host_here && !acc_here && !rate_word {
                     had_zaiyao = true; // 复用下方窄口子：落待定行、pricing=excluded
                 }
                 // round 508（T28 P2-506-1 窄口子）：库里有这类设备、只是没写端口数，不许归成
@@ -1765,6 +1779,60 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     // D-488：原来要求「至少 2 层」才算按层清单，于是「防火墙 1 台」这种**单行**需求
     // 会被退回自由文本解析，而自由文本通道不认识防火墙，直接报「配不出来」。
     // 改成：只要有一层是能选型的品类就认，单层也走这条通道。
+    // round 516（T28 round 514 §2 / P2-513-1）：本单有两台以上「能接端口」的设备，
+    // 却只有其中一台带着端口数——那几口到底给谁，客户没写，系统也没资格替他挑。
+    // `2 台交换机，1 台网关，24 个电口` 就是这样：24 口按同段贴在网关身上，交换机待定，
+    // 以前一句话都不说，客户以为 24 口是给交换机的。这里只出声、不改任何值。
+    {
+        const HOSTS: [&str; 6] = ["switch", "router", "firewall", "gateway", "olt", "chassis"];
+        let hosts: Vec<&Value> = lines
+            .iter()
+            .filter(|l| {
+                l.get("class")
+                    .and_then(|v| v.as_str())
+                    .map(|c| HOSTS.contains(&c))
+                    .unwrap_or(false)
+            })
+            .collect();
+        if hosts.len() >= 2 {
+            let with_ports: Vec<&&Value> = hosts
+                .iter()
+                .filter(|l| l.get("hard").and_then(|h| h.as_array()).map(|a| !a.is_empty()).unwrap_or(false))
+                .collect();
+            let pending_cnt = hosts
+                .iter()
+                .filter(|l| l.get("pending_spec").and_then(|v| v.as_bool()) == Some(true))
+                .count();
+            if with_ports.len() == 1 && pending_cnt >= 1 {
+                let owner = with_ports[0]
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("其中一台");
+                let (cu, fi) = hosts
+                    .iter()
+                    .flat_map(|l| {
+                        l.get("hard")
+                            .and_then(|h| h.as_array())
+                            .map(|a| a.as_slice())
+                            .unwrap_or(&[])
+                    })
+                    .fold((0u32, 0u32), |acc, h| {
+                        let n = h.get("at_least").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                        match h.get("slot").and_then(|v| v.as_str()) {
+                            Some("copper_ports") => (acc.0 + n, acc.1),
+                            Some("fiber_ports") => (acc.0, acc.1 + n),
+                            _ => acc,
+                        }
+                    });
+                let qty = if cu > 0 { cu } else { fi };
+                let kind = if cu > 0 { "电口" } else { "光口" };
+                notes.push(format!(
+                    "本单有 {} 台能接端口的设备，只有「{owner}」带了端口数——这 {qty} 个{kind}是按同段写上去的，是不是给它的请确认；若这些口是给另一台（比如还在待定的那台交换机），请把那台单独写一行"
+                    , hosts.len()
+                ));
+            }
+        }
+    }
     let real = lines
         .iter()
         .filter(|l| {

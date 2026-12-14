@@ -665,3 +665,36 @@ fn pending_spec_line_is_not_priced_and_says_so() {
     let p = d.ctx.get("pending_spec").expect("须把未定价项记进 ctx");
     assert!(p.contains("交换机"), "ctx 里要能看出是哪一项：{p}");
 }
+
+// round 516（T28 round 514 §1 要求的守卫）：待定行不仅不许进价，也不许以任何形式
+// 出现在三档的方案行里——包括它的 label。511 靠「建 LineSpec 时摘掉」保证结构不可达，
+// 这个用例是那条保证的守卫：先造一份「待定 + 正常」的需求，判三档里一条待定也没有。
+#[test]
+fn pending_label_never_reaches_any_tier_row() {
+    let json = r#"{"title":"t","lines":[
+        {"label":"交换机 2 台（端口待定）","class":"switch","qty":2,"hard":[],
+         "pending_spec":true,"pricing":"excluded"},
+        {"label":"1 台网关","class":"gateway","qty":1,"hard":[]}
+    ]}"#;
+    let demand = ictwb_ingest::plan::parse_demand(json).expect("应能解析");
+    let gw = cand("GW-1", Some("gateway"), 300.0, None);
+    let (_, sets, _) = ictwb_ingest::plan::plan_all_tiers_full(
+        &demand,
+        &[gw],
+        &ictwb_scoring::Config::default(),
+        &ictwb_match::rule_text::Known { slots: &[], models: &[] },
+        None,
+        &[],
+        &rig_with("A", "B", "requires"),
+    );
+    for s in &sets {
+        for r in &s.rows {
+            assert!(
+                !r.label.contains("待定") && !r.label.contains("交换机"),
+                "{}档出现了待定行的方案行：{:?}",
+                s.tier.label(),
+                r.label
+            );
+        }
+    }
+}
