@@ -3126,6 +3126,53 @@ fn combo_count(seg: &str) -> Option<u32> {
     None
 }
 
+/// 「N 口」是不是**贴在设备名前面**写成规格的（`10 台 48 口交换机`、`2 台 24 口接入`）。
+///
+/// round 551（T28 P1-549-1）：口数和台数同时出现时，引擎原来只按一个魔数判：
+/// `口数 ≤ 24` 当每台、`> 24` 当整层合计。于是同一句里 `10台24口交换机` 读成每台 24 口，
+/// `10台48口交换机` 读成「合计 48 → 每台 5 口」——客户要 10 台 48 口，方案给 10 台 5 口，
+/// 静默、价格还自洽。24 这个门槛是 `per`（按口数反推台数时用的典型口数）顺手挪过来的，
+/// 跟「客户是怎么写的」没关系。
+///
+/// 现在看写法：`口` 后面紧跟（允许空格）`交换机 / 接入 / 汇聚 / 核心 / 设备`，且 `口` 前面是数字
+/// → 这是「每台 N 口」的规格写法。`60 个网口 3 台`（口后面是「3」）与 `60 个点位` 都不算。
+fn port_spec_attached_to_device(text: &str) -> bool {
+    let cs: Vec<char> = text.chars().collect();
+    for (i, c) in cs.iter().enumerate() {
+        if *c != '口' {
+            continue;
+        }
+        let mut j = i + 1;
+        while j < cs.len() && cs[j].is_whitespace() {
+            j += 1;
+        }
+        let rest: String = cs[j..].iter().take(4).collect();
+        let device_follows = ["交换机", "接入", "汇聚", "核心", "设备", "机"]
+            .iter()
+            .any(|w| rest.starts_with(w));
+        if !device_follows {
+            continue;
+        }
+        // 口前面必须是数字（允许中间夹空格）
+        let mut k = i;
+        let mut seen_digit = false;
+        while k > 0 {
+            k -= 1;
+            if cs[k].is_ascii_digit() {
+                seen_digit = true;
+            } else if cs[k].is_whitespace() {
+                continue;
+            } else {
+                break;
+            }
+        }
+        if seen_digit {
+            return true;
+        }
+    }
+    false
+}
+
 fn sum_ports(seg: &str) -> (u32, u32) {
     let mut cu = 0u32;
     let mut fi = 0u32;
@@ -5758,8 +5805,41 @@ fn ceil_div(a: u32, b: u32) -> u32 {
 /// `核心交换机 48个千兆电口` 骨架不同，不算。
 fn skeleton(part: &str) -> String {
     let head_end = part.find(|c: char| c.is_ascii_digit()).unwrap_or(0);
-    let rest = &part[head_end..];
-    rest.chars()
+    // round 551（自查，T28 未覆）：上一版把数字之前的**整段**当"地点名"抹掉，
+    // 于是 `核心交换机 1 台，8 个电口 24 个光口` 与 `接入交换机 40 台，24 个电口 1 个光口`
+    // 抹完骨架一模一样 → 并成一层，40 台接入整段静默消失，方案只出 1 台核心、
+    // 端口账还是自洽的。地点和角色必须分开处理：只抹「地点」，角色词（接入/核心/汇聚…）留下。
+    // 地点靠后缀认（楼/栋/座/号/层/区/厂/房/园/馆/室/城/站/店/院/校/车间…），
+    // 没地点后缀的头原样保留。
+    let head = &part[..head_end];
+    let site_chars = "楼栋座号层区厂房园馆室城站店院校";
+    // 注意按**字符**下标切，不能拿 str 的字节 rfind 去切片（中文一个字三字节，会 panic）。
+    let last_site = head
+        .chars()
+        .enumerate()
+        .filter(|(_, c)| site_chars.contains(*c))
+        .map(|(i, _)| i)
+        .last();
+    let head_keep: String = match last_site {
+        Some(i) => head.chars().skip(i + 1).collect(),
+        None => head.to_string(),
+    };
+    let rest_owned = format!("{}{}", head_keep, &part[head_end..]);
+    let rest: &str = &rest_owned;
+    // round 551（T28 P2-549-2）：括号里的补充说明不算骨架——`办公楼10台24口交换机（含光口），
+    // 厂房10台24口交换机` 一段带括号、一段不带，原来因此不拆，第二段整段静默消失。
+    // 括号内容通常是「含光口 / POE / 万兆」这类补充，改不改不改变「同一层写了两遍」这个事实。
+    let mut body = String::new();
+    let mut depth = 0usize;
+    for c in rest.chars() {
+        match c {
+            '（' | '(' => depth += 1,
+            '）' | ')' => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            _ => body.push(c),
+        }
+    }
+    body.chars()
         .map(|c| if c.is_ascii_digit() { 'N' } else { c })
         .filter(|c| !c.is_whitespace())
         .collect()
@@ -5957,7 +6037,10 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // 每台只要 24 口——主备最关键的那个双份能力被腰斩，而且两条入口给的 BOM 不一样
         // （清单路径 48/台、单行路径 24/台）。主备标记在，就按「客户写的数是每台」读。
         let standby_here = layer_is_standby(title);
-        if explicit_qty && qty > 1 && (total <= per || standby_here) {
+        // round 551（T28 P1-549-1）：「N 口」贴在设备名前当规格写时，一律按**每台**读，
+        // 不再看 24 那个门槛——`10台48口交换机` 曾经被读成「合计 48 → 每台 5 口」。
+        let spec_per_unit = port_spec_attached_to_device(title);
+        if explicit_qty && qty > 1 && (total <= per || standby_here || spec_per_unit) {
             total *= qty;
         }
         let per_cap = if qty > 0 {

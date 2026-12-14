@@ -3748,6 +3748,59 @@ fn repeated_layers_with_ports_are_counted_once_per_segment() {
     assert_eq!(total, 20.0, "客户要 20 台，不许只配 10 台");
 }
 
+// round 551（T28 P1-549-1）：口数与台数同时出现时，「N 口」按**每台**读，不看 24 那个门槛。
+// 老口径下 `10台48口交换机` 被读成「合计 48 → 每台 5 口」：客户要 10 台 48 口，
+// 方案给 10 台 5 口，静默、价格还自洽——这是最坏的一类错，看起来像个正常方案。
+#[test]
+fn a_port_count_attached_to_the_device_word_is_read_per_unit() {
+    let d = demand_of("办公楼10台24口交换机，厂房10台48口交换机");
+    let lines = d["lines"].as_array().expect("要成层");
+    assert_eq!(lines.len(), 2, "两段各算一层：{lines:?}");
+    let copper = |i: usize| -> f64 {
+        lines[i]["hard"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter(|r| r["slot"] == "copper_ports")
+                    .filter_map(|r| r["at_least"].as_f64())
+                    .fold(0.0, f64::max)
+            })
+            .unwrap_or(0.0)
+    };
+    assert_eq!(copper(0), 24.0, "第一段：每台 24 口");
+    assert_eq!(copper(1), 48.0, "第二段：每台 48 口，不是「合计 48 除以 10 台」");
+    let qty: Vec<f64> = lines.iter().filter_map(|l| l["qty"].as_f64()).collect();
+    assert_eq!(qty, vec![10.0, 10.0], "台数不许被口数带着走：{qty:?}");
+}
+
+// 反向：口数**不贴着设备名**时（`60 个网口 3 台交换机`），仍是整层合计，不许乘台数。
+#[test]
+fn a_bare_port_total_is_still_read_as_the_layer_total() {
+    let d = demand_of("3 台接入交换机，合计 60 个电口");
+    let lines = d["lines"].as_array().expect("要成层");
+    let copper: f64 = lines[0]["hard"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|r| r["slot"] == "copper_ports")
+                .filter_map(|r| r["at_least"].as_f64())
+                .fold(0.0, f64::max)
+        })
+        .unwrap_or(0.0);
+    assert!(copper <= 60.0, "整层合计不该乘台数：{copper}");
+}
+
+// round 551（T28 P2-549-2）：括号里的补充说明不影响「同一层写了两遍」这个事实。
+// 一段带「（含光口）」、一段不带，原来骨架不同就不拆，第二段整段静默消失。
+#[test]
+fn a_parenthetical_remark_does_not_stop_the_segments_from_splitting() {
+    let d = demand_of("办公楼10台24口交换机（含光口），厂房10台24口交换机");
+    let lines = d["lines"].as_array().expect("要成层");
+    assert_eq!(lines.len(), 2, "括号补充不该拦住拆分：{lines:?}");
+    let total: f64 = lines.iter().filter_map(|l| l["qty"].as_f64()).sum();
+    assert_eq!(total, 20.0, "客户要 20 台，不许只配 10 台");
+}
+
 // 反向：两段写法不同（端口规格不一样）就不拆——那是两行不同设备，交给原有分层逻辑。
 // 拆了会把「48 个电口里的 24 个千兆」这种子集写法拆到两段里去，端口口径当场乱。
 #[test]

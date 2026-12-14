@@ -340,6 +340,28 @@ fn media_unsure_is_capped_by_the_physical_port_count() {
 }
 
 #[test]
+fn declaring_a_fiber_uplink_does_not_hide_a_port_shortage() {
+    // round 551（T28 P2-549-1）：上层 8 电 + 24 光 = 32 个口，40 台下联加自身级联插不完
+    // （余 −33 + 24 = −9）。下层这层**申报了 1 个光口**，所以 by_fiber 成立——
+    // 原来这一支直接过，40 台的单照样出价，一句提示都没有。
+    // 物理端口总数是死线，跟介质选哪条无关：必须在分介质之前就拦。
+    let up = UplinkPorts { fiber: 24.0, copper_spare: -33.0, speed_mbps: Some(10000.0) };
+    let down = UplinkPorts { fiber: 1.0, copper_spare: 0.0, speed_mbps: Some(10000.0) };
+    let f = check_uplink_path(up, down).expect("申报了光口也要拦");
+    assert_eq!(f.code, "UPLINK_PORTS_SHORT");
+    assert_eq!(f.severity, Severity::Block);
+    assert!(f.detail.contains("还差 9 个口"), "要说清差几个：{}", f.detail);
+}
+
+#[test]
+fn a_fiber_uplink_still_passes_when_the_total_ports_cover_it() {
+    // 同一套上层口，15 台下联：余 −8 + 24 = 16 ≥ 0，光口足够，必须放行（案例1 的实况）。
+    let up = UplinkPorts { fiber: 24.0, copper_spare: -8.0, speed_mbps: Some(10000.0) };
+    let down = UplinkPorts { fiber: 1.0, copper_spare: 0.0, speed_mbps: Some(10000.0) };
+    assert_eq!(check_uplink_path(up, down), None, "光口够接就不该拦");
+}
+
+#[test]
 fn exactly_full_is_connectable() {
     // N-174-2：24 口接 23 台下游 + 1 上联，spare = 24 − 23 − 1 = 0。
     // 这是「刚好插满」，上联那一口已经在 spare 里扣过了，必须判接得上。

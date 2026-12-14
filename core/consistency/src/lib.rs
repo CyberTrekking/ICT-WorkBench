@@ -416,6 +416,23 @@ pub fn check_uplink_path(up: UplinkPorts, down: UplinkPorts) -> Option<Finding> 
     if down.copper_spare < 0.0 && down.fiber < 1.0 {
         return None;
     }
+    // round 551（T28 P2-549-1）：物理端口总数是死线，跟「这层写没写光口」无关。
+    // 原来这条只在 `!by_fiber && !by_copper` 那支里判，于是「40 台下联、下层只申报 1 个光口」
+    // 会先在 by_fiber 这条路上过掉——上层 8 电 + 24 光 = 32 个口，40 台下联加级联根本插不完，
+    // 方案照样出 23344 / 24584 两个价，一句提示都没有。客户的读法是「能出价就是能接」。
+    // 现在提前到分介质之前：只要电光合计余量为负，无论哪种介质都拦。
+    // `copper_spare + fiber` 就是「电光合计余量」（copper_spare 已扣下联与台数）。
+    if up.fiber >= 1.0 && up.copper_spare + up.fiber < 0.0 {
+        return Some(Finding::block(
+            "UPLINK_PORTS_SHORT",
+            format!(
+                "上层电口被下联占穿（余 {:.0}），光口 {:.0} 个全算上也还差 {:.0} 个口：下联加自身级联已经超过这台上层设备的物理端口总数。要么加一台上层设备，要么把下联拆到多台",
+                up.copper_spare,
+                up.fiber,
+                -(up.copper_spare + up.fiber)
+            ),
+        ));
+    }
     let by_fiber = down.fiber >= 1.0 && up.fiber >= 1.0;
     // N-174-2（T12 实测）：`copper_spare` 里**已经扣掉每台那 1 口上联**（口数×台数 − 下游 − 台数），
     // 所以 spare=0 表示「下游 + 上联刚好插满」，这是接得上，不是接不上。
@@ -432,18 +449,8 @@ pub fn check_uplink_path(up: UplinkPorts, down: UplinkPorts) -> Option<Finding> 
         // `copper_spare = 电口总数 − 下联 − 台数`，所以 `copper_spare + fiber` 就是
         // 「电光合计余量」——为负说明把光口全算上也插不完，这时豁免不成立，仍旧拦。
         // 实测案例1：8 电 + 24 光接 15 台 → 余 16 ≥ 0，放行；同一单写 40 台 → 余 −9，拦。
+        // 上界已在本函数开头统一判过（round 551 提前），这里只剩「接法还没定」这一种。
         if up.fiber >= 1.0 && down.fiber < 1.0 && up.copper_spare < 0.0 {
-            if up.copper_spare + up.fiber < 0.0 {
-                return Some(Finding::block(
-                    "UPLINK_PORTS_SHORT",
-                    format!(
-                        "上层电口被下联占穿（余 {:.0}），光口 {:.0} 个全算上也还差 {:.0} 个口：下联加自身级联已经超过这台上层设备的物理端口总数。要么加一台上层设备，要么把下联拆到多台",
-                        up.copper_spare,
-                        up.fiber,
-                        -(up.copper_spare + up.fiber)
-                    ),
-                ));
-            }
             return Some(Finding::flag(
                 "UPLINK_MEDIA_UNSURE",
                 format!(
