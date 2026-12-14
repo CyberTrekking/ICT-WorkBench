@@ -3573,8 +3573,38 @@ fn capacity_table_tells_whether_a_class_can_host_the_ports() {
     assert!(cap.can_host("gateway", "copper_ports", 8.0), "8 口接得了");
     assert!(cap.can_host("switch", "copper_ports", 24.0));
     assert!(cap.can_host("olt", "copper_ports", 24.0), "表里查不到 = 未知 = 不剔人");
-    assert!(cap.can_host("switch", "fiber_ports", 24.0), "该槽位没登记也算未知，不剔人");
+    // round 542（T28 P3-529-2）：`can_host` 只回答「够不够」，不回答「知不知道」——
+    // 没登记时它返回 true，判断「能不能当接得了」必须先用 `has`。
+    assert!(cap.can_host("switch", "fiber_ports", 24.0), "没登记：can_host 只能说「不知道」，不能说接不了");
+    assert!(!cap.has("switch", "fiber_ports"), "没登记就是没登记");
+    assert!(cap.has("gateway", "copper_ports"));
     assert_eq!(cap.ceiling("gateway", "copper_ports"), Some(10.0));
+    std::fs::remove_file(&p).ok();
+}
+
+// round 542（T28 P3-529-2）：缺键 = 不知道，不是「能接」。
+// 网关 23 款里 fiber_ports 一条都没登记，`1 台网关；再要 24 个光口` 原来照样贴上去出价。
+#[test]
+fn unregistered_slot_is_never_treated_as_hostable() {
+    let p = std::env::temp_dir().join("cap_542.tsv");
+    std::fs::write(&p, "class\tslot\tmax\ngateway\tcopper_ports\t10\nswitch\tcopper_ports\t48\n").unwrap();
+    let cap = ictwb_ingest::nlq::PortCapacity::load(&p).expect("这份表要能读");
+    let (lines, notes) =
+        ictwb_ingest::nlq::bom_layers_with_capacity("要 1 台网关；再要 24 个光口", &cap).expect("要成层");
+    let gw = lines
+        .iter()
+        .find(|l| l.get("class").and_then(|v| v.as_str()) == Some("gateway"))
+        .expect("网关这层要在");
+    let attached = gw
+        .get("hard")
+        .and_then(|h| h.as_array())
+        .map(|a| a.iter().any(|h| h.get("slot").and_then(|v| v.as_str()) == Some("fiber_ports")))
+        .unwrap_or(false);
+    assert!(!attached, "光口数没登记就不许当接得了贴上去：{gw}");
+    assert!(
+        notes.iter().any(|n| n.contains("光口") && n.contains("没登记") && n.contains("没验过") == false),
+        "要出声说清是哪一类没登记：{notes:?}"
+    );
     std::fs::remove_file(&p).ok();
 }
 

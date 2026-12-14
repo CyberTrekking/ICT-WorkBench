@@ -808,7 +808,17 @@ impl PortCapacity {
         Ok(Self { max })
     }
 
+    /// round 542（收 T28 P3-529-2）：这个品类**有没有**该槽位的登记。
+    ///
+    /// 「没登记」与「登记了但不够」是两件事：网关 23 款里 `fiber_ports` 一条都没有，
+    /// 于是「1 台网关，24 个光口」被当成「接得了」直接贴上去出价（321/520/520）。
+    /// 缺键只能算**不知道**，不能算「能接」。
+    pub fn has(&self, class: &str, slot: &str) -> bool {
+        self.max.contains_key(&(class.to_string(), slot.to_string()))
+    }
+
     /// 这个品类能不能接 `n` 个该槽位的口。查不到品类 → `true`（不剔人）。
+    /// **注意**：这里只回答「够不够」，不回答「知不知道」；要区分请先调 `has`。
     pub fn can_host(&self, class: &str, slot: &str, n: f64) -> bool {
         match self.max.get(&(class.to_string(), slot.to_string())) {
             Some(&cap) => cap + 1e-9 >= n,
@@ -1079,10 +1089,19 @@ pub fn bom_layers_with_capacity(
                         (fi as f64, "fiber_ports", "光口")
                     };
                     let mut dropped: Vec<(String, Option<f64>)> = Vec::new();
+                    // round 542（T28 P3-529-2）：第三档——品类在表里、这个槽位却一条都没登记。
+                    // 这种情况既不是「接得了」也不是「接不了」，是**不知道**：不许静默挂上去。
+                    let mut unknown: Vec<String> = Vec::new();
                     let mut hosts = hosts_all.clone();
                     if !cap.is_empty() && !hosts_all.is_empty() {
                         hosts.retain(|&k| {
                             let cl = lines[k].get("class").and_then(|x| x.as_str()).unwrap_or("");
+                            if !cap.has(cl, need_slot) {
+                                if !unknown.iter().any(|x| x == cl) {
+                                    unknown.push(cl.to_string());
+                                }
+                                return false;
+                            }
                             if cap.can_host(cl, need_slot, need_n) {
                                 true
                             } else {
@@ -1102,13 +1121,30 @@ pub fn bom_layers_with_capacity(
                             })
                             .collect::<Vec<_>>()
                             .join("、");
-                        notes.push(format!(
-                            "「{seg}」要 {need_n} 个{need_media}，但本单这几类设备都接不了（{why}）——没有替你贴到接不了的机器上，这 {need_n} 口没计入：请换形态（比如用交换机堆叠 / 加一台接入交换机）后重出"
-                        ));
+                        if unknown.is_empty() {
+                            notes.push(format!(
+                                "「{seg}」要 {need_n} 个{need_media}，但本单这几类设备都接不了（{why}）——没有替你贴到接不了的机器上，这 {need_n} 口没计入：请换形态（比如用交换机堆叠 / 加一台接入交换机）后重出"
+                            ));
+                        } else {
+                            // 一个确证的都没有、全是「没登记」：不能拿「没证据」当「接得了」。
+                            let unk = unknown.join("、");
+                            let also = if why.is_empty() { String::new() } else { format!("；另有 {why}") };
+                            notes.push(format!(
+                                "「{seg}」要 {need_n} 个{need_media}，但库里 {unk} 这类的{need_media}数一条都没登记，确认不了接不接得了{also}——没替你贴上去，这 {need_n} 口暂不计入：请写明接在哪台（或补参）后重出"
+                            ));
+                        }
                         continue;
                     }
                     if hosts.len() == 1 {
                         let k = hosts[0];
+                        // round 542：还有品类**没登记**这个槽位时，挂是挂了，但要说清谁没参与比较，
+                        // 免得客户以为「都替我算过了」。
+                        if !unknown.is_empty() {
+                            notes.push(format!(
+                                "「{seg}」的 {need_n} 个{need_media}挂到了唯一确证接得了的那台上；{} 这类的{need_media}数库里没登记，没参与比较——若这些口其实要接在它上面，请写明后重出",
+                                unknown.join("、")
+                            ));
+                        }
                         // round 513（T28 P3-510-1）：挂回后必须撤掉那条「未定价」提示，
                         // 否则同一行既说未定价又说已算上。
                         let host_label = lines[k]

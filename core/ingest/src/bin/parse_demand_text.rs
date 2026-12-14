@@ -29,15 +29,35 @@ fn main() {
     // round 529（D-666）：端口归属先按「库里接不接得了」筛。能力表由
     // `scripts/export_port_capacity.py` 从库导出；**没给/读不到就退回旧行为**（不剔人），
     // 不因为少一个文件就把可能接得了的设备排除掉。
-    let cap = match arg("--capacity") {
-        Some(p) => match nlq::PortCapacity::load(std::path::Path::new(&p)) {
+    // round 542（T28 P3-529-3）：能力表原来只有显式 `--capacity` 才生效——同一个引擎，
+    // 命令行加了表会「按库里接不接得了筛」，产品路径不加就静默退回旧行为，两套口径。
+    // 现在默认按 `ICTWB_CAPACITY` 或 `.local/port-capacity.tsv` 找；找不到就在 stderr 明确说一声，
+    // **不静默**（读不到的降级与「本来就没必要筛」不是一回事）。
+    let default_cap = std::env::var("ICTWB_CAPACITY")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from(".local/port-capacity.tsv"));
+    let cap_path = arg("--capacity").map(std::path::PathBuf::from).or_else(|| {
+        if default_cap.is_file() {
+            Some(default_cap.clone())
+        } else {
+            None
+        }
+    });
+    let cap = match cap_path.as_ref().map(|p| p.to_str().unwrap_or("")) {
+        Some(p) => match nlq::PortCapacity::load(std::path::Path::new(p)) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("能力表读不了（{e}）——本轮按不剔人处理");
                 nlq::PortCapacity::default()
             }
         },
-        None => nlq::PortCapacity::default(),
+        None => {
+            eprintln!(
+                "能力表没配（{} 不在，也没给 --capacity）——本轮不按「库里接不接得了」筛端口归属",
+                default_cap.display()
+            );
+            nlq::PortCapacity::default()
+        }
     };
     if let Some((lines, notes)) = nlq::bom_layers_with_capacity(&text, &cap) {
         // D-487：把「库外物料」占位层抽出来单列，不参与选型
