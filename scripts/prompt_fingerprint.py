@@ -31,6 +31,10 @@ CATS = (
     ("无线指标", lambda l: "没写无线制式或速率" in l),
     # round 526（D-663）：有线层一条要求都没写时的披露，与「无线指标」同一类盲区。
     ("无要求层", lambda l: "没写端口数也没写规格" in l),
+    # round 538：`【连接】` 这一族（没写层位 / 并列核心 / 多网关 / 上联）原来十类一条都不盖。
+    # round 528 那句「接在谁下面」改完后零变化、round 537 新加的「并列最上层」也看不见——
+    # 两轮都是同一个盲区。这里给连接族单独一类。
+    ("连接", lambda l: "【连接】" in l),
 )
 TIER = re.compile(r"^---\s*.+?档\s*---$")
 
@@ -92,6 +96,16 @@ def main() -> int:
             return 1
         if fingerprint(a.replace("1.2 倍", "1.3 倍")).split("@")[1] == fa.split("@")[1]:
             print("PROMPT_FP_FAIL：措辞变了哈希却没动（哈希失去提示作用）")
+            return 1
+        # round 538：连接族那句删掉，计数必须掉
+        d = a.replace("--- 均衡档 ---", "--- 均衡档 ---\n  【连接】这几层没写层位：接入机——按现有顺序排的")
+        fd = fingerprint(d)
+        if fa == fd:
+            print(f"PROMPT_FP_FAIL：加一条【连接】提示，指纹没变（连接族又瞎了）：{fa}")
+            return 1
+        dd = fingerprint(d.replace("【连接】这几层没写层位：接入机——按现有顺序排的\n", ""))
+        if dd.split("@")[0] == fd.split("@")[0]:
+            print("PROMPT_FP_FAIL：删掉【连接】提示，计数没掉")
             return 1
         print("PROMPT_FP_SELFTEST_OK：段内去重、跨档挪动会变、删一档会变、措辞变哈希变")
         return 0

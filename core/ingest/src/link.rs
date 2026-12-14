@@ -1036,6 +1036,36 @@ pub fn check_links(set: &PlanSet, links: &[Link]) -> Vec<String> {
                 "【连接】这几层没写层位：{}——上表里的父子关系是按现有顺序排的，**不是客户声明的分层**；若现场是另一种接法，把层名写成接入 / 汇聚 / 核心后重出方案",
                 desc.join("、")
             ));
+            // round 537：多台核心并列时，「最上面那台」不是唯一的——上表只能挑一台，客户却
+            // 看不出挑的是哪台、也看不出还有另一台。并行成两张网（办公网 / 智能网）时，
+            // 把没写层位的层挂错网，端口账和链路都跟着错。这里把并列的那几台点名。
+            let mut switch_rows_all: Vec<(&str, i32)> = set
+                .rows
+                .iter()
+                .filter(|r| matches!(cls_of(r), "switch" | "chassis"))
+                .map(|r| {
+                    (
+                        r.label.as_str(),
+                        effective_layer(&r.label, r.layer.as_deref())
+                            .map(|l| layer_rank(l) as i32)
+                            .unwrap_or(0),
+                    )
+                })
+                .collect();
+            let top_rank = switch_rows_all.iter().map(|x| x.1).max().unwrap_or(0);
+            let tops: Vec<&str> = switch_rows_all
+                .drain(..)
+                .filter(|x| x.1 == top_rank && top_rank > 0)
+                .map(|x| x.0)
+                .collect();
+            if tops.len() > 1 {
+                out.push(format!(
+                    "【连接】清单里有 {} 台并列在最上层：{}——没写层位的层只能挂在其中一台（上面表里挂的是「{}」）；若这几台其实分属两张网，给它们写上各自的分网名或层位后重出，端口账才准",
+                    tops.len(),
+                    tops.iter().map(|t| format!("「{}」", t)).collect::<Vec<_>>().join("、"),
+                    tops[0]
+                ));
+            }
         }
         if !orphan.is_empty() {
             out.push(format!(

@@ -123,6 +123,31 @@ fn unknown_layers_hang_under_the_top_switch() {
     );
 }
 
+// ── round 537：两台核心并列时，得说清挂的是哪台、还有另一台 ────────────────
+#[test]
+fn parallel_cores_are_named_when_a_layer_has_no_declared_level() {
+    let s = set(vec![
+        row("办公网核心交换机", Some("核心"), 1, cand("C1", "switch", &[("copper_ports", 24.0)])),
+        row("智能网核心交换机", Some("核心"), 1, cand("C2", "switch", &[("copper_ports", 24.0)])),
+        row("广播交换机", None, 1, cand("A1", "switch", &[("copper_ports", 24.0)])),
+    ]);
+    let links = build_links(&s);
+    let msg = check_links(&s, &links).join("
+");
+    assert!(
+        msg.contains("2 台并列在最上层") && msg.contains("「办公网核心交换机」") && msg.contains("「智能网核心交换机」"),
+        "并列的两台核心都要点名：{msg}"
+    );
+    assert!(
+        msg.contains("挂的是「办公网核心交换机」"),
+        "要说清实际挂了哪台，不能只说「最上层」：{msg}"
+    );
+    assert!(
+        links.iter().any(|l| l.from == "办公网核心交换机" && l.to == "广播交换机"),
+        "没写层位的层仍按最上层那台挂：{links:?}"
+    );
+}
+
 // A6：只报缺口不换型号——连接层不改行数与型号
 #[test]
 fn link_checks_never_mutate_rows() {
