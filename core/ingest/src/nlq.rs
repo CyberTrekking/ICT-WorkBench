@@ -257,6 +257,25 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             .find_map(|w| s.strip_prefix(*w))
             .map(|r| r.trim_start())
             .unwrap_or(s);
+        // round 489：`24 口交换机，再要 11 台 8 口交换机`——「再要 / 还要 / 另要」同样是语气词，
+        // 不剥掉右边就不以数字开头，整句并成一段：24 + 8 被加成 32 口、11 台 8 口交换机整个消失。
+        let s = ["再需要", "还需要", "另需要", "再要", "还要", "另要", "另加", "再加", "再来", "另外", "需要", "再", "另"]
+            .iter()
+            .find_map(|w| s.strip_prefix(*w))
+            .map(|r| r.trim_start())
+            .unwrap_or(s);
+        // round 489：区间词也是台数写法（`再要十几个 8 口交换机`）——不认它，逗号右边就不算
+        // 「N 台 + 设备」，整句并成一段：24 + 8 加成 32 口，11 台 8 口交换机整个消失。
+        for (w, _) in FUZZY_QTY {
+            if let Some(r) = s.strip_prefix(w) {
+                let r = r.trim_start();
+                if let Some(after) = r.strip_prefix('台').or_else(|| r.strip_prefix('个')) {
+                    if tail_after_tai_is_device(after) {
+                        return true;
+                    }
+                }
+            }
+        }
         // round 460：`两台交换机` 也是「N 台 + 设备」，切分点要认得出（否则整句并回一段）。
         if let Some((_, used)) = cn_numeral_prefix(s) {
             if s[used..].trim_start().starts_with('台') {
@@ -658,8 +677,11 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     // `九个 24 口交换机，20 台 AP` 于是按 1 台占位、还提示「没写台数」。入口与每段各做一次。
     // 拆段仍用原文（层名要来自原文），段内解析各自改写
     let (split_text, comma_split) = split_comma_layers(text);
+    let mut fuzzy_notes: Vec<String> = Vec::new();
     for raw in split_text.split(['；', ';', '\n', '。']) {
-        let rewritten = ge_unit_to_tai(&cn_to_arabic(&collapse_unit_space(raw)));
+        let (fuzzy_seg, fnotes) = expand_fuzzy_qty(&collapse_unit_space(raw));
+        fuzzy_notes.extend(fnotes);
+        let rewritten = ge_unit_to_tai(&cn_to_arabic(&fuzzy_seg));
         let t = rewritten.trim();
         if t.is_empty() {
             continue;
@@ -680,6 +702,7 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     }
     let mut lines: Vec<Value> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
+    notes.extend(fuzzy_notes.drain(..));
     // round 464（review 462 P3-462-2）：句尾一段只有台数、没写设备时不能静默丢——出声，但不猜它归谁。
     // 逗号没被拆开时（右边不是「N 台+设备」），尾巴会留在最后一段里面，也要查一次。
     {
@@ -4072,11 +4095,98 @@ fn canonical_switch_label(seg: &str) -> Option<&'static str> {
     }
 }
 
-fn ge_unit_to_tai(t: &str) -> String {
+/// 「量词 `个` 后面跟的是设备名还是口数」这一条判据。
+///
+/// 只在**紧贴**的上下文里判（`N 个 M 口` / `N 个 交换机`），不做整句语义推断：
+/// 「N 个 M 口」（数字 + 口）是台数；「N 个 48 万兆板卡」是板卡数；后面直接是设备名也是台数。
+///
+/// round 489 从 `ge_unit_to_tai` 抽出来：区间词（`几个 / 十几个`）必须复用同一份判据，
+/// 否则两条通道各判各的，同一句话迟早给出两个答案。
+fn unit_is_tai(b: &[char], i: usize) -> bool {
     const DEVICES: [&str; 14] = [
         "交换机", "路由器", "网关", "防火墙", "机柜", "网桥", "OLT", "服务器", "面板", "摄像机",
         "光猫", "无线", "AC", "AP",
     ];
+    let mut j = i + 1;
+    while j < b.len() && b[j] == ' ' {
+        j += 1;
+    }
+    if b.get(j).is_some_and(|c| c.is_ascii_digit()) {
+        let mut d = j;
+        while d < b.len() && (b[d].is_ascii_digit() || b[d] == '.') {
+            d += 1;
+        }
+        let mut e = d;
+        while e < b.len() && b[e] == ' ' {
+            e += 1;
+        }
+        return b.get(e) == Some(&'口');
+    }
+    let rest: String = b[j..b.len().min(j + 8)].iter().collect();
+    DEVICES.iter().any(|dw| rest.starts_with(dw))
+}
+
+/// 区间 / 模糊量词（`几个` / `十几个` / `二十来个`）→ 按下限折成明确台数，并出声。
+///
+/// round 489（review 485 P3-485 后半）：485 只把文档里的「几个→2 台」改成「追问 / ≥2 台 + 提示」，
+/// 解析层一个字没动——`来几个 24 口交换机` 读出 qty=1、零提示。区间词**不猜上限**
+/// （猜错就是几倍价差），只取下限并明写「这是下限」，要准数写「N 台」即可。
+/// 只改「量词后面确实是设备」的位置：`48 个口，其中几个千兆` 这种口数语境不动。
+/// 区间 / 模糊量词的词表与下限（round 489）。
+///
+/// 词里**不带量词**（`二十来个` = 词「二十来」+ 个）：带进去会让「十几个 8 口交换机」里那个「个」
+/// 被词吃掉、后面再找不到量词而漏判。
+/// 拆段（`starts_qty_device`）与改写（`expand_fuzzy_qty`）共用这一份——两处各写一份迟早漂。
+const FUZZY_QTY: [(&str, u32); 8] = [
+    ("二十来", 20),
+    ("三十来", 30),
+    ("二十几", 21),
+    ("三十几", 31),
+    ("十来", 11),
+    ("十几", 11),
+    ("几十", 20),
+    ("几", 2),
+];
+
+fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
+    // 长的先匹配（`二十几个` 不能被 `几` 抢走）；下限取「至少这么多台」里最保守的一个。
+    const FUZZY: [(&str, u32); 8] = FUZZY_QTY;
+    let b: Vec<char> = t.chars().collect();
+    let mut out = String::with_capacity(t.len());
+    let mut notes: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    'outer: while i < b.len() {
+        for (w, lo) in FUZZY {
+            let wc: Vec<char> = w.chars().collect();
+            if i + wc.len() > b.len() || b[i..i + wc.len()] != wc[..] {
+                continue;
+            }
+            // 前面紧贴数字的不算区间词（`一百二十几个` 由 cn_to_arabic 处理）
+            if i > 0 && (b[i - 1].is_ascii_digit() || is_cn_num(b[i - 1])) {
+                continue;
+            }
+            let mut j = i + wc.len();
+            while j < b.len() && b[j] == ' ' {
+                j += 1;
+            }
+            if !matches!(b.get(j), Some('个') | Some('台')) || !unit_is_tai(&b, j) {
+                continue;
+            }
+            out.push_str(&lo.to_string());
+            out.push('台');
+            notes.push(format!(
+                "「{w}」是区间说法、没说准数——台数已按下限 {lo} 台算，实际台数请确认；要准数请直接写「{lo} 台」或「N 台」重出"
+            ));
+            i = j + 1;
+            continue 'outer;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    (out, notes)
+}
+
+fn ge_unit_to_tai(t: &str) -> String {
     let b: Vec<char> = t.chars().collect();
     let mut out = String::with_capacity(t.len());
     for i in 0..b.len() {
@@ -4097,26 +4207,7 @@ fn ge_unit_to_tai(t: &str) -> String {
             out.push('个');
             continue;
         }
-        let mut j = i + 1;
-        while j < b.len() && b[j] == ' ' {
-            j += 1;
-        }
-        let is_unit = if b.get(j).is_some_and(|c| c.is_ascii_digit()) {
-            // 「N 个 M 口」——数字后面紧跟「口」才算台数；「N 个 48 万兆板卡」是板卡
-            let mut d = j;
-            while d < b.len() && (b[d].is_ascii_digit() || b[d] == '.') {
-                d += 1;
-            }
-            let mut e = d;
-            while e < b.len() && b[e] == ' ' {
-                e += 1;
-            }
-            b.get(e) == Some(&'口')
-        } else {
-            let rest: String = b[j..b.len().min(j + 8)].iter().collect();
-            DEVICES.iter().any(|dw| rest.starts_with(dw))
-        };
-        out.push(if is_unit { '台' } else { '个' });
+        out.push(if unit_is_tai(&b, i) { '台' } else { '个' });
     }
     out
 }
@@ -4200,9 +4291,12 @@ pub fn digest(text: &str) -> Nlq {
     let mut n = Nlq::default();
     // 「四十八个光口」「一台」这类中文数字先换成阿拉伯数字，后面所有解析共享一份口径
     // D-588（round 453）：逗号连写的两种设备先拆成两段再解析（只在「左边提到口 + 右边 N 台设备」这个边界上拆）。
+    let mut fuzzy_notes: Vec<String> = Vec::new();
     let owned = {
         // round 486：`九个 24 口交换机` 的「个」是台数，先统一成「台」再拆段/解析
-        let joined = ge_unit_to_tai(&cn_to_arabic(&collapse_unit_space(text.trim())));
+        let (fuzzy_text, fnotes) = expand_fuzzy_qty(&collapse_unit_space(text.trim()));
+        fuzzy_notes = fnotes;
+        let joined = ge_unit_to_tai(&cn_to_arabic(&fuzzy_text));
         let (split, _) = split_comma_layers(&joined);
         split
     };
@@ -4212,6 +4306,9 @@ pub fn digest(text: &str) -> Nlq {
     if t.is_empty() {
         n.unsure.push("需求是空的".into());
         return n;
+    }
+    for note in fuzzy_notes {
+        n.unsure.push(note);
     }
     // round 406：`125G电口` 这种不是速率的数，先当面问一句，别静默当 125 个口。
     for tok in unknown_huge_rate_tokens(&owned) {
