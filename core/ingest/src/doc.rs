@@ -446,6 +446,9 @@ fn name_column(rows: &[Vec<String>]) -> Option<usize> {
     for r in rows.iter().take(10) {
         for (i, c) in r.iter().enumerate() {
             let c = c.trim();
+            if c.chars().count() > 8 || c.contains("清单") || c.contains("汇总") {
+                continue;
+            }
             if c.contains("项目名称") || c.contains("设备名称") || c.contains("名称") || c.contains("型号") {
                 return Some(i);
             }
@@ -511,6 +514,35 @@ fn label_ports(label: &str) -> Option<i64> {
     None
 }
 
+
+/// 清单网格里「数量」列的下标（合同数量 / 工程量 / 数量）。
+fn qty_column(rows: &[Vec<String>]) -> Option<usize> {
+    for r in rows.iter().take(10) {
+        for (i, c) in r.iter().enumerate() {
+            let c = c.trim();
+            // 只认短表头格：标题行（「工程量清单勘误汇总表…」）也含「工程量」，
+            // 但它不是列名，按它定位会把数量读到编码列。
+            if c.chars().count() > 8 || c.contains("清单") || c.contains("汇总") {
+                continue;
+            }
+            if c.contains("合同数量") || c.contains("工程量") || c.contains("数量") {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// 数量格：`5.00` → `5`，`12` → `12`；带非数字尾巴一律不认（宁可空着，不猜）。
+fn qty_value(cell: &str) -> Option<String> {
+    let t = cell.trim().trim_end_matches(['.', '0']);
+    let t = if t.is_empty() { cell.trim() } else { t };
+    if !t.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(t.to_string())
+}
+
 // ---------------------------------------------------------------- Markdown 表格 → 行
 
 /// 一张表：逐行单元格（已去掉 Markdown 的竖线与对齐行）。
@@ -558,6 +590,8 @@ pub fn markdown_tables(md: &str) -> Vec<Table> {
 pub struct ModelDraft {
     /// 型号线索；没有型号列时是 `None`（汇总里写成「未标注型号」）。
     pub model: Option<String>,
+    /// 清单网格里的数量（`5.00` → `5`）；参数表没有数量列时为 `None`。
+    pub qty: Option<String>,
     /// `(slot, 归一值)`。
     pub slots: Vec<(String, String)>,
     /// B 档待确认（理由原样带出，客户能复核）。
@@ -585,6 +619,7 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
     for tb in tables {
         let grid = is_bom_grid(&tb.rows);
         let name_col = name_column(&tb.rows);
+        let qty_col = qty_column(&tb.rows);
         let mut any_slot = false;
 
         for row in &tb.rows {
@@ -593,6 +628,7 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                 continue;
             }
             // 名称：清单网格取「名称列」那一格；其它表沿用型号样单元格的识别。
+            let row_qty = qty_col.and_then(|i| row.get(i)).and_then(|c| qty_value(c));
             let label = name_col
                 .and_then(|i| row.get(i))
                 .map(|s| s.trim().to_string())
@@ -645,9 +681,14 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                 any_slot |= item.grade == Grade::Auto;
                 let key = item.model_hint.clone();
                 let idx = match models.iter().position(|m| m.model == key) {
-                    Some(i) => i,
+                    Some(i) => {
+                        if models[i].qty.is_none() && row_qty.is_some() {
+                            models[i].qty = row_qty.clone();
+                        }
+                        i
+                    }
                     None => {
-                        models.push(ModelDraft { model: key, slots: Vec::new(), unresolved: Vec::new() });
+                        models.push(ModelDraft { model: key, qty: row_qty.clone(), slots: Vec::new(), unresolved: Vec::new() });
                         models.len() - 1
                     }
                 };

@@ -180,3 +180,30 @@ fn text_only_doc_still_refuses() {
     assert!(d.refused, "整份文档无「参数名+值」依据 → C 档：{d:?}");
     assert!(d.notes.iter().any(|n| n.contains(NO_HEAD_TABLE)));
 }
+
+#[test]
+fn grid_carries_contract_quantity() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量"],
+            &["916-10-2-1", "24口接入层交换机POE", "支持24个10/100/1000BASE-T电口", "台", "5.00"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    assert_eq!(d.models[0].qty.as_deref(), Some("5"), "合同数量要带出来：{d:?}");
+}
+
+#[test]
+fn title_row_with_gongchengliang_does_not_hijack_qty_column() {
+    // 案例1 原表前面有一行标题「…工程量清单勘误汇总表…」，按「工程量」定位会把数量读到编码列。
+    let t = vec![Table {
+        rows: rows(&[
+            &["乐广高速公路源潭服务区 工程量清单勘误汇总表"],
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量", "单价"],
+            &["916-10-2-1", "24口接入层交换机POE", "支持24个电口", "台", "5.00", ""],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    assert_eq!(d.models[0].qty.as_deref(), Some("5"), "标题行不许抢走数量列：{d:?}");
+    assert_eq!(d.models[0].model.as_deref(), Some("24口接入层交换机POE"), "名称列也不许被标题行抢走");
+}

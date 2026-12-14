@@ -38,7 +38,10 @@ fn main() {
     println!("【表格】{} 张，{} 行", tables.len(), tables.iter().map(|t| t.rows.len()).sum::<usize>());
     for m in &d.models {
         let name = m.model.clone().unwrap_or_else(|| "未标注型号".to_string());
-        println!("· {name}：{} 项归槽", m.slots.len());
+        match &m.qty {
+            Some(q) => println!("· {name}：{} 项归槽，数量 {q}", m.slots.len()),
+            None => println!("· {name}：{} 项归槽", m.slots.len()),
+        }
         for (slot, v) in &m.slots {
             println!("    - {slot} = {v}");
         }
@@ -61,10 +64,14 @@ fn main() {
                 .map(|(k, v)| format!("{{\"slot\":\"{k}\",\"value\":\"{}\"}}", v.replace('"', "\\\"")))
                 .collect();
             buf.push_str(&format!(
-                "{{\"model\":{},\"slots\":[{}],\"unresolved\":{}}}",
+                "{{\"model\":{},\"qty\":{},\"slots\":[{}],\"unresolved\":{}}}",
                 m.model
                     .as_ref()
                     .map(|s| format!("\"{}\"", s.replace('"', "\\\"")))
+                    .unwrap_or_else(|| "null".to_string()),
+                m.qty
+                    .as_ref()
+                    .map(|q| format!("\"{q}\""))
                     .unwrap_or_else(|| "null".to_string()),
                 slots.join(","),
                 m.unresolved.len()
