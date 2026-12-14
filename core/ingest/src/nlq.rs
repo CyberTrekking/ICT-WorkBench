@@ -1447,6 +1447,15 @@ pub fn bom_layers_with_capacity(
                     "「{label}」按无线控制器（AC）配 1 台；这里的「管理 N 台」按官网字段「最大可管理设备数量」比（**AP 与交换机合计**），\
                      不是纯 AP 数；License 齐套目前没有校验，实际授权要另核"
                 ));
+                // round 545（T28 P3-539-2）：`1台无线AC控制器，支持Wi-Fi 6，再要20台AP` 这句里的
+                // Wi-Fi 6 原来**静默消失**——AC 层不带 wifi_standard（库里控制器也没这号参数），
+                // 又不属于任何 AP 段。客户以为 AP 被卡了 Wi-Fi 6，实际上一台都没卡。
+                if let Some(std) = crate::doc::wifi_standard_in(seg) {
+                    notes.push(format!(
+                        "「{label}」这句里的 Wi-Fi {std} 是写在**控制器**上的：控制器侧没登记无线制式、没拿它卡，\
+                         AP 那层也**没有**因此要求 Wi-Fi {std}——要 AP 也上 Wi-Fi {std}，请写在 AP 那一项上"
+                    ));
+                }
                 continue;
             }
             // round 454（review 452 P2-452-1）：这里是**第三处**判类，之前还是裸 `contains("AP")`。

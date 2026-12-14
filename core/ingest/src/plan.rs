@@ -1439,6 +1439,22 @@ fn onu_may_fill_switch(line: &LineSpec, idx: usize, lines: &[LineSpec]) -> bool 
     onu_fill_block_reason(line, idx, lines).is_none()
 }
 
+/// 槽位名的人话（结果页只说中文，别把 `wifi_standard` 这种字段名甩给客户）。
+fn slot_human(slot: &str) -> String {
+    match slot {
+        "wifi_standard" | "wifi_gen" => "无线制式".to_string(),
+        "copper_ports" | "copper_gige_ports" => "电口数".to_string(),
+        "fiber_ports" | "fiber_gige_ports" => "光口数".to_string(),
+        "fiber_10g_ports" => "万兆光口数".to_string(),
+        "power_max_w" | "poe_budget_w" => "PoE 整机功率".to_string(),
+        "poe_ports" | "poe_port_count" => "PoE 口数".to_string(),
+        "switching_capacity_gbps" => "交换容量".to_string(),
+        "forwarding_rate_mpps" => "包转发率".to_string(),
+        "max_terminals" => "带机终端数".to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// 一层候选分流。**证据不足不进方案**：D-105 只说不许当不满足淘汰，
 /// 放行会让最便宜、什么数据都没有的机型拿下经济档（实测踩过）。
 pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
@@ -2629,7 +2645,25 @@ pub fn plan_all_tiers_full(
                     .unwrap_or(&line.label)
                     .trim()
                     .to_string();
-                hidden_gaps.push(format!("{short} {unsure} 台"));
+                // round 545（T28 对 539 的补充）：只报「1 台缺证据」等于让客户自己去猜缺什么。
+                // 把缺的槽位点名（按槽位聚台数），客户才知道该去补哪个参数。
+                let mut miss: std::collections::BTreeMap<String, usize> =
+                    std::collections::BTreeMap::new();
+                for (_, notes) in triages[i].unsure.iter().filter(|(c, _)| c.cls.is_some()) {
+                    for n in notes {
+                        if let Some((slot, _)) = n.split_once(':') {
+                            *miss.entry(slot_human(slot.trim())).or_insert(0) += 1;
+                        }
+                    }
+                }
+                let detail: Vec<String> =
+                    miss.iter().take(2).map(|(s, n)| format!("{s} {n} 台")).collect();
+                let tail = if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!("（缺 {}）", detail.join("、"))
+                };
+                hidden_gaps.push(format!("{short} {unsure} 台{tail}"));
             }
             continue;
         }
