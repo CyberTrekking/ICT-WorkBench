@@ -3231,3 +3231,25 @@ fn hundred_prefix_fuzzy_qty_takes_lower_bound_with_note() {
     let d = demand_of("一百二十个 8 口交换机");
     assert_eq!(d["lines"][0]["qty"], 120.0, "一百二十个 = 120 台：{d}");
 }
+
+#[test]
+fn any_hundred_or_thousand_fuzzy_takes_lower_bound() {
+    // round 498（T28 round 496 P2-497-1）：不能只盖「一百/几百」，`两百来个` 原来读出 1 台且静默。
+    for (t, lo, hi) in [
+        ("两百来个 8 口交换机", "200", "399"),
+        ("三百多个 8 口交换机", "300", "599"),
+        ("五百多个 8 口交换机", "500", "999"),
+        ("一千来个 8 口交换机", "1000", "1999"),
+    ] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().expect("要有层");
+        let want: f64 = lo.parse().unwrap();
+        assert_eq!(lines[0]["qty"], want, "按下限：{t} → {d}");
+        let notes = d["parse_notes"].to_string();
+        assert!(
+            notes.contains(lo) && notes.contains(hi),
+            "区间说法要出声写明上下限：{t} → {d}"
+        );
+    }
+}
+

@@ -123,13 +123,19 @@ fn parse_value(slot: &str, raw: &str) -> Option<String> {
             // 是速率不是口数（T28 round 494 P2-494-2 的实测反例）。
             let rest: String = b[end..].iter().collect();
             let rest = rest.trim().to_lowercase();
-            let ok_rest = rest.is_empty()
-                || rest == "口"
-                || rest == "个"
-                || rest == "端口"
-                || rest == "个端口"
-                || rest == "口sfp";
-            if !ok_rest {
+            // 允许「计数单位 + 可选介质词」：`24` / `24口` / `4个` / `4个SFP` / `24个电口`。
+            // 只要介质词是口/端口类，仍是计数；出现速率词、字母型号（GbE）才拒。
+            let body = rest.strip_prefix('个').or_else(|| rest.strip_prefix('口')).unwrap_or(&rest);
+            let body = body.trim();
+            let ok_body = body.is_empty()
+                || body == "端口"
+                || body == "sfp"
+                || body == "电口"
+                || body == "光口"
+                || body == "网口"
+                || body == "以太网口"
+                || body == "rj45";
+            if !ok_body {
                 return None;
             }
             Some(format!("{}", num as i64))

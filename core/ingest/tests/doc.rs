@@ -257,3 +257,14 @@ fn port_count_with_unit_still_auto() {
     let out = infer_headerless(&t);
     assert!(out.iter().all(|x| x.grade == Grade::Auto), "真口数不许被拦：{out:?}");
 }
+
+#[test]
+fn port_value_accepts_medium_word_after_count() {
+    // P3-496-1：白名单收得过紧，`4个SFP` / `24个电口` 这类真值被打成转人工。
+    let t = rows(&[&["光口", "4个SFP"], &["电口", "24个电口"],]);
+    let out = infer_headerless(&t);
+    let vals: Vec<_> = out.iter().filter(|x| x.grade == Grade::Auto).map(|x| (x.slot, x.value.clone())).collect();
+    assert_eq!(vals.len(), 2, "两个真口数要 A 档：{out:?}");
+    assert_eq!(vals[0].1, "4");
+    assert_eq!(vals[1].1, "24");
+}

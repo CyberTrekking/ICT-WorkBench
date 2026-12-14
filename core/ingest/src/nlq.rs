@@ -1804,6 +1804,9 @@ fn is_cn_num(c: char) -> bool {
 
 /// 单个中文数字字（`一`～`九`）——只用来识别「三五个」这种连写区间，不参与取值。
 fn cn_single_digit(c: char) -> Option<u32> {
+    if c == '两' {
+        return Some(2);
+    }
     "一二三四五六七八九"
         .chars()
         .position(|x| x == c)
@@ -4242,34 +4245,61 @@ fn expand_fuzzy_qty(t: &str) -> (String, Vec<String>) {
                 }
             }
         }
-        // round 497（T28 round 494 P2-491-2 / P3-491-3）：`一百来 / 一百多 / 几百 / 几百来` 这一族
-        // 原来一头撞在「前面紧贴数字的区间词跳过」的守卫上——`一百来个` 被读成 1 台且不出声，
-        // `一百来台` 直接 ERR，`几百个` 读到 100 但不出声。这里先按前缀整段吃掉，统一按下限出声。
-        for (w, lo, hi) in [
-            ("一百来", 100u32, 199u32),
-            ("一百多", 100u32, 199u32),
-            ("几百来", 100u32, 999u32),
-            ("几百多", 100u32, 999u32),
-            ("几百", 100u32, 999u32),
-        ] {
-            let wc: Vec<char> = w.chars().collect();
-            if i + wc.len() > b.len() || b[i..i + wc.len()] != wc[..] {
-                continue;
+        // round 498（T28 round 496 P2-497-1 / P2-497-2）：`X百来/多`、`X千来/多`、`几百/几百来`
+        // 这一族不能靠枚举字面（497 只盖住「一百/几百」）。这里统一按「数位 + 百|千 + 来|多」取
+        // 下限并出声；量词跟「个/台」就走台数，跟别的（信息点/米/口）只换数字、不落台数，
+        // 免得把「一百多个信息点」当成 100 台交换机。
+        {
+            let digit = if b[i] == '几' { Some(1u32) } else { cn_single_digit(b[i]) };
+            if let Some(d) = digit {
+                let mut k = i + 1;
+                while k < b.len() && b[k] == ' ' {
+                    k += 1;
+                }
+                let m = match b.get(k) {
+                    Some('百') => 100u32,
+                    Some('千') => 1000u32,
+                    _ => 0,
+                };
+                if m > 0 {
+                    let mut k2 = k + 1;
+                    while k2 < b.len() && b[k2] == ' ' {
+                        k2 += 1;
+                    }
+                    let has_fuzzy_word = matches!(b.get(k2), Some('来') | Some('多'));
+                    let bare_ji = b[i] == '几';
+                    // `几百` 不带模糊字也算区间；`一百` 不带就不算（那是准数）。
+                    if has_fuzzy_word || bare_ji {
+                        let base = d * m;
+                        let hi = if bare_ji {
+                            base * 10 - 1
+                        } else if m == 100 {
+                            base * 2 - 1
+                        } else {
+                            base + 999
+                        };
+                        let w_end = if has_fuzzy_word { k2 } else { k };
+                        let mut after = if has_fuzzy_word { k2 + 1 } else { k + 1 };
+                        while after < b.len() && b[after] == ' ' {
+                            after += 1;
+                        }
+                        let w: String = b[i..=w_end].iter().collect::<String>().replace(' ', "");
+                        if matches!(b.get(after), Some('个') | Some('台')) {
+                            out.push_str(&base.to_string());
+                            out.push('台');
+                            i = after + 1;
+                        } else {
+                            // 量词不是「个/台」（信息点、米、块…）或干脆没有：只换数字，不落台数。
+                            out.push_str(&base.to_string());
+                            i = if has_fuzzy_word { k2 + 1 } else { k + 1 };
+                        }
+                        notes.push(format!(
+                            "「{w}」是区间说法（{base}～{hi} 台）——台数已按下限 {base} 台算，实际请确认；要准数请直接写「{base} 台」或「N 台」重出"
+                        ));
+                        continue 'outer;
+                    }
+                }
             }
-            let mut j = i + wc.len();
-            while j < b.len() && b[j] == ' ' {
-                j += 1;
-            }
-            if !matches!(b.get(j), Some('个') | Some('台')) || !unit_is_tai(&b, j) {
-                continue;
-            }
-            out.push_str(&lo.to_string());
-            out.push('台');
-            notes.push(format!(
-                "「{w}」是区间说法（{lo}～{hi} 台）——台数已按下限 {lo} 台算，实际请确认；要准数请直接写「{lo} 台」或「N 台」重出"
-            ));
-            i = j + 1;
-            continue 'outer;
         }
         for (w, lo) in FUZZY {
             let wc: Vec<char> = w.chars().collect();
