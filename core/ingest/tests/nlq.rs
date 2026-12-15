@@ -3737,6 +3737,25 @@ fn explicit_poe_watts_become_hard_constraints() {
     );
 }
 
+// round 571：客户写「其中 2 台需堆叠」，以前一个字都不提，出成 5 台独立设备，
+// 现场堆不起来才发现。库里没有堆叠参数，不能硬筛，但必须出声。
+#[test]
+fn stack_requirement_is_not_silently_dropped() {
+    let (lines, notes) = bom_layers("24口交换机5台，其中2台需堆叠").expect("要成层");
+    assert_eq!(lines[0]["qty"].as_u64(), Some(5), "堆叠那句不许改台数：{lines:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("堆叠") && n.contains("2 台")),
+        "要说出「其中 2 台」，否则客户以为全组都能堆：{notes:?}"
+    );
+    let (_l, notes) = bom_layers("48口交换机2台，需堆叠组网").expect("要成层");
+    assert!(
+        notes.iter().any(|n| n.contains("堆叠组网") && n.contains("独立设备")),
+        "没写几台就当整组要求堆叠：{notes:?}"
+    );
+    let (_l, notes) = bom_layers("24口交换机5台").expect("要成层");
+    assert!(notes.iter().all(|n| !n.contains("堆叠")), "没提堆叠不许冒提示：{notes:?}");
+}
+
 // round 568：`AP 30台，接入交换机24口`——右段是另一样设备、只是没写台数，
 // 原来整段并成一层：台数取第一个数、设备名取交换机 → 「交换机 30 台」，30 台 AP 反而没了。
 #[test]

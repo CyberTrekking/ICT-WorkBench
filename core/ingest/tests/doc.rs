@@ -150,6 +150,29 @@ fn security_device_license_years_survive_the_feature_column() {
     );
 }
 
+/// round 571：工程量清单把「堆叠」写在特征格里，解析层以前一字不提；
+/// 库里没有堆叠参数，不能拿它筛，但要进总账让客户知道要自己确认型号。
+#[test]
+fn stacking_requirement_in_feature_column_is_reported() {
+    let t = Table {
+        rows: rows(&[
+            &["名称", "项目特征", "单位", "数量"],
+            &[
+                "接入交换机",
+                "24个电口，其中2台需堆叠，堆叠带宽不小于20Gbps",
+                "台",
+                "5",
+            ],
+        ]),
+    };
+    let d = tables_to_demand(&[t]);
+    assert!(
+        d.notes.iter().any(|n| n.contains("堆叠")),
+        "堆叠需求不许静默：{:?}",
+        d.notes
+    );
+}
+
 #[test]
 fn markdown_tables_splits_rows_and_drops_alignment() {
     let md = "前言\n\n| 型号 | 参数 | 值 |\n| --- | :---: | --- |\n| S5735 | 电口 | 24 |\n\n| 另表 |\n| --- |\n| 空 |  | 24 |\n";

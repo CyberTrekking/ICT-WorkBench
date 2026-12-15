@@ -2440,6 +2440,22 @@ pub fn bom_layers_with_capacity(
                 wants.join("、")
             ));
         }
+
+        // round 571：堆叠 / 堆叠组网。库里没有任何堆叠（虚拟化）参数，硬套会误杀，
+        // 但也不能静默——客户写「其中 2 台需堆叠」，以前一个字都不提，出成 5 台独立设备，
+        // 现场发现堆不起来才知道。这里只出声、不改台数。
+        if seg.contains("堆叠") {
+            let tail = match stack_subset(&seg) {
+                Some(n) if n < qty as u64 => format!("原文说其中 {n} 台要堆叠"),
+                _ => "原文要求堆叠组网".to_string(),
+            };
+            notes.push(format!(
+                "「{}」{}——堆叠要同型号、同软件版本，还要堆叠口或堆叠模块；库里没有堆叠参数，已按 {} 台独立设备配，型号是否支持堆叠请人工确认",
+                clip(&seg, 20),
+                tail,
+                qty
+            ));
+        }
     }
     // D-488：原来要求「至少 2 层」才算按层清单，于是「防火墙 1 台」这种**单行**需求
     // 会被退回自由文本解析，而自由文本通道不认识防火墙，直接报「配不出来」。
@@ -3416,6 +3432,23 @@ fn unknown_huge_rate_tokens(t: &str) -> Vec<String> {
 ///
 /// round 408（392 判词 nit）：原来一律 `take(18)`，结果页出现「核心交换机 4个400GE口 24个 × 2」
 /// 这种断在半截的标签，客户分不清是「原文就这么短」还是「系统读丢了」。
+/// 「其中2台需堆叠」→ Some(2)。只认「堆叠」前 12 字内紧挨着「台」的数字。
+fn stack_subset(seg: &str) -> Option<u64> {
+    let i = seg.find("堆叠")?;
+    let head: Vec<char> = seg[..i].chars().collect();
+    let start = head.len().saturating_sub(12);
+    let win: Vec<char> = head[start..].to_vec();
+    let end = win.iter().rposition(|c| *c == '台')?;
+    let mut d = end;
+    while d > 0 && win[d - 1].is_ascii_digit() {
+        d -= 1;
+    }
+    if d == end {
+        return None;
+    }
+    win[d..end].iter().collect::<String>().parse().ok()
+}
+
 fn clip(t: &str, n: usize) -> String {
     let count = t.chars().count();
     if count <= n {
