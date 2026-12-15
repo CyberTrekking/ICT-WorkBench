@@ -1283,6 +1283,8 @@ graph LR
 
 **round 533（探针补「父子边全集哈希」列）**：T28 实测措辞指纹看不见「接在谁下面」——父边从「8口接入层交换机」换成「智能网核心交换机」，`h` 一字不变。探针行加第 5 列 `e:<sha6>`（连接表「子 → 父」边排序去重哈希），ERR/拒答行记空集哈希 `E0`；`check_probe_baseline` 加缺列守卫 + 元测试 2 条。两侧实证：父边换掉旧 `h` 仍全 0（盲）、新 `e` 6df9f1→37bf6d（命中）；只改措辞 `h`/`e` 都不变。基线 411 条全行加列、数据列未改。验收 `cargo test` **883/0**、CI 53 PASS/0 FAIL。
 
+**round 589（客户写的 AP 功率只出声）**：`12 个 AP，每台 30W`（360W）原来不进任何账，配单页按机型 6W/台 算 72W 还说「预算够」。按用户拍板「只出声、不改预算」：解析层把 `ap_stated_qty`/`ap_stated_per_w` 写进 `context`，`poe_load_w` 不动；配单页在客户合计超机型 1.2 倍时打 `POE_STATED_DIFF` 提示复核。用例 `stated_ap_watts_are_recorded_without_touching_the_budget`，**960→961**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
+
 **round 588（中文数字分项先归一）**：`交换机2台，一台24口一台48口` 的「一台」读不出，24+48 被加成每台 72 口。现在分项拆分前把中文数字归一成阿拉伯，「另一台」按 1 台读。用例 `chinese_numeral_subsets_split_instead_of_adding_up`，**959→960**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
 
 **round 587（「接/带 N 个 AP」不丢 AP）**：段首「接」让右段不以数字开头，`24口PoE交换机2台，接12个AP` 的 AP 整段被并掉。现切段时剥「接/连接/带/挂/下挂」，层名也去掉动词（不再叫「接12台AP」）；「接入交换机」的「接」不动。用例 `attached_ap_clause_keeps_the_ap_and_drops_the_verb`，**958→959**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
