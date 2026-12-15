@@ -1457,6 +1457,56 @@ fn slot_human(slot: &str) -> String {
 
 /// 一层候选分流。**证据不足不进方案**：D-105 只说不许当不满足淘汰，
 /// 放行会让最便宜、什么数据都没有的机型拿下经济档（实测踩过）。
+/// 「这些电口能不能真跑千兆」（round 564，D-721）。
+///
+/// 背景：`copper_ports` 是千兆 + 百兆的合计（D-514 已把 `copper_gige_ports` 单列）。需求写
+/// 「24 口电口」时，26 口里 25 个百兆的机型也算够——案例5 的 13 台千兆 AP 就是这么挂到百兆
+/// PoE 交换机下面的，报价单和结果页都看不出来。
+///
+/// 判据：可用千兆及以上电口 = 千兆电口 + 2.5G 电口 + 复用口 ≥ 需求口数。
+/// - 2.5G / 复用口都能跑千兆，**取窄会误杀**（D-514 的注释就是为这条写的）；
+/// - 需求自己点名了百兆（`fe_switch`）→ 不判；
+/// - 需求已经写了 `copper_gige_ports` → 交给它自己判，不重复；
+/// - 三项都缺值 → 不判（缺值不制造假淘汰，R-11）。
+fn copper_gig_short(line: &LineSpec, c: &Cand) -> Option<(f64, f64)> {
+    if matches!(line.class.as_deref(), Some("fe_switch")) {
+        return None;
+    }
+    // 点名了型号的层整层不判（不只是点名的那台）：停售替换时这一层会用替代表的目标机，
+    // 而替代表（substitution_graph）是按「可替代」维护的，不由这条口径重新裁决。
+    // 实测 t337：点名的机型已停售、替代表指向的是一台百兆 26 口机，若在这里拦掉，
+    // 整层会掉到「框式装配·仅供参考」，比按替代表出还差。
+    // 点名层的问题由既有的 [POE_PINNED_NO_POE] / 停售提示通道说出来，不在这里换掉客户的机器。
+    if !line.models.is_empty() {
+        return None;
+    }
+    if line.hard.iter().any(|r| r.slot == "copper_gige_ports") {
+        return None;
+    }
+    let need = line.hard.iter().find_map(|r| match (&r.slot[..], &r.kind) {
+        ("copper_ports", Kind::AtLeast(v)) if *v > 0.0 => Some(*v),
+        _ => None,
+    })?;
+    // 只有带淘汰权的值算数（E0/E1）；人工补录 E1-s 与 E2/E3 不淘汰人（R-11）。
+    let veto = |slot: &str| -> Option<f64> {
+        c.facts
+            .iter()
+            .find(|f| f.slot == slot && matches!(f.grade, ictwb_evidence::Grade::E0 | ictwb_evidence::Grade::E1))
+            .and_then(|f| f.value)
+    };
+    let gige = veto("copper_gige_ports");
+    let g25 = veto("copper_2_5g_ports");
+    let combo = veto("combo_ports");
+    if gige.is_none() && g25.is_none() && combo.is_none() {
+        return None;
+    }
+    let have = gige.unwrap_or(0.0) + g25.unwrap_or(0.0) + combo.unwrap_or(0.0);
+    if have + 1e-9 >= need {
+        return None;
+    }
+    Some((need, have))
+}
+
 pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
     let mut ok = Vec::new();
     let mut unsure = Vec::new();
@@ -1589,6 +1639,14 @@ pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
                 blocked += 1;
                 continue;
             }
+        }
+        // round 564（D-721）：需求写「N 个电口」、没点名百兆 → 这 N 个口要能跑千兆。
+        // `copper_ports` 是「千兆 + 百兆」合计：案例5 的 26 口 PoE 交换机里 25 个是百兆，
+        // 照样算「够 24 口」，13 台千兆 AP 挂在它下面全部跑 100M——清单看不出、报价单也看不出。
+        if let Some((need, have)) = copper_gig_short(line, c) {
+            blocked += 1;
+            let _ = (need, have);
+            continue;
         }
         let j = judge_all(&line.hard, &facts);
         if j.is_blocked() {
@@ -10480,4 +10538,100 @@ mod onu_capacity_tests {
         assert!(crate::plan::port_budget_note(&mixed, 8.0, 24.0, 8.0).is_some());
     }
 
+}
+
+/// round 564（D-721）：需求写「N 个电口」时，这 N 个口必须能跑千兆。
+/// 单独成模块：构造器要「指定端口构成」的候选，与 `mod tests` 里按价格造的候选不是一路。
+#[cfg(test)]
+mod copper_gig_tests {
+    use super::*;
+
+    fn sw(sku: &str, facts: &[(&str, f64)]) -> Cand {
+        let mut supply = Supply::new();
+        let mut fs = Vec::new();
+        for (k, v) in facts {
+            supply.insert((*k).to_string(), *v);
+            fs.push(ictwb_match::Fact {
+                slot: (*k).to_string(),
+                value: Some(*v),
+                tier: None,
+                grade: ictwb_evidence::Grade::E1,
+                manual_entry: false,
+                verified: true,
+            });
+        }
+        Cand {
+            sku: sku.into(),
+            series: None,
+            cls: Some("switch".into()),
+            price: 100.0,
+            cost: 80.0,
+            grade: ictwb_schema::Grade::E1,
+            supply,
+            facts: fs,
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+            gateway_model: None,
+            gateway_lock: None,
+        }
+    }
+
+    fn line(need: f64, pinned: Vec<String>) -> LineSpec {
+        LineSpec {
+            auto_added: false,
+            label: "接入".into(),
+            class: Some("switch".into()),
+            qty: 1,
+            hard: vec![Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(need) }],
+            expect: vec![],
+            models: pinned,
+            need_poe_budget: false,
+            layer: Some("access".into()),
+        }
+    }
+
+    // 案例5 的真值：26 口里 25 个百兆，只有 1 个千兆 + 1 个复用口——接 24 口千兆需求必须被拦住。
+    #[test]
+    fn a_26_port_switch_with_one_gigabit_port_cannot_serve_24_gigabit_demand() {
+        let c = sw("百兆26口", &[("copper_ports", 26.0), ("copper_gige_ports", 1.0), ("combo_ports", 1.0)]);
+        let t = triage(&line(24.0, vec![]), std::slice::from_ref(&c));
+        assert_eq!(t.ok.len(), 0, "只有 2 个千兆口，接不了 24 口：{:?}", t.ok.len());
+        assert_eq!(t.blocked, 1);
+    }
+
+    // 反例①：2.5G 电口 + 千兆电口凑够口数必须放行（D-514 的注释就是为这条写的，取窄会误杀）。
+    #[test]
+    fn a_2_5g_model_with_few_gigabit_ports_still_passes() {
+        let c = sw("2.5G 六口", &[("copper_ports", 6.0), ("copper_gige_ports", 1.0), ("copper_2_5g_ports", 5.0)]);
+        let t = triage(&line(6.0, vec![]), std::slice::from_ref(&c));
+        assert_eq!(t.ok.len(), 1, "1 千兆 + 5 个 2.5G 口够 6 口：blocked={}", t.blocked);
+    }
+
+    // 反例②：客户自己点名要百兆机 → 不判（他有意要百兆）。
+    #[test]
+    fn a_named_fe_switch_line_is_not_judged() {
+        let mut c = sw("百兆26口", &[("copper_ports", 26.0), ("copper_gige_ports", 1.0)]);
+        c.cls = Some("fe_switch".into());
+        let mut l = line(24.0, vec![]);
+        l.class = Some("fe_switch".into());
+        let t = triage(&l, std::slice::from_ref(&c));
+        assert_eq!(t.blocked, 0, "点名百兆的单不许被这条拦住");
+    }
+
+    // 反例③：点名了这台机器（停售替换、老单复现）→ 不判，客户的选择优先。
+    #[test]
+    fn a_pinned_model_is_not_judged() {
+        let c = sw("百兆26口", &[("copper_ports", 26.0), ("copper_gige_ports", 1.0)]);
+        let t = triage(&line(24.0, vec!["百兆26口".into()]), std::slice::from_ref(&c));
+        assert_eq!(t.blocked, 0, "点名层不许被这条拦住");
+    }
+
+    // 反例④：三个速率列都缺值 → 不判（缺值不制造假淘汰，R-11）。
+    #[test]
+    fn missing_speed_columns_are_not_judged() {
+        let c = sw("只有总口数", &[("copper_ports", 26.0)]);
+        let t = triage(&line(24.0, vec![]), std::slice::from_ref(&c));
+        assert_eq!(t.blocked, 0, "速率列缺值不许当百兆处理：blocked={}", t.blocked);
+    }
 }
