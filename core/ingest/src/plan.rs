@@ -3429,71 +3429,28 @@ pub fn ensure_poe_need(demand: &mut Demand) -> Option<String> {
     {
         return None; // 客户已经明说要 PoE，硬约束在那儿，不用再补
     }
-    // D-495：只给**接入层**补 PoE，不能给所有交换层都补。
-    // 案例 8（9 层整网）里，核心/汇聚是纯光口交换、根本不接终端，
-    // 给它们也加「必须有 PoE」等于把全库能当核心的机型全淘汰掉——
-    // 实测核心层直接 0 可选，报出来的原因是「poe: 官网没写这个参数」。
-    // 接入层的近似判法：台数最多的那一层（现场就是一堆接入、一两台核心）；
-    // 台数并列时取电口少的那层（接入机口少台多）。
-    // D-518：核心 / 汇聚这类「上联层」不接终端，不该被补「必须有 PoE」。
-    // 判据不看名字（名字客户随便写），看需求本身：要万兆上联、或光口 ≥24，
-    // 就是往下一层/上行去的层，不是插电脑插 AP 的接入层。
-    // 案例 8 实测：核心 2 台、汇聚 2 台并列，挑「台数最多」时落在汇聚上，
-    // 给汇聚补了「必须有 PoE」→ 机框官网没这一项 → 整层判证据不足 → 整单不可交付，
-    // 而它的机框装配其实已经配出来了（机框 + 2 块 24 光口板，插槽校验通过）。
-    let mut sw: Vec<(usize, u32, f64, bool)> = Vec::new();
-    for (i, l) in demand.lines.iter().enumerate() {
-        if !matches!(l.class.as_deref(), Some("switch") | Some("chassis")) {
+    // D-715（round 559）：补 PoE 的目标层必须与「PoE 预算层」用**同一个**判据。
+    // 原来这里按「台数最多的接入层」挑，而 `poe_layer_rows` 按「最下面那一层」挑，
+    // 两条判据在同一张单上会分叉：案例5 有两个交换机层（「交换机」3 台，特征是
+    // `24口(非POE)`；「24口POE交换机」2 台），这里挑了台数多的那层 3 台、
+    // 把三台非 PoE 接入机配成了带 PoE 的型号（每台多 329 元，共 987），
+    // 而真正要供电的 2 台 POE 交换机没拿到「必须带 PoE」这条硬约束——
+    // 它只是碰巧被选中的型号带 PoE，换个便宜的非 PoE 机，13 台 AP 就没电了。
+    // 现在统一走 `poe_layer_rows`（最底层交换 = 最靠近终端的那层），
+    // D-495 的意图（只补接入层、不补核心汇聚）由它原样保留。
+    let targets = poe_layer_rows(demand);
+    let mut touched = 0;
+    let mut labels: Vec<String> = Vec::new();
+    let mut pinned = 0usize;
+    for i in targets.iter().copied() {
+        // 和 `mark_poe_budget_required` 同一条豁免（round 337）：客户点名了型号就是「照这台买」，
+        // 它带不带 PoE 是客户自己的选择。给它补「必须有 PoE」，点名的那台（往往是非 PoE 机）
+        // 立刻 self-inconsistent，整单变「配不出来」——等于点名一写就死。
+        if !demand.lines[i].models.is_empty() {
+            pinned += 1;
             continue;
         }
-        let cu = l
-            .hard
-            .iter()
-            .find(|r| r.slot == "copper_ports")
-            .and_then(|r| match r.kind {
-                Kind::AtLeast(v) => Some(v),
-                _ => None,
-            })
-            .unwrap_or(f64::MAX);
-        // 判成上联层要同时满足两条：**没有电口需求** + 万兆上联或光口 ≥24。
-        // 只看光口会把「24 口电 + 4 个 1G/10G SFP+」的真接入层误判成上联层：
-        // 案例 1 的四个接入层全是这个写法，结果 PoE 一条都没补到它们身上，
-        // 反而补到了防火墙那一段（审查 T16 抓的）。
-        let has_copper = l.hard.iter().any(|r| r.slot == "copper_ports");
-        let fi = l
-            .hard
-            .iter()
-            .find(|r| r.slot == "fiber_ports")
-            .and_then(|r| match r.kind {
-                Kind::AtLeast(v) => Some(v),
-                _ => None,
-            })
-            .unwrap_or(0.0);
-        let has_10g = l.hard.iter().any(|r| r.slot == "fiber_10g_ports");
-        // D-521（round 179 ②判否的返工）：原判据要求「完全没有电口需求」才算上联层，
-        // 可真实核心里常写「电口≥4（管理/带外）+ 光口≥24」，4 个电口就把核心拉回接入层，
-        // PoE 补到核心上 → 核心层 0 可选、整单不可交付。改成按「光口为主」判：
-        // 光口 ≥24，或有万兆上联且电口不多于 4 个，就是上联层。
-        // D-545（round 190 P2）：原来 `fi >= 24` 单条就判上联层，会把「24 光口 + 24 电口」
-        // 的接入机认成核心层，PoE 约束被丢到它身上 → 三档被 POE_BUDGET_SHORT 拦死。
-        // 核心/汇聚的特征是「大量光口 + 极少电口」，所以光口条件也要带电口上限。
-        let uplink_like = (fi >= 24.0 && cu <= 4.0) || (has_10g && (!has_copper || cu <= 4.0));
-        sw.push((i, l.qty, cu, uplink_like));
-    }
-    let access: Vec<&(usize, u32, f64, bool)> = sw.iter().filter(|x| !x.3).collect();
-    let target = if access.len() == 1 {
-        Some(access[0].0)
-    } else {
-        access
-            .iter()
-            .max_by(|a, b| {
-                a.1.cmp(&b.1)
-                    .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
-            })
-            .map(|x| x.0)
-    };
-    let mut touched = 0;
-    if let Some(i) = target {
+        labels.push(demand.lines[i].label.clone());
         let l = &mut demand.lines[i];
         if !l.hard.iter().any(|r| r.slot == "poe") {
             l.hard.push(Requirement {
@@ -3503,7 +3460,14 @@ pub fn ensure_poe_need(demand: &mut Demand) -> Option<String> {
             touched += 1;
         }
     }
-    if target.is_none() {
+    if touched == 0 && pinned > 0 {
+        // 这一层点名了型号：不替客户改，但也不能一声不吭——13 台 AP 挂上去有没有电是现场的事
+        return Some(format!(
+            "这单有 {powered} 台无线/摄像头要靠网线供电，但「{}」这层点名了型号、没自动补「必须带 PoE」             ——请核对点名的机型带不带 PoE、带得动多少台",
+            demand.lines[targets[0]].label
+        ));
+    }
+    if targets.is_empty() {
         // 全是上联/核心层：不硬加，但要说清楚，别让客户以为 PoE 已经算过了
         return Some(format!(
             "这单有 {powered} 台无线/摄像头要靠网线供电，但交换机层里没有接入层（都是万兆上联/光口≥24 的核心汇聚层），\
@@ -3511,8 +3475,10 @@ pub fn ensure_poe_need(demand: &mut Demand) -> Option<String> {
         ));
     }
     (touched > 0).then(|| {
+        // 说清是哪一层补的：两个交换机层时，客户不知道「已按必须带 PoE 筛」指的是哪一层
         format!(
-            "这单有 {powered} 台无线/摄像头要靠网线供电，交换机层已按「必须带 PoE」筛（这些设备不走网线供电的话，说一句「非POE」即可）"
+            "这单有 {powered} 台无线/摄像头要靠网线供电，给「{}」这层按「必须带 PoE」筛（这些设备不走网线供电的话，说一句「非POE」即可）",
+            labels.join("」「")
         )
     })
 }
@@ -6220,6 +6186,100 @@ pub fn drift_notice(class: &str, drift: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// round 559（D-715）：两个交换机层时，补「必须带 PoE」的必须是**最靠近终端**的那层。
+    ///
+    /// 反例是案例5 原样：`交换机` 3 台（特征 `24口(非POE)`）+ `24口POE交换机` 2 台 + 13 台 AP。
+    /// 旧判据按「台数最多的接入层」挑，把 PoE 硬约束压到 3 台非 PoE 接入机上——三台各多花 329 元、
+    /// 真正要供电的 2 台 POE 交换机却什么约束都没有（只是碰巧选到的型号带 PoE，换一台便宜的就没电了）。
+    #[test]
+    fn poe_goes_to_the_switch_layer_closest_to_the_terminals() {
+        let sw = |label: &str, qty: u32| LineSpec {
+            label: label.into(),
+            class: Some("switch".into()),
+            qty,
+            hard: vec![Requirement {
+                slot: "copper_ports".into(),
+                kind: Kind::AtLeast(24.0),
+            }],
+            expect: vec![],
+            models: vec![],
+            need_poe_budget: false,
+            layer: None,
+            auto_added: false,
+        };
+        let ap = LineSpec {
+            label: "无线网络(AP)".into(),
+            class: Some("ap".into()),
+            qty: 13,
+            hard: vec![],
+            expect: vec![],
+            models: vec![],
+            need_poe_budget: false,
+            layer: None,
+            auto_added: false,
+        };
+        let mut d = Demand {
+            title: "t559".into(),
+            lines: vec![sw("交换机", 3), sw("24口POE交换机", 2), ap],
+            rules: vec![],
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        };
+        let note = ensure_poe_need(&mut d).expect("补了就要说清补在哪一层");
+        let has_poe = |i: usize| d.lines[i].hard.iter().any(|r| r.slot == "poe");
+        assert!(!has_poe(0), "3 台非 PoE 接入层不许被压 PoE：{}", d.lines[0].label);
+        assert!(has_poe(1), "真正接 AP 的那层必须带 PoE");
+        assert!(note.contains("24口POE交换机"), "提示要点名是哪一层补的：{note}");
+        assert!(!note.contains("「交换机」"), "提示不许把非 PoE 层说成已按 PoE 筛：{note}");
+    }
+
+    /// round 559：点名了型号的层照样豁免（round 337 的规矩）——点名非 PoE 机型不许把整单判死。
+    #[test]
+    fn a_pinned_layer_is_not_forced_to_poe() {
+        let mut d = Demand {
+            title: "t559".into(),
+            lines: vec![
+                LineSpec {
+                    label: "接入交换机".into(),
+                    class: Some("switch".into()),
+                    qty: 2,
+                    hard: vec![Requirement {
+                        slot: "copper_ports".into(),
+                        kind: Kind::AtLeast(24.0),
+                    }],
+                    expect: vec![],
+                    models: vec!["ACME-SW 24".into()],
+                    need_poe_budget: false,
+                    layer: Some("access".into()),
+                    auto_added: false,
+                },
+                LineSpec {
+                    label: "无线覆盖".into(),
+                    class: Some("ap".into()),
+                    qty: 40,
+                    hard: vec![],
+                    expect: vec![],
+                    models: vec![],
+                    need_poe_budget: false,
+                    layer: None,
+                    auto_added: false,
+                },
+            ],
+            rules: vec![],
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        };
+        let note = ensure_poe_need(&mut d).expect("点名了就不补，但必须说出来");
+        assert!(d.lines[0].hard.iter().all(|r| r.slot != "poe"), "点名层不许被压 PoE");
+        assert!(note.contains("点名"), "要说清是因为点名才没补：{note}");
+    }
 
     /// round 459（review 457 P2-457-1）：**品类一台都没登记过的槽位，不作为硬约束**。
     /// 反例就是这句：`机房 4 个光口，2 台路由器` —— gateway 23 个型号里 `fiber_ports` 0 条，

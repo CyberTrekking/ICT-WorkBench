@@ -806,6 +806,33 @@ if __name__ == "__main__":
         if main(allow_changed=True) != 0:
             print("PROBE_BASELINE_REFUSE：基线没通过自证，拒绝收编（先修基线再 --update）")
             raise SystemExit(1)
+        # round 559（T28 P3-558-1）：**金额从有变空，一律拒收**。
+        # 磁盘满时 plan_network 退出码仍是 0、只是没有「合计成本」，探针脚本把它记成合法空行，
+        # `--update` 就收进基线——门禁从此对这个探针永久失明（T28 与我各撞到一次）。
+        # 「本来就该配不出来」的行旧基线里本来就是空金额，不受这条影响；确有业务理由就带 `--allow-empty`。
+        _regressed = []
+        try:
+            _prev = newest_baseline()
+            if _prev is not None and _prev != FIX:
+                _, _old = parse(FIX)
+                _, _new = parse(_prev)
+                for k, v in _new.items():
+                    if "|" not in v:
+                        continue
+                    a_new = v.split("|")[1]
+                    a_old = _old.get(k, "").split("|")[1] if "|" in _old.get(k, "") else ""
+                    if a_new.strip() == "" and a_old.strip() != "":
+                        _regressed.append(k)
+        except Exception:
+            _regressed = []
+        if _regressed and "--allow-empty" not in sys.argv:
+            print(
+                "PROBE_BASELINE_REFUSE：{} 行的金额从有变空（{}）——多半是磁盘满/崩溃，"
+                "不是业务改口径；确认是业务变化再加 `--allow-empty`".format(
+                    len(_regressed), "、".join(sorted(_regressed)[:6])
+                )
+            )
+            raise SystemExit(1)
         latest = newest_baseline()
         if latest is None:
             print("PROBE_BASELINE_FAIL：没有可收的基线文件")
