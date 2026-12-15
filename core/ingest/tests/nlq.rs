@@ -3707,6 +3707,31 @@ fn fiber_interface_wording_counts_as_gigabit_fiber_ports() {
     assert_eq!(get("copper_gige_ports"), 16, "16 个千兆电接口不能被记成光口：{hard:?}");
 }
 
+// round 565（T28 P3-558-3 的兄弟问题）：`接入交换机40台，24个电口，核心交换机1台，8个电口`——
+// 前两段已经落成「40 台·每台 24 口」，最后这 8 口却因「候选不唯一」进 unattached，
+// 核心层退化成「端口待定、未定价」，客户看着像配出来了。
+#[test]
+fn trailing_port_tail_goes_to_the_adjacent_pending_device() {
+    let d = demand_of("接入交换机40台，24个电口，核心交换机1台，8个电口");
+    let lines = d["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "两张单子各一行：{lines:?}");
+    let core = lines.iter().find(|l| l["qty"] == 1).expect("核心那行要在");
+    let hard = core["hard"].as_array().unwrap();
+    assert!(
+        hard.iter().any(|h| h["slot"] == "copper_ports" && h["at_least"].as_f64() == Some(8.0)),
+        "紧挨着的 8 口要挂到核心：{core}"
+    );
+    assert!(core.get("pending_spec").is_none(), "补上端口后不该再是待定：{core}");
+    assert_eq!(core.get("pricing"), None, "能定价了就不该再标未定价：{core}");
+    assert!(
+        d.get("unattached_ports").is_none(),
+        "不该再有未挂端口：{:?}",
+        d.get("unattached_ports")
+    );
+    let notes = d["parse_notes"].to_string();
+    assert!(notes.contains("紧接在上一段那台设备后面"), "挂账要说得清是凭什么挂的：{notes}");
+}
+
 // round 548（T28 P3-542-1）：纯端口没挂到任何设备上时，除了提示，还要带出结构化字段，
 // 方案页的缺口区才列得出来（`＠未挂：` 标记由 parse_demand_text 拆成 `unattached_ports`）。
 #[test]

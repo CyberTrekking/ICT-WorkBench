@@ -481,6 +481,47 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
     (out, changed)
 }
 
+/// 纯端口段的「紧邻主人」：上一段是「设备 + 台数」、那台自己还没写端口、且本单只这一台待定时，
+/// 这口就按它算（round 565）。
+///
+/// 只前推一段、不做链式回溯：再往前就跨过了另一台设备，口归谁又变成猜。
+/// 三条护栏（都是拿旧用例逼出来的）：
+/// 1. 上一段必须自己没写端口数（`2 台 48 口交换机，1 台 48 口防火墙，16 个电口` 不许贴）；
+/// 2. 「每台 …」是上一台的规格说明，不是另一台设备；
+/// 3. 本单还有别的设备同样待定端口时，仍属两可，按旧口径出声问。
+fn adjacent_host(seg_i: usize, segs: &[String], lines: &[serde_json::Value]) -> Option<usize> {
+    if seg_i == 0 || lines.is_empty() {
+        return None;
+    }
+    let prev = &segs[seg_i - 1];
+    // 设备名取「能接端口的那七类」；AP 不算——它接不了这口。
+    const OWNERS: [&str; 7] = ["交换机", "网桥", "OLT", "机框", "防火墙", "路由器", "网关"];
+    if !OWNERS.iter().any(|d| prev.contains(d)) || qty_of(prev).is_none() {
+        return None;
+    }
+    if prev.contains("每台") || prev.contains("单台") {
+        return None;
+    }
+    let last = lines.len() - 1;
+    let l = lines[last].as_object()?;
+    const HOSTS: [&str; 6] = ["switch", "router", "firewall", "gateway", "olt", "chassis"];
+    let cls = l.get("class")?.as_str()?;
+    if !HOSTS.contains(&cls) {
+        return None;
+    }
+    if l.get("pending_spec").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
+    }
+    let pending_hosts = lines
+        .iter()
+        .filter(|x| x.get("pending_spec").and_then(|v| v.as_bool()) == Some(true))
+        .count();
+    if pending_hosts != 1 {
+        return None;
+    }
+    Some(last)
+}
+
 /// 区域词表。**只有这一份**：判定（`ap_followed_by_area`）与措辞（`place_word`）都从这里取。
 ///
 /// review 467 P3-467-4 抓到的正是「两份一模一样的表」——将来加一个词只改一处，就会出现
@@ -1203,6 +1244,20 @@ pub fn bom_layers_with_capacity(
                             }
                         });
                     }
+                    // round 565（T28 P3-558-*）：纯端口段**紧挨在「设备 + 台数」后面**时，
+                    // 这口就是那台的——不再要求「全单唯一」。
+                    // 实测 `接入交换机40台，24个电口，核心交换机1台，8个电口`：全单 2 台设备，
+                    // 前两段已正确落成「40 台 · 每台 24 口」，最后这 8 口却因为「候选不唯一」
+                    // 进 unattached，核心层变成「端口待定、未定价」——客户以为配出来了。
+                    let mut by_adjacency = false;
+                    if hosts.len() > 1 {
+                        if let Some(k) = adjacent_host(seg_i, &segs, &lines) {
+                            if hosts.contains(&k) {
+                                hosts = vec![k];
+                                by_adjacency = true;
+                            }
+                        }
+                    }
                     if hosts.is_empty() && !hosts_all.is_empty() {
                         // 本单有能接端口的设备，但没有一类接得了这么多口：说清是「库里没有」，
                         // 不硬贴、也不假装配得出来（用户 2026-12-14 拍板：先按库里接不接得了筛）。
@@ -1287,6 +1342,12 @@ pub fn bom_layers_with_capacity(
                             notes.push(format!(
                                 "「{seg}」和这行上面已经写过的 {n} 个{media}是同一个要求，没有再加（再加会算成 {} 个）——若确实是另一组口，请单独写一行「N 台 … {n} 个{media}」",
                                 n * 2
+                            ));
+                        } else if by_adjacency {
+                            notes.push(format!(
+                                "「{seg}」紧接在上一段那台设备后面，已按那台算（不是另加一台）——若这 {} 个口其实给另一台设备，请单独写一行「N 台 … {} 口」",
+                                if cu > 0 { cu } else { fi },
+                                if cu > 0 { cu } else { fi }
                             ));
                         } else {
                             notes.push(format!(
