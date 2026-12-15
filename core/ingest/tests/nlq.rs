@@ -5393,6 +5393,54 @@ fn fiber_accessories_are_not_port_demands() {
         oos.iter().any(|(n, q)| n.contains("配线架") && *q == 10),
         "第二条要带 10 架：{oos:?}"
     );
+
+    // ⑩ 设备与配件写在同一个逗号段：不能把交换机报成「另需采购」（round 616）。
+    //   切走配件后，前面那半截还得按设备走；`24口交换机，光纤配线架2架` 的介质也不许被带成光口。
+    let d = demand_of("交换机1台，48口LC光纤配线架2架；24口接入层交换机5台");
+    let oos: Vec<String> = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["class"].as_str() == Some("out_of_scope"))
+        .map(|l| l["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(
+        oos.iter().any(|x| x.contains("配线架")),
+        "配件要进另需采购：{oos:?}"
+    );
+    assert!(
+        !oos.iter().any(|x| x.contains("交换机")),
+        "交换机不许被当配件：{oos:?}"
+    );
+    let five = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["qty"].as_u64() == Some(5))
+        .expect("5 台那层要在");
+    assert_eq!(
+        five["hard"][0]["slot"].as_str(),
+        Some("copper_ports"),
+        "5 台那层是电口：{five:?}"
+    );
+
+    let d = demand_of("交换机1台，24口交换机，光纤配线架2架");
+    let hard: Vec<String> = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|l| {
+            l["hard"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|h| h["slot"].as_str().map(|s| s.to_string()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(hard.iter().any(|s| s == "copper_ports"), "要电口 24：{hard:?}");
+    assert!(!hard.iter().any(|s| s == "fiber_ports"), "不许变光口：{hard:?}");
     // 同句里 24 个电口照记，不被配件那条改动带跑
     let d = demand_of("24口LC光纤配线架，24个电口");
     assert_eq!(

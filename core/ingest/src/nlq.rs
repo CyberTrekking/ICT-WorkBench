@@ -1768,10 +1768,56 @@ fn bom_layers_core(
     let mut fuzzy_notes: Vec<String> = Vec::new();
     // round 615（T28 r19 §6）：只有配件、没有设备的段，整段进「另需采购」并保留台数。
     let mut accessory_oos: Vec<(String, u64)> = Vec::new();
-    for raw in split_text.split(['；', ';', '\n', '。']) {
+    for raw0 in split_text.split(['；', ';', '\n', '。']) {
+        // round 616：设备与配件写在同一个逗号段里（`交换机1台，48口LC光纤配线架2架`）时，
+        // 先把配件那半截切出去进「另需采购」，剩下的设备半截照常往下走。
+        // 不切的话整段既没端口又带设备词，会被当成「另需采购」，等于把交换机报成配线架。
+        let mut owned = raw0.to_string();
+        if let Some((disp, _)) = fiber_accessory_word(&owned) {
+            let has_dev = [
+                "交换机", "路由器", "防火墙", "网关", "机框", "无线接入点",
+            ]
+            .iter()
+            .any(|d| owned.contains(d));
+            if has_dev {
+                if let Some(pos) = owned.find(&disp) {
+                    let tail = &owned[pos + disp.len()..];
+                    let mut q_end = 0usize;
+                    let cs: Vec<char> = tail.chars().collect();
+                    for (k, c) in cs.iter().enumerate() {
+                        if "架根条个套台块片对的".contains(*c) {
+                            q_end = k + 1;
+                            let mut m = q_end;
+                            while m < cs.len() && (cs[m].is_ascii_digit() || "两二三四五六七八九十百半".contains(cs[m])) {
+                                m += 1;
+                            }
+                            q_end = m;
+                            break;
+                        }
+                        if "，,；;。".contains(*c) {
+                            break;
+                        }
+                    }
+                    let byte_end = pos + disp.len() + tail.chars().take(q_end).map(|c| c.len_utf8()).sum::<usize>();
+                    let piece = owned[pos..byte_end].to_string();
+                    let qty = piece
+                        .chars()
+                        .filter(|c| c.is_ascii_digit())
+                        .collect::<String>()
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|q| *q > 0 && *q < 20000)
+                        .unwrap_or(1);
+                    accessory_oos.push((disp.clone(), qty));
+                    let rest = format!("{}{}", &owned[..pos], &owned[byte_end..]);
+                    owned = rest;
+                }
+            }
+        }
+        let raw: &str = owned.as_str();
         // round 615（T28 r19 §6）：配件段整段被抹掉后既不出层、也不进「另需采购」，
         // 客户写的「2 架 / 10 架」凭空消失（D-390：没写端口数的行也不许整行丢）。
-        // 只在这一段**没有设备词**时走这条：`…交换机…光纤配线架` 同段的情况由设备那条路管。
+        // 只在这一段**没有设备词**时走这条：`…交换机…光纤配线架` 同段的情况由上面先切走。
         {
             let has_device = [
                 "交换机", "路由器", "防火墙", "网关", "OLT", "机框", "无线接入点",
