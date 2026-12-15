@@ -4564,13 +4564,35 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
             two_5g.join(" / ")
         )
     };
+    // round 602（T28 R8-2）：拆行路径原来对复用口也说「是 2.5G 光口」，客户拿不到
+    // 「这是同一批物理口、别买两台」这个关键信息（单句那条已经说了，两种写法两套说法）。
     let note = if two_5g_fiber.is_empty() {
         note
     } else {
-        format!(
-            "{note}；其中 {} 是 2.5G 光口：库里没有 2.5G 光口槽位，已按千兆光口数顶（**速率不足**：千兆口跑不到 2.5G），下单前须人工核或换型号池",
-            two_5g_fiber.join(" / ")
-        )
+        let (mux_fiber, plain_fiber): (Vec<&String>, Vec<&String>) =
+            two_5g_fiber.iter().partition(|s| s.contains("复用"));
+        let mut tail = String::new();
+        if !plain_fiber.is_empty() {
+            let listed = plain_fiber
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            tail.push_str(&format!(
+                "；其中 {listed} 是 2.5G 光口：库里没有 2.5G 光口槽位，已按千兆光口数顶（**速率不足**：千兆口跑不到 2.5G），下单前须人工核或换型号池"
+            ));
+        }
+        if !mux_fiber.is_empty() {
+            let listed = mux_fiber
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            tail.push_str(&format!(
+                "；其中 {listed} 是电/光**复用口**（同一批物理口、同一时间只能当光口或电口用）：已按光口记了这一份、按千兆顶（**速率不足**），别当成两批口各买一台（D-577 / D-578）"
+            ));
+        }
+        format!("{note}{tail}")
     };
     let note = if rate_unjudged.is_empty() {
         note
@@ -7791,7 +7813,12 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
             expect.push(json!({"slot": "forwarding_mpps", "demand": m}));
         }
         // 电口数放在可降项最前面（原来就是它，别丢）
-        expect.push(json!({"slot": "copper_ports", "demand": total}));
+        // round 602（T28 R8-1）：`demand: 0` 不是客户提的需求——scoring 里 expect 缺值直接判 unmet，
+        // coverage 照扣，等于偷偷给「纯光口机型」加了「必须有铜口」的偏好（20 分）。
+        // 只有真的写了电口才记这一项。
+        if total > 0 {
+            expect.push(json!({"slot": "copper_ports", "demand": total}));
+        }
         if let Some(k) = n.ten_gig {
             hard.push(json!({"slot": "fiber_10g_ports", "at_least": k}));
         }
@@ -7809,15 +7836,29 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         if standby && qty <= 1 {
             standby_single = true;
         }
-        let basis = if qty > 1 && standby {
+        // round 602（T28 R8-1）：这句只在真有电口账时按电口说。
+        // 纯复用口句（`交换机2台，4个2.5G光电复用口`）电口合计是 0，原来会写成
+        // 「合计 0 口、每台 1 口（…请写「每台 0 口」）」——客户写的 4 个口一个字没体现，
+        // 那个「每台 1 口」还是 `ceil_div(0.max(1), 2)` 对 0 的兜底，纯属凭空。
+        let fiber_cap = hard
+            .iter()
+            .filter(|r| r["slot"] == "fiber_ports" || r["slot"] == "fiber_10g_ports")
+            .filter_map(|r| r["at_least"].as_u64())
+            .max()
+            .unwrap_or(0);
+        let basis = if qty > 1 && standby && total > 0 {
             json!(format!(
                 "按 {} 台主备：每台 ≥{} 口，同时在用的只有 {} 口（容量按 {} 口算，不乘台数）",
                 qty, per_cap, per_cap, per_cap
             ))
-        } else if qty > 1 {
+        } else if qty > 1 && total > 0 {
             json!(format!(
                 "按 {} 台分：合计 {} 口、每台 {} 口（原文口数按合计读；若那是每台口数，请写「每台 {} 口」）",
                 qty, total, per_cap, total / qty.max(1)
+            ))
+        } else if qty > 1 && fiber_cap > 0 {
+            json!(format!(
+                "按 {qty} 台分：每台 ≥{fiber_cap} 个光口（这句只写了光口数，电口没写、不计）"
             ))
         } else {
             json!(null)

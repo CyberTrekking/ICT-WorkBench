@@ -5004,6 +5004,33 @@ fn two_point_five_opto_electric_mux_is_surfaced() {
             .any(|h| h["slot"] == "copper_ports" && h["at_least"].as_u64() == Some(24)),
         "拆行里 24 个电口照记：{d}"
     );
+    // round 602（T28 R8-1）：纯复用口单句不许凭空塞 copper 需求，也不许把 port_basis 写成乱码。
+    // `demand: 0` 在 scoring 里照样判 unmet、coverage 扣分，等于偷偷给纯光机型加了「必须有铜口」。
+    let d = demand_of("交换机2台，4个2.5G光电复用口");
+    let line = &d["lines"][0];
+    assert!(
+        !line["expect"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["slot"] == "copper_ports"),
+        "没写电口就不该有 copper 需求项（0 也会被扣分）：{d}"
+    );
+    let basis = line["port_basis"].as_str().unwrap_or("");
+    assert!(
+        !basis.contains("合计 0 口"),
+        "port_basis 不许出现「合计 0 口」：{basis}"
+    );
+    assert!(
+        basis.contains("光口"),
+        "纯光口句的 port_basis 要按光口说：{basis}"
+    );
+    // round 602（T28 R8-2）：拆行路径对复用口也要说「复用 / 别当成两批口」，不能只说成光口。
+    let notes = notes_of("交换机2台，其中1台4个2.5G光电复用口，1台24个电口");
+    assert!(
+        notes.iter().any(|n| n.contains("复用") && n.contains("别当成两批口")),
+        "拆行路径要带复用说明：{notes:?}"
+    );
     // 不写「光电」的通称 `2.5G复用口` 也要认成复用口，不许挂「2.5G 电口只按总数算」的错提示。
     let notes = notes_of("交换机1台，4个2.5G复用口，24个电口");
     assert!(
