@@ -6,7 +6,7 @@
 
 本脚本做两件事：
 1. **双向 id 对账**：AGENTS.md 里每条「已被 D-x 取代」都应在 supersessions.yaml 有登记；
-   yaml 里 status=superseded 的目标也应在正文出现对应字样。
+   yaml 里 status=superseded / refined（带 superseded_by）的目标也应在正文出现对应字样。
 2. **判据抽检**：统计 yaml 里 machine_checked: true 的条目数，提示还有多少条可执行判据。
 
 用法：
@@ -70,21 +70,37 @@ def yaml_entries(text):
     return out
 
 
+def superseded_old_numbers(text):
+    """yaml 里「已登记取代」的旧编号集合：superseded 或 refined（必须带 superseded_by）。"""
+    out = set()
+    for e in yaml_entries(text):
+        if e["status"] in ("superseded", "refined") and e["by"] and e["targets"]:
+            out.add(e["targets"][0])
+    return out
+
+
+def self_test():
+    """双侧实证（AGENTS.md §4.8）：refined 带 superseded_by 要算登记；不带的不许算。"""
+    yes = 'entries:\n  - id: S-99\n    target: "D-900 某句"\n    status: refined\n    superseded_by: D-901\n'
+    no = 'entries:\n  - id: S-98\n    target: "D-902 某句"\n    status: refined\n'
+    ok = ("D-900" in superseded_old_numbers(yes)) and ("D-902" not in superseded_old_numbers(no))
+    print("self-test：refined+superseded_by 计入登记、裸 refined 不计入 —— " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--lenient", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
+    if a.self_test:
+        return self_test()
     if not (os.path.exists(AGENTS) and os.path.exists(SUPER)):
         print("缺文件：AGENTS.md 或 contracts/supersessions.yaml")
         return 2
     ag = agents_superseded(read(AGENTS))
     ent = yaml_entries(read(SUPER))
-    y_old = set()
-    for e in ent:
-        if e["status"] == "superseded":
-            # 目标里指向的旧编号（通常是 target 文本的第一个 D-号）
-            if e["targets"]:
-                y_old.add(e["targets"][0])
+    y_old = superseded_old_numbers(read(SUPER))
     a_old = {old for old, _new in ag}
     miss_in_yaml = sorted(a_old - y_old)      # 正文标了取代、表里没登记
     miss_in_agents = sorted(y_old - a_old)    # 表里登记取代、正文没写「已被…取代」

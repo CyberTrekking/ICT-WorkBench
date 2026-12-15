@@ -9,7 +9,11 @@
   旧档 = `git show <OLD_REF>:AGENTS.md`（默认 386e8dc，压缩前最后一版）
   现行集合 = 旧档里所有「| D-xxx | … | 来源 | 状态 |」且状态不含「取代」的行
   允许消失的口子只有一个：`scripts/agents-coverage-whitelist.tsv`
-  每条白名单必须写「去向」与「说明」；去向为空即 FAIL。
+  每条白名单必须写「去向」「说明」「severity」；去向为空即 FAIL。
+  severity 只许取「记录 / 契约」——金额 / 选型 / 可施工 / 门禁 / 口径一律 FAIL：
+  口径级必须进正文，白名单只是「我看得到它、知道它在 decision-log」的索引。
+  「契约」行的去向必须是真实存在的锚点：R-xx / B-xx 在 AGENTS 里是行首条目、§x.y 有该标题、
+  contracts/<文件> 真实存在——写个 R-99 或 §9.9 照样 FAIL。
   新档 AGENTS.md 里必须出现其余全部编号（正文或索引都算）。
 
 退出码：0 = 通过；1 = 有编号凭空消失 / 白名单格式非法；3 = 取不到旧档（浅克隆等）。
@@ -53,21 +57,43 @@ def load_whitelist(path: Path) -> tuple[dict[str, tuple[str, str]], list[str]]:
         if not ln or ln.startswith("#"):
             continue
         parts = [p.strip() for p in raw.split("\t")]
-        if len(parts) < 3:
-            errs.append(f"{path.name}:{i} 需要 3 列（D 号 / 去向 / 说明），实际 {len(parts)} 列")
+        if len(parts) < 4:
+            errs.append(f"{path.name}:{i} 需要 4 列（D 号 / 去向 / 说明 / severity），实际 {len(parts)} 列")
             continue
-        did, where, why = parts[0], parts[1], parts[2]
+        did, where, why, sev = parts[0], parts[1], parts[2], parts[3]
         if not ID_RE.match(did):
             errs.append(f"{path.name}:{i} 编号不合法：{did}")
             continue
         if not where or not why:
             errs.append(f"{path.name}:{i} 去向或说明为空（白名单不许当垃圾桶）")
             continue
+        if sev in SEV_BANNED:
+            errs.append(f"{path.name}:{i} {did} severity={sev}：口径级必须进正文，不许藏在白名单")
+            continue
+        if sev not in SEV_OK:
+            errs.append(f"{path.name}:{i} {did} severity={sev} 非法（只许 记录 / 契约）")
+            continue
         if did in table:
             errs.append(f"{path.name}:{i} 重复条目：{did}")
             continue
-        table[did] = (where, why)
+        table[did] = (where, why, sev)
     return table, errs
+
+
+SEV_BANNED = {"金额", "选型", "可施工", "门禁", "口径"}
+SEV_OK = {"记录", "契约"}
+TOKEN_RE = re.compile(r"R-\d{2}|B-\d{2}|§\d+(?:\.\d+)*|contracts/[\w.-]+")
+
+
+def token_ok(tok: str, agents: str) -> bool:
+    if tok.startswith(("R-", "B-")):
+        return re.search(r"^\|\s*" + re.escape(tok) + r"\s*\|", agents, re.M) is not None
+    if tok.startswith("§"):
+        num = re.escape(tok[1:])
+        return re.search(r"^(?:\*\*|#+\s+)" + num + r"\s", agents, re.M) is not None
+    if tok.startswith("contracts/"):
+        return (ROOT / tok).is_file()
+    return False
 
 
 def main() -> int:
@@ -84,6 +110,17 @@ def main() -> int:
     new_text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     new = set(ANY_RE.findall(new_text))
     wl, errs = load_whitelist(ROOT / "scripts" / "agents-coverage-whitelist.tsv")
+
+    for did, (where, _why, sev) in wl.items():
+        if sev != "契约":
+            continue
+        toks = TOKEN_RE.findall(where)
+        if not toks:
+            errs.append(f"白名单 {did}：severity=契约 但去向里没有 R-/B-/§/contracts 锚点（{where}）")
+            continue
+        for tok in toks:
+            if not token_ok(tok, new_text):
+                errs.append(f"白名单 {did}：去向锚点 {tok} 在 AGENTS.md / contracts 里不存在")
 
     missing = sorted(cur - new - set(wl))
     stale = sorted(set(wl) - cur)

@@ -231,3 +231,12 @@ entries:
     machine_checked: false
     why_unchecked: "作用域是文字约束（私有仓 / 公开仓之别），判据本体是「导出副本 rc=0 + 导出提交数」两个值进 release_trace，尚未写脚本，故不机检"
     note: "约束没有被删除，挪到「转公开前置」：仓库不得转 public，除非 check_brand_history.py rc=0；公开仓一律经清洗导出脚本产出。"
+
+  - id: S-13
+    target: "D-357「经济档带机 ≥300 必加核心、<300 可不加」这一句的核心台数描述"
+    status: refined
+    superseded_by: D-753
+    registered_in: "AGENTS.md §5.2 D-357 行"
+    machine_checked: true
+    check: "python3 scripts/check_agents_coverage.py + python3 scripts/check_supersessions.py（正文与 yaml 双向登记）"
+    note: "只取代「档位描述决定核心台数」这一句：三档统一按 max(1,⌈下联÷24⌉)（D-378），D-357 的三档产品线定义其余部分保留。refined 表示概念保留、该句规格细化到 D-753。"
