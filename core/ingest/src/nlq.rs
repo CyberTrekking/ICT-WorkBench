@@ -1773,44 +1773,22 @@ fn bom_layers_core(
         // 先把配件那半截切出去进「另需采购」，剩下的设备半截照常往下走。
         // 不切的话整段既没端口又带设备词，会被当成「另需采购」，等于把交换机报成配线架。
         let mut owned = raw0.to_string();
-        if let Some((disp, _)) = fiber_accessory_word(&owned) {
+        {
             let has_dev = [
                 "交换机", "路由器", "防火墙", "网关", "机框", "无线接入点",
             ]
             .iter()
             .any(|d| owned.contains(d));
             if has_dev {
-                if let Some(pos) = owned.find(&disp) {
-                    let tail = &owned[pos + disp.len()..];
-                    let mut q_end = 0usize;
-                    let cs: Vec<char> = tail.chars().collect();
-                    for (k, c) in cs.iter().enumerate() {
-                        if "架根条个套台块片对的".contains(*c) {
-                            q_end = k + 1;
-                            let mut m = q_end;
-                            while m < cs.len() && (cs[m].is_ascii_digit() || "两二三四五六七八九十百半".contains(cs[m])) {
-                                m += 1;
-                            }
-                            q_end = m;
-                            break;
-                        }
-                        if "，,；;。".contains(*c) {
-                            break;
-                        }
-                    }
-                    let byte_end = pos + disp.len() + tail.chars().take(q_end).map(|c| c.len_utf8()).sum::<usize>();
-                    let piece = owned[pos..byte_end].to_string();
-                    let qty = piece
-                        .chars()
-                        .filter(|c| c.is_ascii_digit())
-                        .collect::<String>()
-                        .parse::<u64>()
-                        .ok()
-                        .filter(|q| *q > 0 && *q < 20000)
-                        .unwrap_or(1);
-                    accessory_oos.push((disp.clone(), qty));
-                    let rest = format!("{}{}", &owned[..pos], &owned[byte_end..]);
+                if let Some((name, qty, rest)) = split_accessory_clause(&owned) {
+                    accessory_oos.push((name, qty));
                     owned = rest;
+                    // round 617（T28 R21-3）：设备那半截没写台数时，这一段在 bom 里产不出层，
+                    // 整句退回自由文本——配件台数静默消失（探针口径：`24口交换机，光纤配线架2架`
+                    // 的 2 架没了）。按单台补上，与单句 `24口交换机` 同口径（都是 1 台）。
+                    if !owned.is_empty() && qty_of(&owned).is_none() {
+                        owned.push_str(" 1台");
+                    }
                 }
             }
         }
@@ -1827,9 +1805,15 @@ fn bom_layers_core(
             .any(|d| raw.contains(d));
             // 段里还带端口需求（`24口LC光纤配线架，24个电口` 合并成一段时）就别整段当配件——
             // 那 24 个电口是客户要的口，走正常解析，配件由 `to_demand` 出口那句提示带走。
+            // round 617（T28 R21-1 名字残缺同族）：`24芯LC端口配线架5架` 的「端口」在配件名里，
+            // 不是客户要的端口——先摘掉配件名再判，否则配件段整段被当成端口需求、台数丢失。
+            let port_probe = match fiber_accessory_word(raw) {
+                Some((w, _)) => raw.replacen(&w, "", 1),
+                None => raw.to_string(),
+            };
             let has_port_word = ["电口", "光口", "端口", "接口", "网口", "POE", "poe"]
                 .iter()
-                .any(|w| raw.contains(w));
+                .any(|w| port_probe.contains(w));
             if !has_device && !has_port_word {
                 if let Some((name, _)) = fiber_accessory_word(raw) {
                     let qty = grab_num(raw, &["架", "根", "条", "个", "套", "台"])
@@ -6347,6 +6331,13 @@ fn strip_fiber_accessory_qty(text: &str) -> String {
         while k < cs.len() && (cs[k] == ' ' || cs[k] == '个') {
             k += 1;
         }
+        // round 617（T28 R21-1）：`24芯LC端口配线架` 的 24 是芯数，属配件名字的一部分，
+        // 不像 `24口配线架` 那样是规格口数——抹掉名字就残缺了。
+        if k < cs.len() && cs[k] == '芯' {
+            out.extend(cs[i..j].iter());
+            i = j;
+            continue;
+        }
         // 紧贴字母的数字是型号码的一部分（`RJ45配线架` 的 45、`LC` 后面的数字），
         // 抹掉会把客户原话改写成「口RJ配线架」——拒答要引用原话，不能自己改字。
         let glued_to_code = i > 0 && cs[i - 1].is_ascii_alphabetic();
@@ -6436,6 +6427,67 @@ fn fiber_accessory_word(seg: &str) -> Option<(String, String)> {
         }
     }
     None
+}
+
+/// round 617（T28 R21-1 / R21-3）：设备与配件同段时，把配件那半截连名字带台数切出来。
+/// 返回 (配件名, 台数, 剩下的设备那半截)。
+/// 台数只认**紧挨量词前**那串数字（`24口RJ45配线架10架` 的 10）——
+/// 616 把整片里的数字拼起来，RJ45 的 45 与 10 拼成了 4510。
+fn split_accessory_clause(seg: &str) -> Option<(String, u64, String)> {
+    let (disp, _) = fiber_accessory_word(seg)?;
+    let pos = seg.find(&disp)?;
+    let end_of_name = pos + disp.len();
+    // 配件名可能连前面的设备词/连接词一起卷进来（`24口交换机和光纤配线架`）：
+    // 从最后一个分隔符之后才算配件名。
+    let mut name_start = pos;
+    for (i, c) in disp.char_indices() {
+        if matches!(c, '，' | ',' | '；' | ';' | '、' | ' ' | '和' | '及' | '与') {
+            name_start = pos + i + c.len_utf8();
+        }
+    }
+    let name = seg[name_start..end_of_name].trim().to_string();
+    let tail: Vec<char> = seg[end_of_name..].chars().collect();
+    let mut take = 0usize;
+    let mut qty: u64 = 1;
+    let mut k = 0usize;
+    while k < tail.len() {
+        let c = tail[k];
+        if matches!(c, '，' | ',' | '；' | ';' | '。') {
+            break;
+        }
+        if c.is_ascii_digit() {
+            let mut e = k;
+            while e < tail.len() && tail[e].is_ascii_digit() {
+                e += 1;
+            }
+            let num: String = tail[k..e].iter().collect();
+            let mut u = e;
+            while u < tail.len() && tail[u] == ' ' {
+                u += 1;
+            }
+            if u < tail.len() && "架根条个套台块片对".contains(tail[u]) {
+                if let Ok(v) = num.parse::<u64>() {
+                    if v > 0 && v < 20000 {
+                        qty = v;
+                    }
+                }
+                take = u + 1;
+                break;
+            }
+            k = e;
+            continue;
+        }
+        k += 1;
+    }
+    let end_byte = end_of_name
+        + tail
+            .iter()
+            .take(take)
+            .map(|c| c.len_utf8())
+            .sum::<usize>();
+    let mut left = seg[..name_start].trim_end_matches(['，', ',', '、', '；', ';', ' ', '和', '及', '与']).to_string();
+    left.push_str(&seg[end_byte..]);
+    Some((name, qty, left))
 }
 
 pub fn ports_in_for_test(seg: &str) -> Vec<(u32, bool)> {

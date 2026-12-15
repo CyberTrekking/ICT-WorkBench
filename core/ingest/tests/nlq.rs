@@ -5466,4 +5466,65 @@ fn fiber_accessories_are_not_port_demands() {
         let got = d["lines"][0]["hard"][0]["at_least"].as_u64().unwrap_or(0);
         assert_eq!(got, want, "{text} 要的还是光纤口：{d}");
     }
+
+    // ⑪ round 617（T28 R21-1 / R21-3）：台数只认紧挨量词前那串数字（型号码的 45 不许拼进台数）；
+    //    设备那半截没写台数时配件台数不许丢，交换机台数按 1 台（不拿配件的 2 架顶替）。
+    let oos_pairs = |text: &str| -> Vec<(String, u64)> {
+        let d = demand_of(text);
+        d["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| l["class"].as_str() == Some("out_of_scope"))
+            .map(|l| {
+                (
+                    l["label"].as_str().unwrap_or("").to_string(),
+                    l["qty"].as_u64().unwrap_or(0),
+                )
+            })
+            .collect()
+    };
+    for (text, want_name, want_qty) in [
+        ("交换机1台，24个电口，24口RJ45配线架10架", "RJ45配线架", 10u64),
+        ("交换机1台，24个电口，48口LC光纤配线架2架", "LC光纤配线架", 2),
+        ("交换机1台，24个电口，24芯LC端口配线架5架", "24芯LC端口配线架", 5),
+    ] {
+        let got = oos_pairs(text);
+        assert_eq!(
+            got,
+            vec![(want_name.to_string(), want_qty)],
+            "{text} 的配件台数/名字：{got:?}"
+        );
+    }
+    let got = oos_pairs("24芯LC端口配线架5架；24口接入层交换机5台");
+    assert!(
+        got.iter().any(|(n, q)| n == "24芯LC端口配线架" && *q == 5),
+        "独立配件段也要在：{got:?}"
+    );
+
+    // R21-3：设备没写台数时，配件台数还在，交换机按 1 台；48 口 POE 不被读成 2 台。
+    for text in ["24口交换机，光纤配线架2架", "24口交换机和光纤配线架2架"] {
+        let d = demand_of(text);
+        let sw = d["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["class"].as_str() == Some("switch"))
+            .unwrap_or_else(|| panic!("{text} 要出交换机层：{d}"));
+        assert_eq!(sw["qty"].as_u64(), Some(1), "{text} 交换机按 1 台：{d}");
+        assert_eq!(
+            oos_pairs(text),
+            vec![("光纤配线架".to_string(), 2)],
+            "{text} 的配件 2 架不许丢"
+        );
+    }
+    let d = demand_of("48口POE交换机，光纤配线架2架");
+    let sw = &d["lines"][0];
+    assert_eq!(sw["qty"].as_u64(), Some(1), "不许把配件的 2 架读成设备台数：{d}");
+    let h = sw["hard"].as_array().unwrap();
+    assert!(
+        h.iter().any(|x| x["slot"] == "copper_ports" && x["at_least"] == 48),
+        "48 口照记：{d}"
+    );
+    assert_eq!(oos_pairs("48口POE交换机，光纤配线架2架"), vec![("光纤配线架".to_string(), 2)]);
 }
