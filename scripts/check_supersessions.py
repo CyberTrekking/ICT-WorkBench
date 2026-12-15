@@ -35,9 +35,11 @@ def agents_superseded(text):
         if not line.startswith("| D-"):
             continue
         m = re.match(r"\|\s*(D-\d+)\s*\|", line)
-        n = re.search(r"已被\s*(D-\d+)\s*取代", line)
+        # 两种写法都认：「已被 D-x 取代」与「已细化（refined，D-x）」——后者用于整条仍现行、
+        # 只有个别句子被细化的情形，正文与 yaml 必须同词（yaml 侧 status: refined）。
+        n = re.search(r"已被\s*(D-\d+)\s*取代|已细化（refined，\s*(D-\d+)）", line)
         if m and n:
-            out.add((m.group(1), n.group(1)))
+            out.add((m.group(1), n.group(1) or n.group(2)))
     return out
 
 

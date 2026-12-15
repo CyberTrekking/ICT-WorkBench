@@ -12,6 +12,9 @@
   每条白名单必须写「去向」「说明」「severity」；去向为空即 FAIL。
   severity 只许取「记录 / 契约」——金额 / 选型 / 可施工 / 门禁 / 口径一律 FAIL：
   口径级必须进正文，白名单只是「我看得到它、知道它在 decision-log」的索引。
+  `--audit-records`（默认随主检查一起跑）：severity=记录 的行若旧档原句里「金额 / 拍板 / 硬口径」
+  命中 ≥2 次（金额 / 拍板 / 硬口径 / 成本 / 报价 / 元）、而该编号在新档 AGENTS 里 0 出现，则第 5 列必须写「已承接：§x.y / R-xx」且锚点可解析
+  ——否则 FAIL。这条把「记录」从自称改成机检，避免每轮都靠人工抽样。
   「契约」行的去向必须是真实存在的锚点：R-xx / B-xx 在 AGENTS 里是行首条目、§x.y 有该标题、
   contracts/<文件> 真实存在——写个 R-99 或 §9.9 照样 FAIL。
   新档 AGENTS.md 里必须出现其余全部编号（正文或索引都算）。
@@ -76,7 +79,8 @@ def load_whitelist(path: Path) -> tuple[dict[str, tuple[str, str]], list[str]]:
         if did in table:
             errs.append(f"{path.name}:{i} 重复条目：{did}")
             continue
-        table[did] = (where, why, sev)
+        endorse = parts[4] if len(parts) > 4 else ""
+        table[did] = (where, why, sev, endorse)
     return table, errs
 
 
@@ -111,7 +115,7 @@ def main() -> int:
     new = set(ANY_RE.findall(new_text))
     wl, errs = load_whitelist(ROOT / "scripts" / "agents-coverage-whitelist.tsv")
 
-    for did, (where, _why, sev) in wl.items():
+    for did, (where, _why, sev, _end) in wl.items():
         if sev != "契约":
             continue
         toks = TOKEN_RE.findall(where)
@@ -121,6 +125,30 @@ def main() -> int:
         for tok in toks:
             if not token_ok(tok, new_text):
                 errs.append(f"白名单 {did}：去向锚点 {tok} 在 AGENTS.md / contracts 里不存在")
+
+    # 记录类审计：金额 / 拍板 / 硬口径 命中 ≥2 的，不许只写「记录」了事
+    old_rows = {}
+    for ln in old.splitlines():
+        m = re.match(r"^\|\s*(D-\d{3})\s*\|", ln)
+        if m:
+            old_rows.setdefault(m.group(1), ln)
+    audit_bad, audit_hit = [], 0
+    for did, (where, why, sev, endorse) in wl.items():
+        if sev != "记录":
+            continue
+        line = old_rows.get(did, "")
+        if sum(line.count(k) for k in ("金额", "拍板", "硬口径", "成本", "报价", "元")) < 2:
+            continue
+        audit_hit += 1
+        if did in new:
+            continue
+        toks = TOKEN_RE.findall(endorse.replace("已承接：", ""))
+        if not endorse.startswith("已承接：") or not toks:
+            audit_bad.append(f"{did}（{why}）缺第 5 列「已承接：§x.y / R-xx」")
+            continue
+        for tok in toks:
+            if not token_ok(tok, new_text):
+                audit_bad.append(f"{did} 的承接锚点 {tok} 不存在")
 
     missing = sorted(cur - new - set(wl))
     stale = sorted(set(wl) - cur)
@@ -133,11 +161,17 @@ def main() -> int:
             print("  " + e)
         print("AGENTS_COVERAGE_FAIL：白名单格式非法")
         return 1
+    if audit_bad:
+        print(f"AGENTS_COVERAGE_FAIL：{len(audit_bad)} 条「记录」其实是金额/拍板/硬口径级且正文没有")
+        for b in audit_bad:
+            print("  " + b)
     if missing:
         print(f"AGENTS_COVERAGE_FAIL：{len(missing)} 个现行编号在新档 AGENTS.md 里凭空消失")
         print("  " + " ".join(missing))
         print("  处置：写进 §4 现行口径 / §5.3 索引，或在白名单登记「并入哪一条」。")
+    if missing or audit_bad:
         return 1
+    print(f"记录类审计：命中 金额/拍板/硬口径 ≥2 的 {audit_hit} 条，全部已进正文或有可解析承接锚点")
     print("AGENTS_COVERAGE_OK：旧档现行编号全部可追溯（正文 / 索引 / 白名单）")
     return 0
 
