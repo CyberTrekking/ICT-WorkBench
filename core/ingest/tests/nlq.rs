@@ -4351,6 +4351,89 @@ fn subset_rate_digit_ports_are_actually_counted() {
     );
 }
 
+// round 597（T28 P1 r3）：拆行路径把 `2.5G光口` 说成「2.5G 电口」——记账落的是 fiber_ports，
+// 提示却说「按普通电口口数记账」，还把父提交就有的「速率不足」警示吞掉了。
+// 光口 / 电口必须各说各的，且光口那句要带「速率不足」。
+#[test]
+fn subset_2_5g_fiber_is_not_reported_as_copper() {
+    let d = demand_of("交换机2台，其中1台8个2.5G光口，1台24个电口");
+    let lines = d["lines"].as_array().unwrap();
+    let fiber: Vec<u64> = lines
+        .iter()
+        .filter_map(|l| {
+            l["hard"]
+                .as_array()?
+                .iter()
+                .find(|h| h["slot"] == "fiber_ports")
+                .and_then(|h| h["at_least"].as_u64())
+        })
+        .collect();
+    assert_eq!(fiber, vec![8], "2.5G 光口要落 fiber_ports 8：{lines:?}");
+    let notes: Vec<String> = d["parse_notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    assert!(
+        notes.iter().any(|n| n.contains("2.5G 光口") && n.contains("速率不足")),
+        "必须说清「2.5G 光口、按千兆顶、速率不足」：{notes:?}"
+    );
+    assert!(
+        notes.iter().all(|n| !n.contains("2.5G 电口")),
+        "光口不许被说成电口：{notes:?}"
+    );
+    // 电口那条保持不变
+    let d = demand_of("交换机2台，其中1台8个2.5G电口，1台24个电口");
+    let notes: Vec<String> = d["parse_notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    assert!(
+        notes.iter().any(|n| n.contains("2.5G 电口") && n.contains("速率没卡")),
+        "电口仍说「按普通电口记账、速率没卡」：{notes:?}"
+    );
+    assert!(
+        notes.iter().all(|n| !n.contains("速率不足")),
+        "电口不许说成速率不足（它按电口记账，不是被顶）：{notes:?}"
+    );
+}
+
+// round 597（T28 P3 r3）：同样一句改用 `；` / `。` 连写两种设备，D-729 的矛盾提示整条消失
+// ——句子先被终止符切成两段，段内的提示在拼接时丢了，仍然按 3 台 ≥48 口静默配。
+#[test]
+fn subset_contradiction_survives_semicolon_and_period() {
+    for t in [
+        "交换机3台，其中2台48口，3台24口；核心交换机1台，8个电口",
+        "交换机3台，其中2台48口，3台24口。核心交换机1台，8个电口",
+    ] {
+        let d = demand_of(t);
+        let notes: Vec<String> = d["parse_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        assert!(
+            notes.iter().any(|n| n.contains("加起来 5 台") && n.contains("3 台")),
+            "{t} 必须说出「分项 5 台 > 总数 3 台」：{notes:?}"
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("请核对")),
+            "{t} 要让人知道该核哪句：{notes:?}"
+        );
+        let sum: u64 = d["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|l| l["qty"].as_u64())
+            .sum();
+        assert_eq!(sum, 4, "{t} 台数仍是 3+核心 1：{:?}", d["lines"]);
+    }
+}
+
 // round 571：客户写「其中 2 台需堆叠」，以前一个字都不提，出成 5 台独立设备，
 // 现场堆不起来才发现。库里没有堆叠参数，不能硬筛，但必须出声。
 #[test]

@@ -4130,6 +4130,18 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
     let normalized = cn_to_arabic(&text.replace("另一台", "1台").replace("另1台", "1台"));
     let text = normalized.as_str();
     if text.contains('；') || text.contains('。') || text.contains(';') || text.contains('\n') {
+        // round 597（T28 P3 r3）：`交换机3台，其中2台48口，3台24口；核心交换机1台，8个电口`
+        // 这种分号 / 句号连写的句子原来整句 return None，段内矛盾一声不响、照样按 3×≥48 配。
+        // 这里只做**矛盾扫描**：拿第一段再走一遍（第一段没有终止符，不会递归）；
+        // 只有「分项台数超过总数」这一种情况才把提示交出去，别的跨段情形仍维持原样。
+        let head = text.split(['；', ';', '。', '\n']).next().unwrap_or(text);
+        if head.trim() != text.trim() {
+            if let Some((c, p, n)) = subset_port_split(head) {
+                if c.is_empty() && p.is_none() {
+                    return Some((c, p, n));
+                }
+            }
+        }
         return None;
     }
     const NAMES_EARLY: [&str; 9] = [
@@ -4259,6 +4271,7 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
     // `8个万兆电口交换机2台` 会出声。两条路径必须一样出声（D-584 / D-586）。
     let mut rate_unjudged: Vec<String> = Vec::new();
     let mut two_5g: Vec<String> = Vec::new();
+    let mut two_5g_fiber: Vec<String> = Vec::new();
     for (q, ports, mid) in &pairs {
         // 速率限定 → 直接落槽位：万兆光口、千兆电口各自是不同的槽位，
         // 塞回自然语言再解析会把速率读丢（round 575）。
@@ -4303,7 +4316,14 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
                     continue;
                 }
                 if mid.contains("2.5") {
-                    two_5g.push(format!("{q} 台 {ports}{mid}口"));
+                    // round 597（T28 P1 r3）：`2.5G光口` 与 `2.5G电口` 是两件不同的事，
+                    // 记账都按千兆落槽（光口落 fiber_ports、电口落 copper_ports），
+                    // 但提示必须各说各的——把光口说成「2.5G 电口」等于把「速率不足」的警示说反。
+                    if mid.contains('光') {
+                        two_5g_fiber.push(format!("{q} 台 {ports}{mid}口"));
+                    } else {
+                        two_5g.push(format!("{q} 台 {ports}{mid}口"));
+                    }
                 } else if let Some(r) =
                     ["万兆", "10G", "25G", "40G", "100G"].iter().find(|r| mid.contains(*r))
                 {
@@ -4359,6 +4379,14 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
         format!(
             "{note}；其中 {} 是 2.5G 电口：按普通电口口数记账、**速率没卡**（2.5G 这一栏只入库、没接判定）——要保证真 2.5G 口，请人工核型号",
             two_5g.join(" / ")
+        )
+    };
+    let note = if two_5g_fiber.is_empty() {
+        note
+    } else {
+        format!(
+            "{note}；其中 {} 是 2.5G 光口：库里没有 2.5G 光口槽位，已按千兆光口数顶（**速率不足**：千兆口跑不到 2.5G），下单前须人工核或换型号池",
+            two_5g_fiber.join(" / ")
         )
     };
     let note = if rate_unjudged.is_empty() {
