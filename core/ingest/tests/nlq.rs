@@ -3839,6 +3839,36 @@ fn bare_subset_ports_split_without_marker_words() {
 // round 577：`24口和48口各若干` 这种并列的裸口数，以前累加成「每台 72 口」。
 // 既不能加也不能挑一个，只能问客户拆开写；`24个电口和4个光口` 是两种介质，不算并列。
 #[test]
+fn attached_ap_clause_keeps_the_ap_and_drops_the_verb() {
+    // round 587：`接 12 个 AP` 的「接」是口语动词，不剥掉时右段不以数字开头，
+    // 整段并回交换机、12 个 AP 无声消失；剥了又不能把动词带进层名（原来叫「接12台AP」）。
+    let d = demand_of("24口PoE交换机2台，接12个AP");
+    let lines = d["lines"].as_array().expect("要有 lines");
+    let ap = lines
+        .iter()
+        .find(|l| l["class"] == "ap")
+        .unwrap_or_else(|| panic!("12 个 AP 不许丢：{d}"));
+    assert_eq!(ap["qty"], serde_json::json!(12), "{d}");
+    assert_eq!(ap["label"], serde_json::json!("12台AP"), "层名不带动词：{d}");
+
+    let d = demand_of("24口交换机2台，带4个AP");
+    let ap = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["class"] == "ap")
+        .unwrap_or_else(|| panic!("4 个 AP 不许丢：{d}"));
+    assert_eq!(ap["label"], serde_json::json!("4台AP"), "「带」也不进层名：{d}");
+
+    // 反例：`接入交换机` 的「接」是名字的一部分，剥了就成了「入交换机」。
+    let d = demand_of("接入交换机2台，24个电口");
+    assert!(
+        d["lines"][0]["label"].as_str().unwrap_or("").contains("接入"),
+        "「接入」不许被剥成「入」：{d}"
+    );
+}
+
+#[test]
 fn ap_counted_with_ge_keeps_the_ap_layer() {
     // round 586：AP 常按「个」计（`4 个 AP`）。只认「N 台 + 设备」时右段判不成独立段，
     // 整句并回左段：`24口交换机2台，4个AP` 的 4 个 AP 一个字都不剩；

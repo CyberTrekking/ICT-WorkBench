@@ -296,6 +296,14 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
         // 不剥掉右边就不以数字开头，整句并成一段：24 + 8 被加成 32 口、11 台 8 口交换机整个消失。
         // round 491（review 489 P3-489-1）：`另有 20 台 AP` / `另需 5 台交换机` 这类前缀没进词表，
         // 右边不以数字开头 → 不拆 → 整段并回上一段，20 台 AP 一个字都不剩。
+        // round 587：`接 N 个 AP` / `带 N 台交换机` 是口语里的「另挂一批设备」，
+        // 段首这个动词不剥掉，右段就不以数字开头，整段并回左段、AP 那半句无声消失
+        // （`24口PoE交换机2台，接12个AP`）。只剥单字动词/动词短语，剥完仍要过台数+设备判定。
+        let s = ["再需要", "还需要", "另需要", "另需", "还需", "再需", "另有", "额外", "再要", "还要", "另要", "另加", "再加", "再来", "另外", "需要", "下挂", "连接", "接", "带", "挂", "再", "另"]
+            .iter()
+            .find_map(|w| s.strip_prefix(*w))
+            .map(|r| r.trim_start())
+            .unwrap_or(s);
         let s = ["再需要", "还需要", "另需要", "另需", "还需", "再需", "另有", "额外", "再要", "还要", "另要", "另加", "再加", "再来", "另外", "需要", "再", "另"]
             .iter()
             .find_map(|w| s.strip_prefix(*w))
@@ -1785,6 +1793,29 @@ pub fn bom_layers_with_capacity(
     }
     for (seg_i, seg) in segs.iter().enumerate() {
         let disp: String = origs.get(seg_i).cloned().unwrap_or_else(|| seg.clone());
+        // round 587：段首的「接 / 带 / 连接 / 下挂 / 挂」只表示「另挂一批设备」，不该进层名
+        // （`24口PoE交换机2台，接12个AP` 的 AP 层原来叫「接12台AP」）。
+        // 剥完必须紧跟数字或设备名才算——`接入交换机` 剥掉「接」会剩「入交换机」，不能动。
+        let disp = {
+            let mut d = disp.trim_start();
+            for v in ["下挂", "连接", "接", "带", "挂"] {
+                if let Some(t) = d.strip_prefix(v) {
+                    let t = t.trim_start();
+                    let starts_qty_or_dev = t
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_digit())
+                        || ["交换机", "路由器", "防火墙", "网关", "AP", "无线", "OLT", "机框", "网桥", "服务器", "存储"]
+                            .iter()
+                            .any(|k| t.starts_with(k));
+                    if starts_qty_or_dev {
+                        d = t;
+                    }
+                    break;
+                }
+            }
+            d.to_string()
+        };
         let Some(qty) = qty_of(seg) else {
             // round 510 / 513（T28 P2-506-2 / P2-506-3 / P2-510-2）：
             // 纯端口段（`要 2 台交换机；再要 24 个电口`）不能静默消失，也不能替客户猜归属。
