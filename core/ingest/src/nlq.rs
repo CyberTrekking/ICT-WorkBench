@@ -6177,21 +6177,43 @@ const FIBER_ACCESSORIES: [&str; 10] = [
     "跳线", "配线架", "配线箱", "尾纤", "收发器", "光缆", "耦合器", "终端盒", "插座", "熔接",
 ];
 
+/// `配件词` 后面紧跟的是不是**端口**口径：`光纤跳线接口 / 光纤配线架端口` 说的是要这些口，
+/// 不是要一堆线材（round 609，T28 R14-2：`8个光纤跳线接口` 被吃成「这是耗材」属欠配）。
+fn fiber_port_suffix(after: &str) -> bool {
+    let a = after.trim_start();
+    a.starts_with("口") || a.starts_with("接口") || a.starts_with("端口")
+}
+
 /// `光纤…` 这串字是不是**端口**口径（`光纤` / `光纤模块` / 句子到此为止 都算）。
-/// 只在 `光纤` 后面紧跟配件词时返回 false。
+/// 只在 `光纤` 后面紧跟配件词、且配件词后面没再跟「口 / 接口 / 端口」时返回 false。
 fn fiber_word_is_port(rest: &str) -> bool {
     let Some(tail) = rest.strip_prefix("光纤") else {
         return false;
     };
-    !FIBER_ACCESSORIES.iter().any(|w| tail.starts_with(w))
+    for w in FIBER_ACCESSORIES {
+        if let Some(after) = tail.strip_prefix(w) {
+            return fiber_port_suffix(after);
+        }
+    }
+    true
 }
 
 /// 找句子里命中的配件词（用于出声，别让那几个数字静默消失）。
+/// `光纤跳线接口` 这种「配件词 + 端口词」不算配件，不出声。
 fn fiber_accessory_word(seg: &str) -> Option<&'static str> {
-    FIBER_ACCESSORIES
-        .iter()
-        .copied()
-        .find(|w| seg.contains(&format!("光纤{w}")))
+    FIBER_ACCESSORIES.iter().copied().find(|w| {
+        let pat = format!("光纤{w}");
+        let mut from = 0usize;
+        while let Some(p) = seg[from..].find(&pat) {
+            let hit = from + p;
+            let after = &seg[hit + pat.len()..];
+            if !fiber_port_suffix(after) {
+                return true;
+            }
+            from = hit + pat.len();
+        }
+        false
+    })
 }
 
 pub fn ports_in_for_test(seg: &str) -> Vec<(u32, bool)> {
@@ -8357,11 +8379,21 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
 /// 而拒答那句话又说「你写了 6 台交换机」；客户会以为引擎前后打架。
 pub fn explain_after_refusal(n: &Nlq, err: &str) -> String {
     let mut s = explain(n);
-    if err.contains("你写了") && s.contains("没有认出任何可配单的信息") {
-        s = s.replace(
-            "· 这段需求里没有认出任何可配单的信息\n",
-            "· 认出了设备类型和台数，但端口/规格不够定型号——下面是还差什么\n",
-        );
+    // round 609（T28 R14-1）：原来只认「你写了」四个字，配件那句写的是「你写**的**」，
+    // 一字之差守卫不成立，同一页于是又说「没有认出任何可配单的信息」。口径不该靠一个字撑着。
+    if s.contains("没有认出任何可配单的信息") {
+        if err.contains("配件") {
+            // 配件拒答：认出的确实是数字，但它说的是耗材，别再说「没认出任何东西」。
+            s = s.replace(
+                "· 这段需求里没有认出任何可配单的信息\n",
+                "· 认出了你写的那些数字，但它们说的是耗材/配件、不算端口需求——下面是还差什么\n",
+            );
+        } else if err.contains("你写") {
+            s = s.replace(
+                "· 这段需求里没有认出任何可配单的信息\n",
+                "· 认出了设备类型和台数，但端口/规格不够定型号——下面是还差什么\n",
+            );
+        }
     }
     s
 }

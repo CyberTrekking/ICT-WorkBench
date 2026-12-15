@@ -5245,4 +5245,44 @@ fn fiber_accessories_are_not_port_demands() {
         slots.iter().any(|s| s == "fiber_ports"),
         "2.5G光纤还是光口需求，别被配件判定带跑：{slots:?}"
     );
+
+    // ④ round 609（T28 R14-2）：配件词后面跟「接口 / 端口」说的是**口**，不是线材。
+    // 上一轮把 `8个光纤跳线接口` 一起判成耗材、直接拒答，客户要 8 个光纤口被答成「这是耗材」。
+    for text in ["交换机1台，8个光纤跳线接口", "交换机1台，8个光纤配线架端口"] {
+        let d = demand_of(text);
+        let slots: Vec<String> = d["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|l| {
+                ["hard", "expect"]
+                    .iter()
+                    .flat_map(move |k| l[k].as_array().map(|a| a.to_vec()).unwrap_or_default())
+            })
+            .filter_map(|h| h["slot"].as_str().map(|s| s.to_string()))
+            .collect();
+        assert!(
+            slots.iter().any(|s| s == "fiber_ports"),
+            "{text} 是端口需求，要落 fiber 槽：{slots:?}"
+        );
+        let notes: Vec<String> = d["parse_notes"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        assert!(
+            !notes.iter().any(|n| n.contains("配件")),
+            "{text} 不该被说成配件：{notes:?}"
+        );
+    }
+
+    // ⑤ round 609（T28 R14-1）：拒答页不许一边说「什么都没认出」、一边说「你写的 XX 是配件」
+    // （撞 D-741：同一页两段话不得自相矛盾）。
+    let text = "交换机1台，24个光纤跳线";
+    let e = demand_of_err(text).expect_err("纯配件句仍应拒答");
+    let page = explain_after_refusal(&digest(text), &e);
+    assert!(
+        !page.contains("没有认出任何可配单的信息"),
+        "两段话不许自相矛盾：{page}"
+    );
+    assert!(page.contains("配件"), "要说清是配件：{page}");
 }
