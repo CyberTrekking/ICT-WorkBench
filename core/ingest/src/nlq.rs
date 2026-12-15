@@ -1491,6 +1491,17 @@ pub fn bom_layers_with_capacity(
     text: &str,
     cap: &PortCapacity,
 ) -> Option<(Vec<Value>, Vec<String>)> {
+    bom_layers_core(text, cap, true)
+}
+
+/// round 595（D-729）：`allow_subset` 只在这里用来**防止自递归**——
+/// 分项台数超过总数时不能拆，要退回原句解析，而原句解析正是本函数；
+/// 关掉开关再进来一次，既拿到原句结果，又不会无限递归。
+fn bom_layers_core(
+    text: &str,
+    cap: &PortCapacity,
+    allow_subset: bool,
+) -> Option<(Vec<Value>, Vec<String>)> {
     // round 465（review 464 P2-464-1）：`几十台` / `上百台` 这类给不出确定台数的写法，
     // 原来走分层路径时**绕过了 `to_demand` 的拒答**——`24 口交换机 几十台` 直接出 10 台/3490 元。
     // 台数读不出就没有「按层清单」这回事：这里返回 None，把这句话交回 `to_demand`，
@@ -1504,7 +1515,16 @@ pub fn bom_layers_with_capacity(
     // round 572：「交换机5台，其中2台48口，3台24口」这种「总数 + 其中分项」。
     // 以前整句只出一个「5 台 ≥48 口」：3 台 24 口被抬成 48 口（白花钱），24 口那档整段消失。
     // 分项台数正好等于总数就改写成「48口交换机2台，24口交换机3台」交给既有按层解析。
-    if let Some((clauses, pending, note)) = subset_port_split(text) {
+    if let Some((clauses, pending, note)) = subset_port_split(text).filter(|_| allow_subset) {
+        // round 595（D-729）：分项台数加起来超过总数（`交换机3台，其中2台48口，3台24口`，
+        // 2+3=5 > 3）——客户写自相矛盾了。以前 `subset_port_split` 直接 `return None`，
+        // 整句回去走主循环，读成「3 台 ≥48 口」：24 口那档一个字不留、一句提示没有，
+        // 还按更贵的那档配。现在返回空切分 + 一句矛盾提示，按原句解析并把提示带出去。
+        if clauses.is_empty() && pending.is_none() {
+            let (lines, mut notes) = bom_layers_core(text, cap, false)?;
+            notes.insert(0, note);
+            return Some((lines, notes));
+        }
         // 逐句单独解析再拼：两段同品类一起走，第二段的口数会串到第一段上（本轮实测）。
         let mut lines: Vec<Value> = Vec::new();
         let mut notes: Vec<String> = vec![note];
@@ -4171,7 +4191,12 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
     let pairs = port_pairs(tail)?;
     let asked: u64 = pairs.iter().map(|p| p.0).sum();
     // 只有「分项加起来正好等于总数」才能整体拆；少写了剩余台数就拆成「已知分项 + 端口待定」，
-    // 多写了直接不动（对不上的数不猜）。
+    // 多写了不猜——但也不能一声不响地按更贵那档配（见下面 asked > total 分支）。
+    let listed_early: String = pairs
+        .iter()
+        .map(|(q, ports, mid)| format!("{q} 台 {ports}{mid}口"))
+        .collect::<Vec<_>>()
+        .join(" / ");
     let mut pending: Option<(String, u64)> = if asked < total {
         if asked == 0 || !dev.contains("交换机") {
             return None;
@@ -4181,12 +4206,26 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
         None
     };
     if asked > total {
-        return None;
+        // round 595（D-729）：`交换机3台，其中2台48口，3台24口`（2+3=5 > 3）是客户自相矛盾的写法。
+        // 以前这里 `return None`，调用方退回主循环读成「3 台 ≥48 口」——24 口那档无声消失、
+        // 全按更贵的那档配。现在交回空切分 + 一句提示：不按分项拆、不改台数，先把矛盾说清楚。
+        return Some((
+            Vec::new(),
+            None,
+            format!(
+                "「{}」分项写了 {listed_early}，加起来 {asked} 台，比总数 {total} 台多——前后对不上，不按分项拆，先按原句 {total} 台处理；请核对究竟哪几台是哪种口数",
+                clip(orig, 24)
+            ),
+        ));
     }
     // 改写成「48口交换机2台」这种形式——口数紧贴「口/光口」、设备名在后、台数在最后，
-    // 这是解析层读得最稳的顺序。带速度限定（千兆 / 万兆）的先不碰，留给下一轮。
+    // 这是解析层读得最稳的顺序。
     let mut clauses: Vec<Seed> = Vec::new();
     let mut hundred = false;
+    // round 595（D-732）：子集路径里写了「万兆电口 / 25G 电口」这类库内没有判定槽位的速率，
+    // 以前塞回自然语言就把速率吃掉了、`parse_notes` 一句不提；同样的意思单独写
+    // `8个万兆电口交换机2台` 会出声。两条路径必须一样出声（D-584 / D-586）。
+    let mut rate_unjudged: Vec<String> = Vec::new();
     for (q, ports, mid) in &pairs {
         // 速率限定 → 直接落槽位：万兆光口、千兆电口各自是不同的槽位，
         // 塞回自然语言再解析会把速率读丢（round 575）。
@@ -4228,6 +4267,12 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
                         ports: ports.parse().ok()?,
                     });
                     continue;
+                }
+                let rate = ["万兆", "10G", "25G", "40G", "100G"]
+                    .iter()
+                    .find(|r| mid.contains(*r));
+                if let Some(r) = rate {
+                    rate_unjudged.push(format!("{q} 台 {ports}{mid}口（{r}）"));
                 }
                 let media = if mid.contains('光') { "光口" } else { "口" };
                 clauses.push(Seed::Clause(format!("{ports}{media}{dev_name}{q}台")));
@@ -4272,6 +4317,14 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
         )
     } else {
         note
+    };
+    let note = if rate_unjudged.is_empty() {
+        note
+    } else {
+        format!(
+            "{note}；其中 {} 写的是电口速率（万兆及以上），库里电口只有千兆/2.5G 的判定槽位，先按普通电口口数选、速率没卡——若必须这个速率，请人工确认机型",
+            rate_unjudged.join(" / ")
+        )
     };
     Some((clauses, pending, note))
 }

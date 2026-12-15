@@ -4211,6 +4211,63 @@ fn subset_port_split_makes_one_line_per_port_size() {
     assert_eq!(lines.len(), 1, "没有分项就不许动：{lines:?}");
 }
 
+// round 595（D-729）：分项台数加起来超过总数，是客户自相矛盾的写法
+// （`交换机3台，其中2台48口，3台24口`，2+3=5 > 3）。
+// 以前 `subset_port_split` 直接 return None，整句回主循环读成「3 台 ≥48 口」：
+// 24 口那档一个字不留、一句提示没有，还全按更贵的那档配。现在必须出声、且不改台数。
+#[test]
+fn subset_pairs_exceeding_total_is_surfaced_not_silently_repriced() {
+    let (lines, notes) = bom_layers("交换机3台，其中2台48口，3台24口").expect("要成层");
+    let sum: u64 = lines.iter().filter_map(|l| l["qty"].as_u64()).sum();
+    assert_eq!(sum, 3, "台数按原句走，不许拆出 5 台：{lines:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("加起来 5 台") && n.contains("3 台")),
+        "必须说出「分项 5 台 > 总数 3 台」：{notes:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("请核对")),
+        "要让人知道该核哪句，不能只说「对不上」：{notes:?}"
+    );
+    // 正好相等仍然拆（回归护栏：别把正常拆行一起弄丢）
+    let (lines, notes) = bom_layers("交换机5台，其中2台48口，3台24口").expect("要成层");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        notes.iter().all(|n| !n.contains("加起来 5 台，比总数")),
+        "对得上的不许冒矛盾提示：{notes:?}"
+    );
+}
+
+// round 595（D-732）：子集路径里写「万兆电口」时，速率提示以前丢了——
+// 单写 `8个万兆电口交换机2台` 会出声「没有判定槽位」，拆行路径却一声不响。
+// 两条路径必须一样出声（D-584 / D-586），口数记账仍按普通电口（D-584）。
+#[test]
+fn subset_10g_electric_port_keeps_the_rate_warning() {
+    let (lines, notes) = bom_layers("交换机6台，其中2台8个万兆电口，4台24个电口").expect("要成层");
+    assert_eq!(lines.len(), 2, "仍按两种口数拆两行：{lines:?}");
+    let cu = |v: &serde_json::Value| {
+        v["hard"]
+            .as_array()
+            .and_then(|a| a.iter().find(|h| h["slot"] == "copper_ports"))
+            .and_then(|h| h["at_least"].as_u64())
+    };
+    assert_eq!(cu(&lines[0]), Some(8), "万兆电口按普通电口记账：{lines:?}");
+    assert_eq!(cu(&lines[1]), Some(24), "{lines:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("万兆") && n.contains("速率没卡")),
+        "万兆电口必须出声说「速率没卡」：{notes:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("2 台 8")),
+        "提示要指名是哪个分项：{notes:?}"
+    );
+    // 对照：没有速率限定的普通电口不许冒这条提示
+    let (_l, notes) = bom_layers("交换机6台，其中2台8个电口，4台24个电口").expect("要成层");
+    assert!(
+        notes.iter().all(|n| !n.contains("速率没卡")),
+        "没写速率的许不许冒速率提示：{notes:?}"
+    );
+}
+
 // round 571：客户写「其中 2 台需堆叠」，以前一个字都不提，出成 5 台独立设备，
 // 现场堆不起来才发现。库里没有堆叠参数，不能硬筛，但必须出声。
 #[test]
