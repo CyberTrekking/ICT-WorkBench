@@ -3906,6 +3906,16 @@ enum Seed {
 }
 
 fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, String)> {
+    // round 585：「另一台 48 口」里的「另一」就是 1 台，先归一成阿拉伯数字再切分项。
+    // 摘录给客户看的提示仍用原话（`orig`）。
+    let orig = text;
+    let normalized;
+    let text = if text.contains("另一台") || text.contains("另1台") {
+        normalized = text.replace("另一台", "1台").replace("另1台", "1台");
+        normalized.as_str()
+    } else {
+        text
+    };
     if text.contains('；') || text.contains('。') || text.contains(';') || text.contains('\n') {
         return None;
     }
@@ -3968,11 +3978,34 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
     if !NAMES.iter().any(|n| dev.contains(n)) {
         return None;
     }
+    // round 585：头里常在设备名前写口数——`24口交换机2台，其中1台48口`。
+    // 这个 24 口是**其余那台**的规格，不是那台 48 口的规格。以前整串 dev 跟着 clause 走，
+    // 被改写成「48口24口交换机1台」，回头再解析就是 48+24=72 口，1 台被配成 72 口。
+    let dev_chars: Vec<char> = dev.chars().collect();
+    let mut dk = 0;
+    while dk < dev_chars.len() && dev_chars[dk].is_ascii_digit() {
+        dk += 1;
+    }
+    let base_ports: Option<u32> = if dk > 0 && dev_chars.get(dk) == Some(&'口') {
+        let after: String = dev_chars[dk + 1..].iter().collect();
+        if NAMES.iter().any(|n| after.contains(n)) {
+            dev_chars[..dk].iter().collect::<String>().parse().ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let dev_name: String = if base_ports.is_some() {
+        dev_chars[dk + 1..].iter().collect()
+    } else {
+        dev.clone()
+    };
     let pairs = port_pairs(tail)?;
     let asked: u64 = pairs.iter().map(|p| p.0).sum();
     // 只有「分项加起来正好等于总数」才能整体拆；少写了剩余台数就拆成「已知分项 + 端口待定」，
     // 多写了直接不动（对不上的数不猜）。
-    let pending: Option<(String, u64)> = if asked < total {
+    let mut pending: Option<(String, u64)> = if asked < total {
         if asked == 0 || !dev.contains("交换机") {
             return None;
         }
@@ -4009,7 +4042,7 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
         };
         match slot {
             Some(slot) => clauses.push(Seed::Line {
-                label: dev.clone(),
+                label: dev_name.clone(),
                 qty: *q,
                 slot,
                 ports: ports.parse().ok()?,
@@ -4022,7 +4055,7 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
                     // 现在百兆按普通电口口数落 copper_ports（≥12 口），速率不判、出声让人复核。
                     hundred = true;
                     clauses.push(Seed::Line {
-                        label: dev.clone(),
+                        label: dev_name.clone(),
                         qty: *q,
                         slot: "copper_ports",
                         ports: ports.parse().ok()?,
@@ -4030,7 +4063,7 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
                     continue;
                 }
                 let media = if mid.contains('光') { "光口" } else { "口" };
-                clauses.push(Seed::Clause(format!("{ports}{media}{dev}{q}台")));
+                clauses.push(Seed::Clause(format!("{ports}{media}{dev_name}{q}台")));
             }
         }
     }
@@ -4039,16 +4072,32 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
         .map(|(q, ports, mid)| format!("{q} 台 {ports}{mid}口"))
         .collect::<Vec<_>>()
         .join(" / ");
-    let note = match &pending {
-        Some((_, rest)) => format!(
-            "「{}」里只写了 {listed}（共 {total} 台，其余 {rest} 台端口没写），已把这 {listed} 按口数拆出，剩下 {rest} 台先占位",
-            clip(text, 24)
-        ),
-        None => format!(
-            "「{}」里分了两种口数（{listed}），已按各自口数拆成 {} 行配，合计 {total} 台",
-            clip(text, 24),
-            pairs.len()
-        ),
+    // round 585：头里已经写了口数（`24口交换机2台`），剩下那几台就按头里的口数配，
+    // 不再当「端口待定、不参与计价」的占位——客户其实已经把规格说清了。
+    let mut base_rest: Option<(u32, u64)> = None;
+    if let (Some(bp), Some((_, rest))) = (base_ports, &pending) {
+        clauses.push(Seed::Clause(format!("{bp}口{dev_name}{rest}台")));
+        base_rest = Some((bp, *rest));
+        pending = None;
+    }
+    let note = if let Some((bp, rest)) = base_rest {
+        format!(
+            "「{}」里写了 {listed}，其余 {rest} 台按头里的 {bp} 口算（共 {total} 台），已拆成 {} 行配",
+            clip(orig, 24),
+            clauses.len()
+        )
+    } else {
+        match &pending {
+            Some((_, rest)) => format!(
+                "「{}」里只写了 {listed}（共 {total} 台，其余 {rest} 台端口没写），已把这 {listed} 按口数拆出，剩下 {rest} 台先占位",
+                clip(orig, 24)
+            ),
+            None => format!(
+                "「{}」里分了两种口数（{listed}），已按各自口数拆成 {} 行配，合计 {total} 台",
+                clip(orig, 24),
+                pairs.len()
+            ),
+        }
     };
     let note = if hundred {
         format!(

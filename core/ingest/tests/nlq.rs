@@ -3839,6 +3839,54 @@ fn bare_subset_ports_split_without_marker_words() {
 // round 577：`24口和48口各若干` 这种并列的裸口数，以前累加成「每台 72 口」。
 // 既不能加也不能挑一个，只能问客户拆开写；`24个电口和4个光口` 是两种介质，不算并列。
 #[test]
+fn head_port_is_the_rest_spec_not_added_to_the_split_unit() {
+    // round 585：`24口交换机2台，其中1台48口` 里的 24 口是**其余那台**的规格。
+    // 以前它跟着 48 口那台一起进 clause，变成「48口24口交换机1台」，回头解析成 48+24=72 口。
+    fn priced(t: &str) -> Vec<(u64, u64)> {
+        let d = demand_of(t);
+        let mut got: Vec<(u64, u64)> = d["lines"]
+            .as_array()
+            .expect("要有 lines")
+            .iter()
+            .filter_map(|l| {
+                let at = l.get("hard")?.get(0)?.get("at_least")?.as_u64()?;
+                Some((l.get("qty")?.as_u64()?, at))
+            })
+            .collect();
+        got.sort();
+        got
+    }
+
+    assert_eq!(
+        priced("24口交换机2台，其中1台48口"),
+        vec![(1, 24), (1, 48)],
+        "1 台 48 + 1 台 24，不许并成 72 口"
+    );
+    assert_eq!(
+        priced("24口交换机5台，其中2台48口"),
+        vec![(2, 48), (3, 24)],
+        "2 台 48 + 3 台 24"
+    );
+    // 「另一台」就是 1 台，别当成合计 2 台都给 48+24。
+    assert_eq!(
+        priced("24口交换机2台，另一台48口"),
+        vec![(1, 24), (1, 48)],
+        "另一台 = 1 台"
+    );
+
+    // 头里没写口数就还是占位（补一句口数才配），不许凭空给 24 口。
+    let d = demand_of("交换机2台，其中1台48口");
+    assert_eq!(d["lines"].as_array().unwrap().len(), 2, "{d}");
+    let pending = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l.get("pending_spec") == Some(&serde_json::json!(true)))
+        .count();
+    assert_eq!(pending, 1, "其余 1 台应是待定占位：{d}");
+}
+
+#[test]
 fn refusal_does_not_claim_nothing_was_recognised() {
     // round 584：`交换机6台` 只写台数没写端口——必须拒答，但拒答时清单不许先说
     // 「没有认出任何可配单的信息」，紧接着又说「你写了 6 台交换机」。
