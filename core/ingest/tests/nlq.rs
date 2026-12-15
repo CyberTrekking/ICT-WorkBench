@@ -3737,6 +3737,42 @@ fn explicit_poe_watts_become_hard_constraints() {
     );
 }
 
+// round 574：`交换机5台，其中2台48口` 以前出「5 台 ≥48 口」——3 台没写端口，
+// 却被按 48 口一起配，报价偏高还看不出。现在只按写明的口数拆那 2 台，其余按台数占位、不计价。
+#[test]
+fn unspecified_rest_of_a_subset_split_is_held_as_pending() {
+    let (lines, notes) = bom_layers("交换机5台，其中2台48口").expect("要成层");
+    assert_eq!(lines.len(), 2, "已知分项 + 待定占位：{lines:?}");
+    assert_eq!(lines[0]["qty"].as_u64(), Some(2));
+    assert_eq!(
+        lines[0]["hard"][0]["at_least"].as_u64(),
+        Some(48),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1]["qty"].as_u64(), Some(3), "剩下 3 台：{lines:?}");
+    assert_eq!(
+        lines[1]["pending_spec"].as_bool(),
+        Some(true),
+        "端口没写的行要标待定：{lines:?}"
+    );
+    assert!(
+        lines[1]["hard"].as_array().is_some_and(|a| a.is_empty()),
+        "待定行不许凭空造端口约束：{lines:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("其余 3 台")),
+        "要告诉客户还差 3 台的端口：{notes:?}"
+    );
+    // 「其余 N 台 P 口」同样拆：写明的按 P 口，剩下占位
+    let (lines, _n) = bom_layers("交换机5台，其余3台24口").expect("要成层");
+    assert_eq!(lines[0]["qty"].as_u64(), Some(3));
+    assert_eq!(lines[1]["qty"].as_u64(), Some(2), "{lines:?}");
+    assert_eq!(lines[1]["pending_spec"].as_bool(), Some(true), "{lines:?}");
+    // 反例：分项台数超过总数时不许拆（数对不上就不猜）
+    let (lines, _n) = bom_layers("交换机5台，其中3台48口，3台24口").expect("要成层");
+    assert_eq!(lines.len(), 1, "对不上的数不许拆：{lines:?}");
+}
+
 // round 573：`48个电口接入交换机2台，24个电口接入交换机4台` 两段都读成 24 口——
 // 多段清单里 to_demand 把「48个电口」当整单合计再除台数，同一句话单独读却是每台 48（欠配）。
 #[test]
@@ -3795,9 +3831,11 @@ fn subset_port_split_makes_one_line_per_port_size() {
             .any(|h| h["slot"] == "fiber_ports")),
         "两行都要按光口：{lines:?}"
     );
-    // 反例：分项台数对不上总数就不许猜（2+?≠5），维持原句一行
+    // 分项只写了其中几台：已知的按口数拆，其余按台数占位（round 574 起，见
+    // unspecified_rest_of_a_subset_split_is_held_as_pending）
     let (lines, _n) = bom_layers("交换机5台，其中2台48口").expect("要成层");
-    assert_eq!(lines.len(), 1, "信息不全时不许瞎拆：{lines:?}");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[1]["pending_spec"].as_bool(), Some(true), "{lines:?}");
     let (lines, _n) = bom_layers("24口交换机5台").expect("要成层");
     assert_eq!(lines.len(), 1, "没有分项就不许动：{lines:?}");
 }

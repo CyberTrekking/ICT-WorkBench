@@ -1086,7 +1086,7 @@ pub fn bom_layers_with_capacity(
     // round 572：「交换机5台，其中2台48口，3台24口」这种「总数 + 其中分项」。
     // 以前整句只出一个「5 台 ≥48 口」：3 台 24 口被抬成 48 口（白花钱），24 口那档整段消失。
     // 分项台数正好等于总数就改写成「48口交换机2台，24口交换机3台」交给既有按层解析。
-    if let Some((clauses, note)) = subset_port_split(text) {
+    if let Some((clauses, pending, note)) = subset_port_split(text) {
         // 逐句单独解析再拼：两段同品类一起走，第二段的口数会串到第一段上（本轮实测）。
         let mut lines: Vec<Value> = Vec::new();
         let mut notes: Vec<String> = vec![note];
@@ -1094,6 +1094,22 @@ pub fn bom_layers_with_capacity(
             let (mut l, mut n) = bom_layers_with_capacity(c, cap)?;
             lines.append(&mut l);
             notes.append(&mut n);
+        }
+        // 分项只写了其中几台、其余端口没写：按台数占位，不猜端口、不参与计价。
+        if let Some((dev, rest)) = pending {
+            lines.push(json!({
+                "label": dev,
+                "class": "switch",
+                "qty": rest,
+                "hard": [],
+                "expect": [],
+                "port_basis": null,
+                "pending_spec": true,
+                "pricing": "excluded",
+            }));
+            notes.push(format!(
+                "其余 {rest} 台的端口没写：先按台数占位、不参与计价；补一句「其余 {rest} 台 24 口」就能一并配"
+            ));
         }
         return Some((lines, notes));
     }
@@ -3509,11 +3525,11 @@ fn canon_port_phrase(seg: &str) -> String {
 ///
 /// 只在分项台数**正好等于**总数、且至少两组时改写；对不上就不猜（维持原句，不静默改数）。
 /// 设备名必须认得出（`has_device`），避免把「楼层5台，其中…」这类改坏。
-fn subset_port_split(text: &str) -> Option<(Vec<String>, String)> {
+fn subset_port_split(text: &str) -> Option<(Vec<String>, Option<(String, u64)>, String)> {
     if text.contains('；') || text.contains('。') || text.contains(';') || text.contains('\n') {
         return None;
     }
-    let (marker, mi) = ["其中", "（", "("]
+    let (marker, mi) = ["其中", "其余", "剩余", "（", "("]
         .iter()
         .find_map(|m| text.find(m).map(|i| (*m, i)))?;
     let head = &text[..mi];
@@ -3543,7 +3559,18 @@ fn subset_port_split(text: &str) -> Option<(Vec<String>, String)> {
         return None;
     }
     let pairs = port_pairs(tail)?;
-    if pairs.len() < 2 || pairs.iter().map(|p| p.0).sum::<u64>() != total {
+    let asked: u64 = pairs.iter().map(|p| p.0).sum();
+    // 只有「分项加起来正好等于总数」才能整体拆；少写了剩余台数就拆成「已知分项 + 端口待定」，
+    // 多写了直接不动（对不上的数不猜）。
+    let pending: Option<(String, u64)> = if asked < total {
+        if asked == 0 || !dev.contains("交换机") {
+            return None;
+        }
+        Some((dev.clone(), total - asked))
+    } else {
+        None
+    };
+    if asked > total {
         return None;
     }
     // 改写成「48口交换机2台」这种形式——口数紧贴「口/光口」、设备名在后、台数在最后，
@@ -3556,17 +3583,23 @@ fn subset_port_split(text: &str) -> Option<(Vec<String>, String)> {
         let media = if mid.contains('光') { "光口" } else { "口" };
         clauses.push(format!("{ports}{media}{dev}{q}台"));
     }
-    let note = format!(
-        "「{}」里分了两种口数（{}），已按各自口数拆成 {} 行配，合计 {total} 台",
-        clip(text, 24),
-        pairs
-            .iter()
-            .map(|(q, ports, mid)| format!("{q} 台 {ports}{mid}口"))
-            .collect::<Vec<_>>()
-            .join(" / "),
-        pairs.len()
-    );
-    Some((clauses, note))
+    let listed = pairs
+        .iter()
+        .map(|(q, ports, mid)| format!("{q} 台 {ports}{mid}口"))
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let note = match &pending {
+        Some((_, rest)) => format!(
+            "「{}」里只写了 {listed}（共 {total} 台，其余 {rest} 台端口没写），已把这 {listed} 按口数拆出，剩下 {rest} 台先占位",
+            clip(text, 24)
+        ),
+        None => format!(
+            "「{}」里分了两种口数（{listed}），已按各自口数拆成 {} 行配，合计 {total} 台",
+            clip(text, 24),
+            pairs.len()
+        ),
+    };
+    Some((clauses, pending, note))
 }
 
 /// 从「2台48口，3台24口」「2 台 48 个电口」里抠 (台数, 口数原文)。
