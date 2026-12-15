@@ -1071,6 +1071,143 @@ impl PortCapacity {
 /// 出「20 台 × 每台 24 口 = 480 口」——终端数量和设备数量混成一个数。
 /// 摘掉终端小句后，剩下的交换机小句自己带台数（2 台），不再被终端台数顶掉。
 /// 返回（剩下的句子，终端功率说明）。
+/// round 581：「共 3 层，每层 24 口交换机 2 台」这类**层数 × 每层台数**的写法。
+///
+/// 原实现只读「2 台」，3 层完全不参与——三层楼只配两台交换机，静默欠配一半以上。
+/// 只认「每层」+ 明确的层数（`共 3 层` / `3 层楼` / `1-3 层`），且全句只有一处「每层」才乘；
+/// 「三层交换机」是设备品类，不是楼层，层数判据里只认阿拉伯数字，避免误伤。
+fn floor_multiplier(text: &str) -> Option<(String, String)> {
+    if !text.contains("每层") {
+        return None;
+    }
+    // 层数：共 N 层 / N 层楼 / a-b 层（含 a、b 两端）
+    let chars: Vec<char> = text.chars().collect();
+    let mut layers: Option<u64> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let start = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            let first: u64 = chars[start..i].iter().collect::<String>().parse().ok()?;
+            // 区间：1-3 层
+            if i + 1 < chars.len() && (chars[i] == '-' || chars[i] == '~') && chars[i + 1].is_ascii_digit() {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j].is_ascii_digit() {
+                    j += 1;
+                }
+                let second: u64 = chars[i + 1..j].iter().collect::<String>().parse().ok()?;
+                if second > first && j < chars.len() && chars[j] == '层' {
+                    layers = Some(second - first + 1);
+                    break;
+                }
+                i = j;
+                continue;
+            }
+            // 共 N 层 / N 层楼
+            let mut j = i;
+            while j < chars.len() && chars[j] == ' ' {
+                j += 1;
+            }
+            if j < chars.len() && chars[j] == '层' {
+                let after = chars.get(j + 1).copied().unwrap_or(' ');
+                let before_has_gong = chars[..start].iter().collect::<String>().ends_with('共');
+                if before_has_gong || after == '楼' || after == '建' {
+                    layers = Some(first);
+                    break;
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    let layers = layers?;
+    if layers < 2 {
+        return None;
+    }
+    let segs: Vec<&str> = text
+        .split(['，', ',', '；', ';'])
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
+    let per: Vec<&str> = segs.iter().copied().filter(|x| x.contains("每层")).collect();
+    if per.len() != 1 {
+        return None;
+    }
+    let seg = per[0];
+    // 台数：本段最后一个「台」前面的数字
+    let sc: Vec<char> = seg.chars().collect();
+    let t_end = sc.iter().rposition(|c| *c == '台')?;
+    let mut d = t_end;
+    while d > 0 && sc[d - 1].is_ascii_digit() {
+        d -= 1;
+    }
+    let qty: u64 = if d == t_end {
+        // 中文数字（`每层一台`）：只认 一~十，别的写法不猜
+        let cn = if t_end > 0 { sc[t_end - 1] } else { ' ' };
+        match cn {
+            '一' => 1,
+            '二' | '两' => 2,
+            '三' => 3,
+            '四' => 4,
+            '五' => 5,
+            '六' => 6,
+            '七' => 7,
+            '八' => 8,
+            '九' => 9,
+            '十' => 10,
+            _ => return None,
+        }
+    } else {
+        sc[d..t_end].iter().collect::<String>().parse().ok()?
+    };
+    if qty == 0 {
+        return None;
+    }
+    let total = qty * layers;
+    // 改写这一段：只保留「每层」之后的部分（`2台24口交换机`），把台数换成总数。
+    // 原来从整段里倒着砍「层」字，`1-3层每层2台…` 会砍到「每层」自己身上，改出「1-3层每6台」。
+    let per_k = seg.find("每层")? + "每层".chars().map(|c| c.len_utf8()).sum::<usize>();
+    let rest: Vec<char> = seg[per_k..].chars().collect();
+    let rt = rest.iter().rposition(|c| *c == '台')?;
+    let mut rd = rt;
+    while rd > 0 && rest[rd - 1].is_ascii_digit() {
+        rd -= 1;
+    }
+    let head: String = rest[..rd].iter().collect();
+    let tail: String = rest[rt..].iter().collect();
+    let new_seg = format!("{head}{total}{tail}");
+    let others: Vec<&str> = segs
+        .iter()
+        .copied()
+        .filter(|x| !x.contains("每层") && !is_floor_only(x))
+        .collect();
+    let mut out = others.join("，");
+    if !out.is_empty() {
+        out.push('，');
+    }
+    out.push_str(&new_seg);
+    Some((
+        out,
+        format!(
+            "「{}」按 {layers} 层 × 每层 {qty} 台 = {total} 台读（层数写法按乘法算；若有楼层不需要设备请改写成逐层台数）",
+            clip(text, 26)
+        ),
+    ))
+}
+
+/// 只描述楼层数的片段（`共3层`、`3层楼`），不携带设备信息。
+fn is_floor_only(seg: &str) -> bool {
+    let s = seg.trim();
+    if !s.contains('层') {
+        return false;
+    }
+    s.chars().all(|c| {
+        c == '层' || c == '楼' || c == '共' || c == ' ' || c == '-' || c == '~' || c.is_ascii_digit()
+    })
+}
+
 /// 受电终端的台数与每台功率（`20台摄像头，每台8W` → (20, 8)）。
 /// 只在写明了「N 台/个 + 终端词」时给台数，`每台8W` 这类没有台数的段落不参与。
 fn terminal_qty_watts(text: &str) -> (Option<u64>, Option<f64>) {
@@ -1266,6 +1403,12 @@ pub fn bom_layers_with_capacity(
     // `交换机 24 口 2 台；20 万个` 直接出 349 元、`20 万个` 无声消失。同一道守卫两处都挂。
     if ambiguous_ge_units(text).is_some() {
         return None;
+    }
+    // round 581：层数 × 每层台数（`共3层，每层24口交换机2台` → 6 台）。
+    if let Some((rewritten, fnote)) = floor_multiplier(text) {
+        let (mut lines, mut notes) = bom_layers_with_capacity(&rewritten, cap)?;
+        notes.push(fnote);
+        return Some((lines, notes));
     }
     // round 579：终端小句摘掉再解析（`20台摄像头，每台8W，24口PoE交换机2台` 的 20 不是交换机台数）。
     if let Some((bare, tnote)) = strip_terminal_clauses(text) {

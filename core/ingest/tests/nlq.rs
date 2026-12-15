@@ -3737,6 +3737,25 @@ fn explicit_poe_watts_become_hard_constraints() {
     );
 }
 
+// round 581：「共 3 层，每层 2 台」原来只读成 2 台——三层楼配两台交换机，欠配一半以上。
+#[test]
+fn floor_count_multiplies_the_per_floor_qty() {
+    let (lines, notes) = bom_layers("共3层，每层24口交换机2台").expect("要成层");
+    assert_eq!(lines[0]["qty"].as_u64(), Some(6), "3 层 × 2 台：{lines:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("3 层 × 每层 2 台 = 6 台")),
+        "要写明这是按乘法读的：{notes:?}"
+    );
+    // 区间写法 + 中文数字
+    let (l, _) = bom_layers("1-3层每层2台24口交换机").expect("要成层");
+    assert_eq!(l[0]["qty"].as_u64(), Some(6), "{l:?}");
+    let (l, _) = bom_layers("3层楼，每层一台24口交换机").expect("要成层");
+    assert_eq!(l[0]["qty"].as_u64(), Some(3), "{l:?}");
+    // 反例：没有层数就照原样（不许凭空乘）
+    let (l, _) = bom_layers("每层24口交换机2台").expect("要成层");
+    assert_eq!(l[0]["qty"].as_u64(), Some(2), "{l:?}");
+}
+
 // round 580：分项里出现「百兆电口」，库里没有百兆槽位，原来整句拆行直接放弃，
 // `交换机2台，其中1台12个百兆电口，1台24个千兆电口` 于是并成「2 台 24 千兆」，12 口那台消失。
 #[test]
