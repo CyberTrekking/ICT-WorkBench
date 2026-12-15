@@ -5355,6 +5355,20 @@ fn fiber_accessories_are_not_port_demands() {
         vec!["copper_ports".to_string()],
         "带型号码的配线架也只该剩电口：{slots:?}"
     );
+    // ⑧ round 614（T28 R19-1）：拒答要照抄客户原话——不许拼成「光纤光纤配线架」，
+    // 也不许把 `24口RJ45配线架` 改写成「光纤配线架」。
+    let e = demand_of_err("交换机1台，48口LC光纤配线架").expect_err("纯配件句应拒答");
+    assert!(!e.contains("光纤光纤"), "文案不许拼串：{e}");
+    assert!(
+        e.contains("48口LC光纤配线架"),
+        "要引用客户原话那一整段：{e}"
+    );
+    let e = demand_of_err("交换机1台，24口RJ45配线架").expect_err("纯配件句应拒答");
+    assert!(
+        e.contains("RJ45配线架"),
+        "客户写的是 RJ45，不许改写成光纤配线架：{e}"
+    );
+
     // 防修反：真写了 48 口的交换机照记 48，别被配件判定带跑
     let d = demand_of("交换机1台，48口交换机");
     assert_eq!(

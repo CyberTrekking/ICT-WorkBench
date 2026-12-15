@@ -1495,7 +1495,7 @@ pub fn bom_layers_with_capacity(
     // round 607（T28 r12 挂账 2）：`光纤跳线 / 配线架 / 收发器` 在 `ports_in` 里被跳过、
     // 不再落光口硬约束；但跳过不能静默——这里统一补一句，客户才知道那几个数字去哪了。
     // 只加在 pub 包装上（内部递归走 `bom_layers_core`），不会重复。
-    if let Some(w) = fiber_accessory_word(text) {
+    if let Some((w, _)) = fiber_accessory_word(text) {
         let note = format!(
             "「{w}」是耗材/配件，不是端口需求——已不计入端口数（配主机时随附；若要单独采购请另列一行说明数量）"
         );
@@ -6267,8 +6267,11 @@ fn strip_fiber_accessory_qty(text: &str) -> String {
         while k < cs.len() && (cs[k] == ' ' || cs[k] == '个') {
             k += 1;
         }
+        // 紧贴字母的数字是型号码的一部分（`RJ45配线架` 的 45、`LC` 后面的数字），
+        // 抹掉会把客户原话改写成「口RJ配线架」——拒答要引用原话，不能自己改字。
+        let glued_to_code = i > 0 && cs[i - 1].is_ascii_alphabetic();
         let head: String = cs[k..(k + 24).min(cs.len())].iter().collect();
-        if fiber_accessory_head(&head) {
+        if !glued_to_code && fiber_accessory_head(&head) {
             i = k; // 数字和量词一起丢掉，配件词留着（出声要用）
             continue;
         }
@@ -6297,24 +6300,40 @@ fn strip_fiber_accessory_qty(text: &str) -> String {
 
 /// 找句子里命中的配件词（用于出声，别让那几个数字静默消失）。
 /// `光纤跳线接口` 这种「配件词 + 端口词」不算配件，不出声。
-fn fiber_accessory_word(seg: &str) -> Option<String> {
-    // 出声用的展示串：写了「光纤」就带上前缀，写成「24口RJ45配线架」就只说「配线架」。
+fn fiber_accessory_word(seg: &str) -> Option<(String, String)> {
+    // 出声用的展示串**照抄客户原话那一段**（最多往前 8 个字，遇标点/空格停）。
+    // round 614（T28 R19-1）：原来拼 `「光纤{w}」`，而 w 自己已含「光纤」→ 文案成了
+    // 「光纤光纤配线架」；`24口RJ45配线架` 又被改写成「光纤配线架」（客户根本没写光纤）。
     for acc in FIBER_ACCESSORIES {
         let mut from = 0usize;
         while let Some(p) = seg[from..].find(acc) {
             let hit = from + p;
             let after = &seg[hit + acc.len()..];
-            let before = &seg[..hit];
-            let is_port = fiber_port_suffix(after);
-            let prefixed = before.ends_with("光纤");
-            if !is_port {
-                return Some(if prefixed {
-                    format!("光纤{acc}")
-                } else {
-                    acc.to_string()
-                });
+            if fiber_port_suffix(after) {
+                from = hit + acc.len();
+                continue;
             }
-            from = hit + acc.len();
+            let before = &seg[..hit];
+            let mut start = hit;
+            let mut taken = 0usize;
+            for (i, c) in before.char_indices().rev() {
+                if matches!(c, '，' | ',' | '；' | ';' | '。' | '、' | '（' | '(' | ' ') {
+                    break;
+                }
+                taken += 1;
+                if taken > 8 {
+                    break;
+                }
+                start = i;
+            }
+            let disp: String = seg[start..hit + acc.len()].trim().to_string();
+            // 第二个值只给「配件另按「X N 根」」这句用：别把台数再拼一遍（「24个光纤跳线 N 根」）。
+            let bare = if disp.contains(&format!("光纤{acc}")) {
+                format!("光纤{acc}")
+            } else {
+                acc.to_string()
+            };
+            return Some((disp, bare));
         }
     }
     None
@@ -8280,9 +8299,11 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
             };
             // round 607（T28 r12 挂账 2）：写的是「光纤跳线 / 配线架 / 收发器」时，
             // 上面那句「你没写要几个口」就是答错题——客户写了 24，只是那 24 是线材不是端口。
-            if let Some(w) = fiber_accessory_word(title) {
+            // round 614（T28 R19-1）：引用**未抹除的原话**——抹除后的 title 里数字已经没了，
+            // 照它引用会把「48口LC光纤配线架」写成「口LC光纤配线架」，等于替客户改了字。
+            if let Some((w, bare)) = fiber_accessory_word(title_raw) {
                 return Err(format!(
-                    "你写的「光纤{w}」是耗材/配件，不是端口需求——引擎不拿这个数去选机型。要配交换机请补一句「每台 N 个电口 / N 个光口」，配件另按「光纤{w} N 根」单列一行{load}"
+                    "你写的「{w}」是耗材/配件，不是端口需求——引擎不拿这个数去选机型。要配交换机请补一句「每台 N 个电口 / N 个光口」，配件另按「{bare} N 根」单列一行{load}"
                 ));
             }
             return Err(format!(
@@ -8431,7 +8452,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     }
     // round 607（T28 r12 挂账 2）：光纤跳线 / 配线架 / 收发器这类配件已在 `ports_in` 里跳过，
     // 不能静默——统一说一句，客户才知道那几个数字去哪了。
-    if let Some(w) = fiber_accessory_word(title) {
+    if let Some((w, _)) = fiber_accessory_word(title) {
         notes.push(format!(
             "「{w}」是耗材/配件，不是端口需求——已不计入端口数（配主机时随附；若要单独采购请另列一行说明数量）"
         ));
