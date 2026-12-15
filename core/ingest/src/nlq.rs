@@ -481,6 +481,77 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
     (out, changed)
 }
 
+/// 一段里并列写了多组「口数 + 台数」时切成多段（round 567）。
+///
+/// `交换机：48口×2台，24口×3台` 原来整段只认第一组（48 口 2 台），`24口×3台` 静默消失；
+/// `48口2台，24口3台` 更糟——两组口数被加在一起，成了「每台 ≥72 口、2 台」。
+/// 切法：按每个「数字 +（个）(电|光…)?口」的起点下刀，要求**每一片自己带台数**；
+/// 有一片不带台数（`24口交换机10台（含4个光口）` 的「4个光口」）就整段不动，交给下游按原样读。
+fn split_port_qty_pairs(seg: &str) -> Vec<String> {
+    let chars: Vec<char> = seg.chars().collect();
+    let mut port_at: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut j = i;
+        while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '.') {
+            j += 1;
+        }
+        // 数字后面 4 个字以内出现「口」、且中间没撞上「台」或另一个数字 → 这是口数
+        let mut is_port = false;
+        let mut k = j;
+        let stop = (j + 4).min(chars.len());
+        while k < stop {
+            if chars[k] == '口' {
+                is_port = true;
+                break;
+            }
+            if chars[k] == '台' || chars[k].is_ascii_digit() {
+                break;
+            }
+            k += 1;
+        }
+        if is_port {
+            port_at.push(start);
+            i = k + 1;
+        } else {
+            i = j;
+        }
+    }
+    if port_at.len() < 2 {
+        return vec![seg.to_string()];
+    }
+    let mut pieces: Vec<String> = Vec::new();
+    for (idx, &c) in port_at.iter().enumerate() {
+        let start = if idx == 0 { 0 } else { c };
+        let end = port_at.get(idx + 1).copied().unwrap_or(chars.len());
+        let raw: String = chars[start..end].iter().collect();
+        let trimmed = raw.trim().trim_matches(|c: char| c == '，' || c == ',' || c == '、');
+        if trimmed.is_empty() {
+            return vec![seg.to_string()];
+        }
+        pieces.push(trimmed.to_string());
+    }
+    if pieces.iter().any(|p| qty_of(p).is_none()) {
+        return vec![seg.to_string()];
+    }
+    // 后几片常只剩「24口×3台」，设备名写在最前面那一组上——补回去，层名才不退化成一个口数。
+    const NAMES: [&str; 7] = ["交换机", "网桥", "OLT", "机框", "防火墙", "路由器", "网关"];
+    let head_name = NAMES.iter().find(|n| pieces[0].contains(**n)).copied();
+    if let Some(name) = head_name {
+        for p in pieces.iter_mut().skip(1) {
+            if !NAMES.iter().any(|n| p.contains(n)) {
+                *p = format!("{name} {p}");
+            }
+        }
+    }
+    pieces
+}
+
 /// 纯端口段的「紧邻主人」（round 565 / 566）。
 ///
 /// 两种情形都按「上一段那台设备」算：
@@ -1112,6 +1183,16 @@ pub fn bom_layers_with_capacity(
             for p in &pieces { compound_pieces.insert(p.clone()); }
         }
         for piece in pieces {
+            // round 567：一段里并列写了多组「口数 + 台数」（`交换机：48口×2台，24口×3台`）——
+            // 原来只认第一组，后面几组一个字都不提，客户要的 3 台 24 口机整批消失。
+            let paired = split_port_qty_pairs(&piece);
+            if paired.len() > 1 {
+                for pp in paired {
+                    segs.push(pp.clone());
+                    origs.push(pp);
+                }
+                continue;
+            }
             // round 522：`1 台网关，24 个电口` 拆成两段，让 24 口走「候选唯一才挂」而不是硬贴网关。
             // 只在**确实被逗号拆过**的句子里拆尾巴（`comma_split`）：`2 台交换机，24 个电口` 这种
             // 右边不是设备的句子，split_comma_layers 不动它，整段本来就该按「2 台、24 口」读；

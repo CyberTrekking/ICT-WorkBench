@@ -3707,6 +3707,41 @@ fn fiber_interface_wording_counts_as_gigabit_fiber_ports() {
     assert_eq!(get("copper_gige_ports"), 16, "16 个千兆电接口不能被记成光口：{hard:?}");
 }
 
+// round 567：一段里并列写多组「口数 + 台数」，原来只认第一组、后面整批静默消失；
+// `48口2台，24口3台` 更糟——两组口数加在一起成「每台 ≥72 口」。
+#[test]
+fn several_port_qty_pairs_in_one_segment_become_several_lines() {
+    let d = demand_of("交换机：48口×2台，24口×3台");
+    let lines = d["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "两组各一行：{lines:?}");
+    let has = |slot: &str, n: f64| {
+        lines.iter().any(|l| {
+            l["hard"].as_array().map(|h| {
+                h.iter().any(|x| x["slot"] == slot && x["at_least"].as_f64() == Some(n))
+            }).unwrap_or(false)
+        })
+    };
+    assert!(has("copper_ports", 48.0), "48 口 2 台要在：{lines:?}");
+    assert!(has("copper_ports", 24.0), "24 口 3 台也要在：{lines:?}");
+    assert_eq!(lines.iter().filter(|l| l["qty"] == 3).count(), 1, "3 台那行：{lines:?}");
+
+    // 两组口数不许加在一起
+    let d = demand_of("48口2台，24口3台");
+    let lines = d["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "两组各一行：{lines:?}");
+    assert!(
+        !lines.iter().any(|l| l["hard"].as_array().map(|h| h.iter().any(|x| x["at_least"].as_f64() == Some(72.0))).unwrap_or(false)),
+        "48+24 不许加成 72：{lines:?}"
+    );
+
+    // 反例：`（含4个光口）` 是同一台的附件，不带台数，不许被切开
+    let d = demand_of("24口交换机10台（含4个光口）");
+    let lines = d["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "仍该只有一行：{lines:?}");
+    let hard = lines[0]["hard"].as_array().unwrap();
+    assert!(hard.iter().any(|h| h["slot"] == "fiber_ports" && h["at_least"].as_f64() == Some(4.0)));
+}
+
 // round 566：同一台后面续写另一种介质（`核心交换机1台，8个电口，4个光口`），
 // 原来 4 个光口判成「候选不唯一」进 unattached——光口需求归零、核心层按纯电口机配。
 #[test]
