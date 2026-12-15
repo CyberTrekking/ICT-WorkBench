@@ -1283,6 +1283,14 @@ graph LR
 
 **round 533（探针补「父子边全集哈希」列）**：T28 实测措辞指纹看不见「接在谁下面」——父边从「8口接入层交换机」换成「智能网核心交换机」，`h` 一字不变。探针行加第 5 列 `e:<sha6>`（连接表「子 → 父」边排序去重哈希），ERR/拒答行记空集哈希 `E0`；`check_probe_baseline` 加缺列守卫 + 元测试 2 条。两侧实证：父边换掉旧 `h` 仍全 0（盲）、新 `e` 6df9f1→37bf6d（命中）；只改措辞 `h`/`e` 都不变。基线 411 条全行加列、数据列未改。验收 `cargo test` **883/0**、CI 53 PASS/0 FAIL。
 
+**round 593（型号列不是端口参数名）**：「规格型号」列的 `SW-24G4SFP` 会被别名 `sfp` 命中，再拿右侧数量（10）当值 → 硬约束「≥10 个光口」，10 台普通接入交换机被逼成 10 光口机型。判据：整格纯 ASCII、长度 >6、别名只是其中一段 → 当型号跳过（整格就是 `SFP` 仍照常认）；只给型号的行改提示「只给了型号「…」，没写端口/规格参数——按型号建层，选型没有硬约束，建议补口数」。用例 `model_column_is_not_read_as_port_param_name`，**964→965**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
+
+**round 592（整十台数不再腰斩）**：`qty_value` 无条件去掉尾部 0，把「10」读成「1」、「100」读成「1」——10 台交换机按 1 台报价且不出声。改成只去小数尾巴（5.00 → 5、20.000 → 20）。用例 `quantities_ending_in_zero_keep_their_value`，**963→964**；探针 0 差、案例金额不变、CI 54 PASS/0 FAIL/1 SKIP。
+
+**round 591（短特征格第二个指标不丢）**：`24个千兆电口，4个千兆光口` 这格被当「参数名格」配上数量 16，既冒「同时命中多个槽位」的假待办，又把 4 个光口整条丢掉。现在自带值的格（数字紧跟口/个/台/瓦）走描述通道，一格可出多个槽位；电口 24 + 光口 4 都进硬约束。用例 `short_feature_cell_keeps_every_stated_port_count`，**962→963**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
+
+**round 590（合计/小计/税金不进另需采购）**：清单页脚的「合计/小计/税金」和重复表头原来落到「名称看不出是网络设备」，被当物品列进「另需采购」——客户以为还要去别家买一台「合计」。新增 `is_summary_or_header` 直接跳过这些行。用例 `summary_and_header_rows_do_not_become_procurement_items`，**961→962**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
+
 **round 589（客户写的 AP 功率只出声）**：`12 个 AP，每台 30W`（360W）原来不进任何账，配单页按机型 6W/台 算 72W 还说「预算够」。按用户拍板「只出声、不改预算」：解析层把 `ap_stated_qty`/`ap_stated_per_w` 写进 `context`，`poe_load_w` 不动；配单页在客户合计超机型 1.2 倍时打 `POE_STATED_DIFF` 提示复核。用例 `stated_ap_watts_are_recorded_without_touching_the_budget`，**960→961**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
 
 **round 588（中文数字分项先归一）**：`交换机2台，一台24口一台48口` 的「一台」读不出，24+48 被加成每台 72 口。现在分项拆分前把中文数字归一成阿拉伯，「另一台」按 1 台读。用例 `chinese_numeral_subsets_split_instead_of_adding_up`，**959→960**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
