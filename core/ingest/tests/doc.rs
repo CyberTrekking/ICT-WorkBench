@@ -1154,3 +1154,27 @@ fn model_column_is_not_read_as_port_param_name() {
         "要说清「没写参数」，别说「认不准」：{why:?}"
     );
 }
+
+// round 594：没读到参数时不许说「拒答/无法归槽」又给出两个价位。
+// 以前那句「整份文档没有任何参数名+值结构，无法归槽」后面照样出价 800 元和 15030 元，
+// 客户看到「10 台接入交换机」被报成 8 口机还以为是省了钱。
+#[test]
+fn no_spec_table_says_prices_are_reference_only_instead_of_refusing() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["序号", "名称", "规格型号", "单位", "数量"],
+            &["1", "接入交换机", "SW-24G4SFP", "台", "10"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let (json, _n) = to_demand_json(std::path::Path::new("清单.xlsx"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let notes: Vec<String> = v["parse_notes"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let joined = notes.join("\n");
+    assert!(joined.contains("价格仅供参考"), "要说清价格只是参考：{joined}");
+    assert!(!joined.contains("无法归槽"), "既然还出价，就不能说无法归槽：{joined}");
+    assert!(!joined.contains("已跳过"), "层建出来了，不能说已跳过：{joined}");
+}

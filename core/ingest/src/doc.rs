@@ -1345,8 +1345,18 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
     // 全是「有名字没参数」的空壳型号，不算归槽成功（C 档：整份文档无依据）。
     let has_any = models.iter().any(|m| !m.slots.is_empty());
     if !has_any {
-        notes.push(format!("整份文档没有任何「参数名 + 值」结构，无法归槽（{NO_HEAD_TABLE}）"));
-        return DocDemand { models, notes, refused: true, out_of_scope: dedup_names(&oos_rows) };
+        // round 594：原来这句写「无法归槽（拒答）」，可层照样返回、下游照样出价——
+        // 10 台只写了型号的接入交换机被挑了最便宜的 8 口机，还给两个价位方案。
+        // 拒答就别出价这句话做不到（型号本身是可采购的，安全设备也常只写授权年限），
+        // 于是改成实话：参数没读到、按型号名建层、没有硬约束、价格仅供参考。
+        if models.is_empty() {
+            notes.push(format!("整份文档没有任何「参数名 + 值」结构，无法归槽（{NO_HEAD_TABLE}）"));
+            return DocDemand { models, notes, refused: true, out_of_scope: dedup_names(&oos_rows) };
+        }
+        notes.push(format!(
+            "整份文档没读到端口/规格参数（{}）：下面只按名称/型号建层，选型没有硬约束，价格仅供参考——补上口数或规格后可再出一版",
+            NO_HEAD_TABLE
+        ));
     }
     // round 532（T28 P3-527-1）：这句话以前数的是 `b_count`（只数 Manual 分支），而
     // `models[].unresolved` 另有来源（同槽位冲突、名称/特征口数冲突）也在往里 push——
@@ -1365,7 +1375,12 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
         notes.push(format!("{conflict} 处同一槽位两个取值，已取前者并留冲突记录"));
     }
     if refused_tables > 0 {
-        notes.push(format!("{refused_tables} 张表没有任何可归槽依据，已跳过（{NO_HEAD_TABLE}）"));
+        // round 594：有层的时候不能说「已跳过」——层是按名称建出来的，没跳。
+        if has_any || !models.is_empty() {
+            notes.push(format!("{refused_tables} 张表没读到任何端口/规格参数（已按名称建层，未跳过；{NO_HEAD_TABLE}）"));
+        } else {
+            notes.push(format!("{refused_tables} 张表没有任何可归槽依据，已跳过（{NO_HEAD_TABLE}）"));
+        }
     }
     if !oos_rows.is_empty() {
         // 去重保序：同一份清单里「双绞线缆」常常出现十几行，逐个列出去只会把屏刷满。
