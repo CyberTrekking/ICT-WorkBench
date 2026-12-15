@@ -5181,3 +5181,68 @@ fn two_point_five_fiber_word_is_counted_once_as_fiber() {
         );
     }
 }
+
+/// round 607（T28 r12 挂账 2）：`光纤跳线 / 配线架 / 收发器` 是耗材配件，不是端口需求。
+/// 这三句原来都落成**硬约束** `fiber_ports N`——客户要 24 根线，引擎却卡「机器得有 24 个光口」，
+/// 纯电口机型直接被淘汰；对客户来说，写「买 24 根跳线」反而被判成「要光口机型」。
+#[test]
+fn fiber_accessories_are_not_port_demands() {
+    // ① 纯配件句：拒答，而且拒答必须点名是配件——不能再答「你没写要几个口」（客户写了 24）
+    for (text, word) in [
+        ("交换机2台，24个光纤跳线", "跳线"),
+        ("交换机1台，8个光纤配线架", "配线架"),
+        ("交换机2台，8个光纤收发器", "收发器"),
+    ] {
+        let e = demand_of_err(text).expect_err(&format!("{text} 不该配出方案"));
+        assert!(e.contains(word), "{text} 的拒答要点名「{word}」：{e}");
+        assert!(e.contains("配件"), "{text} 要说清是配件：{e}");
+    }
+
+    // ② 混合句：电口照记，配件不落任何 fiber 槽位，并在 parse_notes 里说明去向
+    let d = demand_of("交换机2台，24个光纤跳线，24个电口");
+    let slots: Vec<String> = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|l| {
+            ["hard", "expect"]
+                .iter()
+                .flat_map(move |k| l[k].as_array().map(|a| a.to_vec()).unwrap_or_default())
+        })
+        .filter_map(|h| h["slot"].as_str().map(|s| s.to_string()))
+        .collect();
+    assert!(
+        slots.iter().any(|s| s == "copper_ports"),
+        "电口那 24 个还得记：{slots:?}"
+    );
+    assert!(
+        !slots.iter().any(|s| s.starts_with("fiber")),
+        "跳线不该落成光口硬约束：{slots:?}"
+    );
+    let notes: Vec<String> = d["parse_notes"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    assert!(
+        notes.iter().any(|n| n.contains("跳线") && n.contains("配件")),
+        "不许静默：要说清跳线是配件：{notes:?}"
+    );
+
+    // ③ 防修反：`2.5G光纤`（介质，不是线材）仍要按光口算
+    let d = demand_of("交换机2台，8个2.5G光纤");
+    let slots: Vec<String> = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|l| {
+            ["hard", "expect"]
+                .iter()
+                .flat_map(move |k| l[k].as_array().map(|a| a.to_vec()).unwrap_or_default())
+        })
+        .filter_map(|h| h["slot"].as_str().map(|s| s.to_string()))
+        .collect();
+    assert!(
+        slots.iter().any(|s| s == "fiber_ports"),
+        "2.5G光纤还是光口需求，别被配件判定带跑：{slots:?}"
+    );
+}

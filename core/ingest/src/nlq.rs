@@ -1491,7 +1491,19 @@ pub fn bom_layers_with_capacity(
     text: &str,
     cap: &PortCapacity,
 ) -> Option<(Vec<Value>, Vec<String>)> {
-    bom_layers_core(text, cap, true)
+    let mut r = bom_layers_core(text, cap, true)?;
+    // round 607（T28 r12 挂账 2）：`光纤跳线 / 配线架 / 收发器` 在 `ports_in` 里被跳过、
+    // 不再落光口硬约束；但跳过不能静默——这里统一补一句，客户才知道那几个数字去哪了。
+    // 只加在 pub 包装上（内部递归走 `bom_layers_core`），不会重复。
+    if let Some(w) = fiber_accessory_word(text) {
+        let note = format!(
+            "「光纤{w}」是耗材/配件，不是端口需求——已不计入光口数（配主机时随附；若要单独采购请另列一行说明数量）"
+        );
+        if !r.1.contains(&note) {
+            r.1.push(note);
+        }
+    }
+    Some(r)
 }
 
 /// round 595（D-729）：`allow_subset` 只在这里用来**防止自递归**——
@@ -6157,6 +6169,31 @@ fn sum_ten_ports(seg: &str) -> u32 {
 }
 
 /// 仅供测试：`ports_in` 的只读入口（round 561 排查粘连写法用）。
+/// round 607（T28 r12 挂账 2）：`光纤跳线 / 光纤配线架 / 光纤收发器 / 光纤尾纤 / 光纤光缆`
+/// 是耗材或配件；客户写「24 个光纤跳线」说的是 24 根线，不是「机器要有 24 个光口」。
+/// 原来 `光纤` 一律当光口介质，硬约束落成 `fiber_ports 24`，纯电口机型直接被淘汰。
+/// `光纤模块` 不在此列——那是插在光口上的，仍按光口需求算。
+const FIBER_ACCESSORIES: [&str; 10] = [
+    "跳线", "配线架", "配线箱", "尾纤", "收发器", "光缆", "耦合器", "终端盒", "插座", "熔接",
+];
+
+/// `光纤…` 这串字是不是**端口**口径（`光纤` / `光纤模块` / 句子到此为止 都算）。
+/// 只在 `光纤` 后面紧跟配件词时返回 false。
+fn fiber_word_is_port(rest: &str) -> bool {
+    let Some(tail) = rest.strip_prefix("光纤") else {
+        return false;
+    };
+    !FIBER_ACCESSORIES.iter().any(|w| tail.starts_with(w))
+}
+
+/// 找句子里命中的配件词（用于出声，别让那几个数字静默消失）。
+fn fiber_accessory_word(seg: &str) -> Option<&'static str> {
+    FIBER_ACCESSORIES
+        .iter()
+        .copied()
+        .find(|w| seg.contains(&format!("光纤{w}")))
+}
+
 pub fn ports_in_for_test(seg: &str) -> Vec<(u32, bool)> {
     ports_in(seg)
         .into_iter()
@@ -6269,6 +6306,17 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
                 continue;
             }
         }
+        // round 607（T28 r12 挂账 2）：`24个光纤跳线 / 8个光纤配线架 / 8个光纤收发器`
+        // 说的是耗材/配件，不是「机器要有这么多光口」。这里整段跳过，不落任何端口账；
+        // 出声由 `to_demand` 末尾统一递一条 parse_notes（不静默）。
+        {
+            let head20: String = chars[k_media..(k_media + 20).min(chars.len())]
+                .iter()
+                .collect::<String>();
+            if head20.starts_with("光纤") && !fiber_word_is_port(&head20) {
+                continue;
+            }
+        }
         let suffix3: String = chars[k_media..(k_media + 3).min(chars.len())].iter().collect();
         // round 543：清单/技术规格里写的是「4个千兆光接口」「16个千兆电接口」——
         // 只认「光口/电口」时这两种写法一个字都抓不到（案例1 的 4 个千兆光就这么消失的）。
@@ -6345,7 +6393,7 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
                 // round 604（T28 r9 顺带）：`8个2.5G多模光纤` 剥完「多模」后是「光纤」，
                 // 原来既不认介质也不认「这是个口」，同一批 8 口被记成 copper 8 + fiber 8 两套账，
                 // 纯光机型和纯电机型各被一条硬约束淘汰。
-                || rest.starts_with("光纤")
+                || fiber_word_is_port(rest)
                 || rest_up.starts_with("SFP")
                 || rest.starts_with('口');
             // 只检查首个介质词**之前**有没有数字：台数写在后面（「…端口 1台」）不影响归属。
@@ -6381,7 +6429,7 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
                 let fiber = if starts_media {
                     rest.starts_with("光口")
                         || rest.starts_with("光模块")
-                        || rest.starts_with("光纤")
+                        || fiber_word_is_port(rest)
                         || rest_up.starts_with("SFP")
                 } else {
                     match first_media {
@@ -8074,6 +8122,13 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 (Some(q), None) => format!("；（受电终端 {q} 台先记下了）"),
                 _ => String::new(),
             };
+            // round 607（T28 r12 挂账 2）：写的是「光纤跳线 / 配线架 / 收发器」时，
+            // 上面那句「你没写要几个口」就是答错题——客户写了 24，只是那 24 是线材不是端口。
+            if let Some(w) = fiber_accessory_word(title) {
+                return Err(format!(
+                    "你写的「光纤{w}」是耗材/配件，不是端口需求——引擎不拿这个数去选机型。要配交换机请补一句「每台 N 个电口 / N 个光口」，配件另按「光纤{w} N 根」单列一行{load}"
+                ));
+            }
             return Err(format!(
                 "你写了{subject}，但没写要几个口——补一句「24 个电口 / 8 个光口」就能配；若只是要这批机器、端口由现场定，写「按 XX 口」或直接说型号也行{load}"
             ));
@@ -8217,6 +8272,13 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         if let Some(t) = &tail_qty_note {
             notes.push(t.clone());
         }
+    }
+    // round 607（T28 r12 挂账 2）：光纤跳线 / 配线架 / 收发器这类配件已在 `ports_in` 里跳过，
+    // 不能静默——统一说一句，客户才知道那几个数字去哪了。
+    if let Some(w) = fiber_accessory_word(title) {
+        notes.push(format!(
+            "「光纤{w}」是耗材/配件，不是端口需求——已不计入光口数（配主机时随附；若要单独采购请另列一行说明数量）"
+        ));
     }
     {
         let mut uniq: Vec<String> = Vec::new();
