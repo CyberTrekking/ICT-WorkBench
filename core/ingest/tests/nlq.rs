@@ -3839,6 +3839,39 @@ fn bare_subset_ports_split_without_marker_words() {
 // round 577：`24口和48口各若干` 这种并列的裸口数，以前累加成「每台 72 口」。
 // 既不能加也不能挑一个，只能问客户拆开写；`24个电口和4个光口` 是两种介质，不算并列。
 #[test]
+fn ap_counted_with_ge_keeps_the_ap_layer() {
+    // round 586：AP 常按「个」计（`4 个 AP`）。只认「N 台 + 设备」时右段判不成独立段，
+    // 整句并回左段：`24口交换机2台，4个AP` 的 4 个 AP 一个字都不剩；
+    // 反过来写（`接4个AP，24口交换机2台`）更糟——台数取 AP 的 4，设备按交换机算，4 台交换机。
+    fn classes(t: &str) -> Vec<(String, u64)> {
+        let d = demand_of(t);
+        d["lines"]
+            .as_array()
+            .expect("要有 lines")
+            .iter()
+            .map(|l| {
+                (
+                    l["class"].as_str().unwrap_or("?").to_string(),
+                    l["qty"].as_u64().unwrap_or(0),
+                )
+            })
+            .collect()
+    }
+
+    let got = classes("24口交换机2台，4个AP");
+    assert!(got.contains(&("switch".into(), 2)), "交换机 2 台：{got:?}");
+    assert!(got.contains(&("ap".into(), 4)), "AP 4 台：{got:?}");
+
+    let got = classes("接4个AP，24口交换机2台");
+    assert!(got.contains(&("switch".into(), 2)), "交换机 2 台：{got:?}");
+    assert!(got.contains(&("ap".into(), 4)), "AP 4 台：{got:?}");
+
+    // 反例：`24 个电口` 不是台数，不许被拆成一段，也不许变成 AP。
+    let got = classes("24个电口，2台交换机");
+    assert_eq!(got, vec![("switch".to_string(), 2)], "端口不算台数：{got:?}");
+}
+
+#[test]
 fn head_port_is_the_rest_spec_not_added_to_the_split_unit() {
     // round 585：`24口交换机2台，其中1台48口` 里的 24 口是**其余那台**的规格。
     // 以前它跟着 48 口那台一起进 clause，变成「48口24口交换机1台」，回头解析成 48+24=72 口。

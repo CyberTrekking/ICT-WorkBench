@@ -314,10 +314,17 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             }
         }
         // round 460：`两台交换机` 也是「N 台 + 设备」，切分点要认得出（否则整句并回一段）。
+        // round 586：`两台 AP` / `四个 AP` 的 AP 常按「个」计——只认「台」时右段判不成独立段，
+        // 整句并回左段，4 个 AP 一个字都不剩。量词 `个` 后面确实跟设备名才算（`4 个电口` 不算）。
         if let Some((_, used)) = cn_numeral_prefix(s) {
-            if s[used..].trim_start().starts_with('台') {
-                let rest = s[used..].trim_start();
+            let rest = s[used..].trim_start();
+            if rest.starts_with('台') {
                 return tail_after_tai_is_device(rest.strip_prefix('台').unwrap_or(""));
+            }
+            if let Some(after) = rest.strip_prefix('个') {
+                if tail_after_tai_is_device(after) {
+                    return true;
+                }
             }
         }
         let mut end = 0usize;
@@ -334,10 +341,15 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             return false;
         }
         let rest = s[end..].trim_start();
-        let Some(rest) = rest.strip_prefix('台') else {
-            return false;
-        };
-        tail_after_tai_is_device(rest)
+        // round 586：`4 个 AP` 是「N 个 + 设备」，与「N 台 + 设备」同义；只认「台」时
+        // 右段判不成独立段、整段并回左段，AP 那半句无声消失（`24口交换机2台，4个AP`）。
+        if let Some(after) = rest.strip_prefix('台') {
+            return tail_after_tai_is_device(after);
+        }
+        if let Some(after) = rest.strip_prefix('个') {
+            return tail_after_tai_is_device(after);
+        }
+        false
     }
 
     // round 456（review 454 P2-454-1）：连带词也不切，`30 台 AP 和 2 台交换机` 整句丢。
@@ -390,16 +402,78 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
     }
     /// 左段写了台数（`30 台 AP`）。没有台数就不是「设备 + 场所端口」的写法。
     fn prev_qty(s: &str) -> bool {
+        let has_digit = s.chars().any(|c| c.is_ascii_digit());
+        if s.contains('台') {
+            return has_digit;
+        }
+        // round 586：AP 常用「个」计（`接4个AP`）。只认「台」时左段被当成没写台数，
+        // 右段（`24口交换机2台`）并回左段，4 个 AP 一个字都不剩、台数还被交换机顶走。
+        // 但「个」必须**紧跟着设备名**（`4 个 AP`）——`AP 要 4 个千兆光口` 里的「个」是端口，
+        // 不算台数（踩过：把它当台数会拆坏 t451 那句，交换机那半从 1156 变成配不出来）。
+        if !has_digit {
+            return false;
+        }
         let b: Vec<char> = s.chars().collect();
-        b.windows(2).any(|w| w[0] == '台' || w[1] == '台')
-            && b.iter().any(|c| c.is_ascii_digit())
-            && s.contains('台')
+        for i in 0..b.len() {
+            if b[i] != '个' {
+                continue;
+            }
+            let mut start = i;
+            while start > 0 && b[start - 1].is_ascii_digit() {
+                start -= 1;
+            }
+            if start == i {
+                continue;
+            }
+            let tail: String = b[i + 1..].iter().collect();
+            let tail = tail.trim_start();
+            if DEVICES.iter().any(|d| strip_modifiers(tail).starts_with(d)) {
+                return true;
+            }
+        }
+        false
     }
     /// 右段是不是「层名 + 端口 + 台数」（`汇聚层需要 48 口 1 台`）。
     ///
     /// round 491：端口写在台数**前面**的按层清单（`接入层需要 24 口 2 台，汇聚层需要 48 口 1 台`）
     /// 原来右段不以「N 台」开头 → 不拆 → 两层的口数被加在一起（24+48=72 口、2 台），
     /// 汇聚层整层消失。层名是这段自己的主语，带层名的段一定不是上一层的尾巴。
+    /// 右段是不是「口数 + 设备 + 台数」（`24口交换机2台`，口数在设备名前）。
+    ///
+    /// round 586：`接4个AP，24口PoE交换机2台` 的右段不以「N 台」打头，原来判不成独立段，
+    /// 整句并回左段：台数取 AP 的 4，设备却按交换机算（4 台交换机），AP 无声消失。
+    fn starts_ports_device(s: &str) -> bool {
+        let mut rest = s.trim_start();
+        // 跳过前导「24 个电口 / 24 口」
+        let mut d = 0usize;
+        let mut end = 0usize;
+        for (i, c) in rest.char_indices() {
+            if c.is_ascii_digit() {
+                d += 1;
+                end = i + c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if d == 0 {
+            return false;
+        }
+        rest = rest[end..].trim_start();
+        if let Some(t) = rest.strip_prefix('个') {
+            rest = t.trim_start();
+        }
+        if let Some(t) = rest.strip_prefix('电').or_else(|| rest.strip_prefix('光')) {
+            rest = t.trim_start();
+        }
+        let Some(t) = rest.strip_prefix('口') else {
+            return false;
+        };
+        rest = t.trim_start();
+        // 设备名前面还可能挂着速率/形态修饰语
+        let rest = strip_modifiers(rest);
+        DEVICES.iter().any(|d| rest.starts_with(d)) && s.contains('台')
+    }
+
     fn starts_layer_clause(s: &str) -> bool {
         const LEADS: [&str; 6] = ["接入层", "汇聚层", "核心层", "接入", "汇聚", "核心"];
         let s = s.trim_start();
@@ -471,9 +545,8 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
                 // 自己带口数和台数，一定是另一层，不是上一层的尾巴。
                 out.push('；');
                 changed = true;
-            } else if (left_named && prev_has_qty
-                || (i >= 2 && has_device(parts[i - 2]) && prev_qty(parts[i - 2])))
-                && starts_device_name(part)
+            } else if (left_named && prev_has_qty || (i >= 2 && has_device(parts[i - 2]) && prev_qty(parts[i - 2])))
+                && (starts_device_name(part) || starts_ports_device(part))
                 && part.contains('口')
             {
                 // round 568：`AP 30台，接入交换机24口`——右段是另一样设备，只是没写台数。
