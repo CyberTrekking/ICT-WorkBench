@@ -3939,6 +3939,19 @@ pub fn two_point_five_g_ports(seg: &str) -> Option<u32> {
             if k < j {
                 let num: String = head[k..j].iter().collect();
                 if let Ok(n) = num.parse::<u32>() {
+                    // round 598（T28 R4-1）：`2.5G光口` 不是电口。介质写在数字**后面**，
+                    // 这里原来只往前取数字、不看后面跟的是「光」还是「电」，于是同一批 8 个口
+                    // 一边被光口那条说「按千兆顶、速率不足」，一边又被这条说成「2.5G 电口」——
+                    // 客户读不出到底配的是什么。起首是「光」就交回光口那条，这里不认。
+                    let tail: Vec<char> = seg[i + pat.len()..].chars().collect();
+                    let mut t = 0;
+                    while t < tail.len() && matches!(tail[t], ' ' | '\u{3000}') {
+                        t += 1;
+                    }
+                    let head_is_fiber = tail.get(t) == Some(&'光');
+                    if head_is_fiber {
+                        return None;
+                    }
                     return Some(n);
                 }
             }

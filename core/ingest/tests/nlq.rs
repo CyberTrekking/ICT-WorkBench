@@ -4395,6 +4395,31 @@ fn subset_2_5g_fiber_is_not_reported_as_copper() {
         notes.iter().any(|n| n.contains("2.5G 电口") && n.contains("速率没卡")),
         "电口仍说「按普通电口记账、速率没卡」：{notes:?}"
     );
+    // round 598（T28 R4-1）：主路径同一句里也冒出过「2.5G 电口」那条提示，与「2.5G 光口、按千兆顶」
+    // 自相矛盾——`two_point_five_g_ports` 只往前取数字、不看后面跟的是「光」还是「电」。
+    // 拆行路径上一轮已按介质分流，这里把主路径也钉住（含 SFP / 光模块几种写法）。
+    for text in [
+        "交换机2台，8个2.5G光口",
+        "交换机2台，8个2.5G 光口",
+        "交换机2台，8个2.5G光模块",
+    ] {
+        let d = demand_of(text);
+        let notes: Vec<String> = d["parse_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        assert!(
+            notes.iter().any(|n| n.contains("2.5G 光口") && n.contains("速率不足")),
+            "{text}：光口要说清「按千兆光口顶、速率不足」：{notes:?}"
+        );
+        assert!(
+            notes.iter().all(|n| !n.contains("2.5G 电口")),
+            "{text}：主路径光口也不许被说成电口：{notes:?}"
+        );
+    }
+
     assert!(
         notes.iter().all(|n| !n.contains("速率不足")),
         "电口不许说成速率不足（它按电口记账，不是被顶）：{notes:?}"
