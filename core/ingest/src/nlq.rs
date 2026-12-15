@@ -4012,14 +4012,12 @@ enum Seed {
 fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, String)> {
     // round 585：「另一台 48 口」里的「另一」就是 1 台，先归一成阿拉伯数字再切分项。
     // 摘录给客户看的提示仍用原话（`orig`）。
+    // round 588：`交换机2台，一台24口一台48口` 的分项用中文数字写「一台」，
+    // `port_pairs` 只认阿拉伯数字 → 一个分项都读不出，整句回主循环把 24+48 加成每台 72 口。
+    // 这里先把中文数字归一成阿拉伯数字（「另一台」也按 1 台），摘录给客户看的提示仍用原话。
     let orig = text;
-    let normalized;
-    let text = if text.contains("另一台") || text.contains("另1台") {
-        normalized = text.replace("另一台", "1台").replace("另1台", "1台");
-        normalized.as_str()
-    } else {
-        text
-    };
+    let normalized = cn_to_arabic(&text.replace("另一台", "1台").replace("另1台", "1台"));
+    let text = normalized.as_str();
     if text.contains('；') || text.contains('。') || text.contains(';') || text.contains('\n') {
         return None;
     }

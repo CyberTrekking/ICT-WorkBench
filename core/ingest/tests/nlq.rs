@@ -3839,6 +3839,37 @@ fn bare_subset_ports_split_without_marker_words() {
 // round 577：`24口和48口各若干` 这种并列的裸口数，以前累加成「每台 72 口」。
 // 既不能加也不能挑一个，只能问客户拆开写；`24个电口和4个光口` 是两种介质，不算并列。
 #[test]
+fn chinese_numeral_subsets_split_instead_of_adding_up() {
+    // round 588：`交换机2台，一台24口一台48口` 的分项用中文数字写「一台」，
+    // `port_pairs` 只认阿拉伯数字 → 一个分项都读不出，整句回主循环把 24+48 加成每台 72 口。
+    fn priced(t: &str) -> Vec<(u64, u64)> {
+        let d = demand_of(t);
+        let mut got: Vec<(u64, u64)> = d["lines"]
+            .as_array()
+            .expect("要有 lines")
+            .iter()
+            .filter_map(|l| {
+                let at = l.get("hard")?.get(0)?.get("at_least")?.as_u64()?;
+                Some((l.get("qty")?.as_u64()?, at))
+            })
+            .collect();
+        got.sort();
+        got
+    }
+
+    assert_eq!(
+        priced("交换机2台，一台24口一台48口"),
+        vec![(1, 24), (1, 48)],
+        "1 台 24 + 1 台 48，不许并成每台 72"
+    );
+    assert_eq!(
+        priced("24口交换机2台，其中一台48口"),
+        vec![(1, 24), (1, 48)],
+        "头里的 24 口是其余那台"
+    );
+}
+
+#[test]
 fn attached_ap_clause_keeps_the_ap_and_drops_the_verb() {
     // round 587：`接 12 个 AP` 的「接」是口语动词，不剥掉时右段不以数字开头，
     // 整段并回交换机、12 个 AP 无声消失；剥了又不能把动词带进层名（原来叫「接12台AP」）。
