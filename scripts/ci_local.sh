@@ -503,6 +503,17 @@ else
   sed -n '1,8p' /tmp/hosted_ocr_self.log | sed 's/^/      /'
 fi
 
+# 真实案例全量扫（round 563，T28 P3-558-2）：探针语料是合成句、golden 只覆盖判过价的几个案例，
+# **只有真实工程量清单目录能挡住解析层 panic**——557 那个全角冒号 panic 就是这道闸缺失的代价。
+# 案例目录/数据库不在本机 → SKIP（不是通过）；金额与 fixtures/case-amounts.txt 不一致 → FAIL。
+python3 scripts/check_all_cases.py >/tmp/all_cases.log 2>&1
+case $? in
+  0) pass "真实案例全量扫（需求文件退出码/panic/三档金额逐条对上）" ;;
+  3) skip "真实案例全量扫（案例目录或本机数据不在，无法判）" ;;
+  *) fail "真实案例全量扫（出现 panic / 退出码异常 / 金额与基线不一致）"
+     sed -n '1,14p' /tmp/all_cases.log | sed 's/^/      /' ;;
+esac
+
 # 放锁的唯一正常口：走到这里说明所有检查都跑完了，锁可以放。
 CI_REACHED_END=1
 exit "$FAIL"
