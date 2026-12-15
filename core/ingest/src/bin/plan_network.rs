@@ -1250,7 +1250,7 @@ fn main() {
         let mod_high = append_modules(&mut lines, &set, &demand, &db, &mut mod_notes);
         // D-714（round 558）：安全设备的特征库/入侵防御授权随整机带出来。
         let mut lic_notes: Vec<String> = Vec::new();
-        append_licenses(&mut lines, &set, &db, &mut lic_notes);
+        append_licenses(&mut lines, &set, &demand, &db, &mut lic_notes);
         for n in &lic_notes {
             println!("  [授权] {n}");
         }
@@ -2722,6 +2722,7 @@ fn license_scope(cls: &str) -> &'static str {
 fn append_licenses(
     lines: &mut Vec<ictwb_delivery::Line>,
     set: &ictwb_ingest::plan::PlanSet,
+    demand: &Demand,
     db: &ictwb_db::Db,
     notes: &mut Vec<String>,
 ) -> u32 {
@@ -2732,6 +2733,70 @@ fn append_licenses(
             continue;
         }
         let (best, longer) = pick_license(db, &r.cand.sku);
+        // round 570：原文自己写了年限（`含3年IPS和防病毒授权`）就按它配，不能一律按 1 年配完
+        // 只在提示里说「要 3 年可换」——客户拿到的是 1 年，报价单看着齐套、第二年就停更。
+        let want = requested_license_years(demand, &r.label);
+        let want_long = want.map(|n| n >= 3).unwrap_or(false);
+        if want_long {
+            // 原文要 N 年：先找 N 年那条；没有再找比 N 长的里年数最小的；最后才拿现有的。
+            let n = want.unwrap_or(0);
+            let exact = longer
+                .iter()
+                .find(|t| t.3.starts_with(&n.to_string()) && !t.3.starts_with(&format!("{n}0")))
+                .cloned();
+            let chosen = exact.or_else(|| longer.iter().cloned().min_by_key(|t| t.3.clone()));
+            if let Some((sku, price, cost, yrs)) = chosen {
+                let qty = r.qty;
+                let mut l = ictwb_delivery::Line::new(&sku, qty, price, cost, ictwb_schema::Grade::E2);
+                l.layer = Some(format!("{}（特征库授权）", r.label));
+                l.source = Some(format!(
+                    "报价单 + 同型号授权 SKU（按原文 {} 年）",
+                    want.unwrap_or(0)
+                ));
+                lines.push(l);
+                added += 1;
+                let mut tail = String::new();
+                if let (Some(n), y) = (want, yrs) {
+                    if !y.starts_with(&n.to_string()) {
+                        tail = format!(
+                            "；库里只有 {y} 包，原文要 {n} 年——不够的部分要补 {n} 年 SKU 或按年续买"
+                        );
+                    }
+                }
+                notes.push(format!(
+                    "「{}」原文要 {} 年特征库授权，已按 {yrs}包 {sku}×{qty}（成本 {cost:.0} 元/台，共 {:.0} 元）配置{}",
+                    r.label,
+                    want.unwrap_or(0),
+                    cost * qty as f64,
+                    tail
+                ));
+            } else {
+                // 要长年限、库里却只有 1 年包：仍按 1 年配（不能让 BOM 空着），但必须说清不够。
+                match best {
+                    Some((sku, price, cost)) => {
+                        let qty = r.qty;
+                        let mut l =
+                            ictwb_delivery::Line::new(&sku, qty, price, cost, ictwb_schema::Grade::E2);
+                        l.layer = Some(format!("{}（特征库授权）", r.label));
+                        l.source = Some("报价单 + 同型号授权 SKU（库里无长年限包，按 1 年）".into());
+                        lines.push(l);
+                        added += 1;
+                        notes.push(format!(
+                            "「{}」原文要 {} 年特征库授权，库里没有它的长年限包——只按 1 年 {sku}×{qty}（成本 {cost:.0} 元/条）配了，第 {n} 年起的续费要人工补",
+                            r.label,
+                            want.unwrap_or(0),
+                            n = want.unwrap_or(0) + 1
+                        ));
+                    }
+                    None => notes.push(format!(
+                        "「{}」原文要 {} 年特征库授权，但库里没有它的任何特征库授权 SKU——**授权没配**，装机前要人工补",
+                        r.label,
+                        want.unwrap_or(0)
+                    )),
+                }
+            }
+            continue;
+        }
         match best {
             Some((sku, price, cost)) => {
                 let qty = r.qty;
@@ -2742,9 +2807,9 @@ fn append_licenses(
                 lines.push(l);
                 added += 1;
                 let mut tail = String::new();
-                if let Some((t_sku, t_cost, yrs)) = longer {
+                if let Some((t_sku, _t_price, t_cost, yrs)) = longer.first() {
                     tail = format!(
-                        "；要{yrs}可换 {t_sku}（成本 {t_cost:.0} 元/台），比按年续买便宜时更划算"
+                        "；要 {yrs}可换 {t_sku}（成本 {t_cost:.0} 元/台），比按年续买便宜时更划算"
                     );
                 }
                 notes.push(format!(
@@ -2757,9 +2822,9 @@ fn append_licenses(
             }
             None => {
                 // 库里没有 1 年多合一授权时，不能只说「没有」——长年限包要如实点名（round 560）。
-                match longer {
-                    Some((t_sku, t_cost, yrs)) => notes.push(format!(
-                        "「{}」是安全设备，库里没有它的 1 年多合一特征库授权，只有 {yrs} 包 {t_sku}（成本 {t_cost:.0} 元/台）——\
+                match longer.first() {
+                    Some((t_sku, _t_price, t_cost, yrs)) => notes.push(format!(
+                        "「{}」是安全设备，库里没有它的 1 年多合一特征库授权，只有 {yrs}包 {t_sku}（成本 {t_cost:.0} 元/台）——\
                          按「授权默认 1 年」的口径**没有自动配**，要买请点名这条，或补 1 年 SKU 入库",
                         r.label
                     )),
@@ -2773,6 +2838,67 @@ fn append_licenses(
         }
     }
     added
+}
+
+/// 原文自己写的授权年限（`含3年IPS和防病毒授权` / `5年特征库`）。round 570。
+///
+/// 只认「数字或中文数字 + 年」且前面 12 字内有授权语境（授权 / 特征库 / IPS / 病毒 / URL / 入侵）；
+/// 认不出就返回 None，走既有的「授权默认 1 年」。
+fn requested_license_years(demand: &Demand, label: &str) -> Option<u8> {
+    let mut texts: Vec<&str> = vec![label];
+    texts.push(demand.title.as_str());
+    for t in texts {
+        let chars: Vec<char> = t.chars().collect();
+        for (i, c) in chars.iter().enumerate() {
+            if *c != '年' || i == 0 {
+                continue;
+            }
+            // 往前取数字（阿拉伯或中文数字最多两位）
+            let mut j = i;
+            let mut num = String::new();
+            while j > 0 {
+                let p = chars[j - 1];
+                let is_digit = p.is_ascii_digit()
+                    || matches!(p, '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十');
+                if !is_digit || num.chars().count() >= 2 {
+                    break;
+                }
+                num.insert(0, p);
+                j -= 1;
+            }
+            if num.is_empty() {
+                continue;
+            }
+            let from = j.saturating_sub(12);
+            let ctx: String = chars[from..j].iter().collect();
+            let licish = ["授权", "特征库", "IPS", "ips", "病毒", "URL", "入侵", "license", "License"]
+                .iter()
+                .any(|k| ctx.contains(k) || t.contains(k))
+                && ["授权", "特征库", "IPS", "ips", "病毒", "URL", "入侵"]
+                    .iter()
+                    .any(|k| ctx.contains(k) || t[..].contains(k));
+            if !licish {
+                continue;
+            }
+            let n: u32 = match num.as_str() {
+                "一" => 1,
+                "二" => 2,
+                "三" => 3,
+                "四" => 4,
+                "五" => 5,
+                "六" => 6,
+                "七" => 7,
+                "八" => 8,
+                "九" => 9,
+                "十" => 10,
+                s => s.parse().unwrap_or(0),
+            };
+            if (1..=10).contains(&n) {
+                return Some(n as u8);
+            }
+        }
+    }
+    None
 }
 
 /// 长年限包（3 年 / 5 年）。三种写法都出现过，不能只认 `-LIS-1Y*3`：
@@ -2796,14 +2922,17 @@ fn license_years(code: &str) -> Option<&'static str> {
 fn pick_license(
     db: &ictwb_db::Db,
     model: &str,
-) -> (Option<(String, f64, f64)>, Option<(String, f64, &'static str)>) {
+) -> (
+    Option<(String, f64, f64)>,
+    Vec<(String, f64, f64, &'static str)>,
+) {
     let conn = db.connection();
     let Ok(mut st) = conn.prepare(
         "select sku_id, price, cost from sku \
          where role = 'license' and sku_id like ?1 \
          order by (case when cost is null or cost <= 0 then 1 else 0 end), cost asc, sku_id asc",
     ) else {
-        return (None, None);
+        return (None, Vec::new());
     };
     let pat = format!("{model}%LIS%");
     let Ok(mut rows) = st.query_map([pat.as_str()], |r| {
@@ -2813,21 +2942,22 @@ fn pick_license(
             r.get::<_, f64>(2)?,
         ))
     }) else {
-        return (None, None);
+        return (None, Vec::new());
     };
     let mut best: Option<(String, f64, f64)> = None;
-    let mut longer: Option<(String, f64, &'static str)> = None;
+    let mut longer: Vec<(String, f64, f64, &'static str)> = Vec::new();
     while let Some(Ok((sku, price, cost))) = rows.next() {
         if license_code_ok(model, &sku) {
             if best.as_ref().map(|b| cost < b.2).unwrap_or(true) {
                 best = Some((sku, price, cost));
             }
         } else if let Some(y) = license_years(&sku) {
-            if longer.as_ref().map(|t| cost < t.1).unwrap_or(true) {
-                longer = Some((sku, cost, y));
-            }
+            // 长年限包**全部收下**：客户要 3 年时不能因为 5 年那条更贵/更晚出现就把它顶掉。
+            longer.push((sku, price, cost, y));
         }
     }
+    // 同一句话里可能同时有 3 年与 5 年两条，按成本升序，方便调用方挑。
+    longer.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
     (best, longer)
 }
 

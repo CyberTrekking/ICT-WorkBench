@@ -869,7 +869,7 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             }
             // 名称：清单网格取「名称列」那一格；其它表沿用型号样单元格的识别。
             let row_qty = qty_col.and_then(|i| row.get(i)).and_then(|c| qty_value(c));
-            let label = name_col
+            let mut label = name_col
                 .and_then(|i| row.get(i))
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
@@ -877,6 +877,16 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
 
             let short: Vec<&str> = cells.iter().copied().filter(|c| c.chars().count() <= 20).collect();
             let long = cells.iter().copied().filter(|c| c.chars().count() > 20).max_by_key(|c| c.chars().count());
+            // round 570：安全设备的授权年限常写在「项目特征」长格里（`3年IPS、AV、URL特征库升级授权license`），
+            // 名称列只写「防火墙」。原来这句在解析层就丢了——BOM 里按 1 年配，第二年就停更。
+            // 这里把年限并进层名，配授权时按它走（`requested_license_years` 读层名）。
+            if let (Some(lbl), Some(desc)) = (label.as_deref(), long) {
+                if is_security_label(lbl) {
+                    if let Some(y) = license_years_in_text(desc) {
+                        label = Some(format!("{lbl}（含{y}年特征库授权）"));
+                    }
+                }
+            }
 
             // round 534（用户 2026-12-14 拍板「当分部标题，不配设备」）：
             // 工程量清单的**分部标题行**只写「编码 + 名称」，没有单位、数量、项目特征
@@ -1422,6 +1432,61 @@ pub fn device_class_of_desc(name: &str, desc: Option<&str>) -> Option<&'static s
         }
     }
     device_class_of(name)
+}
+
+/// 这一行是不是安全设备（防火墙 / 上网行为管理 / UAC）。round 570。
+fn is_security_label(s: &str) -> bool {
+    ["防火墙", "上网行为管理", "行为管理", "UAC", "入侵防御", "入侵检测"].iter().any(|k| s.contains(k))
+}
+
+/// 从一段长描述里认授权年限（`3年IPS、AV、URL特征库升级授权license` → 3）。round 570。
+///
+/// 要求同一段里既有「N 年」又有授权语境（授权 / 特征库 / IPS / 病毒 / URL / 入侵），
+/// 否则像「3 年质保」这种也会被当成授权年限。
+fn license_years_in_text(t: &str) -> Option<u32> {
+    let licish = ["授权", "特征库", "IPS", "ips", "病毒", "URL", "入侵", "license", "License"]
+        .iter()
+        .any(|k| t.contains(k));
+    if !licish {
+        return None;
+    }
+    let chars: Vec<char> = t.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        if *c != '年' || i == 0 {
+            continue;
+        }
+        let mut j = i;
+        let mut num = String::new();
+        while j > 0 {
+            let p = chars[j - 1];
+            let is_digit = p.is_ascii_digit()
+                || matches!(p, '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九');
+            if !is_digit || num.chars().count() >= 2 {
+                break;
+            }
+            num.insert(0, p);
+            j -= 1;
+        }
+        let n: u32 = match num.as_str() {
+            "一" => 1,
+            "二" => 2,
+            "三" => 3,
+            "四" => 4,
+            "五" => 5,
+            "六" => 6,
+            "七" => 7,
+            "八" => 8,
+            "九" => 9,
+            s => match s.parse() {
+                Ok(v) => v,
+                Err(_) => continue,
+            },
+        };
+        if (1..=10).contains(&n) {
+            return Some(n);
+        }
+    }
+    None
 }
 
 /// 电话交换设备（程控交换机 / 集团电话 / 语音交换 / 话务台）**不是**数据交换机。

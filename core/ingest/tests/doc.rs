@@ -104,6 +104,52 @@ fn bool_words_are_conservative() {
 // ------------------------------------------------ round 494：真实工程量清单接入
 use ictwb_ingest::doc::{infer_from_desc, is_bom_grid, markdown_tables, tables_to_demand, Table};
 
+/// round 570：安全设备的授权年限写在「项目特征」长格里（名称列只写「防火墙」），
+/// 原来这句在解析层就丢了，BOM 按 1 年配、第二年停更。年限要并进层名，配授权时按它走。
+#[test]
+fn security_device_license_years_survive_the_feature_column() {
+    let t = Table {
+        rows: rows(&[
+            &["名称", "项目特征", "单位", "数量"],
+            &[
+                "防火墙",
+                "3年IPS、AV、URL特征库升级授权license，吞吐不小于4Gbps",
+                "台",
+                "1",
+            ],
+        ]),
+    };
+    let d = tables_to_demand(&[t]);
+    let fw = d
+        .models
+        .iter()
+        .find(|m| m.model.as_deref().unwrap_or("").contains("防火墙"))
+        .expect("防火墙这行要在");
+    let name = fw.model.as_deref().unwrap_or("");
+    assert!(
+        name.contains("3年特征库授权"),
+        "年限要并进层名，配授权时才认得：{name}"
+    );
+    // 反例：「3 年质保」不是授权年限，不许并进层名
+    let t = Table {
+        rows: rows(&[
+            &["名称", "项目特征", "单位", "数量"],
+            &["防火墙", "整机三年质保，吞吐不小于4Gbps", "台", "1"],
+        ]),
+    };
+    let d = tables_to_demand(&[t]);
+    let fw = d
+        .models
+        .iter()
+        .find(|m| m.model.as_deref().unwrap_or("").contains("防火墙"))
+        .expect("防火墙这行要在");
+    let name = fw.model.as_deref().unwrap_or("");
+    assert!(
+        !name.contains("特征库授权"),
+        "质保年限不是授权年限：{name}"
+    );
+}
+
 #[test]
 fn markdown_tables_splits_rows_and_drops_alignment() {
     let md = "前言\n\n| 型号 | 参数 | 值 |\n| --- | :---: | --- |\n| S5735 | 电口 | 24 |\n\n| 另表 |\n| --- |\n| 空 |  | 24 |\n";
