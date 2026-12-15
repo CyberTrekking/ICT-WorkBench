@@ -5327,6 +5327,42 @@ fn fiber_accessories_are_not_port_demands() {
     let cu = d["lines"][0]["hard"][0]["at_least"].as_u64().unwrap_or(0);
     assert_eq!(cu, 24, "电口 24 不许被配线架的 24 叠加成 48：{cu}");
 
+    // ⑦ round 612（T28 R17-1）：真实清单写的是「48口LC光纤配线架」「24口RJ45配线架」
+    // 「24芯LC端口配线架」——量词与「光纤」之间夹型号码/芯数，原来一律判不中。
+    for text in [
+        "交换机1台，48口LC光纤配线架",
+        "交换机1台，24口RJ45配线架",
+        "交换机1台，12芯LC端口配线架",
+        "交换机1台，二十四口光纤配线架", // R17-2：中文数字
+    ] {
+        let e = demand_of_err(text).expect_err(&format!("{text} 不该配出方案"));
+        assert!(e.contains("配件"), "{text} 要说清是配件：{e}");
+    }
+    let d = demand_of("交换机1台，24口LC光纤配线架，24个电口");
+    let slots: Vec<String> = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|l| {
+            ["hard", "expect"]
+                .iter()
+                .flat_map(move |k| l[k].as_array().map(|a| a.to_vec()).unwrap_or_default())
+        })
+        .filter_map(|h| h["slot"].as_str().map(|s| s.to_string()))
+        .collect();
+    assert_eq!(
+        slots,
+        vec!["copper_ports".to_string()],
+        "带型号码的配线架也只该剩电口：{slots:?}"
+    );
+    // 防修反：真写了 48 口的交换机照记 48，别被配件判定带跑
+    let d = demand_of("交换机1台，48口交换机");
+    assert_eq!(
+        d["lines"][0]["hard"][0]["at_least"].as_u64().unwrap_or(0),
+        48,
+        "48 口交换机要照记：{d}"
+    );
+
     // 防修反：「N口配件 + 端口词」仍是端口需求，别被这一轮一起判成耗材
     for (text, want) in [
         ("交换机1台，24个光纤跳线接口", 24u64),

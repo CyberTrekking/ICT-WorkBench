@@ -1497,7 +1497,7 @@ pub fn bom_layers_with_capacity(
     // 只加在 pub 包装上（内部递归走 `bom_layers_core`），不会重复。
     if let Some(w) = fiber_accessory_word(text) {
         let note = format!(
-            "「光纤{w}」是耗材/配件，不是端口需求——已不计入光口数（配主机时随附；若要单独采购请另列一行说明数量）"
+            "「{w}」是耗材/配件，不是端口需求——已不计入端口数（配主机时随附；若要单独采购请另列一行说明数量）"
         );
         if !r.1.contains(&note) {
             r.1.push(note);
@@ -6204,28 +6204,46 @@ fn fiber_word_is_port(rest: &str) -> bool {
 /// 数字后面那一截里，是不是「（口 / 接口 / 端口）? + 光纤 + 配件词」。
 /// round 610（T28 R16-1）：607 的跳过只认 `N个光纤X`；`24口光纤配线架` 走的是数字后直接跟「口」
 /// 那条分支，先被认成 24 个光口——一边落硬约束、一边说「已不计入」，同一页自相矛盾。
-fn fiber_accessory_head(head: &str) -> bool {
-    let mut t = head.trim_start();
-    for p in ["接口", "端口", "口"] {
-        if let Some(r) = t.strip_prefix(p) {
-            t = r.trim_start();
-            break;
+/// 数字后面这一小段（0–12 字）里有没有配件词——**不要求前面写「光纤」**。
+/// round 612（T28 R17-1）：真实清单写的是「48口LC光纤配线架」「24口RJ45配线架」
+/// 「12芯LC端口配线架」，量词与「光纤」之间夹着型号码/芯数；原来要求剥完量词就紧接着
+/// 「光纤」，这几种一律判不中，48 口照样被当成 48 个光口（或 24 口被当成 24 个电口）。
+/// 配件词后面跟「口/接口/端口」（`光纤跳线接口`）是**端口**口径，不算配件。
+fn accessory_after_qty(head: &str) -> Option<&'static str> {
+    const STOP: [&str; 11] = [
+        "，", ",", "；", ";", "。", "、", "（", "(", "交换机", "路由器", "防火墙",
+    ];
+    let mut w: &str = head;
+    for st in STOP {
+        if let Some(p) = w.find(st) {
+            w = &w[..p];
         }
     }
-    // 「24口**的**光纤配线架」「24口 光纤配线架」：量词和配件词之间允许「的」和空格。
-    while let Some(r) = t.strip_prefix('的') {
-        t = r.trim_start();
+    let take: String = w.chars().take(12).collect();
+    for acc in FIBER_ACCESSORIES {
+        let mut from = 0usize;
+        while let Some(p) = take[from..].find(acc) {
+            let hit = from + p;
+            let after = &take[hit + acc.len()..];
+            // 「跳线接口」这类是端口需求，不是耗材；继续找下一个词。
+            if !fiber_port_suffix(after) {
+                return Some(acc);
+            }
+            from = hit + acc.len();
+        }
     }
-    t.starts_with("光纤") && !fiber_word_is_port(t)
+    None
+}
+
+fn fiber_accessory_head(head: &str) -> bool {
+    accessory_after_qty(head).is_some()
 }
 
 /// 已输出的文本尾巴是不是「光纤 + 配件词」——挡住「光纤配线架24口」这种数字在后的语序。
 fn ends_with_fiber_accessory(out: &str) -> bool {
+    // 尾巴是「…光纤配线架」或直接「…配线架」都算（`光纤配线架24口` / `配线架 24 个`）。
     let t = out.trim_end();
-    FIBER_ACCESSORIES.iter().any(|w| {
-        let pat = format!("光纤{w}");
-        t.ends_with(&pat)
-    })
+    FIBER_ACCESSORIES.iter().any(|w| t.ends_with(w))
 }
 
 /// 把「24口光纤配线架 / 12个光纤配线箱」里的**数字**整段抹掉（保留配件词）。
@@ -6279,20 +6297,27 @@ fn strip_fiber_accessory_qty(text: &str) -> String {
 
 /// 找句子里命中的配件词（用于出声，别让那几个数字静默消失）。
 /// `光纤跳线接口` 这种「配件词 + 端口词」不算配件，不出声。
-fn fiber_accessory_word(seg: &str) -> Option<&'static str> {
-    FIBER_ACCESSORIES.iter().copied().find(|w| {
-        let pat = format!("光纤{w}");
+fn fiber_accessory_word(seg: &str) -> Option<String> {
+    // 出声用的展示串：写了「光纤」就带上前缀，写成「24口RJ45配线架」就只说「配线架」。
+    for acc in FIBER_ACCESSORIES {
         let mut from = 0usize;
-        while let Some(p) = seg[from..].find(&pat) {
+        while let Some(p) = seg[from..].find(acc) {
             let hit = from + p;
-            let after = &seg[hit + pat.len()..];
-            if !fiber_port_suffix(after) {
-                return true;
+            let after = &seg[hit + acc.len()..];
+            let before = &seg[..hit];
+            let is_port = fiber_port_suffix(after);
+            let prefixed = before.ends_with("光纤");
+            if !is_port {
+                return Some(if prefixed {
+                    format!("光纤{acc}")
+                } else {
+                    acc.to_string()
+                });
             }
-            from = hit + pat.len();
+            from = hit + acc.len();
         }
-        false
-    })
+    }
+    None
 }
 
 pub fn ports_in_for_test(seg: &str) -> Vec<(u32, bool)> {
@@ -7374,7 +7399,9 @@ pub fn digest(text: &str) -> Nlq {
         fuzzy_notes = fnotes;
         let joined = ge_unit_to_tai(&cn_to_arabic(&fuzzy_text));
         let (split, _) = split_comma_layers(&joined);
-        split
+        // round 612（T28 R17-2）：`二十四口光纤配线架` 的中文数字在抹除之后才转成 24，
+        // 于是抹除看不见它。转完再抹一遍（幂等）。
+        strip_fiber_accessory_qty(&split)
     };
     // round 406：先把「125G」这类非速率数抹掉再解析；提示用未抹的原文生成（见下）。
     let masked = mask_unknown_huge_rate(&owned);
@@ -8406,7 +8433,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     // 不能静默——统一说一句，客户才知道那几个数字去哪了。
     if let Some(w) = fiber_accessory_word(title) {
         notes.push(format!(
-            "「光纤{w}」是耗材/配件，不是端口需求——已不计入光口数（配主机时随附；若要单独采购请另列一行说明数量）"
+            "「{w}」是耗材/配件，不是端口需求——已不计入端口数（配主机时随附；若要单独采购请另列一行说明数量）"
         ));
     }
     {
