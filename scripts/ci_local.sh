@@ -538,13 +538,24 @@ fi
 
 # config/weights.json 的 formula 不许把售价项写回来（D-542 / D-758，T28 round4 点名的老鼠夹）：
 # D-542 把售价整项退出打分，formula 描述串却残留 w_price·price_norm 一整年；谁照它复原，
-# 售价就回到选型里，而没有任何机检会红。三条判据：formula 无 price / weights 无 price / 公式与系数双向一致。
+# 售价就回到选型里，而没有任何机检会红。四条判据：formula 无 price / weights 无 price /
+# 公式与系数双向一致 / **每项符号方向符合 D-103**（round 608 补：把 `− w_alt·alt_cost` 改成 `+`
+# 一个加号就把「替代成本越低分越高」翻成「越高分越高」，以前照样判绿）。
 python3 scripts/check_weights_formula.py >/tmp/weights_formula.log 2>&1
 if [ $? -eq 0 ]; then
-  pass "打分公式载体无售价项、公式与系数双向一致（D-542 / D-758）"
+  pass "打分公式载体无售价项、公式与系数双向一致、符号方向符合 D-103（D-542 / D-758）"
 else
-  fail "config/weights.json 的 formula 与 D-542 矛盾（售价项回来了或公式漏项）"
+  fail "config/weights.json 的 formula 与 D-542 / D-103 矛盾（售价项回来了、公式漏项或符号翻转）"
   sed -n '1,8p' /tmp/weights_formula.log | sed 's/^/      /'
+fi
+# 判据自身也要有红样例：现行版判绿 / 带售价项判红 / 漏项判红 / 符号翻转判红。
+# 判据本身失效时，上面那条检查就是装饰（T28 的方法论）。
+python3 scripts/check_weights_formula.py --self-test >/tmp/weights_selftest.log 2>&1
+if [ $? -eq 0 ]; then
+  pass "打分公式判据自检四例（绿 / 售价 / 漏项 / 符号翻转）"
+else
+  fail "打分公式判据自检失败（判据本身不可信）"
+  sed -n '1,8p' /tmp/weights_selftest.log | sed 's/^/      /'
 fi
 
 # 放锁的唯一正常口：走到这里说明所有检查都跑完了，锁可以放。

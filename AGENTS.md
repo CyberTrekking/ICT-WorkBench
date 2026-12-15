@@ -12,7 +12,7 @@
 | 版权人 | 中文「姜同学」；英文 / GitHub「CyberTrekking」（同一主体） |
 | 两版本 | A 自用版（macOS 27、私有、不分发）；B 开源版（GitHub、MIT） |
 | 仓库 | `/Users/CyberTrek/Coding/WorkBench`，分支 `main`，远端 `CyberTrekking/ICT-WorkBench`（**未推送**） |
-| 当前状态 | 测试 **975 passed / 0 failed**；探针 419 条 0 差；真实案例 8 份对上（6 出价）；`ci_local` 57 PASS / 0 FAIL / 1 SKIP；`m0_gate` 28 PASS / 0 FAIL / 1 EXEMPT（verdict=PASS） |
+| 当前状态 | 测试 **975 passed / 0 failed**；探针 419 条 0 差；真实案例 8 份对上（6 出价）；`ci_local` 58 PASS / 0 FAIL / 1 SKIP；`m0_gate` 28 PASS / 0 FAIL / 1 EXEMPT（verdict=PASS） |
 
 ---
 

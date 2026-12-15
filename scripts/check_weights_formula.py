@@ -11,6 +11,10 @@
   2. `weights` 里不许出现 price 项（D-542 是整项删除，不是置 0）；
   3. `formula` 里的每一项权重名必须与 `weights` 的键**双向一致**——少一个键说明公式漏项，
      多一个键说明公式引用了不存在的系数，两种都不许。
+  4. **每项的符号方向**必须与 D-103 的口径一致（round 608，T28 r12 挂账 3）：
+     base / coverage / evidence / weak_match 取正，over_penalty / alt_cost 取负。
+     以前只查「项在不在」，把 `− w_alt·alt_cost` 改成 `+` 照样判绿——一个加号就能让
+     「替代成本越低分越高」翻成「越高分越高」，而且没有任何门禁会红。
 
 `--self-test`：把 D-542 之前那版 formula（带 `− w_price·price_norm`）喂进判据，必须判红；
 把现行版喂进去，必须判绿。判据本身不可信时，这条检查就是装饰。
@@ -35,6 +39,48 @@ ALIAS = {
     "ev": "evidence",
     "weak": "weak_match",
 }
+
+# D-103 的符号口径：这几项方向是决策本身，不是排版。改方向等于改决策，必须先走决策编号。
+EXPECT_SIGN = {
+    "base": 1,
+    "coverage": 1,
+    "over_penalty": -1,
+    "alt_cost": -1,
+    "evidence": 1,
+    "weak_match": 1,
+}
+
+
+def _terms(formula: str) -> list[tuple[int, str]]:
+    """把 `Score = a + b − c` 切成 [(+1, 'a'), (-1, 'c')]，`−`/`–` 都按减号算。"""
+    body = formula.split("=", 1)[1] if "=" in formula else formula
+    body = body.replace("−", "-").replace("–", "-").replace("−", "-")
+    out: list[tuple[int, str]] = []
+    sign = 1
+    buf = ""
+    for ch in body:
+        if ch in "+-":
+            if buf.strip():
+                out.append((sign, buf.strip()))
+            sign = 1 if ch == "+" else -1
+            buf = ""
+        else:
+            buf += ch
+    if buf.strip():
+        out.append((sign, buf.strip()))
+    return out
+
+
+def _term_weight(term: str, weights: dict) -> str | None:
+    """这一项说的是哪个权重：直接写键名（base），或写 w_<简写>（w_cov）。"""
+    for k in weights:
+        if re.search(r"\b" + re.escape(k) + r"\b", term):
+            return k
+    for t in TERM_RE.findall(term):
+        short = t[len("w_"):]
+        if short in ALIAS:
+            return ALIAS[short]
+    return None
 
 
 def check(cfg: dict) -> list[str]:
@@ -64,6 +110,25 @@ def check(cfg: dict) -> list[str]:
         errs.append(f"formula 引用了 weights 里不存在的系数：{' '.join(sorted(present - set(weights)))}")
     if set(weights) - present:
         errs.append(f"weights 有系数没进 formula：{' '.join(sorted(set(weights) - present))}")
+
+    # 第 4 条：符号方向（round 608）
+    seen: dict[str, int] = {}
+    for sign, term in _terms(formula):
+        k = _term_weight(term, weights)
+        if k is None:
+            continue
+        seen[k] = seen.get(k, 0) + 1
+        want = EXPECT_SIGN.get(k)
+        if want is None:
+            errs.append(f"权重 {k} 没有登记符号口径（EXPECT_SIGN）——新增项要先定方向")
+        elif sign != want:
+            errs.append(
+                f"符号方向翻转：{k} 应当是「{'加' if want > 0 else '减'}」，"
+                f"formula 里写成了「{'加' if sign > 0 else '减'}」——{term}"
+            )
+    for k, n in sorted(seen.items()):
+        if n > 1:
+            errs.append(f"{k} 在 formula 里出现 {n} 次（同一项只许出现一次）")
     return errs
 
 
@@ -77,9 +142,20 @@ def self_test() -> bool:
         "weights": {k: 1.0 for k in ("base", "coverage", "over_penalty", "alt_cost", "evidence", "weak_match")},
     }
     missing = {"formula": good["formula"].replace(" + w_weak·weak_match", ""), "weights": good["weights"]}
-    ok = not check(good) and bool(check(bad)) and bool(check(missing))
+    # 符号翻转：把「− w_alt·alt_cost」改成「+ w_alt·alt_cost」，方向反了必须判红
+    flipped = {
+        "formula": good["formula"].replace("− w_alt·alt_cost", "+ w_alt·alt_cost"),
+        "weights": good["weights"],
+    }
+    ok = (
+        not check(good)
+        and bool(check(bad))
+        and bool(check(missing))
+        and bool(check(flipped))
+    )
     print(
-        "self-test：现行版判绿 / 带售价项判红 / 公式漏项判红 —— " + ("PASS" if ok else "FAIL")
+        "self-test：现行版判绿 / 带售价项判红 / 公式漏项判红 / 符号翻转判红 —— "
+        + ("PASS" if ok else "FAIL")
     )
     return ok
 
@@ -98,7 +174,7 @@ def main() -> int:
         for e in errs:
             print("  " + e)
         return 1
-    print(f"WEIGHTS_FORMULA_OK：{len(cfg['weights'])} 项权重与 formula 双向一致，无售价项")
+    print(f"WEIGHTS_FORMULA_OK：{len(cfg['weights'])} 项权重与 formula 双向一致、符号方向符合 D-103，无售价项")
     return 0
 
 
