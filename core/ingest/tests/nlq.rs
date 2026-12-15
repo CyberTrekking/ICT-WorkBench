@@ -3707,6 +3707,37 @@ fn fiber_interface_wording_counts_as_gigabit_fiber_ports() {
     assert_eq!(get("copper_gige_ports"), 16, "16 个千兆电接口不能被记成光口：{hard:?}");
 }
 
+// round 566：同一台后面续写另一种介质（`核心交换机1台，8个电口，4个光口`），
+// 原来 4 个光口判成「候选不唯一」进 unattached——光口需求归零、核心层按纯电口机配。
+#[test]
+fn trailing_other_media_tail_continues_the_same_device() {
+    let t = "接入交换机40台，24个电口，核心交换机1台，8个电口，4个光口";
+    let d = demand_of(t);
+    let lines = d["lines"].as_array().unwrap();
+    let core = lines.iter().find(|l| l["qty"] == 1).expect("核心那行要在");
+    let hard = core["hard"].as_array().unwrap();
+    assert!(
+        hard.iter().any(|h| h["slot"] == "copper_ports" && h["at_least"].as_f64() == Some(8.0)),
+        "8 个电口在核心：{core}"
+    );
+    assert!(
+        hard.iter().any(|h| h["slot"] == "fiber_ports" && h["at_least"].as_f64() == Some(4.0)),
+        "4 个光口也要在核心（同一台续写另一种口）：{core}"
+    );
+    assert!(
+        d.get("unattached_ports").is_none(),
+        "不该再有未挂端口：{:?}",
+        d.get("unattached_ports")
+    );
+    // 反例：这一种介质它自己已经写过时，仍按旧口径出声问，不许叠一遍
+    let d = demand_of("2 台 48 口交换机，1 台 48 口防火墙，16 个电口");
+    let marks = d["parse_notes"]
+        .as_array()
+        .map(|a| a.iter().filter(|n| n.as_str().unwrap_or("").starts_with("＠未挂：")).count())
+        .unwrap_or(0);
+    assert_eq!(marks, 1, "两台都能接 16 口，仍要出声问：{:?}", d["parse_notes"]);
+}
+
 // round 565（T28 P3-558-3 的兄弟问题）：`接入交换机40台，24个电口，核心交换机1台，8个电口`——
 // 前两段已经落成「40 台·每台 24 口」，最后这 8 口却因「候选不唯一」进 unattached，
 // 核心层退化成「端口待定、未定价」，客户看着像配出来了。

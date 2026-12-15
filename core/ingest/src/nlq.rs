@@ -481,45 +481,73 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
     (out, changed)
 }
 
-/// 纯端口段的「紧邻主人」：上一段是「设备 + 台数」、那台自己还没写端口、且本单只这一台待定时，
-/// 这口就按它算（round 565）。
+/// 纯端口段的「紧邻主人」（round 565 / 566）。
 ///
-/// 只前推一段、不做链式回溯：再往前就跨过了另一台设备，口归谁又变成猜。
-/// 三条护栏（都是拿旧用例逼出来的）：
-/// 1. 上一段必须自己没写端口数（`2 台 48 口交换机，1 台 48 口防火墙，16 个电口` 不许贴）；
-/// 2. 「每台 …」是上一台的规格说明，不是另一台设备；
-/// 3. 本单还有别的设备同样待定端口时，仍属两可，按旧口径出声问。
-fn adjacent_host(seg_i: usize, segs: &[String], lines: &[serde_json::Value]) -> Option<usize> {
+/// 两种情形都按「上一段那台设备」算：
+/// 1. **那台还没写端口**（`接入交换机40台，24个电口，核心交换机1台，8个电口` 的末段 8 口）——
+///    要求全单只有这一台待定，否则仍是两可；
+/// 2. **那台已写了别的介质、但不是这一种**（`核心交换机1台，24个电口，8个光口` 的光口）——
+///    要求上一段本身就是纯端口段，即这口是在给刚挂完的那台续写。
+///
+/// 不让它进来的三种形状（都是旧用例顶出来的）：
+/// - 这一介质那台已经写过（`2 台 48 口交换机，1 台 48 口防火墙，16 个电口` 仍出声问）；
+/// - `每台/单台 …` 是上一台的规格说明，不是另一台设备；
+/// - 上一段是别的形状（`网线若干`、`覆盖三层楼`），不追。
+fn adjacent_host(
+    seg_i: usize,
+    segs: &[String],
+    lines: &[serde_json::Value],
+    want_slot: &str,
+) -> Option<usize> {
     if seg_i == 0 || lines.is_empty() {
         return None;
     }
-    let prev = &segs[seg_i - 1];
-    // 设备名取「能接端口的那七类」；AP 不算——它接不了这口。
     const OWNERS: [&str; 7] = ["交换机", "网桥", "OLT", "机框", "防火墙", "路由器", "网关"];
-    if !OWNERS.iter().any(|d| prev.contains(d)) || qty_of(prev).is_none() {
-        return None;
-    }
-    if prev.contains("每台") || prev.contains("单台") {
-        return None;
-    }
+    const HOSTS: [&str; 6] = ["switch", "router", "firewall", "gateway", "olt", "chassis"];
+    let prev = &segs[seg_i - 1];
     let last = lines.len() - 1;
     let l = lines[last].as_object()?;
-    const HOSTS: [&str; 6] = ["switch", "router", "firewall", "gateway", "olt", "chassis"];
-    let cls = l.get("class")?.as_str()?;
-    if !HOSTS.contains(&cls) {
+    if !HOSTS.contains(&l.get("class")?.as_str()?) {
         return None;
     }
-    if l.get("pending_spec").and_then(|v| v.as_bool()) != Some(true) {
+    let has_slot = l
+        .get("hard")
+        .and_then(|h| h.as_array())
+        .map(|a| {
+            a.iter()
+                .any(|h| h.get("slot").and_then(|v| v.as_str()) == Some(want_slot))
+        })
+        .unwrap_or(false);
+    if has_slot {
         return None;
     }
-    let pending_hosts = lines
-        .iter()
-        .filter(|x| x.get("pending_spec").and_then(|v| v.as_bool()) == Some(true))
-        .count();
-    if pending_hosts != 1 {
-        return None;
+    let prev_is_device = OWNERS.iter().any(|d| prev.contains(d)) && qty_of(prev).is_some();
+    let prev_is_port_only = !OWNERS.iter().any(|d| prev.contains(d))
+        && qty_of(prev).is_some()
+        && prev.contains('口');
+    if l.get("pending_spec").and_then(|v| v.as_bool()) == Some(true) {
+        if !prev_is_device || prev.contains("每台") || prev.contains("单台") {
+            return None;
+        }
+        let pending_hosts = lines
+            .iter()
+            .filter(|x| x.get("pending_spec").and_then(|v| v.as_bool()) == Some(true))
+            .count();
+        if pending_hosts != 1 {
+            return None;
+        }
+        return Some(last);
     }
-    Some(last)
+    if prev_is_port_only {
+        return Some(last);
+    }
+    // 第三种情形：上一段是「设备 + 台数 + 别的介质」（`核心交换机1台，8个电口` 后面跟 `4个光口`）。
+    // 这一段自己写了「口」，但没写这一种介质——同一台在续写另一种口。
+    let med_word = if want_slot == "fiber_ports" { "光口" } else { "电口" };
+    if prev_is_device && prev.contains('口') && !prev.contains(med_word) {
+        return Some(last);
+    }
+    None
 }
 
 /// 区域词表。**只有这一份**：判定（`ap_followed_by_area`）与措辞（`place_word`）都从这里取。
@@ -1251,7 +1279,7 @@ pub fn bom_layers_with_capacity(
                     // 进 unattached，核心层变成「端口待定、未定价」——客户以为配出来了。
                     let mut by_adjacency = false;
                     if hosts.len() > 1 {
-                        if let Some(k) = adjacent_host(seg_i, &segs, &lines) {
+                        if let Some(k) = adjacent_host(seg_i, &segs, &lines, need_slot) {
                             if hosts.contains(&k) {
                                 hosts = vec![k];
                                 by_adjacency = true;
