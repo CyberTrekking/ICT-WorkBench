@@ -618,6 +618,23 @@ fn out_of_scope_material(name: &str) -> bool {
 /// 词尾命中结构件表，且单位不是「台」（单位写成台的多半真是设备，宁可留给人工）。
 /// round 582：表格里的「同上」省略写法。只认这几种，`—` / 空单元格不当同上
 /// （那两种在清单里常常表示「无此项」，按上一行展开会把不需要的型号配出去）。
+/// round 590：清单里的「合计 / 小计 / 税金」和重复表头不是要买的东西。
+/// 以前它们被归成「名称看不出是网络设备」进「另需采购」，客户会以为还要去别家买台「合计」；
+/// 页脚行还常带合计数，混进选型就会被当成一台设备。判据只认**整格就是**这些词/以其开头。
+fn is_summary_or_header(name: &str) -> bool {
+    let n = name.trim();
+    const HEADER: [&str; 12] = [
+        "名称", "品名", "设备名称", "项目名称", "序号", "单位", "数量", "单价", "合价", "金额", "总价", "备注",
+    ];
+    if HEADER.contains(&n) {
+        return true;
+    }
+    const SUMMARY: [&str; 9] = [
+        "合计", "小计", "总计", "总价", "税金", "含税", "不含税", "价税合计", "其中",
+    ];
+    SUMMARY.iter().any(|k| n == *k || n.starts_with(k))
+}
+
 fn is_ditto(cell: &str) -> bool {
     matches!(
         cell.trim().trim_matches(|c: char| c == '。' || c == '.' || c == ' '),
@@ -923,6 +940,11 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                 }
             }
 
+            // round 590：合计/小计/税金/重复表头不进选型，也不进「另需采购」——
+            // 它们不是物料，列进去等于让客户去别家买一台「合计」。
+            if label.as_deref().is_some_and(is_summary_or_header) {
+                continue;
+            }
             let short: Vec<&str> = cells.iter().copied().filter(|c| c.chars().count() <= 20).collect();
             let long = cells.iter().copied().filter(|c| c.chars().count() > 20).max_by_key(|c| c.chars().count());
             // round 570：安全设备的授权年限常写在「项目特征」长格里（`3年IPS、AV、URL特征库升级授权license`），

@@ -1038,3 +1038,31 @@ fn identical_rows_add_up_instead_of_dropping_the_second() {
         d.notes
     );
 }
+
+// round 590：清单的「合计 / 小计 / 税金」和重复表头不是物料。
+// 以前它们被归进「另需采购」，客户看到会以为还要去别家买一台「合计」；
+// 页脚行还带着合计数，一旦被当设备就会把 20 台当型号去配。
+#[test]
+fn summary_and_header_rows_do_not_become_procurement_items() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["序号", "名称", "项目特征", "单位", "数量", "单价", "合价"],
+            &["1", "24口接入交换机", "24个千兆电口", "台", "16", "3200", "51200"],
+            &["2", "48口接入交换机", "48个千兆电口", "台", "4", "6800", "27200"],
+            &["", "合计", "", "", "20", "", "78400"],
+            &["", "小计", "", "", "", "", "78400"],
+            &["", "税金（6%）", "", "", "", "", "4704"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let names: Vec<&str> = d.models.iter().filter_map(|m| m.model.as_deref()).collect();
+    assert_eq!(names, vec!["24口接入交换机", "48口接入交换机"], "只留两行设备：{:?}", d.models);
+    let (json, _n) = to_demand_json(std::path::Path::new("清单.xlsx"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let oos: Vec<&str> = v["out_of_scope"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+        .unwrap_or_default();
+    assert!(oos.is_empty(), "合计/小计/税金/表头都不该进另需采购：{oos:?}");
+    assert_eq!(v["lines"].as_array().unwrap().len(), 2, "需求 JSON 也是两层：{v}");
+}
