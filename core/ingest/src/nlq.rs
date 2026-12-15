@@ -1065,6 +1065,141 @@ impl PortCapacity {
     }
 }
 
+/// round 579：把「摄像头 / 监控 / 门禁 / 话机」这类**受电终端**的小句从整句里摘出去。
+///
+/// 原来 `20台摄像头，每台8W，24口PoE交换机2台` 会把摄像头的 20 当成交换机台数，
+/// 出「20 台 × 每台 24 口 = 480 口」——终端数量和设备数量混成一个数。
+/// 摘掉终端小句后，剩下的交换机小句自己带台数（2 台），不再被终端台数顶掉。
+/// 返回（剩下的句子，终端功率说明）。
+/// 受电终端的台数与每台功率（`20台摄像头，每台8W` → (20, 8)）。
+/// 只在写明了「N 台/个 + 终端词」时给台数，`每台8W` 这类没有台数的段落不参与。
+fn terminal_qty_watts(text: &str) -> (Option<u64>, Option<f64>) {
+    const TERMINALS: [&str; 8] = [
+        "摄像头", "摄像机", "监控", "门禁", "话机", "电话机", "传感器", "读卡器",
+    ];
+    const DEVICES: [&str; 10] = [
+        "交换机", "路由器", "防火墙", "网关", "AP", "无线", "OLT", "ONU", "机框", "网桥",
+    ];
+    let segs: Vec<&str> = text
+        .split(['，', ',', '；', ';'])
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
+    let is_terminal =
+        |x: &str| TERMINALS.iter().any(|k| x.contains(k)) && !DEVICES.iter().any(|k| x.contains(k));
+    // 终端台数：只认「N 台/个 + 终端词」这一段里的数（`每台8W` 这种没有台数的段不算）。
+    let mut qty: Option<u64> = None;
+    for seg in segs.iter().filter(|x| is_terminal(x)) {
+        if !seg.contains("台") && !seg.contains("个") {
+            // 没有量词的段落不提供台数，落到下面的数字扫描
+        }
+        let chars: Vec<char> = seg.chars().collect();
+        for i in 0..chars.len() {
+            if chars[i] == '台' || chars[i] == '个' {
+                let mut start = i;
+                while start > 0 && chars[start - 1].is_ascii_digit() {
+                    start -= 1;
+                }
+                if start < i {
+                    if let Ok(n) = chars[start..i].iter().collect::<String>().parse::<u64>() {
+                        qty = Some(n);
+                        break;
+                    }
+                }
+            }
+        }
+        if qty.is_some() {
+            break;
+        }
+    }
+    // 每台功率：`每个8W` / `每台 8W` / `单台8W`。
+    let mut watts: Option<f64> = None;
+    let chars: Vec<char> = text.chars().collect();
+    for i in 0..chars.len() {
+        if chars[i] == 'W' || chars[i] == 'w' {
+            let mut start = i;
+            while start > 0 && (chars[start - 1].is_ascii_digit() || chars[start - 1] == '.') {
+                start -= 1;
+            }
+            if start < i {
+                let num: String = chars[start..i].iter().collect();
+                let before: String = chars[..start].iter().take(start).skip(start.saturating_sub(3)).collect();
+                if before.contains('每') || before.contains('单') {
+                    if let Ok(w) = num.parse::<f64>() {
+                        watts = Some(w);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if !segs.iter().any(|x| is_terminal(x)) {
+        return (None, None);
+    }
+    (qty, watts)
+}
+
+/// 客户自己写明的受电终端负载（`20 台摄像头，每台 8 W` → 160）。
+pub fn stated_terminal_load(text: &str) -> Option<f64> {
+    match terminal_qty_watts(text) {
+        (Some(q), Some(w)) => Some(q as f64 * w),
+        _ => None,
+    }
+}
+
+/// 整句只写了受电终端、没写设备时的说明：`20 台摄像头、每台 8 W = 160 W`。
+fn terminal_load_summary(text: &str) -> Option<String> {
+    let (q, w) = terminal_qty_watts(text);
+    match (q, w) {
+        (Some(q), Some(w)) => Some(format!(
+            "这段只写了受电终端：{q} 台、每台 {w} W，PoE 需求合计 {:.0} W",
+            q as f64 * w
+        )),
+        (Some(q), None) => Some(format!("这段只写了受电终端 {q} 台，每台功率没写")),
+        _ => None,
+    }
+}
+
+fn strip_terminal_clauses(text: &str) -> Option<(String, Option<String>)> {
+    const TERMINALS: [&str; 8] = [
+        "摄像头", "摄像机", "监控", "门禁", "话机", "电话机", "传感器", "读卡器",
+    ];
+    const DEVICES: [&str; 10] = [
+        "交换机", "路由器", "防火墙", "网关", "AP", "无线", "OLT", "ONU", "机框", "网桥",
+    ];
+    let segs: Vec<&str> = text
+        .split(['，', ',', '；', ';'])
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
+    if segs.len() < 2 {
+        return None;
+    }
+    let is_terminal =
+        |x: &str| TERMINALS.iter().any(|k| x.contains(k)) && !DEVICES.iter().any(|k| x.contains(k));
+    if !segs.iter().any(|x| is_terminal(x)) {
+        return None;
+    }
+    let (qty, watts) = terminal_qty_watts(text);
+    let kept: Vec<&str> = segs.iter().copied().filter(|x| !is_terminal(x)).collect();
+    if kept.is_empty() {
+        return None;
+    }
+    let mut note = String::new();
+    if let (Some(q), Some(w)) = (qty, watts) {
+        note = format!(
+            "受电终端 {q} 台、每台 {w} W：PoE 需求按 {:.0} W 计（假设每台都接在 PoE 口上；有自供电的要扣掉）",
+            q as f64 * w
+        );
+    } else if let Some(q) = qty {
+        note = format!("受电终端 {q} 台（功率没写，PoE 预算按库内机型自带值核）");
+    }
+    Some((
+        kept.join("，"),
+        if note.is_empty() { None } else { Some(note) },
+    ))
+}
+
 pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     bom_layers_with_capacity(text, &PortCapacity::default())
 }
@@ -1131,6 +1266,14 @@ pub fn bom_layers_with_capacity(
     // `交换机 24 口 2 台；20 万个` 直接出 349 元、`20 万个` 无声消失。同一道守卫两处都挂。
     if ambiguous_ge_units(text).is_some() {
         return None;
+    }
+    // round 579：终端小句摘掉再解析（`20台摄像头，每台8W，24口PoE交换机2台` 的 20 不是交换机台数）。
+    if let Some((bare, tnote)) = strip_terminal_clauses(text) {
+        let (mut lines, mut notes) = bom_layers_with_capacity(&bare, cap)?;
+        if let Some(n) = tnote {
+            notes.push(n);
+        }
+        return Some((lines, notes));
     }
     // round 577：并列两种裸口数（`24口和48口各若干`）——没说是每台都要还是分开配。
     // 累加会变成每台 72 口，取第一个又是瞎猜；两样都不能干，交回 to_demand 统一问客户。
@@ -7025,8 +7168,16 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
             } else {
                 format!(" {qty}{what}")
             };
+            let load = match terminal_qty_watts(&title) {
+                (Some(q), Some(w)) => format!(
+                    "；（受电终端 {q} 台 × {w} W = {:.0} W 的 PoE 需求先记下了）",
+                    q as f64 * w
+                ),
+                (Some(q), None) => format!("；（受电终端 {q} 台先记下了）"),
+                _ => String::new(),
+            };
             return Err(format!(
-                "你写了{subject}，但没写要几个口——补一句「24 个电口 / 8 个光口」就能配；若只是要这批机器、端口由现场定，写「按 XX 口」或直接说型号也行"
+                "你写了{subject}，但没写要几个口——补一句「24 个电口 / 8 个光口」就能配；若只是要这批机器、端口由现场定，写「按 XX 口」或直接说型号也行{load}"
             ));
         }
         // round 465（review 464 P3，旧账）：`AP 几个口` 被回「既没说端口，也没说无线」——
@@ -7042,6 +7193,11 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 "你写了要几个口，但没写这些口是什么设备上的、要几台——补一句「N 台交换机，每台 N 个电口」就能配"
                     .into(),
             );
+        }
+        if let Some(load) = terminal_load_summary(title) {
+            return Err(format!(
+                "{load}——要配的是这些终端背后的交换机：补一句「N 台 PoE 交换机，每台 N 个电口」就行"
+            ));
         }
         return Err("没能从这段话里定出要配什么（既没说端口，也没说无线）".into());
     }
@@ -7213,6 +7369,20 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
             out["legacy_ethernet"] = json!(true);
         }
         let cams = n.cameras.unwrap_or(0) as f64;
+        // round 579：客户自己写了「20 台摄像头，每台 8 W」——用他给的数，不套 8 W 假设；
+        // 原来这种句子负载是空的，PoE 预算环节只能说「型号参数里没有受电功率」。
+        let (tq, tw) = terminal_qty_watts(title);
+        if out.get("poe_load_w").is_none() {
+            if let (Some(q), Some(w)) = (tq, tw) {
+                out["poe_load_w"] = json!(q as f64 * w);
+                let mut ctx = out["context"].clone();
+                if !ctx.is_object() {
+                    ctx = json!({});
+                }
+                ctx["poe_load_basis"] = json!("stated_per_unit_w");
+                out["context"] = ctx;
+            }
+        }
         if cams > 0.0 {
             out["poe_load_w"] = json!(cams * 8.0);
             let mut ctx = out["context"].clone();

@@ -134,6 +134,17 @@ fn main() {
         {
             obj["context"] = serde_json::json!({"modules": "full"});
         }
+        // round 579：客户写明「20 台摄像头，每台 8 W」——负载带进 demand，
+        // 否则 PoE 预算环节只能说「型号参数里没有受电功率」，等于把他说过的数丢了。
+        if let Some(w) = nlq::stated_terminal_load(&text) {
+            obj["poe_load_w"] = serde_json::json!(w);
+            let mut ctx = obj["context"].clone();
+            if !ctx.is_object() {
+                ctx = serde_json::json!({});
+            }
+            ctx["poe_load_basis"] = serde_json::json!("stated_per_unit_w");
+            obj["context"] = ctx;
+        }
         // D-523：解析阶段的提示（框式按机框处理、小口数写框式、板卡规格取自下一段……）
         // 原来只在解析窗口打屏，进不了 plan_network 的结果页——交付时等于没说。
         // 写进 demand JSON 带下去，由结果页原样打印。

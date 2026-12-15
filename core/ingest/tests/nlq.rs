@@ -3,7 +3,7 @@
 //! 钉的是「有依据才说」这条：能推的要标 derived，推不出的要进 unsure，
 //! 定不出层要直接 Err，而不是配一个客户没要的方案。
 
-use ictwb_ingest::nlq::{ap_word, bom_layers, digest, to_demand};
+use ictwb_ingest::nlq::{ap_word, bom_layers, digest, stated_terminal_load, to_demand};
 
 /// 与 `parse_demand_text` 同一条路：先按层清单，不成再走场景解析。
 /// round 453 起用例统一走这里——只测 `to_demand` 会绕开清单那条路（451 的教训）。
@@ -3735,6 +3735,32 @@ fn explicit_poe_watts_become_hard_constraints() {
         !hard.iter().any(|h| h["slot"] == "poe_port_w"),
         "整机功耗不是单口能力：{hard:?}"
     );
+}
+
+// round 579：`20台摄像头，每台8W，24口PoE交换机2台` 以前把摄像头台数 20 当成交换机台数
+// （出「20 台 × 每台 24 口 = 480 口」）；客户写明的 8 W/台 也没进 PoE 预算。
+#[test]
+fn terminal_load_is_kept_apart_from_switch_qty() {
+    let (lines, notes) = bom_layers("20台摄像头，每台8W，24口PoE交换机2台").expect("要成层");
+    assert_eq!(lines.len(), 1, "只有一层交换机：{lines:?}");
+    assert_eq!(
+        lines[0]["qty"].as_u64(),
+        Some(2),
+        "台数取交换机自己的 2 台，不是摄像头的 20：{lines:?}"
+    );
+    assert_eq!(
+        lines[0]["hard"][0]["at_least"].as_u64(),
+        Some(24),
+        "{lines:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("受电终端 20 台") && n.contains("160 W")),
+        "客户写的功率要算出来并说出来：{notes:?}"
+    );
+    assert_eq!(stated_terminal_load("20台摄像头，每台8W，24口PoE交换机2台"), Some(160.0));
+    // 只写终端、没写设备：拒答要把他写的数带上，而不是一句「没定出要配什么」
+    let err = demand_of_err("20台摄像头，每台8W").expect_err("没有设备不能硬配");
+    assert!(err.contains("160 W"), "拒答里要带上算出来的负载：{err}");
 }
 
 // round 578：没有「其中 / 含」这类标记词，`交换机5台，2台48口，3台24口`
