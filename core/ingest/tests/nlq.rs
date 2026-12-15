@@ -5130,6 +5130,24 @@ fn port_basis_lists_every_fiber_tier() {
         basis.contains("同时在用的只有 24 口"),
         "单档主备那句原来是对的，不许改坏：{basis}"
     );
+
+    // round 606（T28 r12 挂账 1）：复用口把电口账跳成 0，主备分支（`total > 0`）不成立，
+    // 「主备 / 不乘台数」整段掉进「按 2 台分」——`redundancy` 是 active_standby，文案里却没有主备。
+    let d = demand_of("交换机2台主备，4个2.5G光电复用口");
+    let basis = d["lines"][0]["port_basis"].as_str().unwrap_or("");
+    assert!(basis.contains("主备"), "复用口主备句要带主备：{basis}");
+    assert!(basis.contains("不乘台数"), "主备口径要留住：{basis}");
+    assert!(
+        !basis.contains("按 2 台分"),
+        "既然写了主备，就不许再说「按 2 台分」：{basis}"
+    );
+    // 反例：同一句不写主备时，不许凭空多出「主备」。
+    let d = demand_of("交换机2台，4个2.5G光电复用口");
+    let basis = d["lines"][0]["port_basis"].as_str().unwrap_or("");
+    assert!(
+        !basis.contains("主备"),
+        "没写主备就不许出现主备字样：{basis}"
+    );
 }
 
 /// round 604（T28 r9 顺带）：`2.5G多模光纤` 原来同一批 8 口被记成 copper 8 + fiber 8 两套账，

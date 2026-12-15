@@ -7953,9 +7953,18 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 .map(|(name, n)| format!("≥{n} 个{name}"))
                 .collect::<Vec<_>>()
                 .join("、");
-            json!(format!(
-                "按 {qty} 台分：每台 {listed}（这句只写了光口数，电口没写、不计）"
-            ))
+            // round 606（T28 r12 挂账 1）：复用口把电口账跳成 0，上面那条主备分支（`total > 0`）
+            // 不成立，于是「主备 / 不乘台数」整段掉进「按 N 台分」——`交换机2台主备，4个2.5G光电复用口`
+            // 的 `redundancy` 明明写着 active_standby，文案里一个「主备」都没有。
+            if standby {
+                json!(format!(
+                    "按 {qty} 台主备：每台 {listed}；每个口只按一台的量算、不乘台数（这句只写了光口数，电口没写、不计）"
+                ))
+            } else {
+                json!(format!(
+                    "按 {qty} 台分：每台 {listed}（这句只写了光口数，电口没写、不计）"
+                ))
+            }
         } else {
             json!(null)
         };
