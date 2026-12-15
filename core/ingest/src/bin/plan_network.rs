@@ -2687,11 +2687,28 @@ fn license_code_ok(model: &str, code: &str) -> bool {
     if !up.ends_with("-LIS-1Y") {
         return false;
     }
-    const SINGLE: [&str; 5] = ["-APP-LIS", "-AV-LIS", "-IPS-LIS", "-URL-LIS", "-RTI"];
+    // round 560（T28 P1-558-1）：漏了 `-AI`（AI 检测未知威胁）和 `-WAF`，两个都是**单功能**。
+    // 案例1 的 `NBW7000-10-AI-LIS-1Y`（1360）比同型号三合一 `-IAA-LIS-1Y`（3560）便宜，
+    // 按成本升序必中 AI 那条，而提示还写着「入侵防御/防病毒装完就停在出厂版本」——
+    // AI 这条恰恰不解决 IPS/AV，报价单看着齐套、交付后库照样停更。
+    const SINGLE: [&str; 7] = [
+        "-APP-LIS", "-AV-LIS", "-IPS-LIS", "-URL-LIS", "-RTI", "-AI-LIS", "-WAF-LIS",
+    ];
     if SINGLE.iter().any(|k| up.contains(k)) {
         return false;
     }
     true
+}
+
+/// 这条授权到底保什么。防火墙和上网行为管理不是一回事：
+/// 防火墙是入侵防御/防病毒/应用识别，上网行为管理是应用识别 + URL 分类库，
+/// 对 UAC 说「入侵防御特征库停更」是把话说反了（round 560，T28 P1-558-1）。
+fn license_scope(cls: &str) -> &'static str {
+    if cls == "uac" {
+        "应用识别与 URL 分类库"
+    } else {
+        "入侵防御/防病毒特征库"
+    }
 }
 
 /// 给安全设备（防火墙 / 上网行为管理）配特征库授权。
@@ -2714,8 +2731,9 @@ fn append_licenses(
         if !matches!(cls, "firewall" | "uac") {
             continue;
         }
-        match pick_license(db, &r.cand.sku) {
-            Some((sku, price, cost, three_year)) => {
+        let (best, longer) = pick_license(db, &r.cand.sku);
+        match best {
+            Some((sku, price, cost)) => {
                 let qty = r.qty;
                 let mut l = ictwb_delivery::Line::new(&sku, qty, price, cost, ictwb_schema::Grade::E2);
                 // 层名沿用原层，客户一眼看得出这条授权是给谁的；再补一句「随整机」。
@@ -2724,64 +2742,93 @@ fn append_licenses(
                 lines.push(l);
                 added += 1;
                 let mut tail = String::new();
-                if let Some((t_sku, t_cost)) = three_year {
+                if let Some((t_sku, t_cost, yrs)) = longer {
                     tail = format!(
-                        "；要 3 年可换 3 年包 {t_sku}（成本 {t_cost:.0} 元/台），比 3 条 1 年便宜时更划算"
+                        "；要{yrs}可换 {t_sku}（成本 {t_cost:.0} 元/台），比按年续买便宜时更划算"
                     );
                 }
                 notes.push(format!(
-                    "「{}」带 1 年特征库授权 {sku}×{qty}（成本 {cost:.0} 元/条，共 {:.0} 元）——不买这条，这台设备的入侵防御/防病毒特征库装完就停在出厂版本{}",
+                    "「{}」带 1 年特征库授权 {sku}×{qty}（成本 {cost:.0} 元/条，共 {:.0} 元）——不买这条，这台设备的{}装完就停在出厂版本{}",
                     r.label,
                     cost * qty as f64,
+                    license_scope(cls),
                     tail
                 ));
             }
             None => {
-                notes.push(format!(
-                    "「{}」是安全设备，但库里没有它的特征库授权 SKU——**授权没配**，装机前要人工补一条，\
-                     别当成已含在整机价里",
-                    r.label
-                ));
+                // 库里没有 1 年多合一授权时，不能只说「没有」——长年限包要如实点名（round 560）。
+                match longer {
+                    Some((t_sku, t_cost, yrs)) => notes.push(format!(
+                        "「{}」是安全设备，库里没有它的 1 年多合一特征库授权，只有 {yrs} 包 {t_sku}（成本 {t_cost:.0} 元/台）——\
+                         按「授权默认 1 年」的口径**没有自动配**，要买请点名这条，或补 1 年 SKU 入库",
+                        r.label
+                    )),
+                    None => notes.push(format!(
+                        "「{}」是安全设备，但库里没有它的特征库授权 SKU——**授权没配**，装机前要人工补一条，\
+                         别当成已含在整机价里",
+                        r.label
+                    )),
+                }
             }
         }
     }
     added
 }
 
-/// 挑授权：同型号、标准 1 年、多合一；顺带把 3 年包的型号与成本带出来给提示用。
-fn pick_license(db: &ictwb_db::Db, model: &str) -> Option<(String, f64, f64, Option<(String, f64)>)> {
+/// 长年限包（3 年 / 5 年）。三种写法都出现过，不能只认 `-LIS-1Y*3`：
+/// `-LIS-3Y`、`-IAA-LIS-3Y`、`-IATAU-LIS-5Y`（round 560，T28 P1-558-1 实测案例1 认不出）。
+fn license_years(code: &str) -> Option<&'static str> {
+    let up = code.to_uppercase();
+    if up.ends_with("-LIS-1Y*3") || up.ends_with("-LIS-3Y") {
+        return Some("3 年");
+    }
+    if up.ends_with("-LIS-5Y") {
+        return Some("5 年");
+    }
+    None
+}
+
+/// 挑授权：同型号、标准 1 年、多合一；顺带把长年限包的型号与成本带出来给提示用。
+///
+/// 返回 `(1 年多合一, 库里最便宜的长年限包)`。第二个值在**没有** 1 年多合一授权时也要返回——
+/// 原来 `best.map(...)` 一短路就把三年包丢了，提示还会硬说「库里没有它的特征库授权 SKU」，
+/// 而客户明明能在库里看到 3 年那条（round 560，T28 P1-558-1）。
+fn pick_license(
+    db: &ictwb_db::Db,
+    model: &str,
+) -> (Option<(String, f64, f64)>, Option<(String, f64, &'static str)>) {
     let conn = db.connection();
-    let mut st = conn
-        .prepare(
-            "select sku_id, price, cost from sku \
-             where role = 'license' and sku_id like ?1 \
-             order by (case when cost is null or cost <= 0 then 1 else 0 end), cost asc, sku_id asc",
-        )
-        .ok()?;
+    let Ok(mut st) = conn.prepare(
+        "select sku_id, price, cost from sku \
+         where role = 'license' and sku_id like ?1 \
+         order by (case when cost is null or cost <= 0 then 1 else 0 end), cost asc, sku_id asc",
+    ) else {
+        return (None, None);
+    };
     let pat = format!("{model}%LIS%");
-    let mut rows = st
-        .query_map([pat.as_str()], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, f64>(1)?,
-                r.get::<_, f64>(2)?,
-            ))
-        })
-        .ok()?;
+    let Ok(mut rows) = st.query_map([pat.as_str()], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, f64>(1)?,
+            r.get::<_, f64>(2)?,
+        ))
+    }) else {
+        return (None, None);
+    };
     let mut best: Option<(String, f64, f64)> = None;
-    let mut three: Option<(String, f64)> = None;
+    let mut longer: Option<(String, f64, &'static str)> = None;
     while let Some(Ok((sku, price, cost))) = rows.next() {
         if license_code_ok(model, &sku) {
             if best.as_ref().map(|b| cost < b.2).unwrap_or(true) {
                 best = Some((sku, price, cost));
             }
-        } else if sku.to_uppercase().ends_with("-LIS-1Y*3") {
-            if three.as_ref().map(|t| cost < t.1).unwrap_or(true) {
-                three = Some((sku, cost));
+        } else if let Some(y) = license_years(&sku) {
+            if longer.as_ref().map(|t| cost < t.1).unwrap_or(true) {
+                longer = Some((sku, cost, y));
             }
         }
     }
-    best.map(|(sku, price, cost)| (sku, price, cost, three))
+    (best, longer)
 }
 
 fn append_modules(
@@ -2921,7 +2968,7 @@ fn pick_module(db: &ictwb_db::Db, ten_gig: bool) -> Option<(String, f64, f64)> {
 
 #[cfg(test)]
 mod license_pick_tests {
-    use super::license_code_ok;
+    use super::{license_code_ok, license_years};
 
     #[test]
     fn only_the_multi_in_one_one_year_license_is_picked() {
@@ -2936,8 +2983,25 @@ mod license_pick_tests {
         assert!(!license_code_ok(m, "ACME-WALL 100-S-RTI-LIS-1Y"));
         // 3 年包：年限不同，不能当 1 年用
         assert!(!license_code_ok(m, "ACME-WALL 100-S-LIS-1Y*3"));
+        // 单功能：AI 检测未知威胁 / WAF（round 560，T28 P1-558-1 实测漏排这两条）
+        assert!(!license_code_ok(m, "ACME-WALL 100-S-AI-LIS-1Y"));
+        assert!(!license_code_ok(m, "ACME-WALL 100-S-WAF-LIS-1Y"));
+        // 多合一系列（IAA / IATAU）不能被 "-AI-LIS" 误伤
+        assert!(license_code_ok(m, "ACME-WALL 100-S-IAA-LIS-1Y"));
+        assert!(license_code_ok(m, "ACME-WALL 100-S-IATAU-LIS-1Y"));
         // 别的型号
         assert!(!license_code_ok(m, "ACME-WALL 200-S-LIS-1Y"));
+    }
+
+    /// round 560：长年限包的三种写法都要认（原来只认 `-LIS-1Y*3`，案例1 的 IAA-3Y 认不出）。
+    #[test]
+    fn long_term_packs_are_recognised_in_all_three_spellings() {
+        assert_eq!(license_years("ACME-WALL 100-S-LIS-1Y*3"), Some("3 年"));
+        assert_eq!(license_years("ACME-WALL 100-S-IAA-LIS-3Y"), Some("3 年"));
+        assert_eq!(license_years("ACME-WALL 100-S-IATAU-LIS-5Y"), Some("5 年"));
+        assert_eq!(license_years("ACME-WALL 100-S-IAA-LIS-1Y"), None);
+        // 1 年的多合一不能被当成 3 年
+        assert_eq!(license_years("ACME-WALL 100-S-LIS-1Y"), None);
     }
 }
 
