@@ -1,0 +1,1 @@
+{"title":"全光主干+2台24口接入+32点位","optical":true,"lines":[{"class":"ap","label":"光AP","qty":32},{"class":"switch","label":"接入交换机","qty":2,"hard":[{"slot":"copper_ports","at_least":24}]}]}

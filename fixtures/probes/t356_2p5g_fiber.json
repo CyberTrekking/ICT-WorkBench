@@ -1,0 +1,24 @@
+{
+  "lines": [
+    {
+      "class": "switch",
+      "expect": [],
+      "hard": [
+        {
+          "at_least": 24,
+          "slot": "copper_gige_ports"
+        },
+        {
+          "at_least": 4,
+          "slot": "fiber_ports"
+        }
+      ],
+      "label": "4个2.5G光口 24个千兆电口",
+      "qty": 1
+    }
+  ],
+  "parse_notes": [
+    "「4个2.5G光口 24个千兆电口」写了 4 个 2.5G 光口：库里没有 2.5G 光口槽位，已按千兆光口数顶（**速率不足**），下单前须人工核或换型号池"
+  ],
+  "title": "4个2.5G光口 24个千兆电口 1台"
+}

@@ -1,0 +1,1 @@
+{"title": "t332_q326 一层写 2 台、每台申报 ≥400，另一层 700，AP 700", "optical": true, "lines": [{"class": "olt", "hard": [{"slot": "onu_access_max", "at_least": 400}], "label": "OLT-A", "qty": 2}, {"class": "olt", "hard": [{"slot": "onu_access_max", "at_least": 700}], "label": "OLT-B", "qty": 1}, {"class": "ap", "hard": [], "label": "无线覆盖", "qty": 700}]}

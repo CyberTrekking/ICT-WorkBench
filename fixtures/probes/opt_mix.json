@@ -1,0 +1,3 @@
+{"title":"全光PON主干 + 部分区域以太网接入：32 个点位","optical":true,
+ "lines":[{"class":"switch","hard":[{"at_least":24,"slot":"copper_ports"}],"label":"以太网接入交换机","qty":2},
+          {"class":"ap","hard":[],"label":"无线覆盖","qty":32}]}

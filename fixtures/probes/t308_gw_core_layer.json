@@ -1,0 +1,6 @@
+{"title":"同上，核心显式写 layer=core","optical":false,
+ "lines":[
+  {"class":"gateway","hard":[],"label":"出口路由器","qty":1},
+  {"class":"switch","layer":"core","hard":[{"at_least":24,"slot":"copper_ports"}],"label":"交换机 A","qty":1},
+  {"class":"switch","layer":"access","hard":[{"at_least":24,"slot":"copper_ports"}],"label":"交换机 B","qty":10}
+ ]}

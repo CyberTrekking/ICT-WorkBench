@@ -1,0 +1,8 @@
+{
+ "title": "t351 联合端口账：26 电 + 2 光 一台",
+ "lines": [
+  {"label": "接入交换机", "class": "switch", "qty": 1,
+   "hard": [{"slot": "copper_ports", "at_least": 26}, {"slot": "fiber_ports", "at_least": 2}],
+   "expect": []}
+ ]
+}

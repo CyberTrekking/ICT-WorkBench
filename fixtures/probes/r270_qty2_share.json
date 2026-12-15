@@ -1,0 +1,1 @@
+{"title":"一行两台OLT只配一行分光器","optical":true,"lines":[{"class":"olt","hard":[{"at_least":32,"slot":"onu_access_max"}],"label":"OLT","qty":2},{"class":"splitter","hard":[{"at_least":32,"slot":"splitter_downlink_ports"}],"label":"分光器（OLT 这一层）","qty":32},{"class":"ap","hard":[],"label":"无线覆盖","qty":32}]}

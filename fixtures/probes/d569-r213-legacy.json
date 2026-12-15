@@ -1,0 +1,31 @@
+{
+ "title": "R213 利旧单",
+ "optical": true,
+ "legacy_ethernet": true,
+ "lines": [
+  {
+   "label": "汇聚交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ],
+   "layer": "汇聚"
+  },
+  {
+   "label": "接入交换机",
+   "class": "switch",
+   "qty": 2,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 8
+    }
+   ],
+   "layer": "接入"
+  }
+ ]
+}

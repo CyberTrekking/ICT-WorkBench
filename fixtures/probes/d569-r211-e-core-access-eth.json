@@ -1,0 +1,13 @@
+{
+ "title": "E4 以太网池 三重词 核心接入交换机",
+ "optical": false,
+ "lines": [
+  {
+   "label": "核心接入交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [{"slot": "copper_ports", "at_least": 8}],
+   "expect": [{"slot": "switch_capacity_gbps", "demand": 336}]
+  }
+ ]
+}

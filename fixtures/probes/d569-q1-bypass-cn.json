@@ -1,0 +1,20 @@
+{
+ "title": "D569 Q1 绕过：末层实为汇聚，层位错写接入",
+ "optical": true,
+ "lines": [
+  {
+   "label": "接入交换机",
+   "class": "switch",
+   "qty": 2,
+   "layer": "接入",
+   "hard": [{"slot": "copper_ports", "at_least": 24}]
+  },
+  {
+   "label": "汇聚交换机",
+   "class": "switch",
+   "qty": 1,
+   "layer": "接入",
+   "hard": [{"slot": "copper_ports", "at_least": 24}]
+  }
+ ]
+}

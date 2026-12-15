@@ -1,0 +1,6 @@
+{"title":"两层都叫接入交换机 + 100 台 AP","optical":false,
+ "lines":[
+  {"class":"switch","hard":[],"label":"接入交换机","qty":1},
+  {"class":"switch","hard":[],"label":"接入交换机","qty":1},
+  {"class":"ap","hard":[],"label":"无线覆盖","qty":100}
+ ]}

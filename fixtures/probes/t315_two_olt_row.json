@@ -1,0 +1,4 @@
+{"title":"t315 一行写两台OLT","optical":true,"lines":[
+{"class":"olt","hard":[],"label":"OLT（要2台）","qty":2},
+{"class":"splitter","hard":[],"label":"分光器","qty":28},
+{"class":"ap","hard":[],"label":"无线覆盖","qty":700}]}

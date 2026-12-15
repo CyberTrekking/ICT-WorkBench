@@ -1,0 +1,23 @@
+{
+ "title": "R200 Q2：单层接入 + expect 万兆上联",
+ "optical": true,
+ "lines": [
+  {
+   "label": "接入交换机",
+   "class": "switch",
+   "qty": 2,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ],
+   "expect": [
+    {
+     "slot": "fiber_10g_ports",
+     "demand": 2
+    }
+   ]
+  }
+ ]
+}

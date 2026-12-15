@@ -1,0 +1,8 @@
+{
+ "title": "D569 Q3 白名单键 position",
+ "optical": true,
+ "lines": [
+  {"label": "接入交换机", "class": "switch", "qty": 2, "position": "接入", "hard": [{"slot": "copper_ports", "at_least": 24}]},
+  {"label": "汇聚交换机", "class": "switch", "qty": 1, "position": "汇聚", "hard": [{"slot": "copper_ports", "at_least": 24}]}
+ ]
+}

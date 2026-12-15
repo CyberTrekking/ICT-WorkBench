@@ -1,0 +1,1 @@
+{"title":"t351 联合账：6 电 + 1 千兆光","lines":[{"label":"接入交换机","class":"switch","qty":1,"hard":[{"slot":"copper_ports","at_least":6},{"slot":"fiber_ports","at_least":1}],"expect":[]}]}

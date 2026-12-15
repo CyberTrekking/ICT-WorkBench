@@ -1,0 +1,13 @@
+{
+ "title": "B2 层位写英文 edge",
+ "optical": true,
+ "lines": [
+  {
+   "label": "接入交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [{"slot": "copper_ports", "at_least": 24}],
+   "layer": "edge"
+  }
+ ]
+}

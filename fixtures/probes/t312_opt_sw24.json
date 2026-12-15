@@ -1,0 +1,4 @@
+{"title":"t312 全光单里接入交换机要求 24 电口","optical":true,"lines":[
+ {"class":"gateway","hard":[],"label":"出口路由器","qty":1},
+ {"class":"switch","hard":[{"at_least":24.0,"slot":"copper_ports"}],"label":"接入交换机","qty":10},
+ {"class":"optical_ap","hard":[],"label":"光AP","qty":100}]}

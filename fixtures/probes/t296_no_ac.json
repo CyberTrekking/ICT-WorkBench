@@ -1,0 +1,5 @@
+{"title":"50 台 AP + 1 台 9 口交换机：没有控制器，不许写「含控制器 0 台」","optical":false,
+ "lines":[
+  {"class":"switch","hard":[{"slot":"copper_ports","at_least":9}],"label":"接入交换机","qty":1},
+  {"class":"ap","hard":[],"label":"无线覆盖","qty":50}
+ ]}

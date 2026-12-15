@@ -1,0 +1,16 @@
+{
+  "lines": [
+    {
+      "class": "gateway",
+      "hard": [
+        {
+          "present": true,
+          "slot": "fw_throughput_gbps"
+        }
+      ],
+      "label": "防火墙 按设计图纸配置 1台",
+      "qty": 1
+    }
+  ],
+  "title": "防火墙 按设计图纸配置 1台"
+}

@@ -1,0 +1,13 @@
+{
+ "lines": [
+  {
+   "class": "switch",
+   "expect": [],
+   "hard": [{"at_least": 24, "slot": "fiber_ports"}],
+   "label": "24个千兆光口",
+   "qty": 1
+  }
+ ],
+ "parse_notes": [],
+ "title": "24个千兆光口 1台"
+}

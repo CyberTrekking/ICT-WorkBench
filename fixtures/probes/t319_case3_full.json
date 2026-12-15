@@ -1,0 +1,1 @@
+{"title": "案例3 24口接入×16", "lines": [{"class": "switch", "hard": [{"at_least": 24, "slot": "copper_ports"}, {"at_least": 4, "slot": "fiber_10g_ports"}], "label": "接入交换机", "qty": 16}], "ctx": {"modules": "full"}}

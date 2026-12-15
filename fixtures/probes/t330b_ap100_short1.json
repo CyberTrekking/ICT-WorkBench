@@ -1,0 +1,1 @@
+{"title": "t330b 接入 4×24 + AP 100（含 AC 差 1 口）", "optical": false, "lines": [{"class": "switch", "hard": [{"slot": "copper_ports", "at_least": 24}], "label": "接入交换机", "qty": 4}, {"class": "ap", "hard": [], "label": "无线覆盖", "qty": 100}]}

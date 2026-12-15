@@ -1,0 +1,2 @@
+{"title":"t439 40G 明说可用万兆替代：折成 8 个万兆口，不再卡 40G 槽位","optical":false,"legacy_ethernet":true,"lines":[
+ {"class":"switch","hard":[{"slot":"copper_gige_ports","at_least":48},{"slot":"fiber_10g_ports","at_least":8}],"label":"接入交换机","qty":1,"layer":"access"}]}

@@ -1,0 +1,1 @@
+{"title":"R211 让位口径 核心接入交换机","optical":true,"lines":[{"label":"核心接入交换机","class":"switch","qty":1,"hard":[{"slot":"copper_ports","at_least":24}],"expect":[{"slot":"switch_capacity_gbps","at_least":396}]}]}

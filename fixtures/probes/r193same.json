@@ -1,0 +1,1 @@
+{"title":"Q: 两个同名接入层，只有第二层回退","optical":true,"lines":[{"class":"ap","label":"光AP","qty":32},{"class":"switch","label":"接入交换机","qty":2,"hard":[{"slot":"copper_ports","at_least":24}]},{"class":"switch","label":"接入交换机","qty":1,"hard":[{"slot":"copper_ports","at_least":48}]}]}

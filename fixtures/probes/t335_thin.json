@@ -1,0 +1,1 @@
+{"title": "t335 余量临界（48 口 370W + 24 台 12.95W AP，余量 19%）", "optical": false, "legacy_ethernet": false, "lines": [{"class": "switch", "hard": [{"slot": "copper_ports", "at_least": 48}], "label": "接入交换机", "qty": 1, "layer": "接入"}, {"class": "ap", "hard": [], "models": ["MDL-0020(F) V2"], "label": "无线覆盖", "qty": 24}]}

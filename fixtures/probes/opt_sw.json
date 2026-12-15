@@ -1,0 +1,4 @@
+{"title":"全光PON组网 + ONU 下挂以太网接入交换机：办公楼 32 个点位","optical":true,
+ "lines":[
+  {"class":"switch","hard":[{"at_least":8,"slot":"copper_ports"}],"label":"ONU 下挂以太网接入交换机","qty":4},
+  {"class":"ap","hard":[{"at_least":2975,"slot":"wifi_rate_mbps"}],"label":"无线覆盖","qty":32}]}

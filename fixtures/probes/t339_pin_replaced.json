@@ -1,0 +1,4 @@
+{"title":"t339 点名机型被替代表自动换过：提示要写「点名 A（已按替代表换成 B）」，不许只报 B","optical":false,"legacy_ethernet":false,"lines":[
+ {"class":"switch","hard":[{"slot":"copper_ports","at_least":24}],"label":"接入交换机1","qty":2,"layer":"access","models":["MDL-0023"]},
+ {"class":"switch","hard":[{"slot":"copper_ports","at_least":24}],"label":"接入交换机2","qty":2,"layer":"access"},
+ {"class":"ap","hard":[],"label":"无线覆盖","qty":40}]}

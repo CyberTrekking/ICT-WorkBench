@@ -1,0 +1,10 @@
+{
+  "title": "全光PON组网：OLT 1 台、分光器 2 台、光 AP 16 台",
+  "optical": true,
+  "ctx": {"scene": "hotel"},
+  "lines": [
+    {"class": "olt", "label": "OLT 局端", "qty": 1, "hard": [{"slot": "pon_split_ports", "at_least": 16}]},
+    {"class": "ap", "label": "光 AP（ONU 侧终端）", "qty": 16, "hard": [], "expect": []},
+    {"label": "分光器 1:32", "qty": 2, "hard": [], "expect": []}
+  ]
+}

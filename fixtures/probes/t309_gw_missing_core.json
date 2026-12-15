@@ -1,0 +1,6 @@
+{"title":"出口网关 + 核心 400 电口（库里没有）+ 10 台接入","optical":false,
+ "lines":[
+  {"class":"gateway","hard":[],"label":"出口路由器","qty":1},
+  {"class":"switch","hard":[{"at_least":400,"slot":"copper_ports"}],"label":"核心交换机","qty":1},
+  {"class":"switch","hard":[{"at_least":24,"slot":"copper_ports"}],"label":"接入交换机","qty":10}
+ ]}

@@ -1,0 +1,14 @@
+{
+ "title": "D1 点名型号走替代表 层位保留",
+ "optical": false,
+ "lines": [
+  {
+   "label": "接入交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [{"slot": "copper_ports", "at_least": 8}],
+   "models": ["MDL-0001"],
+   "layer": "接入"
+  }
+ ]
+}

@@ -1,0 +1,23 @@
+{
+ "title": "D570-2 ONU600 台",
+ "optical": true,
+ "lines": [
+  {
+   "label": "出口网关",
+   "class": "gateway",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 4
+    }
+   ]
+  },
+  {
+   "label": "ONU",
+   "class": "onu",
+   "qty": 600,
+   "hard": []
+  }
+ ]
+}

@@ -1,0 +1,2 @@
+{"title":"V5 显式OLT无硬约束","optical":true,
+ "lines":[{"class":"olt","hard":[],"label":"OLT 局端","qty":1},{"class":"ap","hard":[],"label":"无线覆盖","qty":450}]}

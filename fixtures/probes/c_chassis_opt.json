@@ -1,0 +1,1 @@
+{"title": "核心机框 8 个万兆光口", "rules": [], "context": {}, "lines": [{"label": "核心交换机", "class": "chassis", "qty": 1, "hard": [{"at_least": 8, "slot": "fiber_10g_ports"}], "expect": [], "models": []}], "optical": true}

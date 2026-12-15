@@ -1,0 +1,10 @@
+{
+  "title": "全光PON组网：办公楼 32 个点位全光覆盖，路由器 1 台、OLT 1 台、分光器 2 台、光AP 32 台",
+  "optical": true,
+  "lines": [
+    {"class":"gateway","hard":[],"label":"出口路由器","qty":1},
+    {"class":"olt","hard":[{"at_least":2,"slot":"pon_split_ports"}],"label":"OLT 局端","qty":1},
+    {"class":"splitter","hard":[{"at_least":16,"slot":"splitter_downlink_ports"}],"label":"分光器","qty":2},
+    {"class":"optical_ap","hard":[{"at_least":2975,"slot":"wifi_rate_mbps"}],"label":"光AP","qty":32}
+  ]
+}

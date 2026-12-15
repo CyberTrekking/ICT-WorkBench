@@ -1,0 +1,29 @@
+{
+ "title": "R200 反序：接入写在汇聚前面",
+ "optical": true,
+ "lines": [
+  {
+   "label": "接入交换机",
+   "class": "switch",
+   "qty": 2,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ]
+  },
+  {
+   "label": "汇聚交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ]
+  }
+ ],
+ "poe_load_w": null
+}

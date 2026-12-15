@@ -1,0 +1,26 @@
+{
+ "lines": [
+  {
+   "class": "switch",
+   "expect": [
+    {
+     "demand": 48,
+     "slot": "copper_ports"
+    }
+   ],
+   "hard": [
+    {
+     "at_least": 24,
+     "slot": "copper_ports"
+    },
+    {
+     "at_least": 12,
+     "slot": "copper_gige_ports"
+    }
+   ],
+   "label": "有线接入",
+   "qty": 2
+  }
+ ],
+ "title": "48个电口，千兆24个"
+}

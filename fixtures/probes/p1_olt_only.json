@@ -1,0 +1,2 @@
+{"title":"只写显式OLT 450","optical":true,
+ "lines":[{"class":"olt","hard":[{"at_least":450,"slot":"onu_access_max"}],"label":"OLT 局端","qty":1},{"class":"ap","hard":[],"label":"无线覆盖","qty":450}]}

@@ -1,0 +1,1 @@
+{"title":"Q2: 只有接入层没有终端","optical":true,"lines":[{"class":"switch","label":"接入交换机","qty":2,"hard":[{"slot":"copper_ports","at_least":24}]}]}

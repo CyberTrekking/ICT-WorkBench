@@ -1,0 +1,1 @@
+{"title": "t329e 写了两行 ac", "optical": false, "lines": [{"class": "switch", "hard": [{"slot": "copper_ports", "at_least": 24}], "label": "接入交换机", "qty": 8}, {"class": "ap", "hard": [], "label": "无线覆盖", "qty": 60}, {"class": "ac", "hard": [], "models": ["MDL-0018 512"], "label": "无线控制器", "qty": 1}, {"class": "ac", "hard": [], "label": "无线控制器2", "qty": 1}]}

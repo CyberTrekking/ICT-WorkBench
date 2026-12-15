@@ -1,0 +1,6 @@
+{"title":"核心 1×9 口 + 接入 5×24 口 + 200 台 AP：报的「最大的一层」必须是接入","optical":false,
+ "lines":[
+  {"class":"switch","hard":[{"slot":"copper_ports","at_least":9}],"label":"核心交换机","qty":1},
+  {"class":"switch","hard":[{"slot":"copper_ports","at_least":24}],"label":"接入交换机","qty":5},
+  {"class":"ap","hard":[],"label":"无线覆盖","qty":200}
+ ]}

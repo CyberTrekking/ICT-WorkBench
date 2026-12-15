@@ -1,0 +1,7 @@
+{
+  "scene": "office",
+  "lines": [
+    {"label": "无线覆盖", "class": "ap", "qty": 200},
+    {"label": "接入交换机", "class": "switch", "qty": 4}
+  ]
+}

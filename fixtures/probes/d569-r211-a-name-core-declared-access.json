@@ -1,0 +1,13 @@
+{
+ "title": "A1 名字带汇聚 声明接入 最后一级",
+ "optical": true,
+ "lines": [
+  {
+   "label": "汇聚层上联交换机（二级汇聚用机）",
+   "class": "switch",
+   "qty": 1,
+   "hard": [{"slot": "copper_ports", "at_least": 24}],
+   "layer": "接入"
+  }
+ ]
+}

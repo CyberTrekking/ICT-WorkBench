@@ -1,0 +1,13 @@
+{
+ "title": "E2 对照 核心交换机 不让位",
+ "optical": true,
+ "lines": [
+  {
+   "label": "核心交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [{"slot": "copper_ports", "at_least": 8}],
+   "expect": [{"slot": "switch_capacity_gbps", "demand": 336}]
+  }
+ ]
+}

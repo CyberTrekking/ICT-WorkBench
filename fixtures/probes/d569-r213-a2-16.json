@@ -1,0 +1,30 @@
+{
+ "title": "R213 A2 汇聚8口-接入16台",
+ "optical": true,
+ "lines": [
+  {
+   "label": "汇聚交换机",
+   "class": "switch",
+   "qty": 1,
+   "layer": "汇聚",
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 8
+    }
+   ]
+  },
+  {
+   "label": "接入交换机",
+   "class": "switch",
+   "qty": 16,
+   "layer": "接入",
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ]
+  }
+ ]
+}

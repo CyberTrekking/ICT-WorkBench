@@ -1,0 +1,3 @@
+{"title":"同名层","optical":true,"lines":[
+{"class":"ap","hard":[],"label":"OLT 小","qty":700},
+{"class":"olt","hard":[{"at_least":100,"slot":"onu_access_max"}],"label":"OLT 小","qty":1,"models":["MDL-0006"]}]}

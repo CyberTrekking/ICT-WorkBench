@@ -1,0 +1,4 @@
+{"title":"t314 全光单里混写电 AP","optical":true,"lines":[
+ {"class":"gateway","hard":[],"label":"出口路由器","qty":1},
+ {"class":"ap","hard":[],"label":"无线AP（客户写的是电口AP）","qty":40},
+ {"class":"optical_ap","hard":[],"label":"光AP","qty":60}]}

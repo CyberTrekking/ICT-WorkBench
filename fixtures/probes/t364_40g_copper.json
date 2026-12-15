@@ -1,0 +1,32 @@
+{
+  "lines": [
+    {
+      "class": "switch",
+      "expect": [],
+      "hard": [
+        {
+          "at_least": 8,
+          "slot": "copper_ports"
+        }
+      ],
+      "label": "接入交换机 8个40G电口 2台",
+      "qty": 2
+    },
+    {
+      "class": "switch",
+      "expect": [],
+      "hard": [
+        {
+          "at_least": 48,
+          "slot": "copper_gige_ports"
+        }
+      ],
+      "label": "核心交换机 48个千兆电口 1台",
+      "qty": 1
+    }
+  ],
+  "parse_notes": [
+    "「接入交换机 8个40G电口 2台」写了 8 个 40G 电口：产品库里没有 40G 电口槽位，已按普通电口计入（**速率不足**，普通电口跑不到 40G），下单前须人工核或换型号池"
+  ],
+  "title": "接入交换机 8个40G电口 2台；核心交换机 48个千兆电口 1台"
+}

@@ -1,0 +1,1 @@
+{"title": "t333_p2 先写一行判不出层位的交换机，再写接入 4×24，AP 40", "optical": false, "lines": [{"class": "switch", "hard": [{"slot": "copper_ports", "at_least": 5}], "label": "交换机A", "qty": 1}, {"class": "switch", "hard": [{"slot": "copper_ports", "at_least": 24}], "label": "接入交换机", "layer": "access", "qty": 4}, {"class": "ap", "hard": [], "label": "无线覆盖", "qty": 40}]}

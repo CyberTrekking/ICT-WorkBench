@@ -1,0 +1,47 @@
+{
+ "title": "D570-2b 两台局端分行 + 两台分光器分行",
+ "optical": true,
+ "lines": [
+  {
+   "label": "出口网关",
+   "class": "gateway",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 4
+    }
+   ]
+  },
+  {
+   "label": "OLT-A",
+   "class": "olt",
+   "qty": 1,
+   "hard": []
+  },
+  {
+   "label": "OLT-B",
+   "class": "olt",
+   "qty": 1,
+   "hard": []
+  },
+  {
+   "label": "分光器1",
+   "class": "splitter",
+   "qty": 5,
+   "hard": []
+  },
+  {
+   "label": "分光器2",
+   "class": "splitter",
+   "qty": 5,
+   "hard": []
+  },
+  {
+   "label": "ONU",
+   "class": "onu",
+   "qty": 200,
+   "hard": []
+  }
+ ]
+}

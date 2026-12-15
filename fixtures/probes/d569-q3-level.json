@@ -1,0 +1,30 @@
+{
+ "title": "D569 Q3 忽略键 level",
+ "optical": true,
+ "lines": [
+  {
+   "label": "园区交换机A",
+   "class": "switch",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ],
+   "level": "接入"
+  },
+  {
+   "label": "园区交换机B",
+   "class": "switch",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ],
+   "level": "接入"
+  }
+ ]
+}

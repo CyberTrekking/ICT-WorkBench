@@ -1,0 +1,6 @@
+{"title":"极小层分到0点","optical":true,"lines":[
+{"class":"olt","hard":[{"at_least":1000,"slot":"onu_access_max"}],"label":"OLT 大1","qty":1},
+{"class":"olt","hard":[{"at_least":1000,"slot":"onu_access_max"}],"label":"OLT 大2","qty":1},
+{"class":"olt","hard":[{"at_least":1,"slot":"onu_access_max"}],"label":"OLT 微型","qty":1},
+{"class":"splitter","hard":[],"label":"分光器 22 台","qty":22},
+{"class":"ap","hard":[],"label":"无线覆盖","qty":700}]}

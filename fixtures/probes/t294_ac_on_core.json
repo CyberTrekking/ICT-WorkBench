@@ -1,0 +1,6 @@
+{"title":"48 口核心 3 台 + 24 口接入 5 台带满 115 台 AP，控制器挂核心","optical":false,
+ "lines":[
+  {"class":"switch","hard":[],"label":"核心交换机","qty":3,"models":["MDL-0012"]},
+  {"class":"switch","hard":[],"label":"接入交换机","qty":5,"models":["MDL-0013"]},
+  {"class":"ap","hard":[],"label":"无线覆盖","qty":115}
+ ]}

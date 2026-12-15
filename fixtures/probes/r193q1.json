@@ -1,0 +1,1 @@
+{"title":"Q1: 接入层要交换容量≥100（光族缺该字段）","optical":true,"lines":[{"class":"ap","label":"光AP","qty":32},{"class":"switch","label":"接入交换机","qty":2,"hard":[{"slot":"copper_ports","at_least":24},{"slot":"switch_capacity_gbps","at_least":100}]}]}

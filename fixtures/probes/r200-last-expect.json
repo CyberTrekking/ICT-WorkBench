@@ -1,0 +1,3 @@
+{"title":"单层接入 + expect 2 万兆上联","optical":true,"lines":[
+ {"class":"ap","label":"光AP","qty":32},
+ {"class":"switch","label":"接入交换机","qty":1,"hard":[{"slot":"copper_ports","at_least":24}],"expect":[{"slot":"fiber_10g_ports","demand":2}]}]}

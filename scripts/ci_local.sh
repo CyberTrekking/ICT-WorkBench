@@ -525,6 +525,17 @@ case $? in
      sed -n '1,14p' /tmp/all_cases.log | sed 's/^/      /' ;;
 esac
 
+# 脱敏探针语料（D-760，用户 2026-12-15 拍板「脱敏后入库」）：
+# 417 份语料原来只在 临时/，仓库里只有基线，别人拿到仓库复现不了。现在语料进 fixtures/probes，
+# 但**不许把真实型号/品牌带进来**（R-03）。这条判「产出是否干净」，不判「有没有脱敏过」。
+python3 scripts/desensitize_probes.py --check >/tmp/probes_clean.log 2>&1
+if [ $? -eq 0 ]; then
+  pass "脱敏探针语料在库且无真实型号 / 品牌（D-760）"
+else
+  fail "fixtures/probes 里有真实型号 / 品牌，或语料没入库（R-03 / D-760）"
+  sed -n '1,8p' /tmp/probes_clean.log | sed 's/^/      /'
+fi
+
 # config/weights.json 的 formula 不许把售价项写回来（D-542 / D-758，T28 round4 点名的老鼠夹）：
 # D-542 把售价整项退出打分，formula 描述串却残留 w_price·price_norm 一整年；谁照它复原，
 # 售价就回到选型里，而没有任何机检会红。三条判据：formula 无 price / weights 无 price / 公式与系数双向一致。

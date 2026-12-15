@@ -1,0 +1,5 @@
+{"title":"9 台接入 + 99 台 AP，网关让引擎补","optical":false,
+ "lines":[
+  {"class":"switch","hard":[],"label":"接入交换机","qty":9},
+  {"class":"ap","hard":[],"label":"无线覆盖","qty":99}
+ ]}

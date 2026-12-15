@@ -1,0 +1,22 @@
+{
+ "lines": [
+  {
+   "class": "switch",
+   "expect": [],
+   "hard": [
+    {
+     "at_least": 48,
+     "slot": "copper_ports"
+    },
+    {
+     "at_least": 24,
+     "slot": "copper_gige_ports"
+    }
+   ],
+   "label": "48口，24个千兆24个百兆 1",
+   "qty": 1
+  }
+ ],
+ "parse_notes": [],
+ "title": "48口，24个千兆24个百兆 1台"
+}

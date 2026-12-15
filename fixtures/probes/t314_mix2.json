@@ -1,0 +1,4 @@
+{"title":"t314b 全光单里电口AP写死要电口","optical":true,"lines":[
+ {"class":"gateway","hard":[],"label":"出口路由器","qty":1},
+ {"class":"ap","hard":[{"at_least":1,"slot":"copper_ports"}],"label":"无线AP（电口）","qty":40},
+ {"class":"optical_ap","hard":[],"label":"光AP","qty":60}]}

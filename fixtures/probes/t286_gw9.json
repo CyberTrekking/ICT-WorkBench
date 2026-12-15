@@ -1,0 +1,3 @@
+{"title":"9 台 24 口接入 + 100 台 AP：AC 挂交换机，网关不吃口","scene":"office","lines":[
+ {"label":"接入交换机","class":"switch","qty":9,"hard":[{"slot":"copper_ports","at_least":24}]},
+ {"label":"无线覆盖","class":"ap","qty":100}]}

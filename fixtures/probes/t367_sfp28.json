@@ -1,0 +1,21 @@
+{
+ "lines": [
+  {
+   "class": "switch",
+   "expect": [],
+   "hard": [
+    {
+     "at_least": 48,
+     "slot": "copper_gige_ports"
+    }
+   ],
+   "label": "核心交换机 48个千兆电口 1台",
+   "qty": 1
+  }
+ ],
+ "out_of_scope": [
+  "接入交换机 25G SFP28光口  × 2"
+ ],
+ "parse_notes": [],
+ "title": "接入交换机 25G SFP28光口 4个 2台；核心交换机 48个千兆电口 1台；"
+}

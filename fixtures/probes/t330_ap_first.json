@@ -1,0 +1,1 @@
+{"title": "t330 AP 行写在交换机行之前", "optical": false, "lines": [{"class": "ap", "hard": [], "label": "无线覆盖", "qty": 60}, {"class": "switch", "hard": [{"slot": "copper_ports", "at_least": 24}], "label": "接入交换机", "qty": 8}]}

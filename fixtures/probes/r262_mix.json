@@ -1,0 +1,4 @@
+{"title":"两层16/760","optical":true,"lines":[
+{"class":"olt","hard":[{"at_least":16,"slot":"onu_access_max"}],"label":"OLT 微","qty":1},
+{"class":"olt","hard":[{"at_least":760,"slot":"onu_access_max"}],"label":"OLT 大","qty":1},
+{"class":"ap","hard":[],"label":"无线覆盖","qty":776}]}

@@ -1,0 +1,8 @@
+{
+ "title": "R211 行序B：汇聚在前、接入在后（层位都写对）",
+ "optical": true,
+ "lines": [
+  {"label": "汇聚交换机", "class": "switch", "qty": 1, "layer": "汇聚", "hard": [{"slot": "copper_ports", "at_least": 24}]},
+  {"label": "接入交换机", "class": "switch", "qty": 2, "layer": "接入", "hard": [{"slot": "copper_ports", "at_least": 24}]}
+ ]
+}

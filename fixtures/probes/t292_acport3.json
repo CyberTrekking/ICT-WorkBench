@@ -1,0 +1,5 @@
+{"title":"100 台 AP，交换机不点名、台数不写","optical":false,
+ "lines":[
+  {"class":"switch","hard":[],"label":"接入交换机"},
+  {"class":"ap","hard":[],"label":"无线覆盖","qty":100}
+ ]}

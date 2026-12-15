@@ -1,0 +1,6 @@
+{"ctx":{"scene":"office","terminals":600},"lines":[
+ {"class":"switch","hard":[{"at_least":24,"slot":"fiber_10g_ports"}],"label":"核心交换机","layer":"core","qty":2},
+ {"class":"switch","hard":[{"at_least":24,"slot":"copper_ports"},{"at_least":4,"slot":"fiber_10g_ports"}],"label":"汇聚交换机","layer":"aggregation","qty":4},
+ {"class":"switch","hard":[{"at_least":24,"slot":"copper_ports"},{"at_least":2,"slot":"fiber_10g_ports"}],"label":"接入交换机","layer":"access","qty":20},
+ {"class":"ap","hard":[],"label":"无线AP","qty":60},
+ {"class":"ac","hard":[],"label":"无线控制器","qty":1}]}

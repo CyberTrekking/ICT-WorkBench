@@ -1,0 +1,30 @@
+{
+ "title": "D569 Q5 两个并列接入层",
+ "optical": true,
+ "lines": [
+  {
+   "label": "A栋接入交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ],
+   "layer": "接入"
+  },
+  {
+   "label": "B栋接入交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ],
+   "layer": "接入"
+  }
+ ]
+}

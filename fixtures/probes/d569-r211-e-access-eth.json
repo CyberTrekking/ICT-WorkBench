@@ -1,0 +1,13 @@
+{
+ "title": "E6 以太网池 接入交换机 对照",
+ "optical": false,
+ "lines": [
+  {
+   "label": "接入交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [{"slot": "copper_ports", "at_least": 8}],
+   "expect": [{"slot": "switch_capacity_gbps", "demand": 336}]
+  }
+ ]
+}

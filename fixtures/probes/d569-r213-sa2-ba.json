@@ -1,0 +1,42 @@
+{
+ "title": "R213 同档双接入(小台数) B在前",
+ "optical": true,
+ "lines": [
+  {
+   "label": "汇聚交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 8
+    }
+   ],
+   "layer": "汇聚"
+  },
+  {
+   "label": "B栋接入交换机",
+   "class": "switch",
+   "qty": 2,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 8
+    }
+   ],
+   "layer": "接入"
+  },
+  {
+   "label": "A栋接入交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 8
+    }
+   ],
+   "layer": "接入"
+  }
+ ]
+}

@@ -1,0 +1,2 @@
+{"title":"t439 40G 光口硬约束（没写可替代）：库里配不出就应判不可交付，并给「去掉 40G 能出哪台」","optical":false,"legacy_ethernet":true,"lines":[
+ {"class":"switch","hard":[{"slot":"copper_gige_ports","at_least":48},{"slot":"fiber_40g_ports","at_least":2}],"label":"接入交换机","qty":1,"layer":"access"}]}

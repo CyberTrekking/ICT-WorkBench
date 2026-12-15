@@ -1,0 +1,4 @@
+{"title":"t310 全光单里客户写了接入交换机","optical":true,"lines":[
+ {"class":"gateway","hard":[],"label":"出口路由器","qty":1},
+ {"class":"switch","hard":[],"label":"接入交换机","qty":10},
+ {"class":"optical_ap","hard":[],"label":"光AP","qty":100}]}

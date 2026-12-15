@@ -1,0 +1,5 @@
+{"title":"核心+汇聚直挂AP60","lines":[
+ {"class":"gateway","hard":[],"label":"出口网关","qty":1},
+ {"class":"switch","hard":[],"label":"核心交换机","qty":1},
+ {"class":"switch","hard":[],"label":"汇聚交换机","qty":4},
+ {"class":"ap","hard":[],"label":"无线覆盖","qty":60}]}

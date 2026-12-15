@@ -1,0 +1,30 @@
+{
+ "title": "D569 Q5 接入在前汇聚在后（客户倒写）",
+ "optical": true,
+ "lines": [
+  {
+   "label": "接入交换机",
+   "class": "switch",
+   "qty": 2,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ],
+   "layer": "接入"
+  },
+  {
+   "label": "汇聚交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ],
+   "layer": "汇聚"
+  }
+ ]
+}

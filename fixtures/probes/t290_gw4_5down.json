@@ -1,0 +1,5 @@
+{"title":"客户写 4 口网关 + 5 台汇聚","optical":false,
+ "lines":[
+  {"class":"gateway","hard":[],"label":"出口路由器","qty":1},
+  {"class":"switch","hard":[],"label":"汇聚交换机","qty":5}
+ ]}

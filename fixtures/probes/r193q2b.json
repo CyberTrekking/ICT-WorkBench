@@ -1,0 +1,1 @@
+{"title":"Q2b: 两层交换机（汇聚+接入）","optical":true,"lines":[{"class":"ap","label":"光AP","qty":32},{"class":"switch","label":"汇聚交换机","qty":1,"hard":[{"slot":"copper_ports","at_least":24}]},{"class":"switch","label":"接入交换机","qty":2,"hard":[{"slot":"copper_ports","at_least":24}]}]}

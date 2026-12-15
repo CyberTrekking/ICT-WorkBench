@@ -1,0 +1,6 @@
+{"title":"网关 + 10 台汇聚平铺","optical":false,
+ "lines":[
+  {"class":"gateway","hard":[],"label":"出口路由器","qty":1},
+  {"class":"switch","hard":[],"label":"汇聚交换机","qty":10},
+  {"class":"switch","hard":[],"label":"接入交换机","qty":20}
+ ]}

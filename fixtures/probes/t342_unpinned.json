@@ -1,0 +1,4 @@
+{"title":"t342 对照：同样两行 ≥26 口，不点名，看盒式能不能自己配出来","optical":false,"legacy_ethernet":false,"lines":[
+ {"class":"switch","hard":[{"slot":"copper_ports","at_least":26}],"label":"接入交换机1","qty":2,"layer":"access"},
+ {"class":"switch","hard":[{"slot":"copper_ports","at_least":24}],"label":"接入交换机2","qty":2,"layer":"access"},
+ {"class":"ap","hard":[],"label":"无线覆盖","qty":40}]}

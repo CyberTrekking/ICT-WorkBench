@@ -1,0 +1,3 @@
+{"title":"t342 只有一行点名 24 口 + 硬约束 ≥26：核对形态提示是否出现","optical":false,"legacy_ethernet":false,"lines":[
+ {"class":"switch","hard":[{"slot":"copper_ports","at_least":26}],"label":"接入交换机","qty":2,"layer":"access","models":["MDL-0024"]},
+ {"class":"ap","hard":[],"label":"无线覆盖","qty":40}]}

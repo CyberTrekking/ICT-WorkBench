@@ -1,0 +1,8 @@
+{
+ "title": "review 284 必修①：以太网 AP 120 + 4 台接入交换机",
+ "lines": [
+  {"label": "无线覆盖", "class": "ap", "qty": 120},
+  {"label": "接入交换机", "class": "switch", "qty": 4,
+   "hard": [{"slot": "copper_ports", "at_least": 16}, {"slot": "poe_budget", "at_least": 700}]}
+ ]
+}

@@ -1,0 +1,4 @@
+{"title":"t312b 全光单里接入交换机要万兆上联（ONU 顶不了）","optical":true,"lines":[
+ {"class":"gateway","hard":[],"label":"出口路由器","qty":1},
+ {"class":"switch","hard":[{"at_least":24.0,"slot":"copper_ports"},{"at_least":2.0,"slot":"fiber_10g_ports"}],"label":"接入交换机","qty":10},
+ {"class":"optical_ap","hard":[],"label":"光AP","qty":100}]}

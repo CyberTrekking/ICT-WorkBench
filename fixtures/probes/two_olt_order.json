@@ -1,0 +1,7 @@
+{"title":"双 OLT 分层（小层在前）","optical":true,
+ "lines":[
+   {"class":"gateway","hard":[],"label":"出口路由器","qty":1},
+   {"class":"olt","hard":[{"at_least":200,"slot":"onu_access_max"}],"label":"OLT 汇聚层","qty":1},
+   {"class":"olt","hard":[{"at_least":450,"slot":"onu_access_max"}],"label":"OLT 接入层","qty":1},
+   {"class":"ap","hard":[],"label":"无线覆盖","qty":450}
+ ]}

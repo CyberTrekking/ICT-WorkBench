@@ -1,0 +1,5 @@
+{"title":"同名三层","optical":true,"lines":[
+{"class":"ap","hard":[],"label":"无线","qty":700},
+{"class":"olt","hard":[{"at_least":100,"slot":"onu_access_max"}],"label":"olt","qty":1},
+{"class":"olt","hard":[{"at_least":450,"slot":"onu_access_max"}],"label":"olt","qty":1},
+{"class":"olt","hard":[{"at_least":700,"slot":"onu_access_max"}],"label":"olt","qty":1}]}

@@ -1,0 +1,4 @@
+{"title":"D570-217 两台汇聚堆叠 接19台","optical":false,"lines":[
+{"label":"出口网关","class":"gateway","qty":1,"hard":[{"slot":"copper_ports","at_least":4}]},
+{"label":"汇聚交换机","class":"switch","qty":2,"layer":"汇聚","models":["MDL-0004"],"hard":[{"slot":"copper_ports","at_least":8}]},
+{"label":"接入交换机","class":"switch","qty":19,"layer":"接入","hard":[{"slot":"copper_ports","at_least":8}]}]}

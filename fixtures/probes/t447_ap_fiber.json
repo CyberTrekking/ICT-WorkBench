@@ -1,0 +1,15 @@
+{
+ "lines": [
+  {
+   "class": "ap",
+   "expect": [],
+   "hard": [
+    {"at_least": 4, "slot": "fiber_ports"}
+   ],
+   "label": "带4个光口的AP",
+   "qty": 1
+  }
+ ],
+ "parse_notes": [],
+ "title": "无线AP 需要4个千兆光口 1台"
+}

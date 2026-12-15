@@ -1,0 +1,32 @@
+{
+  "lines": [
+    {
+      "class": "switch",
+      "expect": [],
+      "hard": [
+        {
+          "at_least": 24,
+          "slot": "copper_ports"
+        }
+      ],
+      "label": "接入交换机 24个10GBASE",
+      "qty": 2
+    },
+    {
+      "class": "switch",
+      "expect": [],
+      "hard": [
+        {
+          "at_least": 48,
+          "slot": "copper_gige_ports"
+        }
+      ],
+      "label": "核心交换机 48个千兆电口 1台",
+      "qty": 1
+    }
+  ],
+  "parse_notes": [
+    "「接入交换机 24个10GBASE」还要求 万兆上联——这几项目前没有判定槽位，选型只按端口数与介质，请人工核"
+  ],
+  "title": "接入交换机 24个10GBASE-T光口 2台；核心交换机 48个千兆电口 1台"
+}

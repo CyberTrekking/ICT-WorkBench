@@ -1,0 +1,4 @@
+{"title":"t339 分摊形状：同层两行各 3 台 8 口 + 42 AP（335 与 336 结论不同，归因待拆）","optical":false,"legacy_ethernet":false,"lines":[
+ {"class":"switch","hard":[{"slot":"copper_ports","at_least":8}],"label":"接入1","layer":"access","qty":3},
+ {"class":"switch","hard":[{"slot":"copper_ports","at_least":8}],"label":"接入2","layer":"access","qty":3},
+ {"class":"ap","hard":[],"label":"无线覆盖","qty":42}]}

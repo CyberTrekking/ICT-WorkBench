@@ -1,0 +1,6 @@
+{"title":"带机 400 + 10 汇聚 + 1 AP","optical":false,
+ "context":{"terminals":"400"},
+ "lines":[
+  {"class":"switch","hard":[],"label":"汇聚交换机","qty":10},
+  {"class":"ap","hard":[],"label":"无线覆盖","qty":1}
+ ]}

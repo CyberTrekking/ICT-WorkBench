@@ -1,0 +1,23 @@
+{
+ "title": "R193Q3：光AP32+1台48口",
+ "optical": true,
+ "lines": [
+  {
+   "label": "无线AP",
+   "class": "ap",
+   "qty": 32,
+   "hard": []
+  },
+  {
+   "label": "接入交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 48
+    }
+   ]
+  }
+ ]
+}

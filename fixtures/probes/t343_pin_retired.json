@@ -1,0 +1,4 @@
+{"title":"t343 点名一台已退市但口数够的机型 + 硬约束 ≥26：提示不许说它「达不到硬约束」","optical":false,"legacy_ethernet":false,"lines":[
+ {"class":"switch","hard":[{"slot":"copper_ports","at_least":26}],"label":"接入交换机1","qty":2,"layer":"access","models":["MDL-0003"]},
+ {"class":"switch","hard":[{"slot":"copper_ports","at_least":24}],"label":"接入交换机2","qty":2,"layer":"access"},
+ {"class":"ap","hard":[],"label":"无线覆盖","qty":40}]}

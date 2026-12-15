@@ -1,0 +1,18 @@
+{
+ "title": "D569 Q2 layer='Core'",
+ "optical": true,
+ "lines": [
+  {
+   "label": "交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ],
+   "layer": "Core"
+  }
+ ]
+}

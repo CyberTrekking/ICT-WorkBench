@@ -1,0 +1,37 @@
+{
+ "lines": [
+  {
+   "class": "switch",
+   "expect": [],
+   "hard": [
+    {
+     "at_least": 24,
+     "slot": "fiber_ports"
+    },
+    {
+     "at_least": 4,
+     "slot": "fiber_10g_ports"
+    }
+   ],
+   "label": "接入交换机 24个千兆光口 4个",
+   "qty": 16
+  },
+  {
+   "class": "switch",
+   "expect": [],
+   "hard": [
+    {
+     "at_least": 48,
+     "slot": "copper_gige_ports"
+    }
+   ],
+   "label": "核心交换机 48个千兆电口 1台",
+   "qty": 1
+  }
+ ],
+ "parse_notes": [
+  "「接入交换机 24个千兆光口 4个」要 4 个万兆口，已按官网「万兆SFP+光口」数筛；没写这个字段的型号会进人工核",
+  "「接入交换机 24个千兆光口 4个」还要求 万兆上联——这几项目前没有判定槽位，选型只按端口数与介质，请人工核"
+ ],
+ "title": "接入交换机 24个千兆光口 4个10G SFP+ 16台；核心交换机 48个千兆电口 1台；"
+}

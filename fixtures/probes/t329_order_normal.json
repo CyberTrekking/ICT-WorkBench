@@ -1,0 +1,7 @@
+{"title":"t329 顺序正常：网关 1 / 核心 1 / 汇聚 2 / 接入 8 / AP 60","optical":false,
+ "lines":[
+  {"class":"switch","hard":[{"slot":"copper_ports","at_least":9}],"label":"核心交换机","qty":1},
+  {"class":"switch","hard":[{"slot":"copper_ports","at_least":24}],"label":"汇聚交换机","qty":2},
+  {"class":"switch","hard":[{"slot":"copper_ports","at_least":24}],"label":"接入交换机","qty":8},
+  {"class":"ap","hard":[],"label":"无线覆盖","qty":60}
+ ]}

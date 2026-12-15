@@ -1,0 +1,3 @@
+{"title":"点名型号不在库","lines":[
+  {"class":"switch","hard":[{"at_least":24,"slot":"copper_ports"}],"label":"接入交换机","qty":1,"models":["REG-X9999"]}
+]}

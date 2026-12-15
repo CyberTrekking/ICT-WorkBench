@@ -1,0 +1,30 @@
+{
+ "title": "D569 Q1 字面顺序：汇聚错写接入在前",
+ "optical": true,
+ "lines": [
+  {
+   "label": "汇聚交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ],
+   "layer": "接入"
+  },
+  {
+   "label": "接入交换机",
+   "class": "switch",
+   "qty": 2,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ],
+   "layer": "接入"
+  }
+ ]
+}

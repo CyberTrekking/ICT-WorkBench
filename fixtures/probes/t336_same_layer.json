@@ -1,0 +1,1 @@
+{"title": "t336 同层两行接入（都要带 PoE）", "optical": false, "legacy_ethernet": false, "lines": [{"class": "switch", "hard": [{"slot": "copper_ports", "at_least": 24}], "label": "接入交换机1", "qty": 2, "layer": "接入"}, {"class": "switch", "hard": [{"slot": "copper_ports", "at_least": 24}], "label": "接入交换机2", "qty": 2, "layer": "接入"}, {"class": "ap", "hard": [], "label": "无线覆盖", "qty": 40}]}

@@ -1,0 +1,1 @@
+{"title":"Q3b: 同单利旧","optical":true,"legacy_ethernet":true,"lines":[{"class":"ap","label":"光AP","qty":32},{"class":"switch","label":"接入交换机","qty":1,"hard":[{"slot":"copper_ports","at_least":48}]}]}

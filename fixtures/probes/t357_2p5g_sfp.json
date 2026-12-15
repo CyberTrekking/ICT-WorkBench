@@ -1,0 +1,33 @@
+{
+  "lines": [
+    {
+      "class": "switch",
+      "expect": [],
+      "hard": [
+        {
+          "at_least": 24,
+          "slot": "fiber_ports"
+        }
+      ],
+      "label": "接入交换机 24个2.5G SF",
+      "qty": 2
+    },
+    {
+      "class": "switch",
+      "expect": [],
+      "hard": [
+        {
+          "at_least": 48,
+          "slot": "copper_gige_ports"
+        }
+      ],
+      "label": "核心交换机 48个千兆电口 1台",
+      "qty": 1
+    }
+  ],
+  "parse_notes": [
+    "「接入交换机 24个2.5G SF」写了 24 个 2.5G 光口：库里没有 2.5G 光口槽位，已按千兆光口数顶（**速率不足**），下单前须人工核或换型号池",
+    "「2 个千兆 SFP」是光口，已按光口数卡（不是电口）"
+  ],
+  "title": "接入交换机 24个2.5G SFP 2台；核心交换机 48个千兆电口 1台"
+}

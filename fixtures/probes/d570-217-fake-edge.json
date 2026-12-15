@@ -1,0 +1,5 @@
+{"title":"D570-217 同档两层接入 造假边","optical":false,"lines":[
+{"label":"出口网关","class":"gateway","qty":1,"hard":[{"slot":"copper_ports","at_least":4}]},
+{"label":"汇聚交换机","class":"switch","qty":1,"layer":"汇聚","models":["MDL-0004"],"hard":[{"slot":"copper_ports","at_least":8}]},
+{"label":"A栋接入","class":"switch","qty":1,"layer":"接入","models":["MDL-0004"],"hard":[{"slot":"copper_ports","at_least":8}]},
+{"label":"B栋接入","class":"switch","qty":12,"layer":"接入","hard":[{"slot":"copper_ports","at_least":8}]}]}

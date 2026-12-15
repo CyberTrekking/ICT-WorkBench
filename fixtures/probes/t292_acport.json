@@ -1,0 +1,5 @@
+{"title":"13 台 9 口接入正好带满 104 台 AP，再加一台控制器","optical":false,
+ "lines":[
+  {"class":"switch","hard":[],"label":"接入交换机","qty":13,"models":["MDL-0011"]},
+  {"class":"ap","hard":[],"label":"无线覆盖","qty":104}
+ ]}

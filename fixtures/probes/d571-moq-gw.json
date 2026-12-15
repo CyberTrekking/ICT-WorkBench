@@ -1,0 +1,3 @@
+{"title":"D571 强锁 EG310XS-E 看是否按起订量4凑数","optical":false,"lines":[
+{"label":"出口网关","class":"gateway","qty":1,"models":["MDL-0005"],"hard":[{"slot":"copper_ports","at_least":4}]},
+{"label":"接入交换机","class":"switch","qty":2,"layer":"接入","hard":[{"slot":"copper_ports","at_least":8}]}]}

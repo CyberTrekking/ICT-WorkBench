@@ -1,0 +1,4 @@
+{"title":"t341 一行 2 台 OLT 但只有 1 个点位：台均后每台仍够扛全量，不许说「一台都扛不住」","optical":true,"legacy_ethernet":false,"lines":[
+ {"class":"olt","hard":[],"label":"OLT","qty":2},
+ {"class":"splitter","hard":[],"label":"分光器","qty":1},
+ {"class":"ap","hard":[],"label":"光AP","qty":1}]}

@@ -23,6 +23,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # 整文件豁免：只放导入层（读报价单、写库）。
+# 探针语料不是「客户侧代码」，是**输入样本**：`fixtures/probes/d571-moq-gw.json` 的标题
+# 就在问「会不会按起订量 4 凑数」——把它判红等于禁止测试这条规则本身（D-760 入库时撞到）。
+# 按前缀豁免，不登记整文件名：以后新增的探针也不用逐个加。
+PROBE_PREFIX = "fixtures/probes/"
 ALLOWED = {
     "scripts/xlsx_to_csv.py",          # 导入层：读报价单、写库
     "scripts/check_no_moq_gate.py",    # 本闸：必须写明要禁什么
@@ -446,6 +450,10 @@ def main() -> int:
     for path in files:
         rel = path.relative_to(ROOT).as_posix()
         if rel in ALLOWED:
+            continue
+        if rel.startswith(PROBE_PREFIX):
+            # 探针语料是输入样本，不是客户侧代码（D-760 入库时撞到：d571 那条的标题就在问
+            # 「会不会按起订量 4 凑数」）。扫它等于禁止测试这条规则本身。
             continue
         if rel == ALIAS_FILE:
             # config 只走结构校验，**文本扫必须跳过它**（round 238）：

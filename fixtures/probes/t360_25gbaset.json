@@ -1,0 +1,30 @@
+{
+  "lines": [
+    {
+      "class": "switch",
+      "expect": [],
+      "hard": [
+        {
+          "at_least": 4,
+          "slot": "copper_ports"
+        }
+      ],
+      "label": "接入交换机 4 个 25GBAS",
+      "qty": 2
+    },
+    {
+      "class": "switch",
+      "expect": [],
+      "hard": [
+        {
+          "at_least": 48,
+          "slot": "copper_gige_ports"
+        }
+      ],
+      "label": "核心交换机 48个千兆电口 1台",
+      "qty": 1
+    }
+  ],
+  "parse_notes": [],
+  "title": "接入交换机 4 个 25GBASE-T电口 2台；核心交换机 48个千兆电口 1台"
+}

@@ -1,0 +1,6 @@
+{"optical":true,"lines":[
+ {"class":"olt","hard":[{"at_least":400,"slot":"onu_access_max"}],"label":"OLT-A","qty":1},
+ {"class":"splitter","hard":[],"label":"分光器A","qty":25,"models":["MDL-0008"]},
+ {"class":"olt","hard":[{"at_least":300,"slot":"onu_access_max"}],"label":"OLT-B","qty":1},
+ {"class":"splitter","hard":[],"label":"分光器B","qty":10,"models":["MDL-0016"]},
+ {"class":"ap","hard":[],"label":"无线覆盖","qty":700}]}

@@ -1,0 +1,13 @@
+{
+ "title": "E5 以太网池 核心交换机 对照",
+ "optical": false,
+ "lines": [
+  {
+   "label": "核心交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [{"slot": "copper_ports", "at_least": 8}],
+   "expect": [{"slot": "switch_capacity_gbps", "demand": 336}]
+  }
+ ]
+}

@@ -1,0 +1,1 @@
+{"title":"M2 标签交换机 无layer","optical":true,"lines":[{"label":"交换机","class":"switch","qty":1,"hard":[{"slot":"copper_ports","at_least":24}]}]}

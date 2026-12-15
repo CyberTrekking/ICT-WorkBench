@@ -1,0 +1,41 @@
+{
+ "title": "D570-1 汇聚24口接24台接入",
+ "optical": false,
+ "lines": [
+  {
+   "label": "出口网关",
+   "class": "gateway",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 4
+    }
+   ]
+  },
+  {
+   "label": "汇聚交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 24
+    }
+   ],
+   "layer": "汇聚"
+  },
+  {
+   "label": "接入交换机",
+   "class": "switch",
+   "qty": 24,
+   "hard": [
+    {
+     "slot": "copper_ports",
+     "at_least": 8
+    }
+   ],
+   "layer": "接入"
+  }
+ ]
+}

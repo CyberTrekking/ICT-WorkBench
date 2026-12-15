@@ -1,0 +1,6 @@
+{"title":"D570-217 ONU+光AP 两行各8口 合计16","optical":true,"lines":[
+{"label":"出口网关","class":"gateway","qty":1,"hard":[{"slot":"copper_ports","at_least":4}]},
+{"label":"OLT","class":"olt","qty":1,"hard":[]},
+{"label":"分光器","class":"splitter","qty":1,"hard":[]},
+{"label":"ONU","class":"onu","qty":8,"hard":[]},
+{"label":"光AP","class":"optical_ap","qty":8,"hard":[]}]}

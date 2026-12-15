@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import re
+import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -221,12 +222,19 @@ def rerun_probe() -> Path | None:
     对不上就拒写。这样「编一行」必须先让仓库真跑出这一行。
     """
     out = TMP / ".fresh-probe.txt"
+    # D-760：脚本已迁进仓库（scripts/probe_amounts.sh）；canon 基线仍是「本机原语料」
+    # 那一份（含真实型号），所以显式指回 临时/probes，别让默认值（fixtures/probes 脱敏语料）
+    # 静默改掉收编口径。
+    script = ROOT / "scripts" / "probe_amounts.sh"
+    if not script.is_file():  # 老工作区兼容：迁入前只有 临时/ 里那份
+        script = TMP / "probe_amounts.sh"
     try:
         r = subprocess.run(
-            ["bash", str(TMP / "probe_amounts.sh"), "-o", str(out)],
+            ["bash", str(script), "-o", str(out)],
             cwd=ROOT,
             capture_output=True,
             text=True,
+            env={**os.environ, "PROBES_DIR": str(TMP / "probes")},
         )
     except OSError as e:  # 没有 bash / 脚本不在
         print(f"PROBE_BASELINE_REFUSE：跑不了探针脚本（{e}），拒绝收编")

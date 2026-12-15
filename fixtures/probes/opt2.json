@@ -1,0 +1,2 @@
+{"title":"全光PON组网：办公楼 32 个点位全光覆盖，需要 WiFi","optical":true,
+ "lines":[{"class":"ap","hard":[{"at_least":2975,"slot":"wifi_rate_mbps"}],"label":"无线覆盖","qty":32}]}

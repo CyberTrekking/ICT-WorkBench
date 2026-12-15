@@ -1,0 +1,20 @@
+{
+  "lines": [
+    {
+      "class": "ap",
+      "expect": [],
+      "hard": [
+        {
+          "at_least": 4,
+          "slot": "fiber_ports"
+        }
+      ],
+      "label": "AP 要 4 个千兆光口 1 台",
+      "port_basis": null,
+      "qty": 1,
+      "redundancy": null
+    }
+  ],
+  "parse_notes": [],
+  "title": "AP 要 4 个千兆光口 1 台"
+}

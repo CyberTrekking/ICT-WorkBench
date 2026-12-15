@@ -1,0 +1,2 @@
+{"lines":[{"class":"switch","hard":[{"at_least":400,"slot":"onu_access_max"}],"label":"核心交换机","qty":1},
+ {"class":"switch","hard":[{"at_least":24,"slot":"copper_ports"}],"label":"接入交换机","layer":"access","qty":10}]}

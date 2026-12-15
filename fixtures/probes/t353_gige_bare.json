@@ -1,0 +1,1 @@
+{"lines": [{"class": "switch", "expect": [{"demand": 28, "slot": "copper_ports"}], "hard": [{"at_least": 24, "slot": "copper_ports"}], "label": "有线接入", "qty": 2}], "title": "24个GE口+4个电口"}

@@ -1,0 +1,2 @@
+{"title":"t440 千兆光口不足靠万兆口降速：降速与偏离必须同时出声","optical":false,"legacy_ethernet":true,"lines":[
+ {"class":"switch","hard":[{"slot":"fiber_ports","at_least":28}],"label":"接入交换机","qty":1,"layer":"access"}]}

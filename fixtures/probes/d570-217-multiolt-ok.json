@@ -1,0 +1,7 @@
+{"title":"D570-217 两OLT两分光器 可交付","optical":true,"lines":[
+{"label":"出口网关","class":"gateway","qty":1,"hard":[{"slot":"copper_ports","at_least":4}]},
+{"label":"OLT-A","class":"olt","qty":1,"hard":[]},
+{"label":"OLT-B","class":"olt","qty":1,"hard":[]},
+{"label":"分光器1","class":"splitter","qty":1,"hard":[]},
+{"label":"分光器2","class":"splitter","qty":1,"hard":[]},
+{"label":"ONU","class":"onu","qty":30,"hard":[]}]}

@@ -1,0 +1,3 @@
+{"optical":true,"legacy_ethernet":true,"lines":[{"class":"gateway","hard":[],"label":"出口路由器","qty":1},
+ {"class":"olt","hard":[],"label":"OLT","qty":1},
+ {"class":"switch","hard":[{"at_least":8,"slot":"copper_ports"}],"label":"接入交换机","layer":"access","qty":10}]}

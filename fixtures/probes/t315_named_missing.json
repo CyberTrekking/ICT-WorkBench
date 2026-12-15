@@ -1,0 +1,4 @@
+{"title":"t315 点名不存在的分光器","optical":true,"lines":[
+{"class":"olt","hard":[{"at_least":300,"slot":"onu_access_max"}],"label":"OLT","qty":1},
+{"class":"splitter","hard":[],"label":"分光器","qty":10,"models":["MDL-0015"]},
+{"class":"ap","hard":[],"label":"无线覆盖","qty":300}]}

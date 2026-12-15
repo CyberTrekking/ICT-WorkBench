@@ -1,0 +1,6 @@
+{"title":"OLT 行放最后","optical":true,"lines":[
+ {"class":"ap","label":"光AP","qty":32},
+ {"class":"switch","label":"汇聚交换机","qty":1,"hard":[{"slot":"copper_ports","at_least":24}]},
+ {"class":"switch","label":"接入交换机","qty":2,"hard":[{"slot":"copper_ports","at_least":24}]},
+ {"class":"olt","label":"OLT 局端","qty":1},
+ {"class":"splitter","label":"分光器","qty":1}]}

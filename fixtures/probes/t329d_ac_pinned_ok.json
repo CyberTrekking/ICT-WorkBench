@@ -1,0 +1,1 @@
+{"title": "t329d 点名 AC 型号（1024 台，够）", "optical": false, "lines": [{"class": "switch", "hard": [{"slot": "copper_ports", "at_least": 24}], "label": "接入交换机", "qty": 8}, {"class": "ap", "hard": [], "label": "无线覆盖", "qty": 60}, {"class": "ac", "hard": [], "models": ["MDL-0018 512"], "label": "无线控制器", "qty": 1}]}

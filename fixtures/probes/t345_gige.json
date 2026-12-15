@@ -1,0 +1,3 @@
+{"title":"t345 需求写「24 个千兆电口」：看需求侧是否落到 copper_gige_ports（D-514 指出的速率抹平）","optical":false,"legacy_ethernet":true,"lines":[
+ {"class":"switch","hard":[{"slot":"copper_ports","at_least":24}],"label":"接入交换机1","qty":2,"layer":"access"},
+ {"class":"switch","hard":[{"slot":"copper_ports","at_least":24}],"label":"接入交换机2","qty":2,"layer":"access"}]}

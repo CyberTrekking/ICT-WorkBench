@@ -1,0 +1,15 @@
+{
+  "title": "点名一台库里没有的摄像机（看措辞是否说清「要外购」）",
+  "optical": false,
+  "lines": [
+    {
+      "class": "camera",
+      "hard": [],
+      "label": "监控摄像机",
+      "qty": 4,
+      "models": [
+        "MDL-0014"
+      ]
+    }
+  ]
+}

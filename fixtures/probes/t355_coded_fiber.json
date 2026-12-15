@@ -1,0 +1,22 @@
+{
+ "lines": [
+  {
+   "class": "switch",
+   "expect": [],
+   "hard": [
+    {
+     "at_least": 4,
+     "slot": "copper_gige_ports"
+    },
+    {
+     "at_least": 24,
+     "slot": "fiber_ports"
+    }
+   ],
+   "label": "24个GE-SX光口 4个千兆电",
+   "qty": 1
+  }
+ ],
+ "parse_notes": [],
+ "title": "24个GE-SX光口 4个千兆电口 1台"
+}

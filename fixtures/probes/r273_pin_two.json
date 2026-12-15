@@ -1,0 +1,5 @@
+{"title":"多层各点名不同型号_都被换成机框","optical":true,"lines":[
+{"class":"olt","hard":[{"at_least":700,"slot":"onu_access_max"}],"label":"OLT 甲","qty":1,"models":["MDL-0006"]},
+{"class":"olt","hard":[{"at_least":700,"slot":"onu_access_max"}],"label":"OLT 乙","qty":1,"models":["MDL-0010"]},
+{"class":"splitter","hard":[],"label":"分光器","qty":22},
+{"class":"ap","hard":[],"label":"无线覆盖","qty":700}]}

@@ -1,0 +1,2 @@
+{"title":"24 口接入交换机 2 台（案例3 形状）：不许选百兆机","optical":false,
+ "lines":[{"class":"switch","hard":[{"slot":"copper_ports","at_least":24}],"label":"接入交换机","qty":2}]}

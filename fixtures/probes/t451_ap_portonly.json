@@ -1,0 +1,27 @@
+{
+  "context": {
+    "scene": "office"
+  },
+  "lines": [
+    {
+      "class": "ap",
+      "expect": [
+        {
+          "demand": 0,
+          "slot": "copper_ports"
+        }
+      ],
+      "hard": [
+        {
+          "at_least": 4,
+          "slot": "fiber_ports"
+        }
+      ],
+      "label": "AP（按端口写的）",
+      "port_basis": null,
+      "qty": 1,
+      "redundancy": null
+    }
+  ],
+  "title": "办公区无线覆盖，AP 要 4 个千兆光口"
+}

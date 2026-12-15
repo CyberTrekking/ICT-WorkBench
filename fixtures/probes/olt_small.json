@@ -1,0 +1,1 @@
+{"title":"两层OLT都很小(100+200)","optical":true,"lines":[{"class":"olt","hard":[{"at_least":100,"slot":"onu_access_max"}],"label":"OLT A","qty":1},{"class":"olt","hard":[{"at_least":200,"slot":"onu_access_max"}],"label":"OLT B","qty":1},{"class":"ap","hard":[],"label":"无线覆盖","qty":200}]}

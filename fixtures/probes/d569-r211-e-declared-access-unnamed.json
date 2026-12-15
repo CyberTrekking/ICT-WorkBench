@@ -1,0 +1,14 @@
+{
+ "title": "E7 无名层 声明接入 让位口径",
+ "optical": true,
+ "lines": [
+  {
+   "label": "上联交换机",
+   "class": "switch",
+   "qty": 1,
+   "hard": [{"slot": "copper_ports", "at_least": 8}],
+   "expect": [{"slot": "switch_capacity_gbps", "demand": 336}],
+   "layer": "接入"
+  }
+ ]
+}

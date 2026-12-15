@@ -1,0 +1,4 @@
+{"title":"t341 点名 24 口机但硬约束要 ≥26 口：换型走规则、不走替代表，提示不许说成官方替代","optical":false,"legacy_ethernet":false,"lines":[
+ {"class":"switch","hard":[{"slot":"copper_ports","at_least":26}],"label":"接入交换机1","qty":2,"layer":"access","models":["MDL-0024"]},
+ {"class":"switch","hard":[{"slot":"copper_ports","at_least":24}],"label":"接入交换机2","qty":2,"layer":"access"},
+ {"class":"ap","hard":[],"label":"无线覆盖","qty":40}]}
