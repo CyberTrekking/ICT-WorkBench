@@ -3707,6 +3707,36 @@ fn fiber_interface_wording_counts_as_gigabit_fiber_ports() {
     assert_eq!(get("copper_gige_ports"), 16, "16 个千兆电接口不能被记成光口：{hard:?}");
 }
 
+// round 569：客户直接写了 PoE 功率，不能只记「带 PoE」。
+#[test]
+fn explicit_poe_watts_become_hard_constraints() {
+    let d = demand_of("接入交换机10台，24个电口，单口30W，整机PoE预算400W");
+    let lines = d["lines"].as_array().unwrap();
+    let hard = lines[0]["hard"].as_array().unwrap();
+    assert!(
+        hard.iter().any(|h| h["slot"] == "poe_port_w" && h["at_least"].as_f64() == Some(30.0)),
+        "单口 30W 要成硬约束：{hard:?}"
+    );
+    assert!(
+        hard.iter().any(|h| h["slot"] == "poe_budget_w" && h["at_least"].as_f64() == Some(400.0)),
+        "整机预算 400W 要成硬约束：{hard:?}"
+    );
+    // 反例 1：只说「PoE 交换机」不给数字，就不该凭空造功率约束
+    let d = demand_of("24口PoE交换机4台");
+    let hard = d["lines"][0]["hard"].as_array().unwrap().clone();
+    assert!(
+        !hard.iter().any(|h| h["slot"] == "poe_port_w" || h["slot"] == "poe_budget_w"),
+        "没写数字不许造约束：{hard:?}"
+    );
+    // 反例 2：`每台功耗45W` 是整机功耗，不是单口供电能力
+    let d = demand_of("接入交换机2台，24个电口，每台功耗45W");
+    let hard = d["lines"][0]["hard"].as_array().unwrap().clone();
+    assert!(
+        !hard.iter().any(|h| h["slot"] == "poe_port_w"),
+        "整机功耗不是单口能力：{hard:?}"
+    );
+}
+
 // round 568：`AP 30台，接入交换机24口`——右段是另一样设备、只是没写台数，
 // 原来整段并成一层：台数取第一个数、设备名取交换机 → 「交换机 30 台」，30 台 AP 反而没了。
 #[test]

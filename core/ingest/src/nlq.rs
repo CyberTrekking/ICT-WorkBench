@@ -567,6 +567,59 @@ fn split_port_qty_pairs(seg: &str) -> Vec<String> {
     pieces
 }
 
+/// 从一句话里抠 PoE 功率：返回（单口瓦数，整机预算瓦数）。round 569。
+///
+/// 只在数字前后有 PoE 语境时才算数——`摄像头 8W` 是终端功率，不是交换机的供电能力。
+/// 判据（靠数字前面的 10 个字）：
+/// - 前面 10 字含「单口 / 每口 / 端口 / 单端口」→ 单口能力；
+/// - 前面 10 字含「预算 / 整机 / 总 / 合计」且整句有 PoE 语境 → 整机预算；
+/// - 都不沾就不认，宁可不出这个约束也不乱筛。
+fn poe_watts(seg: &str) -> (Option<u32>, Option<u32>) {
+    let chars: Vec<char> = seg.chars().collect();
+    let up = seg.to_uppercase();
+    let poe_ctx = up.contains("POE") || seg.contains("供电") || seg.contains("网线供电");
+    let mut port_w: Option<u32> = None;
+    let mut budget_w: Option<u32> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut j = i;
+        while j < chars.len() && chars[j].is_ascii_digit() {
+            j += 1;
+        }
+        // 数字后面紧跟 W / w / 瓦（允许一个空格）
+        let mut k = j;
+        while k < chars.len() && chars[k] == ' ' {
+            k += 1;
+        }
+        let is_watt = k < chars.len() && (chars[k] == 'W' || chars[k] == 'w' || chars[k] == '瓦');
+        if !is_watt {
+            i = j;
+            continue;
+        }
+        let n: u32 = chars[start..j].iter().collect::<String>().parse().unwrap_or(0);
+        if n == 0 {
+            i = k + 1;
+            continue;
+        }
+        let from = start.saturating_sub(10);
+        let ctx: String = chars[from..start].iter().collect();
+        if ctx.contains("单口") || ctx.contains("每口") || ctx.contains("单端口") || ctx.contains("端口") {
+            port_w = Some(port_w.map_or(n, |v: u32| v.max(n)));
+        } else if poe_ctx
+            && (ctx.contains("预算") || ctx.contains("整机") || ctx.contains("总") || ctx.contains("合计"))
+        {
+            budget_w = Some(budget_w.map_or(n, |v: u32| v.max(n)));
+        }
+        i = k + 1;
+    }
+    (port_w, budget_w)
+}
+
 /// 纯端口段的「紧邻主人」（round 565 / 566）。
 ///
 /// 两种情形都按「上一段那台设备」算：
@@ -2189,6 +2242,29 @@ pub fn bom_layers_with_capacity(
         if (up.contains("POE") || seg.contains("供电交换机")) && !says_no_poe {
             if !hard.iter().any(|r| r["slot"] == "poe") {
                 hard.push(json!({"slot": "poe", "present": true}));
+            }
+        }
+        // round 569：客户直接写了功率数字时要当硬约束，不能只记一个「带 PoE」。
+        // `单口30W` → poe_port_w；`整机PoE预算400W` / `总功率400W` → poe_budget_w。
+        {
+            let (port_w, budget_w) = poe_watts(seg);
+            if let Some(w) = port_w {
+                if !hard.iter().any(|r| r["slot"] == "poe_port_w") {
+                    hard.push(json!({"slot": "poe_port_w", "at_least": w}));
+                    notes.push(format!(
+                        "「{}」写了单口 {w} W，已按「单端口 PoE 供电能力 ≥{w} W」筛；库里这个字段没登记的型号会进人工核",
+                        clip(seg, 16)
+                    ));
+                }
+            }
+            if let Some(w) = budget_w {
+                if !hard.iter().any(|r| r["slot"] == "poe_budget_w") {
+                    hard.push(json!({"slot": "poe_budget_w", "at_least": w}));
+                    notes.push(format!(
+                        "「{}」写了整机 PoE 预算 {w} W，已按「PoE 供电预算 ≥{w} W」筛；给的是机型自带预算，不是把终端功率加起来",
+                        clip(seg, 16)
+                    ));
+                }
             }
         }
         let label: String = canonical_switch_label(seg)
