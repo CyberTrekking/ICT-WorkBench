@@ -1283,6 +1283,8 @@ graph LR
 
 **round 533（探针补「父子边全集哈希」列）**：T28 实测措辞指纹看不见「接在谁下面」——父边从「8口接入层交换机」换成「智能网核心交换机」，`h` 一字不变。探针行加第 5 列 `e:<sha6>`（连接表「子 → 父」边排序去重哈希），ERR/拒答行记空集哈希 `E0`；`check_probe_baseline` 加缺列守卫 + 元测试 2 条。两侧实证：父边换掉旧 `h` 仍全 0（盲）、新 `e` 6df9f1→37bf6d（命中）；只改措辞 `h`/`e` 都不变。基线 411 条全行加列、数据列未改。验收 `cargo test` **883/0**、CI 53 PASS/0 FAIL。
 
+**round 576（核心子集与无槽位功能词出声）**：`24口交换机5台，其中1台做核心` 原来出「核心层 5 台」；现层名「核心+接入」+说明只有 N 台做核心、建议拆两句写，台数端口不改。`需双电源` / `支持BYPASS` / `需防雷` / `支持IPv6` 原来整句吞掉，现统一进「还要求 … 请人工核」（库内无槽位，不用于筛）。用例 `core_subset_is_not_labelled_as_a_whole_core_layer` + `unsupported_feature_words_are_reported_not_swallowed`（含反例），**946→948**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
+
 **round 575（带速率分项各落槽位）**：`交换机6台，其中2台8个万兆光口，4台24个电口` 原来并成「6 台，每台 8 万兆 + 24 电口」——4 台电口机被抬成万兆机；`2台48个千兆电口` 同病。`subset_port_split` 返回 `Seed::Clause` / `Seed::Line`，速率限定直接给 label/qty/slot/ports（万兆光→`fiber_10g_ports`、千兆电→`copper_gige_ports`、千兆光→`fiber_ports`、2.5G→`copper_2_5g_ports`），百兆暂无独立槽位仍回落。用例 `speed_qualified_subset_pairs_keep_their_own_slot`，**945→946**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
 
 **round 574（分项只写几台时其余占位）**：`交换机5台，其中2台48口` 原来出「5 台 ≥48 口」，没写端口的 3 台被按 48 口一起配（报价偏高、客户看不出是拍的）；`其余3台24口` 同病。现在写明的分项照口数拆行，剩余台数生成 `pending_spec` + `pricing=excluded` 占位行（零端口约束），结果页列「这些项目前没有计入报价」并提示补「其余 N 台 P 口」；标记词扩到 其中/其余/剩余/括号，分项超总数仍不拆。用例 `unspecified_rest_of_a_subset_split_is_held_as_pending`（含超总数反例），**944→945**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
