@@ -12,7 +12,7 @@
 | 版权人 | 中文「姜同学」；英文 / GitHub「CyberTrekking」（同一主体） |
 | 两版本 | A 自用版（macOS 27、私有、不分发）；B 开源版（GitHub、MIT） |
 | 仓库 | `/Users/CyberTrek/Coding/WorkBench`，分支 `main`，远端 `CyberTrekking/ICT-WorkBench`（**未推送**） |
-| 当前状态 | 测试 **975 passed / 0 failed**；探针 419 条 0 差；真实案例 8 份对上（6 出价）；`ci_local` 58 PASS / 0 FAIL / 1 SKIP；`m0_gate` 28 PASS / 0 FAIL / 1 EXEMPT（verdict=PASS） |
+| 当前状态 | 测试 **976 passed / 0 failed**；探针 419 条 0 差；真实案例 8 份对上（6 出价）；`ci_local` 58 PASS / 0 FAIL / 1 SKIP；`m0_gate` 28 PASS / 0 FAIL / 1 EXEMPT（verdict=PASS） |
 
 ---
 
@@ -396,7 +396,7 @@ rm -f 临时/nowN.txt /tmp/m.txt
 ## 9 当前状态与未完成项
 
 **9.1 事实（2026-12-15）**
-- 测试 975 / 0；探针 419 条 0 差（44 行金额天然为空，属「不出价」）。
+- 测试 976 / 0；探针 419 条 0 差（44 行金额天然为空，属「不出价」）。
 - 案例 8 份：案例1 98509 / 99783 / 118875，案例2 1626 / 1990 / 2618，案例5 8752 / 9206 / 12438，案例6 7913 / 8454 / 12743，案例9 9601 / 18485 / 27501，案例10 47219 / 47219 / 70879，案例7、11 不出价。
 - 数据库 537 个 SKU（`.local/ictwb.db`）。
 - 仓库本地领先 origin 约 880+ commits，**从未 push**。
