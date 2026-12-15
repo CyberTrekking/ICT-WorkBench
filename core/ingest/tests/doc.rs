@@ -814,3 +814,66 @@ fn the_feature_name_stops_at_the_next_field() {
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["lines"][0]["class"], "gateway", "不许读成 AC：{v}");
 }
+
+// round 562（T28 P2-554-1）：同名同量、规格不同是清单里的两行，不许合并成一行。
+// 旧行为：`接入层交换机` 5 台（24 电口）+ 5 台（48 电口）→ 1 层 5 台只留 24 口，
+// 48 口那 5 台连台数带规格一起消失。
+#[test]
+fn same_name_same_qty_but_different_spec_stays_two_lines() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量"],
+            &["1", "接入层交换机", "支持24个10/100/1000BASE-T电口", "台", "5.00"],
+            &["2", "接入层交换机", "支持48个10/100/1000BASE-T电口", "台", "5.00"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let sws: Vec<_> = d.models.iter().filter(|m| m.model.as_deref() == Some("接入层交换机")).collect();
+    assert_eq!(sws.len(), 2, "两种规格要各算一层：{:?}", d.models);
+    let ports: Vec<String> = sws
+        .iter()
+        .map(|m| {
+            m.slots
+                .iter()
+                .find(|(k, _)| k == "copper_ports")
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(ports.contains(&"24".to_string()), "24 口那层要留着：{ports:?}");
+    assert!(ports.contains(&"48".to_string()), "48 口那层不许消失：{ports:?}");
+    assert!(sws.iter().all(|m| m.qty.as_deref() == Some("5")), "两层各自 5 台：{sws:?}");
+    let (json, _n) = to_demand_json(std::path::Path::new("清单.xlsx"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["lines"].as_array().unwrap().len(), 2, "需求 JSON 也要两层：{v}");
+    // 同名多行必须点名，否则结果页两个同名层像重复出单
+    assert!(
+        v["parse_notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap_or("").contains("出现了多行")),
+        "要点名同名多行：{v}"
+    );
+}
+
+// 完全重复的两行（同名、同量、同规格）→ 台数相加，不是只算第一行。
+#[test]
+fn identical_rows_add_up_instead_of_dropping_the_second() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["子目编码", "子目名称", "项目特征", "单位", "合同数量"],
+            &["1", "接入层交换机", "支持24个10/100/1000BASE-T电口", "台", "5.00"],
+            &["2", "接入层交换机", "支持24个10/100/1000BASE-T电口", "台", "5.00"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let sw = d
+        .models
+        .iter()
+        .find(|m| m.model.as_deref() == Some("接入层交换机"))
+        .expect("要有一层");
+    assert_eq!(sw.qty.as_deref(), Some("10"), "两行 5 台要变 10 台：{:?}", d.models);
+    assert_eq!(d.models.len(), 1, "同规格只留一层：{:?}", d.models);
+    assert!(
+        d.notes.iter().any(|n| n.contains("同台数、同规格") && n.contains("合计台数")),
+        "相加必须出声：{:?}",
+        d.notes
+    );
+}

@@ -850,6 +850,11 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
     let mut telephony_rows: Vec<String> = Vec::new();
     let mut conflict = 0usize;
     let mut section_rows = 0usize;
+    // round 562（T28 P2-554-1）：同名同量、连规格也一模一样的行，台数要相加并出声。
+    let mut same_spec_rows: Vec<String> = Vec::new();
+    // round 562：`models[i].qty` 会被「合计」改写，不能再当合并键——另存建层时的台数。
+    // 否则同一行第二个槽位就拿改写后的 10 去比原来的 5，比不中又新建一层（实测拆成三层）。
+    let mut model_qty_key: Vec<Option<String>> = Vec::new();
 
     for tb in tables {
         let grid = is_bom_grid(&tb.rows);
@@ -1022,40 +1027,57 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                     if device_class_of(name).is_some() {
                         // round 554：同名同数量才算同一样；同名**不同数量**是清单里的两行
                         // （工程量清单同一个项目名称常出现多次，规格各不相同）。
-                        match models
-                            .iter()
-                            .position(|m| m.model.as_deref() == Some(name) && m.qty == row_qty)
-                        {
+                        // round 562（T28 P2-554-1）：同名同量还不够——还要看规格是不是同一件事。
+                        // 「接入层交换机」两行各 5 台、特征分别写 24 口 / 48 口，以前按名字+台数
+                        // 合并成一层 5 台 24 口，48 口那 5 台连台数带规格一起消失。
+                        match models.iter().enumerate().position(|(i, m)| {
+                            m.model.as_deref() == Some(name)
+                                && model_qty_key[i] == row_qty
+                                && spec_key(m.desc.as_deref()) == spec_key(long)
+                        }) {
                             Some(i) => {
                                 if models[i].qty.is_none() && row_qty.is_some() {
                                     models[i].qty = row_qty.clone();
+                                } else if sum_qty(&mut models[i].qty, row_qty.as_deref()) {
+                                    same_spec_rows.push(name.to_string());
                                 }
                             }
-                            None => models.push(ModelDraft {
-                                model: Some(name.to_string()),
-                                qty: row_qty.clone(),
-                                slots: Vec::new(),
-                                unresolved: Vec::new(),
-                                desc: long.map(str::to_string),
-                            }),
+                            None => {
+                                models.push(ModelDraft {
+                                    model: Some(name.to_string()),
+                                    qty: row_qty.clone(),
+                                    slots: Vec::new(),
+                                    unresolved: Vec::new(),
+                                    desc: long.map(str::to_string),
+                                });
+                                model_qty_key.push(row_qty.clone());
+                            }
                         }
                         continue;
                     }
                 }
             }
+            // 一行有几个槽位就会走几遍下面的合并分支，台数只许加一次（round 562 实测：加了 4 遍）。
+            let mut credited: Vec<usize> = Vec::new();
             for item in items {
                 any_slot |= item.grade == Grade::Auto;
                 let key = item.model_hint.clone();
                 // round 554：同上——同名但数量不同就各算一行，别把后一行并进前一行。
                 // 案例5 实测：`路由器` 两行（1 台 / 13 台，第二行规格其实是 802.11ax 无线 AP），
                 // 按名字合并后只剩 1 台，13 台整段静默消失，连提示都没有。
-                let idx = match models
-                    .iter()
-                    .position(|m| m.model == key && m.qty == row_qty)
-                {
+                // round 562：同上，规格不同的同名同量行各算一层（合并键加规格指纹）。
+                let idx = match models.iter().enumerate().position(|(i, m)| {
+                    m.model == key && model_qty_key[i] == row_qty && spec_key(m.desc.as_deref()) == spec_key(long)
+                }) {
                     Some(i) => {
                         if models[i].qty.is_none() && row_qty.is_some() {
                             models[i].qty = row_qty.clone();
+                        } else if !credited.contains(&i) {
+                            if let Some(n) = key.clone() {
+                                if sum_qty(&mut models[i].qty, row_qty.as_deref()) {
+                                    same_spec_rows.push(n);
+                                }
+                            }
                         }
                         i
                     }
@@ -1067,9 +1089,12 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                             unresolved: Vec::new(),
                             desc: long.map(str::to_string),
                         });
+                        model_qty_key.push(row_qty.clone());
                         models.len() - 1
                     }
                 };
+                // 本行已经为这一层记过台数（新建的那一层也算），后面同行的槽位不许再加。
+                credited.push(idx);
                 match item.grade {
                     Grade::Auto => {
                         let slot = item.slot.expect("A 档必有槽位").to_string();
@@ -1186,6 +1211,18 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             more
         ));
     }
+    if !same_spec_rows.is_empty() {
+        let mut seen: Vec<&str> = Vec::new();
+        for r in &same_spec_rows {
+            if !seen.contains(&r.as_str()) {
+                seen.push(r.as_str());
+            }
+        }
+        notes.push(format!(
+            "这几样在清单里有多行同名、同台数、同规格（{}）：已按**合计台数**配，不是只算第一行——若本来就是重复登记，请删掉多余行后重出",
+            seen.join("、")
+        ));
+    }
     if !nonnet_rows.is_empty() {
         let mut seen: Vec<&str> = Vec::new();
         for r in &nonnet_rows {
@@ -1293,6 +1330,21 @@ fn bare_port_in_name(name: &str) -> Option<u32> {
         }
     }
     None
+}
+
+/// 同名同量的两行，规格是不是同一件事（round 562，T28 P2-554-1）。
+/// 用「项目特征」原文当比较键：空白归一后逐字比，不同就各算一层。
+/// 没写特征的行键为空，回到 round 554 的「同名同量即同一样」老行为。
+fn spec_key(desc: Option<&str>) -> String {
+    desc.map(|d| d.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
+}
+
+/// 同名同量同规格的行把台数加起来（round 562）。返回是否真的加了。
+fn sum_qty(dst: &mut Option<String>, add: Option<&str>) -> bool {
+    let (Some(d), Some(a)) = (dst.clone(), add) else { return false };
+    let (Ok(dv), Ok(av)) = (d.parse::<u64>(), a.parse::<u64>()) else { return false };
+    *dst = Some((dv + av).to_string());
+    true
 }
 
 fn dedup_names(rows: &[String]) -> Vec<String> {
@@ -1597,7 +1649,7 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
     }
     if !dup_names.is_empty() {
         notes.push(format!(
-            "这几样在清单里出现了多行（同名、工程量不同），已各算一层、台数不相加：{}——若其实是同一项，请把两行合并后重出",
+            "这几样在清单里出现了多行（同名，但规格或工程量不同），已各算一层、台数不相加：{}——若其实是同一项，请把两行合并后重出",
             dup_names
                 .iter()
                 .map(|(n, c)| format!("{n}×{c} 行"))
