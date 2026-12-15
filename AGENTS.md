@@ -84,6 +84,13 @@
 | Rust | edition 2015/2018、库路径 `unwrap()`、async 里 `std::sync::Mutex` | edition 2024、`Result` + `thiserror`、`tokio::sync` |
 | 工程 | jQuery、Electron、双份核心逻辑、硬编码列序号 / 域名 / 密钥 | 单 core crate、系统 WebView、按表头映射、配置化 |
 
+**2.9 M3 解析栈（D-626，用户 2026-12-14 拍板「按这个方案推进」）**
+- 文档主力 **AnyDoc**（MIT、纯 Rust、无模型、无网络）：doc/docx/ppt/pptx/xls/xlsx/csv/文本 PDF → GFM Markdown，表格带表头与合并单元格。已锁 `anydoc 0.2.5`，链路 `parse_doc_table` → `doc.rs` 切表 → `tables_to_demand`。
+- 扫描件 / 图片走**本地 Tesseract**，**不重建单元格结构**；结构缺失如实说缺口，不许假装认出了表格（R-21）。
+- **禁托管 / 云端 OCR**：AnyDoc 的 `hosted` 分支、`FIRECRAWL_API_KEY` 一律不接，`scripts/check_no_hosted_ocr.py` 静态断言（R-15）。
+- **Extractous 不用**（Tika 原生 FFI、构建重、表格弱）；**Xberg 只作可选适配器、默认关闭**——其布局 / 表格靠 ML 权重，随包即「第三方权重数 ≠ 0」，与 M6 首版指标冲突，启用须用户再拍板。
+- 接了库也不外包判断：**「这份表格算不算可配单的规格表」、无表头拒答（`E_NO_HEAD_TABLE`）、合计行 / 型号列识别仍由本仓做**，库只给 cell grid。
+
 **2.8 仓库结构（硬边界）**：`core/{ingest,match,plan,spec-job,…}`（业务全在此）、`ui-macos/`、`ui-tauri/`（只做壳）、`contracts/`（冻结契约）、`scripts/`（门禁与工具）、`fixtures/`（基线）、`reports/`（报告与轮次记录）、`plans/`（自包含计划）、`临时/`（临时文件，不入库）。
 
 ---
@@ -251,6 +258,7 @@
 - 临时文件（含 `target/` 副本、`/tmp` 脚本）用完当场删；只保留 `临时/probes/` 与 `临时/db-backups/` 最新 1–2 份。
 - 验证输出前先 `rm -f` 目标文件，`/tmp/xxx.json` 的残留会让你误判上一句的结果。
 - 注释 / 文案 / 提交信息里写真实型号会被 `check_brand_neutral.py` 判红（R-03）。
+- `ci_local` 有 3 项 self-test 报「缺少 openpyxl」时先查 `python3` 指到哪：`…/sandbox_runtime/bases/*/bin/python3` 有多个 base，新 base 不带 openpyxl；换一个带 openpyxl 的解释器重跑即可（当前 `98670218a5f0d8bc9b9ebf3f70881304` 带 3.1.5），不是仓库回归。
 
 ---
 
@@ -307,7 +315,7 @@ rm -f 临时/nowN.txt /tmp/m.txt
 | M0 | 地基实测与契约冻结 | 门禁 PASS（28/0/1 EXEMPT） |
 | M1 | 数据底座 + 参数补全 | 报价单导入 537 SKU；补参可断点续 |
 | M2 | 配单引擎 | CLI 可用：解析 → 三档 → 自洽 → 报价 |
-| M3 | 接入层 + 内置最小模型 | 解析层持续打磨（见 §4.4 / §7.1） |
+| M3 | 接入层 + 内置最小模型 | 解析栈已定（§2.9：AnyDoc 主力 / 本地 Tesseract 扫描件 / 禁托管 OCR / Xberg 默认关）；解析层持续打磨（见 §4.4 / §7.1） |
 | M4 | 交付与审计 | 未验收 |
 | M5 | 双 UI 壳（界面一致） | 未开工（原型只作契约） |
 | M6 | 门槛验证 | 未验收 |
