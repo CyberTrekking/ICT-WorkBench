@@ -525,6 +525,17 @@ case $? in
      sed -n '1,14p' /tmp/all_cases.log | sed 's/^/      /' ;;
 esac
 
+# config/weights.json 的 formula 不许把售价项写回来（D-542 / D-758，T28 round4 点名的老鼠夹）：
+# D-542 把售价整项退出打分，formula 描述串却残留 w_price·price_norm 一整年；谁照它复原，
+# 售价就回到选型里，而没有任何机检会红。三条判据：formula 无 price / weights 无 price / 公式与系数双向一致。
+python3 scripts/check_weights_formula.py >/tmp/weights_formula.log 2>&1
+if [ $? -eq 0 ]; then
+  pass "打分公式载体无售价项、公式与系数双向一致（D-542 / D-758）"
+else
+  fail "config/weights.json 的 formula 与 D-542 矛盾（售价项回来了或公式漏项）"
+  sed -n '1,8p' /tmp/weights_formula.log | sed 's/^/      /'
+fi
+
 # 放锁的唯一正常口：走到这里说明所有检查都跑完了，锁可以放。
 CI_REACHED_END=1
 exit "$FAIL"
