@@ -496,6 +496,17 @@ else
   fail "解析层出现 hosted OCR / 网络客户端 / api key（R-15 / D-626）"
   sed -n '1,10p' /tmp/hosted_ocr.log | sed 's/^/      /'
 fi
+# AGENTS.md 压缩不许丢编号（round 595，T28 REVIEW-TRACE audit=agents-md-compress / D-752）：
+# 压缩第一版把「无头参数表必须能解析」压成「无表头拒答」，独立审查又抓出 13 条金额级口径缺失。
+# 判据：旧档（386e8dc）里状态=现行的 D 号，必须在新档正文/索引/白名单三者之一出现。
+python3 scripts/check_agents_coverage.py >/tmp/agents_cov.log 2>&1
+case $? in
+  0) pass "AGENTS.md 压缩无编号丢失（旧档现行 D 号全可追溯）" ;;
+  3) skip "AGENTS.md 压缩覆盖检查（取不到旧档 386e8dc:AGENTS.md）" ;;
+  *) fail "AGENTS.md 压缩丢编号（现行 D 号凭空消失，撞 R-23）"
+     sed -n '1,10p' /tmp/agents_cov.log | sed 's/^/      /' ;;
+esac
+
 if python3 scripts/check_no_hosted_ocr.py --self-test >/tmp/hosted_ocr_self.log 2>&1; then
   pass "解析层禁令判据自检（正例命中 / 反例不误伤）"
 else
