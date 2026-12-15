@@ -183,10 +183,19 @@ fn main() {
     }
 
     let n = nlq::digest(&text);
+    // round 584：先算需求再打印核对清单——两段话不能自相矛盾。
+    // 「交换机 6 台」这类只写了台数、没写端口的句子，`hits` 是空的，于是清单第一行说
+    // 「没有认出任何可配单的信息」，紧接着【配不出来】又说「你写了 6 台交换机」——
+    // 客户会以为引擎前后打架。真读到了设备台数就必须承认读到。
+    let res = nlq::to_demand(&n, text.trim());
+    let explain = match &res {
+        Err(e) => nlq::explain_after_refusal(&n, e),
+        Ok(_) => nlq::explain(&n),
+    };
     println!("【读到了什么】");
-    print!("{}", nlq::explain(&n));
+    print!("{explain}");
 
-    match nlq::to_demand(&n, text.trim()) {
+    match res {
         Ok(v) => {
             let body = serde_json::to_string_pretty(&v).expect("序列化失败");
             println!("\n【需求 JSON】");

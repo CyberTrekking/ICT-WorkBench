@@ -3,7 +3,9 @@
 //! 钉的是「有依据才说」这条：能推的要标 derived，推不出的要进 unsure，
 //! 定不出层要直接 Err，而不是配一个客户没要的方案。
 
-use ictwb_ingest::nlq::{ap_word, bom_layers, digest, stated_terminal_load, to_demand};
+use ictwb_ingest::nlq::{
+    ap_word, bom_layers, digest, explain_after_refusal, stated_terminal_load, to_demand,
+};
 
 /// 与 `parse_demand_text` 同一条路：先按层清单，不成再走场景解析。
 /// round 453 起用例统一走这里——只测 `to_demand` 会绕开清单那条路（451 的教训）。
@@ -3836,6 +3838,26 @@ fn bare_subset_ports_split_without_marker_words() {
 
 // round 577：`24口和48口各若干` 这种并列的裸口数，以前累加成「每台 72 口」。
 // 既不能加也不能挑一个，只能问客户拆开写；`24个电口和4个光口` 是两种介质，不算并列。
+#[test]
+fn refusal_does_not_claim_nothing_was_recognised() {
+    // round 584：`交换机6台` 只写台数没写端口——必须拒答，但拒答时清单不许先说
+    // 「没有认出任何可配单的信息」，紧接着又说「你写了 6 台交换机」。
+    let n = digest("交换机6台");
+    let err = to_demand(&n, "交换机6台").expect_err("没写端口必须拒答");
+    assert!(err.contains("6 台交换机"), "拒答要点明台数：{err}");
+    let why = explain_after_refusal(&n, &err);
+    assert!(
+        !why.contains("没有认出任何可配单的信息"),
+        "读到了台数就不许说没认出：{why}"
+    );
+    assert!(why.contains("认出了设备类型和台数"), "要承认读到什么：{why}");
+    // 反例：真什么都没写时，那句话照旧要出现。
+    let n2 = digest("帮我看看网络");
+    let err2 = to_demand(&n2, "帮我看看网络").unwrap_err();
+    let why2 = explain_after_refusal(&n2, &err2);
+    assert!(why2.contains("没有认出任何可配单的信息"), "{why2}");
+}
+
 #[test]
 fn alternative_port_counts_are_asked_not_averaged() {
     assert!(

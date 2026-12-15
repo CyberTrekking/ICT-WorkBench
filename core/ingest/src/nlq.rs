@@ -7558,6 +7558,20 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     Ok(out)
 }
 
+/// round 584：带拒答原因出的核对清单——两段话不许自相矛盾。
+/// `交换机6台` 这类只写台数、没写端口的句子 `hits` 是空的，清单会说「没有认出任何可配单的信息」，
+/// 而拒答那句话又说「你写了 6 台交换机」；客户会以为引擎前后打架。
+pub fn explain_after_refusal(n: &Nlq, err: &str) -> String {
+    let mut s = explain(n);
+    if err.contains("你写了") && s.contains("没有认出任何可配单的信息") {
+        s = s.replace(
+            "· 这段需求里没有认出任何可配单的信息\n",
+            "· 认出了设备类型和台数，但端口/规格不够定型号——下面是还差什么\n",
+        );
+    }
+    s
+}
+
 /// 给人看的核对清单。用户看这个决定「是不是我要的」，比看 JSON 快。
 pub fn explain(n: &Nlq) -> String {
     let mut s = String::new();
