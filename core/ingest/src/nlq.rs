@@ -1091,9 +1091,23 @@ pub fn bom_layers_with_capacity(
         let mut lines: Vec<Value> = Vec::new();
         let mut notes: Vec<String> = vec![note];
         for c in &clauses {
-            let (mut l, mut n) = bom_layers_with_capacity(c, cap)?;
-            lines.append(&mut l);
-            notes.append(&mut n);
+            match c {
+                Seed::Clause(text) => {
+                    let (mut l, mut n) = bom_layers_with_capacity(text, cap)?;
+                    lines.append(&mut l);
+                    notes.append(&mut n);
+                }
+                Seed::Line { label, qty, slot, ports } => {
+                    lines.push(json!({
+                        "label": label,
+                        "class": "switch",
+                        "qty": qty,
+                        "hard": [{"slot": slot, "at_least": ports}],
+                        "expect": [],
+                        "port_basis": null,
+                    }));
+                }
+            }
         }
         // 分项只写了其中几台、其余端口没写：按台数占位，不猜端口、不参与计价。
         if let Some((dev, rest)) = pending {
@@ -3525,7 +3539,19 @@ fn canon_port_phrase(seg: &str) -> String {
 ///
 /// 只在分项台数**正好等于**总数、且至少两组时改写；对不上就不猜（维持原句，不静默改数）。
 /// 设备名必须认得出（`has_device`），避免把「楼层5台，其中…」这类改坏。
-fn subset_port_split(text: &str) -> Option<(Vec<String>, Option<(String, u64)>, String)> {
+/// 拆出来的每一行：能交给文本解析的走 `Clause`；带速率限定（千兆 / 万兆）的
+/// 文本里读不稳，直接给槽位与口数，绕开解析层（round 575）。
+enum Seed {
+    Clause(String),
+    Line {
+        label: String,
+        qty: u64,
+        slot: &'static str,
+        ports: u64,
+    },
+}
+
+fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, String)> {
     if text.contains('；') || text.contains('。') || text.contains(';') || text.contains('\n') {
         return None;
     }
@@ -3575,13 +3601,42 @@ fn subset_port_split(text: &str) -> Option<(Vec<String>, Option<(String, u64)>, 
     }
     // 改写成「48口交换机2台」这种形式——口数紧贴「口/光口」、设备名在后、台数在最后，
     // 这是解析层读得最稳的顺序。带速度限定（千兆 / 万兆）的先不碰，留给下一轮。
-    let mut clauses: Vec<String> = Vec::new();
+    let mut clauses: Vec<Seed> = Vec::new();
     for (q, ports, mid) in &pairs {
-        if mid.contains("万兆") || mid.contains("千兆") || mid.contains("百兆") || mid.contains("10G") {
-            return None;
+        // 速率限定 → 直接落槽位：万兆光口、千兆电口各自是不同的槽位，
+        // 塞回自然语言再解析会把速率读丢（round 575）。
+        let slot = if mid.contains("万兆") || mid.contains("10G") {
+            if mid.contains('光') {
+                Some("fiber_10g_ports")
+            } else {
+                None
+            }
+        } else if mid.contains("千兆") {
+            if mid.contains('光') {
+                Some("fiber_ports")
+            } else {
+                Some("copper_gige_ports")
+            }
+        } else if mid.contains("2.5") {
+            Some("copper_2_5g_ports")
+        } else {
+            None
+        };
+        match slot {
+            Some(slot) => clauses.push(Seed::Line {
+                label: dev.clone(),
+                qty: *q,
+                slot,
+                ports: ports.parse().ok()?,
+            }),
+            None => {
+                if mid.contains("百兆") {
+                    return None;
+                }
+                let media = if mid.contains('光') { "光口" } else { "口" };
+                clauses.push(Seed::Clause(format!("{ports}{media}{dev}{q}台")));
+            }
         }
-        let media = if mid.contains('光') { "光口" } else { "口" };
-        clauses.push(format!("{ports}{media}{dev}{q}台"));
     }
     let listed = pairs
         .iter()

@@ -3737,6 +3737,23 @@ fn explicit_poe_watts_become_hard_constraints() {
     );
 }
 
+// round 575：带速率的分项（`2台8个万兆光口`）以前并成一行「6 台都要 8 个万兆 + 24 个电口」，
+// 4 台纯电口机被硬抬成万兆机。速率限定要各自落槽位。
+#[test]
+fn speed_qualified_subset_pairs_keep_their_own_slot() {
+    let (lines, _n) = bom_layers("交换机6台，其中2台8个万兆光口，4台24个电口").expect("要成层");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["qty"].as_u64(), Some(2));
+    assert_eq!(lines[0]["hard"][0]["slot"], "fiber_10g_ports");
+    assert_eq!(lines[0]["hard"][0]["at_least"].as_u64(), Some(8));
+    assert_eq!(lines[1]["qty"].as_u64(), Some(4));
+    assert_eq!(lines[1]["hard"][0]["slot"], "copper_ports");
+    // 千兆电口要单列，不许被并进「电口」合计（那样速率就抹平了）
+    let (lines, _n) = bom_layers("交换机6台，其中2台48个千兆电口，4台24个电口").expect("要成层");
+    assert_eq!(lines[0]["hard"][0]["slot"], "copper_gige_ports", "{lines:?}");
+    assert_eq!(lines[1]["hard"][0]["slot"], "copper_ports", "{lines:?}");
+}
+
 // round 574：`交换机5台，其中2台48口` 以前出「5 台 ≥48 口」——3 台没写端口，
 // 却被按 48 口一起配，报价偏高还看不出。现在只按写明的口数拆那 2 台，其余按台数占位、不计价。
 #[test]
