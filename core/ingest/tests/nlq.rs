@@ -3737,6 +3737,27 @@ fn explicit_poe_watts_become_hard_constraints() {
     );
 }
 
+// round 580：分项里出现「百兆电口」，库里没有百兆槽位，原来整句拆行直接放弃，
+// `交换机2台，其中1台12个百兆电口，1台24个千兆电口` 于是并成「2 台 24 千兆」，12 口那台消失。
+#[test]
+fn hundred_megabit_subset_does_not_void_the_whole_split() {
+    let (lines, notes) = bom_layers("交换机2台，其中1台12个百兆电口，1台24个千兆电口")
+        .expect("要成层");
+    assert_eq!(lines.len(), 2, "两个分项都要在：{lines:?}");
+    assert_eq!(lines[0]["qty"].as_u64(), Some(1));
+    assert_eq!(
+        lines[0]["hard"][0]["slot"].as_str(),
+        Some("copper_ports"),
+        "百兆先按电口口数落 copper_ports：{lines:?}"
+    );
+    assert_eq!(lines[0]["hard"][0]["at_least"].as_u64(), Some(12));
+    assert_eq!(lines[1]["hard"][0]["slot"].as_str(), Some("copper_gige_ports"));
+    assert!(
+        notes.iter().any(|n| n.contains("百兆") && n.contains("人工确认")),
+        "速率没卡要出声，别让客户以为按百兆配了：{notes:?}"
+    );
+}
+
 // round 579：`20台摄像头，每台8W，24口PoE交换机2台` 以前把摄像头台数 20 当成交换机台数
 // （出「20 台 × 每台 24 口 = 480 口」）；客户写明的 8 W/台 也没进 PoE 预算。
 #[test]

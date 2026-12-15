@@ -3843,6 +3843,7 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
     // 改写成「48口交换机2台」这种形式——口数紧贴「口/光口」、设备名在后、台数在最后，
     // 这是解析层读得最稳的顺序。带速度限定（千兆 / 万兆）的先不碰，留给下一轮。
     let mut clauses: Vec<Seed> = Vec::new();
+    let mut hundred = false;
     for (q, ports, mid) in &pairs {
         // 速率限定 → 直接落槽位：万兆光口、千兆电口各自是不同的槽位，
         // 塞回自然语言再解析会把速率读丢（round 575）。
@@ -3872,7 +3873,18 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
             }),
             None => {
                 if mid.contains("百兆") {
-                    return None;
+                    // round 580：百兆电口没有独立槽位，原来这里 `return None` 会把**整句**
+                    // 的分项拆解全丢掉——`交换机2台，其中1台12个百兆电口，1台24个千兆电口`
+                    // 于是一个分项都不拆，合并成「2 台 24 千兆」，12 口那台无声消失。
+                    // 现在百兆按普通电口口数落 copper_ports（≥12 口），速率不判、出声让人复核。
+                    hundred = true;
+                    clauses.push(Seed::Line {
+                        label: dev.clone(),
+                        qty: *q,
+                        slot: "copper_ports",
+                        ports: ports.parse().ok()?,
+                    });
+                    continue;
                 }
                 let media = if mid.contains('光') { "光口" } else { "口" };
                 clauses.push(Seed::Clause(format!("{ports}{media}{dev}{q}台")));
@@ -3894,6 +3906,13 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
             clip(text, 24),
             pairs.len()
         ),
+    };
+    let note = if hundred {
+        format!(
+            "{note}；其中写了「百兆电口」的分项，库里没有百兆专用槽位，先按电口口数（≥N 口）选、速率没卡——若必须百兆，请人工确认机型"
+        )
+    } else {
+        note
     };
     Some((clauses, pending, note))
 }
