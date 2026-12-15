@@ -3913,3 +3913,32 @@ fn site_ports_still_belong_to_the_device_after_the_comma() {
     assert_eq!(lines.len(), 1, "这是「这批口由 2 台交换机接」：{lines:?}");
     assert_eq!(lines[0]["qty"], 2.0);
 }
+
+/// round 561（T28 P2-556-1）：`8个电口24个光口` 连写时必须读出 8 铜 / 24 光。
+///
+/// 24 前面紧挨着「口」，旧逻辑走「介质写在口的另一边」，往前抓到「电口」判成铜口，
+/// 光口归零 → 配成纯电口机，静默欠配；而它自己后面明明写着「个光口」。
+/// 加空格 / 加逗号的写法一直是对的，只有连写错——连写在工程量清单里更常见。
+#[test]
+fn glued_electrical_and_optical_ports_keep_their_own_media() {
+    let glued = ictwb_ingest::nlq::ports_in_for_test("8个电口24个光口");
+    assert_eq!(glued, vec![(8, false), (24, true)], "连写：{glued:?}");
+    // 三条等价写法必须同结果
+    for s in ["8个电口 24个光口", "8个电口，24个光口", "8电口24光口"] {
+        assert_eq!(
+            ictwb_ingest::nlq::ports_in_for_test(s),
+            vec![(8, false), (24, true)],
+            "{s}"
+        );
+    }
+    // 反向：光口在前、电口在后，同样各归各的
+    assert_eq!(
+        ictwb_ingest::nlq::ports_in_for_test("4个光口8个电口"),
+        vec![(4, true), (8, false)]
+    );
+    // 「24口全光」这种介质写在口之后的写法，仍然按后置介质读（不能被上面那条改坏）
+    assert_eq!(
+        ictwb_ingest::nlq::ports_in_for_test("48口全光"),
+        vec![(48, true)]
+    );
+}

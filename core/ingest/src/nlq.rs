@@ -4520,6 +4520,14 @@ fn sum_ten_ports(seg: &str) -> u32 {
         .sum()
 }
 
+/// 仅供测试：`ports_in` 的只读入口（round 561 排查粘连写法用）。
+pub fn ports_in_for_test(seg: &str) -> Vec<(u32, bool)> {
+    ports_in(seg)
+        .into_iter()
+        .map(|(n, m)| (n, matches!(m, Media::Fiber)))
+        .collect()
+}
+
 fn ports_in(seg: &str) -> Vec<(u32, Media)> {
     // D-584：`24 个 10G 电口` 里的 10G 是速率、介质是电口，端口要落铜口，
     // 不能因为带 `10G` 就判成万兆光口（实测同时给铜口 24 + 万兆光口 24）。
@@ -4823,7 +4831,15 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
                 None
             }
         };
-        let media = if num_after_kou && speed_media.is_none() && pre_media.is_none() {
+        // round 561（T28 P2-556-1）：`8个电口24个光口` 的 24 被算成电口，光口归零。
+        // 24 前面紧挨着「口」，于是进了「介质写在口的另一边」这条分支，往前看抓到「电口」→ 铜口，
+        // 而它自己后面明明写着「个光口」。规矩：数字后面**自己有介质词**时，不往前借。
+        // 加空格或逗号的写法一直是对的——错的只是这种连写，而连写在清单里更常见。
+        let media = if num_after_kou
+            && speed_media.is_none()
+            && pre_media.is_none()
+            && direct_media.is_none()
+        {
             // 「千兆口 4 个」：介质/速率写在数字前面那个「口」之前，往前多看几个字。
             // 只写了速率（千兆 / 百兆 / GE）没写「电口」的，按铜口算——光口会写「光」。
             let pre2: String = chars[start.saturating_sub(6)..start].iter().collect();
