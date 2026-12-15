@@ -1283,6 +1283,8 @@ graph LR
 
 **round 533（探针补「父子边全集哈希」列）**：T28 实测措辞指纹看不见「接在谁下面」——父边从「8口接入层交换机」换成「智能网核心交换机」，`h` 一字不变。探针行加第 5 列 `e:<sha6>`（连接表「子 → 父」边排序去重哈希），ERR/拒答行记空集哈希 `E0`；`check_probe_baseline` 加缺列守卫 + 元测试 2 条。两侧实证：父边换掉旧 `h` 仍全 0（盲）、新 `e` 6df9f1→37bf6d（命中）；只改措辞 `h`/`e` 都不变。基线 411 条全行加列、数据列未改。验收 `cargo test` **883/0**、CI 53 PASS/0 FAIL。
 
+**round 578（无标记分项也拆行）**：`交换机5台，2台48口，3台24口` 以前相加成每台 72 口；现 `subset_port_split` 无标记时按逗号切段，首段总数+设备、其余段须「N 台 + 口数」且不含设备名，即拆 2×48 + 3×24；部分分项 → 其余 pending。反例：`2台需堆叠`、`2台48口交换机` 不拆。用例 `bare_subset_ports_split_without_marker_words`，**949→950**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
+
 **round 577（并列裸口数只问不猜）**：`交换机5台，24口和48口各若干` 以前取第一个数当 24 口（多段句累加成每台 72 口），静默欠配、零提示；现 `bare_alt_ports` 判「数字+口+和/或/与/跟、+数字+口」两侧都是裸口数，`bom_layers_with_capacity` 与 `to_demand` 双处守卫，命中返 Err 请客户拆开写，不写 demand；`24个电口和4个光口` 属两种介质不算并列、照常拆两槽（反例钉住）。分项标记词补「含」，`含2台48口` → 2×48 + 3 台 pending。用例 `alternative_port_counts_are_asked_not_averaged`，**948→949**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
 
 **round 576（核心子集与无槽位功能词出声）**：`24口交换机5台，其中1台做核心` 原来出「核心层 5 台」；现层名「核心+接入」+说明只有 N 台做核心、建议拆两句写，台数端口不改。`需双电源` / `支持BYPASS` / `需防雷` / `支持IPv6` 原来整句吞掉，现统一进「还要求 … 请人工核」（库内无槽位，不用于筛）。用例 `core_subset_is_not_labelled_as_a_whole_core_layer` + `unsupported_feature_words_are_reported_not_swallowed`（含反例），**946→948**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
