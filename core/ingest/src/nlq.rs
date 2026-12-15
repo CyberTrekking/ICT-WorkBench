@@ -1083,6 +1083,20 @@ pub fn bom_layers_with_capacity(
     if unreadable_cn_qty(&guard_text).is_some() {
         return None;
     }
+    // round 572：「交换机5台，其中2台48口，3台24口」这种「总数 + 其中分项」。
+    // 以前整句只出一个「5 台 ≥48 口」：3 台 24 口被抬成 48 口（白花钱），24 口那档整段消失。
+    // 分项台数正好等于总数就改写成「48口交换机2台，24口交换机3台」交给既有按层解析。
+    if let Some((clauses, note)) = subset_port_split(text) {
+        // 逐句单独解析再拼：两段同品类一起走，第二段的口数会串到第一段上（本轮实测）。
+        let mut lines: Vec<Value> = Vec::new();
+        let mut notes: Vec<String> = vec![note];
+        for c in &clauses {
+            let (mut l, mut n) = bom_layers_with_capacity(c, cap)?;
+            lines.append(&mut l);
+            notes.append(&mut n);
+        }
+        return Some((lines, notes));
+    }
     // round 466（review 465 Q1 ②）：这道守卫原来只挂在 `to_demand`，分层路径接走句子后
     // `交换机 24 口 2 台；20 万个` 直接出 349 元、`20 万个` 无声消失。同一道守卫两处都挂。
     if ambiguous_ge_units(text).is_some() {
@@ -3432,6 +3446,113 @@ fn unknown_huge_rate_tokens(t: &str) -> Vec<String> {
 ///
 /// round 408（392 判词 nit）：原来一律 `take(18)`，结果页出现「核心交换机 4个400GE口 24个 × 2」
 /// 这种断在半截的标签，客户分不清是「原文就这么短」还是「系统读丢了」。
+/// 「交换机5台，其中2台48口，3台24口」/「交换机：5台（2台48口，3台24口）」→ 改写句 + 说明。
+///
+/// 只在分项台数**正好等于**总数、且至少两组时改写；对不上就不猜（维持原句，不静默改数）。
+/// 设备名必须认得出（`has_device`），避免把「楼层5台，其中…」这类改坏。
+fn subset_port_split(text: &str) -> Option<(Vec<String>, String)> {
+    if text.contains('；') || text.contains('。') || text.contains(';') || text.contains('\n') {
+        return None;
+    }
+    let (marker, mi) = ["其中", "（", "("]
+        .iter()
+        .find_map(|m| text.find(m).map(|i| (*m, i)))?;
+    let head = &text[..mi];
+    let tail = text[mi + marker.len()..]
+        .trim_end_matches(|c: char| c == '）' || c == ')' || c == '，' || c == ',' || c == ' ');
+    let hchars: Vec<char> = head.chars().collect();
+    let t_end = hchars.iter().rposition(|c| *c == '台')?;
+    let mut d = t_end;
+    while d > 0 && hchars[d - 1].is_ascii_digit() {
+        d -= 1;
+    }
+    if d == t_end {
+        return None;
+    }
+    let total: u64 = hchars[d..t_end].iter().collect::<String>().parse().ok()?;
+    let dev: String = hchars[..d].iter().collect();
+    let dev = dev
+        .trim()
+        .trim_end_matches(|c: char| c == '：' || c == ':' || c == ' ' || c == '，' || c == '共')
+        .trim()
+        .to_string();
+    // `has_device` 是主循环里的局部函数，这里用同一份设备词表兜住。
+    const NAMES: [&str; 9] = [
+        "交换机", "路由器", "防火墙", "网关", "AP", "无线", "OLT", "机框", "网桥",
+    ];
+    if !NAMES.iter().any(|n| dev.contains(n)) {
+        return None;
+    }
+    let pairs = port_pairs(tail)?;
+    if pairs.len() < 2 || pairs.iter().map(|p| p.0).sum::<u64>() != total {
+        return None;
+    }
+    // 改写成「48口交换机2台」这种形式——口数紧贴「口/光口」、设备名在后、台数在最后，
+    // 这是解析层读得最稳的顺序。带速度限定（千兆 / 万兆）的先不碰，留给下一轮。
+    let mut clauses: Vec<String> = Vec::new();
+    for (q, ports, mid) in &pairs {
+        if mid.contains("万兆") || mid.contains("千兆") || mid.contains("百兆") || mid.contains("10G") {
+            return None;
+        }
+        let media = if mid.contains('光') { "光口" } else { "口" };
+        clauses.push(format!("{ports}{media}{dev}{q}台"));
+    }
+    let note = format!(
+        "「{}」里分了两种口数（{}），已按各自口数拆成 {} 行配，合计 {total} 台",
+        clip(text, 24),
+        pairs
+            .iter()
+            .map(|(q, ports, mid)| format!("{q} 台 {ports}{mid}口"))
+            .collect::<Vec<_>>()
+            .join(" / "),
+        pairs.len()
+    );
+    Some((clauses, note))
+}
+
+/// 从「2台48口，3台24口」「2 台 48 个电口」里抠 (台数, 口数原文)。
+fn port_pairs(tail: &str) -> Option<Vec<(u64, String, String)>> {
+    let chars: Vec<char> = tail.chars().collect();
+    let mut out: Vec<(u64, String, String)> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let q_start = i;
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        let q: u64 = chars[q_start..i].iter().collect::<String>().parse().ok()?;
+        let mut j = i;
+        while j < chars.len() && (chars[j] == ' ' || chars[j] == '台') {
+            j += 1;
+        }
+        let p_start = j;
+        while j < chars.len() && chars[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j == p_start {
+            return None;
+        }
+        let ports: String = chars[p_start..j].iter().collect();
+        // 口数后面到「口」之间可夹「个 / 电 / 光 / 千兆 / 万兆」，最多 6 字
+        let mut k = j;
+        let mut mid = String::new();
+        while k < chars.len() && chars[k] != '口' && !chars[k].is_ascii_digit() && k - j < 6 {
+            mid.push(chars[k]);
+            k += 1;
+        }
+        if k >= chars.len() || chars[k] != '口' {
+            return None;
+        }
+        out.push((q, ports, mid.to_string()));
+        i = k + 1;
+    }
+    Some(out)
+}
+
 /// 「其中2台需堆叠」→ Some(2)。只认「堆叠」前 12 字内紧挨着「台」的数字。
 fn stack_subset(seg: &str) -> Option<u64> {
     let i = seg.find("堆叠")?;

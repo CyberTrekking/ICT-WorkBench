@@ -3737,6 +3737,46 @@ fn explicit_poe_watts_become_hard_constraints() {
     );
 }
 
+// round 572：`交换机5台，其中2台48口，3台24口` 以前只出一行「5 台 ≥48 口」——
+// 3 台 24 口被抬成 48 口（白花钱），24 口那档整段消失。分项台数正好等于总数就拆行。
+#[test]
+fn subset_port_split_makes_one_line_per_port_size() {
+    let (lines, notes) = bom_layers("交换机5台，其中2台48口，3台24口").expect("要成层");
+    assert_eq!(lines.len(), 2, "要拆成两行：{lines:?}");
+    let cu = |v: &serde_json::Value| {
+        v["hard"]
+            .as_array()
+            .and_then(|a| a.iter().find(|h| h["slot"] == "copper_ports"))
+            .and_then(|h| h["at_least"].as_u64())
+    };
+    assert_eq!(lines[0]["qty"].as_u64(), Some(2));
+    assert_eq!(cu(&lines[0]), Some(48));
+    assert_eq!(lines[1]["qty"].as_u64(), Some(3));
+    assert_eq!(cu(&lines[1]), Some(24), "3 台 24 口不许被抬成 48：{lines:?}");
+    let sum: u64 = lines.iter().filter_map(|l| l["qty"].as_u64()).sum();
+    assert_eq!(sum, 5, "拆完台数要还等于 5：{lines:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("拆成 2 行")),
+        "要说明为什么变成两行：{notes:?}"
+    );
+    // 光口同样拆，介质不许丢
+    let (lines, _n) = bom_layers("交换机6台，其中2台48个光口，4台24个光口").expect("要成层");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines.iter().all(|l| l["hard"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["slot"] == "fiber_ports")),
+        "两行都要按光口：{lines:?}"
+    );
+    // 反例：分项台数对不上总数就不许猜（2+?≠5），维持原句一行
+    let (lines, _n) = bom_layers("交换机5台，其中2台48口").expect("要成层");
+    assert_eq!(lines.len(), 1, "信息不全时不许瞎拆：{lines:?}");
+    let (lines, _n) = bom_layers("24口交换机5台").expect("要成层");
+    assert_eq!(lines.len(), 1, "没有分项就不许动：{lines:?}");
+}
+
 // round 571：客户写「其中 2 台需堆叠」，以前一个字都不提，出成 5 台独立设备，
 // 现场堆不起来才发现。库里没有堆叠参数，不能硬筛，但必须出声。
 #[test]
