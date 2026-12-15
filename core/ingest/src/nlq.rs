@@ -1109,8 +1109,12 @@ pub fn bom_layers_with_capacity(
         let mut lines: Vec<Value> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
         for seg in &segs {
-            let d = digest(seg);
-            let v = to_demand(&d, seg).ok()?;
+            // round 573：`48个电口接入交换机2台` / `接入交换机48口2台` 交给 `to_demand`
+            // 会按「合计 48 ÷ 2 台 = 每台 24」读，和单独一句的读法相反（多段清单里必现，
+            // 结果是欠配）。先统一成「48口接入交换机2台」，两处读法一致。
+            let canon = canon_port_phrase(seg);
+            let d = digest(&canon);
+            let v = to_demand(&d, &canon).ok()?;
             let before = lines.len();
             if let Some(a) = v["lines"].as_array() {
                 lines.extend(a.iter().cloned());
@@ -1119,7 +1123,9 @@ pub fn bom_layers_with_capacity(
             // 两段都叫「无线覆盖」时分不清哪层是楼里、哪层是厂房。
             // round 549：段里带端口时（`办公楼10台24口交换机`）只抹数字会剩下「办公楼口交换机」，
             // 数字后面那个量词/口数一起抹掉，才读得出是人写的层名。
-            let named = seg
+            // 层名从归一口径里取（round 573）：`48个电口接入交换机2台` 里那句「个电口」
+            // 抹完数字会剩成「个电口接入交换机」，读起来不像人写的层名。
+            let named = canon_port_phrase(seg)
                 .chars()
                 .fold(String::new(), |mut acc, c| {
                     if c.is_ascii_digit() {
@@ -3446,6 +3452,59 @@ fn unknown_huge_rate_tokens(t: &str) -> Vec<String> {
 ///
 /// round 408（392 判词 nit）：原来一律 `take(18)`，结果页出现「核心交换机 4个400GE口 24个 × 2」
 /// 这种断在半截的标签，客户分不清是「原文就这么短」还是「系统读丢了」。
+/// 把「口数 + 设备名 + 台数」统一成解析层读得最稳的顺序（round 573）。
+///
+/// `48个电口接入交换机2台` / `接入交换机48口2台` → `48口接入交换机2台`；
+/// 光口保留介质（`48个光口` → `48光口`）。带「合计 / 整单」的句子不动——
+/// 那是客户明说按整单读，改成每台读会翻车。
+fn canon_port_phrase(seg: &str) -> String {
+    if seg.contains("合计") || seg.contains("整单") {
+        return seg.to_string();
+    }
+    let chars: Vec<char> = seg.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let s0 = i;
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        let mut j = i;
+        let mut mid = String::new();
+        while j < chars.len() && chars[j] != '口' && !chars[j].is_ascii_digit() && j - i < 6 {
+            mid.push(chars[j]);
+            j += 1;
+        }
+        if j >= chars.len() || chars[j] != '口' {
+            i = s0 + 1;
+            continue;
+        }
+        let ports: String = chars[s0..i].iter().collect();
+        let media = if mid.contains('光') { "光口" } else { "口" };
+        let phrase = format!("{ports}{media}");
+        let before: String = chars[..s0].iter().collect();
+        let after: String = chars[j + 1..].iter().collect();
+        let dev_before = before.trim();
+        if !dev_before.is_empty() {
+            // 只有「口数后面紧跟台数」（`接入交换机48口2台`）才挪到句首；
+            // 口数后面是设备名（`厂房10台48口交换机`）时动它会把台数读坏，原样返回。
+            let qty_follows = chars.get(j + 1).is_some_and(|c| c.is_ascii_digit());
+            if !qty_follows {
+                return seg.to_string();
+            }
+            return format!("{phrase}{dev_before}{after}");
+        }
+        if mid.is_empty() {
+            return seg.to_string();
+        }
+        return format!("{phrase}{after}");
+    }
+    seg.to_string()
+}
+
 /// 「交换机5台，其中2台48口，3台24口」/「交换机：5台（2台48口，3台24口）」→ 改写句 + 说明。
 ///
 /// 只在分项台数**正好等于**总数、且至少两组时改写；对不上就不猜（维持原句，不静默改数）。

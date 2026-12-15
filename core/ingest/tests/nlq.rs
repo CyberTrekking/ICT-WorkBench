@@ -3737,6 +3737,31 @@ fn explicit_poe_watts_become_hard_constraints() {
     );
 }
 
+// round 573：`48个电口接入交换机2台，24个电口接入交换机4台` 两段都读成 24 口——
+// 多段清单里 to_demand 把「48个电口」当整单合计再除台数，同一句话单独读却是每台 48（欠配）。
+#[test]
+fn port_phrase_order_does_not_halve_the_requirement() {
+    for text in [
+        "48个电口接入交换机2台，24个电口接入交换机4台",
+        "接入交换机48口2台，接入交换机24口4台",
+    ] {
+        let (lines, _n) = bom_layers(text).expect("要成层");
+        assert_eq!(lines.len(), 2, "{text}：{lines:?}");
+        let ports: Vec<u64> = lines
+            .iter()
+            .map(|l| l["hard"][0]["at_least"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ports, vec![48, 24], "{text} 口数被除了一半：{lines:?}");
+    }
+    // 客户明说「合计」就不许改成每台读
+    let (lines, _n) = bom_layers("接入交换机2台，合计48个电口").expect("要成层");
+    assert_eq!(
+        lines[0]["hard"][0]["at_least"].as_u64(),
+        Some(24),
+        "合计口径要保留：{lines:?}"
+    );
+}
+
 // round 572：`交换机5台，其中2台48口，3台24口` 以前只出一行「5 台 ≥48 口」——
 // 3 台 24 口被抬成 48 口（白花钱），24 口那档整段消失。分项台数正好等于总数就拆行。
 #[test]
