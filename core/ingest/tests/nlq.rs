@@ -3737,6 +3737,37 @@ fn explicit_poe_watts_become_hard_constraints() {
     );
 }
 
+// round 578：没有「其中 / 含」这类标记词，`交换机5台，2台48口，3台24口`
+// 以前把 48+24 相加成每台 72 口；只有部分分项时则整层按该口数配。
+#[test]
+fn bare_subset_ports_split_without_marker_words() {
+    let (lines, _n) = bom_layers("交换机5台，2台48口，3台24口").expect("要成层");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["qty"].as_u64(), Some(2));
+    assert_eq!(
+        lines[0]["hard"][0]["at_least"].as_u64(),
+        Some(48),
+        "48 口那一档不许被 24 口盖掉：{lines:?}"
+    );
+    assert_eq!(lines[1]["qty"].as_u64(), Some(3));
+    assert_eq!(
+        lines[1]["hard"][0]["at_least"].as_u64(),
+        Some(24),
+        "24 口那一档不许被抬成 48：{lines:?}"
+    );
+    // 只写部分分项：其余台数留待定，不许整层按 48 口配
+    let (lines, _n) = bom_layers("交换机5台，2台48口").expect("要成层");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["qty"].as_u64(), Some(2));
+    assert_eq!(lines[1]["qty"].as_u64(), Some(3), "{lines:?}");
+    assert_eq!(lines[1]["pending_spec"].as_bool(), Some(true), "{lines:?}");
+    // 反例：分项没写口数（只是要求）不许拆
+    assert!(
+        bom_layers("交换机5台，2台需堆叠").is_none(),
+        "「2台需堆叠」不是分项口数，不许当成拆行依据"
+    );
+}
+
 // round 577：`24口和48口各若干` 这种并列的裸口数，以前累加成「每台 72 口」。
 // 既不能加也不能挑一个，只能问客户拆开写；`24个电口和4个光口` 是两种介质，不算并列。
 #[test]

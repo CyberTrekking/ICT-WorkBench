@@ -3623,12 +3623,42 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
     if text.contains('；') || text.contains('。') || text.contains(';') || text.contains('\n') {
         return None;
     }
-    let (marker, mi) = ["其中", "其余", "剩余", "含", "（", "("]
+    const NAMES_EARLY: [&str; 9] = [
+        "交换机", "路由器", "防火墙", "网关", "AP", "无线", "OLT", "机框", "网桥",
+    ];
+    let (head_s, tail_s): (String, String) = match ["其中", "其余", "剩余", "含", "（", "("]
         .iter()
-        .find_map(|m| text.find(m).map(|i| (*m, i)))?;
-    let head = &text[..mi];
-    let tail = text[mi + marker.len()..]
-        .trim_end_matches(|c: char| c == '）' || c == ')' || c == '，' || c == ',' || c == ' ');
+        .find_map(|m| text.find(m).map(|i| (*m, i)))
+    {
+        Some((marker, mi)) => (
+            text[..mi].to_string(),
+            text[mi + marker.len()..]
+                .trim_end_matches(|c: char| c == '）' || c == ')' || c == '，' || c == ',' || c == ' ')
+                .to_string(),
+        ),
+        None => {
+            // round 578：没有「其中 / 含」这类标记词，也认「总数 + 逗号分项 N 台 P 口」。
+            // 反例护栏：分项里再出现设备名（`交换机5台，2台48口交换机`）、
+            // 分项没带口数（`交换机5台，2台需堆叠`）都不走这条路，保持原样。
+            let segs: Vec<&str> = text
+                .split(['，', ','])
+                .map(|x| x.trim())
+                .filter(|x| !x.is_empty())
+                .collect();
+            if segs.len() < 2 {
+                return None;
+            }
+            if segs[1..].iter().any(|x| NAMES_EARLY.iter().any(|n| x.contains(n))) {
+                return None;
+            }
+            if segs[1..].iter().any(|x| !x.contains('台')) {
+                return None;
+            }
+            (segs[0].to_string(), segs[1..].join("、"))
+        }
+    };
+    let head = head_s.as_str();
+    let tail = tail_s.as_str();
     let hchars: Vec<char> = head.chars().collect();
     let t_end = hchars.iter().rposition(|c| *c == '台')?;
     let mut d = t_end;
