@@ -240,3 +240,18 @@ entries:
     machine_checked: true
     check: "python3 scripts/check_agents_coverage.py + python3 scripts/check_supersessions.py（正文与 yaml 双向登记）"
     note: "只取代「档位描述决定核心台数」这一句：三档统一按 max(1,⌈下联÷24⌉)（D-378），D-357 的三档产品线定义其余部分保留。refined 表示概念保留、该句规格细化到 D-753。"
+
+  - id: S-14
+    target: "D-755 的「记录」类白名单第 5 列自由文本承接锚点（「已承接：§x.y」）"
+    status: superseded
+    superseded_by: D-756
+    registered_in: "AGENTS.md 5.2 / 5.4"
+    machine_checked: true
+    checks:
+      - {file: scripts/check_agents_coverage.py, pattern: "endorse", expect: 0}
+      - {file: scripts/agents-coverage-whitelist.tsv, pattern: "已承接", expect: 0}
+    note: |
+      T28 round4 实测：把 D-415 的锚点从 4.4 改成存在但不相关的 2.5，审计照样 OK——
+      自由文本只校验「锚点存在」，不校验「这条细节真在里面」。改为硬判据：命中条目必须在
+      AGENTS.md 正文或索引里真出现该 D 号，否则 FAIL。
+

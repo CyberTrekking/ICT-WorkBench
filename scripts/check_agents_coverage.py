@@ -12,9 +12,10 @@
   每条白名单必须写「去向」「说明」「severity」；去向为空即 FAIL。
   severity 只许取「记录 / 契约」——金额 / 选型 / 可施工 / 门禁 / 口径一律 FAIL：
   口径级必须进正文，白名单只是「我看得到它、知道它在 decision-log」的索引。
-  `--audit-records`（默认随主检查一起跑）：severity=记录 的行若旧档原句里「金额 / 拍板 / 硬口径」
-  命中 ≥2 次（金额 / 拍板 / 硬口径 / 成本 / 报价 / 元）、而该编号在新档 AGENTS 里 0 出现，则第 5 列必须写「已承接：§x.y / R-xx」且锚点可解析
-  ——否则 FAIL。这条把「记录」从自称改成机检，避免每轮都靠人工抽样。
+  「记录」类审计（默认随主检查一起跑）：severity=记录 的行若旧档原句里「金额 / 拍板 / 硬口径」
+  命中 ≥2 次（金额 / 拍板 / 硬口径 / 成本 / 报价 / 元），而该编号在新档 AGENTS.md 里 0 出现，直接 FAIL。
+  承接必须写成**可见事实**——正文或索引行里真出现这个 D 号；不接受「已承接：§x.y」这类自由文本
+  （T28 round4 实测：写个存在但对不上的 §2.5 照样通过，说明自由文本可绕过）。
   「契约」行的去向必须是真实存在的锚点：R-xx / B-xx 在 AGENTS 里是行首条目、§x.y 有该标题、
   contracts/<文件> 真实存在——写个 R-99 或 §9.9 照样 FAIL。
   新档 AGENTS.md 里必须出现其余全部编号（正文或索引都算）。
@@ -79,8 +80,7 @@ def load_whitelist(path: Path) -> tuple[dict[str, tuple[str, str]], list[str]]:
         if did in table:
             errs.append(f"{path.name}:{i} 重复条目：{did}")
             continue
-        endorse = parts[4] if len(parts) > 4 else ""
-        table[did] = (where, why, sev, endorse)
+        table[did] = (where, why, sev, "")
     return table, errs
 
 
@@ -133,22 +133,15 @@ def main() -> int:
         if m:
             old_rows.setdefault(m.group(1), ln)
     audit_bad, audit_hit = [], 0
-    for did, (where, why, sev, endorse) in wl.items():
+    for did, (where, why, sev, _end) in wl.items():
         if sev != "记录":
             continue
         line = old_rows.get(did, "")
         if sum(line.count(k) for k in ("金额", "拍板", "硬口径", "成本", "报价", "元")) < 2:
             continue
         audit_hit += 1
-        if did in new:
-            continue
-        toks = TOKEN_RE.findall(endorse.replace("已承接：", ""))
-        if not endorse.startswith("已承接：") or not toks:
-            audit_bad.append(f"{did}（{why}）缺第 5 列「已承接：§x.y / R-xx」")
-            continue
-        for tok in toks:
-            if not token_ok(tok, new_text):
-                audit_bad.append(f"{did} 的承接锚点 {tok} 不存在")
+        if did not in new:
+            audit_bad.append(f"{did}（{why[:40]}…）旧档原句是金额/拍板/硬口径级，正文与索引里都没有这个号")
 
     missing = sorted(cur - new - set(wl))
     stale = sorted(set(wl) - cur)
@@ -162,7 +155,7 @@ def main() -> int:
         print("AGENTS_COVERAGE_FAIL：白名单格式非法")
         return 1
     if audit_bad:
-        print(f"AGENTS_COVERAGE_FAIL：{len(audit_bad)} 条「记录」其实是金额/拍板/硬口径级且正文没有")
+        print(f"AGENTS_COVERAGE_FAIL：{len(audit_bad)} 条「记录」是金额/拍板/硬口径级、但新档里没有这个号")
         for b in audit_bad:
             print("  " + b)
     if missing:
@@ -171,7 +164,7 @@ def main() -> int:
         print("  处置：写进 §4 现行口径 / §5.3 索引，或在白名单登记「并入哪一条」。")
     if missing or audit_bad:
         return 1
-    print(f"记录类审计：命中 金额/拍板/硬口径 ≥2 的 {audit_hit} 条，全部已进正文或有可解析承接锚点")
+    print(f"记录类审计：命中 金额/拍板/硬口径 ≥2 的 {audit_hit} 条，全部在正文或索引里露过号")
     print("AGENTS_COVERAGE_OK：旧档现行编号全部可追溯（正文 / 索引 / 白名单）")
     return 0
 
