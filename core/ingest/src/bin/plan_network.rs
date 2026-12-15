@@ -1444,6 +1444,24 @@ fn main() {
             } else {
                 (None, "型号参数里没有受电功率".to_string())
             };
+            // round 589（用户 2026-12-15 拍板「只出声、不改预算」）：客户写明的每台 AP 功率
+            // 和所选机型参数差得多时，必须说出来——否则就是拿客户没写过的低功率证明「预算够」。
+            // 判据：客户合计 > 机型合计 × 1.2 且绝对差 > 1 W（差一成以内算同一量级，不吵）。
+            // 预算口径不变，仍是机型参数。
+            if let Some(need_w) = need {
+                let qty_s = demand.ctx.get("ap_stated_qty");
+                let per_s = demand.ctx.get("ap_stated_per_w");
+                if let (Some(q), Some(pw)) = (qty_s, per_s) {
+                    if let (Ok(q), Ok(pw)) = (q.parse::<u32>(), pw.parse::<f64>()) {
+                        let stated = pw * q as f64;
+                        if need_w > 0.0 && stated > need_w * 1.2 + 1.0 {
+                            println!(
+                                "  [POE_STATED_DIFF] 提示：你写的是 {q} 台 AP、每台 {pw:.0} W（合计 {stated:.0} W），但所选机型按参数只算 {need_w:.0} W——本方案仍按机型参数计（口径：只出声、不改预算）。下单前请核 AP 型号是否真是 {pw:.0} W 级；若确实是，PoE 预算要按 {stated:.0} W 复核"
+                            );
+                        }
+                    }
+                }
+            }
             // D-541：受电功率取不到时用的是整机最大功耗（同义不同名），必须让看结果的人知道数是怎么来的
             let fallback_models: Vec<String> = {
                 let mut v: Vec<String> = set

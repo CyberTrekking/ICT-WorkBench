@@ -1357,6 +1357,71 @@ fn terminal_qty_watts(text: &str) -> (Option<u64>, Option<f64>) {
     (qty, watts)
 }
 
+/// 客户自己写明的 AP 台数与每台功率（`12 台 AP，每台 30 W` → (12, 30)）。
+///
+/// round 589（用户 2026-12-15 拍板「只出声、不改预算」）：这两个数**不进 `poe_load_w`**，
+/// 只交给配单页和所选机型的受电参数比对——机型参数仍是预算口径，
+/// 差得多就红字提示客户复核，不许拿客户没写过的低功率去证明「预算够」。
+pub fn stated_ap_load(text: &str) -> Option<(u64, f64)> {
+    let chars: Vec<char> = text.chars().collect();
+    // 台数：数字 + 台/个 + （修饰语）AP/无线
+    let mut qty: Option<u64> = None;
+    for i in 0..chars.len() {
+        if chars[i] != '台' && chars[i] != '个' {
+            continue;
+        }
+        let mut st = i;
+        while st > 0 && chars[st - 1].is_ascii_digit() {
+            st -= 1;
+        }
+        if st == i {
+            continue;
+        }
+        // 「台/个」后面必须**紧跟** AP（允许「无线 / 双频 / 吸顶」这类修饰语）。
+        // 只看「后 9 个字里含 AP」会把 `24口PoE交换机2台，接12个AP` 的「2 台」当成 AP 台数（踩过）。
+        let after: String = chars[i + 1..(i + 9).min(chars.len())].iter().collect();
+        let mut after = after.trim_start();
+        loop {
+            // 只剥修饰语，别把「无线AP」整体剥掉——那样 `4个无线AP` 的 AP 也没了。
+            let up = ["无线", "双频", "吸顶", "面板", "放装", "室内", "室外", "千兆", "万兆", "Wi-Fi"];
+            match up.iter().find_map(|m| after.strip_prefix(*m)) {
+                Some(t) => after = t.trim_start(),
+                None => break,
+            }
+        }
+        if after.starts_with("AP") || after.starts_with("接入点") {
+            if let Ok(n) = chars[st..i].iter().collect::<String>().parse::<u64>() {
+                qty = Some(n);
+                break;
+            }
+        }
+    }
+    let qty = qty?;
+    // 每台功率：`每台/每个/单台 X W`
+    let mut per: Option<f64> = None;
+    for i in 0..chars.len() {
+        if chars[i] != 'W' && chars[i] != 'w' {
+            continue;
+        }
+        let mut st = i;
+        while st > 0 && (chars[st - 1].is_ascii_digit() || chars[st - 1] == '.') {
+            st -= 1;
+        }
+        if st == i {
+            continue;
+        }
+        let from = st.saturating_sub(3);
+        let before: String = chars[from..st].iter().collect();
+        if before.contains('每') || before.contains('单') {
+            if let Ok(w) = chars[st..i].iter().collect::<String>().parse::<f64>() {
+                per = Some(w);
+                break;
+            }
+        }
+    }
+    Some((qty, per?))
+}
+
 /// 客户自己写明的受电终端负载（`20 台摄像头，每台 8 W` → 160）。
 pub fn stated_terminal_load(text: &str) -> Option<f64> {
     match terminal_qty_watts(text) {

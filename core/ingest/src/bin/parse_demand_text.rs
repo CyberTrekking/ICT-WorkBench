@@ -14,6 +14,22 @@ fn arg(flag: &str) -> Option<String> {
     args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
 }
 
+/// round 589（用户 2026-12-15 拍板「只出声、不改预算」）：把客户写明的
+/// 「N 台 AP、每台 X W」放进 `context`，供配单页和机型受电参数比对。
+/// **不动 `poe_load_w`**——机型参数仍是预算口径，差得多就提示客户复核。
+fn attach_ap_stated(obj: &mut serde_json::Value, text: &str) {
+    let Some((qty, per)) = nlq::stated_ap_load(text) else {
+        return;
+    };
+    if !obj.get("context").is_some_and(|c| c.is_object()) {
+        obj["context"] = serde_json::json!({});
+    }
+    if let Some(m) = obj["context"].as_object_mut() {
+        m.insert("ap_stated_qty".to_string(), serde_json::json!(qty.to_string()));
+        m.insert("ap_stated_per_w".to_string(), serde_json::json!(per.to_string()));
+    }
+}
+
 fn main() {
     let text = match (arg("--text"), arg("--file")) {
         (Some(t), _) => t,
@@ -172,6 +188,7 @@ fn main() {
         if !beyond.is_empty() {
             obj["beyond_capacity"] = serde_json::json!(beyond);
         }
+        attach_ap_stated(&mut obj, &text);
         let body = serde_json::to_string_pretty(&obj).expect("序列化失败");
         println!("\n【需求 JSON】");
         println!("{body}");
@@ -196,7 +213,8 @@ fn main() {
     print!("{explain}");
 
     match res {
-        Ok(v) => {
+        Ok(mut v) => {
+            attach_ap_stated(&mut v, &text);
             let body = serde_json::to_string_pretty(&v).expect("序列化失败");
             println!("\n【需求 JSON】");
             println!("{body}");

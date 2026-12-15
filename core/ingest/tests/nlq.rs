@@ -4,7 +4,8 @@
 //! 定不出层要直接 Err，而不是配一个客户没要的方案。
 
 use ictwb_ingest::nlq::{
-    ap_word, bom_layers, digest, explain_after_refusal, stated_terminal_load, to_demand,
+    ap_word, bom_layers, digest, explain_after_refusal, stated_ap_load, stated_terminal_load,
+    to_demand,
 };
 
 /// 与 `parse_demand_text` 同一条路：先按层清单，不成再走场景解析。
@@ -3838,6 +3839,27 @@ fn bare_subset_ports_split_without_marker_words() {
 
 // round 577：`24口和48口各若干` 这种并列的裸口数，以前累加成「每台 72 口」。
 // 既不能加也不能挑一个，只能问客户拆开写；`24个电口和4个光口` 是两种介质，不算并列。
+#[test]
+fn stated_ap_watts_are_recorded_without_touching_the_budget() {
+    // round 589（用户拍板「只出声、不改预算」）：`12 台 AP、每台 30 W` 要能读出来，
+    // 交给配单页和机型参数比对；但**不进** `poe_load_w`——机型参数仍是预算口径。
+    assert_eq!(
+        stated_ap_load("24口PoE交换机2台，接12个AP，每台30W"),
+        Some((12, 30.0)),
+        "台数要取 AP 那台的 12，不是交换机的 2 台"
+    );
+    assert_eq!(stated_ap_load("12台AP，每台30W"), Some((12, 30.0)));
+    assert_eq!(stated_ap_load("4个无线AP，单台15W"), Some((4, 15.0)));
+
+    // 反例：摄像头不是 AP；只说 AP 台数没写每台功率也不成。
+    assert_eq!(stated_ap_load("20台摄像头，每台8W"), None);
+    assert_eq!(stated_ap_load("12台AP"), None);
+    // 主路径里 poe_load_w 不许因为它被写进预算。
+    let v = to_demand(&digest("24口PoE交换机2台，接12个AP，每台30W"), "24口PoE交换机2台，接12个AP，每台30W")
+        .expect("要能成需求");
+    assert_eq!(v.get("poe_load_w"), None, "机型参数口径不变：{v}");
+}
+
 #[test]
 fn chinese_numeral_subsets_split_instead_of_adding_up() {
     // round 588：`交换机2台，一台24口一台48口` 的分项用中文数字写「一台」，
