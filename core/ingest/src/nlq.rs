@@ -1132,6 +1132,11 @@ pub fn bom_layers_with_capacity(
     if ambiguous_ge_units(text).is_some() {
         return None;
     }
+    // round 577：并列两种裸口数（`24口和48口各若干`）——没说是每台都要还是分开配。
+    // 累加会变成每台 72 口，取第一个又是瞎猜；两样都不能干，交回 to_demand 统一问客户。
+    if bare_alt_ports(text) {
+        return None;
+    }
     // round 547（T28 P2-NLQ-量）：每段都写了台数和设备的句子（`办公楼10台无线AP，厂房10台无线AP`），
     // 走分层路径时原来整句被当成**一层**、台数只取第一个，第二段整段消失（写 20 也只配 10）。
     // 这种形状不需要再猜层次：一段就是一层，各自解析后按层拼起来。
@@ -2518,6 +2523,15 @@ pub fn bom_layers_with_capacity(
             ));
         }
 
+        // round 577：并列两种口数（`24口和48口各若干`）——没说是每台都要还是分开配，
+        // 这时既不能相加（会变成每台 72 口），也不能替客户挑一种，只能出声要拆开写。
+        if bare_alt_ports(&seg) {
+            notes.push(format!(
+                "「{}」里并列写了几种口数，没说是每台都要这么多还是分开配：已暂不按端口筛，请拆开写（如「24口交换机 2 台，48口交换机 3 台」）",
+                clip(&seg, 20)
+            ));
+        }
+
         // round 571：堆叠 / 堆叠组网。库里没有任何堆叠（虚拟化）参数，硬套会误杀，
         // 但也不能静默——客户写「其中 2 台需堆叠」，以前一个字都不提，出成 5 台独立设备，
         // 现场发现堆不起来才知道。这里只出声、不改台数。
@@ -3509,7 +3523,34 @@ fn unknown_huge_rate_tokens(t: &str) -> Vec<String> {
 ///
 /// round 408（392 判词 nit）：原来一律 `take(18)`，结果页出现「核心交换机 4个400GE口 24个 × 2」
 /// 这种断在半截的标签，客户分不清是「原文就这么短」还是「系统读丢了」。
-/// 把「口数 + 设备名 + 台数」统一成解析层读得最稳的顺序（round 573）。
+/// 「24口和48口」「24口或48口」这种并列的裸口数——不累加，也不猜每台要哪个。
+///
+/// 判据刻意窄：数字**紧贴**「口」才算裸口数；`24个电口和4个光口` 两边都带介质，不算。
+fn bare_alt_ports(seg: &str) -> bool {
+    let chars: Vec<char> = seg.chars().collect();
+    for i in 0..chars.len() {
+        if chars[i] != '口' {
+            continue;
+        }
+        if i == 0 || !chars[i - 1].is_ascii_digit() {
+            continue;
+        }
+        let mut j = i + 1;
+        if j >= chars.len() || !matches!(chars[j], '和' | '或' | '与' | '跟' | '、') {
+            continue;
+        }
+        j += 1;
+        while j < chars.len() && chars[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j > i + 2 && j < chars.len() && chars[j] == '口' {
+            return true;
+        }
+    }
+    false
+}
+
+/// 把「口数 + 设备名 + 台数」统一成解析层读得最稳的顺序（round 573）。/// 把「口数 + 设备名 + 台数」统一成解析层读得最稳的顺序（round 573）。
 ///
 /// `48个电口接入交换机2台` / `接入交换机48口2台` → `48口接入交换机2台`；
 /// 光口保留介质（`48个光口` → `48光口`）。带「合计 / 整单」的句子不动——
@@ -3582,7 +3623,7 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
     if text.contains('；') || text.contains('。') || text.contains(';') || text.contains('\n') {
         return None;
     }
-    let (marker, mi) = ["其中", "其余", "剩余", "（", "("]
+    let (marker, mi) = ["其中", "其余", "剩余", "含", "（", "("]
         .iter()
         .find_map(|m| text.find(m).map(|i| (*m, i)))?;
     let head = &text[..mi];
@@ -5123,6 +5164,11 @@ pub fn ports_in_for_test(seg: &str) -> Vec<(u32, bool)> {
 }
 
 fn ports_in(seg: &str) -> Vec<(u32, Media)> {
+    // round 577：`24口和48口各若干` 这类**并列的裸口数**不能相加（相加变成每台 72 口）。
+    // 只有两边都是「数字直接 + 口」才算并列；`24个电口和4个光口` 介质不同，照常拆两槽。
+    if bare_alt_ports(seg) {
+        return Vec::new();
+    }
     // D-584：`24 个 10G 电口` 里的 10G 是速率、介质是电口，端口要落铜口，
     // 不能因为带 `10G` 就判成万兆光口（实测同时给铜口 24 + 万兆光口 24）。
     // round 392：≥50G 的「N 个 400GE 口」在端口合计里**整段跳过**——它不是千兆光口，
@@ -6619,6 +6665,13 @@ fn qty_device_segments(text: &str) -> Option<Vec<String>> {
 }
 
 pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
+    // round 577：并列两种裸口数不许猜（见 bom 入口同款判据）。
+    if bare_alt_ports(title) {
+        return Err(format!(
+            "「{}」里并列写了几种口数（比如「24口和48口」），没说是每台都要这么多还是分开配——请拆开写，例如「24口交换机 2 台，48口交换机 3 台」",
+            clip(title, 30)
+        ));
+    }
     // round 547（T28 P2-NLQ-量）：每段各带台数的多段句，按段各算一层再合并。
     // 递归只有两层：每段自身不再含逗号，第二次进来 `qty_device_segments` 返回 None。
     if let Some(segs) = qty_device_segments(title) {

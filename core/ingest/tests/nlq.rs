@@ -3737,6 +3737,33 @@ fn explicit_poe_watts_become_hard_constraints() {
     );
 }
 
+// round 577：`24口和48口各若干` 这种并列的裸口数，以前累加成「每台 72 口」。
+// 既不能加也不能挑一个，只能问客户拆开写；`24个电口和4个光口` 是两种介质，不算并列。
+#[test]
+fn alternative_port_counts_are_asked_not_averaged() {
+    assert!(
+        bom_layers("交换机5台，24口和48口各若干").is_none(),
+        "并列口数不许当成层清单解析（否则要么 72、要么瞎挑一个）"
+    );
+    let d = demand_of("交换机5台，24个电口和4个光口");
+    let hard = d["lines"][0]["hard"].as_array().unwrap();
+    assert!(
+        hard.iter()
+            .any(|h| h["slot"] == "copper_ports" && h["at_least"].as_u64() == Some(24)),
+        "电口 24 要留着：{hard:?}"
+    );
+    assert!(
+        hard.iter()
+            .any(|h| h["slot"] == "fiber_ports" && h["at_least"].as_u64() == Some(4)),
+        "光口 4 要留着：{hard:?}"
+    );
+    // 「含 N 台」是分项的另一种写法，同样拆
+    let (lines, _n) = bom_layers("交换机5台，含2台48口").expect("要成层");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["qty"].as_u64(), Some(2));
+    assert_eq!(lines[1]["pending_spec"].as_bool(), Some(true), "{lines:?}");
+}
+
 // round 576：`24口交换机5台，其中1台做核心` 整层被叫「核心层 5 台」——客户读到 5 台核心。
 // 只写其中几台做核心时改名 + 出声，不替客户拆层（拆错比不拆贵）。
 #[test]
