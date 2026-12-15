@@ -3737,6 +3737,50 @@ fn explicit_poe_watts_become_hard_constraints() {
     );
 }
 
+// round 576：`24口交换机5台，其中1台做核心` 整层被叫「核心层 5 台」——客户读到 5 台核心。
+// 只写其中几台做核心时改名 + 出声，不替客户拆层（拆错比不拆贵）。
+#[test]
+fn core_subset_is_not_labelled_as_a_whole_core_layer() {
+    let (lines, notes) = bom_layers("24口交换机5台，其中1台做核心").expect("要成层");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["qty"].as_u64(), Some(5), "台数不许被那句改：{lines:?}");
+    assert_eq!(
+        lines[0]["label"], "核心+接入",
+        "层名不许说 5 台都是核心：{lines:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("1 台做核心")),
+        "要说明只有 1 台做核心：{notes:?}"
+    );
+    // 整层都是核心时照旧
+    let (lines, _n) = bom_layers("核心交换机5台，24口").expect("要成层");
+    assert_eq!(lines[0]["label"], "核心层", "{lines:?}");
+}
+
+// round 576：双电源 / BYPASS / 防雷 / IPv6 这些要求以前被整句吞掉，一个字提示都没有。
+// 库里没有对应槽位，不能拿它筛，但必须让客户看到「这条我记下了、要人工核」。
+#[test]
+fn unsupported_feature_words_are_reported_not_swallowed() {
+    for (text, kw) in [
+        ("交换机5台，24个电口，需双电源", "双电源"),
+        ("交换机5台，24个电口，支持BYPASS", "BYPASS"),
+        ("交换机5台，24个电口，需防雷", "防雷"),
+        ("交换机5台，24个电口，支持IPv6", "IPv6"),
+    ] {
+        let (_l, notes) = bom_layers(text).expect("要成层");
+        assert!(
+            notes.iter().any(|n| n.contains(kw)),
+            "{text} 的要求被吞了：{notes:?}"
+        );
+    }
+    // 反例：没写就不许冒提示
+    let (_l, notes) = bom_layers("交换机5台，24个电口").expect("要成层");
+    assert!(
+        !notes.iter().any(|n| n.contains("双电源") || n.contains("BYPASS") || n.contains("IPv6")),
+        "没写的要求不许冒出来：{notes:?}"
+    );
+}
+
 // round 575：带速率的分项（`2台8个万兆光口`）以前并成一行「6 台都要 8 个万兆 + 24 个电口」，
 // 4 台纯电口机被硬抬成万兆机。速率限定要各自落槽位。
 #[test]

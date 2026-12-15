@@ -2317,9 +2317,23 @@ pub fn bom_layers_with_capacity(
                 }
             }
         }
-        let label: String = canonical_switch_label(seg)
+        let mut label: String = canonical_switch_label(seg)
             .map(str::to_string)
             .unwrap_or_else(|| clip(&disp, 24));
+        // round 576：`24口交换机5台，其中1台做核心` 以前整层叫「核心层 5 台」——客户读到的是
+        // 5 台核心。这里只改名 + 出声，不替客户拆层（拆错比不拆贵）。
+        if label == "核心层" {
+            if let Some(n) = qty_before_word(&seg, "核心") {
+                if n < qty as u64 {
+                    notes.push(format!(
+                        "「{}」说的是 {qty} 台里 {n} 台做核心：现在按同一规格配 {qty} 台，层名写成「核心+接入」——核心与接入常要不同型号，建议拆成两句写（核心交换机 1 台、接入交换机 {} 台）",
+                        clip(&disp, 20),
+                        qty.saturating_sub(n as u32)
+                    ));
+                    label = "核心+接入".to_string();
+                }
+            }
+        }
         // D-484：GPON/EPON 光单元不是交换机，标成 pon 让品类准入直接挡掉，
         // 否则会拿一台普通 24 口 PoE 交换机去顶人家的光网络单元。
         // D-486：路由器/防火墙不是交换机。原来一律 class=switch，
@@ -2473,6 +2487,19 @@ pub fn bom_layers_with_capacity(
         }
         if seg.contains("网管") || seg.contains("管理") {
             wants.push("可管理");
+        }
+        // round 576：这几种要求以前被整句吞掉，一个字提示都没有。
+        if seg.contains("双电源") || seg.contains("冗余电源") || seg.contains("双路电源") {
+            wants.push("双电源冗余");
+        }
+        if seg.contains("BYPASS") || seg.contains("bypass") || seg.contains("旁路") {
+            wants.push("断电旁路（BYPASS）");
+        }
+        if seg.contains("防雷") {
+            wants.push("防雷");
+        }
+        if seg.contains("IPv6") || seg.contains("IPV6") || seg.contains("ipv6") {
+            wants.push("IPv6");
         }
         // round 439（P3-438-2）：万兆已经当**端口需求**进 hard 了，就不许再说「万兆上联没有
         // 判定槽位」——同一页一边说「已按万兆 SFP+ 数筛」一边说「没槽位」，客户不知道信哪句。
@@ -3700,9 +3727,10 @@ fn port_pairs(tail: &str) -> Option<Vec<(u64, String, String)>> {
     Some(out)
 }
 
-/// 「其中2台需堆叠」→ Some(2)。只认「堆叠」前 12 字内紧挨着「台」的数字。
-fn stack_subset(seg: &str) -> Option<u64> {
-    let i = seg.find("堆叠")?;
+/// 「其中2台需堆叠」→ Some(2)；「其中1台做核心」→ Some(1)。
+/// 只认关键词前 12 字内紧挨着「台」的数字——再远就不是这句话的主语了。
+fn qty_before_word(seg: &str, word: &str) -> Option<u64> {
+    let i = seg.find(word)?;
     let head: Vec<char> = seg[..i].chars().collect();
     let start = head.len().saturating_sub(12);
     let win: Vec<char> = head[start..].to_vec();
@@ -3715,6 +3743,10 @@ fn stack_subset(seg: &str) -> Option<u64> {
         return None;
     }
     win[d..end].iter().collect::<String>().parse().ok()
+}
+
+fn stack_subset(seg: &str) -> Option<u64> {
+    qty_before_word(seg, "堆叠")
 }
 
 fn clip(t: &str, n: usize) -> String {
