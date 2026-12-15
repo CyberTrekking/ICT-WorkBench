@@ -3707,6 +3707,37 @@ fn fiber_interface_wording_counts_as_gigabit_fiber_ports() {
     assert_eq!(get("copper_gige_ports"), 16, "16 个千兆电接口不能被记成光口：{hard:?}");
 }
 
+// round 568：`AP 30台，接入交换机24口`——右段是另一样设备、只是没写台数，
+// 原来整段并成一层：台数取第一个数、设备名取交换机 → 「交换机 30 台」，30 台 AP 反而没了。
+#[test]
+fn ap_qty_is_not_handed_to_a_switch_written_without_qty() {
+    for t in [
+        "AP 30台，接入交换机24口",
+        "AP 30台，需PoE供电，接入交换机24口",
+    ] {
+        let d = demand_of(t);
+        let lines = d["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 2, "{t}：该拆成 AP 与交换机两行：{lines:?}");
+        let ap = lines.iter().find(|l| l["class"] == "ap").expect("AP 那行要在");
+        assert_eq!(ap["qty"], 30, "{t}：30 台是 AP 的：{ap}");
+        let sw = lines.iter().find(|l| l["class"] == "switch").expect("交换机那行要在");
+        assert_eq!(sw["qty"], 1, "{t}：没写台数按 1 台占位：{sw}");
+        let hard = sw["hard"].as_array().unwrap();
+        assert!(
+            hard.iter().any(|h| h["slot"] == "copper_ports" && h["at_least"].as_f64() == Some(24.0)),
+            "{t}：24 口要落在交换机那行：{sw}"
+        );
+        assert!(
+            d["parse_notes"].to_string().contains("没写台数"),
+            "{t}：1 台是占位，要说出来：{:?}",
+            d["parse_notes"]
+        );
+    }
+    // 反例：`AP 24 个电口，2 台交换机` 的 24 口本来就是给交换机口的，不许拆走
+    let d = demand_of("AP 24 个电口，2 台交换机");
+    assert_eq!(d["lines"].as_array().unwrap().len(), 1, "{d:?}");
+}
+
 // round 567：一段里并列写多组「口数 + 台数」，原来只认第一组、后面整批静默消失；
 // `48口2台，24口3台` 更糟——两组口数加在一起成「每台 ≥72 口」。
 #[test]

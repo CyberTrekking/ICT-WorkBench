@@ -102,6 +102,11 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
     const MODIFIERS: [&str; 12] = [
         "万兆", "千兆", "百兆", "PoE", "POE", "poe", "核心", "汇聚", "接入", "三层", "二层", "网管",
     ];
+    /// 右段是否以设备名打头（允许 `接入/核心/PoE` 这类修饰语）。round 568。
+    fn starts_device_name(s: &str) -> bool {
+        let t = strip_modifiers(s.trim_start());
+        DEVICES.iter().any(|d| t.starts_with(d))
+    }
     fn strip_modifiers(mut s: &str) -> &str {
         loop {
             let mut hit = false;
@@ -464,6 +469,16 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
             } else if starts_layer_clause(part) && port_word && prev_has_qty {
                 // round 491：`接入层需要 24 口 2 台，汇聚层需要 48 口 1 台`——右段自己带层名、
                 // 自己带口数和台数，一定是另一层，不是上一层的尾巴。
+                out.push('；');
+                changed = true;
+            } else if (left_named && prev_has_qty
+                || (i >= 2 && has_device(parts[i - 2]) && prev_qty(parts[i - 2])))
+                && starts_device_name(part)
+                && part.contains('口')
+            {
+                // round 568：`AP 30台，接入交换机24口`——右段是另一样设备，只是没写台数。
+                // 原来整段并成一层：台数取第一个数（30），设备名取交换机 → 变成「交换机 30 台」，
+                // 客户写的 30 台 AP 却不见了。拆开后右段走「只写了口数、没写台数」的 1 台占位并出声。
                 out.push('；');
                 changed = true;
             } else if (port_word || left_named)
