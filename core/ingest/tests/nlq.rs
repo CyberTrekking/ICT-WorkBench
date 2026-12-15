@@ -5369,6 +5369,38 @@ fn fiber_accessories_are_not_port_demands() {
         "客户写的是 RJ45，不许改写成光纤配线架：{e}"
     );
 
+    // ⑨ round 615（T28 r19 §6）：配料段不许整段消失——台数要进「另需采购」（D-390）。
+    // 「另需采购」在 bin 里由 class=out_of_scope 的层抽出来，测试直接看层。
+    let d = demand_of("48口LC光纤配线架2架；24口RJ45配线架10架；24口接入层交换机5台");
+    let oos: Vec<(String, u64)> = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["class"].as_str() == Some("out_of_scope"))
+        .map(|l| {
+            (
+                l["label"].as_str().unwrap_or("").to_string(),
+                l["qty"].as_u64().unwrap_or(0),
+            )
+        })
+        .collect();
+    assert_eq!(oos.len(), 2, "两条配线架都要进另需采购：{oos:?}");
+    assert!(
+        oos.iter().any(|(n, q)| n.contains("配线架") && *q == 2),
+        "第一条要带 2 架：{oos:?}"
+    );
+    assert!(
+        oos.iter().any(|(n, q)| n.contains("配线架") && *q == 10),
+        "第二条要带 10 架：{oos:?}"
+    );
+    // 同句里 24 个电口照记，不被配件那条改动带跑
+    let d = demand_of("24口LC光纤配线架，24个电口");
+    assert_eq!(
+        d["lines"][0]["hard"][0]["at_least"].as_u64().unwrap_or(0),
+        24,
+        "电口 24 不许丢：{d}"
+    );
+
     // 防修反：真写了 48 口的交换机照记 48，别被配件判定带跑
     let d = demand_of("交换机1台，48口交换机");
     assert_eq!(

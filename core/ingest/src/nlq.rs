@@ -1766,7 +1766,36 @@ fn bom_layers_core(
     };
     let (split_text, comma_split) = split_comma_layers(&clause_text);
     let mut fuzzy_notes: Vec<String> = Vec::new();
+    // round 615（T28 r19 §6）：只有配件、没有设备的段，整段进「另需采购」并保留台数。
+    let mut accessory_oos: Vec<(String, u64)> = Vec::new();
     for raw in split_text.split(['；', ';', '\n', '。']) {
+        // round 615（T28 r19 §6）：配件段整段被抹掉后既不出层、也不进「另需采购」，
+        // 客户写的「2 架 / 10 架」凭空消失（D-390：没写端口数的行也不许整行丢）。
+        // 只在这一段**没有设备词**时走这条：`…交换机…光纤配线架` 同段的情况由设备那条路管。
+        {
+            let has_device = [
+                "交换机", "路由器", "防火墙", "网关", "OLT", "机框", "无线接入点",
+                "无线AP", "面板", "服务器", "存储", "网桥",
+            ]
+            .iter()
+            .any(|d| raw.contains(d));
+            // 段里还带端口需求（`24口LC光纤配线架，24个电口` 合并成一段时）就别整段当配件——
+            // 那 24 个电口是客户要的口，走正常解析，配件由 `to_demand` 出口那句提示带走。
+            let has_port_word = ["电口", "光口", "端口", "接口", "网口", "POE", "poe"]
+                .iter()
+                .any(|w| raw.contains(w));
+            if !has_device && !has_port_word {
+                if let Some((name, _)) = fiber_accessory_word(raw) {
+                    let qty = grab_num(raw, &["架", "根", "条", "个", "套", "台"])
+                        .map(|(v, _)| v)
+                        .unwrap_or(1);
+                    // 去掉名字里的数量词，台数交给 bin 统一拼「× N」（否则会「2架 × 2」）。
+                    let name = name.trim().to_string();
+                    accessory_oos.push((name, qty as u64));
+                    continue;
+                }
+            }
+        }
         let (fuzzy_seg, fnotes) = expand_fuzzy_qty(&collapse_unit_space(raw));
         fuzzy_notes.extend(fnotes);
         let rewritten = ge_unit_to_tai(&cn_to_arabic(&fuzzy_seg));
@@ -3224,6 +3253,11 @@ fn bom_layers_core(
                     .is_some_and(layer_beyond_capacity)
         })
         .count();
+    // round 615（T28 r19 §6）：配件段补成占位层（只在已经有真实层时才补——
+    // 整句只有配件的由 `to_demand` 走拒答那条，文案更具体）。
+    for (name, qty) in accessory_oos {
+        lines.push(json!({"label": name, "class": "out_of_scope", "qty": qty, "hard": []}));
+    }
     if real == 0 && beyond == 0 {
         return None;
     }
@@ -6272,16 +6306,9 @@ fn strip_fiber_accessory_qty(text: &str) -> String {
         let glued_to_code = i > 0 && cs[i - 1].is_ascii_alphabetic();
         let head: String = cs[k..(k + 24).min(cs.len())].iter().collect();
         if !glued_to_code && fiber_accessory_head(&head) {
-            i = k; // 数字和量词一起丢掉，配件词留着（出声要用）
-            continue;
-        }
-        // 数字在配件词之后：「光纤配线架24口 / 光纤配线架 24 个」——24 是配线架的规格，
-        // 跟着的「口」也一并吞掉（留着会变成「配线架口」，再被当成端口）。
-        if ends_with_fiber_accessory(&out) {
-            let mut m = j;
-            while m < cs.len() && (cs[m] == ' ' || cs[m] == '个') {
-                m += 1;
-            }
+            // 数字和量词一起丢掉，配件词留着（出声要用）；紧跟的「口 / 接口 / 端口」是配件的
+            // 规格单位（24口配线架），也一并吞掉，否则名字里会剩一个孤零零的「口」。
+            let mut m = k;
             for p in ["接口", "端口", "口"] {
                 let pc: Vec<char> = p.chars().collect();
                 if cs[m..].starts_with(&pc) {
@@ -6290,6 +6317,32 @@ fn strip_fiber_accessory_qty(text: &str) -> String {
                 }
             }
             i = m;
+            continue;
+        }
+        // 数字在配件词之后：「光纤配线架24口 / 光纤配线架 24 个」——24 是配线架的规格，
+        // 跟着的「口」也一并吞掉（留着会变成「配线架口」，再被当成端口）。
+        if ends_with_fiber_accessory(&out) {
+            // 只吞「配件的规格口数」：`光纤配线架24口` / `配线架 24 个口`。
+            // `光纤配线架2架` 的 2 是**台数**（客户要买几架），必须留给台数解析。
+            let mut m = j;
+            while m < cs.len() && (cs[m] == ' ' || cs[m] == '个') {
+                m += 1;
+            }
+            let mut ate = false;
+            for p in ["接口", "端口", "口"] {
+                let pc: Vec<char> = p.chars().collect();
+                if cs[m..].starts_with(&pc) {
+                    m += pc.len();
+                    ate = true;
+                    break;
+                }
+            }
+            if ate {
+                i = m;
+                continue;
+            }
+            out.extend(cs[i..j].iter());
+            i = j;
             continue;
         }
         out.extend(cs[i..j].iter());
