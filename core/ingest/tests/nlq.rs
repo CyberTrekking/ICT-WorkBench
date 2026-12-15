@@ -5084,4 +5084,66 @@ fn port_basis_lists_every_fiber_tier() {
         !basis.contains("；另"),
         "单档光口不该多出「另」那半句：{basis}"
     );
+
+    // round 604（T28 R10-1）：40G 的 at_least 是浮点（`cnt as f64`），只认 as_u64 会整档丢掉，
+    // 「fiber* 全收」就成了空话。
+    let d = demand_of("交换机2台，4个40G光口，10个万兆光口");
+    let basis = d["lines"][0]["port_basis"].as_str().unwrap_or("");
+    assert!(
+        basis.contains("40G 光口"),
+        "40G 那一档要出现（浮点也要取得到）：{basis}"
+    );
+    assert!(
+        basis.contains("10 个万兆光口"),
+        "万兆那档也在：{basis}"
+    );
+
+    // round 604（T28 R10-2）：主备语义不许被逐档列盖掉
+    let d = demand_of("交换机2台主备，4个2.5G光口，10个万兆光口");
+    let basis = d["lines"][0]["port_basis"].as_str().unwrap_or("");
+    assert!(
+        basis.contains("主备") || basis.contains("同时在用的只有"),
+        "主备那句不能整段消失：{basis}"
+    );
+    assert!(
+        basis.contains("万兆光口"),
+        "两档光口都还在：{basis}"
+    );
+    assert_eq!(
+        d["lines"][0]["redundancy"].as_str(),
+        Some("active_standby"),
+        "主备标记别丢：{d}"
+    );
+}
+
+/// round 604（T28 r9 顺带）：`2.5G多模光纤` 原来同一批 8 口被记成 copper 8 + fiber 8 两套账，
+/// 纯光机型和纯电机型各被一条硬约束淘汰。剥掉「多模 / 单模」后「光纤」也要认成光口。
+#[test]
+fn two_point_five_fiber_word_is_counted_once_as_fiber() {
+    for text in ["交换机2台，8个2.5G多模光纤", "交换机2台，8个2.5G单模光纤"] {
+        let d = demand_of(text);
+        let slots: Vec<(String, f64)> = d["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|l| {
+                ["hard", "expect"]
+                    .iter()
+                    .flat_map(move |k| l[k].as_array().map(|a| a.to_vec()).unwrap_or_default())
+            })
+            .filter_map(|h| {
+                let slot = h["slot"].as_str()?.to_string();
+                let n = h["at_least"].as_f64().or_else(|| h["demand"].as_f64())?;
+                Some((slot, n))
+            })
+            .collect();
+        assert!(
+            slots.iter().any(|(s, n)| s == "fiber_ports" && *n == 8.0),
+            "{text}：8 个 2.5G 光口要记进 fiber：{slots:?}"
+        );
+        assert!(
+            !slots.iter().any(|(s, _)| s == "copper_ports"),
+            "{text}：同一批口不许再记一份电口：{slots:?}"
+        );
+    }
 }

@@ -2999,8 +2999,8 @@ fn bom_layers_core(
                 if !slot.starts_with("fiber") {
                     return None;
                 }
-                let n = r["at_least"].as_u64()?;
-                Some(format!("≥{n} 个{}", fiber_slot_cn(slot)))
+                let n = at_least_u64(&r["at_least"])?;
+                Some(format!("≥{n} 个{gap}{}", fiber_slot_cn(slot), gap = if fiber_slot_cn(slot).starts_with(|c: char| c.is_ascii_digit()) { " " } else { "" }))
             })
             .collect();
         let basis_text = match per_cap {
@@ -3035,11 +3035,20 @@ fn bom_layers_core(
         };
         // 只写光口、而且光口不止一档（`4个2.5G光口 + 10个万兆光口`）：原句只按其中一个数说
         // 「每台 ≥4 口」，另一档一个字没有。改成逐项列，两档都摆出来。
+        // round 604（T28 R10-2）：主备那句原来被这里整句盖掉——「主备两台各带满、容量不乘台数」
+        // 这个关键语义一个字都不剩（`redundancy` 字段还是 active_standby，是文案退化不是引擎错）。
         let port_basis = if !has_copper_slot && fiber_items.len() > 1 && qty > 1 {
-            json!(format!(
-                "按 {qty} 台分：每台 {}（只写了光口数，电口没写、不计）",
-                fiber_items.join("、")
-            ))
+            let listed = fiber_items.join("、");
+            if standby {
+                let cap = per_cap.unwrap_or(0);
+                json!(format!(
+                    "按 {qty} 台主备：每台 {listed}，同时在用的只有 {cap} 个口（容量按 {cap} 个口算，不乘台数；只写了光口数，电口没写、不计）"
+                ))
+            } else {
+                json!(format!(
+                    "按 {qty} 台分：每台 {listed}（只写了光口数，电口没写、不计）"
+                ))
+            }
         } else {
             port_basis
         };
@@ -5756,6 +5765,16 @@ fn two_point_five_fiber_count(t: &str) -> u32 {
         .max(two_point_five_mux_ports(t).unwrap_or(0))
 }
 
+/// 取硬约束里的 `at_least`：有的槽位写整数，有的写浮点（`fiber_40g_ports` 是 `cnt as f64`），
+/// 只认 `as_u64()` 会把 4.0 整档丢掉。
+///
+/// round 604（T28 R10-1）：round 603 说「`fiber*` 全收」，实际只收得到整数型槽位，
+/// `交换机2台，4个40G光口，10个万兆光口` 的 40G 那一档在 `port_basis` 里仍然一个字没有。
+fn at_least_u64(v: &serde_json::Value) -> Option<u64> {
+    v.as_u64()
+        .or_else(|| v.as_f64().map(|f| f.round() as u64))
+}
+
 /// 光口槽位名换成客户能读懂的口径（`port_basis` 里用）。
 ///
 /// round 603（T28 R9-1）：`port_basis` 是给客户核对「每台还是合计」的一句话，
@@ -6320,6 +6339,10 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
                 || rest.starts_with("光口")
                 || rest.starts_with("端口")
                 || rest.starts_with("光模块")
+                // round 604（T28 r9 顺带）：`8个2.5G多模光纤` 剥完「多模」后是「光纤」，
+                // 原来既不认介质也不认「这是个口」，同一批 8 口被记成 copper 8 + fiber 8 两套账，
+                // 纯光机型和纯电机型各被一条硬约束淘汰。
+                || rest.starts_with("光纤")
                 || rest_up.starts_with("SFP")
                 || rest.starts_with('口');
             // 只检查首个介质词**之前**有没有数字：台数写在后面（「…端口 1台」）不影响归属。
@@ -6353,7 +6376,10 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
                 // round 357（review 356 P2-2）：「2.5G SFP」「2.5G 光模块」是光口，
                 // 原来只认「光口」二字，SFP 写法落到电口，24 个 2.5G 上联被配成铜口机。
                 let fiber = if starts_media {
-                    rest.starts_with("光口") || rest.starts_with("光模块") || rest_up.starts_with("SFP")
+                    rest.starts_with("光口")
+                        || rest.starts_with("光模块")
+                        || rest.starts_with("光纤")
+                        || rest_up.starts_with("SFP")
                 } else {
                     match first_media {
                         Some((_, "光口")) => true,
@@ -7904,7 +7930,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 if !slot.starts_with("fiber") {
                     return None;
                 }
-                let n = r["at_least"].as_u64()?;
+                let n = at_least_u64(&r["at_least"])?;
                 Some((fiber_slot_cn(slot).to_string(), n))
             })
             .collect();
