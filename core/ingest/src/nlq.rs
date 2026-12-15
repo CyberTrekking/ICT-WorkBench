@@ -1520,6 +1520,9 @@ fn bom_layers_core(
     // 由它统一出一句「台数写法认不出来」（一条判据、一个出口，不再各走各的）。
     // round 500（T28 P2-497-2）：守卫原先跑在 `expand_fuzzy_qty` 之前，于是「X百来台」这类
     // 可按下限读出的写法在改写前就被判死。先改写副本、再判守卫。
+    // round 610（T28 R16-1）：`24口光纤配线架` 这类先抹掉数字，别让配线架的口数变成端口需求。
+    let text_stripped = strip_fiber_accessory_qty(text);
+    let text: &str = &text_stripped;
     let (guard_text, _) = expand_fuzzy_qty(text);
     if unreadable_cn_qty(&guard_text).is_some() {
         return None;
@@ -6198,6 +6201,52 @@ fn fiber_word_is_port(rest: &str) -> bool {
     true
 }
 
+/// 数字后面那一截里，是不是「（口 / 接口 / 端口）? + 光纤 + 配件词」。
+/// round 610（T28 R16-1）：607 的跳过只认 `N个光纤X`；`24口光纤配线架` 走的是数字后直接跟「口」
+/// 那条分支，先被认成 24 个光口——一边落硬约束、一边说「已不计入」，同一页自相矛盾。
+fn fiber_accessory_head(head: &str) -> bool {
+    let mut t = head.trim_start();
+    for p in ["接口", "端口", "口"] {
+        if let Some(r) = t.strip_prefix(p) {
+            t = r.trim_start();
+            break;
+        }
+    }
+    t.starts_with("光纤") && !fiber_word_is_port(t)
+}
+
+/// 把「24口光纤配线架 / 12个光纤配线箱」里的**数字**整段抹掉（保留配件词）。
+/// 只在 `ports_in` 里 `continue` 不够——`24口` 还会从铜口那条路记成 24 个电口
+/// （客户要配线架，引擎却卡 24 个电口，换个方向还是错）。文本上先抹掉，下游所有口径都看不到它。
+fn strip_fiber_accessory_qty(text: &str) -> String {
+    let cs: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < cs.len() {
+        if !cs[i].is_ascii_digit() {
+            out.push(cs[i]);
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < cs.len() && (cs[j].is_ascii_digit() || cs[j] == '.' || cs[j] == '/') {
+            j += 1;
+        }
+        let mut k = j;
+        while k < cs.len() && (cs[k] == ' ' || cs[k] == '个') {
+            k += 1;
+        }
+        let head: String = cs[k..(k + 24).min(cs.len())].iter().collect();
+        if fiber_accessory_head(&head) {
+            i = k; // 数字和量词一起丢掉，配件词留着（出声要用）
+            continue;
+        }
+        out.extend(cs[i..j].iter());
+        i = j;
+    }
+    out
+}
+
 /// 找句子里命中的配件词（用于出声，别让那几个数字静默消失）。
 /// `光纤跳线接口` 这种「配件词 + 端口词」不算配件，不出声。
 fn fiber_accessory_word(seg: &str) -> Option<&'static str> {
@@ -6336,6 +6385,15 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
                 .iter()
                 .collect::<String>();
             if head20.starts_with("光纤") && !fiber_word_is_port(&head20) {
+                continue;
+            }
+        }
+        // round 607 / 610：配件口径的数字整段跳过（文本层已抹一遍，这里兜住拼接路径）。
+        {
+            let head20: String = chars[k_media..(k_media + 20).min(chars.len())]
+                .iter()
+                .collect::<String>();
+            if fiber_accessory_head(&head20) {
                 continue;
             }
         }
@@ -7271,6 +7329,11 @@ fn cn_to_arabic(t: &str) -> String {
 }
 
 pub fn digest(text: &str) -> Nlq {
+    // round 610（T28 R16-1）：先抹掉「24口光纤配线架」这类配件规格数字，再解析。
+    // 抹在这一层，`n.ports` / 硬约束 / 「读到了什么」三处口径才同源——只在 `ports_in` 里跳过，
+    // `n.ports` 仍带 24，拒答页会一边说「ports = 24」一边说「已不计入光口数」。
+    let text_stripped = strip_fiber_accessory_qty(text);
+    let text: &str = &text_stripped;
     let mut n = Nlq::default();
     // 「四十八个光口」「一台」这类中文数字先换成阿拉伯数字，后面所有解析共享一份口径
     // D-588（round 453）：逗号连写的两种设备先拆成两段再解析（只在「左边提到口 + 右边 N 台设备」这个边界上拆）。
@@ -7764,6 +7827,20 @@ fn qty_device_segments(text: &str) -> Option<Vec<String>> {
 }
 
 pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
+    // round 610（T28 R16-1）：`24口光纤配线架 / 12个光纤配线箱` 里的数字是配件规格，不是端口需求。
+    // 先在整句上抹掉，光口/铜口/合计三条口径都看不到它；配件词留着，出声照旧。
+    // 硬约束是从 `n`（调用方按原句 digest 出来的）读的，抹了文本还得重算一次，否则
+    // `24口光纤配线架` 的 24 会从 `n.ports` 原样漏回来——实测就是这么变成「24 个电口」的。
+    let title_raw: &str = title;
+    let title_stripped = strip_fiber_accessory_qty(title_raw);
+    let title: &str = &title_stripped;
+    let n_restripped: Nlq;
+    let n: &Nlq = if title_stripped == title_raw {
+        n
+    } else {
+        n_restripped = digest(title);
+        &n_restripped
+    };
     // round 577：并列两种裸口数不许猜（见 bom 入口同款判据）。
     if bare_alt_ports(title) {
         return Err(format!(

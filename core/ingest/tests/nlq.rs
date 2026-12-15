@@ -5285,4 +5285,51 @@ fn fiber_accessories_are_not_port_demands() {
         "两段话不许自相矛盾：{page}"
     );
     assert!(page.contains("配件"), "要说清是配件：{page}");
+
+    // ⑥ round 610（T28 R16-1）：607 的跳过只认「N个光纤X」，配线架最常写的「N口光纤配线架」
+    // 走的是数字后直接跟「口」那条分支——落成 24 个光口硬约束，同一页又说「已不计入」。
+    for text in [
+        "交换机1台，24口光纤配线架",
+        "交换机1台，12口光纤配线箱",
+        "交换机1台，8口光纤终端盒",
+    ] {
+        let e = demand_of_err(text).expect_err(&format!("{text} 是纯配件句，不该出方案"));
+        assert!(e.contains("配件"), "{text} 要说清是配件：{e}");
+        let page = explain_after_refusal(&digest(text), &e);
+        assert!(
+            !page.contains("ports = "),
+            "{text} 不许再把配线架的口数当端口读：{page}"
+        );
+    }
+
+    // 「N口配件 + N个电口」：只记电口，不许出现 fiber 槽、也不许出现「已不计入」那句
+    let d = demand_of("交换机1台，24口光纤配线架，24个电口");
+    let slots: Vec<String> = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|l| {
+            ["hard", "expect"]
+                .iter()
+                .flat_map(move |k| l[k].as_array().map(|a| a.to_vec()).unwrap_or_default())
+        })
+        .filter_map(|h| h["slot"].as_str().map(|s| s.to_string()))
+        .collect();
+    assert_eq!(
+        slots,
+        vec!["copper_ports".to_string()],
+        "只该剩电口那一条：{slots:?}"
+    );
+    let cu = d["lines"][0]["hard"][0]["at_least"].as_u64().unwrap_or(0);
+    assert_eq!(cu, 24, "电口 24 不许被配线架的 24 叠加成 48：{cu}");
+
+    // 防修反：「N口配件 + 端口词」仍是端口需求，别被这一轮一起判成耗材
+    for (text, want) in [
+        ("交换机1台，24个光纤跳线接口", 24u64),
+        ("交换机1台，8个光纤配线架端口", 8),
+    ] {
+        let d = demand_of(text);
+        let got = d["lines"][0]["hard"][0]["at_least"].as_u64().unwrap_or(0);
+        assert_eq!(got, want, "{text} 要的还是光纤口：{d}");
+    }
 }
