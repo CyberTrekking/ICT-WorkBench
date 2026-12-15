@@ -1248,6 +1248,12 @@ fn main() {
         // D-493：光模块按光口数配齐（客户写了「满配光模块」才配，没写就只报数不猜链路）
         let mut mod_notes: Vec<String> = Vec::new();
         let mod_high = append_modules(&mut lines, &set, &demand, &db, &mut mod_notes);
+        // D-714（round 558）：安全设备的特征库/入侵防御授权随整机带出来。
+        let mut lic_notes: Vec<String> = Vec::new();
+        append_licenses(&mut lines, &set, &db, &mut lic_notes);
+        for n in &lic_notes {
+            println!("  [授权] {n}");
+        }
         let tot = totals(&lines);
         // D-546：全光拓扑四级链（路由器 → OLT → 分光器 → ONU/光AP）必须接得上。
         // 任一条件不满足，这一档不能当成品交付——分光口不够/下联口不够，
@@ -2666,6 +2672,118 @@ fn main() {
 ///
 /// 速率按口分：`fiber_10g_ports` 配万兆模块，其余光口配千兆。波长与单多模**不判**，
 /// 默认单模（10 km，现场最常见），这一点写进「未做的校验」。
+/// 授权是不是这台机器「该带的那一条」：同型号、标准 1 年、多合一。
+///
+/// D-714（round 558）：库里的授权 SKU 有两类写法，必须分清——
+/// - `-LIS-1Y`（多合一：入侵防御 + 防病毒 + 应用识别，甚至带 URL/威胁情报）——这是要带的那条；
+/// - `-APP-LIS-1Y` / `-AV-LIS-1Y` / `-IPS-LIS-1Y`（单功能）——只买一项，整机买回去还是缺授权；
+/// - `-LIS-1Y*3`（3 年包）——年限不同，不能当 1 年用（数量乘错就白花钱）。
+/// 另有一类是威胁情报/RTI 这类可选增强，默认不带。
+fn license_code_ok(model: &str, code: &str) -> bool {
+    let up = code.to_uppercase();
+    if !up.starts_with(&model.to_uppercase()) {
+        return false;
+    }
+    if !up.ends_with("-LIS-1Y") {
+        return false;
+    }
+    const SINGLE: [&str; 5] = ["-APP-LIS", "-AV-LIS", "-IPS-LIS", "-URL-LIS", "-RTI"];
+    if SINGLE.iter().any(|k| up.contains(k)) {
+        return false;
+    }
+    true
+}
+
+/// 给安全设备（防火墙 / 上网行为管理）配特征库授权。
+///
+/// D-714（round 558，案例5）：人工成品里防火墙带 3 条「入侵防御、防病毒」授权（3 年 × 1214），
+/// 引擎的 BOM 里一条都没有——客户拿到的是一台装上去就停止更新的防火墙，而报价单上完全看不出来。
+/// 现行口径「授权默认 1 年」，所以这里按 1 年配（每台一条），年限要长的由客户说，
+/// 提示里直接把 3 年包的型号与成本写出来，不替他决定。
+///
+/// 只对 `firewall` / `uac` 生效：交换机的 RTI 这类是可选增强，不在默认供货范围里。
+fn append_licenses(
+    lines: &mut Vec<ictwb_delivery::Line>,
+    set: &ictwb_ingest::plan::PlanSet,
+    db: &ictwb_db::Db,
+    notes: &mut Vec<String>,
+) -> u32 {
+    let mut added = 0u32;
+    for r in &set.rows {
+        let cls = r.cand.cls.as_deref().unwrap_or("");
+        if !matches!(cls, "firewall" | "uac") {
+            continue;
+        }
+        match pick_license(db, &r.cand.sku) {
+            Some((sku, price, cost, three_year)) => {
+                let qty = r.qty;
+                let mut l = ictwb_delivery::Line::new(&sku, qty, price, cost, ictwb_schema::Grade::E2);
+                // 层名沿用原层，客户一眼看得出这条授权是给谁的；再补一句「随整机」。
+                l.layer = Some(format!("{}（特征库授权）", r.label));
+                l.source = Some("报价单 + 同型号授权 SKU（D-714，默认 1 年）".into());
+                lines.push(l);
+                added += 1;
+                let mut tail = String::new();
+                if let Some((t_sku, t_cost)) = three_year {
+                    tail = format!(
+                        "；要 3 年可换 3 年包 {t_sku}（成本 {t_cost:.0} 元/台），比 3 条 1 年便宜时更划算"
+                    );
+                }
+                notes.push(format!(
+                    "「{}」带 1 年特征库授权 {sku}×{qty}（成本 {cost:.0} 元/条，共 {:.0} 元）——不买这条，这台设备的入侵防御/防病毒特征库装完就停在出厂版本{}",
+                    r.label,
+                    cost * qty as f64,
+                    tail
+                ));
+            }
+            None => {
+                notes.push(format!(
+                    "「{}」是安全设备，但库里没有它的特征库授权 SKU——**授权没配**，装机前要人工补一条，\
+                     别当成已含在整机价里",
+                    r.label
+                ));
+            }
+        }
+    }
+    added
+}
+
+/// 挑授权：同型号、标准 1 年、多合一；顺带把 3 年包的型号与成本带出来给提示用。
+fn pick_license(db: &ictwb_db::Db, model: &str) -> Option<(String, f64, f64, Option<(String, f64)>)> {
+    let conn = db.connection();
+    let mut st = conn
+        .prepare(
+            "select sku_id, price, cost from sku \
+             where role = 'license' and sku_id like ?1 \
+             order by (case when cost is null or cost <= 0 then 1 else 0 end), cost asc, sku_id asc",
+        )
+        .ok()?;
+    let pat = format!("{model}%LIS%");
+    let mut rows = st
+        .query_map([pat.as_str()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, f64>(1)?,
+                r.get::<_, f64>(2)?,
+            ))
+        })
+        .ok()?;
+    let mut best: Option<(String, f64, f64)> = None;
+    let mut three: Option<(String, f64)> = None;
+    while let Some(Ok((sku, price, cost))) = rows.next() {
+        if license_code_ok(model, &sku) {
+            if best.as_ref().map(|b| cost < b.2).unwrap_or(true) {
+                best = Some((sku, price, cost));
+            }
+        } else if sku.to_uppercase().ends_with("-LIS-1Y*3") {
+            if three.as_ref().map(|t| cost < t.1).unwrap_or(true) {
+                three = Some((sku, cost));
+            }
+        }
+    }
+    best.map(|(sku, price, cost)| (sku, price, cost, three))
+}
+
 fn append_modules(
     lines: &mut Vec<ictwb_delivery::Line>,
     set: &ictwb_ingest::plan::PlanSet,
@@ -2799,6 +2917,28 @@ fn pick_module(db: &ictwb_db::Db, ten_gig: bool) -> Option<(String, f64, f64)> {
         Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))
     })
     .ok()
+}
+
+#[cfg(test)]
+mod license_pick_tests {
+    use super::license_code_ok;
+
+    #[test]
+    fn only_the_multi_in_one_one_year_license_is_picked() {
+        let m = "ACME-WALL 100-S";
+        // 该带的那条：同型号、1 年、多合一
+        assert!(license_code_ok(m, "ACME-WALL 100-S-LIS-1Y"));
+        // 单功能（只买一项，整机还是缺授权）
+        assert!(!license_code_ok(m, "ACME-WALL 100-S-APP-LIS-1Y"));
+        assert!(!license_code_ok(m, "ACME-WALL 100-S-IPS-LIS-1Y"));
+        assert!(!license_code_ok(m, "ACME-WALL 100-S-URL-LIS-1Y"));
+        // 可选增强（威胁情报）
+        assert!(!license_code_ok(m, "ACME-WALL 100-S-RTI-LIS-1Y"));
+        // 3 年包：年限不同，不能当 1 年用
+        assert!(!license_code_ok(m, "ACME-WALL 100-S-LIS-1Y*3"));
+        // 别的型号
+        assert!(!license_code_ok(m, "ACME-WALL 200-S-LIS-1Y"));
+    }
 }
 
 #[cfg(test)]
