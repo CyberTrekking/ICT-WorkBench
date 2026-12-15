@@ -6212,7 +6212,20 @@ fn fiber_accessory_head(head: &str) -> bool {
             break;
         }
     }
+    // 「24口**的**光纤配线架」「24口 光纤配线架」：量词和配件词之间允许「的」和空格。
+    while let Some(r) = t.strip_prefix('的') {
+        t = r.trim_start();
+    }
     t.starts_with("光纤") && !fiber_word_is_port(t)
+}
+
+/// 已输出的文本尾巴是不是「光纤 + 配件词」——挡住「光纤配线架24口」这种数字在后的语序。
+fn ends_with_fiber_accessory(out: &str) -> bool {
+    let t = out.trim_end();
+    FIBER_ACCESSORIES.iter().any(|w| {
+        let pat = format!("光纤{w}");
+        t.ends_with(&pat)
+    })
 }
 
 /// 把「24口光纤配线架 / 12个光纤配线箱」里的**数字**整段抹掉（保留配件词）。
@@ -6239,6 +6252,23 @@ fn strip_fiber_accessory_qty(text: &str) -> String {
         let head: String = cs[k..(k + 24).min(cs.len())].iter().collect();
         if fiber_accessory_head(&head) {
             i = k; // 数字和量词一起丢掉，配件词留着（出声要用）
+            continue;
+        }
+        // 数字在配件词之后：「光纤配线架24口 / 光纤配线架 24 个」——24 是配线架的规格，
+        // 跟着的「口」也一并吞掉（留着会变成「配线架口」，再被当成端口）。
+        if ends_with_fiber_accessory(&out) {
+            let mut m = j;
+            while m < cs.len() && (cs[m] == ' ' || cs[m] == '个') {
+                m += 1;
+            }
+            for p in ["接口", "端口", "口"] {
+                let pc: Vec<char> = p.chars().collect();
+                if cs[m..].starts_with(&pc) {
+                    m += pc.len();
+                    break;
+                }
+            }
+            i = m;
             continue;
         }
         out.extend(cs[i..j].iter());
