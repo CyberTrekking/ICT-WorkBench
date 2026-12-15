@@ -1283,6 +1283,8 @@ graph LR
 
 **round 533（探针补「父子边全集哈希」列）**：T28 实测措辞指纹看不见「接在谁下面」——父边从「8口接入层交换机」换成「智能网核心交换机」，`h` 一字不变。探针行加第 5 列 `e:<sha6>`（连接表「子 → 父」边排序去重哈希），ERR/拒答行记空集哈希 `E0`；`check_probe_baseline` 加缺列守卫 + 元测试 2 条。两侧实证：父边换掉旧 `h` 仍全 0（盲）、新 `e` 6df9f1→37bf6d（命中）；只改措辞 `h`/`e` 都不变。基线 411 条全行加列、数据列未改。验收 `cargo test` **883/0**、CI 53 PASS/0 FAIL。
 
+**round 579（受电终端单独立账）**：`20台摄像头，每台8W，24口PoE交换机2台` 以前把摄像头 20 台当交换机台数（出 20×24=480 口）；现 `strip_terminal_clauses` 摘掉纯终端小句、`terminal_qty_watts` 读台数与每台瓦数，清单路径写 `poe_load_w`（20×8=160 W，basis=stated_per_unit_w）。拒答也带上算出的负载。用例 `terminal_load_is_kept_apart_from_switch_qty`，**950→951**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
+
 **round 578（无标记分项也拆行）**：`交换机5台，2台48口，3台24口` 以前相加成每台 72 口；现 `subset_port_split` 无标记时按逗号切段，首段总数+设备、其余段须「N 台 + 口数」且不含设备名，即拆 2×48 + 3×24；部分分项 → 其余 pending。反例：`2台需堆叠`、`2台48口交换机` 不拆。用例 `bare_subset_ports_split_without_marker_words`，**949→950**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
 
 **round 577（并列裸口数只问不猜）**：`交换机5台，24口和48口各若干` 以前取第一个数当 24 口（多段句累加成每台 72 口），静默欠配、零提示；现 `bare_alt_ports` 判「数字+口+和/或/与/跟、+数字+口」两侧都是裸口数，`bom_layers_with_capacity` 与 `to_demand` 双处守卫，命中返 Err 请客户拆开写，不写 demand；`24个电口和4个光口` 属两种介质不算并列、照常拆两槽（反例钉住）。分项标记词补「含」，`含2台48口` → 2×48 + 3 台 pending。用例 `alternative_port_counts_are_asked_not_averaged`，**948→949**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
