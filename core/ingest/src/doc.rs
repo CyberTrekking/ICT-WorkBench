@@ -903,6 +903,25 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                 row_qty = last_qty.clone();
                 ditto_rows += 1;
             }
+            // round 583：Excel 合并单元格——名称只写在第一行，续行的名称格是空字符串。
+            // 这种行和「同上」是一个意思：原来名字为空 → 整行丢掉（清单网格里尤其常见）。
+            // 只在**有名称列**（表头认得出）且本行还带着数量或特征时才继承，避免把分段空行也配出去。
+            if label.is_none() && grid {
+                // 名称列认出来就看名称格，认不出（无表头清单）就看行首格——合并单元格两种都会留空。
+                let name_idx = name_col.unwrap_or(0);
+                let blank_name = row
+                    .get(name_idx)
+                    .map(|c| c.trim().is_empty())
+                    .unwrap_or(true);
+                let has_content = row_qty.is_some() || cells.len() >= 3;
+                if blank_name && has_content && last_label.is_some() {
+                    label = last_label.clone();
+                    if row_qty.is_none() {
+                        row_qty = last_qty.clone();
+                    }
+                    ditto_rows += 1;
+                }
+            }
 
             let short: Vec<&str> = cells.iter().copied().filter(|c| c.chars().count() <= 20).collect();
             let long = cells.iter().copied().filter(|c| c.chars().count() > 20).max_by_key(|c| c.chars().count());
@@ -1045,6 +1064,14 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                 }
             }
 
+            // round 583：合并单元格续行自己那一格是空的，参数是从「特征」列读出来的，
+            // item.model_hint 于是变成 None——层建出来了却没有型号名（配单时没法按名找料）。
+            // 名字已从上一行继承过来，这里给所有缺 hint 的项补上。
+            for it in items.iter_mut() {
+                if it.model_hint.is_none() {
+                    it.model_hint = label.clone();
+                }
+            }
             // round 544（T28 P2-539-1）：按名称就不是网络设备、而且这行一个网络槽位都没读出来的
             // （`电控锁 12V` / `发卡器 USB 接口` / `流媒体服务器 2U`…），不占人工队列那一条。
             // 判据用「有没有读到槽位」兜底：名字不像设备但写出了 `24 个千兆电口` 的，照旧按设备走。

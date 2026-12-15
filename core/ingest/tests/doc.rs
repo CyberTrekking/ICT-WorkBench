@@ -106,6 +106,48 @@ use ictwb_ingest::doc::{infer_from_desc, is_bom_grid, markdown_tables, tables_to
 
 /// round 570：安全设备的授权年限写在「项目特征」长格里（名称列只写「防火墙」），
 /// 原来这句在解析层就丢了，BOM 按 1 年配、第二年停更。年限要并进层名，配授权时按它走。
+// round 583：Excel 合并单元格——名称只在第一行写，续行名称格是空串。
+// 这种行以前整行丢掉，一张「一个型号三行规格」的清单只配出一行。
+#[test]
+fn merged_cell_continuation_rows_keep_the_name() {
+    let t = Table {
+        rows: rows(&[
+            &["名称", "项目特征", "单位", "数量"],
+            &["24口接入交换机", "24个电口", "台", "5"],
+            &["", "24个电口", "台", "3"],
+        ]),
+    };
+    let d = tables_to_demand(&[t]);
+    let total: u64 = d
+        .models
+        .iter()
+        .filter(|m| m.model.as_deref().unwrap_or("").contains("交换机"))
+        .filter_map(|m| m.qty.as_deref().and_then(|q| q.parse::<u64>().ok()))
+        .sum();
+    assert_eq!(total, 8, "续行 3 台要并进来：{:?}", d.models);
+    assert!(
+        d.notes.iter().any(|n| n.contains("同上")),
+        "继承了上一行要出声：{:?}",
+        d.notes
+    );
+    // 反例：空名称且没有任何数量/特征的行（分段空行）不许凭空配设备
+    let t = Table {
+        rows: rows(&[
+            &["名称", "项目特征", "单位", "数量"],
+            &["24口接入交换机", "24个电口", "台", "2"],
+            &["", "", "", ""],
+        ]),
+    };
+    let d = tables_to_demand(&[t]);
+    let total: u64 = d
+        .models
+        .iter()
+        .filter(|m| m.model.as_deref().unwrap_or("").contains("交换机"))
+        .filter_map(|m| m.qty.as_deref().and_then(|q| q.parse::<u64>().ok()))
+        .sum();
+    assert_eq!(total, 2, "空分段行不许配设备：{:?}", d.models);
+}
+
 // round 582：表格里第二行名字写「同上」时，原来这行既没名字也没台数，整行消失。
 #[test]
 fn ditto_rows_inherit_the_row_above() {
