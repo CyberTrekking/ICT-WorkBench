@@ -4967,7 +4967,53 @@ fn two_point_five_opto_electric_mux_is_surfaced() {
                 .and_then(|h| h["at_least"].as_u64())
         })
         .collect();
-    assert_eq!(copper, vec![32], "复用口 8 + 普通电口 24 要一起进电口账：{d}");
+    // round 601（T28 R7-2）：复用口只记光口一份，不再往电口账上叠——原来这里断言 32
+    // （8 复用 + 24 电），与单句的 `fiber 4` 是两套互相矛盾的账。
+    assert_eq!(copper, vec![24], "复用口不重复进电口账：{d}");
+    let fiber: Vec<u64> = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| {
+            l["hard"]
+                .as_array()?
+                .iter()
+                .find(|h| h["slot"] == "fiber_ports")
+                .and_then(|h| h["at_least"].as_u64())
+        })
+        .collect();
+    assert_eq!(fiber, vec![8], "组合句里复用口 8 个要记进光口账：{d}");
+    // 拆行路径（R7-1）：`其中1台…` 的复用口原来整段丢失，提示却谎称「已按口数计账」。
+    let d = demand_of("交换机2台，其中1台4个2.5G光电复用口，1台24个电口");
+    let lines = d["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "要按各自口数拆成两行：{d}");
+    assert_eq!(lines[0]["qty"].as_u64(), Some(1), "{d}");
+    assert!(
+        lines[0]["hard"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["slot"] == "fiber_ports" && h["at_least"].as_u64() == Some(4)),
+        "拆行里 4 个复用口要记进光口账：{d}"
+    );
+    assert!(
+        lines[1]["hard"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["slot"] == "copper_ports" && h["at_least"].as_u64() == Some(24)),
+        "拆行里 24 个电口照记：{d}"
+    );
+    // 不写「光电」的通称 `2.5G复用口` 也要认成复用口，不许挂「2.5G 电口只按总数算」的错提示。
+    let notes = notes_of("交换机1台，4个2.5G复用口，24个电口");
+    assert!(
+        notes.iter().any(|n| n.contains("复用口")),
+        "复用通称也要出声：{notes:?}"
+    );
+    assert!(
+        notes.iter().all(|n| !n.contains("那 4 个 2.5G 电口")),
+        "复用通称不许说成「2.5G 电口」：{notes:?}"
+    );
     assert!(
         notes.iter().all(|n| !n.contains("那 8 个 2.5G 电口")),
         "复用口不许再说成「2.5G 电口」：{notes:?}"

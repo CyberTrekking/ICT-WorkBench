@@ -2663,7 +2663,7 @@ fn bom_layers_core(
             // round 600（T28 R6-2）：`2.5G 光电复用口` 是复用口（D-577 / D-578 要单列、按真实物理口合成），
             // 之前随 `kou_count` 被当成纯光口出方案——一台只有电口的机型会被判不满足，客户也会照「电 4 + 光 4」买成两台。
             notes.push(format!(
-                "「{}」里的 {n} 个 2.5G 光电复用口：这是电/光**复用**口——同一批物理口、同一时间只能当光口或电口用；解析层已按口数计账，但库里没有 2.5G 槽位、这 {n} 个按千兆顶（**速率不足**）。下单前请人工核实际按哪种用，别当成两批口各买一台（D-577 / D-578）",
+                "「{}」里的 {n} 个 2.5G 光电复用口：这是电/光**复用**口——同一批物理口、同一时间只能当光口或电口用；解析层按光口记了这一份（电口侧不重复记），但库里没有 2.5G 槽位、这 {n} 个按千兆顶（**速率不足**）。下单前请人工核实际按哪种用，别当成两批口各买一台（D-577 / D-578）",
                 clip(seg, 16)
             ));
         } else if two_five > 0 {
@@ -2671,6 +2671,20 @@ fn bom_layers_core(
                 "「{}」写了 {two_five} 个 2.5G 光口：库里没有 2.5G 光口槽位，已按千兆光口数顶（**速率不足**），下单前须人工核或换型号池",
                 clip(seg, 16)
             ));
+        }
+        // round 601（T28 R7-1 / R7-2）：2.5G 光口（含复用口）在清单这条路上原来只出声不建约束，
+        // 组合句 `8个2.5G光电复用口，24个电口` 的 8 个口整段不进账，提示却说「已按口数计账」。
+        // 复用口与普通 2.5G 光口一样按千兆光口数顶（同一批物理口只记这一次，不往电口那边再记一遍）。
+        if two_five > 0 {
+            let already = hard
+                .iter()
+                .filter(|r| r["slot"] == "fiber_ports")
+                .filter_map(|r| r["at_least"].as_u64())
+                .max()
+                .unwrap_or(0);
+            if already < u64::from(two_five) {
+                hard.push(json!({"slot": "fiber_ports", "at_least": two_five}));
+            }
         }
         if copper_base_t_with_fiber_word(seg) {
             // P2-360-2：这条提示原来只写在 `to_demand`（digest 路径），而 CLI / 清单路径
@@ -3955,6 +3969,11 @@ pub fn two_point_five_g_ports(seg: &str) -> Option<u32> {
                     hit = true;
                     break;
                 }
+                // round 601：`2.5G复用口` 不写「光电」也是复用口。
+                if at(t2, '复') && at(t2 + 1, '用') {
+                    hit = true;
+                    break;
+                }
                 if b[t2].is_ascii_digit() || matches!(b[t2], '口' | '，' | ',' | '。' | '；' | ';' | '、') {
                     break;
                 }
@@ -4046,6 +4065,12 @@ pub fn two_point_five_mux_ports(t: &str) -> Option<u32> {
         let mut found = false;
         while t2 < b.len() && steps < 12 {
             if at(t2, '光') && at(t2 + 1, '电') && at(t2 + 2, '复') && at(t2 + 3, '用') {
+                found = true;
+                break;
+            }
+            // round 601（T28 R7-2 连带）：`2.5G复用口` 不写「光电」也是复用口——同一批口只能当一边用。
+            // 原来只认「光电复用」，这种写法落到电口侧、还挂了句「2.5G 电口只按总数算」的错提示。
+            if at(t2, '复') && at(t2 + 1, '用') {
                 found = true;
                 break;
             }
@@ -4606,14 +4631,16 @@ fn port_pairs(tail: &str) -> Option<Vec<(u64, String, String)>> {
             return None;
         }
         let ports: String = chars[p_start..j].iter().collect();
-        // 口数后面到「口」之间可夹「个 / 电 / 光 / 千兆 / 万兆」，最多 8 字。
+        // 口数后面到「口」之间可夹「个 / 电 / 光 / 千兆 / 万兆」，最多 12 字
+        // （round 601，T28 R7-1：`个2.5G光电复用` 有 9 个字，卡在 8 字上整次拆行不发生——
+        //  `其中1台4个2.5G光电复用口，1台24个电口` 那 4 个口一个字都没记，台数还被并成 2×24）。
         // round 596（T28 P2 r2）：还要能夹**带数字的速率**——`8个2.5G电口` / `4个100G电口`。
         // 原来 `!chars[k].is_ascii_digit()` 让 mid 在「2.5G」的第一个数字就停住、
         // 随后 `chars[k] != '口'` 整句返回 None：拆行整个不发生（8 口无声消失），
         // 提示却照旧说「已按电口总数算进去了」——说的和做的不一致，比不出声更糟。
         let mut k = j;
         let mut mid = String::new();
-        while k < chars.len() && chars[k] != '口' && k - j < 8 {
+        while k < chars.len() && chars[k] != '口' && k - j < 12 {
             if chars[k].is_ascii_digit() {
                 // 只有当这串数字后面紧跟 G/g 时才是速率（2.5G / 10G / 25G / 100G），吃进 mid；
                 // 否则说明是下一组「台数 + 口数」，就此收尾。
@@ -5664,6 +5691,9 @@ fn two_point_five_fiber_count(t: &str) -> u32 {
     by_kou
         .max(two_point_five_media_count(t))
         .max(two_point_five_kou_count(t))
+        // round 601（T28 R7-2）：复用口按光口记一份（电口侧不重复记），
+        // 否则 `4个2.5G光电复用口` 只出声、光口数一个都没进账。
+        .max(two_point_five_mux_ports(t).unwrap_or(0))
 }
 
 /// `2.5G` 写在 `SFP` / `光模块` 前的写法：`24个2.5G SFP`、`2.5G SFP 24个`、`24个2.5G光模块`。
@@ -6127,11 +6157,18 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
         // 正好是 536 判掉的「把复用口并进电口」B 方案，还和 543 自己那句「没并进电口数」自相矛盾。
         // 复用口与电口/光口二选一，不并进任何一边：这里整段跳过，只由 `combo_count()` 记提示。
         {
-            let combo_head: String = chars[k_media..(k_media + 6).min(chars.len())]
+            // round 601（T28 R7-2）：`2.5G光电复用口` 也属复用口，同一批物理口不能两边都记。
+            // 原来只认 `Combo` / `复用` 开头，`2.5G光电复用口` 落到默认铜口 → 组合句读成 32 口
+            // （8 复用 + 24 电），与单句的 `fiber 4` 是两套账。这里一并跳过，只由光口侧记一份。
+            let combo_head: String = chars[k_media..(k_media + 12).min(chars.len())]
                 .iter()
                 .collect::<String>()
                 .to_lowercase();
-            if combo_head.starts_with("combo") || combo_head.starts_with("复用") {
+            if combo_head.starts_with("combo")
+                || combo_head.starts_with("复用")
+                || combo_head.contains("光电复用")
+                || combo_head.contains("复用口")
+            {
                 continue;
             }
         }
@@ -7278,7 +7315,7 @@ pub fn digest(text: &str) -> Nlq {
     let mux_25 = two_point_five_mux_ports(t);
     if let Some(mux) = mux_25 {
         n.unsure.push(format!(
-            "需求写了 {mux} 个 2.5G 光电复用口：这是电/光**复用**口——同一批物理口、同一时间只能当光口或电口用；解析层已按口数计账，但库里没有 2.5G 槽位、这 {mux} 个按千兆顶（**速率不足**）。下单前请人工核实际按哪种用，别当成两批口各买一台（D-577 / D-578）"
+            "需求写了 {mux} 个 2.5G 光电复用口：这是电/光**复用**口——同一批物理口、同一时间只能当光口或电口用；解析层按光口记了这一份（电口侧不重复记），但库里没有 2.5G 槽位、这 {mux} 个按千兆顶（**速率不足**）。下单前请人工核实际按哪种用，别当成两批口各买一台（D-577 / D-578）"
         ));
     } else if two_five > 0 {
         n.unsure.push(format!(
@@ -7984,12 +8021,8 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 "{cnt} 个 {rate} 电口：产品库里没有 {rate} 电口槽位，已按普通电口计入（**速率不足**：普通电口跑不到 {rate}），下单前须人工核或换型号池"
             ));
         }
-        if n.two_five_fiber > 0 {
-            let two_five = n.two_five_fiber;
-            notes.push(format!(
-                "{two_five} 个 2.5G 光口：库里没有 2.5G 光口槽位，当前已按千兆光口数顶（**速率不足**：千兆口跑不到 2.5G），下单前须人工核或换型号池"
-            ));
-        }
+        // round 601：2.5G 光口这句在 `note_two_five_fiber` 那边已经无条件进 `n.unsure`，
+        // 这里再写一遍会在交付页出现两条同义提示（`8个2.5G光口` 实测就是两条）。
         if let Some(cnt) = two_five_copper {
             notes.push(format!(
                 "「{}」里那 {cnt} 个 2.5G 电口只按「电口总数」算进去了、**速率没卡**——\
