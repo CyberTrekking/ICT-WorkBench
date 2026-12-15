@@ -1283,6 +1283,8 @@ graph LR
 
 **round 533（探针补「父子边全集哈希」列）**：T28 实测措辞指纹看不见「接在谁下面」——父边从「8口接入层交换机」换成「智能网核心交换机」，`h` 一字不变。探针行加第 5 列 `e:<sha6>`（连接表「子 → 父」边排序去重哈希），ERR/拒答行记空集哈希 `E0`；`check_probe_baseline` 加缺列守卫 + 元测试 2 条。两侧实证：父边换掉旧 `h` 仍全 0（盲）、新 `e` 6df9f1→37bf6d（命中）；只改措辞 `h`/`e` 都不变。基线 411 条全行加列、数据列未改。验收 `cargo test` **883/0**、CI 53 PASS/0 FAIL。
 
+**round 563（真实案例全量扫进 CI）**：收 T28 P3-558-2。探针是合成句、golden 只覆盖判过价案例，557 的 panic 两侧都没覆盖。新增 `scripts/check_all_cases.py`：遍历真实需求目录 `*真实需求.xlsx`，各跑 `parse_doc_table → plan_network`，卡 panic / 退出码 / 三档金额对 `fixtures/case-amounts.txt`（8 条，1/2/5/6/9/10 出价、7/11 不出价）。缺案例目录或 DB → 退出 3，CI 记 SKIP（不等于通过）。接进 `ci_local.sh`：**54 PASS / 0 FAIL / 1 SKIP**。双侧实证：改案例5 基线 → FAIL 点名；还原 → OK；目录指不存在 → SKIP rc=3。
+
 **round 562（同名同量不同规格不许合并）**：收 T28 P2-554-1。`接入层交换机` 两行各 5 台、特征分别写 24 口 / 48 口，按「名字 + 台数」合并成一层 5 台 24 口，48 口那 5 台连台数带规格一起消失。改法：合并键加规格指纹 `spec_key()`（项目特征原文空白归一比较）；不同规格各算一层、由「同名多行」提示点名；完全重复的行台数相加并出声。坑：`models[i].qty` 会被合计改写，拿来当合并键会把同一行拆成三层（实测），另存 `model_qty_key` 记建层时台数，同一行只记一次（`credited`，新建层也算）。验收 `cargo test` **929/0**（+2）、探针 diff 0、CI 53 PASS/0 FAIL/1 SKIP、三案例金额未变。
 
 **round 561（电口光口连写不许吞光口）**：收 T28 P2-556-1。`8个电口24个光口`（无空格无逗号）读成 copper 32 / fiber 0，提示还把「32 口」回声出来，配成纯电口机静默欠配，24 个光口需求归零。根因在 `nlq.rs::ports_in`：`24` 前紧挨「口」于是进了 `num_after_kou` 分支（介质写在口的另一边，往前抓「电口」），而它自己后面写着「个光口」却没被看。改法：该分支加 `&& direct_media.is_none()`。新增 `ports_in_for_test` 测试入口（`Media` 私有且无 Debug，只能回 (端口数, 是否光口)）。用例 `glued_electrical_and_optical_ports_keep_their_own_media` 覆盖连写 / 空格 / 逗号 / 无「个」/ 反向 / `48口全光` 六种写法。验收 `cargo test` **927/0**（+1）、CI 53 PASS/0 FAIL/1 SKIP、探针 417 条 diff 0（探针里没有这个形状，看不见）。
