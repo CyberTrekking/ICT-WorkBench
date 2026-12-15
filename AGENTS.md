@@ -1283,6 +1283,8 @@ graph LR
 
 **round 533（探针补「父子边全集哈希」列）**：T28 实测措辞指纹看不见「接在谁下面」——父边从「8口接入层交换机」换成「智能网核心交换机」，`h` 一字不变。探针行加第 5 列 `e:<sha6>`（连接表「子 → 父」边排序去重哈希），ERR/拒答行记空集哈希 `E0`；`check_probe_baseline` 加缺列守卫 + 元测试 2 条。两侧实证：父边换掉旧 `h` 仍全 0（盲）、新 `e` 6df9f1→37bf6d（命中）；只改措辞 `h`/`e` 都不变。基线 411 条全行加列、数据列未改。验收 `cargo test` **883/0**、CI 53 PASS/0 FAIL。
 
+**round 581（层数按乘法读）**：`共3层，每层24口交换机2台` 原来只配 2 台；现 `floor_multiplier` 认「每层 + 共N层/N层楼/a-b层」，按 N×每层台数 改写并在提示里写明；「三层交换机」不误乘、无层数不乘。用例 `floor_count_multiplies_the_per_floor_qty`，**952→953**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
+
 **round 580（百兆分项不废整句）**：`交换机2台，其中1台12个百兆电口，1台24个千兆电口` 原来因百兆无槽位直接放弃拆行，并成 2 台 24 千兆；现百兆分项落 `copper_ports`（≥12 口、不判速率），其余照拆并出声「速率没卡、必要时人工确认机型」。用例 `hundred_megabit_subset_does_not_void_the_whole_split`，**951→952**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
 
 **round 579（受电终端单独立账）**：`20台摄像头，每台8W，24口PoE交换机2台` 以前把摄像头 20 台当交换机台数（出 20×24=480 口）；现 `strip_terminal_clauses` 摘掉纯终端小句、`terminal_qty_watts` 读台数与每台瓦数，清单路径写 `poe_load_w`（20×8=160 W，basis=stated_per_unit_w）。拒答也带上算出的负载。用例 `terminal_load_is_kept_apart_from_switch_qty`，**950→951**；探针 0 差、案例对上、CI 54 PASS/0 FAIL/1 SKIP。
