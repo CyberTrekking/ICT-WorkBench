@@ -5114,6 +5114,22 @@ fn port_basis_lists_every_fiber_tier() {
         Some("active_standby"),
         "主备标记别丢：{d}"
     );
+    // round 605（T28 R11-1）：上面那句原来还会说「同时在用的只有 4 个口（容量按 4 个口算）」，
+    // 4 只是 2.5G 那一档，同句另一头写着「≥10 个万兆光口」——单台实际 ≥14 口，
+    // 客户照这句会以为 4 口机型就够。多档时不点数字。
+    assert!(basis.contains("不乘台数"), "主备口径要留住：{basis}");
+    assert!(
+        !basis.contains("容量按 4 个口算"),
+        "多档时不许只拿一档的数字说容量：{basis}"
+    );
+
+    // 防修反：单档主备照旧说「同时在用的只有 N 口」，别被上面那个分支连坐。
+    let d = demand_of("交换机2台主备，24个电口");
+    let basis = d["lines"][0]["port_basis"].as_str().unwrap_or("");
+    assert!(
+        basis.contains("同时在用的只有 24 口"),
+        "单档主备那句原来是对的，不许改坏：{basis}"
+    );
 }
 
 /// round 604（T28 r9 顺带）：`2.5G多模光纤` 原来同一批 8 口被记成 copper 8 + fiber 8 两套账，

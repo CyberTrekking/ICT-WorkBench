@@ -3040,9 +3040,12 @@ fn bom_layers_core(
         let port_basis = if !has_copper_slot && fiber_items.len() > 1 && qty > 1 {
             let listed = fiber_items.join("、");
             if standby {
-                let cap = per_cap.unwrap_or(0);
+                // round 605（T28 R11-1）：多档时 `per_cap` 只落其中一档（`4个2.5G光口` 的 4），
+                // 同句再说「容量按 4 个口算」就跟「≥10 个万兆光口」打架——单台实际 ≥14 口；
+                // 两档速率不同，凑成「容量 14 口」也不成立。多档时索性不点数字，只留口径。
+                let _ = per_cap;
                 json!(format!(
-                    "按 {qty} 台主备：每台 {listed}，同时在用的只有 {cap} 个口（容量按 {cap} 个口算，不乘台数；只写了光口数，电口没写、不计）"
+                    "按 {qty} 台主备：每台 {listed}；每个口只按一台的量算、不乘台数（只写了光口数，电口没写、不计）"
                 ))
             } else {
                 json!(format!(
