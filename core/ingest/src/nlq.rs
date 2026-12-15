@@ -2658,7 +2658,15 @@ fn bom_layers_core(
         // D-539：25G / 40G / 100G 光口在库里没有槽位。原来它被算成「千兆光口已满足」，
         // 客户按方案施工才发现要的是 25G——静默降级比明说不配更危险。这里只记账并写进结果页。
         let two_five = two_point_five_fiber_count(seg);
-        if two_five > 0 {
+        let mux = two_point_five_mux_ports(seg);
+        if let Some(n) = mux {
+            // round 600（T28 R6-2）：`2.5G 光电复用口` 是复用口（D-577 / D-578 要单列、按真实物理口合成），
+            // 之前随 `kou_count` 被当成纯光口出方案——一台只有电口的机型会被判不满足，客户也会照「电 4 + 光 4」买成两台。
+            notes.push(format!(
+                "「{}」里的 {n} 个 2.5G 光电复用口：这是电/光**复用**口——同一批物理口、同一时间只能当光口或电口用；解析层已按口数计账，但库里没有 2.5G 槽位、这 {n} 个按千兆顶（**速率不足**）。下单前请人工核实际按哪种用，别当成两批口各买一台（D-577 / D-578）",
+                clip(seg, 16)
+            ));
+        } else if two_five > 0 {
             notes.push(format!(
                 "「{}」写了 {two_five} 个 2.5G 光口：库里没有 2.5G 光口槽位，已按千兆光口数顶（**速率不足**），下单前须人工核或换型号池",
                 clip(seg, 16)
@@ -2925,7 +2933,7 @@ fn bom_layers_core(
         // round 416：2.5G 口不能只算进电口合计、把速率吞掉。
         if let Some(n) = two_point_five_g_ports(&seg) {
             notes.push(format!(
-                "「{}」里那 {} 个 2.5G 电口只按「电口总数」算进去了，**没有单独卡速率**——\
+                "「{}」里那 {} 个 2.5G 电口只按「电口总数」算进去了、**速率没卡**——\
                  2.5G 这一栏目前只入库、没接判定（要卡得先拍板）；如果要保证真 2.5G 口，请人工核型号",
                 clip(&seg, 16),
                 n
@@ -3936,6 +3944,31 @@ pub fn two_point_five_g_ports(seg: &str) -> Option<u32> {
         // round 599（T28 R5-1）：介质不止「紧挨着」一种写法。`2.5G的光口` / `2.5G全光口` /
         // `2.5G SFP光口` 都是光口，原来只跳过空格看**一个**字符，这几种一律判成电口——
         // 同一批口被说成「只按电口总数算、速率没卡」，而「按千兆顶、速率不足」那条整条没了。
+        // 复用口（`2.5G光电复用口`）两侧各记一份：这里照记电口，光口由光口侧另记
+        let is_mux = {
+            let at = |k: usize, c: char| b.get(k) == Some(&c);
+            let mut t2 = i + 4;
+            let mut steps = 0usize;
+            let mut hit = false;
+            while t2 < b.len() && steps < 12 {
+                if at(t2, '光') && at(t2 + 1, '电') && at(t2 + 2, '复') && at(t2 + 3, '用') {
+                    hit = true;
+                    break;
+                }
+                if b[t2].is_ascii_digit() || matches!(b[t2], '口' | '，' | ',' | '。' | '；' | ';' | '、') {
+                    break;
+                }
+                t2 += 1;
+                steps += 1;
+            }
+            hit
+        };
+        if is_mux {
+            // 复用口有专有提示（见 `two_point_five_mux_ports` 的调用点），这里不再叠一条「2.5G 电口」，
+            // 否则同一批口被说两次、还一次说电一次说光。
+            i += 4;
+            continue;
+        }
         if two_point_five_media_at(&b, i + 4) == Some(true) {
             i += 4;
             continue;
@@ -3965,17 +3998,26 @@ pub fn two_point_five_g_ports(seg: &str) -> Option<u32> {
 /// 中间允许夹空格、「的」、「全」、`SFP` 之类的修饰（`2.5G SFP+ 光口`），
 /// 遇「口」「模块」、数字、标点就停——再往后就不是这批口的定语了。
 fn two_point_five_media_at(b: &[char], from: usize) -> Option<bool> {
+    let at = |i: usize, c: char| b.get(i) == Some(&c);
     let mut t = from;
     let mut steps = 0usize;
     while t < b.len() && steps < 12 {
+        // round 600（T28 R6-1）：`多模光模块` / `单模光口` 里的「模 + 光」原来被当成「模块」的停止符，
+        // 整句判成电口，`2.5G多模光模块` 连槽位都落 copper——光模块是本行标准写法（D-493 按单模/多模挑）。
+        // 现在只有「模 + 块」才停。
+        // round 600（T28 R6-2）：`光电复用口` 是复用口（D-577 / D-578 要求单列），
+        // 不能只记成纯光口，也不能只记成纯电口；这里认成光口，电口侧另外也记一份、并出声。
+        if at(t, '光') && at(t + 1, '电') && at(t + 2, '复') && at(t + 3, '用') {
+            return Some(true);
+        }
+        if at(t, '模') && at(t + 1, '块') {
+            return None;
+        }
         match b[t] {
             '光' => return Some(true),
             '电' => return Some(false),
             c if c.is_ascii_digit()
-                || matches!(
-                    c,
-                    '口' | '模' | '块' | '，' | ',' | '。' | '；' | ';' | '、' | '）' | ')' | '：' | ':'
-                ) =>
+                || matches!(c, '口' | '，' | ',' | '。' | '；' | ';' | '、' | '）' | ')' | '：' | ':') =>
             {
                 return None
             }
@@ -3983,6 +4025,51 @@ fn two_point_five_media_at(b: &[char], from: usize) -> Option<bool> {
         }
         t += 1;
         steps += 1;
+    }
+    None
+}
+
+/// `2.5G 光电复用口` 的数量：复用口的物理口就一套，电、光两侧各记一份（D-577 / D-578），
+/// 由这里数一次交上层出声，免得客户照「电 4 + 光 4」买成两台。
+pub fn two_point_five_mux_ports(t: &str) -> Option<u32> {
+    let b: Vec<char> = t.chars().collect();
+    let at = |i: usize, c: char| b.get(i) == Some(&c);
+    let mut i = 0usize;
+    while i + 3 < b.len() {
+        let is_25 = b[i] == '2' && b[i + 1] == '.' && b[i + 2] == '5' && matches!(b[i + 3], 'G' | 'g');
+        if !is_25 {
+            i += 1;
+            continue;
+        }
+        let mut t2 = i + 4;
+        let mut steps = 0usize;
+        let mut found = false;
+        while t2 < b.len() && steps < 12 {
+            if at(t2, '光') && at(t2 + 1, '电') && at(t2 + 2, '复') && at(t2 + 3, '用') {
+                found = true;
+                break;
+            }
+            if b[t2].is_ascii_digit() || matches!(b[t2], '口' | '，' | ',' | '。' | '；' | ';' | '、') {
+                break;
+            }
+            t2 += 1;
+            steps += 1;
+        }
+        if found {
+            let mut m = i;
+            while m > 0 && matches!(b[m - 1], ' ' | '\u{3000}' | '个' | '口') {
+                m -= 1;
+            }
+            let mut s2 = m;
+            while s2 > 0 && b[s2 - 1].is_ascii_digit() {
+                s2 -= 1;
+            }
+            if s2 < m {
+                return b[s2..m].iter().collect::<String>().parse::<u32>().ok();
+            }
+            return None;
+        }
+        i += 4;
     }
     None
 }
@@ -6101,7 +6188,14 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
             }
             // 速率前缀后面可能还跟着别的词（「1G/10G BASE-X SFP+端口」），
             // 只要这一小段里出现介质词就算本数字的介质，别再回退到前一子句。
-            let rest = t[idx..].trim_start();
+            let rest_raw = t[idx..].trim_start();
+            // round 600（T28 R6-1）：速率和介质之间会夹「多模 / 单模」——
+            // `8个2.5G多模光模块` 原来 rest 以「多模」开头，`starts_media` 一律不中，
+            // 8 个光模块被记成 8 个电口，选型直接跑偏一个介质。这里先剥掉这层修饰再判。
+            let rest = rest_raw
+                .strip_prefix("多模")
+                .or_else(|| rest_raw.strip_prefix("单模"))
+                .unwrap_or(rest_raw);
             let head: String = rest.chars().take(20).collect();
             // 两种可信情形：
             //  ① 速率前缀后**紧跟**介质词 → 归本数字（「24个GE电口」「4个2.5GE光口」）；
@@ -7179,7 +7273,14 @@ pub fn digest(text: &str) -> Nlq {
     // 但必须说清「按千兆顶 = 速率不足」，否则客户以为 24 个 2.5G 上联被满足了。
     let two_five = two_point_five_fiber_count(t);
     n.two_five_fiber = two_five;
-    if two_five > 0 {
+    // round 600（T28 R6-2）：复用口和纯光口要分开说——同一批物理口被两侧各记一份，
+    // 客户按「电 4 + 光 4」会买成两台。
+    let mux_25 = two_point_five_mux_ports(t);
+    if let Some(mux) = mux_25 {
+        n.unsure.push(format!(
+            "需求写了 {mux} 个 2.5G 光电复用口：这是电/光**复用**口——同一批物理口、同一时间只能当光口或电口用；解析层已按口数计账，但库里没有 2.5G 槽位、这 {mux} 个按千兆顶（**速率不足**）。下单前请人工核实际按哪种用，别当成两批口各买一台（D-577 / D-578）"
+        ));
+    } else if two_five > 0 {
         n.unsure.push(format!(
             "需求写了 {two_five} 个 2.5G 光口：产品库里没有 2.5G 光口槽位，当前按千兆光口数顶（千兆口跑不到 2.5G，速率不足），下单前须人工核；若要严格按 2.5G 配，需另行确认型号池"
         ));
@@ -7891,7 +7992,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         }
         if let Some(cnt) = two_five_copper {
             notes.push(format!(
-                "「{}」里那 {cnt} 个 2.5G 电口只按「电口总数」算进去了，**没有单独卡速率**——\
+                "「{}」里那 {cnt} 个 2.5G 电口只按「电口总数」算进去了、**速率没卡**——\
                  2.5G 这一栏目前只入库、没接判定（要卡得先拍板）；要保证真 2.5G 口，请人工核型号",
                 title
             ));

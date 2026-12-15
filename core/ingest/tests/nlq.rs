@@ -1784,7 +1784,7 @@ fn two_point_five_gig_ports_are_not_silently_dropped() {
     let layers = bom_layers("接入交换机 4个2.5G电口 24个千兆电口 1台").expect("清单路径");
     let notes = &layers.1;
     assert!(
-        notes.iter().any(|n| n.contains("2.5G") && n.contains("没有单独卡速率")),
+        notes.iter().any(|n| n.contains("2.5G") && n.contains("速率没卡")),
         "{}",
         notes.join(" / ")
     );
@@ -4404,11 +4404,9 @@ fn subset_2_5g_fiber_is_not_reported_as_copper() {
             .iter()
             .filter_map(|v| v.as_str().map(str::to_string))
             .collect();
-        // 主路径那条文案写的是「没有单独卡速率」，拆行路径才写「速率没卡」——两种都要认
+        // round 600：主路径与拆行路径的电口文案已统一成「速率没卡」（原来一处写「没有单独卡速率」）
         assert!(
-            notes
-                .iter()
-                .any(|n| n.contains("2.5G 电口") && (n.contains("没有单独卡速率") || n.contains("速率没卡"))),
+            notes.iter().any(|n| n.contains("2.5G 电口") && n.contains("速率没卡")),
             "{text}：电口仍要说清「速率没卡」：{notes:?}"
         );
         assert!(
@@ -4416,6 +4414,44 @@ fn subset_2_5g_fiber_is_not_reported_as_copper() {
             "{text}：电口不许被说成光口：{notes:?}"
         );
     }
+    // round 600（T28 R6-1）：速率与介质之间夹「多模 / 单模」——`2.5G多模光模块` 原来整句判成电口，
+    // 槽位落 copper，选型直接跑偏一个介质。
+    for text in [
+        "交换机2台，8个2.5G多模光模块",
+        "交换机2台，8个2.5G单模光模块",
+        "交换机2台，8个2.5G多模光口",
+        "交换机2台，8个2.5G单模光口",
+    ] {
+        let d = demand_of(text);
+        let fiber: Vec<u64> = d["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|l| {
+                l["hard"]
+                    .as_array()?
+                    .iter()
+                    .find(|h| h["slot"] == "fiber_ports")
+                    .and_then(|h| h["at_least"].as_u64())
+            })
+            .collect();
+        assert_eq!(fiber, vec![8], "{text}：要落 fiber_ports 8：{d}");
+        let notes: Vec<String> = d["parse_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        assert!(
+            notes.iter().any(|n| n.contains("2.5G 光口") && n.contains("速率不足")),
+            "{text}：要说清「2.5G 光口、按千兆顶、速率不足」：{notes:?}"
+        );
+        assert!(
+            notes.iter().all(|n| !n.contains("2.5G 电口")),
+            "{text}：不许被说成电口：{notes:?}"
+        );
+    }
+
     // round 598（T28 R4-1）：主路径同一句里也冒出过「2.5G 电口」那条提示，与「2.5G 光口、按千兆顶」
     // 自相矛盾——`two_point_five_g_ports` 只往前取数字、不看后面跟的是「光」还是「电」。
     // 拆行路径上一轮已按介质分流，这里把主路径也钉住（含 SFP / 光模块几种写法）。
@@ -4860,5 +4896,80 @@ fn glued_electrical_and_optical_ports_keep_their_own_media() {
     assert_eq!(
         ictwb_ingest::nlq::ports_in_for_test("48口全光"),
         vec![(48, true)]
+    );
+}
+
+/// round 600（T28 R6-2）：`2.5G 光电复用口` 不是纯光口。
+///
+/// 复用口是**一批**物理口（同一时间只能当光口或电口用），D-577 / D-578 要求单列、按真实物理口合成。
+/// 之前随 `kou_count` 被记成 `fiber_ports 4` 就出方案：客户会照「电 4 + 光 4」买成两台，
+/// 一台只有电口的机型也会被判不满足。现在两个槽位各记一份，并专门出声说清「别当两批口买」。
+#[test]
+fn two_point_five_opto_electric_mux_is_surfaced() {
+    let notes_of = |t: &str| -> Vec<String> {
+        demand_of(t)["parse_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect()
+    };
+    // 单句：两侧各记一份（fiber 4 + copper 4），且只出一条复用口提示、不叠「2.5G 光口」那条
+    let d = demand_of("交换机2台，4个2.5G光电复用口");
+    let slots: Vec<(String, u64)> = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|l| {
+            ["hard", "expect"]
+                .iter()
+                .flat_map(move |k| {
+                    l[k].as_array().map(|a| a.to_vec()).unwrap_or_default()
+                })
+        })
+        .filter_map(|h| {
+            let slot = h["slot"].as_str()?.to_string();
+            let n = h["at_least"].as_u64().or_else(|| h["demand"].as_u64())?;
+            Some((slot, n))
+        })
+        .collect();
+    assert!(
+        slots.iter().any(|(s, n)| s == "fiber_ports" && *n == 4),
+        "复用口要记进光口侧：{slots:?}"
+    );
+    // 复用口不单独建 copper 硬约束（同一批物理口，建两份等于让客户买两倍的机器）；
+    // 它与普通电口一起进电口账，见下面的组合句核对。
+    let notes = notes_of("交换机2台，4个2.5G光电复用口");
+    assert!(
+        notes.iter().any(|n| n.contains("光电复用") && n.contains("D-577")),
+        "要出声说清这是复用口：{notes:?}"
+    );
+    assert!(
+        notes.iter().all(|n| !n.contains("写了 4 个 2.5G 光口")),
+        "不许再当成纯光口出一条错口径：{notes:?}"
+    );
+    // 组合句：复用口 + 普通电口各自记账，且不重复冒「2.5G 电口」
+    let notes = notes_of("交换机2台，8个2.5G光电复用口，24个电口");
+    assert!(
+        notes.iter().any(|n| n.contains("光电复用")),
+        "组合句也要说清复用口：{notes:?}"
+    );
+    let d = demand_of("交换机2台，8个2.5G光电复用口，24个电口");
+    let copper: Vec<u64> = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| {
+            l["hard"]
+                .as_array()?
+                .iter()
+                .find(|h| h["slot"] == "copper_ports")
+                .and_then(|h| h["at_least"].as_u64())
+        })
+        .collect();
+    assert_eq!(copper, vec![32], "复用口 8 + 普通电口 24 要一起进电口账：{d}");
+    assert!(
+        notes.iter().all(|n| !n.contains("那 8 个 2.5G 电口")),
+        "复用口不许再说成「2.5G 电口」：{notes:?}"
     );
 }
