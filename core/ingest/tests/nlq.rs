@@ -4268,6 +4268,89 @@ fn subset_10g_electric_port_keeps_the_rate_warning() {
     );
 }
 
+// round 596（T28 P1 r2）：一句里连写多种设备时，矛盾提示以前整条丢掉。
+// `交换机3台，其中2台48口，3台24口，核心交换机1台，8个电口` —— 尾巴连着下一台设备，
+// `port_pairs` 在整条尾巴上直接 None，拆行与矛盾提示一起消失。现在先把尾巴截到下一台设备之前。
+#[test]
+fn subset_contradiction_is_surfaced_in_a_multi_device_sentence() {
+    let (lines, notes) =
+        bom_layers("交换机3台，其中2台48口，3台24口，核心交换机1台，8个电口").expect("要成层");
+    assert!(
+        notes.iter().any(|n| n.contains("加起来 5 台") && n.contains("3 台")),
+        "多设备句也要说出「分项 5 台 > 总数 3 台」：{notes:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("请核对")),
+        "要让人知道该核哪句：{notes:?}"
+    );
+    // 另一台设备仍然要继续配（不许因为截尾巴把它吞掉）
+    let sum: u64 = lines.iter().filter_map(|l| l["qty"].as_u64()).sum();
+    assert_eq!(sum, 4, "3 台 + 核心 1 台都要在：{lines:?}");
+}
+
+// round 596（T28 P2 r2）：拆行路径下 2.5G / 25G / 40G / 100G 电口原来**整批没计入**：
+// `8个2.5G电口` 里的「2.5G」让 `port_pairs` 中途返回 None，拆行不发生；
+// 提示却照旧说「已按电口总数算进去了」——说的和做的不一致。
+// 现在口数必须真的进账（拆成两行 8 / 24，或合并 32），提示只说实际发生的事。
+#[test]
+fn subset_rate_digit_ports_are_actually_counted() {
+    let cu = |v: &serde_json::Value| {
+        v["hard"]
+            .as_array()
+            .and_then(|a| a.iter().find(|h| h["slot"] == "copper_ports"))
+            .and_then(|h| h["at_least"].as_u64())
+    };
+    // 2.5G：按普通电口记账（D-584），两档口数各留一行
+    // 走 `demand_of`：与产品路径同一条（清单路径不成时由 `to_demand` 接走）
+    let d = demand_of("交换机2台，其中1台8个2.5G电口，1台24个电口");
+    let lines = d["lines"].as_array().unwrap();
+    let notes: Vec<String> = d["parse_notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    let ports: Vec<u64> = lines.iter().filter_map(|v| cu(v)).collect();
+    assert_eq!(ports, vec![8, 24], "2.5G 那 8 口不许消失：{lines:?}");
+    let sum: u64 = lines.iter().filter_map(|l| l["qty"].as_u64()).sum();
+    assert_eq!(sum, 2, "台数仍为 2：{lines:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("2.5G") && n.contains("速率没卡")),
+        "2.5G 必须出声说速率没卡：{notes:?}"
+    );
+    // 25G / 40G / 100G：同样要真进账，并且出声
+    for (text, want) in [
+        ("交换机2台，其中1台8个25G电口，1台24个电口", 8u64),
+        ("交换机2台，其中1台8个40G电口，1台24个电口", 8),
+        ("交换机2台，其中1台4个100G电口，1台24个电口", 4),
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().unwrap();
+        let notes: Vec<String> = d["parse_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        let ports: Vec<u64> = lines.iter().filter_map(|v| cu(v)).collect();
+        assert!(
+            ports.contains(&want),
+            "{text} 的 {want} 口必须真的进账（现在 {ports:?}）：{lines:?}"
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("速率没卡")),
+            "{text} 必须出声说速率没卡：{notes:?}"
+        );
+    }
+    // 反例：普通电口不许冒速率提示
+    let d = demand_of("交换机2台，其中1台8个电口，1台24个电口");
+    let notes = d["parse_notes"].as_array().unwrap();
+    assert!(
+        notes.iter().all(|n| !n.as_str().unwrap_or("").contains("速率没卡")),
+        "没写速率不许冒速率提示：{notes:?}"
+    );
+}
+
 // round 571：客户写「其中 2 台需堆叠」，以前一个字都不提，出成 5 台独立设备，
 // 现场堆不起来才发现。库里没有堆叠参数，不能硬筛，但必须出声。
 #[test]

@@ -1531,9 +1531,35 @@ fn bom_layers_core(
         for c in &clauses {
             match c {
                 Seed::Clause(text) => {
-                    let (mut l, mut n) = bom_layers_with_capacity(text, cap)?;
-                    lines.append(&mut l);
-                    notes.append(&mut n);
+                    match bom_layers_with_capacity(text, cap) {
+                        Some((mut l, mut n)) => {
+                            lines.append(&mut l);
+                            notes.append(&mut n);
+                        }
+                        // round 596：拆出来的单句自己成不了层（例：`4口交换机1台` 低于库内最小档），
+                        // 以前 `?` 让整次拆行返回 None——4 口那档无声消失、只剩 24 口。
+                        // 客户写的口数不能因此丢：按已知口数直接建一行。
+                        None => {
+                            // 本句是这里自己拼出来的 `{口数}{介质}{设备名}{台数}台`，
+                            // 直接按这个形状取数，不依赖 `sum_ports`（4 口会被它当噪声丢掉）。
+                            let digits: String =
+                                text.chars().take_while(|c| c.is_ascii_digit()).collect();
+                            let ports: u64 = digits.parse().unwrap_or(0);
+                            let fiber = text[digits.len()..].starts_with("光口");
+                            let q = qty_of(text).unwrap_or(1) as u64;
+                            let slot = if fiber { "fiber_ports" } else { "copper_ports" };
+                            if ports > 0 {
+                                lines.push(json!({
+                                    "label": text.replace(&format!("{q}台"), ""),
+                                    "class": "switch",
+                                    "qty": q,
+                                    "hard": [{"slot": slot, "at_least": ports}],
+                                    "expect": [],
+                                    "port_basis": null,
+                                }));
+                            }
+                        }
+                    }
                 }
                 Seed::Line { label, qty, slot, ports } => {
                     lines.push(json!({
@@ -4188,6 +4214,12 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
     } else {
         dev.clone()
     };
+    // round 596（T28 P1 r2）：`交换机3台，其中2台48口，3台24口，核心交换机1台，8个电口`
+    // 这类「一句里多种设备」的写法，尾巴会连到下一台设备上（`核心交换机1台`）——
+    // `port_pairs` 在那一句上直接 None，整段拆行与矛盾提示一起消失。
+    // 先把尾巴截到「下一台设备」之前：只认**段首不是数字、却含设备名**的那一段
+    // （`2台24口交换机` 段首是数字，属于本句分项，不截）。
+    let tail = trim_tail_at_next_device(tail);
     let pairs = port_pairs(tail)?;
     let asked: u64 = pairs.iter().map(|p| p.0).sum();
     // 只有「分项加起来正好等于总数」才能整体拆；少写了剩余台数就拆成「已知分项 + 端口待定」，
@@ -4226,6 +4258,7 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
     // 以前塞回自然语言就把速率吃掉了、`parse_notes` 一句不提；同样的意思单独写
     // `8个万兆电口交换机2台` 会出声。两条路径必须一样出声（D-584 / D-586）。
     let mut rate_unjudged: Vec<String> = Vec::new();
+    let mut two_5g: Vec<String> = Vec::new();
     for (q, ports, mid) in &pairs {
         // 速率限定 → 直接落槽位：万兆光口、千兆电口各自是不同的槽位，
         // 塞回自然语言再解析会把速率读丢（round 575）。
@@ -4241,9 +4274,10 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
             } else {
                 Some("copper_gige_ports")
             }
-        } else if mid.contains("2.5") {
-            Some("copper_2_5g_ports")
         } else {
+            // round 596（T28 P2 r2）：`2.5G` 原来落 `copper_2_5g_ports`——那是 `rule_only` 槽位，
+            // 不参与判定；AGENTS §4.2 / D-584 的口径是**按普通电口相加记账、速率出声**。
+            // 落进 rule_only 槽位等于既没记账、也没出声（实测 8 口整批消失）。
             None
         };
         match slot {
@@ -4268,10 +4302,11 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
                     });
                     continue;
                 }
-                let rate = ["万兆", "10G", "25G", "40G", "100G"]
-                    .iter()
-                    .find(|r| mid.contains(*r));
-                if let Some(r) = rate {
+                if mid.contains("2.5") {
+                    two_5g.push(format!("{q} 台 {ports}{mid}口"));
+                } else if let Some(r) =
+                    ["万兆", "10G", "25G", "40G", "100G"].iter().find(|r| mid.contains(*r))
+                {
                     rate_unjudged.push(format!("{q} 台 {ports}{mid}口（{r}）"));
                 }
                 let media = if mid.contains('光') { "光口" } else { "口" };
@@ -4318,6 +4353,14 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
     } else {
         note
     };
+    let note = if two_5g.is_empty() {
+        note
+    } else {
+        format!(
+            "{note}；其中 {} 是 2.5G 电口：按普通电口口数记账、**速率没卡**（2.5G 这一栏只入库、没接判定）——要保证真 2.5G 口，请人工核型号",
+            two_5g.join(" / ")
+        )
+    };
     let note = if rate_unjudged.is_empty() {
         note
     } else {
@@ -4327,6 +4370,27 @@ fn subset_port_split(text: &str) -> Option<(Vec<Seed>, Option<(String, u64)>, St
         )
     };
     Some((clauses, pending, note))
+}
+
+/// 把「其中 2台48口，3台24口，核心交换机1台，8个电口」的尾巴截到「下一台设备」之前。
+/// 段首是数字的段（`3台24口`）属于本句分项，继续留；段首不是数字却含设备名的段
+/// （`核心交换机1台`）是另一样设备，从它开始整段不要。
+fn trim_tail_at_next_device(tail: &str) -> &str {
+    const NAMES: [&str; 9] = [
+        "交换机", "路由器", "防火墙", "网关", "AP", "无线", "OLT", "机框", "网桥",
+    ];
+    let mut end = tail.len();
+    let mut off = 0usize;
+    for seg in tail.split_inclusive(['，', ',']) {
+        let s = seg.trim_matches(|c: char| c == '，' || c == ',' || c == ' ');
+        let digit_first = s.chars().next().is_some_and(|c| c.is_ascii_digit());
+        if !digit_first && NAMES.iter().any(|n| s.contains(n)) {
+            end = off;
+            break;
+        }
+        off += seg.len();
+    }
+    tail[..end].trim_end_matches(['，', ',', ' '])
 }
 
 /// 从「2台48口，3台24口」「2 台 48 个电口」里抠 (台数, 口数原文)。
@@ -4356,10 +4420,28 @@ fn port_pairs(tail: &str) -> Option<Vec<(u64, String, String)>> {
             return None;
         }
         let ports: String = chars[p_start..j].iter().collect();
-        // 口数后面到「口」之间可夹「个 / 电 / 光 / 千兆 / 万兆」，最多 6 字
+        // 口数后面到「口」之间可夹「个 / 电 / 光 / 千兆 / 万兆」，最多 8 字。
+        // round 596（T28 P2 r2）：还要能夹**带数字的速率**——`8个2.5G电口` / `4个100G电口`。
+        // 原来 `!chars[k].is_ascii_digit()` 让 mid 在「2.5G」的第一个数字就停住、
+        // 随后 `chars[k] != '口'` 整句返回 None：拆行整个不发生（8 口无声消失），
+        // 提示却照旧说「已按电口总数算进去了」——说的和做的不一致，比不出声更糟。
         let mut k = j;
         let mut mid = String::new();
-        while k < chars.len() && chars[k] != '口' && !chars[k].is_ascii_digit() && k - j < 6 {
+        while k < chars.len() && chars[k] != '口' && k - j < 8 {
+            if chars[k].is_ascii_digit() {
+                // 只有当这串数字后面紧跟 G/g 时才是速率（2.5G / 10G / 25G / 100G），吃进 mid；
+                // 否则说明是下一组「台数 + 口数」，就此收尾。
+                let mut kk = k;
+                while kk < chars.len() && (chars[kk].is_ascii_digit() || chars[kk] == '.') {
+                    kk += 1;
+                }
+                if kk < chars.len() && (chars[kk] == 'G' || chars[kk] == 'g') {
+                    mid.extend(chars[k..=kk].iter());
+                    k = kk + 1;
+                    continue;
+                }
+                break;
+            }
             mid.push(chars[k]);
             k += 1;
         }
