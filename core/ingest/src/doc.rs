@@ -819,8 +819,22 @@ fn qty_value(cell: &str) -> Option<String> {
     if cell.trim().is_empty() {
         return None;
     }
-    let t = cell.trim().trim_end_matches(['.', '0']);
-    let t = if t.is_empty() { cell.trim() } else { t };
+    // round 592：原来无条件 `trim_end_matches(['.', '0'])`，把「10」读成「1」、「100」读成「1」——
+    // 整十/整百的台数全被腰斩（10 台交换机配成 1 台），而且不出声。
+    // 只允许去掉**小数尾巴**的 0：`5.00` → `5`，`10` 仍是 `10`。
+    let raw = cell.trim();
+    let t = match raw.split_once('.') {
+        Some((int_part, frac)) => {
+            let frac2 = frac.trim_end_matches('0');
+            if frac2.is_empty() {
+                int_part
+            } else {
+                &raw[..int_part.len() + 1 + frac2.len()]
+            }
+        }
+        None => raw,
+    };
+    let t = if t.is_empty() { raw } else { t };
     if !t.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }

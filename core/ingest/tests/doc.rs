@@ -1095,3 +1095,34 @@ fn short_feature_cell_keeps_every_stated_port_count() {
         "这行参数很清楚，不该报认不准：{notes:?}"
     );
 }
+
+// round 592：整十/整百台数不许被腰斩。原来数量格无条件去掉尾部 0，
+// 「10」读成「1」、「100」读成「1」——10 台交换机按 1 台报价，而且不出声。
+#[test]
+fn quantities_ending_in_zero_keep_their_value() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["序号", "名称", "单位", "数量"],
+            &["1", "24口接入交换机", "台", "10"],
+            &["2", "8口接入交换机", "台", "100"],
+            &["3", "5口接入交换机", "台", "5.00"],
+            &["4", "16口接入交换机", "台", "20.000"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let qty: Vec<(String, String)> = d
+        .models
+        .iter()
+        .map(|m| (m.model.clone().unwrap_or_default(), m.qty.clone().unwrap_or_default()))
+        .collect();
+    let get = |name: &str| {
+        qty.iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, q)| q.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(get("24口接入交换机"), "10", "10 不能变 1：{qty:?}");
+    assert_eq!(get("8口接入交换机"), "100", "100 不能变 1：{qty:?}");
+    assert_eq!(get("5口接入交换机"), "5", "5.00 要读成 5：{qty:?}");
+    assert_eq!(get("16口接入交换机"), "20", "20.000 要读成 20：{qty:?}");
+}
