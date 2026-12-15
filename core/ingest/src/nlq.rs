@@ -3925,40 +3925,98 @@ fn mask_ultra_rate_as_skip(t: &str) -> String {
 /// （D-347 定的「只入库、未接判定」），**不能在本轮私自接进淘汰线**（属口径变更，
 /// 要人拍板）；但也不能继续静默——至少把话说出来，让人知道这条单子 2.5G 没被卡。
 pub fn two_point_five_g_ports(seg: &str) -> Option<u32> {
-    for pat in ["2.5G", "2.5g"] {
-        if let Some(i) = seg.find(pat) {
-            let head: Vec<char> = seg[..i].chars().collect();
-            let mut j = head.len();
-            while j > 0 && matches!(head[j - 1], '个' | '口' | ' ' | '\u{3000}') {
-                j -= 1;
-            }
-            let mut k = j;
-            while k > 0 && head[k - 1].is_ascii_digit() {
-                k -= 1;
-            }
-            if k < j {
-                let num: String = head[k..j].iter().collect();
-                if let Ok(n) = num.parse::<u32>() {
-                    // round 598（T28 R4-1）：`2.5G光口` 不是电口。介质写在数字**后面**，
-                    // 这里原来只往前取数字、不看后面跟的是「光」还是「电」，于是同一批 8 个口
-                    // 一边被光口那条说「按千兆顶、速率不足」，一边又被这条说成「2.5G 电口」——
-                    // 客户读不出到底配的是什么。起首是「光」就交回光口那条，这里不认。
-                    let tail: Vec<char> = seg[i + pat.len()..].chars().collect();
-                    let mut t = 0;
-                    while t < tail.len() && matches!(tail[t], ' ' | '\u{3000}') {
-                        t += 1;
-                    }
-                    let head_is_fiber = tail.get(t) == Some(&'光');
-                    if head_is_fiber {
-                        return None;
-                    }
-                    return Some(n);
-                }
-            }
-            return None;
+    let b: Vec<char> = seg.chars().collect();
+    let mut i = 0usize;
+    while i + 3 < b.len() {
+        let is_25 = b[i] == '2' && b[i + 1] == '.' && b[i + 2] == '5' && matches!(b[i + 3], 'G' | 'g');
+        if !is_25 {
+            i += 1;
+            continue;
         }
+        // round 599（T28 R5-1）：介质不止「紧挨着」一种写法。`2.5G的光口` / `2.5G全光口` /
+        // `2.5G SFP光口` 都是光口，原来只跳过空格看**一个**字符，这几种一律判成电口——
+        // 同一批口被说成「只按电口总数算、速率没卡」，而「按千兆顶、速率不足」那条整条没了。
+        if two_point_five_media_at(&b, i + 4) == Some(true) {
+            i += 4;
+            continue;
+        }
+        // 数量在代号前（可能隔着「个」「口」「空格」）
+        let mut m = i;
+        while m > 0 && matches!(b[m - 1], '个' | '口' | ' ' | '\u{3000}') {
+            m -= 1;
+        }
+        let mut k = m;
+        while k > 0 && b[k - 1].is_ascii_digit() {
+            k -= 1;
+        }
+        if k < m {
+            let num: String = b[k..m].iter().collect();
+            if let Ok(n) = num.parse::<u32>() {
+                return Some(n);
+            }
+        }
+        return None;
     }
     None
+}
+
+/// `from` 往后的介质：`Some(true)` = 光口，`Some(false)` = 电口，`None` = 判不出。
+///
+/// 中间允许夹空格、「的」、「全」、`SFP` 之类的修饰（`2.5G SFP+ 光口`），
+/// 遇「口」「模块」、数字、标点就停——再往后就不是这批口的定语了。
+fn two_point_five_media_at(b: &[char], from: usize) -> Option<bool> {
+    let mut t = from;
+    let mut steps = 0usize;
+    while t < b.len() && steps < 12 {
+        match b[t] {
+            '光' => return Some(true),
+            '电' => return Some(false),
+            c if c.is_ascii_digit()
+                || matches!(
+                    c,
+                    '口' | '模' | '块' | '，' | ',' | '。' | '；' | ';' | '、' | '）' | ')' | '：' | ':'
+                ) =>
+            {
+                return None
+            }
+            _ => {}
+        }
+        t += 1;
+        steps += 1;
+    }
+    None
+}
+
+/// 光口侧同理：`24个2.5G的光口` / `24个2.5G全光口` 里的「光口」离速率有修饰字，
+/// `two_point_five_media_count` 只认 `SFP` / `光模块` 两个锚点，这几种漏成「没写 2.5G 光口」。
+fn two_point_five_kou_count(t: &str) -> u32 {
+    let b: Vec<char> = t.chars().collect();
+    let mut best = 0u32;
+    let mut i = 0usize;
+    while i + 3 < b.len() {
+        let is_25 = b[i] == '2' && b[i + 1] == '.' && b[i + 2] == '5' && matches!(b[i + 3], 'G' | 'g');
+        if !is_25 {
+            i += 1;
+            continue;
+        }
+        if two_point_five_media_at(&b, i + 4) == Some(true) {
+            let mut m = i;
+            while m > 0 && matches!(b[m - 1], ' ' | '\u{3000}' | '个' | '口') {
+                m -= 1;
+            }
+            let mut s = m;
+            while s > 0 && b[s - 1].is_ascii_digit() {
+                s -= 1;
+            }
+            if s < m {
+                if let Ok(n) = b[s..m].iter().collect::<String>().parse::<u32>() {
+                    best = best.max(n);
+                }
+            }
+        }
+        i += 4;
+    }
+    best
 }
 
 pub fn layer_is_standby(seg: &str) -> bool {
@@ -5516,7 +5574,9 @@ fn two_point_five_fiber_count(t: &str) -> u32 {
         .map(|(_, c)| c)
         .max()
         .unwrap_or(0);
-    by_kou.max(two_point_five_media_count(t))
+    by_kou
+        .max(two_point_five_media_count(t))
+        .max(two_point_five_kou_count(t))
 }
 
 /// `2.5G` 写在 `SFP` / `光模块` 前的写法：`24个2.5G SFP`、`2.5G SFP 24个`、`24个2.5G光模块`。

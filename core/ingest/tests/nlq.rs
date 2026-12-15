@@ -4395,13 +4395,40 @@ fn subset_2_5g_fiber_is_not_reported_as_copper() {
         notes.iter().any(|n| n.contains("2.5G 电口") && n.contains("速率没卡")),
         "电口仍说「按普通电口记账、速率没卡」：{notes:?}"
     );
+    // 防修反：`电口模块` / `2.5G 电 口` 也是电口，不能被那条介质判断顺手划走
+    for text in ["交换机2台，8个2.5G电口模块", "交换机2台，8个2.5G 电 口"] {
+        let d = demand_of(text);
+        let notes: Vec<String> = d["parse_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        // 主路径那条文案写的是「没有单独卡速率」，拆行路径才写「速率没卡」——两种都要认
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("2.5G 电口") && (n.contains("没有单独卡速率") || n.contains("速率没卡"))),
+            "{text}：电口仍要说清「速率没卡」：{notes:?}"
+        );
+        assert!(
+            notes.iter().all(|n| !n.contains("2.5G 光口")),
+            "{text}：电口不许被说成光口：{notes:?}"
+        );
+    }
     // round 598（T28 R4-1）：主路径同一句里也冒出过「2.5G 电口」那条提示，与「2.5G 光口、按千兆顶」
     // 自相矛盾——`two_point_five_g_ports` 只往前取数字、不看后面跟的是「光」还是「电」。
     // 拆行路径上一轮已按介质分流，这里把主路径也钉住（含 SFP / 光模块几种写法）。
+    // round 599（T28 R5-1）：介质离速率隔着修饰字也要认——`2.5G的光口` / `2.5G全光口` /
+    // `2.5G SFP光口` 原来一律判成电口，`2.5G的光口` 连「速率不足」那条都整条消失。
     for text in [
         "交换机2台，8个2.5G光口",
         "交换机2台，8个2.5G 光口",
         "交换机2台，8个2.5G光模块",
+        "交换机2台，8个2.5G的光口",
+        "交换机2台，8个2.5G全光口",
+        "交换机2台，8个2.5G SFP光口",
+        "交换机2台，24个2.5GE光口",
     ] {
         let d = demand_of(text);
         let notes: Vec<String> = d["parse_notes"]
