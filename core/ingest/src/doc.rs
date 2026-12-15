@@ -262,9 +262,19 @@ pub fn infer_headerless(rows: &[Vec<String>]) -> Vec<Inferred> {
         // 参数名与值：找「命中别名的格」，值取它右边最近的、能抽到数字的格（找不到就取本行其它数字格）。
         let mut emitted = false;
         let mut skipped_own = false;
+        let mut skipped_model = false;
         for (i, cell) in cells.iter().enumerate() {
             let hits = alias_slot(cell);
             if hits.is_empty() {
+                continue;
+            }
+            // round 593：整格是型号（`SW-24G4SFP`）时，里面带的 `SFP` 只是型号子串，
+            // 不是「SFP 口数」参数名。原来会拿右边的数量（10）当光口数，
+            // 硬约束变成「≥10 个光口」，客户 10 台普通交换机被逼成万兆机型。
+            // 判据：纯 ASCII、够长、别名只是其中一段 → 当型号跳过；整格就是别名（`SFP`）仍照常认。
+            let ascii_only = !cell.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+            if ascii_only && cell.chars().count() > 6 && hits.iter().any(|s| s.ends_with("_ports")) {
+                skipped_model = true;
                 continue;
             }
             // round 591：自带值的格（`24个千兆电口`）不走「参数名 | 值」配对，
@@ -315,12 +325,29 @@ pub fn infer_headerless(rows: &[Vec<String>]) -> Vec<Inferred> {
         }
         if !emitted {
             // 有数字但认不出参数名 —— B 档（存疑转人工），不是拒答。
+            // round 593：只写了型号（`SW-24G4SFP`）的行，别报「没有可识别的参数名」——
+            // 参数确实没给，不是读不出来。话说清楚，客户才知道要补的是口数。
+            // 只认真型号（有字母+数字、无中文）；名称里带「交换机」不算型号，否则会写成
+            // 「只给了型号「接入交换机」」这种鬼话。
+            let model_only = cells
+                .iter()
+                .find(|c| {
+                    let has_cjk = c.chars().any(|x| ('\u{4e00}'..='\u{9fff}').contains(&x));
+                    looks_like_model(c) && !has_cjk && c.chars().any(|x| x.is_ascii_digit())
+                })
+                .copied();
+            let why = match model_only {
+                Some(m) => format!(
+                    "这一行只给了型号「{m}」，没写端口/规格参数——按型号建层，选型没有硬约束，建议补口数"
+                ),
+                None => "这一行有数值，但没有可识别的参数名（别名表 0 命中）——转人工，不猜列义".to_string(),
+            };
             out.push(Inferred {
                 slot: None,
                 slot_version: 1,
                 value: cells.last().copied().unwrap_or("").to_string(),
                 grade: Grade::Manual,
-                why: "这一行有数值，但没有可识别的参数名（别名表 0 命中）——转人工，不猜列义".to_string(),
+                why,
                 model_hint,
             });
         }

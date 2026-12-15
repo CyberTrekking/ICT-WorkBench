@@ -1126,3 +1126,31 @@ fn quantities_ending_in_zero_keep_their_value() {
     assert_eq!(get("5口接入交换机"), "5", "5.00 要读成 5：{qty:?}");
     assert_eq!(get("16口接入交换机"), "20", "20.000 要读成 20：{qty:?}");
 }
+
+// round 593：「规格型号」列里的 `SW-24G4SFP` 不许被当成参数名。
+// 型号里的 `SFP` 只是子串，原来会拿右边的数量（10）当值 → 硬约束「≥10 个光口」，
+// 10 台普通接入交换机会被逼成 10 光口的贵机型，而且提示写着「认不准」。
+#[test]
+fn model_column_is_not_read_as_port_param_name() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["序号", "名称", "规格型号", "单位", "数量"],
+            &["1", "接入交换机", "SW-24G4SFP", "台", "10"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let (json, _n) = to_demand_json(std::path::Path::new("清单.xlsx"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let hard = v["lines"][0]["hard"].as_array().cloned().unwrap_or_default();
+    assert!(hard.is_empty(), "型号不能变成端口硬约束：{hard:?}");
+    assert_eq!(v["lines"][0]["qty"].as_i64(), Some(10), "台数照读：{v}");
+    let why: Vec<String> = d
+        .models
+        .iter()
+        .flat_map(|m| m.unresolved.iter().cloned())
+        .collect();
+    assert!(
+        why.iter().any(|w| w.contains("只给了型号")),
+        "要说清「没写参数」，别说「认不准」：{why:?}"
+    );
+}
