@@ -1066,3 +1066,32 @@ fn summary_and_header_rows_do_not_become_procurement_items() {
     assert!(oos.is_empty(), "合计/小计/税金/表头都不该进另需采购：{oos:?}");
     assert_eq!(v["lines"].as_array().unwrap().len(), 2, "需求 JSON 也是两层：{v}");
 }
+
+// round 591：短特征格里「24个千兆电口，4个千兆光口」两个指标都要进硬约束。
+// 以前这格只够当「参数名格」，系统拿右边的数量（16）当值 → 冒一条「同时命中多个槽位」的假待办，
+// 真正的 4 个光口整条丢掉：客户要 4 光口，引擎会按只有电口的机型配。
+#[test]
+fn short_feature_cell_keeps_every_stated_port_count() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["序号", "名称", "项目特征", "单位", "数量"],
+            &["1", "24口接入交换机", "24个千兆电口，4个千兆光口", "台", "16"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let (json, _n) = to_demand_json(std::path::Path::new("清单.xlsx"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let hard = v["lines"][0]["hard"].as_array().expect("要有硬约束").clone();
+    let get = |slot: &str| {
+        hard.iter()
+            .find(|h| h["slot"].as_str() == Some(slot))
+            .and_then(|h| h["at_least"].as_f64())
+    };
+    assert_eq!(get("copper_ports"), Some(24.0), "电口 24：{hard:?}");
+    assert_eq!(get("fiber_ports"), Some(4.0), "光口 4 不许丢：{hard:?}");
+    let notes = v["parse_notes"].as_array().unwrap();
+    assert!(
+        !notes.iter().any(|n| n.as_str().unwrap_or("").contains("认不准")),
+        "这行参数很清楚，不该报认不准：{notes:?}"
+    );
+}

@@ -194,6 +194,30 @@ fn alias_slot(name: &str) -> Vec<&'static str> {
     hits
 }
 
+/// round 591：「24个千兆电口」这类格**自己就带值**，不是「参数名 | 值」两格结构。
+/// 原来它会被当成参数名、拿右边最近数字（常常是数量栏的 16）当值，
+/// 于是冒出一条「同时命中多个槽位，需人工确认」的假待办——描述其实由 infer_from_desc 抽得好好的。
+/// 判据：数字串后面紧跟「口 / 个 / 台 / 瓦」，就算自带值；`10G光口` 这种速率开头的不算。
+fn carries_own_value(cell: &str) -> bool {
+    let cs: Vec<char> = cell.chars().collect();
+    let mut i = 0;
+    while i < cs.len() {
+        if cs[i].is_ascii_digit() {
+            let mut j = i;
+            while j < cs.len() && cs[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j < cs.len() && matches!(cs[j], '口' | '个' | '台' | '瓦' | 'W' | 'w') {
+                return true;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
 /// 型号样单元格：含设备词、或大写字母 + 数字的组合（`S5735-L24T4S`）。
 fn looks_like_model(cell: &str) -> bool {
     let c = cell.trim();
@@ -237,9 +261,16 @@ pub fn infer_headerless(rows: &[Vec<String>]) -> Vec<Inferred> {
         let model_hint = cells.iter().find(|c| looks_like_model(*c)).map(|s| s.to_string());
         // 参数名与值：找「命中别名的格」，值取它右边最近的、能抽到数字的格（找不到就取本行其它数字格）。
         let mut emitted = false;
+        let mut skipped_own = false;
         for (i, cell) in cells.iter().enumerate() {
             let hits = alias_slot(cell);
             if hits.is_empty() {
+                continue;
+            }
+            // round 591：自带值的格（`24个千兆电口`）不走「参数名 | 值」配对，
+            // 否则会拿数量栏当口数，冒一条假的「同时命中多槽」待办。
+            if carries_own_value(cell) {
+                skipped_own = true;
                 continue;
             }
             let value_cell = cells[i + 1..].iter().find(|c| c.chars().any(|x| x.is_ascii_digit()));
@@ -276,6 +307,11 @@ pub fn infer_headerless(rows: &[Vec<String>]) -> Vec<Inferred> {
                 }),
             }
             emitted = true;
+        }
+        if !emitted && skipped_own {
+            // round 591：这一行的参数格是自带值的描述（`24个千兆电口`），由描述通道抽；
+            // 不能在这里再报「没有可识别的参数名」，那是同一行自己打自己。
+            continue;
         }
         if !emitted {
             // 有数字但认不出参数名 —— B 档（存疑转人工），不是拒答。
@@ -1039,6 +1075,13 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                 }
             }
             // ① 短格「参数名 → 值」通道
+            // round 591：**自带值的短格**（`24个千兆电口，4个千兆光口`）先按描述抽，
+            // 否则它只够当「参数名格」，第二个指标（4 个光口）会整条丢掉——案例里光口就是这样消失的。
+            let owned: Vec<&str> = short.iter().copied().filter(|c| carries_own_value(c)).collect();
+            for seg in &owned {
+                let got = infer_from_desc(seg, label.as_deref());
+                items.extend(got);
+            }
             let has_alias = short.iter().any(|c| !alias_slot(*c).is_empty());
             if has_alias {
                 items.extend(infer_headerless(std::slice::from_ref(row)).into_iter().filter(|x| x.grade != Grade::Refuse));
