@@ -106,6 +106,56 @@ use ictwb_ingest::doc::{infer_from_desc, is_bom_grid, markdown_tables, tables_to
 
 /// round 570：安全设备的授权年限写在「项目特征」长格里（名称列只写「防火墙」），
 /// 原来这句在解析层就丢了，BOM 按 1 年配、第二年停更。年限要并进层名，配授权时按它走。
+// round 582：表格里第二行名字写「同上」时，原来这行既没名字也没台数，整行消失。
+#[test]
+fn ditto_rows_inherit_the_row_above() {
+    let t = Table {
+        rows: rows(&[
+            &["名称", "项目特征", "单位", "数量"],
+            &["24口接入交换机", "24个电口，非网管", "台", "5"],
+            &["同上", "同上", "台", ""],
+        ]),
+    };
+    let d = tables_to_demand(&[t]);
+    let sw = d.models.iter().find(|m| m.model.as_deref().unwrap_or("").contains("交换机"));
+    let sw = sw.expect("同上那行要展开成上一行的设备");
+    assert_eq!(sw.qty.as_deref(), Some("10"), "5 + 5（同上继承台数）：{:?}", d.models);
+    assert!(
+        d.notes.iter().any(|n| n.contains("同上")),
+        "继承了上一行要出声：{:?}",
+        d.notes
+    );
+
+    // 台数格写「同上」，名字自己写：只继承台数
+    let t = Table {
+        rows: rows(&[
+            &["名称", "项目特征", "单位", "数量"],
+            &["24口接入交换机", "24个电口，非网管", "台", "4"],
+            &["24口接入交换机", "24个电口，非网管", "台", "同上"],
+        ]),
+    };
+    let d = tables_to_demand(&[t]);
+    let sw = d.models.iter().find(|m| m.model.as_deref().unwrap_or("").contains("交换机")).unwrap();
+    assert_eq!(sw.qty.as_deref(), Some("8"), "4 + 4：{:?}", d.models);
+
+    // 反例：「—」在清单里是「无此项」，不当同上，不许把上一行再配一遍
+    let t = Table {
+        rows: rows(&[
+            &["名称", "项目特征", "单位", "数量"],
+            &["24口接入交换机", "24个电口", "台", "2"],
+            &["—", "—", "台", "2"],
+        ]),
+    };
+    let d = tables_to_demand(&[t]);
+    let total: u64 = d
+        .models
+        .iter()
+        .filter(|m| m.model.as_deref().unwrap_or("").contains("交换机"))
+        .filter_map(|m| m.qty.as_deref().and_then(|q| q.parse::<u64>().ok()))
+        .sum();
+    assert_eq!(total, 2, "「—」不许当成同上：{:?}", d.models);
+}
+
 #[test]
 fn security_device_license_years_survive_the_feature_column() {
     let t = Table {

@@ -616,6 +616,15 @@ fn out_of_scope_material(name: &str) -> bool {
 /// 于是一行「交换机支架 个 12」被配成 **12 台交换机**（T28 实测小计 4188）。
 /// 清单里这类行不少，判据优先于「有没有口」：
 /// 词尾命中结构件表，且单位不是「台」（单位写成台的多半真是设备，宁可留给人工）。
+/// round 582：表格里的「同上」省略写法。只认这几种，`—` / 空单元格不当同上
+/// （那两种在清单里常常表示「无此项」，按上一行展开会把不需要的型号配出去）。
+fn is_ditto(cell: &str) -> bool {
+    matches!(
+        cell.trim().trim_matches(|c: char| c == '。' || c == '.' || c == ' '),
+        "同上" | "同上型号" | "同上设备" | "同上规格" | "同" | "〃" | "″"
+    )
+}
+
 fn is_part_row(name: &str, unit: Option<&str>) -> bool {
     const TAILS: [&str; 10] = [
         "支架", "底座", "立杆", "抱箍", "托盘", "导轨", "护罩", "挂架", "卡箍", "扣板",
@@ -861,6 +870,11 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
         let name_col = name_column(&tb.rows);
         let qty_col = qty_column(&tb.rows);
         let mut any_slot = false;
+        // round 582：「同上」行——第二行名字写「同上」时，原来既没有名字也没有台数，
+        // 整行直接消失（或被当分部标题跳过），客户写了 12 行只配出 1 行。
+        let mut last_label: Option<String> = None;
+        let mut last_qty: Option<String> = None;
+        let mut ditto_rows: usize = 0;
 
         for row in &tb.rows {
             let cells: Vec<&str> = row.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
@@ -868,12 +882,27 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                 continue;
             }
             // 名称：清单网格取「名称列」那一格；其它表沿用型号样单元格的识别。
-            let row_qty = qty_col.and_then(|i| row.get(i)).and_then(|c| qty_value(c));
+            let mut row_qty = qty_col.and_then(|i| row.get(i)).and_then(|c| qty_value(c));
             let mut label = name_col
                 .and_then(|i| row.get(i))
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .or_else(|| cells.iter().find(|c| looks_like_model(*c)).map(|s| s.to_string()));
+            // round 582：`同上` / `〃` 只继承**上一行**（不跨表、不猜更上面的）；
+            // 名字写同上、台数自己写了 → 只继承名字；台数写同上 → 只继承台数。
+            if label.as_deref().is_some_and(is_ditto) {
+                label = last_label.clone();
+                if row_qty.is_none() {
+                    row_qty = last_qty.clone();
+                }
+                ditto_rows += 1;
+            } else if qty_col
+                .and_then(|i| row.get(i))
+                .is_some_and(|c| is_ditto(c))
+            {
+                row_qty = last_qty.clone();
+                ditto_rows += 1;
+            }
 
             let short: Vec<&str> = cells.iter().copied().filter(|c| c.chars().count() <= 20).collect();
             let long = cells.iter().copied().filter(|c| c.chars().count() > 20).max_by_key(|c| c.chars().count());
@@ -1158,6 +1187,21 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                     Grade::Refuse => unreachable!("上面已过滤"),
                 }
             }
+            // 只有真正当成设备行处理过的，才成为下一行「同上」的对象。
+            if let Some(l) = label.clone() {
+                if !l.trim().is_empty() {
+                    last_label = Some(l);
+                }
+            }
+            if row_qty.is_some() {
+                last_qty = row_qty.clone();
+            }
+        }
+
+        if ditto_rows > 0 {
+            notes.push(format!(
+                "{ditto_rows} 行名字或台数写的是「同上」，已按它上面的那一行展开（名字与台数都继承）；跨分部或跨表不继承，请核对"
+            ));
         }
 
         if !any_slot {
