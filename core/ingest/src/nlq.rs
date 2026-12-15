@@ -2984,18 +2984,37 @@ fn bom_layers_core(
                 clip(&seg, 20)
             ));
         }
-        let port_basis = match per_cap {
-            Some(k) if qty > 1 && standby => json!(format!(
+        // round 603（T28 R9-1）：清单路径的这句只按「电口那一个数」说，同句写了光口就整段漏掉——
+        // `交换机2台，4个2.5G光电复用口，10个万兆光口` 会写成「每台 ≥4 口、合计 8 口」，
+        // 那 10 个万兆口一个字没有，客户照这句核对会被误导。只写了光口的句子不追加（免得重复）。
+        let has_copper_slot = hard.iter().any(|r| {
+            r["slot"]
+                .as_str()
+                .is_some_and(|slot| slot.starts_with("copper"))
+        });
+        let fiber_items: Vec<String> = hard
+            .iter()
+            .filter_map(|r| {
+                let slot = r["slot"].as_str()?;
+                if !slot.starts_with("fiber") {
+                    return None;
+                }
+                let n = r["at_least"].as_u64()?;
+                Some(format!("≥{n} 个{}", fiber_slot_cn(slot)))
+            })
+            .collect();
+        let basis_text = match per_cap {
+            Some(k) if qty > 1 && standby => Some(format!(
                 "按 {} 台主备：每台 ≥{} 口，同时在用的只有 {} 口（容量按 {} 口算，不乘台数）",
                 qty, k, k, k
             )),
-            Some(k) if qty > 1 && whole_total => json!(format!(
+            Some(k) if qty > 1 && whole_total => Some(format!(
                 "按 {} 台分：合计 {} 口、每台 ≥{} 口（原文写了「合计」，按整单合计读）",
                 qty,
                 k.saturating_mul(qty as u64),
                 k
             )),
-            Some(k) if qty > 1 => json!(format!(
+            Some(k) if qty > 1 => Some(format!(
                 "按 {} 台分：每台 ≥{} 口、合计 {} 口（原文口数按**每台**读；若那是整单合计，请写「合计 {} 口、{} 台」）",
                 qty,
                 k,
@@ -3003,7 +3022,26 @@ fn bom_layers_core(
                 k,
                 qty
             )),
-            _ => json!(null),
+            _ => None,
+        };
+        let port_basis = match basis_text {
+            Some(mut t) => {
+                if has_copper_slot && !fiber_items.is_empty() {
+                    t.push_str(&format!("；另 {}", fiber_items.join("、")));
+                }
+                json!(t)
+            }
+            None => json!(null),
+        };
+        // 只写光口、而且光口不止一档（`4个2.5G光口 + 10个万兆光口`）：原句只按其中一个数说
+        // 「每台 ≥4 口」，另一档一个字没有。改成逐项列，两档都摆出来。
+        let port_basis = if !has_copper_slot && fiber_items.len() > 1 && qty > 1 {
+            json!(format!(
+                "按 {qty} 台分：每台 {}（只写了光口数，电口没写、不计）",
+                fiber_items.join("、")
+            ))
+        } else {
+            port_basis
         };
         lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect, "port_basis": port_basis, "redundancy": if standby && qty > 1 { json!("active_standby") } else { json!(null) }}));
 
@@ -5718,6 +5756,21 @@ fn two_point_five_fiber_count(t: &str) -> u32 {
         .max(two_point_five_mux_ports(t).unwrap_or(0))
 }
 
+/// 光口槽位名换成客户能读懂的口径（`port_basis` 里用）。
+///
+/// round 603（T28 R9-1）：`port_basis` 是给客户核对「每台还是合计」的一句话，
+/// 里面塞 `fiber_10g_ports` 这种内部槽位名等于没说。
+fn fiber_slot_cn(slot: &str) -> &'static str {
+    match slot {
+        "fiber_ports" => "光口",
+        "fiber_10g_ports" => "万兆光口",
+        "fiber_25g_ports" => "25G 光口",
+        "fiber_40g_ports" => "40G 光口",
+        "fiber_100g_ports" => "100G 光口",
+        _ => "光口",
+    }
+}
+
 /// `2.5G` 写在 `SFP` / `光模块` 前的写法：`24个2.5G SFP`、`2.5G SFP 24个`、`24个2.5G光模块`。
 ///
 /// round 357（review 356 P2-2）：D-580 只说「写了 2.5G 光口要明示」，实际清单里这几种写法
@@ -7840,12 +7893,21 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // 纯复用口句（`交换机2台，4个2.5G光电复用口`）电口合计是 0，原来会写成
         // 「合计 0 口、每台 1 口（…请写「每台 0 口」）」——客户写的 4 个口一个字没体现，
         // 那个「每台 1 口」还是 `ceil_div(0.max(1), 2)` 对 0 的兜底，纯属凭空。
-        let fiber_cap = hard
+        // round 603（T28 R9-1 / R9-2）：不能用一个 max 冒充「光口数」——
+        // `2.5G 复用口 4 个 + 万兆光口 10 个` 取 max 会说成「每台 ≥10 个光口」（把两批口混成一个数）；
+        // 白名单只认 `fiber_ports` / `fiber_10g_ports`，25G / 40G 那几档全漏，纯高速光口句又退回乱码。
+        // 现在按槽位逐项列（`fiber*` 前缀全收），项名换成客户能读懂的口径。
+        let fiber_items: Vec<(String, u64)> = hard
             .iter()
-            .filter(|r| r["slot"] == "fiber_ports" || r["slot"] == "fiber_10g_ports")
-            .filter_map(|r| r["at_least"].as_u64())
-            .max()
-            .unwrap_or(0);
+            .filter_map(|r| {
+                let slot = r["slot"].as_str()?;
+                if !slot.starts_with("fiber") {
+                    return None;
+                }
+                let n = r["at_least"].as_u64()?;
+                Some((fiber_slot_cn(slot).to_string(), n))
+            })
+            .collect();
         let basis = if qty > 1 && standby && total > 0 {
             json!(format!(
                 "按 {} 台主备：每台 ≥{} 口，同时在用的只有 {} 口（容量按 {} 口算，不乘台数）",
@@ -7856,9 +7918,14 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 "按 {} 台分：合计 {} 口、每台 {} 口（原文口数按合计读；若那是每台口数，请写「每台 {} 口」）",
                 qty, total, per_cap, total / qty.max(1)
             ))
-        } else if qty > 1 && fiber_cap > 0 {
+        } else if qty > 1 && !fiber_items.is_empty() {
+            let listed = fiber_items
+                .iter()
+                .map(|(name, n)| format!("≥{n} 个{name}"))
+                .collect::<Vec<_>>()
+                .join("、");
             json!(format!(
-                "按 {qty} 台分：每台 ≥{fiber_cap} 个光口（这句只写了光口数，电口没写、不计）"
+                "按 {qty} 台分：每台 {listed}（这句只写了光口数，电口没写、不计）"
             ))
         } else {
             json!(null)

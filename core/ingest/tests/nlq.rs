@@ -5046,3 +5046,42 @@ fn two_point_five_opto_electric_mux_is_surfaced() {
         "复用口不许再说成「2.5G 电口」：{notes:?}"
     );
 }
+
+/// round 603（T28 R9-1）：`port_basis` 那句「每台 ≥N 口」只按一个数说的时候，
+/// 同句的另一种光口（`4 个 2.5G 复用口 + 10 个万兆光口`）会整段消失，
+/// 客户照这句话核对会被误导。逐档列出来才对。
+#[test]
+fn port_basis_lists_every_fiber_tier() {
+    // 两种光口混写：两档都要出现，且不许只留其中一个数
+    let d = demand_of("交换机2台，4个2.5G光电复用口，10个万兆光口");
+    let basis = d["lines"][0]["port_basis"].as_str().unwrap_or("");
+    assert!(
+        basis.contains("4 个光口"),
+        "2.5G 复用口那 4 个要出现：{basis}"
+    );
+    assert!(
+        basis.contains("10 个万兆光口"),
+        "万兆那 10 个也要出现，不能被 4 吃掉：{basis}"
+    );
+    assert!(
+        !basis.contains("每台 ≥10 个光口"),
+        "不许把两批口混成一个数：{basis}"
+    );
+
+    // 电口 + 光口：电口那句照旧，后面补一档光口
+    let d = demand_of("交换机2台，24个电口，4个万兆光口");
+    let basis = d["lines"][0]["port_basis"].as_str().unwrap_or("");
+    assert!(basis.contains("合计 48 口"), "电口那句别丢：{basis}");
+    assert!(
+        basis.contains("另 ≥4 个万兆光口"),
+        "光口那档要补在后面：{basis}"
+    );
+
+    // 防修反：只写一档光口时保持原说法（不要凭空多一段）
+    let d = demand_of("交换机2台，4个2.5G光口");
+    let basis = d["lines"][0]["port_basis"].as_str().unwrap_or("");
+    assert!(
+        !basis.contains("；另"),
+        "单档光口不该多出「另」那半句：{basis}"
+    );
+}
