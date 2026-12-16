@@ -2157,6 +2157,46 @@ fn 只写40G光口的交换机行不再掉另需采购() {
     }
 }
 
+// round 625（T28 r31 既有 P3）：`双电源` / `40G光纤口` 是合法整机措辞，
+// 不能被旧配件词表的「电源」「光纤」误挡进配件出口；真配件仍拦。
+#[test]
+fn 双电源与40G光纤口不被配件词表误挡() {
+    let (ls, ns) = bom_layers("交换机2台，4个40G光口，双电源").expect("交换机行");
+    assert_eq!(ls[0]["class"], "switch");
+    assert_eq!(ls[0]["qty"], 2);
+    let hard: Vec<(String, f64)> = ls[0]["hard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| Some((r["slot"].as_str()?.to_string(), r["at_least"].as_f64()?)))
+        .collect();
+    assert_eq!(hard, vec![("fiber_40g_ports".to_string(), 4.0)]);
+    assert!(ns.iter().any(|n| n.contains("双电源冗余")), "双电源要出声：{ns:?}");
+    let (ls2, _) = bom_layers("交换机2台，4个40G光纤口").expect("交换机行");
+    assert_eq!(ls2[0]["class"], "switch");
+    let hard2: Vec<(String, f64)> = ls2[0]["hard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| Some((r["slot"].as_str()?.to_string(), r["at_least"].as_f64()?)))
+        .collect();
+    assert_eq!(hard2, vec![("fiber_40g_ports".to_string(), 4.0)], "40G光纤口按 40G 光口建约束");
+    // 真配件与防火墙等专用分支仍按原出口，不许借这轮放行
+    for text in ["交换机2台，4个40G光口模块", "交换机2台，4个40G光纤模块", "交换机2台，4个40G光纤跳线"] {
+        if let Some((ls, ns)) = bom_layers(text) {
+            assert!(
+                !ls.iter().any(|l| l["class"] == "switch" && l["hard"].to_string().contains("fiber_40g_ports")),
+                "{text} 仍是配件，不许落交换机行：{ls:?}"
+            );
+            let _ = ns;
+        }
+    }
+    let (fw, fw_ns) = bom_layers("防火墙2台，4个40G光口，吞吐量4Gbps").expect("防火墙");
+    assert_eq!(fw[0]["class"], "firewall");
+    assert_eq!(fw[0]["expect"][0]["slot"], "fw_throughput_gbps");
+    assert!(fw_ns.iter().any(|n| n.contains("人工核对")));
+}
+
 #[test]
 fn 四十G明说可万兆替代就折成万兆口() {
     let text = "接入交换机 48个千兆电口 2个40G光口（40G可用万兆替代） 1台；";

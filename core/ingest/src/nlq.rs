@@ -2425,9 +2425,19 @@ fn bom_layers_core(
         // 网关提示、机框 D-517、OLT 出口）；不排配件词会把 `40G光口模块` 落成 2 台交换机（R-06）。
         let has_40g_fiber = high_speed_fiber_count(seg).iter().any(|(r, c)| r == "40G" && *c > 0);
         let switch_here = seg.contains("交换机");
+        // round 625（T28 r31 既有 P3）：`双电源` / `40G光纤口` 是合法整机措辞，
+        // 不能被旧配件词表里的「电源」「光纤」挡成配件；先剥掉这些整机词再查配件词。
+        // 真配件（光纤模块/光纤跳线/光纤配线架/电源模块）仍会被「模块/跳线/配线架/电源」抓住。
+        let guard_seg = seg
+            .replace("双电源", "")
+            .replace("双路电源", "")
+            .replace("冗余电源", "")
+            .replace("光纤接口", "")
+            .replace("光纤端口", "")
+            .replace("光纤口", "");
         let acc_guard = ["模块", "线缆", "跳线", "配线架", "光纤", "电源", "板卡", "授权"]
             .iter()
-            .any(|k| seg.contains(k));
+            .any(|k| guard_seg.contains(k));
         if cu == 0
             && fi == 0
             && ten_pre == 0
@@ -5602,7 +5612,9 @@ fn rate_coded_fiber_counts(t: &str) -> Vec<(String, u32)> {
         // 50G 以上没有铜介质（50GBASE-T 不在产品库与任何常见商用规格里），
         // 「<速率≥50G>口」只可能是光口——原来这种写法被当「千兆电口」，
         // 4 个 400G 口读成 4 个千兆口，方向反得很彻底。
-        let fiber_word = b[i] == '光' && b[i + 1] == '口';
+        // round 625：`40G光纤口` 是口语里的合法写法（光纤 + 口），与「光口」同义。
+        let fiber_word = (b[i] == '光' && b[i + 1] == '口')
+            || (b[i] == '光' && i + 2 < b.len() && b[i + 1] == '纤' && b[i + 2] == '口');
         let bare_port = b[i] == '口' && !fiber_word;
         if !fiber_word && !bare_port {
             i += 1;
