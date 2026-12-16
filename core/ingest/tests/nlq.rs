@@ -5724,6 +5724,22 @@ fn fiber_accessories_are_not_port_demands() {
             "{text} 要判 pon 并出光单元 oos：{d}"
         );
     }
+    // round 639（T28 r48 观察项）：全角空格 / 制表符分隔也认（换行在切段阶段就当分行，不在此列）；
+    // `NG-PON2X` 数字后缀后接字母不算
+    for text in ["10G　PON 2台，24个电口", "10G\tPON 2台，24个电口"] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "pon" && l["qty"] == 2),
+            "{text} 要判 pon：{d}"
+        );
+    }
+    let d = demand_of("NG-PON2X 2台，24个电口");
+    let lines = d["lines"].as_array().expect("lines");
+    assert!(
+        lines.iter().any(|l| l["class"] == "switch") && !lines.iter().any(|l| l["class"] == "pon"),
+        "NG-PON2X 不许判 pon：{d}"
+    );
     for text in ["PON 2台，24个电口", "aPON 2台，24个电口", "XPON 2台，24个电口"] {
         let d = demand_of(text);
         let lines = d["lines"].as_array().expect("lines");

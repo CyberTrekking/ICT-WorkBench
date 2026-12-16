@@ -93,12 +93,15 @@ fn pon_word(s: &str) -> bool {
         let mut hit = false;
         while let Some(pos) = up[off..].find("PON") {
             let i = off + pos;
-            let next_ok = up[i + 3..]
+            // round 639（T28 r48 观察项）：PON 后的 ASCII 字母数字后缀只允许纯数字（`NG-PON2` 可以，
+            // `NG-PON2X` 不算）；全角空格 / 制表符 / 换行与 `-`、`_` 一样当分隔符。
+            let tail = up[i + 3..]
                 .chars()
-                .next()
-                .is_none_or(|c| !c.is_ascii_alphabetic());
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect::<String>();
+            let next_ok = tail.chars().all(|c| c.is_ascii_digit());
             let head = &up[..i];
-            let trimmed = head.trim_end_matches(['-', ' ', '_']);
+            let trimmed = head.trim_end_matches(|c: char| c == '-' || c == '_' || c.is_whitespace());
             let dashed = trimmed.len() < head.len();
             let start = trimmed
                 .char_indices()
