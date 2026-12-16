@@ -5891,6 +5891,57 @@ fn fiber_accessories_are_not_port_demands() {
         );
     }
     for text in [
+        "严禁防火墙 4个电口",
+        "严禁使用防火墙 4个电口",
+        "严禁配防火墙 4个电口",
+        "严禁采购防火墙 4个电口",
+        "不许配防火墙 4个电口",
+        "不许使用防火墙 4个电口",
+        "不愿配防火墙 4个电口",
+        "放弃防火墙 4个电口",
+        "无法配防火墙 4个电口",
+        "无法安装防火墙 4个电口",
+        "不需要在机房配防火墙 4个电口",
+        "不需要放在机房里的防火墙 4个电口",
+        "免配防火墙 4个电口",
+        "免用防火墙 4个电口",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "switch")
+                && !lines.iter().any(|l| l["class"] == "gateway" || l["class"] == "firewall"),
+            "{text} 否定句不许判成防火墙/网关：{d}"
+        );
+    }
+    for text in [
+        "防火墙免维护 4个电口",
+        "防火墙免费版 4个电口",
+        "防火墙免认证 4个电口",
+        "防火墙免授权 4个电口",
+        "防火墙免维护，4个电口",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "firewall"),
+            "{text} 免维护/免费不是否定：{d}"
+        );
+    }
+    for text in [
+        "路由器 4个电口 防火墙吞吐量4Gbps",
+        "网关 4个电口 防火墙性能4Gbps",
+        "路由器 4个电口 防火墙性能4Gbps",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "gateway")
+                && !lines.iter().any(|l| l["class"] == "firewall"),
+            "{text} 路由器/网关的防火墙吞吐旁述不算防火墙主设备：{d}"
+        );
+    }
+    for text in [
         "防火墙 性能4Gbps 4个电口",
         "防火墙 性能4Gbps，4个电口",
         "防火墙性能4Gbps 4个电口",
