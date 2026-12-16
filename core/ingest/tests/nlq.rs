@@ -5527,4 +5527,72 @@ fn fiber_accessories_are_not_port_demands() {
         "48 口照记：{d}"
     );
     assert_eq!(oos_pairs("48口POE交换机，光纤配线架2架"), vec![("光纤配线架".to_string(), 2)]);
+
+    // ⑫ round 618（T28 R22-1）：一段里写多个配件时要按出现顺序全都摘走，
+    //    不能因为词表顺序漏掉先写的那个，更不能把设备电口翻成光口。
+    let hard_slots = |text: &str| -> (Vec<(String, u64)>, Vec<(String, u64)>) {
+        let d = demand_of(text);
+        let sw = d["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["class"].as_str() == Some("switch"))
+            .unwrap_or_else(|| panic!("{text} 要出交换机层：{d}"));
+        let hs = sw["hard"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|h| {
+                Some((
+                    h["slot"].as_str()?.to_string(),
+                    h["at_least"].as_u64().unwrap_or(0),
+                ))
+            })
+            .collect::<Vec<_>>();
+        (hs, oos_pairs(text))
+    };
+    for (text, want_port, want_oos) in [
+        (
+            "24口交换机，光纤配线架2架，光纤跳线20根",
+            24u64,
+            vec![("光纤配线架", 2u64), ("光纤跳线", 20)],
+        ),
+        (
+            "24口交换机，光纤配线架2架，光纤配线箱3个",
+            24,
+            vec![("光纤配线架", 2), ("光纤配线箱", 3)],
+        ),
+        (
+            "24口交换机，24口RJ45配线架10架，光纤配线架2架",
+            24,
+            vec![("RJ45配线架", 10), ("光纤配线架", 2)],
+        ),
+        (
+            "8口交换机，光纤终端盒6个，光纤跳线20根",
+            8,
+            vec![("光纤终端盒", 6), ("光纤跳线", 20)],
+        ),
+        (
+            "48口POE交换机，光纤跳线20根，光纤配线架2架",
+            48,
+            vec![("光纤跳线", 20), ("光纤配线架", 2)],
+        ),
+    ] {
+        let (hs, oos) = hard_slots(text);
+        assert!(
+            !hs.iter().any(|(s, _)| s == "fiber_ports"),
+            "{text} 的电口不许被翻成光口：{hs:?}"
+        );
+        assert!(
+            hs.iter().any(|(s, n)| s == "copper_ports" && *n == want_port),
+            "{text} 要 copper {want_port}：{hs:?}"
+        );
+        let want: Vec<(String, u64)> = want_oos.iter().map(|(n, q)| (n.to_string(), *q)).collect();
+        assert_eq!(oos, want, "{text} 的配件按出现顺序全收：{oos:?}");
+    }
+    let d = demand_of("48口POE交换机，光纤跳线20根，光纤配线架2架");
+    assert!(
+        d["lines"][0]["hard"].as_array().unwrap().iter().any(|h| h["slot"] == "poe"),
+        "48口POE 仍带 poe：{d}"
+    );
 }

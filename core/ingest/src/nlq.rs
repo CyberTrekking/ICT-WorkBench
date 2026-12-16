@@ -1780,12 +1780,20 @@ fn bom_layers_core(
             .iter()
             .any(|d| owned.contains(d));
             if has_dev {
-                if let Some((name, qty, rest)) = split_accessory_clause(&owned) {
+                // round 618（T28 R22-1）：一段里可能写了不止一个配件，循环摘干净——
+                // 留一个带「光纤」的配件词在段里，前面的电口就会被带成光口。
+                let mut cut = false;
+                while let Some((name, qty, rest)) = split_accessory_clause(&owned) {
                     accessory_oos.push((name, qty));
+                    if rest == owned {
+                        break;
+                    }
                     owned = rest;
+                    cut = true;
+                }
+                if cut {
                     // round 617（T28 R21-3）：设备那半截没写台数时，这一段在 bom 里产不出层，
-                    // 整句退回自由文本——配件台数静默消失（探针口径：`24口交换机，光纤配线架2架`
-                    // 的 2 架没了）。按单台补上，与单句 `24口交换机` 同口径（都是 1 台）。
+                    // 整句退回自由文本——配件台数静默消失。按单台补上，与单句 `24口交换机` 同口径。
                     if !owned.is_empty() && qty_of(&owned).is_none() {
                         owned.push_str(" 1台");
                     }
@@ -6394,6 +6402,9 @@ fn fiber_accessory_word(seg: &str) -> Option<(String, String)> {
     // 出声用的展示串**照抄客户原话那一段**（最多往前 8 个字，遇标点/空格停）。
     // round 614（T28 R19-1）：原来拼 `「光纤{w}」`，而 w 自己已含「光纤」→ 文案成了
     // 「光纤光纤配线架」；`24口RJ45配线架` 又被改写成「光纤配线架」（客户根本没写光纤）。
+    // round 618（T28 R22-1）：按**出现位置**找配件，不按词表顺序——原来 `光纤跳线` 排在
+    // `光纤配线架` 前面，句子先写的配线架被挤掉，残留的「光纤」还把前面的电口带成光口。
+    let mut best: Option<(usize, &'static str)> = None;
     for acc in FIBER_ACCESSORIES {
         let mut from = 0usize;
         while let Some(p) = seg[from..].find(acc) {
@@ -6403,30 +6414,34 @@ fn fiber_accessory_word(seg: &str) -> Option<(String, String)> {
                 from = hit + acc.len();
                 continue;
             }
-            let before = &seg[..hit];
-            let mut start = hit;
-            let mut taken = 0usize;
-            for (i, c) in before.char_indices().rev() {
-                if matches!(c, '，' | ',' | '；' | ';' | '。' | '、' | '（' | '(' | ' ') {
-                    break;
-                }
-                taken += 1;
-                if taken > 8 {
-                    break;
-                }
-                start = i;
+            if best.is_none_or(|(b, _)| hit < b) {
+                best = Some((hit, acc));
             }
-            let disp: String = seg[start..hit + acc.len()].trim().to_string();
-            // 第二个值只给「配件另按「X N 根」」这句用：别把台数再拼一遍（「24个光纤跳线 N 根」）。
-            let bare = if disp.contains(&format!("光纤{acc}")) {
-                format!("光纤{acc}")
-            } else {
-                acc.to_string()
-            };
-            return Some((disp, bare));
+            break;
         }
     }
-    None
+    let (hit, acc) = best?;
+    let before = &seg[..hit];
+    let mut start = hit;
+    let mut taken = 0usize;
+    for (i, c) in before.char_indices().rev() {
+        if matches!(c, '，' | ',' | '；' | ';' | '。' | '、' | '（' | '(' | ' ') {
+            break;
+        }
+        taken += 1;
+        if taken > 8 {
+            break;
+        }
+        start = i;
+    }
+    let disp: String = seg[start..hit + acc.len()].trim().to_string();
+    // 第二个值只给「配件另按「X N 根」」这句用：别把台数再拼一遍（「24个光纤跳线 N 根」）。
+    let bare = if disp.contains(&format!("光纤{acc}")) {
+        format!("光纤{acc}")
+    } else {
+        acc.to_string()
+    };
+    Some((disp, bare))
 }
 
 /// round 617（T28 R21-1 / R21-3）：设备与配件同段时，把配件那半截连名字带台数切出来。
@@ -6485,8 +6500,13 @@ fn split_accessory_clause(seg: &str) -> Option<(String, u64, String)> {
             .take(take)
             .map(|c| c.len_utf8())
             .sum::<usize>();
-    let mut left = seg[..name_start].trim_end_matches(['，', ',', '、', '；', ';', ' ', '和', '及', '与']).to_string();
-    left.push_str(&seg[end_byte..]);
+    let left_head = seg[..name_start].trim_end_matches(['，', ',', '、', '；', ';', ' ', '和', '及', '与']);
+    let left_tail = seg[end_byte..].trim_start_matches(['，', ',', '、', '；', ';', ' ']);
+    let left = if left_head.is_empty() || left_tail.is_empty() {
+        format!("{left_head}{left_tail}")
+    } else {
+        format!("{left_head}，{left_tail}")
+    };
     Some((name, qty, left))
 }
 
