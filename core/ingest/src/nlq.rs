@@ -1786,11 +1786,15 @@ fn bom_layers_core(
         // 不切的话整段既没端口又带设备词，会被当成「另需采购」，等于把交换机报成配线架。
         let mut owned = raw0.to_string();
         {
+            // round 632（T28 r37 观察项②）：`AP 2台，24个理线架` 的 AP 台数写在设备后面，
+            // 原来这里不认 AP / 无线，整段被当配件吞掉；把 AP / 无线也认成设备词。
             let has_dev = [
-                "交换机", "路由器", "防火墙", "网关", "机框", "无线接入点",
+                "交换机", "路由器", "防火墙", "网关", "OLT", "机框", "无线接入点",
             ]
             .iter()
-            .any(|d| owned.contains(d));
+            .any(|d| owned.contains(d))
+                || ap_word(&owned)
+                || owned.contains("无线");
             if has_dev {
                 // round 618（T28 R22-1）：一段里可能写了不止一个配件，循环摘干净——
                 // 留一个带「光纤」的配件词在段里，前面的电口就会被带成光口。
@@ -1822,7 +1826,9 @@ fn bom_layers_core(
                 "无线AP", "面板", "服务器", "存储", "网桥",
             ]
             .iter()
-            .any(|d| raw.contains(d));
+            .any(|d| raw.contains(d))
+                || ap_word(raw)
+                || raw.contains("无线");
             // 段里还带端口需求（`24口LC光纤配线架，24个电口` 合并成一段时）就别整段当配件——
             // 那 24 个电口是客户要的口，走正常解析，配件由 `to_demand` 出口那句提示带走。
             // round 617（T28 R21-1 名字残缺同族）：`24芯LC端口配线架5架` 的「端口」在配件名里，

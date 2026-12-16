@@ -5512,10 +5512,33 @@ fn fiber_accessories_are_not_port_demands() {
         e.contains("要配 OLT 请补一句") && !e.contains("N 台交换机"),
         "小写 olt 也要指路 OLT：{e}"
     );
-    let e = demand_of_err("AP 2台，24个理线架").expect_err("AP+配件仍拒答");
+    // round 632（T28 r37 观察项②）：`AP 2台，24个理线架` 现在应出 AP 层 + 理线架另需采购，不再误拒
+    let d = demand_of("AP 2台，24个理线架");
+    let lines = d["lines"].as_array().expect("lines");
+    let ap = lines.iter().find(|l| l["class"] == "ap").expect("要有 AP 层");
+    assert_eq!(ap["qty"], 2, "AP 台数要保住：{d}");
     assert!(
-        e.contains("要配 AP 请补一句") && !e.contains("N 台交换机"),
-        "AP 拒答要指路 AP，不许说配交换机：{e}"
+        lines
+            .iter()
+            .any(|l| l["class"] == "out_of_scope"
+                && l["label"].as_str().is_some_and(|s| s.contains("理线架"))
+                && l["qty"] == 24),
+        "理线架要进另需采购且带 24：{d}"
+    );
+    assert!(
+        !lines.iter().any(|l| l["class"] == "switch"),
+        "不许出现交换机层：{d}"
+    );
+    // 无台数 AP 与配件同句：按单台 AP 成层（与 round 617 设备半截无台数补 1 台同口径），配件另采
+    let d = demand_of("AP，24个理线架");
+    let lines = d["lines"].as_array().expect("lines");
+    assert!(
+        lines.iter().any(|l| l["class"] == "ap" && l["qty"] == 1),
+        "无台数 AP 按 1 台成层：{d}"
+    );
+    assert!(
+        lines.iter().any(|l| l["class"] == "out_of_scope" && l["label"].as_str().is_some_and(|s| s.contains("理线架"))),
+        "配件仍进另需采购：{d}"
     );
     // 没写设备台数时，纯配件拒答保持原文案
     let e = demand_of_err("交换机，24个理线架").expect_err("没台数也拒答");
