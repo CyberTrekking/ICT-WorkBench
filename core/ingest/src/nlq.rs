@@ -162,11 +162,15 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
         "模块", "光口", "电口", "万兆", "千兆", "百兆", "无线", "功能", "授权", "冗余",
         "双机", "堆叠", "三层", "二层",
     ];
-    const PROHIBIT: [&str; 28] = [
+    const PROHIBIT: [&str; 15] = [
         "严禁", "禁止", "不许", "不准", "不得", "勿", "杜绝", "排除", "放弃", "拒绝",
-        "不允许", "不接受", "不批", "禁止配", "不可以", "不采购", "不购买", "不买", "不选",
-        "不选用", "不采用", "不使用", "不部署", "不装", "不安装", "不新增", "不再采购",
-        "不再使用",
+        "不允许", "不接受", "不批", "禁止配", "不可以",
+    ];
+    // 动作型否定：宾语是光模块/模块时属于属性否定（`不采购光模块的防火墙` 仍是防火墙），
+    // 宾语是整机（PoE/万兆防火墙）时才否定设备存在。
+    const PROHIBIT_ACTION: [&str; 13] = [
+        "不采购", "不购买", "不买", "不选", "不选用", "不采用", "不使用", "不部署",
+        "不装", "不安装", "不新增", "不再采购", "不再使用",
     ];
     // 属性修饰短语（以「的」结尾）：先说「支持/做/挂墙/上架/选配/配置/安装」等，
     // 与存在性动作（采购/部署/使用/安装一台…）区分开。
@@ -220,6 +224,12 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
                 head = pre[..cut].trim_end();
                 tail = &pre[cut..];
             }
+            // `不选`+`配…` 合起来是 `不选配`，不是「不选防火墙」，别让短前缀 `不选` 抢先命中。
+            if head.ends_with("不选") && tail.starts_with('配') {
+                let cut = k + '配'.len_utf8();
+                head = pre[..cut].trim_end();
+                tail = &pre[cut..];
+            }
             if head.is_empty() || !NEG_TRIGGER.iter().any(|w| head.ends_with(w)) {
                 continue;
             }
@@ -227,10 +237,14 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
             if PROHIBIT.iter().any(|w| head.ends_with(w)) {
                 return true;
             }
+            let module_attr = tail.contains("光模块") || tail.contains("模块");
+            if !module_attr && PROHIBIT_ACTION.iter().any(|w| head.ends_with(w)) {
+                return true;
+            }
             // 以「的」结尾：先分属性短语（支持PoE的/挂墙安装的/配置的）与存在性动作（采购PoE的/安装PoE的），
             // 属性短语才按属性否定放过，存在性动作否定设备存在。
             if tail.trim_end().ends_with('的') {
-                if attr_participle(tail) {
+                if module_attr || attr_participle(tail) {
                     return false;
                 }
                 if EXIST_ACTIONS.iter().any(|w| tail.contains(w)) {
@@ -269,11 +283,16 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
             return false;
         }
         if let Some(w) = NEG_POST.iter().find(|w| t.starts_with(**w)) {
-            let rest = t[w.len()..].trim_start();
-            // 能力/接口描述（`防火墙不支持PoE`、`不提供光口`、`不能做NAT`、`不可少`）不是否定设备存在。
+            let raw_rest = &t[w.len()..];
+            let had_space = raw_rest.starts_with(char::is_whitespace);
+            let rest = raw_rest.trim_start();
+            // 能力/接口描述（`防火墙不支持PoE`、`不提供光口`、`不能做NAT`、`不可少`、`不支持4个电口`）
+            // 不是否定设备存在；带空格的 `不支持 4个电口` 仍按整机否定。
             let capability = rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-                || (rest.starts_with(|c: char| c.is_ascii_digit())
-                    && ["光口", "万兆", "千兆", "百兆", "PoE", "poe", "GE", "SFP", "双"]
+                || (!had_space
+                    && rest.starts_with(|c: char| c.is_ascii_digit())
+                    && ["光口", "电口", "万兆", "千兆", "百兆", "PoE", "poe", "GE", "SFP", "双",
+                        "10G", "40G", "25G", "100G"]
                         .iter()
                         .any(|k| rest.contains(k)))
                 || ["做", "支持", "少", "光口", "电口", "万兆", "千兆", "百兆", "三层",
