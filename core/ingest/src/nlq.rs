@@ -3054,9 +3054,11 @@ fn bom_layers_core(
             "firewall"
         } else if seg.contains("路由器") || seg.contains("网关") {
             "gateway"
-        } else if ["GPON", "gpon", "EPON", "epon", "光单元", "ONU", "OLT"]
-            .iter()
-            .any(|k| seg.contains(k))
+        } else if seg.to_uppercase().contains("GPON")
+            || seg.to_uppercase().contains("EPON")
+            || seg.contains("光单元")
+            || olt_word(seg)
+            || onu_word(seg)
         {
             "pon"
         } else if ap_named {
@@ -8079,9 +8081,13 @@ pub fn digest(text: &str) -> Nlq {
     n.modules_full = ["满配光模块", "配齐光模块", "光模块全套", "满配SFP", "满配光", "配齐光"]
         .iter()
         .any(|k| t.contains(k));
-    n.pon = ["GPON", "gpon", "EPON", "epon", "光单元", "ONU", "OLT"]
-        .iter()
-        .any(|k| t.contains(k));
+    // round 635（T28 r43 观察项）：原来裸 `contains("ONU"/"OLT")` 会把 BOLTON / BONUS 这类英文词
+    // 误判成光单元，凭空多一条「GPON/EPON 光单元（ONU/OLT）」另需采购；改用字母边界 + 大小写无关。
+    n.pon = t.to_uppercase().contains("GPON")
+        || t.to_uppercase().contains("EPON")
+        || t.contains("光单元")
+        || olt_word(t)
+        || onu_word(t);
     // D-539：25G/40G/100G 光口没有槽位，先记账并明示，不许静默丢
     n.high_speed = high_speed_fiber_count(t);
     // D-586：25G / 40G 电口同样没有槽位，按普通电口记账但必须在结果页说清速率不足

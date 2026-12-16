@@ -5622,6 +5622,48 @@ fn fiber_accessories_are_not_port_demands() {
         let e = demand_of_err(text).expect_err("OLT/ONU 混写无线仍拒答");
         assert!(!e.contains("交换机"), "{text} 不许回成交换机：{e}");
     }
+    // round 635（T28 r43 观察项）：旧路径 n.pon 原来裸 contains("ONU"/"OLT") 会把 BOLTON / BONUS
+    // 误判出「GPON/EPON 光单元（ONU/OLT）」另需采购；改字母边界后这些英文词不再出光单元 oos。
+    for text in ["BOLTON 2台，无线 2台", "BONUS 2台，无线 2台", "oltap 2台，无线 2台"] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "ap" && l["qty"] == 2),
+            "{text} 仍要出 ap qty=2：{d}"
+        );
+        let top_oos = d["out_of_scope"].as_array().cloned().unwrap_or_default();
+        assert!(
+            !top_oos.iter().any(|x| x.as_str().is_some_and(|s| s.contains("光单元")))
+                && !lines.iter().any(|l| l["class"] == "out_of_scope"
+                    && l["label"].as_str().is_some_and(|s| s.contains("光单元"))),
+            "{text} 不许凭空出光单元 oos：{d}"
+        );
+    }
+    // 正向：小写 olt / onu 带端口仍是 pon 并出光单元 oos；bolt 这类子串词仍是 switch
+    for text in ["olt 2台，24个电口", "Olt 2台，24个电口", "onu 2台，24个电口"] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "pon" && l["qty"] == 2),
+            "{text} 要识别成 pon：{d}"
+        );
+        let top_oos = d["out_of_scope"].as_array().cloned().unwrap_or_default();
+        assert!(
+            top_oos.iter().any(|x| x.as_str().is_some_and(|s| s.contains("光单元")))
+                || lines.iter().any(|l| l["class"] == "out_of_scope"
+                    && l["label"].as_str().is_some_and(|s| s.contains("光单元"))),
+            "{text} 要出光单元 oos：{d}"
+        );
+    }
+    let d = demand_of("bolt 2台，24个电口");
+    let lines = d["lines"].as_array().expect("lines");
+    let top_oos = d["out_of_scope"].as_array().cloned().unwrap_or_default();
+    assert!(
+        lines.iter().any(|l| l["class"] == "switch")
+            && !lines.iter().any(|l| l["class"] == "pon" || l["class"] == "out_of_scope")
+            && !top_oos.iter().any(|x| x.as_str().is_some_and(|s| s.contains("光单元"))),
+        "bolt 子串不误判成 pon：{d}"
+    );
     // 带端口规格的无线句不被当成无端口 AP：40G 光口提示保留
     let d = demand_of("无线 2台，4个40G光口");
     let notes = d["parse_notes"].as_array().cloned().unwrap_or_default();
