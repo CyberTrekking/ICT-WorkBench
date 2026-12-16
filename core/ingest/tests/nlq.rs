@@ -5699,4 +5699,24 @@ fn fiber_accessories_are_not_port_demands() {
         let want: Vec<(String, u64)> = want_oos.iter().map(|(n, q)| (n.to_string(), *q)).collect();
         assert_eq!(oos, want, "{text} 的配件名与台数要对：{oos:?}");
     }
+
+    // ⑯ round 622（T28 r26 观察项）：`光纤宽带 / 光纤到户 / 光纤接入 / 光纤信号 / 裸光纤 / 裸光纤`
+    //   是业务描述、不是端口需求，不再因为「非配件词」就一律落成光口；`光纤口 / 光纤接口` 仍算端口。
+    for text in [
+        "24口交换机，2个光纤宽带",
+        "24口交换机，2个光纤到户",
+        "24口交换机，2个光纤接入",
+        "24口交换机，2个光纤入户",
+        "24口交换机，2个光纤信号",
+    ] {
+        let (hs, _) = hard_slots(text);
+        assert!(
+            hs.iter().any(|(s, n)| s == "copper_ports" && *n == 24),
+            "{text} 仍要 copper 24：{hs:?}"
+        );
+        assert!(
+            !hs.iter().any(|(s, _)| s.starts_with("fiber")),
+            "{text} 不是光口需求，不许落 fiber：{hs:?}"
+        );
+    }
 }

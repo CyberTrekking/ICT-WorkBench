@@ -6285,18 +6285,28 @@ fn fiber_port_suffix(after: &str) -> bool {
     a.starts_with("口") || a.starts_with("接口") || a.starts_with("端口")
 }
 
-/// `光纤…` 这串字是不是**端口**口径（`光纤` / `光纤模块` / 句子到此为止 都算）。
-/// 只在 `光纤` 后面紧跟配件词、且配件词后面没再跟「口 / 接口 / 端口」时返回 false。
+/// `光纤…` 这串字是不是**端口**口径：只有「光纤 + 口/接口/端口」或
+/// 「光纤 + 配件词 + 口/接口/端口」（`光纤跳线接口`、`光纤配线架端口`）才算。
+/// round 622（T28 r26 观察项）：`光纤宽带 / 光纤到户 / 光纤接入 / 光纤信号 / 裸光纤` 是业务描述、不是端口需求，
+/// 不再因为「非配件词」就一律当成光口。
 fn fiber_word_is_port(rest: &str) -> bool {
     let Some(tail) = rest.strip_prefix("光纤") else {
         return false;
     };
+    if tail.is_empty() || fiber_port_suffix(tail) {
+        return true;
+    }
+    // 业务描述不是端口需求（`光纤宽带 / 光纤到户 / 光纤入户 / 光纤接入 / 光纤信号 / 光纤专线`）。
+    const NON_PORT: [&str; 7] = ["宽带", "到户", "入户", "接入", "信号", "专线", "上网"];
+    if NON_PORT.iter().any(|w| tail.starts_with(w)) {
+        return false;
+    }
     for w in FIBER_ACCESSORIES {
         if let Some(after) = tail.strip_prefix(w) {
             return fiber_port_suffix(after);
         }
     }
-    true
+    false
 }
 
 /// 数字后面那一截里，是不是「（口 / 接口 / 端口）? + 光纤 + 配件词」。
