@@ -5775,6 +5775,45 @@ fn fiber_accessories_are_not_port_demands() {
             "{text} 带台数口径保持 {class}：{d}"
         );
     }
+    // round 640 返工（T28 r50 BLOCK）：否定 / 另购 / 方位旁述里的防火墙/路由器/网关不算主设备
+    for text in [
+        "交换机 4个电口，不需要防火墙",
+        "24口交换机，4个电口，不含防火墙",
+        "交换机 4个电口，防火墙另购",
+        "交换机 4个电口，不配路由器",
+        "交换机 4个电口，网关不用",
+        "1000M交换机 4个电口，防火墙后面接",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "switch")
+                && !lines.iter().any(|l| l["class"] == "gateway" || l["class"] == "firewall"),
+            "{text} 否定/旁述不许改品类：{d}"
+        );
+    }
+    let d = demand_of("路由器 4个电口，不需要防火墙");
+    let lines = d["lines"].as_array().expect("lines");
+    assert!(
+        lines.iter().any(|l| l["class"] == "gateway" && l["qty"] == 1)
+            && !lines.iter().any(|l| l["class"] == "firewall"),
+        "路由器 4个电口，不需要防火墙 要判 gateway 不是 firewall：{d}"
+    );
+    // 逗号拆段占位句也要按主导品类标类
+    for (text, class) in [
+        ("路由器 4个电口，交换机2台", "gateway"),
+        ("防火墙 4个电口，交换机2台", "firewall"),
+        ("路由器 4个电口，防火墙2台", "gateway"),
+        ("网关 4个电口，路由器2台", "gateway"),
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        let first = &lines[0];
+        assert!(
+            first["class"] == class && first["qty"] == 1,
+            "{text} 第一段占位要判 {class}：{d}"
+        );
+    }
     // 交换机 / AP 句不受影响
     for (text, class) in [("24口交换机", "switch"), ("交换机 4个电口", "switch")] {
         let d = demand_of(text);

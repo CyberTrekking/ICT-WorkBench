@@ -127,6 +127,31 @@ fn pon_word(s: &str) -> bool {
     }
 }
 
+/// round 640 返工（T28 r50 BLOCK）：防火墙 / 路由器 / 网关的品类词只在「主导这台设备的小句」里认——
+/// 整句子串匹配会把否定、另购备注、拓扑方位旁述误当主设备（`交换机 4个电口，不需要防火墙`、
+/// `1000M交换机 4个电口，防火墙后面接`）；含否定/旁述词的小句整句跳过，再看下一小句。
+fn device_clause_class(s: &str) -> Option<&'static str> {
+    const NEG: [&str; 12] = [
+        "不需要", "不含", "不配", "不用", "无需", "不选", "另购", "另采", "不经过", "绕过",
+        "后面", "前面",
+    ];
+    for clause in s.split(['，', ',', '；', ';', '。']) {
+        if NEG.iter().any(|w| clause.contains(w)) {
+            continue;
+        }
+        if clause.contains("之后") || clause.contains("之前") {
+            continue;
+        }
+        if clause.contains("防火墙") {
+            return Some("firewall");
+        }
+        if clause.contains("路由器") || clause.contains("网关") {
+            return Some("gateway");
+        }
+    }
+    None
+}
+
 pub fn ap_word(s: &str) -> bool {
     let up = s.to_uppercase();
     up.match_indices("AP").any(|(i, _)| {
@@ -2331,7 +2356,11 @@ fn bom_layers_core(
                     if fi > 0 {
                         hard.push(json!({"slot": "fiber_ports", "at_least": fi}));
                     }
-                    let class = if looks_like_ap(seg) { "ap" } else { "switch" };
+                    // round 640 返工（T28 r50 BLOCK）：逗号拆段占位句同样按主导品类标类，
+                    // `路由器 4个电口，交换机2台` 的第一段不许硬编码成 switch。
+                    // 范围：本轮只对齐防火墙 / 路由器 / 网关；pon 占位不在此改（bom 的 real 计数不含 pon，
+                    // 单改 class 会把 `OLT 4个电口，交换机2台` 送到单句路径按 2 台合并，另立轮次收口）。
+                    let class = device_clause_class(seg).unwrap_or(if looks_like_ap(seg) { "ap" } else { "switch" });
                     lines.push(json!({
                         "class": class,
                         "qty": 1,
@@ -8772,10 +8801,9 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
             // round 640（D-486 / D-503）：单行带端口这条路原来只认 pon / ap / switch，
             // `路由器 4个电口`、`防火墙 4个电口`（没写台数）被并成一台交换机；与有台数的
             // `路由器2台，4个电口` 同口径——防火墙自成一类、路由器/网关归 gateway。
-            "class": if title.contains("防火墙") {
-                "firewall"
-            } else if title.contains("路由器") || title.contains("网关") {
-                "gateway"
+            // 返工（T28 r50 BLOCK）：改走 device_clause_class，否定/旁述小句不算主导设备。
+            "class": if let Some(c) = device_clause_class(title) {
+                c
             } else if n.pon {
                 "pon"
             } else if ap_only_line {
