@@ -5611,8 +5611,17 @@ fn fiber_accessories_are_not_port_demands() {
     // 交换机 / OLT 混写无线仍按原口径拒答，不许静默吞掉前者
     let e = demand_of_err("交换机2台，无线 2台").expect_err("交换机缺端口仍拒答");
     assert!(e.contains("交换机") && e.contains("端口"), "交换机拒答要保留：{e}");
-    let e = demand_of_err("OLT 2台，无线 2台").expect_err("OLT 句仍拒答");
-    assert!(!e.contains("交换机"), "OLT 句不许回成交换机：{e}");
+    for text in [
+        "OLT 2台，无线 2台",
+        "olt 2台，无线 2台",
+        "Olt 2台，无线 2台",
+        "无线 2台，olt 2台",
+        "onu 2台，无线 2台",
+        "无线 2台，onu 2台",
+    ] {
+        let e = demand_of_err(text).expect_err("OLT/ONU 混写无线仍拒答");
+        assert!(!e.contains("交换机"), "{text} 不许回成交换机：{e}");
+    }
     // 带端口规格的无线句不被当成无端口 AP：40G 光口提示保留
     let d = demand_of("无线 2台，4个40G光口");
     let notes = d["parse_notes"].as_array().cloned().unwrap_or_default();

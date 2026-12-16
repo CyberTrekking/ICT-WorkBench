@@ -50,6 +50,17 @@ fn olt_word(s: &str) -> bool {
     })
 }
 
+/// round 634 返工（T28 r42 BLOCK）：ONU 与 OLT 同样按字母边界、大小写无关判。
+fn onu_word(s: &str) -> bool {
+    let up = s.to_uppercase();
+    up.match_indices("ONU").any(|(i, _)| {
+        let prev = up[..i].chars().next_back();
+        let next = up[i + 3..].chars().next();
+        let ascii = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic());
+        !ascii(prev) && !ascii(next)
+    })
+}
+
 pub fn ap_word(s: &str) -> bool {
     let up = s.to_uppercase();
     up.match_indices("AP").any(|(i, _)| {
@@ -2514,9 +2525,11 @@ fn bom_layers_core(
                 // 的纯无线句（`无线 2台` / `无线 2台，24个理线架`）；`2台无线` 仍走原来的 to_demand，
                 // 有交换机 / 防火墙 / OLT 等混合句一律让位给各自原判定，不吞它们的提示和拒答。
                 || (seg.contains("无线")
-                    && !["交换机", "路由器", "防火墙", "网关", "OLT", "机框", "面板", "服务器", "存储", "ONU", "光猫", "网桥", "控制器"]
+                    && !["交换机", "路由器", "防火墙", "网关", "机框", "面板", "服务器", "存储", "光猫", "网桥", "控制器"]
                         .iter()
                         .any(|d| seg.contains(d))
+                    && !olt_word(seg)
+                    && !onu_word(seg)
                     && !["电口", "光口", "端口", "接口", "网口", "模块"]
                         .iter()
                         .any(|d| seg.contains(d))
@@ -7916,11 +7929,13 @@ pub fn digest(text: &str) -> Nlq {
     // 句里还写了交换机 / 路由 / 防火墙 / 网关 / OLT 等其它设备，或写了电口 / 光口 / 模块等端口规格时，
     // 这个台数可能是别的设备的，不能抢成 AP（否则混合句的防火墙吞吐提示 / 交换机拒答会被吞）。
     let other_dev_here = [
-        "交换机", "路由器", "防火墙", "网关", "OLT", "机框", "面板", "服务器", "存储",
-        "ONU", "光猫", "网桥", "控制器",
+        "交换机", "路由器", "防火墙", "网关", "机框", "面板", "服务器", "存储",
+        "光猫", "网桥", "控制器",
     ]
     .iter()
-    .any(|d| t.contains(d));
+    .any(|d| t.contains(d))
+        || olt_word(t)
+        || onu_word(t);
     let port_spec_here = ["电口", "光口", "端口", "接口", "网口", "模块"]
         .iter()
         .any(|d| t.contains(d));
