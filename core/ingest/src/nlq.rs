@@ -85,7 +85,43 @@ fn pon_word(s: &str) -> bool {
                     "X" | "G" | "N" | "XG" | "XGS" | "NG" | "10G" | "25G" | "50G" | "100G" | "5G" | "2G" | "1G"
                 )
         })
-    })
+    }) || {
+        // round 638（T28 r47 观察项）：连字符 / 空格拆开的 PON 制式写法——`XG-PON` / `XGS-PON` /
+        // `NG-PON2` / `10G-PON` / `10G PON` / `2.5G PON` 原来一个都不命中，会被配成交换机；
+        // 只认「制式前缀 + 分隔符 + PON」，裸 `PON` 不认（既有口径不动）。
+        let mut off = 0usize;
+        let mut hit = false;
+        while let Some(pos) = up[off..].find("PON") {
+            let i = off + pos;
+            let next_ok = up[i + 3..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_ascii_alphabetic());
+            let head = &up[..i];
+            let trimmed = head.trim_end_matches(['-', ' ', '_']);
+            let dashed = trimmed.len() < head.len();
+            let start = trimmed
+                .char_indices()
+                .rev()
+                .take_while(|&(_, c)| c.is_ascii_alphanumeric())
+                .last()
+                .map(|(j, _)| j)
+                .unwrap_or(trimmed.len());
+            let run = &trimmed[start..];
+            if dashed
+                && next_ok
+                && matches!(
+                    run,
+                    "XG" | "XGS" | "NG" | "10G" | "25G" | "50G" | "100G" | "2.5G" | "2G" | "1G" | "5G"
+                )
+            {
+                hit = true;
+                break;
+            }
+            off = i + 3;
+        }
+        hit
+    }
 }
 
 pub fn ap_word(s: &str) -> bool {

@@ -5713,6 +5713,25 @@ fn fiber_accessories_are_not_port_demands() {
             "{text} 要判 pon 并出光单元 oos：{d}"
         );
     }
+    // round 638（T28 r47 观察项）：连字符 / 空格拆开的 PON 制式写法也识别；裸 PON 不动（仍 switch）
+    for text in ["XG-PON 2台，24个电口", "XGS-PON 2台，24个电口", "NG-PON2 2台，24个电口", "10G-PON 2台，24个电口", "10G PON 2台，24个电口", "2.5G PON 2台，24个电口"] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        let top_oos = d["out_of_scope"].as_array().cloned().unwrap_or_default();
+        assert!(
+            lines.iter().any(|l| l["class"] == "pon" && l["qty"] == 2)
+                && top_oos.iter().any(|x| x.as_str().is_some_and(|s| s.contains("光单元"))),
+            "{text} 要判 pon 并出光单元 oos：{d}"
+        );
+    }
+    for text in ["PON 2台，24个电口", "aPON 2台，24个电口", "XPON 2台，24个电口"] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "switch" && !lines.iter().any(|l| l["class"] == "pon")),
+            "{text} 不许判 pon：{d}"
+        );
+    }
     // 带端口规格的无线句不被当成无端口 AP：40G 光口提示保留
     let d = demand_of("无线 2台，4个40G光口");
     let notes = d["parse_notes"].as_array().cloned().unwrap_or_default();
