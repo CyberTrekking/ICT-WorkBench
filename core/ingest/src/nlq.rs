@@ -2420,15 +2420,19 @@ fn bom_layers_core(
         // round 624（T28 遗留 P3）：`交换机2台主备，4个40G光口` 只写 40G 光口时，
         // `cu/fi` 都是 0——原来整段掉「另需采购/超库能力」，连 2 台主备交换机都没落行。
         // 40G 有真槽位 `fiber_40g_ports`（round 437），带设备词 + 台数时放行走正常交换机行。
+        // round 624 返工（T28 r30 回归 A/B）：只放行「交换机」且不带配件词的段。
+        // 放宽到路由器/防火墙/网关/机框/OLT 会绕过块内各自的专用分支（防火墙吞吐 D-503、
+        // 网关提示、机框 D-517、OLT 出口）；不排配件词会把 `40G光口模块` 落成 2 台交换机（R-06）。
         let has_40g_fiber = high_speed_fiber_count(seg).iter().any(|(r, c)| r == "40G" && *c > 0);
-        let dev_word_here = ["交换机", "路由器", "防火墙", "网关", "OLT", "机框"]
+        let switch_here = seg.contains("交换机");
+        let acc_guard = ["模块", "线缆", "跳线", "配线架", "光纤", "电源", "板卡", "授权"]
             .iter()
             .any(|k| seg.contains(k));
         if cu == 0
             && fi == 0
             && ten_pre == 0
             && hs_copper_pre == 0
-            && !(has_40g_fiber && dev_word_here && qty > 0)
+            && !(has_40g_fiber && switch_here && !acc_guard && qty > 0)
         {
             // 「防火墙 1 台」这种：没有端口数，但它是真需求，不能静默丢掉。
             // 只放行出口类（网关/路由/防火墙），其余（摄像机等）仍交给 out_of_scope 那条路。

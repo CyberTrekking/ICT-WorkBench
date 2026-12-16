@@ -2122,6 +2122,39 @@ fn 只写40G光口的交换机行不再掉另需采购() {
     let (lines3, notes3) = bom_layers("接入交换机 48个千兆电口 1台；核心 24个40G口 2台").expect("清单");
     assert!(lines3.iter().any(|l| l["class"] == "out_of_scope"), "核心裸 40G 段仍单列：{lines3:?}");
     assert!(notes3.iter().any(|n| n.contains("40G 光口")), "提示仍在：{notes3:?}");
+
+    // round 624 返工（T28 r30 回归 A/B）：
+    //   A. 配件词（模块等）不能被放行成整机交换机行（R-06）；
+    //   B. 防火墙吞吐、网关出口口径、机框/OLT 专用出口不许被绕过。
+    for text in ["交换机2台，4个40G光口模块", "交换机2台，4个40G光口模块，2个40G光模块"] {
+        let (ls, ns) = bom_layers(text).expect("配件句要有配件出口");
+        assert!(
+            !ls.iter().any(|l| l["class"] == "switch" || l["hard"].to_string().contains("fiber_40g_ports")),
+            "{text} 不该落成交换机行：{ls:?}"
+        );
+        let joined = ns.join(" | ");
+        assert!(joined.contains("配件"), "{text} 要点名配件：{joined}");
+    }
+    let (fw_lines, fw_notes) = bom_layers("防火墙2台，4个40G光口，吞吐量4Gbps").expect("防火墙行");
+    assert_eq!(fw_lines[0]["class"], "firewall");
+    assert_eq!(fw_lines[0]["expect"][0]["slot"], "fw_throughput_gbps");
+    assert_eq!(fw_lines[0]["expect"][0]["demand"], 4.0);
+    assert!(fw_notes.iter().any(|n| n.contains("下单前必须按该型号彩页人工核对")), "{fw_notes:?}");
+    let (_, fw_notes2) = bom_layers("防火墙2台，4个40G光口").expect("防火墙行");
+    assert!(fw_notes2.iter().any(|n| n.contains("防火墙没写吞吐量")), "{fw_notes2:?}");
+    for text in ["路由器2台，4个40G光口", "网关2台，4个40G光口"] {
+        let (ls, ns) = bom_layers(text).expect("网关行");
+        assert_eq!(ls[0]["class"], "gateway", "{text}: {ls:?}");
+        assert!(ns.iter().any(|n| n.contains("按出口网关这一类配")), "{text}: {ns:?}");
+    }
+    for text in ["机框2台，4个40G光口", "OLT 2台，4个40G光口"] {
+        if let Some((ls, _)) = bom_layers(text) {
+            assert!(
+                ls.iter().all(|l| l["class"] == "out_of_scope"),
+                "{text} 应走超库/另需出口，不许落成可配单行：{ls:?}"
+            );
+        }
+    }
 }
 
 #[test]
