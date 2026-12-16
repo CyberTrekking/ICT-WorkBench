@@ -2510,9 +2510,20 @@ fn bom_layers_core(
             if looks_like_ap(seg)
                 || seg.contains("吸顶")
                 || seg.contains("面板")
-                // round 634：写了台数的裸「无线」（`无线 2台` / `无线 2台，24个理线架`）也算 AP 层，
-                // 与 `2台无线` / `无线AP 2台` 同一口径；控制器（上面已 continue）与网桥不是 AP。
-                || (seg.contains("无线") && !seg.contains("网桥") && !seg.contains("控制器"))
+                // round 634 返工（T28 r41 BLOCK）：只放行「无线写在台数前面、句里没有其它设备和端口规格」
+                // 的纯无线句（`无线 2台` / `无线 2台，24个理线架`）；`2台无线` 仍走原来的 to_demand，
+                // 有交换机 / 防火墙 / OLT 等混合句一律让位给各自原判定，不吞它们的提示和拒答。
+                || (seg.contains("无线")
+                    && !["交换机", "路由器", "防火墙", "网关", "OLT", "机框", "面板", "服务器", "存储", "ONU", "光猫", "网桥", "控制器"]
+                        .iter()
+                        .any(|d| seg.contains(d))
+                    && !["电口", "光口", "端口", "接口", "网口", "模块"]
+                        .iter()
+                        .any(|d| seg.contains(d))
+                    && seg
+                        .find("无线")
+                        .zip(seg.find(|c: char| c.is_ascii_digit()))
+                        .is_some_and(|(w, d)| w < d))
             {
                 let label: String = clip(&disp, 24);
                 let mut hard = Vec::new();
@@ -7901,10 +7912,22 @@ pub fn digest(text: &str) -> Nlq {
     // round 634（T28 r40 后续观察）：台数写在「无线」后面（`无线 2台` / `无线 2台，24个理线架`）
     // 时上面只认「台无线」这种数字在前的写法，于是明明写了 2 台还被拒答「没写几台」。
     // 与 `2台无线` 同一口径：按 2 台成 AP 层；控制器 / 网桥不是 AP，不套用。
+    // round 634 返工（T28 r41 BLOCK）：只在「这句确实是无线需求」时取台数——
+    // 句里还写了交换机 / 路由 / 防火墙 / 网关 / OLT 等其它设备，或写了电口 / 光口 / 模块等端口规格时，
+    // 这个台数可能是别的设备的，不能抢成 AP（否则混合句的防火墙吞吐提示 / 交换机拒答会被吞）。
+    let other_dev_here = [
+        "交换机", "路由器", "防火墙", "网关", "OLT", "机框", "面板", "服务器", "存储",
+        "ONU", "光猫", "网桥", "控制器",
+    ]
+    .iter()
+    .any(|d| t.contains(d));
+    let port_spec_here = ["电口", "光口", "端口", "接口", "网口", "模块"]
+        .iter()
+        .any(|d| t.contains(d));
     if n.aps.is_none()
         && t.contains("无线")
-        && !t.contains("控制器")
-        && !t.contains("网桥")
+        && !other_dev_here
+        && !port_spec_here
     {
         if let Some(v) = qty_of_device(t, "无线") {
             n.hits.push(Hit {

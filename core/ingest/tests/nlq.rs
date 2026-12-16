@@ -5581,6 +5581,63 @@ fn fiber_accessories_are_not_port_demands() {
         lines.iter().any(|l| l["class"] == "bridge" && l["qty"] == 2),
         "无线网桥仍是网桥：{d}"
     );
+    // round 634 返工（T28 r41 BLOCK）：混写其它设备的句子不许被裸「无线」吞成 AP——
+    // 路由器 / 网关 / 防火墙各自成原品类，交换机继续拒答缺端口，OLT 继续拒答。
+    for (text, class) in [
+        ("路由器2台，无线 2台", "gateway"),
+        ("网关2台，无线 2台", "gateway"),
+        ("防火墙2台，无线 2台", "firewall"),
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == class && l["qty"] == 2) &&
+                !lines.iter().any(|l| l["class"] == "ap"),
+            "{text} 要保留 {class} 且不出 AP：{d}"
+        );
+    }
+    // 防火墙吞吐量必须继续提示人工核对（D-503），不许被无线吞掉
+    let d = demand_of("防火墙2台，4个40G光口，吞吐量4Gbps，无线 2台");
+    let lines = d["lines"].as_array().expect("lines");
+    assert!(
+        lines.iter().any(|l| l["class"] == "firewall" && l["qty"] == 2),
+        "防火墙层要保住：{d}"
+    );
+    let notes = d["parse_notes"].as_array().cloned().unwrap_or_default();
+    assert!(
+        notes.iter().any(|x| x.as_str().is_some_and(|s| s.contains("人工核对"))),
+        "防火墙吞吐人工核对提示不许丢：{d}"
+    );
+    // 交换机 / OLT 混写无线仍按原口径拒答，不许静默吞掉前者
+    let e = demand_of_err("交换机2台，无线 2台").expect_err("交换机缺端口仍拒答");
+    assert!(e.contains("交换机") && e.contains("端口"), "交换机拒答要保留：{e}");
+    let e = demand_of_err("OLT 2台，无线 2台").expect_err("OLT 句仍拒答");
+    assert!(!e.contains("交换机"), "OLT 句不许回成交换机：{e}");
+    // 带端口规格的无线句不被当成无端口 AP：40G 光口提示保留
+    let d = demand_of("无线 2台，4个40G光口");
+    let notes = d["parse_notes"].as_array().cloned().unwrap_or_default();
+    assert!(
+        notes.iter().any(|x| x.as_str().is_some_and(|s| s.contains("40G"))),
+        "40G 光口提示要保留：{d}"
+    );
+    assert!(
+        !d["lines"].as_array().is_some_and(|ls| ls.iter().any(|l| l["class"] == "ap")),
+        "带 40G 光口的无线句不许静默成 AP：{d}"
+    );
+    // `2台无线` / `一台无线` 仍走原 to_demand 口径：label 无线覆盖、保留场所提示
+    for text in ["2台无线", "一台无线"] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "ap" && l["label"] == "无线覆盖"),
+            "{text} 保持原 label：{d}"
+        );
+        let notes = d["parse_notes"].as_array().cloned().unwrap_or_default();
+        assert!(
+            notes.iter().any(|x| x.as_str().is_some_and(|s| s.contains("没说是什么场所"))),
+            "{text} 保留场所提示：{d}"
+        );
+    }
     // 无台数 AP 与配件同句：按单台 AP 成层（与 round 617 设备半截无台数补 1 台同口径），配件另采
     let d = demand_of("AP，24个理线架");
     let lines = d["lines"].as_array().expect("lines");
