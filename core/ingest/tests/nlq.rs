@@ -5883,6 +5883,13 @@ fn fiber_accessories_are_not_port_demands() {
         );
         let want = vec![("光纤插座".to_string(), 2u64)];
         assert_eq!(oos, want, "{text} 的插座要进另需采购：{oos:?}");
+        // round 628（T28 r34 观察项）：oos 旁的耗材提示引用也要还原完整原话
+        let (_, notes) = bom_layers(text).expect("清单路径");
+        let expect_quote = if text.ends_with("插座口") { "「2个光纤插座口」" } else { "「2个光纤插座」" };
+        assert!(
+            notes.iter().any(|n| n.contains(expect_quote)),
+            "{text} 的耗材提示要引用完整原话：{notes:?}"
+        );
     }
     for (text, word) in [
         ("8个光纤插座口", "插座"),

@@ -1496,8 +1496,9 @@ pub fn bom_layers_with_capacity(
     // 不再落光口硬约束；但跳过不能静默——这里统一补一句，客户才知道那几个数字去哪了。
     // 只加在 pub 包装上（内部递归走 `bom_layers_core`），不会重复。
     if let Some((w, _)) = fiber_accessory_word(text) {
+        let shown = fiber_accessory_shown(text, &w);
         let note = format!(
-            "「{w}」是耗材/配件，不是端口需求——已不计入端口数（配主机时随附；若要单独采购请另列一行说明数量）"
+            "「{shown}」是耗材/配件，不是端口需求——已不计入端口数（配主机时随附；若要单独采购请另列一行说明数量）"
         );
         if !r.1.contains(&note) {
             r.1.push(note);
@@ -8861,8 +8862,9 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
     // round 607（T28 r12 挂账 2）：光纤跳线 / 配线架 / 收发器这类配件已在 `ports_in` 里跳过，
     // 不能静默——统一说一句，客户才知道那几个数字去哪了。
     if let Some((w, _)) = fiber_accessory_word(title) {
+        let shown = fiber_accessory_shown(title, &w);
         notes.push(format!(
-            "「{w}」是耗材/配件，不是端口需求——已不计入端口数（配主机时随附；若要单独采购请另列一行说明数量）"
+            "「{shown}」是耗材/配件，不是端口需求——已不计入端口数（配主机时随附；若要单独采购请另列一行说明数量）"
         ));
     }
     {
