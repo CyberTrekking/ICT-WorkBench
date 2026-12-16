@@ -292,7 +292,16 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
                     .max_by_key(|v| v.len())
                     .copied();
                 if let Some(v) = verb {
-                    if is_module_only_attr(&tail[v.len()..]) {
+                    let rest = &tail[v.len()..];
+                    if is_module_only_attr(rest) {
+                        return false;
+                    }
+                    // `不再选配PoE的防火墙` 与 `不选配PoE的` 同口径：只否定组件属性，设备仍是防火墙。
+                    if v == "选配" && is_component_attr(rest) {
+                        return false;
+                    }
+                    // `不再配置的/不再安装的防火墙` 是属性修饰，不是否定设备存在。
+                    if matches!(v, "配置" | "安装") && rest.trim() == "的" {
                         return false;
                     }
                     return true;

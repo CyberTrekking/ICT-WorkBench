@@ -6888,6 +6888,44 @@ fn fiber_accessories_are_not_port_demands() {
             "{text} 应仍是防火墙：{d}"
         );
     }
+
+    // ㉖ round 641：`不再` 分支补齐属性修饰口径（T28 r63 观察项）。
+    //   ① `不再选配PoE的` 与 `不选配PoE的` 同口径——否定组件属性，不否定设备；
+    //   ② `不再配置的` / `不再安装的` 是属性修饰，不是否定设备存在；
+    //   ③ `不再配置PoE的` / `不再安装PoE的` / `不再选择的` 维持原有存在否定。
+    for text in [
+        "不再选配PoE的防火墙 4个电口",
+        "不再选配poe的防火墙 4个电口",
+        "不再选配光模块的防火墙 4个电口",
+        "不再选配光模块和PoE的防火墙 4个电口",
+        "不再配置的防火墙 4个电口",
+        "不再安装的防火墙 4个电口",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "firewall")
+                && !lines.iter().any(|l| l["class"] == "switch"),
+            "{text} 应仍是防火墙：{d}"
+        );
+    }
+    for text in [
+        "不再配置PoE的防火墙 4个电口",
+        "不再安装PoE的防火墙 4个电口",
+        "不再选择的防火墙 4个电口",
+        "不再选配带PoE的防火墙 4个电口",
+        "不再选配PoE防火墙 4个电口",
+        "不再采购PoE的防火墙 4个电口",
+        "不再使用PoE的防火墙 4个电口",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "switch")
+                && !lines.iter().any(|l| l["class"] == "firewall" || l["class"] == "gateway"),
+            "{text} 否定句不许判成防火墙/网关：{d}"
+        );
+    }
 }
 
 
