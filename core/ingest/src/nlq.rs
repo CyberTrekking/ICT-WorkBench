@@ -162,9 +162,32 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
         "模块", "光口", "电口", "万兆", "千兆", "百兆", "无线", "功能", "授权", "冗余",
         "双机", "堆叠", "三层", "二层",
     ];
-    const PROHIBIT: [&str; 14] = [
+    const PROHIBIT: [&str; 28] = [
         "严禁", "禁止", "不许", "不准", "不得", "勿", "杜绝", "排除", "放弃", "拒绝",
-        "不允许", "不接受", "不批", "禁止配",
+        "不允许", "不接受", "不批", "禁止配", "不可以", "不采购", "不购买", "不买", "不选",
+        "不选用", "不采用", "不使用", "不部署", "不装", "不安装", "不新增", "不再采购",
+        "不再使用",
+    ];
+    // 属性修饰短语（以「的」结尾）：先说「支持/做/挂墙/上架/选配/配置/安装」等，
+    // 与存在性动作（采购/部署/使用/安装一台…）区分开。
+    let attr_participle = |tail: &str| -> bool {
+        let body = tail.trim().trim_end_matches('的');
+        if body.is_empty() {
+            return false;
+        }
+        body.starts_with("支持")
+            || body.starts_with("做")
+            || body.contains("挂墙")
+            || body.contains("上架")
+            || body.starts_with("选配")
+            || body.ends_with("配置")
+            || matches!(body, "安装" | "配置" | "支持" | "选配" | "挂墙" | "上架")
+    };
+    // 存在性动作（宾语是设备本身）：`不需要采购PoE的防火墙` 是否定买这台设备，不是否定 PoE 属性。
+    const EXIST_ACTIONS: [&str; 24] = [
+        "采购", "购买", "买", "部署", "使用", "配", "接", "挂", "放", "把", "将", "选",
+        "选择", "选用", "采用", "引入", "接入", "连接", "安装", "装", "用", "串联",
+        "旁挂", "旁路",
     ];
     let filler_tail = |tail: &str| -> bool {
         tail.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || BRIDGE_CHARS.contains(&c))
@@ -189,8 +212,14 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
         let mut offs: Vec<usize> = pre.char_indices().map(|(i, _)| i).collect();
         offs.push(pre.len());
         for k in offs {
-            let tail = &pre[k..];
-            let head = pre[..k].trim_end();
+            let mut tail = &pre[k..];
+            let mut head = pre[..k].trim_end();
+            // 「不需」+「要…」合起来就是「不需要」，别把「要」当宾语造成 `不需` 短前缀误判。
+            if head.ends_with("不需") && tail.starts_with('要') {
+                let cut = k + '要'.len_utf8();
+                head = pre[..cut].trim_end();
+                tail = &pre[cut..];
+            }
             if head.is_empty() || !NEG_TRIGGER.iter().any(|w| head.ends_with(w)) {
                 continue;
             }
@@ -198,12 +227,18 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
             if PROHIBIT.iter().any(|w| head.ends_with(w)) {
                 return true;
             }
-            // 以「的」结尾的属性描述（`不需要支持PoE的防火墙`、`不需要配置的`）在填充字判断前先按属性否定。
-            if tail.trim_end().ends_with('的')
-                && !tail.chars().any(|c| c.is_ascii_digit())
-                && looks_attr(tail)
-            {
-                return false;
+            // 以「的」结尾：先分属性短语（支持PoE的/挂墙安装的/配置的）与存在性动作（采购PoE的/安装PoE的），
+            // 属性短语才按属性否定放过，存在性动作否定设备存在。
+            if tail.trim_end().ends_with('的') {
+                if attr_participle(tail) {
+                    return false;
+                }
+                if EXIST_ACTIONS.iter().any(|w| tail.contains(w)) {
+                    return true;
+                }
+                if !tail.chars().any(|c| c.is_ascii_digit()) && looks_attr(tail) {
+                    return false;
+                }
             }
             if filler_tail(tail) {
                 return true;
@@ -237,8 +272,13 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
             let rest = t[w.len()..].trim_start();
             // 能力/接口描述（`防火墙不支持PoE`、`不提供光口`、`不能做NAT`、`不可少`）不是否定设备存在。
             let capability = rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                || (rest.starts_with(|c: char| c.is_ascii_digit())
+                    && ["光口", "万兆", "千兆", "百兆", "PoE", "poe", "GE", "SFP", "双"]
+                        .iter()
+                        .any(|k| rest.contains(k)))
                 || ["做", "支持", "少", "光口", "电口", "万兆", "千兆", "百兆", "三层",
-                    "二层", "双机", "冗余", "模块", "功能", "授权", "热备", "堆叠"]
+                    "二层", "双机", "双电源", "双主控", "冗余", "模块", "功能", "授权",
+                    "热备", "堆叠"]
                     .iter()
                     .any(|k| rest.starts_with(k));
             if capability {
