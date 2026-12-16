@@ -8769,7 +8769,20 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         ap_only_line_used = ap_only_line;
         lines.push(json!({
             "label": if ap_only_line { "AP（按端口写的）" } else { "有线接入" },
-            "class": if n.pon { "pon" } else if ap_only_line { "ap" } else { "switch" },
+            // round 640（D-486 / D-503）：单行带端口这条路原来只认 pon / ap / switch，
+            // `路由器 4个电口`、`防火墙 4个电口`（没写台数）被并成一台交换机；与有台数的
+            // `路由器2台，4个电口` 同口径——防火墙自成一类、路由器/网关归 gateway。
+            "class": if title.contains("防火墙") {
+                "firewall"
+            } else if title.contains("路由器") || title.contains("网关") {
+                "gateway"
+            } else if n.pon {
+                "pon"
+            } else if ap_only_line {
+                "ap"
+            } else {
+                "switch"
+            },
             "qty": qty,
             "hard": hard,
             "expect": expect,

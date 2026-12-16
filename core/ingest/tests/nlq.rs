@@ -5748,6 +5748,43 @@ fn fiber_accessories_are_not_port_demands() {
             "{text} 不许判 pon：{d}"
         );
     }
+    // round 640（D-486）：没写台数的路由器 / 防火墙 + 端口句，品类不许被并成 switch
+    for (text, class) in [
+        ("路由器 4个电口", "gateway"),
+        ("路由器，4个电口", "gateway"),
+        ("网关 4个电口", "gateway"),
+        ("路由器，2个光纤模块化接口", "gateway"),
+        ("2个光纤模块化接口，路由器", "gateway"),
+        ("防火墙 4个电口", "firewall"),
+        ("防火墙，4个电口", "firewall"),
+        ("防火墙 2台，4个光纤插座口", "firewall"),
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == class)
+                && !lines.iter().any(|l| l["class"] == "switch"),
+            "{text} 要判 {class}、不许并成 switch：{d}"
+        );
+    }
+    for (text, class) in [("路由器2台，4个电口", "gateway"), ("防火墙2台，4个电口", "firewall")] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == class && l["qty"] == 2),
+            "{text} 带台数口径保持 {class}：{d}"
+        );
+    }
+    // 交换机 / AP 句不受影响
+    for (text, class) in [("24口交换机", "switch"), ("交换机 4个电口", "switch")] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == class)
+                && !lines.iter().any(|l| l["class"] == "gateway" || l["class"] == "firewall"),
+            "{text} 仍是 switch：{d}"
+        );
+    }
     // 带端口规格的无线句不被当成无端口 AP：40G 光口提示保留
     let d = demand_of("无线 2台，4个40G光口");
     let notes = d["parse_notes"].as_array().cloned().unwrap_or_default();
