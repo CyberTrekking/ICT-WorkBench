@@ -5501,6 +5501,17 @@ fn fiber_accessories_are_not_port_demands() {
         "已经写了交换机台数，不许再让补台数：{e}"
     );
     assert!(e.contains("24个理线架") && e.contains("理线架"), "配件原话与名称要保留：{e}");
+    // ⑧-3 round 630（T28 r36 观察项）：写了 OLT / AP 时不许回「要配 N 台交换机」
+    let e = demand_of_err("OLT 2台，24个理线架").expect_err("OLT+配件仍拒答");
+    assert!(
+        e.contains("要配 OLT 请补一句") && !e.contains("N 台交换机"),
+        "OLT 拒答要指路 OLT，不许说配交换机：{e}"
+    );
+    let e = demand_of_err("AP 2台，24个理线架").expect_err("AP+配件仍拒答");
+    assert!(
+        e.contains("要配 AP 请补一句") && !e.contains("N 台交换机"),
+        "AP 拒答要指路 AP，不许说配交换机：{e}"
+    );
     // 没写设备台数时，纯配件拒答保持原文案
     let e = demand_of_err("交换机，24个理线架").expect_err("没台数也拒答");
     assert!(

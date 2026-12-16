@@ -8683,6 +8683,17 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                     ));
                 }
             }
+            // round 630（T28 r36 观察项）：同句写了 OLT / AP 却回「要配主机请补 N 台交换机」也是答非所问。
+            if title.contains("OLT") {
+                return Err(format!(
+                    "你写的「{shown}」是耗材/配件，不是可配单设备——配件另按「{bare} N 根」单列一行；要配 OLT 请补一句「N 台 OLT，每台 N 个 PON 口 / N 个光口」"
+                ));
+            }
+            if ap_word(title) || title.contains("无线") {
+                return Err(format!(
+                    "你写的「{shown}」是耗材/配件，不是可配单设备——配件另按「{bare} N 根」单列一行；要配 AP 请补一句「N 台 AP」，台数写在 AP 前面（如「2 台 AP」）"
+                ));
+            }
             return Err(format!(
                 "你写的「{shown}」是耗材/配件，不是可配单设备——配件另按「{bare} N 根」单列一行；要配主机请补一句「N 台交换机，每台 N 个电口 / N 个光口」"
             ));
