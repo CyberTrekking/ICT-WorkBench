@@ -138,8 +138,8 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
     const NEG_TRIGGER: [&str; 89] = [
         "不能", "不得", "不可", "不准", "不可以", "不可以配", "不允许", "不允许配", "勿", "禁止", "禁止配", "禁止使用", "避免", "杜绝", "不接受", "不需要", "不需要配", "不要", "不要配", "不用", "不用配", "不配", "不装", "不安装", "不选", "不采用", "不使用", "不启用", "不想要", "不想", "不含", "不包含", "不包括", "不需", "不需配", "不打算", "不建议", "不计划", "不考虑", "不考虑配", "不买", "不采购", "不部署", "不新增", "不经过", "无需", "无须", "无须配", "没有", "没必要", "无", "未配", "未", "别配", "别用", "别买", "别选", "别装", "别采购", "排除", "去掉", "去除", "剔除", "省掉", "绕过", "免", "拒绝", "取消", "不必", "不带", "不要求", "用不上", "不再", "不再需要", "不再采购", "不再使用", "暂不", "不批", "拒装", "严禁", "不许", "不愿", "放弃", "不情愿", "无法", "不予", "不提供", "不支持", "不选用",
     ];
-    const NEG_POST: [&str; 61] = [
-        "另购", "另采", "不要", "不要配", "不用", "不用配", "不配", "不装", "不买", "不选", "不采购", "不部署", "不启用", "不使用", "不允许", "不可以", "不想要", "拒绝", "旁路", "旁挂", "后面", "前面", "之后", "之前", "不算", "除外", "免了", "不需要", "禁止", "排除", "去掉", "去除", "无需", "无须", "不需", "剔除", "省掉", "不再", "不再需要", "暂不", "暂不采购", "用不上", "没必要", "不再采购", "不再使用", "不要求", "不批", "免配", "免用", "免采购", "无法", "不能", "严禁", "不许", "放弃", "不提供", "不支持", "不予", "不必", "不情愿", "不可",
+    const NEG_POST: [&str; 62] = [
+        "另购", "另采", "不要", "不要配", "不用", "不用配", "不配", "不装", "不买", "不选", "不采购", "不部署", "不启用", "不使用", "不允许", "不可以", "不想要", "拒绝", "旁路", "旁挂", "后面", "前面", "之后", "之前", "不算", "除外", "免了", "不需要", "禁止", "排除", "去掉", "去除", "无需", "无须", "不需", "剔除", "省掉", "不再", "不再需要", "暂不", "暂不采购", "用不上", "没必要", "不再采购", "不再使用", "不要求", "不批", "免配", "免用", "免采购", "无法", "不能", "严禁", "不许", "放弃", "不提供", "不支持", "不予", "不必", "不情愿", "不可", "严格禁止",
     ];
     // 否定词与设备词之间允许的修饰/动词字（「不能配」「不要一台」「额外的」「新增」等）。
     const BRIDGE_CHARS: [char; 64] = [
@@ -162,14 +162,24 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
         "模块", "光口", "电口", "万兆", "千兆", "百兆", "无线", "功能", "授权", "冗余",
         "双机", "堆叠", "三层", "二层",
     ];
+    const PROHIBIT: [&str; 14] = [
+        "严禁", "禁止", "不许", "不准", "不得", "勿", "杜绝", "排除", "放弃", "拒绝",
+        "不允许", "不接受", "不批", "禁止配",
+    ];
     let filler_tail = |tail: &str| -> bool {
         tail.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || BRIDGE_CHARS.contains(&c))
     };
     let has_action = |tail: &str| -> bool { ACTION_WORDS.iter().any(|w| tail.contains(w)) };
     let looks_attr = |tail: &str| -> bool {
-        tail.contains('的')
-            || tail.chars().any(|c| c.is_ascii_alphanumeric())
+        if tail.chars().any(|c| c.is_ascii_alphanumeric())
             || ATTR_WORDS.iter().any(|w| tail.contains(w))
+        {
+            return true;
+        }
+        tail.trim_end().ends_with('的')
+            && ["支持", "做", "挂墙", "上架", "选配", "配置", "安装"]
+                .iter()
+                .any(|w| tail.contains(w))
     };
     let neg_pre = |pre: &str| -> bool {
         let pre = pre.trim_end();
@@ -184,12 +194,26 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
             if head.is_empty() || !NEG_TRIGGER.iter().any(|w| head.ends_with(w)) {
                 continue;
             }
-            if filler_tail(tail) || has_action(tail) {
+            // 禁止类触发词语义是「这类设备不许出现」，属性词也照样否定设备存在。
+            if PROHIBIT.iter().any(|w| head.ends_with(w)) {
+                return true;
+            }
+            // 以「的」结尾的属性描述（`不需要支持PoE的防火墙`、`不需要配置的`）在填充字判断前先按属性否定。
+            if tail.trim_end().ends_with('的')
+                && !tail.chars().any(|c| c.is_ascii_digit())
+                && looks_attr(tail)
+            {
+                return false;
+            }
+            if filler_tail(tail) {
+                return true;
+            }
+            if has_action(tail) {
                 return true;
             }
             if looks_attr(tail) {
                 // 只否定属性（PoE / 光模块 / 万兆 …），不是否定设备本身。
-                continue;
+                return false;
             }
             return true;
         }
@@ -209,7 +233,20 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
         if t.starts_with("前面板") || t.starts_with("后面板") {
             return false;
         }
-        NEG_POST.iter().any(|w| t.starts_with(w))
+        if let Some(w) = NEG_POST.iter().find(|w| t.starts_with(**w)) {
+            let rest = t[w.len()..].trim_start();
+            // 能力/接口描述（`防火墙不支持PoE`、`不提供光口`、`不能做NAT`、`不可少`）不是否定设备存在。
+            let capability = rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                || ["做", "支持", "少", "光口", "电口", "万兆", "千兆", "百兆", "三层",
+                    "二层", "双机", "冗余", "模块", "功能", "授权", "热备", "堆叠"]
+                    .iter()
+                    .any(|k| rest.starts_with(k));
+            if capability {
+                return false;
+            }
+            return true;
+        }
+        false
     };
     let mut first = true;
     for clause in s.split(['，', ',', '；', ';', '。', '：', ':', '（', '(', '）', ')']) {
