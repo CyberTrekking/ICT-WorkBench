@@ -6988,6 +6988,38 @@ fn fiber_accessories_are_not_port_demands() {
             && !lines.iter().any(|l| l["class"] == "firewall"),
         "带端口逆否句仍按既有 switch 口径：{d}"
     );
+    // ㉙ round 643 返工（T28 r66 B1/B2）：「无线」的「无」不是否定词，无线路由器 / 无线网关仍按网关层；
+    // 否定防火墙 / 路由器在并列或带端口混合句里不许再落成 firewall 层，也不许把口挂到它头上。
+    for text in [
+        "无线路由器 2台",
+        "无线网关 2台",
+        "需要无线路由器 2台",
+        "室外无线路由器 2台",
+        "家用无线路由器 2台",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "gateway" && l["qty"] == 2)
+                && !lines.iter().any(|l| l["class"] == "firewall"),
+            "{text} 应保留 gateway ×2：{d}"
+        );
+    }
+    let e = demand_of_err("不需要无线路由器 2台").expect_err("否定无线路由器不该出层");
+    assert!(e.contains("没有要采购路由器"), "不需要无线路由器 2台 拒答要对：{e}");
+    let d = demand_of("不需要防火墙 2台和路由器 2台");
+    let lines = d["lines"].as_array().expect("lines");
+    assert!(
+        !lines.iter().any(|l| l["class"] == "firewall")
+            && lines.iter().any(|l| l["class"] == "gateway" && l["qty"] == 2),
+        "否定防火墙并列句不许出 firewall 层、路由器仍保留：{d}"
+    );
+    let d = demand_of("不需要防火墙 2台，交换机 4个电口");
+    let lines = d["lines"].as_array().expect("lines");
+    assert!(
+        !lines.iter().any(|l| l["class"] == "firewall"),
+        "否定防火墙带端口混合句不许出 firewall 层：{d}"
+    );
 }
 
 

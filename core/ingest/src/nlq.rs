@@ -271,7 +271,19 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
             if head.ends_with("不选") && (tail.starts_with('配') || tail.starts_with('用')) {
                 continue;
             }
-            if head.is_empty() || !NEG_TRIGGER.iter().any(|w| head.ends_with(w)) {
+            if head.is_empty() {
+                continue;
+            }
+            // round 643 返工（T28 r66 B1）：取最长匹配的否定触发词，再判是不是「无线」里的「无」。
+            // `无线路由器 2台` / `无线网关 2台` 的「无」不是否定词，否则会把这类整机句误杀成拒答。
+            let neg_w = NEG_TRIGGER
+                .iter()
+                .filter(|w| head.ends_with(**w))
+                .max_by_key(|w| w.len());
+            let Some(neg_w) = neg_w else {
+                continue;
+            };
+            if *neg_w == "无" && (head.ends_with("无线") || tail.starts_with('线')) {
                 continue;
             }
             // `不选配` 直接跟组件词 + 的（`不选配光模块的防火墙`、`不选配PoE的防火墙`）才算属性否定；
@@ -336,6 +348,11 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
                 return true;
             }
             if has_action(tail) {
+                return true;
+            }
+            // round 643 返工（T28 r66 B1）：`不需要无线路由器 2台` 里 tail 只剩「无线」——
+            // 这是整机名的一部分（无线路由器 / 无线网关），否定的是整机，不是「无线」属性。
+            if tail.trim() == "无线" {
                 return true;
             }
             if looks_attr(tail) {
@@ -2993,6 +3010,19 @@ fn bom_layers_core(
                 // 客户会被劝去别家买两台交换机。缺的只是端口数，走追问。
                 // round 459：OLT / 机框 同样在库里（OLT 有 100+ 型号），拆出来缺端口时也不能说「库里没有」。
                 // 它们和交换机一样**只缺端口数**，走同一句追问。
+                // round 643 返工（T28 r66 B2）：本段里的防火墙 / 路由器 / 网关已判定为否定或
+                // 规格旁述（dev_cls 为 None），段里又没有别的设备 —— 整段跳过、只出声：
+                // 不落成设备层，也不进「另需采购」（`不需要防火墙 2台` 原来被下方待定行兜成 firewall×2）。
+                if ["防火墙", "路由器", "网关"].iter().any(|d| seg.contains(d))
+                    && !["交换机", "AP", "无线接入点", "面板", "OLT", "机框"]
+                        .iter()
+                        .any(|d| seg.contains(d))
+                {
+                    notes.push(format!(
+                        "「{label}」这句里的防火墙 / 路由器 / 网关是否定或规格描述，没有要采购的设备，已跳过"
+                    ));
+                    continue;
+                }
                 let is_netdev = [
                     "交换机", "路由器", "防火墙", "网关", "OLT", "机框", "AP", "无线接入点", "面板",
                 ]
@@ -3012,7 +3042,10 @@ fn bom_layers_core(
                 let plain_wired = !["AP", "无线接入点", "面板", "OLT", "机框"]
                     .iter()
                     .any(|k| text.contains(k));
-                let host_here = ["交换机", "网关", "路由器", "防火墙"]
+                // round 643 返工（T28 r66 B2）：走到这里说明本段里的防火墙 / 路由器 / 网关
+                // 要么被否定、要么只是规格旁述（device_clause_class 判 None），不能再拿裸词
+                // 把它们当在场设备（`不需要防火墙 2台` 原来就是靠这三个词落成待定行）。
+                let host_here = ["交换机", "AP", "无线接入点", "面板", "OLT", "机框"]
                     .iter()
                     .any(|d| seg.contains(d));
                 let acc_here = ["模块", "线缆", "跳线", "配线架", "光纤", "电源", "板卡", "授权"]
@@ -3072,7 +3105,9 @@ fn bom_layers_core(
                     && !rate_word
                     && qty > 0
                 {
-                    if let Some((dev, class)) = ["交换机", "网关", "路由器", "防火墙", "AP", "无线接入点", "面板", "OLT", "机框"]
+                    // round 643 返工（T28 r66 B2）：dev_cls 为 None 时，防火墙 / 路由器 / 网关
+                    // 已被判为否定或旁述，待定行候选只留交换机 / AP / OLT / 机框这些真设备词。
+                    if let Some((dev, class)) = ["交换机", "AP", "无线接入点", "面板", "OLT", "机框"]
                         .iter()
                         .filter(|d| seg.contains(**d))
                         .map(|d| (*d, class_of(d)))
