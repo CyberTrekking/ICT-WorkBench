@@ -6293,7 +6293,7 @@ fn fiber_word_is_port(rest: &str) -> bool {
     let Some(tail) = rest.strip_prefix("光纤") else {
         return false;
     };
-    if tail.is_empty() || fiber_port_suffix(tail) {
+    if tail.is_empty() || fiber_port_suffix(tail) || tail.starts_with("模块") {
         return true;
     }
     // 业务描述不是端口需求（`光纤宽带 / 光纤到户 / 光纤入户 / 光纤接入 / 光纤信号 / 光纤专线`）。

@@ -5719,4 +5719,30 @@ fn fiber_accessories_are_not_port_demands() {
             "{text} 不是光口需求，不许落 fiber：{hs:?}"
         );
     }
+
+    // ⑰ round 622 返工（T28 r27 R27-1）：`光纤模块` 是插在光口上的，按既有口径仍算光口需求；
+    //   收紧业务描述词时不许误伤它，`2.5G多模光纤模块` 不许记成 copper + fiber 两套账。
+    for (text, want_fiber) in [
+        ("交换机1台，8个光纤模块", 8u64),
+        ("24口交换机，2个光纤模块", 2),
+        ("24口交换机，2个光纤模块接口", 2),
+        ("24口交换机，2个GE光纤模块", 2),
+    ] {
+        let (hs, _) = hard_slots(text);
+        assert!(
+            hs.iter().any(|(s, n)| s == "fiber_ports" && *n == want_fiber),
+            "{text} 要 fiber {want_fiber}：{hs:?}"
+        );
+    }
+    {
+        let (hs, _) = hard_slots("交换机2台，8个2.5G多模光纤模块");
+        assert!(
+            hs.iter().any(|(s, n)| s == "fiber_ports" && *n == 8),
+            "2.5G多模光纤模块要 fiber 8：{hs:?}"
+        );
+        assert!(
+            !hs.iter().any(|(s, _)| s == "copper_ports"),
+            "2.5G多模光纤模块不许再记一份电口：{hs:?}"
+        );
+    }
 }
