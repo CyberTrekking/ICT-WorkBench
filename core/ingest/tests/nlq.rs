@@ -6811,7 +6811,52 @@ fn fiber_accessories_are_not_port_demands() {
             "{text} 否定句不许判成防火墙/网关：{d}"
         );
     }
+
+    // ㉓ round 640 返工 11（T28 r60 BLOCK 两项）：
+    //   ① `不选配` 的组件属性规范化：去空白、大小写无关、支持 和/、/与 并列；
+    //   ② `不再` 后动作词统一跳过再判「光模块的」组件属性，同义动作不再分叉。
+    for text in [
+        "不选配光模块和PoE的防火墙 4个电口",
+        "不选配光模块、PoE的防火墙 4个电口",
+        "不选配PoE和光模块的防火墙 4个电口",
+        "不选配光模块与PoE的防火墙 4个电口",
+        "不选配PoE 的防火墙 4个电口",
+        "不选配光模块 的防火墙 4个电口",
+        "不选配POE的防火墙 4个电口",
+        "不选配poE的防火墙 4个电口",
+        "不选配pOE的防火墙 4个电口",
+        "不再购买光模块的防火墙 4个电口",
+        "不再选购光模块的防火墙 4个电口",
+        "不再采用光模块的防火墙 4个电口",
+        "不再选光模块的防火墙 4个电口",
+        "不再采购光模块的防火墙 4个电口",
+        "不再使用光模块的防火墙 4个电口",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "firewall")
+                && !lines.iter().any(|l| l["class"] == "switch"),
+            "{text} 应仍是防火墙：{d}"
+        );
+    }
+    for text in [
+        "不选配防火墙 4个电口",
+        "不选配带PoE的防火墙 4个电口",
+        "不选配PoE防火墙 4个电口",
+        "不再采购PoE的防火墙 4个电口",
+        "不再使用PoE的防火墙 4个电口",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "switch")
+                && !lines.iter().any(|l| l["class"] == "firewall" || l["class"] == "gateway"),
+            "{text} 否定句不许判成防火墙/网关：{d}"
+        );
+    }
 }
+
 
 
 

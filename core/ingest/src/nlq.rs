@@ -193,6 +193,38 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
         "选择", "选用", "采用", "引入", "接入", "连接", "安装", "装", "用", "串联",
         "旁挂", "旁路",
     ];
+    // 组件属性短语：去掉空白、大小写无关，允许 `和/、/与/及` 并列（光模块/PoE）。
+    let is_component_attr = |tail: &str| -> bool {
+        let t = tail.trim_end();
+        if !t.ends_with('的') {
+            return false;
+        }
+        let raw = &t[..t.len() - '的'.len_utf8()];
+        let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+        if compact.is_empty() {
+            return false;
+        }
+        let mut any = false;
+        for part in compact.split(|c: char| matches!(c, '和' | '、' | '与' | '及' | '/' | '+' | '，' | ',')) {
+            if part.is_empty() {
+                continue;
+            }
+            any = true;
+            if !matches!(part, "光模块" | "poe") {
+                return false;
+            }
+        }
+        any
+    };
+    // 只认单个「光模块的」（用于 `不再 + 动作 + 光模块的`）。
+    let is_module_only_attr = |tail: &str| -> bool {
+        let t = tail.trim_end();
+        if !t.ends_with('的') {
+            return false;
+        }
+        let raw = &t[..t.len() - '的'.len_utf8()];
+        raw.chars().filter(|c| !c.is_whitespace()).collect::<String>() == "光模块"
+    };
     let filler_tail = |tail: &str| -> bool {
         tail.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || BRIDGE_CHARS.contains(&c))
     };
@@ -229,22 +261,34 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
             if head.ends_with("不选") && (tail.starts_with('配') || tail.starts_with('用')) {
                 continue;
             }
-            if head.ends_with("不再") && (tail.starts_with("采购") || tail.starts_with("使用")) {
-                continue;
-            }
             if head.is_empty() || !NEG_TRIGGER.iter().any(|w| head.ends_with(w)) {
                 continue;
             }
             // `不选配` 直接跟组件词 + 的（`不选配光模块的防火墙`、`不选配PoE的防火墙`）才算属性否定；
             // 直接跟设备或带修饰的设备（`不选配防火墙`、`不选配带PoE的防火墙`）是存在否定。
             if head.ends_with("不选配") {
-                let body = tail.trim().trim_end_matches('的');
-                let component = tail.trim_end().ends_with('的')
-                    && matches!(body, "光模块" | "PoE" | "poe" | "Poe");
-                if component {
+                if is_component_attr(tail) {
                     return false;
                 }
                 return true;
+            }
+            // `不再 + 动作 + 光模块的防火墙` 是属性否定（firewall）；`不再 + 动作 + PoE的` / 设备本身才是存在否定。
+            if head.ends_with("不再") {
+                const RE_ACTIONS: [&str; 22] = [
+                    "采购", "购买", "选购", "选用", "采用", "选择", "引入", "接入", "配置", "选配",
+                    "使用", "部署", "安装", "新增", "纳入", "列入", "选", "买", "用", "装", "配", "放",
+                ];
+                let verb = RE_ACTIONS
+                    .iter()
+                    .filter(|v| tail.starts_with(**v))
+                    .max_by_key(|v| v.len())
+                    .copied();
+                if let Some(v) = verb {
+                    if is_module_only_attr(&tail[v.len()..]) {
+                        return false;
+                    }
+                    return true;
+                }
             }
             // 禁止类触发词语义是「这类设备不许出现」，属性词也照样否定设备存在。
             if PROHIBIT.iter().any(|w| head.ends_with(w)) {
