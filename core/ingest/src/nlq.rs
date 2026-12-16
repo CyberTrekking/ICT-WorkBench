@@ -61,10 +61,12 @@ fn onu_word(s: &str) -> bool {
     })
 }
 
-/// round 637（T28 r44 观察项）：GPON / EPON 同样按字母边界判——`agpon` / `bgpon` 不是 PON 制式，
-/// 不能被当成光单元；真实制式前缀（`xgpon` / `10GEPON` / `ngpon`）仍放行。
+/// round 637 返工（T28 r46 BLOCK）：GPON / EPON 同样按字母边界判——`agpon` / `bgpon` 不是 PON 制式，
+/// 不能被当成光单元；真实制式前缀（`xgpon` / `10GEPON` / `ngpon` / `10GPON` / `2.5GPON`）仍放行。
+/// 注意：GPON 自身以 G 开头，`10GPON` 的紧邻前缀是纯数字 `10`、`2.5GPON` 是 `5`，不是 `10G`——
+/// 纯数字前缀与以 G 结尾的制式前缀都要认；大小写转换只用 `to_ascii_uppercase`（`ß` 不会被展开成 `SS`）。
 fn pon_word(s: &str) -> bool {
-    let up = s.to_uppercase();
+    let up = s.to_ascii_uppercase();
     ["GPON", "EPON"].iter().any(|k| {
         up.match_indices(k).any(|(i, _)| {
             let head = &up[..i];
@@ -76,7 +78,12 @@ fn pon_word(s: &str) -> bool {
                 .map(|(j, _)| j)
                 .unwrap_or(head.len());
             let run = &head[start..];
-            run.is_empty() || matches!(run, "X" | "XG" | "XGS" | "G" | "10G" | "2.5G" | "25G" | "50G" | "100G" | "NG")
+            run.is_empty()
+                || run.chars().all(|c| c.is_ascii_digit())
+                || matches!(
+                    run,
+                    "X" | "G" | "N" | "XG" | "XGS" | "NG" | "10G" | "25G" | "50G" | "100G" | "5G" | "2G" | "1G"
+                )
         })
     })
 }

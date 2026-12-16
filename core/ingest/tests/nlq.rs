@@ -5703,7 +5703,7 @@ fn fiber_accessories_are_not_port_demands() {
             "{text} 不许误判成 pon：{d}"
         );
     }
-    for text in ["gpon 2台，24个电口", "GPON 2台，24个电口", "epon 2台，24个电口", "xgpon 2台，24个电口", "10GEPON 2台，24个电口"] {
+    for text in ["gpon 2台，24个电口", "GPON 2台，24个电口", "epon 2台，24个电口", "xgpon 2台，24个电口", "10GEPON 2台，24个电口", "ngpon 2台，24个电口", "NGPON 2台，24个电口", "10GPON 2台，24个电口", "25GPON 2台，24个电口", "2.5GPON 2台，24个电口", "100GPON 2台，24个电口"] {
         let d = demand_of(text);
         let lines = d["lines"].as_array().expect("lines");
         let top_oos = d["out_of_scope"].as_array().cloned().unwrap_or_default();
