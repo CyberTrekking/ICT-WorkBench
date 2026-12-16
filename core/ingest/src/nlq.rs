@@ -208,6 +208,8 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
             .replace("或者", "或")
             .replace("或是", "或")
             .replace("抑或", "或")
+            .replace("亦或", "或")
+            .replace("跟", "或")
             .replace("以及", "及");
         if compact.is_empty() {
             return false;

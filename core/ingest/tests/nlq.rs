@@ -6926,6 +6926,38 @@ fn fiber_accessories_are_not_port_demands() {
             "{text} 否定句不许判成防火墙/网关：{d}"
         );
     }
+
+    // ㉗ round 642：组件属性并列连接词补口语/方言写法 `亦或` 与 `跟`（T28 r63 观察项）。
+    for text in [
+        "不选配光模块亦或PoE的防火墙 4个电口",
+        "不选配PoE亦或光模块的防火墙 4个电口",
+        "不选配光模块跟PoE的防火墙 4个电口",
+        "不选配PoE跟光模块的防火墙 4个电口",
+        "不选配 光模块 跟 PoE 的防火墙 4个电口",
+        "不再选配光模块亦或PoE的防火墙 4个电口",
+        "不再选配光模块跟PoE的防火墙 4个电口",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "firewall")
+                && !lines.iter().any(|l| l["class"] == "switch"),
+            "{text} 应仍是防火墙：{d}"
+        );
+    }
+    for text in [
+        "不选配光模块跟电源的防火墙 4个电口",
+        "不选配PoE跟光口的防火墙 4个电口",
+        "不选配带PoE跟光模块的防火墙 4个电口",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "switch")
+                && !lines.iter().any(|l| l["class"] == "firewall" || l["class"] == "gateway"),
+            "{text} 否定句不许判成防火墙/网关：{d}"
+        );
+    }
 }
 
 
