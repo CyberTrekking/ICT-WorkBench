@@ -5834,6 +5834,53 @@ fn fiber_accessories_are_not_port_demands() {
         );
     }
     for text in [
+        "不能配防火墙 4个电口",
+        "不得配防火墙 4个电口",
+        "禁止使用防火墙 4个电口",
+        "不要用防火墙 4个电口",
+        "不需配防火墙 4个电口",
+        "不需要任何防火墙 4个电口",
+        "不需要一台防火墙 4个电口",
+        "不要额外的防火墙 4个电口",
+        "不想要所有防火墙 4个电口",
+        "排除所有防火墙 4个电口",
+        "拒绝加装防火墙 4个电口",
+        "剔除防火墙 4个电口",
+        "省掉防火墙 4个电口",
+        "防火墙禁止 4个电口",
+        "防火墙排除 4个电口",
+        "防火墙去掉 4个电口",
+        "防火墙无需 4个电口",
+        "交换机 4个电口 防火墙吞吐量4Gbps",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "switch")
+                && !lines.iter().any(|l| l["class"] == "gateway" || l["class"] == "firewall"),
+            "{text} 首句否定/旁述不许改品类：{d}"
+        );
+    }
+    for text in [
+        "交换机 4个电口，防火墙 4个GE电口",
+        "4个电口，防火墙 4个GE电口",
+        "交换机 4个电口，防火墙 4个SFP光口",
+        "4个电口，防火墙 4个10G光口",
+        "4个电口，防火墙 4个40G光口",
+        "交换机 4个电口，防火墙 PoE",
+        "（防火墙 4个电口 含4个光口）",
+        "（不含光模块的防火墙 4个电口）",
+        "防火墙前面板4个电口",
+        "防火墙前面板带console 4个电口",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "firewall"),
+            "{text} 带英文规格/括号的主设备仍是防火墙：{d}"
+        );
+    }
+    for text in [
         "不含光模块的防火墙 4个电口",
         "不含PoE的防火墙 4个电口",
         "不配光模块的防火墙 4个电口",

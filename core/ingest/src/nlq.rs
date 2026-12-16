@@ -127,49 +127,70 @@ fn pon_word(s: &str) -> bool {
     }
 }
 
-/// round 640 返工 2（T28 r51 BLOCK）：防火墙 / 路由器 / 网关的品类词只在「主导这台设备的小句」里认。
-/// ① 按标点切成小句（含冒号、括号），第一句带主设备就直接定类，后面旁述不再抢判；
-/// ② 否定只看作用在设备词本身的前缀 / 后缀（`不需要防火墙`、`网关不用`、`另购`），
-///    `不含光模块的防火墙` 这种否定修饰的是属性、不跳过设备；
-/// ③ 非首句里的设备词只认「光秃秃的设备名 / 配台数」（`4个电口，防火墙`），
-///    带吞吐量之类描述的小句（`防火墙吞吐量4Gbps`）不算主设备。
+/// round 640 返工 3（T28 r52 BLOCK）：防火墙 / 路由器 / 网关的品类词只在「主导这台设备的小句」里认。
+/// ① 按标点切成小句（含冒号、括号），空白小句不消耗「首句」资格；首个带设备的实质小句定类；
+/// ② 否定识别作用域：设备词之前出现否定词（不论中间隔着「配/用/装/一台/任何/额外的」等修饰）
+///    或设备词之后紧跟否定/旁述（`网关不用`、`防火墙另购`、`防火墙后面接`）→ 该出现作废；
+///    `不含光模块的防火墙` 中间隔着名词「光模块」不算否定设备；
+/// ③ 设备词之后紧跟「吞吐量/性能/功能/规格/参数/授权」等规格旁述的，不算主设备
+///    （`交换机 4个电口，防火墙吞吐量4Gbps` 保持 switch）。
 fn device_clause_class(s: &str) -> Option<&'static str> {
-    const NEG_PRE: [&str; 46] = [
-        "不需要", "不需要配", "不要", "不要配", "不用", "不用配", "不配", "不装", "不安装",
-        "不选", "不采用", "不想要", "不想", "不想配", "不含", "不包含", "不包括", "不需",
-        "不打算", "不计划", "不考虑", "不买", "不采购", "不经过", "无需", "无须", "没有",
-        "无", "未配", "未", "别配", "别用", "别", "禁止", "禁止配", "排除", "去掉", "去除",
-        "绕过", "免", "拒绝", "取消", "不必", "不用配", "不带", "不要求",
+    const NEG_TRIGGER: [&str; 63] = [
+        "不能", "不得", "不可", "不准", "勿", "禁止", "避免", "杜绝", "禁止配", "不接受", "不需要", "不要", "不用", "不配", "不装", "不安装", "不选", "不采用", "不想要", "不想", "不含", "不包含", "不包括", "不需", "不打算", "不建议", "不计划", "不考虑", "不买", "不采购", "不经过", "无需", "无须", "没有", "没必要", "无", "未配", "未", "别配", "别用", "别", "排除", "去掉", "去除", "剔除", "省掉", "绕过", "免", "拒绝", "取消", "不必", "不带", "不要求", "用不上", "不需要配", "不要配", "不用配", "拒装", "不批", "不考虑配", "暂不", "不部署", "不新增",
     ];
-    const NEG_POST: [&str; 20] = [
-        "另购", "另采", "不要", "不要配", "不用", "不用配", "不配", "不装", "不买", "不选",
-        "旁路", "旁挂", "后面", "前面", "之后", "之前", "不算", "除外", "免了", "不需要",
+    const NEG_POST: [&str; 30] = [
+        "另购", "另采", "不要", "不要配", "不用", "不用配", "不配", "不装", "不买", "不选", "旁路", "旁挂", "后面", "前面", "之后", "之前", "不算", "除外", "免了", "不需要", "禁止", "排除", "去掉", "去除", "无需", "无须", "不需", "剔除", "省掉", "不装",
     ];
+    // 否定词与设备词之间允许的修饰/动词字（「不能配」「不要一台」「额外的」等）。
+    const BRIDGE_CHARS: [char; 41] = [
+        '一', '任', '何', '额', '外', '所', '有', '切', '部', '台', '个', '套', '配', '用', '装', '加', '使', '采', '选', '择', '买', '购', '需', '要', '带', '含', '括', '上', '再', '多', '另', '的', '安', '置', '署', '设', '量', '数', '台', '添', '置',
+    ];
+    let bridge_tail = |tail: &str| -> bool {
+        tail.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || BRIDGE_CHARS.contains(&c))
+    };
     let neg_pre = |pre: &str| -> bool {
-        let t = pre.trim_end();
-        NEG_PRE.iter().any(|w| t.ends_with(w))
+        let pre = pre.trim_end();
+        if pre.is_empty() {
+            return false;
+        }
+        let mut offs: Vec<usize> = pre.char_indices().map(|(i, _)| i).collect();
+        offs.push(pre.len());
+        for k in offs {
+            let tail = &pre[k..];
+            if !bridge_tail(tail) {
+                continue;
+            }
+            let head = pre[..k].trim_end();
+            if head.is_empty() {
+                continue;
+            }
+            if NEG_TRIGGER.iter().any(|w| head.ends_with(w)) {
+                return true;
+            }
+        }
+        false
     };
     let neg_post = |post: &str| -> bool {
         let t = post.trim_start();
-        NEG_POST.iter().any(|w| t.starts_with(w))
-    };
-    // 非首句小句的剩余内容：只允许空、台数/口数这类修饰，带描述词的旁述不算。
-    let bare_residual = |clause: &str, spans: &[(usize, usize)]| -> bool {
-        let mut rest = String::new();
-        let mut last = 0;
-        for &(a, b) in spans {
-            rest.push_str(&clause[last..a]);
-            last = b;
+        if t.starts_with("前面板") || t.starts_with("后面板") {
+            return false;
         }
-        rest.push_str(&clause[last..]);
-        rest.chars().all(|c| {
-            c.is_ascii_digit()
-                || c.is_whitespace()
-                || matches!(c, '台' | '个' | '口' | '电' | '光' | '千' | '兆' | '万' | '百' | '的')
-        })
+        if t.starts_with("吞吐")
+            || t.starts_with("性能")
+            || t.starts_with("功能")
+            || t.starts_with("规格")
+            || t.starts_with("参数")
+            || t.starts_with("授权")
+        {
+            return true;
+        }
+        NEG_POST.iter().any(|w| t.starts_with(w))
     };
     let mut first = true;
     for clause in s.split(['，', ',', '；', ';', '。', '：', ':', '（', '(', '）', ')']) {
+        if clause.trim().is_empty() {
+            continue;
+        }
         let mut hits: Vec<(&'static str, usize, usize)> = Vec::new();
         for (w, cls) in [
             ("防火墙", "firewall"),
@@ -194,12 +215,7 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
         if hits.is_empty() {
             continue;
         }
-        if !is_first {
-            let spans: Vec<(usize, usize)> = hits.iter().map(|h| (h.1, h.2)).collect();
-            if !bare_residual(clause, &spans) {
-                continue;
-            }
-        }
+        let _ = is_first;
         if hits.iter().any(|h| h.0 == "firewall") {
             return Some("firewall");
         }
@@ -3201,10 +3217,10 @@ fn bom_layers_core(
         // round 452：判据收进 looks_like_ap()，与 to_demand 共用——上面那段「只有点名 AP」的注释
         // 继续有效，边界（CAPWAP / MAP）与排除词（控制器 / 授权 / 交换机）都在函数里。
         let ap_named = looks_like_ap(seg);
-        let cls = if seg.contains("防火墙") {
-            "firewall"
-        } else if seg.contains("路由器") || seg.contains("网关") {
-            "gateway"
+        // round 640 返工 3（T28 r52 BLOCK）：带台数写法（`不需要一台防火墙 4个电口`）走的是这条
+        // 分层路径，原来仍是整句子串匹配；统一改走 device_clause_class，和单行路径同一把尺子。
+        let cls = if let Some(c) = device_clause_class(seg) {
+            c
         } else if pon_word(seg)
             || seg.contains("光单元")
             || olt_word(seg)
