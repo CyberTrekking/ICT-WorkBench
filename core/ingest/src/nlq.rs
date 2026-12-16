@@ -61,6 +61,26 @@ fn onu_word(s: &str) -> bool {
     })
 }
 
+/// round 637（T28 r44 观察项）：GPON / EPON 同样按字母边界判——`agpon` / `bgpon` 不是 PON 制式，
+/// 不能被当成光单元；真实制式前缀（`xgpon` / `10GEPON` / `ngpon`）仍放行。
+fn pon_word(s: &str) -> bool {
+    let up = s.to_uppercase();
+    ["GPON", "EPON"].iter().any(|k| {
+        up.match_indices(k).any(|(i, _)| {
+            let head = &up[..i];
+            let start = head
+                .char_indices()
+                .rev()
+                .take_while(|&(_, c)| c.is_ascii_alphanumeric())
+                .last()
+                .map(|(j, _)| j)
+                .unwrap_or(head.len());
+            let run = &head[start..];
+            run.is_empty() || matches!(run, "X" | "XG" | "XGS" | "G" | "10G" | "2.5G" | "25G" | "50G" | "100G" | "NG")
+        })
+    })
+}
+
 pub fn ap_word(s: &str) -> bool {
     let up = s.to_uppercase();
     up.match_indices("AP").any(|(i, _)| {
@@ -3054,8 +3074,7 @@ fn bom_layers_core(
             "firewall"
         } else if seg.contains("路由器") || seg.contains("网关") {
             "gateway"
-        } else if seg.to_uppercase().contains("GPON")
-            || seg.to_uppercase().contains("EPON")
+        } else if pon_word(seg)
             || seg.contains("光单元")
             || olt_word(seg)
             || onu_word(seg)
@@ -8088,8 +8107,7 @@ pub fn digest(text: &str) -> Nlq {
         .any(|k| t.contains(k));
     // round 635（T28 r43 观察项）：原来裸 `contains("ONU"/"OLT")` 会把 BOLTON / BONUS 这类英文词
     // 误判成光单元，凭空多一条「GPON/EPON 光单元（ONU/OLT）」另需采购；改用字母边界 + 大小写无关。
-    n.pon = t.to_uppercase().contains("GPON")
-        || t.to_uppercase().contains("EPON")
+    n.pon = pon_word(t)
         || t.contains("光单元")
         || olt_word(t)
         || onu_word(t);

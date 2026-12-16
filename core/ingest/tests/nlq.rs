@@ -5690,6 +5690,29 @@ fn fiber_accessories_are_not_port_demands() {
             && !top_oos.iter().any(|x| x.as_str().is_some_and(|s| s.contains("光单元"))),
         "bolt 子串不误判成 pon：{d}"
     );
+    // round 637（T28 r44 观察项）：GPON / EPON 子串误命中收紧——agpon / bgpon 不再判 pon，
+    // 真实制式 gpon / GPON / epon / xgpon / 10GEPON 仍判 pon 并出光单元 oos。
+    for text in ["agpon 2台，24个电口", "bgpon 2台，24个电口", "cEPON 2台，24个电口"] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        let top_oos = d["out_of_scope"].as_array().cloned().unwrap_or_default();
+        assert!(
+            lines.iter().any(|l| l["class"] == "switch")
+                && !lines.iter().any(|l| l["class"] == "pon")
+                && !top_oos.iter().any(|x| x.as_str().is_some_and(|s| s.contains("光单元"))),
+            "{text} 不许误判成 pon：{d}"
+        );
+    }
+    for text in ["gpon 2台，24个电口", "GPON 2台，24个电口", "epon 2台，24个电口", "xgpon 2台，24个电口", "10GEPON 2台，24个电口"] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        let top_oos = d["out_of_scope"].as_array().cloned().unwrap_or_default();
+        assert!(
+            lines.iter().any(|l| l["class"] == "pon" && l["qty"] == 2)
+                && top_oos.iter().any(|x| x.as_str().is_some_and(|s| s.contains("光单元"))),
+            "{text} 要判 pon 并出光单元 oos：{d}"
+        );
+    }
     // 带端口规格的无线句不被当成无端口 AP：40G 光口提示保留
     let d = demand_of("无线 2台，4个40G光口");
     let notes = d["parse_notes"].as_array().cloned().unwrap_or_default();
