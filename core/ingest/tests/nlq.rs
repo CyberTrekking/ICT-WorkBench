@@ -2195,6 +2195,23 @@ fn 双电源与40G光纤口不被配件词表误挡() {
     assert_eq!(fw[0]["class"], "firewall");
     assert_eq!(fw[0]["expect"][0]["slot"], "fw_throughput_gbps");
     assert!(fw_ns.iter().any(|n| n.contains("人工核对")));
+
+    // round 626（T28 r32 P3）：后置口数字与 `光纤接口/光纤端口` 两种同义写法也要落 40G 槽位。
+    for text in [
+        "交换机2台，40G光纤口 4个",
+        "交换机2台，4个40G光纤接口",
+        "交换机2台，4个40G光纤端口",
+    ] {
+        let (ls3, _) = bom_layers(text).expect("交换机行");
+        assert_eq!(ls3[0]["class"], "switch", "{text}: {ls3:?}");
+        let h: Vec<(String, f64)> = ls3[0]["hard"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| Some((r["slot"].as_str()?.to_string(), r["at_least"].as_f64()?)))
+            .collect();
+        assert_eq!(h, vec![("fiber_40g_ports".to_string(), 4.0)], "{text}: {h:?}");
+    }
 }
 
 #[test]

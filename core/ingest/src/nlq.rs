@@ -5613,8 +5613,25 @@ fn rate_coded_fiber_counts(t: &str) -> Vec<(String, u32)> {
         // 「<速率≥50G>口」只可能是光口——原来这种写法被当「千兆电口」，
         // 4 个 400G 口读成 4 个千兆口，方向反得很彻底。
         // round 625：`40G光纤口` 是口语里的合法写法（光纤 + 口），与「光口」同义。
-        let fiber_word = (b[i] == '光' && b[i + 1] == '口')
-            || (b[i] == '光' && i + 2 < b.len() && b[i + 1] == '纤' && b[i + 2] == '口');
+        // round 626（T28 r32 P3）：`光纤口` / `光纤接口` / `光纤端口` 同义，后置口数要按
+        // 实际 token 长度跳（`40G光纤口 4个` 原来从 i+2 起跳，跳过「口」后读不到 4）。
+        let (fiber_word, tok_len) = if b[i] == '光' && b[i + 1] == '口' {
+            (true, 2)
+        } else if b[i] == '光'
+            && i + 2 < b.len()
+            && b[i + 1] == '纤'
+            && b[i + 2] == '口'
+        {
+            (true, 3)
+        } else if b[i] == '光'
+            && i + 3 < b.len()
+            && b[i + 1] == '纤'
+            && ((b[i + 2] == '接' && b[i + 3] == '口') || (b[i + 2] == '端' && b[i + 3] == '口'))
+        {
+            (true, 4)
+        } else {
+            (false, 1)
+        };
         let bare_port = b[i] == '口' && !fiber_word;
         if !fiber_word && !bare_port {
             i += 1;
@@ -5663,7 +5680,7 @@ fn rate_coded_fiber_counts(t: &str) -> Vec<(String, u32)> {
             }
             if cnt == 0 {
                 // ③ 后置写法「10GE 光口 24 个」
-                let mut q = i + 2;
+                let mut q = i + tok_len;
                 while q < b.len() && (b[q] == ' ' || b[q] == '个') {
                     q += 1;
                 }
@@ -5685,7 +5702,7 @@ fn rate_coded_fiber_counts(t: &str) -> Vec<(String, u32)> {
                 }
             }
         }
-        i += 2;
+        i += tok_len;
     }
     out
 }
