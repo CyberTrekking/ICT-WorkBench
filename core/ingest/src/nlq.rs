@@ -200,12 +200,17 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
             return false;
         }
         let raw = &t[..t.len() - '的'.len_utf8()];
-        let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+        let compact: String = raw
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_lowercase()
+            .replace("以及", "及");
         if compact.is_empty() {
             return false;
         }
         let mut any = false;
-        for part in compact.split(|c: char| matches!(c, '和' | '、' | '与' | '及' | '/' | '+' | '，' | ',')) {
+        for part in compact.split(|c: char| matches!(c, '和' | '或' | '、' | '与' | '及' | '/' | '+' | '，' | ',')) {
             if part.is_empty() {
                 continue;
             }
