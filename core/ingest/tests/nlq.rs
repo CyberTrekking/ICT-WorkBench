@@ -5637,4 +5637,32 @@ fn fiber_accessories_are_not_port_demands() {
         let want: Vec<(String, u64)> = want_oos.iter().map(|(n, q)| (n.to_string(), *q)).collect();
         assert_eq!(oos, want, "{text} 的配件名与台数要对：{oos:?}");
     }
+
+    // ⑭ round 620（T28 r24 P3 两条父提交已有边角 + 理线架）：
+    //   ① 前置台数量词为「个」：`2个光纤终端盒` / `3个光纤配线箱` 之前读成 ×1；
+    //   ② 量词和名字之间、数字和量词之间有空格：`2架 光纤配线架` / `2 架光纤配线架` 之前读成「架光纤配线架 × 1」；
+    //   ③ `理线架` 之前不在配件词表，`24口理线架2个` 整段被吞、不进另需采购。
+    for (text, want_oos) in [
+        (
+            "24口交换机，2个光纤终端盒，3个光纤配线箱",
+            vec![("光纤终端盒", 2u64), ("光纤配线箱", 3)],
+        ),
+        ("24口交换机，2架 光纤配线架", vec![("光纤配线架", 2)]),
+        ("24口交换机，2 架光纤配线架", vec![("光纤配线架", 2)]),
+        ("24口交换机，2 架 光纤配线架", vec![("光纤配线架", 2)]),
+        ("24口交换机，24口理线架2个", vec![("理线架", 2)]),
+        ("24口交换机，2个理线架", vec![("理线架", 2)]),
+    ] {
+        let (hs, oos) = hard_slots(text);
+        assert!(
+            !hs.iter().any(|(s, _)| s.starts_with("fiber")),
+            "{text} 的配件不许落成光口：{hs:?}"
+        );
+        assert!(
+            hs.iter().any(|(s, n)| s == "copper_ports" && *n == 24),
+            "{text} 要 copper 24：{hs:?}"
+        );
+        let want: Vec<(String, u64)> = want_oos.iter().map(|(n, q)| (n.to_string(), *q)).collect();
+        assert_eq!(oos, want, "{text} 的配件名与台数要对：{oos:?}");
+    }
 }

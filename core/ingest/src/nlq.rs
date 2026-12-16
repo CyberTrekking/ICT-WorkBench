@@ -1826,7 +1826,26 @@ fn bom_layers_core(
                 if let Some((disp, _)) = fiber_accessory_word(raw) {
                     // round 619（T28 r23 P3）：数量写在前面的 `2架光纤配线架` —— 先剥前缀台数。
                     let (name, lead) = peel_leading_qty(disp.trim());
+                    let spaced = if lead.is_none() {
+                        raw.find(disp.trim()).and_then(|p| peel_prefix_qty_before(raw, p))
+                    } else {
+                        None
+                    };
+                    let (name, split_space) = if lead.is_none() && spaced.is_none() {
+                        if let Some((ns, nm, q)) =
+                            raw.find(disp.trim()).and_then(|p| peel_space_split_qty(raw, p, &name))
+                        {
+                            let _ = ns;
+                            (nm, Some(q))
+                        } else {
+                            (name, None)
+                        }
+                    } else {
+                        (name, None)
+                    };
                     let qty = lead
+                        .or_else(|| spaced.map(|(_, q)| q))
+                        .or_else(|| split_space)
                         .or_else(|| {
                             grab_num(raw, &["架", "根", "条", "个", "套", "台"]).map(|(v, _)| v as u64)
                         })
@@ -6251,8 +6270,9 @@ fn sum_ten_ports(seg: &str) -> u32 {
 /// 是耗材或配件；客户写「24 个光纤跳线」说的是 24 根线，不是「机器要有 24 个光口」。
 /// 原来 `光纤` 一律当光口介质，硬约束落成 `fiber_ports 24`，纯电口机型直接被淘汰。
 /// `光纤模块` 不在此列——那是插在光口上的，仍按光口需求算。
-const FIBER_ACCESSORIES: [&str; 10] = [
+const FIBER_ACCESSORIES: [&str; 11] = [
     "跳线", "配线架", "配线箱", "尾纤", "收发器", "光缆", "耦合器", "终端盒", "插座", "熔接",
+    "理线架",
 ];
 
 /// `配件词` 后面紧跟的是不是**端口**口径：`光纤跳线接口 / 光纤配线架端口` 说的是要这些口，
@@ -6344,7 +6364,9 @@ fn strip_fiber_accessory_qty(text: &str) -> String {
         }
         // round 619（T28 r23 P3）：`2架光纤配线架` / `20根光纤跳线` 的数字是**购买台数**，
         // 不是配件规格口数——后面跟台数量词时不抹，留给台数解析（抹了会变成「架光纤配线架」、台数按 1）。
-        if matches!(cs.get(k), Some(c) if "架根条套台块片对".contains(*c)) {
+        // round 620（T28 r24 P3）：量词为「个」（`2个光纤终端盒`）也算台数——原来被当规格抹掉、台数按 1。
+        let had_ge = cs[j..k].iter().any(|c| *c == '个');
+        if had_ge || matches!(cs.get(k), Some(c) if "架根条个套台块片对".contains(*c)) {
             out.extend(cs[i..j].iter());
             i = j;
             continue;
@@ -6469,7 +6491,7 @@ fn peel_leading_qty(name: &str) -> (String, Option<u64>) {
     while u < cs.len() && cs[u] == ' ' {
         u += 1;
     }
-    if u < cs.len() && "架根条套台块片对".contains(cs[u]) {
+    if u < cs.len() && "架根条个套台块片对".contains(cs[u]) {
         let ds: String = cs[..k].iter().collect();
         if let Ok(v) = ds.parse::<u64>() {
             if v > 0 && v < 20000 {
@@ -6479,6 +6501,77 @@ fn peel_leading_qty(name: &str) -> (String, Option<u64>) {
         }
     }
     (name.to_string(), None)
+}
+
+/// round 620（T28 r24 P3）：`2架 光纤配线架` / `2 架光纤配线架` —— 数量写在配件名前面、
+/// 数字与量词之间或量词与配件名之间带空格时，从名字前头往回剥「数字 + 空格* + 台数量词 + 空格*」当台数。
+fn peel_prefix_qty_before(seg: &str, name_start: usize) -> Option<(usize, u64)> {
+    let cs: Vec<char> = seg[..name_start].chars().collect();
+    let mut e = cs.len();
+    while e > 0 && cs[e - 1] == ' ' {
+        e -= 1;
+    }
+    if e == 0 || !"架根条个套台块片对".contains(cs[e - 1]) {
+        return None;
+    }
+    let u = e - 1;
+    let mut d = u;
+    while d > 0 && cs[d - 1] == ' ' {
+        d -= 1;
+    }
+    let end_digits = d;
+    while d > 0 && cs[d - 1].is_ascii_digit() {
+        d -= 1;
+    }
+    if d == end_digits {
+        return None;
+    }
+    if d > 0 && cs[d - 1].is_ascii_alphanumeric() {
+        return None;
+    }
+    let num: String = cs[d..end_digits].iter().collect();
+    let v: u64 = num.parse().ok()?;
+    if v == 0 || v >= 20000 {
+        return None;
+    }
+    let byte_start: usize = cs[..d].iter().map(|c| c.len_utf8()).sum();
+    Some((byte_start, v))
+}
+
+/// round 620（T28 r24 P3）：`2 架光纤配线架` —— 数字与量词之间有空格时，反扫窗口在空格处断，
+/// 量词「架」被卷进配件名；名字以台数量词开头、且前面紧跟数字时，把量词从名字里摘掉、数字当台数。
+fn peel_space_split_qty(seg: &str, name_start: usize, name: &str) -> Option<(usize, String, u64)> {
+    let first = name.chars().next()?;
+    if !"架根条个套台块片对".contains(first) {
+        return None;
+    }
+    let cs: Vec<char> = seg[..name_start].chars().collect();
+    let mut e = cs.len();
+    while e > 0 && cs[e - 1] == ' ' {
+        e -= 1;
+    }
+    let end_digits = e;
+    let mut d = e;
+    while d > 0 && cs[d - 1].is_ascii_digit() {
+        d -= 1;
+    }
+    if d == end_digits {
+        return None;
+    }
+    if d > 0 && cs[d - 1].is_ascii_alphanumeric() {
+        return None;
+    }
+    let num: String = cs[d..end_digits].iter().collect();
+    let v: u64 = num.parse().ok()?;
+    if v == 0 || v >= 20000 {
+        return None;
+    }
+    let byte_start: usize = cs[..d].iter().map(|c| c.len_utf8()).sum();
+    let rest = name[first.len_utf8()..].trim().to_string();
+    if rest.is_empty() {
+        return None;
+    }
+    Some((byte_start, rest, v))
 }
 
 /// round 617（T28 R21-1 / R21-3）：设备与配件同段时，把配件那半截连名字带台数切出来。
@@ -6498,10 +6591,21 @@ fn split_accessory_clause(seg: &str) -> Option<(String, u64, String)> {
         }
     }
     // round 619（T28 r23 P3）：`2架光纤配线架` 的 2 架写在前面，剥出来当台数、名字还原成「光纤配线架」。
-    let (name, lead_qty) = peel_leading_qty(seg[name_start..end_of_name].trim());
+    let (mut name, lead_qty) = peel_leading_qty(seg[name_start..end_of_name].trim());
+    let mut qty: u64 = lead_qty.unwrap_or(1);
+    if lead_qty.is_none() {
+        // round 620（T28 r24 P3）：`2架 光纤配线架` / `2 架光纤配线架`——台数在名字前头、带空格。
+        if let Some((ns, q)) = peel_prefix_qty_before(seg, name_start) {
+            name_start = ns;
+            qty = q;
+        } else if let Some((ns, nm, q)) = peel_space_split_qty(seg, name_start, &name) {
+            name_start = ns;
+            name = nm;
+            qty = q;
+        }
+    }
     let tail: Vec<char> = seg[end_of_name..].chars().collect();
     let mut take = 0usize;
-    let mut qty: u64 = lead_qty.unwrap_or(1);
     let mut k = 0usize;
     while k < tail.len() {
         let c = tail[k];
