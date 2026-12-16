@@ -6779,6 +6779,11 @@ fn split_accessory_clause(seg: &str) -> Option<(String, u64, String)> {
         {
             end_byte += suf.len();
         }
+        // round 636（T28 r40 观察项）：`4个光纤插座口模块` 的「模块」也是配件名尾巴，
+        // 不一起吃会在层名里留「AP 2台，模块」；配件本身仍按光纤插座 × N 进另需采购。
+        if seg[end_byte..].starts_with("模块") {
+            end_byte += "模块".len();
+        }
     }
     let left_head = seg[..name_start].trim_end_matches(['，', ',', '、', '；', ';', ' ', '和', '及', '与']);
     let left_tail = seg[end_byte..].trim_start_matches(['，', ',', '、', '；', ';', ' ', '和', '及', '与']);
