@@ -5862,6 +5862,71 @@ fn fiber_accessories_are_not_port_demands() {
         );
     }
     for text in [
+        "不再需要防火墙 4个电口",
+        "不再采购防火墙 4个电口",
+        "不再使用防火墙 4个电口",
+        "不使用防火墙 4个电口",
+        "不启用防火墙 4个电口",
+        "不允许配防火墙 4个电口",
+        "不可以配防火墙 4个电口",
+        "不需要新增防火墙 4个电口",
+        "不需要采购新防火墙 4个电口",
+        "不需要采购新的防火墙 4个电口",
+        "不需要额外增加防火墙 4个电口",
+        "防火墙不再需要 4个电口",
+        "防火墙不部署 4个电口",
+        "防火墙暂不采购 4个电口",
+        "防火墙不采购 4个电口",
+        "防火墙用不上 4个电口",
+        "防火墙没必要 4个电口",
+        "防火墙不想要 4个电口",
+        "防火墙拒绝 4个电口",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "switch")
+                && !lines.iter().any(|l| l["class"] == "gateway" || l["class"] == "firewall"),
+            "{text} 否定句不许判成防火墙/网关：{d}"
+        );
+    }
+    for text in [
+        "防火墙 性能4Gbps 4个电口",
+        "防火墙 性能4Gbps，4个电口",
+        "防火墙性能4Gbps 4个电口",
+        "防火墙 规格1U 4个电口",
+        "防火墙 参数：4个电口",
+        "防火墙 吞吐量4Gbps 4个电口",
+        "防火墙 功能 4个电口",
+        "防火墙 授权 4个电口",
+        "企业级别防火墙 4个电口",
+        "千兆级别防火墙 4个电口",
+        "特别防火墙 4个电口",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "firewall"),
+            "{text} 真防火墙句不许降成交换机：{d}"
+        );
+    }
+    for text in ["行业级别网关 4个电口", "企业级别路由器 4个电口"] {
+        let d = demand_of(text);
+        assert!(
+            d["lines"].as_array().is_some_and(|ls| ls.iter().any(|l| l["class"] == "gateway")),
+            "{text} 级别不是否定：{d}"
+        );
+    }
+    for text in ["交换机 4个电口 防火墙吞吐量4Gbps", "交换机 4个电口，防火墙 规格1U 4个电口"] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "switch")
+                && !lines.iter().any(|l| l["class"] == "firewall"),
+            "{text} 旁述不算主设备：{d}"
+        );
+    }
+    for text in [
         "交换机 4个电口，防火墙 4个GE电口",
         "4个电口，防火墙 4个GE电口",
         "交换机 4个电口，防火墙 4个SFP光口",
