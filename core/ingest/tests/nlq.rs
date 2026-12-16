@@ -2092,6 +2092,38 @@ fn 四十G光口要建约束而不是只出声() {
 
 // round 438（P2-437-1）：客户写下「40G 可用万兆替代」就必须照办——1 个 40G 口折 4 个万兆口，
 // 不再硬卡 `fiber_40g_ports` 把整单判死，也不许把这句读成「要万兆上联」。
+// round 624（T28 遗留 P3）：只写 40G 光口、没写电口的交换机行，原来因为
+// `cu/fi` 都是 0 整段掉 out_of_scope——`交换机2台主备，4个40G光口` 连 2 台主备行都没落。
+// 40G 有真槽位 `fiber_40g_ports`，要落 switch 行、建约束，主备语义保留。
+#[test]
+fn 只写40G光口的交换机行不再掉另需采购() {
+    let (lines, notes) = bom_layers("交换机2台主备，4个40G光口").expect("清单路径");
+    assert_eq!(lines.len(), 1, "要落一行交换机：{lines:?}");
+    assert_eq!(lines[0]["class"], "switch", "品类是交换机：{lines:?}");
+    assert_eq!(lines[0]["qty"], 2, "台数是 2：{lines:?}");
+    assert_eq!(lines[0]["redundancy"], "active_standby", "主备要保留：{lines:?}");
+    let hard: Vec<(String, f64)> = lines[0]["hard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| Some((r["slot"].as_str()?.to_string(), r["at_least"].as_f64()?)))
+        .collect();
+    assert_eq!(hard, vec![("fiber_40g_ports".to_string(), 4.0)], "40G 口数要建约束：{hard:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("合计成本不含 40G 光模块价")),
+        "合计不含 40G 模块价必须明说：{notes:?}"
+    );
+    let (lines2, _) = bom_layers("交换机2台，4个40G光口").expect("清单路径");
+    assert_eq!(lines2.len(), 1, "要落一行交换机：{lines2:?}");
+    assert_eq!(lines2[0]["class"], "switch");
+    assert_eq!(lines2[0]["qty"], 2);
+    assert!(lines2[0]["redundancy"].is_null(), "未写主备不标冗余：{lines2:?}");
+    // 反例：没有设备词、也不带台数的裸高速口段仍走原出口，不许一律吞成交换机行
+    let (lines3, notes3) = bom_layers("接入交换机 48个千兆电口 1台；核心 24个40G口 2台").expect("清单");
+    assert!(lines3.iter().any(|l| l["class"] == "out_of_scope"), "核心裸 40G 段仍单列：{lines3:?}");
+    assert!(notes3.iter().any(|n| n.contains("40G 光口")), "提示仍在：{notes3:?}");
+}
+
 #[test]
 fn 四十G明说可万兆替代就折成万兆口() {
     let text = "接入交换机 48个千兆电口 2个40G光口（40G可用万兆替代） 1台；";
