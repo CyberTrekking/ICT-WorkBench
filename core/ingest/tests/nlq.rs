@@ -5490,6 +5490,23 @@ fn fiber_accessories_are_not_port_demands() {
         e.contains("RJ45配线架"),
         "客户写的是 RJ45，不许改写成光纤配线架：{e}"
     );
+    // ⑧-2 round 629：已经写了设备与台数时，缺的是端口数，不许再叫客户补「N 台交换机」
+    let e = demand_of_err("交换机2台，24个理线架").expect_err("缺端口+配件仍拒答");
+    assert!(
+        e.contains("你写了 2 台交换机") && e.contains("没写要几个口"),
+        "要先说清写了几台交换机、缺的是端口数：{e}"
+    );
+    assert!(
+        !e.contains("要配主机请补一句") && !e.contains("要配交换机请补一句"),
+        "已经写了交换机台数，不许再让补台数：{e}"
+    );
+    assert!(e.contains("24个理线架") && e.contains("理线架"), "配件原话与名称要保留：{e}");
+    // 没写设备台数时，纯配件拒答保持原文案
+    let e = demand_of_err("交换机，24个理线架").expect_err("没台数也拒答");
+    assert!(
+        e.contains("要配主机请补一句") || e.contains("你写了 台交换机") || e.contains("1 台交换机"),
+        "空台数分支要合理：{e}"
+    );
 
     // ⑨ round 615（T28 r19 §6）：配料段不许整段消失——台数要进「另需采购」（D-390）。
     // 「另需采购」在 bin 里由 class=out_of_scope 的层抽出来，测试直接看层。

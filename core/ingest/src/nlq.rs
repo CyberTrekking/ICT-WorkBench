@@ -8665,6 +8665,24 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // 原来返回通用句「没能从这段话里定出要配什么」；明明认出了配件就点名，别答非所问。
         if let Some((w, bare)) = fiber_accessory_word(title_raw) {
             let shown = fiber_accessory_shown(title_raw, &w);
+            // round 629（T28 r31 既有观察项）：`交换机2台，24个理线架` 已经写了设备与台数，
+            // 别再回「要配主机请补一句 N 台交换机」——缺的是端口数，把缺哪一样说准。
+            let what = if title.contains("交换机") {
+                Some("交换机")
+            } else if title.contains("路由器") {
+                Some("路由器")
+            } else if title.contains("防火墙") {
+                Some("防火墙")
+            } else {
+                None
+            };
+            if let Some(what) = what {
+                if let Some(q) = qty_of_device(&title, what) {
+                    return Err(format!(
+                        "你写了 {q} 台{what}，但没写要几个口——补一句「24 个电口 / 8 个光口」就能配；你写的「{shown}」是耗材/配件，配件另按「{bare} N 根」单列一行"
+                    ));
+                }
+            }
             return Err(format!(
                 "你写的「{shown}」是耗材/配件，不是可配单设备——配件另按「{bare} N 根」单列一行；要配主机请补一句「N 台交换机，每台 N 个电口 / N 个光口」"
             ));
