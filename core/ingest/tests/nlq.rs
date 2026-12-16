@@ -5501,6 +5501,30 @@ fn fiber_accessories_are_not_port_demands() {
         "已经写了交换机台数，不许再让补台数：{e}"
     );
     assert!(e.contains("24个理线架") && e.contains("理线架"), "配件原话与名称要保留：{e}");
+    // ⑧-2b round 633（T28 r39 观察项）：AP/路由器 + 光纤插座口，层名不许残留孤字「口」
+    for (text, class) in [("AP 2台，4个光纤插座口", "ap"), ("路由器2台，2个光纤插座口", "gateway")] {
+        let d = demand_of(text);
+        let l = d["lines"]
+            .as_array()
+            .expect("lines")
+            .iter()
+            .find(|l| l["class"] == class)
+            .unwrap_or_else(|| panic!("{text} 要有 {class} 层：{d}"));
+        assert!(
+            !l["label"].as_str().unwrap_or("").contains('口'),
+            "{text} 层名不许残留孤字「口」：{d}"
+        );
+        assert!(
+            d["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["class"] == "out_of_scope"
+                    && x["label"].as_str().is_some_and(|s| s.contains("光纤插座"))
+                    && x["qty"] == if text.contains("4个") { 4 } else { 2 }),
+            "{text} 插座要进另需采购且台数不变：{d}"
+        );
+    }
     // ⑧-3 round 630（T28 r36 观察项）：写了 OLT / AP 时不许回「要配 N 台交换机」
     let e = demand_of_err("OLT 2台，24个理线架").expect_err("OLT+配件仍拒答");
     assert!(

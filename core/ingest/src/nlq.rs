@@ -6735,12 +6735,22 @@ fn split_accessory_clause(seg: &str) -> Option<(String, u64, String)> {
         }
         k += 1;
     }
-    let end_byte = end_of_name
+    let mut end_byte = end_of_name
         + tail
             .iter()
             .take(take)
             .map(|c| c.len_utf8())
             .sum::<usize>();
+    // round 633（T28 r39 观察项）：`4个光纤插座口` 的「口/接口/端口」是配件名的一部分，
+    // 切配件时一并吃掉，别在层名里留下孤零零一个「口」（`AP 2台，口`）。
+    if name.ends_with("插座") {
+        if let Some(suf) = ["接口", "端口", "口"]
+            .iter()
+            .find(|s| seg[end_byte..].starts_with(**s))
+        {
+            end_byte += suf.len();
+        }
+    }
     let left_head = seg[..name_start].trim_end_matches(['，', ',', '、', '；', ';', ' ', '和', '及', '与']);
     let left_tail = seg[end_byte..].trim_start_matches(['，', ',', '、', '；', ';', ' ', '和', '及', '与']);
     let left = if left_head.is_empty() || left_tail.is_empty() {
