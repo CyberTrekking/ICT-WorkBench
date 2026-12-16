@@ -39,6 +39,17 @@ pub struct Hit {
 /// round 455（review 452 自问点 2）：这判据原来有两份（`nlq.rs` 一份、`ask.rs` 一份），
 /// 「判类只有一处」这话就又不成立了。现在只有这一份：`looks_like_ap` 与 `ask.rs`
 /// 的「要供电的设备」回答都调它。**别再复制这段逻辑。**
+/// round 631（T28 r37 观察项）：小写 `olt` 也是同一类设备，按字母边界大小写无关判。
+fn olt_word(s: &str) -> bool {
+    let up = s.to_uppercase();
+    up.match_indices("OLT").any(|(i, _)| {
+        let prev = up[..i].chars().next_back();
+        let next = up[i + 3..].chars().next();
+        let ascii = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic());
+        !ascii(prev) && !ascii(next)
+    })
+}
+
 pub fn ap_word(s: &str) -> bool {
     let up = s.to_uppercase();
     up.match_indices("AP").any(|(i, _)| {
@@ -8684,7 +8695,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 }
             }
             // round 630（T28 r36 观察项）：同句写了 OLT / AP 却回「要配主机请补 N 台交换机」也是答非所问。
-            if title.contains("OLT") {
+            if olt_word(&title) {
                 return Err(format!(
                     "你写的「{shown}」是耗材/配件，不是可配单设备——配件另按「{bare} N 根」单列一行；要配 OLT 请补一句「N 台 OLT，每台 N 个 PON 口 / N 个光口」"
                 ));

@@ -5507,6 +5507,11 @@ fn fiber_accessories_are_not_port_demands() {
         e.contains("要配 OLT 请补一句") && !e.contains("N 台交换机"),
         "OLT 拒答要指路 OLT，不许说配交换机：{e}"
     );
+    let e = demand_of_err("olt 2台，24个理线架").expect_err("小写 olt+配件仍拒答");
+    assert!(
+        e.contains("要配 OLT 请补一句") && !e.contains("N 台交换机"),
+        "小写 olt 也要指路 OLT：{e}"
+    );
     let e = demand_of_err("AP 2台，24个理线架").expect_err("AP+配件仍拒答");
     assert!(
         e.contains("要配 AP 请补一句") && !e.contains("N 台交换机"),
