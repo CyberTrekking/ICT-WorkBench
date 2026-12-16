@@ -6871,7 +6871,25 @@ fn fiber_accessories_are_not_port_demands() {
             "{text} 应仍是防火墙：{d}"
         );
     }
+
+    // ㉕ round 640 返工 13（T28 r62 BLOCK）：并列连接词补 `或者`/`或是`/`抑或`。
+    for text in [
+        "不选配光模块或者PoE的防火墙 4个电口",
+        "不选配PoE或者光模块的防火墙 4个电口",
+        "不选配 光模块 或者 PoE 的防火墙 4个电口",
+        "不选配POE或者光模块的防火墙 4个电口",
+        "不选配光模块抑或PoE的防火墙 4个电口",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "firewall")
+                && !lines.iter().any(|l| l["class"] == "switch"),
+            "{text} 应仍是防火墙：{d}"
+        );
+    }
 }
+
 
 
 
