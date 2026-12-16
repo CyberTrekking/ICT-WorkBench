@@ -7014,12 +7014,53 @@ fn fiber_accessories_are_not_port_demands() {
             && lines.iter().any(|l| l["class"] == "gateway" && l["qty"] == 2),
         "否定防火墙并列句不许出 firewall 层、路由器仍保留：{d}"
     );
-    let d = demand_of("不需要防火墙 2台，交换机 4个电口");
+    // round 644（T28 r67 观察项）：带端口混合句同时锁「不落防火墙 + 交换机 1 台 + 4 电口挂交换机」；
+    // 否定段台数不许串到后段设备；网关否定句要给专门文案。
+    for text in [
+        "不需要防火墙 2台，交换机 4个电口",
+        "不需要防火墙 2台，需要交换机 4个电口",
+        "不需要防火墙 2台；需要交换机 4个电口",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        let ok = lines.iter().any(|l| {
+            l["class"] == "switch"
+                && l["qty"] == 1
+                && l["hard"].as_array().is_some_and(|h| {
+                    h.iter()
+                        .any(|x| x["slot"] == "copper_ports" && x["at_least"] == 4)
+                })
+        });
+        assert!(
+            !lines.iter().any(|l| l["class"] == "firewall") && ok,
+            "否定防火墙混合句应得 switch×1 + ≥4 电口、无 firewall：{d}"
+        );
+        let notes = d["parse_notes"].as_array().expect("parse_notes");
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.as_str().is_some_and(|s| s.contains("已跳过"))),
+            "否定防火墙混合句要出声已跳过：{d}"
+        );
+    }
+    let d = demand_of("不需要防火墙 2台，需要网关");
     let lines = d["lines"].as_array().expect("lines");
     assert!(
-        !lines.iter().any(|l| l["class"] == "firewall"),
-        "否定防火墙带端口混合句不许出 firewall 层：{d}"
+        !lines.iter().any(|l| l["class"] == "firewall")
+            && lines.iter().any(|l| l["class"] == "gateway" && l["qty"] == 1),
+        "否定防火墙后段的网关按 1 台占位，不能串成 2 台：{d}"
     );
+    let d = demand_of("不需要防火墙 2台，需要网关 2台");
+    let lines = d["lines"].as_array().expect("lines");
+    assert!(
+        !lines.iter().any(|l| l["class"] == "firewall")
+            && lines.iter().any(|l| l["class"] == "gateway" && l["qty"] == 2),
+        "否定防火墙后段的网关自己写了 2 台要保留：{d}"
+    );
+    for text in ["不需要网关 2台", "严禁网关 2台", "不需要无线网关 2台"] {
+        let e = demand_of_err(text).expect_err("否定网关不该出层");
+        assert!(e.contains("没有要采购网关"), "{text} 拒答应点名网关：{e}");
+    }
 }
 
 

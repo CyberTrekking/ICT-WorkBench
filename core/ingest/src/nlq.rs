@@ -452,6 +452,58 @@ fn device_clause_class(s: &str) -> Option<&'static str> {
     None
 }
 
+/// round 644：混合句里「否定某样设备」的小句（`不需要防火墙 2台` / `严禁网关 2台`）在交给
+/// 单行解析前先摘掉，只留真正要采购的部分。
+///
+/// 为什么必须摘：单行路径的台数是从整句 `qty_of` 读的，不摘掉的话否定句里的「2 台」会串到
+/// 后面不带台数的设备头上——`不需要防火墙 2台，需要交换机 4个电口` 原来出 switch ×2、
+/// `不需要防火墙 2台，需要网关` 原来出 gateway ×2（T28 r67 观察项）。
+///
+/// 只摘「整段只是否定防火墙 / 路由器 / 网关」的小句：段里同时写了交换机等主机、或本身是
+/// 肯定句（`无线路由器 2台`）都不动；只有否定小句、没有别的内容时也整句不动（保留原拒答）。
+fn strip_negated_device_clauses(text: &str) -> (String, Vec<String>) {
+    const HOSTS: [&str; 8] = [
+        "交换机", "AP", "无线接入点", "面板", "OLT", "机框", "服务器", "存储",
+    ];
+    let clauses: Vec<&str> = text
+        .split(['，', ',', '；', ';', '。', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if clauses.len() < 2 {
+        return (text.trim().to_string(), Vec::new());
+    }
+    let is_neg_dev = |c: &str| -> bool {
+        ["防火墙", "路由器", "网关"].iter().any(|d| c.contains(d))
+            && !HOSTS.iter().any(|d| c.contains(d))
+            && device_clause_class(c).is_none()
+            && ["不", "禁", "勿", "没", "无", "免", "排除", "拒绝", "放弃"]
+                .iter()
+                .any(|k| c.contains(k))
+    };
+    let removed: Vec<String> = clauses
+        .iter()
+        .filter(|c| is_neg_dev(c))
+        .map(|s| s.to_string())
+        .collect();
+    if removed.is_empty() {
+        return (text.trim().to_string(), Vec::new());
+    }
+    let kept: Vec<&str> = clauses.iter().copied().filter(|c| !is_neg_dev(c)).collect();
+    if kept.is_empty() {
+        return (text.trim().to_string(), Vec::new());
+    }
+    let notes: Vec<String> = removed
+        .iter()
+        .map(|c| {
+            format!(
+                "「{c}」这句里的防火墙 / 路由器 / 网关是否定或规格描述，没有要采购的设备，已跳过"
+            )
+        })
+        .collect();
+    (kept.join("，"), notes)
+}
+
 pub fn ap_word(s: &str) -> bool {
     let up = s.to_uppercase();
     up.match_indices("AP").any(|(i, _)| {
@@ -1904,7 +1956,20 @@ pub fn bom_layers_with_capacity(
     text: &str,
     cap: &PortCapacity,
 ) -> Option<(Vec<Value>, Vec<String>)> {
-    let mut r = bom_layers_core(text, cap, true)?;
+    // round 644（T28 r67 观察项）：混合句里否定设备的小句先摘掉再按层解析，
+    // 否则否定句的台数会被整句读走（`不需要防火墙 2台，需要交换机 4个电口` → switch ×2）。
+    let (clean, neg_notes) = strip_negated_device_clauses(text);
+    let mut r = if neg_notes.is_empty() {
+        bom_layers_core(text, cap, true)?
+    } else {
+        let mut r = bom_layers_core(&clean, cap, true)?;
+        for note in neg_notes.into_iter().rev() {
+            if !r.1.contains(&note) {
+                r.1.insert(0, note);
+            }
+        }
+        r
+    };
     // round 607（T28 r12 挂账 2）：`光纤跳线 / 配线架 / 收发器` 在 `ports_in` 里被跳过、
     // 不再落光口硬约束；但跳过不能静默——这里统一补一句，客户才知道那几个数字去哪了。
     // 只加在 pub 包装上（内部递归走 `bom_layers_core`），不会重复。
@@ -8810,6 +8875,50 @@ fn qty_device_segments(text: &str) -> Option<Vec<String>> {
 }
 
 pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
+    // round 644（T28 r67 观察项）：混合句里的否定设备小句先摘掉再解析，
+    // 否则整句台数会把否定句里的「N 台」串到后面要买的设备上（`…需要交换机 4个电口` 变 ×2）。
+    let (clean, neg_notes) = strip_negated_device_clauses(title);
+    if neg_notes.is_empty() {
+        return to_demand_inner(n, title);
+    }
+    let mut clean = clean;
+    let mut extra: Vec<String> = Vec::new();
+    // 摘完剩下一个写了设备、没写台数也没写端口的小句（`需要网关`）：按 1 台占位并说明，
+    // 不然会因为「没写台数」退回通用拒答，客户看不出为什么后面这台没算。
+    if qty_of(&clean).is_none()
+        && !["电口", "光口", "口", "端口", "接口"]
+            .iter()
+            .any(|k| clean.contains(k))
+        && ["交换机", "路由器", "防火墙", "网关", "OLT", "机框"]
+            .iter()
+            .any(|d| clean.contains(d))
+    {
+        clean.push_str(" 1台");
+        extra.push(
+            "剩下的这句没写台数，按 1 台占位；要几台请补「N 台」".to_string(),
+        );
+    }
+    let d = digest(&clean);
+    let mut v = if !extra.is_empty() {
+        // 「没写台数的设备」按层清单这条路才出得了无端口设备行（网关 1台）；
+        // to_demand 本身只认带端口的单行需求，直接调它会退成「没写要几个口」。
+        match bom_layers_core(&clean, &PortCapacity::default(), true) {
+            Some((lines, notes)) => json!({"title": clean, "lines": lines, "parse_notes": notes}),
+            None => to_demand_inner(&d, &clean)?,
+        }
+    } else {
+        to_demand_inner(&d, &clean)?
+    };
+    v["title"] = json!(title);
+    if let Some(notes) = v.get_mut("parse_notes").and_then(|x| x.as_array_mut()) {
+        for n in neg_notes.iter().chain(extra.iter()) {
+            notes.insert(0, json!(n));
+        }
+    }
+    Ok(v)
+}
+
+fn to_demand_inner(n: &Nlq, title: &str) -> Result<Value, String> {
     // round 610（T28 R16-1）：`24口光纤配线架 / 12个光纤配线箱` 里的数字是配件规格，不是端口需求。
     // 先在整句上抹掉，光口/铜口/合计三条口径都看不到它；配件词留着，出声照旧。
     // 硬约束是从 `n`（调用方按原句 digest 出来的）读的，抹了文本还得重算一次，否则
@@ -9219,7 +9328,13 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         }
         // round 456（review 454 第 3 条）：客户写了「5 台接入交换机」却被回「既没说端口，也没说无线」——
         // 他明明说了设备和台数，缺的只是端口数。拒答没问题，说错话才是问题。
-        if title.contains("交换机") || title.contains("路由器") || title.contains("防火墙") {
+        // round 644（T28 r67 观察项）：网关也归这一支——`不需要网关 2台` / `严禁网关 2台` /
+        // `不需要无线网关 2台` 原来落到通用「没说无线还是有线」的提示，答非所问。
+        if title.contains("交换机")
+            || title.contains("路由器")
+            || title.contains("防火墙")
+            || title.contains("网关")
+        {
             // 台数取「台」前面那串数字（`共 5 台` / `5 台交换机` / `两台` 都认）。
             // round 460：这里原来自己抄了一份「只认阿拉伯数字」的扫描，`交换机 两台` 于是一直回
             // 「你写了 这台交换机」；改成和 qty 同一个实现，中文数字也认。
@@ -9232,8 +9347,10 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 "交换机"
             } else if title.contains("路由器") {
                 "路由器"
-            } else {
+            } else if title.contains("防火墙") {
                 "防火墙"
+            } else {
+                "网关"
             };
             // round 462（review 461 P2-461-1）：台数只从**这台设备自己那一段**取。
             // 拿全句台数配这台设备名，`30 台无线AP楼，2 台交换机` 会被写成「你写了 30 台交换机」。
@@ -9263,7 +9380,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                     "你写的「{shown}」是耗材/配件，不是端口需求——引擎不拿这个数去选机型。要配交换机请补一句「每台 N 个电口 / N 个光口」，配件另按「{bare} N 根」单列一行{load}"
                 ));
             }
-            let negated_subject = [("防火墙", "firewall"), ("路由器", "gateway")]
+            let negated_subject = [("防火墙", "firewall"), ("路由器", "gateway"), ("网关", "gateway")]
                 .iter()
                 .any(|(w, c)| what == *w && device_clause_class(&title) != Some(*c));
             if negated_subject
@@ -9274,6 +9391,12 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 return Err(format!(
                     "你这句话里没有要采购{what}——若要配交换机等其他设备，请补一句「N 台交换机，每台 N 个电口 / N 个光口」"
                 ));
+            }
+            if what == "网关" && qty.is_empty() {
+                return Err(
+                    "你写了网关，但没写要几台——补一句「N 台网关」就能配；若只是要出口路由这一类，写「1 台网关」也行"
+                        .into(),
+                );
             }
             return Err(format!(
                 "你写了{subject}，但没写要几个口——补一句「24 个电口 / 8 个光口」就能配；若只是要这批机器、端口由现场定，写「按 XX 口」或直接说型号也行{load}"
