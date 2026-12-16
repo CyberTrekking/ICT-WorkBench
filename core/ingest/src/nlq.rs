@@ -6084,7 +6084,10 @@ fn bare_fiber_count(t: &str) -> Option<(u32, u32)> {
         // 「SFP+ 残片」守卫抹成 0——4 个千兆光口静默消失，方案只按电口 16 + 万兆 6 选。
         // 现在认「光口」与「光接口」两种写法；「光接入」这类不算（要求第三个字是「口」）。
         let tl: String = b[j..(j + 3).min(b.len())].iter().collect();
-        if !(tl.starts_with("光口") || tl.starts_with("光接口")) {
+        // round 621（T28 r25 P3）：`2个光纤口 / 2个光纤接口 / 2个光纤跳线接口`——「光纤…」也是端口口径；
+        // 配件词（`光纤跳线` 没跟接口）用 `fiber_word_is_port` 挡掉，不当成光口需求。
+        let tl_full: String = b[j..(j + 10).min(b.len())].iter().collect();
+        if !(tl.starts_with("光口") || tl.starts_with("光接口") || fiber_word_is_port(&tl_full)) {
             continue;
         }
         let bridge: String = b[i..j].iter().collect();
@@ -6787,7 +6790,12 @@ fn ports_in(seg: &str) -> Vec<(u32, Media)> {
         let suffix3: String = chars[k_media..(k_media + 3).min(chars.len())].iter().collect();
         // round 543：清单/技术规格里写的是「4个千兆光接口」「16个千兆电接口」——
         // 只认「光口/电口」时这两种写法一个字都抓不到（案例1 的 4 个千兆光就这么消失的）。
-        let direct_media = if suffix3.starts_with("光口") || suffix3.starts_with("万兆") {
+        // round 621（T28 r25 P3）：`2个光纤口 / 2个光纤接口 / 2个光纤跳线接口`——只认「光口/光接」，
+        // 多了个「纤」字就整条落空；「光纤…」是端口口径（配件词已在上面按 fiber_word_is_port 挡过）。
+        let direct_media = if suffix3.starts_with("光口")
+            || suffix3.starts_with("万兆")
+            || suffix3.starts_with("光纤")
+        {
             Some(Media::Fiber)
         } else if suffix3.starts_with("电口") {
             Some(Media::Copper)

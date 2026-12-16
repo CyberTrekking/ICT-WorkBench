@@ -5665,4 +5665,38 @@ fn fiber_accessories_are_not_port_demands() {
         let want: Vec<(String, u64)> = want_oos.iter().map(|(n, q)| (n.to_string(), *q)).collect();
         assert_eq!(oos, want, "{text} 的配件名与台数要对：{oos:?}");
     }
+
+    // ⑮ round 621（T28 r25 P3）：带设备前缀的接口句丢光口——
+    //   `24口交换机，2个光纤口 / 2个光纤接口 / 2个光纤跳线接口 / 2个光纤配线架端口`
+    //   之前只出 copper 24，`光纤…` 没被 digest 侧 bare_fiber_count 认成光口；
+    //   纯配件句（`2个光纤跳线` / `2个光纤配线架`）仍不得当光口。
+    for text in [
+        "24口交换机，2个光纤口",
+        "24口交换机，2个光纤接口",
+        "24口交换机，2个光纤跳线接口",
+        "24口交换机，2个光纤配线架端口",
+    ] {
+        let (hs, oos) = hard_slots(text);
+        assert!(
+            hs.iter().any(|(s, n)| s == "copper_ports" && *n == 24),
+            "{text} 要 copper 24：{hs:?}"
+        );
+        assert!(
+            hs.iter().any(|(s, n)| s == "fiber_ports" && *n == 2),
+            "{text} 要 fiber 2：{hs:?}"
+        );
+        assert!(oos.is_empty(), "{text} 的接口不是配件：{oos:?}");
+    }
+    for (text, want_oos) in [
+        ("24口交换机，2个光纤跳线", vec![("光纤跳线", 2u64)]),
+        ("24口交换机，2个光纤配线架", vec![("光纤配线架", 2)]),
+    ] {
+        let (hs, oos) = hard_slots(text);
+        assert!(
+            !hs.iter().any(|(s, _)| s.starts_with("fiber")),
+            "{text} 的配件不许落成光口：{hs:?}"
+        );
+        let want: Vec<(String, u64)> = want_oos.iter().map(|(n, q)| (n.to_string(), *q)).collect();
+        assert_eq!(oos, want, "{text} 的配件名与台数要对：{oos:?}");
+    }
 }
