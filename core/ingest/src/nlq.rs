@@ -2510,6 +2510,9 @@ fn bom_layers_core(
             if looks_like_ap(seg)
                 || seg.contains("吸顶")
                 || seg.contains("面板")
+                // round 634：写了台数的裸「无线」（`无线 2台` / `无线 2台，24个理线架`）也算 AP 层，
+                // 与 `2台无线` / `无线AP 2台` 同一口径；控制器（上面已 continue）与网桥不是 AP。
+                || (seg.contains("无线") && !seg.contains("网桥") && !seg.contains("控制器"))
             {
                 let label: String = clip(&disp, 24);
                 let mut hard = Vec::new();
@@ -7894,6 +7897,24 @@ pub fn digest(text: &str) -> Nlq {
             how: "stated",
         });
         n.aps = Some(v);
+    }
+    // round 634（T28 r40 后续观察）：台数写在「无线」后面（`无线 2台` / `无线 2台，24个理线架`）
+    // 时上面只认「台无线」这种数字在前的写法，于是明明写了 2 台还被拒答「没写几台」。
+    // 与 `2台无线` 同一口径：按 2 台成 AP 层；控制器 / 网桥不是 AP，不套用。
+    if n.aps.is_none()
+        && t.contains("无线")
+        && !t.contains("控制器")
+        && !t.contains("网桥")
+    {
+        if let Some(v) = qty_of_device(t, "无线") {
+            n.hits.push(Hit {
+                slot: "aps".into(),
+                value: v.to_string(),
+                evidence: "无线 N台".into(),
+                how: "stated",
+            });
+            n.aps = Some(v);
+        }
     }
     if n.ports.is_none() {
         // round 186 P2 同族缺口：「24 个 GE 电口」被速率词隔开，grab_num 抓不到

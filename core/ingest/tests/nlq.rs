@@ -5553,6 +5553,34 @@ fn fiber_accessories_are_not_port_demands() {
         !lines.iter().any(|l| l["class"] == "switch"),
         "不许出现交换机层：{d}"
     );
+    // round 634（T28 r40 后续观察）：台数写在裸「无线」后面（`无线 2台`）也要按 2 台成 AP 层，
+    // 与 `2台无线` / `AP 2台` 同一口径；配「24个理线架」时配件照常进另需采购。
+    let d = demand_of("无线 2台，24个理线架");
+    let lines = d["lines"].as_array().expect("lines");
+    let ap = lines.iter().find(|l| l["class"] == "ap").expect("无线 2台 要出 AP 层");
+    assert_eq!(ap["qty"], 2, "无线 2台 的台数要保住：{d}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l["class"] == "out_of_scope"
+                && l["label"].as_str().is_some_and(|s| s.contains("理线架"))
+                && l["qty"] == 24),
+        "理线架要进另需采购且带 24：{d}"
+    );
+    let notes = d["parse_notes"].as_array().cloned().unwrap_or_default();
+    assert!(
+        !notes.iter().any(|x| x.as_str().is_some_and(|s| s.contains("台数定不下来"))),
+        "已写台数不许再说台数定不下来：{d}"
+    );
+    // 控制器 / 网桥不套用这条：无线控制器仍拒答，无线网桥仍是网桥
+    let e = demand_of_err("无线控制器 2台").expect_err("无线控制器不按 AP 成层");
+    assert!(e.contains("配不出来") || e.contains("没写几台"), "控制器仍拒答：{e}");
+    let d = demand_of("无线网桥 2台");
+    let lines = d["lines"].as_array().expect("lines");
+    assert!(
+        lines.iter().any(|l| l["class"] == "bridge" && l["qty"] == 2),
+        "无线网桥仍是网桥：{d}"
+    );
     // 无台数 AP 与配件同句：按单台 AP 成层（与 round 617 设备半截无台数补 1 台同口径），配件另采
     let d = demand_of("AP，24个理线架");
     let lines = d["lines"].as_array().expect("lines");
