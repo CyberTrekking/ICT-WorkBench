@@ -127,27 +127,83 @@ fn pon_word(s: &str) -> bool {
     }
 }
 
-/// round 640 返工（T28 r50 BLOCK）：防火墙 / 路由器 / 网关的品类词只在「主导这台设备的小句」里认——
-/// 整句子串匹配会把否定、另购备注、拓扑方位旁述误当主设备（`交换机 4个电口，不需要防火墙`、
-/// `1000M交换机 4个电口，防火墙后面接`）；含否定/旁述词的小句整句跳过，再看下一小句。
+/// round 640 返工 2（T28 r51 BLOCK）：防火墙 / 路由器 / 网关的品类词只在「主导这台设备的小句」里认。
+/// ① 按标点切成小句（含冒号、括号），第一句带主设备就直接定类，后面旁述不再抢判；
+/// ② 否定只看作用在设备词本身的前缀 / 后缀（`不需要防火墙`、`网关不用`、`另购`），
+///    `不含光模块的防火墙` 这种否定修饰的是属性、不跳过设备；
+/// ③ 非首句里的设备词只认「光秃秃的设备名 / 配台数」（`4个电口，防火墙`），
+///    带吞吐量之类描述的小句（`防火墙吞吐量4Gbps`）不算主设备。
 fn device_clause_class(s: &str) -> Option<&'static str> {
-    const NEG: [&str; 12] = [
-        "不需要", "不含", "不配", "不用", "无需", "不选", "另购", "另采", "不经过", "绕过",
-        "后面", "前面",
+    const NEG_PRE: [&str; 46] = [
+        "不需要", "不需要配", "不要", "不要配", "不用", "不用配", "不配", "不装", "不安装",
+        "不选", "不采用", "不想要", "不想", "不想配", "不含", "不包含", "不包括", "不需",
+        "不打算", "不计划", "不考虑", "不买", "不采购", "不经过", "无需", "无须", "没有",
+        "无", "未配", "未", "别配", "别用", "别", "禁止", "禁止配", "排除", "去掉", "去除",
+        "绕过", "免", "拒绝", "取消", "不必", "不用配", "不带", "不要求",
     ];
-    for clause in s.split(['，', ',', '；', ';', '。']) {
-        if NEG.iter().any(|w| clause.contains(w)) {
+    const NEG_POST: [&str; 20] = [
+        "另购", "另采", "不要", "不要配", "不用", "不用配", "不配", "不装", "不买", "不选",
+        "旁路", "旁挂", "后面", "前面", "之后", "之前", "不算", "除外", "免了", "不需要",
+    ];
+    let neg_pre = |pre: &str| -> bool {
+        let t = pre.trim_end();
+        NEG_PRE.iter().any(|w| t.ends_with(w))
+    };
+    let neg_post = |post: &str| -> bool {
+        let t = post.trim_start();
+        NEG_POST.iter().any(|w| t.starts_with(w))
+    };
+    // 非首句小句的剩余内容：只允许空、台数/口数这类修饰，带描述词的旁述不算。
+    let bare_residual = |clause: &str, spans: &[(usize, usize)]| -> bool {
+        let mut rest = String::new();
+        let mut last = 0;
+        for &(a, b) in spans {
+            rest.push_str(&clause[last..a]);
+            last = b;
+        }
+        rest.push_str(&clause[last..]);
+        rest.chars().all(|c| {
+            c.is_ascii_digit()
+                || c.is_whitespace()
+                || matches!(c, '台' | '个' | '口' | '电' | '光' | '千' | '兆' | '万' | '百' | '的')
+        })
+    };
+    let mut first = true;
+    for clause in s.split(['，', ',', '；', ';', '。', '：', ':', '（', '(', '）', ')']) {
+        let mut hits: Vec<(&'static str, usize, usize)> = Vec::new();
+        for (w, cls) in [
+            ("防火墙", "firewall"),
+            ("路由器", "gateway"),
+            ("网关", "gateway"),
+        ] {
+            let mut from = 0;
+            while let Some(i) = clause[from..].find(w) {
+                let a = from + i;
+                let b = a + w.len();
+                let pre_ok = !neg_pre(&clause[..a]);
+                let post_ok = !neg_post(&clause[b..]);
+                if pre_ok && post_ok {
+                    hits.push((cls, a, b));
+                }
+                from = b;
+            }
+        }
+        hits.sort_by_key(|h| h.1);
+        let is_first = first;
+        first = false;
+        if hits.is_empty() {
             continue;
         }
-        if clause.contains("之后") || clause.contains("之前") {
-            continue;
+        if !is_first {
+            let spans: Vec<(usize, usize)> = hits.iter().map(|h| (h.1, h.2)).collect();
+            if !bare_residual(clause, &spans) {
+                continue;
+            }
         }
-        if clause.contains("防火墙") {
+        if hits.iter().any(|h| h.0 == "firewall") {
             return Some("firewall");
         }
-        if clause.contains("路由器") || clause.contains("网关") {
-            return Some("gateway");
-        }
+        return Some("gateway");
     }
     None
 }

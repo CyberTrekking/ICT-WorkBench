@@ -5799,6 +5799,66 @@ fn fiber_accessories_are_not_port_demands() {
             && !lines.iter().any(|l| l["class"] == "firewall"),
         "路由器 4个电口，不需要防火墙 要判 gateway 不是 firewall：{d}"
     );
+    // round 640 返工 2（T28 r51 BLOCK）：补齐否定词表，且否定修饰属性时不跳过主设备
+    for text in [
+        "交换机 4个电口，不想要防火墙",
+        "交换机 4个电口，不要防火墙",
+        "交换机 4个电口，排除防火墙",
+        "交换机 4个电口，去掉防火墙",
+        "交换机 4个电口，禁止配防火墙",
+        "交换机 4个电口，没有防火墙",
+        "交换机 4个电口，别配防火墙",
+        "交换机 4个电口，不采用防火墙",
+        "交换机 4个电口，无须防火墙",
+        "交换机 4个电口，不需防火墙",
+        "交换机 4个电口，不包含防火墙",
+        "交换机 4个电口，免防火墙",
+        "交换机 4个电口，不要路由器",
+        "交换机 4个电口，排除网关",
+        "交换机 4个电口，去掉路由器",
+        "交换机 4个电口，防火墙不要",
+        "交换机 4个电口，不要配防火墙",
+        "交换机 4个电口，不安装防火墙",
+        "交换机 4个电口，无防火墙",
+        "交换机 4个电口，未配防火墙",
+        "交换机 4个电口，防火墙旁路",
+        "交换机 4个电口，防火墙旁挂",
+        "交换机 4个电口，防火墙吞吐量4Gbps",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "switch")
+                && !lines.iter().any(|l| l["class"] == "gateway" || l["class"] == "firewall"),
+            "{text} 否定/旁述不许改品类：{d}"
+        );
+    }
+    for text in [
+        "不含光模块的防火墙 4个电口",
+        "不含PoE的防火墙 4个电口",
+        "不配光模块的防火墙 4个电口",
+        "防火墙 4个电口（不含光模块）",
+        "防火墙 4个电口：不含光模块",
+        "防火墙 4个电口（不含光模块，4电口）",
+        "防火墙 4个电口（前面板带console）",
+    ] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        assert!(
+            lines.iter().any(|l| l["class"] == "firewall"),
+            "{text} 主设备仍是防火墙：{d}"
+        );
+    }
+    let d = demand_of("不含光模块的路由器 4个电口");
+    assert!(
+        d["lines"].as_array().is_some_and(|ls| ls.iter().any(|l| l["class"] == "gateway")),
+        "不含光模块的路由器 要判 gateway：{d}"
+    );
+    let d = demand_of("不含光模块的防火墙 4个电口，交换机2台");
+    assert!(
+        d["lines"].as_array().is_some_and(|ls| ls.first().is_some_and(|l| l["class"] == "firewall")),
+        "不含光模块的防火墙占位句要判 firewall：{d}"
+    );
     // 逗号拆段占位句也要按主导品类标类
     for (text, class) in [
         ("路由器 4个电口，交换机2台", "gateway"),
