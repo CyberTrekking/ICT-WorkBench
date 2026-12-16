@@ -1823,13 +1823,16 @@ fn bom_layers_core(
                 .iter()
                 .any(|w| port_probe.contains(w));
             if !has_device && !has_port_word {
-                if let Some((name, _)) = fiber_accessory_word(raw) {
-                    let qty = grab_num(raw, &["架", "根", "条", "个", "套", "台"])
-                        .map(|(v, _)| v)
+                if let Some((disp, _)) = fiber_accessory_word(raw) {
+                    // round 619（T28 r23 P3）：数量写在前面的 `2架光纤配线架` —— 先剥前缀台数。
+                    let (name, lead) = peel_leading_qty(disp.trim());
+                    let qty = lead
+                        .or_else(|| {
+                            grab_num(raw, &["架", "根", "条", "个", "套", "台"]).map(|(v, _)| v as u64)
+                        })
                         .unwrap_or(1);
                     // 去掉名字里的数量词，台数交给 bin 统一拼「× N」（否则会「2架 × 2」）。
-                    let name = name.trim().to_string();
-                    accessory_oos.push((name, qty as u64));
+                    accessory_oos.push((name, qty));
                     continue;
                 }
             }
@@ -6339,6 +6342,13 @@ fn strip_fiber_accessory_qty(text: &str) -> String {
         while k < cs.len() && (cs[k] == ' ' || cs[k] == '个') {
             k += 1;
         }
+        // round 619（T28 r23 P3）：`2架光纤配线架` / `20根光纤跳线` 的数字是**购买台数**，
+        // 不是配件规格口数——后面跟台数量词时不抹，留给台数解析（抹了会变成「架光纤配线架」、台数按 1）。
+        if matches!(cs.get(k), Some(c) if "架根条套台块片对".contains(*c)) {
+            out.extend(cs[i..j].iter());
+            i = j;
+            continue;
+        }
         // round 617（T28 R21-1）：`24芯LC端口配线架` 的 24 是芯数，属配件名字的一部分，
         // 不像 `24口配线架` 那样是规格口数——抹掉名字就残缺了。
         if k < cs.len() && cs[k] == '芯' {
@@ -6425,7 +6435,7 @@ fn fiber_accessory_word(seg: &str) -> Option<(String, String)> {
     let mut start = hit;
     let mut taken = 0usize;
     for (i, c) in before.char_indices().rev() {
-        if matches!(c, '，' | ',' | '；' | ';' | '。' | '、' | '（' | '(' | ' ') {
+        if matches!(c, '，' | ',' | '；' | ';' | '。' | '、' | '（' | '(' | ' ' | '和' | '及' | '与') {
             break;
         }
         taken += 1;
@@ -6444,6 +6454,33 @@ fn fiber_accessory_word(seg: &str) -> Option<(String, String)> {
     Some((disp, bare))
 }
 
+/// round 619（T28 r23 P3）：`2架光纤配线架` / `20根光纤跳线` —— 数量写在配件词前面时，
+/// 把「数字 + 台数量词」拆出来当台数，名字还原成「光纤配线架」「光纤跳线」。
+fn peel_leading_qty(name: &str) -> (String, Option<u64>) {
+    let cs: Vec<char> = name.chars().collect();
+    let mut k = 0usize;
+    while k < cs.len() && cs[k].is_ascii_digit() {
+        k += 1;
+    }
+    if k == 0 {
+        return (name.to_string(), None);
+    }
+    let mut u = k;
+    while u < cs.len() && cs[u] == ' ' {
+        u += 1;
+    }
+    if u < cs.len() && "架根条套台块片对".contains(cs[u]) {
+        let ds: String = cs[..k].iter().collect();
+        if let Ok(v) = ds.parse::<u64>() {
+            if v > 0 && v < 20000 {
+                let rest: String = cs[u + 1..].iter().collect();
+                return (rest.trim().to_string(), Some(v));
+            }
+        }
+    }
+    (name.to_string(), None)
+}
+
 /// round 617（T28 R21-1 / R21-3）：设备与配件同段时，把配件那半截连名字带台数切出来。
 /// 返回 (配件名, 台数, 剩下的设备那半截)。
 /// 台数只认**紧挨量词前**那串数字（`24口RJ45配线架10架` 的 10）——
@@ -6460,10 +6497,11 @@ fn split_accessory_clause(seg: &str) -> Option<(String, u64, String)> {
             name_start = pos + i + c.len_utf8();
         }
     }
-    let name = seg[name_start..end_of_name].trim().to_string();
+    // round 619（T28 r23 P3）：`2架光纤配线架` 的 2 架写在前面，剥出来当台数、名字还原成「光纤配线架」。
+    let (name, lead_qty) = peel_leading_qty(seg[name_start..end_of_name].trim());
     let tail: Vec<char> = seg[end_of_name..].chars().collect();
     let mut take = 0usize;
-    let mut qty: u64 = 1;
+    let mut qty: u64 = lead_qty.unwrap_or(1);
     let mut k = 0usize;
     while k < tail.len() {
         let c = tail[k];
@@ -6501,7 +6539,7 @@ fn split_accessory_clause(seg: &str) -> Option<(String, u64, String)> {
             .map(|c| c.len_utf8())
             .sum::<usize>();
     let left_head = seg[..name_start].trim_end_matches(['，', ',', '、', '；', ';', ' ', '和', '及', '与']);
-    let left_tail = seg[end_byte..].trim_start_matches(['，', ',', '、', '；', ';', ' ']);
+    let left_tail = seg[end_byte..].trim_start_matches(['，', ',', '、', '；', ';', ' ', '和', '及', '与']);
     let left = if left_head.is_empty() || left_tail.is_empty() {
         format!("{left_head}{left_tail}")
     } else {
