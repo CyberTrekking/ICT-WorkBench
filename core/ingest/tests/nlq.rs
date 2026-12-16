@@ -6958,6 +6958,36 @@ fn fiber_accessories_are_not_port_demands() {
             "{text} 否定句不许判成防火墙/网关：{d}"
         );
     }
+    // ㉘ round 643：无端口路径也统一走 device_clause_class，否定/禁止句不再误落成防火墙/路由器层；
+    // 拒答文案也不许把「不需要防火墙 2台」说成「你写了 2 台防火墙」。
+    for text in ["防火墙 2台", "路由器 2台", "网关 2台", "需要防火墙 2台"] {
+        let d = demand_of(text);
+        let lines = d["lines"].as_array().expect("lines");
+        let expected = if text.contains("防火墙") { "firewall" } else { "gateway" };
+        assert!(
+            lines.iter().any(|l| l["class"] == expected && l["qty"] == 2),
+            "{text} 应保留 {expected} 层：{d}"
+        );
+    }
+    for (text, dev) in [
+        ("不需要防火墙 2台", "防火墙"),
+        ("严禁防火墙 2台", "防火墙"),
+        ("不再采购防火墙 2台", "防火墙"),
+        ("不含防火墙 2台", "防火墙"),
+        ("不需要路由器 2台", "路由器"),
+    ] {
+        let e = demand_of_err(text).expect_err(&format!("{text} 不该配出设备层"));
+        assert!(e.contains(&format!("没有要采购{dev}")), "{text} 拒答要说清否定了{dev}：{e}");
+        assert!(!e.contains("你写了"), "{text} 拒答不许改写成「你写了」：{e}");
+    }
+    // 带端口路径的既有口径保持
+    let d = demand_of("不需要防火墙 4个电口");
+    let lines = d["lines"].as_array().expect("lines");
+    assert!(
+        lines.iter().any(|l| l["class"] == "switch")
+            && !lines.iter().any(|l| l["class"] == "firewall"),
+        "带端口逆否句仍按既有 switch 口径：{d}"
+    );
 }
 
 

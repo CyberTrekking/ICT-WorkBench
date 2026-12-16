@@ -2938,7 +2938,10 @@ fn bom_layers_core(
                 notes.push(format!("「{label}」按网桥品类配，一台对装算一对，请核配对数量"));
                 continue;
             }
-            if !(seg.contains("防火墙") || seg.contains("路由器") || seg.contains("网关")) {
+            // round 643：无端口分支与单行/带台数路径统一走 `device_clause_class`，
+            // `不需要防火墙 2台` / `严禁防火墙 2台` 这类否定句不再误落成防火墙。
+            let dev_cls = device_clause_class(seg);
+            if dev_cls.is_none() {
                 let label: String = clip(&disp, 24);
                 // round 368：「另需采购」不等于「不用解释」。这一层如果写了高速率端口，
                 // 必须把「库里没有该速率 / 口数未知」说出来，否则客户以为已经配上了。
@@ -3094,7 +3097,7 @@ fn bom_layers_core(
                 lines.push(json!({"label": label, "class": "out_of_scope", "qty": qty, "hard": []}));
                 continue;
             }
-            if seg.contains("防火墙") || seg.contains("路由器") || seg.contains("网关") {
+            if let Some(cls) = dev_cls {
                 let label: String = clip(&disp, 24);
                 let mut hard: Vec<serde_json::Value> = Vec::new();
                 // D-486：防火墙必须按吞吐量卡，否则 189 元的家用无线路由器也能"满足"
@@ -3105,7 +3108,7 @@ fn bom_layers_core(
                 // 或者让路由器冒充防火墙。改成软期望：结果页必须把这句要求原文打出来，
                 // 由人核对该型号彩页/彩页以外的吞吐是否够。
                 let mut expect: Vec<serde_json::Value> = Vec::new();
-                if seg.contains("防火墙") {
+                if cls == "firewall" {
                     match value_after(seg, "吞吐量") {
                         Some(t) => {
                             expect.push(json!({"slot": "fw_throughput_gbps", "demand": t}));
@@ -3118,10 +3121,6 @@ fn bom_layers_core(
                         }
                     }
                 }
-                // 防火墙必须自己成类（D-503）。原来和路由器/网关同归 gateway，
-                // 结果是「防火墙」这一层配出一台 682 元的 PoE 路由器——端口对得上、东西不对，
-                // 客户拿不到安全设备。库里防火墙系列归 firewall 后才会被选中。
-                let cls = if seg.contains("防火墙") { "firewall" } else { "gateway" };
                 lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect}));
                 if cls == "gateway" {
                     notes.push(format!("「{label}」没写端口要求，按出口网关这一类配，请核型号"));
@@ -9227,6 +9226,18 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                 let shown = fiber_accessory_shown(title_raw, &w);
                 return Err(format!(
                     "你写的「{shown}」是耗材/配件，不是端口需求——引擎不拿这个数去选机型。要配交换机请补一句「每台 N 个电口 / N 个光口」，配件另按「{bare} N 根」单列一行{load}"
+                ));
+            }
+            let negated_subject = [("防火墙", "firewall"), ("路由器", "gateway")]
+                .iter()
+                .any(|(w, c)| what == *w && device_clause_class(&title) != Some(*c));
+            if negated_subject
+                && ["不", "禁", "勿", "没", "无", "免", "排除", "拒绝", "放弃"]
+                    .iter()
+                    .any(|k| title.contains(k))
+            {
+                return Err(format!(
+                    "你这句话里没有要采购{what}——若要配交换机等其他设备，请补一句「N 台交换机，每台 N 个电口 / N 个光口」"
                 ));
             }
             return Err(format!(
