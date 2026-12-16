@@ -6493,6 +6493,24 @@ fn strip_fiber_accessory_qty(text: &str) -> String {
 
 /// 找句子里命中的配件词（用于出声，别让那几个数字静默消失）。
 /// `光纤跳线接口` 这种「配件词 + 端口词」不算配件，不出声。
+/// 用户可见的配件引用片段：`8个光纤插座口` 里 `fiber_accessory_word` 只截到「8个光纤插座」，
+/// 引用片段补回紧跟在后面的「口 / 接口 / 端口」，不改任何识别与切分逻辑。
+fn fiber_accessory_shown(raw: &str, w: &str) -> String {
+    if let Some(pos) = raw.find(w) {
+        let after = &raw[pos + w.len()..];
+        if after.starts_with("接口") {
+            return format!("{w}接口");
+        }
+        if after.starts_with("端口") {
+            return format!("{w}端口");
+        }
+        if after.starts_with('口') {
+            return format!("{w}口");
+        }
+    }
+    w.to_string()
+}
+
 fn fiber_accessory_word(seg: &str) -> Option<(String, String)> {
     // 出声用的展示串**照抄客户原话那一段**（最多往前 8 个字，遇标点/空格停）。
     // round 614（T28 R19-1）：原来拼 `「光纤{w}」`，而 w 自己已含「光纤」→ 文案成了
@@ -8645,8 +8663,9 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         // round 623（T28 r25 P3）：整句只有配件（`24口理线架` / `2架光纤配线架，20根光纤跳线`）
         // 原来返回通用句「没能从这段话里定出要配什么」；明明认出了配件就点名，别答非所问。
         if let Some((w, bare)) = fiber_accessory_word(title_raw) {
+            let shown = fiber_accessory_shown(title_raw, &w);
             return Err(format!(
-                "你写的「{w}」是耗材/配件，不是可配单设备——配件另按「{bare} N 根」单列一行；要配主机请补一句「N 台交换机，每台 N 个电口 / N 个光口」"
+                "你写的「{shown}」是耗材/配件，不是可配单设备——配件另按「{bare} N 根」单列一行；要配主机请补一句「N 台交换机，每台 N 个电口 / N 个光口」"
             ));
         }
         // round 456（review 454 第 3 条）：客户写了「5 台接入交换机」却被回「既没说端口，也没说无线」——
@@ -8690,8 +8709,9 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
             // round 614（T28 R19-1）：引用**未抹除的原话**——抹除后的 title 里数字已经没了，
             // 照它引用会把「48口LC光纤配线架」写成「口LC光纤配线架」，等于替客户改了字。
             if let Some((w, bare)) = fiber_accessory_word(title_raw) {
+                let shown = fiber_accessory_shown(title_raw, &w);
                 return Err(format!(
-                    "你写的「{w}」是耗材/配件，不是端口需求——引擎不拿这个数去选机型。要配交换机请补一句「每台 N 个电口 / N 个光口」，配件另按「{bare} N 根」单列一行{load}"
+                    "你写的「{shown}」是耗材/配件，不是端口需求——引擎不拿这个数去选机型。要配交换机请补一句「每台 N 个电口 / N 个光口」，配件另按「{bare} N 根」单列一行{load}"
                 ));
             }
             return Err(format!(

@@ -5896,5 +5896,9 @@ fn fiber_accessories_are_not_port_demands() {
             !e.contains("没能从这段话里定出要配什么"),
             "{text} 不许再回通用拒答句：{e}"
         );
+        // round 627（T28 r29 观察项）：引用片段要还原客户原话，`8个光纤插座口` 不许少尾字「口」
+        if text == "8个光纤插座口" {
+            assert!(e.contains("「8个光纤插座口」"), "{text} 的引用片段要完整：{e}");
+        }
     }
 }
