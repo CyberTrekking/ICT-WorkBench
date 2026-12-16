@@ -5745,4 +5745,34 @@ fn fiber_accessories_are_not_port_demands() {
             "2.5G多模光纤模块不许再记一份电口：{hs:?}"
         );
     }
+
+    // ⑱ round 623（T28 遗留 P3 两条）：
+    //   ① `光纤插座口` 是墙面信息插座，不是机器的光口——不落 fiber、按配件进另需采购；
+    //   ② 纯配件句拒答点名配件，不再回通用句「没能从这段话里定出要配什么」。
+    for text in ["24口交换机，2个光纤插座口", "24口交换机，2个光纤插座"] {
+        let (hs, oos) = hard_slots(text);
+        assert!(
+            hs.iter().any(|(s, n)| s == "copper_ports" && *n == 24),
+            "{text} 要 copper 24：{hs:?}"
+        );
+        assert!(
+            !hs.iter().any(|(s, _)| s.starts_with("fiber")),
+            "{text} 的插座不是光口：{hs:?}"
+        );
+        let want = vec![("光纤插座".to_string(), 2u64)];
+        assert_eq!(oos, want, "{text} 的插座要进另需采购：{oos:?}");
+    }
+    for (text, word) in [
+        ("8个光纤插座口", "插座"),
+        ("24口理线架", "理线架"),
+        ("2架光纤配线架，20根光纤跳线", "配线架"),
+    ] {
+        let e = demand_of_err(text).expect_err(&format!("{text} 不该配出方案"));
+        assert!(e.contains(word), "{text} 的拒答要点名「{word}」：{e}");
+        assert!(e.contains("配件"), "{text} 要说清是配件：{e}");
+        assert!(
+            !e.contains("没能从这段话里定出要配什么"),
+            "{text} 不许再回通用拒答句：{e}"
+        );
+    }
 }

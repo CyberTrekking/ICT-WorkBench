@@ -6303,6 +6303,10 @@ fn fiber_word_is_port(rest: &str) -> bool {
     }
     for w in FIBER_ACCESSORIES {
         if let Some(after) = tail.strip_prefix(w) {
+            // round 623（T28 挂账）：`光纤插座口` 是墙面信息插座，不是机器的光口——插座永不算端口。
+            if w == "插座" {
+                return false;
+            }
             return fiber_port_suffix(after);
         }
     }
@@ -6334,7 +6338,8 @@ fn accessory_after_qty(head: &str) -> Option<&'static str> {
             let hit = from + p;
             let after = &take[hit + acc.len()..];
             // 「跳线接口」这类是端口需求，不是耗材；继续找下一个词。
-            if !fiber_port_suffix(after) {
+            // round 623：`插座` 除外——`光纤插座口` 仍是配件。
+            if !fiber_port_suffix(after) || acc == "插座" {
                 return Some(acc);
             }
             from = hit + acc.len();
@@ -6455,7 +6460,7 @@ fn fiber_accessory_word(seg: &str) -> Option<(String, String)> {
         while let Some(p) = seg[from..].find(acc) {
             let hit = from + p;
             let after = &seg[hit + acc.len()..];
-            if fiber_port_suffix(after) {
+            if fiber_port_suffix(after) && acc != "插座" {
                 from = hit + acc.len();
                 continue;
             }
@@ -8590,6 +8595,13 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
                  请补一句电口/千兆光口数，或{}",
                 what.join("、"),
                 high_speed_advice(&n.high_speed[0].0)
+            ));
+        }
+        // round 623（T28 r25 P3）：整句只有配件（`24口理线架` / `2架光纤配线架，20根光纤跳线`）
+        // 原来返回通用句「没能从这段话里定出要配什么」；明明认出了配件就点名，别答非所问。
+        if let Some((w, bare)) = fiber_accessory_word(title_raw) {
+            return Err(format!(
+                "你写的「{w}」是耗材/配件，不是可配单设备——配件另按「{bare} N 根」单列一行；要配主机请补一句「N 台交换机，每台 N 个电口 / N 个光口」"
             ));
         }
         // round 456（review 454 第 3 条）：客户写了「5 台接入交换机」却被回「既没说端口，也没说无线」——
