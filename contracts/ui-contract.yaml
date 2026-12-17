@@ -320,5 +320,5 @@ items:
 freeze:
   frozen: true
   gate: D-209
-  items_count: 37
+  items_count: 38
   note: "冻结自只读原型抽取；status=active 仅表示 UI 契约生效，不构成 M0 放行结论"

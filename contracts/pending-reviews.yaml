@@ -110,7 +110,7 @@ entries:
       【D-242 后现状】上述控件已整组改为 removed（UI-S01 / UI-S03），不再存在「保留外壳」问题；
       剩余缺口为「两版 UI 均未实现、M5 对拍脚本未建」，届时按 removed 断言两版均不渲染即可。
     release_criteria:
-      - 【2026-12-06 现状口径】ui-contract 现状 30 must / 4 replaced / 2 removed（UI-S01、UI-S03）；
+      - 【2026-12-06 现状口径】ui-contract 现状 31 must / 4 replaced / 2 removed / 1 deprecated_note（UI-S01、UI-S03；2026-12-17 D-777 按实际计数修正）；
         removed 两条由 D-242 授权，M5 断言「两版均不渲染 + 替代说明一致」，不再要求行为等价证据
       - replaced 四条须逐条挂 better-alt 标记 + 等价性证据 / 对拍记录指针
       - M5 对拍机检：replaced 项查禁用 / 只读状态，removed 项查「确不存在」，缺证据即红
