@@ -260,7 +260,7 @@ fn customer_columns_and_estimate_totals_follow_d770() {
 
 #[test]
 fn external_whitelist_rejects_forbidden_fields_and_bad_enums() {
-    for bad in ["成本 700", "https://example.invalid/x", "置信度 E1", "客户标识 C-1", "OCR 原文", "file_id 123", "内部说明：别发"] {
+    for bad in ["成本 700", "https://example.invalid/x", "来源：报价单", "置信度 E1", "客户标识 C-1", "OCR 原文", "file_id 123", "内部说明：别发"] {
         let mut l = line("SKU-A", 1, 10.0, 8.0);
         l.deviation_note = bad.to_string();
         match export_rows_for(&[l.clone()], &[], true, ExportView::External).unwrap_err() {
@@ -293,6 +293,17 @@ fn out_of_scope_rows_are_separate_column_and_valid() {
     assert_eq!(rows[2][9], "库外自购");
     assert!(rows[2][10].contains("客户自行采购"));
     assert!(validate_external_rows(&rows).is_ok());
+    // 库外行「找谁要」为空必须拒（与 Python 白名单机检对齐）
+    let mut bad_oos = rows.clone();
+    bad_oos[2][10] = String::new();
+    let err = validate_external_rows(&bad_oos).unwrap_err();
+    assert!(err.contains("库外行") && err.contains("找谁要"), "{err}");
+    // 普通行有缺口处置但没写「找谁要」也必须拒
+    let mut bad_gap = export_rows_for(&[line("SKU-A", 1, 10.0, 8.0)], &[], true, ExportView::External).unwrap();
+    bad_gap[1][9] = "待确认".into();
+    bad_gap[1][10] = String::new();
+    let err = validate_external_rows(&bad_gap).unwrap_err();
+    assert!(err.contains("找谁要"), "{err}");
     // 列顺序/表头被改就拒
     rows[0][5] = "状态".into();
     assert!(validate_external_rows(&rows).is_err());
@@ -312,8 +323,8 @@ fn sha256_fingerprint_and_append_only_audit() {
 
     let path = std::env::temp_dir().join(format!("ictwb-audit-test-{}-{}.jsonl", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     let ps = path.to_str().unwrap();
-    let r1 = ExportAuditRecord { tier: "economy".into(), view: ExportView::External, fingerprint: fp1.clone(), success: true, reason: "写出成功".into() };
-    let r2 = ExportAuditRecord { tier: "economy".into(), view: ExportView::Internal, fingerprint: fp1.clone(), success: false, reason: "阻断：自洽校验未过".into() };
+    let r1 = ExportAuditRecord { tier: "economy".into(), view: ExportView::External, fingerprint_kind: FINGERPRINT_KIND_PLAN.into(), fingerprint: fp1.clone(), success: true, reason: "写出成功".into() };
+    let r2 = ExportAuditRecord { tier: "economy".into(), view: ExportView::Internal, fingerprint_kind: FINGERPRINT_KIND_PLAN.into(), fingerprint: fp1.clone(), success: false, reason: "阻断：自洽校验未过".into() };
     append_export_audit(ps, &r1).unwrap();
     let first = std::fs::read_to_string(&path).unwrap();
     append_export_audit(ps, &r2).unwrap();
@@ -322,11 +333,12 @@ fn sha256_fingerprint_and_append_only_audit() {
     let lines: Vec<&str> = both.lines().collect();
     assert_eq!(lines.len(), 2);
     for line in &lines {
-        for key in ["\"time\"", "\"tier\"", "\"view\"", "\"fingerprint\"", "\"success\"", "\"reason\""] {
+        for key in ["\"time\"", "\"tier\"", "\"view\"", "\"fingerprint_kind\"", "\"fingerprint\"", "\"success\"", "\"reason\""] {
             assert!(line.contains(key), "审计字段缺失 {key}：{line}");
         }
     }
     assert!(lines[0].contains("\"success\":true") && lines[0].contains("对外报价"));
+    assert!(lines[0].contains(FINGERPRINT_KIND_PLAN), "Rust 审计必须标明方案字段指纹口径");
     assert!(lines[1].contains("\"success\":false") && lines[1].contains("阻断"));
     std::fs::remove_file(&path).unwrap();
 }

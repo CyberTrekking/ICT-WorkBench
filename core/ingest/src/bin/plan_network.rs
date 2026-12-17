@@ -16,7 +16,7 @@ use ictwb_consistency::{check_poe_budget, check_poe_port};
 use ictwb_delivery::{
     append_export_audit, clear_stale_exports, deviation_note, export_paths, export_rows, export_rows_for,
     out_of_scope_extra_rows, plan_fingerprint, rows_to_csv, totals, validate_external_rows, write_export_file,
-    Conformity, Deviation, Direction, ExportAuditRecord, ExportError, ExportView, GapDisposition, PriceNature,
+    Conformity, Deviation, Direction, ExportAuditRecord, ExportError, ExportView, FINGERPRINT_KIND_PLAN, GapDisposition, PriceNature,
 };
 use ictwb_ingest::plan::{
     apply_gateway_capacity, count_cases, decide_gateways, economy_cost_tolerance, has_poe_supply,
@@ -695,6 +695,7 @@ fn record_plan_audit(
     let rec = ExportAuditRecord {
         tier: tier.to_string(),
         view,
+        fingerprint_kind: FINGERPRINT_KIND_PLAN.to_string(),
         fingerprint: fingerprint.to_string(),
         success,
         reason: reason.to_string(),

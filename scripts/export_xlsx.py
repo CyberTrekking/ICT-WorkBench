@@ -115,9 +115,6 @@ def _check_external_workbook(xlsx_path: Path) -> None:
                     for bad in FORBIDDEN_CELL_WORDS:
                         if bad in s:
                             raise ValueError(f"对外工作簿出现禁用内容「{bad}」：{v!r}")
-                    for h_bad in ("成本", "来源", "置信度", "客户标识"):
-                        if h_bad in str(v) and ws is None:
-                            raise ValueError(f"对外工作簿出现禁用列词「{h_bad}」：{v!r}")
     finally:
         wb.close()
 
@@ -401,8 +398,9 @@ def self_test() -> int:
         import json as _json
         r1, r2 = _json.loads(first), _json.loads(second)
         assert r1["success"] is True and r1["view"] == "对外报价" and len(r1["fingerprint"]) == 64 and r1["time"].endswith("Z")
+        assert r1["fingerprint_kind"] == "input-files-sha256-v1", "Python 导出审计必须标明输入文件字节指纹口径"
         assert r2["success"] is False and r2["reason"], "失败必须记录原因"
-        assert r1["tier"] and all(k in r1 for k in ("time", "tier", "view", "fingerprint", "success", "reason"))
+        assert r1["tier"] and all(k in r1 for k in ("time", "tier", "view", "fingerprint_kind", "fingerprint", "success", "reason"))
     print("EXPORT_XLSX_SELFTEST_OK（内部保留成本 / 对外白名单无成本无来源无置信度 / 准价+概算两段 / 视图混用拒绝 / 夹带成本拒绝 / 失败清理旧结果与临时文件 / 本机审计 append-only）")
     return 0
 

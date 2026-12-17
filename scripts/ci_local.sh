@@ -295,6 +295,19 @@ if python3 scripts/check_egress_buckets.py; then
 else
   fail "egress 三桶互斥"
 fi
+# M4 D-771：egress 字段与 D-770 对外 11 列口径对齐（只验草案，必须仍不启用出机）。
+if python3 scripts/check_egress_export_alignment.py >/tmp/egress_export_align.log 2>&1; then
+  pass "egress 字段与 D-770 对外 11 列对齐（草案；未启用出机）"
+else
+  fail "egress 字段与 D-770 对外 11 列对齐失败"
+  sed -n '1,10p' /tmp/egress_export_align.log | sed 's/^/      /'
+fi
+if python3 scripts/check_egress_export_alignment.py --self-test >/tmp/egress_export_align_self.log 2>&1; then
+  pass "egress 对齐门禁自检（11 列一致 / 5 类负向必红）"
+else
+  fail "egress 对齐门禁自检失败"
+  sed -n '1,10p' /tmp/egress_export_align_self.log | sed 's/^/      /'
+fi
 
 echo "== 光口三槽口径（千兆/万兆/40G）=="
 if python3 scripts/check_fiber_caliber.py --self-test >/tmp/fiber-caliber-selftest.log 2>&1; then
@@ -599,6 +612,15 @@ if [ $? -eq 0 ]; then
 else
   fail "M4 客户原表右侧加列自检失败"
   sed -n '1,14p' /tmp/export_customer_self.log | sed 's/^/      /'
+fi
+
+# M4 D-771：导出审计口径门禁（Rust 方案字段指纹 vs Python 文件字节指纹必须标明口径、字段齐、append-only）。
+python3 scripts/check_delivery_audit.py --self-test >/tmp/delivery_audit_self.log 2>&1
+if [ $? -eq 0 ]; then
+  pass "M4 导出审计口径自检（两种指纹口径标明 / Rust 字段一致 / append-only / 缺口径必红）"
+else
+  fail "M4 导出审计口径自检失败"
+  sed -n '1,10p' /tmp/delivery_audit_self.log | sed 's/^/      /'
 fi
 
 # 脱敏探针语料（D-760，用户 2026-12-15 拍板「脱敏后入库」）：

@@ -29,7 +29,7 @@ VALID_GAP = {"阻断", "库外自购", "有替代方案", "降档已配", "待�
 FORBIDDEN_HEADER_WORDS = ["成本", "来源", "置信度", "客户", "ocr", "内部", "file_id", "原始"]
 # 单元格里不得出现的禁用内容（大小写无关）
 FORBIDDEN_CELL_WORDS = [
-    "成本", "未知（报价单无成本价）", "http://", "https://", "置信度",
+    "成本", "未知（报价单无成本价）", "来源", "http://", "https://", "置信度",
     "客户标识", "客户名称", "客户编号", "ocr", "file_id", "内部说明",
 ]
 
@@ -108,6 +108,7 @@ def self_test() -> int:
         ("置信度列", [*good_header, "置信度"], good_rows),
         ("URL 外泄", good_header, [["接入", "SKU-A", "1", "10.00", "10.00", "满足", "见 https://x.invalid", "", "准价", "", ""]]),
         ("成本字样", good_header, [["接入", "SKU-A", "1", "10.00", "10.00", "满足", "成本 8 元", "", "准价", "", ""]]),
+        ("裸来源字眼", good_header, [["接入", "SKU-A", "1", "10.00", "10.00", "满足", "来源：内部报价单", "", "准价", "", ""]]),
         ("客户标识", good_header, [["接入", "SKU-A", "1", "10.00", "10.00", "满足", "客户标识 C-1", "", "准价", "", ""]]),
         ("OCR 原文", good_header, [["接入", "SKU-A", "1", "10.00", "10.00", "满足", "OCR 原文：24口", "", "准价", "", ""]]),
         ("内部说明", good_header, [["接入", "SKU-A", "1", "10.00", "10.00", "满足", "内部说明：别发", "", "准价", "", ""]]),
@@ -121,7 +122,7 @@ def self_test() -> int:
         if not check_external_rows(header, rows):
             print(f"SELFTEST_FAIL 负向样例未拦住：{name}")
             return 1
-    print(f"EXPORT_WHITELIST_SELFTEST_OK（好样例过 / {len(bad_cases)} 个负向样例全部拦住）")
+    print(f"EXPORT_WHITELIST_SELFTEST_OK（好样例过 / {len(bad_cases)} 个负向样例全部拦住，含裸「来源」）")
     return 0
 
 

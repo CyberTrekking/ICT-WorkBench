@@ -224,6 +224,7 @@ def check_export_stale() -> list[str]:
             for ln in first_audit:
                 r = _json.loads(ln)
                 if not (r.get("time", "").endswith("Z") and r.get("tier") and r.get("view") in ("内部核价", "对外报价")
+                        and r.get("fingerprint_kind") == "plan-fields-sha256-v1"
                         and len(r.get("fingerprint", "")) == 64 and r.get("success") is True and r.get("reason")):
                     errs.append(f"审计字段不齐：{r}")
 

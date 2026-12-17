@@ -8,6 +8,8 @@
 - 只收 D-770 对外报价 CSV（11 列客户白名单，不含成本/来源/置信度/客户标识/OCR/内部说明）；
 - 追加列：型号 / 数量 / 单价 / 金额 / 满足情况 / 偏离说明 / 不属本报价范围 / 价格性质 / 缺口处置 / 找谁要；
 - 失败不留旧同名输出，不留临时文件；每次导出追加本机审计（append-only，不联网）。
+- 原表含图表 / 图片 / 绘图对象 / 嵌入对象：导出前明确阻断（不静默丢）；含条件格式 /
+  数据有效性 / 命名区域：保存前后核数量和语义快照，未原样保留就停下。
 
 用法：
   python3 scripts/export_customer_xlsx.py --in out-economy.external.csv --base 客户原表.xlsx --out 对外报价.xlsx
@@ -17,8 +19,10 @@
 import argparse
 import copy
 import os
+import re
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 try:
@@ -46,6 +50,60 @@ def _norm(v) -> str:
     if v is None:
         return ""
     return str(v).strip().replace(" ", "").replace("\u3000", "").replace("\n", "").replace("\r", "").rstrip("*：:")
+
+
+PRESERVED_FEATURE_LABELS = {
+    "conditional_formatting": "条件格式",
+    "data_validations": "数据有效性",
+    "defined_names": "命名区域",
+}
+
+
+def _xlsx_package_features(path: Path) -> dict:
+    """直接看 xlsx 包里的部件/XML，检查 openpyxl 建模未必完整覆盖的原表内容。
+
+    图表 / 图片 / 绘图对象 / 嵌入对象：openpyxl 读入再保存可能丢或改，导出前直接阻断；
+    条件格式 / 数据有效性 / 命名区域：openpyxl 通常能保留，但保存后必须再查一次，
+    数量不一致就停下（不能静默丢客户原表内容）。
+    """
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            charts = sorted(n for n in names if n.startswith(("xl/charts/", "xl/chartsheets/")))
+            drawings = sorted(n for n in names if n.startswith("xl/drawings/"))
+            media = sorted(n for n in names if n.startswith("xl/media/"))
+            embeddings = sorted(n for n in names if n.startswith(("xl/embeddings/", "xl/activeX/")))
+            cf = dv = 0
+            for n in names:
+                if n.startswith("xl/worksheets/") and n.endswith(".xml"):
+                    xml = z.read(n).decode("utf-8", "ignore")
+                    cf += len(re.findall(r"<conditionalFormatting\b", xml))
+                    dv += len(re.findall(r"<dataValidation\b", xml))
+            defined = 0
+            if "xl/workbook.xml" in names:
+                wb_xml = z.read("xl/workbook.xml").decode("utf-8", "ignore")
+                defined = len(re.findall(r"<definedName\b", wb_xml))
+    except (zipfile.BadZipFile, OSError) as e:
+        raise ValueError(f"客户原表不是可读的 .xlsx（包打不开：{e}）") from e
+    return {
+        "charts": charts,
+        "drawings": drawings,
+        "media": media,
+        "embeddings": embeddings,
+        "conditional_formatting": cf,
+        "data_validations": dv,
+        "defined_names": defined,
+    }
+
+
+def _verify_preserved_features(before: dict, after: dict) -> None:
+    """保存前后的条件格式 / 数据有效性 / 命名区域数量必须一致；少一处就停下，不静默丢。"""
+    for key, label in PRESERVED_FEATURE_LABELS.items():
+        b, a = before.get(key, 0), after.get(key, 0)
+        if b != a:
+            raise ValueError(
+                f"客户原表含{label}（原 {b} 处 / 导出后 {a} 处），保存后未能原样保留，已停下不导出"
+            )
 
 
 def _find_header(ws) -> tuple[int, int, int, int]:
@@ -147,6 +205,57 @@ def _check_unchanged(before, wb) -> None:
                 raise ValueError(f"原表 {ws.title}!{coord} 被改动：{exp!r} → {got!r}")
 
 
+def _feature_snapshot(wb) -> dict:
+    """用 openpyxl 对象取条件格式/数据有效性/命名区域的语义快照，落盘后逐项比对。"""
+    sheets = {}
+    for ws in wb.worksheets:
+        cfs = []
+        for cf in ws.conditional_formatting:
+            rules = []
+            for rule in cf.rules:
+                rules.append((
+                    type(rule).__name__,
+                    getattr(rule, "type", None),
+                    getattr(rule, "operator", None),
+                    tuple(str(x) for x in (getattr(rule, "formula", None) or [])),
+                    getattr(rule, "text", None),
+                    getattr(rule, "stopIfTrue", None),
+                    str(getattr(rule, "dxf", None)),
+                ))
+            cfs.append((str(cf.sqref), tuple(sorted(rules, key=repr))))
+        dvs = []
+        for dv in ws.data_validations.dataValidation:
+            dvs.append((
+                str(dv.sqref),
+                getattr(dv, "type", None),
+                getattr(dv, "operator", None),
+                str(getattr(dv, "formula1", None)),
+                str(getattr(dv, "formula2", None)),
+                bool(getattr(dv, "allow_blank", False)),
+                bool(getattr(dv, "showErrorMessage", False)),
+                getattr(dv, "error", None),
+                getattr(dv, "prompt", None),
+            ))
+        sheets[ws.title] = {
+            "conditional_formatting": tuple(sorted(cfs, key=repr)),
+            "data_validations": tuple(sorted(dvs, key=repr)),
+        }
+    names = tuple(sorted((str(k), str(getattr(v, "attr_text", ""))) for k, v in wb.defined_names.items()))
+    return {"sheets": sheets, "defined_names": names}
+
+
+def _check_features_unchanged(before: dict, wb) -> None:
+    got = _feature_snapshot(wb)
+    for key, label in PRESERVED_FEATURE_LABELS.items():
+        if key == "defined_names":
+            if got["defined_names"] != before["defined_names"]:
+                raise ValueError(f"客户原表含{label}，保存后内容未能原样保留，已停下不导出")
+            continue
+        for name, b in before["sheets"].items():
+            if name in got["sheets"] and got["sheets"][name][key] != b[key]:
+                raise ValueError(f"客户原表 {name} 含{label}，保存后内容未能原样保留，已停下不导出")
+
+
 def _value_for(col: str, raw: str):
     s = "" if raw is None else str(raw).strip()
     if s == "":
@@ -202,6 +311,30 @@ def append_to_customer_xlsx(
         if not csv_path.exists():
             raise ValueError(f"读不到对外报价 CSV {csv_path}")
 
+        # 先查原表包内 openpyxl 可能丢/改的内容；有图表/图片/绘图/嵌入对象直接阻断，不静默丢。
+        src_features = _xlsx_package_features(src)
+        unsupported = (
+            src_features["charts"]
+            + src_features["drawings"]
+            + src_features["media"]
+            + src_features["embeddings"]
+        )
+        if unsupported:
+            kinds = []
+            if src_features["charts"]:
+                kinds.append("图表")
+            if src_features["media"]:
+                kinds.append("图片")
+            if src_features["drawings"]:
+                kinds.append("绘图对象")
+            if src_features["embeddings"]:
+                kinds.append("嵌入对象")
+            raise ValueError(
+                "客户原表含" + "/".join(kinds or ["图表/图片/绘图对象"])
+                + "，加列保存无法保证原样保留，已在导出前停下不写文件；"
+                "请先在 Excel 里另存去掉这些内容的原表再试"
+            )
+
         rows, view = read_csv(csv_path)
         if view != "external":
             raise ValueError("客户原表加列只收 D-770 对外报价 CSV（不含成本）；内部核价表不能直接往客户表上加列")
@@ -219,6 +352,7 @@ def append_to_customer_xlsx(
         orig_max_col = ws.max_column
         original_names = wb.sheetnames
         before = _snapshot(wb)
+        before_features = _feature_snapshot(wb)
 
         # 原表数据行：表头之后、任一原列有值；页脚（合计/小计/税金/总计）不算报价行
         data_rows: list[int] = []
@@ -328,13 +462,15 @@ def append_to_customer_xlsx(
                 sws.append(r)
 
         wb.save(tmp)
-        # 落盘后逐项复核：原表一字不动 + 新增列干净（无成本/来源/置信度/客户标识/OCR/内部说明）
+        # 落盘后先查条件格式/数据有效性/命名区域有没有被静默丢掉，再逐项复核原表与新增列。
+        _verify_preserved_features(src_features, _xlsx_package_features(tmp))
         wb2 = load_workbook(tmp, data_only=False)
         try:
             expected_names = original_names + ([supplement_title] if supplement_title else [])
             if wb2.sheetnames != expected_names:
                 raise ValueError("原工作表清单/顺序被改动")
             _check_unchanged(before, wb2)
+            _check_features_unchanged(before_features, wb2)
             if supplement_title:
                 errs_s = check_external_rows(
                     list(header),
@@ -394,7 +530,11 @@ def _write_csv(path: Path, header: list[str], rows: list[list[str]]) -> None:
 
 def self_test() -> int:
     from openpyxl import Workbook
+    from openpyxl.chart import BarChart, Reference
+    from openpyxl.formatting.rule import CellIsRule
     from openpyxl.styles import Font, PatternFill
+    from openpyxl.workbook.defined_name import DefinedName
+    from openpyxl.worksheet.datavalidation import DataValidation
 
     with tempfile.TemporaryDirectory(prefix="customer-xlsx-selftest-") as td:
         d = Path(td)
@@ -416,6 +556,12 @@ def self_test() -> int:
             c.fill = PatternFill("solid", fgColor="DDDDDD")
         ws["D2"].number_format = "@"
         ws.column_dimensions["C"].width = 20
+        # 原表特殊内容：条件格式 / 数据有效性 / 命名区域（应保留并复核，不能静默丢）
+        ws.conditional_formatting.add("B2:B3", CellIsRule(operator="greaterThan", formula=["0"]))
+        dv = DataValidation(type="whole", operator="greaterThan", formula1="0")
+        ws.add_data_validation(dv)
+        dv.add("B2:B3")
+        wb.defined_names.add(DefinedName("客户报价区", attr_text="'客户清单'!$C$2:$C$3"))
         wb.save(src)
 
         _write_csv(csv_path, EXTERNAL_HEADER, [
@@ -468,6 +614,11 @@ def self_test() -> int:
         finally:
             wb0.close()
             wb1.close()
+        # 条件格式 / 数据有效性 / 命名区域：原表有的，输出必须同样保留
+        f_src = _xlsx_package_features(src)
+        f_out = _xlsx_package_features(out)
+        for key in PRESERVED_FEATURE_LABELS:
+            assert f_src[key] == f_out[key] and f_src[key] > 0, f"原表{PRESERVED_FEATURE_LABELS[key]}未原样保留：{f_src[key]} -> {f_out[key]}"
 
         # 审计：成功一条，字段齐全
         lines = audit.read_text(encoding="utf-8").splitlines()
@@ -475,6 +626,7 @@ def self_test() -> int:
         import json as _json
         rec = _json.loads(lines[0])
         assert rec["success"] is True and rec["view"] == "对外报价" and len(rec["fingerprint"]) == 64 and rec["time"].endswith("Z")
+        assert rec["fingerprint_kind"] == "input-files-sha256-v1", "Python 导出审计必须标明输入文件字节指纹口径"
 
         # 负向 1：认不出表头（名称/数量列被改名）→ 停
         bad_hdr = d / "坏表头.xlsx"
@@ -530,7 +682,72 @@ def self_test() -> int:
         lines2 = audit.read_text(encoding="utf-8").splitlines()
         assert len(lines2) >= 2 and lines2[0] == lines[0], "失败也留痕且旧记录不动"
         assert any(_json.loads(x)["success"] is False for x in lines2), "失败记录要带原因"
-    print("EXPORT_CUSTOMER_XLSX_SELFTEST_OK（按表头认列/原表格式公式行序一字不动/右侧空列只加客户列/整网补充行单独工作表/不属范围单列/失败清旧+审计append-only/认不出与两行表头停下）")
+
+        # 负向 5：原表带图表 → 导出前阻断，不静默丢；旧输出清掉、无 tmp
+        chart_src = d / "带图表.xlsx"
+        wb = Workbook(); ws = wb.active; ws.title = "客户清单"
+        ws.append(["序号", "名称", "数量"]); ws.append([1, "接入", 2]); ws.append([2, "无线覆盖", 1])
+        ch = BarChart(); ch.title = "原表图表"
+        ch.add_data(Reference(ws, min_col=3, min_row=1, max_row=3), titles_from_data=True)
+        ws.add_chart(ch, "E2")
+        wb.save(chart_src)
+        chart_out = d / "图表输出.xlsx"
+        chart_out.write_text("旧结果", encoding="utf-8")
+        try:
+            append_to_customer_xlsx(str(chart_src), str(chart_out), str(csv_path))
+            raise AssertionError("带图表的原表应在导出前阻断")
+        except ValueError as e:
+            assert "图表" in str(e) or "绘图" in str(e), str(e)
+        assert not chart_out.exists(), "阻断后旧输出必须清掉"
+        assert not Path(str(chart_out) + ".tmp.xlsx").exists()
+
+        # 负向 6：原表带图片/绘图部件（zip 里有 xl/media/ 或 xl/drawings/）→ 导出前阻断
+        img_src = d / "带图片.xlsx"
+        with zipfile.ZipFile(src) as zin, zipfile.ZipFile(img_src, "w", zipfile.ZIP_DEFLATED) as zout:
+            for info in zin.infolist():
+                zout.writestr(info, zin.read(info.filename))
+            zout.writestr("xl/media/image1.png", b"\x89PNG\r\n\x1a\n")
+            zout.writestr("xl/drawings/drawing1.xml", "<xdr:wsDr/>")
+        img_out = d / "图片输出.xlsx"
+        img_out.write_text("旧结果", encoding="utf-8")
+        try:
+            append_to_customer_xlsx(str(img_src), str(img_out), str(csv_path))
+            raise AssertionError("带图片/绘图的原表应在导出前阻断")
+        except ValueError as e:
+            assert "图片" in str(e) or "绘图" in str(e), str(e)
+        assert not img_out.exists() and not Path(str(img_out) + ".tmp.xlsx").exists()
+
+        # 负向 7：条件格式/数据有效性/命名区域若保存后少一处 → 校验必须停下（不静默丢）
+        base = {"conditional_formatting": 1, "data_validations": 1, "defined_names": 1}
+        for key, label in PRESERVED_FEATURE_LABELS.items():
+            after = dict(base)
+            after[key] = 0
+            try:
+                _verify_preserved_features(base, after)
+                raise AssertionError(f"{label} 少一处应阻断")
+            except ValueError as e:
+                assert "未能原样保留" in str(e) and label in str(e), str(e)
+
+        # 负向 8：数量没变但内容被改（语义快照变化）→ 也要拦住
+        wb_chk = load_workbook(src, data_only=False)
+        try:
+            feat = _feature_snapshot(wb_chk)
+            bad_names = {"sheets": copy.deepcopy(feat["sheets"]), "defined_names": (("别处", "A1"),)}
+            try:
+                _check_features_unchanged(bad_names, wb_chk)
+                raise AssertionError("命名区域内容被改应阻断")
+            except ValueError as e:
+                assert "命名区域" in str(e) and "未能原样保留" in str(e), str(e)
+            bad_sheets = copy.deepcopy(feat)
+            bad_sheets["sheets"]["客户清单"]["conditional_formatting"] = (("B2:B3", ()),)
+            try:
+                _check_features_unchanged(bad_sheets, wb_chk)
+                raise AssertionError("条件格式内容被改应阻断")
+            except ValueError as e:
+                assert "条件格式" in str(e) and "未能原样保留" in str(e), str(e)
+        finally:
+            wb_chk.close()
+    print("EXPORT_CUSTOMER_XLSX_SELFTEST_OK（按表头认列/原表格式公式行序一字不动/条件格式数据有效性命名区域保留并复核/图表图片导出前阻断/右侧空列只加客户列/整网补充行单独工作表/不属范围单列/失败清旧+审计append-only/认不出与两行表头停下）")
     return 0
 
 

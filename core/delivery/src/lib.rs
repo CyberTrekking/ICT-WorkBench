@@ -287,9 +287,10 @@ pub const INTERNAL_HEADER: [&str; 9] = [
 ];
 
 /// 对外白名单禁用词（表头与单元格均不得出现）。检查时大小写无关。
-pub const EXTERNAL_FORBIDDEN: [&str; 9] = [
+pub const EXTERNAL_FORBIDDEN: [&str; 10] = [
     "成本",
     "未知（报价单无成本价）",
+    "来源",
     "http://",
     "https://",
     "置信度",
@@ -330,8 +331,11 @@ pub fn validate_external_rows(rows: &[Vec<String>]) -> Result<(), String> {
         // 其余行只许三状态词与两类价格性质。
         let is_oos_row = row[1].trim().is_empty() && !row[7].trim().is_empty();
         if is_oos_row {
-            if row[6].trim().is_empty() && row[9].trim() != GapDisposition::OutOfScope.as_str() {
+            if row[9].trim() != GapDisposition::OutOfScope.as_str() {
                 return Err(format!("库外行第 {} 行缺口处置应为「库外自购」：{:?}", i + 1, row[9]));
+            }
+            if row[10].trim().is_empty() {
+                return Err(format!("库外行第 {} 行必须写明「找谁要」", i + 1));
             }
             continue;
         }
@@ -351,6 +355,9 @@ pub fn validate_external_rows(rows: &[Vec<String>]) -> Result<(), String> {
             )
         {
             return Err(format!("第 {} 行缺口处置不在六类口径内：{gap:?}", i + 1));
+        }
+        if !gap.is_empty() && row[10].trim().is_empty() {
+            return Err(format!("第 {} 行有缺口处置「{gap}」却没写明「找谁要」", i + 1));
         }
     }
     Ok(())
@@ -541,6 +548,8 @@ pub fn write_export_file(path: &str, content: &str) -> std::io::Result<()> {
 pub struct ExportAuditRecord {
     pub tier: String,
     pub view: ExportView,
+    /// 指纹口径标识：本模块固定为 `FINGERPRINT_KIND_PLAN`（与 Python 文件字节指纹区分）。
+    pub fingerprint_kind: String,
     pub fingerprint: String,
     pub success: bool,
     pub reason: String,
@@ -589,6 +598,11 @@ fn json_escape(s: &str) -> String {
     out
 }
 
+/// Rust 导出审计的指纹口径：方案字段规范化文本的 SHA-256（覆盖交付行业务字段 + 偏离六要素）。
+/// 阻断/失败/尚未写出文件时也能算；**不是**输出 CSV 文件字节的哈希，不能与 Python
+/// `input-files-sha256-v1`（输入文件字节 SHA-256）直接对账。
+pub const FINGERPRINT_KIND_PLAN: &str = "plan-fields-sha256-v1";
+
 /// 追加一条本机审计记录（JSON Lines，append-only，不联网）。
 pub fn append_export_audit(path: &str, rec: &ExportAuditRecord) -> std::io::Result<()> {
     if let Some(parent) = std::path::Path::new(path).parent() {
@@ -597,10 +611,11 @@ pub fn append_export_audit(path: &str, rec: &ExportAuditRecord) -> std::io::Resu
         }
     }
     let line = format!(
-        "{{\"time\":\"{}\",\"tier\":\"{}\",\"view\":\"{}\",\"fingerprint\":\"{}\",\"success\":{},\"reason\":\"{}\"}}\n",
+        "{{\"time\":\"{}\",\"tier\":\"{}\",\"view\":\"{}\",\"fingerprint_kind\":\"{}\",\"fingerprint\":\"{}\",\"success\":{},\"reason\":\"{}\"}}\n",
         utc_now_iso8601(),
         json_escape(&rec.tier),
         json_escape(rec.view.as_str()),
+        json_escape(&rec.fingerprint_kind),
         json_escape(&rec.fingerprint),
         if rec.success { "true" } else { "false" },
         json_escape(&rec.reason),
@@ -612,8 +627,9 @@ pub fn append_export_audit(path: &str, rec: &ExportAuditRecord) -> std::io::Resu
     f.write_all(line.as_bytes())
 }
 
-/// 方案内容指纹（SHA-256 hex）：覆盖交付行的全部业务字段与偏离六要素，顺序敏感。
-/// 用于本地导出审计，失败/成功都能给出同一份方案指纹。
+/// 方案内容指纹（SHA-256 hex，口径 `FINGERPRINT_KIND_PLAN`）：覆盖交付行的全部业务字段与
+/// 偏离六要素，顺序敏感。用于本地导出审计，失败/成功都能给出同一份方案指纹；
+/// 对象是「方案字段」不是「CSV 文件字节」，和 Python 的 `input-files-sha256-v1` 分属两种口径。
 pub fn plan_fingerprint(lines: &[Line], deviations: &[Deviation]) -> String {
     let mut buf = String::new();
     for l in lines {
