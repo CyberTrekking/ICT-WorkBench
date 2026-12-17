@@ -9637,23 +9637,26 @@ fn to_demand_inner(n: &Nlq, title: &str) -> Result<Value, String> {
 /// 而拒答那句话又说「你写了 6 台交换机」；客户会以为引擎前后打架。
 pub fn explain_after_refusal(n: &Nlq, err: &str) -> String {
     let mut s = explain(n);
+    // round 647（T28 r71 BLOCK）：Err 末尾可能附有「· 「…」…已跳过」尾注，里面引用了原句的
+    // 「N 台」；摘要判定只看拒答正文首段，别把尾注里的台数当成客户写了台数。
+    let err_head = err.split("\n· ").next().unwrap_or(err);
     // round 609（T28 R14-1）：原来只认「你写了」四个字，配件那句写的是「你写**的**」，
     // 一字之差守卫不成立，同一页于是又说「没有认出任何可配单的信息」。口径不该靠一个字撑着。
     if s.contains("没有认出任何可配单的信息") {
-        if err.contains("配件") {
+        if err_head.contains("配件") {
             // 配件拒答：认出的确实是数字，但它说的是耗材，别再说「没认出任何东西」。
             s = s.replace(
                 "· 这段需求里没有认出任何可配单的信息\n",
                 "· 认出了你写的那些数字，但它们说的是耗材/配件、不算端口需求——下面是还差什么\n",
             );
-        } else if err.contains("你写") {
+        } else if err_head.contains("你写") {
             // round 645（T28 r68 观察项）：`需要网关` 这类「没写台数」的拒答，上面别再
             // 说「认出了设备类型和台数」——台数根本没写，前后两句自相矛盾。
             // round 646（T28 r69 观察项）：`需要交换机/需要防火墙/需要路由器` 同样没写台数，
             // 拒答停在「没写要几个口」，首行也不能说认出了台数。
-            let line = if err.contains("没写要几台") {
+            let line = if err_head.contains("没写要几台") {
                 "· 认出了设备类型，但没写台数——下面是还差什么\n"
-            } else if err.contains("没写要几个口") && !err.contains(" 台") {
+            } else if err_head.contains("没写要几个口") && !err_head.contains(" 台") {
                 "· 认出了设备类型，但没写端口/规格——下面是还差什么\n"
             } else {
                 "· 认出了设备类型和台数，但端口/规格不够定型号——下面是还差什么\n"

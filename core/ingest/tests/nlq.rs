@@ -7079,6 +7079,16 @@ fn fiber_accessories_are_not_port_demands() {
         e.contains("已跳过"),
         "拒答走 Err 路径也要说明否定小句已跳过：{e}"
     );
+    // round 647 返工（T28 r71 BLOCK）：带空格台数的否定小句尾注不许污染 r70 摘要判定。
+    for text in ["不需要防火墙 2 台，需要交换机", "不需要防火墙 3 台，需要交换机"] {
+        let e = demand_of_err(text).expect_err("缺端口要拒答");
+        assert!(e.contains("已跳过"), "{text} 拒答应带已跳过说明：{e}");
+        let why = explain_after_refusal(&digest(text), &e);
+        assert!(
+            why.contains("没写端口") && !why.contains("设备类型和台数"),
+            "{text} 尾注带「台」不许把摘要退回认出台数：{why}"
+        );
+    }
     // round 646（T28 r69 观察项）：只写设备名、没写端口也没写台数的句子，核对清单首行
     // 不许说「认出了设备类型和台数」。
     for text in ["需要交换机", "需要防火墙", "需要路由器"] {
