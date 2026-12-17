@@ -21,115 +21,205 @@ enum LibrarySection: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @State private var model = WorkbenchModel()
     @State private var tab: MainTab? = .plan
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var collapsed = false
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            sidebar
-                .navigationSplitViewColumnWidth(min: 180, ideal: 232, max: 380)
-        } detail: {
-            VStack(spacing: 0) {
-                topbar
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        switch tab ?? .plan {
-                        case .plan:
-                            PlanView(model: model)
-                        case .library:
-                            LibraryView(model: model)
-                        case .settings:
-                            SettingsView(model: model)
+        ZStack {
+            LinearGradient(colors: [WBTheme.bg2, WBTheme.bg], startPoint: .topLeading, endPoint: .bottomTrailing)
+                .ignoresSafeArea()
+            GlassEffectContainer(spacing: 12) {
+                HStack(spacing: 0) {
+                    sidebar
+                        .frame(width: collapsed ? 56 : 184)
+                        .padding(.leading, 12)
+                        .padding(.vertical, 12)
+                        .padding(.trailing, 12)
+                    VStack(spacing: 0) {
+                        topbar
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 16) {
+                                switch tab ?? .plan {
+                                case .plan:
+                                    PlanView(model: model)
+                                case .library:
+                                    LibraryView(model: model)
+                                case .settings:
+                                    SettingsView(model: model)
+                                }
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.bottom, 22)
+                            .padding(.top, 4)
+                            .frame(maxWidth: 1080, alignment: .leading)
                         }
+                        .scrollIndicators(.never)
+                        .defaultScrollAnchor(.top)
                     }
-                    .padding(20)
-                    .frame(maxWidth: 1080, alignment: .leading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .task {
-            model.loadAll()
-        }
+        .preferredColorScheme(.light)
+        .tint(WBTheme.accent)
+        .foregroundStyle(WBTheme.ink)
+        .font(.system(size: 13))
+        .task { model.loadAll() }
         // 视觉对拍专用：ICTWB_VISUAL_F1=1 时整页根视图 opacity(0)，供双帧差分取 F1。
         .opacity(ProcessInfo.processInfo.environment["ICTWB_VISUAL_F1"] == "1" ? 0 : 1)
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("ICT WorkBench").font(.headline)
-                Spacer()
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "square.grid.2x2.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(WBTheme.accent)
+                if !collapsed {
+                    Text("ICT WorkBench")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(WBTheme.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .layoutPriority(1)
+                }
+                Spacer(minLength: 0)
                 Button {
-                    columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+                    withAnimation(.snappy(duration: 0.2)) { collapsed.toggle() }
                 } label: {
-                    Image(systemName: columnVisibility == .detailOnly ? "sidebar.right" : "sidebar.left")
+                    Image(systemName: collapsed ? "sidebar.right" : "sidebar.left")
+                        .font(.system(size: 12))
+                        .foregroundStyle(WBTheme.ink3)
                 }
                 .buttonStyle(.borderless)
                 .help("折叠 / 展开侧栏")
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 11)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+            Divider().overlay(WBTheme.line)
+
+            VStack(alignment: .leading, spacing: 3) {
+                navItem(.plan, title: "出方案", icon: "square.and.pencil")
+                    .keyboardShortcut("1", modifiers: .command)
+                    .accessibilityIdentifier("UI-G01")
+                navItem(.library, title: "产品库", icon: "shippingbox")
+                    .accessibilityIdentifier("UI-G03")
+                if !collapsed {
+                    Text("型号规格与报价 / 替代兼容图谱 / 规则与案例")
+                        .font(.system(size: 10))
+                        .foregroundStyle(WBTheme.ink3)
+                        .padding(.leading, 38)
+                        .padding(.vertical, 2)
+                }
+                navItem(.settings, title: "设置", icon: "gearshape")
+                    .keyboardShortcut("3", modifiers: .command)
+            }
+            .padding(.horizontal, 8)
             .padding(.top, 12)
 
-            List(selection: $tab) {
-                Section("）") {
-                    Label("出方案", systemImage: "square.and.pencil")
-                        .tag(MainTab.plan)
-                        .keyboardShortcut("1", modifiers: .command)
-                    DisclosureGroup("产品库") {
-                        Text("型号规格与报价").tag(MainTab.library)
-                        Text("替代兼容图谱").tag(MainTab.library)
-                        Text("规则与案例").tag(MainTab.library)
-                    }
-                    .accessibilityIdentifier("UI-G03")
-                    Label("设置", systemImage: "gearshape")
-                        .tag(MainTab.settings)
-                        .keyboardShortcut("3", modifiers: .command)
-                }
-            }
-            .listStyle(.sidebar)
-            .accessibilityIdentifier("UI-G01")
+            Spacer(minLength: 8)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("内置模型（只读）").font(.caption).foregroundStyle(.secondary)
-                Text(model.settings?.modelVersion ?? "读取中").font(.callout)
-                Text(model.settings?.modelIntegrityOk == true ? "完整性校验通过" : "状态不可用")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Picker("本地模型快速选择", selection: .constant("builtin")) {
-                    Text("当前：内置最小模型").tag("builtin")
+            if !collapsed {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("内置模型（只读）")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(WBTheme.ink3)
+                    Text(model.settings?.modelVersion ?? "读取中")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(WBTheme.ink)
+                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Circle().fill(model.settings?.modelIntegrityOk == true ? WBTheme.ok : WBTheme.warn).frame(width: 6, height: 6)
+                        Text(model.settings?.modelIntegrityOk == true ? "完整性校验通过" : "状态不可用")
+                            .font(.system(size: 10))
+                            .foregroundStyle(WBTheme.ink2)
+                    }
+                    Picker("本地模型快速选择", selection: .constant("builtin")) {
+                        Text("当前：内置最小模型").tag("builtin")
+                    }
+                    .labelsHidden()
+                    .disabled(true)
+                    .controlSize(.mini)
+                    Text("后期可选本地模型入口暂为空；无 Token、无网络调用。")
+                        .font(.system(size: 10))
+                        .foregroundStyle(WBTheme.ink3)
                 }
-                .labelsHidden()
-                .disabled(true)
-                Text("后期可选本地模型入口暂为空；无 Token、无网络调用。")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                .padding(12)
+                .background(WBTheme.surface2.opacity(0.75), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(10)
+                .accessibilityIdentifier("UI-G06")
             }
-            .padding(12)
-            .accessibilityIdentifier("UI-G06")
         }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .glassEffect(.regular.tint(.white.opacity(0.55)), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .accessibilityIdentifier("UI-G02")
     }
 
+    private func navItem(_ target: MainTab, title: String, icon: String) -> some View {
+        let active = (tab ?? .plan) == target
+        return Button {
+            tab = target
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 18)
+                if !collapsed {
+                    Text(title).font(.system(size: 13, weight: active ? .semibold : .regular))
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(active ? WBTheme.accentInk : WBTheme.ink2)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .background(active ? WBTheme.accentTint : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private var topbar: some View {
-        HStack(spacing: 12) {
-            Text("核心只读切片").font(.caption).foregroundStyle(.secondary)
-            Text("\(model.settings?.productName ?? "ICT WorkBench") · v\(model.settings?.coreVersion ?? "—")")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                stepChip("需求", active: true)
+                Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(WBTheme.ink3)
+                stepChip("选型", active: false)
+                Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(WBTheme.ink3)
+                stepChip("报价", active: false)
+            }
             Spacer()
+            Text("\(model.settings?.coreVersion ?? "—")")
+                .font(.system(size: 11))
+                .foregroundStyle(WBTheme.ink3)
+            Button("重新读取") { model.loadAll() }
+                .buttonStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundStyle(WBTheme.accentInk)
             Button("设置") { tab = .settings }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundStyle(WBTheme.accentInk)
                 .keyboardShortcut("3", modifiers: .command)
                 .help("设置（⌘3）")
                 .accessibilityIdentifier("UI-G05")
-            Button("重新读取") { model.loadAll() }
-                .buttonStyle(.borderless)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 10)
-        .background(.regularMaterial)
+        .padding(.horizontal, 10)
+        .padding(.top, 14)
+        .padding(.bottom, 8)
         .accessibilityIdentifier("UI-G04")
+    }
+
+    private func stepChip(_ text: String, active: Bool) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(active ? WBTheme.accent : WBTheme.ink3.opacity(0.5)).frame(width: 6, height: 6)
+            Text(text)
+                .font(.system(size: 12, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? WBTheme.accentInk : WBTheme.ink3)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(active ? WBTheme.accentTint : WBTheme.surface.opacity(0.7), in: Capsule())
+        .overlay(Capsule().strokeBorder(active ? WBTheme.accent.opacity(0.25) : WBTheme.line, lineWidth: 1))
     }
 }
 
@@ -201,7 +291,7 @@ struct PlanView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
     }
 
     private var demandInput: some View {
@@ -212,9 +302,10 @@ struct PlanView: View {
                 .foregroundStyle(.secondary)
             TextEditor(text: $draft)
                 .font(.body)
+                .scrollContentBackground(.hidden)
                 .frame(minHeight: 96)
                 .padding(8)
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(WBTheme.line, lineWidth: 1))
             HStack {
                 Button("选择图片 / 文件") { importing = true }
                 Button("解析需求") { previewModel.parse(text: draft) }
@@ -230,7 +321,7 @@ struct PlanView: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(.quaternary, in: Capsule())
+                            .background(WBTheme.accentTint, in: Capsule())
                         }
                     }
                 }
@@ -241,7 +332,7 @@ struct PlanView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .accessibilityIdentifier("UI-P01")
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
@@ -283,7 +374,7 @@ struct PlanView: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             if !preview.parseNotes.isEmpty {
                 Text("提示：" + preview.parseNotes.joined(separator: "；")).font(.caption)
@@ -297,7 +388,7 @@ struct PlanView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .accessibilityIdentifier("UI-P02")
     }
 
@@ -326,13 +417,13 @@ struct PlanView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                    .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .accessibilityIdentifier("UI-P04")
     }
 
@@ -356,7 +447,7 @@ struct PlanView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .accessibilityIdentifier("UI-P03")
     }
 
@@ -385,7 +476,7 @@ struct PlanView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .accessibilityIdentifier("UI-P04b")
     }
 
@@ -419,7 +510,7 @@ struct PlanView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .accessibilityIdentifier("UI-P05")
     }
 
@@ -476,7 +567,7 @@ struct PlanView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .accessibilityIdentifier("UI-P06")
     }
 
@@ -512,7 +603,7 @@ struct PlanView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .accessibilityIdentifier("UI-P07")
     }
 
@@ -535,7 +626,7 @@ struct PlanView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .accessibilityIdentifier("UI-P08")
     }
 
@@ -552,7 +643,7 @@ struct PlanView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .accessibilityIdentifier("UI-P09")
     }
 
@@ -617,7 +708,7 @@ struct LibraryView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .accessibilityIdentifier("UI-L01")
 
         if let lib = model.library, lib.available {
@@ -687,7 +778,7 @@ struct LibraryView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .sheet(isPresented: Binding(get: { modalSku != nil }, set: { if !$0 { modalSku = nil } })) {
             if let sku = modalSku { skuDetail(sku) }
         }
@@ -755,7 +846,7 @@ struct LibraryView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .accessibilityIdentifier("UI-M02")
         .overlay(alignment: .topLeading) { EmptyView().accessibilityIdentifier("UI-L07") }
     }
@@ -779,7 +870,7 @@ struct LibraryView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .accessibilityIdentifier("UI-L08")
     }
 
@@ -803,7 +894,7 @@ struct LibraryView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .accessibilityIdentifier("UI-L09")
     }
 
@@ -830,7 +921,7 @@ struct LibraryView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .wbCard()
         .accessibilityIdentifier("UI-L10")
     }
 
@@ -981,7 +1072,7 @@ struct SettingsView: View {
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+            .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .accessibilityIdentifier("UI-M03")
         }
         .cardStyle()
@@ -1014,7 +1105,7 @@ private extension View {
         self
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .wbCard()
     }
 }
 

@@ -198,6 +198,15 @@ for w in list {
         if ww > 40 && hh > 40 { wins.append(["owner": owner, "x": x, "y": y, "w": ww, "h": hh]) }
     }
 }
+if !name.isEmpty {
+    for app in NSWorkspace.shared.runningApplications {
+        let n = app.localizedName ?? app.bundleIdentifier ?? ""
+        if n.contains(name) || n.replacingOccurrences(of: " ", with: "").contains(name.replacingOccurrences(of: " ", with: "")) {
+            app.activate(options: [.activateAllWindows])
+        }
+    }
+}
+Thread.sleep(forTimeInterval: 0.6)
 let scale = NSScreen.main?.backingScaleFactor ?? 1.0
 let obj: [String: Any] = ["on_console": console, "scale": scale, "windows": wins]
 let data = try! JSONSerialization.data(withJSONObject: obj, options: [])
