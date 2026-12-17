@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 import ICTWorkBenchFFI
@@ -50,6 +51,8 @@ struct ContentView: View {
         .task {
             model.loadAll()
         }
+        // 视觉对拍专用：ICTWB_VISUAL_F1=1 时整页根视图 opacity(0)，供双帧差分取 F1。
+        .opacity(ProcessInfo.processInfo.environment["ICTWB_VISUAL_F1"] == "1" ? 0 : 1)
     }
 
     private var sidebar: some View {

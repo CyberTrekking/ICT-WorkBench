@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-12-17",
+  "app": "A 版 Xcode 工程 Debug 构建（ICTWorkBench.xcodeproj）",
+  "window": {
+    "title": "ICT WorkBench",
+    "size_pt": [
+      720,
+      480
+    ],
+    "scale": 2,
+    "pixel_size": [
+      1440,
+      960
+    ]
+  },
+  "sha256": "8d4d9d95d923bf9ff320ded0eb5d0a124f91e0cf1e610bf8de7ad4e6dad9af4e",
+  "golden_status": "machine_captured_pending_human_visual_signoff",
+  "note": "D-780 转正后由 scripts/visual_parity.py --capture 实机全屏截图按窗口坐标裁剪得到；按 plans/023 L3 规则需人工目视确认后转正式基线"
+}

@@ -322,3 +322,34 @@ freeze:
   gate: D-209
   items_count: 38
   note: "冻结自只读原型抽取；status=active 仅表示 UI 契约生效，不构成 M0 放行结论"
+
+visual_parity:
+  decision_ref: D-780
+  plan: plans/023-visual-parity-criteria.md
+  script: scripts/visual_parity.py
+  capture_path: "全屏 screencapture -x 后按 CGWindowListCopyWindowInfo 窗口 bounds × backingScaleFactor 裁剪"
+  single_window: true
+  frame_mode: "同窗口 F0 正常 / F1 根视图 opacity(0)（环境变量 ICTWB_VISUAL_F1=1）"
+  thresholds:
+    D1_min_delta_ratio: 0.3
+    D2_tolerance_px: 16
+    diff_pixel_threshold: 8
+    G1_max_diff_ratio: 0.05
+  tested_components:
+    - id: a-workbench-main
+      app: A
+      component: "整页根视图（NavigationSplitView）"
+      frame_policy: "整窗 [0,0,W,H]（像素）"
+  golden:
+    dir: fixtures/visual-golden
+    baseline: fixtures/visual-golden/a-workbench-main.png
+    status: machine_captured_pending_human_visual_signoff
+  first_run_evidence:
+    date: 2026-12-17
+    f0: "1440x960 RGBA（720x480 pt @2x）"
+    delta_pixels: 1379589
+    ratio: 0.998
+    D1: true
+    D2: true
+    D3: true
+    P1: true

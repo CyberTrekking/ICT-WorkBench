@@ -703,6 +703,15 @@ else
   cat /tmp/m5_icon_self.log /tmp/m5_icon_static.log | sed -n '1,12p' | sed 's/^/      /'
 fi
 
+# M5 视觉对拍脚本自测（D-780：D1–D3 / P1 / golden 正反例；不依赖屏幕录制授权）。
+if python3 scripts/visual_parity.py --self-test >/tmp/m5_visual_parity.log 2>&1; then
+  pass "M5 视觉对拍脚本自测（D1–D3 / P1 / golden 正反例）"
+else
+  fail "M5 视觉对拍脚本自测失败"
+  sed -n '1,12p' /tmp/m5_visual_parity.log | sed 's/^/      /'
+fi
+rm -f /tmp/m5_visual_parity.log
+
 # M5 Tesseract 随包工具自测（D-778：依赖闭包 + chi_sim/eng 语言包 + 脱 PATH 运行；本机无 tesseract 时自测跳过）。
 if python3 scripts/vendor_tesseract.py --self-test >/tmp/m5_vendor_tesseract.log 2>&1; then
   pass "M5 Tesseract 随包工具（依赖闭包 / 语言包 / 脱 PATH 运行）"

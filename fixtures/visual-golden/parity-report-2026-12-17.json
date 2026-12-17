@@ -1,0 +1,20 @@
+{
+  "D3": true,
+  "status": "PASS",
+  "D1": true,
+  "D2": true,
+  "P1": true,
+  "delta_pixels": 1379589,
+  "area": 1382400,
+  "ratio": 0.998,
+  "centroid": [
+    720.08,
+    479.4
+  ],
+  "frame": [
+    0,
+    0,
+    1440,
+    960
+  ]
+}
