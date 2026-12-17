@@ -35,11 +35,55 @@ pub fn is_supported_image(path: &Path) -> bool {
         .is_some_and(|e| IMAGE_EXTS.contains(&e.as_str()))
 }
 
-/// 解析本地 Tesseract 可执行文件：优先 `ICTWB_TESSERACT_BIN`，否则 PATH 里的 `tesseract`。
-pub fn tesseract_bin() -> PathBuf {
-    match std::env::var_os(OCR_BIN_ENV) {
+/// 解析本地 Tesseract 可执行文件（M5 / D-778 随包内置）：
+/// 1. `ICTWB_TESSERACT_BIN` 显式覆盖；
+/// 2. 随包内置布局（相对当前可执行文件）：
+///    - macOS `.app`：`Contents/MacOS/<exe>` → `../Resources/tesseract/bin/tesseract`
+///    - 通用：`<exe_dir>/tesseract/bin/tesseract`、`<exe_dir>/tesseract`
+/// 3. 都找不到才退回 PATH 里的 `tesseract`。
+pub fn bundled_tesseract_bin(exe_dir: &Path) -> Option<PathBuf> {
+    let candidates = [
+        exe_dir.join("../Resources/tesseract/bin/tesseract"),
+        exe_dir.join("tesseract/bin/tesseract"),
+        exe_dir.join("tesseract"),
+    ];
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .map(|p| std::fs::canonicalize(&p).unwrap_or(p))
+}
+
+/// 纯函数决策（便于单测）：有显式覆盖用覆盖，否则有随包用随包，先最后退回 PATH。
+pub fn choose_tesseract_bin(env_val: Option<std::ffi::OsString>, bundled: Option<PathBuf>) -> PathBuf {
+    match env_val {
         Some(v) if !v.is_empty() => PathBuf::from(v),
-        _ => PathBuf::from("tesseract"),
+        _ => bundled.unwrap_or_else(|| PathBuf::from("tesseract")),
+    }
+}
+
+pub fn tesseract_bin() -> PathBuf {
+    let bundled = std::env::current_exe().ok().and_then(|exe| {
+        let dir = exe.parent()?.to_path_buf();
+        bundled_tesseract_bin(&dir)
+    });
+    choose_tesseract_bin(std::env::var_os(OCR_BIN_ENV), bundled)
+}
+
+/// 随包布局的 tessdata 目录（`<bundle>/share/tessdata`，需含至少一个 traineddata）。
+pub fn bundled_tessdata_dir(bin: &Path) -> Option<PathBuf> {
+    let dir = bin.parent()?.parent()?.join("share/tessdata");
+    let has_data = std::fs::read_dir(&dir).ok()?.flatten().any(|e| {
+        e.path().extension().and_then(|x| x.to_str()).is_some_and(|x| x == "traineddata")
+    });
+    has_data.then_some(dir)
+}
+
+/// 给本地 Tesseract 子进程设置随包 tessdata（仅在调用方未显式设 `TESSDATA_PREFIX` 时）。
+fn apply_tessdata_env(cmd: &mut Command, bin: &Path) {
+    if std::env::var_os("TESSDATA_PREFIX").is_none() {
+        if let Some(dir) = bundled_tessdata_dir(bin) {
+            cmd.env("TESSDATA_PREFIX", dir);
+        }
     }
 }
 
@@ -79,11 +123,10 @@ impl std::error::Error for OcrError {}
 /// 调用指定的本地 Tesseract 识别一张图片，返回**原始文本**（不重建表格结构）。
 pub fn ocr_image_with_bin(path: &Path, bin: &Path) -> Result<String, OcrError> {
     let bin_s = bin.display().to_string();
-    let out = Command::new(bin)
-        .arg(path)
-        .arg("stdout")
-        .arg("-l")
-        .arg(OCR_LANGS)
+    let mut cmd = Command::new(bin);
+    cmd.arg(path).arg("stdout").arg("-l").arg(OCR_LANGS);
+    apply_tessdata_env(&mut cmd, bin);
+    let out = cmd
         .output()
         .map_err(|e| OcrError::Unavailable { bin: bin_s.clone(), detail: e.to_string() })?;
     if !out.status.success() {
@@ -104,14 +147,16 @@ pub fn ocr_image(path: &Path) -> Result<String, OcrError> {
 /// 不写临时文件，因此不会留下需要清理的中间图。
 pub fn ocr_image_bytes_with_bin(png: &[u8], bin: &Path) -> Result<String, OcrError> {
     let bin_s = bin.display().to_string();
-    let mut child = Command::new(bin)
-        .arg("stdin")
+    let mut cmd = Command::new(bin);
+    cmd.arg("stdin")
         .arg("stdout")
         .arg("-l")
         .arg(OCR_LANGS)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    apply_tessdata_env(&mut cmd, bin);
+    let mut child = cmd
         .spawn()
         .map_err(|e| OcrError::Unavailable { bin: bin_s.clone(), detail: e.to_string() })?;
     let mut stdin = child
@@ -214,6 +259,44 @@ mod tests {
         assert!(!is_supported_image(Path::new("清单.xlsx")));
         assert!(!is_supported_image(Path::new("手册.pdf")));
         assert!(!is_supported_image(Path::new("noext")));
+    }
+
+    #[test]
+    fn bundled_bin_lookup_and_precedence() {
+        let tmp = std::env::temp_dir().join(format!("ictwb-ocr-bundled-{}", std::process::id()));
+        let app_exe = tmp.join("App.app/Contents/MacOS");
+        let bundled = tmp.join("App.app/Contents/Resources/tesseract/bin/tesseract");
+        std::fs::create_dir_all(&app_exe).unwrap();
+        std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        std::fs::write(&bundled, b"fake").unwrap();
+        let bundled_canon = std::fs::canonicalize(&bundled).unwrap();
+        // macOS .app 布局：exe_dir=Contents/MacOS → ../Resources/tesseract/bin/tesseract
+        assert_eq!(bundled_tesseract_bin(&app_exe), Some(bundled_canon.clone()));
+        // 通用布局：<exe_dir>/tesseract
+        let flat = tmp.join("flat");
+        std::fs::create_dir_all(&flat).unwrap();
+        std::fs::write(flat.join("tesseract"), b"fake").unwrap();
+        let flat_canon = std::fs::canonicalize(flat.join("tesseract")).unwrap();
+        assert_eq!(bundled_tesseract_bin(&flat), Some(flat_canon));
+        // 优先级：显式覆盖 > 随包 > PATH
+        assert_eq!(choose_tesseract_bin(Some("/x/t".into()), Some(bundled_canon.clone())), PathBuf::from("/x/t"));
+        assert_eq!(choose_tesseract_bin(None, Some(bundled_canon.clone())), bundled_canon);
+        assert_eq!(choose_tesseract_bin(Some("".into()), None), PathBuf::from("tesseract"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn bundled_tessdata_dir_requires_traineddata() {
+        let tmp = std::env::temp_dir().join(format!("ictwb-ocr-tessdata-{}", std::process::id()));
+        let bin = tmp.join("tesseract/bin/tesseract");
+        let data = tmp.join("tesseract/share/tessdata");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, b"fake").unwrap();
+        assert_eq!(bundled_tessdata_dir(&bin), None);
+        std::fs::write(data.join("eng.traineddata"), b"fake").unwrap();
+        assert_eq!(bundled_tessdata_dir(&bin), Some(data.clone()));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

@@ -703,6 +703,14 @@ else
   cat /tmp/m5_icon_self.log /tmp/m5_icon_static.log | sed -n '1,12p' | sed 's/^/      /'
 fi
 
+# M5 Tesseract 随包工具自测（D-778：依赖闭包 + chi_sim/eng 语言包 + 脱 PATH 运行；本机无 tesseract 时自测跳过）。
+if python3 scripts/vendor_tesseract.py --self-test >/tmp/m5_vendor_tesseract.log 2>&1; then
+  pass "M5 Tesseract 随包工具（依赖闭包 / 语言包 / 脱 PATH 运行）"
+else
+  fail "M5 Tesseract 随包工具自测失败"
+  sed -n '1,12p' /tmp/m5_vendor_tesseract.log | sed 's/^/      /'
+fi
+
 # 放锁的唯一正常口：走到这里说明所有检查都跑完了，锁可以放。
 CI_REACHED_END=1
 exit "$FAIL"
