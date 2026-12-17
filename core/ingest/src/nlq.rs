@@ -8897,15 +8897,27 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         );
     }
     let d = digest(&clean);
-    let mut v = if !extra.is_empty() {
+    let parsed = if !extra.is_empty() {
         // 「没写台数的设备」按层清单这条路才出得了无端口设备行（网关 1台）；
         // to_demand 本身只认带端口的单行需求，直接调它会退成「没写要几个口」。
         match bom_layers_core(&clean, &PortCapacity::default(), true) {
-            Some((lines, notes)) => json!({"title": clean, "lines": lines, "parse_notes": notes}),
-            None => to_demand_inner(&d, &clean)?,
+            Some((lines, notes)) => Ok(json!({"title": clean, "lines": lines, "parse_notes": notes})),
+            None => to_demand_inner(&d, &clean),
         }
     } else {
-        to_demand_inner(&d, &clean)?
+        to_demand_inner(&d, &clean)
+    };
+    let mut v = match parsed {
+        Ok(v) => v,
+        Err(e) => {
+            // round 647（T28 r69 观察项）：拒答走 Err 路径时也要把「否定小句已跳过」说出来，
+            // 否则同一句里的防火墙被摘掉这件事只躺在拿不到的 notes 里。
+            let mut msg = e;
+            for n in neg_notes.iter().chain(extra.iter()) {
+                msg.push_str(&format!("\n· {n}"));
+            }
+            return Err(msg);
+        }
     };
     v["title"] = json!(title);
     if let Some(notes) = v.get_mut("parse_notes").and_then(|x| x.as_array_mut()) {
