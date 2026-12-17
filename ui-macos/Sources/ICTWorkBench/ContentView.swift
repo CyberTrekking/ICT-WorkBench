@@ -40,24 +40,38 @@ struct ContentView: View {
                         if (tab ?? .plan) == .plan {
                             topbar
                         }
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 16) {
-                                switch tab ?? .plan {
-                                case .plan:
+                        switch tab ?? .plan {
+                        case .plan:
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 16) {
                                     PlanView(model: model)
-                                case .library:
-                                    LibraryView(model: model, section: $librarySection)
-                                case .settings:
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.bottom, 22)
+                                .padding(.top, 4)
+                                .frame(maxWidth: 1080, alignment: .leading)
+                            }
+                            .scrollIndicators(.never)
+                            .defaultScrollAnchor(.top)
+                        case .library:
+                            LibraryView(model: model, section: $librarySection)
+                                .padding(.horizontal, 6)
+                                .padding(.top, 12)
+                                .padding(.bottom, 18)
+                                .frame(maxWidth: 1080, maxHeight: .infinity, alignment: .topLeading)
+                        case .settings:
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 16) {
                                     SettingsView(model: model)
                                 }
+                                .padding(.horizontal, 6)
+                                .padding(.bottom, 22)
+                                .padding(.top, 12)
+                                .frame(maxWidth: 1080, alignment: .leading)
                             }
-                            .padding(.horizontal, 6)
-                            .padding(.bottom, 22)
-                            .padding(.top, (tab ?? .plan) == .plan ? 4 : 12)
-                            .frame(maxWidth: 1080, alignment: .leading)
+                            .scrollIndicators(.never)
+                            .defaultScrollAnchor(.top)
                         }
-                        .scrollIndicators(.never)
-                        .defaultScrollAnchor(.top)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
@@ -1052,7 +1066,7 @@ struct LibraryView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(WBTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(WBTheme.line, lineWidth: 1))
         .shadow(color: Color.black.opacity(0.04), radius: 4, y: 1)
@@ -1228,6 +1242,7 @@ struct LibraryView: View {
                 Text("热卖").frame(width: 40, alignment: .center)
             }
 
+            ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(filtered, id: \.sku) { sku in
                     let starred = starOverrides[sku.sku] ?? sku.hot
@@ -1287,6 +1302,9 @@ struct LibraryView: View {
                     }
                 }
             }
+            }
+            .scrollEdgeEffectHidden(true, for: .top)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
             .accessibilityIdentifier("UI-L02")
             .accessibilityIdentifier("UI-L04")
 
@@ -1297,6 +1315,7 @@ struct LibraryView: View {
             }
         }
         .padding(.bottom, 8)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
             if let h = ProcessInfo.processInfo.environment["ICTWB_VISUAL_HOVER"], !h.isEmpty, hoverSku.isEmpty {
                 hoverSku = h == "1" ? (filtered.first?.sku ?? "") : h
@@ -1362,8 +1381,9 @@ struct LibraryView: View {
             if lib.substitutions.isEmpty {
                 Text("暂无替代关系记录。").font(.system(size: 12)).foregroundStyle(WBTheme.ink3).padding(18)
             } else {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(lib.substitutions.enumerated()), id: \.offset) { _, sub in
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(lib.substitutions.enumerated()), id: \.offset) { _, sub in
                         VStack(alignment: .leading, spacing: 0) {
                             HStack(alignment: .top, spacing: 0) {
                                 td(sub.fromModel, width: 150, mono: true, lines: 1)
@@ -1378,11 +1398,15 @@ struct LibraryView: View {
                             rowDivider()
                         }
                     }
+                    }
                 }
+                .scrollEdgeEffectHidden(true, for: .top)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
                 .accessibilityIdentifier("UI-L08")
             }
         }
         .padding(.bottom, 8)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
     // MARK: - 3 规则与案例
@@ -1430,6 +1454,7 @@ struct LibraryView: View {
             }
         }
         .padding(.bottom, 8)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func rcTierButton(_ title: String, key: String) -> some View {
@@ -1462,8 +1487,9 @@ struct LibraryView: View {
             if lib.cases.isEmpty {
                 Text("暂无案例经验。").font(.system(size: 12)).foregroundStyle(WBTheme.ink3).padding(18)
             } else {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(lib.cases, id: \.caseId) { c in
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(lib.cases, id: \.caseId) { c in
                         VStack(alignment: .leading, spacing: 0) {
                             HStack(alignment: .top, spacing: 0) {
                                 td(c.caseId, width: 68, mono: true, lines: 1)
@@ -1485,10 +1511,14 @@ struct LibraryView: View {
                             rowDivider()
                         }
                     }
+                    }
                 }
+                .scrollEdgeEffectHidden(true, for: .top)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
                 .accessibilityIdentifier("UI-L09")
             }
         }
+        .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func ruleTable(_ lib: LibrarySnapshot) -> some View {
@@ -1503,8 +1533,9 @@ struct LibraryView: View {
             if lib.rules.isEmpty {
                 Text("暂无规则。").font(.system(size: 12)).foregroundStyle(WBTheme.ink3).padding(18)
             } else {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(lib.rules, id: \.ruleId) { r in
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(lib.rules, id: \.ruleId) { r in
                         VStack(alignment: .leading, spacing: 0) {
                             HStack(alignment: .top, spacing: 0) {
                                 td(r.ruleId, width: 76, mono: true, lines: 1)
@@ -1518,10 +1549,14 @@ struct LibraryView: View {
                             rowDivider()
                         }
                     }
+                    }
                 }
+                .scrollEdgeEffectHidden(true, for: .top)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
                 .accessibilityIdentifier("UI-L10")
             }
         }
+        .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func channelLabel(_ raw: String) -> String {
