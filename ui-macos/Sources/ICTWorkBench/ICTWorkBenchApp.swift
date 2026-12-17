@@ -6,6 +6,6 @@ struct ICTWorkBenchApp: App {
         WindowGroup("ICT WorkBench") {
             ContentView()
         }
-        .defaultSize(width: 720, height: 480)
+        .defaultSize(width: 1180, height: 760)
     }
 }

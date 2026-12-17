@@ -59,6 +59,7 @@ struct ContentView: View {
                 }
             }
         }
+        .frame(minWidth: 1120, minHeight: 700)
         .preferredColorScheme(.light)
         .tint(WBTheme.accent)
         .foregroundStyle(WBTheme.ink)
@@ -203,9 +204,14 @@ struct ContentView: View {
                 .help("设置（⌘3）")
                 .accessibilityIdentifier("UI-G05")
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 14)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(WBTheme.surface.opacity(0.88), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(WBTheme.line, lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.03), radius: 4, y: 1)
+        .padding(.horizontal, 6)
+        .padding(.top, 12)
+        .padding(.bottom, 6)
         .accessibilityIdentifier("UI-G04")
     }
 
@@ -261,25 +267,67 @@ struct PlanView: View {
     }
 
     var body: some View {
-        coreStatusBlock
-        demandInput
-        if let preview { profileBlock(preview) }
-        questionsBlock
-        completenessBlock
-        if let plan {
-            assumptionsBlock(plan)
-            tierBlock(plan)
-            if let tier = selectedTier {
-                resultBlock(tier)
-                totalsBlock(tier)
-                exportBlock(tier)
-                auditBlock(tier)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 2).fill(WBTheme.accent).frame(width: 4, height: 16)
+                Text("配单流程").font(.system(size: 15, weight: .bold)).foregroundStyle(WBTheme.ink)
+            }
+            .padding(.top, 4)
+            HStack(alignment: .top, spacing: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("需求接入").font(.system(size: 13, weight: .semibold)).foregroundStyle(WBTheme.ink)
+                    demandInput
+                    if let preview { profileBlock(preview) }
+                    questionsBlock
+                    completenessBlock
+                    coreStatusBlock
+                }
+                .frame(width: 372, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Text("配单结果与待确认事项").font(.system(size: 13, weight: .semibold)).foregroundStyle(WBTheme.ink)
+                        Text("人工核对 · 可导出")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(WBTheme.ok)
+                            .padding(.horizontal, 8).padding(.vertical, 2)
+                            .background(WBTheme.okBg, in: Capsule())
+                        Spacer()
+                    }
+                    if let plan {
+                        tierBlock(plan)
+                        assumptionsBlock(plan)
+                    }
+                    if let tier = selectedTier {
+                        resultBlock(tier)
+                        totalsBlock(tier)
+                        exportBlock(tier)
+                        auditBlock(tier)
+                    } else if plan == nil {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("先在左侧粘贴需求并点击「解析需求」，或直接生成三档方案。")
+                                .font(.system(size: 12)).foregroundStyle(WBTheme.ink3)
+                            Button("生成三档方案（只读预览）") {
+                                model.runPlan(text: draft)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(!ready)
+                        }
+                        .wbCard(padding: 14)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        if let editingIndex, let tier = selectedTier, tier.rows.indices.contains(editingIndex) {
-            skuPickerSheet(tier: tier, index: editingIndex)
+        .sheet(item: Binding(get: { editingIndex.map { EditIndex(value: $0) } }, set: { editingIndex = $0?.value })) { item in
+            if let tier = selectedTier, tier.rows.indices.contains(item.value) {
+                skuPickerSheet(tier: tier, index: item.value)
+            }
         }
     }
+
+    private struct EditIndex: Identifiable { let value: Int; var id: Int { value } }
 
     private var coreStatusBlock: some View {
         let status = engineStatus()
@@ -296,20 +344,23 @@ struct PlanView: View {
 
     private var demandInput: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("需求接入").font(.headline)
-            Text("文字直接输入或粘贴；图片 / 文件可拖拽或选择，本端只登记文件名，不解析内容。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            Text("粘贴或拖拽文本 / 图片 / 文件")
+                .font(.system(size: 11))
+                .foregroundStyle(WBTheme.ink3)
             TextEditor(text: $draft)
-                .font(.body)
+                .font(.system(size: 13))
                 .scrollContentBackground(.hidden)
-                .frame(minHeight: 96)
+                .frame(minHeight: 112)
                 .padding(8)
                 .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(WBTheme.line, lineWidth: 1))
-            HStack {
-                Button("选择图片 / 文件") { importing = true }
+            HStack(spacing: 8) {
+                Button("选择文件") { importing = true }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 Button("解析需求") { previewModel.parse(text: draft) }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                Spacer()
             }
             if !attachments.isEmpty {
                 ScrollView(.horizontal) {
