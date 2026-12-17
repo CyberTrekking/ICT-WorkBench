@@ -207,7 +207,7 @@ fn main() {
     let res = nlq::to_demand(&n, text.trim());
     let explain = match &res {
         Err(e) => nlq::explain_after_refusal(&n, e),
-        Ok(_) => nlq::explain(&n),
+        Ok(v) => nlq::explain_for_demand(&n, v),
     };
     println!("【读到了什么】");
     print!("{explain}");

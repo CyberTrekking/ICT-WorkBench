@@ -9667,6 +9667,33 @@ pub fn explain_after_refusal(n: &Nlq, err: &str) -> String {
     s
 }
 
+/// round 648（T28 r72 观察项）：成功路径的核对清单——摘句后按 1 台占位的网关句
+///（`不需要防火墙 2 台，需要网关`）`digest` 本身 hits 为空，`explain` 会说「没有认出任何可配单的信息」，
+/// 但需求 JSON 已经建出 gateway×1；首行要承认设备类型并说明占位。
+pub fn explain_for_demand(n: &Nlq, v: &serde_json::Value) -> String {
+    let mut s = explain(n);
+    let has_lines = v
+        .get("lines")
+        .and_then(|x| x.as_array())
+        .is_some_and(|a| !a.is_empty());
+    if has_lines && s.contains("· 这段需求里没有认出任何可配单的信息\n") {
+        let placeholder = v
+            .get("parse_notes")
+            .and_then(|x| x.as_array())
+            .is_some_and(|a| {
+                a.iter()
+                    .any(|x| x.as_str().is_some_and(|t| t.contains("按 1 台占位")))
+            });
+        let line = if placeholder {
+            "· 认出了设备类型，但没写台数，已按 1 台占位——下面是还差什么\n"
+        } else {
+            "· 认出了设备类型，已按清单建层——下面是还差什么\n"
+        };
+        s = s.replace("· 这段需求里没有认出任何可配单的信息\n", line);
+    }
+    s
+}
+
 /// 给人看的核对清单。用户看这个决定「是不是我要的」，比看 JSON 快。
 pub fn explain(n: &Nlq) -> String {
     let mut s = String::new();

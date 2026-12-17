@@ -4,8 +4,8 @@
 //! 定不出层要直接 Err，而不是配一个客户没要的方案。
 
 use ictwb_ingest::nlq::{
-    ap_word, bom_layers, digest, explain_after_refusal, stated_ap_load, stated_terminal_load,
-    to_demand,
+    ap_word, bom_layers, digest, explain_after_refusal, explain_for_demand, stated_ap_load,
+    stated_terminal_load, to_demand,
 };
 
 /// 与 `parse_demand_text` 同一条路：先按层清单，不成再走场景解析。
@@ -7078,6 +7078,14 @@ fn fiber_accessories_are_not_port_demands() {
     assert!(
         e.contains("已跳过"),
         "拒答走 Err 路径也要说明否定小句已跳过：{e}"
+    );
+    // round 648（T28 r72 观察项）：成功路径按 1 台占位的网关句，核对清单首行要认设备类型。
+    let n = digest("不需要防火墙 2 台，需要网关");
+    let d = to_demand(&n, "不需要防火墙 2 台，需要网关").expect("要能成需求");
+    let why = explain_for_demand(&n, &d);
+    assert!(
+        why.contains("没写台数，已按 1 台占位") && !why.contains("没有认出任何可配单的信息"),
+        "占位网关的成功清单不许说没认出：{why}"
     );
     // round 647 返工（T28 r71 BLOCK）：带空格台数的否定小句尾注不许污染 r70 摘要判定。
     for text in ["不需要防火墙 2 台，需要交换机", "不需要防火墙 3 台，需要交换机"] {
