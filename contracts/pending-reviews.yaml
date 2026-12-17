@@ -68,7 +68,7 @@ entries:
   - id: P-03
     topic: "契约级 golden 改用于模型版本升级与可选适配器启用时对拍"
     source_ref: "3.11 / D-207"
-    status: deferred
+    status: adjudicated
     review_ref: ".local/009-review.md audit=V103 reviewer=T28（裁定：P-03 宽句成立销账）"
     verdict: "wide-verified"
     user_confirmation_required: false
