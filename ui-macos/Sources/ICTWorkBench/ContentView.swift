@@ -71,6 +71,11 @@ struct ContentView: View {
         .task {
             model.loadAll()
             if ProcessInfo.processInfo.environment["ICTWB_VISUAL_TAB"] == "library" { tab = .library }
+            switch ProcessInfo.processInfo.environment["ICTWB_VISUAL_SECTION"] ?? "" {
+            case "subs": librarySection = .subs
+            case "cases": librarySection = .cases
+            default: break
+            }
         }
         // 视觉对拍专用：ICTWB_VISUAL_F1=1 时整页根视图 opacity(0)，供双帧差分取 F1。
         .opacity(ProcessInfo.processInfo.environment["ICTWB_VISUAL_F1"] == "1" ? 0 : 1)
@@ -1005,7 +1010,17 @@ struct LibraryView: View {
     @State private var modalSku: LibrarySkuView?
     @State private var supplementInput = ""
     @State private var supplementNote = ""
-    @AppStorage("ictwb.library.costColumn") private var costColumn = "none"
+    @State private var starOverrides: [String: Bool] = [:]
+    @State private var showFilter = false
+    @State private var rcTier = ProcessInfo.processInfo.environment["ICTWB_VISUAL_RC"] == "iron" ? "iron" : "case"
+    @State private var ruleInput = ""
+    @State private var toolHint = ""
+    @State private var showImporter = false
+    @State private var importKind = ""
+    @AppStorage("ictwb.library.costColumn") private var costColumn = "cost"
+
+    private let surface3 = Color(red: 0xee / 255.0, green: 0xf1 / 255.0, blue: 0xf5 / 255.0)
+    private let accentBorder = Color(red: 0x2f / 255.0, green: 0x6b / 255.0, blue: 0xdf / 255.0).opacity(0.35)
 
     private var skus: [LibrarySkuView] { model.library?.skus ?? [] }
     private var filtered: [LibrarySkuView] {
@@ -1013,99 +1028,511 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("产品库").font(.system(size: 15, weight: .bold)).foregroundStyle(WBTheme.ink)
-                Text(section.rawValue)
-                    .font(.system(size: 11))
+        VStack(alignment: .leading, spacing: 0) {
+            Text("产品库")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(WBTheme.ink)
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
+            if let lib = model.library, !lib.available {
+                Text(lib.note)
+                    .font(.system(size: 12))
                     .foregroundStyle(WBTheme.ink3)
-                Spacer()
-                if let lib = model.library, lib.available {
-                    Text("共 \(lib.total) 个型号 · 只读快照")
-                        .font(.system(size: 10))
-                        .foregroundStyle(WBTheme.ink3)
-                        .help(lib.dbPath)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 16)
+            } else if let lib = model.library, lib.available {
+                switch section {
+                case .specs:
+                    specsBlock(lib)
+                case .subs:
+                    subsBlock(lib)
+                case .cases:
+                    rulesCasesBlock(lib)
                 }
             }
-            if let lib = model.library, !lib.available {
-                Text(lib.note).font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
-            }
         }
-        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard(padding: 0)
+        .background(WBTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(WBTheme.line, lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.04), radius: 4, y: 1)
         .accessibilityIdentifier("UI-L01")
-
-        if let lib = model.library, lib.available {
-            switch section {
-            case .specs:
-                specsBlock(lib)
-            case .subs:
-                subsBlock(lib)
-            case .cases:
-                casesBlock(lib)
-                rulesBlock(lib)
+        .sheet(isPresented: Binding(get: { modalSku != nil }, set: { if !$0 { modalSku = nil } })) {
+            if let sku = modalSku { skuDetail(sku) }
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                toolHint = "已选择 \(url.lastPathComponent)（\(importKind)）；本页只读，实际导入由 core 批量导入流程处理。"
             }
         }
     }
 
-    private func specsBlock(_ lib: LibrarySnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("型号规格与报价").font(.headline)
-            HStack {
-                TextField("按表头筛选型号 / 系列 / 角色", text: $query)
-                Picker("角色", selection: $role) {
-                    Text("全部角色").tag("")
-                    ForEach(WorkbenchFormat.roles(skus), id: \.self) { Text($0).tag($0) }
+    // MARK: - 通用组件
+
+    private func pqButton(_ title: String, icon: String? = nil, primary: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let icon {
+                    Image(systemName: icon).font(.system(size: 11, weight: .semibold))
                 }
-                .frame(width: 160)
-                Picker("成本价候选列", selection: $costColumn) {
-                    Text("成本价列：不显示").tag("none")
-                    Text("成本价列：显示成本价").tag("cost")
-                }
-                .frame(width: 200)
-                Text("单价（用户参考价）固定").font(.caption).foregroundStyle(.secondary)
+                Text(title).font(.system(size: 12, weight: primary ? .medium : .regular)).lineLimit(1)
             }
-            headerRow(["型号", "系列", "角色", "单价（用户参考价）"] + (costColumn == "cost" ? ["成本价（候选）"] : []) + ["热卖", "补录"])
-            ForEach(filtered, id: \.sku) { sku in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text(sku.sku).frame(minWidth: 120, alignment: .leading)
-                        Text(sku.series).frame(minWidth: 100, alignment: .leading)
-                        Text(sku.role).frame(minWidth: 70, alignment: .leading)
-                        Text(WorkbenchFormat.money(sku.price)).frame(minWidth: 90, alignment: .trailing)
-                        if costColumn == "cost" {
-                            Text(sku.cost.map(WorkbenchFormat.money) ?? "—").frame(minWidth: 100, alignment: .trailing)
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(primary ? Color.white : WBTheme.accentInk)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .background(primary ? WBTheme.accent : WBTheme.accentTint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(primary ? WBTheme.accent : accentBorder, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func pqHeader<A: View>(_ title: String, meta: String, @ViewBuilder actions: () -> A) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 15, weight: .medium)).foregroundStyle(WBTheme.ink)
+                Text(meta).font(.system(size: 12)).foregroundStyle(WBTheme.ink3)
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 8) { actions() }
+        }
+    }
+
+    private func tableHeader<C: View>(@ViewBuilder cells: () -> C) -> some View {
+        HStack(spacing: 0) { cells() }
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(WBTheme.ink2)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(surface3)
+            .overlay(alignment: .bottom) { Rectangle().fill(WBTheme.line).frame(height: 1) }
+    }
+
+    @ViewBuilder
+    private func td(_ text: String, width: CGFloat? = nil, flex: Bool = false, mono: Bool = false, align: Alignment = .leading, lines: Int = 2) -> some View {
+        let base = Text(text)
+            .font(mono ? .system(size: 11.5, design: .monospaced) : .system(size: 12))
+            .foregroundStyle(WBTheme.ink)
+            .lineLimit(lines)
+            .multilineTextAlignment(align == .trailing ? .trailing : .leading)
+        if flex {
+            base.frame(maxWidth: .infinity, alignment: align)
+        } else {
+            base.frame(width: width, alignment: align)
+        }
+    }
+
+    private func headerRow(_ cols: [String]) -> some View {
+        HStack {
+            ForEach(cols, id: \.self) { Text($0) }
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(WBTheme.ink3)
+    }
+
+    private func rowDivider() -> some View {
+        Rectangle().fill(WBTheme.line).frame(height: 1)
+    }
+
+    // MARK: - 1 型号规格与报价
+
+    private func specsBlock(_ lib: LibrarySnapshot) -> some View {
+        let missingCount = skus.filter { $0.role == "finished" && $0.params.isEmpty }.count
+        let quotable = skus.filter { $0.price > 0 }.count
+        return VStack(alignment: .leading, spacing: 0) {
+            pqHeader("型号规格与报价", meta: "版本 2 · 设备 \(lib.total) · 可报价 \(quotable) · 停产 0") {
+                pqButton("一键补参（\(missingCount)）", icon: "info.circle") {
+                    toolHint = "待补参数型号 \(missingCount) 个；官网补参由 core 数据底座抓取并留痕，本页只读。"
+                }
+                pqButton("导入报价单", icon: "arrow.up", primary: true) {
+                    importKind = "导入报价单"
+                    showImporter = true
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 12)
+
+            if !toolHint.isEmpty {
+                Text(toolHint).font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
+                    .padding(.horizontal, 18).padding(.bottom, 8)
+            }
+            if !query.isEmpty || !role.isEmpty {
+                HStack(spacing: 8) {
+                    Text("筛选：\(query.isEmpty ? "全部型号" : query)\(role.isEmpty ? "" : " · 角色 \(role)")（\(filtered.count) 条）")
+                        .font(.system(size: 12)).foregroundStyle(WBTheme.accentInk)
+                    Button("清除筛选") { query = ""; role = "" }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11))
+                        .foregroundStyle(WBTheme.accentInk)
+                        .padding(.horizontal, 9).padding(.vertical, 3)
+                        .background(WBTheme.accentTint, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(accentBorder, lineWidth: 1))
+                }
+                .padding(.horizontal, 18).padding(.bottom, 8)
+            }
+
+            tableHeader {
+                HStack(spacing: 4) {
+                    Text("型号（主键）").lineLimit(1)
+                    Button {
+                        showFilter.toggle()
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(WBTheme.ink3)
+                    }
+                    .buttonStyle(.plain)
+                    .help("按型号 / 系列 / 角色筛选")
+                    .popover(isPresented: $showFilter, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("筛选型号").font(.system(size: 12, weight: .semibold))
+                            TextField("型号 / 系列 / 角色", text: $query)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12))
+                                .frame(width: 220)
+                            Picker("角色", selection: $role) {
+                                Text("全部角色").tag("")
+                                ForEach(WorkbenchFormat.roles(skus), id: \.self) { Text($0).tag($0) }
+                            }
+                            .frame(width: 220)
+                            HStack {
+                                Spacer()
+                                Button("清除") { query = ""; role = "" }
+                                Button("完成") { showFilter = false }
+                            }
+                            .font(.system(size: 12))
                         }
-                        Text(sku.hot ? "★" : "☆").frame(width: 34).accessibilityIdentifier("UI-L06")
-                        Text(WorkbenchFormat.hasManualEntry(sku) ? "人工补录" : "—").frame(width: 70).accessibilityIdentifier("UI-L05")
-                    }
-                    .font(.caption)
-                    .contentShape(Rectangle())
-                    .onHover { inside in hoverSku = inside ? sku.sku : "" }
-                    .onTapGesture(count: 2) {
-                        modalSku = sku
-                        supplementInput = ""
-                        supplementNote = ""
-                    }
-                    if hoverSku == sku.sku {
-                        Text(paramSummary(sku))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .padding(.leading, 8)
-                            .accessibilityIdentifier("UI-L03")
+                        .padding(14)
                     }
                 }
-                .padding(.vertical, 2)
-                .accessibilityIdentifier("UI-L04")
+                .frame(width: 142, alignment: .leading)
+                Text("名称 / 规格描述").frame(maxWidth: .infinity, alignment: .leading)
+                Text("单价（用户参考价）").lineLimit(1).frame(width: 110, alignment: .leading)
+                if costColumn == "cost" {
+                    Button {
+                        costColumn = "none"
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("成本价（工程商参考价）").lineLimit(1)
+                            Image(systemName: "chevron.down").font(.system(size: 8))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help("点击隐藏成本价列（本地记忆）")
+                    .frame(width: 136, alignment: .leading)
+                }
+                Text("上传时间").frame(width: 70, alignment: .leading)
+                Text("校验状态").frame(width: 88, alignment: .leading)
+                Text("人工补录标记").frame(width: 76, alignment: .leading)
+                Text("热卖").frame(width: 40, alignment: .center)
+            }
+
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(filtered, id: \.sku) { sku in
+                    let starred = starOverrides[sku.sku] ?? sku.hot
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 0) {
+                            td(sku.sku, width: 142, mono: true, lines: 1)
+                            td(sku.note.isEmpty ? "\(sku.series) · \(sku.role)" : sku.note, flex: true)
+                            td(WorkbenchFormat.money(sku.price), width: 110, mono: true, lines: 1)
+                            if costColumn == "cost" {
+                                td(sku.cost.map(WorkbenchFormat.money) ?? "—", width: 136, mono: true, lines: 1)
+                            }
+                            td("—", width: 70, mono: true, lines: 1)
+                            td(isVerified(sku) ? "校验通过" : "待校验", width: 88, lines: 1)
+                            td(WorkbenchFormat.hasManualEntry(sku) ? "是" : "否", width: 76, lines: 1)
+                                .accessibilityIdentifier("UI-L05")
+                            Button {
+                                starOverrides[sku.sku] = !starred
+                            } label: {
+                                Image(systemName: starred ? "star.fill" : "star")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(starred ? Color(red: 0xd9 / 255.0, green: 0x8a / 255.0, blue: 0x00) : WBTheme.ink3.opacity(0.65))
+                                    .frame(width: 40, height: 22)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("UI-L06")
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .contentShape(Rectangle())
+                        .onHover { inside in hoverSku = inside ? sku.sku : "" }
+                        .onTapGesture(count: 2) {
+                            modalSku = sku
+                            supplementInput = ""
+                            supplementNote = ""
+                        }
+                        .accessibilityIdentifier("UI-L04")
+                        if hoverSku == sku.sku {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text("参数集合")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(WBTheme.accentInk)
+                                        .padding(.horizontal, 7).padding(.vertical, 1)
+                                        .background(WBTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 5))
+                                    Text("来自参数规格 5.2")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(WBTheme.ink3)
+                                        .padding(.horizontal, 7).padding(.vertical, 1)
+                                        .background(WBTheme.line.opacity(0.6), in: RoundedRectangle(cornerRadius: 5))
+                                }
+                                Text(paramSummary(sku))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(WBTheme.ink2)
+                                    .lineLimit(3)
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 9)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(WBTheme.surface2)
+                            .overlay(alignment: .top) { Rectangle().fill(WBTheme.line).frame(height: 1) }
+                            .accessibilityIdentifier("UI-L03")
+                        }
+                        rowDivider()
+                    }
+                }
             }
             .accessibilityIdentifier("UI-L02")
+            .accessibilityIdentifier("UI-L04")
+
+            if filtered.isEmpty {
+                Text("没有匹配的型号，请调整筛选条件。")
+                    .font(.system(size: 12)).foregroundStyle(WBTheme.ink3)
+                    .padding(18)
+            }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard()
-        .sheet(isPresented: Binding(get: { modalSku != nil }, set: { if !$0 { modalSku = nil } })) {
-            if let sku = modalSku { skuDetail(sku) }
+        .padding(.bottom, 8)
+    }
+
+    private func isVerified(_ sku: LibrarySkuView) -> Bool {
+        !sku.params.isEmpty && sku.params.allSatisfy(\.verified)
+    }
+
+    // MARK: - 2 替代兼容图谱
+
+    private func subsBlock(_ lib: LibrarySnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            pqHeader("替代兼容图谱", meta: "节点 \(Set(lib.substitutions.flatMap { [$0.fromModel, $0.toModel] }).count) · 关系边 \(lib.substitutions.count) · 外部对标为弱信号（不升级硬规则）") {
+                pqButton("下载 Excel 模板", icon: "doc.text") {
+                    toolHint = "Excel 模板字段与核心数据库一一对应；模板导出由 core 工具生成本地样例。"
+                }
+                pqButton("新增") { toolHint = "新增替代关系需通过 core 导入或人工维护流程，本页只读。" }
+                pqButton("归档") { toolHint = "归档替代关系需通过 core 维护流程，本页只读。" }
+                pqButton("导入 Excel", icon: "arrow.up", primary: true) {
+                    importKind = "导入 Excel"
+                    showImporter = true
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 12)
+            if !toolHint.isEmpty {
+                Text(toolHint).font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
+                    .padding(.horizontal, 18).padding(.bottom, 8)
+            }
+            tableHeader {
+                Text("原型号").frame(width: 150, alignment: .leading)
+                Text("替代型号").frame(width: 150, alignment: .leading)
+                Text("关系类型").frame(width: 100, alignment: .leading)
+                Text("差异说明").frame(maxWidth: .infinity, alignment: .leading)
+                Text("置信度").frame(width: 64, alignment: .leading)
+                Text("来源").frame(width: 112, alignment: .leading)
+            }
+            if lib.substitutions.isEmpty {
+                Text("暂无替代关系记录。").font(.system(size: 12)).foregroundStyle(WBTheme.ink3).padding(18)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(lib.substitutions.enumerated()), id: \.offset) { _, sub in
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(alignment: .top, spacing: 0) {
+                                td(sub.fromModel, width: 150, mono: true, lines: 1)
+                                td(sub.toModel, width: 150, mono: true, lines: 1)
+                                td(sub.relation, width: 100, lines: 1)
+                                td(sub.note.isEmpty ? sub.scope : sub.note, flex: true)
+                                td(String(format: "%.2f", sub.confidence), width: 64, mono: true, lines: 1)
+                                td(sub.source.isEmpty ? "—" : sub.source, width: 112, lines: 1)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            rowDivider()
+                        }
+                    }
+                }
+                .accessibilityIdentifier("UI-L08")
+            }
+        }
+        .padding(.bottom, 8)
+    }
+
+    // MARK: - 3 规则与案例
+
+    private func rulesCasesBlock(_ lib: LibrarySnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            pqHeader("规则与案例", meta: "规则铁律 \(lib.rules.count) · 案例经验 \(lib.cases.count) · 案例经验允许适当误差，永不覆盖铁律") {
+                TextField("输入自然语言规则，如：端口数必须不少于 24 口", text: $ruleInput)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .frame(width: 240)
+                    .background(WBTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WBTheme.line, lineWidth: 1))
+                pqButton("导入") {
+                    importKind = "导入规则"
+                    showImporter = true
+                }
+                pqButton("归档") { toolHint = "规则归档需走 core 规则维护流程，本页只读。" }
+                pqButton("解析并验证", icon: "play.fill", primary: true) {
+                    let text = ruleInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    toolHint = text.isEmpty
+                        ? "请先输入自然语言规则；解析与验证由 core 规则引擎处理。"
+                        : "规则解析由 core 规则引擎处理；本页只读展示现有规则，不改写规则库。"
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 12)
+            if !toolHint.isEmpty {
+                Text(toolHint).font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
+                    .padding(.horizontal, 18).padding(.bottom, 8)
+            }
+            HStack(spacing: 6) {
+                rcTierButton("案例经验（默认）", key: "case")
+                rcTierButton("规则铁律", key: "iron")
+                Spacer()
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 10)
+
+            if rcTier == "case" {
+                caseTable(lib)
+            } else {
+                ruleTable(lib)
+            }
+        }
+        .padding(.bottom, 8)
+    }
+
+    private func rcTierButton(_ title: String, key: String) -> some View {
+        let active = rcTier == key
+        return Button {
+            rcTier = key
+        } label: {
+            Text(title)
+                .font(.system(size: 12, weight: active ? .medium : .regular))
+                .foregroundStyle(active ? WBTheme.accentInk : WBTheme.ink3)
+                .padding(.horizontal, 12).padding(.vertical, 4)
+                .background(active ? WBTheme.accentTint : WBTheme.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(active ? accentBorder : WBTheme.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func caseTable(_ lib: LibrarySnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            tableHeader {
+                Text("案例 ID").frame(width: 68, alignment: .leading)
+                Text("场景 / 参数").frame(width: 168, alignment: .leading)
+                Text("人工配单结果").frame(width: 118, alignment: .leading)
+                Text("通道").frame(width: 90, alignment: .leading)
+                Text("客观校验结果").frame(width: 76, alignment: .leading)
+                Text("使用级别").frame(maxWidth: .infinity, alignment: .leading)
+                Text("置信度 / 来源").frame(width: 122, alignment: .leading)
+                Text("采纳反馈").frame(width: 60, alignment: .leading)
+            }
+            if lib.cases.isEmpty {
+                Text("暂无案例经验。").font(.system(size: 12)).foregroundStyle(WBTheme.ink3).padding(18)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(lib.cases, id: \.caseId) { c in
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(alignment: .top, spacing: 0) {
+                                td(c.caseId, width: 68, mono: true, lines: 1)
+                                td(c.scene, width: 168, lines: 3)
+                                td(c.solution, width: 118, mono: true, lines: 3)
+                                Text(channelLabel(c.channel))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(channelColor(c.channel))
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(channelBg(c.channel), in: RoundedRectangle(cornerRadius: 5))
+                                    .frame(width: 90, alignment: .leading)
+                                td(channelLabel(c.channel).hasPrefix("A") ? "通过" : "—", width: 76, lines: 1)
+                                td(caseLevel(c.channel), flex: true)
+                                td(c.source.isEmpty ? "—" : c.source, width: 122, lines: 2)
+                                td(c.adopted ? "已采纳" : "—", width: 60, lines: 1)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            rowDivider()
+                        }
+                    }
+                }
+                .accessibilityIdentifier("UI-L09")
+            }
+        }
+    }
+
+    private func ruleTable(_ lib: LibrarySnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            tableHeader {
+                Text("规则 ID").frame(width: 76, alignment: .leading)
+                Text("自然语言原文").frame(maxWidth: .infinity, alignment: .leading)
+                Text("DSL（结构化可执行规范）").frame(maxWidth: .infinity, alignment: .leading)
+                Text("语义保真分数").frame(width: 82, alignment: .leading)
+                Text("版本 / 生效状态").frame(width: 110, alignment: .leading)
+            }
+            if lib.rules.isEmpty {
+                Text("暂无规则。").font(.system(size: 12)).foregroundStyle(WBTheme.ink3).padding(18)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(lib.rules, id: \.ruleId) { r in
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(alignment: .top, spacing: 0) {
+                                td(r.ruleId, width: 76, mono: true, lines: 1)
+                                td(r.text, flex: true, lines: 3)
+                                td("when \(r.whenJson) → prefer \(r.prefer)", flex: true, mono: true, lines: 3)
+                                td("—", width: 82, mono: true, lines: 1)
+                                td("v\(r.version) / \(r.enabled ? "生效" : (r.status.isEmpty ? "停用" : r.status))", width: 110, lines: 1)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            rowDivider()
+                        }
+                    }
+                }
+                .accessibilityIdentifier("UI-L10")
+            }
+        }
+    }
+
+    private func channelLabel(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "verified": return "A 客观校验"
+        case "weak": return "B 弱信号"
+        case "audit": return "C 仅留痕"
+        default: return raw.isEmpty ? "—" : raw
+        }
+    }
+
+    private func channelColor(_ raw: String) -> Color {
+        switch raw.lowercased() {
+        case "verified": return WBTheme.accentInk
+        case "weak": return WBTheme.warn
+        default: return WBTheme.ink3
+        }
+    }
+
+    private func channelBg(_ raw: String) -> Color {
+        switch raw.lowercased() {
+        case "verified": return WBTheme.accentTint
+        case "weak": return WBTheme.warnBg
+        default: return WBTheme.line.opacity(0.5)
+        }
+    }
+
+    private func caseLevel(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "verified": return "次级决胜偏好"
+        case "weak": return "次级决胜偏好（永不升级硬规则）"
+        default: return "仅审计（不参与选型）"
         }
     }
 
@@ -1176,87 +1603,6 @@ struct LibraryView: View {
         .overlay(alignment: .topLeading) { EmptyView().accessibilityIdentifier("UI-L07") }
     }
 
-    private func subsBlock(_ lib: LibrarySnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("替代兼容图谱").font(.headline)
-            headerRow(["原型号", "替代型号", "关系类型", "差异说明", "置信度", "来源"])
-            ForEach(Array(lib.substitutions.enumerated()), id: \.offset) { _, s in
-                HStack {
-                    Text(s.fromModel).frame(minWidth: 110, alignment: .leading)
-                    Text(s.toModel).frame(minWidth: 110, alignment: .leading)
-                    Text(s.relation).frame(minWidth: 90, alignment: .leading)
-                    Text("\(s.scope) · \(s.note)").frame(maxWidth: .infinity, alignment: .leading)
-                    Text(WorkbenchFormat.money(s.confidence)).frame(width: 60)
-                    Text(s.source).frame(width: 90, alignment: .leading)
-                }
-                .font(.caption)
-                Divider()
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard()
-        .accessibilityIdentifier("UI-L08")
-    }
-
-    private func casesBlock(_ lib: LibrarySnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("规则与案例 · 案例三通道").font(.headline)
-            headerRow(["案例", "场景", "方案", "通道", "级别", "来源", "采纳"])
-            ForEach(lib.cases, id: \.caseId) { c in
-                HStack {
-                    Text(c.caseId).frame(minWidth: 80, alignment: .leading)
-                    Text(c.scene).frame(maxWidth: .infinity, alignment: .leading)
-                    Text(c.solution).frame(maxWidth: .infinity, alignment: .leading)
-                    Text(c.channel).frame(width: 80, alignment: .leading)
-                    Text("\(c.level)").frame(width: 36)
-                    Text(c.source).frame(width: 80, alignment: .leading)
-                    Text(c.adopted ? "是" : "否").frame(width: 36)
-                }
-                .font(.caption)
-                Divider()
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard()
-        .accessibilityIdentifier("UI-L09")
-    }
-
-    private func rulesBlock(_ lib: LibrarySnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("规则解析与版本状态").font(.headline)
-            if lib.rules.isEmpty {
-                Text("暂无规则。").font(.caption).foregroundStyle(.secondary)
-            } else {
-                headerRow(["规则", "原文", "条件", "偏好", "状态", "版本"])
-                ForEach(lib.rules, id: \.ruleId) { r in
-                    HStack {
-                        Text(r.ruleId).frame(width: 80, alignment: .leading)
-                        Text(r.text).frame(maxWidth: .infinity, alignment: .leading)
-                        Text(r.whenJson).frame(maxWidth: .infinity, alignment: .leading)
-                        Text(r.prefer).frame(width: 80, alignment: .leading)
-                        Text("\(r.enabled ? "生效" : "停用") · \(r.status)").frame(width: 110, alignment: .leading)
-                        Text("v\(r.version)").frame(width: 40)
-                    }
-                    .font(.caption)
-                    Divider()
-                }
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard()
-        .accessibilityIdentifier("UI-L10")
-    }
-
-    private func headerRow(_ cols: [String]) -> some View {
-        HStack {
-            ForEach(cols, id: \.self) { Text($0) }
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-    }
 }
 
 @MainActor
