@@ -1,13 +1,14 @@
 contract_id: golden-parity
 schema_version: 1
-status: SUSPENDED
-gate_status: SUSPENDED
+status: active
+gate_status: active
 enforcement: "connected — scripts/check_contract_gates.py::gate_parity（2026-12-07 接线）"
-gate_status_observed: "PASS（2026-12-07 复测：.local/predictions.csv 已存在，200 行 / 16163 B；eval_top1 --form ... --predictions ... 输出 rows_total=200 hit=11 miss=189 hit_rate_diagnostic=0.0550 verdict=OBSERVED。PASS 语义仅为「考生到场、能对拍」，诊断命中率 5.5% 不构成放行依据，也不参与任何判定（D-222））"
+gate_status_observed: "PASS（2026-12-17 复核：.local/predictions.csv 已存在，200 行 / 16213 B，sha256=cfd49590422ebbb0bf94298dacecbd1f3ac3055f224ce1b2f332878b8a34df5c；eval_top1 --form ... --predictions ... 输出 rows_total=200 hit=20 miss=180 hit_rate_diagnostic=0.1000 verdict=OBSERVED；MISSING_PREDICTION=1（row 199 引擎未出型号），adjudication_complete=false。PASS 语义仅为「考生到场、基线有参照、能对拍」，诊断命中率 10.0% 不构成放行依据，也不参与任何判定（D-222））"
+gate_status_observed_prev_20261207: "PASS（2026-12-07 复测：200 行 / 16163 B；eval_top1 hit=11 miss=189 hit_rate_diagnostic=0.0550 verdict=OBSERVED）"
 gate_status_observed_prev: "BLOCKED（基线已登记 200/200，但无引擎预测 .local/predictions.csv → 考生缺席；eval_top1 的「观测命中 200」是裁定表对型号系列登记表的自洽检查，不是对拍成绩，不得当作 PASS）"
 gate_status_observed_prev_at: "2026-12-07（引擎预测产出前的旧观测）"
-observe_note: "按 1.4 保留旧观测值，本次只刷新事实登记（D-398）；status / gate_status 仍 SUSPENDED，转正仍须新一轮 1.8 审查 ALLOW + 1.3 落档。"
-observed_at: "2026-12-07"
+observe_note: "按 1.4 保留旧观测值（D-398）；2026-12-17 M2 收口 audit=V103 独立审查 ALLOW 后 status / gate_status 已转 active，见 note_append_20261217。"
+observed_at: "2026-12-17"
 decision_ref: D-207
 scope: "仅模型版本升级与可选适配器启用时对拍"
 expected_top1_baseline: "200/200（来源：.local/golden-adjudication-form.csv 人工逐行裁定 user-self@2026-12-03；**禁止用引擎输出自证**——引擎只是被比对方）"
@@ -18,3 +19,4 @@ adjudication:
   nine_cases_relation: independent
   rows_total: 200
   rerun: false
+note_append_20261217: "M2 收口（2026-12-17）：audit=V103 独立审查 ALLOW 后转正，status/gate_status 由 SUSPENDED 改为 active。旧观测值按 1.4 保留在 gate_status_observed_prev_20261207；本契约只用于模型版本升级 / 可选适配器启用时对拍，PASS 不等于模型达标，诊断命中率不参与放行（D-222）。"

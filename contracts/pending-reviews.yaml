@@ -1,8 +1,8 @@
 contract_id: pending-reviews
 schema_version: 4
 status: active
-current_stage: M0
-decision_ref: "5.1 D-242 / D-243（用户 2026-12-06 当场确认）；宽句挂账口径源自 §103 audit=V86 reviewer=T48；待第 32 轮 1.8 复查"
+current_stage: M2
+decision_ref: "5.1 D-242 / D-243（用户 2026-12-06 当场确认）；宽句挂账口径源自 §103 audit=V86 reviewer=T48；2026-12-17 M2 收口评审 audit=V103：P-03 宽句成立销账、P-01 宽句改挂 M5"
 purpose: >
   M0 第六项 DoD（待补审推论已逐条过 1.8 独立审查并留痕）的独立机检出口。
   与 release_trace 解耦：release_trace 查全局审查轮次 ALLOW，本契约逐条记录
@@ -22,9 +22,9 @@ entries:
     topic: "A/B 两版共用同一 core 实现 → 推理输出天然一致，7.23 漂移路径结构性消除"
     source_ref: "3.11 / 7.23"
     status: deferred
-    review_ref: ".local/009-review.md §103 audit=V86 reviewer=T48（裁定 narrow-only，销账 0/5）"
+    review_ref: ".local/009-review.md audit=V103 reviewer=T28（裁定：M2 无 UI 绑定依赖，宽句改挂 M5 复验）"
     verdict: "narrow-only"
-    deferred_to: "M2（跨绑定确定性 golden 对拍）"
+    deferred_to: "M5（双 UI 壳落地后跨绑定 golden 对拍）"
     user_confirmation_required: false
     narrow_fact: >
       单 core crate 决策：匹配 / 门禁 / 打分 / 归一化 / 自洽逻辑只在 Rust core 实现一次，
@@ -33,9 +33,10 @@ entries:
     wide_claim: >
       跨绑定输出逐字一致、7.23 漂移路径已结构性消除。
     open_gaps: >
-      跨绑定一致还依赖三个未验证前提：执行确定性（无哈希序 / 并发序 / 浮点不确定）、
-      两侧绑定加载的 core 版本与参数哈希一致、跨语言 marshal/unmarshal 无损往返；
-      core 当前为脚手架，无绑定依赖与往返测试。
+      2026-12-17 M2 收口评审实测：仓库无 ui-macos / ui-tauri 目录，core 各 crate 无 uniffi / tauri
+      依赖（M5 尚未开工），跨绑定三个前提在本阶段物理不可验；原 M2 到期挂账改为 M5 双壳落地后复验。
+      跨绑定一致仍须验证：执行确定性（无哈希序 / 并发序 / 浮点不确定）、
+      两侧绑定加载的 core 版本与参数哈希一致、跨语言 marshal/unmarshal 无损往返。
     release_criteria:
       - 两侧绑定加载的 core 版本 / 哈希一致断言通过
       - 绑定 marshal round-trip 单测：同一输入往返后结构相等
@@ -68,18 +69,20 @@ entries:
     topic: "契约级 golden 改用于模型版本升级与可选适配器启用时对拍"
     source_ref: "3.11 / D-207"
     status: deferred
-    review_ref: ".local/009-review.md §103 audit=V86 reviewer=T48（裁定 narrow-only，销账 0/5）"
-    verdict: "narrow-only"
-    deferred_to: "M2（golden 200 条等价解 + 基线落库）"
+    review_ref: ".local/009-review.md audit=V103 reviewer=T28（裁定：P-03 宽句成立销账）"
+    verdict: "wide-verified"
     user_confirmation_required: false
     narrow_fact: >
       契约级 golden 用途限定为模型版本升级、可选适配器启用时对拍（D-207 范围决策）。
     wide_claim: >
       对拍基线可执行、闸门可出 Top1 分歧结论。
     open_gaps: >
-      golden-parity SUSPENDED；expected_top1_baseline 未登记；adjudication 五字段
-      （adjudicator / criterion / equivalent_set / nine_cases_relation / rerun）未登记；
-      200 条 equivalent_allowed 等价解全空；无可比对预测产物，闸门空转。
+      2026-12-17 M2 收口评审闭合：① .local/golden-adjudication-form.csv 200 行逐行填写
+      existing_conclusion=确认，equivalent_allowed 为空按 golden_common.load_form 语义为 []
+      （只认原值，不是全放行）；② expected_top1_baseline 已登记 200/200；③ adjudication
+      五字段（adjudicator / criterion / equivalent_set / nine_cases_relation / rerun）齐全；
+      ④ .local/predictions.csv 存在（200 行，eval_top1 诊断 hit=20/200、可出差异清单）；
+      golden-baseline / golden-parity 同日经 audit=V103 ALLOW 转正。
     release_criteria:
       - 200 条 equivalent_allowed 等价解逐行登记
       - 旧模型基线输出落库（expected_top1_baseline 非空）

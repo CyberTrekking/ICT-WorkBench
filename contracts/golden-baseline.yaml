@@ -1,10 +1,10 @@
 contract_id: golden-baseline
 schema_version: 1
-status: SUSPENDED
-gate_status: SUSPENDED
+status: active
+gate_status: active
 enforcement: "connected — scripts/check_contract_gates.py::gate_baseline（2026-12-07 接线）"
-gate_status_observed: "PASS（裁定 200/200 全部有结论，verdict=READY_FOR_REVIEW；不等于放行）"
-observed_at: "2026-12-07"
+gate_status_observed: "PASS（2026-12-17 复核：裁定 200/200 全部有结论，verdict=READY_FOR_REVIEW；引擎预测 .local/predictions.csv 已存在 200 行 / 16213 B，eval_top1 诊断 hit=20/200、hit_rate_diagnostic=0.1000、MISSING_PREDICTION=1；PASS 仅表「裁定表可判、可对拍」，命中率不参与放行，D-222）"
+observed_at: "2026-12-17"
 decision_ref: [D-106, D-213]
 adjudication:
   adjudicator: user-self@2026-12-03
@@ -22,3 +22,4 @@ rows_with_conclusion: 200
 conclusion_value_observed: "确认"
 note: "用户拍板算数但补签字，仅补确认人/时间戳两要素；D-106 其余三项（确认后值/是否重跑/判据与等价解集合）仍 <未登记>，9 案例交叉亦未登记；卡点未解除，M2 不放行；status/gate_status 保持 SUSPENDED"
 note_append_20261203: "五项由用户 2026-12-03 选择「就按默认写」落档：criterion=equivalent-set-v1 / rerun=false / nine_cases_relation=independent / confirmed_value=确认 / equivalent_set=per-row。D-106 确认后值即上述五项，确认人 user-self@2026-12-03，未重跑。status / gate_status 仍 SUSPENDED：字段齐全不等于放行，200 行逐行等价解仍在 .local/golden-adjudication-form.csv 待用户填写，裁定完成层须等引擎预测。"
+note_append_20261217: "M2 收口（2026-12-17）：audit=V103 独立审查 ALLOW 后转正，status/gate_status 由 SUSPENDED 改为 active。转正只表示本契约登记完成、可进入 1.8 复核后续流程；按 D-222 / D-223，200 条 golden 仍只作漂移诊断，不进入 M2 四项性质检查放行判据。等价解字段以 .local/golden-adjudication-form.csv 200 行为准：equivalent_allowed 为空按 golden_common.load_form 语义为 []（只认原值），不是全放行。"
