@@ -546,14 +546,14 @@ fi
 # 只出原文、整份 C 档 E_NO_HEAD_TABLE；缺/失败 tesseract 明确报错；不许留临时页图。
 python3 scripts/check_ocr_pdf.py >/tmp/ocr_pdf.log 2>&1
 if [ $? -eq 0 ]; then
-  pass "M3 扫描 PDF 栅格化 + 本地 OCR 回归（hayro → Tesseract → 原文 + C 档拒答；缺/失败 tesseract 明确报错）"
+  pass "M3 扫描 PDF 栅格化 + 本地 OCR 回归（单页/2 页 hayro → Tesseract → 原文 + C 档拒答；缺/失败 tesseract 明确报错）"
 else
   fail "M3 扫描 PDF 栅格化 + 本地 OCR 回归失败"
   sed -n '1,14p' /tmp/ocr_pdf.log | sed 's/^/      /'
 fi
 python3 scripts/check_ocr_pdf.py --self-test >/tmp/ocr_pdf_self.log 2>&1
 if [ $? -eq 0 ]; then
-  pass "M3 扫描 PDF 判据自检（好拒答过 / 偷偷出型号、缺 C 档码、缺栅格化说明、需求层非空必红）"
+  pass "M3 扫描 PDF 判据自检（1/2 页好拒答过 / 页数不匹配、偷偷出型号、缺 C 档码、缺栅格化说明、需求层非空必红）"
 else
   fail "M3 扫描 PDF 判据自检失败（判据本身不可信）"
   sed -n '1,10p' /tmp/ocr_pdf_self.log | sed 's/^/      /'

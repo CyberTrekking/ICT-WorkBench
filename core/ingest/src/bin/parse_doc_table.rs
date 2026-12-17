@@ -4,6 +4,8 @@
 //! → `doc::markdown_tables` 切行切格 → `doc::tables_to_demand` 按 A/B/C 三档归槽。
 //! 图片（png/jpg/jpeg/bmp/tif/tiff/webp/pnm）走**本地 Tesseract**（无网络 / 无 Token /
 //! 无云端兜底），只出原始文字、**不重建单元格结构**，一律按「结构缺失」整份 C 档（R-21）。
+//! 扫描 PDF 命中 AnyDoc `NeedsOcr` 时，用纯 Rust hayro 逐页内存栅格化后交本地 Tesseract
+//! （同样只出原文、整份 C 档 `E_NO_HEAD_TABLE`；页图不落盘；D-765）。
 //!
 //! 用法：
 //!   ./target/debug/parse_doc_table "<xlsx|csv|docx|…|png|jpg>" [--json 输出路径] [--demand-out 需求JSON路径]
@@ -13,8 +15,9 @@
 //! 这样「清单文件 → 方案页」才是一条真链路，而不是解析完就停在半路。
 //!
 //! 退出码：0 = 有归槽结果（B 档转人工不算失败）；1 = 整份文档 C 档（无任何归槽依据，
-//!         含图片 OCR 只有原始文本、没有表格结构）；2 = 文件读不了 / 本地 OCR 失败 /
-//!         扫描 PDF 需要逐页栅格化（本路径暂不栅格化，也不会改用云端 OCR）。
+//!         含图片 / 扫描 PDF 的 OCR 只有原始文本、没有表格结构）；2 = 文件读不了 /
+//!         本地 OCR 失败（含缺 Tesseract）/ 扫描 PDF 栅格化失败（含页尺寸超出可表示范围），
+//!         不会改用云端 OCR。
 
 use std::path::{Path, PathBuf};
 

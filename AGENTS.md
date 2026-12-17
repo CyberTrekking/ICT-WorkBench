@@ -12,7 +12,7 @@
 | 版权人 | 中文「姜同学」；英文 / GitHub「CyberTrekking」（同一主体） |
 | 两版本 | A 自用版（macOS 27、私有、不分发）；B 开源版（GitHub、MIT） |
 | 仓库 | `/Users/CyberTrek/Coding/WorkBench`，分支 `main`，远端 `CyberTrekking/ICT-WorkBench`（已推送） |
-| 当前状态 | 测试 **987 passed / 0 failed**；探针 419 条 0 差；真实案例 8 份对上（6 出价）；`ci_local` 62 PASS / 0 FAIL / 1 SKIP；`m0_gate` 28 PASS / 0 FAIL / 1 EXEMPT（verdict=PASS） |
+| 当前状态 | 测试 **989 passed / 0 failed**；探针 419 条 0 差；真实案例 8 份对上（6 出价）；`ci_local` 62 PASS / 0 FAIL / 1 SKIP；`m0_gate` 28 PASS / 0 FAIL / 1 EXEMPT（verdict=PASS） |
 
 ---
 
@@ -86,7 +86,7 @@
 
 **2.9 M3 解析栈（D-626，用户 2026-12-14 拍板「按这个方案推进」）**
 - 文档主力 **AnyDoc**（MIT、纯 Rust、无模型、无网络）：doc/docx/ppt/pptx/xls/xlsx/csv/文本 PDF → GFM Markdown，表格带表头与合并单元格。已锁 `anydoc 0.2.5`，链路 `parse_doc_table` → `doc.rs` 切表 → `tables_to_demand`。
-- 扫描件 / 图片走**本地 Tesseract**，**不重建单元格结构**；结构缺失如实说缺口，不许假装认出了表格（R-21）。现行实现（D-764 / D-765）：图片文件（png/jpg/jpeg/bmp/tif/tiff/webp/pnm）经 `core/ingest` 的 `parse_doc_table` 调本地 `tesseract`（`-l chi_sim+eng`，可用 `ICTWB_TESSERACT_BIN` 指定本地路径；无网络 / 无 Token）只出原始文本，一律整份 C 档 `E_NO_HEAD_TABLE`、不自动建层（设备照片/拓扑图也不自动结构化）；扫描 PDF 命中 AnyDoc `NeedsOcr` 时，由 `core/ingest` 用纯 Rust `hayro 0.10.0`（Apache-2.0 OR MIT，锁点见 `contracts/tech-baseline.yaml` 的 `m3_ingest_parsers.pdf_raster`，D-765）在内存里整份逐页栅格化（2.0×、白底 PNG，不落盘）并经 stdin 交本地 Tesseract，只出原文、整份 C 档 `E_NO_HEAD_TABLE`、不重建单元格/表格结构、不自动建层、不出价；缺/失败 Tesseract 或栅格化失败退出码 2 明确报错，不走云端；两版共用 core 同一实现。开发期用本机 Homebrew `tesseract 5.5.5` + `chi_sim/eng`；正式随包方式与锁点在 M5 打包前拍板。
+- 扫描件 / 图片走**本地 Tesseract**，**不重建单元格结构**；结构缺失如实说缺口，不许假装认出了表格（R-21）。现行实现（D-764 / D-765）：图片文件（png/jpg/jpeg/bmp/tif/tiff/webp/pnm）经 `core/ingest` 的 `parse_doc_table` 调本地 `tesseract`（`-l chi_sim+eng`，可用 `ICTWB_TESSERACT_BIN` 指定本地路径；无网络 / 无 Token）只出原始文本，一律整份 C 档 `E_NO_HEAD_TABLE`、不自动建层（设备照片/拓扑图也不自动结构化）；扫描 PDF 命中 AnyDoc `NeedsOcr` 时，由 `core/ingest` 用纯 Rust `hayro 0.10.0`（Apache-2.0 OR MIT，锁点见 `contracts/tech-baseline.yaml` 的 `m3_ingest_parsers.pdf_raster`，D-765）逐页流式栅格化（2.0×、白底 PNG，单页渲染完立即交本地 Tesseract 后释放，不落盘、不累积全部页图；D-766），经 stdin 交本地 Tesseract，只出原文、整份 C 档 `E_NO_HEAD_TABLE`、不重建单元格/表格结构、不自动建层、不出价；单页缩放后像素尺寸超出 hayro/vello 的 u16 可表示范围（1–65535 px）时在分配位图前拒绝、退出码 2；缺/失败 Tesseract 或栅格化失败退出码 2 明确报错，不走云端；不设任意页数/像素面积阈值（属决策值，未改动）；两版共用 core 同一实现。开发期用本机 Homebrew `tesseract 5.5.5` + `chi_sim/eng`；正式随包方式与锁点在 M5 打包前拍板。
 - **禁托管 / 云端 OCR**：AnyDoc 的 `hosted` 分支、`FIRECRAWL_API_KEY` 一律不接，`scripts/check_no_hosted_ocr.py` 静态断言（R-15）。
 - **多格式固定夹具回归（M3 第 2 项）**：`fixtures/doc_formats/` 覆盖 docx / pptx / xlsx / csv / 文本 PDF / 旧二进制 doc / xls（中性表：接入交换机 2 台、24 电口 + 4 光口），统一走真实入口 `parse_doc_table` → `doc.rs` 切表 → 需求 JSON；旧二进制 doc / xls / ppt 由 `scripts/make_doc_formats.py` 纯 Python 标准库直接生成（合法 OLE2 CFB，无外部工具、无新增依赖、字节确定），其中 doc / xls 出同样 5x2 GFM 表，**ppt 因 AnyDoc 0.2.5 前端只有文本 atom、无表格模型，解析成功后按能力边界走 C 档 `E_NO_HEAD_TABLE`（0 张表）**；`scripts/check_doc_formats.py`（含 `--self-test` 10 例）接 `ci_local`；T28 `audit=m3-doc-formats` 对 `b5a9431..f77c446` 判 ALLOW（旧二进制补充 `audit=m3-doc-formats-old` 对 `6a06b78` 另判 ALLOW，r77）。
 - **Extractous 不用**（Tika 原生 FFI、构建重、表格弱）；**Xberg 只作可选适配器、默认关闭**——其布局 / 表格靠 ML 权重，随包即「第三方权重数 ≠ 0」，与 M6 首版指标冲突，启用须用户再拍板。
@@ -303,7 +303,7 @@
 | 双核与框式（规模门槛、下联 >24 上框式、真冗余装配口径） | D-374 / D-376 / D-377 |
 | 治理与整改（决策-代码落点核对、四批整改、审查留痕、错误码台账去虚高） | D-337 / D-386 / D-387 / D-388 / D-389 / D-391 / D-392 / D-393 / D-394 / D-397 / D-398 / D-399 / D-400 / D-402 / D-403 / D-404 |
 
-**5.4 最近落地（只列一句话，正文见 `decision-log.md`）**：D-747 合计 / 小计 / 税金不进另需采购；D-748 自带值短特征格按描述抽；D-749 数量只去小数尾巴的 0；D-750 型号列不是端口参数名；D-751 没读到参数就说「价格仅供参考」；D-754 白名单加 severity 与去向锚点机检、口径级一律进正文。D-755「记录」类改机检（已由 D-756 取代）。D-756「记录」类必须在正文或索引里露号，取消自由文本承接锚点。D-757 交换容量的「字面卡」只在未越线区间成立。D-758 `weights.json` 的 formula 清除售价项并上机检（D-542 落实）。D-759 质保年限≠授权年限；D-760 探针语料脱敏入库 + 脚本迁入 scripts/；D-762 用户 2026-12-17 拍板：D-560 四条口径先维持现状、§9.2 探针旧描述按 D-760 对齐、`光纤模块化` 宽匹配维持现状。D-763 M2 收口（audit=V103 T28 ALLOW）：golden-baseline / golden-parity 转 active、P-03 销账、P-01 改挂 M5、pending-reviews `current_stage: M2`；200 条 golden 仍只作漂移诊断，不参与 M2 放行。D-764 M3 第 1 项：本地 Tesseract 图片 OCR 接入（只出原文、不重建结构、整份 C 档；扫描 PDF 明示栅格化缺口）。D-765 M3 第 4 项：扫描 PDF 命中 NeedsOcr 时用纯 Rust hayro 0.10.0 整份逐页栅格化（内存页图、不落盘）→ 本地 Tesseract，只出原文、整份 C 档 E_NO_HEAD_TABLE；两版共用 core；不新增网络/Token/权重。
+**5.4 最近落地（只列一句话，正文见 `decision-log.md`）**：D-747 合计 / 小计 / 税金不进另需采购；D-748 自带值短特征格按描述抽；D-749 数量只去小数尾巴的 0；D-750 型号列不是端口参数名；D-751 没读到参数就说「价格仅供参考」；D-754 白名单加 severity 与去向锚点机检、口径级一律进正文。D-755「记录」类改机检（已由 D-756 取代）。D-756「记录」类必须在正文或索引里露号，取消自由文本承接锚点。D-757 交换容量的「字面卡」只在未越线区间成立。D-758 `weights.json` 的 formula 清除售价项并上机检（D-542 落实）。D-759 质保年限≠授权年限；D-760 探针语料脱敏入库 + 脚本迁入 scripts/；D-762 用户 2026-12-17 拍板：D-560 四条口径先维持现状、§9.2 探针旧描述按 D-760 对齐、`光纤模块化` 宽匹配维持现状。D-763 M2 收口（audit=V103 T28 ALLOW）：golden-baseline / golden-parity 转 active、P-03 销账、P-01 改挂 M5、pending-reviews `current_stage: M2`；200 条 golden 仍只作漂移诊断，不参与 M2 放行。D-764 M3 第 1 项：本地 Tesseract 图片 OCR 接入（只出原文、不重建结构、整份 C 档；扫描 PDF 明示栅格化缺口）。D-765 M3 第 4 项：扫描 PDF 命中 NeedsOcr 时用纯 Rust hayro 0.10.0 整份逐页栅格化（内存页图、不落盘）→ 本地 Tesseract，只出原文、整份 C 档 E_NO_HEAD_TABLE；两版共用 core；不新增网络/Token/权重。D-766 M3 第 4 项观察收口：逐页流式渲染（回调后释放单页 PNG）+ 分配前 u16 页尺寸预检；2 页扫描 PDF 中性夹具与门禁接入；不设任意页数/内存阈值。
 
 ---
 
@@ -412,7 +412,7 @@ rm -f 临时/nowN.txt /tmp/m.txt
 - 探针语料已按 D-760 脱敏入库：`fixtures/probes/` 417 份（无真实型号/品牌），脚本在 `scripts/`，canon 基线与脱敏基线分开；原「待拍板」旧描述已按用户 2026-12-17 拍板对齐并删除（D-762）。
 - 案例5 人工成品按 3 年授权、引擎默认 1 年——已拍板「写明年限才跟随」：只写质保年限不算授权年限，仍按 1 年并出声给 3 年版选项（D-759）。
 - push 限制已取消（D-761）：私有仓可随时 push；转公开前仍需 `check_brand_history.py` rc=0 并走清洗导出脚本。
-- M3 解析栈挂账（D-764）：第 1 项本地 Tesseract 图片路径已接（D-764；只出原文、不重建单元格结构、整份 C 档 `E_NO_HEAD_TABLE`；T28 `audit=m3-local-tesseract` 对 `e0b29ae..938e4c2` 判 ALLOW）；第 4 项扫描 PDF 逐页栅格化已接（D-765；hayro 0.10.0 纯 Rust 内存页图 + 本地 Tesseract，只出原文、整份 C 档 `E_NO_HEAD_TABLE`；缺/失败 Tesseract 明确报错；门禁 `check_ocr_pdf.py` 接 `ci_local`；T28 `audit=m3-scan-pdf-raster` 对 `5cf67e6` 判 ALLOW，r78）；第 2 项 AnyDoc 多格式固定夹具与端到端回归已完成（`fixtures/doc_formats/` docx/pptx/xlsx/csv/文本 PDF + 旧二进制 doc/xls/ppt；doc/xls 走同一 5x2 表格，ppt 能力边界 C 档 `E_NO_HEAD_TABLE`；`scripts/make_doc_formats.py` 纯标准库生成；`scripts/check_doc_formats.py` 10 例自检接 `ci_local`；T28 `audit=m3-doc-formats` 对 `b5a9431..f77c446` 判 ALLOW；旧二进制补充 T28 `audit=m3-doc-formats-old` 对 `6a06b78` 判 ALLOW，r77）；第 3 项 Xberg 边界评估已收口：当前无 xberg 依赖 / `Cargo.lock` 条目 / feature / 适配器代码，仅 `contracts/tech-baseline.yaml` 的 `optional_off_by_default` 声明；启用须新增依赖与权重（cache warm 或 Hugging Face 获取），随包即第三方权重数≠0、撞 M6 指标；维持默认关闭、不引入权重，未来启用须用户拍板（T28 `audit=m3-xberg-boundary` 对 `3d40626` 判 ALLOW）。
+- M3 解析栈挂账（D-764）：第 1 项本地 Tesseract 图片路径已接（D-764；只出原文、不重建单元格结构、整份 C 档 `E_NO_HEAD_TABLE`；T28 `audit=m3-local-tesseract` 对 `e0b29ae..938e4c2` 判 ALLOW）；第 4 项扫描 PDF 逐页栅格化已接（D-765 / D-766；hayro 0.10.0 纯 Rust 逐页流式内存页图 + 本地 Tesseract，只出原文、整份 C 档 `E_NO_HEAD_TABLE`；缺/失败 Tesseract 或页尺寸超出 u16 可表示范围明确报错；单页 + 2 页中性纯图片夹具、门禁 `check_ocr_pdf.py` 接 `ci_local`；不设任意页数/内存阈值；T28 `audit=m3-scan-pdf-raster` 对 `5cf67e6` 判 ALLOW，r78；观察项收口 T28 待复核）；第 2 项 AnyDoc 多格式固定夹具与端到端回归已完成（`fixtures/doc_formats/` docx/pptx/xlsx/csv/文本 PDF + 旧二进制 doc/xls/ppt；doc/xls 走同一 5x2 表格，ppt 能力边界 C 档 `E_NO_HEAD_TABLE`；`scripts/make_doc_formats.py` 纯标准库生成；`scripts/check_doc_formats.py` 10 例自检接 `ci_local`；T28 `audit=m3-doc-formats` 对 `b5a9431..f77c446` 判 ALLOW；旧二进制补充 T28 `audit=m3-doc-formats-old` 对 `6a06b78` 判 ALLOW，r77）；第 3 项 Xberg 边界评估已收口：当前无 xberg 依赖 / `Cargo.lock` 条目 / feature / 适配器代码，仅 `contracts/tech-baseline.yaml` 的 `optional_off_by_default` 声明；启用须新增依赖与权重（cache warm 或 Hugging Face 获取），随包即第三方权重数≠0、撞 M6 指标；维持默认关闭、不引入权重，未来启用须用户拍板（T28 `audit=m3-xberg-boundary` 对 `3d40626` 判 ALLOW）。
 
 ---
 
@@ -423,7 +423,7 @@ rm -f 临时/nowN.txt /tmp/m.txt
 | M0 | 地基实测与契约冻结 | 门禁 PASS（28/0/1 EXEMPT） |
 | M1 | 数据底座 + 参数补全 | 报价单导入 537 SKU；补参可断点续 |
 | M2 | 配单引擎 | 已收口（2026-12-17，audit=V103 ALLOW）：四项性质检查全绿 + 真实案例回归；golden 200 条仅作漂移诊断（不参与放行，D-222/D-223） |
-| M3 | 接入层 + 内置最小模型 | 解析栈已定（§2.9：AnyDoc 主力 / 本地 Tesseract 扫描件 / 禁托管 OCR / Xberg 默认关）；本地 Tesseract 图片路径已接（D-764）；扫描 PDF 逐页栅格化已接（D-765：hayro 0.10.0 纯 Rust，内存页图不落盘，只出原文、整份 C 档；两版共用 core；T28 `audit=m3-scan-pdf-raster` 判 ALLOW）；多格式固定夹具与端到端回归已接（含旧二进制 doc/xls 表格与 ppt C 档边界，T28 ALLOW）；Xberg 边界评估已收口（维持默认关，启用须用户拍板）；解析层持续打磨（见 §4.4 / §7.1） |
+| M3 | 接入层 + 内置最小模型 | 解析栈已定（§2.9：AnyDoc 主力 / 本地 Tesseract 扫描件 / 禁托管 OCR / Xberg 默认关）；本地 Tesseract 图片路径已接（D-764）；扫描 PDF 逐页栅格化已接（D-765 / D-766：hayro 0.10.0 纯 Rust，逐页流式内存页图不落盘，只出原文、整份 C 档；两版共用 core；T28 `audit=m3-scan-pdf-raster` 判 ALLOW，观察项收口 T28 待复核）；多格式固定夹具与端到端回归已接（含旧二进制 doc/xls 表格与 ppt C 档边界，T28 ALLOW）；Xberg 边界评估已收口（维持默认关，启用须用户拍板）；解析层持续打磨（见 §4.4 / §7.1） |
 | M4 | 交付与审计 | 未验收 |
 | M5 | 双 UI 壳（界面一致） | 未开工（原型只作契约） |
 | M6 | 门槛验证 | 未验收 |

@@ -141,9 +141,30 @@ pub fn ocr_image_bytes(png: &[u8]) -> Result<String, OcrError> {
     ocr_image_bytes_with_bin(png, &tesseract_bin())
 }
 
-/// 扫描 PDF 逐页栅格化：用纯 Rust 的 hayro 在本机内存中把每一页渲染成 PNG 字节。
-/// 不落盘、不联网、不带模型权重；页图用白底，方便后续本地 Tesseract 识别。
-pub fn rasterize_pdf_pages(path: &Path) -> Result<Vec<Vec<u8>>, OcrError> {
+/// 检查一页按 `PDF_RENDER_SCALE` 缩放后的像素尺寸是否在 hayro/vello 的 u16 可表示范围内。
+/// 这是库结构边界（1–65535 px），不是业务阈值：避免 `hayro::render` 把超大浮点尺寸
+/// 静默 cast 成 u16 上限后直接申请十几 GB 位图。像素面积/页数上限属决策值，不在此硬编码。
+fn checked_page_px(page_no: usize, width_pt: f32, height_pt: f32) -> Result<(u16, u16), OcrError> {
+    let w = width_pt * PDF_RENDER_SCALE;
+    let h = height_pt * PDF_RENDER_SCALE;
+    let max = u16::MAX as f32;
+    if !w.is_finite() || !h.is_finite() || w < 1.0 || h < 1.0 || w > max || h > max {
+        return Err(OcrError::Rasterize {
+            detail: format!(
+                "第 {page_no} 页渲染尺寸 {w}×{h} px 超出可表示范围（1–65535 px）"
+            ),
+        });
+    }
+    Ok((w as u16, h as u16))
+}
+
+/// 扫描 PDF 逐页栅格化（纯 Rust hayro）：把每一页在内存渲染成白底 PNG 后立刻交给回调，
+/// 回调返回后该页 PNG 即释放，因此峰值内存只与单页有关、不随总页数累积。
+/// 不落盘、不联网、不带模型权重；`on_page` 的页码从 1 开始；返回处理的总页数。
+pub fn with_rasterized_pdf_pages<F>(path: &Path, mut on_page: F) -> Result<usize, OcrError>
+where
+    F: FnMut(usize, &[u8]) -> Result<(), OcrError>,
+{
     let bytes = std::fs::read(path)
         .map_err(|e| OcrError::Rasterize { detail: format!("读取 PDF 失败：{e}") })?;
     let pdf = hayro::hayro_syntax::Pdf::new(bytes)
@@ -159,8 +180,11 @@ pub fn rasterize_pdf_pages(path: &Path) -> Result<Vec<Vec<u8>>, OcrError> {
         y_scale: PDF_RENDER_SCALE,
         bg_color: hayro::vello_cpu::color::palette::css::WHITE,
     };
-    let mut pages = Vec::with_capacity(pdf.pages().len());
+    let mut count = 0usize;
     for page in pdf.pages().iter() {
+        count += 1;
+        let (w_pt, h_pt) = page.render_dimensions();
+        checked_page_px(count, w_pt, h_pt)?;
         let pixmap = hayro::render(
             page,
             &cache,
@@ -170,10 +194,11 @@ pub fn rasterize_pdf_pages(path: &Path) -> Result<Vec<Vec<u8>>, OcrError> {
         );
         let png = pixmap
             .into_png()
-            .map_err(|e| OcrError::Rasterize { detail: format!("页图 PNG 编码失败：{e}") })?;
-        pages.push(png);
+            .map_err(|e| OcrError::Rasterize { detail: format!("第 {count} 页 PNG 编码失败：{e}") })?;
+        on_page(count, &png)?;
+        drop(png);
     }
-    Ok(pages)
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -255,6 +280,48 @@ mod tests {
         assert_eq!(args.get(1).copied(), Some("stdout"));
         assert_eq!(args.get(2).copied(), Some("-l"));
         assert_eq!(args.get(3).copied(), Some(OCR_LANGS));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn minimal_one_page_pdf(media_box: &str) -> Vec<u8> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox {media_box} >>"),
+        ];
+        let mut out = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (i, obj) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.push_str(&format!("{} 0 obj\n{}\nendobj\n", i + 1, obj));
+        }
+        let xref = out.len();
+        out.push_str(&format!("xref\n0 {}\n", objects.len() + 1));
+        out.push_str("0000000000 65535 f \n");
+        for off in &offsets {
+            out.push_str(&format!("{off:010} 00000 n \n"));
+        }
+        out.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        out.into_bytes()
+    }
+
+    #[test]
+    fn oversized_page_is_rejected_before_bitmap_allocation() {
+        let dir = std::env::temp_dir().join(format!("ictwb-ocr-huge-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf = dir.join("huge.pdf");
+        // 40000pt × 2.0 = 80000px，超过 u16 可表示上限；预检必须直接报错，不能先分配位图。
+        std::fs::write(&pdf, minimal_one_page_pdf("[0 0 40000 40000]")).unwrap();
+        let e = with_rasterized_pdf_pages(&pdf, |_, _| Ok(()))
+            .expect_err("超出 u16 范围的页尺寸必须报错");
+        assert!(matches!(e, OcrError::Rasterize { .. }), "{e:?}");
+        let msg = e.to_string();
+        assert!(msg.contains("超出可表示范围"), "{msg}");
+        assert!(msg.contains("第 1 页"), "{msg}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

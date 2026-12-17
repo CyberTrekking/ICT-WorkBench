@@ -1989,11 +1989,11 @@ pub fn ocr_pdf_document_with_bin(
     path: &std::path::Path,
     bin: &std::path::Path,
 ) -> Result<OcrDocument, crate::ocr::OcrError> {
-    let pages = crate::ocr::rasterize_pdf_pages(path)?;
-    let mut page_texts = Vec::with_capacity(pages.len());
-    for png in &pages {
+    let mut page_texts = Vec::new();
+    let page_count = crate::ocr::with_rasterized_pdf_pages(path, |_, png| {
         page_texts.push(crate::ocr::ocr_image_bytes_with_bin(png, bin)?);
-    }
+        Ok(())
+    })?;
     let text = page_texts
         .iter()
         .filter(|t| !t.is_empty())
@@ -2004,8 +2004,8 @@ pub fn ocr_pdf_document_with_bin(
     demand.notes.insert(
         0,
         format!(
-            "扫描 PDF 命中 AnyDoc NeedsOcr：已用纯 Rust hayro 整份逐页栅格化（{} 页，内存页图，不落盘）并交本地 Tesseract OCR；只出原文，未重建单元格/表格结构",
-            pages.len()
+            "扫描 PDF 命中 AnyDoc NeedsOcr：已用纯 Rust hayro 整份逐页栅格化（{} 页，逐页内存页图，不落盘）并交本地 Tesseract OCR；只出原文，未重建单元格/表格结构",
+            page_count
         ),
     );
     Ok(OcrDocument { text, demand })

@@ -1232,8 +1232,15 @@ fn scan_pdf_rasterizes_in_memory_and_refuses_structure() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/ocr/scan-sample.pdf");
     assert!(fixture.is_file(), "缺少中性扫描 PDF 夹具：{}", fixture.display());
-    let pages = ocr::rasterize_pdf_pages(&fixture).expect("hayro 应能栅格化夹具 PDF");
-    assert_eq!(pages.len(), 1, "夹具是 1 页纯图片 PDF");
+    let mut pages = Vec::new();
+    let count = ocr::with_rasterized_pdf_pages(&fixture, |no, png| {
+        assert_eq!(no, 1);
+        pages.push(png.to_vec());
+        Ok(())
+    })
+    .expect("hayro 应能栅格化夹具 PDF");
+    assert_eq!(count, 1, "夹具是 1 页纯图片 PDF");
+    assert_eq!(pages.len(), 1);
     assert!(pages[0].starts_with(b"\x89PNG\r\n\x1a\n"), "页图应是内存 PNG");
 
     let bin = ocr::tesseract_bin();
@@ -1257,6 +1264,52 @@ fn scan_pdf_rasterizes_in_memory_and_refuses_structure() {
     let (json, _) = to_demand_json(&fixture, &got.demand);
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["lines"].as_array().map(|a| a.len()), Some(0), "扫描 PDF 不能自动出层：{v}");
+    assert!(v["parse_notes"].to_string().contains(NO_HEAD_TABLE), "{v}");
+}
+
+#[test]
+fn scan_pdf_multipage_rasterizes_each_page_and_refuses_structure() {
+    use ictwb_ingest::doc::{ocr_pdf_document, to_demand_json};
+    use ictwb_ingest::ocr;
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/ocr/scan-sample-2p.pdf");
+    assert!(fixture.is_file(), "缺少 2 页中性扫描 PDF 夹具：{}", fixture.display());
+
+    let mut page_sizes = Vec::new();
+    let count = ocr::with_rasterized_pdf_pages(&fixture, |no, png| {
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "第 {no} 页应是内存 PNG");
+        page_sizes.push((no, png.len()));
+        Ok(())
+    })
+    .expect("hayro 应能逐页栅格化 2 页夹具");
+    assert_eq!(count, 2, "夹具是 2 页纯图片 PDF");
+    assert_eq!(page_sizes.iter().map(|(n, _)| *n).collect::<Vec<_>>(), vec![1, 2]);
+
+    let bin = ocr::tesseract_bin();
+    let probe = std::process::Command::new(&bin).arg("--list-langs").output();
+    let Ok(out) = probe else {
+        eprintln!("跳过本地 Tesseract 实测：本机没有 tesseract（{}）", bin.display());
+        return;
+    };
+    let langs = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() || !langs.contains("chi_sim") || !langs.contains("eng") {
+        eprintln!("跳过本地 Tesseract 实测：缺 chi_sim/eng 语言包（{langs}）");
+        return;
+    }
+    let got = ocr_pdf_document(&fixture).expect("2 页扫描 PDF 应能逐页栅格化并 OCR");
+    assert!(got.demand.refused && got.demand.models.is_empty(), "只能当原始文本，不能自动建层");
+    assert!(
+        got.text.matches("交换机").count() >= 2,
+        "两页原文都应进 OCR 文本：{:?}",
+        got.text
+    );
+    let joined = got.demand.notes.join("\n");
+    assert!(joined.contains("逐页栅格化（2 页"), "要写清逐页页数：{joined}");
+    assert!(joined.contains("未重建单元格"), "要说清没重建结构：{joined}");
+    assert!(joined.contains(NO_HEAD_TABLE), "必须带 C 档码：{joined}");
+    let (json, _) = to_demand_json(&fixture, &got.demand);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["lines"].as_array().map(|a| a.len()), Some(0), "多页扫描 PDF 不能自动出层：{v}");
     assert!(v["parse_notes"].to_string().contains(NO_HEAD_TABLE), "{v}");
 }
 
