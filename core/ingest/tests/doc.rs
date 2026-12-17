@@ -1178,3 +1178,46 @@ fn no_spec_table_says_prices_are_reference_only_instead_of_refusing() {
     assert!(!joined.contains("无法归槽"), "既然还出价，就不能说无法归槽：{joined}");
     assert!(!joined.contains("已跳过"), "层建出来了，不能说已跳过：{joined}");
 }
+
+// M3 第 1 项（D-626）：本地 Tesseract 图片 OCR 只出原始文本，不重建单元格结构；
+// 图片 / 扫描件一律按「无表格结构」报缺口，不许假装认出了表格（R-21）。
+#[test]
+fn ocr_text_is_unstructured_refusal_not_auto_structured() {
+    use ictwb_ingest::doc::{ocr_unstructured_demand, to_demand_json};
+    let d = ocr_unstructured_demand("交换机 2 台\n24 个千兆电口\n");
+    assert!(d.models.is_empty(), "OCR 原文不许自动建层：{:?}", d.models);
+    assert!(d.refused, "没有表格结构必须整份 C 档");
+    let joined = d.notes.join("\n");
+    assert!(joined.contains("未重建单元格"), "要说清没重建结构：{joined}");
+    assert!(joined.contains("没有可归槽的表格结构"), "{joined}");
+    assert!(joined.contains(NO_HEAD_TABLE), "{joined}");
+    assert!(joined.contains("设备照片/拓扑图"), "要排除照片/拓扑图自动结构化：{joined}");
+    let (json, _) = to_demand_json(std::path::Path::new("图片.png"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["lines"].as_array().map(|a| a.len()), Some(0), "OCR 路径不能自动出层：{v}");
+    let pn = v["parse_notes"].to_string();
+    assert!(pn.contains("未重建单元格"), "{pn}");
+}
+
+#[test]
+fn ocr_image_fixture_reads_text_but_refuses_structure() {
+    use ictwb_ingest::doc::ocr_image_document;
+    use ictwb_ingest::ocr;
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/ocr/scan-sample.png");
+    let bin = ocr::tesseract_bin();
+    let probe = std::process::Command::new(&bin).arg("--list-langs").output();
+    let Ok(out) = probe else {
+        eprintln!("跳过本地 Tesseract 实测：本机没有 tesseract（{}）", bin.display());
+        return;
+    };
+    let langs = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() || !langs.contains("chi_sim") || !langs.contains("eng") {
+        eprintln!("跳过本地 Tesseract 实测：缺 chi_sim/eng 语言包（{langs}）");
+        return;
+    }
+    let got = ocr_image_document(&fixture).expect("夹具图应能被本地 Tesseract 识别");
+    assert!(got.demand.refused && got.demand.models.is_empty(), "只能当原始文本，不能自动建层");
+    assert!(got.text.contains("交换机"), "应识别出中性文字：{:?}", got.text);
+    assert!(got.demand.notes.iter().any(|n| n.contains("未重建单元格")), "{:?}", got.demand.notes);
+}

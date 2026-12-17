@@ -1943,3 +1943,42 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
     }
     (obj.to_string(), notes)
 }
+
+/// 本地 OCR 结果：原始文本 + 明确「没有表格结构」的拒答需求（R-21）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct OcrDocument {
+    /// Tesseract 识别出的原始文本（仅供本地人工核对，不重建单元格结构）。
+    pub text: String,
+    /// 整份 C 档需求：不把 OCR 原文假装成可归槽的表格。
+    pub demand: DocDemand,
+}
+
+/// 把 OCR 原始文本包成「结构缺失」的拒答需求：不自动建层、不出价。
+/// 设备照片 / 拓扑图也走这里——图片一律不做自动结构化。
+pub fn ocr_unstructured_demand(text: &str) -> DocDemand {
+    let nonempty_lines = text.lines().filter(|l| !l.trim().is_empty()).count();
+    let mut notes = vec![
+        "本地 OCR（Tesseract，chi_sim+eng）只识别图片里的原始文字，未重建单元格/表格结构——不能按无头参数表自动归槽，也不把设备照片/拓扑图当结构化设备清单（R-21）".to_string(),
+    ];
+    if nonempty_lines > 0 {
+        notes.push(format!(
+            "OCR 识别到 {nonempty_lines} 行非空文字；原文仅供人工核对，未进选型、未出价"
+        ));
+    } else {
+        notes.push(
+            "OCR 没有识别出任何文字（可能是空白图、设备照片、拓扑图或分辨率不足）——未重建结构、未进选型"
+                .to_string(),
+        );
+    }
+    notes.push(format!(
+        "整份文档只有 OCR 原始文本，没有可归槽的表格结构，整份 C 档（{NO_HEAD_TABLE}）"
+    ));
+    DocDemand { models: Vec::new(), notes, refused: true, out_of_scope: Vec::new() }
+}
+
+/// 对一张本地图片调用 Tesseract（无网络、无 Token、无云端兜底），返回原文 + 拒答需求。
+pub fn ocr_image_document(path: &std::path::Path) -> Result<OcrDocument, crate::ocr::OcrError> {
+    let text = crate::ocr::ocr_image(path)?;
+    let demand = ocr_unstructured_demand(&text);
+    Ok(OcrDocument { text, demand })
+}

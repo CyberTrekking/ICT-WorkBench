@@ -12,6 +12,7 @@ pub mod assemble;
 pub mod ask;
 pub mod doc;
 pub mod nlq;
+pub mod ocr;
 pub mod link;
 pub mod plan;
 
