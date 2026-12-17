@@ -105,15 +105,6 @@ struct ContentView: View {
                     .accessibilityIdentifier("UI-G01")
                 navItem(.library, title: "产品库", icon: "shippingbox")
                     .accessibilityIdentifier("UI-G03")
-                if !collapsed {
-                    Text("型号规格与报价 / 替代兼容图谱 / 规则与案例")
-                        .font(.system(size: 10))
-                        .foregroundStyle(WBTheme.ink3)
-                        .padding(.leading, 38)
-                        .padding(.vertical, 2)
-                }
-                navItem(.settings, title: "设置", icon: "gearshape")
-                    .keyboardShortcut("3", modifiers: .command)
             }
             .padding(.horizontal, 8)
             .padding(.top, 12)
@@ -121,33 +112,38 @@ struct ContentView: View {
             Spacer(minLength: 8)
 
             if !collapsed {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("内置模型（只读）")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(WBTheme.ink3)
-                    Text(model.settings?.modelVersion ?? "读取中")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(WBTheme.ink)
-                        .lineLimit(1)
-                    HStack(spacing: 4) {
-                        Circle().fill(model.settings?.modelIntegrityOk == true ? WBTheme.ok : WBTheme.warn).frame(width: 6, height: 6)
-                        Text(model.settings?.modelIntegrityOk == true ? "完整性校验通过" : "状态不可用")
-                            .font(.system(size: 10))
-                            .foregroundStyle(WBTheme.ink2)
+                VStack(alignment: .leading, spacing: 0) {
+                    Divider().overlay(WBTheme.line).padding(.bottom, 10)
+                    HStack(alignment: .center, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Circle().fill(model.settings?.modelIntegrityOk == true ? WBTheme.ok : WBTheme.warn).frame(width: 5, height: 5)
+                                Text("模型：本机 L0")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(WBTheme.ink)
+                                Image(systemName: "chevron.down").font(.system(size: 7)).foregroundStyle(WBTheme.ink3)
+                            }
+                            Text("本机优先 · 云兜底")
+                                .font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                            Text("© 姜同学 · v\(model.settings?.coreVersion ?? "—")")
+                                .font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                        }
+                        Spacer(minLength: 0)
+                        Button { tab = .settings } label: {
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 13))
+                                .foregroundStyle(WBTheme.ink2)
+                        }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut("3", modifiers: .command)
+                        .help("设置（模型：\(model.settings?.modelVersion ?? "读取中")，\(model.settings?.modelIntegrityOk == true ? "完整性校验通过" : "状态不可用")，无 Token、无网络调用）")
+                        .accessibilityIdentifier("UI-G05")
                     }
-                    Picker("本地模型快速选择", selection: .constant("builtin")) {
-                        Text("当前：内置最小模型").tag("builtin")
-                    }
-                    .labelsHidden()
-                    .disabled(true)
-                    .controlSize(.mini)
-                    Text("后期可选本地模型入口暂为空；无 Token、无网络调用。")
-                        .font(.system(size: 10))
-                        .foregroundStyle(WBTheme.ink3)
+                    .padding(.horizontal, 4)
+                    .padding(.bottom, 6)
                 }
-                .padding(12)
-                .background(WBTheme.surface2.opacity(0.75), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .padding(10)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
                 .accessibilityIdentifier("UI-G06")
             }
         }
@@ -181,28 +177,35 @@ struct ContentView: View {
 
     private var topbar: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                stepChip("需求", active: true)
+            HStack(spacing: 7) {
+                Image(systemName: "checkmark.circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(WBTheme.ok)
+                Text("需求").font(.system(size: 12, weight: .semibold)).foregroundStyle(WBTheme.ink)
+                Text("已生成").font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
                 Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(WBTheme.ink3)
-                stepChip("选型", active: false)
-                Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(WBTheme.ink3)
-                stepChip("报价", active: false)
+                Circle().fill(WBTheme.accent).frame(width: 6, height: 6)
+                Text("清单 \(previewLineCount) 行").font(.system(size: 12, weight: .semibold)).foregroundStyle(WBTheme.ink)
+                Text("可核对").font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
             }
             Spacer()
-            Text("\(model.settings?.coreVersion ?? "—")")
-                .font(.system(size: 11))
-                .foregroundStyle(WBTheme.ink3)
-            Button("重新读取") { model.loadAll() }
-                .buttonStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(WBTheme.accentInk)
-            Button("设置") { tab = .settings }
-                .buttonStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(WBTheme.accentInk)
-                .keyboardShortcut("3", modifiers: .command)
-                .help("设置（⌘3）")
-                .accessibilityIdentifier("UI-G05")
+            HStack(spacing: 5) {
+                Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(WBTheme.ok)
+                Text(model.plan == nil ? "等待解析" : "解析完成").font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
+            }
+            Text("待人工核对").font(.system(size: 11, weight: .medium)).foregroundStyle(WBTheme.warn)
+            Button("导出 Excel") { tab = .plan }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .font(.system(size: 11, weight: .medium))
+            Button {
+                model.loadAll()
+            } label: {
+                Image(systemName: "arrow.clockwise").font(.system(size: 11))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(WBTheme.ink3)
+            .help("重新读取核心数据")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
@@ -214,6 +217,8 @@ struct ContentView: View {
         .padding(.bottom, 6)
         .accessibilityIdentifier("UI-G04")
     }
+
+    private var previewLineCount: Int { model.plan?.tiers.first?.rows.count ?? 0 }
 
     private func stepChip(_ text: String, active: Bool) -> some View {
         HStack(spacing: 5) {
@@ -238,7 +243,7 @@ struct PlanView: View {
     @State private var prefs = ""
     @State private var importing = false
     @State private var answers: [String: String] = [:]
-    @State private var activeTier = "economy"
+    @State private var activeTier = "balanced"
     @State private var confirmed: Set<String> = []
     @State private var overrides: [String: String] = [:]
     @State private var editingIndex: Int?
@@ -277,10 +282,11 @@ struct PlanView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("需求接入").font(.system(size: 13, weight: .semibold)).foregroundStyle(WBTheme.ink)
                     demandInput
-                    if let preview { profileBlock(preview) }
-                    questionsBlock
-                    completenessBlock
-                    coreStatusBlock
+                    if let preview {
+                        if !questions.isEmpty { questionsBlock }
+                        profileBlock(preview)
+                        coreStatusBlock
+                    }
                 }
                 .frame(width: 372, alignment: .leading)
 
@@ -294,27 +300,40 @@ struct PlanView: View {
                             .background(WBTheme.okBg, in: Capsule())
                         Spacer()
                     }
-                    if let plan {
-                        tierBlock(plan)
-                        assumptionsBlock(plan)
-                    }
-                    if let tier = selectedTier {
-                        resultBlock(tier)
-                        totalsBlock(tier)
-                        exportBlock(tier)
-                        auditBlock(tier)
-                    } else if plan == nil {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("先在左侧粘贴需求并点击「解析需求」，或直接生成三档方案。")
-                                .font(.system(size: 12)).foregroundStyle(WBTheme.ink3)
-                            Button("生成三档方案（只读预览）") {
-                                model.runPlan(text: draft)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(!ready)
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let plan {
+                            tierBlock(plan)
+                            Divider().overlay(WBTheme.line).padding(.vertical, 4)
+                        } else {
+                            placeholderTiers
+                            Divider().overlay(WBTheme.line).padding(.vertical, 4)
                         }
-                        .wbCard(padding: 14)
+                        if let tier = selectedTier {
+                            resultBlock(tier)
+                        } else {
+                            HStack {
+                                Text("层 / 型号").frame(width: 190, alignment: .leading)
+                                Spacer()
+                                Text("数量 / 单价").frame(width: 110, alignment: .trailing)
+                                Text("操作").frame(width: 64, alignment: .trailing)
+                            }
+                            .font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
+                            .padding(.horizontal, 16).padding(.bottom, 12)
+                            Text("在左侧粘贴需求并点击「解析需求」，或直接生成三档方案。")
+                                .font(.system(size: 12)).foregroundStyle(WBTheme.ink3)
+                                .padding(.horizontal, 16).padding(.bottom, 18)
+                        }
+                    }
+                    .wbCard(padding: 0)
+                    .padding(.top, 2)
+                    .accessibilityIdentifier("UI-P05")
+                    if let plan {
+                        if let tier = selectedTier {
+                            totalsBlock(tier)
+                            assumptionsBlock(plan)
+                            exportBlock(tier)
+                            auditBlock(tier)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -325,6 +344,52 @@ struct PlanView: View {
                 skuPickerSheet(tier: tier, index: item.value)
             }
         }
+        .task {
+            guard ProcessInfo.processInfo.environment["ICTWB_VISUAL_DEMO"] == "1", model.plan == nil else { return }
+            draft = "24 口千兆接入交换机 2 台，需 PoE 供电，端口数不少于 24，带机量约 30"
+            previewModel.parse(text: draft)
+            model.runPlan(text: draft)
+            if let t = model.plan?.tiers.first(where: { $0.tier == "balanced" }) {
+                activeTier = t.tier
+            } else {
+                activeTier = model.plan?.tiers.first?.tier ?? activeTier
+            }
+            exportPath = WorkbenchFormat.exportTargetName(activeTier)
+        }
+    }
+
+    private var placeholderTiers: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("方案档位").font(.system(size: 12, weight: .semibold)).foregroundStyle(WBTheme.ink)
+                Text("待生成")
+                    .font(.system(size: 10))
+                    .foregroundStyle(WBTheme.warn)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(WBTheme.warnBg, in: Capsule())
+            }
+            HStack(spacing: 10) {
+                ForEach(["经济方案", "均衡方案", "性能方案"], id: \.self) { label in
+                    let selected = label == "均衡方案"
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 5) {
+                            Text(label).font(.system(size: 12, weight: .semibold)).foregroundStyle(WBTheme.ink)
+                            if selected {
+                                Text("当前").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(WBTheme.accent, in: Capsule())
+                            }
+                        }
+                        Text("¥ — · 待解析").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(selected ? WBTheme.accentTint.opacity(0.55) : WBTheme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(selected ? WBTheme.accent : WBTheme.line, lineWidth: selected ? 1.5 : 1))
+                }
+            }
+        }
+        .padding(16)
     }
 
     private struct EditIndex: Identifiable { let value: Int; var id: Int { value } }
@@ -344,46 +409,101 @@ struct PlanView: View {
 
     private var demandInput: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("粘贴或拖拽文本 / 图片 / 文件")
-                .font(.system(size: 11))
-                .foregroundStyle(WBTheme.ink3)
-            TextEditor(text: $draft)
-                .font(.system(size: 13))
-                .scrollContentBackground(.hidden)
-                .frame(minHeight: 112)
-                .padding(8)
-                .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(WBTheme.line, lineWidth: 1))
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.doc")
+                    .font(.system(size: 11))
+                    .foregroundStyle(WBTheme.ink3)
+                Text("粘贴或拖拽文本 / 图片 / 文件")
+                    .font(.system(size: 11))
+                    .foregroundStyle(WBTheme.ink3)
+                Spacer()
                 Button("选择文件") { importing = true }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                Button("解析需求") { previewModel.parse(text: draft) }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                Spacer()
+                    .font(.system(size: 11))
             }
+            ZStack(alignment: .topLeading) {
+                if draft.isEmpty {
+                    Text("例如：24 口千兆接入交换机 2 台，需 PoE 供电，端口数不少于 24，带机量约 30…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(WBTheme.ink3.opacity(0.75))
+                        .padding(.horizontal, 11).padding(.vertical, 11)
+                        .allowsHitTesting(false)
+                }
+                TextEditor(text: $draft)
+                    .font(.system(size: 12))
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 104)
+                    .padding(6)
+            }
+            .background(WBTheme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(WBTheme.line, lineWidth: 1))
             if !attachments.isEmpty {
                 ScrollView(.horizontal) {
                     HStack {
                         ForEach(Array(attachments.enumerated()), id: \.offset) { index, name in
                             HStack(spacing: 4) {
-                                Text(name).font(.caption)
+                                Text(name).font(.system(size: 10))
                                 Button("×") { attachments.remove(at: index) }.buttonStyle(.borderless)
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
+                            .padding(.horizontal, 7).padding(.vertical, 2)
                             .background(WBTheme.accentTint, in: Capsule())
                         }
                     }
                 }
             }
             if let error = preview?.error, !error.isEmpty {
-                Text("核心说明：\(error)").font(.caption).foregroundStyle(.secondary)
+                Text("核心说明：\(error)").font(.system(size: 10)).foregroundStyle(.secondary)
             }
+            Divider().overlay(WBTheme.line)
+            LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 10) {
+                profileCell("意图", preview.map { WorkbenchFormat.statusLabel($0.status) } ?? "未判定")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("偏好").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                    TextField("未判定", text: $prefs)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11, weight: .medium))
+                }
+                profileCell("附件", attachments.isEmpty ? "—" : "\(attachments.count) 个")
+                profileCell("结构化槽位", preview.map { "\($0.lines.count) 项 · 已生成" } ?? "未生成")
+            }
+            Divider().overlay(WBTheme.line)
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(ready ? "配单前置条件已满足，可生成三档方案" : "配单前置条件未满足：请先粘贴并解析需求")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(WBTheme.ink2)
+                        .lineLimit(2)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(WBTheme.line.opacity(0.7))
+                            Capsule().fill(ready ? WBTheme.ok : WBTheme.accent)
+                                .frame(width: max(4, geo.size.width * progress))
+                        }
+                    }
+                    .frame(height: 4)
+                }
+                Button(ready ? "生成三档方案" : "完善需求") {
+                    if ready {
+                        model.runPlan(text: draft)
+                        activeTier = (model.plan?.tiers.contains(where: { $0.tier == "balanced" }) == true ? "balanced" : (model.plan?.tiers.first?.tier ?? "balanced"))
+                        exportPath = WorkbenchFormat.exportTargetName(activeTier)
+                    } else {
+                        previewModel.parse(text: draft)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .font(.system(size: 11))
+            }
+            Text("确认后状态更新，未确认项导出保留待复核；确认与修改均须审计留痕。")
+                .font(.system(size: 10))
+                .foregroundStyle(WBTheme.ink3)
         }
-        .padding(16)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard()
+        .wbCard(padding: 0)
+        .overlay(alignment: .topLeading) { ProgressMarker() }
         .accessibilityIdentifier("UI-P01")
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
@@ -392,20 +512,17 @@ struct PlanView: View {
         }
     }
 
+    private struct ProgressMarker: View {
+        var body: some View {
+            Color.clear.frame(width: 1, height: 1).accessibilityIdentifier("UI-P03")
+        }
+    }
+
     private func profileBlock(_ preview: DemandPreview) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("需求画像").font(.headline)
             if let warning = preview.capacityWarning {
                 Text("能力表提示：\(warning)").font(.caption).foregroundStyle(.orange)
-            }
-            HStack(alignment: .top, spacing: 12) {
-                profileCell("意图", WorkbenchFormat.statusLabel(preview.status))
-                VStack(alignment: .leading) {
-                    Text("偏好").font(.caption).foregroundStyle(.secondary)
-                    TextField("中性偏好备注", text: $prefs)
-                }
-                profileCell("附件", "\(attachments.count) 个（仅登记文件名）")
-                profileCell("结构化槽位", "\(preview.lines.count) 层")
             }
             if let line = preview.normalizationLine { Text(line).font(.caption) }
             Text(preview.human).font(.callout).textSelection(.enabled)
@@ -445,9 +562,9 @@ struct PlanView: View {
 
     private var questionsBlock: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("完善需求补填").font(.headline)
+            Text("完善需求补填").font(.system(size: 12, weight: .semibold))
             Text("问题由 core 提供，最多 \(model.settings?.askMaxQuestions ?? 3) 题；答不出可跳过，core 会按常见情况假设并在结果页标注可改。")
-                .font(.callout)
+                .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
             if questions.isEmpty {
                 Text("暂无待补问题。").font(.caption).foregroundStyle(.secondary)
@@ -455,16 +572,22 @@ struct PlanView: View {
                 ForEach(questions, id: \.id) { q in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(q.text).font(.callout.bold())
-                        HStack {
-                            ForEach(q.options, id: \.self) { opt in
-                                Button(opt) { answers[q.id] = opt }
-                                    .buttonStyle(.bordered)
-                                    .tint(answers[q.id] == opt ? .accentColor : .secondary)
-                            }
-                            if let chosen = answers[q.id] {
-                                Text("已选：\(chosen)").font(.caption)
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 6) {
+                                ForEach(q.options, id: \.self) { opt in
+                                    Button(opt) { answers[q.id] = opt }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .font(.system(size: 11))
+                                        .tint(answers[q.id] == opt ? .accentColor : .secondary)
+                                        .fixedSize()
+                                }
+                                if let chosen = answers[q.id] {
+                                    Text("已选：\(chosen)").font(.system(size: 10)).fixedSize()
+                                }
                             }
                         }
+                        .scrollIndicators(.never)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -472,9 +595,9 @@ struct PlanView: View {
                 }
             }
         }
-        .padding(16)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard()
+        .wbCard(padding: 0)
         .accessibilityIdentifier("UI-P04")
     }
 
@@ -490,7 +613,7 @@ struct PlanView: View {
             }
             Button("生成三档方案（只读预览）") {
                 model.runPlan(text: draft)
-                activeTier = model.plan?.tiers.first?.tier ?? "economy"
+                activeTier = (model.plan?.tiers.contains(where: { $0.tier == "balanced" }) == true ? "balanced" : (model.plan?.tiers.first?.tier ?? "balanced"))
                 exportPath = WorkbenchFormat.exportTargetName(activeTier)
             }
             .buttonStyle(.borderedProminent)
@@ -504,7 +627,7 @@ struct PlanView: View {
 
     private func assumptionsBlock(_ plan: PlanPreviewView) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("假设与提示").font(.headline)
+            Text("假设与提示").font(.system(size: 12, weight: .semibold))
             if !plan.parseNotes.isEmpty {
                 Text("解析提示：" + plan.parseNotes.joined(separator: "；")).font(.caption)
             }
@@ -525,100 +648,162 @@ struct PlanView: View {
                 }
             }
         }
-        .padding(16)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard()
+        .wbCard(padding: 0)
         .accessibilityIdentifier("UI-P04b")
     }
 
     private func tierBlock(_ plan: PlanPreviewView) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("三档方案").font(.headline)
-            HStack {
+            HStack(spacing: 8) {
+                Text("方案档位").font(.system(size: 12, weight: .semibold)).foregroundStyle(WBTheme.ink)
+                Text("只读预览")
+                    .font(.system(size: 10))
+                    .foregroundStyle(WBTheme.warn)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(WBTheme.warnBg, in: Capsule())
+                Spacer()
+            }
+            HStack(spacing: 10) {
                 ForEach(plan.tiers, id: \.tier) { tier in
-                    Button("\(tier.label) · 单价合计 \(WorkbenchFormat.money(tier.totalPrice))") {
+                    let selected = activeTier == tier.tier
+                    Button {
                         activeTier = tier.tier
                         exportPath = WorkbenchFormat.exportTargetName(tier.tier)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 5) {
+                                Text(tier.label)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(WBTheme.ink)
+                                if selected {
+                                    Text("当前")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background(WBTheme.accent, in: Capsule())
+                                }
+                            }
+                            Text("¥ \(WorkbenchFormat.money(tier.totalPrice))")
+                                .font(.system(size: 11))
+                                .foregroundStyle(WBTheme.ink2)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(selected ? WBTheme.accentTint.opacity(0.55) : WBTheme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(selected ? WBTheme.accent : WBTheme.line, lineWidth: selected ? 1.5 : 1))
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.bordered)
-                    .tint(activeTier == tier.tier ? .accentColor : .secondary)
+                    .buttonStyle(.plain)
                 }
             }
             if let tier = selectedTier {
-                Text("配置来源：\(plan.configSource) · 候选数：\(plan.candidatesCount) · 可交付：\(tier.deliverable ? "是" : "否")")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                 if !tier.blockers.isEmpty {
-                    Text("阻断：" + tier.blockers.joined(separator: "；")).font(.caption).foregroundStyle(.orange)
+                    Text("阻断：" + tier.blockers.joined(separator: "；"))
+                        .font(.system(size: 10)).foregroundStyle(WBTheme.warn)
                 }
                 if !tier.missing.isEmpty {
-                    Text("缺口：" + tier.missing.joined(separator: "；")).font(.caption)
+                    Text("缺口：" + tier.missing.joined(separator: "；"))
+                        .font(.system(size: 10)).foregroundStyle(WBTheme.ink2)
                 }
                 if !tier.orphans.isEmpty {
-                    Text("孤儿件：" + tier.orphans.joined(separator: "；")).font(.caption)
+                    Text("孤儿件：" + tier.orphans.joined(separator: "；"))
+                        .font(.system(size: 10)).foregroundStyle(WBTheme.ink2)
                 }
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard()
+        .padding(14)
         .accessibilityIdentifier("UI-P05")
     }
 
     private func resultBlock(_ tier: PlanTierView) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("配单结果与人工核对").font(.headline)
-            Text("未确认项导出时保留待复核标识；人工改型号后合计仍按 core 原结果展示，需重新校验。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("层").frame(width: 110, alignment: .leading)
-                Text("型号").frame(maxWidth: .infinity, alignment: .leading)
-                Text("数量").frame(width: 50)
-                Text("单价").frame(width: 80)
-                Text("操作").frame(width: 170)
+                Text("层 / 型号").frame(maxWidth: .infinity, alignment: .leading)
+                Text("数量 / 单价").frame(width: 104, alignment: .trailing)
+                Text("操作").frame(width: 58, alignment: .trailing)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(WBTheme.bg2.opacity(0.5))
             ForEach(Array(tier.rows.enumerated()), id: \.offset) { index, row in
                 let key = "\(tier.tier):\(index)"
-                HStack(alignment: .top) {
-                    Text(row.layer).frame(width: 110, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(row.sku)
-                        if let ov = overrides[key] {
-                            Text("人工改型 → \(ov)（待 core 复核）").font(.caption).foregroundStyle(.orange)
+                let done = confirmed.contains(key)
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 5) {
+                            Text(row.layer.isEmpty ? "设备" : row.layer)
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(WBTheme.warn)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(WBTheme.warnBg, in: RoundedRectangle(cornerRadius: 4))
+                            Text(row.sku)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(WBTheme.ink)
+                                .lineLimit(1)
+                            if let ov = overrides[key] {
+                                Text("→ \(ov)").font(.system(size: 10)).foregroundStyle(WBTheme.warn).lineLimit(1)
+                            }
                         }
-                        if confirmed.contains(key) {
-                            Text("已确认").font(.caption).foregroundStyle(.green)
+                        if !row.note.isEmpty {
+                            Text(row.note)
+                                .font(.system(size: 10))
+                                .foregroundStyle(WBTheme.ink3)
+                                .lineLimit(2)
                         }
+                        Text("等级 \(row.grade.isEmpty ? "—" : row.grade) · 评分 \(String(format: "%.2f", row.score))" + (row.assembly.isEmpty ? "" : " · \(row.assembly)"))
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(WBTheme.ink3)
+                            .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("\(row.qty)").frame(width: 50)
-                    Text(WorkbenchFormat.money(row.unitPrice)).frame(width: 80)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Button(confirmed.contains(key) ? "取消确认" : "确认") {
-                            if confirmed.contains(key) {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("×\(row.qty)").font(.system(size: 11, weight: .semibold)).foregroundStyle(WBTheme.ink)
+                        Text(WorkbenchFormat.money(row.unitPrice)).font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                    }
+                    .frame(width: 104, alignment: .trailing)
+                    HStack(spacing: 4) {
+                        Button {
+                            editingIndex = index
+                            pickSku = model.library?.skus.first?.sku ?? row.sku
+                        } label: {
+                            Image(systemName: "pencil").font(.system(size: 10, weight: .medium))
+                                .frame(width: 24, height: 24)
+                                .foregroundStyle(WBTheme.accentInk)
+                                .background(WBTheme.accentTint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help("改型号")
+                        Button {
+                            if done {
                                 confirmed.remove(key)
                                 model.confirm(tier: tier.label, row: row, on: false)
                             } else {
                                 confirmed.insert(key)
                                 model.confirm(tier: tier.label, row: row, on: true)
                             }
+                        } label: {
+                            Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
+                                .frame(width: 24, height: 24)
+                                .foregroundStyle(done ? WBTheme.ok : WBTheme.ink2)
+                                .background(done ? WBTheme.okBg : WBTheme.bg2, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
-                        Button("改型号") {
-                            editingIndex = index
-                            pickSku = model.library?.skus.first?.sku ?? row.sku
-                        }
+                        .buttonStyle(.plain)
+                        .help(done ? "取消确认" : "确认")
                     }
-                    .frame(width: 170, alignment: .leading)
+                    .frame(width: 58, alignment: .trailing)
                 }
-                Divider()
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                Divider().overlay(WBTheme.line)
             }
+            HStack {
+                Text("未确认项导出时保留待复核标识；人工改型号后合计仍按 core 原结果展示，需重新校验。")
+                    .font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                Spacer()
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard()
         .accessibilityIdentifier("UI-P06")
     }
 
@@ -646,21 +831,21 @@ struct PlanView: View {
     }
 
     private func totalsBlock(_ tier: PlanTierView) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("合计").font(.headline)
-            row("合计单价（用户参考价）", WorkbenchFormat.money(tier.totalPrice))
-            row("合计成本", WorkbenchFormat.money(tier.totalCost))
-            row("合计数量", "\(tier.totalQty)")
+        VStack(alignment: .leading, spacing: 6) {
+            Text("合计").font(.system(size: 12, weight: .semibold)).foregroundStyle(WBTheme.ink)
+            HStack { Text("合计单价（用户参考价）").font(.system(size: 11)).foregroundStyle(WBTheme.ink3); Spacer(); Text(WorkbenchFormat.money(tier.totalPrice)).font(.system(size: 11, weight: .medium)).monospacedDigit() }
+            HStack { Text("合计成本").font(.system(size: 11)).foregroundStyle(WBTheme.ink3); Spacer(); Text(WorkbenchFormat.money(tier.totalCost)).font(.system(size: 11)).monospacedDigit() }
+            HStack { Text("合计数量").font(.system(size: 11)).foregroundStyle(WBTheme.ink3); Spacer(); Text("\(tier.totalQty)").font(.system(size: 11)).monospacedDigit() }
         }
-        .padding(16)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard()
+        .wbCard(padding: 0)
         .accessibilityIdentifier("UI-P07")
     }
 
     private func exportBlock(_ tier: PlanTierView) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("导出（对外报价 CSV）").font(.headline)
+            Text("导出（对外报价 CSV）").font(.system(size: 12, weight: .semibold))
             Text("由 core 对外白名单与守卫校验后原子落盘，本机审计追加记录；不含成本列。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -675,15 +860,15 @@ struct PlanView: View {
                 Text(model.exportMessage).font(.caption)
             }
         }
-        .padding(16)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard()
+        .wbCard(padding: 0)
         .accessibilityIdentifier("UI-P08")
     }
 
     private func auditBlock(_ tier: PlanTierView) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("人工确认与案例经验").font(.headline)
+            Text("人工确认与案例经验").font(.system(size: 12, weight: .semibold))
             Button("加入案例经验") { model.addCaseExperience(tier: tier) }
             Text("人工确认与修改均记入本机审计留痕；案例经验为可选，永不覆盖规则铁律。")
                 .font(.caption)
@@ -692,16 +877,16 @@ struct PlanView: View {
                 Text(line).font(.caption2).foregroundStyle(.secondary)
             }
         }
-        .padding(16)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard()
+        .wbCard(padding: 0)
         .accessibilityIdentifier("UI-P09")
     }
 
     private func profileCell(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.callout)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+            Text(value).font(.system(size: 11, weight: .medium)).foregroundStyle(WBTheme.ink)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
