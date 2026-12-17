@@ -525,6 +525,24 @@ case $? in
      sed -n '1,14p' /tmp/all_cases.log | sed 's/^/      /' ;;
 esac
 
+# M3 多格式固定夹具回归（D-626 / M3 第 2 项）：docx/pptx/xlsx/csv/文本 PDF 走真实入口
+# parse_doc_table（AnyDoc → doc.rs 切表 → 需求 JSON），5 种格式必须得到同一归槽与硬约束；
+# 不许走 OCR / 云端兜底（R-15）。旧二进制 doc/ppt/xls 因本机无稳定生成器未硬凑，见夹具 README。
+python3 scripts/check_doc_formats.py >/tmp/doc_formats.log 2>&1
+if [ $? -eq 0 ]; then
+  pass "M3 多格式夹具回归（docx/pptx/xlsx/csv/文本 PDF → 同一需求 JSON）"
+else
+  fail "M3 多格式夹具回归失败（AnyDoc 切表/归槽/需求 JSON 退化）"
+  sed -n '1,14p' /tmp/doc_formats.log | sed 's/^/      /'
+fi
+python3 scripts/check_doc_formats.py --self-test >/tmp/doc_formats_self.log 2>&1
+if [ $? -eq 0 ]; then
+  pass "M3 多格式夹具判据自检（好样例过 / 少口、错台数、空层、C 档码必红）"
+else
+  fail "M3 多格式夹具判据自检失败（判据本身不可信）"
+  sed -n '1,10p' /tmp/doc_formats_self.log | sed 's/^/      /'
+fi
+
 # 脱敏探针语料（D-760，用户 2026-12-15 拍板「脱敏后入库」）：
 # 417 份语料原来只在 临时/，仓库里只有基线，别人拿到仓库复现不了。现在语料进 fixtures/probes，
 # 但**不许把真实型号/品牌带进来**（R-03）。这条判「产出是否干净」，不判「有没有脱敏过」。
