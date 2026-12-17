@@ -8889,9 +8889,7 @@ pub fn to_demand(n: &Nlq, title: &str) -> Result<Value, String> {
         && !["电口", "光口", "口", "端口", "接口"]
             .iter()
             .any(|k| clean.contains(k))
-        && ["交换机", "路由器", "防火墙", "网关", "OLT", "机框"]
-            .iter()
-            .any(|d| clean.contains(d))
+        && ["路由器", "网关"].iter().any(|d| clean.contains(d))
     {
         clean.push_str(" 1台");
         extra.push(
@@ -9637,10 +9635,14 @@ pub fn explain_after_refusal(n: &Nlq, err: &str) -> String {
                 "· 认出了你写的那些数字，但它们说的是耗材/配件、不算端口需求——下面是还差什么\n",
             );
         } else if err.contains("你写") {
-            s = s.replace(
-                "· 这段需求里没有认出任何可配单的信息\n",
-                "· 认出了设备类型和台数，但端口/规格不够定型号——下面是还差什么\n",
-            );
+            // round 645（T28 r68 观察项）：`需要网关` 这类「没写台数」的拒答，上面别再
+            // 说「认出了设备类型和台数」——台数根本没写，前后两句自相矛盾。
+            let line = if err.contains("没写要几台") {
+                "· 认出了设备类型，但没写台数——下面是还差什么\n"
+            } else {
+                "· 认出了设备类型和台数，但端口/规格不够定型号——下面是还差什么\n"
+            };
+            s = s.replace("· 这段需求里没有认出任何可配单的信息\n", line);
         }
     }
     s

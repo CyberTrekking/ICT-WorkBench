@@ -7061,6 +7061,20 @@ fn fiber_accessories_are_not_port_demands() {
         let e = demand_of_err(text).expect_err("否定网关不该出层");
         assert!(e.contains("没有要采购网关"), "{text} 拒答应点名网关：{e}");
     }
+    // round 645（T28 r68 观察项）：正整数无台数的网关拒答要台数，核对清单不许说「认出了台数」；
+    // 摘句后只剩缺端口的交换机，拒答里不许出现占位用的「1 台」。
+    let e = demand_of_err("需要网关").expect_err("没写台数要拒答");
+    assert!(e.contains("没写要几台"), "需要网关 拒答应要台数：{e}");
+    let why = explain_after_refusal(&digest("需要网关"), &e);
+    assert!(
+        why.contains("没写台数") && !why.contains("设备类型和台数"),
+        "需要网关 的核对清单不许说认出了台数：{why}"
+    );
+    let e = demand_of_err("不需要防火墙 2台，需要交换机").expect_err("缺端口要拒答");
+    assert!(
+        e.contains("你写了交换机，但没写要几个口") && !e.contains("1 台"),
+        "摘句后的交换机拒答不许把占位 1 台写成客户写的：{e}"
+    );
 }
 
 
