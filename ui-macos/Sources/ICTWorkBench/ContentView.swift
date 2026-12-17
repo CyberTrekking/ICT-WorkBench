@@ -69,6 +69,8 @@ struct ContentView: View {
         .opacity(ProcessInfo.processInfo.environment["ICTWB_VISUAL_F1"] == "1" ? 0 : 1)
     }
 
+    private var modelSwitchingAllowed: Bool { false }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
@@ -118,11 +120,21 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 5) {
                                 Circle().fill(model.settings?.modelIntegrityOk == true ? WBTheme.ok : WBTheme.warn).frame(width: 5, height: 5)
+                                Picker("本地模型快速选择", selection: .constant("builtin")) {
+                                    Text("当前：内置最小模型").tag("builtin")
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.menu)
+                                .disabled(true)
+                                .frame(width: 0, height: 0)
+                                .opacity(0)
+                                .accessibilityHidden(true)
                                 Text("模型：本机 L0")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(WBTheme.ink)
                                 Image(systemName: "chevron.down").font(.system(size: 7)).foregroundStyle(WBTheme.ink3)
                             }
+                            .help(modelSwitchingAllowed ? "可选本地模型入口暂为空" : "只读：内置最小模型，无 Token、无网络调用")
                             Text("本机优先 · 云兜底")
                                 .font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                             Text("© 姜同学 · v\(model.settings?.coreVersion ?? "—")")
