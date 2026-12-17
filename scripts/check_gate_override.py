@@ -1452,7 +1452,7 @@ CONTRACT_STATUS = {"active", "pending", "pending_recheck", "superseded",
 CAPABILITY_DIRECT_READERS = {"gen_capability.py", "capability_query.py",
                              "check_gate_override.py"}
 # V18-2：扫描范围从 scripts/ 扩到全部可能出现消费方的目录。
-CAPABILITY_SCAN_DIRS = ("scripts", "core", "ui-swift", "ui-tauri", "tests")
+CAPABILITY_SCAN_DIRS = ("scripts", "core", "ui-macos", "ui-tauri", "tests")
 
 
 def _scan_capability_readers(root: Path) -> List[str]:
@@ -1481,7 +1481,7 @@ def _scan_capability_readers(root: Path) -> List[str]:
         if not base.is_dir():
             continue
         for f in base.rglob("*"):
-            if not f.is_file() or f.suffix not in (".py", ".rs", ".ts", ".svelte", ".js"):
+            if not f.is_file() or f.suffix not in (".py", ".rs", ".swift", ".ts", ".svelte", ".js"):
                 continue
             if f.name in CAPABILITY_DIRECT_READERS:
                 continue

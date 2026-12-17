@@ -12,7 +12,7 @@
 | 版权人 | 中文「姜同学」；英文 / GitHub「CyberTrekking」（同一主体） |
 | 两版本 | A 自用版（macOS 27、私有、不分发）；B 开源版（GitHub、MIT） |
 | 仓库 | `/Users/CyberTrek/Coding/WorkBench`，分支 `main`，远端 `CyberTrekking/ICT-WorkBench`（已推送） |
-| 当前状态 | 测试 **1004 passed / 0 failed**；探针 419 条 0 差；真实案例 8 份对上（6 出价）；`ci_local` 72 PASS / 0 FAIL / 1 SKIP；`m0_gate` 28 PASS / 0 FAIL / 1 EXEMPT（verdict=PASS） |
+| 当前状态 | 测试 **1006 passed / 0 failed**；探针 419 条 0 差；真实案例 8 份对上（6 出价）；`ci_local` 73 PASS / 0 FAIL / 1 SKIP；`m0_gate` 28 PASS / 0 FAIL / 1 EXEMPT（verdict=PASS）；M4 已收口，M5 第一项（core 只读接口 + 双壳最小骨架）已落地、M5 未收口 |
 
 ---
 
@@ -406,6 +406,7 @@ rm -f 临时/nowN.txt /tmp/m.txt
 - M2 已收口（2026-12-17，audit=V103 T28 ALLOW）：golden-baseline / golden-parity 转 active；pending-reviews `current_stage: M2`、P-03 销账、P-01 改挂 M5；200 条 golden 仍只作漂移诊断。
 - M4 已收口（2026-12-17，audit=V110 T28 ALLOW）：按「本机导出文件」收口；D-768 内部核价/对外报价双视图、D-769 清旧产物+原子落盘、D-770 客户原 Excel 右侧加列/对外 11 列/满足情况/偏离/不属范围/准价+概算/缺口六类/本机 append-only 导出审计、D-771 观察项收口（T28 `audit=V108` ALLOW）、D-772 D-509 方案甲（T28 `audit=V109` ALLOW）、D-773 清 T28 观察（数据透视表/批注/ActiveX `ctrlProps` 导出前阻断、r86 回滚删除失败打印+只读目录用例）已落地；egress 草案归档关闭（`archived: true`、`network_egress_enabled: false`），现行 `config/egress-allowlist.yaml` 仍 pending/allow 空，不启用网络出机；pending-reviews `current_stage: M4`；全量验证 1004/0、探针 419 零差、真实案例 8 份对上（6 出价）、ci_local 72 PASS / 0 FAIL / 1 SKIP、m0_gate PASS。
 - M3 内置最小模型（D-767，T28 r84 `audit=V104` ALLOW）：规则前自然语言归一化层已接，规则成功零调用 diff=0，拒答需求修复 202/300=67.3%，严格错单 0，非需求误放行 0/200；P-05 宽句改挂 M6。
+- M5 第一项已落地（D-774，2026-12-17，T28 `audit=V111` ALLOW）：`core/ffi` 只读 `engine_status()`（已登记 37 / 可判定 36 / E0–E3）；`ui-macos` SwiftPM 最小壳（Swift Testing 2 条 + SwiftUI 状态页）；`ui-tauri` Tauri 2 + Svelte 5 最小壳（命令透传 + Node 测试 2 条 + Vite 构建）；`scripts/check_m5_shells.py`（`--self-test`/`--static`/`--full`，前两者接 `ci_local`）与扫描目录 `ui-macos` 修正。UI 契约 31 must 功能本轮 0/31，M5 未收口；详见 `reports/M5-盘点与首项-2026-12-17.md`。
 
 **9.2 未完成 / 挂账**
 - 561–594 的独立第三方复验已收口：T28 r23 对 round 618（`9ebe60a`）判 ALLOW；r24/r25 对 round 619（`86c73d7`）/ 620（`f00d538`）判 ALLOW、r26 对 621（`1f72d58`）判 ALLOW、r27 对 622（`aad9b83`）判 BLOCK、r28 对 622 返工（`2fb0da8`）判 ALLOW、r29 对 623（`4b0b4a6`）判 ALLOW、r30 对 624（`c1b7134`）判 BLOCK、r31 对 624 返工（`2614af3`）判 ALLOW、r32 对 625（`904e3ba`）判 ALLOW、r33 对 626（`af5b860`）判 ALLOW、r34 对 627（`855a8dd`）判 ALLOW、r35 对 628（`fce94f7`）判 ALLOW、r36 对 629（`2d99c26`）判 ALLOW、r37 对 630（`c24f37e`）判 ALLOW、r38 对 631（`324f805`）判 ALLOW、r39 对 632（`0ff8e5c`）判 ALLOW、r40 对 633（`925d27a`）判 ALLOW、r41 对 634（`281d669`）判 BLOCK、r42 对 634 返工（`9308a48`）判 BLOCK、r43 对 634 返工2（`8f94d5b`）判 ALLOW、r44 对 635（`be9a2fb`）判 ALLOW、r45 对 636（`5873cc8`）判 ALLOW、r46 对 637 初版（`eca9a5f`）判 BLOCK、r47 对 637 返工（`3f602e0`）判 ALLOW、r48 对 638（`3389be1`）判 ALLOW、r49 对 639（`acefd15`）判 ALLOW（判词在 `.local/009-review.md`），「和/及/与」串配件、台数前置（含「个」与空格写法）、`理线架` 词表、带设备前缀的 `N个光纤…口/接口/端口` 丢光口、光纤业务描述词误落 fiber、`光纤插座口` 当光口、纯配件句拒答文案、只写 40G 光口的交换机行掉 out_of_scope、`双电源` / `40G光纤口` 被配件词表误挡、后置 `40G光纤口 4个` 与 `40G光纤接口/端口`、`光纤插座口` 拒答引用少尾字、混合句耗材提示引用少尾字、有设备名缺端口+配件先回配件文案、裸「无线」后置台数（`无线 2台`）成 AP 层（混合句让位原设备判定，含 `olt`/`onu` 大小写无关）、旧路径 ONU/OLT 子串假光单元 oos（`BOLTON`/`BONUS` 不再误判，小写 `olt`/`onu` 带电口正确判 pon）、`光纤插座口模块` 尾字残留「模块」、GPON/EPON 子串误命中（`agpon`/`bgpon` 不再判 pon，`10GPON`/`ngpon`/`xgpon`/`10GEPON` 仍判 pon）、分隔符拆开的 PON 制式（`XG-PON`/`XGS-PON`/`NG-PON2`/`10G PON` 识别成 pon，全角空格/制表符分隔也认，`NG-PON2X` 数字后接字母不算，裸 `PON` 仍 switch）、单行带端口/防火墙/路由器/网关否定与属性句（T28 r50–r62 多次 BLOCK、r63 对 `1c30083` ALLOW）、「不再」分支属性修饰口径（`不再选配PoE的` / `不再配置的` / `不再安装的` 为 firewall，`不再配置PoE的` / `不再安装PoE的` / `不再选择的` 维持 switch；T28 r64 对 `0ff8a06` ALLOW）、组件属性并列连接词补 `亦或`/`跟`（反例 `跟电源`/`跟光口` 保持 switch；T28 r65 对 `93f9302` ALLOW）、无端口防火墙/路由器/网关否定句（`不需要/严禁/不含防火墙 2台` 拒答且文案不说「你写了」、`无线路由器/无线网关 2台` 不因「无」字被误杀、并列/带端口混合句不再出 firewall 层；T28 r66 BLOCK、r67 对 `1991871` ALLOW）、混合句否定设备小句先摘掉再解析（`不需要防火墙 2台，需要交换机 4个电口` → switch×1 + ≥4 电口、`不需要防火墙 2台，需要网关` → gateway×1 占位；网关否定句拒答点名「没有要采购网关」；T28 r68 对 `3688e16` ALLOW）、r68 观察项收口（`需要网关` 核对清单改说「认出了设备类型，但没写台数」，摘句 1 台占位只留路由器/网关，`不需要防火墙 2台，需要交换机` 拒答无占位「1 台」；T28 r69 对 `75fb1c8` ALLOW）、r69 观察项收口（无台数只写设备名的 `需要交换机/需要防火墙/需要路由器` 核对清单改说「认出了设备类型，但没写端口/规格」，`交换机6台` 保持「认出了设备类型和台数」；T28 r70 对 `1cc524a` ALLOW）、r69 观察项收口（摘掉否定小句后拒答走 Err 路径也带「已跳过」说明，摘要判定只看拒答正文、不受尾注台数污染；T28 r71 BLOCK → r72 对 `8c2392e` ALLOW）、r72 观察项收口（成功路径按 1 台占位网关的核对清单首行改说「认出了设备类型，但没写台数，已按 1 台占位」；T28 r73 对 `db2abd9` ALLOW）均已收口；遗留既有 P3 与观察项（`光纤模块化` 宽匹配经用户 2026-12-17 拍板「维持现状」不再收紧、无台数路由器/防火墙+配件仍回通用配件文案暂不收紧；D-762）未修、不阻塞。
@@ -414,6 +415,7 @@ rm -f 临时/nowN.txt /tmp/m.txt
 - 四条口径（D-560）用户 2026-12-17 拍板「先维持现状」（D-762）：网关第四档、机框分光口推算值能否参与淘汰、配套网关放宽、2 台局端均不落条款；现行仍按三档 + 缺口说明写出路。
 - 探针「跑挂」与「不出价」未区分（44 行合法空金额使宽判据不可用）。
 - 探针语料已按 D-760 脱敏入库：`fixtures/probes/` 417 份（无真实型号/品牌），脚本在 `scripts/`，canon 基线与脱敏基线分开；原「待拍板」旧描述已按用户 2026-12-17 拍板对齐并删除（D-762）。
+- M5 第一项非阻塞观察（D-774，T28 V111）：`@sveltejs/vite-plugin-svelte 7.3.3` 未登记 `tech-baseline.yaml`（M5 前补锁点）；`ui-tauri/src-tauri/gen/schemas/desktop-schema.json` 约 98KB 可再评估是否精简入库；壳层零业务/零网络门禁为关键词枚举式（后续切片补客户端 hyper/socket2/Network.framework 与业务动词）；`ui-contract.yaml` 38 id vs `items_count: 37`、P-04 30 vs 31 must 账差 M5 对拍前统一核对；Swift 生成脚手架含 `try!` 属生成代码豁免、勿手写业务；`tauri.conf.json` identifier 为占位待打包前确认。
 - M4 收口保留观察（非阻塞，D-773 记录）：egress 联网占位继续关闭/归档，不启用、不加网络功能，以后真做网络功能再单独拍板；观察 2：`check_delivery_audit --file` 保持手动校验、不接 CI（本机旧日志可能无 `fingerprint_kind`，不当 CI 门槛）；观察 3：条件格式快照基于 repr 比较，先留观察；V109 观察：对外禁用词为关键词级，同义词差价表述靠引擎不写交付行守住；T28 V110 观察：`write_export_file` 原子写失败清理 `.tmp` 仍用 `let _ =`（非回滚路径、非致命）后续可统一，egress DIFF-1…5 留未来真做网络功能时再拍板。本机导出与 egress 均未新增权限。
 - 案例5 人工成品按 3 年授权、引擎默认 1 年——已拍板「写明年限才跟随」：只写质保年限不算授权年限，仍按 1 年并出声给 3 年版选项（D-759）。
 - push 限制已取消（D-761）：私有仓可随时 push；转公开前仍需 `check_brand_history.py` rc=0 并走清洗导出脚本。
@@ -430,7 +432,7 @@ rm -f 临时/nowN.txt /tmp/m.txt
 | M2 | 配单引擎 | 已收口（2026-12-17，audit=V103 ALLOW）：四项性质检查全绿 + 真实案例回归；golden 200 条仅作漂移诊断（不参与放行，D-222/D-223） |
 | M3 | 接入层 + 内置最小模型 | 解析栈已定（§2.9：AnyDoc 主力 / 本地 Tesseract 扫描件 / 禁托管 OCR / Xberg 默认关）；本地 Tesseract 图片路径已接（D-764）；扫描 PDF 逐页栅格化已接（D-765 / D-766：hayro 0.10.0 纯 Rust，逐页流式内存页图不落盘，只出原文、整份 C 档；两版共用 core；T28 `audit=m3-scan-pdf-raster` / `m3-scan-pdf-raster-obs` 判 ALLOW；解析栈四项已闭环，Tesseract 正式随包锁点挂 M5）；多格式固定夹具与端到端回归已接（含旧二进制 doc/xls 表格与 ppt C 档边界，T28 ALLOW）；Xberg 边界评估已收口（维持默认关，启用须用户拍板）；规则前自然语言归一化层已接（D-767：规则先跑、成功零调用 diff=0；仅拒答时内置最小模型改写候选句再回读规则；保真/回退可观测、无置信阈值；T28 盲测 r84 ALLOW：拒答需求修复 202/300=67.3%、严格错单 0、非需求误放行 0/200、保真 100%；门禁 `check_model_normalizer.py` 接 `ci_local`）；解析层持续打磨（见 §4.4 / §7.1） |
 | M4 | 交付与审计 | **已收口**（2026-12-17，audit=V110 T28 ALLOW）：按「本机导出文件」收口。D-768 内部核价/对外报价双视图；D-769 导出失败/跳过清旧产物 + 原子落盘（T28 V106 ALLOW）；D-770 客户原 Excel 右侧加列、对外 11 列白名单、满足情况三词 + 偏离说明 + 不属范围单列、准价 + 概算两段、缺口六类 + 找谁要、本机 append-only 导出审计；D-771 收口 T28 V107 六条观察（T28 V108 ALLOW；图表/图片阻断、条件格式/数据有效性/命名区域保留复核、禁用词补裸「来源」、`fingerprint_kind`、库外/缺口找谁要非空、清死代码）并出 egress 草案；D-772 D-509 方案甲（可降只留内部/控制台，对外三路禁可降/可省，T28 V109 ALLOW）；D-773 清 T28 观察：数据透视表/批注/ActiveX `ctrlProps` 导出前阻断（负向 10–12）、r86 回滚删除失败打印提示 + 只读目录用例，观察 2/3 保留说明；egress 草案归档关闭（`archived: true`、`network_egress_enabled: false`，现行 config 仍 pending/allow 空，不启用、不加网络功能）；`pending-reviews.current_stage: M4`；`check_export_whitelist.py` / `export_xlsx.py` / `export_customer_xlsx.py` / `check_delivery_audit.py` / `check_egress_export_alignment.py` / `check_d509_reduction_isolation.py` 自测与 smoke 场景接 `ci_local`。 |
-| M5 | 双 UI 壳（界面一致） | 未开工（原型只作契约） |
+| M5 | 双 UI 壳（界面一致） | **第一项已落地、未收口**（D-774）：`core/ffi` 只读 `engine_status()` + `ui-macos` SwiftPM 最小壳 + `ui-tauri` Tauri 2 / Svelte 5 最小壳 + `check_m5_shells.py`（`--static` 接 `ci_local`）；UI 契约 31 must 功能 0/31，Tauri IPC 运行时/打包、SwiftUI 视觉对拍/.app/App Intents、P-01/P-02/P-04 复验、图标与视觉对拍脚本、Tesseract 正式随包锁点仍待 M5 后续 |
 | M6 | 门槛验证 | 未验收 |
 | M7 | MIT 开源发布 | 未开始；转公开前须 `check_brand_history.py` rc=0 并走清洗导出脚本 |
 
@@ -440,7 +442,7 @@ rm -f 临时/nowN.txt /tmp/m.txt
 
 | 想知道 | 去哪看 |
 |---|---|
-| 某条决策为什么这么定 | `decision-log.md`（append-only，D-001…D-773） |
+| 某条决策为什么这么定 | `decision-log.md`（append-only，D-001…D-774） |
 | 某个 D 的历史原文 | `git log -S"D-xxx" -- AGENTS.md`、`git show <commit>:AGENTS.md` |
 | 冻结契约与字段 | `contracts/*.yaml`（slot-registry、composition-graph、power-gate、error-codes…） |
 | 轮次实测与验收记录 | `reports/真实案例接入-2026-12-09.md` |
@@ -452,3 +454,4 @@ rm -f 临时/nowN.txt /tmp/m.txt
 | 探针语料有没有带真实型号进仓库 | `scripts/desensitize_probes.py --check` + `fixtures/probes/`（417 份脱敏语料） |
 | 打分公式载体有没有把售价项写回来 | `scripts/check_weights_formula.py`（formula 无 price / weights 无 price / 公式与系数双向一致） |
 | M4 观察项收口 / egress 契约草案 / D-509 方案甲 / M4 收口盘点 / M4 收口记录 | `reports/M4-观察项收口-2026-12-17.md`、`reports/M4-egress字段契约草案与差异清单-2026-12-17.md`、`contracts/egress-export-draft.yaml`、`reports/M4-D509可降只留内部-2026-12-17.md`、`reports/M4-收口盘点-2026-12-17.md`、`reports/M4-收口-2026-12-17.md` |
+| M5 盘点与第一项 / 双壳门禁 | `reports/M5-盘点与首项-2026-12-17.md`、`scripts/check_m5_shells.py` |

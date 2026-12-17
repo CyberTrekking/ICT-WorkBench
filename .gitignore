@@ -34,9 +34,9 @@ plans/
 __pycache__/
 *.pyc
 
-# 跨语言 spike 构建产物
-spikes/**/target/
-spikes/**/.build/
+# Swift / SwiftPM 构建产物
+.build/
+.swiftpm/
 
 # 配单探针的业务数据与产物（R-18：报价单 / 参数库 / 案例 / 价格不进仓库）
 # 只让代码进版本库（C7：5000 行出方案逻辑此前无版本历史、无法 diff/回滚）

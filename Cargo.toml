@@ -19,12 +19,14 @@ members = [
   "core/model/minimal",
   "core/spec_job",
   "core/fetch",
+  "core/ffi",
 ]
 # 跨语言 spike 独立编译，不参与主 workspace（各自锁各自的依赖）
 exclude = [
   "spikes/uniffi-swift",
   "spikes/tauri-svelte/spike-core",
   "spikes/tauri-svelte/src-tauri",
+  "ui-tauri/src-tauri",
 ]
 
 [workspace.package]

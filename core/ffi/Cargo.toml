@@ -1,0 +1,21 @@
+[package]
+name = "ictwb-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ictwb_ffi"
+path = "src/lib.rs"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+uniffi = { version = "=0.33.0", features = ["cli"] }
+serde = { version = "1", features = ["derive"] }
+ictwb-match = { path = "../match" }
+ictwb-schema = { path = "../schema" }
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"

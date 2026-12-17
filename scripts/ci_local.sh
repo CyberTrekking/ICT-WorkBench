@@ -665,6 +665,17 @@ else
   sed -n '1,8p' /tmp/weights_selftest.log | sed 's/^/      /'
 fi
 
+# M5 第一项：双 UI 壳静态门禁（骨架 / 两版共用 core / 零业务逻辑 / 原型未改）。
+# 完整构建（Swift+Tauri）走 scripts/check_m5_shells.py --full，不接 ci_local，
+# 避免 CI 环境依赖 Xcode / npm 安装；静态门禁与自检在这里常驻。
+if python3 scripts/check_m5_shells.py --self-test >/tmp/m5_shells_self.log 2>&1 \
+   && python3 scripts/check_m5_shells.py --static >/tmp/m5_shells_static.log 2>&1; then
+  pass "M5 双 UI 壳静态门禁（自检正反例通过 / 共用 core / 零业务逻辑 / 原型未改）"
+else
+  fail "M5 双 UI 壳静态门禁失败"
+  cat /tmp/m5_shells_self.log /tmp/m5_shells_static.log | sed -n '1,12p' | sed 's/^/      /'
+fi
+
 # 放锁的唯一正常口：走到这里说明所有检查都跑完了，锁可以放。
 CI_REACHED_END=1
 exit "$FAIL"

@@ -5,7 +5,7 @@
 任何人写 `DispatchQueue.main.async` 或 `ObservableObject` 都不会被拦。
 
 本脚本只做静态文本扫描，不判断语义正确性，命中即 rc=1：
-- 扫 core/**/*.rs、ui-swift/**/*.swift、ui-tauri/**/*.{ts,svelte,js}
+- 扫 core/**/*.rs、ui-macos/**/*.swift、ui-tauri/**/*.{ts,svelte,js}
 - 黑名单来自 AGENTS.md 3.12 表格；新增条目请同时改两边，不要只改这里
 - 允许显式豁免：行尾写 `// legacy-ok: 原因` 或在文件头写 `legacy-scan: off`
 
@@ -48,7 +48,7 @@ EXTS = {
     ".js": "js",
     ".css": "js",
 }
-SCAN_DIRS = ["core", "ui-swift", "ui-tauri"]
+SCAN_DIRS = ["core", "ui-macos", "ui-tauri"]
 
 
 def scan_text(text, lang):
