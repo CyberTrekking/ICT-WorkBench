@@ -40,3 +40,5 @@ ictwb-consistency = { path = "../consistency" }
 # D-512：交付前的孤儿守卫（子件在、父整机不在 → 拦）
 ictwb-aggregation-check = { path = "../aggregation_check" }
 anydoc = "0.2.5"
+# D-765：扫描 PDF 逐页栅格化（纯 Rust、无网络、无模型权重；MIT/Apache-2.0）
+hayro = "=0.10.0"

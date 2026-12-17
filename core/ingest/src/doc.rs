@@ -1982,3 +1982,36 @@ pub fn ocr_image_document(path: &std::path::Path) -> Result<OcrDocument, crate::
     let demand = ocr_unstructured_demand(&text);
     Ok(OcrDocument { text, demand })
 }
+
+/// 对扫描 PDF 整份逐页栅格化（纯 Rust hayro，内存页图）后交本地 Tesseract；
+/// 只返回 OCR 原文 + 整份 C 档拒答需求，不重建单元格 / 表格结构、不自动建层。
+pub fn ocr_pdf_document_with_bin(
+    path: &std::path::Path,
+    bin: &std::path::Path,
+) -> Result<OcrDocument, crate::ocr::OcrError> {
+    let pages = crate::ocr::rasterize_pdf_pages(path)?;
+    let mut page_texts = Vec::with_capacity(pages.len());
+    for png in &pages {
+        page_texts.push(crate::ocr::ocr_image_bytes_with_bin(png, bin)?);
+    }
+    let text = page_texts
+        .iter()
+        .filter(|t| !t.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let mut demand = ocr_unstructured_demand(&text);
+    demand.notes.insert(
+        0,
+        format!(
+            "扫描 PDF 命中 AnyDoc NeedsOcr：已用纯 Rust hayro 整份逐页栅格化（{} 页，内存页图，不落盘）并交本地 Tesseract OCR；只出原文，未重建单元格/表格结构",
+            pages.len()
+        ),
+    );
+    Ok(OcrDocument { text, demand })
+}
+
+/// 对扫描 PDF 调用本地 Tesseract（无网络 / 无 Token / 无云端兜底），返回原文 + 拒答需求。
+pub fn ocr_pdf_document(path: &std::path::Path) -> Result<OcrDocument, crate::ocr::OcrError> {
+    ocr_pdf_document_with_bin(path, &crate::ocr::tesseract_bin())
+}

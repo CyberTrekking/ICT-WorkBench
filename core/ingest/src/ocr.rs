@@ -8,14 +8,19 @@
 //! - 设备照片 / 拓扑图不进任何自动结构化逻辑：图片结果一律当「无表格结构的原始文本」。
 
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// 本地 OCR 语言包：简体中文 + 英文（用户 2026-12-17 拍板先够用）。
 pub const OCR_LANGS: &str = "chi_sim+eng";
 
 /// 本地 Tesseract 可执行文件覆盖项（开发期 Homebrew / M5 随包打包都可指定）。
 pub const OCR_BIN_ENV: &str = "ICTWB_TESSERACT_BIN";
+
+/// 扫描 PDF 逐页栅格化倍率（1.0 = 72 DPI；2.0 ≈ 144 DPI，足以让本地 Tesseract 认出中文）。
+/// 不读配置文件：纯 Rust 栅格化只做本地临时内存页图，不落盘。
+pub const PDF_RENDER_SCALE: f32 = 2.0;
 
 /// Tesseract 直接支持、且本路径接受的图片扩展名（小写比较）。
 const IMAGE_EXTS: &[&str] = &[
@@ -45,6 +50,8 @@ pub enum OcrError {
     Unavailable { bin: String, detail: String },
     /// Tesseract 启动失败 / 返回非零。
     Failed { bin: String, code: Option<i32>, detail: String },
+    /// 本地 PDF 栅格化失败（文件读不了 / 结构损坏 / 页图编码失败）。
+    Rasterize { detail: String },
 }
 
 impl fmt::Display for OcrError {
@@ -58,6 +65,10 @@ impl fmt::Display for OcrError {
                 f,
                 "本地 Tesseract（{bin}）识别失败（退出码 {}）：{detail}（不会改用云端 OCR）",
                 code.map(|c| c.to_string()).unwrap_or_else(|| "信号终止".to_string())
+            ),
+            OcrError::Rasterize { detail } => write!(
+                f,
+                "本地 PDF 栅格化失败：{detail}（无网络 / 无云端兜底）"
             ),
         }
     }
@@ -87,6 +98,82 @@ pub fn ocr_image_with_bin(path: &Path, bin: &Path) -> Result<String, OcrError> {
 /// 用默认本地 Tesseract 识别图片。
 pub fn ocr_image(path: &Path) -> Result<String, OcrError> {
     ocr_image_with_bin(path, &tesseract_bin())
+}
+
+/// 把内存中的 PNG 页图通过 stdin 交给本地 Tesseract，返回**原始文本**。
+/// 不写临时文件，因此不会留下需要清理的中间图。
+pub fn ocr_image_bytes_with_bin(png: &[u8], bin: &Path) -> Result<String, OcrError> {
+    let bin_s = bin.display().to_string();
+    let mut child = Command::new(bin)
+        .arg("stdin")
+        .arg("stdout")
+        .arg("-l")
+        .arg(OCR_LANGS)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| OcrError::Unavailable { bin: bin_s.clone(), detail: e.to_string() })?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| OcrError::Unavailable { bin: bin_s.clone(), detail: "无法打开 tesseract stdin".to_string() })?;
+    let data = png.to_vec();
+    // 写 stdin 与等输出并行，避免大图把管道写满造成互等。
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&data);
+    });
+    let out = child
+        .wait_with_output()
+        .map_err(|e| OcrError::Unavailable { bin: bin_s.clone(), detail: e.to_string() })?;
+    let _ = writer.join();
+    if !out.status.success() {
+        let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let detail = if detail.is_empty() { "无 stderr 输出".to_string() } else { detail };
+        return Err(OcrError::Failed { bin: bin_s, code: out.status.code(), detail });
+    }
+    let text = String::from_utf8_lossy(&out.stdout).replace('\u{000c}', "");
+    Ok(text.trim().to_string())
+}
+
+/// 用默认本地 Tesseract 识别内存中的 PNG 页图。
+pub fn ocr_image_bytes(png: &[u8]) -> Result<String, OcrError> {
+    ocr_image_bytes_with_bin(png, &tesseract_bin())
+}
+
+/// 扫描 PDF 逐页栅格化：用纯 Rust 的 hayro 在本机内存中把每一页渲染成 PNG 字节。
+/// 不落盘、不联网、不带模型权重；页图用白底，方便后续本地 Tesseract 识别。
+pub fn rasterize_pdf_pages(path: &Path) -> Result<Vec<Vec<u8>>, OcrError> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| OcrError::Rasterize { detail: format!("读取 PDF 失败：{e}") })?;
+    let pdf = hayro::hayro_syntax::Pdf::new(bytes)
+        .map_err(|e| OcrError::Rasterize { detail: format!("PDF 结构无法解析：{e}") })?;
+    if pdf.pages().is_empty() {
+        return Err(OcrError::Rasterize { detail: "PDF 没有任何页面".to_string() });
+    }
+    let cache = hayro::RenderCache::new();
+    let interpreter = hayro::hayro_interpret::InterpreterSettings::default();
+    let render_settings = hayro::RenderSettings::default();
+    let pixmap_settings = hayro::PixmapSettings {
+        x_scale: PDF_RENDER_SCALE,
+        y_scale: PDF_RENDER_SCALE,
+        bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+    };
+    let mut pages = Vec::with_capacity(pdf.pages().len());
+    for page in pdf.pages().iter() {
+        let pixmap = hayro::render(
+            page,
+            &cache,
+            &interpreter,
+            &render_settings,
+            &pixmap_settings,
+        );
+        let png = pixmap
+            .into_png()
+            .map_err(|e| OcrError::Rasterize { detail: format!("页图 PNG 编码失败：{e}") })?;
+        pages.push(png);
+    }
+    Ok(pages)
 }
 
 #[cfg(test)]
@@ -138,6 +225,33 @@ mod tests {
         assert!(!text.contains('\u{000c}'), "末尾换页符要去掉：{text:?}");
         let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
         let args: Vec<&str> = args.lines().collect();
+        assert_eq!(args.get(1).copied(), Some("stdout"));
+        assert_eq!(args.get(2).copied(), Some("-l"));
+        assert_eq!(args.get(3).copied(), Some(OCR_LANGS));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_local_tesseract_reads_png_bytes_from_stdin() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ictwb-ocr-bytes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fake-tesseract-bytes");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args.txt\"\ncat >/dev/null\nprintf '扫描页 1\\n交换机 2 台\\n'\n",
+        )
+        .unwrap();
+        let mut perm = std::fs::metadata(&bin).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&bin, perm).unwrap();
+        let text = ocr_image_bytes_with_bin(b"fake-png-bytes", &bin).expect("假 tesseract 应成功");
+        assert!(text.contains("交换机 2 台"), "{text:?}");
+        let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(args.first().copied(), Some("stdin"));
         assert_eq!(args.get(1).copied(), Some("stdout"));
         assert_eq!(args.get(2).copied(), Some("-l"));
         assert_eq!(args.get(3).copied(), Some(OCR_LANGS));

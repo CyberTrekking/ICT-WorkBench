@@ -87,4 +87,5 @@ m3_ingest_parsers:
   zeroize_bump: "1.8.1 → 1.9.2（anydoc→zip 9.5.1 要求 ^1.9；本项目不直接使用；cargo test 827/0 通过）。T28 round=490 §3 判定：属已锁点依赖被动升级，不违规、补锁点即闭合（D-628）；回退 anydoc 仅作备选，代价=丢 docx/pptx 与表格结构"
   optional_off_by_default: { crate: xberg, locked: "1.5.5", license: MIT, why_off: "布局/表格为 ML 模型，权重需 cache warm 预置或 Hugging Face 获取；随包即第三方权重数≠0，撞 M6 指标" }
   rejected: { extractous: "0.3.0 Apache-2.0，Tika 原生 FFI 构建重、表格弱" }
-  ocr_scan: { backend: tesseract, mode: "本地；不重建单元格；结构缺失明示缺口", packaging: "macOS 不自带，包体 ≤150MB 需实测" }
+  ocr_scan: { backend: tesseract, mode: "本地；不重建单元格；结构缺失明示缺口", packaging: "macOS 不自带，包体 ≤150MB 需实测；正式随包与锁点留 M5 拍板" }
+  pdf_raster: { crate: hayro, locked: "0.10.0", license: "Apache-2.0 OR MIT", locked_by: "D-765（用户 2026-12-17 选择窗拍板方案 B：core/ingest 纯 Rust 跨平台栅格化，两版共用）", capability: "纯 Rust CPU 把扫描 PDF 整份逐页栅格化为内存 PNG 页图（2.0×、白底）；无外部二进制、无模型权重、无网络", why: "AnyDoc 命中 NeedsOcr 时整份逐页转图 → 本地 Tesseract 原文，整份 C 档 E_NO_HEAD_TABLE；不重建单元格/表格结构、不自动建层", binary_delta: "parse_doc_table 同机同 profile 实测：release 11,652,384 → 18,535,808 B（+6,883,424 B ≈ +6.56 MiB）；debug 49,622,176 → 80,762,480 B（+31,140,304 B ≈ +29.70 MiB）", lock_note: "仅新增 hayro 及传递依赖；既有锁点版本未升级（Cargo.lock 仅新增包 + 1 处依赖引用消歧）" }

@@ -542,6 +542,22 @@ else
   fail "M3 多格式夹具判据自检失败（判据本身不可信）"
   sed -n '1,10p' /tmp/doc_formats_self.log | sed 's/^/      /'
 fi
+# M3 第 4 项（D-765）：扫描 PDF 命中 AnyDoc NeedsOcr 后整份逐页栅格化（hayro）+ 本地 Tesseract；
+# 只出原文、整份 C 档 E_NO_HEAD_TABLE；缺/失败 tesseract 明确报错；不许留临时页图。
+python3 scripts/check_ocr_pdf.py >/tmp/ocr_pdf.log 2>&1
+if [ $? -eq 0 ]; then
+  pass "M3 扫描 PDF 栅格化 + 本地 OCR 回归（hayro → Tesseract → 原文 + C 档拒答；缺/失败 tesseract 明确报错）"
+else
+  fail "M3 扫描 PDF 栅格化 + 本地 OCR 回归失败"
+  sed -n '1,14p' /tmp/ocr_pdf.log | sed 's/^/      /'
+fi
+python3 scripts/check_ocr_pdf.py --self-test >/tmp/ocr_pdf_self.log 2>&1
+if [ $? -eq 0 ]; then
+  pass "M3 扫描 PDF 判据自检（好拒答过 / 偷偷出型号、缺 C 档码、缺栅格化说明、需求层非空必红）"
+else
+  fail "M3 扫描 PDF 判据自检失败（判据本身不可信）"
+  sed -n '1,10p' /tmp/ocr_pdf_self.log | sed 's/^/      /'
+fi
 
 # 脱敏探针语料（D-760，用户 2026-12-15 拍板「脱敏后入库」）：
 # 417 份语料原来只在 临时/，仓库里只有基线，别人拿到仓库复现不了。现在语料进 fixtures/probes，

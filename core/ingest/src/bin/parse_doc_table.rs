@@ -51,23 +51,36 @@ fn main() {
             }
         }
     } else {
-        let md = match anydoc::to_markdown(&path) {
-            Ok(m) => m,
-            Err(e) => {
-                if matches!(&e, anydoc::ConvertError::NeedsOcr { .. }) {
-                    eprintln!(
-                        "扫描 PDF 需要本地 OCR，但本路径当前只对图片文件调用本地 Tesseract（没有 PDF 逐页栅格化能力；未重建单元格结构，不会改用云端 OCR）：{e}"
+        match anydoc::to_markdown(&path) {
+            Ok(md) => {
+                let tables = doc::markdown_tables(&md);
+                let d = doc::tables_to_demand(&tables);
+                println!(
+                    "【表格】{} 张，{} 行",
+                    tables.len(),
+                    tables.iter().map(|t| t.rows.len()).sum::<usize>()
+                );
+                d
+            }
+            Err(anydoc::ConvertError::NeedsOcr { .. }) => match doc::ocr_pdf_document(&path) {
+                Ok(r) => {
+                    println!(
+                        "【本地 OCR】扫描 PDF 逐页栅格化（hayro，纯 Rust；{}），只识别原始文字、不重建单元格结构",
+                        ocr::OCR_LANGS
                     );
-                } else {
-                    eprintln!("AnyDoc 解析失败：{e}");
+                    ocr_text = Some(r.text);
+                    r.demand
                 }
+                Err(ocr_err) => {
+                    eprintln!("{ocr_err}");
+                    std::process::exit(2);
+                }
+            },
+            Err(e) => {
+                eprintln!("AnyDoc 解析失败：{e}");
                 std::process::exit(2);
             }
-        };
-        let tables = doc::markdown_tables(&md);
-        let d = doc::tables_to_demand(&tables);
-        println!("【表格】{} 张，{} 行", tables.len(), tables.iter().map(|t| t.rows.len()).sum::<usize>());
-        d
+        }
     };
 
     if let Some(text) = &ocr_text {
