@@ -122,13 +122,48 @@ pub enum ExportError {
     IncompleteDeviation { item: String, missing: Vec<&'static str> },
 }
 
+/// 导出视图：同一份方案，内部核价与对外报价**分开生成**（D-318 / R-32）。
+///
+/// - `Internal`：内部核价表，保留成本价与小计成本；
+/// - `External`：对外报价单，**结构性不含任何成本列/成本值**（不是靠调用方别打印）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportView {
+    Internal,
+    External,
+}
+
+impl ExportView {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ExportView::Internal => "内部核价",
+            ExportView::External => "对外报价",
+        }
+    }
+}
+
 /// 产出可直接落盘的二维表（第一行为表头）。
 ///
 /// 列：层 / 型号 / 数量 / 单价 / 成本价 / 小计单价 / 小计成本 / 来源 / 置信度
+///
+/// 等价于 `export_rows_for(..., ExportView::Internal)`；对外件必须走
+/// `export_rows_for(..., ExportView::External)`，不得拿内部表删列后手动外发。
 pub fn export_rows(
     lines: &[Line],
     deviations: &[Deviation],
     self_consistent: bool,
+) -> Result<Vec<Vec<String>>, ExportError> {
+    export_rows_for(lines, deviations, self_consistent, ExportView::Internal)
+}
+
+/// 按视图产出二维表。守卫（自洽/空方案/偏离完整）对两个视图完全一致，
+/// 不允许对外视图绕过任何一道前置校验（R-07 / R-12）。
+///
+/// 对外视图列：层 / 型号 / 数量 / 单价 / 小计单价 / 来源 / 置信度（**没有成本价、没有小计成本**）。
+pub fn export_rows_for(
+    lines: &[Line],
+    deviations: &[Deviation],
+    self_consistent: bool,
+    view: ExportView,
 ) -> Result<Vec<Vec<String>>, ExportError> {
     if !self_consistent {
         return Err(ExportError::NotSelfConsistent);
@@ -146,13 +181,12 @@ pub fn export_rows(
         }
     }
 
+    let header: &[&str] = match view {
+        ExportView::Internal => &["层", "型号", "数量", "单价", "成本价", "小计单价", "小计成本", "来源", "置信度"],
+        ExportView::External => &["层", "型号", "数量", "单价", "小计单价", "来源", "置信度"],
+    };
     let mut rows = Vec::with_capacity(lines.len() + 1);
-    rows.push(
-        ["层", "型号", "数量", "单价", "成本价", "小计单价", "小计成本", "来源", "置信度"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-    );
+    rows.push(header.iter().map(|s| s.to_string()).collect());
     // 保序：按传入顺序输出，不重排（M4 验收项）
     // round 187 P1：成本价为 0 = 报价单里没有这一列，**不等于免费**。
     // 原来直接打 0.00，方案合计就变成「0 元成本」，没有任何标记，等于把未知当已知（R-32）。
@@ -164,17 +198,32 @@ pub fn export_rows(
         }
     };
     for l in lines {
-        rows.push(vec![
+        let base = [
             l.layer.clone().unwrap_or_default(),
             l.sku.clone(),
             l.qty.to_string(),
             money(l.unit_price),
-            cost_cell(l.unit_cost),
-            money(l.subtotal_price()),
-            cost_cell(l.subtotal_cost()),
+        ];
+        let tail = [
             l.source.clone().unwrap_or_else(|| "未标注".into()),
             l.grade.as_str().to_string(),
-        ]);
+        ];
+        let mut row = Vec::with_capacity(header.len());
+        match view {
+            ExportView::Internal => {
+                row.extend(base);
+                row.push(cost_cell(l.unit_cost));
+                row.push(money(l.subtotal_price()));
+                row.push(cost_cell(l.subtotal_cost()));
+                row.extend(tail);
+            }
+            ExportView::External => {
+                row.extend(base);
+                row.push(money(l.subtotal_price()));
+                row.extend(tail);
+            }
+        }
+        rows.push(row);
     }
     Ok(rows)
 }

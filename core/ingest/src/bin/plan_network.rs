@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 
 use ictwb_consistency::{check_poe_budget, check_poe_port};
-use ictwb_delivery::{export_rows, totals, Deviation, Direction};
+use ictwb_delivery::{export_rows, export_rows_for, totals, Deviation, Direction, ExportView};
 use ictwb_ingest::plan::{
     apply_gateway_capacity, count_cases, decide_gateways, economy_cost_tolerance, has_poe_supply,
     is_optical_family, load_candidates,
@@ -2273,7 +2273,20 @@ fn main() {
             let path = format!("{p}-{}.csv", set.tier.key());
             let csv = rows.iter().map(|r| r.join(",")).collect::<Vec<_>>().join("\n");
             std::fs::write(&path, csv.as_bytes()).expect("写 CSV 失败");
-            println!("  已写出 {path}");
+            println!("  已写出 {path}（内部核价，含成本价）");
+            // D-318 / R-32：对外报价与内部核价分开生成，对外件结构性不含成本列。
+            // 同一组守卫（自洽/空方案/偏离完整）已由上面的 export_rows 走过；这里单独再算一遍外部视图。
+            match export_rows_for(&lines, &devs, !blocked, ExportView::External) {
+                Ok(ext_rows) => {
+                    let ext_path = format!("{p}-{}.external.csv", set.tier.key());
+                    let ext_csv = ext_rows.iter().map(|r| r.join(",")).collect::<Vec<_>>().join("\n");
+                    std::fs::write(&ext_path, ext_csv.as_bytes()).expect("写对外 CSV 失败");
+                    println!("  已写出 {ext_path}（对外报价，不含成本价）");
+                }
+                Err(e) => {
+                    println!("  未写出对外报价（内部导出已成功，但对外视图守卫失败：{e:?}）");
+                }
+            }
         }
     }
 

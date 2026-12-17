@@ -106,3 +106,67 @@ fn unknown_cost_is_not_written_as_zero() {
     assert_eq!(row[6], "未知（报价单无成本价）", "小计成本列不能是 0.00");
     assert_eq!(row[3], "100.00", "单价照旧");
 }
+
+#[test]
+fn external_view_has_no_cost_columns_or_values() {
+    // D-318 / R-32：对外件严禁出现成本；不能靠调用方「记得别打印」。
+    let mut a = line("SKU-Z", 2, 1000.0, 700.0);
+    a.layer = Some("接入".into());
+    a.source = Some("报价单".into());
+    let b = line("SKU-A", 1, 10.0, 8.0);
+    let rows = export_rows_for(&[a, b], &[good_dev()], true, ExportView::External).unwrap();
+
+    assert_eq!(rows[0], vec!["层", "型号", "数量", "单价", "小计单价", "来源", "置信度"]);
+    assert_eq!(rows[1], vec!["接入", "SKU-Z", "2", "1000.00", "2000.00", "报价单", "E1"]);
+    assert_eq!(rows[2], vec!["", "SKU-A", "1", "10.00", "10.00", "未标注", "E1"]);
+    for row in &rows {
+        for cell in row {
+            assert!(!cell.contains("成本"), "对外表不能出现成本字样：{cell}");
+            assert_ne!(cell, "700.00", "单台成本不能出现在对外表");
+            assert_ne!(cell, "1400.00", "小计成本不能出现在对外表");
+            assert_ne!(cell, "8.00", "单台成本不能出现在对外表");
+        }
+    }
+}
+
+#[test]
+fn external_view_still_blocks_unknown_cost_marker_and_bad_plans() {
+    let rows = export_rows_for(&[line("SKU-A", 2, 100.0, 0.0)], &[], true, ExportView::External).unwrap();
+    for row in &rows {
+        for cell in row {
+            assert!(!cell.contains("成本"), "成本缺失占位也不能进对外表：{cell}");
+            assert!(!cell.contains("未知"), "未知成本占位只属于内部核价表：{cell}");
+        }
+    }
+    assert_eq!(
+        export_rows_for(&[line("SKU-A", 1, 1.0, 1.0)], &[], false, ExportView::External).unwrap_err(),
+        ExportError::NotSelfConsistent,
+        "对外视图不得绕过自洽守卫"
+    );
+    assert_eq!(export_rows_for(&[], &[], true, ExportView::External).unwrap_err(), ExportError::Empty);
+    let mut d = good_dev();
+    d.basis = " ".into();
+    match export_rows_for(&[line("SKU-A", 1, 1.0, 1.0)], &[d], true, ExportView::External).unwrap_err() {
+        ExportError::IncompleteDeviation { missing, .. } => assert_eq!(missing, vec!["依据"]),
+        other => panic!("对外视图也必须拦不完整偏离，实得 {other:?}"),
+    }
+}
+
+#[test]
+fn internal_view_unchanged_and_views_share_order_and_provenance() {
+    let mut a = line("SKU-Z", 2, 1000.0, 700.0);
+    a.layer = Some("接入".into());
+    a.source = Some("https://example.invalid/p".into());
+    let b = line("SKU-A", 1, 10.0, 8.0);
+    let internal = export_rows(&[a.clone(), b.clone()], &[good_dev()], true).unwrap();
+    let via_view = export_rows_for(&[a.clone(), b.clone()], &[good_dev()], true, ExportView::Internal).unwrap();
+    let external = export_rows_for(&[a, b], &[good_dev()], true, ExportView::External).unwrap();
+    assert_eq!(internal, via_view, "原入口行为不变，等价内部视图");
+    assert_eq!(internal[0].len(), 9);
+    assert_eq!(external[0].len(), 7);
+    assert_eq!(internal[1][1], external[1][1], "两个视图都保序");
+    assert_eq!(internal[2][1], external[2][1]);
+    assert_eq!(internal[1][7], external[1][5], "来源一致");
+    assert_eq!(internal[1][8], external[1][6], "置信度一致");
+    assert_eq!(internal[1][3], external[1][3], "对外单价=用户参考价，口径不变");
+}

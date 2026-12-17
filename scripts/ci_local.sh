@@ -575,6 +575,15 @@ else
   fail "M3 内置最小模型判据自检失败（判据本身不可信）"
   sed -n '1,10p' /tmp/model_normalizer_self.log | sed 's/^/      /'
 fi
+# M4 首项（D-768）：交付导出拆内部核价 / 对外报价两视图；对外件结构性不含成本列，
+# Excel 合成脚本拒收含成本/占位的对外输入。
+python3 scripts/export_xlsx.py --self-test >/tmp/export_xlsx_self.log 2>&1
+if [ $? -eq 0 ]; then
+  pass "M4 交付导出双视图自检（内部保留成本 / 对外无成本列与成本值 / 视图混用与夹带成本必红）"
+else
+  fail "M4 交付导出双视图自检失败"
+  sed -n '1,14p' /tmp/export_xlsx_self.log | sed 's/^/      /'
+fi
 
 # 脱敏探针语料（D-760，用户 2026-12-15 拍板「脱敏后入库」）：
 # 417 份语料原来只在 临时/，仓库里只有基线，别人拿到仓库复现不了。现在语料进 fixtures/probes，
