@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use ictwb_consistency::{check_poe_budget, check_poe_port};
 use ictwb_delivery::{
     append_export_audit, clear_stale_exports, deviation_note, export_paths, export_rows, export_rows_for,
-    out_of_scope_extra_rows, plan_fingerprint, rows_to_csv, totals, validate_external_rows, write_export_file,
+    out_of_scope_extra_rows, plan_fingerprint, rollback_export_files, rows_to_csv, totals, validate_external_rows, write_export_file,
     Conformity, Deviation, Direction, ExportAuditRecord, ExportError, ExportView, FINGERPRINT_KIND_PLAN, GapDisposition, PriceNature,
 };
 use ictwb_ingest::plan::{
@@ -671,6 +671,13 @@ fn layer_is_core_or_agg(label: &str) -> bool {
 }
 
 /// D-770：把导出失败原因翻成人能看懂的一句话（同时写进本机审计）。
+/// D-773：导出失败/撤回时删不掉文件不再静默吞错，逐条打印提示。
+fn withdraw_exports(paths: &[&str]) {
+    for w in rollback_export_files(paths) {
+        eprintln!("  ⚠ {w}");
+    }
+}
+
 fn export_error_text(e: &ExportError) -> String {
     match e {
         ExportError::NotSelfConsistent => "阻断：自洽校验未过（不可交付）".into(),
@@ -2432,9 +2439,8 @@ fn main() {
             match write_export_file(&path, &csv) {
                 Err(e) => {
                     // 内部写失败：清理本档可能存在的任何文件，避免半份/旧结果被误读。
-                    let _ = std::fs::remove_file(&path);
-                    let _ = std::fs::remove_file(&ext_path);
                     println!("  未写出本档导出文件（写内部 CSV 失败：{e}）；不留下旧结果");
+                    withdraw_exports(&[&path, &ext_path]);
                     record_plan_audit(&audit_path, set.tier.key(), ExportView::Internal, &fp, false, &format!("写内部 CSV 失败：{e}"), &mut audit_failed);
                     record_plan_audit(&audit_path, set.tier.key(), ExportView::External, &fp, false, "内部核价写失败，未尝试对外报价", &mut audit_failed);
                 }
@@ -2451,16 +2457,15 @@ fn main() {
                                 }
                                 Err(e) => {
                                     // 对外写失败：撤回本档内部文件，避免只留半套/旧结果。
-                                    let _ = std::fs::remove_file(&path);
-                                    let _ = std::fs::remove_file(&ext_path);
                                     println!("  未写出对外报价（写对外 CSV 失败：{e}）；已撤回本档导出文件，不留下旧结果");
+                                    withdraw_exports(&[&path, &ext_path]);
                                     record_plan_audit(&audit_path, set.tier.key(), ExportView::External, &fp, false, &format!("写对外 CSV 失败：{e}"), &mut audit_failed);
                                 }
                             }
                         }
                         Err(e) => {
-                            let _ = std::fs::remove_file(&ext_path);
                             println!("  未写出对外报价（内部导出已成功，但对外视图守卫失败：{e:?}）");
+                            withdraw_exports(&[&ext_path]);
                             let reason = export_error_text(&e);
                             record_plan_audit(&audit_path, set.tier.key(), ExportView::External, &fp, false, &reason, &mut audit_failed);
                         }

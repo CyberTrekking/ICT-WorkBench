@@ -97,6 +97,8 @@ def validate(draft_text: str, egress_text: str, rust_text: str, py_header: list[
         errs.append("草案必须明确 network_egress_enabled: false（不启用网络出机）")
     if "status: pending" not in draft_text or "draft: true" not in draft_text:
         errs.append("草案必须标 status: pending 且 draft: true（契约词表只认现行状态，草案不冒充 active）")
+    if "archived: true" not in draft_text:
+        errs.append("D-773：M4 已按本机导出收口，草案必须标 archived: true（关闭/归档，不启用）")
     status, allow = parse_egress_allow(egress_text)
     if status != "pending" or allow:
         errs.append(f"现行 egress 必须保持 pending 且 allow 为空，实得 status={status!r} allow={allow!r}")
@@ -144,6 +146,7 @@ def self_test() -> int:
     bad_cases.append(("内部字段混入", draft.replace("field: who_to_ask", "field: cost")))
     bad_cases.append(("错误桶", draft.replace("bucket: allow_candidate\n  - column: 型号", "bucket: allow\n  - column: 型号")))
     bad_cases.append(("启用出机", draft.replace("network_egress_enabled: false", "network_egress_enabled: true")))
+    bad_cases.append(("去掉归档标记", draft.replace("archived: true\n", "")))
     for name, d in bad_cases:
         if not validate(d, egress, rust, list(ALLOWED_EXTERNAL_COLUMNS)):
             print(f"SELFTEST_FAIL 负向样例未拦住：{name}")
@@ -152,7 +155,7 @@ def self_test() -> int:
     if not validate(draft, bad_egress, rust, list(ALLOWED_EXTERNAL_COLUMNS)):
         print("SELFTEST_FAIL 负向样例未拦住：现行 egress 改成 active")
         return 1
-    print(f"EGRESS_EXPORT_ALIGNMENT_SELFTEST_OK（11 列三处一致 / 草案不启用出机 / 现行 pending+allow空 / 5 类负向全拦）")
+    print(f"EGRESS_EXPORT_ALIGNMENT_SELFTEST_OK（11 列三处一致 / 草案已归档且不启用出机 / 现行 pending+allow空 / 6 类负向全拦）")
     return 0
 
 
@@ -170,7 +173,7 @@ def main() -> int:
         for e in errs:
             print(f"FAIL {e}")
         return 1
-    print(f"EGRESS_EXPORT_ALIGNMENT_OK：D-770 11 列三处一致；草案未启用出机（现行 egress 仍 pending / allow 空）")
+    print(f"EGRESS_EXPORT_ALIGNMENT_OK：D-770 11 列三处一致；草案已归档且未启用出机（现行 egress 仍 pending / allow 空）")
     return 0
 
 

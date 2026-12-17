@@ -1,8 +1,8 @@
 contract_id: pending-reviews
 schema_version: 4
 status: active
-current_stage: M2
-decision_ref: "5.1 D-242 / D-243（用户 2026-12-06 当场确认）；宽句挂账口径源自 §103 audit=V86 reviewer=T48；2026-12-17 M2 收口评审 audit=V103：P-03 宽句成立销账、P-01 宽句改挂 M5"
+current_stage: M4
+decision_ref: "5.1 D-242 / D-243（用户 2026-12-06 当场确认）；宽句挂账口径源自 §103 audit=V86 reviewer=T48；2026-12-17 M2 收口评审 audit=V103：P-03 宽句成立销账、P-01 宽句改挂 M5；2026-12-17 M4 收口评审 audit=V110（D-773）：current_stage 提升为 M4，剩余挂账 P-01/P-02/P-04→M5、P-05→M6"
 purpose: >
   M0 第六项 DoD（待补审推论已逐条过 1.8 独立审查并留痕）的独立机检出口。
   与 release_trace 解耦：release_trace 查全局审查轮次 ALLOW，本契约逐条记录

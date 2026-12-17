@@ -62,7 +62,8 @@ PRESERVED_FEATURE_LABELS = {
 def _xlsx_package_features(path: Path) -> dict:
     """直接看 xlsx 包里的部件/XML，检查 openpyxl 建模未必完整覆盖的原表内容。
 
-    图表 / 图片 / 绘图对象 / 嵌入对象：openpyxl 读入再保存可能丢或改，导出前直接阻断；
+    图表 / 图片 / 绘图对象 / 嵌入对象 / 数据透视表 / 批注 / ActiveX 控件属性：
+    openpyxl 读入再保存可能丢或改，导出前直接阻断（D-773 补透视表/批注/ctrlProps）；
     条件格式 / 数据有效性 / 命名区域：openpyxl 通常能保留，但保存后必须再查一次，
     数量不一致就停下（不能静默丢客户原表内容）。
     """
@@ -73,6 +74,15 @@ def _xlsx_package_features(path: Path) -> dict:
             drawings = sorted(n for n in names if n.startswith("xl/drawings/"))
             media = sorted(n for n in names if n.startswith("xl/media/"))
             embeddings = sorted(n for n in names if n.startswith(("xl/embeddings/", "xl/activeX/")))
+            pivot_tables = sorted(
+                n for n in names
+                if n.startswith(("xl/pivotTables/", "xl/pivotCache/", "xl/pivotCaches/"))
+            )
+            comments = sorted(
+                n for n in names
+                if n.startswith(("xl/comments", "xl/threadedComments/"))
+            )
+            ctrl_props = sorted(n for n in names if n.startswith("xl/ctrlProps/"))
             cf = dv = 0
             for n in names:
                 if n.startswith("xl/worksheets/") and n.endswith(".xml"):
@@ -90,6 +100,9 @@ def _xlsx_package_features(path: Path) -> dict:
         "drawings": drawings,
         "media": media,
         "embeddings": embeddings,
+        "pivot_tables": pivot_tables,
+        "comments": comments,
+        "ctrl_props": ctrl_props,
         "conditional_formatting": cf,
         "data_validations": dv,
         "defined_names": defined,
@@ -318,6 +331,9 @@ def append_to_customer_xlsx(
             + src_features["drawings"]
             + src_features["media"]
             + src_features["embeddings"]
+            + src_features["pivot_tables"]
+            + src_features["comments"]
+            + src_features["ctrl_props"]
         )
         if unsupported:
             kinds = []
@@ -329,6 +345,12 @@ def append_to_customer_xlsx(
                 kinds.append("绘图对象")
             if src_features["embeddings"]:
                 kinds.append("嵌入对象")
+            if src_features["pivot_tables"]:
+                kinds.append("数据透视表")
+            if src_features["comments"]:
+                kinds.append("批注")
+            if src_features["ctrl_props"]:
+                kinds.append("ActiveX 控件属性")
             raise ValueError(
                 "客户原表含" + "/".join(kinds or ["图表/图片/绘图对象"])
                 + "，加列保存无法保证原样保留，已在导出前停下不写文件；"
@@ -763,7 +785,48 @@ def self_test() -> int:
             assert "可降" in str(e) or "可省" in str(e), str(e)
         assert not reduce_out.exists(), "拒收后旧输出必须清掉"
         assert not Path(str(reduce_out) + ".tmp.xlsx").exists()
-    print("EXPORT_CUSTOMER_XLSX_SELFTEST_OK（按表头认列/原表格式公式行序一字不动/条件格式数据有效性命名区域保留并复核/图表图片导出前阻断/对外可降可省字样拒收/右侧空列只加客户列/整网补充行单独工作表/不属范围单列/失败清旧+审计append-only/认不出与两行表头停下）")
+
+        # 负向 10–12（D-773）：原表含数据透视表 / 批注 / ActiveX ctrlProps → 导出前明确阻断，
+        # 不静默丢、清旧输出、无 tmp
+        def _inject_part_case(name: str, parts: dict[str, str], keyword: str) -> None:
+            dest = d / f"{name}.xlsx"
+            with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zout:
+                for info in zin.infolist():
+                    zout.writestr(info, zin.read(info.filename))
+                for part, payload in parts.items():
+                    zout.writestr(part, payload)
+            stale_out = d / f"{name}-输出.xlsx"
+            stale_out.write_text("旧结果", encoding="utf-8")
+            try:
+                append_to_customer_xlsx(str(dest), str(stale_out), str(csv_path))
+                raise AssertionError(f"含{keyword}的原表应在导出前阻断")
+            except ValueError as e:
+                assert keyword in str(e), f"{name} 阻断提示缺关键词 {keyword!r}：{e}"
+            assert not stale_out.exists(), f"{name} 阻断后旧输出必须清掉"
+            assert not Path(str(stale_out) + ".tmp.xlsx").exists(), f"{name} 阻断后不得留 tmp"
+
+        _inject_part_case(
+            "带透视表",
+            {
+                "xl/pivotTables/pivotTable1.xml": "<pivotTableDefinition/>",
+                "xl/pivotCache/pivotCacheDefinition1.xml": "<pivotCacheDefinition/>",
+            },
+            "数据透视表",
+        )
+        _inject_part_case(
+            "带批注",
+            {
+                "xl/comments1.xml": "<comments/>",
+                "xl/threadedComments/threadedComment1.xml": "<ThreadedComments/>",
+            },
+            "批注",
+        )
+        _inject_part_case(
+            "带ActiveX控件属性",
+            {"xl/ctrlProps/ctrlProp1.xml": "<ctrlProp/>"},
+            "ActiveX",
+        )
+    print("EXPORT_CUSTOMER_XLSX_SELFTEST_OK（按表头认列/原表格式公式行序一字不动/条件格式数据有效性命名区域保留并复核/图表图片透视表批注ActiveX控件属性导出前阻断/对外可降可省字样拒收/右侧空列只加客户列/整网补充行单独工作表/不属范围单列/失败清旧+审计append-only/认不出与两行表头停下）")
     return 0
 
 

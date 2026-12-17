@@ -2,7 +2,9 @@ contract_id: egress-export-draft
 schema_version: 1
 status: pending
 draft: true
-decision_ref: [D-107, D-770, D-771]
+archived: true
+archive_note: "2026-12-17 用户拍板 D-773：M4 按本机导出文件收口；egress 联网占位继续关闭/归档，不启用、不加网络功能，以后真做网络功能再单独拍板。"
+decision_ref: [D-107, D-770, D-771, D-773]
 source: "core/delivery EXTERNAL_HEADER / D-770 对外 11 列客户栏目"
 network_egress_enabled: false
 note: "M4 收口前草案与差异清单；只做字段口径对齐，不启用网络出机、不改 config/egress-allowlist.yaml（仍 status: pending / allow 为空），不新增权限。"

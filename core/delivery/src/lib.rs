@@ -530,6 +530,20 @@ pub fn clear_stale_exports(prefix: &str, tier_keys: &[&str]) -> std::io::Result<
     Ok(removed)
 }
 
+/// D-773：撤回 / 清理导出文件时不再用 `let _ = remove_file` 吞掉删除失败。
+/// 返回每一条删除失败的提示（文件不存在不算失败）；调用方打印出来，避免半套残留被静默忽略。
+pub fn rollback_export_files(paths: &[&str]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for path in paths {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => warnings.push(format!("撤回导出文件 {path} 失败：{e}")),
+        }
+    }
+    warnings
+}
+
 /// 原子落盘：先写同目录临时文件再 rename，失败清理临时文件，不留下半份或旧结果。
 pub fn write_export_file(path: &str, content: &str) -> std::io::Result<()> {
     let tmp = format!("{path}.tmp");

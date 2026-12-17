@@ -229,6 +229,48 @@ fn stale_exports_are_cleared_and_atomic_write_leaves_no_tmp() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn rollback_export_files_reports_delete_failure_in_readonly_dir() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    // D-773 / r86：只读目录里回滚删文件失败必须返回提示，不许静默吞掉；文件仍在能被看见。
+    let dir = std::env::temp_dir().join(format!(
+        "ictwb-delivery-rollback-ro-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let kept = dir.join("out-economy.csv");
+    fs::write(&kept, "内部核价").unwrap();
+    let kept_s = kept.to_str().unwrap().to_string();
+    let missing_s = dir.join("not-there.csv").to_str().unwrap().to_string();
+
+    let old = fs::metadata(&dir).unwrap().permissions();
+    let mut ro = old.clone();
+    ro.set_mode(0o555);
+    fs::set_permissions(&dir, ro).unwrap();
+    let warnings = rollback_export_files(&[&kept_s, &missing_s]);
+    let still_there = Path::new(&kept_s).exists();
+    fs::set_permissions(&dir, old).unwrap();
+
+    assert_eq!(warnings.len(), 1, "只读目录删除失败应返回 1 条提示（不存在不算失败）：{warnings:?}");
+    assert!(warnings[0].contains("撤回导出文件") && warnings[0].contains("失败"), "{warnings:?}");
+    assert!(still_there, "删不掉的文件仍在，不能被误报为已清除");
+
+    // 目录恢复可写后再回滚：成功删除且无提示；不存在的文件也不提示
+    let ok_warnings = rollback_export_files(&[&kept_s, &missing_s]);
+    assert!(ok_warnings.is_empty(), "{ok_warnings:?}");
+    assert!(!Path::new(&kept_s).exists());
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 
 #[test]
 fn customer_columns_and_estimate_totals_follow_d770() {
