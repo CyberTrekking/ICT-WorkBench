@@ -747,7 +747,23 @@ def self_test() -> int:
                 assert "条件格式" in str(e) and "未能原样保留" in str(e), str(e)
         finally:
             wb_chk.close()
-    print("EXPORT_CUSTOMER_XLSX_SELFTEST_OK（按表头认列/原表格式公式行序一字不动/条件格式数据有效性命名区域保留并复核/图表图片导出前阻断/右侧空列只加客户列/整网补充行单独工作表/不属范围单列/失败清旧+审计append-only/认不出与两行表头停下）")
+
+        # 负向 9（D-772 / D-509 方案甲）：对外 CSV 夹带「可降/可省」→ 客户原表加列必须拒收，不写到客户表
+        csv_reduce = d / "可降说明.external.csv"
+        _write_csv(csv_reduce, EXTERNAL_HEADER, [
+            ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "可降参考：可省 3000", "", "准价", "", ""],
+            ["", "", "", "", "", "", "", "监控摄像机 × 8", "", "库外自购", "客户自行采购（不属本报价范围）"],
+        ])
+        reduce_out = d / "客户表夹带可降.xlsx"
+        reduce_out.write_text("旧结果", encoding="utf-8")
+        try:
+            append_to_customer_xlsx(str(src), str(reduce_out), str(csv_reduce))
+            raise AssertionError("对外 CSV 夹带可降字样应拒收")
+        except ValueError as e:
+            assert "可降" in str(e) or "可省" in str(e), str(e)
+        assert not reduce_out.exists(), "拒收后旧输出必须清掉"
+        assert not Path(str(reduce_out) + ".tmp.xlsx").exists()
+    print("EXPORT_CUSTOMER_XLSX_SELFTEST_OK（按表头认列/原表格式公式行序一字不动/条件格式数据有效性命名区域保留并复核/图表图片导出前阻断/对外可降可省字样拒收/右侧空列只加客户列/整网补充行单独工作表/不属范围单列/失败清旧+审计append-only/认不出与两行表头停下）")
     return 0
 
 

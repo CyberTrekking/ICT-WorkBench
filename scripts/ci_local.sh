@@ -614,6 +614,15 @@ else
   sed -n '1,14p' /tmp/export_customer_self.log | sed 's/^/      /'
 fi
 
+# M4 D-772（D-509 方案甲）：可降合计只留内部/控制台；对外 CSV / Excel / 客户原表加列不得出现可降/可省。
+python3 scripts/check_d509_reduction_isolation.py --self-test >/tmp/d509_reduction.log 2>&1
+if [ $? -eq 0 ]; then
+  pass "M4 D-509 方案甲机检（控制台仍有 [可降] / 内部 9 列 / 对外 CSV+Excel+客户原表无 可降/可省 / 负向必拦）"
+else
+  fail "M4 D-509 方案甲机检失败"
+  sed -n '1,14p' /tmp/d509_reduction.log | sed 's/^/      /'
+fi
+
 # M4 D-771：导出审计口径门禁（Rust 方案字段指纹 vs Python 文件字节指纹必须标明口径、字段齐、append-only）。
 python3 scripts/check_delivery_audit.py --self-test >/tmp/delivery_audit_self.log 2>&1
 if [ $? -eq 0 ]; then

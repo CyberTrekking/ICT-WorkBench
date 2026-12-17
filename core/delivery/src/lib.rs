@@ -287,7 +287,7 @@ pub const INTERNAL_HEADER: [&str; 9] = [
 ];
 
 /// 对外白名单禁用词（表头与单元格均不得出现）。检查时大小写无关。
-pub const EXTERNAL_FORBIDDEN: [&str; 10] = [
+pub const EXTERNAL_FORBIDDEN: [&str; 12] = [
     "成本",
     "未知（报价单无成本价）",
     "来源",
@@ -298,6 +298,8 @@ pub const EXTERNAL_FORBIDDEN: [&str; 10] = [
     "ocr",
     "file_id",
     "内部说明",
+    "可降",
+    "可省",
 ];
 
 /// 校验面向客户的二维表是否满足 D-770 白名单与列值口径。

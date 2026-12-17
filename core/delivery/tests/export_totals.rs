@@ -260,7 +260,7 @@ fn customer_columns_and_estimate_totals_follow_d770() {
 
 #[test]
 fn external_whitelist_rejects_forbidden_fields_and_bad_enums() {
-    for bad in ["成本 700", "https://example.invalid/x", "来源：报价单", "置信度 E1", "客户标识 C-1", "OCR 原文", "file_id 123", "内部说明：别发"] {
+    for bad in ["成本 700", "https://example.invalid/x", "来源：报价单", "置信度 E1", "客户标识 C-1", "OCR 原文", "file_id 123", "内部说明：别发", "可降合计 3000", "可省 3000"] {
         let mut l = line("SKU-A", 1, 10.0, 8.0);
         l.deviation_note = bad.to_string();
         match export_rows_for(&[l.clone()], &[], true, ExportView::External).unwrap_err() {

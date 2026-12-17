@@ -320,7 +320,7 @@ def self_test() -> int:
         wb = load_workbook(out_e, data_only=True)
         try:
             flat = "\n".join(str(c) for ws in wb.worksheets for row in ws.iter_rows(values_only=True) for c in row if c is not None)
-            for bad in ("成本", "未知（报价单无成本价）", "来源", "置信度", "客户标识", "OCR", "内部说明"):
+            for bad in ("成本", "未知（报价单无成本价）", "来源", "置信度", "客户标识", "OCR", "内部说明", "可降", "可省"):
                 assert bad not in flat, f"对外表不得出现 {bad}"
             assert "700.00" not in flat and "1400.00" not in flat, "对外表不得出现成本数值"
             s = wb["汇总"]
@@ -364,6 +364,30 @@ def self_test() -> int:
             raise AssertionError("对外表夹带成本字样应拒绝")
         except ValueError:
             pass
+        # D-772 / D-509 方案甲：对外路径不得出现「可降/可省」段落、列或字样
+        fake_reduce = d / "reduce.external.csv"
+        _write_csv(fake_reduce, EXTERNAL_HEADER, [
+            ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "可降：放宽两率可省 3000", "", "准价", "", ""],
+        ])
+        try:
+            export_workbook([str(fake_reduce)], str(d / "reduce.xlsx"))
+            raise AssertionError("对外 CSV 夹带可降字样应拒绝")
+        except ValueError as e:
+            assert "可降" in str(e), str(e)
+        # 工作簿落盘守卫也要拦住（防绕过 CSV 校验直接造出含可降的对外簿）
+        bad_wb = Workbook()
+        bws = bad_wb.active
+        bws.title = "汇总"
+        bws.append(["档位"] + EXTERNAL_HEADER)
+        bws.append(["经济档", "接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "可降参考：可省 3000", "", "准价", "", ""])
+        bad_wb_path = d / "bad-reduce.xlsx"
+        bad_wb.save(bad_wb_path)
+        bad_wb.close()
+        try:
+            _check_external_workbook(bad_wb_path)
+            raise AssertionError("对外工作簿守卫应拦住可降字样")
+        except ValueError as e:
+            assert "可降" in str(e) or "可省" in str(e), str(e)
         # 4) 失败不留旧结果 + 不留临时文件
         stale_out = d / "stale.xlsx"
         stale_out.write_text("上一次的旧结果", encoding="utf-8")
