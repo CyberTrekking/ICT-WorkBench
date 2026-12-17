@@ -342,7 +342,7 @@ fn caps_vec(w: Option<String>) -> Vec<String> {
 /// 从当前目录逐级向上找仓库根（有 `.local/ictwb.db` 或 `core/registry/slot-registry.yaml` 的那一级）。
 fn find_repo_root() -> Option<std::path::PathBuf> {
     let mut cur = std::env::current_dir().ok()?;
-    for _ in 0..8 {
+    for _ in 0..14 {
         if cur.join("core/registry/slot-registry.yaml").exists() {
             return Some(cur);
         }
@@ -352,7 +352,7 @@ fn find_repo_root() -> Option<std::path::PathBuf> {
     }
     let exe = std::env::current_exe().ok()?;
     let mut cur = exe.parent()?.to_path_buf();
-    for _ in 0..8 {
+    for _ in 0..14 {
         if cur.join("core/registry/slot-registry.yaml").exists() {
             return Some(cur);
         }

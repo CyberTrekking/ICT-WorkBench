@@ -37,7 +37,9 @@ struct ContentView: View {
                         .padding(.vertical, 12)
                         .padding(.trailing, 12)
                     VStack(spacing: 0) {
-                        topbar
+                        if (tab ?? .plan) == .plan {
+                            topbar
+                        }
                         ScrollView {
                             VStack(alignment: .leading, spacing: 16) {
                                 switch tab ?? .plan {
@@ -51,7 +53,7 @@ struct ContentView: View {
                             }
                             .padding(.horizontal, 6)
                             .padding(.bottom, 22)
-                            .padding(.top, 4)
+                            .padding(.top, (tab ?? .plan) == .plan ? 4 : 12)
                             .frame(maxWidth: 1080, alignment: .leading)
                         }
                         .scrollIndicators(.never)
@@ -66,7 +68,10 @@ struct ContentView: View {
         .tint(WBTheme.accent)
         .foregroundStyle(WBTheme.ink)
         .font(.system(size: 13))
-        .task { model.loadAll() }
+        .task {
+            model.loadAll()
+            if ProcessInfo.processInfo.environment["ICTWB_VISUAL_TAB"] == "library" { tab = .library }
+        }
         // 视觉对拍专用：ICTWB_VISUAL_F1=1 时整页根视图 opacity(0)，供双帧差分取 F1。
         .opacity(ProcessInfo.processInfo.environment["ICTWB_VISUAL_F1"] == "1" ? 0 : 1)
     }
