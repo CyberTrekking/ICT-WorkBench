@@ -411,7 +411,7 @@ rm -f 临时/nowN.txt /tmp/m.txt
 - 探针语料已按 D-760 脱敏入库：`fixtures/probes/` 417 份（无真实型号/品牌），脚本在 `scripts/`，canon 基线与脱敏基线分开；原「待拍板」旧描述已按用户 2026-12-17 拍板对齐并删除（D-762）。
 - 案例5 人工成品按 3 年授权、引擎默认 1 年——已拍板「写明年限才跟随」：只写质保年限不算授权年限，仍按 1 年并出声给 3 年版选项（D-759）。
 - push 限制已取消（D-761）：私有仓可随时 push；转公开前仍需 `check_brand_history.py` rc=0 并走清洗导出脚本。
-- M3 解析栈挂账（D-764）：第 1 项本地 Tesseract 图片路径已接（只出原文、不重建单元格结构、整份 C 档 `E_NO_HEAD_TABLE`；扫描 PDF 栅格化缺口明示、待后续拍板）；第 2 项 AnyDoc 多格式固定夹具/端到端回归（docx/pptx/xls/csv/文本 PDF）、第 3 项 Xberg 默认关闭可选适配器边界评估待做。
+- M3 解析栈挂账（D-764）：第 1 项本地 Tesseract 图片路径已接（D-764；只出原文、不重建单元格结构、整份 C 档 `E_NO_HEAD_TABLE`；扫描 PDF 栅格化缺口明示、待后续拍板；T28 `audit=m3-local-tesseract` 对 `e0b29ae..938e4c2` 判 ALLOW）；第 2 项 AnyDoc 多格式固定夹具/端到端回归（docx/pptx/xls/csv/文本 PDF）、第 3 项 Xberg 默认关闭可选适配器边界评估待做。
 
 ---
 
