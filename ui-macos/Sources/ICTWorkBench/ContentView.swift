@@ -22,6 +22,8 @@ struct ContentView: View {
     @State private var model = WorkbenchModel()
     @State private var tab: MainTab? = .plan
     @State private var collapsed = false
+    @State private var libraryExpanded = true
+    @State private var librarySection: LibrarySection = .specs
 
     var body: some View {
         ZStack {
@@ -42,7 +44,7 @@ struct ContentView: View {
                                 case .plan:
                                     PlanView(model: model)
                                 case .library:
-                                    LibraryView(model: model)
+                                    LibraryView(model: model, section: $librarySection)
                                 case .settings:
                                     SettingsView(model: model)
                                 }
@@ -105,7 +107,7 @@ struct ContentView: View {
                 navItem(.plan, title: "出方案", icon: "square.and.pencil")
                     .keyboardShortcut("1", modifiers: .command)
                     .accessibilityIdentifier("UI-G01")
-                navItem(.library, title: "产品库", icon: "shippingbox")
+                libraryNavGroup
                     .accessibilityIdentifier("UI-G03")
             }
             .padding(.horizontal, 8)
@@ -162,6 +164,72 @@ struct ContentView: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .glassEffect(.regular.tint(.white.opacity(0.55)), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .accessibilityIdentifier("UI-G02")
+    }
+
+    private var libraryNavGroup: some View {
+        let active = (tab ?? .plan) == .library
+        return VStack(alignment: .leading, spacing: 2) {
+            Button {
+                if collapsed {
+                    collapsed = false
+                    libraryExpanded = true
+                    tab = .library
+                } else if active {
+                    withAnimation(.snappy(duration: 0.18)) { libraryExpanded.toggle() }
+                } else {
+                    tab = .library
+                    libraryExpanded = true
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "shippingbox")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 18)
+                    if !collapsed {
+                        Text("产品库").font(.system(size: 13, weight: active ? .semibold : .regular))
+                    }
+                    Spacer(minLength: 0)
+                    if !collapsed {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(WBTheme.ink3)
+                            .rotationEffect(.degrees(libraryExpanded ? 180 : 0))
+                    }
+                }
+                .foregroundStyle(active ? WBTheme.accentInk : WBTheme.ink2)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 9)
+                .background(active ? WBTheme.accentTint : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("产品库（点击展开 / 收起子库）")
+            if !collapsed && libraryExpanded {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(LibrarySection.allCases) { item in
+                        let selected = active && librarySection == item
+                        Button {
+                            tab = .library
+                            librarySection = item
+                        } label: {
+                            Text(item.rawValue)
+                                .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? WBTheme.accentInk : WBTheme.ink3)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.leading, 39)
+                                .padding(.trailing, 8)
+                                .padding(.vertical, 6)
+                                .background(selected ? WBTheme.accent.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 1)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
     }
 
     private func navItem(_ target: MainTab, title: String, icon: String) -> some View {
@@ -925,7 +993,7 @@ struct PlanView: View {
 @MainActor
 struct LibraryView: View {
     let model: WorkbenchModel
-    @State private var section: LibrarySection = .specs
+    @Binding var section: LibrarySection
     @State private var query = ""
     @State private var role = ""
     @State private var hoverSku = ""
@@ -940,23 +1008,27 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("产品库").font(.system(size: 15, weight: .bold)).foregroundStyle(WBTheme.ink)
+                Text(section.rawValue)
+                    .font(.system(size: 11))
+                    .foregroundStyle(WBTheme.ink3)
+                Spacer()
+                if let lib = model.library, lib.available {
+                    Text("共 \(lib.total) 个型号 · 只读快照")
+                        .font(.system(size: 10))
+                        .foregroundStyle(WBTheme.ink3)
+                        .help(lib.dbPath)
+                }
+            }
             if let lib = model.library, !lib.available {
-                Text(lib.note).foregroundStyle(.secondary)
+                Text(lib.note).font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
             }
-            if let lib = model.library, lib.available {
-                Text("共 \(lib.total) 个型号 · 只读快照（\(lib.dbPath)）")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Picker("产品库视图", selection: $section) {
-                ForEach(LibrarySection.allCases) { s in Text(s.rawValue).tag(s) }
-            }
-            .pickerStyle(.segmented)
         }
-        .padding(16)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard()
+        .wbCard(padding: 0)
         .accessibilityIdentifier("UI-L01")
 
         if let lib = model.library, lib.available {
