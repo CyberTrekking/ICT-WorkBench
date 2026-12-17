@@ -2029,6 +2029,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ictwb-egress"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ictwb-evidence"
 version = "0.0.0"
 
@@ -2044,9 +2051,14 @@ dependencies = [
 name = "ictwb-ffi"
 version = "0.0.0"
 dependencies = [
+ "ictwb-delivery",
+ "ictwb-egress",
  "ictwb-ingest",
  "ictwb-match",
+ "ictwb-model-minimal",
  "ictwb-schema",
+ "ictwb-scoring",
+ "rusqlite",
  "serde",
  "serde_json",
  "uniffi",

@@ -676,6 +676,33 @@ else
   cat /tmp/m5_shells_self.log /tmp/m5_shells_static.log | sed -n '1,12p' | sed 's/^/      /'
 fi
 
+# M5 第三项：UI 契约双壳落点对拍（31 must + 4 replaced 两侧都有标记，2 removed 无旧标记且有只读替代说明）。
+if python3 scripts/check_ui_parity.py --self-test >/tmp/m5_ui_parity_self.log 2>&1 \
+   && python3 scripts/check_ui_parity.py --static >/tmp/m5_ui_parity_static.log 2>&1; then
+  pass "M5 UI 契约双壳落点对拍（自检正反例通过 / 35 must+replaced 双侧落点 / 2 removed 只读说明）"
+else
+  fail "M5 UI 契约双壳落点对拍失败"
+  cat /tmp/m5_ui_parity_self.log /tmp/m5_ui_parity_static.log | sed -n '1,12p' | sed 's/^/      /'
+fi
+
+# M5 跨绑定一致性：同一文本走 A/B 两版核心入口，版本/模型哈希/方案指纹逐字段一致（基线 fixtures/m5-cross-binding.json）。
+if python3 scripts/check_m5_cross_binding.py --self-test >/tmp/m5_cross_self.log 2>&1 \
+   && python3 scripts/check_m5_cross_binding.py --static >/tmp/m5_cross_static.log 2>&1; then
+  pass "M5 跨绑定一致性门禁（自检正反例通过 / FFI+Swift+Tauri 入口齐 / 基线指纹一致）"
+else
+  fail "M5 跨绑定一致性门禁失败"
+  cat /tmp/m5_cross_self.log /tmp/m5_cross_static.log | sed -n '1,12p' | sed 's/^/      /'
+fi
+
+# M5 图标资产门禁（七尺寸 / 不透明底 / 无文字 / 品牌中性 / 16pt 三节点连通域 / 对比度 / 三外观）。
+if python3 scripts/check_icon.py --self-test >/tmp/m5_icon_self.log 2>&1 \
+   && python3 scripts/check_icon.py --static >/tmp/m5_icon_static.log 2>&1; then
+  pass "M5 应用图标门禁（七尺寸齐全 / 16pt 连通域=3 / 对比度>=3:1 / 三外观齐全 / 负向含文字必拦）"
+else
+  fail "M5 应用图标门禁失败"
+  cat /tmp/m5_icon_self.log /tmp/m5_icon_static.log | sed -n '1,12p' | sed 's/^/      /'
+fi
+
 # 放锁的唯一正常口：走到这里说明所有检查都跑完了，锁可以放。
 CI_REACHED_END=1
 exit "$FAIL"

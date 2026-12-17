@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "probe": "cross_binding_probe",
+  "probe_text": "办公楼需要2台24个千兆电口接入交换机",
+  "core_version": "0.0.0",
+  "model_version": "builtin-normalizer-v1",
+  "model_sha256": "6201e00f42d9e47799febc21f08a4062f060565eb414f25b921db2c3af2dfb82",
+  "status": "parsed",
+  "tiers": 3,
+  "plan_sha256": "f64fccf659b2f74105b2cadce75797f9b37bd3d7149e5d278fead444cd9a6a4b",
+  "note": "仅版本 / 哈希 / 状态 / 档位数；不含业务型号与价格明文。A 版 UniFFI 与 B 版 Tauri invoke 必须逐字段一致。"
+}

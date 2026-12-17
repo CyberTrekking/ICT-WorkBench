@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "name": "AppIcon",
+  "appearances": ["default", "dark", "mono"],
+  "layers": [
+    {
+      "id": "background",
+      "kind": "background",
+      "opaque": true,
+      "assets": {
+        "default": "Assets/background-default.png",
+        "dark": "Assets/background-dark.png"
+      }
+    },
+    {
+      "id": "subject",
+      "kind": "content",
+      "opaque": false,
+      "assets": {
+        "default": "Assets/background-default.png",
+        "dark": "Assets/background-dark.png",
+        "mono": "Assets/mono.png"
+      }
+    }
+  ],
+  "mono": {
+    "asset": "Assets/mono.png",
+    "grayscale_only": true
+  },
+  "note": "最小 Icon Composer 兼容工程结构（无外部工具生成）；三分层由源稿 icon-source.svg 统一导出。"
+}

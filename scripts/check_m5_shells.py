@@ -38,12 +38,18 @@ REQUIRED = [
     "ui-macos/Sources/ICTWorkBench/ContentView.swift",
     "ui-macos/Sources/ICTWorkBenchKit/EngineStatusModel.swift",
     "ui-macos/Sources/ICTWorkBenchKit/DemandPreviewModel.swift",
+    "ui-macos/Sources/ICTWorkBenchKit/WorkbenchModels.swift",
+    "ui-macos/Tests/ICTWorkBenchTests/WorkbenchTests.swift",
+    "ui-macos/Tests/ICTWorkBenchTests/CrossBindingTests.swift",
+    "core/ingest/src/plan_preview.rs",
     "ui-macos/Sources/ICTWorkBenchFFI/ictwb_ffi.swift",
     "ui-macos/Sources/ictwb_ffiFFI/include/module.modulemap",
     "ui-tauri/package.json",
     "ui-tauri/package-lock.json",
     "ui-tauri/src/App.svelte",
     "ui-tauri/src/lib/preview.js",
+    "ui-tauri/src/lib/workbench.js",
+    "ui-tauri/tests/workbench.test.mjs",
     "ui-tauri/src-tauri/src/lib.rs",
     "ui-tauri/src-tauri/Cargo.toml",
     "ui-tauri/src-tauri/tauri.conf.json",
@@ -58,7 +64,7 @@ FORBIDDEN = [
         ),
         "壳层出现网络访问",
     ),
-    (re.compile(r"sqlite|rusqlite|ictwb_db|SELECT\s+", re.I), "壳层直接访问数据库 / SQL"),
+    (re.compile(r"sqlite|rusqlite|ictwb_db|(?:^|[;'\"\s])SELECT\s+(?:(?!<select)[\s\S])*?\bFROM\b", re.I), "壳层直接访问数据库 / SQL"),
     (
         re.compile(
             r"\b(?:hyper|socket2|reqwest|ureq|tonic|axum|warp)\b|std::net|TcpStream", re.I
@@ -121,6 +127,7 @@ def check_static(root: Path = ROOT) -> list[str]:
     swift_view = (root / "ui-macos/Sources/ICTWorkBench/ContentView.swift").read_text(encoding="utf-8")
     swift_model = (root / "ui-macos/Sources/ICTWorkBenchKit/EngineStatusModel.swift").read_text(encoding="utf-8")
     swift_preview = (root / "ui-macos/Sources/ICTWorkBenchKit/DemandPreviewModel.swift").read_text(encoding="utf-8")
+    swift_wb = (root / "ui-macos/Sources/ICTWorkBenchKit/WorkbenchModels.swift").read_text(encoding="utf-8")
     tauri_lib = (root / "ui-tauri/src-tauri/src/lib.rs").read_text(encoding="utf-8")
     tauri_app = (root / "ui-tauri/src/App.svelte").read_text(encoding="utf-8")
     if "engineStatus()" not in swift_model:
@@ -135,10 +142,22 @@ def check_static(root: Path = ROOT) -> list[str]:
         errors.append("Svelte 壳未通过 invoke 调用 engine_status")
     if "invoke('parse_demand_preview'" not in tauri_app:
         errors.append("Svelte 壳未通过 invoke 调用 parse_demand_preview")
-    if "EngineStatus" not in swift_view:
+    if "engineStatus()" not in swift_view and "EngineStatus" not in swift_view:
         errors.append("Swift 视图未消费 EngineStatus")
     if "DemandPreview" not in swift_view:
         errors.append("Swift 视图未消费 DemandPreview")
+    if "engineStatus()" not in swift_wb and "engineStatus()" not in swift_view:
+        errors.append("Swift 壳未调用 core 的 engineStatus()")
+    if "settingsSnapshot()" not in swift_wb or "librarySnapshot()" not in swift_wb:
+        errors.append("Swift 工作台模型未调用 settingsSnapshot()/librarySnapshot()")
+    if "planPreview(text:" not in swift_wb or "exportPlanCsv(text:" not in swift_wb:
+        errors.append("Swift 工作台模型未调用 planPreview/exportPlanCsv")
+    for core_fn in ("settings_snapshot", "library_snapshot", "plan_preview", "export_plan_csv", "cross_binding_probe"):
+        if core_fn not in tauri_lib:
+            errors.append(f"Tauri 命令层未覆盖 core 的 {core_fn}")
+    for core_fn in ("settings_snapshot", "library_snapshot", "plan_preview", "export_plan_csv"):
+        if f"invoke('{core_fn}'" not in tauri_app:
+            errors.append(f"Svelte 壳未通过 invoke 调用 {core_fn}")
 
     for rel_dir in SHELL_DIRS:
         base = root / rel_dir
@@ -255,6 +274,7 @@ def self_test() -> None:
         ("use hyper::Client;\n", "注入网络客户端依赖（hyper）"),
         ("const rows = preview.lines.map((l) => String(l.qty));\n", "干净展示代码"),
         ("const text = constraintLabel(item);\n", "干净约束文案映射"),
+        ("<select value={roleFilter} aria-label=\"按角色筛选\"></select>\n", "干净 Svelte select 标签"),
     ]
     for text, name in bad_cases[:4]:
         if not scan_text(text):
@@ -288,15 +308,17 @@ def self_test() -> None:
             dst = root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             if rel == "ui-macos/Sources/ICTWorkBench/ContentView.swift":
-                dst.write_text("import SwiftUI\n// EngineStatus DemandPreview\n", encoding="utf-8")
+                dst.write_text("import SwiftUI\n// EngineStatus DemandPreview engineStatus()\n", encoding="utf-8")
             elif rel == "ui-macos/Sources/ICTWorkBenchKit/EngineStatusModel.swift":
                 dst.write_text("// engineStatus()\n", encoding="utf-8")
             elif rel == "ui-macos/Sources/ICTWorkBenchKit/DemandPreviewModel.swift":
                 dst.write_text("// parseDemandPreview(text:\n", encoding="utf-8")
+            elif rel == "ui-macos/Sources/ICTWorkBenchKit/WorkbenchModels.swift":
+                dst.write_text("// settingsSnapshot() librarySnapshot() planPreview(text: exportPlanCsv(text:\n", encoding="utf-8")
             elif rel == "ui-tauri/src-tauri/src/lib.rs":
-                dst.write_text("// core_ffi::engine_status()\n// core_ffi::parse_demand_preview(\n", encoding="utf-8")
+                dst.write_text("// core_ffi::engine_status()\n// core_ffi::parse_demand_preview(\n// settings_snapshot library_snapshot plan_preview export_plan_csv cross_binding_probe\n", encoding="utf-8")
             elif rel == "ui-tauri/src/App.svelte":
-                dst.write_text("// invoke('engine_status')\n// invoke('parse_demand_preview')\n", encoding="utf-8")
+                dst.write_text("// invoke('engine_status')\n// invoke('parse_demand_preview')\n// invoke('settings_snapshot' invoke('library_snapshot' invoke('plan_preview' invoke('export_plan_csv'\n", encoding="utf-8")
             elif rel == "ui-tauri/src-tauri/Cargo.toml":
                 dst.write_text("[dependencies]\nictwb-ffi = { path = '../../core/ffi' }\n", encoding="utf-8")
             elif rel == "ui-macos/Sources/ICTWorkBenchFFI/ictwb_ffi.swift":

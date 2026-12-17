@@ -243,15 +243,42 @@ typedef void (*UniffiForeignFutureCompleteVoid)(uint64_t, UniffiForeignFutureRes
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_CROSS_BINDING_PROBE
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_CROSS_BINDING_PROBE
+RustBuffer uniffi_ictwb_ffi_fn_func_cross_binding_probe(RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_ENGINE_STATUS
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_ENGINE_STATUS
 RustBuffer uniffi_ictwb_ffi_fn_func_engine_status(RustCallStatus *_Nonnull out_status
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_EXPORT_PLAN_CSV
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_EXPORT_PLAN_CSV
+RustBuffer uniffi_ictwb_ffi_fn_func_export_plan_csv(RustBuffer text, RustBuffer tier_key, RustBuffer path, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_LIBRARY_SNAPSHOT
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_LIBRARY_SNAPSHOT
+RustBuffer uniffi_ictwb_ffi_fn_func_library_snapshot(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_PARSE_DEMAND_PREVIEW
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_PARSE_DEMAND_PREVIEW
 RustBuffer uniffi_ictwb_ffi_fn_func_parse_demand_preview(RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_PLAN_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_PLAN_PREVIEW
+RustBuffer uniffi_ictwb_ffi_fn_func_plan_preview(RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_SETTINGS_SNAPSHOT
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_SETTINGS_SNAPSHOT
+RustBuffer uniffi_ictwb_ffi_fn_func_settings_snapshot(RustCallStatus *_Nonnull out_status
+    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_ICTWB_FFI_RUSTBUFFER_ALLOC
@@ -514,15 +541,45 @@ void ffi_ictwb_ffi_rust_future_free_void(uint64_t handle
 void ffi_ictwb_ffi_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_CROSS_BINDING_PROBE
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_CROSS_BINDING_PROBE
+uint16_t uniffi_ictwb_ffi_checksum_func_cross_binding_probe(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_ENGINE_STATUS
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_ENGINE_STATUS
 uint16_t uniffi_ictwb_ffi_checksum_func_engine_status(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_EXPORT_PLAN_CSV
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_EXPORT_PLAN_CSV
+uint16_t uniffi_ictwb_ffi_checksum_func_export_plan_csv(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_LIBRARY_SNAPSHOT
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_LIBRARY_SNAPSHOT
+uint16_t uniffi_ictwb_ffi_checksum_func_library_snapshot(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_PARSE_DEMAND_PREVIEW
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_PARSE_DEMAND_PREVIEW
 uint16_t uniffi_ictwb_ffi_checksum_func_parse_demand_preview(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_PLAN_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_PLAN_PREVIEW
+uint16_t uniffi_ictwb_ffi_checksum_func_plan_preview(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_SETTINGS_SNAPSHOT
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_SETTINGS_SNAPSHOT
+uint16_t uniffi_ictwb_ffi_checksum_func_settings_snapshot(void
     
 );
 #endif

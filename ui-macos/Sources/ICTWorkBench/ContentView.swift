@@ -1,129 +1,571 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import ICTWorkBenchFFI
 import ICTWorkBenchKit
 
+enum MainTab: Hashable {
+    case plan
+    case library
+    case settings
+}
+
+enum LibrarySection: String, CaseIterable, Identifiable {
+    case specs = "型号规格与报价"
+    case subs = "替代兼容图谱"
+    case cases = "规则与案例"
+    var id: String { rawValue }
+}
+
 @MainActor
 struct ContentView: View {
-    @State private var model = EngineStatusModel()
-    @State private var previewModel = DemandPreviewModel()
-    @State private var draft = ""
+    @State private var model = WorkbenchModel()
+    @State private var tab: MainTab? = .plan
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Text("ICT WorkBench")
-                        .font(.largeTitle.bold())
-
-                    if let status = model.status {
-                        statusCard(status)
-                    } else {
-                        Text("未读取到核心状态")
-                            .foregroundStyle(.secondary)
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            sidebar
+                .navigationSplitViewColumnWidth(min: 180, ideal: 232, max: 380)
+        } detail: {
+            VStack(spacing: 0) {
+                topbar
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        switch tab ?? .plan {
+                        case .plan:
+                            PlanView(model: model)
+                        case .library:
+                            LibraryView(model: model)
+                        case .settings:
+                            SettingsView(model: model)
+                        }
                     }
-
-                    demandPreviewSection
+                    .padding(20)
+                    .frame(maxWidth: 1080, alignment: .leading)
                 }
-                .padding(24)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationTitle("需求解析预览")
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .task {
-            model.load()
+            model.loadAll()
         }
     }
 
-    private var demandPreviewSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("文本需求解析（只读）")
-                .font(.headline)
-            Text("输入需求文本后交给核心解析；本页只展示核心返回的清单与结构化槽位。")
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("ICT WorkBench").font(.headline)
+                Spacer()
+                Button {
+                    columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+                } label: {
+                    Image(systemName: columnVisibility == .detailOnly ? "sidebar.right" : "sidebar.left")
+                }
+                .buttonStyle(.borderless)
+                .help("折叠 / 展开侧栏")
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+
+            List(selection: $tab) {
+                Section("）") {
+                    Label("出方案", systemImage: "square.and.pencil")
+                        .tag(MainTab.plan)
+                        .keyboardShortcut("1", modifiers: .command)
+                    DisclosureGroup("产品库") {
+                        Text("型号规格与报价").tag(MainTab.library)
+                        Text("替代兼容图谱").tag(MainTab.library)
+                        Text("规则与案例").tag(MainTab.library)
+                    }
+                    .accessibilityIdentifier("UI-G03")
+                    Label("设置", systemImage: "gearshape")
+                        .tag(MainTab.settings)
+                        .keyboardShortcut("3", modifiers: .command)
+                }
+            }
+            .listStyle(.sidebar)
+            .accessibilityIdentifier("UI-G01")
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("内置模型（只读）").font(.caption).foregroundStyle(.secondary)
+                Text(model.settings?.modelVersion ?? "读取中").font(.callout)
+                Text(model.settings?.modelIntegrityOk == true ? "完整性校验通过" : "状态不可用")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker("本地模型快速选择", selection: .constant("builtin")) {
+                    Text("当前：内置最小模型").tag("builtin")
+                }
+                .labelsHidden()
+                .disabled(true)
+                Text("后期可选本地模型入口暂为空；无 Token、无网络调用。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(12)
+            .accessibilityIdentifier("UI-G06")
+        }
+        .accessibilityIdentifier("UI-G02")
+    }
+
+    private var topbar: some View {
+        HStack(spacing: 12) {
+            Text("核心只读切片").font(.caption).foregroundStyle(.secondary)
+            Text("\(model.settings?.productName ?? "ICT WorkBench") · v\(model.settings?.coreVersion ?? "—")")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("设置") { tab = .settings }
+                .buttonStyle(.borderless)
+                .keyboardShortcut("3", modifiers: .command)
+                .help("设置（⌘3）")
+                .accessibilityIdentifier("UI-G05")
+            Button("重新读取") { model.loadAll() }
+                .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+        .background(.regularMaterial)
+        .accessibilityIdentifier("UI-G04")
+    }
+}
+
+@MainActor
+struct PlanView: View {
+    let model: WorkbenchModel
+    @State private var previewModel = DemandPreviewModel()
+    @State private var draft = ""
+    @State private var attachments: [String] = []
+    @State private var prefs = ""
+    @State private var importing = false
+    @State private var answers: [String: String] = [:]
+    @State private var activeTier = "economy"
+    @State private var confirmed: Set<String> = []
+    @State private var overrides: [String: String] = [:]
+    @State private var editingIndex: Int?
+    @State private var pickSku = ""
+    @State private var exportPath = ""
+
+    private var preview: DemandPreview? { previewModel.preview }
+    private var plan: PlanPreviewView? { model.plan }
+    private var selectedTier: PlanTierView? {
+        plan?.tiers.first(where: { $0.tier == activeTier }) ?? plan?.tiers.first
+    }
+    private var progress: Double {
+        if let plan, !plan.tiers.isEmpty { return 1.0 }
+        if let preview, preview.status != "refused", !preview.lines.isEmpty { return 0.6 }
+        return 0.0
+    }
+    private var ready: Bool {
+        guard let preview else { return false }
+        return preview.status != "refused" && !preview.lines.isEmpty
+    }
+    private var questions: [AskQuestionView] {
+        if let q = plan?.questions, !q.isEmpty { return Array(q.prefix(3)) }
+        let all = model.settings?.askQuestions ?? []
+        let maxQ = Int(model.settings?.askMaxQuestions ?? 3)
+        return Array(all.prefix(maxQ))
+    }
+
+    var body: some View {
+        coreStatusBlock
+        demandInput
+        if let preview { profileBlock(preview) }
+        questionsBlock
+        completenessBlock
+        if let plan {
+            assumptionsBlock(plan)
+            tierBlock(plan)
+            if let tier = selectedTier {
+                resultBlock(tier)
+                totalsBlock(tier)
+                exportBlock(tier)
+                auditBlock(tier)
+            }
+        }
+        if let editingIndex, let tier = selectedTier, tier.rows.indices.contains(editingIndex) {
+            skuPickerSheet(tier: tier, index: editingIndex)
+        }
+    }
+
+    private var coreStatusBlock: some View {
+        let status = engineStatus()
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("核心已连接").font(.headline)
+            row("已登记槽位", "\(status.registeredSlots)")
+            row("可判定槽位", "\(status.judgeableSlots)")
+            row("证据等级", status.evidenceGrades.joined(separator: " · "))
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var demandInput: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("需求接入").font(.headline)
+            Text("文字直接输入或粘贴；图片 / 文件可拖拽或选择，本端只登记文件名，不解析内容。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             TextEditor(text: $draft)
                 .font(.body)
                 .frame(minHeight: 96)
                 .padding(8)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            Button("解析需求") {
-                previewModel.parse(text: draft)
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
+            HStack {
+                Button("选择图片 / 文件") { importing = true }
+                Button("解析需求") { previewModel.parse(text: draft) }
+                    .buttonStyle(.borderedProminent)
             }
-            .buttonStyle(.borderedProminent)
-
-            if let preview = previewModel.preview {
-                previewCard(preview)
+            if !attachments.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(Array(attachments.enumerated()), id: \.offset) { index, name in
+                            HStack(spacing: 4) {
+                                Text(name).font(.caption)
+                                Button("×") { attachments.remove(at: index) }.buttonStyle(.borderless)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(.quaternary, in: Capsule())
+                        }
+                    }
+                }
+            }
+            if let error = preview?.error, !error.isEmpty {
+                Text("核心说明：\(error)").font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(20)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("UI-P01")
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result {
+                attachments.append(contentsOf: urls.map(\.lastPathComponent))
+            }
+        }
     }
 
-    private func previewCard(_ preview: DemandPreview) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            row("状态", statusLabel(preview.status))
-            if let line = preview.normalizationLine {
-                Text(line)
-                    .font(.caption)
-                    .textSelection(.enabled)
+    private func profileBlock(_ preview: DemandPreview) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("需求画像").font(.headline)
+            if let warning = preview.capacityWarning {
+                Text("能力表提示：\(warning)").font(.caption).foregroundStyle(.orange)
             }
-            Text(preview.human)
-                .font(.callout)
-                .textSelection(.enabled)
+            HStack(alignment: .top, spacing: 12) {
+                profileCell("意图", WorkbenchFormat.statusLabel(preview.status))
+                VStack(alignment: .leading) {
+                    Text("偏好").font(.caption).foregroundStyle(.secondary)
+                    TextField("中性偏好备注", text: $prefs)
+                }
+                profileCell("附件", "\(attachments.count) 个（仅登记文件名）")
+                profileCell("结构化槽位", "\(preview.lines.count) 层")
+            }
+            if let line = preview.normalizationLine { Text(line).font(.caption) }
+            Text(preview.human).font(.callout).textSelection(.enabled)
+            ForEach(Array(preview.lines.enumerated()), id: \.offset) { _, line in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(line.label) · \(line.`class`.isEmpty ? "—" : line.`class`) · \(line.qty) 台")
+                        .font(.callout.bold())
+                    ForEach(Array(line.hard.enumerated()), id: \.offset) { _, item in
+                        Text("硬约束：" + constraintLabel(item)).font(.caption)
+                    }
+                    ForEach(Array(line.expect.enumerated()), id: \.offset) { _, item in
+                        Text("期望：" + constraintLabel(item)).font(.caption)
+                    }
+                    if let basis = line.portBasis, !basis.isEmpty {
+                        Text("口径：\(basis)").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+            }
+            if !preview.parseNotes.isEmpty {
+                Text("提示：" + preview.parseNotes.joined(separator: "；")).font(.caption)
+            }
+            if !preview.outOfScope.isEmpty {
+                Text("不属本报价范围：" + preview.outOfScope.joined(separator: "；")).font(.caption)
+            }
+            if !preview.beyondCapacity.isEmpty {
+                Text("超出产品库能力：" + preview.beyondCapacity.joined(separator: "；")).font(.caption)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("UI-P02")
+    }
 
-            if !preview.lines.isEmpty {
-                Text("结构化层")
-                    .font(.subheadline.bold())
-                ForEach(Array(preview.lines.enumerated()), id: \.offset) { _, line in
+    private var questionsBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("完善需求补填").font(.headline)
+            Text("问题由 core 提供，最多 \(model.settings?.askMaxQuestions ?? 3) 题；答不出可跳过，core 会按常见情况假设并在结果页标注可改。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            if questions.isEmpty {
+                Text("暂无待补问题。").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(questions, id: \.id) { q in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("\(line.label) · \(line.`class`.isEmpty ? "—" : line.`class`) · \(line.qty) 台")
-                            .font(.callout.bold())
-                        ForEach(Array(line.hard.enumerated()), id: \.offset) { _, item in
-                            Text("硬约束：" + constraintLabel(item))
-                                .font(.caption)
-                        }
-                        ForEach(Array(line.expect.enumerated()), id: \.offset) { _, item in
-                            Text("期望：" + constraintLabel(item))
-                                .font(.caption)
-                        }
-                        if let basis = line.portBasis, !basis.isEmpty {
-                            Text("口径：\(basis)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        Text(q.text).font(.callout.bold())
+                        HStack {
+                            ForEach(q.options, id: \.self) { opt in
+                                Button(opt) { answers[q.id] = opt }
+                                    .buttonStyle(.bordered)
+                                    .tint(answers[q.id] == opt ? .accentColor : .secondary)
+                            }
+                            if let chosen = answers[q.id] {
+                                Text("已选：\(chosen)").font(.caption)
+                            }
                         }
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
                 }
             }
-            if !preview.parseNotes.isEmpty {
-                Text("提示：" + preview.parseNotes.joined(separator: "；"))
-                    .font(.caption)
-            }
-            if !preview.outOfScope.isEmpty {
-                Text("不属本报价范围：" + preview.outOfScope.joined(separator: "；"))
-                    .font(.caption)
-            }
-            if !preview.beyondCapacity.isEmpty {
-                Text("超出产品库能力：" + preview.beyondCapacity.joined(separator: "；"))
-                    .font(.caption)
-            }
-            if let error = preview.error {
-                Text("核心说明：\(error)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("UI-P04")
     }
 
-    private func statusLabel(_ status: String) -> String {
-        switch status {
-        case "parsed": "已解析"
-        case "normalized": "归一化后解析"
-        case "refused": "未解析"
-        default: status
+    private var completenessBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("完备度").font(.headline)
+            ProgressView(value: progress)
+            Text("\(Int(progress * 100))%").font(.caption).foregroundStyle(.secondary)
+            if !ready {
+                Text("当前清单仅为预览：未满足前置条件（核心未解析出可用层或解析被拒），不能生成真实方案。")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            Button("生成三档方案（只读预览）") {
+                model.runPlan(text: draft)
+                activeTier = model.plan?.tiers.first?.tier ?? "economy"
+                exportPath = WorkbenchFormat.exportTargetName(activeTier)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!ready)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("UI-P03")
+    }
+
+    private func assumptionsBlock(_ plan: PlanPreviewView) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("假设与提示").font(.headline)
+            if !plan.parseNotes.isEmpty {
+                Text("解析提示：" + plan.parseNotes.joined(separator: "；")).font(.caption)
+            }
+            ForEach(plan.notices, id: \.self) { Text($0).font(.caption) }
+            if !plan.questions.isEmpty {
+                Text("核心还有待补问题：" + plan.questions.map(\.text).joined(separator: "；"))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            if let tier = selectedTier {
+                ForEach(Array(tier.rows.enumerated()), id: \.offset) { _, row in
+                    if !row.note.isEmpty {
+                        let assumed = row.note.contains("假设") ? "（这是按常见情况假设的，可改）" : ""
+                        Text("\(row.layer) · \(row.sku)：\(row.note)\(assumed)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("UI-P04b")
+    }
+
+    private func tierBlock(_ plan: PlanPreviewView) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("三档方案").font(.headline)
+            HStack {
+                ForEach(plan.tiers, id: \.tier) { tier in
+                    Button("\(tier.label) · 单价合计 \(WorkbenchFormat.money(tier.totalPrice))") {
+                        activeTier = tier.tier
+                        exportPath = WorkbenchFormat.exportTargetName(tier.tier)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(activeTier == tier.tier ? .accentColor : .secondary)
+                }
+            }
+            if let tier = selectedTier {
+                Text("配置来源：\(plan.configSource) · 候选数：\(plan.candidatesCount) · 可交付：\(tier.deliverable ? "是" : "否")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if !tier.blockers.isEmpty {
+                    Text("阻断：" + tier.blockers.joined(separator: "；")).font(.caption).foregroundStyle(.orange)
+                }
+                if !tier.missing.isEmpty {
+                    Text("缺口：" + tier.missing.joined(separator: "；")).font(.caption)
+                }
+                if !tier.orphans.isEmpty {
+                    Text("孤儿件：" + tier.orphans.joined(separator: "；")).font(.caption)
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("UI-P05")
+    }
+
+    private func resultBlock(_ tier: PlanTierView) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("配单结果与人工核对").font(.headline)
+            Text("未确认项导出时保留待复核标识；人工改型号后合计仍按 core 原结果展示，需重新校验。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                Text("层").frame(width: 110, alignment: .leading)
+                Text("型号").frame(maxWidth: .infinity, alignment: .leading)
+                Text("数量").frame(width: 50)
+                Text("单价").frame(width: 80)
+                Text("操作").frame(width: 170)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            ForEach(Array(tier.rows.enumerated()), id: \.offset) { index, row in
+                let key = "\(tier.tier):\(index)"
+                HStack(alignment: .top) {
+                    Text(row.layer).frame(width: 110, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.sku)
+                        if let ov = overrides[key] {
+                            Text("人工改型 → \(ov)（待 core 复核）").font(.caption).foregroundStyle(.orange)
+                        }
+                        if confirmed.contains(key) {
+                            Text("已确认").font(.caption).foregroundStyle(.green)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("\(row.qty)").frame(width: 50)
+                    Text(WorkbenchFormat.money(row.unitPrice)).frame(width: 80)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Button(confirmed.contains(key) ? "取消确认" : "确认") {
+                            if confirmed.contains(key) {
+                                confirmed.remove(key)
+                                model.confirm(tier: tier.label, row: row, on: false)
+                            } else {
+                                confirmed.insert(key)
+                                model.confirm(tier: tier.label, row: row, on: true)
+                            }
+                        }
+                        Button("改型号") {
+                            editingIndex = index
+                            pickSku = model.library?.skus.first?.sku ?? row.sku
+                        }
+                    }
+                    .frame(width: 170, alignment: .leading)
+                }
+                Divider()
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("UI-P06")
+    }
+
+    private func skuPickerSheet(tier: PlanTierView, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("选择替代型号").font(.headline)
+            Picker("型号", selection: $pickSku) {
+                ForEach(model.library?.skus ?? [], id: \.sku) { sku in
+                    Text("\(sku.sku) · \(sku.series)").tag(sku.sku)
+                }
+            }
+            HStack {
+                Button("取消") { editingIndex = nil }
+                Button("保存改型") {
+                    let key = "\(tier.tier):\(index)"
+                    overrides[key] = pickSku
+                    model.changeModel(tier: tier.label, row: tier.rows[index], to: pickSku)
+                    editingIndex = nil
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+
+    private func totalsBlock(_ tier: PlanTierView) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("合计").font(.headline)
+            row("合计单价（用户参考价）", WorkbenchFormat.money(tier.totalPrice))
+            row("合计成本", WorkbenchFormat.money(tier.totalCost))
+            row("合计数量", "\(tier.totalQty)")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("UI-P07")
+    }
+
+    private func exportBlock(_ tier: PlanTierView) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("导出（对外报价 CSV）").font(.headline)
+            Text("由 core 对外白名单与守卫校验后原子落盘，本机审计追加记录；不含成本列。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                TextField("导出路径", text: $exportPath)
+                Button("导出当前档") {
+                    model.export(text: draft, tier: tier.tier, path: exportPath)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            if !model.exportMessage.isEmpty {
+                Text(model.exportMessage).font(.caption)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("UI-P08")
+    }
+
+    private func auditBlock(_ tier: PlanTierView) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("人工确认与案例经验").font(.headline)
+            Button("加入案例经验") { model.addCaseExperience(tier: tier) }
+            Text("人工确认与修改均记入本机审计留痕；案例经验为可选，永不覆盖规则铁律。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ForEach(model.auditLog, id: \.self) { line in
+                Text(line).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("UI-P09")
+    }
+
+    private func profileCell(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.callout)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).monospacedDigit()
         }
     }
 
@@ -136,28 +578,440 @@ struct ContentView: View {
         default: "\(item.slot) \(item.comparator) \(item.value)"
         }
     }
+}
 
-    private func statusCard(_ status: EngineStatus) -> some View {
+@MainActor
+struct LibraryView: View {
+    let model: WorkbenchModel
+    @State private var section: LibrarySection = .specs
+    @State private var query = ""
+    @State private var role = ""
+    @State private var hoverSku = ""
+    @State private var modalSku: LibrarySkuView?
+    @State private var supplementInput = ""
+    @State private var supplementNote = ""
+    @AppStorage("ictwb.library.costColumn") private var costColumn = "none"
+
+    private var skus: [LibrarySkuView] { model.library?.skus ?? [] }
+    private var filtered: [LibrarySkuView] {
+        WorkbenchFormat.filterSkus(skus, query: query, role: role)
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("核心已连接")
-                .font(.headline)
-            row("已登记槽位", "\(status.registeredSlots)")
-            row("可判定槽位", "\(status.judgeableSlots)")
-            row("证据等级", status.evidenceGrades.joined(separator: " · "))
+            if let lib = model.library, !lib.available {
+                Text(lib.note).foregroundStyle(.secondary)
+            }
+            if let lib = model.library, lib.available {
+                Text("共 \(lib.total) 个型号 · 只读快照（\(lib.dbPath)）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Picker("产品库视图", selection: $section) {
+                ForEach(LibrarySection.allCases) { s in Text(s.rawValue).tag(s) }
+            }
+            .pickerStyle(.segmented)
         }
-        .padding(20)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("UI-L01")
+
+        if let lib = model.library, lib.available {
+            switch section {
+            case .specs:
+                specsBlock(lib)
+            case .subs:
+                subsBlock(lib)
+            case .cases:
+                casesBlock(lib)
+                rulesBlock(lib)
+            }
+        }
+    }
+
+    private func specsBlock(_ lib: LibrarySnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("型号规格与报价").font(.headline)
+            HStack {
+                TextField("按表头筛选型号 / 系列 / 角色", text: $query)
+                Picker("角色", selection: $role) {
+                    Text("全部角色").tag("")
+                    ForEach(WorkbenchFormat.roles(skus), id: \.self) { Text($0).tag($0) }
+                }
+                .frame(width: 160)
+                Picker("成本价候选列", selection: $costColumn) {
+                    Text("成本价列：不显示").tag("none")
+                    Text("成本价列：显示成本价").tag("cost")
+                }
+                .frame(width: 200)
+                Text("单价（用户参考价）固定").font(.caption).foregroundStyle(.secondary)
+            }
+            headerRow(["型号", "系列", "角色", "单价（用户参考价）"] + (costColumn == "cost" ? ["成本价（候选）"] : []) + ["热卖", "补录"])
+            ForEach(filtered, id: \.sku) { sku in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(sku.sku).frame(minWidth: 120, alignment: .leading)
+                        Text(sku.series).frame(minWidth: 100, alignment: .leading)
+                        Text(sku.role).frame(minWidth: 70, alignment: .leading)
+                        Text(WorkbenchFormat.money(sku.price)).frame(minWidth: 90, alignment: .trailing)
+                        if costColumn == "cost" {
+                            Text(sku.cost.map(WorkbenchFormat.money) ?? "—").frame(minWidth: 100, alignment: .trailing)
+                        }
+                        Text(sku.hot ? "★" : "☆").frame(width: 34).accessibilityIdentifier("UI-L06")
+                        Text(WorkbenchFormat.hasManualEntry(sku) ? "人工补录" : "—").frame(width: 70).accessibilityIdentifier("UI-L05")
+                    }
+                    .font(.caption)
+                    .contentShape(Rectangle())
+                    .onHover { inside in hoverSku = inside ? sku.sku : "" }
+                    .onTapGesture(count: 2) {
+                        modalSku = sku
+                        supplementInput = ""
+                        supplementNote = ""
+                    }
+                    if hoverSku == sku.sku {
+                        Text(paramSummary(sku))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 8)
+                            .accessibilityIdentifier("UI-L03")
+                    }
+                }
+                .padding(.vertical, 2)
+                .accessibilityIdentifier("UI-L04")
+            }
+            .accessibilityIdentifier("UI-L02")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .sheet(isPresented: Binding(get: { modalSku != nil }, set: { if !$0 { modalSku = nil } })) {
+            if let sku = modalSku { skuDetail(sku) }
+        }
+    }
+
+    private func paramSummary(_ sku: LibrarySkuView) -> String {
+        if sku.params.isEmpty { return "暂无参数" }
+        return sku.params.prefix(8).map { "\($0.slot)：\($0.value.isEmpty ? "待补" : $0.value)（\($0.grade)）" }.joined(separator: " · ")
+    }
+
+    private func skuDetail(_ sku: LibrarySkuView) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("\(sku.sku) · 型号参数详情").font(.headline)
+                    Spacer()
+                    Button("关闭") { modalSku = nil }
+                }
+                Text("参数 / 参数值 / 来源与校验（来自 core 只读快照与证据门禁）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                headerRow(["槽位", "参数值", "原值", "证据等级", "已验证", "人工补录", "来源"])
+                ForEach(sku.params, id: \.slot) { p in
+                    HStack {
+                        Text(p.slot).frame(minWidth: 90, alignment: .leading)
+                        Text(p.value.isEmpty ? "待补" : p.value).frame(minWidth: 90, alignment: .leading)
+                        Text(p.raw).frame(minWidth: 80, alignment: .leading)
+                        Text(p.grade).frame(width: 50)
+                        Text(p.verified ? "是" : "否").frame(width: 44)
+                        Text(p.manualEntry ? "是" : "否").frame(width: 60)
+                        Text(p.sourceUrl ?? "—").frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.caption)
+                    Divider()
+                }
+                supplementPanel(sku)
+            }
+            .padding(20)
+        }
+        .frame(minWidth: 760, minHeight: 480)
+        .accessibilityIdentifier("UI-M01")
+    }
+
+    private func supplementPanel(_ sku: LibrarySkuView) -> some View {
+        let missing = WorkbenchFormat.missingParams(sku)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("单型号补参面板").font(.subheadline.bold())
+            Text("待补项：\(missing.count) 个；官网补参由 core 数据底座抓取并留痕，人工补录证据等级固定 E1-s、无淘汰权。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if !missing.isEmpty {
+                Text(missing.map(\.slot).joined(separator: "、")).font(.caption)
+            }
+            HStack {
+                TextField("本机待补备注", text: $supplementInput)
+                Button("登记待补备注") {
+                    let note = supplementInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    supplementNote = note.isEmpty
+                        ? "没有填写内容；官网补参由 core 数据底座处理。"
+                        : "已登记本机待补项备注「\(note)」（\(sku.sku)）；官网补参由 core 数据底座处理，本端不直接抓取。"
+                    model.log("补参面板登记 · \(sku.sku) · \(note.isEmpty ? "空" : note)")
+                }
+            }
+            if !supplementNote.isEmpty { Text(supplementNote).font(.caption) }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityIdentifier("UI-M02")
+        .overlay(alignment: .topLeading) { EmptyView().accessibilityIdentifier("UI-L07") }
+    }
+
+    private func subsBlock(_ lib: LibrarySnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("替代兼容图谱").font(.headline)
+            headerRow(["原型号", "替代型号", "关系类型", "差异说明", "置信度", "来源"])
+            ForEach(Array(lib.substitutions.enumerated()), id: \.offset) { _, s in
+                HStack {
+                    Text(s.fromModel).frame(minWidth: 110, alignment: .leading)
+                    Text(s.toModel).frame(minWidth: 110, alignment: .leading)
+                    Text(s.relation).frame(minWidth: 90, alignment: .leading)
+                    Text("\(s.scope) · \(s.note)").frame(maxWidth: .infinity, alignment: .leading)
+                    Text(WorkbenchFormat.money(s.confidence)).frame(width: 60)
+                    Text(s.source).frame(width: 90, alignment: .leading)
+                }
+                .font(.caption)
+                Divider()
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("UI-L08")
+    }
+
+    private func casesBlock(_ lib: LibrarySnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("规则与案例 · 案例三通道").font(.headline)
+            headerRow(["案例", "场景", "方案", "通道", "级别", "来源", "采纳"])
+            ForEach(lib.cases, id: \.caseId) { c in
+                HStack {
+                    Text(c.caseId).frame(minWidth: 80, alignment: .leading)
+                    Text(c.scene).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(c.solution).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(c.channel).frame(width: 80, alignment: .leading)
+                    Text("\(c.level)").frame(width: 36)
+                    Text(c.source).frame(width: 80, alignment: .leading)
+                    Text(c.adopted ? "是" : "否").frame(width: 36)
+                }
+                .font(.caption)
+                Divider()
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("UI-L09")
+    }
+
+    private func rulesBlock(_ lib: LibrarySnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("规则解析与版本状态").font(.headline)
+            if lib.rules.isEmpty {
+                Text("暂无规则。").font(.caption).foregroundStyle(.secondary)
+            } else {
+                headerRow(["规则", "原文", "条件", "偏好", "状态", "版本"])
+                ForEach(lib.rules, id: \.ruleId) { r in
+                    HStack {
+                        Text(r.ruleId).frame(width: 80, alignment: .leading)
+                        Text(r.text).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(r.whenJson).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(r.prefer).frame(width: 80, alignment: .leading)
+                        Text("\(r.enabled ? "生效" : "停用") · \(r.status)").frame(width: 110, alignment: .leading)
+                        Text("v\(r.version)").frame(width: 40)
+                    }
+                    .font(.caption)
+                    Divider()
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("UI-L10")
+    }
+
+    private func headerRow(_ cols: [String]) -> some View {
+        HStack {
+            ForEach(cols, id: \.self) { Text($0) }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+}
+
+@MainActor
+struct SettingsView: View {
+    let model: WorkbenchModel
+    @State private var strict = true
+    @AppStorage("ictwb.display.transparency") private var transparency = true
+    @AppStorage("ictwb.display.motion") private var motion = true
+
+    var body: some View {
+        modelCard
+        cloudCard
+        cloudPolicyCard
+        egressCard
+        domainCard
+        displayCard
+        weightsCard
+        strictCard
+        auditCard
+    }
+
+    private var settings: SettingsSnapshot? { model.settings }
+
+    private var modelCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("本机模型（只读说明）").font(.headline)
+            Text("首版模型随包内置，本页不提供管理控件；模型版本与校验状态由核心只读返回。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            row("模型版本", settings?.modelVersion ?? "—")
+            row("完整性校验", settings?.modelIntegrityOk == true ? "通过" : "未通过")
+            row("允许切换模型", settings?.modelSwitchingAllowed == true ? "是" : "否")
+            row("说明", settings?.modelManagementUi ?? "—")
+        }
+        .cardStyle()
+        .accessibilityIdentifier("UI-S01-note")
+    }
+
+    private var cloudCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("云接口只读状态").font(.headline)
+            Text("接口保留 · 无 Token · 未启用（\(settings?.cloudStatus ?? "—")）")
+            Text("无开关、无凭据、无调用。").font(.caption).foregroundStyle(.secondary)
+        }
+        .cardStyle()
+        .accessibilityIdentifier("UI-S02")
+    }
+
+    private var cloudPolicyCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("云通道策略").font(.headline)
+            Text("云通道相关阈值由 config/ 承载，本页不展示调节控件。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .cardStyle()
+        .accessibilityIdentifier("UI-S03-note")
+    }
+
+    private var egressCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("出机白名单（核心安全规则常驻展示）").font(.headline)
+            Text("网络出机：\(settings?.networkEgressEnabled == true ? "已启用" : "未启用") · \(settings?.egressStatus ?? "—")")
+            Text("禁止出机字段：" + (settings?.egressDeny.joined(separator: "、") ?? "—"))
+                .font(.caption)
+            Text("脱敏字段：" + ((settings?.egressSanitize.isEmpty == false) ? settings!.egressSanitize.joined(separator: "、") : "无"))
+                .font(.caption)
+            Text("白名单字段：" + ((settings?.egressAllow.isEmpty == false) ? settings!.egressAllow.joined(separator: "、") : "空"))
+                .font(.caption)
+        }
+        .cardStyle()
+        .accessibilityIdentifier("UI-S04")
+    }
+
+    private var domainCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("官网数据源域名配置项").font(.headline)
+            Text("域名由用户通过 SPEC_* 配置项动态提供，不写入代码或发布物。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(settings?.domainSpecKeys.joined(separator: " · ") ?? "—").font(.caption)
+        }
+        .cardStyle()
+        .accessibilityIdentifier("UI-S05")
+    }
+
+    private var displayCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("显示与动效").font(.headline)
+            Toggle("透明效果", isOn: $transparency)
+            Toggle("动效", isOn: $motion)
+            Text("两个独立开关，本地生效并记忆。").font(.caption).foregroundStyle(.secondary)
+        }
+        .cardStyle()
+        .accessibilityIdentifier("UI-S06")
+    }
+
+    private var weightsCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("系统配置权重表（只读）").font(.headline)
+            Text("\(settings?.weightsFormula ?? "—") · 来源 \(settings?.weightsSource ?? "—") · 版本 \(settings?.weightsVersion ?? "—") · 决策 \(settings?.weightsDecidedBy ?? "—")")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ForEach(settings?.weightsRows ?? [], id: \.label) { row("权重 · " + $0.label, $0.value) }
+            ForEach(settings?.toleranceRows ?? [], id: \.label) { row("容差 · " + $0.label, $0.value) }
+            ForEach(settings?.evidenceRows ?? [], id: \.label) { row("证据 · " + $0.label, $0.value) }
+        }
+        .cardStyle()
+        .accessibilityIdentifier("UI-S07")
+    }
+
+    private var strictCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("严格校验").font(.headline)
+            Toggle("严格校验（校验失败禁止加载、回落内置最小模型并写审计）", isOn: Binding(
+                get: { strict },
+                set: { newValue in
+                    strict = newValue
+                    if newValue {
+                        model.runStrictValidation()
+                    } else {
+                        model.log("严格校验已暂停（本机界面状态）")
+                    }
+                }
+            ))
+            Text("默认：\(settings?.strictValidationDefault == true ? "开启" : "关闭")")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if !model.validateMessage.isEmpty {
+                Text(model.validateMessage).font(.caption)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("模型校验（首版无网络获取、无凭据）").font(.subheadline.bold())
+                Text("仅校验随包内置的本地模型；不触发网络获取，也不需要任何凭据。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("重新校验内置模型") { model.runStrictValidation() }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityIdentifier("UI-M03")
+        }
+        .cardStyle()
+        .accessibilityIdentifier("UI-S08")
+    }
+
+    private var auditCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("本机审计留痕").font(.headline)
+            if model.auditLog.isEmpty {
+                Text("暂无操作记录。").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(model.auditLog, id: \.self) { Text($0).font(.caption2).foregroundStyle(.secondary) }
+        }
+        .cardStyle()
     }
 
     private func row(_ label: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(label)
-                .foregroundStyle(.secondary)
+            Text(label).foregroundStyle(.secondary)
             Spacer()
-            Text(value)
-                .monospacedDigit()
+            Text(value).monospacedDigit()
         }
+        .font(.callout)
+    }
+}
+
+private extension View {
+    func cardStyle() -> some View {
+        self
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
     }
 }
 

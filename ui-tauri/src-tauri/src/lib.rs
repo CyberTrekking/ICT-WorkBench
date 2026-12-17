@@ -13,10 +13,43 @@ fn parse_demand_preview(text: String) -> core_ffi::DemandPreview {
     core_ffi::parse_demand_preview(text)
 }
 
+#[tauri::command]
+fn settings_snapshot() -> core_ffi::SettingsSnapshot {
+    core_ffi::settings_snapshot()
+}
+
+#[tauri::command]
+fn library_snapshot() -> core_ffi::LibrarySnapshot {
+    core_ffi::library_snapshot()
+}
+
+#[tauri::command]
+fn plan_preview(text: String) -> core_ffi::PlanPreviewView {
+    core_ffi::plan_preview(text)
+}
+
+#[tauri::command]
+fn export_plan_csv(text: String, tier_key: String, path: String) -> String {
+    core_ffi::export_plan_csv(text, tier_key, path)
+}
+
+#[tauri::command]
+fn cross_binding_probe(text: String) -> String {
+    ictwb_ffi::cross_binding_probe(text)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![engine_status, parse_demand_preview])
+        .invoke_handler(tauri::generate_handler![
+            cross_binding_probe,
+            engine_status,
+            parse_demand_preview,
+            settings_snapshot,
+            library_snapshot,
+            plan_preview,
+            export_plan_csv
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -70,10 +103,62 @@ mod tests {
     }
 
     #[test]
+    fn settings_command_reads_core_truth() {
+        let s = settings_snapshot();
+        let value = serde_json::to_value(&s).unwrap();
+        assert_eq!(value["model_version"], "builtin-normalizer-v1");
+        assert_eq!(value["model_integrity_ok"], true);
+        assert_eq!(value["network_egress_enabled"], false);
+        assert_eq!(value["ask_max_questions"], 3);
+        assert!(value["egress_allow"].as_array().is_some_and(|a| a.is_empty()));
+        assert!(value["model_management_ui"]
+            .as_str()
+            .is_some_and(|x| x.contains("removed")));
+    }
+
+    #[test]
+    fn library_command_reads_local_readonly_db() {
+        let lib = library_snapshot();
+        assert!(lib.available, "note={}", lib.note);
+        assert_eq!(lib.total as usize, lib.skus.len());
+        let value = serde_json::to_value(&lib).unwrap();
+        assert!(value["skus"].as_array().is_some_and(|a| !a.is_empty()));
+        assert!(value["substitutions"].as_array().is_some_and(|a| !a.is_empty()));
+    }
+
+    #[test]
+    fn plan_command_runs_core_tiers() {
+        let out = plan_preview("办公楼需要2台24个千兆电口接入交换机".to_string());
+        assert_eq!(out.status, "parsed");
+        assert!(out.error.is_none());
+        assert_eq!(out.tiers.len(), 3);
+        assert!(out.tiers.iter().all(|t| t.deliverable));
+        let value = serde_json::to_value(&out).unwrap();
+        // 成本只进 JSON 给内部核对用；对外展示由 UI 视图选择，不在 UI 重算业务。
+        assert!(value["tiers"][0]["rows"][0]["unit_price"].is_number());
+    }
+
+    #[test]
     fn demand_preview_refusal_has_no_lines() {
         let preview = parse_demand_preview("交换机6台".to_string());
         assert_eq!(preview.status, "refused");
         assert!(preview.lines.is_empty());
         assert!(preview.error.as_deref().is_some_and(|e| !e.is_empty()));
+    }
+}
+
+#[cfg(test)]
+mod cross_binding_tests {
+    #[test]
+    fn cross_binding_probe_matches_core_version_and_digest_is_stable() {
+        let input = "办公楼需要2台24个千兆电口接入交换机".to_string();
+        let a = super::cross_binding_probe(input.clone());
+        let b = super::cross_binding_probe(input);
+        assert_eq!(a, b);
+        let v: serde_json::Value = serde_json::from_str(&a).expect("probe json");
+        assert_eq!(v["status"], "parsed");
+        assert_eq!(v["tiers"], 3);
+        assert!(!v["plan_sha256"].as_str().unwrap_or("").is_empty());
+        println!("CROSS_BINDING {}", a);
     }
 }

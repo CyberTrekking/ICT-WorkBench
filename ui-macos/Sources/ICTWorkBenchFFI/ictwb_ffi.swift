@@ -503,6 +503,46 @@ fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterDouble: FfiConverterPrimitive {
+    typealias FfiType = Double
+    typealias SwiftType = Double
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Double {
+        return try lift(readDouble(&buf))
+    }
+
+    public static func write(_ value: Double, into buf: inout [UInt8]) {
+        writeDouble(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterBool : FfiConverter {
+    typealias FfiType = Int8
+    typealias SwiftType = Bool
+
+    public static func lift(_ value: Int8) throws -> Bool {
+        return value != 0
+    }
+
+    public static func lower(_ value: Bool) -> Int8 {
+        return value ? 1 : 0
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Bool {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Bool, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterString: FfiConverter {
     typealias SwiftType = String
     typealias FfiType = RustBuffer
@@ -544,6 +584,152 @@ fileprivate struct FfiConverterString: FfiConverter {
         writeInt(&buf, len)
         writeBytes(&buf, value.utf8)
     }
+}
+
+
+/**
+ * 补参问题（UI-P04：只展示 core 给出的问题与选项，最多 3 题）。
+ */
+public struct AskQuestionView: Equatable, Hashable {
+    public var id: String
+    public var text: String
+    public var options: [String]
+    public var fills: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, text: String, options: [String], fills: [String]) {
+        self.id = id
+        self.text = text
+        self.options = options
+        self.fills = fills
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AskQuestionView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAskQuestionView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AskQuestionView {
+        return
+            try AskQuestionView(
+                id: FfiConverterString.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf), 
+                options: FfiConverterSequenceString.read(from: &buf), 
+                fills: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AskQuestionView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterSequenceString.write(value.options, into: &buf)
+        FfiConverterSequenceString.write(value.fills, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAskQuestionView_lift(_ buf: RustBuffer) throws -> AskQuestionView {
+    return try FfiConverterTypeAskQuestionView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAskQuestionView_lower(_ value: AskQuestionView) -> RustBuffer {
+    return FfiConverterTypeAskQuestionView.lower(value)
+}
+
+
+/**
+ * 案例库行（L09，只读）。
+ */
+public struct CaseView: Equatable, Hashable {
+    public var caseId: String
+    public var scene: String
+    public var solution: String
+    public var channel: String
+    public var level: UInt32
+    public var source: String
+    public var adopted: Bool
+    public var note: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(caseId: String, scene: String, solution: String, channel: String, level: UInt32, source: String, adopted: Bool, note: String) {
+        self.caseId = caseId
+        self.scene = scene
+        self.solution = solution
+        self.channel = channel
+        self.level = level
+        self.source = source
+        self.adopted = adopted
+        self.note = note
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CaseView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCaseView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CaseView {
+        return
+            try CaseView(
+                caseId: FfiConverterString.read(from: &buf), 
+                scene: FfiConverterString.read(from: &buf), 
+                solution: FfiConverterString.read(from: &buf), 
+                channel: FfiConverterString.read(from: &buf), 
+                level: FfiConverterUInt32.read(from: &buf), 
+                source: FfiConverterString.read(from: &buf), 
+                adopted: FfiConverterBool.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CaseView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.caseId, into: &buf)
+        FfiConverterString.write(value.scene, into: &buf)
+        FfiConverterString.write(value.solution, into: &buf)
+        FfiConverterString.write(value.channel, into: &buf)
+        FfiConverterUInt32.write(value.level, into: &buf)
+        FfiConverterString.write(value.source, into: &buf)
+        FfiConverterBool.write(value.adopted, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCaseView_lift(_ buf: RustBuffer) throws -> CaseView {
+    return try FfiConverterTypeCaseView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCaseView_lower(_ value: CaseView) -> RustBuffer {
+    return FfiConverterTypeCaseView.lower(value)
 }
 
 
@@ -714,6 +900,10 @@ public struct DemandPreview: Equatable, Hashable {
     public var outOfScope: [String]
     public var beyondCapacity: [String]
     public var error: String?
+    /**
+     * 端口能力表读不到时的降级提示（V112 观察 1：不再丢弃 `load_capacity` warning）。
+     */
+    public var capacityWarning: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -726,7 +916,10 @@ public struct DemandPreview: Equatable, Hashable {
          */human: String, 
         /**
          * 发生归一化/回退时的可观测摘要行（来自 core，UI 原样展示）。
-         */normalizationLine: String?, lines: [DemandLinePreview], parseNotes: [String], outOfScope: [String], beyondCapacity: [String], error: String?) {
+         */normalizationLine: String?, lines: [DemandLinePreview], parseNotes: [String], outOfScope: [String], beyondCapacity: [String], error: String?, 
+        /**
+         * 端口能力表读不到时的降级提示（V112 观察 1：不再丢弃 `load_capacity` warning）。
+         */capacityWarning: String?) {
         self.status = status
         self.human = human
         self.normalizationLine = normalizationLine
@@ -735,6 +928,7 @@ public struct DemandPreview: Equatable, Hashable {
         self.outOfScope = outOfScope
         self.beyondCapacity = beyondCapacity
         self.error = error
+        self.capacityWarning = capacityWarning
     }
 
     
@@ -760,7 +954,8 @@ public struct FfiConverterTypeDemandPreview: FfiConverterRustBuffer {
                 parseNotes: FfiConverterSequenceString.read(from: &buf), 
                 outOfScope: FfiConverterSequenceString.read(from: &buf), 
                 beyondCapacity: FfiConverterSequenceString.read(from: &buf), 
-                error: FfiConverterOptionString.read(from: &buf)
+                error: FfiConverterOptionString.read(from: &buf), 
+                capacityWarning: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -773,6 +968,7 @@ public struct FfiConverterTypeDemandPreview: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.outOfScope, into: &buf)
         FfiConverterSequenceString.write(value.beyondCapacity, into: &buf)
         FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterOptionString.write(value.capacityWarning, into: &buf)
     }
 }
 
@@ -874,6 +1070,924 @@ public func FfiConverterTypeEngineStatus_lift(_ buf: RustBuffer) throws -> Engin
     return FfiConverterTypeEngineStatus.lower(value)
 }
 
+
+/**
+ * 产品库参数行（来自 `sku_param_live`）。
+ */
+public struct LibraryParamView: Equatable, Hashable {
+    public var slot: String
+    public var value: String
+    public var raw: String
+    public var grade: String
+    public var verified: Bool
+    public var manualEntry: Bool
+    public var sourceUrl: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(slot: String, value: String, raw: String, grade: String, verified: Bool, manualEntry: Bool, sourceUrl: String?) {
+        self.slot = slot
+        self.value = value
+        self.raw = raw
+        self.grade = grade
+        self.verified = verified
+        self.manualEntry = manualEntry
+        self.sourceUrl = sourceUrl
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LibraryParamView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLibraryParamView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LibraryParamView {
+        return
+            try LibraryParamView(
+                slot: FfiConverterString.read(from: &buf), 
+                value: FfiConverterString.read(from: &buf), 
+                raw: FfiConverterString.read(from: &buf), 
+                grade: FfiConverterString.read(from: &buf), 
+                verified: FfiConverterBool.read(from: &buf), 
+                manualEntry: FfiConverterBool.read(from: &buf), 
+                sourceUrl: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LibraryParamView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.slot, into: &buf)
+        FfiConverterString.write(value.value, into: &buf)
+        FfiConverterString.write(value.raw, into: &buf)
+        FfiConverterString.write(value.grade, into: &buf)
+        FfiConverterBool.write(value.verified, into: &buf)
+        FfiConverterBool.write(value.manualEntry, into: &buf)
+        FfiConverterOptionString.write(value.sourceUrl, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLibraryParamView_lift(_ buf: RustBuffer) throws -> LibraryParamView {
+    return try FfiConverterTypeLibraryParamView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLibraryParamView_lower(_ value: LibraryParamView) -> RustBuffer {
+    return FfiConverterTypeLibraryParamView.lower(value)
+}
+
+
+/**
+ * 产品库 SKU 行。
+ */
+public struct LibrarySkuView: Equatable, Hashable {
+    public var sku: String
+    public var series: String
+    public var role: String
+    public var price: Double
+    public var cost: Double?
+    public var hot: Bool
+    public var note: String
+    public var params: [LibraryParamView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sku: String, series: String, role: String, price: Double, cost: Double?, hot: Bool, note: String, params: [LibraryParamView]) {
+        self.sku = sku
+        self.series = series
+        self.role = role
+        self.price = price
+        self.cost = cost
+        self.hot = hot
+        self.note = note
+        self.params = params
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LibrarySkuView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLibrarySkuView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LibrarySkuView {
+        return
+            try LibrarySkuView(
+                sku: FfiConverterString.read(from: &buf), 
+                series: FfiConverterString.read(from: &buf), 
+                role: FfiConverterString.read(from: &buf), 
+                price: FfiConverterDouble.read(from: &buf), 
+                cost: FfiConverterOptionDouble.read(from: &buf), 
+                hot: FfiConverterBool.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf), 
+                params: FfiConverterSequenceTypeLibraryParamView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LibrarySkuView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.sku, into: &buf)
+        FfiConverterString.write(value.series, into: &buf)
+        FfiConverterString.write(value.role, into: &buf)
+        FfiConverterDouble.write(value.price, into: &buf)
+        FfiConverterOptionDouble.write(value.cost, into: &buf)
+        FfiConverterBool.write(value.hot, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+        FfiConverterSequenceTypeLibraryParamView.write(value.params, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLibrarySkuView_lift(_ buf: RustBuffer) throws -> LibrarySkuView {
+    return try FfiConverterTypeLibrarySkuView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLibrarySkuView_lower(_ value: LibrarySkuView) -> RustBuffer {
+    return FfiConverterTypeLibrarySkuView.lower(value)
+}
+
+
+/**
+ * 产品库只读快照（本机 SQLite，`.local/ictwb.db` 或 `ICTWB_DB`）。
+ */
+public struct LibrarySnapshot: Equatable, Hashable {
+    public var available: Bool
+    public var note: String
+    public var dbPath: String
+    public var total: UInt32
+    public var skus: [LibrarySkuView]
+    public var substitutions: [SubstitutionView]
+    public var cases: [CaseView]
+    public var rules: [RuleView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(available: Bool, note: String, dbPath: String, total: UInt32, skus: [LibrarySkuView], substitutions: [SubstitutionView], cases: [CaseView], rules: [RuleView]) {
+        self.available = available
+        self.note = note
+        self.dbPath = dbPath
+        self.total = total
+        self.skus = skus
+        self.substitutions = substitutions
+        self.cases = cases
+        self.rules = rules
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LibrarySnapshot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLibrarySnapshot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LibrarySnapshot {
+        return
+            try LibrarySnapshot(
+                available: FfiConverterBool.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf), 
+                dbPath: FfiConverterString.read(from: &buf), 
+                total: FfiConverterUInt32.read(from: &buf), 
+                skus: FfiConverterSequenceTypeLibrarySkuView.read(from: &buf), 
+                substitutions: FfiConverterSequenceTypeSubstitutionView.read(from: &buf), 
+                cases: FfiConverterSequenceTypeCaseView.read(from: &buf), 
+                rules: FfiConverterSequenceTypeRuleView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LibrarySnapshot, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.available, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+        FfiConverterString.write(value.dbPath, into: &buf)
+        FfiConverterUInt32.write(value.total, into: &buf)
+        FfiConverterSequenceTypeLibrarySkuView.write(value.skus, into: &buf)
+        FfiConverterSequenceTypeSubstitutionView.write(value.substitutions, into: &buf)
+        FfiConverterSequenceTypeCaseView.write(value.cases, into: &buf)
+        FfiConverterSequenceTypeRuleView.write(value.rules, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLibrarySnapshot_lift(_ buf: RustBuffer) throws -> LibrarySnapshot {
+    return try FfiConverterTypeLibrarySnapshot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLibrarySnapshot_lower(_ value: LibrarySnapshot) -> RustBuffer {
+    return FfiConverterTypeLibrarySnapshot.lower(value)
+}
+
+
+/**
+ * 方案预览（文本需求 → core 三档方案只读结果）。
+ */
+public struct PlanPreviewView: Equatable, Hashable {
+    public var status: String
+    public var human: String
+    public var normalizationLine: String?
+    public var error: String?
+    public var parseNotes: [String]
+    public var outOfScope: [String]
+    public var beyondCapacity: [String]
+    public var configSource: String
+    public var candidatesCount: UInt32
+    public var notices: [String]
+    public var questions: [AskQuestionView]
+    public var tiers: [PlanTierView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(status: String, human: String, normalizationLine: String?, error: String?, parseNotes: [String], outOfScope: [String], beyondCapacity: [String], configSource: String, candidatesCount: UInt32, notices: [String], questions: [AskQuestionView], tiers: [PlanTierView]) {
+        self.status = status
+        self.human = human
+        self.normalizationLine = normalizationLine
+        self.error = error
+        self.parseNotes = parseNotes
+        self.outOfScope = outOfScope
+        self.beyondCapacity = beyondCapacity
+        self.configSource = configSource
+        self.candidatesCount = candidatesCount
+        self.notices = notices
+        self.questions = questions
+        self.tiers = tiers
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PlanPreviewView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePlanPreviewView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlanPreviewView {
+        return
+            try PlanPreviewView(
+                status: FfiConverterString.read(from: &buf), 
+                human: FfiConverterString.read(from: &buf), 
+                normalizationLine: FfiConverterOptionString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                parseNotes: FfiConverterSequenceString.read(from: &buf), 
+                outOfScope: FfiConverterSequenceString.read(from: &buf), 
+                beyondCapacity: FfiConverterSequenceString.read(from: &buf), 
+                configSource: FfiConverterString.read(from: &buf), 
+                candidatesCount: FfiConverterUInt32.read(from: &buf), 
+                notices: FfiConverterSequenceString.read(from: &buf), 
+                questions: FfiConverterSequenceTypeAskQuestionView.read(from: &buf), 
+                tiers: FfiConverterSequenceTypePlanTierView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PlanPreviewView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterString.write(value.human, into: &buf)
+        FfiConverterOptionString.write(value.normalizationLine, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterSequenceString.write(value.parseNotes, into: &buf)
+        FfiConverterSequenceString.write(value.outOfScope, into: &buf)
+        FfiConverterSequenceString.write(value.beyondCapacity, into: &buf)
+        FfiConverterString.write(value.configSource, into: &buf)
+        FfiConverterUInt32.write(value.candidatesCount, into: &buf)
+        FfiConverterSequenceString.write(value.notices, into: &buf)
+        FfiConverterSequenceTypeAskQuestionView.write(value.questions, into: &buf)
+        FfiConverterSequenceTypePlanTierView.write(value.tiers, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlanPreviewView_lift(_ buf: RustBuffer) throws -> PlanPreviewView {
+    return try FfiConverterTypePlanPreviewView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePlanPreviewView_lower(_ value: PlanPreviewView) -> RustBuffer {
+    return FfiConverterTypePlanPreviewView.lower(value)
+}
+
+
+/**
+ * 方案预览行（只读）。
+ */
+public struct PlanRowView: Equatable, Hashable {
+    public var layer: String
+    public var sku: String
+    public var qty: UInt32
+    public var unitPrice: Double
+    public var unitCost: Double
+    public var grade: String
+    public var score: Double
+    public var note: String
+    public var assembly: String
+    public var subtotalPrice: Double
+    public var subtotalCost: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(layer: String, sku: String, qty: UInt32, unitPrice: Double, unitCost: Double, grade: String, score: Double, note: String, assembly: String, subtotalPrice: Double, subtotalCost: Double) {
+        self.layer = layer
+        self.sku = sku
+        self.qty = qty
+        self.unitPrice = unitPrice
+        self.unitCost = unitCost
+        self.grade = grade
+        self.score = score
+        self.note = note
+        self.assembly = assembly
+        self.subtotalPrice = subtotalPrice
+        self.subtotalCost = subtotalCost
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PlanRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePlanRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlanRowView {
+        return
+            try PlanRowView(
+                layer: FfiConverterString.read(from: &buf), 
+                sku: FfiConverterString.read(from: &buf), 
+                qty: FfiConverterUInt32.read(from: &buf), 
+                unitPrice: FfiConverterDouble.read(from: &buf), 
+                unitCost: FfiConverterDouble.read(from: &buf), 
+                grade: FfiConverterString.read(from: &buf), 
+                score: FfiConverterDouble.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf), 
+                assembly: FfiConverterString.read(from: &buf), 
+                subtotalPrice: FfiConverterDouble.read(from: &buf), 
+                subtotalCost: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PlanRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.layer, into: &buf)
+        FfiConverterString.write(value.sku, into: &buf)
+        FfiConverterUInt32.write(value.qty, into: &buf)
+        FfiConverterDouble.write(value.unitPrice, into: &buf)
+        FfiConverterDouble.write(value.unitCost, into: &buf)
+        FfiConverterString.write(value.grade, into: &buf)
+        FfiConverterDouble.write(value.score, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+        FfiConverterString.write(value.assembly, into: &buf)
+        FfiConverterDouble.write(value.subtotalPrice, into: &buf)
+        FfiConverterDouble.write(value.subtotalCost, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlanRowView_lift(_ buf: RustBuffer) throws -> PlanRowView {
+    return try FfiConverterTypePlanRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePlanRowView_lower(_ value: PlanRowView) -> RustBuffer {
+    return FfiConverterTypePlanRowView.lower(value)
+}
+
+
+/**
+ * 方案预览档位（经济 / 均衡 / 性能）。
+ */
+public struct PlanTierView: Equatable, Hashable {
+    public var tier: String
+    public var label: String
+    public var deliverable: Bool
+    public var rows: [PlanRowView]
+    public var missing: [String]
+    public var orphans: [String]
+    public var blockers: [String]
+    public var totalPrice: Double
+    public var totalCost: Double
+    public var totalQty: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(tier: String, label: String, deliverable: Bool, rows: [PlanRowView], missing: [String], orphans: [String], blockers: [String], totalPrice: Double, totalCost: Double, totalQty: UInt32) {
+        self.tier = tier
+        self.label = label
+        self.deliverable = deliverable
+        self.rows = rows
+        self.missing = missing
+        self.orphans = orphans
+        self.blockers = blockers
+        self.totalPrice = totalPrice
+        self.totalCost = totalCost
+        self.totalQty = totalQty
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PlanTierView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePlanTierView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlanTierView {
+        return
+            try PlanTierView(
+                tier: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                deliverable: FfiConverterBool.read(from: &buf), 
+                rows: FfiConverterSequenceTypePlanRowView.read(from: &buf), 
+                missing: FfiConverterSequenceString.read(from: &buf), 
+                orphans: FfiConverterSequenceString.read(from: &buf), 
+                blockers: FfiConverterSequenceString.read(from: &buf), 
+                totalPrice: FfiConverterDouble.read(from: &buf), 
+                totalCost: FfiConverterDouble.read(from: &buf), 
+                totalQty: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PlanTierView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.tier, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.deliverable, into: &buf)
+        FfiConverterSequenceTypePlanRowView.write(value.rows, into: &buf)
+        FfiConverterSequenceString.write(value.missing, into: &buf)
+        FfiConverterSequenceString.write(value.orphans, into: &buf)
+        FfiConverterSequenceString.write(value.blockers, into: &buf)
+        FfiConverterDouble.write(value.totalPrice, into: &buf)
+        FfiConverterDouble.write(value.totalCost, into: &buf)
+        FfiConverterUInt32.write(value.totalQty, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlanTierView_lift(_ buf: RustBuffer) throws -> PlanTierView {
+    return try FfiConverterTypePlanTierView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePlanTierView_lower(_ value: PlanTierView) -> RustBuffer {
+    return FfiConverterTypePlanTierView.lower(value)
+}
+
+
+/**
+ * 用户规则行（L10，只读）。
+ */
+public struct RuleView: Equatable, Hashable {
+    public var ruleId: String
+    public var text: String
+    public var whenJson: String
+    public var prefer: String
+    public var enabled: Bool
+    public var status: String
+    public var version: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(ruleId: String, text: String, whenJson: String, prefer: String, enabled: Bool, status: String, version: UInt32) {
+        self.ruleId = ruleId
+        self.text = text
+        self.whenJson = whenJson
+        self.prefer = prefer
+        self.enabled = enabled
+        self.status = status
+        self.version = version
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RuleView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRuleView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RuleView {
+        return
+            try RuleView(
+                ruleId: FfiConverterString.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf), 
+                whenJson: FfiConverterString.read(from: &buf), 
+                prefer: FfiConverterString.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf), 
+                status: FfiConverterString.read(from: &buf), 
+                version: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RuleView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.ruleId, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterString.write(value.whenJson, into: &buf)
+        FfiConverterString.write(value.prefer, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterUInt32.write(value.version, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRuleView_lift(_ buf: RustBuffer) throws -> RuleView {
+    return try FfiConverterTypeRuleView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRuleView_lower(_ value: RuleView) -> RustBuffer {
+    return FfiConverterTypeRuleView.lower(value)
+}
+
+
+/**
+ * 设置页 / 引擎信息只读快照（D-776）。
+ */
+public struct SettingsSnapshot: Equatable, Hashable {
+    public var productName: String
+    public var coreVersion: String
+    /**
+     * 内置最小模型版本 / 哈希（来自 core 常量，不来自 UI 配置）。
+     */
+    public var modelVersion: String
+    public var modelSha256: String
+    public var modelIntegrityOk: Bool
+    public var modelSwitchingAllowed: Bool
+    public var cloudStatus: String
+    public var networkEgressEnabled: Bool
+    public var egressStatus: String
+    public var egressDeny: [String]
+    public var egressSanitize: [String]
+    public var egressAllow: [String]
+    public var weightsSource: String
+    public var weightsVersion: String
+    public var weightsFormula: String
+    public var weightsDecidedBy: String
+    public var weightsRows: [ValueRow]
+    public var toleranceRows: [ValueRow]
+    public var evidenceRows: [ValueRow]
+    /**
+     * R-03：域名由用户经 SPEC_* 环境变量自行配置；这里只回显键名，不写死任何域名。
+     */
+    public var domainSpecKeys: [String]
+    public var askMaxQuestions: UInt32
+    public var askQuestions: [AskQuestionView]
+    public var modelManagementUi: String
+    public var strictValidationDefault: Bool
+    public var notice: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(productName: String, coreVersion: String, 
+        /**
+         * 内置最小模型版本 / 哈希（来自 core 常量，不来自 UI 配置）。
+         */modelVersion: String, modelSha256: String, modelIntegrityOk: Bool, modelSwitchingAllowed: Bool, cloudStatus: String, networkEgressEnabled: Bool, egressStatus: String, egressDeny: [String], egressSanitize: [String], egressAllow: [String], weightsSource: String, weightsVersion: String, weightsFormula: String, weightsDecidedBy: String, weightsRows: [ValueRow], toleranceRows: [ValueRow], evidenceRows: [ValueRow], 
+        /**
+         * R-03：域名由用户经 SPEC_* 环境变量自行配置；这里只回显键名，不写死任何域名。
+         */domainSpecKeys: [String], askMaxQuestions: UInt32, askQuestions: [AskQuestionView], modelManagementUi: String, strictValidationDefault: Bool, notice: String) {
+        self.productName = productName
+        self.coreVersion = coreVersion
+        self.modelVersion = modelVersion
+        self.modelSha256 = modelSha256
+        self.modelIntegrityOk = modelIntegrityOk
+        self.modelSwitchingAllowed = modelSwitchingAllowed
+        self.cloudStatus = cloudStatus
+        self.networkEgressEnabled = networkEgressEnabled
+        self.egressStatus = egressStatus
+        self.egressDeny = egressDeny
+        self.egressSanitize = egressSanitize
+        self.egressAllow = egressAllow
+        self.weightsSource = weightsSource
+        self.weightsVersion = weightsVersion
+        self.weightsFormula = weightsFormula
+        self.weightsDecidedBy = weightsDecidedBy
+        self.weightsRows = weightsRows
+        self.toleranceRows = toleranceRows
+        self.evidenceRows = evidenceRows
+        self.domainSpecKeys = domainSpecKeys
+        self.askMaxQuestions = askMaxQuestions
+        self.askQuestions = askQuestions
+        self.modelManagementUi = modelManagementUi
+        self.strictValidationDefault = strictValidationDefault
+        self.notice = notice
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SettingsSnapshot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsSnapshot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsSnapshot {
+        return
+            try SettingsSnapshot(
+                productName: FfiConverterString.read(from: &buf), 
+                coreVersion: FfiConverterString.read(from: &buf), 
+                modelVersion: FfiConverterString.read(from: &buf), 
+                modelSha256: FfiConverterString.read(from: &buf), 
+                modelIntegrityOk: FfiConverterBool.read(from: &buf), 
+                modelSwitchingAllowed: FfiConverterBool.read(from: &buf), 
+                cloudStatus: FfiConverterString.read(from: &buf), 
+                networkEgressEnabled: FfiConverterBool.read(from: &buf), 
+                egressStatus: FfiConverterString.read(from: &buf), 
+                egressDeny: FfiConverterSequenceString.read(from: &buf), 
+                egressSanitize: FfiConverterSequenceString.read(from: &buf), 
+                egressAllow: FfiConverterSequenceString.read(from: &buf), 
+                weightsSource: FfiConverterString.read(from: &buf), 
+                weightsVersion: FfiConverterString.read(from: &buf), 
+                weightsFormula: FfiConverterString.read(from: &buf), 
+                weightsDecidedBy: FfiConverterString.read(from: &buf), 
+                weightsRows: FfiConverterSequenceTypeValueRow.read(from: &buf), 
+                toleranceRows: FfiConverterSequenceTypeValueRow.read(from: &buf), 
+                evidenceRows: FfiConverterSequenceTypeValueRow.read(from: &buf), 
+                domainSpecKeys: FfiConverterSequenceString.read(from: &buf), 
+                askMaxQuestions: FfiConverterUInt32.read(from: &buf), 
+                askQuestions: FfiConverterSequenceTypeAskQuestionView.read(from: &buf), 
+                modelManagementUi: FfiConverterString.read(from: &buf), 
+                strictValidationDefault: FfiConverterBool.read(from: &buf), 
+                notice: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SettingsSnapshot, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.productName, into: &buf)
+        FfiConverterString.write(value.coreVersion, into: &buf)
+        FfiConverterString.write(value.modelVersion, into: &buf)
+        FfiConverterString.write(value.modelSha256, into: &buf)
+        FfiConverterBool.write(value.modelIntegrityOk, into: &buf)
+        FfiConverterBool.write(value.modelSwitchingAllowed, into: &buf)
+        FfiConverterString.write(value.cloudStatus, into: &buf)
+        FfiConverterBool.write(value.networkEgressEnabled, into: &buf)
+        FfiConverterString.write(value.egressStatus, into: &buf)
+        FfiConverterSequenceString.write(value.egressDeny, into: &buf)
+        FfiConverterSequenceString.write(value.egressSanitize, into: &buf)
+        FfiConverterSequenceString.write(value.egressAllow, into: &buf)
+        FfiConverterString.write(value.weightsSource, into: &buf)
+        FfiConverterString.write(value.weightsVersion, into: &buf)
+        FfiConverterString.write(value.weightsFormula, into: &buf)
+        FfiConverterString.write(value.weightsDecidedBy, into: &buf)
+        FfiConverterSequenceTypeValueRow.write(value.weightsRows, into: &buf)
+        FfiConverterSequenceTypeValueRow.write(value.toleranceRows, into: &buf)
+        FfiConverterSequenceTypeValueRow.write(value.evidenceRows, into: &buf)
+        FfiConverterSequenceString.write(value.domainSpecKeys, into: &buf)
+        FfiConverterUInt32.write(value.askMaxQuestions, into: &buf)
+        FfiConverterSequenceTypeAskQuestionView.write(value.askQuestions, into: &buf)
+        FfiConverterString.write(value.modelManagementUi, into: &buf)
+        FfiConverterBool.write(value.strictValidationDefault, into: &buf)
+        FfiConverterString.write(value.notice, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsSnapshot_lift(_ buf: RustBuffer) throws -> SettingsSnapshot {
+    return try FfiConverterTypeSettingsSnapshot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSettingsSnapshot_lower(_ value: SettingsSnapshot) -> RustBuffer {
+    return FfiConverterTypeSettingsSnapshot.lower(value)
+}
+
+
+/**
+ * 替代表行（L08）。
+ */
+public struct SubstitutionView: Equatable, Hashable {
+    public var fromModel: String
+    public var toModel: String
+    public var relation: String
+    public var scope: String
+    public var note: String
+    public var confidence: Double
+    public var source: String
+    public var reviewed: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(fromModel: String, toModel: String, relation: String, scope: String, note: String, confidence: Double, source: String, reviewed: Bool) {
+        self.fromModel = fromModel
+        self.toModel = toModel
+        self.relation = relation
+        self.scope = scope
+        self.note = note
+        self.confidence = confidence
+        self.source = source
+        self.reviewed = reviewed
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SubstitutionView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSubstitutionView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SubstitutionView {
+        return
+            try SubstitutionView(
+                fromModel: FfiConverterString.read(from: &buf), 
+                toModel: FfiConverterString.read(from: &buf), 
+                relation: FfiConverterString.read(from: &buf), 
+                scope: FfiConverterString.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf), 
+                confidence: FfiConverterDouble.read(from: &buf), 
+                source: FfiConverterString.read(from: &buf), 
+                reviewed: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SubstitutionView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.fromModel, into: &buf)
+        FfiConverterString.write(value.toModel, into: &buf)
+        FfiConverterString.write(value.relation, into: &buf)
+        FfiConverterString.write(value.scope, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+        FfiConverterDouble.write(value.confidence, into: &buf)
+        FfiConverterString.write(value.source, into: &buf)
+        FfiConverterBool.write(value.reviewed, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSubstitutionView_lift(_ buf: RustBuffer) throws -> SubstitutionView {
+    return try FfiConverterTypeSubstitutionView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSubstitutionView_lower(_ value: SubstitutionView) -> RustBuffer {
+    return FfiConverterTypeSubstitutionView.lower(value)
+}
+
+
+/**
+ * 键值展示行（设置页只读展示 core 配置，不在 UI 重算）。
+ */
+public struct ValueRow: Equatable, Hashable {
+    public var label: String
+    public var value: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, value: String) {
+        self.label = label
+        self.value = value
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ValueRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeValueRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ValueRow {
+        return
+            try ValueRow(
+                label: FfiConverterString.read(from: &buf), 
+                value: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ValueRow, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.value, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeValueRow_lift(_ buf: RustBuffer) throws -> ValueRow {
+    return try FfiConverterTypeValueRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeValueRow_lower(_ value: ValueRow) -> RustBuffer {
+    return FfiConverterTypeValueRow.lower(value)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionDouble: FfiConverterRustBuffer {
+    typealias SwiftType = Double?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterDouble.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterDouble.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -918,6 +2032,56 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAskQuestionView: FfiConverterRustBuffer {
+    typealias SwiftType = [AskQuestionView]
+
+    public static func write(_ value: [AskQuestionView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAskQuestionView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AskQuestionView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AskQuestionView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAskQuestionView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCaseView: FfiConverterRustBuffer {
+    typealias SwiftType = [CaseView]
+
+    public static func write(_ value: [CaseView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCaseView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CaseView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CaseView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCaseView.read(from: &buf))
         }
         return seq
     }
@@ -972,6 +2136,193 @@ fileprivate struct FfiConverterSequenceTypeDemandLinePreview: FfiConverterRustBu
         return seq
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLibraryParamView: FfiConverterRustBuffer {
+    typealias SwiftType = [LibraryParamView]
+
+    public static func write(_ value: [LibraryParamView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLibraryParamView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LibraryParamView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LibraryParamView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLibraryParamView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLibrarySkuView: FfiConverterRustBuffer {
+    typealias SwiftType = [LibrarySkuView]
+
+    public static func write(_ value: [LibrarySkuView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLibrarySkuView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LibrarySkuView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LibrarySkuView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLibrarySkuView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePlanRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [PlanRowView]
+
+    public static func write(_ value: [PlanRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePlanRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PlanRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PlanRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePlanRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePlanTierView: FfiConverterRustBuffer {
+    typealias SwiftType = [PlanTierView]
+
+    public static func write(_ value: [PlanTierView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePlanTierView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PlanTierView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PlanTierView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePlanTierView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRuleView: FfiConverterRustBuffer {
+    typealias SwiftType = [RuleView]
+
+    public static func write(_ value: [RuleView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRuleView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RuleView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RuleView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRuleView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSubstitutionView: FfiConverterRustBuffer {
+    typealias SwiftType = [SubstitutionView]
+
+    public static func write(_ value: [SubstitutionView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSubstitutionView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SubstitutionView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SubstitutionView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSubstitutionView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeValueRow: FfiConverterRustBuffer {
+    typealias SwiftType = [ValueRow]
+
+    public static func write(_ value: [ValueRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeValueRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ValueRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ValueRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeValueRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+/**
+ * 跨绑定一致性探针：两侧绑定用同一输入调用，吐出 core 版本与确定性指纹。
+ * 只返回版本 / 哈希 / 状态 / 档位数，不返回任何业务型号或价格明文。
+ */
+public func crossBindingProbe(text: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_cross_binding_probe(
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
 /**
  * 双壳共享的只读查询：只读 core 常量与白名单，不读库、不联网、不写盘。
  */
@@ -979,6 +2330,29 @@ public func engineStatus() -> EngineStatus  {
     return try!  FfiConverterTypeEngineStatus_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_ictwb_ffi_fn_func_engine_status(uniffiCallStatus
+    )
+})
+}
+/**
+ * 把指定档位的核心结果按对外白名单导出为 CSV（D-770 守卫校验后原子落盘，本机审计 append-only）。
+ */
+public func exportPlanCsv(text: String, tierKey: String, path: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_export_plan_csv(
+        FfiConverterString.lower(text),
+        FfiConverterString.lower(tierKey),
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+})
+}
+/**
+ * 产品库 / 替代表 / 案例库 / 规则库只读快照；库不存在或无数据时明确返回 available=false 与说明。
+ */
+public func librarySnapshot() -> LibrarySnapshot  {
+    return try!  FfiConverterTypeLibrarySnapshot_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_library_snapshot(uniffiCallStatus
     )
 })
 }
@@ -992,6 +2366,24 @@ public func parseDemandPreview(text: String) -> DemandPreview  {
         uniffiCallStatus in
     uniffi_ictwb_ffi_fn_func_parse_demand_preview(
         FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+public func planPreview(text: String) -> PlanPreviewView  {
+    return try!  FfiConverterTypePlanPreviewView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_plan_preview(
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+/**
+ * 设置页只读快照：模型 / 出机白名单 / 权重配置 / 补参问题全部由 core 真值给出。
+ */
+public func settingsSnapshot() -> SettingsSnapshot  {
+    return try!  FfiConverterTypeSettingsSnapshot_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_settings_snapshot(uniffiCallStatus
     )
 })
 }
@@ -1011,10 +2403,25 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
+    if (uniffi_ictwb_ffi_checksum_func_cross_binding_probe() != 6407) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ictwb_ffi_checksum_func_engine_status() != 20414) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_ictwb_ffi_checksum_func_export_plan_csv() != 48845) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ictwb_ffi_checksum_func_library_snapshot() != 21488) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ictwb_ffi_checksum_func_parse_demand_preview() != 23465) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ictwb_ffi_checksum_func_plan_preview() != 34248) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ictwb_ffi_checksum_func_settings_snapshot() != 39007) {
         return InitializationResult.apiChecksumMismatch
     }
 

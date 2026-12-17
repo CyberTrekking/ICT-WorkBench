@@ -15,6 +15,7 @@ pub mod nlq;
 pub mod ocr;
 pub mod link;
 pub mod plan;
+pub mod plan_preview;
 pub mod text_request;
 
 use std::fmt;
