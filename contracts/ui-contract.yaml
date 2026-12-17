@@ -159,9 +159,9 @@ items:
     parity: "A=B（行为断言：单价不变、成本价候选可切换、记忆生效）"
   - id: UI-L03
     page: 产品库·型号规格与报价
-    feature: 悬停展开参数子行
+    feature: 悬停展开产品描述子行
     source_line: 546
-    semantic_map: "悬停主表行时在下方展开参数子行"
+    semantic_map: "悬停主表行时在下方展开产品描述子行（只展示产品描述，不展示参数集合）"
     classification: must
     deprecated_note: "无"
     parity: "A=B"

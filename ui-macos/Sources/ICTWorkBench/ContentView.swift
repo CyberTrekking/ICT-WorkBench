@@ -1207,7 +1207,7 @@ struct LibraryView: View {
                     }
                 }
                 .frame(width: 142, alignment: .leading)
-                Text("名称 / 规格描述").frame(maxWidth: .infinity, alignment: .leading)
+                Text("名称").frame(maxWidth: .infinity, alignment: .leading)
                 Text("单价（用户参考价）").lineLimit(1).frame(width: 110, alignment: .leading)
                 if costColumn == "cost" {
                     Button {
@@ -1234,7 +1234,7 @@ struct LibraryView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(spacing: 0) {
                             td(sku.sku, width: 142, mono: true, lines: 1)
-                            td(sku.note.isEmpty ? "\(sku.series) · \(sku.role)" : sku.note, flex: true)
+                            td(skuName(sku), flex: true)
                             td(WorkbenchFormat.money(sku.price), width: 110, mono: true, lines: 1)
                             if costColumn == "cost" {
                                 td(sku.cost.map(WorkbenchFormat.money) ?? "—", width: 136, mono: true, lines: 1)
@@ -1265,23 +1265,17 @@ struct LibraryView: View {
                         }
                         .accessibilityIdentifier("UI-L04")
                         if hoverSku == sku.sku {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text("参数集合")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(WBTheme.accentInk)
-                                        .padding(.horizontal, 7).padding(.vertical, 1)
-                                        .background(WBTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 5))
-                                    Text("来自参数规格 5.2")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(WBTheme.ink3)
-                                        .padding(.horizontal, 7).padding(.vertical, 1)
-                                        .background(WBTheme.line.opacity(0.6), in: RoundedRectangle(cornerRadius: 5))
-                                }
-                                Text(paramSummary(sku))
+                            HStack(alignment: .top, spacing: 6) {
+                                Text("产品描述")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(WBTheme.ink2)
+                                    .padding(.horizontal, 7).padding(.vertical, 1)
+                                    .background(WBTheme.line.opacity(0.7), in: RoundedRectangle(cornerRadius: 5))
+                                Text(sku.note.isEmpty ? "—" : sku.note)
                                     .font(.system(size: 12))
                                     .foregroundStyle(WBTheme.ink2)
-                                    .lineLimit(3)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                             }
                             .padding(.horizontal, 14).padding(.vertical, 9)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1303,6 +1297,33 @@ struct LibraryView: View {
             }
         }
         .padding(.bottom, 8)
+        .onAppear {
+            if let h = ProcessInfo.processInfo.environment["ICTWB_VISUAL_HOVER"], !h.isEmpty, hoverSku.isEmpty {
+                hoverSku = h == "1" ? (filtered.first?.sku ?? "") : h
+            }
+        }
+    }
+
+    private func skuName(_ sku: LibrarySkuView) -> String {
+        let note = sku.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if note.isEmpty { return sku.sku }
+        let clauses = note.components(separatedBy: CharacterSet(charactersIn: "，,。；;\n"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard let first = clauses.first else { return sku.sku }
+        if first == "产品配件", clauses.count > 1 {
+            var c = clauses[1]
+            if c.hasPrefix("每个包装内含"), let nr = c.range(of: "内含"), let r = c.range(of: "个", range: nr.upperBound..<c.endIndex) {
+                c = String(c[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+            }
+            if !c.isEmpty { return c }
+        }
+        if first == "铁壳设计" {
+            if let c = clauses.dropFirst().first(where: { $0.contains("电口") || $0.contains("光口") }) {
+                return c.replacingOccurrences(of: "个", with: "口", options: [], range: c.range(of: "个"))
+            }
+        }
+        return first
     }
 
     private func isVerified(_ sku: LibrarySkuView) -> Bool {
@@ -1536,10 +1557,6 @@ struct LibraryView: View {
         }
     }
 
-    private func paramSummary(_ sku: LibrarySkuView) -> String {
-        if sku.params.isEmpty { return "暂无参数" }
-        return sku.params.prefix(8).map { "\($0.slot)：\($0.value.isEmpty ? "待补" : $0.value)（\($0.grade)）" }.joined(separator: " · ")
-    }
 
     private func skuDetail(_ sku: LibrarySkuView) -> some View {
         ScrollView {
