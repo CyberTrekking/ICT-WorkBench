@@ -1098,9 +1098,11 @@ dependencies = [
 name = "ictwb-ffi"
 version = "0.0.0"
 dependencies = [
+ "ictwb-ingest",
  "ictwb-match",
  "ictwb-schema",
  "serde",
+ "serde_json",
  "uniffi",
 ]
 

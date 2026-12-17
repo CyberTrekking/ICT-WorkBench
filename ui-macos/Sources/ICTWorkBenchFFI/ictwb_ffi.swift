@@ -548,6 +548,251 @@ fileprivate struct FfiConverterString: FfiConverter {
 
 
 /**
+ * 一条结构化槽位约束（来自 core 解析出的需求 JSON；字段只做展示映射）。
+ */
+public struct DemandConstraint: Equatable, Hashable {
+    public var slot: String
+    /**
+     * 比较方式契约字符串：`at_least` / `at_most` / `present` / `demand`。
+     */
+    public var comparator: String
+    /**
+     * 数值或布尔值的展示文本（由 core 产出的 JSON 字段直接格式化）。
+     */
+    public var value: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(slot: String, 
+        /**
+         * 比较方式契约字符串：`at_least` / `at_most` / `present` / `demand`。
+         */comparator: String, 
+        /**
+         * 数值或布尔值的展示文本（由 core 产出的 JSON 字段直接格式化）。
+         */value: String) {
+        self.slot = slot
+        self.comparator = comparator
+        self.value = value
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DemandConstraint: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDemandConstraint: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DemandConstraint {
+        return
+            try DemandConstraint(
+                slot: FfiConverterString.read(from: &buf), 
+                comparator: FfiConverterString.read(from: &buf), 
+                value: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DemandConstraint, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.slot, into: &buf)
+        FfiConverterString.write(value.comparator, into: &buf)
+        FfiConverterString.write(value.value, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDemandConstraint_lift(_ buf: RustBuffer) throws -> DemandConstraint {
+    return try FfiConverterTypeDemandConstraint.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDemandConstraint_lower(_ value: DemandConstraint) -> RustBuffer {
+    return FfiConverterTypeDemandConstraint.lower(value)
+}
+
+
+/**
+ * 解析出来的一层需求。
+ */
+public struct DemandLinePreview: Equatable, Hashable {
+    public var label: String
+    public var `class`: String
+    public var qty: UInt32
+    public var hard: [DemandConstraint]
+    public var expect: [DemandConstraint]
+    public var portBasis: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, `class`: String, qty: UInt32, hard: [DemandConstraint], expect: [DemandConstraint], portBasis: String?) {
+        self.label = label
+        self.`class` = `class`
+        self.qty = qty
+        self.hard = hard
+        self.expect = expect
+        self.portBasis = portBasis
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DemandLinePreview: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDemandLinePreview: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DemandLinePreview {
+        return
+            try DemandLinePreview(
+                label: FfiConverterString.read(from: &buf), 
+                class: FfiConverterString.read(from: &buf), 
+                qty: FfiConverterUInt32.read(from: &buf), 
+                hard: FfiConverterSequenceTypeDemandConstraint.read(from: &buf), 
+                expect: FfiConverterSequenceTypeDemandConstraint.read(from: &buf), 
+                portBasis: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DemandLinePreview, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.`class`, into: &buf)
+        FfiConverterUInt32.write(value.qty, into: &buf)
+        FfiConverterSequenceTypeDemandConstraint.write(value.hard, into: &buf)
+        FfiConverterSequenceTypeDemandConstraint.write(value.expect, into: &buf)
+        FfiConverterOptionString.write(value.portBasis, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDemandLinePreview_lift(_ buf: RustBuffer) throws -> DemandLinePreview {
+    return try FfiConverterTypeDemandLinePreview.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDemandLinePreview_lower(_ value: DemandLinePreview) -> RustBuffer {
+    return FfiConverterTypeDemandLinePreview.lower(value)
+}
+
+
+/**
+ * 文本需求解析预览：与 `parse_demand_text` 同一实现（规则先跑，必要时内置最小模型归一化）。
+ */
+public struct DemandPreview: Equatable, Hashable {
+    /**
+     * `parsed`（规则直接解析）/ `normalized`（经模型归一化后解析）/ `refused`（按核心口径拒答）。
+     */
+    public var status: String
+    /**
+     * core 生成给客户看的核对清单（UI 原样展示，不改写）。
+     */
+    public var human: String
+    /**
+     * 发生归一化/回退时的可观测摘要行（来自 core，UI 原样展示）。
+     */
+    public var normalizationLine: String?
+    public var lines: [DemandLinePreview]
+    public var parseNotes: [String]
+    public var outOfScope: [String]
+    public var beyondCapacity: [String]
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * `parsed`（规则直接解析）/ `normalized`（经模型归一化后解析）/ `refused`（按核心口径拒答）。
+         */status: String, 
+        /**
+         * core 生成给客户看的核对清单（UI 原样展示，不改写）。
+         */human: String, 
+        /**
+         * 发生归一化/回退时的可观测摘要行（来自 core，UI 原样展示）。
+         */normalizationLine: String?, lines: [DemandLinePreview], parseNotes: [String], outOfScope: [String], beyondCapacity: [String], error: String?) {
+        self.status = status
+        self.human = human
+        self.normalizationLine = normalizationLine
+        self.lines = lines
+        self.parseNotes = parseNotes
+        self.outOfScope = outOfScope
+        self.beyondCapacity = beyondCapacity
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DemandPreview: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDemandPreview: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DemandPreview {
+        return
+            try DemandPreview(
+                status: FfiConverterString.read(from: &buf), 
+                human: FfiConverterString.read(from: &buf), 
+                normalizationLine: FfiConverterOptionString.read(from: &buf), 
+                lines: FfiConverterSequenceTypeDemandLinePreview.read(from: &buf), 
+                parseNotes: FfiConverterSequenceString.read(from: &buf), 
+                outOfScope: FfiConverterSequenceString.read(from: &buf), 
+                beyondCapacity: FfiConverterSequenceString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DemandPreview, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterString.write(value.human, into: &buf)
+        FfiConverterOptionString.write(value.normalizationLine, into: &buf)
+        FfiConverterSequenceTypeDemandLinePreview.write(value.lines, into: &buf)
+        FfiConverterSequenceString.write(value.parseNotes, into: &buf)
+        FfiConverterSequenceString.write(value.outOfScope, into: &buf)
+        FfiConverterSequenceString.write(value.beyondCapacity, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDemandPreview_lift(_ buf: RustBuffer) throws -> DemandPreview {
+    return try FfiConverterTypeDemandPreview.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDemandPreview_lower(_ value: DemandPreview) -> RustBuffer {
+    return FfiConverterTypeDemandPreview.lower(value)
+}
+
+
+/**
  * 只读核心状态。字段全部由 core 常量/函数计算，不含任何演示值。
  */
 public struct EngineStatus: Equatable, Hashable {
@@ -632,6 +877,30 @@ public func FfiConverterTypeEngineStatus_lift(_ buf: RustBuffer) throws -> Engin
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
+    typealias SwiftType = String?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterString.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterString.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
     typealias SwiftType = [String]
 
@@ -653,6 +922,56 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
         return seq
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDemandConstraint: FfiConverterRustBuffer {
+    typealias SwiftType = [DemandConstraint]
+
+    public static func write(_ value: [DemandConstraint], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDemandConstraint.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DemandConstraint] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DemandConstraint]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDemandConstraint.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDemandLinePreview: FfiConverterRustBuffer {
+    typealias SwiftType = [DemandLinePreview]
+
+    public static func write(_ value: [DemandLinePreview], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDemandLinePreview.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DemandLinePreview] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DemandLinePreview]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDemandLinePreview.read(from: &buf))
+        }
+        return seq
+    }
+}
 /**
  * 双壳共享的只读查询：只读 core 常量与白名单，不读库、不联网、不写盘。
  */
@@ -660,6 +979,19 @@ public func engineStatus() -> EngineStatus  {
     return try!  FfiConverterTypeEngineStatus_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_ictwb_ffi_fn_func_engine_status(uniffiCallStatus
+    )
+})
+}
+/**
+ * 双壳共享的文本需求解析预览：与 `parse_demand_text` 走同一套 core 规则 + 内置模型回退。
+ * 不读库、不联网；端口能力表按 core 既有口径（`ICTWB_CAPACITY` / `.local/port-capacity.tsv`，
+ * 读不到时按默认不剔人并保持与 CLI 相同行为），不写盘。
+ */
+public func parseDemandPreview(text: String) -> DemandPreview  {
+    return try!  FfiConverterTypeDemandPreview_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_parse_demand_preview(
+        FfiConverterString.lower(text),uniffiCallStatus
     )
 })
 }
@@ -680,6 +1012,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.contractVersionMismatch
     }
     if (uniffi_ictwb_ffi_checksum_func_engine_status() != 20414) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ictwb_ffi_checksum_func_parse_demand_preview() != 23465) {
         return InitializationResult.apiChecksumMismatch
     }
 

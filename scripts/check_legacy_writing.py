@@ -49,6 +49,9 @@ EXTS = {
     ".css": "js",
 }
 SCAN_DIRS = ["core", "ui-macos", "ui-tauri"]
+# 构建缓存 / 依赖安装目录不是源码：SwiftPM 的 .build、Tauri 的 target、npm 的 node_modules
+# 会生成带 XCTest / require 的中间文件，扫进来会把干净源码误判成过时写法。
+SKIP_DIRS = {".build", ".swiftpm", "node_modules", "dist", "target"}
 
 
 def scan_text(text, lang):
@@ -74,7 +77,8 @@ def scan_repo(root):
         base = os.path.join(root, d)
         if not os.path.isdir(base):
             continue
-        for dirpath, _dirs, files in os.walk(base):
+        for dirpath, dirs, files in os.walk(base):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
             for fn in files:
                 ext = os.path.splitext(fn)[1]
                 lang = EXTS.get(ext)
@@ -130,7 +134,31 @@ def self_test():
         ok = False
     else:
         print("  PASS 语言隔离生效")
-    print("self-test: " + ("4/4 passed" if ok else "有失败项"))
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="legacy-selftest-") as td:
+        build_dir = os.path.join(td, "ui-macos", ".build", "out")
+        os.makedirs(build_dir)
+        with open(os.path.join(build_dir, "generated.swift"), "w", encoding="utf-8") as f:
+            f.write("import XCTest\nObservableObject\n")
+        src_dir = os.path.join(td, "ui-macos", "Sources")
+        os.makedirs(src_dir)
+        with open(os.path.join(src_dir, "clean.swift"), "w", encoding="utf-8") as f:
+            f.write("import SwiftUI\n")
+        scanned, repo_hits = scan_repo(td)
+        if scanned != 1 or repo_hits:
+            print("  FAIL 构建目录未跳过：", scanned, repo_hits)
+            ok = False
+        else:
+            print("  PASS 构建目录不误伤（.build 命中不计）")
+        with open(os.path.join(src_dir, "bad.swift"), "w", encoding="utf-8") as f:
+            f.write("import XCTest\nObservableObject\n")
+        _, repo_hits = scan_repo(td)
+        if len(repo_hits) < 2:
+            print("  FAIL 源码目录命中失效")
+            ok = False
+        else:
+            print("  PASS 源码目录仍命中（旧写法不被跳过掩盖）")
+    print("self-test: " + ("passed" if ok else "有失败项"))
     return 0 if ok else 1
 
 

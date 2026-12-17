@@ -8,13 +8,15 @@ publish.workspace = true
 [lib]
 name = "ictwb_ffi"
 path = "src/lib.rs"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 uniffi = { version = "=0.33.0", features = ["cli"] }
 serde = { version = "1", features = ["derive"] }
+ictwb-ingest = { path = "../ingest" }
 ictwb-match = { path = "../match" }
 ictwb-schema = { path = "../schema" }
+serde_json = "=1.0.154"
 
 [[bin]]
 name = "uniffi-bindgen"

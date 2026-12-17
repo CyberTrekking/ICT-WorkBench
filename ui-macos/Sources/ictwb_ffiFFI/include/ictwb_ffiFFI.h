@@ -249,6 +249,11 @@ RustBuffer uniffi_ictwb_ffi_fn_func_engine_status(RustCallStatus *_Nonnull out_s
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_PARSE_DEMAND_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_PARSE_DEMAND_PREVIEW
+RustBuffer uniffi_ictwb_ffi_fn_func_parse_demand_preview(RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_FFI_ICTWB_FFI_RUSTBUFFER_ALLOC
 #define UNIFFI_FFIDEF_FFI_ICTWB_FFI_RUSTBUFFER_ALLOC
 RustBuffer ffi_ictwb_ffi_rustbuffer_alloc(uint64_t size, RustCallStatus *_Nonnull out_status
@@ -512,6 +517,12 @@ void ffi_ictwb_ffi_rust_future_complete_void(uint64_t handle, RustCallStatus *_N
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_ENGINE_STATUS
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_ENGINE_STATUS
 uint16_t uniffi_ictwb_ffi_checksum_func_engine_status(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_PARSE_DEMAND_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_PARSE_DEMAND_PREVIEW
+uint16_t uniffi_ictwb_ffi_checksum_func_parse_demand_preview(void
     
 );
 #endif

@@ -103,11 +103,13 @@ def validate_blind_metrics(data):
 def check_static(root, manifest_text, contract_text):
     model_rs = root / "core/model/minimal/src/lib.rs"
     bin_rs = root / "core/ingest/src/bin/parse_demand_text.rs"
+    impl_rs = root / "core/ingest/src/text_request.rs"
     if not model_rs.is_file():
         fail("缺 core/model/minimal/src/lib.rs")
         return
     ms = model_rs.read_text(encoding="utf-8")
     bs = bin_rs.read_text(encoding="utf-8") if bin_rs.is_file() else ""
+    ts = impl_rs.read_text(encoding="utf-8") if impl_rs.is_file() else ""
     # 权重/常量一致
     for key, path in [("model_sha256", None)]:
         pass
@@ -142,13 +144,17 @@ def check_static(root, manifest_text, contract_text):
         fail("缺 1 主实现 + 2 编译期占位（BuiltinMinimalModel / OpenLocalModelAdapter / CloudProviderStub）")
     if "fn is_available(&self) -> bool {\n        false\n    }" not in ms:
         fail("占位 provider 不应可用（is_available 应为 false）")
-    # 规则先跑：成功分支必须在模型调用之前 return
-    if "if matches!(first.kind, ParsedKind::Success)" not in bs:
-        fail("parse_demand_text.rs 缺规则成功先行分支")
-    if "emit_success(first, &out_flag);\n        return;" not in bs:
-        fail("parse_demand_text.rs 规则成功分支未在模型调用前返回")
-    if bs.find("let first = parse_rule(&text, &cap);") > bs.find("let model = BuiltinMinimalModel::new();"):
-        fail("parse_demand_text.rs 模型创建早于规则首跑")
+    # 规则先跑：成功分支必须在模型调用之前 return（共享实现在 text_request.rs；CLI 只做参数/输出）
+    if "if matches!(first.kind, ParsedKind::Success)" not in ts:
+        fail("text_request.rs 缺规则成功先行分支")
+    if "return TextParseOutcome::Parsed { human: first.human, demand, normalization_line: None };" not in ts:
+        fail("text_request.rs 规则成功分支未在模型调用前返回")
+    if ts.find("let first = parse_rule(&text, &cap);") > ts.find("let model = BuiltinMinimalModel::new();"):
+        fail("text_request.rs 模型创建早于规则首跑")
+    if "BuiltinMinimalModel::new()" in bs:
+        fail("parse_demand_text.rs 不应直接创建模型（须走 text_request.rs 同一入口）")
+    if "parse_text(&text, &cap)" not in bs:
+        fail("parse_demand_text.rs 未调用共享入口 parse_text")
 
 
 def check_repro(root, manifest_text, tmpdir):

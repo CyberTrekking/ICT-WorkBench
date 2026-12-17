@@ -64,6 +64,15 @@ audit_check:
 toolchain:
   svelte: { locked_version: "5.60.0", npm_latest: "5.60.2", candidate_evidence: ["locked 5.60.0；npm latest 5.60.2（patch 漂移，仍 5.x 稳定线）"] }
   vite:   { locked_version: "8.4.1", npm_latest: "8.4.1", candidate_evidence: ["locked 8.4.1；npm latest 8.4.1 一致"] }
+  vite_plugin_svelte:
+    locked_version: "7.3.3"
+    npm_latest: "7.3.3"
+    license: "MIT"
+    peer_dependencies: "svelte ^5.46.4 / vite ^8.0.0（上游 peer 另有 8.0.0 预发布备选，本仓不采用）"
+    candidate_evidence:
+      - "locked 7.3.3（ui-tauri/package.json + package-lock.json 精确版本，M5 第一项 D-774 引入）"
+      - "npm view @sveltejs/vite-plugin-svelte@7.3.3 实测 version=7.3.3 license=MIT；peerDependencies svelte ^5.46.4 / vite ^8.0.0（另有 8.0.0 预发布备选，不采用）"
+    locked_by: "D-775（M5 第二项；T28 audit=V111 观察收口，既有锁点未改版）"
   uniffi: { locked_version: "0.33.0", candidate_evidence: ["0.33.0 (local uniffi-bindgen --version 实测)"] }
   tauri:
     locked_version: "2.13.0"

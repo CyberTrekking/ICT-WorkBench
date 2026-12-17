@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -36,22 +37,53 @@ REQUIRED = [
     "ui-macos/Package.swift",
     "ui-macos/Sources/ICTWorkBench/ContentView.swift",
     "ui-macos/Sources/ICTWorkBenchKit/EngineStatusModel.swift",
+    "ui-macos/Sources/ICTWorkBenchKit/DemandPreviewModel.swift",
     "ui-macos/Sources/ICTWorkBenchFFI/ictwb_ffi.swift",
     "ui-macos/Sources/ictwb_ffiFFI/include/module.modulemap",
     "ui-tauri/package.json",
     "ui-tauri/package-lock.json",
     "ui-tauri/src/App.svelte",
+    "ui-tauri/src/lib/preview.js",
     "ui-tauri/src-tauri/src/lib.rs",
     "ui-tauri/src-tauri/Cargo.toml",
     "ui-tauri/src-tauri/tauri.conf.json",
 ]
 # 壳层只允许把 core 结果排成展示；不得自己读库、联网、实现业务规则。
 FORBIDDEN = [
-    (re.compile(r"URLSession|https?://|fetch\s*\(", re.I), "壳层出现网络访问"),
-    (re.compile(r"sqlite|ictwb_db|SELECT\s+", re.I), "壳层直接访问数据库 / SQL"),
-    (re.compile(r"rusqlite|reqwest|ureq|std::net|TcpStream"), "壳层引入网络或数据库依赖"),
-    (re.compile(r"over_penalty|Score\s*=|coverage\s*[-+]", re.I), "壳层实现打分 / 业务规则"),
+    (
+        re.compile(
+            r"URLSession|URLRequest|NWConnection|Network\.framework|https?://|fetch\s*\(|"
+            r"WebSocket|XMLHttpRequest|sendBeacon|@tauri-apps/plugin-http|tauri_plugin_http",
+            re.I,
+        ),
+        "壳层出现网络访问",
+    ),
+    (re.compile(r"sqlite|rusqlite|ictwb_db|SELECT\s+", re.I), "壳层直接访问数据库 / SQL"),
+    (
+        re.compile(
+            r"\b(?:hyper|socket2|reqwest|ureq|tonic|axum|warp)\b|std::net|TcpStream", re.I
+        ),
+        "壳层引入网络或数据库依赖",
+    ),
+    (
+        re.compile(
+            r"over_penalty|Score\s*=|coverage\s*[-+]|plan_all_tiers|judge_all|pick_tier|"
+            r"choose_tier|select_model|hard_constraint\s*\(",
+            re.I,
+        ),
+        "壳层实现打分 / 业务规则",
+    ),
 ]
+FORBIDDEN_PACKAGES = {
+    "@tauri-apps/plugin-http",
+    "@tauri-apps/plugin-sql",
+    "axios",
+    "better-sqlite3",
+    "node-fetch",
+    "socket.io-client",
+    "sql.js",
+    "ws",
+}
 SCAN_SUFFIXES = {".swift", ".rs", ".ts", ".svelte", ".js", ".css", ".html"}
 
 
@@ -88,16 +120,25 @@ def check_static(root: Path = ROOT) -> list[str]:
     # 双壳必须调用同一 core 只读函数，且壳内不得自己读库 / 联网 / 写规则。
     swift_view = (root / "ui-macos/Sources/ICTWorkBench/ContentView.swift").read_text(encoding="utf-8")
     swift_model = (root / "ui-macos/Sources/ICTWorkBenchKit/EngineStatusModel.swift").read_text(encoding="utf-8")
+    swift_preview = (root / "ui-macos/Sources/ICTWorkBenchKit/DemandPreviewModel.swift").read_text(encoding="utf-8")
     tauri_lib = (root / "ui-tauri/src-tauri/src/lib.rs").read_text(encoding="utf-8")
     tauri_app = (root / "ui-tauri/src/App.svelte").read_text(encoding="utf-8")
     if "engineStatus()" not in swift_model:
         errors.append("Swift 壳未调用 core 的 engineStatus()")
+    if "parseDemandPreview(text:" not in swift_preview:
+        errors.append("Swift 壳未调用 core 的 parseDemandPreview(text:)")
     if "core_ffi::engine_status()" not in tauri_lib:
         errors.append("Tauri 命令层未调用 core 的 engine_status()")
+    if "core_ffi::parse_demand_preview(" not in tauri_lib:
+        errors.append("Tauri 命令层未调用 core 的 parse_demand_preview()")
     if "invoke('engine_status')" not in tauri_app:
         errors.append("Svelte 壳未通过 invoke 调用 engine_status")
+    if "invoke('parse_demand_preview'" not in tauri_app:
+        errors.append("Svelte 壳未通过 invoke 调用 parse_demand_preview")
     if "EngineStatus" not in swift_view:
         errors.append("Swift 视图未消费 EngineStatus")
+    if "DemandPreview" not in swift_view:
+        errors.append("Swift 视图未消费 DemandPreview")
 
     for rel_dir in SHELL_DIRS:
         base = root / rel_dir
@@ -121,11 +162,27 @@ def check_static(root: Path = ROOT) -> list[str]:
     for forbidden_crate in ("ictwb-db", "ictwb-ingest", "ictwb-fetch", "rusqlite"):
         if forbidden_crate in tauri_cargo:
             errors.append(f"Tauri 壳直接依赖业务 crate：{forbidden_crate}")
+    try:
+        pkg = json.loads((root / "ui-tauri/package.json").read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"ui-tauri/package.json 读取失败：{exc}")
+        pkg = {}
+    deps = {}
+    for section in ("dependencies", "devDependencies", "optionalDependencies"):
+        if isinstance(pkg.get(section), dict):
+            deps.update(pkg[section])
+    for bad_pkg in sorted(FORBIDDEN_PACKAGES & set(deps)):
+        errors.append(f"ui-tauri/package.json 引入禁用网络/数据库依赖：{bad_pkg}")
 
     # 生成绑定必须含双壳共享的只读类型与函数。
     binding = (root / "ui-macos/Sources/ICTWorkBenchFFI/ictwb_ffi.swift").read_text(encoding="utf-8")
     if "public struct EngineStatus" not in binding or "public func engineStatus()" not in binding:
         errors.append("Swift 绑定缺少 EngineStatus / engineStatus()")
+    if (
+        "public struct DemandPreview" not in binding
+        or "public func parseDemandPreview(text: String)" not in binding
+    ):
+        errors.append("Swift 绑定缺少 DemandPreview / parseDemandPreview(text:)")
     return errors
 
 
@@ -191,36 +248,67 @@ def check_full() -> None:
 
 def self_test() -> None:
     ok = True
-    bad = "const x = await fetch('https://example.invalid');\n"
-    if not scan_text(bad):
-        print("FAIL  注入网络访问应被拦")
-        ok = False
-    else:
-        print("PASS  注入网络访问被拦")
-    if scan_text("const rows = status.registered_slots;\n"):
-        print("FAIL  干净展示代码不应误拦")
-        ok = False
-    else:
-        print("PASS  干净展示代码不误拦")
+    bad_cases = [
+        ("const x = await fetch('https://example.invalid');\n", "注入网络访问（fetch）"),
+        ("let s = URLSession.shared\n", "注入网络访问（URLSession）"),
+        ("let c = NWConnection(host: h, port: p, using: .tcp)\n", "注入网络访问（Network）"),
+        ("use hyper::Client;\n", "注入网络客户端依赖（hyper）"),
+        ("const rows = preview.lines.map((l) => String(l.qty));\n", "干净展示代码"),
+        ("const text = constraintLabel(item);\n", "干净约束文案映射"),
+    ]
+    for text, name in bad_cases[:4]:
+        if not scan_text(text):
+            print(f"FAIL  {name}应被拦")
+            ok = False
+        else:
+            print(f"PASS  {name}被拦")
+    for text, name in bad_cases[4:]:
+        if scan_text(text):
+            print(f"FAIL  {name}不应误拦：{scan_text(text)}")
+            ok = False
+        else:
+            print(f"PASS  {name}不误拦")
+    for text, name in [
+        ("const x = await fetch('https://example.invalid');\n", "负向：fetch"),
+        ("const x = 1; SELECT * FROM sku;\n", "负向：SQL"),
+        ("const x = select_model(candidates);\n", "负向：业务选型"),
+        ("let x = score + over_penalty\n", "负向：打分"),
+        ("const x = plan_all_tiers(demand);\n", "负向：整网业务"),
+    ]:
+        if not scan_text(text):
+            print(f"FAIL  {name}应被拦")
+            ok = False
+        else:
+            print(f"PASS  {name}被拦")
 
-    # 用临时目录验证静态检查对原型哈希与缺件敏感（不碰仓库文件）。
+    # 静态检查对禁用 npm 依赖敏感。
     with tempfile.TemporaryDirectory(prefix="m5-selftest-", dir=ROOT / "临时") as td:
         root = Path(td)
         for rel in REQUIRED:
             dst = root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             if rel == "ui-macos/Sources/ICTWorkBench/ContentView.swift":
-                dst.write_text("import SwiftUI\n// EngineStatus\n", encoding="utf-8")
+                dst.write_text("import SwiftUI\n// EngineStatus DemandPreview\n", encoding="utf-8")
             elif rel == "ui-macos/Sources/ICTWorkBenchKit/EngineStatusModel.swift":
                 dst.write_text("// engineStatus()\n", encoding="utf-8")
+            elif rel == "ui-macos/Sources/ICTWorkBenchKit/DemandPreviewModel.swift":
+                dst.write_text("// parseDemandPreview(text:\n", encoding="utf-8")
             elif rel == "ui-tauri/src-tauri/src/lib.rs":
-                dst.write_text("// core_ffi::engine_status()\n", encoding="utf-8")
+                dst.write_text("// core_ffi::engine_status()\n// core_ffi::parse_demand_preview(\n", encoding="utf-8")
             elif rel == "ui-tauri/src/App.svelte":
-                dst.write_text("// invoke('engine_status')\n", encoding="utf-8")
+                dst.write_text("// invoke('engine_status')\n// invoke('parse_demand_preview')\n", encoding="utf-8")
             elif rel == "ui-tauri/src-tauri/Cargo.toml":
                 dst.write_text("[dependencies]\nictwb-ffi = { path = '../../core/ffi' }\n", encoding="utf-8")
             elif rel == "ui-macos/Sources/ICTWorkBenchFFI/ictwb_ffi.swift":
-                dst.write_text("public struct EngineStatus {}\npublic func engineStatus() {}\n", encoding="utf-8")
+                dst.write_text(
+                    "public struct EngineStatus {}\npublic func engineStatus() {}\n"
+                    "public struct DemandPreview {}\npublic func parseDemandPreview(text: String) {}\n",
+                    encoding="utf-8",
+                )
+            elif rel == "ui-tauri/package.json":
+                dst.write_text('{"dependencies":{"@tauri-apps/api":"2.13.0"}}\n', encoding="utf-8")
+            elif rel == "ui-tauri/package-lock.json":
+                dst.write_text("{}\n", encoding="utf-8")
             else:
                 dst.write_text("", encoding="utf-8")
         (root / "contracts").mkdir(parents=True, exist_ok=True)
@@ -229,11 +317,21 @@ def self_test() -> None:
         (root / "contracts/prototype-integrity.yaml").write_text(
             f"sha256: {sha256(root / 'prototype/index.html')}\n", encoding="utf-8"
         )
-        if check_static(root):
-            print("FAIL  自检干净样本不应报错：", check_static(root))
+        static_errors = check_static(root)
+        if static_errors:
+            print("FAIL  自检干净样本不应报错：", static_errors)
             ok = False
         else:
             print("PASS  自检干净样本通过")
+        (root / "ui-tauri/package.json").write_text(
+            '{"dependencies":{"@tauri-apps/api":"2.13.0","axios":"1.0.0"}}\n', encoding="utf-8"
+        )
+        if not any("禁用网络/数据库依赖" in e for e in check_static(root)):
+            print("FAIL  注入禁用 npm 依赖应判红")
+            ok = False
+        else:
+            print("PASS  注入禁用 npm 依赖判红")
+        (root / "ui-tauri/package.json").write_text('{"dependencies":{"@tauri-apps/api":"2.13.0"}}\n', encoding="utf-8")
         (root / "prototype/index.html").write_text("changed\n", encoding="utf-8")
         if not any("哈希" in e for e in check_static(root)):
             print("FAIL  原型被改应判红")
