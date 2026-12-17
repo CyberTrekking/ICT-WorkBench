@@ -6,8 +6,14 @@
 //!
 //! 输出两段：先给人看的核对清单（哪条是原话、哪条是推的、还缺什么），
 //! 再是 JSON。**先看清单再看 JSON**——JSON 只是给引擎的，清单才是给客户的。
+//!
+//! D-767：规则先跑；只有规则拒答/歧义/解析失败时才调用内置最小模型做自然语言归一化，
+//! 把候选句再交同一套规则解析。规则成功路径完全不调用模型，输出逐字节不变。
+//! 模型不得改动数字 / 台数 / 单位 / 端口 / 否定词 / 限定词 / 型号专名（保真断言不过即回退）。
 
 use ictwb_ingest::nlq;
+use ictwb_model_minimal::{BuiltinMinimalModel, InferenceProvider, MODEL_SHA256, MODEL_VERSION};
+use serde_json::Value;
 
 fn arg(flag: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
@@ -30,15 +36,8 @@ fn attach_ap_stated(obj: &mut serde_json::Value, text: &str) {
     }
 }
 
-fn main() {
-    let text = match (arg("--text"), arg("--file")) {
-        (Some(t), _) => t,
-        (None, Some(f)) => std::fs::read_to_string(&f).expect("需求文件读不到"),
-        _ => {
-            eprintln!("给 --text 或 --file");
-            std::process::exit(2);
-        }
-    };
+fn parse_rule(text: &str, cap: &nlq::PortCapacity) -> Parsed {
+    let mut human = String::new();
 
     // 先看是不是「按层列的清单」。真实案例里这种写法很常见（案例10 就是），
     // 场景解析对它只会抓第一个数字，把几层压成一层。
@@ -49,33 +48,7 @@ fn main() {
     // 命令行加了表会「按库里接不接得了筛」，产品路径不加就静默退回旧行为，两套口径。
     // 现在默认按 `ICTWB_CAPACITY` 或 `.local/port-capacity.tsv` 找；找不到就在 stderr 明确说一声，
     // **不静默**（读不到的降级与「本来就没必要筛」不是一回事）。
-    let default_cap = std::env::var("ICTWB_CAPACITY")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from(".local/port-capacity.tsv"));
-    let cap_path = arg("--capacity").map(std::path::PathBuf::from).or_else(|| {
-        if default_cap.is_file() {
-            Some(default_cap.clone())
-        } else {
-            None
-        }
-    });
-    let cap = match cap_path.as_ref().map(|p| p.to_str().unwrap_or("")) {
-        Some(p) => match nlq::PortCapacity::load(std::path::Path::new(p)) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("能力表读不了（{e}）——本轮按不剔人处理");
-                nlq::PortCapacity::default()
-            }
-        },
-        None => {
-            eprintln!(
-                "能力表没配（{} 不在，也没给 --capacity）——本轮不按「库里接不接得了」筛端口归属",
-                default_cap.display()
-            );
-            nlq::PortCapacity::default()
-        }
-    };
-    if let Some((lines, notes)) = nlq::bom_layers_with_capacity(&text, &cap) {
+    if let Some((lines, notes)) = nlq::bom_layers_with_capacity(text, cap) {
         // D-487：把「库外物料」占位层抽出来单列，不参与选型
         let (skip, keep): (Vec<_>, Vec<_>) = lines
             .into_iter()
@@ -107,26 +80,26 @@ fn main() {
                 os.push(item);
             }
         }
-        println!("【识别为按层清单】{} 层（每层按端口数与介质选型）", keep.len());
+        human.push_str(&format!("【识别为按层清单】{} 层（每层按端口数与介质选型）\n", keep.len()));
         if !parts.is_empty() {
-            println!("  · 随主机配套的配件（不单独计价）：{}", parts.join("、"));
+            human.push_str(&format!("  · 随主机配套的配件（不单独计价）：{}\n", parts.join("、")));
         }
         if !beyond.is_empty() {
-            println!(
-                "  · 超出产品库能力（需单独立项 / 另行选购，不是「再买一台」就行）：{}",
+            human.push_str(&format!(
+                "  · 超出产品库能力（需单独立项 / 另行选购，不是「再买一台」就行）：{}\n",
                 beyond.join("、")
-            );
+            ));
         }
         if !os.is_empty() {
-            println!("  · 另需采购（库里没有）：{}", os.join("、"));
+            human.push_str(&format!("  · 另需采购（库里没有）：{}\n", os.join("、")));
         }
         for n in &notes {
-            println!("  · {n}");
+            human.push_str(&format!("  · {n}\n"));
         }
         // round 402：多台的层把「每台 / 合计」怎么读的当面说清（结果页照抄这句）。
         for l in &keep {
             if let Some(b) = l.get("port_basis").and_then(|v| v.as_str()) {
-                println!("  · 口径：{b}");
+                human.push_str(&format!("  · 口径：{b}\n"));
             }
         }
         // round 415：主备层单列一行。埋在 JSON 字段里等于没写——人看的是屏幕，
@@ -137,10 +110,10 @@ fn main() {
             .filter_map(|l| l.get("label").and_then(|v| v.as_str()))
             .collect();
         if !standby.is_empty() {
-            println!(
-                "  · 主备：{} —— 两台都要买，容量只按单台算（不是按台数翻倍）",
+            human.push_str(&format!(
+                "  · 主备：{} —— 两台都要买，容量只按单台算（不是按台数翻倍）\n",
                 standby.join("、")
-            );
+            ));
         }
         let mut obj = serde_json::json!({"title": text.trim(), "lines": keep});
         // D-493：「满配光模块等全套」写在规格段里，决定模块按每口配还是按链路配
@@ -152,7 +125,7 @@ fn main() {
         }
         // round 579：客户写明「20 台摄像头，每台 8 W」——负载带进 demand，
         // 否则 PoE 预算环节只能说「型号参数里没有受电功率」，等于把他说过的数丢了。
-        if let Some(w) = nlq::stated_terminal_load(&text) {
+        if let Some(w) = nlq::stated_terminal_load(text) {
             obj["poe_load_w"] = serde_json::json!(w);
             let mut ctx = obj["context"].clone();
             if !ctx.is_object() {
@@ -188,18 +161,11 @@ fn main() {
         if !beyond.is_empty() {
             obj["beyond_capacity"] = serde_json::json!(beyond);
         }
-        attach_ap_stated(&mut obj, &text);
-        let body = serde_json::to_string_pretty(&obj).expect("序列化失败");
-        println!("\n【需求 JSON】");
-        println!("{body}");
-        if let Some(out) = arg("--out") {
-            std::fs::write(&out, &body).expect("写文件失败");
-            println!("\n已写入 {out}");
-        }
-        return;
+        attach_ap_stated(&mut obj, text);
+        return Parsed { human, kind: ParsedKind::Success, obj: Some(obj) };
     }
 
-    let n = nlq::digest(&text);
+    let n = nlq::digest(text);
     // round 584：先算需求再打印核对清单——两段话不能自相矛盾。
     // 「交换机 6 台」这类只写了台数、没写端口的句子，`hits` 是空的，于是清单第一行说
     // 「没有认出任何可配单的信息」，紧接着【配不出来】又说「你写了 6 台交换机」——
@@ -209,23 +175,220 @@ fn main() {
         Err(e) => nlq::explain_after_refusal(&n, e),
         Ok(v) => nlq::explain_for_demand(&n, v),
     };
-    println!("【读到了什么】");
-    print!("{explain}");
+    human.push_str("【读到了什么】\n");
+    human.push_str(&explain);
 
     match res {
         Ok(mut v) => {
-            attach_ap_stated(&mut v, &text);
-            let body = serde_json::to_string_pretty(&v).expect("序列化失败");
-            println!("\n【需求 JSON】");
-            println!("{body}");
-            if let Some(out) = arg("--out") {
-                std::fs::write(&out, &body).expect("写文件失败");
-                println!("\n已写入 {out}");
-            }
+            attach_ap_stated(&mut v, text);
+            Parsed { human, kind: ParsedKind::Success, obj: Some(v) }
         }
         Err(e) => {
-            println!("\n【配不出来】{e}");
-            println!("请补一句：要配无线还是要配有线、大概多少个点。");
+            human.push_str(&format!("\n【配不出来】{e}\n"));
+            human.push_str("请补一句：要配无线还是要配有线、大概多少个点。\n");
+            Parsed { human, kind: ParsedKind::Refused(e.to_string()), obj: None }
+        }
+    }
+}
+
+struct Parsed {
+    human: String,
+    kind: ParsedKind,
+    obj: Option<Value>,
+}
+
+enum ParsedKind {
+    Success,
+    Refused(String),
+}
+
+fn load_capacity() -> nlq::PortCapacity {
+    let default_cap = std::env::var("ICTWB_CAPACITY")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from(".local/port-capacity.tsv"));
+    let cap_path = arg("--capacity").map(std::path::PathBuf::from).or_else(|| {
+        if default_cap.is_file() {
+            Some(default_cap.clone())
+        } else {
+            None
+        }
+    });
+    match cap_path.as_ref().map(|p| p.to_str().unwrap_or("")) {
+        Some(p) => match nlq::PortCapacity::load(std::path::Path::new(p)) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("能力表读不了（{e}）——本轮按不剔人处理");
+                nlq::PortCapacity::default()
+            }
+        },
+        None => {
+            eprintln!(
+                "能力表没配（{} 不在，也没给 --capacity）——本轮不按「库里接不接得了」筛端口归属",
+                default_cap.display()
+            );
+            nlq::PortCapacity::default()
+        }
+    }
+}
+
+fn candidate_requires_port(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let mut j = i;
+            while j < chars.len() && chars[j].is_ascii_digit() {
+                j += 1;
+            }
+            let look: String = chars[j..].iter().take(16).collect();
+            if look.contains('口') || look.contains("接口") {
+                return true;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn candidate_requires_poe(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let negated = ["不支持poe", "不要poe", "不含poe", "无poe", "禁用poe", "非poe"];
+    if negated.iter().any(|n| lower.contains(n)) {
+        return false;
+    }
+    lower.contains("poe") || text.contains("供电")
+}
+
+fn output_has_port(obj: &Value) -> bool {
+    let mut found = false;
+    if let Some(lines) = obj.get("lines").and_then(|v| v.as_array()) {
+        for line in lines {
+            for key in ["hard", "expect"] {
+                if let Some(arr) = line.get(key).and_then(|v| v.as_array()) {
+                    for item in arr {
+                        if let Some(slot) = item.get("slot").and_then(|v| v.as_str()) {
+                            let s = slot.to_ascii_lowercase();
+                            if s.contains("port") || s.contains("fiber") || s.contains("copper") || s.contains("sfp") || s.contains("optical") {
+                                found = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+fn output_has_poe(obj: &Value) -> bool {
+    let mut found = false;
+    if let Some(lines) = obj.get("lines").and_then(|v| v.as_array()) {
+        for line in lines {
+            for key in ["hard", "expect"] {
+                if let Some(arr) = line.get(key).and_then(|v| v.as_array()) {
+                    for item in arr {
+                        if let Some(slot) = item.get("slot").and_then(|v| v.as_str()) {
+                            if slot.to_ascii_lowercase().contains("poe") {
+                                found = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+fn uncovered_constraint(candidate: &str, obj: &Value) -> Option<&'static str> {
+    if candidate_requires_port(candidate) && !output_has_port(obj) {
+        return Some("uncovered_port_constraint");
+    }
+    if candidate_requires_poe(candidate) && !output_has_poe(obj) {
+        return Some("uncovered_poe_constraint");
+    }
+    None
+}
+
+fn emit_success(parsed: Parsed, out_flag: &Option<String>) {
+    let obj = parsed.obj.expect("success parsed must carry obj");
+    let body = serde_json::to_string_pretty(&obj).expect("序列化失败");
+    print!("{}", parsed.human);
+    println!("\n【需求 JSON】");
+    println!("{body}");
+    if let Some(out) = out_flag {
+        std::fs::write(out, &body).expect("写文件失败");
+        println!("\n已写入 {out}");
+    }
+}
+
+fn main() {
+    let text = match (arg("--text"), arg("--file")) {
+        (Some(t), _) => t,
+        (None, Some(f)) => std::fs::read_to_string(&f).expect("需求文件读不到"),
+        _ => {
+            eprintln!("给 --text 或 --file");
+            std::process::exit(2);
+        }
+    };
+    let out_flag = arg("--out");
+    let cap = load_capacity();
+
+    // 规则先跑。规则成功 → 原样输出，完全不调用模型（D-767 C1：输出逐条不变）。
+    let first = parse_rule(&text, &cap);
+    if matches!(first.kind, ParsedKind::Success) {
+        emit_success(first, &out_flag);
+        return;
+    }
+
+    // 只有规则拒答时才调用内置归一化层；候选中间句仍交同一套规则二次解析。
+    let model = BuiltinMinimalModel::new();
+    let normalized = match model.normalize(&text) {
+        Ok(n) => n,
+        Err(e) => {
+            print!("{}", first.human);
+            println!(
+                "【模型归一化】结果=回退 rule_result=skipped fallback_reason={e} model={MODEL_VERSION} sha256={MODEL_SHA256} 原文={text} 候选改写=-"
+            );
+            std::process::exit(3);
+        }
+    };
+
+    let second = parse_rule(&normalized.normalized, &cap);
+    match second.kind {
+        ParsedKind::Success => {
+            let mut obj = second.obj.expect("success parsed must carry obj");
+            if let Some(reason) = uncovered_constraint(&normalized.normalized, &obj) {
+                print!("{}", first.human);
+                println!(
+                    "【模型归一化】结果=回退 rule_result=coverage_failed fallback_reason={reason} model={} sha256={} 原文={} 候选改写={}",
+                    normalized.model_version, normalized.model_sha256, text, normalized.normalized
+                );
+                std::process::exit(3);
+            }
+            obj["title"] = serde_json::json!(text.trim());
+            obj["normalization"] = serde_json::json!({
+                "original_text": text,
+                "normalized_text": normalized.normalized,
+                "model_version": normalized.model_version,
+                "model_sha256": normalized.model_sha256,
+                "rule_result": "reparsed_ok",
+                "fallback_reason": Value::Null,
+            });
+            println!(
+                "【模型归一化】结果=已采用 rule_result=reparsed_ok fallback_reason=无 model={} sha256={} 原文={} 改写={}",
+                normalized.model_version, normalized.model_sha256, text, normalized.normalized
+            );
+            emit_success(Parsed { human: second.human, kind: ParsedKind::Success, obj: Some(obj) }, &out_flag);
+        }
+        ParsedKind::Refused(reason) => {
+            print!("{}", first.human);
+            println!(
+                "【模型归一化】结果=回退 rule_result=reparse_failed fallback_reason={reason} model={} sha256={} 原文={} 候选改写={}",
+                normalized.model_version, normalized.model_sha256, text, normalized.normalized
+            );
             std::process::exit(3);
         }
     }

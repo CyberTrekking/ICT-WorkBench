@@ -118,21 +118,22 @@ entries:
     topic: "自建最小模型只做需求结构化、不参与打分，即可支撑『智能配单』"
     source_ref: "3.11 / D-027"
     status: deferred
-    review_ref: ".local/009-review.md §103 audit=V86 reviewer=T48（裁定 narrow-only，销账 0/5）"
+    review_ref: ".local/009-review.md r84 audit=V104 reviewer=T28（D-767 窄句实测：规则拒答需求修复 202/300=67.3%、严格错单 0、非需求误放行 0、保真 100%、C1 diff=0；宽句延后 M6）"
     verdict: "narrow-only"
-    deferred_to: "M3（model-contract + 精度实测）"
+    deferred_to: "M6（整机与真实需求验证）"
     user_confirmation_required: false
     narrow_fact: >
-      模型只做需求→槽位 / 意图 / 归一化线索；选型由确定性匹配引擎承担，模型不参与打分
-      与硬约束裁决（D-027 分工决策）。
+      模型只做规则前的自然语言归一化改写（消解长尾/口语说法），槽位抽取、清单、选型、
+      打分、硬约束与证据等级全归确定性规则与引擎（D-027 / D-767 修订 D-625）；规则成功
+      路径完全不调用模型。
     wide_claim: >
-      该分工足以支撑「智能配单」（结构化覆盖、解析精度、降级兜底达标）。
+      该分工足以支撑「智能配单」（整机方案正确性与真实需求覆盖率达标）。
     open_gaps: >
-      够用性依赖：领域自然语言可结构化、槽位 schema 覆盖真实需求形态、低置信有规则召回 /
-      人工兜底路径、解析精度达标（Top1 错误 ≤2%、正确率 ≥95% 等硬指标）；模型模块为占位，
-      无解析器、无精度实测、无预测产物、golden 集未跑。
+      M3 已交付模型契约、内置权重、规则前归一化层与独立盲测（D-767，600 条 T28 ALLOW）；
+      仍缺整机双 UI 壳与真实需求端到端验证（M6），无法仅凭解析盲测证明整单「智能配单」
+      交付质量；旧 Top1 错误 ≤2% / 正确率 ≥95% 口径已被 D-222 / D-223 取代，不再作验收。
     release_criteria:
-      - M3 产出模型契约 `contracts/model-contract.yaml`，形态按 D-117 定档且 decision_ref 非空；落地后断言该文件存在、决策编号非空
-      - golden 集解析精度 / Top1 错误率 / 规则召回实测达标并落指标日志
-      - 低置信→规则 / 人工降级路径可观测
-      - 存在引擎预测产物可供比对
+      - M3 产出模型契约 `contracts/model-contract.yaml`，形态按 D-117 定档且 decision_ref 非空；落地后断言该文件存在、决策编号非空（D-767 已完成）
+      - 规则前归一化盲测指标由 T28 独立复核并落入 `fixtures/model-normalizer/blind-metrics.json`（规则成功 diff=0、拒答需求修复率 ≥30%、严格错单 0、非需求误放行 0、保真 100%、隔离脱敏）
+      - 回退可观测：规则成功零调用；拒答/保真失败/二次解析失败/覆盖守卫失败均回退原规则路径并带 rule_result 与 fallback_reason（D-767 已完成）
+      - 存在可复现预测产物与独立盲审报告（`.local/model-blind-v2/`、r84，本地保留）；整机宽句延后至 M6 验证

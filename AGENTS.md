@@ -12,7 +12,7 @@
 | 版权人 | 中文「姜同学」；英文 / GitHub「CyberTrekking」（同一主体） |
 | 两版本 | A 自用版（macOS 27、私有、不分发）；B 开源版（GitHub、MIT） |
 | 仓库 | `/Users/CyberTrek/Coding/WorkBench`，分支 `main`，远端 `CyberTrekking/ICT-WorkBench`（已推送） |
-| 当前状态 | 测试 **989 passed / 0 failed**；探针 419 条 0 差；真实案例 8 份对上（6 出价）；`ci_local` 62 PASS / 0 FAIL / 1 SKIP；`m0_gate` 28 PASS / 0 FAIL / 1 EXEMPT（verdict=PASS） |
+| 当前状态 | 测试 **995 passed / 0 failed**；探针 419 条 0 差；真实案例 8 份对上（6 出价）；`ci_local` 64 PASS / 0 FAIL / 1 SKIP；`m0_gate` 28 PASS / 0 FAIL / 1 EXEMPT（verdict=PASS） |
 
 ---
 
@@ -88,6 +88,7 @@
 - 文档主力 **AnyDoc**（MIT、纯 Rust、无模型、无网络）：doc/docx/ppt/pptx/xls/xlsx/csv/文本 PDF → GFM Markdown，表格带表头与合并单元格。已锁 `anydoc 0.2.5`，链路 `parse_doc_table` → `doc.rs` 切表 → `tables_to_demand`。
 - 扫描件 / 图片走**本地 Tesseract**，**不重建单元格结构**；结构缺失如实说缺口，不许假装认出了表格（R-21）。现行实现（D-764 / D-765）：图片文件（png/jpg/jpeg/bmp/tif/tiff/webp/pnm）经 `core/ingest` 的 `parse_doc_table` 调本地 `tesseract`（`-l chi_sim+eng`，可用 `ICTWB_TESSERACT_BIN` 指定本地路径；无网络 / 无 Token）只出原始文本，一律整份 C 档 `E_NO_HEAD_TABLE`、不自动建层（设备照片/拓扑图也不自动结构化）；扫描 PDF 命中 AnyDoc `NeedsOcr` 时，由 `core/ingest` 用纯 Rust `hayro 0.10.0`（Apache-2.0 OR MIT，锁点见 `contracts/tech-baseline.yaml` 的 `m3_ingest_parsers.pdf_raster`，D-765）逐页流式栅格化（2.0×、白底 PNG，单页渲染完立即交本地 Tesseract 后释放，不落盘、不累积全部页图；D-766），经 stdin 交本地 Tesseract，只出原文、整份 C 档 `E_NO_HEAD_TABLE`、不重建单元格/表格结构、不自动建层、不出价；单页缩放后像素尺寸超出 hayro/vello 的 u16 可表示范围（1–65535 px）时在分配位图前拒绝、退出码 2；缺/失败 Tesseract 或栅格化失败退出码 2 明确报错，不走云端；不设任意页数/像素面积阈值（属决策值，未改动）；两版共用 core 同一实现。开发期用本机 Homebrew `tesseract 5.5.5` + `chi_sim/eng`；正式随包方式与锁点在 M5 打包前拍板。
 - **禁托管 / 云端 OCR**：AnyDoc 的 `hosted` 分支、`FIRECRAWL_API_KEY` 一律不接，`scripts/check_no_hosted_ocr.py` 静态断言（R-15）。
+- **规则前自然语言归一化层（D-767，用户 2026-12-17 授权）**：规则先跑，规则成功路径完全不调用模型、输出与原规则逐字节一致；仅规则拒答/歧义/解析失败时，用内置最小改写模型 `models/builtin-normalizer-v1.bin`（6719 B，sha256 `6201e00f42d9e47799febc21f08a4062f060565eb414f25b921db2c3af2dfb82`，纯 Rust、随包、离线、无 Token/无网络、不设置信阈值）把原句改写成规范候选句，再交同一套规则解析；槽位、清单、选型、打分、硬约束、证据等级全归规则/引擎（D-027 / D-625 修订 / D-626）。原句始终保留、改写句只作候选中间句、不能当证据、exact_match 不得变整网；保真硬实体（数字/台数/单位/端口类型数量/否定限定词/专有 token）不一致、改写为空/未变、模型不可用、二次解析失败、候选句显式端口或 PoE 未被规则输出覆盖（`coverage_failed`）全部回退原规则路径，exit 3，并在【模型归一化】行与 JSON `normalization` 块记录原文/候选句/版本/哈希/结果/回退原因。数据来自程序化中性模板+保义扰动（固定 seed、模板族隔离，不读真实业务文本、不向用户要资料）；契约 `contracts/model-contract.yaml`、清单 `models/builtin-manifest.yaml`、盲测指标 `fixtures/model-normalizer/blind-metrics.json`、门禁 `scripts/check_model_normalizer.py` 接 `ci_local`；T28 盲测 r84 判 ALLOW（规则成功 100/100 diff=0、拒答需求修复 202/300=67.3%、严格错单 0、非需求误放行 0/200、保真 100%、回退可观测）。
 - **多格式固定夹具回归（M3 第 2 项）**：`fixtures/doc_formats/` 覆盖 docx / pptx / xlsx / csv / 文本 PDF / 旧二进制 doc / xls（中性表：接入交换机 2 台、24 电口 + 4 光口），统一走真实入口 `parse_doc_table` → `doc.rs` 切表 → 需求 JSON；旧二进制 doc / xls / ppt 由 `scripts/make_doc_formats.py` 纯 Python 标准库直接生成（合法 OLE2 CFB，无外部工具、无新增依赖、字节确定），其中 doc / xls 出同样 5x2 GFM 表，**ppt 因 AnyDoc 0.2.5 前端只有文本 atom、无表格模型，解析成功后按能力边界走 C 档 `E_NO_HEAD_TABLE`（0 张表）**；`scripts/check_doc_formats.py`（含 `--self-test` 10 例）接 `ci_local`；T28 `audit=m3-doc-formats` 对 `b5a9431..f77c446` 判 ALLOW（旧二进制补充 `audit=m3-doc-formats-old` 对 `6a06b78` 另判 ALLOW，r77）。
 - **Extractous 不用**（Tika 原生 FFI、构建重、表格弱）；**Xberg 只作可选适配器、默认关闭**——其布局 / 表格靠 ML 权重，随包即「第三方权重数 ≠ 0」，与 M6 首版指标冲突，启用须用户再拍板。
 - 接了库也不外包判断：**「这份表格算不算可配单的规格表」、合计行 / 型号列识别、无头参数表归槽仍由本仓做**，库只给 cell grid。无头表**不是一律拒答**，按 §4.4 的 A/B/C 三档（D-629）。
@@ -397,11 +398,12 @@ rm -f 临时/nowN.txt /tmp/m.txt
 ## 9 当前状态与未完成项
 
 **9.1 事实（2026-12-17）**
-- 测试 984 / 0（4 ignored）；探针 419 条 0 差（44 行金额天然为空，属「不出价」）。
+- 测试 995 / 0（4 ignored；含 D-767 内置归一化模型 6 条单测）；探针 419 条 0 差（44 行金额天然为空，属「不出价」）。
 - 案例 8 份：案例1 98509 / 99783 / 118875，案例2 1626 / 1990 / 2618，案例5 8752 / 9206 / 12438，案例6 7913 / 8454 / 12743，案例9 9601 / 18485 / 27501，案例10 47219 / 47219 / 70879，案例7、11 不出价。
 - 数据库 537 个 SKU（`.local/ictwb.db`）。
 - 仓库远端已设为私有（D-761），push 限制已取消。
 - M2 已收口（2026-12-17，audit=V103 T28 ALLOW）：golden-baseline / golden-parity 转 active；pending-reviews `current_stage: M2`、P-03 销账、P-01 改挂 M5；200 条 golden 仍只作漂移诊断。
+- M3 内置最小模型（D-767，T28 r84 `audit=V104` ALLOW）：规则前自然语言归一化层已接，规则成功零调用 diff=0，拒答需求修复 202/300=67.3%，严格错单 0，非需求误放行 0/200；P-05 宽句改挂 M6。
 
 **9.2 未完成 / 挂账**
 - 561–594 的独立第三方复验已收口：T28 r23 对 round 618（`9ebe60a`）判 ALLOW；r24/r25 对 round 619（`86c73d7`）/ 620（`f00d538`）判 ALLOW、r26 对 621（`1f72d58`）判 ALLOW、r27 对 622（`aad9b83`）判 BLOCK、r28 对 622 返工（`2fb0da8`）判 ALLOW、r29 对 623（`4b0b4a6`）判 ALLOW、r30 对 624（`c1b7134`）判 BLOCK、r31 对 624 返工（`2614af3`）判 ALLOW、r32 对 625（`904e3ba`）判 ALLOW、r33 对 626（`af5b860`）判 ALLOW、r34 对 627（`855a8dd`）判 ALLOW、r35 对 628（`fce94f7`）判 ALLOW、r36 对 629（`2d99c26`）判 ALLOW、r37 对 630（`c24f37e`）判 ALLOW、r38 对 631（`324f805`）判 ALLOW、r39 对 632（`0ff8e5c`）判 ALLOW、r40 对 633（`925d27a`）判 ALLOW、r41 对 634（`281d669`）判 BLOCK、r42 对 634 返工（`9308a48`）判 BLOCK、r43 对 634 返工2（`8f94d5b`）判 ALLOW、r44 对 635（`be9a2fb`）判 ALLOW、r45 对 636（`5873cc8`）判 ALLOW、r46 对 637 初版（`eca9a5f`）判 BLOCK、r47 对 637 返工（`3f602e0`）判 ALLOW、r48 对 638（`3389be1`）判 ALLOW、r49 对 639（`acefd15`）判 ALLOW（判词在 `.local/009-review.md`），「和/及/与」串配件、台数前置（含「个」与空格写法）、`理线架` 词表、带设备前缀的 `N个光纤…口/接口/端口` 丢光口、光纤业务描述词误落 fiber、`光纤插座口` 当光口、纯配件句拒答文案、只写 40G 光口的交换机行掉 out_of_scope、`双电源` / `40G光纤口` 被配件词表误挡、后置 `40G光纤口 4个` 与 `40G光纤接口/端口`、`光纤插座口` 拒答引用少尾字、混合句耗材提示引用少尾字、有设备名缺端口+配件先回配件文案、裸「无线」后置台数（`无线 2台`）成 AP 层（混合句让位原设备判定，含 `olt`/`onu` 大小写无关）、旧路径 ONU/OLT 子串假光单元 oos（`BOLTON`/`BONUS` 不再误判，小写 `olt`/`onu` 带电口正确判 pon）、`光纤插座口模块` 尾字残留「模块」、GPON/EPON 子串误命中（`agpon`/`bgpon` 不再判 pon，`10GPON`/`ngpon`/`xgpon`/`10GEPON` 仍判 pon）、分隔符拆开的 PON 制式（`XG-PON`/`XGS-PON`/`NG-PON2`/`10G PON` 识别成 pon，全角空格/制表符分隔也认，`NG-PON2X` 数字后接字母不算，裸 `PON` 仍 switch）、单行带端口/防火墙/路由器/网关否定与属性句（T28 r50–r62 多次 BLOCK、r63 对 `1c30083` ALLOW）、「不再」分支属性修饰口径（`不再选配PoE的` / `不再配置的` / `不再安装的` 为 firewall，`不再配置PoE的` / `不再安装PoE的` / `不再选择的` 维持 switch；T28 r64 对 `0ff8a06` ALLOW）、组件属性并列连接词补 `亦或`/`跟`（反例 `跟电源`/`跟光口` 保持 switch；T28 r65 对 `93f9302` ALLOW）、无端口防火墙/路由器/网关否定句（`不需要/严禁/不含防火墙 2台` 拒答且文案不说「你写了」、`无线路由器/无线网关 2台` 不因「无」字被误杀、并列/带端口混合句不再出 firewall 层；T28 r66 BLOCK、r67 对 `1991871` ALLOW）、混合句否定设备小句先摘掉再解析（`不需要防火墙 2台，需要交换机 4个电口` → switch×1 + ≥4 电口、`不需要防火墙 2台，需要网关` → gateway×1 占位；网关否定句拒答点名「没有要采购网关」；T28 r68 对 `3688e16` ALLOW）、r68 观察项收口（`需要网关` 核对清单改说「认出了设备类型，但没写台数」，摘句 1 台占位只留路由器/网关，`不需要防火墙 2台，需要交换机` 拒答无占位「1 台」；T28 r69 对 `75fb1c8` ALLOW）、r69 观察项收口（无台数只写设备名的 `需要交换机/需要防火墙/需要路由器` 核对清单改说「认出了设备类型，但没写端口/规格」，`交换机6台` 保持「认出了设备类型和台数」；T28 r70 对 `1cc524a` ALLOW）、r69 观察项收口（摘掉否定小句后拒答走 Err 路径也带「已跳过」说明，摘要判定只看拒答正文、不受尾注台数污染；T28 r71 BLOCK → r72 对 `8c2392e` ALLOW）、r72 观察项收口（成功路径按 1 台占位网关的核对清单首行改说「认出了设备类型，但没写台数，已按 1 台占位」；T28 r73 对 `db2abd9` ALLOW）均已收口；遗留既有 P3 与观察项（`光纤模块化` 宽匹配经用户 2026-12-17 拍板「维持现状」不再收紧、无台数路由器/防火墙+配件仍回通用配件文案暂不收紧；D-762）未修、不阻塞。
@@ -423,7 +425,7 @@ rm -f 临时/nowN.txt /tmp/m.txt
 | M0 | 地基实测与契约冻结 | 门禁 PASS（28/0/1 EXEMPT） |
 | M1 | 数据底座 + 参数补全 | 报价单导入 537 SKU；补参可断点续 |
 | M2 | 配单引擎 | 已收口（2026-12-17，audit=V103 ALLOW）：四项性质检查全绿 + 真实案例回归；golden 200 条仅作漂移诊断（不参与放行，D-222/D-223） |
-| M3 | 接入层 + 内置最小模型 | 解析栈已定（§2.9：AnyDoc 主力 / 本地 Tesseract 扫描件 / 禁托管 OCR / Xberg 默认关）；本地 Tesseract 图片路径已接（D-764）；扫描 PDF 逐页栅格化已接（D-765 / D-766：hayro 0.10.0 纯 Rust，逐页流式内存页图不落盘，只出原文、整份 C 档；两版共用 core；T28 `audit=m3-scan-pdf-raster` / `m3-scan-pdf-raster-obs` 判 ALLOW；解析栈四项已闭环，Tesseract 正式随包锁点挂 M5）；多格式固定夹具与端到端回归已接（含旧二进制 doc/xls 表格与 ppt C 档边界，T28 ALLOW）；Xberg 边界评估已收口（维持默认关，启用须用户拍板）；解析层持续打磨（见 §4.4 / §7.1） |
+| M3 | 接入层 + 内置最小模型 | 解析栈已定（§2.9：AnyDoc 主力 / 本地 Tesseract 扫描件 / 禁托管 OCR / Xberg 默认关）；本地 Tesseract 图片路径已接（D-764）；扫描 PDF 逐页栅格化已接（D-765 / D-766：hayro 0.10.0 纯 Rust，逐页流式内存页图不落盘，只出原文、整份 C 档；两版共用 core；T28 `audit=m3-scan-pdf-raster` / `m3-scan-pdf-raster-obs` 判 ALLOW；解析栈四项已闭环，Tesseract 正式随包锁点挂 M5）；多格式固定夹具与端到端回归已接（含旧二进制 doc/xls 表格与 ppt C 档边界，T28 ALLOW）；Xberg 边界评估已收口（维持默认关，启用须用户拍板）；规则前自然语言归一化层已接（D-767：规则先跑、成功零调用 diff=0；仅拒答时内置最小模型改写候选句再回读规则；保真/回退可观测、无置信阈值；T28 盲测 r84 ALLOW：拒答需求修复 202/300=67.3%、严格错单 0、非需求误放行 0/200、保真 100%；门禁 `check_model_normalizer.py` 接 `ci_local`）；解析层持续打磨（见 §4.4 / §7.1） |
 | M4 | 交付与审计 | 未验收 |
 | M5 | 双 UI 壳（界面一致） | 未开工（原型只作契约） |
 | M6 | 门槛验证 | 未验收 |

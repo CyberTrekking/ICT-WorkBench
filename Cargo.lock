@@ -902,6 +902,7 @@ dependencies = [
  "ictwb-delivery",
  "ictwb-evidence",
  "ictwb-match",
+ "ictwb-model-minimal",
  "ictwb-normalize",
  "ictwb-registry",
  "ictwb-schema",

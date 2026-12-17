@@ -1,0 +1,86 @@
+contract_id: model-contract
+schema_version: 1
+status: active
+decision_ref: "D-767（规则前自然语言归一化层；修订 D-625 的模型形态表述；D-027 / D-626 / D-207 沿用）"
+scope: >
+  仅收窄需求侧自然语言长尾说法：规则先跑，规则成功完全不调用模型；
+  仅在规则拒答 / 歧义 / 解析失败时，用内置最小改写模型把原句改写为规范说法，
+  再把候选中间句交回同一套规则解析。槽位抽取、清单、选型、打分、硬约束、
+  证据等级与拒答/缺口判定全归既有规则与引擎（D-027 / D-625 修订 / D-626 / R-01 / R-02）。
+shape: rule_main_plus_tiny_rewriter
+non_goals:
+  - 不让模型参与选型、打分、硬约束裁决、报价或证据判定
+  - 不让模型生成需求 JSON、不替代规则槽位抽取、不改变规则成功路径输出
+  - 不引入需下载权重、网络调用、Token、凭据或云端回退
+  - 不设数字置信阈值自动分流（只用确定性保真断言与规则回读结果决定采用/回退）
+runtime:
+  provider_trait: core/model/minimal/src/lib.rs::InferenceProvider
+  primary_implementation: BuiltinMinimalModel（内嵌 models/builtin-normalizer-v1.bin）
+  optional_placeholders_default_off:
+    - OpenLocalModelAdapter（is_available=false，无外部权重）
+    - CloudProviderStub（is_available=false，无网络实现、无凭据字段、无 Token）
+  entry_binary: core/ingest/src/bin/parse_demand_text.rs
+  call_order: rule_first_only_on_refusal
+  rule_success_path: 完全不调用模型，stdout / JSON 与原规则逐字节一致
+  refusal_path: 调 BuiltinMinimalModel::normalize(原句) → 保真断言 → 候选句回读同一套规则
+  fallback_on:
+    - model_unavailable
+    - invalid_model
+    - empty_rewrite
+    - rewrite_unchanged
+    - fidelity_mismatch（numbers / device_concepts / feature_concepts / negation_limiter / proper_tokens）
+    - reparse_failed（候选句规则二次解析仍失败）
+    - uncovered_port_constraint / uncovered_poe_constraint（候选句显式端口或 PoE 约束未被规则输出覆盖，拒绝采用）
+  fallback_behavior: 走原规则拒答/人工路径，exit 3，打印【模型归一化】结果=回退与原因
+  confidence_threshold: none
+weights:
+  version: builtin-normalizer-v1
+  path: models/builtin-normalizer-v1.bin
+  manifest: models/builtin-manifest.yaml
+  bytes: 6719
+  sha256: 6201e00f42d9e47799febc21f08a4062f060565eb414f25b921db2c3af2dfb82
+  format: "ICTWBNRM v1（字符修正表 72 + 说法改写表 146）"
+  embedded: true
+  external_download_required: false
+  network_unavailable_still_works: true
+  license: MIT
+fidelity_contract:
+  must_preserve: 数字、台数、单位、端口类型/数量、否定词、限定词、型号与专有名词
+  no_hallucinated_params: true
+  evidence_rule: 证据只能来自原句；模型改写句只作候选中间句，不能当证据
+  intent_rule: 改写前后意图一致；exact_match 不得变整网（D-025 / R-08）
+  verification: 确定性保真断言（normalize_pre + 数字/台数/单位/端口/设备概念/特性概念/否定限定词/专有 token 对照）
+data_policy:
+  user_labels_required: false
+  user_training_material_requested: false
+  sources:
+    - 仓库中性资产 + 程序化「规范句↔多样变体」训练/验证对（scripts/build_normalizer_dataset.py，seed=20261217，按模板族隔离）
+    - 本机 golden 200 / .local 108 条仅作离线脱敏模式抽取，不回显原文、不提交、不入权重/日志、不出机（本轮未读入生成器）
+  commit_raw_business_text: false
+  brand_neutral: true
+  egress_redaction_required: true
+  blind_set: T28 独立生成 ≥500 条（.local/model-blind-v2，600 条）
+observability:
+  every_normalized_output_fields:
+    - original_text（原句，title 始终保留原句）
+    - normalized_text（候选改写句）
+    - model_version
+    - model_sha256
+    - rule_result（reparsed_ok / reparse_failed / coverage_failed / skipped）
+    - fallback_reason（成功为 null，回退/未调用给原因）
+  human_log_prefix: "【模型归一化】"
+  no_raw_local_customer_text_commit_or_egress: true
+  slot_id_and_evidence_grade_owner: 规则输出层（D-626）；模型侧只给改写记录与版本
+acceptance:
+  baseline: 现行规则解析器（接入前 HEAD 二进制）
+  rule_success_subset: 最终输出 diff=0（逐字节）
+  refusal_subset: 经 T28 复核的净改善，修复率 ≥30% 且无新增错单/不自洽
+  fidelity_hard_entity_consistency: 100%
+  low_confidence_or_failure_fallback_observable: true
+  blind_set_min_size: 500
+  blind_reviewer: T28（独立生成、独立评分、独立盲审）
+  failure_policy: 达不到净增量不硬接正式路径，保留离线诊断
+change_control:
+  weight_hash_change_triggers_golden_rerun: "true（R-14 / D-207）"
+  gate_script: scripts/check_model_normalizer.py
+  old_1a_artifacts_removed: "true（旧三分类器草稿/权重/脚本/夹具已清理，不入提交）"

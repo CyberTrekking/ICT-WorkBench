@@ -1,0 +1,96 @@
+{
+  "audit": "m3-model-normalizer-blind-r2",
+  "round": "r84",
+  "verdict": "ALLOW",
+  "reviewer": "T28",
+  "review_ref": "worktree@7cfbef1",
+  "total": 600,
+  "texts_sha256": "865218b3e0fd65c5109ab3588049d1865b563dfd2f12072aa1795997d5cfdd6d",
+  "labels_sha256": "7977519de4f2478f5447e186d1316fabfb72be708d1b9d1160c69fc45bce3834",
+  "predictions_sha256": "f81d363224f628ac68f430685752d61434b93c84bdab384ba1855f1d50359187",
+  "model": {
+    "model_id": "builtin-normalizer-v1",
+    "model_version": "builtin-normalizer-v1",
+    "model_sha256": "6201e00f42d9e47799febc21f08a4062f060565eb414f25b921db2c3af2dfb82",
+    "model_bytes": 6719,
+    "pure_rust": true,
+    "std_only_runtime": true,
+    "offline": true,
+    "network_calls": false,
+    "token_or_credential_fields": false,
+    "confidence_threshold_used": false
+  },
+  "rule_success": {
+    "count": 100,
+    "head_binary_diff": 0,
+    "prediction_exit_match": 100,
+    "prediction_lines_match": 100,
+    "model_called": 0,
+    "diff": 0
+  },
+  "deploy_demand_refused": {
+    "count": 300,
+    "repaired": 202,
+    "repair_rate": 0.6733,
+    "wrong_orders": 0,
+    "empty_lines": 0,
+    "by_bucket": {
+      "repaired": 202,
+      "R1_alias": 0,
+      "R2_cn_port": 0,
+      "R3_ap_schema_exit0": 0,
+      "unrepaired": 98
+    },
+    "unrepaired_breakdown": {
+      "camera_no_category": 61,
+      "accessory_or_unmatched_role": 21,
+      "ap_poe_only_coverage_guard": 16,
+      "reparse_failed": 56,
+      "rewrite_unchanged": 26,
+      "coverage_failed": 16
+    }
+  },
+  "non_demand_refused": {
+    "count": 200,
+    "false_positives": 0,
+    "by_label": {
+      "network_consult": 62,
+      "off_topic": 87,
+      "ambiguous_demand": 51
+    }
+  },
+  "fidelity": {
+    "non_empty_rewrites": 285,
+    "hard_entity_consistency": 1.0,
+    "spurious_parameters": 0,
+    "notes": "285 条非空改写的台数/端口类型与数量全一致；评分器对独立「十」复合归一的 1 条标记（b278）为评分器误报，模型实际保真正确；26 条 normalized_text=- 未改写、不参与比对。"
+  },
+  "fallback_observable": true,
+  "isolation_clean": true,
+  "isolation": {
+    "forbidden_brand_model_customer_price_hits": 0,
+    "prediction_leak_fields": [],
+    "train_val_text_overlap": 0,
+    "train_val_rows": 1274,
+    "model_sha_consistency": "500 条调用记录全部为模型新 sha；100 条未调用记录 model_sha256=null"
+  },
+  "closed_in_round": [
+    "b285：四光口→4光口，fiber_gige_ports 4 已进 hard 槽（R2 闭环）",
+    "b003：上玖台→9台，防火墙 qty 9",
+    "b060：拾贰台→12台，交换机 qty 12，copper 16",
+    "b063：玖台→9台，交换机 qty 9，copper 24",
+    "b085：叁台→3台，路由盒子→网关 qty 3，copper 4",
+    "b175：肆台→4台，交换机 qty 4，copper 16，10G 光口 8"
+  ],
+  "comparison_to_r83": {
+    "repaired": "196 → 202",
+    "wrong_orders": "1 → 0",
+    "unrepaired": "103 → 98",
+    "repair_rate": "51.0% (r82) / 65.3% (r83) → 67.3% (r84)"
+  },
+  "residual_non_blocking": [
+    "camera 61 / 配件·OLT·分光器·机柜 21：规则角色边界与库内无品类，正确拒答",
+    "AP PoE 纯供电句 16：覆盖守卫 exit3 拦截，不采纳为出单，原因 uncovered_poe_constraint 可机读",
+    "meta_line/normalization 块本地审计回显原文：出机剥离按 R-16/G10 另审"
+  ]
+}

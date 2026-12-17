@@ -30,6 +30,8 @@ ictwb-schema = { path = "../schema" }
 serde_json = "=1.0.154"
 # D-425：dump → 槽位值 → 本地库（bin import_spec_dump）
 ictwb-normalize = { path = "../normalize" }
+# D-767：规则前自然语言归一化层（内置最小模型，离线随包）
+ictwb-model-minimal = { path = "../model/minimal" }
 ictwb-match = { path = "../match" }
 ictwb-registry = { path = "../registry" }
 ictwb-scoring = { path = "../scoring" }

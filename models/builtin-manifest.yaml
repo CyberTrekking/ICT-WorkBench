@@ -1,0 +1,52 @@
+# 内置最小模型清单（D-767 / 计划 043 v3）
+model_id: builtin-normalizer-v1
+model_version: builtin-normalizer-v1
+kind: rule_pre_normalizer_rewriter
+artifact: models/builtin-normalizer-v1.bin
+bytes: 6719
+sha256: 6201e00f42d9e47799febc21f08a4062f060565eb414f25b921db2c3af2dfb82
+format:
+  magic: ICTWBNRM
+  format_version: 1
+  endianness: little
+  entries: 218
+  char_entries: 72
+  literal_entries: 146
+  header_layout: "magic[8] + u32 format_version + u32 entry_count + entries(kind u32, weight u32, from_len u32, to_len u32, from UTF-8, to UTF-8)"
+runtime:
+  embedded_by: "core/model/minimal/src/lib.rs include_bytes!(\"../../../../models/builtin-normalizer-v1.bin\")"
+  binary_entry: core/ingest/src/bin/parse_demand_text.rs
+  crate: core/model/minimal
+  pure_rust: true
+  std_only_runtime: true
+  offline: true
+  network_calls: false
+  token_or_credential_fields: false
+  cloud_provider_enabled: false
+  confidence_threshold_used: false
+  shared_by_both_uis_via_core: true
+provenance:
+  generator_script: scripts/build_normalizer_dataset.py
+  trainer_script: scripts/train_normalizer.py
+  generator_version: normalizer-dataset-v1
+  seed: 20261217
+  train_rows: 828
+  val_rows: 348
+  train_families: 69
+  val_families: 29
+  family_overlap: []
+  train_sha256: 599655ed31f1bd8df20642017b9364dca2efe4d0e15020b92a73ab7ee416f86b
+  val_sha256: 7830cf6657a77137b6432612eb60f566ab251ddc802965ce338bf19590b944ce
+  data_source: "程序化中性模板 + 保义扰动；不读本机真实业务文本、不读 golden/客户原文"
+  user_labels_required: false
+  brand_neutral: true
+  raw_business_text_committed: false
+license: MIT（与仓库一致；权重由本仓脚本从程序化中性语料生成）
+training_metrics:
+  val_exact_target: 338
+  val_exact_target_rate: 0.971
+  canonical_idempotence_bad: 0
+acceptance:
+  decision_ref: D-767
+  blind_set: .local/model-blind-v2（T28 独立生成，≥500 条；sha256 见 blind metrics 报告）
+  note: "规则成功子集输出 diff=0；规则拒答子集盲测净改善与保真由 T28 独立评分复核；本文件不预填未审数字。"

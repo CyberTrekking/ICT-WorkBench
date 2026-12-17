@@ -558,6 +558,23 @@ else
   fail "M3 扫描 PDF 判据自检失败（判据本身不可信）"
   sed -n '1,10p' /tmp/ocr_pdf_self.log | sed 's/^/      /'
 fi
+# M3 第 5 项（D-767）：规则前自然语言归一化层（内置最小改写模型）；
+# 规则成功路径完全不走模型、输出逐字节 diff=0；模型清单/契约/权重一致；离线无网络无 Token；
+# 固定 seed 数据/训练可复现 + Rust/Python 推理对拍；盲测指标留档（修复率≥30%、错单 0、误放行 0、保真 100%、T28 ALLOW）。
+python3 scripts/check_model_normalizer.py >/tmp/model_normalizer.log 2>&1
+if [ $? -eq 0 ]; then
+  pass "M3 内置最小归一化模型门禁（规则成功零调用 diff=0 / 权重契约一致 / 离线无 Token / 数据训练可复现 / Rust=Python / 盲测指标 T28 ALLOW）"
+else
+  fail "M3 内置最小归一化模型门禁失败"
+  sed -n '1,14p' /tmp/model_normalizer.log | sed 's/^/      /'
+fi
+python3 scripts/check_model_normalizer.py --self-test >/tmp/model_normalizer_self.log 2>&1
+if [ $? -eq 0 ]; then
+  pass "M3 内置最小模型判据自检（1 好 + 8 坏样例）"
+else
+  fail "M3 内置最小模型判据自检失败（判据本身不可信）"
+  sed -n '1,10p' /tmp/model_normalizer_self.log | sed 's/^/      /'
+fi
 
 # 脱敏探针语料（D-760，用户 2026-12-15 拍板「脱敏后入库」）：
 # 417 份语料原来只在 临时/，仓库里只有基线，别人拿到仓库复现不了。现在语料进 fixtures/probes，
