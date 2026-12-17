@@ -116,12 +116,18 @@ fn external_view_has_no_cost_columns_or_values() {
     let b = line("SKU-A", 1, 10.0, 8.0);
     let rows = export_rows_for(&[a, b], &[good_dev()], true, ExportView::External).unwrap();
 
-    assert_eq!(rows[0], vec!["层", "型号", "数量", "单价", "小计单价", "来源", "置信度"]);
-    assert_eq!(rows[1], vec!["接入", "SKU-Z", "2", "1000.00", "2000.00", "报价单", "E1"]);
-    assert_eq!(rows[2], vec!["", "SKU-A", "1", "10.00", "10.00", "未标注", "E1"]);
+    assert_eq!(
+        rows[0],
+        vec!["层", "型号", "数量", "单价", "金额", "满足情况", "偏离说明", "不属本报价范围", "价格性质", "缺口处置", "找谁要"]
+    );
+    assert_eq!(rows[1], vec!["接入", "SKU-Z", "2", "1000.00", "2000.00", "满足", "", "", "准价", "", ""]);
+    assert_eq!(rows[2], vec!["", "SKU-A", "1", "10.00", "10.00", "满足", "", "", "准价", "", ""]);
+    let flat = rows.iter().flatten().cloned().collect::<Vec<_>>().join("\n");
+    for bad in ["成本", "来源", "置信度", "报价单", "E1", "https://"] {
+        assert!(!flat.contains(bad), "对外表不能出现 {bad}：{flat}");
+    }
     for row in &rows {
         for cell in row {
-            assert!(!cell.contains("成本"), "对外表不能出现成本字样：{cell}");
             assert_ne!(cell, "700.00", "单台成本不能出现在对外表");
             assert_ne!(cell, "1400.00", "小计成本不能出现在对外表");
             assert_ne!(cell, "8.00", "单台成本不能出现在对外表");
@@ -163,12 +169,12 @@ fn internal_view_unchanged_and_views_share_order_and_provenance() {
     let external = export_rows_for(&[a, b], &[good_dev()], true, ExportView::External).unwrap();
     assert_eq!(internal, via_view, "原入口行为不变，等价内部视图");
     assert_eq!(internal[0].len(), 9);
-    assert_eq!(external[0].len(), 7);
+    assert_eq!(external[0].len(), 11);
     assert_eq!(internal[1][1], external[1][1], "两个视图都保序");
     assert_eq!(internal[2][1], external[2][1]);
-    assert_eq!(internal[1][7], external[1][5], "来源一致");
-    assert_eq!(internal[1][8], external[1][6], "置信度一致");
     assert_eq!(internal[1][3], external[1][3], "对外单价=用户参考价，口径不变");
+    assert_eq!(internal[1][5], external[1][4], "对外金额=小计单价");
+    assert!(!external.iter().flatten().any(|c| c == "https://example.invalid/p" || c == "E1" || c == "报价单"), "对外不带来源/置信度");
 }
 
 #[test]
@@ -221,4 +227,106 @@ fn stale_exports_are_cleared_and_atomic_write_leaves_no_tmp() {
     assert!(clear_stale_exports(&prefix_s, &keys).is_err(), "删不掉旧结果必须报错让调用方停手");
 
     fs::remove_dir_all(&dir).unwrap();
+}
+
+
+#[test]
+fn customer_columns_and_estimate_totals_follow_d770() {
+    let mut exact = line("SKU-A", 2, 1000.0, 700.0);
+    exact.layer = Some("接入".into());
+    let mut est = line("SKU-B", 1, 300.0, 200.0);
+    est.layer = Some("按图纸".into());
+    est.price_nature = PriceNature::Estimate;
+    est.conformity = Conformity::Pending;
+    let t = totals(&[exact.clone(), est.clone()]);
+    assert_eq!((t.price_exact, t.price_estimate), (2000.0, 300.0), "合计拆准价+概算");
+    assert_eq!(t.price, 2300.0, "总价口径不变");
+    assert_eq!((t.cost_exact, t.cost_estimate), (1400.0, 200.0));
+
+    exact.conformity = Conformity::Deviated;
+    exact.deviation_note = deviation_note(&good_dev());
+    exact.out_of_scope = String::new();
+    exact.gap_disposition = Some(GapDisposition::Pending);
+    exact.who_to_ask = "客户确认".into();
+    let rows = export_rows_for(&[exact, est], &[good_dev()], true, ExportView::External).unwrap();
+    assert_eq!(rows[1][5], "偏离", "满足情况只用三词之一");
+    assert!(rows[1][6].contains("上联速率：低于需求"), "偏离细节另列");
+    assert_eq!(rows[1][8], "准价");
+    assert_eq!(rows[1][9], "待确认");
+    assert_eq!(rows[1][10], "客户确认");
+    assert_eq!(rows[2][5], "待确认");
+    assert_eq!(rows[2][8], "概算", "没给参数按最低档推定标概算");
+}
+
+#[test]
+fn external_whitelist_rejects_forbidden_fields_and_bad_enums() {
+    for bad in ["成本 700", "https://example.invalid/x", "置信度 E1", "客户标识 C-1", "OCR 原文", "file_id 123", "内部说明：别发"] {
+        let mut l = line("SKU-A", 1, 10.0, 8.0);
+        l.deviation_note = bad.to_string();
+        match export_rows_for(&[l.clone()], &[], true, ExportView::External).unwrap_err() {
+            ExportError::ForbiddenExternalField { detail } => assert!(detail.contains("禁用"), "{detail}"),
+            other => panic!("应是白名单拦截，实得 {other:?}"),
+        }
+        assert!(export_rows(&[l], &[], true).is_ok(), "内部核价不受影响");
+    }
+    // 枚举只认三状态词 / 两类价格性质 / 六类缺口处置
+    let l = line("SKU-A", 1, 10.0, 8.0);
+    let mut rows = export_rows_for(&[l], &[], true, ExportView::External).unwrap();
+    rows[1][5] = "不满足".into();
+    assert!(validate_external_rows(&rows).is_err(), "满足情况只能三词");
+    let mut rows = export_rows_for(&[line("SKU-A", 1, 10.0, 8.0)], &[], true, ExportView::External).unwrap();
+    rows[1][8] = "参考价".into();
+    assert!(validate_external_rows(&rows).is_err(), "价格性质只能准价/概算");
+    let mut rows = export_rows_for(&[line("SKU-A", 1, 10.0, 8.0)], &[], true, ExportView::External).unwrap();
+    rows[1][9] = "随便写".into();
+    assert!(validate_external_rows(&rows).is_err(), "缺口处置只能六类");
+}
+
+#[test]
+fn out_of_scope_rows_are_separate_column_and_valid() {
+    let l = line("SKU-A", 1, 10.0, 8.0);
+    let mut rows = export_rows_for(&[l], &[], true, ExportView::External).unwrap();
+    rows.extend(out_of_scope_extra_rows(&["监控摄像机 × 8".into(), "   ".into()]));
+    assert_eq!(rows.len(), 3, "空项不追加");
+    assert_eq!(rows[2][7], "监控摄像机 × 8", "不属本报价范围单列，不混偏离说明");
+    assert_eq!(rows[2][6], "", "不混进偏离说明");
+    assert_eq!(rows[2][9], "库外自购");
+    assert!(rows[2][10].contains("客户自行采购"));
+    assert!(validate_external_rows(&rows).is_ok());
+    // 列顺序/表头被改就拒
+    rows[0][5] = "状态".into();
+    assert!(validate_external_rows(&rows).is_err());
+}
+
+#[test]
+fn sha256_fingerprint_and_append_only_audit() {
+    assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    let a = line("SKU-A", 1, 10.0, 8.0);
+    let fp1 = plan_fingerprint(&[a.clone()], &[]);
+    let fp2 = plan_fingerprint(&[a.clone(), line("SKU-B", 1, 1.0, 1.0)], &[]);
+    assert_eq!(fp1.len(), 64);
+    assert_ne!(fp1, fp2, "内容变指纹变");
+    assert_eq!(fp1, plan_fingerprint(&[a], &[]), "同内容同指纹");
+    assert!(utc_now_iso8601().ends_with('Z') && utc_now_iso8601().len() == 20);
+
+    let path = std::env::temp_dir().join(format!("ictwb-audit-test-{}-{}.jsonl", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let ps = path.to_str().unwrap();
+    let r1 = ExportAuditRecord { tier: "economy".into(), view: ExportView::External, fingerprint: fp1.clone(), success: true, reason: "写出成功".into() };
+    let r2 = ExportAuditRecord { tier: "economy".into(), view: ExportView::Internal, fingerprint: fp1.clone(), success: false, reason: "阻断：自洽校验未过".into() };
+    append_export_audit(ps, &r1).unwrap();
+    let first = std::fs::read_to_string(&path).unwrap();
+    append_export_audit(ps, &r2).unwrap();
+    let both = std::fs::read_to_string(&path).unwrap();
+    assert!(both.starts_with(&first), "append-only：旧记录一字不动");
+    let lines: Vec<&str> = both.lines().collect();
+    assert_eq!(lines.len(), 2);
+    for line in &lines {
+        for key in ["\"time\"", "\"tier\"", "\"view\"", "\"fingerprint\"", "\"success\"", "\"reason\""] {
+            assert!(line.contains(key), "审计字段缺失 {key}：{line}");
+        }
+    }
+    assert!(lines[0].contains("\"success\":true") && lines[0].contains("对外报价"));
+    assert!(lines[1].contains("\"success\":false") && lines[1].contains("阻断"));
+    std::fs::remove_file(&path).unwrap();
 }

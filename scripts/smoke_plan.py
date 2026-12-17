@@ -18,6 +18,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from check_export_whitelist import check_csv_file as check_external_csv_file
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -180,11 +182,16 @@ CASES = [
 
 
 def check_export_stale() -> list[str]:
-    """D-768 观察项：失败/跳过时旧同名导出文件必须被清掉，成功时原子替换且不留临时文件。"""
+    """D-768/D-770：失败/跳过时旧同名导出文件必须被清掉；成功时原子替换不留临时文件；
+    D-770 客户列白名单 / 准价概算 / 本机导出审计 append-only 一并核对。"""
     errs: list[str] = []
     ok_demand = {
         "title": "导出陈旧产物清理",
-        "lines": [line("接入", "switch", 2, [{"slot": "copper_ports", "at_least": 8}])],
+        "out_of_scope": ["监控摄像机 × 8"],
+        "lines": [
+            line("接入", "switch", 2, [{"slot": "copper_ports", "at_least": 8}]),
+            line("无线覆盖", "ap", 3),
+        ],
     }
     bad_demand = {
         "title": "导出失败清理",
@@ -192,33 +199,66 @@ def check_export_stale() -> list[str]:
     }
     with tempfile.TemporaryDirectory(prefix="smoke-export-stale-") as td:
         prefix = Path(td) / "out"
-        code, out = run(ok_demand, ["--out", str(prefix)])
+        audit = Path(td) / "audit.jsonl"
+        common = ["--out", str(prefix), "--audit-log", str(audit)]
+        code, out = run(ok_demand, common)
         files = sorted(Path(td).glob("out-*"))
         ext = Path(str(prefix) + "-economy.external.csv")
         if code != 0 or not ext.exists() or len(files) != 6:
             errs.append(f"首次导出应有 6 个文件且 exit0，实得 code={code} files={[f.name for f in files]}")
-        elif "成本" in ext.read_text(encoding="utf-8"):
-            errs.append("对外 CSV 不应出现成本字样")
+        else:
+            if "成本" in ext.read_text(encoding="utf-8"):
+                errs.append("对外 CSV 不应出现成本字样")
+            werr = check_external_csv_file(str(ext))
+            if werr:
+                errs.append(f"对外 CSV 不符合 D-770 白名单：{werr[0]}")
+            text = ext.read_text(encoding="utf-8")
+            for must in ("满足情况", "偏离说明", "不属本报价范围", "价格性质", "缺口处置", "找谁要", "监控摄像机 × 8", "库外自购", "概算"):
+                if must not in text:
+                    errs.append(f"对外 CSV 缺 D-770 栏目/内容：{must}")
+        first_audit = audit.read_text(encoding="utf-8").splitlines() if audit.exists() else []
+        if len(first_audit) != 6:
+            errs.append(f"一次三档双视图导出应追加 6 条审计，实得 {len(first_audit)}")
+        else:
+            import json as _json
+            for ln in first_audit:
+                r = _json.loads(ln)
+                if not (r.get("time", "").endswith("Z") and r.get("tier") and r.get("view") in ("内部核价", "对外报价")
+                        and len(r.get("fingerprint", "")) == 64 and r.get("success") is True and r.get("reason")):
+                    errs.append(f"审计字段不齐：{r}")
+
         # 造旧结果 → 跑不可配需求（该档不会成功导出）→ 旧文件必须全部消失
         for stale in Path(td).glob("out-*"):
             stale.write_text("OLD_RESULT", encoding="utf-8")
-        code, out = run(bad_demand, ["--out", str(prefix)])
+        code, out = run(bad_demand, common)
         leftovers = sorted(Path(td).glob("out-*"))
         if leftovers:
             errs.append(f"失败/跳过导出后仍留下旧结果：{[f.name for f in leftovers]}")
         if "已清理上一次残留的导出文件" not in out:
             errs.append("清理旧文件时应明确提示（不许静默）")
+        second_audit = audit.read_text(encoding="utf-8").splitlines() if audit.exists() else []
+        if len(second_audit) <= len(first_audit) or not second_audit[:len(first_audit)] == first_audit:
+            errs.append("失败导出也应 append-only 追加审计，且旧记录不能变")
+        else:
+            import json as _json
+            if not any(_json.loads(x).get("success") is False and _json.loads(x).get("reason") for x in second_audit[len(first_audit):]):
+                errs.append("失败审计要带原因（成功 false）")
+
         # 再造旧结果 → 成功导出必须覆盖为新内容且不留 .tmp
         ext.write_text("OLD_RESULT", encoding="utf-8")
-        code, out = run(ok_demand, ["--out", str(prefix)])
+        before_ok2 = len(second_audit)
+        code, out = run(ok_demand, common)
         fresh = ext.read_text(encoding="utf-8") if ext.exists() else ""
         tmps = sorted(Path(td).glob("*.tmp*"))
-        if code != 0 or not fresh or "OLD_RESULT" in fresh or not fresh.startswith("层,型号,数量,单价,小计单价"):
+        want_head = "层,型号,数量,单价,金额,满足情况,偏离说明,不属本报价范围,价格性质,缺口处置,找谁要"
+        if code != 0 or not fresh or "OLD_RESULT" in fresh or not fresh.startswith(want_head):
             errs.append(f"成功导出应覆盖旧对外文件（code={code}）")
         if tmps:
             errs.append(f"成功后不得留下临时文件：{[f.name for f in tmps]}")
+        third_audit = audit.read_text(encoding="utf-8").splitlines() if audit.exists() else []
+        if len(third_audit) != before_ok2 + 6 or third_audit[:before_ok2] != second_audit:
+            errs.append("再次成功导出应再追加 6 条审计且旧记录不动")
     return errs
-
 
 def main() -> int:
     global BIN
@@ -256,7 +296,7 @@ def main() -> int:
             print(f"FAIL 导出陈旧产物清理：{e}")
         bad += len(stale_errs)
     else:
-        print("PASS 导出陈旧产物清理（失败清旧结果+提示 / 成功原子覆盖且无临时文件）")
+        print("PASS 导出陈旧产物清理 + D-770 客户列/白名单/审计（失败清旧结果+提示 / 成功原子覆盖无临时文件 / 审计 append-only）")
 
     print(f"\n{'全部通过' if bad == 0 else f'{bad} 个场景不符合'}")
     return 0 if bad == 0 else 1

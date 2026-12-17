@@ -14,8 +14,9 @@ use std::path::PathBuf;
 
 use ictwb_consistency::{check_poe_budget, check_poe_port};
 use ictwb_delivery::{
-    clear_stale_exports, export_paths, export_rows, export_rows_for, totals, write_export_file, Deviation,
-    Direction, ExportView,
+    append_export_audit, clear_stale_exports, deviation_note, export_paths, export_rows, export_rows_for,
+    out_of_scope_extra_rows, plan_fingerprint, rows_to_csv, totals, validate_external_rows, write_export_file,
+    Conformity, Deviation, Direction, ExportAuditRecord, ExportError, ExportView, GapDisposition, PriceNature,
 };
 use ictwb_ingest::plan::{
     apply_gateway_capacity, count_cases, decide_gateways, economy_cost_tolerance, has_poe_supply,
@@ -669,6 +670,41 @@ fn layer_is_core_or_agg(label: &str) -> bool {
     false
 }
 
+/// D-770：把导出失败原因翻成人能看懂的一句话（同时写进本机审计）。
+fn export_error_text(e: &ExportError) -> String {
+    match e {
+        ExportError::NotSelfConsistent => "阻断：自洽校验未过（不可交付）".into(),
+        ExportError::Empty => "失败：本档没有可交付的行（空方案）".into(),
+        ExportError::IncompleteDeviation { item, missing } => {
+            format!("阻断：偏离没写全（{item} 缺 {}）", missing.join(" / "))
+        }
+        ExportError::ForbiddenExternalField { detail } => format!("阻断：对外白名单不通过（{detail}）"),
+    }
+}
+
+/// D-770：本机 append-only 导出审计；写不进去要出声并让本次退出非零（不静默跳过）。
+fn record_plan_audit(
+    audit_path: &str,
+    tier: &str,
+    view: ExportView,
+    fingerprint: &str,
+    success: bool,
+    reason: &str,
+    audit_failed: &mut bool,
+) {
+    let rec = ExportAuditRecord {
+        tier: tier.to_string(),
+        view,
+        fingerprint: fingerprint.to_string(),
+        success,
+        reason: reason.to_string(),
+    };
+    if let Err(e) = append_export_audit(audit_path, &rec) {
+        eprintln!("本机导出审计写入失败：{e}（审计日志 {audit_path}）");
+        *audit_failed = true;
+    }
+}
+
 fn main() {
     // D-768：带 --out 时先把上一次同前缀的导出文件清干净；本次任何一步失败/跳过，
     // 都不会留下旧同名 CSV 被误当成本次结果。成功档位在下面重新原子写出。
@@ -689,6 +725,8 @@ fn main() {
             }
         }
     }
+    let audit_path = arg("--audit-log").unwrap_or_else(|| ".local/export-audit.jsonl".into());
+    let mut audit_failed = false;
     let db_path = arg("--db").unwrap_or_else(|| ".local/ictwb.db".into());
     let registry =
         ictwb_registry::Registry::load(PathBuf::from("core/registry/slot-registry.yaml")).expect("登记表");
@@ -1251,6 +1289,16 @@ fn main() {
             }
             // 不可交付也要给连接账：缺的那层确实没机型，但**其它层之间的账**照样能算，
             // 「下面要 24 个口、这台只有 23 个」这类话客户正需要（round 217 审查点出的哑火）。
+            if out_prefix.is_some() {
+                let fp = plan_fingerprint(&set.delivery_lines(), &[]);
+                let reason = if set.missing.is_empty() {
+                    "阻断：方案里有配件/子件但没有对应整机".to_string()
+                } else {
+                    format!("阻断：{} 层没选出机型", set.missing.join(" / "))
+                };
+                record_plan_audit(&audit_path, set.tier.key(), ExportView::Internal, &fp, false, &reason, &mut audit_failed);
+                record_plan_audit(&audit_path, set.tier.key(), ExportView::External, &fp, false, &reason, &mut audit_failed);
+            }
             print_links(set, true, &demand, &cands, &mut link_said);
             continue;
         }
@@ -1296,6 +1344,12 @@ fn main() {
                 println!("  本档不能当成品交付：请补分光器/OLT，或减少点位。");
                 // 全光拓扑不成立也要给连接账：这一档最常见的根因就是「分光器下联口取不到值」，
                 // 连接模型那句「参数里没取到下联口数，先补这个参数」恰恰是客户最需要的（round 222）。
+                if out_prefix.is_some() {
+                    let fp = plan_fingerprint(&set.delivery_lines(), &[]);
+                    let reason = "阻断：全光拓扑不成立（分光器/OLT 下联口接不上）";
+                    record_plan_audit(&audit_path, set.tier.key(), ExportView::Internal, &fp, false, reason, &mut audit_failed);
+                    record_plan_audit(&audit_path, set.tier.key(), ExportView::External, &fp, false, reason, &mut audit_failed);
+                }
                 print_links(set, true, &demand, &cands, &mut link_said);
                 continue;
             }
@@ -1998,6 +2052,66 @@ fn main() {
                 });
             }
         }
+        // D-770：给交付行补齐客户栏位（满足情况 / 偏离说明 / 不属本报价范围 / 价格性质 / 缺口处置 / 找谁要）。
+        // 行序与 set.rows 一一对应；模块/授权等追加行保持默认「满足 / 准价」。
+        for (i, row) in set.rows.iter().enumerate() {
+            let Some(l) = lines.get_mut(i) else { break };
+            let matched: Vec<&Deviation> = devs
+                .iter()
+                .filter(|d| {
+                    let it = d.item.trim();
+                    it == row.label || it.starts_with(&format!("{} ", row.label))
+                })
+                .collect();
+            l.deviation_note = matched
+                .iter()
+                .map(|d| deviation_note(d))
+                .collect::<Vec<_>>()
+                .join("；");
+            let is_est = demand
+                .lines
+                .iter()
+                .find(|d| d.label == row.label)
+                .is_some_and(|d| !d.auto_added && d.hard.is_empty() && d.expect.is_empty());
+            l.price_nature = if is_est {
+                PriceNature::Estimate
+            } else {
+                PriceNature::Exact
+            };
+            let has_alt = row.sub_to.is_some()
+                || row.note.as_deref().is_some_and(|n| n.contains("替代"));
+            let downgraded = matched
+                .iter()
+                .any(|d| d.item.contains("降速") || d.item.contains("缺口"));
+            let needs_human = matched.iter().any(|d| d.needs_human);
+            let note_like = row.note.is_some()
+                || row.label.starts_with("按整网常规补的")
+                || demand
+                    .lines
+                    .iter()
+                    .find(|d| d.label == row.label)
+                    .is_some_and(|d| d.auto_added);
+            let (gap, who) = if has_alt {
+                (Some(GapDisposition::HasAlternative), "售前确认是否改用替代型号")
+            } else if downgraded {
+                (Some(GapDisposition::Downgraded), "客户确认是否接受降档")
+            } else if needs_human || is_est {
+                (Some(GapDisposition::Pending), "客户确认")
+            } else if note_like {
+                (Some(GapDisposition::Note), "售前复核")
+            } else {
+                (None, "")
+            };
+            l.gap_disposition = gap;
+            l.who_to_ask = who.to_string();
+            l.conformity = if !matched.is_empty() {
+                Conformity::Deviated
+            } else if is_est || matches!(gap, Some(GapDisposition::Pending)) {
+                Conformity::Pending
+            } else {
+                Conformity::Satisfied
+            };
+        }
         // 自洽没过就不导出——UI 侧也没有绕过的口子（R-07 / D-430）
         let rows = match export_rows(&lines, &devs, !blocked) {
             Ok(r) => r,
@@ -2015,6 +2129,15 @@ fn main() {
                     ictwb_delivery::ExportError::IncompleteDeviation { item, missing } => {
                         println!("  不可交付（偏离没写全）：「{item}」缺 {}", missing.join(" / "));
                     }
+                    ictwb_delivery::ExportError::ForbiddenExternalField { detail } => {
+                        println!("  不可交付（对外白名单不通过）：{detail}");
+                    }
+                }
+                if out_prefix.is_some() {
+                    let fp = plan_fingerprint(&lines, &devs);
+                    let reason = export_error_text(&e);
+                    record_plan_audit(&audit_path, set.tier.key(), ExportView::Internal, &fp, false, &reason, &mut audit_failed);
+                    record_plan_audit(&audit_path, set.tier.key(), ExportView::External, &fp, false, &reason, &mut audit_failed);
                 }
                 // 连接账照样打：自洽没过往往正是「接不上」或「口不够」，客户要看的就是这句
                 print_links(set, true, &demand, &cands, &mut link_said);
@@ -2292,34 +2415,53 @@ fn main() {
         sigs.push((set.tier.label(), set.signature()));
         if let Some(p) = &out_prefix {
             let (path, ext_path) = export_paths(p, set.tier.key());
-            let csv = rows.iter().map(|r| r.join(",")).collect::<Vec<_>>().join("\n");
-            // 先把两个视图都算出来（同一组守卫，均通过导出函数）；再落盘。
-            let ext_result = export_rows_for(&lines, &devs, !blocked, ExportView::External);
+            let csv = rows_to_csv(&rows);
+            let fp = plan_fingerprint(&lines, &devs);
+            // 先把两个视图都算出来（同一组守卫，均通过导出函数）；对外追加库外自购行后复核白名单。
+            let ext_result = match export_rows_for(&lines, &devs, !blocked, ExportView::External) {
+                Ok(mut er) => {
+                    er.extend(out_of_scope_extra_rows(&out_of_scope));
+                    match validate_external_rows(&er) {
+                        Ok(()) => Ok(er),
+                        Err(detail) => Err(ExportError::ForbiddenExternalField { detail }),
+                    }
+                }
+                Err(e) => Err(e),
+            };
             match write_export_file(&path, &csv) {
                 Err(e) => {
                     // 内部写失败：清理本档可能存在的任何文件，避免半份/旧结果被误读。
                     let _ = std::fs::remove_file(&path);
                     let _ = std::fs::remove_file(&ext_path);
                     println!("  未写出本档导出文件（写内部 CSV 失败：{e}）；不留下旧结果");
+                    record_plan_audit(&audit_path, set.tier.key(), ExportView::Internal, &fp, false, &format!("写内部 CSV 失败：{e}"), &mut audit_failed);
+                    record_plan_audit(&audit_path, set.tier.key(), ExportView::External, &fp, false, "内部核价写失败，未尝试对外报价", &mut audit_failed);
                 }
                 Ok(()) => {
                     println!("  已写出 {path}（内部核价，含成本价）");
+                    record_plan_audit(&audit_path, set.tier.key(), ExportView::Internal, &fp, true, "已写出内部核价 CSV", &mut audit_failed);
                     match ext_result {
                         Ok(ext_rows) => {
-                            let ext_csv = ext_rows.iter().map(|r| r.join(",")).collect::<Vec<_>>().join("\n");
+                            let ext_csv = rows_to_csv(&ext_rows);
                             match write_export_file(&ext_path, &ext_csv) {
-                                Ok(()) => println!("  已写出 {ext_path}（对外报价，不含成本价）"),
+                                Ok(()) => {
+                                    println!("  已写出 {ext_path}（对外报价，不含成本价）");
+                                    record_plan_audit(&audit_path, set.tier.key(), ExportView::External, &fp, true, "已写出对外报价 CSV", &mut audit_failed);
+                                }
                                 Err(e) => {
                                     // 对外写失败：撤回本档内部文件，避免只留半套/旧结果。
                                     let _ = std::fs::remove_file(&path);
                                     let _ = std::fs::remove_file(&ext_path);
                                     println!("  未写出对外报价（写对外 CSV 失败：{e}）；已撤回本档导出文件，不留下旧结果");
+                                    record_plan_audit(&audit_path, set.tier.key(), ExportView::External, &fp, false, &format!("写对外 CSV 失败：{e}"), &mut audit_failed);
                                 }
                             }
                         }
                         Err(e) => {
                             let _ = std::fs::remove_file(&ext_path);
                             println!("  未写出对外报价（内部导出已成功，但对外视图守卫失败：{e:?}）");
+                            let reason = export_error_text(&e);
+                            record_plan_audit(&audit_path, set.tier.key(), ExportView::External, &fp, false, &reason, &mut audit_failed);
                         }
                     }
                 }
@@ -2724,6 +2866,10 @@ fn main() {
     // 等于把「没验」混进「已验证」；这一项必须出现在「不能当成品交付」里。
     if notices.iter().any(|n| n.contains("**都没有登记")) {
         println!("    · 有层写了端口数，可这品类里一台都没登记该参数（见上方「都没有登记」那条）：这些口接不接得上**没验过**，不能当已满足");
+    }
+    if audit_failed {
+        eprintln!("本机导出审计写入失败：已停止，避免出现无记录的导出");
+        std::process::exit(1);
     }
 }
 

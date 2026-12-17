@@ -579,10 +579,26 @@ fi
 # Excel 合成脚本拒收含成本/占位的对外输入。
 python3 scripts/export_xlsx.py --self-test >/tmp/export_xlsx_self.log 2>&1
 if [ $? -eq 0 ]; then
-  pass "M4 交付导出双视图自检（内部保留成本 / 对外无成本列与成本值 / 视图混用与夹带成本必红）"
+  pass "M4 交付导出双视图自检（内部保留成本 / 对外 D-770 白名单无成本无来源无置信度 / 准价+概算两段 / 视图混用与夹带成本必红）"
 else
   fail "M4 交付导出双视图自检失败"
   sed -n '1,14p' /tmp/export_xlsx_self.log | sed 's/^/      /'
+fi
+# M4 D-770：对外字段白名单机检（好样例过 + 13 类负向必红：成本/来源/置信度/URL/客户标识/OCR/内部说明/超纲枚举等）。
+python3 scripts/check_export_whitelist.py --self-test >/tmp/export_whitelist_self.log 2>&1
+if [ $? -eq 0 ]; then
+  pass "M4 对外字段白名单机检自检（好样例过 / 13 类负向必红）"
+else
+  fail "M4 对外字段白名单机检自检失败"
+  sed -n '1,10p' /tmp/export_whitelist_self.log | sed 's/^/      /'
+fi
+# M4 D-770：客户原 Excel 右侧加列（只 xlsx / 按表头名认列 / 两行表头停下 / 原表公式格式行序一字不动 / 失败清旧 + 审计）。
+python3 scripts/export_customer_xlsx.py --self-test >/tmp/export_customer_self.log 2>&1
+if [ $? -eq 0 ]; then
+  pass "M4 客户原表右侧加列自检（按表头认列 / 原表一字不动 / 不属范围单列 / 两行表头与认不出停下 / 审计 append-only）"
+else
+  fail "M4 客户原表右侧加列自检失败"
+  sed -n '1,14p' /tmp/export_customer_self.log | sed 's/^/      /'
 fi
 
 # 脱敏探针语料（D-760，用户 2026-12-15 拍板「脱敏后入库」）：
