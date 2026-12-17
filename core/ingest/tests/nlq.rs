@@ -7075,6 +7075,17 @@ fn fiber_accessories_are_not_port_demands() {
         e.contains("你写了交换机，但没写要几个口") && !e.contains("1 台"),
         "摘句后的交换机拒答不许把占位 1 台写成客户写的：{e}"
     );
+    // round 646（T28 r69 观察项）：只写设备名、没写端口也没写台数的句子，核对清单首行
+    // 不许说「认出了设备类型和台数」。
+    for text in ["需要交换机", "需要防火墙", "需要路由器"] {
+        let e = demand_of_err(text).expect_err("没写端口要拒答");
+        assert!(e.contains("没写要几个口"), "{text} 拒答应要端口：{e}");
+        let why = explain_after_refusal(&digest(text), &e);
+        assert!(
+            why.contains("没写端口") && !why.contains("设备类型和台数"),
+            "{text} 的核对清单不许说认出了台数：{why}"
+        );
+    }
 }
 
 
