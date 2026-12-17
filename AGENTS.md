@@ -12,7 +12,7 @@
 | 版权人 | 中文「姜同学」；英文 / GitHub「CyberTrekking」（同一主体） |
 | 两版本 | A 自用版（macOS 27、私有、不分发）；B 开源版（GitHub、MIT） |
 | 仓库 | `/Users/CyberTrek/Coding/WorkBench`，分支 `main`，远端 `CyberTrekking/ICT-WorkBench`（已推送） |
-| 当前状态 | 测试 **978 passed / 0 failed**；探针 419 条 0 差；真实案例 8 份对上（6 出价）；`ci_local` 58 PASS / 0 FAIL / 1 SKIP；`m0_gate` 28 PASS / 0 FAIL / 1 EXEMPT（verdict=PASS） |
+| 当前状态 | 测试 **984 passed / 0 failed**；探针 419 条 0 差；真实案例 8 份对上（6 出价）；`ci_local` 60 PASS / 0 FAIL / 1 SKIP；`m0_gate` 28 PASS / 0 FAIL / 1 EXEMPT（verdict=PASS） |
 
 ---
 
@@ -88,6 +88,7 @@
 - 文档主力 **AnyDoc**（MIT、纯 Rust、无模型、无网络）：doc/docx/ppt/pptx/xls/xlsx/csv/文本 PDF → GFM Markdown，表格带表头与合并单元格。已锁 `anydoc 0.2.5`，链路 `parse_doc_table` → `doc.rs` 切表 → `tables_to_demand`。
 - 扫描件 / 图片走**本地 Tesseract**，**不重建单元格结构**；结构缺失如实说缺口，不许假装认出了表格（R-21）。现行实现（D-764）：图片文件（png/jpg/jpeg/bmp/tif/tiff/webp/pnm）经 `core/ingest` 的 `parse_doc_table` 调本地 `tesseract`（`-l chi_sim+eng`，可用 `ICTWB_TESSERACT_BIN` 指定本地路径；无网络 / 无 Token）只出原始文本，一律整份 C 档 `E_NO_HEAD_TABLE`、不自动建层（设备照片/拓扑图也不自动结构化）；扫描 PDF 命中 `NeedsOcr` 时明示「无逐页栅格化」缺口（exit 2），不假 OCR、不走云端。开发期用本机 Homebrew `tesseract 5.5.5` + `chi_sim/eng`；正式随包方式与锁点在 M5 打包前拍板。
 - **禁托管 / 云端 OCR**：AnyDoc 的 `hosted` 分支、`FIRECRAWL_API_KEY` 一律不接，`scripts/check_no_hosted_ocr.py` 静态断言（R-15）。
+- **多格式固定夹具回归（M3 第 2 项）**：`fixtures/doc_formats/` 覆盖可稳定生成的 docx / pptx / xlsx / csv / 文本 PDF（中性表：接入交换机 2 台、24 电口 + 4 光口），统一走真实入口 `parse_doc_table` → `doc.rs` 切表 → 需求 JSON；`scripts/check_doc_formats.py`（含 `--self-test`）接 `ci_local`。旧二进制 doc / ppt / xls 本机无稳定生成器、不硬凑，原因见夹具 README；T28 `audit=m3-doc-formats` 对 `b5a9431..f77c446` 判 ALLOW。
 - **Extractous 不用**（Tika 原生 FFI、构建重、表格弱）；**Xberg 只作可选适配器、默认关闭**——其布局 / 表格靠 ML 权重，随包即「第三方权重数 ≠ 0」，与 M6 首版指标冲突，启用须用户再拍板。
 - 接了库也不外包判断：**「这份表格算不算可配单的规格表」、合计行 / 型号列识别、无头参数表归槽仍由本仓做**，库只给 cell grid。无头表**不是一律拒答**，按 §4.4 的 A/B/C 三档（D-629）。
 
@@ -395,8 +396,8 @@ rm -f 临时/nowN.txt /tmp/m.txt
 
 ## 9 当前状态与未完成项
 
-**9.1 事实（2026-12-15）**
-- 测试 976 / 0；探针 419 条 0 差（44 行金额天然为空，属「不出价」）。
+**9.1 事实（2026-12-17）**
+- 测试 984 / 0（4 ignored）；探针 419 条 0 差（44 行金额天然为空，属「不出价」）。
 - 案例 8 份：案例1 98509 / 99783 / 118875，案例2 1626 / 1990 / 2618，案例5 8752 / 9206 / 12438，案例6 7913 / 8454 / 12743，案例9 9601 / 18485 / 27501，案例10 47219 / 47219 / 70879，案例7、11 不出价。
 - 数据库 537 个 SKU（`.local/ictwb.db`）。
 - 仓库远端已设为私有（D-761），push 限制已取消。
@@ -411,7 +412,7 @@ rm -f 临时/nowN.txt /tmp/m.txt
 - 探针语料已按 D-760 脱敏入库：`fixtures/probes/` 417 份（无真实型号/品牌），脚本在 `scripts/`，canon 基线与脱敏基线分开；原「待拍板」旧描述已按用户 2026-12-17 拍板对齐并删除（D-762）。
 - 案例5 人工成品按 3 年授权、引擎默认 1 年——已拍板「写明年限才跟随」：只写质保年限不算授权年限，仍按 1 年并出声给 3 年版选项（D-759）。
 - push 限制已取消（D-761）：私有仓可随时 push；转公开前仍需 `check_brand_history.py` rc=0 并走清洗导出脚本。
-- M3 解析栈挂账（D-764）：第 1 项本地 Tesseract 图片路径已接（D-764；只出原文、不重建单元格结构、整份 C 档 `E_NO_HEAD_TABLE`；扫描 PDF 栅格化缺口明示、待后续拍板；T28 `audit=m3-local-tesseract` 对 `e0b29ae..938e4c2` 判 ALLOW）；第 2 项 AnyDoc 多格式固定夹具/端到端回归（docx/pptx/xls/csv/文本 PDF）、第 3 项 Xberg 默认关闭可选适配器边界评估待做。
+- M3 解析栈挂账（D-764）：第 1 项本地 Tesseract 图片路径已接（D-764；只出原文、不重建单元格结构、整份 C 档 `E_NO_HEAD_TABLE`；扫描 PDF 栅格化缺口明示、待后续拍板；T28 `audit=m3-local-tesseract` 对 `e0b29ae..938e4c2` 判 ALLOW）；第 2 项 AnyDoc 多格式固定夹具与端到端回归已完成（`fixtures/doc_formats/` docx/pptx/xlsx/csv/文本 PDF + `scripts/check_doc_formats.py` 接 `ci_local`；旧二进制 doc/ppt/xls 不硬凑并记原因；T28 `audit=m3-doc-formats` 对 `b5a9431..f77c446` 判 ALLOW）；第 3 项 Xberg 默认关闭可选适配器边界评估待做。
 
 ---
 
@@ -422,7 +423,7 @@ rm -f 临时/nowN.txt /tmp/m.txt
 | M0 | 地基实测与契约冻结 | 门禁 PASS（28/0/1 EXEMPT） |
 | M1 | 数据底座 + 参数补全 | 报价单导入 537 SKU；补参可断点续 |
 | M2 | 配单引擎 | 已收口（2026-12-17，audit=V103 ALLOW）：四项性质检查全绿 + 真实案例回归；golden 200 条仅作漂移诊断（不参与放行，D-222/D-223） |
-| M3 | 接入层 + 内置最小模型 | 解析栈已定（§2.9：AnyDoc 主力 / 本地 Tesseract 扫描件 / 禁托管 OCR / Xberg 默认关）；本地 Tesseract 图片路径已接（D-764，扫描 PDF 栅格化缺口待定）；第 2/3 项待做；解析层持续打磨（见 §4.4 / §7.1） |
+| M3 | 接入层 + 内置最小模型 | 解析栈已定（§2.9：AnyDoc 主力 / 本地 Tesseract 扫描件 / 禁托管 OCR / Xberg 默认关）；本地 Tesseract 图片路径已接（D-764，扫描 PDF 栅格化缺口待定）；多格式固定夹具与端到端回归已接（T28 ALLOW）；第 3 项 Xberg 边界评估待做；解析层持续打磨（见 §4.4 / §7.1） |
 | M4 | 交付与审计 | 未验收 |
 | M5 | 双 UI 壳（界面一致） | 未开工（原型只作契约） |
 | M6 | 门槛验证 | 未验收 |
