@@ -170,3 +170,55 @@ fn internal_view_unchanged_and_views_share_order_and_provenance() {
     assert_eq!(internal[1][8], external[1][6], "置信度一致");
     assert_eq!(internal[1][3], external[1][3], "对外单价=用户参考价，口径不变");
 }
+
+#[test]
+fn stale_exports_are_cleared_and_atomic_write_leaves_no_tmp() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!(
+        "ictwb-delivery-stale-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let prefix = dir.join("out");
+    let prefix_s = prefix.to_str().unwrap().to_string();
+    let keys = ["economy", "balanced"];
+    let (internal, external) = export_paths(&prefix_s, "economy");
+    let (_, balanced_ext) = export_paths(&prefix_s, "balanced");
+    // 上一次残留：内部、对外、临时文件；另有同前缀但非本模块的文件必须保留
+    fs::write(&internal, "旧内部").unwrap();
+    fs::write(&external, "旧对外").unwrap();
+    fs::write(format!("{external}.tmp"), "旧临时").unwrap();
+    fs::write(&balanced_ext, "旧均衡对外").unwrap();
+    let unrelated = dir.join("out-keep.txt");
+    fs::write(&unrelated, "别删").unwrap();
+
+    let removed = clear_stale_exports(&prefix_s, &keys).unwrap();
+    assert_eq!(removed, 4, "应删掉 3 个经济档残留 + 1 个均衡档对外残留");
+    assert!(!std::path::Path::new(&internal).exists());
+    assert!(!std::path::Path::new(&external).exists());
+    assert!(!std::path::Path::new(&balanced_ext).exists());
+    assert!(!std::path::Path::new(&format!("{external}.tmp")).exists());
+    assert_eq!(fs::read_to_string(&unrelated).unwrap(), "别删", "不碰同前缀无关文件");
+
+    // 原子写：写入新内容；旧内容被替换；不留 .tmp
+    fs::write(&external, "更旧的结果").unwrap();
+    write_export_file(&external, "本次结果").unwrap();
+    assert_eq!(fs::read_to_string(&external).unwrap(), "本次结果");
+    assert!(!std::path::Path::new(&format!("{external}.tmp")).exists());
+
+    // 写失败：返回 Err，且不留 .tmp / 不产生文件
+    let bad = dir.join("no-such-dir").join("x.csv");
+    assert!(write_export_file(bad.to_str().unwrap(), "x").is_err());
+    assert!(!std::path::Path::new(&format!("{}.tmp", bad.to_str().unwrap())).exists());
+
+    // 清理失败（同名路径是目录，删不掉）：必须报 Err，不许静默放过旧结果
+    fs::remove_file(&external).unwrap();
+    fs::create_dir_all(&external).unwrap();
+    assert!(clear_stale_exports(&prefix_s, &keys).is_err(), "删不掉旧结果必须报错让调用方停手");
+
+    fs::remove_dir_all(&dir).unwrap();
+}

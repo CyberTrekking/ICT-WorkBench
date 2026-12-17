@@ -17,6 +17,7 @@ D-318 / R-32：内部核价与对外报价分开。CSV 表头带「成本价」=
 """
 import argparse
 import csv
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -74,7 +75,21 @@ def tier_name(p: Path) -> str:
 
 
 def export_workbook(inputs: list[str], out_path: str, force_view: str = "auto") -> tuple[str, int, int]:
-    """生成 Excel；返回 (实际视图, 档数, 明细行数)。纯函数式落盘，供 CLI 与自测共用。"""
+    """生成 Excel；返回 (实际视图, 档数, 明细行数)。纯函数式落盘，供 CLI 与自测共用。
+
+    失败不留旧结果：调用一开始就删掉同名旧输出与 .tmp；先写 .tmp，校验通过后
+    os.replace 原子替换。任何一步失败都不会留下上一次的旧文件可被误读。
+    """
+    out = Path(out_path)
+    tmp = Path(str(out) + ".tmp.xlsx")
+    for stale in (tmp, Path(str(out) + ".tmp"), out):
+        try:
+            stale.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise ValueError(f"清理旧导出 {stale} 失败：{e}") from e
+
     parsed = []
     views = set()
     for raw in inputs:
@@ -90,84 +105,91 @@ def export_workbook(inputs: list[str], out_path: str, force_view: str = "auto") 
         raise ValueError("不能把内部核价表和对外报价表混在同一个工作簿里导出")
     view = views.pop() if views else "internal"
 
-    wb = Workbook()
-    summary = wb.active
-    summary.title = "汇总"
-    if view == "internal":
-        sum_header = ["档位", "层", "型号", "数量", "单价", "小计单价", "小计成本"]
-    else:
-        sum_header = ["档位", "层", "型号", "数量", "单价", "小计单价"]
-    summary.append(sum_header)
-    head = PatternFill("solid", fgColor="EEF3FA")
-    for c in summary[1]:
-        c.font = Font(bold=True)
-        c.fill = head
-        c.alignment = Alignment(horizontal="center")
-
-    total_rows = 0
-    for p, rows, _ in parsed:
-        body = rows[1:]
-        name = tier_name(p)
-        ws = wb.create_sheet(name[:31])
-        ws.append(rows[0])
-        for c in ws[1]:
+    try:
+        wb = Workbook()
+        summary = wb.active
+        summary.title = "汇总"
+        if view == "internal":
+            sum_header = ["档位", "层", "型号", "数量", "单价", "小计单价", "小计成本"]
+        else:
+            sum_header = ["档位", "层", "型号", "数量", "单价", "小计单价"]
+        summary.append(sum_header)
+        head = PatternFill("solid", fgColor="EEF3FA")
+        for c in summary[1]:
             c.font = Font(bold=True)
             c.fill = head
-        price_sum = 0.0
-        cost_sum = 0.0
-        for r in body:
-            ws.append(r)
-            try:
-                price_sum += float(r[5] if view == "internal" else r[4])
-            except (ValueError, IndexError):
-                pass
-            if view == "internal":
+            c.alignment = Alignment(horizontal="center")
+
+        total_rows = 0
+        for p, rows, _ in parsed:
+            body = rows[1:]
+            name = tier_name(p)
+            ws = wb.create_sheet(name[:31])
+            ws.append(rows[0])
+            for c in ws[1]:
+                c.font = Font(bold=True)
+                c.fill = head
+            price_sum = 0.0
+            cost_sum = 0.0
+            for r in body:
+                ws.append(r)
                 try:
-                    cost_sum += float(r[6]) if len(r) > 6 else 0.0
-                except ValueError:
+                    price_sum += float(r[5] if view == "internal" else r[4])
+                except (ValueError, IndexError):
                     pass
+                if view == "internal":
+                    try:
+                        cost_sum += float(r[6]) if len(r) > 6 else 0.0
+                    except ValueError:
+                        pass
+                    summary.append([
+                        name, r[0], r[1], r[2],
+                        float(r[3]) if len(r) > 3 else "",
+                        float(r[5]) if len(r) > 5 else "",
+                        float(r[6]) if len(r) > 6 else "",
+                    ])
+                else:
+                    summary.append([
+                        name, r[0], r[1], r[2],
+                        float(r[3]) if len(r) > 3 else "",
+                        float(r[4]) if len(r) > 4 else "",
+                    ])
+            ws.append([])
             if view == "internal":
-                summary.append([
-                    name, r[0], r[1], r[2],
-                    float(r[3]) if len(r) > 3 else "",
-                    float(r[5]) if len(r) > 5 else "",
-                    float(r[6]) if len(r) > 6 else "",
-                ])
+                ws.append(["合计", "", "", "", "", round(price_sum, 2), round(cost_sum, 2)])
             else:
-                summary.append([
-                    name, r[0], r[1], r[2],
-                    float(r[3]) if len(r) > 3 else "",
-                    float(r[4]) if len(r) > 4 else "",
-                ])
-        ws.append([])
-        if view == "internal":
-            ws.append(["合计", "", "", "", "", round(price_sum, 2), round(cost_sum, 2)])
-        else:
-            ws.append(["合计", "", "", "", "", round(price_sum, 2)])
-        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
-        # 列宽按内容粗估，别让型号被截断
-        for i, col in enumerate(range(1, len(rows[0]) + 1), start=1):
-            width = max((len(str(ws.cell(row=r, column=col).value or "")) for r in range(1, ws.max_row + 1)), default=8)
-            ws.column_dimensions[get_column_letter(col)].width = min(max(8, width * 1.6), 40)
-        total_rows += len(body)
+                ws.append(["合计", "", "", "", "", round(price_sum, 2)])
+            ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+            # 列宽按内容粗估，别让型号被截断
+            for i, col in enumerate(range(1, len(rows[0]) + 1), start=1):
+                width = max((len(str(ws.cell(row=r, column=col).value or "")) for r in range(1, ws.max_row + 1)), default=8)
+                ws.column_dimensions[get_column_letter(col)].width = min(max(8, width * 1.6), 40)
+            total_rows += len(body)
 
-    for i, col in enumerate(range(1, len(sum_header) + 1), start=1):
-        width = max((len(str(summary.cell(row=r, column=col).value or "")) for r in range(1, summary.max_row + 1)), default=8)
-        summary.column_dimensions[get_column_letter(col)].width = min(max(8, width * 1.6), 32)
+        for i, col in enumerate(range(1, len(sum_header) + 1), start=1):
+            width = max((len(str(summary.cell(row=r, column=col).value or "")) for r in range(1, summary.max_row + 1)), default=8)
+            summary.column_dimensions[get_column_letter(col)].width = min(max(8, width * 1.6), 32)
 
-    out = Path(out_path)
-    wb.save(out)
-    if view == "external":
-        # 机械复核：对外工作簿任何单元格都不得出现成本字样/占位
-        wb2 = load_workbook(out, read_only=True, data_only=True)
+        wb.save(tmp)
+        if view == "external":
+            # 机械复核：对外工作簿任何单元格都不得出现成本字样/占位
+            wb2 = load_workbook(tmp, read_only=True, data_only=True)
+            try:
+                for ws in wb2.worksheets:
+                    for row in ws.iter_rows(values_only=True):
+                        for v in row:
+                            if isinstance(v, str) and ("成本" in v or "未知（报价单无成本价）" in v):
+                                raise ValueError(f"对外工作簿出现成本字样：{v!r}")
+            finally:
+                wb2.close()
+        os.replace(tmp, out)
+    finally:
         try:
-            for ws in wb2.worksheets:
-                for row in ws.iter_rows(values_only=True):
-                    for v in row:
-                        if isinstance(v, str) and ("成本" in v or "未知（报价单无成本价）" in v):
-                            raise ValueError(f"对外工作簿出现成本字样：{v!r}")
-        finally:
-            wb2.close()
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
     print(f"已写出 {out}：{len(inputs)} 档 / {total_rows} 行明细 + 1 张汇总（{view} 视图）")
     return view, len(inputs), total_rows
 
@@ -240,7 +262,28 @@ def self_test() -> int:
             raise AssertionError("对外表夹带成本字样应拒绝")
         except ValueError:
             pass
-    print("EXPORT_XLSX_SELFTEST_OK（内部保留成本 / 对外无成本 / 视图混用拒绝 / 夹带成本拒绝）")
+        # 6) 失败不留旧结果：同名旧输出存在时，本次失败必须把旧文件清掉且不留 .tmp
+        stale_out = d / "stale.xlsx"
+        stale_out.write_text("上一次的旧结果", encoding="utf-8")
+        try:
+            export_workbook([str(fake)], str(stale_out), force_view="external")
+            raise AssertionError("夹带成本应拒绝")
+        except ValueError:
+            pass
+        assert not stale_out.exists(), "失败后旧导出文件必须被清理，不能留着被误当本次结果"
+        assert not Path(str(stale_out) + ".tmp.xlsx").exists(), "失败后不得留下临时文件"
+        # 7) 成功覆盖旧结果且不留临时文件
+        stale_out.write_text("上一次的旧结果", encoding="utf-8")
+        export_workbook([str(external)], str(stale_out))
+        assert stale_out.exists() and not Path(str(stale_out) + ".tmp.xlsx").exists()
+        wb_ok = load_workbook(stale_out, data_only=True)
+        try:
+            assert "上一次的旧结果" not in "\n".join(
+                str(c) for ws in wb_ok.worksheets for row in ws.iter_rows(values_only=True) for c in row if c is not None
+            )
+        finally:
+            wb_ok.close()
+    print("EXPORT_XLSX_SELFTEST_OK（内部保留成本 / 对外无成本 / 视图混用拒绝 / 夹带成本拒绝 / 失败清理旧结果与临时文件）")
     return 0
 
 

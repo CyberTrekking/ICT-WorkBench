@@ -13,7 +13,10 @@
 use std::path::PathBuf;
 
 use ictwb_consistency::{check_poe_budget, check_poe_port};
-use ictwb_delivery::{export_rows, export_rows_for, totals, Deviation, Direction, ExportView};
+use ictwb_delivery::{
+    clear_stale_exports, export_paths, export_rows, export_rows_for, totals, write_export_file, Deviation,
+    Direction, ExportView,
+};
 use ictwb_ingest::plan::{
     apply_gateway_capacity, count_cases, decide_gateways, economy_cost_tolerance, has_poe_supply,
     is_optical_family, load_candidates,
@@ -667,6 +670,25 @@ fn layer_is_core_or_agg(label: &str) -> bool {
 }
 
 fn main() {
+    // D-768：带 --out 时先把上一次同前缀的导出文件清干净；本次任何一步失败/跳过，
+    // 都不会留下旧同名 CSV 被误当成本次结果。成功档位在下面重新原子写出。
+    let out_prefix = arg("--out");
+    if let Some(p) = &out_prefix {
+        let mut keys: Vec<&str> = Vec::new();
+        for t in ictwb_tier::Tier::all() {
+            keys.push(t.key());
+        }
+        match clear_stale_exports(p, &keys) {
+            Ok(removed) if removed > 0 => {
+                println!("已清理上一次残留的导出文件 {removed} 个（本次未成功导出的档位不会留下旧结果）");
+            }
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("清理上一次残留导出文件失败：{e}；为防旧结果被误读，本次不导出");
+                std::process::exit(1);
+            }
+        }
+    }
     let db_path = arg("--db").unwrap_or_else(|| ".local/ictwb.db".into());
     let registry =
         ictwb_registry::Registry::load(PathBuf::from("core/registry/slot-registry.yaml")).expect("登记表");
@@ -677,7 +699,6 @@ fn main() {
     // 品类表漂移提醒按品类记账（review 305 P3②）：同一句全会话只说一次。
     let mut drift_said: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
-    let out_prefix = arg("--out");
 
     // D-485：库外物料（摄像机、GPON 光单元这类）不参与选型，但必须让客户看到，
     // 不然方案里悄悄少了 8 台摄像机，客户会以为含在里面。
@@ -2270,21 +2291,37 @@ fn main() {
         }
         sigs.push((set.tier.label(), set.signature()));
         if let Some(p) = &out_prefix {
-            let path = format!("{p}-{}.csv", set.tier.key());
+            let (path, ext_path) = export_paths(p, set.tier.key());
             let csv = rows.iter().map(|r| r.join(",")).collect::<Vec<_>>().join("\n");
-            std::fs::write(&path, csv.as_bytes()).expect("写 CSV 失败");
-            println!("  已写出 {path}（内部核价，含成本价）");
-            // D-318 / R-32：对外报价与内部核价分开生成，对外件结构性不含成本列。
-            // 同一组守卫（自洽/空方案/偏离完整）已由上面的 export_rows 走过；这里单独再算一遍外部视图。
-            match export_rows_for(&lines, &devs, !blocked, ExportView::External) {
-                Ok(ext_rows) => {
-                    let ext_path = format!("{p}-{}.external.csv", set.tier.key());
-                    let ext_csv = ext_rows.iter().map(|r| r.join(",")).collect::<Vec<_>>().join("\n");
-                    std::fs::write(&ext_path, ext_csv.as_bytes()).expect("写对外 CSV 失败");
-                    println!("  已写出 {ext_path}（对外报价，不含成本价）");
-                }
+            // 先把两个视图都算出来（同一组守卫，均通过导出函数）；再落盘。
+            let ext_result = export_rows_for(&lines, &devs, !blocked, ExportView::External);
+            match write_export_file(&path, &csv) {
                 Err(e) => {
-                    println!("  未写出对外报价（内部导出已成功，但对外视图守卫失败：{e:?}）");
+                    // 内部写失败：清理本档可能存在的任何文件，避免半份/旧结果被误读。
+                    let _ = std::fs::remove_file(&path);
+                    let _ = std::fs::remove_file(&ext_path);
+                    println!("  未写出本档导出文件（写内部 CSV 失败：{e}）；不留下旧结果");
+                }
+                Ok(()) => {
+                    println!("  已写出 {path}（内部核价，含成本价）");
+                    match ext_result {
+                        Ok(ext_rows) => {
+                            let ext_csv = ext_rows.iter().map(|r| r.join(",")).collect::<Vec<_>>().join("\n");
+                            match write_export_file(&ext_path, &ext_csv) {
+                                Ok(()) => println!("  已写出 {ext_path}（对外报价，不含成本价）"),
+                                Err(e) => {
+                                    // 对外写失败：撤回本档内部文件，避免只留半套/旧结果。
+                                    let _ = std::fs::remove_file(&path);
+                                    let _ = std::fs::remove_file(&ext_path);
+                                    println!("  未写出对外报价（写对外 CSV 失败：{e}）；已撤回本档导出文件，不留下旧结果");
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = std::fs::remove_file(&ext_path);
+                            println!("  未写出对外报价（内部导出已成功，但对外视图守卫失败：{e:?}）");
+                        }
+                    }
                 }
             }
         }

@@ -179,6 +179,47 @@ CASES = [
 ]
 
 
+def check_export_stale() -> list[str]:
+    """D-768 观察项：失败/跳过时旧同名导出文件必须被清掉，成功时原子替换且不留临时文件。"""
+    errs: list[str] = []
+    ok_demand = {
+        "title": "导出陈旧产物清理",
+        "lines": [line("接入", "switch", 2, [{"slot": "copper_ports", "at_least": 8}])],
+    }
+    bad_demand = {
+        "title": "导出失败清理",
+        "lines": [line("接入", "switch", 1, [{"slot": "copper_ports", "at_least": 9999}])],
+    }
+    with tempfile.TemporaryDirectory(prefix="smoke-export-stale-") as td:
+        prefix = Path(td) / "out"
+        code, out = run(ok_demand, ["--out", str(prefix)])
+        files = sorted(Path(td).glob("out-*"))
+        ext = Path(str(prefix) + "-economy.external.csv")
+        if code != 0 or not ext.exists() or len(files) != 6:
+            errs.append(f"首次导出应有 6 个文件且 exit0，实得 code={code} files={[f.name for f in files]}")
+        elif "成本" in ext.read_text(encoding="utf-8"):
+            errs.append("对外 CSV 不应出现成本字样")
+        # 造旧结果 → 跑不可配需求（该档不会成功导出）→ 旧文件必须全部消失
+        for stale in Path(td).glob("out-*"):
+            stale.write_text("OLD_RESULT", encoding="utf-8")
+        code, out = run(bad_demand, ["--out", str(prefix)])
+        leftovers = sorted(Path(td).glob("out-*"))
+        if leftovers:
+            errs.append(f"失败/跳过导出后仍留下旧结果：{[f.name for f in leftovers]}")
+        if "已清理上一次残留的导出文件" not in out:
+            errs.append("清理旧文件时应明确提示（不许静默）")
+        # 再造旧结果 → 成功导出必须覆盖为新内容且不留 .tmp
+        ext.write_text("OLD_RESULT", encoding="utf-8")
+        code, out = run(ok_demand, ["--out", str(prefix)])
+        fresh = ext.read_text(encoding="utf-8") if ext.exists() else ""
+        tmps = sorted(Path(td).glob("*.tmp*"))
+        if code != 0 or not fresh or "OLD_RESULT" in fresh or not fresh.startswith("层,型号,数量,单价,小计单价"):
+            errs.append(f"成功导出应覆盖旧对外文件（code={code}）")
+        if tmps:
+            errs.append(f"成功后不得留下临时文件：{[f.name for f in tmps]}")
+    return errs
+
+
 def main() -> int:
     global BIN
     ap = argparse.ArgumentParser()
@@ -208,6 +249,14 @@ def main() -> int:
             continue
         tiers = sum(1 for t in ("经济:", "均衡:", "性能:") if t in out)
         print(f"PASS {name}（三档 {tiers}/3）")
+
+    stale_errs = check_export_stale()
+    if stale_errs:
+        for e in stale_errs:
+            print(f"FAIL 导出陈旧产物清理：{e}")
+        bad += len(stale_errs)
+    else:
+        print("PASS 导出陈旧产物清理（失败清旧结果+提示 / 成功原子覆盖且无临时文件）")
 
     print(f"\n{'全部通过' if bad == 0 else f'{bad} 个场景不符合'}")
     return 0 if bad == 0 else 1

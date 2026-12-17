@@ -232,3 +232,52 @@ pub fn export_rows_for(
 fn money(v: f64) -> String {
     format!("{v:.2}")
 }
+
+
+/// 某一档的两个导出文件路径：原 `{prefix}-{tier}.csv` 为内部核价，
+/// `{prefix}-{tier}.external.csv` 为对外报价（D-768）。
+pub fn export_paths(prefix: &str, tier_key: &str) -> (String, String) {
+    (
+        format!("{prefix}-{tier_key}.csv"),
+        format!("{prefix}-{tier_key}.external.csv"),
+    )
+}
+
+/// 清理上一次运行留下的同前缀导出文件（内部 / 对外 / 临时文件）。
+///
+/// 只删本模块知道的四类文件（内部 / 对外 / 各自 .tmp），不碰用户同前缀的其他文件。
+/// 返回删掉的个数；除 NotFound 外的删除错误**直接返回 Err**，调用方必须停止导出，
+/// 不能带着删不掉的旧结果继续（避免旧文件被误当成本次结果）。
+pub fn clear_stale_exports(prefix: &str, tier_keys: &[&str]) -> std::io::Result<usize> {
+    let mut removed = 0usize;
+    for key in tier_keys {
+        let (internal, external) = export_paths(prefix, key);
+        for path in [
+            internal.clone(),
+            format!("{internal}.tmp"),
+            external.clone(),
+            format!("{external}.tmp"),
+        ] {
+            match std::fs::remove_file(&path) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(removed)
+}
+
+/// 原子落盘：先写同目录临时文件再 rename，失败清理临时文件，不留下半份或旧结果。
+pub fn write_export_file(path: &str, content: &str) -> std::io::Result<()> {
+    let tmp = format!("{path}.tmp");
+    if let Err(e) = std::fs::write(&tmp, content.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
