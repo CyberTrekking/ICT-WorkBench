@@ -338,12 +338,12 @@ visual_parity:
   tested_components:
     - id: a-workbench-main
       app: A
-      component: "整页根视图（NavigationSplitView）"
+      component: "整页根视图（按 prototype/index.html 重做后重新登记）"
       frame_policy: "整窗 [0,0,W,H]（像素）"
   golden:
     dir: fixtures/visual-golden
-    baseline: fixtures/visual-golden/a-workbench-main.png
-    status: machine_captured_pending_human_visual_signoff
+    baseline: null
+    status: rejected_by_user_pending_prototype_redesign
   first_run_evidence:
     date: 2026-12-17
     f0: "1440x960 RGBA（720x480 pt @2x）"
