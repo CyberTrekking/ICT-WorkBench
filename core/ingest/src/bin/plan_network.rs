@@ -736,8 +736,10 @@ fn main() {
     let audit_path = arg("--audit-log").unwrap_or_else(|| ".local/export-audit.jsonl".into());
     let mut audit_failed = false;
     let db_path = arg("--db").unwrap_or_else(|| ".local/ictwb.db".into());
-    let registry =
-        ictwb_registry::Registry::load(PathBuf::from("core/registry/slot-registry.yaml")).expect("登记表");
+    let registry = ictwb_registry::Registry::load(
+        ictwb_ingest::paths::resolve_repo_relative("core/registry/slot-registry.yaml"),
+    )
+    .expect("登记表");
     let db = ictwb_db::Db::open(&db_path, &registry.to_schema()).expect("开库失败");
     // D-534：配置运行期读盘，来源必须打到结果页首行（round 186 P1：改盘上文件不生效还看不出来）
     let (cfg, cfg_src) = Config::load(arg("--config").as_deref());

@@ -14,6 +14,7 @@ pub mod doc;
 pub mod nlq;
 pub mod ocr;
 pub mod link;
+pub mod paths;
 pub mod plan;
 pub mod plan_preview;
 pub mod text_request;

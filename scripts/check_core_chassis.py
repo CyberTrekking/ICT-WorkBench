@@ -410,6 +410,32 @@ def main() -> int:
         m_high = row_model(out5b)
         assert m_high and m_default and m_high != m_default, \
             f"B5 容量>=1000 未换更高档机框: {m_default} -> {m_high}"
+        # R-30 第十四轮：工作目录不得影响机框免主控名单等 .local 数据读取。
+        # 从临时目录（模拟 App 被 Finder/open 启动时 cwd 非仓库根）跑同一需求，
+        # 必须与仓库根目录跑出的三档机型完全一致，且不得把免主控机框误报成「新缺口」。
+        p30 = tmp / "r30_chassis.json"
+        d30 = demand("24口框式交换机", p30)
+        out30_root = plan(d30, p30)
+        r30 = subprocess.run(
+            [
+                str(PLAN),
+                "--db", str(DB),
+                "--class-file", str(ROOT / ".local" / "device-class.tsv"),
+                "--config", str(ROOT / "config" / "weights.json"),
+                "--demand", str(p30),
+            ],
+            cwd=tmp,
+            text=True,
+            capture_output=True,
+        )
+        if r30.returncode != 0:
+            raise AssertionError(f"R-30 cwd 场景 plan 失败:\n{r30.stdout}\n{r30.stderr}")
+        out30_cwd = r30.stdout + r30.stderr
+        m_root, m_cwd = row_models(out30_root), row_models(out30_cwd)
+        assert m_root and m_root == m_cwd, (
+            f"R-30 工作目录变化导致机框选型漂移: 仓库根 {m_root} vs 其他目录 {m_cwd}"
+        )
+        assert "新缺口" not in out30_cwd, "R-30 非仓库 cwd 把已有免主控机框误报成新缺口"
     print("CORE_CHASSIS_OK")
     return 0
 

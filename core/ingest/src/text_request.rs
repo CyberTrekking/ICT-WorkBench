@@ -197,7 +197,7 @@ pub enum ParsedKind {
 pub fn load_capacity(explicit: Option<&str>) -> (nlq::PortCapacity, Option<String>) {
     let default_cap = std::env::var("ICTWB_CAPACITY")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from(".local/port-capacity.tsv"));
+        .unwrap_or_else(|_| crate::paths::resolve_repo_relative(".local/port-capacity.tsv"));
     let cap_path = explicit.map(std::path::PathBuf::from).or_else(|| {
         if default_cap.is_file() {
             Some(default_cap.clone())

@@ -6073,7 +6073,7 @@ pub fn require_ports_for_explicit_gateway(demand: &mut Demand, cands: &[Cand]) -
 const HOME_ROUTER_LIST: &str = ".local/home-router.tsv";
 
 fn home_router_patterns() -> Vec<String> {
-    std::fs::read_to_string(HOME_ROUTER_LIST)
+    std::fs::read_to_string(crate::paths::resolve_repo_relative(HOME_ROUTER_LIST))
         .map(|t| parse_home_router_list(&t))
         .unwrap_or_default()
 }
@@ -6096,7 +6096,7 @@ fn parse_home_router_list(text: &str) -> Vec<String> {
 /// 判据不是「点位多不多」（那是阈值，属 D-117），而是**场景**：只有「家用场景 + 全光单」
 /// 才允许家用路由出场（需求侧写 `context.scene = residential` 且 `optical: true`）。
 pub fn filter_home_routers(cands: &mut Vec<Cand>, demand: &Demand) -> Vec<String> {
-    let patterns = match std::fs::read_to_string(HOME_ROUTER_LIST) {
+    let patterns = match std::fs::read_to_string(crate::paths::resolve_repo_relative(HOME_ROUTER_LIST)) {
         Ok(t) => parse_home_router_list(&t),
         // review 281 必修③：名单读不到就整套规则失效，必须说出来——否则换台机器 /
         // 文件被改名，「家用机带 400 台 AP」那个原 bug 会一声不吭地回来。
@@ -6320,7 +6320,7 @@ fn is_rigid_chassis(c: &Cand) -> bool {
 
 /// 读一份单列名单（第一列是型号），静默失败——用于只做提示的名单。
 fn load_name_set(path: &str) -> std::collections::BTreeSet<String> {
-    std::fs::read_to_string(path)
+    std::fs::read_to_string(crate::paths::resolve_repo_relative(path))
         .map(|t| parse_whitelist(&t))
         .unwrap_or_default()
 }
@@ -6400,7 +6400,7 @@ fn engine_plan_sets(
     std::collections::BTreeSet<String>,
     std::collections::BTreeSet<String>,
 ) {
-    let wl = match std::fs::read_to_string(NO_ENGINE_LIST) {
+    let wl = match std::fs::read_to_string(crate::paths::resolve_repo_relative(NO_ENGINE_LIST)) {
         Ok(text) => effective_whitelist(&text, with_engine_slot),
         Err(_) => {
             // 名单不存在就是「一台都不放行」——但必须说出来，
@@ -6412,13 +6412,13 @@ fn engine_plan_sets(
             Default::default()
         }
     };
-    let shared = match std::fs::read_to_string(SHARED_ENGINE_LIST) {
+    let shared = match std::fs::read_to_string(crate::paths::resolve_repo_relative(SHARED_ENGINE_LIST)) {
         Ok(text) => effective_shared(&text, with_engine_slot),
         Err(_) => Default::default(),
     };
     // D-555：第三列写 yes 才认「兼主控之后端口照常转发」。默认不认——
     // 官网原文只证了「能当主控」，没证「当主控后还能带 ONU」。
-    let carry = match std::fs::read_to_string(SHARED_ENGINE_LIST) {
+    let carry = match std::fs::read_to_string(crate::paths::resolve_repo_relative(SHARED_ENGINE_LIST)) {
         Ok(text) => parse_shared_carry(&text),
         Err(_) => Default::default(),
     };
