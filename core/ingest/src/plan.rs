@@ -3768,7 +3768,7 @@ let mut sets = Vec::new();
             // 而「综合分最高」并不等于「档位更高」。这里改按**成本阶梯**取档：
             // 合规池内按成本升序（同价按型号名兜底，保证确定性）排成第 1 / 2 / 3 台，
             // 经济取第 1 台、均衡第 2 台、性能第 3 台；池内不足 3 台时停在最后一台并出声。
-            if requires_layer3_pool(line) && line.models.is_empty() {
+            if requires_layer3_pool(line) && line.class.as_deref() == Some("switch") && line.models.is_empty() {
                 // 阶梯只在「期望项同样满足」的机型之间爬（D-526 优先于本档位规则）：
                 // 容量 / 带机量这类软期望能达标的机型，不许因为便宜就被排到后面；
                 // 先取缺失项最少的一组，再在这一组里按成本升序排档。
@@ -3819,49 +3819,92 @@ let mut sets = Vec::new();
                 let my_rank = effective_layer(&line.label, line.layer.as_deref())
                     .map(layer_rank)
                     .unwrap_or(layer_rank("core"));
-                let below: u32 = demand
+                // 只算**紧邻下一层**的台数：三层网络里核心接的是汇聚，不是几十台接入。
+                // 把下面所有层加总会把「核心要接 45 台接入」当成事实，把 24 口机全筛掉。
+                let rank_of = |l: &LineSpec| -> u8 {
+                    effective_layer(&l.label, l.layer.as_deref())
+                        .map(layer_rank)
+                        .unwrap_or(0)
+                };
+                let below_rank = demand
                     .lines
                     .iter()
-                    .filter(|l| {
-                        effective_layer(&l.label, l.layer.as_deref())
-                            .map(layer_rank)
-                            .unwrap_or(0)
-                            < my_rank
-                    })
-                    .map(|l| l.qty)
-                    .sum();
-                if below > 0 {
-                    let ports = |c: &Cand| -> f64 {
-                        [
-                            "copper_ports",
-                            "copper_gige_ports",
-                            "copper_2_5g_ports",
-                            "copper_10g_ports",
-                            "sfp_gige_ports",
-                            "sfp_10g_ports",
-                            "sfp_25g_ports",
-                        ]
+                    .map(&rank_of)
+                    .filter(|&r| r < my_rank)
+                    .max();
+                let below: u32 = match below_rank {
+                    Some(r) => demand
+                        .lines
                         .iter()
-                        .map(|k| c.supply.get(*k).copied().unwrap_or(0.0))
-                        .sum()
-                    };
-                    let need = f64::from(below) + 1.0;
+                        .filter(|l| rank_of(l) == r)
+                        .map(|l| l.qty)
+                        .sum(),
+                    None => 0,
+                };
+                // R-30 §7 B5：端口总数不能把 `copper_ports` 与 `copper_gige_ports` 相加——
+                // 本仓既有口径是「同一台机的电口数取最大」（一台 24 口机两个槽位都写 24，
+                // 相加会算成 48）；光口也必须用库里真有的槽位 `fiber_ports` / `fiber_10g_ports`
+                // （`sfp_*` 在库内 0 行，拿它求和等于光口全部按 0 计）。
+                let ports = |c: &Cand| -> f64 {
+                    let copper = [
+                        "copper_ports",
+                        "copper_gige_ports",
+                        "copper_2_5g_ports",
+                        "copper_10g_ports",
+                    ]
+                    .iter()
+                    .filter_map(|k| c.supply.get(*k).copied())
+                    .fold(0.0_f64, f64::max);
+                    let fiber: f64 = ["fiber_ports", "fiber_10g_ports"]
+                        .iter()
+                        .filter_map(|k| c.supply.get(*k).copied())
+                        .sum();
+                    copper + fiber
+                };
+                // 本层自己的端口硬约束（写了「24 口」）也算需求侧的下限，二者取大。
+                let own_need = line
+                    .hard
+                    .iter()
+                    .filter_map(|r| match r.kind {
+                        Kind::AtLeast(v)
+                            if r.slot == "copper_ports" || r.slot == "copper_gige_ports" =>
+                        {
+                            Some(v)
+                        }
+                        _ => None,
+                    })
+                    .fold(0.0_f64, f64::max);
+                let need_ports = (f64::from(below) + 1.0).max(own_need);
+                if below > 0 {
                     let fit: Vec<&Scored> =
-                        ladder.iter().copied().filter(|x| ports(&x.cand) >= need).collect();
+                        ladder.iter().copied().filter(|x| ports(&x.cand) >= need_ports).collect();
                     if !fit.is_empty() && fit.len() < ladder.len() {
                         notices.push(format!(
                             "{}档 · 核心 / 汇聚层按成本阶梯排档前先按「接得下」过滤：本层以下 {} 台设备，端口总数需 ≥ {:.0}，剔除端口不够的机型",
                             tier.label(),
                             below,
-                            need
+                            need_ports
                         ));
                         ladder = fit;
                     }
                 }
+                // 三档取档（R-30 §7 B7）：经济＝成本第 1 台；均衡＝第 2 台；性能＝**能力最强的一档**，
+                // 但不超过「接得下」所需的 1.5 倍端口（D-585 超配线；核心层也别买一台 48 口机顶 24 口需求），
+                // 也不低于均衡档。原来固定取第 3 台，会把性能档锁在「成本前三」，案例9 的性能档
+                // 因此从 2.5G + 6 万兆降到千兆 + 4 万兆，属档位能力下降。
                 let idx = match tier {
                     Tier::Economy => 0,
-                    Tier::Balanced => 1,
-                    Tier::Performance => 2,
+                    Tier::Balanced => 1.min(ladder.len().saturating_sub(1)),
+                    Tier::Performance => {
+                        let cap = if need_ports > 0.0 { need_ports * 1.5 } else { f64::INFINITY };
+                        let mut best = ladder.len().saturating_sub(1);
+                        for (i, s) in ladder.iter().enumerate() {
+                            if ports(&s.cand) <= cap {
+                                best = i;
+                            }
+                        }
+                        best.max(1.min(ladder.len().saturating_sub(1)))
+                    }
                 };
                 if let Some(pick) = ladder.get(idx).or_else(|| ladder.last()).copied() {
                     let first = ladder.first().map(|x| x.cand.cost).unwrap_or(0.0);
@@ -7908,7 +7951,6 @@ cls: Some("switch".into()),
     }
 
     #[test]
-    #[test]
     fn core_layer_tiers_step_up_by_cost_and_never_reuse_one_model() {
         // D-799（用户 2026-12-18 投诉「经济档比均衡 / 性能还高」「均衡和性能同一个型号」）：
         // 核心 / 汇聚盒式层三档按成本阶梯取档，三档必须是三台不同机型、成本严格递增。
@@ -7963,6 +8005,7 @@ cls: Some("switch".into()),
         }
     }
 
+    #[test]
     fn capacity_meeting_candidate_beats_a_cheaper_shortfall() {
         // 用户当场指正（D-526）：案例 8 核心层要 1.36Tbps，引擎给了 432Gbps 的接入级机型——
         // 那不是降一档，是一步跳到底。容量满足的候选必须排在更便宜但不满足的前面；
