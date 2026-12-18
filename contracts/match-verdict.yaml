@@ -25,11 +25,11 @@ evidence_power:
   - {grade: E1-s,  can_satisfy: true,  can_veto: false, note: "人工补录无淘汰权（D-105）"}
   - {grade: E2,    can_satisfy: false, can_veto: false, note: "INV-3：norm_value 必空，无值可比"}
   - {grade: E3,    can_satisfy: false, can_veto: false}
-  downgrade_rules:
-    - "manual_entry=true => 一律按 E1-s（即使上游标 E1）"
-    - "verified=false => 一律按 E3"
-  data_layer_assert:
-    - "grade=E2 且 value 非空 => debug_assert 触发（数据层违约，不是匹配问题）"
+downgrade_rules:
+  - "manual_entry=true => 一律按 E1-s（即使上游标 E1）"
+  - "verified=false => 一律按 E3"
+data_layer_assert:
+  - "grade=E2 且 value 非空 => debug_assert 触发（数据层违约，不是匹配问题）"
 
 # 三、多行合并（同一槽位多行，N-85-3 落地前的临时口径）
 merge:

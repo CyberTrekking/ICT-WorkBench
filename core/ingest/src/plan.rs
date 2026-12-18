@@ -3328,42 +3328,61 @@ pub fn plan_all_tiers_full(
                     None => notices.push(pin_clash_note(&line.label, &why.join("；"), count)),
                 }
             }
-            let Some(a) =
-                crate::assemble::assemble_line(line, chassis_src, &rig.parts, &rig.edges)
-            else {
+            let assembled =
+                crate::assemble::assemble_candidates(line, chassis_src, &rig.parts, &rig.edges);
+            if assembled.is_empty() {
                 continue;
-            };
+            }
             let label = line.label.clone();
-            let mut a = a;
-            if is_box_line {
-                a.supply.insert("form_ref_only".to_string(), 1.0);
-                // round 342：结果页那句「库里没有能配的盒式机」也要能分开说——
-                // 池子被点名清空和库里真缺，是两回事，不能让结果页把假话说第二遍。
-                if pin_box_count.is_some() {
-                    a.supply.insert("pin_clash".to_string(), 1.0);
+            // D-798：机框层不能只留一台。装配出来第 0 台是「最低成本可装配机框」，
+            // 往后按成本递增；`chassis_grade` 记这个位次，三档据此做「性能档升一档」。
+            // 只留一台的直接后果是三档拿到同一份清单（机框层只有这一层候选，
+            // 三档在同一单候选里排序必然同结果），用户 2026-12-18 复测「三档一样？」即此。
+            let mut t2 = Triage { ok: Vec::new(), unsure: Vec::new(), blocked: 0 };
+            let mut any_ok = false;
+            let mut first_assembly: Option<String> = None;
+            for (grade, mut a) in assembled.into_iter().enumerate() {
+                if is_box_line {
+                    a.supply.insert("form_ref_only".to_string(), 1.0);
+                    // round 342：结果页那句「库里没有能配的盒式机」也要能分开说——
+                    // 池子被点名清空和库里真缺，是两回事，不能让结果页把假话说第二遍。
+                    if pin_box_count.is_some() {
+                        a.supply.insert("pin_clash".to_string(), 1.0);
+                    }
+                    if pin_retired {
+                        a.supply.insert("pin_retired".to_string(), 1.0);
+                    }
                 }
-                if pin_retired {
-                    a.supply.insert("pin_retired".to_string(), 1.0);
+                // 装配出来的整机标的是 switch，需求写的是 chassis：它就是按这条需求装的，
+                // 品类以需求为准，否则刚装好的机框会被「品类不对」二次挡死。
+                a.cls = line.class.clone();
+                // D-572：装配出来的 OLT 同样受「配配套网关可到 N 台」这条出路约束。
+                // 装配件的能力上限来自主机箱，配套网关型号也继承自机箱；这里按锁定型号回填容量，
+                // 回填不上就照旧淘汰（→ 整单「容量不足」），不偷偷放过。
+                if let Some((model, need)) = &layer_lock {
+                    apply_gateway_capacity(std::slice::from_mut(&mut a), model, *need);
                 }
+                a.supply.insert("chassis_grade".to_string(), grade as f64);
+                let mut t_one = triage(line, std::slice::from_ref(&a));
+                if t_one.ok.is_empty() {
+                    // 装配产物同样过不了时，别把原来那批「证据不足」的候选冲掉。
+                    // 案例 8 实测：装配产物是一台机箱，判定卡在「poe 没写」，
+                    // 覆盖后用户看到「最接近的是一台机箱」——而真实答案是「8 台同品类里 4 台缺电口数」。
+                    t2.unsure.append(&mut t_one.unsure);
+                    continue;
+                }
+                if first_assembly.is_none() {
+                    first_assembly = a.assembly.clone();
+                }
+                any_ok = true;
+                t2.ok.append(&mut t_one.ok);
+                t2.unsure.append(&mut t_one.unsure);
             }
-            // 装配出来的整机标的是 switch，需求写的是 chassis：它就是按这条需求装的，
-            // 品类以需求为准，否则刚装好的机框会被「品类不对」二次挡死。
-            a.cls = line.class.clone();
-            // D-572：装配出来的 OLT 同样受「配配套网关可到 N 台」这条出路约束。
-            // 装配件的能力上限来自主机箱，配套网关型号也继承自机箱；这里按锁定型号回填容量，
-            // 回填不上就照旧淘汰（→ 整单「容量不足」），不偷偷放过。
-            if let Some((model, need)) = &layer_lock {
-                apply_gateway_capacity(std::slice::from_mut(&mut a), model, *need);
-            }
-            let mut t2 = triage(line, std::slice::from_ref(&a));
-            // 装配产物同样过不了时，别把原来那批「证据不足」的候选冲掉。
-            // 案例 8 实测：装配产物是一台机箱，判定卡在「poe 没写」，
-            // 覆盖后用户看到「最接近的是一台机箱」——而真实答案是「8 台同品类里 4 台缺电口数」。
-            if t2.ok.is_empty() {
-                triages[i].unsure.append(&mut t2.unsure);
+            if !any_ok {
                 // round 342（review 339 顺带）：装配产物自己也没通过校验时，原来照旧说
                 // 「下面这台是框式装配」——可这一层最后是「不可交付」，下面根本没有那台。
                 // 现在改成如实说：装配也没过，不作为参考方案。
+                triages[i].unsure.append(&mut t2.unsure);
                 if is_box_line {
                     notices.push(assembly_failed_note(&label));
                 }
@@ -3383,9 +3402,17 @@ pub fn plan_all_tiers_full(
                         },
                     ));
                 }
-                if let Some(note) = a.assembly.clone() {
+                if let Some(note) = first_assembly {
                     notices.push(format!(
                         "{label}：库里没有单机能满足的成品，已按机框装配——{note}"
+                    ));
+                }
+                // 机框层留了多台可装配机框时，公开说清三档怎么取，避免又变成「只有一台」的误读。
+                let extra = t2.ok.len().saturating_sub(1);
+                if extra > 0 {
+                    notices.push(format!(
+                        "{label}：机框层有 {} 台可装配机框（按成本递增）；经济 / 均衡档用最低成本那台，性能档升一档机框——不是三档同配置，也不是只有一台可选",
+                        t2.ok.len()
                     ));
                 }
                 // round 249 Q1：装配结果把盒子池的「证据不足」整批冲掉，客户会读到
@@ -3552,6 +3579,25 @@ let mut sets = Vec::new();
                 0.0
             };
             let mut ordered: Vec<&Scored> = scored[i].iter().collect();
+            // D-798（用户 2026-12-18 拍板「性能档升一档即可，不用升到最高档」）：
+            // 机框层的「档差」不能靠同一单候选换价格。装配时已按成本把可装配机框排成
+            // 第 0 台（最低成本）/ 第 1 台（次一档）/ …；这里按档取：
+            //   经济 / 均衡 → 第 0 台；性能 → 第 1 台（没有就退回第 0 台）。
+            // 不按最高档（末位）取：那是「越贵越好」，与 D-433 富余封顶同一方向。
+            let grade_of = |s: &Scored| s.cand.supply.get("chassis_grade").copied();
+            let has_grades = ordered.iter().any(|s| grade_of(s).is_some());
+            let mut chassis_note: Option<String> = None;
+            if has_grades {
+                let want = if tier == Tier::Performance { 1.0 } else { 0.0 };
+                let mut keep: Vec<&Scored> =
+                    ordered.iter().copied().filter(|s| grade_of(s) == Some(want)).collect();
+                if keep.is_empty() {
+                    keep = ordered.iter().copied().filter(|s| grade_of(s) == Some(0.0)).collect();
+                }
+                if !keep.is_empty() {
+                    ordered = keep;
+                }
+            }
             ordered.sort_by(|a, b| {
                 let pa = Pick::new(&a.cand.sku, a.score, a.cand.price, a.cand.cost, a.headroom);
                 let pb = Pick::new(&b.cand.sku, b.score, b.cand.price, b.cand.cost, b.headroom);
@@ -3661,6 +3707,21 @@ let mut sets = Vec::new();
                 .find(|x| x.cand.sku == head)
                 .or_else(|| ordered.first().map(|x| &**x))
                 .expect("至少一个候选");
+            // D-798：升档要能算清代价。取第 1 台的档写下与第 0 台的成本差，
+            // 页脚与行内各写一次——不然客户只看到「性能档贵了」，不知道贵在哪。
+            if let Some(g) = grade_of(s) {
+                if g >= 1.0 {
+                    if let Some(base) = scored[i].iter().find(|x| grade_of(x) == Some(0.0)) {
+                        let delta = s.cand.cost - base.cand.cost;
+                        let txt = format!(
+                            "性能档按口径机框升一档（D-798）：比最低成本机框（{}）成本 +{:.0} 元，差价换的是更多业务槽位与更大整机容量，留给扩容【需人工确认】",
+                            base.cand.sku, delta
+                        );
+                        notices.push(format!("{}档 · {}", tier.label(), txt));
+                        chassis_note = Some(txt);
+                    }
+                }
+            }
             let sub_to = substitution_event(line, subs).map(|(_, to)| to);
             rows.push(PlanRow {
                 label: line.label.clone(),
@@ -3674,7 +3735,7 @@ let mut sets = Vec::new();
                     let base = with_evidence(notes_for[i].clone(), line, &s.cand);
                     // D-572 ⑤：容量靠配套网关达成的行，必须在**行内**写清「靠谁、官网怎么写的」，
                     // 不许只写页脚——客户是逐行比价的，页脚读不到这一行的容量从哪来。
-                    match &s.cand.gateway_lock {
+                    let gateway_note = match &s.cand.gateway_lock {
                         None => base,
                         Some(model) => {
                             let cap = s
@@ -3701,6 +3762,12 @@ let mut sets = Vec::new();
                                 None => txt,
                             })
                         }
+                    };
+                    // D-798：机框升一档这件事必须写在行内——客户逐行比价，只在页脚说等于没说。
+                    match (&gateway_note, &chassis_note) {
+                        (Some(b), Some(c)) => Some(format!("{b}；{c}")),
+                        (None, Some(c)) => Some(c.clone()),
+                        _ => gateway_note,
                     }
                 },
             });

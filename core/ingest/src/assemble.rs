@@ -260,10 +260,47 @@ pub fn assemble_line(
     parts: &BTreeMap<String, Cand>,
     edges: &[Edge],
 ) -> Option<Cand> {
-    if port_needs(line).is_empty() {
-        return None;
-    }
+    assemble_candidates(line, chassis_pool, parts, edges).into_iter().next()
+}
+
+/// 同 `assemble_line`，但把**每一台能装的机箱**都装配出来，按「可降项差得少 → 成本低」排序。
+///
+/// 只返一台会让三档拿到同一份清单：机框层本来就只有这一层候选，三档在同一单候选里
+/// 排序，结果必然逐字相同（用户 2026-12-18 复测「三档一样？」）。要做出档差，就得先
+/// 把「次一档机箱也能装出合规整机」这件事交出去，由三档决定用哪一档（D-798）。
+pub fn assemble_candidates(
+    line: &LineSpec,
+    chassis_pool: &[Cand],
+    parts: &BTreeMap<String, Cand>,
+    edges: &[Edge],
+) -> Vec<Cand> {
+    let mut built = build_all(line, chassis_pool, parts, edges);
+    // 与原来挑单台同一把尺：先比「可降项满足度」，再比成本（D-524 / D-535）。
+    built.sort_by(|a, b| {
+        a.expect_miss.cmp(&b.expect_miss).then_with(|| {
+            let (ka, kb) = (
+                if a.cost > 0.0 { a.cost } else { f64::INFINITY },
+                if b.cost > 0.0 { b.cost } else { f64::INFINITY },
+            );
+            ka.total_cmp(&kb)
+        })
+    });
+    built
+        .into_iter()
+        .filter_map(|b| build_to_cand(b, chassis_pool))
+        .collect()
+}
+
+fn build_all(
+    line: &LineSpec,
+    chassis_pool: &[Cand],
+    parts: &BTreeMap<String, Cand>,
+    edges: &[Edge],
+) -> Vec<Build> {
     let mut built: Vec<Build> = Vec::new();
+    if port_needs(line).is_empty() {
+        return built;
+    }
     for c in chassis_pool.iter().filter(|c| chassis_fits(line, c)) {
         let Some(mut boards) = pick_boards(line, &c.sku, parts, edges) else {
             continue;
@@ -547,7 +584,8 @@ pub fn assemble_line(
                 // 4 个板位（1 主控 + 3 业务），3 块卡塞进「3 个槽」看着正好、其实还空一格。
                 let seats = sl as i64 + if shared_engine { 1 } else { 0 };
                 let seat_txt = if shared_engine {
-                    format!("板位 {} 个（{} 业务槽 + 1 主控槽）", seats, sl as i64)
+                    // D-798：兼任主控的机箱，slot1 不是「单独买一块主控卡」，别让文案自相矛盾
+                    format!("板位 {} 个（{} 业务槽 + 1 个 slot1 兼作主控槽）", seats, sl as i64)
                 } else {
                     format!("业务板槽位 {} 个", sl as i64)
                 };
@@ -612,17 +650,12 @@ pub fn assemble_line(
     // D-524：先比「可降项满足度」，再比**成本**。差 90 倍容量的便宜机箱不能靠低价挤掉
     // 能满足的那台——那是把过配换成了不达标，方向更错。
     // D-535（round 187）：第二键由 price 改 cost——组合机要的是公司少花钱，不是报价看着低。
-    let best = built.into_iter().min_by(|a, b| {
-        a.expect_miss
-            .cmp(&b.expect_miss)
-            .then_with(|| {
-                let (ka, kb) = (
-                    if a.cost > 0.0 { a.cost } else { f64::INFINITY },
-                    if b.cost > 0.0 { b.cost } else { f64::INFINITY },
-                );
-                ka.total_cmp(&kb)
-            })
-    })?;
+    // 排序在 `assemble_candidates` 里做，这里只负责把所有能装的机箱都装出来。
+    built
+}
+
+/// 把一组装配结果落成候选整机：能力值同时写进 `facts`（门禁看 facts，不看 supply）。
+fn build_to_cand(best: Build, chassis_pool: &[Cand]) -> Option<Cand> {
     let head = chassis_pool
         .iter()
         .find(|c| c.sku == best.chassis)

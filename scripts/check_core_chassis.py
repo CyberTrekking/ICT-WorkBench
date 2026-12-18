@@ -53,6 +53,26 @@ def row_models(out: str) -> list[str]:
     return res
 
 
+def tier_rows(out: str) -> dict[str, list[str]]:
+    """按 `--- 经济档 ---` 切段，取每档「本层第一行」的型号。
+
+    三档是否真的不同，只能按档看——整段输出里混着三档，抓第一台会把经济档当成全部。
+    """
+    res: dict[str, list[str]] = {}
+    cur: str | None = None
+    for ln in out.splitlines():
+        if ln.startswith("--- ") and ln.rstrip().endswith(" ---"):
+            cur = ln.strip().strip("- ").replace("档", "").strip()
+            res.setdefault(cur, [])
+            continue
+        if cur is None:
+            continue
+        s = ln.strip()
+        if s.startswith("核心层（框式）,"):
+            res[cur].append(s.split(",")[1])
+    return res
+
+
 def main() -> int:
     if not (PARSE.exists() and PLAN.exists() and DB.exists()):
         print("SKIP: 缺二进制或本地库")
@@ -387,14 +407,19 @@ def main() -> int:
         p4 = tmp / "b4.json"
         out4 = plan(demand("24个千兆电口 核心框式交换机", p4), p4)
         assert "无法核实" not in out4 or "电口数" not in out4, "B4 千兆电口误报 [无法核实] 电口数"
-        # B5 默认框式提示 + 提容量选更高档机框
+        # B5 默认框式提示 + 三档机框档差（D-798：经济/均衡最低成本机框、性能档升一档）
         p5 = tmp / "b5.json"
         d5 = demand("24 口核心框式交换机", p5)
         out5 = plan(d5, p5)
         assert "核心层（框式）," in out5, "B5 默认未出框式整机行"
         assert "每一层都只有 ≤1 台合规型号，这是**数据缺口**" not in out5, \
             "B5 框式默认仍冒充数据缺口"
-        assert "框式层默认只展示成本最低的可装配机框" in out5, "B5 缺框式归因提示"
+        assert "框式层按口径取档（D-798）" in out5, "B5 缺框式取档归因提示"
+        tiers5 = tier_rows(out5)
+        econ5, bal5, perf5 = tiers5.get("经济"), tiers5.get("均衡"), tiers5.get("性能")
+        assert econ5 and bal5 and perf5 and econ5 == bal5 and perf5 != econ5, \
+            f"B5 三档机框档差不对（经济/均衡应同、性能应升一档）: {econ5} / {bal5} / {perf5}"
+        assert "机框升一档" in out5, "B5 性能档升档未写偏离（不得静默价差）"
         def row_model(out: str) -> str:
             for line in out.splitlines():
                 if line.strip().startswith("核心层（框式）,"):
@@ -410,6 +435,19 @@ def main() -> int:
         m_high = row_model(out5b)
         assert m_high and m_default and m_high != m_default, \
             f"B5 容量>=1000 未换更高档机框: {m_default} -> {m_high}"
+        # B5 反例（门禁双侧实证）：库内只剩一台可装配机框时，不得仍宣称「性能档升一档」。
+        # 容量 60000 只有最高档机框够，三档必然同机型——这时应如实说「没有第二台、无档可升」。
+        p5c = tmp / "b5c.json"
+        d5c = json.loads(p5.read_text())
+        d5c["lines"][0].setdefault("hard", []).append(
+            {"slot": "switch_capacity_gbps", "at_least": 60000.0}
+        )
+        p5c.write_text(json.dumps(d5c, ensure_ascii=False))
+        out5c = plan(d5c, p5c)
+        assert "库内没有第二台可装配机框，性能档也无档可升" in out5c, \
+            "B5 单台机框反例缺如实归因"
+        assert "机框升一档（D-798）" not in out5c, \
+            "B5 单台机框反例仍宣称升档（不该命中却命中）"
         # R-30 第十四轮：工作目录不得影响机框免主控名单等 .local 数据读取。
         # 从临时目录（模拟 App 被 Finder/open 启动时 cwd 非仓库根）跑同一需求，
         # 必须与仓库根目录跑出的三档机型完全一致，且不得把免主控机框误报成「新缺口」。
