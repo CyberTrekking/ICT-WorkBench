@@ -7206,6 +7206,7 @@ fn single_line_negated_frame_and_negated_access_are_handled() {
         "24口核心交换机 不想要机框",
         "24口核心交换机 不要求框式",
         "24口核心交换机 拒绝机框",
+        "24口核心交换机 不能配框式",
     ] {
         let d = demand_of(text);
         assert_ne!(d["lines"][0]["class"], "chassis", "否定句仍判成机框：{text} {d}");
@@ -7230,6 +7231,12 @@ fn layer2_only_requires_explicit_layer2_device_spec() {
         "24口核心交换机 1台 支持二层交换",
         "24口核心交换机 1台 支持二层网络",
         "24口核心交换机 1台 二层转发",
+        "支持二层交换的24口核心交换机",
+        "24口用于二层网络的核心交换机",
+        "用于二层网络的核心交换机 24口",
+        "24口核心交换机 1台 用于二层网络的交换机",
+        "24口核心交换机 不要求支持二层交换机",
+        "24口核心交换机 没有二层交换机",
     ] {
         let d = demand_of(text);
         assert_ne!(d["lines"][0]["layer2_only"], true, "误标 layer2_only: {text} {d}");

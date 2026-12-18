@@ -10,6 +10,7 @@ B5 默认框式提示不冒充「数据缺口」，加容量要求能选更高�
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -39,10 +40,29 @@ def plan(d: dict, path: Path) -> str:
     return r.stdout + r.stderr
 
 
+def row_models(out: str) -> list[str]:
+    """从三档输出里抽机型列（`  层名,型号,1,...`），用来断言核心层确实选了已验证三层机。"""
+    res = []
+    for ln in out.splitlines():
+        if not ln.startswith("  ") or ln.startswith("   "):
+            continue
+        parts = ln.strip().split(",")
+        if len(parts) >= 4 and parts[2] == "1":
+            res.append(parts[1])
+    return res
+
+
 def main() -> int:
     if not (PARSE.exists() and PLAN.exists() and DB.exists()):
         print("SKIP: 缺二进制或本地库")
         return 0
+    with sqlite3.connect(DB) as con:
+        layer3 = {
+            r[0] for r in con.execute(
+                "select sku_model from sku_param_live "
+                "where slot_id='layer3' and norm_value='true' and verified=1 and manual_entry=0"
+            )
+        }
     with tempfile.TemporaryDirectory(prefix="core-chassis-") as td:
         tmp = Path(td)
         # B1 否定框式不判机框
@@ -52,6 +72,10 @@ def main() -> int:
             "24口核心交换机 取消机框",
             "24口核心交换机 不要用机框",
             "24口交换机 不需要框式",
+            "24口核心交换机 不想要机框",
+            "24口核心交换机 不要求框式",
+            "24口核心交换机 拒绝机框",
+            "24口核心交换机 不能配框式",
         ]):
             l = demand(text, tmp / f"b1_{i}.json")["lines"][0]
             assert l["class"] != "chassis", f"B1 否定句仍判机框: {text} -> {l}"
@@ -72,6 +96,12 @@ def main() -> int:
             "24口核心交换机 1台 支持二层交换",
             "24口核心交换机 1台 支持二层网络",
             "24口核心交换机 1台 二层转发",
+            "支持二层交换的24口核心交换机",
+            "24口用于二层网络的核心交换机",
+            "用于二层网络的核心交换机 24口",
+            "24口核心交换机 1台 用于二层网络的交换机",
+            "24口核心交换机 不要求支持二层交换机",
+            "24口核心交换机 没有二层交换机",
         ]):
             p = tmp / f"b6_{i}.json"
             d = demand(text, p)
@@ -79,7 +109,9 @@ def main() -> int:
             assert not l.get("layer2_only"), f"B6 否定/能力描述误标 layer2_only: {text} -> {l}"
             out = plan(d, p)
             assert "有线接入," not in out, f"B6 核心需求被配成接入层: {text}"
-            assert "核心层," in out or "核心交换机" in out, f"B6 核心层丢失: {text}"
+            ms = row_models(out)
+            assert ms and all(m in layer3 for m in ms), \
+                f"B6 核心需求选到非三层机型: {text} -> {ms}"
         # B6 正例：明确二层设备规格仍认
         for i, text in enumerate(["24口二层核心交换机", "24口二层网管交换机", "二层网管交换机，24口"]):
             l = demand(text, tmp / f"b6p_{i}.json")["lines"][0]
@@ -97,10 +129,16 @@ def main() -> int:
         pdup = tmp / "b6dup.json"
         pdup.write_text(json.dumps(dup, ensure_ascii=False))
         outdup = plan(dup, pdup)
-        rows = [ln.strip().split(",")[1] for ln in outdup.splitlines()
-                if ln.strip().startswith("汇聚交换机,")]
+        rows = []
+        for ln in outdup.splitlines():
+            if ln.startswith("  ") and not ln.startswith("   "):
+                parts = ln.strip().split(",")
+                if len(parts) >= 4 and parts[0] == "汇聚交换机" and parts[2] == "1":
+                    rows.append(parts[1])
         assert len(rows) >= 2 and rows[0] != rows[1], \
             f"B6 同名第二行白蹭二层豁免: {rows[:2]}"
+        assert rows[0] not in layer3 and rows[1] in layer3, \
+            f"B6 同名两行应一行二层、一行三层: {rows[:2]}"
         # B4 千兆电口不误报电口数无法核实
         p4 = tmp / "b4.json"
         out4 = plan(demand("24个千兆电口 核心框式交换机", p4), p4)

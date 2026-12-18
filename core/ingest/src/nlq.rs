@@ -1174,8 +1174,8 @@ pub fn rewrite_plus_port_spec(text: &str) -> String {
 /// 是能力描述（R-30 第二轮复核 B6 反例），都不能当成客户只要二层。
 pub fn wants_layer2_line(seg: &str) -> bool {
     let up = seg.to_uppercase();
-    // 英文：`L2 SWITCH` / `LAYER 2` 也要先排除 NOT / NO 否定。
-    let en_neg = ["NOT LAYER 2", "NOT LAYER2", "NOT L2", "NO LAYER 2", "NO L2"]
+    // 英文：`L2 SWITCH` / `LAYER 2` 也要先排除 NOT / NO / SUPPORT / FOR 等否定或场景前缀。
+    let en_neg = ["NOT LAYER 2", "NOT LAYER2", "NOT L2", "NO LAYER 2", "NO L2", "SUPPORT L2", "FOR LAYER 2", "FOR L2"]
         .iter()
         .any(|k| up.contains(k));
     if !en_neg
@@ -1183,23 +1183,44 @@ pub fn wants_layer2_line(seg: &str) -> bool {
     {
         return true;
     }
-    // 中文：逐个找「二层」，看它前面紧邻是否定词、后面同一小句里是否明确点出「交换机 / 网管 / 管理」。
-    let negs = ["非", "不是", "不需要", "不要", "不用", "不想要", "不要求", "不支持", "无", "拒绝"];
+    // 中文：只认「二层」直接修饰设备名（二层交换机 / 二层网管交换机 / 二层核心交换机 / 二层网管）。
+    // 不认任意 12 字窗口：「支持二层交换的 24 口核心交换机」「用于二层网络的核心交换机」都会被窗口误伤。
+    let neg_tail = [
+        "非", "不是", "并非", "不需要支持", "不需要", "不要支持", "不要", "不要求支持", "不要求",
+        "不用支持", "不用", "不支持", "不能支持", "不能", "不能用", "不能采用", "没有", "无",
+        "拒绝", "不想要支持", "不想要", "拒绝支持", "禁止", "不具备", "未要求", "不打算",
+        "不准备", "不准", "不许", "不得", "勿", "不采用", "不使用", "不选", "不配", "无需", "别配",
+    ];
     let mut from = 0usize;
     while let Some(rel) = seg[from..].find("二层") {
         let idx = from + rel;
         let before = seg[..idx].trim_end();
-        if negs.iter().any(|n| before.ends_with(n)) {
+        if neg_tail.iter().any(|n| before.ends_with(n)) {
             from = idx + "二层".len();
             continue;
         }
         let after = &seg[idx + "二层".len()..];
-        let window: String = after
+        let clause: String = after
             .chars()
             .take_while(|c| !matches!(c, '，' | ',' | '。' | '；' | ';' | '\n'))
-            .take(12)
             .collect();
-        if window.contains("交换机") || window.contains("网管") || window.contains("管理") {
+        // 直接修饰：在「二层」之后不远处出现「交换机」，中间只能是核心 / 汇聚 / 接入 / 网管 / 管理 / 型 / 以太网等定语，
+        // 不能有「的 / 网络 / 支持 / 用于 / 交换的」这类短语隔断。
+        let direct = if let Some(pos) = clause.find("交换机") {
+            let mods = &clause[..pos];
+            let n = mods.chars().count();
+            n <= 6
+                && !mods.contains('的')
+                && !mods.contains("网络")
+                && !mods.contains("支持")
+                && !mods.contains("用于")
+                && !mods.contains("适用")
+                && !mods.contains("交换")
+                && !mods.contains("转发")
+        } else {
+            clause.starts_with("网管") || clause.starts_with("管理")
+        };
+        if direct {
             return true;
         }
         from = idx + "二层".len();
@@ -4027,10 +4048,11 @@ fn chassis_negated(p: &str) -> bool {
     // 不用单字「不」直接判，避免「不超过 24 口的框式机箱」被误当成否定形态；
     // 也不写死整串，否则「不想要机框 / 不要求框式 / 拒绝机框」这类同义写法会再漏
     // （R-30 第二轮复核 §9.5）。
-    const NEG: [&str; 18] = [
+    const NEG: [&str; 26] = [
         "不是", "非", "不采用", "不使用", "不需要", "不要用", "不要", "不用",
         "不想要", "不要求", "不选", "不配", "取消", "无需", "拒绝", "不支持",
-        "没有", "别配",
+        "没有", "别配", "不能", "不打算", "不准备", "不准", "不许", "不得",
+        "禁止", "勿",
     ];
     const VERB: [&str; 5] = ["用", "选", "配", "采用", "使用"];
     for noun in ["框式", "机框", "主机箱"] {
