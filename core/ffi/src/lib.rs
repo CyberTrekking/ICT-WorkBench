@@ -479,6 +479,15 @@ pub struct LibraryParamView {
     pub source_url: Option<String>,
 }
 
+/// 官网规格页全部参数（只读展示，不参与选型）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record, serde::Serialize)]
+pub struct OfficialParamView {
+    pub seq: u32,
+    pub category: String,
+    pub name: String,
+    pub value: String,
+}
+
 /// 产品库 SKU 行。
 #[derive(Debug, Clone, PartialEq, uniffi::Record, serde::Serialize)]
 pub struct LibrarySkuView {
@@ -490,6 +499,7 @@ pub struct LibrarySkuView {
     pub hot: bool,
     pub note: String,
     pub params: Vec<LibraryParamView>,
+    pub official_param_count: u32,
 }
 
 /// 替代表行（L08）。
@@ -554,6 +564,16 @@ fn db_file() -> String {
         .unwrap_or_else(|| ".local/ictwb.db".into())
 }
 
+/// 官网参数展示边库（只读展示表，不写主库 schema）。
+fn official_db_file() -> Option<String> {
+    if let Ok(p) = std::env::var("ICTWB_OFFICIAL_DB") {
+        if !p.trim().is_empty() {
+            return Some(p);
+        }
+    }
+    find_file(".local/official-params.db").map(|p| p.to_string_lossy().to_string())
+}
+
 /// 产品库 / 替代表 / 案例库 / 规则库只读快照；库不存在或无数据时明确返回 available=false 与说明。
 #[uniffi::export]
 pub fn library_snapshot() -> LibrarySnapshot {
@@ -602,6 +622,26 @@ pub fn library_snapshot() -> LibrarySnapshot {
             }
         }
     }
+    let mut official_counts: std::collections::BTreeMap<String, u32> =
+        std::collections::BTreeMap::new();
+    if let Some(op) = official_db_file() {
+        if let Ok(oconn) = rusqlite::Connection::open_with_flags(
+            &op,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ) {
+            if let Ok(mut st) = oconn.prepare(
+                "SELECT sku_model, COUNT(*) FROM sku_official_param GROUP BY sku_model",
+            ) {
+                if let Ok(rows) = st.query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u32))
+                }) {
+                    for (sku, n) in rows.flatten() {
+                        official_counts.insert(sku, n);
+                    }
+                }
+            }
+        }
+    }
     let mut skus = Vec::new();
     if let Ok(mut st) = conn.prepare(
         "SELECT sku_id, COALESCE(series,''), COALESCE(role,'unknown'), COALESCE(price,0), cost, \
@@ -610,6 +650,7 @@ pub fn library_snapshot() -> LibrarySnapshot {
         if let Ok(rows) = st.query_map([], |r| {
             let sku: String = r.get(0)?;
             let params = params_by_sku.remove(&sku).unwrap_or_default();
+            let official_param_count = official_counts.get(&sku).copied().unwrap_or(0);
             Ok(LibrarySkuView {
                 sku,
                 series: r.get(1)?,
@@ -619,6 +660,7 @@ pub fn library_snapshot() -> LibrarySnapshot {
                 hot: r.get::<_, i64>(5)? != 0,
                 note: r.get(6)?,
                 params,
+                official_param_count,
             })
         }) {
             for row in rows.flatten() {
@@ -817,6 +859,39 @@ fn csv_fields(line: &str) -> Vec<String> {
 }
 
 /// 新增 / 覆盖一条替代关系（写入本机库 `.local/ictwb.db`，只写替代表）。
+/// 读取某型号的官网全部参数（原样展示，不进入选型 / 证据门禁）。表不存在时返回空。
+#[uniffi::export]
+pub fn official_params(sku: String) -> Vec<OfficialParamView> {
+    let Some(path) = official_db_file() else {
+        return Vec::new();
+    };
+    let conn = match rusqlite::Connection::open_with_flags(
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    let Ok(mut st) = conn.prepare(
+        "SELECT seq, COALESCE(category,''), COALESCE(param_name,''), COALESCE(param_value,'') \
+         FROM sku_official_param WHERE sku_model = ?1 ORDER BY seq",
+    ) else {
+        return out;
+    };
+    if let Ok(rows) = st.query_map([&sku], |r| {
+        Ok(OfficialParamView {
+            seq: r.get::<_, i64>(0)? as u32,
+            category: r.get(1)?,
+            name: r.get(2)?,
+            value: r.get(3)?,
+        })
+    }) {
+        out.extend(rows.flatten());
+    }
+    out
+}
+
 #[uniffi::export]
 pub fn add_substitution(
     from_model: String,

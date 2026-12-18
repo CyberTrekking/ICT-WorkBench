@@ -90,6 +90,8 @@ def main() -> int:
     ap.add_argument("--delay", type=float, default=0.7, help="每次请求间隔秒（含版本接口）")
     ap.add_argument("--retry", type=int, default=2, help="网络类失败重试次数")
     ap.add_argument("--limit", type=int, default=0, help="最多处理多少个（0=全部）")
+    ap.add_argument("--model", default="", help="只抓指定型号（无视 roles 名单，忽略已有 dump）")
+    ap.add_argument("--finished-only", action="store_true", help="只补 finished 角色型号")
     args = ap.parse_args()
 
     base = sp.resolve_base_url(args.base_url)
@@ -98,7 +100,14 @@ def main() -> int:
     misses = Path(args.misses)
 
     models = load_models(Path(args.roles), Path(args.evidence))
-    todo = [(m, r) for m, r in models if not (dump / f"{file_name(m)}.json").is_file()]
+    if args.model:
+        if args.finished_only:
+            models = [(m, r) for m, r in models if r.startswith("finished")]
+        todo = [(args.model, "finished")] if args.finished_only else [(args.model, "")]
+    else:
+        todo = [(m, r) for m, r in models if not (dump / f"{file_name(m)}.json").is_file()]
+        if args.finished_only:
+            todo = [(m, r) for m, r in todo if r.startswith("finished")]
     # finished 优先：整机才可能有光口，license / bundle / 配件注定 NO_DATA，
     # 排在后面跑，万一中途被打断也已拿到判据最需要的那部分。
     todo.sort(key=lambda x: (0 if x[1].startswith("finished") else 1, x[0]))
@@ -152,6 +161,8 @@ def main() -> int:
             w.writerows(failed)
 
     print(f"\n完成：成功 {ok}，失败 {len(failed)}（明细 {misses}）", flush=True)
+    if args.model and failed:
+        return 1
     return 0
 
 

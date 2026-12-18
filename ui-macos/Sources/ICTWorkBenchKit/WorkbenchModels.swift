@@ -25,6 +25,11 @@ public final class WorkbenchModel {
         library = librarySnapshot()
     }
 
+    /// 官网全部参数：原样只读展示，不参与选型与证据门禁。
+    public func officialParamsFor(_ sku: String) -> [OfficialParamView] {
+        officialParams(sku: sku)
+    }
+
     public func loadAll() {
         loadSettings()
         loadLibrary()

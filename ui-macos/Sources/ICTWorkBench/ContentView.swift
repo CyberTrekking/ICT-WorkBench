@@ -1618,8 +1618,12 @@ struct LibraryView: View {
     @State private var role = ""
     @State private var hoverSku = ""
     @State private var modalSku: LibrarySkuView?
-    @State private var supplementInput = ""
-    @State private var supplementNote = ""
+    @State private var detailOfficial: [OfficialParamView] = []
+    @State private var detailRepairOpen = false
+    @State private var detailRepairBusy = false
+    @State private var detailRepairFeedback = ""
+    @State private var repairingAll = false
+    @AppStorage("ictwb.official.apiBase") private var officialApiBase = ""
     @State private var starOverrides: [String: Bool] = [:]
     @State private var showFilter = false
     @State private var rcTier = ProcessInfo.processInfo.environment["ICTWB_VISUAL_RC"] == "iron" ? "iron" : "case"
@@ -1869,13 +1873,14 @@ struct LibraryView: View {
     // MARK: - 1 型号规格与报价
 
     private func specsBlock(_ lib: LibrarySnapshot) -> some View {
-        let missingCount = skus.filter { $0.role == "finished" && $0.params.isEmpty }.count
+        let missingCount = skus.filter { $0.role == "finished" && $0.officialParamCount == 0 }.count
         let quotable = skus.filter { $0.price > 0 }.count
         return VStack(alignment: .leading, spacing: 0) {
             pqHeader("型号规格与报价", meta: "版本 2 · 设备 \(lib.total) · 可报价 \(quotable) · 停产 0") {
-                pqButton("一键补参（\(missingCount)）", icon: "info.circle") {
-                    toolHint = "待补参数型号 \(missingCount) 个"
+                pqButton(repairingAll ? "补参中…" : "一键补参（\(missingCount)）", icon: "arrow.down.circle") {
+                    runRepairAll()
                 }
+                .disabled(repairingAll)
                 pqButton("导入报价单", icon: "arrow.up", primary: true) {
                     importKind = "导入报价单"
                     showImporter = true
@@ -1981,9 +1986,10 @@ struct LibraryView: View {
                         .contentShape(Rectangle())
                         .onHover { inside in hoverSku = inside ? sku.sku : "" }
                         .onTapGesture(count: 2) {
+                            detailOfficial = []
+                            detailRepairOpen = false
+                            detailRepairFeedback = ""
                             modalSku = sku
-                            supplementInput = ""
-                            supplementNote = ""
                         }
                         .accessibilityIdentifier("UI-L04")
                         if hoverSku == sku.sku {
@@ -2429,65 +2435,189 @@ struct LibraryView: View {
 
 
     private func skuDetail(_ sku: LibrarySkuView) -> some View {
-        ScrollView {
+        let missing = WorkbenchFormat.missingParams(sku)
+        return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
+                HStack(spacing: 8) {
                     Text("\(sku.sku) · 型号参数详情").font(.headline)
                     Spacer()
+                    Button(detailRepairOpen ? "收起补参" : "官网补参") { detailRepairOpen.toggle() }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("UI-M02-trigger")
                     Button("关闭") { modalSku = nil }
                         .buttonStyle(.glass)
                         .controlSize(.small)
                 }
-                Text("参数 / 参数值 / 来源与校验（来自 core 只读快照与证据门禁）")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                headerRow(["槽位", "参数值", "原值", "证据等级", "已验证", "人工补录", "来源"])
-                ForEach(sku.params, id: \.slot) { p in
-                    HStack {
-                        Text(p.slot).frame(minWidth: 90, alignment: .leading)
-                        Text(p.value.isEmpty ? "待补" : p.value).frame(minWidth: 90, alignment: .leading)
-                        Text(p.raw).frame(minWidth: 80, alignment: .leading)
-                        Text(p.grade).frame(width: 50)
-                        Text(p.verified ? "是" : "否").frame(width: 44)
-                        Text(p.manualEntry ? "是" : "否").frame(width: 60)
-                        Text(p.sourceUrl ?? "—").frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .font(.caption)
-                    Divider()
+                HStack(spacing: 14) {
+                    metaChip("官网参数", "\(detailOfficial.count) 项")
+                    metaChip("受控槽位", "\(sku.params.count) 项")
+                    metaChip("校验状态", isVerified(sku) ? "完整性校验通过" : "待校验")
+                    metaChip("人工补录", WorkbenchFormat.hasManualEntry(sku) ? "是" : "否")
                 }
-                supplementPanel(sku)
+                if detailRepairOpen { supplementPanel(sku, missing: missing) }
+                officialBlock
+                controlledBlock(sku)
             }
             .padding(20)
         }
-        .frame(minWidth: 760, minHeight: 480)
+        .frame(minWidth: 920, minHeight: 560)
         .wbGlassSheet()
         .accessibilityIdentifier("UI-M01")
+        .task(id: sku.sku) {
+            detailOfficial = model.officialParamsFor(sku.sku)
+        }
     }
 
-    private func supplementPanel(_ sku: LibrarySkuView) -> some View {
-        let missing = WorkbenchFormat.missingParams(sku)
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("单型号补参面板").font(.subheadline.bold())
-            Text("待补项：\(missing.count) 个；官网补参由 core 数据底座抓取并留痕，人工补录证据等级固定 E1-s、无淘汰权。")
+    private func metaChip(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(label).font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
+            Text(value).font(.system(size: 11, weight: .semibold)).foregroundStyle(WBTheme.ink)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .wbGlassCapsule(tint: WBTheme.accent.opacity(0.08))
+    }
+
+    private var officialBlock: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("官网全部参数（\(detailOfficial.count) 项）").font(.subheadline.bold())
+                Spacer()
+                Text("官网原值原样展示 · 不参与选型").font(.caption).foregroundStyle(.secondary)
+            }
+            if detailOfficial.isEmpty {
+                Text("本机还没有抓到这个型号的官网参数，点上方「官网补参」从官网抓取。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 8)
+            } else {
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        Text("分类").frame(width: 88, alignment: .leading)
+                        Text("官网参数名").frame(width: 200, alignment: .leading)
+                        Text("官网原值").frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(WBTheme.ink2)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(WBTheme.accent.opacity(0.05))
+                    Divider()
+                    ForEach(detailOfficial, id: \.seq) { p in
+                        HStack(alignment: .top, spacing: 10) {
+                            Text(p.category.isEmpty ? "—" : p.category)
+                                .frame(width: 88, alignment: .leading)
+                                .foregroundStyle(WBTheme.ink2)
+                            Text(p.name)
+                                .frame(width: 200, alignment: .leading)
+                                .foregroundStyle(WBTheme.ink)
+                            Text(p.value)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .foregroundStyle(WBTheme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(.system(size: 11.5))
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        Divider()
+                    }
+                }
+                .background(WBTheme.accent.opacity(0.018))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(WBTheme.line, lineWidth: 1))
+            }
+        }
+    }
+
+    private func controlledBlock(_ sku: LibrarySkuView) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("受控槽位（\(sku.params.count) 项，参与配单选型）").font(.subheadline.bold())
+                Spacer()
+                Text("仅展示命中槽位映射的官网参数").font(.caption).foregroundStyle(.secondary)
+            }
+            if sku.params.isEmpty {
+                Text("该型号没有命中槽位映射的受控参数。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else {
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        Text("槽位").frame(width: 104, alignment: .leading)
+                        Text("归一值").frame(width: 84, alignment: .leading)
+                        Text("原值").frame(width: 112, alignment: .leading)
+                        Text("证据").frame(width: 44, alignment: .center)
+                        Text("已验").frame(width: 44, alignment: .center)
+                        Text("人工").frame(width: 44, alignment: .center)
+                        Text("来源").frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(WBTheme.ink2)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(WBTheme.accent.opacity(0.05))
+                    Divider()
+                    ForEach(sku.params, id: \.slot) { p in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(p.slot)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .frame(width: 104, alignment: .leading)
+                            Text(p.value.isEmpty ? "待补" : p.value).frame(width: 84, alignment: .leading)
+                            Text(p.raw.isEmpty ? "—" : p.raw).frame(width: 112, alignment: .leading)
+                            Text(p.grade).frame(width: 44, alignment: .center)
+                            Text(p.verified ? "是" : "否").frame(width: 44, alignment: .center)
+                            Text(p.manualEntry ? "是" : "否").frame(width: 44, alignment: .center)
+                            Text(p.sourceUrl ?? "—")
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(WBTheme.ink)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        Divider()
+                    }
+                }
+                .background(WBTheme.accent.opacity(0.018))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(WBTheme.line, lineWidth: 1))
+            }
+        }
+    }
+
+    private func supplementPanel(_ sku: LibrarySkuView, missing: [LibraryParamView]) -> some View {
+        let badge = detailOfficial.isEmpty ? "官网参数未抓取" : "官网已抓取 \(detailOfficial.count) 项"
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("官网补参 · 仅针对当前型号").font(.subheadline.bold())
+                Spacer()
+                Text(badge)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(detailOfficial.isEmpty ? WBTheme.warn : WBTheme.accentInk)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .wbGlassCapsule(tint: (detailOfficial.isEmpty ? WBTheme.warn : WBTheme.accent).opacity(0.12))
+            }
+            Text("从官网规格页抓取当前型号全部参数并留痕；仅补齐官网原值展示，不改动受控槽位证据等级。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            if !missing.isEmpty {
-                Text(missing.map(\.slot).joined(separator: "、")).font(.caption)
-            }
-            HStack {
-                TextField("本机待补备注", text: $supplementInput)
-                    .wbGlassField(radius: 8)
-                Button("登记待补备注") {
-                    let note = supplementInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                    supplementNote = note.isEmpty
-                        ? "没有填写内容；官网补参由 core 数据底座处理。"
-                        : "已登记本机待补项备注「\(note)」（\(sku.sku)）；官网补参由 core 数据底座处理，本端不直接抓取。"
-                    model.log("补参面板登记 · \(sku.sku) · \(note.isEmpty ? "空" : note)")
+            Text("受控槽位待补项（\(missing.count) 项）：" + (missing.isEmpty ? "当前受控槽位均有值" : missing.map(\.slot).joined(separator: "、")))
+                .font(.caption)
+            HStack(spacing: 8) {
+                Button(detailRepairBusy ? "正在抓取…" : "从官网抓取并补参") { runRepairOne(sku.sku) }
+                    .buttonStyle(.glassProminent)
+                    .tint(WBTheme.accent)
+                    .controlSize(.small)
+                    .disabled(detailRepairBusy)
+                if !detailRepairFeedback.isEmpty {
+                    Text(detailRepairFeedback).font(.caption).foregroundStyle(.secondary)
                 }
-                .buttonStyle(.glass)
-                .controlSize(.small)
+                Spacer(minLength: 0)
             }
-            if !supplementNote.isEmpty { Text(supplementNote).font(.caption) }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2496,6 +2626,104 @@ struct LibraryView: View {
         .overlay(alignment: .topLeading) { EmptyView().accessibilityIdentifier("UI-L07") }
     }
 
+    private func runRepairOne(_ sku: String) {
+        guard !detailRepairBusy else { return }
+        guard let root = wbFindRepoRoot() else {
+            detailRepairFeedback = "补参失败：未找到官网抓取脚本"
+            return
+        }
+        detailRepairBusy = true
+        detailRepairFeedback = "正在从官网抓取 \(sku)…"
+        let base = officialApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            let result: (ok: Bool, output: String) = await Task.detached(priority: .userInitiated) { () -> (Bool, String) in
+                var args = ["scripts/bulk_dump_spec.py", "--model", sku, "--timeout", "20", "--retry", "1", "--delay", "0.2"]
+                if !base.isEmpty { args += ["--base-url", base] }
+                let (rc, out) = wbRunPython(args, root: root)
+                guard rc == 0 else { return (false, out) }
+                let (rc2, out2) = wbRunPython(["scripts/import_official_params.py", "--sku", sku], root: root)
+                return (rc2 == 0, out2.isEmpty ? out : out2)
+            }.value
+            detailRepairBusy = false
+            detailOfficial = model.officialParamsFor(sku)
+            if result.ok {
+                model.loadLibrary()
+                if detailOfficial.isEmpty {
+                    detailRepairFeedback = "官网没有返回可用参数"
+                } else {
+                    detailRepairFeedback = "已从官网补齐 \(detailOfficial.count) 项参数"
+                    model.log("官网补参 · \(sku) · \(detailOfficial.count) 项")
+                }
+            } else {
+                detailRepairFeedback = "抓取失败：" + String(result.output.suffix(120))
+            }
+        }
+    }
+
+    private func runRepairAll() {
+        guard !repairingAll else { return }
+        guard let root = wbFindRepoRoot() else {
+            toolHint = "补参失败：未找到官网抓取脚本"
+            return
+        }
+        repairingAll = true
+        toolHint = "正在从官网补参（未抓取官网参数的成品型号）…"
+        let base = officialApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            let result: (ok: Bool, output: String) = await Task.detached(priority: .userInitiated) { () -> (Bool, String) in
+                var args = ["scripts/bulk_dump_spec.py", "--finished-only", "--timeout", "20", "--retry", "1", "--delay", "0.2"]
+                if !base.isEmpty { args += ["--base-url", base] }
+                let (rc, out) = wbRunPython(args, root: root)
+                guard rc == 0 else { return (false, out) }
+                let (rc2, out2) = wbRunPython(["scripts/import_official_params.py"], root: root)
+                return (rc2 == 0, out2)
+            }.value
+            repairingAll = false
+            model.loadLibrary()
+            if result.ok {
+                let left = (model.library?.skus ?? []).filter { $0.role == "finished" && $0.officialParamCount == 0 }.count
+                toolHint = left == 0 ? "官网补参完成：成品型号官网参数已全部入库" : "官网补参完成：还有 \(left) 个型号官网无可用参数"
+                model.log("一键补参 · \(toolHint)")
+            } else {
+                toolHint = "官网补参失败：" + String(result.output.suffix(120))
+            }
+        }
+    }
+
+}
+
+private func wbFindRepoRoot() -> URL? {
+    var url = Bundle.main.executableURL?.deletingLastPathComponent()
+    for _ in 0..<14 {
+        guard let cur = url else { break }
+        if FileManager.default.fileExists(atPath: cur.appendingPathComponent("scripts/bulk_dump_spec.py").path) {
+            return cur
+        }
+        let parent = cur.deletingLastPathComponent()
+        if parent.path == cur.path { break }
+        url = parent
+    }
+    return nil
+}
+
+private func wbRunPython(_ args: [String], root: URL) -> (Int32, String) {
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    proc.arguments = ["python3"] + args
+    proc.currentDirectoryURL = root
+    let outPipe = Pipe()
+    let errPipe = Pipe()
+    proc.standardOutput = outPipe
+    proc.standardError = errPipe
+    do {
+        try proc.run()
+        proc.waitUntilExit()
+        let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return (proc.terminationStatus, (out + "\n" + err).trimmingCharacters(in: .whitespacesAndNewlines))
+    } catch {
+        return (127, error.localizedDescription)
+    }
 }
 
 @MainActor
@@ -2504,152 +2732,193 @@ struct SettingsView: View {
     @State private var strict = true
     @AppStorage("ictwb.display.transparency") private var transparency = true
     @AppStorage("ictwb.display.motion") private var motion = true
+    @AppStorage("ictwb.official.brandDomains") private var brandDomains = ""
+    @AppStorage("ictwb.official.apiBase") private var officialApiBase = ""
 
     var body: some View {
-        modelCard
-        cloudCard
-        cloudPolicyCard
-        egressCard
-        domainCard
+        modelCloudCard
+        officialSourceCard
         displayCard
-        weightsCard
-        strictCard
-        auditCard
+        systemConfigCard
     }
 
     private var settings: SettingsSnapshot? { model.settings }
 
-    private var modelCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("本机模型").font(.headline)
-            Text("首版模型随包内置，本页不提供管理控件；模型版本与校验状态由核心只读返回。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            row("模型版本", settings?.modelVersion ?? "—")
-            row("完整性校验", settings?.modelIntegrityOk == true ? "通过" : "未通过")
-            row("允许切换模型", settings?.modelSwitchingAllowed == true ? "是" : "否")
-            row("说明", settings?.modelManagementUi ?? "—")
-        }
-        .cardStyle()
-        .accessibilityIdentifier("UI-S01-note")
+    private func subHead(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(WBTheme.ink2)
     }
 
-    private var cloudCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("云接口").font(.headline)
-            Text("接口保留 · 无 Token · 未启用（\(settings?.cloudStatus ?? "—")）")
-            Text("无开关、无凭据、无调用。").font(.caption).foregroundStyle(.secondary)
+    private var modelCloudCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("本机模型与云兜底").font(.headline)
+
+            VStack(alignment: .leading, spacing: 6) {
+                subHead("本机模型管理")
+                Text("首版模型随包内置，只读说明：本页不提供管理控件；模型版本与校验状态由核心只读返回。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                row("模型版本", settings?.modelVersion ?? "—")
+                row("完整性校验", settings?.modelIntegrityOk == true ? "通过" : "未通过")
+            }
+            .accessibilityIdentifier("UI-S01-note")
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                subHead("云兜底接口与出机白名单")
+                Text("当前推理通道：本机 L0 · 接口保留 · 无 Token · 未启用（\(settings?.cloudStatus ?? "—")）")
+                    .font(.callout)
+                    .accessibilityIdentifier("UI-S02")
+                Text("无开关、无凭据、无调用；云通道阈值由 config/ 承载，本页不展示调节控件。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("UI-S03-note")
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                subHead("出机白名单")
+                row("网络出机", settings?.networkEgressEnabled == true ? "已启用" : "未启用 · \(settings?.egressStatus ?? "—")")
+                egressLine("允许发往云", (settings?.egressAllow.isEmpty == false) ? settings!.egressAllow.joined(separator: "、") : "空（网络出机未启用）")
+                egressLine("禁止出机", settings?.egressDeny.joined(separator: "、") ?? "—")
+                egressLine("先脱敏", (settings?.egressSanitize.isEmpty == false) ? settings!.egressSanitize.joined(separator: "、") : "无")
+            }
+            .accessibilityIdentifier("UI-S04")
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                subHead("严格校验")
+                Toggle("严格校验（校验失败禁止加载、回落内置最小模型并写审计）", isOn: Binding(
+                    get: { strict },
+                    set: { newValue in
+                        strict = newValue
+                        if newValue {
+                            model.runStrictValidation()
+                        } else {
+                            model.log("严格校验已暂停（本机界面状态）")
+                        }
+                    }
+                ))
+                Text("默认：\(settings?.strictValidationDefault == true ? "开启" : "关闭")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if !model.validateMessage.isEmpty {
+                    Text(model.validateMessage).font(.caption)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("模型校验（首版无网络获取、无凭据）").font(.subheadline.bold())
+                    Text("仅校验随包内置的本地模型；不触发网络获取，也不需要任何凭据。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("重新校验内置模型") { model.runStrictValidation() }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: false, spotlight: false)
+                .accessibilityIdentifier("UI-M03")
+            }
+            .accessibilityIdentifier("UI-S08")
         }
         .cardStyle()
-        .accessibilityIdentifier("UI-S02")
     }
 
-    private var cloudPolicyCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("云通道策略").font(.headline)
-            Text("云通道相关阈值由 config/ 承载，本页不展示调节控件。")
+    private var officialSourceCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("官网数据源").font(.headline)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("品牌官网域名").font(.callout).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                TextField("多个域名用逗号分隔（本机保存）", text: $brandDomains)
+                    .wbGlassField(radius: 8)
+                    .font(.system(size: 12))
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("官网补参接口").font(.callout).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                TextField("留空则读取 .env.local 的 SPEC_API_BASE", text: $officialApiBase)
+                    .wbGlassField(radius: 8)
+                    .font(.system(size: 12))
+            }
+            Text("官网补参时按此配置抓取当前型号参数；域名与接口仅存本机，不写入代码与发布物。环境变量配置项：\((settings?.domainSpecKeys.isEmpty == false) ? settings!.domainSpecKeys.joined(separator: " · ") : "未检测到 SPEC_* 环境变量")")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-        }
-        .cardStyle()
-        .accessibilityIdentifier("UI-S03-note")
-    }
-
-    private var egressCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("出机白名单").font(.headline)
-            Text("网络出机：\(settings?.networkEgressEnabled == true ? "已启用" : "未启用") · \(settings?.egressStatus ?? "—")")
-            Text("禁止出机字段：" + (settings?.egressDeny.joined(separator: "、") ?? "—"))
-                .font(.caption)
-            Text("脱敏字段：" + ((settings?.egressSanitize.isEmpty == false) ? settings!.egressSanitize.joined(separator: "、") : "无"))
-                .font(.caption)
-            Text("白名单字段：" + ((settings?.egressAllow.isEmpty == false) ? settings!.egressAllow.joined(separator: "、") : "空"))
-                .font(.caption)
-        }
-        .cardStyle()
-        .accessibilityIdentifier("UI-S04")
-    }
-
-    private var domainCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("官网数据源域名配置项").font(.headline)
-            Text(settings?.domainSpecKeys.joined(separator: " · ") ?? "—").font(.caption)
         }
         .cardStyle()
         .accessibilityIdentifier("UI-S05")
     }
 
     private var displayCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("显示与动效").font(.headline)
-            Toggle("透明效果", isOn: $transparency)
-            Toggle("动效", isOn: $motion)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("显示与动效降级").font(.headline)
+            Toggle("减少透明度", isOn: Binding(get: { !transparency }, set: { transparency = !$0 }))
+            Text("侧栏与控件层改为不透明底色，信息不丢失").font(.caption).foregroundStyle(.secondary)
+            Toggle("减少动态效果", isOn: Binding(get: { !motion }, set: { motion = !$0 }))
+            Text("禁用页面切换位移与融合动画，信息不丢失").font(.caption).foregroundStyle(.secondary)
         }
         .cardStyle()
         .accessibilityIdentifier("UI-S06")
     }
 
-    private var weightsCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("系统配置权重").font(.headline)
+    private var systemConfigCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("系统配置").font(.headline)
+            HStack(alignment: .firstTextBaseline) {
+                Text("权重与容差").font(.system(size: 12, weight: .semibold)).foregroundStyle(WBTheme.ink2)
+                Spacer()
+                Text("默认基线 · 只读展示 · 改值留痕").font(.caption).foregroundStyle(.secondary)
+            }
+            VStack(spacing: 0) {
+                configHeader("权重项", "当前值")
+                ForEach(settings?.weightsRows ?? [], id: \.label) { configRow($0.label, $0.value) }
+                configHeader("容差项", "当前值")
+                ForEach(settings?.toleranceRows ?? [], id: \.label) { configRow($0.label, $0.value) }
+                configHeader("证据等级", "分值")
+                ForEach(settings?.evidenceRows ?? [], id: \.label) { configRow($0.label, $0.value) }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(WBTheme.line, lineWidth: 1))
             Text("\(settings?.weightsFormula ?? "—") · 来源 \(settings?.weightsSource ?? "—") · 版本 \(settings?.weightsVersion ?? "—") · 决策 \(settings?.weightsDecidedBy ?? "—")")
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
-            ForEach(settings?.weightsRows ?? [], id: \.label) { row("权重 · " + $0.label, $0.value) }
-            ForEach(settings?.toleranceRows ?? [], id: \.label) { row("容差 · " + $0.label, $0.value) }
-            ForEach(settings?.evidenceRows ?? [], id: \.label) { row("证据 · " + $0.label, $0.value) }
         }
         .cardStyle()
         .accessibilityIdentifier("UI-S07")
     }
 
-    private var strictCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("严格校验").font(.headline)
-            Toggle("严格校验（校验失败禁止加载、回落内置最小模型并写审计）", isOn: Binding(
-                get: { strict },
-                set: { newValue in
-                    strict = newValue
-                    if newValue {
-                        model.runStrictValidation()
-                    } else {
-                        model.log("严格校验已暂停（本机界面状态）")
-                    }
-                }
-            ))
-            Text("默认：\(settings?.strictValidationDefault == true ? "开启" : "关闭")")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if !model.validateMessage.isEmpty {
-                Text(model.validateMessage).font(.caption)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Text("模型校验（首版无网络获取、无凭据）").font(.subheadline.bold())
-                Text("仅校验随包内置的本地模型；不触发网络获取，也不需要任何凭据。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("重新校验内置模型") { model.runStrictValidation() }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: false, spotlight: false)
-            .accessibilityIdentifier("UI-M03")
+    private func configHeader(_ a: String, _ b: String) -> some View {
+        HStack(spacing: 8) {
+            Text(a).frame(width: 160, alignment: .leading)
+            Text(b).frame(width: 80, alignment: .trailing)
+            Spacer(minLength: 0)
         }
-        .cardStyle()
-        .accessibilityIdentifier("UI-S08")
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(WBTheme.ink2)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(WBTheme.accent.opacity(0.05))
     }
 
-    private var auditCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("本机审计留痕").font(.headline)
-            if model.auditLog.isEmpty {
-                Text("暂无操作记录。").font(.caption).foregroundStyle(.secondary)
+    private func configRow(_ label: String, _ value: String) -> some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                Text(label).frame(width: 160, alignment: .leading).foregroundStyle(.secondary)
+                Text(value).frame(width: 80, alignment: .trailing).monospacedDigit()
+                Spacer(minLength: 0)
             }
-            ForEach(model.auditLog, id: \.self) { Text($0).font(.caption2).foregroundStyle(.secondary) }
+            .font(.system(size: 12))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
         }
-        .cardStyle()
+    }
+
+    private func egressLine(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(label).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+            Text(value).font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private func row(_ label: String, _ value: String) -> some View {

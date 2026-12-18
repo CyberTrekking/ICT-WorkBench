@@ -1257,10 +1257,11 @@ public struct LibrarySkuView: Equatable, Hashable {
     public var hot: Bool
     public var note: String
     public var params: [LibraryParamView]
+    public var officialParamCount: UInt32
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(sku: String, series: String, role: String, price: Double, cost: Double?, hot: Bool, note: String, params: [LibraryParamView]) {
+    public init(sku: String, series: String, role: String, price: Double, cost: Double?, hot: Bool, note: String, params: [LibraryParamView], officialParamCount: UInt32) {
         self.sku = sku
         self.series = series
         self.role = role
@@ -1269,6 +1270,7 @@ public struct LibrarySkuView: Equatable, Hashable {
         self.hot = hot
         self.note = note
         self.params = params
+        self.officialParamCount = officialParamCount
     }
 
     
@@ -1294,7 +1296,8 @@ public struct FfiConverterTypeLibrarySkuView: FfiConverterRustBuffer {
                 cost: FfiConverterOptionDouble.read(from: &buf), 
                 hot: FfiConverterBool.read(from: &buf), 
                 note: FfiConverterString.read(from: &buf), 
-                params: FfiConverterSequenceTypeLibraryParamView.read(from: &buf)
+                params: FfiConverterSequenceTypeLibraryParamView.read(from: &buf), 
+                officialParamCount: FfiConverterUInt32.read(from: &buf)
         )
     }
 
@@ -1307,6 +1310,7 @@ public struct FfiConverterTypeLibrarySkuView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.hot, into: &buf)
         FfiConverterString.write(value.note, into: &buf)
         FfiConverterSequenceTypeLibraryParamView.write(value.params, into: &buf)
+        FfiConverterUInt32.write(value.officialParamCount, into: &buf)
     }
 }
 
@@ -1404,6 +1408,71 @@ public func FfiConverterTypeLibrarySnapshot_lift(_ buf: RustBuffer) throws -> Li
 #endif
 @Sendable public func FfiConverterTypeLibrarySnapshot_lower(_ value: LibrarySnapshot) -> RustBuffer {
     return FfiConverterTypeLibrarySnapshot.lower(value)
+}
+
+
+/**
+ * 官网规格页全部参数（只读展示，不参与选型）。
+ */
+public struct OfficialParamView: Equatable, Hashable {
+    public var seq: UInt32
+    public var category: String
+    public var name: String
+    public var value: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(seq: UInt32, category: String, name: String, value: String) {
+        self.seq = seq
+        self.category = category
+        self.name = name
+        self.value = value
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension OfficialParamView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOfficialParamView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OfficialParamView {
+        return
+            try OfficialParamView(
+                seq: FfiConverterUInt32.read(from: &buf), 
+                category: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                value: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: OfficialParamView, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.seq, into: &buf)
+        FfiConverterString.write(value.category, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.value, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOfficialParamView_lift(_ buf: RustBuffer) throws -> OfficialParamView {
+    return try FfiConverterTypeOfficialParamView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeOfficialParamView_lower(_ value: OfficialParamView) -> RustBuffer {
+    return FfiConverterTypeOfficialParamView.lower(value)
 }
 
 
@@ -2417,6 +2486,31 @@ fileprivate struct FfiConverterSequenceTypeLibrarySkuView: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeOfficialParamView: FfiConverterRustBuffer {
+    typealias SwiftType = [OfficialParamView]
+
+    public static func write(_ value: [OfficialParamView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeOfficialParamView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [OfficialParamView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [OfficialParamView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeOfficialParamView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypePartOptionView: FfiConverterRustBuffer {
     typealias SwiftType = [PartOptionView]
 
@@ -2563,9 +2657,6 @@ fileprivate struct FfiConverterSequenceTypeValueRow: FfiConverterRustBuffer {
         return seq
     }
 }
-/**
- * 新增 / 覆盖一条替代关系（写入本机库 `.local/ictwb.db`，只写替代表）。
- */
 public func addSubstitution(fromModel: String, toModel: String, relation: String, scope: String, note: String, confidence: Double, source: String) -> SubstitutionMutationView  {
     return try!  FfiConverterTypeSubstitutionMutationView_lift(try! rustCall() {
         uniffiCallStatus in
@@ -2660,6 +2751,18 @@ public func librarySnapshot() -> LibrarySnapshot  {
 })
 }
 /**
+ * 新增 / 覆盖一条替代关系（写入本机库 `.local/ictwb.db`，只写替代表）。
+ * 读取某型号的官网全部参数（原样展示，不进入选型 / 证据门禁）。表不存在时返回空。
+ */
+public func officialParams(sku: String) -> [OfficialParamView]  {
+    return try!  FfiConverterSequenceTypeOfficialParamView.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_official_params(
+        FfiConverterString.lower(sku),uniffiCallStatus
+    )
+})
+}
+/**
  * 双壳共享的文本需求解析预览：与 `parse_demand_text` 走同一套 core 规则 + 内置模型回退。
  * 不读库、不联网；端口能力表按 core 既有口径（`ICTWB_CAPACITY` / `.local/port-capacity.tsv`，
  * 读不到时按默认不剔人并保持与 CLI 相同行为），不写盘。
@@ -2706,7 +2809,7 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
-    if (uniffi_ictwb_ffi_checksum_func_add_substitution() != 17113) {
+    if (uniffi_ictwb_ffi_checksum_func_add_substitution() != 61000) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ictwb_ffi_checksum_func_archive_substitution() != 4167) {
@@ -2728,6 +2831,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ictwb_ffi_checksum_func_library_snapshot() != 21488) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ictwb_ffi_checksum_func_official_params() != 49521) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ictwb_ffi_checksum_func_parse_demand_preview() != 23465) {

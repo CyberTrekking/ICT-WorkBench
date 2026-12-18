@@ -285,6 +285,11 @@ RustBuffer uniffi_ictwb_ffi_fn_func_library_snapshot(RustCallStatus *_Nonnull ou
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_OFFICIAL_PARAMS
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_OFFICIAL_PARAMS
+RustBuffer uniffi_ictwb_ffi_fn_func_official_params(RustBuffer sku, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_PARSE_DEMAND_PREVIEW
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_PARSE_DEMAND_PREVIEW
 RustBuffer uniffi_ictwb_ffi_fn_func_parse_demand_preview(RustBuffer text, RustCallStatus *_Nonnull out_status
@@ -606,6 +611,12 @@ uint16_t uniffi_ictwb_ffi_checksum_func_import_substitutions_csv(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_LIBRARY_SNAPSHOT
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_LIBRARY_SNAPSHOT
 uint16_t uniffi_ictwb_ffi_checksum_func_library_snapshot(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_OFFICIAL_PARAMS
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_OFFICIAL_PARAMS
+uint16_t uniffi_ictwb_ffi_checksum_func_official_params(void
     
 );
 #endif
