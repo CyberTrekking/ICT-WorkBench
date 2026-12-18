@@ -1998,6 +1998,63 @@ public func FfiConverterTypeSettingsSnapshot_lift(_ buf: RustBuffer) throws -> S
 
 
 /**
+ * 替代关系写入结果（新增 / 归档 / 导入）。
+ */
+public struct SubstitutionMutationView: Equatable, Hashable {
+    public var ok: Bool
+    public var message: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(ok: Bool, message: String) {
+        self.ok = ok
+        self.message = message
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SubstitutionMutationView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSubstitutionMutationView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SubstitutionMutationView {
+        return
+            try SubstitutionMutationView(
+                ok: FfiConverterBool.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SubstitutionMutationView, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.ok, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSubstitutionMutationView_lift(_ buf: RustBuffer) throws -> SubstitutionMutationView {
+    return try FfiConverterTypeSubstitutionMutationView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSubstitutionMutationView_lower(_ value: SubstitutionMutationView) -> RustBuffer {
+    return FfiConverterTypeSubstitutionMutationView.lower(value)
+}
+
+
+/**
  * 替代表行（L08）。
  */
 public struct SubstitutionView: Equatable, Hashable {
@@ -2507,6 +2564,35 @@ fileprivate struct FfiConverterSequenceTypeValueRow: FfiConverterRustBuffer {
     }
 }
 /**
+ * 新增 / 覆盖一条替代关系（写入本机库 `.local/ictwb.db`，只写替代表）。
+ */
+public func addSubstitution(fromModel: String, toModel: String, relation: String, scope: String, note: String, confidence: Double, source: String) -> SubstitutionMutationView  {
+    return try!  FfiConverterTypeSubstitutionMutationView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_add_substitution(
+        FfiConverterString.lower(fromModel),
+        FfiConverterString.lower(toModel),
+        FfiConverterString.lower(relation),
+        FfiConverterString.lower(scope),
+        FfiConverterString.lower(note),
+        FfiConverterDouble.lower(confidence),
+        FfiConverterString.lower(source),uniffiCallStatus
+    )
+})
+}
+/**
+ * 归档（删除）一条替代关系。
+ */
+public func archiveSubstitution(fromModel: String, toModel: String) -> SubstitutionMutationView  {
+    return try!  FfiConverterTypeSubstitutionMutationView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_archive_substitution(
+        FfiConverterString.lower(fromModel),
+        FfiConverterString.lower(toModel),uniffiCallStatus
+    )
+})
+}
+/**
  * 机框子件选择器：给定机箱型号返回可选的引擎 / 板卡 / 电源，并始终带出全部可装配机箱。
  */
 public func chassisParts(chassis: String) -> ChassisPartsView  {
@@ -2549,6 +2635,17 @@ public func exportPlanCsv(text: String, tierKey: String, path: String) -> String
         FfiConverterString.lower(text),
         FfiConverterString.lower(tierKey),
         FfiConverterString.lower(path),uniffiCallStatus
+    )
+})
+}
+/**
+ * 批量导入替代关系 CSV（表头：原型号,替代型号,关系类型,适用范围,差异说明,置信度,来源）。
+ */
+public func importSubstitutionsCsv(csv: String) -> SubstitutionMutationView  {
+    return try!  FfiConverterTypeSubstitutionMutationView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_import_substitutions_csv(
+        FfiConverterString.lower(csv),uniffiCallStatus
     )
 })
 }
@@ -2609,6 +2706,12 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
+    if (uniffi_ictwb_ffi_checksum_func_add_substitution() != 17113) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ictwb_ffi_checksum_func_archive_substitution() != 4167) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ictwb_ffi_checksum_func_chassis_parts() != 39343) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -2619,6 +2722,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ictwb_ffi_checksum_func_export_plan_csv() != 48845) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ictwb_ffi_checksum_func_import_substitutions_csv() != 33893) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ictwb_ffi_checksum_func_library_snapshot() != 21488) {

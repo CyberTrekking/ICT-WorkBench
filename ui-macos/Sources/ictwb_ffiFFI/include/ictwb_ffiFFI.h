@@ -243,6 +243,16 @@ typedef void (*UniffiForeignFutureCompleteVoid)(uint64_t, UniffiForeignFutureRes
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_ADD_SUBSTITUTION
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_ADD_SUBSTITUTION
+RustBuffer uniffi_ictwb_ffi_fn_func_add_substitution(RustBuffer from_model, RustBuffer to_model, RustBuffer relation, RustBuffer scope, RustBuffer note, double confidence, RustBuffer source, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_ARCHIVE_SUBSTITUTION
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_ARCHIVE_SUBSTITUTION
+RustBuffer uniffi_ictwb_ffi_fn_func_archive_substitution(RustBuffer from_model, RustBuffer to_model, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_CHASSIS_PARTS
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_CHASSIS_PARTS
 RustBuffer uniffi_ictwb_ffi_fn_func_chassis_parts(RustBuffer chassis, RustCallStatus *_Nonnull out_status
@@ -262,6 +272,11 @@ RustBuffer uniffi_ictwb_ffi_fn_func_engine_status(RustCallStatus *_Nonnull out_s
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_EXPORT_PLAN_CSV
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_EXPORT_PLAN_CSV
 RustBuffer uniffi_ictwb_ffi_fn_func_export_plan_csv(RustBuffer text, RustBuffer tier_key, RustBuffer path, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_IMPORT_SUBSTITUTIONS_CSV
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_IMPORT_SUBSTITUTIONS_CSV
+RustBuffer uniffi_ictwb_ffi_fn_func_import_substitutions_csv(RustBuffer csv, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_LIBRARY_SNAPSHOT
@@ -546,6 +561,18 @@ void ffi_ictwb_ffi_rust_future_free_void(uint64_t handle
 void ffi_ictwb_ffi_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_ADD_SUBSTITUTION
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_ADD_SUBSTITUTION
+uint16_t uniffi_ictwb_ffi_checksum_func_add_substitution(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_ARCHIVE_SUBSTITUTION
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_ARCHIVE_SUBSTITUTION
+uint16_t uniffi_ictwb_ffi_checksum_func_archive_substitution(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_CHASSIS_PARTS
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_CHASSIS_PARTS
 uint16_t uniffi_ictwb_ffi_checksum_func_chassis_parts(void
@@ -567,6 +594,12 @@ uint16_t uniffi_ictwb_ffi_checksum_func_engine_status(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_EXPORT_PLAN_CSV
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_EXPORT_PLAN_CSV
 uint16_t uniffi_ictwb_ffi_checksum_func_export_plan_csv(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_IMPORT_SUBSTITUTIONS_CSV
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_IMPORT_SUBSTITUTIONS_CSV
+uint16_t uniffi_ictwb_ffi_checksum_func_import_substitutions_csv(void
     
 );
 #endif

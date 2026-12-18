@@ -663,7 +663,7 @@
               <div class="actions">
                 <button onclick={() => addCaseExperience(selectedTier)}>加入案例经验</button>
               </div>
-              <p class="hint">人工确认与修改均记入本机审计留痕；案例经验为可选，永不覆盖规则铁律。</p>
+              <p class="hint">人工确认与修改均记入本机审计留痕；案例经验为可选，永不覆盖规则建议。</p>
               {#if auditLog.length > 0}
                 <ul class="audit">
                   {#each auditLog as entry, i (i)}

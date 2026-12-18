@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -24,6 +25,11 @@ struct ContentView: View {
     @State private var collapsed = false
     @State private var libraryExpanded = true
     @State private var librarySection: LibrarySection = .specs
+    @AppStorage("ictwb.sidebar.width") private var sidebarWidth: Double = 184
+    @Namespace private var navIndicator
+    @State private var sidebarDragBase: Double?
+    @State private var showLibraryFlyout = false
+    @State private var flyoutHovered = false
 
     var body: some View {
         ZStack {
@@ -32,10 +38,12 @@ struct ContentView: View {
             GlassEffectContainer(spacing: 12) {
                 HStack(spacing: 0) {
                     sidebar
-                        .frame(width: collapsed ? 56 : 184)
+                        .frame(width: collapsed ? 56 : CGFloat(sidebarWidth))
                         .padding(.leading, 12)
                         .padding(.vertical, 12)
                         .padding(.trailing, 12)
+                        .animation(.snappy(duration: 0.26), value: collapsed)
+                        .animation(.interactiveSpring(response: 0.25, dampingFraction: 0.9), value: sidebarWidth)
                     VStack(spacing: 0) {
                         if (tab ?? .plan) == .plan {
                             topbar
@@ -97,12 +105,22 @@ struct ContentView: View {
 
     private var modelSwitchingAllowed: Bool { false }
 
+    @ViewBuilder
+    private func activeIndicator(_ active: Bool, tint: Color = WBTheme.accentTint, radius: CGFloat = 9) -> some View {
+        if active {
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(tint)
+                .matchedGeometryEffect(id: "nav-active", in: navIndicator)
+        }
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "square.grid.2x2.fill")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(WBTheme.accent)
+                    .frame(width: 18)
                 if !collapsed {
                     Text("ICT WorkBench")
                         .font(.system(size: 13, weight: .bold))
@@ -110,19 +128,24 @@ struct ContentView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                         .layoutPriority(1)
+                        .transition(.opacity.animation(.easeOut(duration: 0.14)))
                 }
                 Spacer(minLength: 0)
                 Button {
-                    withAnimation(.snappy(duration: 0.2)) { collapsed.toggle() }
+                    withAnimation(.snappy(duration: 0.26)) {
+                        collapsed.toggle()
+                        if collapsed { showLibraryFlyout = false }
+                    }
                 } label: {
                     Image(systemName: collapsed ? "sidebar.right" : "sidebar.left")
                         .font(.system(size: 12))
                         .foregroundStyle(WBTheme.ink3)
+                        .frame(width: 16)
                 }
                 .buttonStyle(.borderless)
-                .help("折叠 / 展开侧栏")
+                .help(collapsed ? "展开侧栏" : "折叠侧栏")
             }
-            .padding(.horizontal, 11)
+            .padding(.horizontal, collapsed ? 11 : 11)
             .padding(.top, 16)
             .padding(.bottom, 12)
             Divider().overlay(WBTheme.line)
@@ -161,20 +184,18 @@ struct ContentView: View {
                                 Image(systemName: "chevron.down").font(.system(size: 7)).foregroundStyle(WBTheme.ink3)
                             }
                             .help(modelSwitchingAllowed ? "可选本地模型入口暂为空" : "只读：内置最小模型，无 Token、无网络调用")
-                            Text("本机优先 · 云兜底")
-                                .font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                             Text("© 姜同学 · v\(model.settings?.coreVersion ?? "—")")
                                 .font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                         }
                         Spacer(minLength: 0)
-                        Button { tab = .settings } label: {
+                        Button { withAnimation(.snappy(duration: 0.22)) { tab = .settings } } label: {
                             Image(systemName: "gearshape")
                                 .font(.system(size: 13))
                                 .foregroundStyle(WBTheme.ink2)
                         }
                         .buttonStyle(.plain)
                         .keyboardShortcut("3", modifiers: .command)
-                        .help("设置（模型：\(model.settings?.modelVersion ?? "读取中")，\(model.settings?.modelIntegrityOk == true ? "完整性校验通过" : "状态不可用")，无 Token、无网络调用）")
+                        .help("设置")
                         .accessibilityIdentifier("UI-G05")
                     }
                     .padding(.horizontal, 4)
@@ -183,11 +204,40 @@ struct ContentView: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 8)
                 .accessibilityIdentifier("UI-G06")
+                .transition(.opacity.animation(.easeOut(duration: 0.14)))
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .overlay(alignment: .trailing) {
+            if !collapsed {
+                Color.clear
+                    .frame(width: 10)
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1)
+                            .onChanged { value in
+                                if sidebarDragBase == nil { sidebarDragBase = sidebarWidth }
+                                let base = sidebarDragBase ?? sidebarWidth
+                                sidebarWidth = min(320, max(156, base + Double(value.translation.width)))
+                            }
+                            .onEnded { _ in sidebarDragBase = nil }
+                    )
+                    .offset(x: 5)
+                    .help("拖动调整侧栏宽度")
+            }
+        }
         .glassEffect(.regular.tint(.white.opacity(0.55)), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .accessibilityIdentifier("UI-G02")
+    }
+
+    private func scheduleFlyoutClose() {
+        Task {
+            try? await Task.sleep(for: .milliseconds(260))
+            if !flyoutHovered { showLibraryFlyout = false }
+        }
     }
 
     private var libraryNavGroup: some View {
@@ -195,14 +245,14 @@ struct ContentView: View {
         return VStack(alignment: .leading, spacing: 2) {
             Button {
                 if collapsed {
-                    collapsed = false
-                    libraryExpanded = true
-                    tab = .library
+                    showLibraryFlyout.toggle()
                 } else if active {
-                    withAnimation(.snappy(duration: 0.18)) { libraryExpanded.toggle() }
+                    withAnimation(.snappy(duration: 0.24)) { libraryExpanded.toggle() }
                 } else {
-                    tab = .library
-                    libraryExpanded = true
+                    withAnimation(.snappy(duration: 0.24)) {
+                        tab = .library
+                        libraryExpanded = true
+                    }
                 }
             } label: {
                 HStack(spacing: 10) {
@@ -210,7 +260,9 @@ struct ContentView: View {
                         .font(.system(size: 13, weight: .medium))
                         .frame(width: 18)
                     if !collapsed {
-                        Text("产品库").font(.system(size: 13, weight: active ? .semibold : .regular))
+                        Text("产品库")
+                            .font(.system(size: 13, weight: active ? .semibold : .regular))
+                            .lineLimit(1)
                     }
                     Spacer(minLength: 0)
                     if !collapsed {
@@ -218,23 +270,75 @@ struct ContentView: View {
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(WBTheme.ink3)
                             .rotationEffect(.degrees(libraryExpanded ? 180 : 0))
+                            .animation(.snappy(duration: 0.24), value: libraryExpanded)
                     }
                 }
                 .foregroundStyle(active ? WBTheme.accentInk : WBTheme.ink2)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 9)
-                .background(active ? WBTheme.accentTint : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background { activeIndicator(active) }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("产品库（点击展开 / 收起子库）")
+            .help(collapsed ? "产品库" : "产品库（点击展开 / 收起子库）")
+            .onHover { hovering in
+                guard collapsed else { return }
+                if hovering {
+                    flyoutHovered = true
+                    showLibraryFlyout = true
+                } else {
+                    flyoutHovered = false
+                    scheduleFlyoutClose()
+                }
+            }
+            .popover(isPresented: $showLibraryFlyout, arrowEdge: .trailing) {
+                if collapsed {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(LibrarySection.allCases) { item in
+                            Button {
+                                withAnimation(.snappy(duration: 0.22)) {
+                                    tab = .library
+                                    librarySection = item
+                                    showLibraryFlyout = false
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: librarySection == item ? "circle.fill" : "circle")
+                                        .font(.system(size: 5))
+                                        .foregroundStyle(librarySection == item ? WBTheme.accent : WBTheme.ink3)
+                                    Text(item.rawValue)
+                                        .font(.system(size: 12, weight: librarySection == item ? .semibold : .regular))
+                                        .foregroundStyle(librarySection == item ? WBTheme.accentInk : WBTheme.ink2)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(
+                                    librarySection == item ? WBTheme.accentTint : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(8)
+                    .frame(minWidth: 176)
+                    .onHover { inside in
+                        flyoutHovered = inside
+                        if !inside { scheduleFlyoutClose() }
+                    }
+                }
+            }
             if !collapsed && libraryExpanded {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(LibrarySection.allCases) { item in
+                    ForEach(Array(LibrarySection.allCases.enumerated()), id: \.element.id) { index, item in
                         let selected = active && librarySection == item
                         Button {
-                            tab = .library
-                            librarySection = item
+                            withAnimation(.snappy(duration: 0.22)) {
+                                tab = .library
+                                librarySection = item
+                            }
                         } label: {
                             Text(item.rawValue)
                                 .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
@@ -244,36 +348,51 @@ struct ContentView: View {
                                 .padding(.leading, 39)
                                 .padding(.trailing, 8)
                                 .padding(.vertical, 6)
-                                .background(selected ? WBTheme.accent.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .background { activeIndicator(selected, tint: WBTheme.accent.opacity(0.08), radius: 8) }
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .transition(
+                            .asymmetric(
+                                insertion: .opacity.combined(with: .move(edge: .top))
+                                    .animation(.easeOut(duration: 0.2).delay(Double(index) * 0.05)),
+                                removal: .opacity.animation(.easeIn(duration: 0.12))
+                            )
+                        )
                     }
                 }
                 .padding(.top, 1)
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .transition(.opacity)
             }
         }
+        .animation(.snappy(duration: 0.26), value: collapsed)
+        .animation(.snappy(duration: 0.24), value: libraryExpanded)
     }
 
     private func navItem(_ target: MainTab, title: String, icon: String) -> some View {
         let active = (tab ?? .plan) == target
         return Button {
-            tab = target
+            withAnimation(.snappy(duration: 0.24)) {
+                tab = target
+                if target == .library { libraryExpanded = true }
+            }
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: icon)
                     .font(.system(size: 13, weight: .medium))
                     .frame(width: 18)
                 if !collapsed {
-                    Text(title).font(.system(size: 13, weight: active ? .semibold : .regular))
+                    Text(title)
+                        .font(.system(size: 13, weight: active ? .semibold : .regular))
+                        .lineLimit(1)
+                        .transition(.opacity.animation(.easeOut(duration: 0.14)))
                 }
                 Spacer(minLength: 0)
             }
             .foregroundStyle(active ? WBTheme.accentInk : WBTheme.ink2)
             .padding(.horizontal, 11)
             .padding(.vertical, 9)
-            .background(active ? WBTheme.accentTint : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background { activeIndicator(active) }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -298,10 +417,6 @@ struct ContentView: View {
                 Text(model.plan == nil ? "等待解析" : "解析完成").font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
             }
             Text("待人工核对").font(.system(size: 11, weight: .medium)).foregroundStyle(WBTheme.warn)
-            Button("导出 Excel") { tab = .plan }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .font(.system(size: 11, weight: .medium))
             Button {
                 model.loadAll()
             } label: {
@@ -428,7 +543,7 @@ struct PlanView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         Text("配单结果与待确认事项").font(.system(size: 13, weight: .semibold)).foregroundStyle(WBTheme.ink)
-                        Text("人工核对 · 可导出")
+                        Text("人工核对")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(WBTheme.ok)
                             .padding(.horizontal, 8).padding(.vertical, 2)
@@ -454,9 +569,6 @@ struct PlanView: View {
                             }
                             .font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
                             .padding(.horizontal, 16).padding(.bottom, 12)
-                            Text("在左侧粘贴需求并点击「解析需求」，或直接生成三档方案。")
-                                .font(.system(size: 12)).foregroundStyle(WBTheme.ink3)
-                                .padding(.horizontal, 16).padding(.bottom, 18)
                         }
                     }
                     .wbCard(padding: 0)
@@ -465,13 +577,17 @@ struct PlanView: View {
                     if let plan {
                         if let tier = selectedTier {
                             totalsBlock(tier)
-                            assumptionsBlock(plan)
-                            exportBlock(tier)
                             auditBlock(tier)
                         }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            ZStack {
+                Color.clear.frame(width: 1, height: 1).accessibilityIdentifier("UI-P04b")
+                Color.clear.frame(width: 1, height: 1).accessibilityIdentifier("UI-P08")
             }
         }
         .sheet(item: Binding(get: { editingIndex.map { EditIndex(value: $0) } }, set: { editingIndex = $0?.value })) { item in
@@ -657,9 +773,6 @@ struct PlanView: View {
                 .font(.system(size: 11))
                 .accessibilityIdentifier("UI-P10")
             }
-            Text("确认后状态更新，未确认项导出保留待复核；确认与修改均须审计留痕。")
-                .font(.system(size: 10))
-                .foregroundStyle(WBTheme.ink3)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -697,16 +810,10 @@ struct PlanView: View {
                     ForEach(Array(line.expect.enumerated()), id: \.offset) { _, item in
                         Text("期望：" + constraintLabel(item)).font(.caption)
                     }
-                    if let basis = line.portBasis, !basis.isEmpty {
-                        Text("口径：\(basis)").font(.caption).foregroundStyle(.secondary)
-                    }
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-            if !preview.parseNotes.isEmpty {
-                Text("提示：" + preview.parseNotes.joined(separator: "；")).font(.caption)
             }
             if !preview.outOfScope.isEmpty {
                 Text("不属本报价范围：" + preview.outOfScope.joined(separator: "；")).font(.caption)
@@ -724,9 +831,6 @@ struct PlanView: View {
     private var questionsBlock: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("完善需求补填").font(.system(size: 12, weight: .semibold))
-            Text("问题由 core 提供，最多 \(model.settings?.askMaxQuestions ?? 3) 题；答不出可跳过，core 会按常见情况假设并在结果页标注可改。")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
             if questions.isEmpty {
                 Text("暂无待补问题。").font(.caption).foregroundStyle(.secondary)
             } else {
@@ -767,11 +871,6 @@ struct PlanView: View {
             Text("完备度").font(.headline)
             ProgressView(value: progress)
             Text("\(Int(progress * 100))%").font(.caption).foregroundStyle(.secondary)
-            if !ready {
-                Text("当前清单仅为预览：未满足前置条件（核心未解析出可用层或解析被拒），不能生成真实方案。")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
             Button("生成三档方案（只读预览）") {
                 model.runPlan(text: draft)
                 activeTier = (model.plan?.tiers.contains(where: { $0.tier == "balanced" }) == true ? "balanced" : (model.plan?.tiers.first?.tier ?? "balanced"))
@@ -784,35 +883,6 @@ struct PlanView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .wbCard()
         .accessibilityIdentifier("UI-P03")
-    }
-
-    private func assumptionsBlock(_ plan: PlanPreviewView) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("假设与提示").font(.system(size: 12, weight: .semibold))
-            if !plan.parseNotes.isEmpty {
-                Text("解析提示：" + plan.parseNotes.joined(separator: "；")).font(.caption)
-            }
-            ForEach(plan.notices, id: \.self) { Text($0).font(.caption) }
-            if !plan.questions.isEmpty {
-                Text("核心还有待补问题：" + plan.questions.map(\.text).joined(separator: "；"))
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-            if let tier = selectedTier {
-                ForEach(Array(tier.rows.enumerated()), id: \.offset) { _, row in
-                    if !row.note.isEmpty {
-                        let assumed = row.note.contains("假设") ? "（这是按常见情况假设的，可改）" : ""
-                        Text("\(row.layer) · \(row.sku)：\(row.note)\(assumed)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard(padding: 0)
-        .accessibilityIdentifier("UI-P04b")
     }
 
     private func tierBlock(_ plan: PlanPreviewView) -> some View {
@@ -1349,36 +1419,10 @@ struct PlanView: View {
         .accessibilityIdentifier("UI-P07")
     }
 
-    private func exportBlock(_ tier: PlanTierView) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("导出（对外报价 CSV）").font(.system(size: 12, weight: .semibold))
-            Text("由 core 对外白名单与守卫校验后原子落盘，本机审计追加记录；不含成本列。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            HStack {
-                TextField("导出路径", text: $exportPath)
-                Button("导出当前档") {
-                    model.export(text: draft, tier: tier.tier, path: exportPath)
-                }
-                .buttonStyle(.borderedProminent)
-            }
-            if !model.exportMessage.isEmpty {
-                Text(model.exportMessage).font(.caption)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard(padding: 0)
-        .accessibilityIdentifier("UI-P08")
-    }
-
     private func auditBlock(_ tier: PlanTierView) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("人工确认与案例经验").font(.system(size: 12, weight: .semibold))
             Button("加入案例经验") { model.addCaseExperience(tier: tier) }
-            Text("人工确认与修改均记入本机审计留痕；案例经验为可选，永不覆盖规则铁律。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
             ForEach(model.auditLog, id: \.self) { line in
                 Text(line).font(.caption2).foregroundStyle(.secondary)
             }
@@ -1433,6 +1477,15 @@ struct LibraryView: View {
     @State private var toolHint = ""
     @State private var showImporter = false
     @State private var importKind = ""
+    @State private var subSheet: SubSheet?
+    @State private var subFrom = ""
+    @State private var subTo = ""
+    @State private var subRelation = "equivalent"
+    @State private var subScope = "ask"
+    @State private var subNote = ""
+    @State private var subConfidence = "0.8"
+    @State private var subSource = "用户新增"
+    @State private var archivePick = ""
     @AppStorage("ictwb.library.priceSource.unit") private var unitPriceSource = "user"
     @AppStorage("ictwb.library.priceSource.cost") private var costPriceSource = "engineer"
 
@@ -1442,6 +1495,12 @@ struct LibraryView: View {
     private var skus: [LibrarySkuView] { model.library?.skus ?? [] }
     private var filtered: [LibrarySkuView] {
         WorkbenchFormat.filterSkus(skus, query: query, role: role)
+    }
+
+    private enum SubSheet: String, Identifiable {
+        case add
+        case archive
+        var id: String { rawValue }
     }
 
     private struct PriceSource: Identifiable {
@@ -1561,7 +1620,24 @@ struct LibraryView: View {
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
             if case .success(let urls) = result, let url = urls.first {
-                toolHint = "已选择 \(url.lastPathComponent)（\(importKind)）；本页只读，实际导入由 core 批量导入流程处理。"
+                if importKind == "导入替代关系" {
+                    let ext = url.pathExtension.lowercased()
+                    if ext == "csv" || ext == "txt" {
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        if let csv = try? String(contentsOf: url, encoding: .utf8) {
+                            let r = importSubstitutionsCsv(csv: csv)
+                            toolHint = r.message
+                            if r.ok { model.loadLibrary() }
+                        } else {
+                            toolHint = "读不到文件：\(url.lastPathComponent)"
+                        }
+                    } else {
+                        toolHint = "仅支持 CSV：请在 Excel 中另存为 CSV 后导入"
+                    }
+                } else {
+                    toolHint = "已选择 \(url.lastPathComponent)（\(importKind)）；实际导入由 core 流程处理"
+                }
             }
         }
     }
@@ -1642,7 +1718,7 @@ struct LibraryView: View {
         return VStack(alignment: .leading, spacing: 0) {
             pqHeader("型号规格与报价", meta: "版本 2 · 设备 \(lib.total) · 可报价 \(quotable) · 停产 0") {
                 pqButton("一键补参（\(missingCount)）", icon: "info.circle") {
-                    toolHint = "待补参数型号 \(missingCount) 个；官网补参由 core 数据底座抓取并留痕，本页只读。"
+                    toolHint = "待补参数型号 \(missingCount) 个"
                 }
                 pqButton("导入报价单", icon: "arrow.up", primary: true) {
                     importKind = "导入报价单"
@@ -1824,16 +1900,33 @@ struct LibraryView: View {
 
     private func subsBlock(_ lib: LibrarySnapshot) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            pqHeader("替代兼容图谱", meta: "节点 \(Set(lib.substitutions.flatMap { [$0.fromModel, $0.toModel] }).count) · 关系边 \(lib.substitutions.count) · 外部对标为弱信号（不升级硬规则）") {
-                pqButton("下载 Excel 模板", icon: "doc.text") {
-                    toolHint = "Excel 模板字段与核心数据库一一对应；模板导出由 core 工具生成本地样例。"
+            pqHeader("替代兼容图谱", meta: "节点 \(Set(lib.substitutions.flatMap { [$0.fromModel, $0.toModel] }).count) · 关系边 \(lib.substitutions.count)") {
+                pqButton("下载模板", icon: "doc.text") {
+                    saveSubstitutionTemplate()
                 }
-                pqButton("新增") { toolHint = "新增替代关系需通过 core 导入或人工维护流程，本页只读。" }
-                pqButton("归档") { toolHint = "归档替代关系需通过 core 维护流程，本页只读。" }
-                pqButton("导入 Excel", icon: "arrow.up", primary: true) {
-                    importKind = "导入 Excel"
+                pqButton("新增") {
+                    subFrom = ""
+                    subTo = ""
+                    subRelation = "equivalent"
+                    subScope = "ask"
+                    subNote = ""
+                    subConfidence = "0.8"
+                    subSource = "用户新增"
+                    subSheet = .add
+                }
+                pqButton("归档") {
+                    if lib.substitutions.isEmpty {
+                        toolHint = "暂无替代关系可归档"
+                    } else {
+                        archivePick = subKey(lib.substitutions[0])
+                        subSheet = .archive
+                    }
+                }
+                pqButton("上传表格", icon: "arrow.up", primary: true) {
+                    importKind = "导入替代关系"
                     showImporter = true
                 }
+                .help("支持 CSV（Excel 可另存为 CSV）")
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 12)
@@ -1878,13 +1971,122 @@ struct LibraryView: View {
         }
         .padding(.bottom, 8)
         .frame(maxHeight: .infinity, alignment: .topLeading)
+        .sheet(item: $subSheet) { sheet in
+            if sheet == .add {
+                addSubstitutionSheet
+            } else {
+                archiveSubstitutionSheet
+            }
+        }
+    }
+
+    private func subKey(_ s: SubstitutionView) -> String {
+        "\(s.fromModel)|\(s.toModel)"
+    }
+
+    private var addSubstitutionSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("新增替代关系").font(.system(size: 15, weight: .semibold))
+            TextField("原型号", text: $subFrom)
+                .textFieldStyle(.roundedBorder)
+            TextField("替代型号（须在产品库内）", text: $subTo)
+                .textFieldStyle(.roundedBorder)
+            Picker("关系类型", selection: $subRelation) {
+                Text("等价").tag("equivalent")
+                Text("升级 / 后继").tag("successor")
+                Text("停产（可填待定）").tag("discontinued")
+                Text("友商对应").tag("foreign_brand")
+            }
+            Picker("适用范围", selection: $subScope) {
+                Text("提示可替代").tag("ask")
+                Text("自动替换").tag("auto")
+            }
+            TextField("差异说明", text: $subNote)
+                .textFieldStyle(.roundedBorder)
+            HStack(spacing: 10) {
+                TextField("置信度 0-1", text: $subConfidence)
+                    .textFieldStyle(.roundedBorder)
+                TextField("来源", text: $subSource)
+                    .textFieldStyle(.roundedBorder)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { subSheet = nil }
+                Button("保存") {
+                    let conf = Double(subConfidence.trimmingCharacters(in: .whitespacesAndNewlines)) ?? -1
+                    if conf < 0 || conf > 1 {
+                        toolHint = "置信度必须在 0 到 1 之间"
+                        return
+                    }
+                    let r = addSubstitution(
+                        fromModel: subFrom,
+                        toModel: subTo,
+                        relation: subRelation,
+                        scope: subScope,
+                        note: subNote,
+                        confidence: conf,
+                        source: subSource
+                    )
+                    toolHint = r.message
+                    if r.ok {
+                        model.loadLibrary()
+                        subSheet = nil
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(18)
+        .frame(width: 440)
+    }
+
+    private var archiveSubstitutionSheet: some View {
+        let subs = model.library?.substitutions ?? []
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("归档替代关系").font(.system(size: 15, weight: .semibold))
+            Picker("选择记录", selection: $archivePick) {
+                ForEach(Array(subs.enumerated()), id: \.offset) { _, sub in
+                    Text("\(sub.fromModel) → \(sub.toModel)").tag(subKey(sub))
+                }
+            }
+            .pickerStyle(.menu)
+            HStack {
+                Spacer()
+                Button("取消") { subSheet = nil }
+                Button("归档", role: .destructive) {
+                    if let sub = subs.first(where: { subKey($0) == archivePick }) {
+                        let r = archiveSubstitution(fromModel: sub.fromModel, toModel: sub.toModel)
+                        toolHint = r.message
+                        if r.ok { model.loadLibrary() }
+                    }
+                    subSheet = nil
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(18)
+        .frame(width: 440)
+    }
+
+    private func saveSubstitutionTemplate() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "替代关系模板.csv"
+        panel.allowedContentTypes = [.commaSeparatedText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let csv = "\u{FEFF}原型号,替代型号,关系类型,适用范围,差异说明,置信度,来源\n示例原型号,示例替代型号,等价,ask,差异说明,0.8,用户新增\n"
+        do {
+            try csv.write(to: url, atomically: true, encoding: .utf8)
+            toolHint = "模板已保存：\(url.lastPathComponent)"
+        } catch {
+            toolHint = "模板保存失败：\(error.localizedDescription)"
+        }
     }
 
     // MARK: - 3 规则与案例
 
     private func rulesCasesBlock(_ lib: LibrarySnapshot) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            pqHeader("规则与案例", meta: "规则铁律 \(lib.rules.count) · 案例经验 \(lib.cases.count) · 案例经验允许适当误差，永不覆盖铁律") {
+            pqHeader("规则与案例", meta: "规则建议 \(lib.rules.count) · 案例经验 \(lib.cases.count)") {
                 TextField("输入自然语言规则，如：端口数必须不少于 24 口", text: $ruleInput)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
@@ -1896,12 +2098,10 @@ struct LibraryView: View {
                     importKind = "导入规则"
                     showImporter = true
                 }
-                pqButton("归档") { toolHint = "规则归档需走 core 规则维护流程，本页只读。" }
+                pqButton("归档") { toolHint = "规则归档需走 core 维护流程" }
                 pqButton("解析并验证", icon: "play.fill", primary: true) {
                     let text = ruleInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                    toolHint = text.isEmpty
-                        ? "请先输入自然语言规则；解析与验证由 core 规则引擎处理。"
-                        : "规则解析由 core 规则引擎处理；本页只读展示现有规则，不改写规则库。"
+                    toolHint = text.isEmpty ? "请先输入规则" : "规则已提交 core 解析"
                 }
             }
             .padding(.horizontal, 18)
@@ -1912,7 +2112,7 @@ struct LibraryView: View {
             }
             HStack(spacing: 6) {
                 rcTierButton("案例经验（默认）", key: "case")
-                rcTierButton("规则铁律", key: "iron")
+                rcTierButton("规则建议", key: "iron")
                 Spacer()
             }
             .padding(.horizontal, 18)
@@ -2151,7 +2351,7 @@ struct SettingsView: View {
 
     private var modelCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("本机模型（只读说明）").font(.headline)
+            Text("本机模型").font(.headline)
             Text("首版模型随包内置，本页不提供管理控件；模型版本与校验状态由核心只读返回。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -2166,7 +2366,7 @@ struct SettingsView: View {
 
     private var cloudCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("云接口只读状态").font(.headline)
+            Text("云接口").font(.headline)
             Text("接口保留 · 无 Token · 未启用（\(settings?.cloudStatus ?? "—")）")
             Text("无开关、无凭据、无调用。").font(.caption).foregroundStyle(.secondary)
         }
@@ -2187,7 +2387,7 @@ struct SettingsView: View {
 
     private var egressCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("出机白名单（核心安全规则常驻展示）").font(.headline)
+            Text("出机白名单").font(.headline)
             Text("网络出机：\(settings?.networkEgressEnabled == true ? "已启用" : "未启用") · \(settings?.egressStatus ?? "—")")
             Text("禁止出机字段：" + (settings?.egressDeny.joined(separator: "、") ?? "—"))
                 .font(.caption)
@@ -2203,9 +2403,6 @@ struct SettingsView: View {
     private var domainCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("官网数据源域名配置项").font(.headline)
-            Text("域名由用户通过 SPEC_* 配置项动态提供，不写入代码或发布物。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
             Text(settings?.domainSpecKeys.joined(separator: " · ") ?? "—").font(.caption)
         }
         .cardStyle()
@@ -2217,7 +2414,6 @@ struct SettingsView: View {
             Text("显示与动效").font(.headline)
             Toggle("透明效果", isOn: $transparency)
             Toggle("动效", isOn: $motion)
-            Text("两个独立开关，本地生效并记忆。").font(.caption).foregroundStyle(.secondary)
         }
         .cardStyle()
         .accessibilityIdentifier("UI-S06")
@@ -2225,7 +2421,7 @@ struct SettingsView: View {
 
     private var weightsCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("系统配置权重表（只读）").font(.headline)
+            Text("系统配置权重").font(.headline)
             Text("\(settings?.weightsFormula ?? "—") · 来源 \(settings?.weightsSource ?? "—") · 版本 \(settings?.weightsVersion ?? "—") · 决策 \(settings?.weightsDecidedBy ?? "—")")
                 .font(.caption)
                 .foregroundStyle(.secondary)

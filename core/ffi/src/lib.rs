@@ -710,6 +710,268 @@ pub fn library_snapshot() -> LibrarySnapshot {
     }
 }
 
+/// 替代关系写入结果（新增 / 归档 / 导入）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record, serde::Serialize)]
+pub struct SubstitutionMutationView {
+    pub ok: bool,
+    pub message: String,
+}
+
+fn relation_code(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "equivalent" | "等价" | "同档" | "可互换" => Some("equivalent"),
+        "successor" | "升级" | "后继" | "替代" => Some("successor"),
+        "discontinued" | "停产" => Some("discontinued"),
+        "foreign_brand" | "友商" | "外品牌" => Some("foreign_brand"),
+        _ => None,
+    }
+}
+
+fn scope_code(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" | "自动" | "自动替换" => "auto",
+        _ => "ask",
+    }
+}
+
+fn insert_substitution_row(
+    conn: &rusqlite::Connection,
+    from_model: &str,
+    to_model: &str,
+    relation: &str,
+    scope: &str,
+    note: &str,
+    confidence: f64,
+    source: &str,
+) -> Result<(), String> {
+    let from_model = from_model.trim();
+    let to_model = to_model.trim();
+    if from_model.is_empty() || to_model.is_empty() {
+        return Err("原型号与替代型号都不能为空".into());
+    }
+    if from_model == to_model {
+        return Err("原型号与替代型号不能相同".into());
+    }
+    if !(0.0..=1.0).contains(&confidence) {
+        return Err("置信度必须在 0 到 1 之间".into());
+    }
+    if relation != "discontinued" {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sku WHERE sku_id = ?1",
+                [to_model],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("查产品库失败：{e}"))?;
+        if exists == 0 {
+            return Err(format!("替代型号 {to_model} 不在产品库"));
+        }
+    }
+    let source = if source.trim().is_empty() {
+        "用户新增"
+    } else {
+        source.trim()
+    };
+    conn.execute(
+        "INSERT INTO substitution_graph \
+         (from_model, to_model, relation, scope, note, confidence, source, reviewed, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, strftime('%Y-%m-%d %H:%M:%S','now')) \
+         ON CONFLICT(from_model, to_model) DO UPDATE SET \
+         relation = excluded.relation, scope = excluded.scope, note = excluded.note, \
+         confidence = excluded.confidence, source = excluded.source, reviewed = 0",
+        rusqlite::params![
+            from_model,
+            to_model,
+            relation,
+            scope,
+            note.trim(),
+            confidence,
+            source
+        ],
+    )
+    .map_err(|e| format!("写入替代关系失败：{e}"))?;
+    Ok(())
+}
+
+fn csv_fields(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cur.push('"');
+                let _ = chars.next();
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => {
+                out.push(cur.trim().to_string());
+                cur.clear();
+            }
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur.trim().to_string());
+    out
+}
+
+/// 新增 / 覆盖一条替代关系（写入本机库 `.local/ictwb.db`，只写替代表）。
+#[uniffi::export]
+pub fn add_substitution(
+    from_model: String,
+    to_model: String,
+    relation: String,
+    scope: String,
+    note: String,
+    confidence: f64,
+    source: String,
+) -> SubstitutionMutationView {
+    let Some(relation) = relation_code(&relation) else {
+        return SubstitutionMutationView {
+            ok: false,
+            message: "关系类型只能是等价 / 升级 / 停产 / 友商".into(),
+        };
+    };
+    let scope = scope_code(&scope);
+    let path = db_file();
+    let conn = match rusqlite::Connection::open(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            return SubstitutionMutationView {
+                ok: false,
+                message: format!("打不开产品库 {path}：{e}"),
+            }
+        }
+    };
+    match insert_substitution_row(
+        &conn,
+        &from_model,
+        &to_model,
+        relation,
+        scope,
+        &note,
+        confidence,
+        &source,
+    ) {
+        Ok(()) => SubstitutionMutationView {
+            ok: true,
+            message: format!("已保存：{from_model} → {to_model}"),
+        },
+        Err(message) => SubstitutionMutationView { ok: false, message },
+    }
+}
+
+/// 归档（删除）一条替代关系。
+#[uniffi::export]
+pub fn archive_substitution(from_model: String, to_model: String) -> SubstitutionMutationView {
+    let path = db_file();
+    let conn = match rusqlite::Connection::open(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            return SubstitutionMutationView {
+                ok: false,
+                message: format!("打不开产品库 {path}：{e}"),
+            }
+        }
+    };
+    match conn.execute(
+        "DELETE FROM substitution_graph WHERE from_model = ?1 AND to_model = ?2",
+        rusqlite::params![from_model.trim(), to_model.trim()],
+    ) {
+        Ok(n) if n > 0 => SubstitutionMutationView {
+            ok: true,
+            message: format!("已归档：{from_model} → {to_model}"),
+        },
+        Ok(_) => SubstitutionMutationView {
+            ok: false,
+            message: "未找到这条替代关系".into(),
+        },
+        Err(e) => SubstitutionMutationView {
+            ok: false,
+            message: format!("归档失败：{e}"),
+        },
+    }
+}
+
+/// 批量导入替代关系 CSV（表头：原型号,替代型号,关系类型,适用范围,差异说明,置信度,来源）。
+#[uniffi::export]
+pub fn import_substitutions_csv(csv: String) -> SubstitutionMutationView {
+    let path = db_file();
+    let conn = match rusqlite::Connection::open(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            return SubstitutionMutationView {
+                ok: false,
+                message: format!("打不开产品库 {path}：{e}"),
+            }
+        }
+    };
+    let mut ok_count = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+    for (idx, line) in csv.lines().enumerate() {
+        let trimmed = line.trim().trim_start_matches('\u{feff}');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let fields = csv_fields(trimmed);
+        if idx == 0 && fields.first().map(|s| s.contains("原型号")).unwrap_or(false) {
+            continue;
+        }
+        if fields.len() < 2 {
+            errors.push(format!("第 {} 行字段不足", idx + 1));
+            continue;
+        }
+        let from_model = &fields[0];
+        let to_model = &fields[1];
+        let relation_raw = fields.get(2).map(String::as_str).unwrap_or("equivalent");
+        let Some(relation) = relation_code(relation_raw) else {
+            errors.push(format!("第 {} 行关系类型不认识：{relation_raw}", idx + 1));
+            continue;
+        };
+        let scope = scope_code(fields.get(3).map(String::as_str).unwrap_or("ask"));
+        let note = fields.get(4).map(String::as_str).unwrap_or("");
+        let confidence = fields
+            .get(5)
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.parse::<f64>().unwrap_or(f64::NAN))
+            .unwrap_or(0.8);
+        if confidence.is_nan() {
+            errors.push(format!("第 {} 行置信度不是数字", idx + 1));
+            continue;
+        }
+        let source = fields.get(6).map(String::as_str).unwrap_or("");
+        match insert_substitution_row(
+            &conn,
+            from_model,
+            to_model,
+            relation,
+            scope,
+            note,
+            confidence,
+            source,
+        ) {
+            Ok(()) => ok_count += 1,
+            Err(e) => errors.push(format!("第 {} 行：{e}", idx + 1)),
+        }
+    }
+    if ok_count == 0 && errors.is_empty() {
+        return SubstitutionMutationView {
+            ok: false,
+            message: "CSV 里没有可导入的行".into(),
+        };
+    }
+    let mut message = format!("已导入 {ok_count} 条");
+    if !errors.is_empty() {
+        message.push_str(&format!("，跳过 {} 条：{}", errors.len(), errors.join("；")));
+    }
+    SubstitutionMutationView {
+        ok: ok_count > 0,
+        message,
+    }
+}
+
 /// 机框可选子件（只读展示行，来自 `sku` + `composition_edge`）。
 #[derive(Debug, Clone, PartialEq, uniffi::Record, serde::Serialize)]
 pub struct PartOptionView {
@@ -1064,6 +1326,19 @@ pub fn plan_preview(text: String) -> PlanPreviewView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn substitution_helpers_parse_aliases_and_csv_fields() {
+        assert_eq!(relation_code("等价"), Some("equivalent"));
+        assert_eq!(relation_code("successor"), Some("successor"));
+        assert_eq!(relation_code("乱写"), None);
+        assert_eq!(scope_code("自动"), "auto");
+        assert_eq!(scope_code("问一下"), "ask");
+        assert_eq!(
+            csv_fields("A,B,等价,ask,\"高 26 元, 可换\",0.9,用户"),
+            vec!["A", "B", "等价", "ask", "高 26 元, 可换", "0.9", "用户"]
+        );
+    }
 
     #[test]
     fn engine_status_reads_real_core_constants() {
