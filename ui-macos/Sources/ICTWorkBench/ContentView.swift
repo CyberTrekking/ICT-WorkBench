@@ -34,13 +34,13 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             WBAmbientBackdrop()
-            GlassEffectContainer(spacing: 18) {
+            GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 0) {
                     sidebar
                         .frame(width: collapsed ? 56 : CGFloat(sidebarWidth))
                         .padding(.leading, 12)
                         .padding(.vertical, 12)
-                        .padding(.trailing, 12)
+                        .padding(.trailing, 14)
                         .animation(.snappy(duration: 0.26), value: collapsed)
                         .animation(.interactiveSpring(response: 0.25, dampingFraction: 0.9), value: sidebarWidth)
                     VStack(spacing: 0) {
@@ -129,10 +129,6 @@ struct ContentView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "square.grid.2x2.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(WBTheme.accent)
-                    .frame(width: 18)
                 if !collapsed {
                     Text("ICT WorkBench")
                         .font(.system(size: 13, weight: .bold))
@@ -141,8 +137,8 @@ struct ContentView: View {
                         .minimumScaleFactor(0.75)
                         .layoutPriority(1)
                         .transition(.opacity.animation(.easeOut(duration: 0.14)))
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
                 Button {
                     withAnimation(.snappy(duration: 0.26)) {
                         collapsed.toggle()
@@ -150,20 +146,21 @@ struct ContentView: View {
                     }
                 } label: {
                     Image(systemName: collapsed ? "sidebar.right" : "sidebar.left")
-                        .font(.system(size: 12))
+                        .font(.system(size: collapsed ? 15 : 12, weight: collapsed ? .semibold : .regular))
                         .foregroundStyle(WBTheme.ink3)
-                        .frame(width: 22, height: 22)
-                        .wbGlass(RoundedRectangle(cornerRadius: 7, style: .continuous), interactive: true, spotlight: false)
+                        .frame(width: collapsed ? 28 : 22, height: collapsed ? 28 : 22)
+                        .wbGlass(RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true, spotlight: false)
                 }
                 .buttonStyle(.wbPressable)
                 .help(collapsed ? "展开侧栏" : "折叠侧栏")
             }
-            .padding(.horizontal, collapsed ? 11 : 11)
+            .frame(maxWidth: .infinity, alignment: collapsed ? .center : .leading)
+            .padding(.horizontal, collapsed ? 0 : 11)
             .padding(.top, 16)
             .padding(.bottom, 12)
             Divider().overlay(WBTheme.line)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: collapsed ? 6 : 3) {
                 navItem(.plan, title: "出方案", icon: "square.and.pencil")
                     .keyboardShortcut("1", modifiers: .command)
                     .accessibilityIdentifier("UI-G01")
@@ -174,6 +171,28 @@ struct ContentView: View {
             .padding(.top, 12)
 
             Spacer(minLength: 8)
+
+            if collapsed {
+                let settingsActive = (tab ?? .plan) == .settings
+                Button {
+                    withAnimation(.snappy(duration: 0.22)) { tab = .settings }
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(settingsActive ? WBTheme.accentInk : WBTheme.ink2)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 40)
+                        .background { activeIndicator(settingsActive, radius: 12) }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.wbPressable)
+                .keyboardShortcut("3", modifiers: .command)
+                .help("设置")
+                .accessibilityIdentifier("UI-G05")
+                .padding(.horizontal, 8)
+                .padding(.bottom, 12)
+                .transition(.opacity)
+            }
 
             if !collapsed {
                 VStack(alignment: .leading, spacing: 0) {
@@ -272,15 +291,12 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "shippingbox")
-                        .font(.system(size: 13, weight: .medium))
-                        .frame(width: 18)
+                        .font(.system(size: collapsed ? 18 : 13, weight: collapsed ? .semibold : .medium))
                     if !collapsed {
                         Text("产品库")
                             .font(.system(size: 13, weight: active ? .semibold : .regular))
                             .lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                    if !collapsed {
+                        Spacer(minLength: 0)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(WBTheme.ink3)
@@ -289,9 +305,11 @@ struct ContentView: View {
                     }
                 }
                 .foregroundStyle(active ? WBTheme.accentInk : WBTheme.ink2)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 9)
-                .background { activeIndicator(active) }
+                .frame(maxWidth: .infinity, alignment: collapsed ? .center : .leading)
+                .frame(height: collapsed ? 40 : nil)
+                .padding(.horizontal, collapsed ? 0 : 11)
+                .padding(.vertical, collapsed ? 0 : 9)
+                .background { activeIndicator(active, radius: collapsed ? 12 : 10) }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.wbPressable)
@@ -394,20 +412,21 @@ struct ContentView: View {
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(width: 18)
+                    .font(.system(size: collapsed ? 18 : 13, weight: collapsed ? .semibold : .medium))
                 if !collapsed {
                     Text(title)
                         .font(.system(size: 13, weight: active ? .semibold : .regular))
                         .lineLimit(1)
                         .transition(.opacity.animation(.easeOut(duration: 0.14)))
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
             }
             .foregroundStyle(active ? WBTheme.accentInk : WBTheme.ink2)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-            .background { activeIndicator(active) }
+            .frame(maxWidth: .infinity, alignment: collapsed ? .center : .leading)
+            .frame(height: collapsed ? 40 : nil)
+            .padding(.horizontal, collapsed ? 0 : 11)
+            .padding(.vertical, collapsed ? 0 : 9)
+            .background { activeIndicator(active, radius: collapsed ? 12 : 10) }
             .contentShape(Rectangle())
         }
         .buttonStyle(.wbPressable)
