@@ -4,7 +4,8 @@
 盯住用户截图复现的「24 口核心框式交换机」以及独立复核给过的反例：
 B1 否定框式不判机框；B2 非接入核心不降成接入机；B4 千兆电口不误报无法核实；
 B5 默认框式提示不冒充「数据缺口」，加容量要求能选更高档机框。
-案例9 二层不抬三层由 check_all_cases.py 对基线兜底。
+D-787 终局口径（R-30 §7 B3 选项②）：核心 / 汇聚层一律按已验证三层配，客户写二层也强抬
+三层并输出成本增量+需人工确认偏离；案例9 新基线由 check_all_cases.py 兜底。
 没有二进制或库时跳过（干净 clone 不拦人）。
 """
 from __future__ import annotations
@@ -110,6 +111,22 @@ def main() -> int:
             "24口核心交换机 避免使用二层交换机",
             "24口核心交换机 反对使用二层交换机",
             "支持二层交换机功能的24口核心交换机",
+            # R-30 第五轮 §15.4：带「的」的否定仍是否定
+            "24口核心交换机 不需要额外的二层交换机",
+            "24口核心交换机 不需要额外部署的二层交换机",
+            "24口核心交换机 无需额外采购的二层交换机",
+            "24口核心交换机 不需要单独采购的二层交换机",
+            "24口核心交换机 不需要多余的二层交换机",
+            "24口核心交换机 不需要额外的二层网管交换机",
+            # 连接 / 管理 / 兼容 / 功能描述不是二层设备规格
+            "24口核心交换机 用于连接二层交换机",
+            "24口核心交换机 连接二层交换机",
+            "24口核心交换机 下挂二层交换机",
+            "24口核心交换机 管理二层交换机",
+            "24口核心交换机 兼容二层交换机",
+            "24口核心交换机 支持二层交换机的功能",
+            "24口核心交换机 支持二层交换机转发功能",
+            "24口核心交换机 支持二层交换机 功能",
         ]):
             p = tmp / f"b6_{i}.json"
             d = demand(text, p)
@@ -120,25 +137,55 @@ def main() -> int:
             ms = row_models(out)
             assert ms and all(m in layer3 for m in ms), \
                 f"B6 核心需求选到非三层机型: {text} -> {ms}"
-        # B6 正例：明确二层设备规格仍认，且 plan 确实是二层直配、不被强抬三层
+        # B7：设备定语里的「非」不得让核心/汇聚层三层准入失效
         for i, text in enumerate([
-            "24口二层核心交换机",
+            "核心层 24口非网管交换机 1台",
+            "汇聚层 24口非PoE交换机 1台",
+            "汇聚层 24口非网管二层交换机 1台",
+        ]):
+            p = tmp / f"b7_{i}.json"
+            d = demand(text, p)
+            out = plan(d, p)
+            ms = row_models(out)
+            assert ms and all(m in layer3 for m in ms), \
+                f"B7 非网管/非PoE 旁路了核心/汇聚三层准入: {text} -> {ms}"
+        # B6 / B3-R2 明写二层规格要识别；接入层照原话直配二层，核心 / 汇聚层一律抬三层并出偏离
+        for i, text in enumerate([
             "24口二层网管交换机",
             "二层网管交换机，24口",
             "24口二层千兆PoE网管交换机",
             "二层24口千兆网管交换机",
-            "汇聚层 二层24口千兆网管交换机 1台",
             "不需要冗余的二层交换机 24口",
+            "24口无风扇二层交换机",
+            "24口非网管二层交换机",
+            "24口全千兆无阻塞二层交换机",
+            "24口特别版二层交换机",
         ]):
             p = tmp / f"b6p_{i}.json"
             d = demand(text, p)
             l = d["lines"][0]
-            assert l.get("layer2_only"), f"B6 明写二层规格未识别: {text} -> {l}"
+            assert l.get("layer2_only"), f"明写二层规格未识别: {text} -> {l}"
             out = plan(d, p)
             ms = row_models(out)
             assert ms and all(m not in layer3 for m in ms), \
-                f"B6 明写二层规格被强抬三层: {text} -> {ms}"
-        # B6 同名两行：只有明写二层的第一行豁免，第二行仍走三层准入
+                f"接入层明写二层规格不应被强抬三层: {text} -> {ms}"
+        for i, text in enumerate([
+            "24口二层核心交换机",
+            "汇聚层 二层24口千兆网管交换机 1台",
+            "汇聚层 24口无风扇二层网管交换机 1台",
+            "汇聚层 24口无阻塞二层网管交换机 1台",
+        ]):
+            p = tmp / f"b6core_{i}.json"
+            d = demand(text, p)
+            l = d["lines"][0]
+            assert l.get("layer2_only") or "二层" in l["label"], f"明写二层规格未识别: {text} -> {l}"
+            out = plan(d, p)
+            ms = row_models(out)
+            assert ms and all(m in layer3 for m in ms), \
+                f"核心/汇聚层写二层也必须按三层配: {text} -> {ms}"
+            assert "客户写的是二层" in out and "需人工确认" in out and "成本增加" in out, \
+                f"强抬三层缺成本增量+人工确认偏离: {text}"
+        # 同名两行：核心/汇聚层两行都按三层配（layer2_only 只是提示标记，不再是豁免开关）
         dup = {
             "title": "t",
             "lines": [
@@ -157,10 +204,10 @@ def main() -> int:
                 parts = ln.strip().split(",")
                 if len(parts) >= 4 and parts[0] == "汇聚交换机" and parts[2] == "1":
                     rows.append(parts[1])
-        assert len(rows) >= 2 and rows[0] != rows[1], \
-            f"B6 同名第二行白蹭二层豁免: {rows[:2]}"
-        assert rows[0] not in layer3 and rows[1] in layer3, \
-            f"B6 同名两行应一行二层、一行三层: {rows[:2]}"
+        assert len(rows) >= 2, f"同名两行缺行: {rows[:2]}"
+        assert rows[0] in layer3 and rows[1] in layer3, \
+            f"核心/汇聚同名两行应都按三层配: {rows[:2]}"
+        assert outdup.count("客户写的是二层") == 1, "只有明写二层的行出偏离提示，第二行不应重复"
         # B4 千兆电口不误报电口数无法核实
         p4 = tmp / "b4.json"
         out4 = plan(demand("24个千兆电口 核心框式交换机", p4), p4)

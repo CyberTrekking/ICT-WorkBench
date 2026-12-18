@@ -113,6 +113,28 @@ def sweep_one(path: Path, tmpdir: Path) -> tuple[str, list[str], list[str]]:
     if CANDIDATE_MARK not in out2 and CANDIDATE_MARK not in err2:
         problems.append("配单没跑到出候选（输出里没有「成品候选」）")
         return "broken", [], problems
+    # D-788（R-30 §7 B3 选项②）：案例9 汇聚行明写二层，核心/汇聚一律按三层配，
+    # 必须留下成本增量 + 需人工确认的偏离文案，且所选汇聚机型必须是已验证三层机。
+    if path.name.startswith("案例9"):
+        merged = out2 + err2
+        if "客户写的是二层" not in merged or "需人工确认" not in merged or "成本增加" not in merged:
+            problems.append("案例9 汇聚行写二层按三层配但缺成本增量/人工确认偏离文案")
+        import sqlite3
+
+        with sqlite3.connect(DB) as con:
+            layer3 = {
+                r[0]
+                for r in con.execute(
+                    "select sku_model from sku_param_live where slot_id='layer3' "
+                    "and norm_value='true' and verified=1 and manual_entry=0"
+                )
+            }
+        agg = re.findall(r"^\s*监控汇聚网管交换机,([^,]+),", out2, flags=re.M)
+        if not agg:
+            problems.append("案例9 未找到汇聚行机型")
+        for m in agg:
+            if m not in layer3:
+                problems.append(f"案例9 汇聚行仍选非三层机型 {m}")
     return "ok", AMOUNT_RE.findall(out2), problems
 
 

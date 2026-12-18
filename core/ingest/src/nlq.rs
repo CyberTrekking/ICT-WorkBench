@@ -1167,11 +1167,15 @@ pub fn rewrite_plus_port_spec(text: &str) -> String {
 
 /// D-344：写了「授权 / 数据对接平台 / 云管 / VLAN / ACL」且没明写「非网管」时，
 /// 该行只留网管机型；收紧后没有候选再退回原池并出声（在 plan.rs 处理）。
-/// 客户明确写「二层交换机 / 二层网管」等排他规格，代表他就要二层设备；核心 / 汇聚层的三层准入
-/// 不能把人家写明的二层规格抬成三层（案例9 汇聚行就是「二层网管交换机」）。
+/// 客户明确写「二层交换机 / 二层网管」等设备规格时，标成 `layer2_only`。
+/// D-787 终局口径（R-30 §7 B3 选项②）：核心 / 汇聚层一律按已验证三层配，不拿二层接入机顶替；
+/// 这个标记只用于生成「客户写二层、按三层配，成本增加多少、需人工确认」的偏离提示，
+/// 不再作为跳过三层准入的豁免开关。
 ///
-/// 不能宽成「含 二层 + 网络/交换」：`非二层` / `不需要二层` 是否定，`支持二层交换` / `二层转发`
-/// 是能力描述（R-30 第二轮复核 B6 反例），都不能当成客户只要二层。
+/// 只认「二层」直接修饰设备名（二层交换机 / 二层网管交换机 / 二层核心交换机 / 二层网管）。
+/// 否定（不需要额外的/无需采购的/不要求/没有/非二层）、场景与连接（用于连接/下挂/管理/兼容）、
+/// 能力描述（支持二层交换机的功能 / 转发功能 / 功能）都不算；设备定语里的 无风扇 / 无阻塞 /
+/// 非网管 / 特别版 不算否定（R-30 第五轮 B3-R2 / B6-R3 / B6-R4）。
 pub fn wants_layer2_line(seg: &str) -> bool {
     let up = seg.to_uppercase();
     // 英文：`L2 SWITCH` / `LAYER 2` 也要先排除 NOT / NO / SUPPORT / FOR 等否定或场景前缀。
@@ -1183,15 +1187,12 @@ pub fn wants_layer2_line(seg: &str) -> bool {
     {
         return true;
     }
-    // 中文：只认「二层」直接修饰设备名（二层交换机 / 二层网管交换机 / 二层核心交换机 / 二层网管）。
-    // 不认任意 12 字窗口：「支持二层交换的 24 口核心交换机」「用于二层网络的核心交换机」都会被窗口误伤。
-    let neg_tail = [
-        "非", "不是", "并非", "不需要支持", "不需要", "不要支持", "不要", "不要求支持", "不要求",
-        "不用支持", "不用", "不支持", "不能支持", "不能", "不能用", "不能采用", "没有", "无",
-        "拒绝", "不想要支持", "不想要", "拒绝支持", "禁止", "不具备", "未要求", "不打算",
-        "不准备", "不准", "不许", "不得", "勿", "不采用", "不使用", "不选", "不配", "无需", "别配",
+    let neg_phrases = [
+        "不需要", "无需", "不用", "不要求", "不要", "不能", "不支持", "禁止", "拒绝", "避免",
+        "反对", "没有", "不含", "并非", "不是", "不打算", "不准备", "不建议", "不准", "不许",
+        "不得", "勿", "未要求", "不采用", "不使用", "不选", "不配", "不想要", "不具备",
     ];
-    let neg_chars = ["不", "非", "禁", "勿", "拒绝", "没有", "无", "别", "未", "避免", "反对"];
+    let scene_before = ["连接", "下挂", "管理", "兼容", "对接", "上联", "用于连接", "连到"];
     let mut from = 0usize;
     while let Some(rel) = seg[from..].find("二层") {
         let idx = from + rel;
@@ -1199,17 +1200,24 @@ pub fn wants_layer2_line(seg: &str) -> bool {
         let before_clause = before
             .rsplit(|c| matches!(c, '，' | ',' | '。' | '；' | ';' | '\n'))
             .next()
-            .unwrap_or(before);
-        // 否定词可以有动词/能愿词隔开（禁止使用 / 不打算用 / 不能使用 / 不建议用 / 不准备采用），
-        // 所以看「二层」前同一小句最近 8 个字里有没有否定字；带「的」的定语（不需要冗余的二层交换机）不算否定二层。
+            .unwrap_or(before)
+            .trim_end();
         let tail: String = {
-            let mut cs: Vec<char> = before_clause.chars().rev().take(8).collect();
+            let mut cs: Vec<char> = before_clause.chars().rev().take(12).collect();
             cs.reverse();
             cs.into_iter().collect()
         };
-        let negated = (neg_tail.iter().any(|n| before.ends_with(n)))
-            || (!tail.contains('的') && neg_chars.iter().any(|n| tail.contains(n)));
-        if negated {
+        // 「不需要冗余的二层交换机」是“别配多余的二层”而不是“只要二层”，保留作正例的只有「冗余」类修饰。
+        let redundant_only = tail.contains("冗余")
+            && ["不需要", "无需", "不要", "不用"]
+                .iter()
+                .any(|n| tail.contains(n));
+        let negated = (!redundant_only && neg_phrases.iter().any(|n| tail.contains(n)))
+            || before_clause.chars().last().is_some_and(|c| matches!(c, '不' | '非' | '禁' | '勿' | '无' | '未'));
+        let scene = scene_before
+            .iter()
+            .any(|v| before_clause.trim_end().ends_with(v));
+        if negated || scene {
             from = idx + "二层".len();
             continue;
         }
@@ -1219,19 +1227,21 @@ pub fn wants_layer2_line(seg: &str) -> bool {
             .take_while(|c| !matches!(c, '，' | ',' | '。' | '；' | ';' | '\n'))
             .collect();
         // 直接修饰：在「二层」之后同一小句里出现「交换机」，中间允许 24口 / 千兆 / PoE / 网管 等定语，
-        // 但不能有「的 / 网络 / 支持 / 用于 / 交换 / 转发」这类短语隔断（否则是能力描述或场景）。
+        // 但不能有「的 / 网络 / 支持 / 用于 / 交换 / 转发 / 连接 / 兼容」这类短语隔断。
         let direct = if let Some(pos) = clause.find("交换机") {
             let mods = &clause[..pos];
-            let after_dev = &clause[pos + "交换机".len()..];
-            !(after_dev.starts_with("功能") || after_dev.starts_with("能力") || after_dev.starts_with("特性"))
+            let after_dev = clause[pos + "交换机".len()..].trim_start();
+            let after_dev = after_dev.strip_prefix('的').map(str::trim_start).unwrap_or(after_dev);
+            !(after_dev.starts_with("功能")
+                || after_dev.starts_with("能力")
+                || after_dev.starts_with("特性")
+                || after_dev.starts_with("转发")
+                || after_dev.starts_with("交换")
+                || after_dev.starts_with("接口"))
                 && mods.chars().count() <= 20
-                && !mods.contains('的')
-                && !mods.contains("网络")
-                && !mods.contains("支持")
-                && !mods.contains("用于")
-                && !mods.contains("适用")
-                && !mods.contains("交换")
-                && !mods.contains("转发")
+                && !["的", "网络", "支持", "用于", "适用", "交换", "转发", "连接", "兼容"]
+                    .iter()
+                    .any(|k| mods.contains(k))
         } else {
             clause.starts_with("网管") || clause.starts_with("管理")
         };

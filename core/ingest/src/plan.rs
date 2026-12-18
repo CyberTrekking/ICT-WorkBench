@@ -1342,9 +1342,14 @@ fn norm_layer(raw: &str) -> Option<&'static str> {
     if raw.is_empty() {
         return None;
     }
-    // round 210 审查：`非接入` 里含「接入」会被判成接入并放行 ONU——否定词先剥掉，
-    // 带否定的层位一律当「认不出」，走保守分支，不让它反过来放宽。
-    if raw.contains("非") || raw.contains("不是") || raw.contains("not ") || raw.starts_with("not") {
+    // round 210 审查：`非接入` 里含「接入」会被判成接入并放行 ONU——带层位否定的当「认不出」，
+    // 走保守分支。但不能见「非」就否：`核心层 24口非网管交换机` 里的「非网管」是设备定语，
+    // 一刀切会让核心/汇聚三层准入失效（R-30 第四轮复核 B7）。
+    if ["非接入", "不是接入", "非核心", "不是核心", "非汇聚", "不是汇聚",
+        "非聚合", "不是聚合", "not access", "not core", "not aggregation", "not distribution"]
+        .iter()
+        .any(|k| raw.contains(k))
+    {
         return None;
     }
     let has = |keys: &[&str]| keys.iter().any(|k| raw.contains(k));
@@ -2870,8 +2875,12 @@ pub fn plan_all_tiers_full(
         // 核心 / 汇聚层：先按已验证三层能力收紧候选（点名了具体型号的行不夺客户的选择，交给 D-250）。
         if requires_layer3_pool(&demand.lines[i])
             && demand.lines[i].models.is_empty()
-            && !line_is_layer2[i]
         {
+            let l2_min = pools[i]
+                .iter()
+                .filter(|c| c.supply.get("__layer3").copied().unwrap_or(0.0) <= 0.0)
+                .map(|c| c.cost)
+                .fold(f64::INFINITY, f64::min);
             let l3: Vec<Cand> = pools[i]
                 .iter()
                 .filter(|c| c.supply.get("__layer3").copied().unwrap_or(0.0) > 0.0)
@@ -2881,6 +2890,19 @@ pub fn plan_all_tiers_full(
                 notices.push(format!(
                     "{}：需求写的是核心 / 汇聚层，但库内没有具备已验证三层（layer3）能力的候选——不拿二层接入交换机顶替",
                     demand.lines[i].label
+                ));
+            } else if line_is_layer2[i] || demand.lines[i].label.contains("二层") {
+                // 业务口径（D-787）：客户写了二层，核心 / 汇聚层仍按已验证三层配，
+                // 但不能静默抬档——必须把成本增量摆出来并要求人工确认（R-30 §7 B3 选项②）。
+                let l3_min = l3.iter().map(|c| c.cost).fold(f64::INFINITY, f64::min);
+                let delta = if l2_min.is_finite() && l3_min.is_finite() {
+                    format!("约 {:.0} 元", (l3_min - l2_min).max(0.0))
+                } else {
+                    "按三层机型计".to_string()
+                };
+                notices.push(format!(
+                    "[偏离] {}：客户写的是二层，核心 / 汇聚层按已验证三层配（成本增加 {}）【需人工确认】",
+                    demand.lines[i].label, delta
                 ));
             }
             pools[i] = l3;
@@ -3156,8 +3178,12 @@ pub fn plan_all_tiers_full(
             // 核心 / 汇聚框式：机箱同样要有已验证三层能力（点名型号的行除外）。
             let line_chassis = if requires_layer3_pool(line)
                 && line.models.is_empty()
-                && !line_is_layer2[i]
             {
+                let l2_min = line_chassis
+                    .iter()
+                    .filter(|c| c.supply.get("__layer3").copied().unwrap_or(0.0) <= 0.0)
+                    .map(|c| c.cost)
+                    .fold(f64::INFINITY, f64::min);
                 let l3: Vec<Cand> = line_chassis
                     .iter()
                     .filter(|c| c.supply.get("__layer3").copied().unwrap_or(0.0) > 0.0)
@@ -3169,6 +3195,18 @@ pub fn plan_all_tiers_full(
                         line.label
                     ));
                     continue;
+                }
+                if line_is_layer2[i] || line.label.contains("二层") {
+                    let l3_min = l3.iter().map(|c| c.cost).fold(f64::INFINITY, f64::min);
+                    let delta = if l2_min.is_finite() && l3_min.is_finite() {
+                        format!("约 {:.0} 元", (l3_min - l2_min).max(0.0))
+                    } else {
+                        "按三层机型计".to_string()
+                    };
+                    notices.push(format!(
+                        "[偏离] {}：客户写的是二层，核心 / 汇聚框式层按已验证三层配（成本增加 {}）【需人工确认】",
+                        line.label, delta
+                    ));
                 }
                 l3
             } else {
@@ -7704,7 +7742,16 @@ cls: Some("switch".into()),
     }
 
     #[test]
-    fn explicit_layer2_spec_is_not_forced_to_layer3() {
+    fn norm_layer_ignores_device_negation_words() {
+        assert_eq!(norm_layer("核心层 24口非网管交换机 1台"), Some("core"), "非网管不能否定核心层");
+        assert_eq!(norm_layer("汇聚层 24口非PoE交换机 1台"), Some("aggregation"), "非PoE不能否定汇聚层");
+        assert_eq!(norm_layer("核心层 24口特别版交换机"), Some("core"));
+        assert_eq!(norm_layer("非接入核心"), None, "真正的层位否定仍要保守返回 None");
+        assert_eq!(norm_layer("不是核心"), None);
+    }
+
+    #[test]
+    fn explicit_layer2_in_core_is_forced_to_layer3_with_deviation_notice() {
         let mut access = box_cand("ACCESS-24", 500.0, 24.0, None);
         access.supply.remove("__layer3");
         let core = box_cand("CORE-24", 3000.0, 24.0, None);
@@ -7723,7 +7770,7 @@ cls: Some("switch".into()),
             d.ctx.get("layer2_keys").map(String::as_str),
             Some("监控汇聚网管交换机\u{1f}0")
         );
-        let (_, sets, _) = plan_all_tiers_full(
+        let (_, sets, notices) = plan_all_tiers_full(
             &d,
             &[access, core],
             &cfg,
@@ -7733,11 +7780,15 @@ cls: Some("switch".into()),
             &rig,
         );
         assert_eq!(
-            sets[0].rows[0].cand.sku, "ACCESS-24",
-            "客户明写二层网管交换机，核心/汇聚三层准入不许硬抬成三层"
+            sets[0].rows[0].cand.sku, "CORE-24",
+            "核心/汇聚层一律按已验证三层配，不拿二层机顶替"
+        );
+        assert!(
+            notices.iter().any(|n| n.contains("[偏离]") && n.contains("客户写的是二层") && n.contains("成本增加") && n.contains("需人工确认")),
+            "强抬三层必须输出成本增量与人工确认偏离：{notices:?}"
         );
 
-        // 反例：没写二层的汇聚层仍只收已验证三层。
+        // 反例：没写二层的汇聚层仍只收已验证三层，不冒出二层偏离。
         let d = parse_demand(
             r#"{"title":"t","lines":[{"label":"监控汇聚网管交换机","class":"switch","qty":1,"hard":[{"slot":"copper_ports","at_least":24}]}]}"#,
         )
@@ -7745,7 +7796,7 @@ cls: Some("switch".into()),
         let core = box_cand("CORE-24", 3000.0, 24.0, None);
         let mut access = box_cand("ACCESS-24", 500.0, 24.0, None);
         access.supply.remove("__layer3");
-        let (_, sets, _) = plan_all_tiers_full(
+        let (_, sets, notices) = plan_all_tiers_full(
             &d,
             &[access, core],
             &cfg,
@@ -7755,10 +7806,11 @@ cls: Some("switch".into()),
             &rig,
         );
         assert_eq!(sets[0].rows[0].cand.sku, "CORE-24", "未写二层的汇聚层仍只收三层");
+        assert!(!notices.iter().any(|n| n.contains("客户写的是二层")), "{notices:?}");
     }
 
     #[test]
-    fn layer2_exemption_is_per_line_not_per_label() {
+    fn layer2_flag_is_advisory_and_all_core_lines_stay_layer3() {
         let mut access = box_cand("ACCESS-24", 500.0, 24.0, None);
         access.supply.remove("__layer3");
         let core = box_cand("CORE-24", 3000.0, 24.0, None);
@@ -7773,14 +7825,9 @@ cls: Some("switch".into()),
             r#"{"title":"t","lines":[{"label":"汇聚交换机","class":"switch","qty":1,"layer2_only":true,"hard":[{"slot":"copper_ports","at_least":24}]},{"label":"汇聚交换机","class":"switch","qty":1,"hard":[{"slot":"copper_ports","at_least":24}]}]}"#,
         )
         .expect("需求 JSON");
-        assert_eq!(
-            d.ctx.get("layer2_keys").map(String::as_str),
-            Some("汇聚交换机\u{1f}0"),
-            "只给明写二层的第一行豁免"
-        );
         let (_, sets, _) = plan_all_tiers_full(&d, &[access, core], &cfg, &known, None, &[], &rig);
-        assert_eq!(sets[0].rows[0].cand.sku, "ACCESS-24", "第一行明写二层按二层直配");
-        assert_eq!(sets[0].rows[1].cand.sku, "CORE-24", "同名第二行没写二层仍只收三层");
+        assert_eq!(sets[0].rows[0].cand.sku, "CORE-24", "第一行虽写二层，核心/汇聚层仍按三层");
+        assert_eq!(sets[0].rows[1].cand.sku, "CORE-24", "第二行同样只收三层");
     }
 
     // ---------- round 183 P0：名单 ∩「有主控槽」= 空 ----------
