@@ -285,12 +285,45 @@ def main() -> int:
             assert not l.get("layer2_only"), f"C2 场景+数量词误标 layer2_only: {text} -> {l}"
             out = plan(d, p)
             assert "客户写的是二层" not in out, f"C2 场景描述误报偏离: {text}"
-        # 第七轮复核 §19.3-D：否定光口等属性不得反向生成 fiber_ports 硬约束。
+        # 第八轮复核 §21.3-A-R：上一行其它设备的二层不得污染下一行核心框式；真标题仍继承。
+        p = tmp / "ar_multi.json"
+        d = demand("24口二层交换机 1台\n核心框式交换机 24口 1台", p)
+        ls = d["lines"]
+        assert len(ls) >= 2, f"A-R 多行解析缺行: {d}"
+        assert ls[0].get("layer2_only"), f"A-R 第一行二层未识别: {ls}"
+        assert ls[1]["class"] == "chassis" and not ls[1].get("layer2_only"), \
+            f"A-R 上一行二层污染下一行核心框式: {ls[1]}"
+        out = plan(d, p)
+        assert "客户写的是二层" not in out or "核心 / 汇聚框式层" not in out, \
+            f"A-R 下一行核心框式被误报二层偏离: {out[:400]}"
+        p = tmp / "ar_title.json"
+        d = demand("框式核心交换机 二层：\n24口 1台", p)
+        lt = d["lines"][-1]
+        assert lt["class"] == "chassis" and lt.get("layer2_only"), \
+            f"A-R 框式无台数标题的二层应继承到明细行: {lt}"
+        out = plan(d, p)
+        assert "客户写的是二层" in out and "需人工确认" in out, "A-R 框式标题继承后缺偏离提示"
+        # 第八轮复核 §21.3-C-R：连至 / 下联至 / 这2台 等场景描述不误报偏离。
+        for i, text in enumerate([
+            "24口核心交换机 连至二层交换机",
+            "24口核心交换机 下联至二层交换机",
+            "24口核心交换机 管理这两台二层交换机",
+            "24口核心交换机 带这两台二层交换机",
+        ]):
+            p = tmp / f"cr_{i}.json"
+            d = demand(text, p)
+            l = d["lines"][0]
+            assert not l.get("layer2_only"), f"C-R 场景描述误标 layer2_only: {text} -> {l}"
+            out = plan(d, p)
+            assert "客户写的是二层" not in out, f"C-R 场景描述误报偏离: {text}"
+        # 第七轮复核 §19.3-D + 第八轮 §21.3-D-R：否定光口等属性不得反向生成 fiber_ports 硬约束。
         for i, text in enumerate([
             "汇聚层 24口 不需要光口的二层网管交换机 1台",
             "24口不需要光口的交换机 1台",
             "24口非光口交换机 1台",
             "24口无光口交换机 1台",
+            "24口不需要24个光口的交换机 1台",
+            "24口交换机 不需要万兆光口 1台",
         ]):
             p = tmp / f"d2_{i}.json"
             d = demand(text, p)
@@ -305,6 +338,11 @@ def main() -> int:
                     f"D2 不需要光口却选出光口为主 / 电口不足的机型: {text} -> {ms}"
                 m = re.search(r"成本增加 约 (\d+) 元", out)
                 assert m, f"D2 否定光口场景偏离成本应给出数字: {text}"
+            if i in (4, 5):
+                out = plan(d, p)
+                ms = row_models(out)
+                assert ms and all(copper.get(m, 0.0) >= 24 for m in ms), \
+                    f"D-R 否定光口却选出光口为主 / 电口不足的机型: {text} -> {ms}"
         # 同名两行：核心/汇聚层两行都按三层配（layer2_only 只是提示标记，不再是豁免开关）
         dup = {
             "title": "t",

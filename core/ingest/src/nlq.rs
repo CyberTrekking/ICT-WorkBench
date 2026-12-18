@@ -1193,9 +1193,9 @@ pub fn wants_layer2_line(seg: &str) -> bool {
         "不得", "勿", "未要求", "不采用", "不使用", "不选", "不配", "不想要", "不具备",
     ];
     let scene_before = [
-        "用于连接", "连接到", "连接至", "接入到", "接入至", "上联至", "接至", "接到",
+        "用于连接", "连接到", "连接至", "接入到", "接入至", "上联至", "下联至", "接至", "接到",
         "连接", "接入", "下挂", "下联", "上连", "上联", "级联", "带", "作为", "管理",
-        "兼容", "对接", "连到",
+        "兼容", "对接", "连到", "连至",
     ];
     let mut from = 0usize;
     while let Some(rel) = seg[from..].find("二层") {
@@ -1255,6 +1255,8 @@ pub fn wants_layer2_line(seg: &str) -> bool {
                 });
                 if hl.len() < head.len() {
                     bc = head[..hl.len()].trim_end();
+                    // 指代词：`管理这2台` / `带这两台` / `该1台`。
+                    bc = bc.trim_end_matches(|c: char| matches!(c, '这' | '那' | '该' | '此')).trim_end();
                 }
             }
             scene_before.iter().any(|v| bc.ends_with(v))
@@ -1285,7 +1287,13 @@ pub fn wants_layer2_line(seg: &str) -> bool {
                     .iter()
                     .any(|k| mods.contains(k))
         } else {
-            clause.starts_with("网管") || clause.starts_with("管理")
+            clause.starts_with("网管")
+                || clause.starts_with("管理")
+                // 标题行 `框式核心交换机 二层：` 的「二层」后直接是冒号 / 行尾（附着在交换机标题上）。
+                || (before_clause.contains("交换机")
+                    && (clause.trim().is_empty()
+                        || clause.trim_start().starts_with('：')
+                        || clause.trim_start().starts_with(':')))
         };
         if direct {
             return true;
@@ -3074,8 +3082,10 @@ fn bom_layers_core(
                     // D-517：客户写「框式/机框」是要机箱，不是要「能过端口的最省机器」。
                     // 标成 chassis 后候选池只剩机箱，必然走机框装配——否则会拿一台 1U 交换机顶掉
                     // 客户明确要的框式核心（案例 11 实测：1U 432Gbps 对 68.2Tbps 要求，差 158 倍）。
+                    // 只有上一段确实是本行的无台数框式标题（如 `框式核心交换机 二层：`）才继承；
+                    // 上一行是别的设备（如 `24口二层交换机 1台`）不能把 layer2_only 污染到本行。
                     let layer2_flag = wants_layer2_line(seg)
-                        || prev_seg.is_some_and(wants_layer2_line);
+                        || (prev_chassis_title && prev_seg.is_some_and(wants_layer2_line));
                     lines.push(json!({"label": label, "class": "chassis", "qty": qty, "hard": hard, "expect": expect, "layer2_only": layer2_flag}));
                     if cu == 0 && fi == 0 {
                         notes.push(format!(
@@ -7512,20 +7522,48 @@ pub fn ports_in_for_test(seg: &str) -> Vec<(u32, bool)> {
 /// 是对端口的否定，不是端口需求；在抽端口前抹掉这些短语，免得 `24口 不需要光口的…`
 /// 把后面「光口」当成 24 口的介质、反向落成 `fiber_ports>=24`。
 fn mask_negated_port_words(seg: &str) -> String {
-    let mut out = seg.to_string();
-    for (med, forms) in [
-        ("光口", ["不需要光口", "不需要 光口", "不要光口", "不用光口", "不带光口", "不要求光口", "无需光口", "没有光口", "不含光口", "非光口", "非 光口", "无光口"]),
-        ("电口", ["不需要电口", "不需要 电口", "不要电口", "不用电口", "不带电口", "不要求电口", "无需电口", "没有电口", "不含电口", "非电口", "非 电口", "无电口"]),
-    ] {
-        for f in forms {
-            if out.contains(f) {
-                let pad = " ".repeat(f.chars().count());
-                out = out.replace(f, &pad);
+    // 否定词 + 可选数量词/速率词 + 光口/电口；例：`不需要24个光口`、`不需要 24 个光口`、
+    // `不需要万兆光口`、`不需要千兆光口`、`非光口`、`无光口`、`不带光口`。
+    const NEGS: [&str; 10] = [
+        "不需要", "不要", "不用", "不带", "不要求", "无需", "没有", "不含", "非", "无",
+    ];
+    let cs: Vec<char> = seg.chars().collect();
+    let mut out = cs.clone();
+    let mut i = 0usize;
+    'outer: while i < cs.len() {
+        for neg in NEGS {
+            let nlen = neg.chars().count();
+            if i + nlen <= cs.len() {
+                let piece: String = cs[i..i + nlen].iter().collect();
+                if piece == neg {
+                    let mut j = i + nlen;
+                    // 允许夹在否定词与端口词之间的量词 / 速率词 / 空格。
+                    while j < cs.len()
+                        && (cs[j].is_ascii_digit()
+                            || cs[j].is_ascii_whitespace()
+                            || matches!(
+                                cs[j],
+                                '个' | '多' | '万' | '千' | '兆' | '百' | '十' | '几' | '数' | '余' | '两'
+                                    | '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九'
+                            ))
+                    {
+                        j += 1;
+                    }
+                    let tail: String = cs[j..].iter().take(2).collect();
+                    if tail == "光口" || tail == "电口" {
+                        let end = j + 2;
+                        for slot in &mut out[i..end] {
+                            *slot = ' ';
+                        }
+                        i = end;
+                        continue 'outer;
+                    }
+                }
             }
         }
-        let _ = med;
+        i += 1;
     }
-    out
+    out.into_iter().collect()
 }
 
 fn ports_in(seg: &str) -> Vec<(u32, Media)> {

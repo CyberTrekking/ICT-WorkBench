@@ -7343,6 +7343,17 @@ fn chassis_lines_keep_layer2_flag_and_scene_qty_variants() {
         assert_eq!(l["class"], "chassis", "{text} {d}");
         assert_eq!(l["layer2_only"], true, "框式行漏写 layer2_only：{text} {d}");
     }
+    // 第七条复核 A-R：上一行其它设备的「二层」不得污染下一行核心框式；真正的无台数框式标题才继承。
+    let multi = demand_of("24口二层交换机 1台\n核心框式交换机 24口 1台");
+    let ls = multi["lines"].as_array().expect("lines");
+    assert!(ls.len() >= 2, "{multi}");
+    assert_eq!(ls[0]["layer2_only"], true, "{multi}");
+    assert_eq!(ls[1]["class"], "chassis", "{multi}");
+    assert_ne!(ls[1]["layer2_only"], true, "上一行二层污染下一行核心框式：{multi}");
+    let titled = demand_of("框式核心交换机 二层：\n24口 1台");
+    let lt = titled["lines"].as_array().expect("lines").last().cloned().unwrap();
+    assert_eq!(lt["class"], "chassis", "{titled}");
+    assert_eq!(lt["layer2_only"], true, "框式无台数标题的二层应继承到明细行：{titled}");
     // 第七轮复核 C：场景动词 + 数量词 / 同义动词仍算场景描述，不是设备规格。
     for text in [
         "24口核心交换机 带一台二层交换机",
@@ -7353,6 +7364,10 @@ fn chassis_lines_keep_layer2_flag_and_scene_qty_variants() {
         "24口核心交换机 接入到二层交换机",
         "24口核心交换机 连接至二层交换机",
         "24口核心交换机 上联至二层交换机",
+        "24口核心交换机 连至二层交换机",
+        "24口核心交换机 下联至二层交换机",
+        "24口核心交换机 管理这两台二层交换机",
+        "24口核心交换机 带这两台二层交换机",
     ] {
         let d = demand_of(text);
         assert_ne!(d["lines"][0]["layer2_only"], true, "场景+数量词误标 layer2_only：{text} {d}");
@@ -7364,6 +7379,10 @@ fn chassis_lines_keep_layer2_flag_and_scene_qty_variants() {
         "24口非光口交换机 1台",
         "24口无光口交换机 1台",
         "24口不带光口交换机 1台",
+        "24口不需要24个光口的交换机 1台",
+        "24口不需要 24 个光口的交换机 1台",
+        "24口交换机 不需要万兆光口 1台",
+        "24口交换机 不需要千兆光口 1台",
     ] {
         let d = demand_of(text);
         let hard = d["lines"][0]["hard"].as_array().expect("hard");
