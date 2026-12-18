@@ -677,11 +677,6 @@ struct PlanView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 2).fill(WBTheme.accent).frame(width: 4, height: 16)
-                Text("配单流程").font(.system(size: 15, weight: .bold)).foregroundStyle(WBTheme.ink)
-            }
-            .padding(.top, 4)
             HStack(alignment: .top, spacing: 14) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("需求接入").font(.system(size: 13, weight: .semibold)).foregroundStyle(WBTheme.ink)
