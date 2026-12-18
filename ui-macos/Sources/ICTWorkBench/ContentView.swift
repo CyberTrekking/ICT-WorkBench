@@ -33,9 +33,8 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [WBTheme.bg2, WBTheme.bg], startPoint: .topLeading, endPoint: .bottomTrailing)
-                .ignoresSafeArea()
-            GlassEffectContainer(spacing: 12) {
+            WBAmbientBackdrop()
+            GlassEffectContainer(spacing: 18) {
                 HStack(spacing: 0) {
                     sidebar
                         .frame(width: collapsed ? 56 : CGFloat(sidebarWidth))
@@ -106,11 +105,24 @@ struct ContentView: View {
     private var modelSwitchingAllowed: Bool { false }
 
     @ViewBuilder
-    private func activeIndicator(_ active: Bool, tint: Color = WBTheme.accentTint, radius: CGFloat = 9) -> some View {
+    private func activeIndicator(_ active: Bool, tint: Color = WBTheme.accent.opacity(0.24), radius: CGFloat = 10, id: String = "main") -> some View {
         if active {
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .fill(tint)
-                .matchedGeometryEffect(id: "nav-active", in: navIndicator)
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            shape
+                .fill(Color.clear)
+                .glassEffect(.regular.tint(tint).interactive(), in: shape)
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.88), Color.white.opacity(0.14), Color.black.opacity(0.05)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.9
+                    )
+                )
+                .shadow(color: WBTheme.accent.opacity(0.16), radius: 7, x: 0, y: 2)
+                .matchedGeometryEffect(id: "nav-active-\(id)", in: navIndicator)
         }
     }
 
@@ -140,9 +152,10 @@ struct ContentView: View {
                     Image(systemName: collapsed ? "sidebar.right" : "sidebar.left")
                         .font(.system(size: 12))
                         .foregroundStyle(WBTheme.ink3)
-                        .frame(width: 16)
+                        .frame(width: 22, height: 22)
+                        .wbGlass(RoundedRectangle(cornerRadius: 7, style: .continuous), interactive: true, spotlight: false)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.wbPressable)
                 .help(collapsed ? "展开侧栏" : "折叠侧栏")
             }
             .padding(.horizontal, collapsed ? 11 : 11)
@@ -192,8 +205,10 @@ struct ContentView: View {
                             Image(systemName: "gearshape")
                                 .font(.system(size: 13))
                                 .foregroundStyle(WBTheme.ink2)
+                                .frame(width: 26, height: 26)
+                                .wbGlass(RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true, spotlight: false)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.wbPressable)
                         .keyboardShortcut("3", modifiers: .command)
                         .help("设置")
                         .accessibilityIdentifier("UI-G05")
@@ -229,7 +244,7 @@ struct ContentView: View {
                     .help("拖动调整侧栏宽度")
             }
         }
-        .glassEffect(.regular.tint(.white.opacity(0.55)), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .wbGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
         .accessibilityIdentifier("UI-G02")
     }
 
@@ -279,7 +294,7 @@ struct ContentView: View {
                 .background { activeIndicator(active) }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.wbPressable)
             .help(collapsed ? "产品库" : "产品库（点击展开 / 收起子库）")
             .onHover { hovering in
                 guard collapsed else { return }
@@ -314,12 +329,12 @@ struct ContentView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
                                 .background(
-                                    librarySection == item ? WBTheme.accentTint : Color.clear,
+                                    librarySection == item ? WBTheme.accent.opacity(0.18) : Color.clear,
                                     in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 )
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.wbPressable)
                         }
                     }
                     .padding(8)
@@ -348,10 +363,10 @@ struct ContentView: View {
                                 .padding(.leading, 39)
                                 .padding(.trailing, 8)
                                 .padding(.vertical, 6)
-                                .background { activeIndicator(selected, tint: WBTheme.accent.opacity(0.08), radius: 8) }
+                                .background { activeIndicator(selected, tint: WBTheme.accent.opacity(0.16), radius: 8, id: "sub") }
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.wbPressable)
                         .transition(
                             .asymmetric(
                                 insertion: .opacity.combined(with: .move(edge: .top))
@@ -395,7 +410,7 @@ struct ContentView: View {
             .background { activeIndicator(active) }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wbPressable)
     }
 
     private var topbar: some View {
@@ -420,17 +435,18 @@ struct ContentView: View {
             Button {
                 model.loadAll()
             } label: {
-                Image(systemName: "arrow.clockwise").font(.system(size: 11))
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 11))
+                    .frame(width: 22, height: 22)
+                    .wbGlass(RoundedRectangle(cornerRadius: 7, style: .continuous), interactive: true, spotlight: false)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.wbPressable)
             .foregroundStyle(WBTheme.ink3)
             .help("重新读取核心数据")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(WBTheme.surface.opacity(0.88), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(WBTheme.line, lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.03), radius: 4, y: 1)
+        .wbGlass(RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: true)
         .padding(.horizontal, 6)
         .padding(.top, 12)
         .padding(.bottom, 6)
@@ -448,8 +464,7 @@ struct ContentView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(active ? WBTheme.accentTint : WBTheme.surface.opacity(0.7), in: Capsule())
-        .overlay(Capsule().strokeBorder(active ? WBTheme.accent.opacity(0.25) : WBTheme.line, lineWidth: 1))
+        .wbGlassCapsule(tint: active ? WBTheme.accent.opacity(0.22) : nil)
     }
 }
 
@@ -547,7 +562,7 @@ struct PlanView: View {
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(WBTheme.ok)
                             .padding(.horizontal, 8).padding(.vertical, 2)
-                            .background(WBTheme.okBg, in: Capsule())
+                            .wbGlassCapsule(interactive: false, tint: WBTheme.ok.opacity(0.18))
                         Spacer()
                     }
                     VStack(alignment: .leading, spacing: 0) {
@@ -630,7 +645,7 @@ struct PlanView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(WBTheme.warn)
                     .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(WBTheme.warnBg, in: Capsule())
+                    .wbGlassCapsule(interactive: false, tint: WBTheme.warn.opacity(0.16))
             }
             HStack(spacing: 10) {
                 ForEach(["经济方案", "均衡方案", "性能方案"], id: \.self) { label in
@@ -641,15 +656,15 @@ struct PlanView: View {
                             if selected {
                                 Text("当前").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
                                     .padding(.horizontal, 5).padding(.vertical, 1)
-                                    .background(WBTheme.accent, in: Capsule())
+                                    .wbGlass(Capsule(), interactive: false, tint: WBTheme.accent.opacity(0.62), spotlight: false)
                             }
                         }
                         Text("¥ — · 待解析").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(selected ? WBTheme.accentTint.opacity(0.55) : WBTheme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(selected ? WBTheme.accent : WBTheme.line, lineWidth: selected ? 1.5 : 1))
+                    .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: true, tint: selected ? WBTheme.accent.opacity(0.24) : nil, spotlight: false)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(selected ? WBTheme.accent.opacity(0.55) : Color.clear, lineWidth: 1))
                 }
             }
         }
@@ -682,7 +697,7 @@ struct PlanView: View {
                     .foregroundStyle(WBTheme.ink3)
                 Spacer()
                 Button("选择文件") { importing = true }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.glass)
                     .controlSize(.small)
                     .font(.system(size: 11))
             }
@@ -700,8 +715,7 @@ struct PlanView: View {
                     .frame(minHeight: 104)
                     .padding(6)
             }
-            .background(WBTheme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(WBTheme.line, lineWidth: 1))
+            .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: true, spotlight: false)
             if !attachments.isEmpty {
                 ScrollView(.horizontal) {
                     HStack {
@@ -711,7 +725,7 @@ struct PlanView: View {
                                 Button("×") { attachments.remove(at: index) }.buttonStyle(.borderless)
                             }
                             .padding(.horizontal, 7).padding(.vertical, 2)
-                            .background(WBTheme.accentTint, in: Capsule())
+                            .wbGlassCapsule(tint: WBTheme.accent.opacity(0.16))
                         }
                     }
                 }
@@ -725,7 +739,7 @@ struct PlanView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("偏好").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                     TextField("未判定", text: $prefs)
-                        .textFieldStyle(.plain)
+                        .wbGlassField(radius: 8)
                         .font(.system(size: 11, weight: .medium))
                 }
                 profileCell("附件", attachments.isEmpty ? "—" : "\(attachments.count) 个")
@@ -768,7 +782,7 @@ struct PlanView: View {
                         exportPath = WorkbenchFormat.exportTargetName(activeTier)
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
                 .controlSize(.small)
                 .font(.system(size: 11))
                 .accessibilityIdentifier("UI-P10")
@@ -813,7 +827,7 @@ struct PlanView: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: false, spotlight: false)
             }
             if !preview.outOfScope.isEmpty {
                 Text("不属本报价范围：" + preview.outOfScope.joined(separator: "；")).font(.caption)
@@ -841,7 +855,7 @@ struct PlanView: View {
                             HStack(spacing: 6) {
                                 ForEach(q.options, id: \.self) { opt in
                                     Button(opt) { answers[q.id] = opt }
-                                        .buttonStyle(.bordered)
+                                        .buttonStyle(.glass)
                                         .controlSize(.small)
                                         .font(.system(size: 11))
                                         .tint(answers[q.id] == opt ? .accentColor : .secondary)
@@ -856,7 +870,7 @@ struct PlanView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: false, spotlight: false)
                 }
             }
         }
@@ -876,7 +890,7 @@ struct PlanView: View {
                 activeTier = (model.plan?.tiers.contains(where: { $0.tier == "balanced" }) == true ? "balanced" : (model.plan?.tiers.first?.tier ?? "balanced"))
                 exportPath = WorkbenchFormat.exportTargetName(activeTier)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.glassProminent)
             .disabled(!ready)
         }
         .padding(16)
@@ -893,7 +907,7 @@ struct PlanView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(WBTheme.warn)
                     .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(WBTheme.warnBg, in: Capsule())
+                    .wbGlassCapsule(interactive: false, tint: WBTheme.warn.opacity(0.16))
                 Spacer()
             }
             HStack(spacing: 10) {
@@ -913,7 +927,7 @@ struct PlanView: View {
                                         .font(.system(size: 9, weight: .semibold))
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 5).padding(.vertical, 1)
-                                        .background(WBTheme.accent, in: Capsule())
+                                        .wbGlass(Capsule(), interactive: false, tint: WBTheme.accent.opacity(0.62), spotlight: false)
                                 }
                             }
                             Text("成本价 ¥ \(WorkbenchFormat.money(tier.totalCost))")
@@ -922,11 +936,11 @@ struct PlanView: View {
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(selected ? WBTheme.accentTint.opacity(0.55) : WBTheme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(selected ? WBTheme.accent : WBTheme.line, lineWidth: selected ? 1.5 : 1))
+                        .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: true, tint: selected ? WBTheme.accent.opacity(0.24) : nil, spotlight: false)
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(selected ? WBTheme.accent.opacity(0.55) : Color.clear, lineWidth: 1))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.wbPressable)
                 }
             }
             if let tier = selectedTier {
@@ -957,7 +971,7 @@ struct PlanView: View {
             }
             .font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
             .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(WBTheme.bg2.opacity(0.5))
+            .background(WBTheme.accent.opacity(0.055))
             ForEach(Array(tier.rows.enumerated()), id: \.offset) { index, row in
                 let key = "\(tier.tier):\(index)"
                 let done = confirmed.contains(key)
@@ -968,7 +982,7 @@ struct PlanView: View {
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(WBTheme.warn)
                                 .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(WBTheme.warnBg, in: RoundedRectangle(cornerRadius: 4))
+                                .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: false, tint: WBTheme.warn.opacity(0.15), spotlight: false)
                             Text(row.sku)
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(WBTheme.ink)
@@ -1015,9 +1029,9 @@ struct PlanView: View {
                             Image(systemName: "pencil").font(.system(size: 10, weight: .medium))
                                 .frame(width: 24, height: 24)
                                 .foregroundStyle(WBTheme.accentInk)
-                                .background(WBTheme.accentTint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .wbGlass(RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true, tint: WBTheme.accent.opacity(0.18), spotlight: false)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.wbPressable)
                         .help("改型号")
                         Button {
                             if done {
@@ -1031,9 +1045,9 @@ struct PlanView: View {
                             Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
                                 .frame(width: 24, height: 24)
                                 .foregroundStyle(done ? WBTheme.ok : WBTheme.ink2)
-                                .background(done ? WBTheme.okBg : WBTheme.bg2, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .wbGlass(RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true, tint: done ? WBTheme.ok.opacity(0.22) : nil, spotlight: false)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.wbPressable)
                         .help(done ? "取消确认" : "确认")
                     }
                     .frame(width: 58, alignment: .trailing)
@@ -1114,14 +1128,14 @@ struct PlanView: View {
                     .font(.system(size: 12))
                 if !pickQuery.isEmpty {
                     Button("清空") { pickQuery = "" }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
                         .font(.system(size: 11))
                         .foregroundStyle(WBTheme.accentInk)
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(WBTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WBTheme.line, lineWidth: 1))
+            .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: true, spotlight: false)
             Text("共 \(list.count) / \(all.count) 个型号" + (pickSku.isEmpty ? "" : " · 当前：\(pickSku)"))
                 .font(.system(size: 11))
                 .foregroundStyle(WBTheme.ink3)
@@ -1163,11 +1177,10 @@ struct PlanView: View {
                                 }
                             }
                             .padding(.horizontal, 9).padding(.vertical, 6)
-                            .background(selected ? WBTheme.accentTint.opacity(0.6) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(selected ? WBTheme.accent.opacity(0.5) : Color.clear, lineWidth: 1))
+                            .wbGlass(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true, tint: selected ? WBTheme.accent.opacity(0.22) : nil, spotlight: false)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.wbPressable)
                     }
                 }
             }
@@ -1175,17 +1188,20 @@ struct PlanView: View {
             HStack {
                 Spacer()
                 Button("取消") { editingIndex = nil }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
                 Button("保存改型") {
                     let key = "\(tier.tier):\(index)"
                     overrides[key] = pickSku
                     model.changeModel(tier: tier.label, row: tier.rows[index], to: pickSku)
                     editingIndex = nil
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
             }
         }
         .padding(20)
         .frame(width: 540, height: 540)
+        .wbGlassSheet()
     }
 
     private func chassisEditor(tier: PlanTierView, index: Int, row: PlanRowView) -> some View {
@@ -1195,6 +1211,8 @@ struct PlanView: View {
                 Text("编辑框式子件 · \(row.layer)").font(.headline)
                 Spacer()
                 Button("关闭") { editingIndex = nil }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
             }
             Text(pv?.note ?? "正在读取可配子件…")
                 .font(.system(size: 11))
@@ -1246,7 +1264,7 @@ struct PlanView: View {
                                         .font(.system(size: 13))
                                         .foregroundStyle(q > 0 ? WBTheme.accent : WBTheme.ink3)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.wbPressable)
                                 Text(o.sku)
                                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                                     .lineLimit(1)
@@ -1260,7 +1278,7 @@ struct PlanView: View {
                                 Text("×\(q)").font(.system(size: 11, weight: .semibold)).frame(width: 28, alignment: .trailing)
                             }
                             .padding(.horizontal, 8).padding(.vertical, 4)
-                            .background(q > 0 ? WBTheme.accentTint.opacity(0.5) : WBTheme.surface2, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .wbGlass(RoundedRectangle(cornerRadius: 9, style: .continuous), interactive: true, tint: q > 0 ? WBTheme.accent.opacity(0.20) : nil, spotlight: false)
                         }
                     }
                     HStack(spacing: 8) {
@@ -1286,12 +1304,14 @@ struct PlanView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .wbGlass(RoundedRectangle(cornerRadius: 11, style: .continuous), interactive: false, spotlight: false)
                 }
             }
             HStack {
                 Spacer()
                 Button("取消") { editingIndex = nil }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
                 Button("保存子件") {
                     let key = "\(tier.tier):\(index)"
                     let summary = chassisSummary()
@@ -1299,11 +1319,12 @@ struct PlanView: View {
                     model.log("人工改子件 · \(tier.label) · \(row.layer) · \(summary)（待 core 复核）")
                     editingIndex = nil
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
             }
         }
         .padding(20)
         .frame(width: 620, height: 560)
+        .wbGlassSheet()
     }
 
     private var refineSheet: some View {
@@ -1312,6 +1333,8 @@ struct PlanView: View {
                 Text("完善需求 · 补足基本信息").font(.headline)
                 Spacer()
                 Button("关闭") { showRefineSheet = false }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -1327,7 +1350,7 @@ struct PlanView: View {
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .wbGlass(RoundedRectangle(cornerRadius: 11, style: .continuous), interactive: false, spotlight: false)
                     }
                     questionsBlock
                     VStack(alignment: .leading, spacing: 8) {
@@ -1336,13 +1359,13 @@ struct PlanView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("终端规模").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                                 TextField("如：约 200 终端", text: $refineScale)
-                                    .textFieldStyle(.roundedBorder)
+                                    .wbGlassField(radius: 8)
                                     .font(.system(size: 11))
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("覆盖面积").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                                 TextField("如：约 1500 平方米", text: $refineArea)
-                                    .textFieldStyle(.roundedBorder)
+                                    .wbGlassField(radius: 8)
                                     .font(.system(size: 11))
                             }
                             VStack(alignment: .leading, spacing: 3) {
@@ -1366,7 +1389,7 @@ struct PlanView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("补充说明").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                             TextField("如：核心层需冗余、楼层信息点各 20 个…", text: $refineNote)
-                                .textFieldStyle(.roundedBorder)
+                                .wbGlassField(radius: 8)
                                 .font(.system(size: 11))
                         }
                         Text("补齐基本信息后重新评估完备度。")
@@ -1375,12 +1398,14 @@ struct PlanView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .wbGlass(RoundedRectangle(cornerRadius: 11, style: .continuous), interactive: false, spotlight: false)
                 }
             }
             HStack {
                 Spacer()
                 Button("取消") { showRefineSheet = false }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
                 Button("保存并重新评估") {
                     let s = refineScale.trimmingCharacters(in: .whitespacesAndNewlines)
                     let a = refineArea.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1400,11 +1425,12 @@ struct PlanView: View {
                     flowStage = 2
                     showRefineSheet = false
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
             }
         }
         .padding(20)
         .frame(width: 580, height: 560)
+        .wbGlassSheet()
     }
 
     private func totalsBlock(_ tier: PlanTierView) -> some View {
@@ -1423,6 +1449,8 @@ struct PlanView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("人工确认与案例经验").font(.system(size: 12, weight: .semibold))
             Button("加入案例经验") { model.addCaseExperience(tier: tier) }
+                .buttonStyle(.glass)
+                .controlSize(.small)
             ForEach(model.auditLog, id: \.self) { line in
                 Text(line).font(.caption2).foregroundStyle(.secondary)
             }
@@ -1489,9 +1517,6 @@ struct LibraryView: View {
     @AppStorage("ictwb.library.priceSource.unit") private var unitPriceSource = "user"
     @AppStorage("ictwb.library.priceSource.cost") private var costPriceSource = "engineer"
 
-    private let surface3 = Color(red: 0xee / 255.0, green: 0xf1 / 255.0, blue: 0xf5 / 255.0)
-    private let accentBorder = Color(red: 0x2f / 255.0, green: 0x6b / 255.0, blue: 0xdf / 255.0).opacity(0.35)
-
     private var skus: [LibrarySkuView] { model.library?.skus ?? [] }
     private var filtered: [LibrarySkuView] {
         WorkbenchFormat.filterSkus(skus, query: query, role: role)
@@ -1557,7 +1582,10 @@ struct LibraryView: View {
                 Text(priceHeader(slot, current)).lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 8))
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
             .foregroundStyle(WBTheme.ink2)
+            .wbGlassCapsule(interactive: true, tint: WBTheme.accent.opacity(0.10))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -1611,9 +1639,7 @@ struct LibraryView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(WBTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(WBTheme.line, lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.04), radius: 4, y: 1)
+        .wbGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: false)
         .accessibilityIdentifier("UI-L01")
         .sheet(isPresented: Binding(get: { modalSku != nil }, set: { if !$0 { modalSku = nil } })) {
             if let sku = modalSku { skuDetail(sku) }
@@ -1645,22 +1671,30 @@ struct LibraryView: View {
     // MARK: - 通用组件
 
     private func pqButton(_ title: String, icon: String? = nil, primary: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                if let icon {
-                    Image(systemName: icon).font(.system(size: 11, weight: .semibold))
-                }
-                Text(title).font(.system(size: 12, weight: primary ? .medium : .regular)).lineLimit(1)
+        Group {
+            if primary {
+                Button(action: action) { pqButtonLabel(title, icon: icon) }
+                    .buttonStyle(.glassProminent)
+                    .tint(WBTheme.accent)
+            } else {
+                Button(action: action) { pqButtonLabel(title, icon: icon) }
+                    .buttonStyle(.glass)
             }
-            .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(primary ? Color.white : WBTheme.accentInk)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5)
-            .background(primary ? WBTheme.accent : WBTheme.accentTint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(primary ? WBTheme.accent : accentBorder, lineWidth: 1))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .controlSize(.small)
+        .font(.system(size: 12, weight: primary ? .medium : .regular))
+        .foregroundStyle(primary ? Color.white : WBTheme.accentInk)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func pqButtonLabel(_ title: String, icon: String?) -> some View {
+        HStack(spacing: 5) {
+            if let icon {
+                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
+            }
+            Text(title).lineLimit(1)
+        }
+        .contentShape(Rectangle())
     }
 
     private func pqHeader<A: View>(_ title: String, meta: String, @ViewBuilder actions: () -> A) -> some View {
@@ -1680,7 +1714,7 @@ struct LibraryView: View {
             .foregroundStyle(WBTheme.ink2)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(surface3)
+            .background(WBTheme.accent.opacity(0.05))
             .overlay(alignment: .bottom) { Rectangle().fill(WBTheme.line).frame(height: 1) }
     }
 
@@ -1737,12 +1771,10 @@ struct LibraryView: View {
                     Text("筛选：\(query.isEmpty ? "全部型号" : query)\(role.isEmpty ? "" : " · 角色 \(role)")（\(filtered.count) 条）")
                         .font(.system(size: 12)).foregroundStyle(WBTheme.accentInk)
                     Button("清除筛选") { query = ""; role = "" }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
                         .font(.system(size: 11))
                         .foregroundStyle(WBTheme.accentInk)
-                        .padding(.horizontal, 9).padding(.vertical, 3)
-                        .background(WBTheme.accentTint, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(accentBorder, lineWidth: 1))
                 }
                 .padding(.horizontal, 18).padding(.bottom, 8)
             }
@@ -1756,14 +1788,16 @@ struct LibraryView: View {
                         Image(systemName: "line.3.horizontal.decrease")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(WBTheme.ink3)
+                            .frame(width: 20, height: 20)
+                            .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: true, spotlight: false)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.wbPressable)
                     .help("按型号 / 系列 / 角色筛选")
                     .popover(isPresented: $showFilter, arrowEdge: .bottom) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("筛选型号").font(.system(size: 12, weight: .semibold))
                             TextField("型号 / 系列 / 角色", text: $query)
-                                .textFieldStyle(.roundedBorder)
+                                .wbGlassField(radius: 8)
                                 .font(.system(size: 12))
                                 .frame(width: 220)
                             Picker("角色", selection: $role) {
@@ -1774,7 +1808,11 @@ struct LibraryView: View {
                             HStack {
                                 Spacer()
                                 Button("清除") { query = ""; role = "" }
+                                    .buttonStyle(.glass)
+                                    .controlSize(.small)
                                 Button("完成") { showFilter = false }
+                                    .buttonStyle(.glass)
+                                    .controlSize(.small)
                             }
                             .font(.system(size: 12))
                         }
@@ -1813,7 +1851,7 @@ struct LibraryView: View {
                                     .foregroundStyle(starred ? Color(red: 0xd9 / 255.0, green: 0x8a / 255.0, blue: 0x00) : WBTheme.ink3.opacity(0.65))
                                     .frame(width: 40, height: 22)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.wbPressable)
                             .accessibilityIdentifier("UI-L06")
                         }
                         .padding(.horizontal, 12)
@@ -1832,7 +1870,7 @@ struct LibraryView: View {
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(WBTheme.ink2)
                                     .padding(.horizontal, 7).padding(.vertical, 1)
-                                    .background(WBTheme.line.opacity(0.7), in: RoundedRectangle(cornerRadius: 5))
+                                    .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: false, spotlight: false)
                                 Text(sku.note.isEmpty ? "—" : sku.note)
                                     .font(.system(size: 12))
                                     .foregroundStyle(WBTheme.ink2)
@@ -1841,7 +1879,7 @@ struct LibraryView: View {
                             }
                             .padding(.horizontal, 14).padding(.vertical, 9)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(WBTheme.surface2)
+                            .background(WBTheme.accent.opacity(0.045))
                             .overlay(alignment: .top) { Rectangle().fill(WBTheme.line).frame(height: 1) }
                             .accessibilityIdentifier("UI-L03")
                         }
@@ -1988,9 +2026,9 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("新增替代关系").font(.system(size: 15, weight: .semibold))
             TextField("原型号", text: $subFrom)
-                .textFieldStyle(.roundedBorder)
+                .wbGlassField(radius: 8)
             TextField("替代型号（须在产品库内）", text: $subTo)
-                .textFieldStyle(.roundedBorder)
+                .wbGlassField(radius: 8)
             Picker("关系类型", selection: $subRelation) {
                 Text("等价").tag("equivalent")
                 Text("升级 / 后继").tag("successor")
@@ -2002,16 +2040,18 @@ struct LibraryView: View {
                 Text("自动替换").tag("auto")
             }
             TextField("差异说明", text: $subNote)
-                .textFieldStyle(.roundedBorder)
+                .wbGlassField(radius: 8)
             HStack(spacing: 10) {
                 TextField("置信度 0-1", text: $subConfidence)
-                    .textFieldStyle(.roundedBorder)
+                    .wbGlassField(radius: 8)
                 TextField("来源", text: $subSource)
-                    .textFieldStyle(.roundedBorder)
+                    .wbGlassField(radius: 8)
             }
             HStack {
                 Spacer()
                 Button("取消") { subSheet = nil }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
                 Button("保存") {
                     let conf = Double(subConfidence.trimmingCharacters(in: .whitespacesAndNewlines)) ?? -1
                     if conf < 0 || conf > 1 {
@@ -2033,11 +2073,12 @@ struct LibraryView: View {
                         subSheet = nil
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
             }
         }
         .padding(18)
         .frame(width: 440)
+        .wbGlassSheet()
     }
 
     private var archiveSubstitutionSheet: some View {
@@ -2053,6 +2094,8 @@ struct LibraryView: View {
             HStack {
                 Spacer()
                 Button("取消") { subSheet = nil }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
                 Button("归档", role: .destructive) {
                     if let sub = subs.first(where: { subKey($0) == archivePick }) {
                         let r = archiveSubstitution(fromModel: sub.fromModel, toModel: sub.toModel)
@@ -2061,11 +2104,13 @@ struct LibraryView: View {
                     }
                     subSheet = nil
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
+                .tint(.red)
             }
         }
         .padding(18)
         .frame(width: 440)
+        .wbGlassSheet()
     }
 
     private func saveSubstitutionTemplate() {
@@ -2088,12 +2133,10 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: 0) {
             pqHeader("规则与案例", meta: "规则建议 \(lib.rules.count) · 案例经验 \(lib.cases.count)") {
                 TextField("输入自然语言规则，如：端口数必须不少于 24 口", text: $ruleInput)
-                    .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .padding(.horizontal, 10).padding(.vertical, 6)
                     .frame(width: 240)
-                    .background(WBTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WBTheme.line, lineWidth: 1))
+                    .wbGlass(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true, spotlight: false)
                 pqButton("导入") {
                     importKind = "导入规则"
                     showImporter = true
@@ -2136,11 +2179,10 @@ struct LibraryView: View {
             Text(title)
                 .font(.system(size: 12, weight: active ? .medium : .regular))
                 .foregroundStyle(active ? WBTheme.accentInk : WBTheme.ink3)
-                .padding(.horizontal, 12).padding(.vertical, 4)
-                .background(active ? WBTheme.accentTint : WBTheme.surface, in: Capsule())
-                .overlay(Capsule().strokeBorder(active ? accentBorder : WBTheme.line, lineWidth: 1))
+                .padding(.horizontal, 12).padding(.vertical, 5)
+                .wbGlassCapsule(tint: active ? WBTheme.accent.opacity(0.22) : nil)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wbPressable)
     }
 
     private func caseTable(_ lib: LibrarySnapshot) -> some View {
@@ -2271,6 +2313,8 @@ struct LibraryView: View {
                     Text("\(sku.sku) · 型号参数详情").font(.headline)
                     Spacer()
                     Button("关闭") { modalSku = nil }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
                 }
                 Text("参数 / 参数值 / 来源与校验（来自 core 只读快照与证据门禁）")
                     .font(.caption)
@@ -2294,6 +2338,7 @@ struct LibraryView: View {
             .padding(20)
         }
         .frame(minWidth: 760, minHeight: 480)
+        .wbGlassSheet()
         .accessibilityIdentifier("UI-M01")
     }
 
@@ -2309,6 +2354,7 @@ struct LibraryView: View {
             }
             HStack {
                 TextField("本机待补备注", text: $supplementInput)
+                    .wbGlassField(radius: 8)
                 Button("登记待补备注") {
                     let note = supplementInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     supplementNote = note.isEmpty
@@ -2316,12 +2362,14 @@ struct LibraryView: View {
                         : "已登记本机待补项备注「\(note)」（\(sku.sku)）；官网补参由 core 数据底座处理，本端不直接抓取。"
                     model.log("补参面板登记 · \(sku.sku) · \(note.isEmpty ? "空" : note)")
                 }
+                .buttonStyle(.glass)
+                .controlSize(.small)
             }
             if !supplementNote.isEmpty { Text(supplementNote).font(.caption) }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: false, spotlight: false)
         .accessibilityIdentifier("UI-M02")
         .overlay(alignment: .topLeading) { EmptyView().accessibilityIdentifier("UI-L07") }
     }
@@ -2459,10 +2507,12 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("重新校验内置模型") { model.runStrictValidation() }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: false, spotlight: false)
             .accessibilityIdentifier("UI-M03")
         }
         .cardStyle()
