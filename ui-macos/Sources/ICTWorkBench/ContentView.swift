@@ -609,7 +609,6 @@ struct PlanView: View {
                     .accessibilityIdentifier("UI-P05")
                     if let plan {
                         if let tier = selectedTier {
-                            totalsBlock(tier)
                             auditBlock(tier)
                         }
                     }
@@ -1055,6 +1054,26 @@ struct PlanView: View {
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 Divider().overlay(WBTheme.line)
             }
+            Divider().overlay(WBTheme.line)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("合计")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(WBTheme.ink)
+                Text("数量 \(tier.totalQty)")
+                    .font(.system(size: 10))
+                    .foregroundStyle(WBTheme.ink3)
+                Spacer()
+                Text("成本价")
+                    .font(.system(size: 10))
+                    .foregroundStyle(WBTheme.ink3)
+                Text(WorkbenchFormat.money(tier.totalCost))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(WBTheme.ink)
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .background(WBTheme.accent.opacity(0.055))
+            .accessibilityIdentifier("UI-P07")
             HStack {
                 Text("未确认项导出时保留待复核标识；人工改型号后合计仍按 core 原结果展示，需重新校验。")
                     .font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
@@ -1431,18 +1450,6 @@ struct PlanView: View {
         .padding(20)
         .frame(width: 580, height: 560)
         .wbGlassSheet()
-    }
-
-    private func totalsBlock(_ tier: PlanTierView) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("合计").font(.system(size: 12, weight: .semibold)).foregroundStyle(WBTheme.ink)
-            HStack { Text("合计成本价").font(.system(size: 11)).foregroundStyle(WBTheme.ink3); Spacer(); Text(WorkbenchFormat.money(tier.totalCost)).font(.system(size: 11, weight: .medium)).monospacedDigit() }
-            HStack { Text("合计数量").font(.system(size: 11)).foregroundStyle(WBTheme.ink3); Spacer(); Text("\(tier.totalQty)").font(.system(size: 11)).monospacedDigit() }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard(padding: 0)
-        .accessibilityIdentifier("UI-P07")
     }
 
     private func auditBlock(_ tier: PlanTierView) -> some View {
