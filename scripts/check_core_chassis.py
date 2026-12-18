@@ -295,14 +295,23 @@ def main() -> int:
             f"A-R 上一行二层污染下一行核心框式: {ls[1]}"
         out = plan(d, p)
         assert "客户写的是二层" not in out, f"A-R 下一行核心框式被误报二层偏离: {out[:400]}"
-        p = tmp / "ar_title.json"
-        d = demand("框式核心交换机 二层：\n24口 1台", p)
-        lt = d["lines"][-1]
-        assert lt["class"] == "chassis" and lt.get("layer2_only"), \
-            f"A-R 框式无台数标题的二层应继承到明细行: {lt}"
-        out = plan(d, p)
-        assert out.count("客户写的是二层") == 1 and "需人工确认" in out, \
-            f"A-R 框式标题继承后应恰 1 条偏离: {out.count('客户写的是二层')}"
+        for ti, title in enumerate([
+            "框式核心交换机 二层：",
+            "框式核心交换机（二层）：",
+            "框式核心交换机(二层)：",
+            "框式核心交换机：二层",
+        ]):
+            p = tmp / f"ar_title_{ti}.json"
+            d = demand(title + "\n24口 1台", p)
+            lt = d["lines"][-1]
+            assert lt["class"] == "chassis" and lt.get("layer2_only"), \
+                f"A-R 框式无台数标题的二层应继承到明细行: {title} -> {lt}"
+            out = plan(d, p)
+            assert out.count("客户写的是二层") == 1 and "需人工确认" in out, \
+                f"A-R 框式标题继承后应恰 1 条偏离: {title} -> {out.count('客户写的是二层')}"
+        p = tmp / "ar_title_single.json"
+        d = demand("24口核心交换机（二层）：", p)
+        assert d["lines"][0].get("layer2_only"), f"T-R2 单行括号二层标题未识别: {d['lines'][0]}"
         # 第八轮复核 §21.3-C-R：连至 / 下联至 / 这2台 等场景描述不误报偏离。
         for i, text in enumerate([
             "24口核心交换机 连至二层交换机",

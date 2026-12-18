@@ -1289,12 +1289,21 @@ pub fn wants_layer2_line(seg: &str) -> bool {
         } else {
             clause.starts_with("网管")
                 || clause.starts_with("管理")
-                // 标题行 `框式核心交换机 二层：` 的「二层」紧贴设备名（前句以「交换机」结尾）且后直接冒号 / 行尾；
+                // 标题行 `框式核心交换机 二层：` / `框式核心交换机（二层）：` / `框式核心交换机：二层`
+                // 的「二层」紧贴设备名（允许括号与冒号在前后），且后直接冒号 / 行尾；
                 // 「核心交换机 支持二层 / 用于二层」这类能力、用途描述不算（前句结尾是动词）。
-                || (before_clause.trim_end().ends_with("交换机")
-                    && (clause.trim().is_empty()
-                        || clause.trim_start().starts_with('：')
-                        || clause.trim_start().starts_with(':')))
+                || ({
+                    let b = before_clause.trim_end();
+                    let b = b.trim_end_matches(|c: char| matches!(c, '（' | '(' | '：' | ':')).trim_end();
+                    let c = clause.trim_start();
+                    let c = c
+                        .strip_prefix('）')
+                        .or_else(|| c.strip_prefix(')'))
+                        .unwrap_or(c)
+                        .trim_start();
+                    b.ends_with("交换机")
+                        && (c.is_empty() || c.starts_with('：') || c.starts_with(':'))
+                })
         };
         if direct {
             return true;

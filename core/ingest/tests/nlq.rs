@@ -7350,10 +7350,20 @@ fn chassis_lines_keep_layer2_flag_and_scene_qty_variants() {
     assert_eq!(ls[0]["layer2_only"], true, "{multi}");
     assert_eq!(ls[1]["class"], "chassis", "{multi}");
     assert_ne!(ls[1]["layer2_only"], true, "上一行二层污染下一行核心框式：{multi}");
-    let titled = demand_of("框式核心交换机 二层：\n24口 1台");
-    let lt = titled["lines"].as_array().expect("lines").last().cloned().unwrap();
-    assert_eq!(lt["class"], "chassis", "{titled}");
-    assert_eq!(lt["layer2_only"], true, "框式无台数标题的二层应继承到明细行：{titled}");
+    for title in [
+        "框式核心交换机 二层：",
+        "框式核心交换机（二层）：",
+        "框式核心交换机(二层)：",
+        "框式核心交换机：二层",
+    ] {
+        let titled = demand_of(&format!("{title}\n24口 1台"));
+        let lt = titled["lines"].as_array().expect("lines").last().cloned().unwrap();
+        assert_eq!(lt["class"], "chassis", "{titled}");
+        assert_eq!(lt["layer2_only"], true, "框式无台数标题的二层应继承到明细行：{titled}");
+    }
+    let single_bracket = demand_of("24口核心交换机（二层）：");
+    let lsb = single_bracket["lines"].as_array().expect("lines");
+    assert_eq!(lsb[0]["layer2_only"], true, "单行括号二层标题应识别：{single_bracket}");
     // 第七轮复核 C：场景动词 + 数量词 / 同义动词仍算场景描述，不是设备规格。
     for text in [
         "24口核心交换机 带一台二层交换机",
