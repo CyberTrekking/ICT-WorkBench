@@ -7116,3 +7116,48 @@ fn fiber_accessories_are_not_port_demands() {
 
 
 
+
+
+#[test]
+fn plus_port_spec_takes_the_first_number() {
+    let d = demand_of("8+2口PoE交换机");
+    let hard = d["lines"][0]["hard"].as_array().expect("hard");
+    let copper = hard
+        .iter()
+        .find(|h| h["slot"] == "copper_ports")
+        .and_then(|h| h["at_least"].as_f64());
+    assert_eq!(copper, Some(8.0), "8+2口 要按 8 口算：{d}");
+}
+
+#[test]
+fn max_poe_power_becomes_budget_hard_constraint() {
+    let d = demand_of("24口PoE交换机 最大PoE功率300W");
+    let hard = d["lines"][0]["hard"].as_array().expect("hard");
+    let budget = hard
+        .iter()
+        .find(|h| h["slot"] == "poe_budget_w")
+        .and_then(|h| h["at_least"].as_f64());
+    assert_eq!(budget, Some(300.0), "最大 PoE 功率 300W 要落硬约束：{d}");
+}
+
+#[test]
+fn managed_keywords_mark_the_line_and_non_managed_is_not_overridden() {
+    let d = demand_of("24口交换机 支持VLAN ACL");
+    assert_eq!(d["lines"][0]["managed_only"], true, "{d}");
+    let d = demand_of("24口交换机 非网管");
+    assert_eq!(d["lines"][0]["managed_only"], false, "{d}");
+}
+
+#[test]
+fn module_sentence_does_not_create_gige_copper_constraint() {
+    let d = demand_of("24口交换机 1台 配置2个千兆多模光模块");
+    let hard = d["lines"][0]["hard"].as_array().expect("hard");
+    assert!(
+        !hard.iter().any(|h| h["slot"] == "copper_gige_ports"),
+        "光模块语境不许生成千兆电口硬约束：{d}"
+    );
+    assert!(
+        hard.iter().any(|h| h["slot"] == "fiber_ports" && h["at_least"] == 2.0),
+        "2 个千兆多模光模块按千兆光口计：{d}"
+    );
+}

@@ -514,6 +514,8 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
     // 解析层已经出声说「未定价」——这里**绝不能**把它当成正常层去选型，否则会挑一台 5 口小交换机顶上，
     // 把「没定价」变成「定错价」。跳过它，把标签收进 ctx 交给规划层统一出声。
     let mut pending: Vec<String> = Vec::new();
+    let mut managed_lines: Vec<usize> = Vec::new();
+    let mut industrial_lines: Vec<usize> = Vec::new();
     let raw_lines = v.get("lines").and_then(|x| x.as_array()).cloned().unwrap_or_default();
     // round 519：`"lines": []`（字段在、但一条都没有）是**明确结论**「没有能选型的行」，
     // 不能再拿 title 造一层——`2 台 25G 交换机；24 个电口` 就是这样被配出 42 元的 5 口小机，
@@ -550,6 +552,12 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
             let hard = parse_hard(item)?;
             let expect =
                 parse_expect(&item.get("expect").and_then(|x| x.as_array()).cloned().unwrap_or_default())?;
+            if item.get("managed_only").and_then(|x| x.as_bool()).unwrap_or(false) {
+                managed_lines.push(lines.len());
+            }
+            if item.get("industrial_only").and_then(|x| x.as_bool()).unwrap_or(false) {
+                industrial_lines.push(lines.len());
+            }
             lines.push(LineSpec {
                auto_added: false,
                 label: item
@@ -592,6 +600,18 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
                 ctx.insert(k.clone(), sv.to_string());
             }
         }
+    }
+    if !managed_lines.is_empty() {
+        ctx.insert(
+            "managed_lines".to_string(),
+            managed_lines.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","),
+        );
+    }
+    if !industrial_lines.is_empty() {
+        ctx.insert(
+            "industrial_lines".to_string(),
+            industrial_lines.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","),
+        );
     }
     if !pending.is_empty() {
         ctx.insert("pending_spec".to_string(), pending.join("、"));
@@ -850,7 +870,6 @@ pub fn load_candidates(
         // 族隔离（D-544）：以太网单里不放易光整机进候选池。
         // 放在数据入口而不是某几层筛选里——否则又会像 D-543 那样只挡住 AP 层，
         // 交换机、出口网关兜底、替代推荐三条路各漏一次。
-        .map(|(sku, price, cost, series)| (sku, price, cost, series))
         .collect();
 
     let mut pstmt = conn
@@ -894,6 +913,19 @@ pub fn load_candidates(
     base.into_iter()
         .map(|(sku, price, cost, series)| {
             let rows = params.remove(&sku).unwrap_or_default();
+            // D-786（用户 2026-12-18 选 A）：网管 / 工业属性只认已验证官网参数
+            // （R-13：verified=true 且 manual_entry=false），不再从 sku.note（报价单产品描述）
+            // grep 关键词——R-04 明确产品描述不是标准参数。网管 = eWeb管理支持 或 已核验
+            // layer3=true（兜住高端只有 Web/SNMP 管理字段、没有 eWeb 标题的机型）；
+            // 工业 = 官网工作环境温度含 -40℃（D-346 宽温触发在官方字段上的落地）。
+            let managed_verified = rows.iter().any(|(slot, val, _grade, verified, manual)| {
+                *verified && !*manual
+                    && matches!(slot.as_str(), "web_managed" | "layer3")
+                    && *val > 0.0
+            });
+            let industrial_verified = rows.iter().any(|(slot, val, _grade, verified, manual)| {
+                *verified && !*manual && slot.as_str() == "industrial_grade" && *val > 0.0
+            });
             let mut supply = Supply::new();
             let mut facts = Vec::new();
             // 取**最弱**等级：一个型号的证据强度由它最薄弱的那个参数决定。
@@ -917,6 +949,13 @@ pub fn load_candidates(
                     manual_entry: manual,
                     verified,
                 });
+            }
+            // 内部标记只从上面的已验证字段派生（D-346 工业线池隔离、D-344 网管池隔离）。
+            if industrial_verified {
+                supply.insert("__industrial".into(), 1.0);
+            }
+            if managed_verified {
+                supply.insert("__managed".into(), 1.0);
             }
             Cand { sku: sku.clone(), series, cls: classes.get(&sku).cloned(), price, cost, grade: worst, supply, facts, assembly: None, over: Vec::new(), no_engine: false, gateway_model: gw_models.get(&sku).cloned(), gateway_lock: None }
         })
@@ -2486,6 +2525,133 @@ pub fn apply_gateway_capacity(pool: &mut [Cand], lock: &str, points: f64) -> usi
     n
 }
 
+fn is_low_power_poe(c: &Cand) -> bool {
+    if c.sku.to_ascii_uppercase().contains("-LP") {
+        return true;
+    }
+    let ports = c.supply.get("poe").copied().unwrap_or(0.0);
+    if ports <= 0.0 {
+        return false;
+    }
+    match c.supply.get("poe_budget_w").copied() {
+        Some(b) => b + 1e-9 < ports * 15.4 * 0.9,
+        None => false,
+    }
+}
+
+fn corpus_of_demand(demand: &Demand) -> String {
+    let mut s = demand.title.clone();
+    for l in &demand.lines {
+        s.push_str(&l.label);
+        for m in &l.models {
+            s.push_str(m);
+        }
+    }
+    for (k, v) in &demand.ctx {
+        s.push_str(k);
+        s.push_str(v);
+    }
+    s
+}
+
+fn has_industrial_keyword(s: &str) -> bool {
+    ["工业级", "工业以太网", "工业交换机", "工业POE", "工业PoE", "宽温", "导轨", "IP40", "三冗余", "-40℃", "-40°C", "-40度"]
+        .iter()
+        .any(|k| s.contains(k))
+}
+
+/// D-251：「8+2 口」「24+2 口」 = 下联数 + 上联数。
+fn plus_port_spec(s: &str) -> Option<(u32, u32)> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let a0 = i;
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        let Ok(a) = chars[a0..i].iter().collect::<String>().parse::<u32>() else {
+            continue;
+        };
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= chars.len() || chars[i] != '+' {
+            continue;
+        }
+        i += 1;
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        let b0 = i;
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        let Ok(b) = chars[b0..i].iter().collect::<String>().parse::<u32>() else {
+            continue;
+        };
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i < chars.len() && chars[i] == '口' && a > 0 && b > 0 {
+            return Some((a, b));
+        }
+    }
+    None
+}
+
+fn physical_port_count(c: &Cand) -> f64 {
+    let copper = ["copper_ports", "copper_gige_ports", "copper_2_5g_ports", "copper_10g_ports"]
+        .iter()
+        .filter_map(|k| c.supply.get(*k).copied())
+        .fold(0.0_f64, f64::max);
+    let fiber = ["fiber_ports", "fiber_10g_ports", "fiber_40g_ports", "uplink_sfp_ports"]
+        .iter()
+        .filter_map(|k| c.supply.get(*k).copied())
+        .sum::<f64>();
+    copper + fiber
+}
+
+/// D-346：工业线只在明确要求的那一层配；文档里一行是工业交换机，不能把整份单的
+/// 核心交换机 / 非工业层也一起锁死到工业池。自然语言标题里明写工业/宽温时对全单生效。
+fn line_requests_industrial(line: &LineSpec, title: &str) -> bool {
+    let mut lc = line.label.clone();
+    for m in &line.models {
+        lc.push_str(m);
+    }
+    has_industrial_keyword(&lc) || has_industrial_keyword(title)
+}
+
+fn demand_requests_industrial(demand: &Demand) -> bool {
+    if has_industrial_keyword(&demand.title) {
+        return true;
+    }
+    demand.lines.iter().any(|l| {
+        let mut lc = l.label.clone();
+        for m in &l.models {
+            lc.push_str(m);
+        }
+        has_industrial_keyword(&lc)
+    })
+}
+
+fn demand_is_monitoring(demand: &Demand) -> bool {
+    if demand.ctx.get("monitoring").map(|v| v == "true").unwrap_or(false) {
+        return true;
+    }
+    let mut c = corpus_of_demand(demand);
+    // D-249 的监控例外只在「确实是监控单」时放行；否定句「不接摄像头 / 非监控」不能当成监控单。
+    for neg in ["不接摄像头", "不接摄像机", "不接监控", "非监控", "不是监控", "无需监控", "无监控", "不需要监控"] {
+        c = c.replace(neg, "");
+    }
+    ["监控", "安防", "摄像头", "摄像机", "camera", "CCTV"]
+        .iter()
+        .any(|k| c.contains(k) || c.to_uppercase().contains(&k.to_uppercase()))
+}
+
 pub fn plan_all_tiers_full(
     demand: &Demand,
     cands: &[Cand],
@@ -2525,6 +2691,17 @@ pub fn plan_all_tiers_full(
     // 需求点名型号时先过一遍替代表：能自动换的直接换，不能换的只提示
     let empty_subs = BTreeMap::new();
     let subs = subs.unwrap_or(&empty_subs);
+
+    // 池级硬口径（先于一切选型/打分/放宽执行）：
+    // - D-346：工业线只在明确要求时配，否则整池剔除（看产品描述里的工业特征，不写死型号）。
+    // - D-244 / D-384：默认不配低功率 PoE 机（SMB 监控/安防单 D-249 例外）。
+    let monitoring_ok = demand_is_monitoring(demand);
+    let policy_cands: Vec<Cand> = cands
+        .iter()
+        .filter(|c| monitoring_ok || !is_low_power_poe(c))
+        .cloned()
+        .collect();
+    let cands: &[Cand] = &policy_cands;
 
     // D-572（round 246-A）：OLT 自身容量不够时，唯一出路是「配配套网关 + 锁型号」。
     // 这是**准入**，不是预算让位：让位产出的是一档缺点位的方案，那是不合格品，不是便宜货。
@@ -2596,6 +2773,15 @@ pub fn plan_all_tiers_full(
         }
     }
     let demand = &demand_owned;
+    let managed_lines: BTreeSet<usize> = demand
+        .ctx
+        .get("managed_lines")
+        .map(|s| {
+            s.split(',')
+                .filter_map(|x| x.trim().parse::<usize>().ok())
+                .collect()
+        })
+        .unwrap_or_default();
     // D-555（round 197 回件 Q4）：能不能按机框剔，不再看 class 名单，看这台**能不能装出来**：
     // 有板可插（以它为 parent 的 fits_chassis 板卡边）+ 有主控方案（engine_for / 免主控 / 兼任）。
     // 硬编码 chassis/switch/olt 等于白名单语义：将来把网桥、无线控制器接进装配，
@@ -2605,9 +2791,10 @@ pub fn plan_all_tiers_full(
     let mut pools: Vec<Vec<Cand>> = demand
         .lines
         .iter()
-        .map(|l| {
-            layer_pool(l, cands, subs)
-                .0
+        .enumerate()
+        .map(|(_i, l)| {
+            let got = layer_pool(l, cands, subs);
+            got.0
                 .into_iter()
                 // D-554（round 196 审查 Q2）：没有装配路径的品类不许按机框剔。
                 // 实测一台带 2 张扩展卡的防火墙被这条判成机框剔出普通池，而装配只认
@@ -2622,6 +2809,77 @@ pub fn plan_all_tiers_full(
                 .collect()
         })
         .collect();
+    // D-346：工业线只在明确要求的那一层配；该层没有工业要求时把工业型号整池剔除。
+    // D-344：写完网管 / VLAN / ACL / 云管 / 授权要求的交换机行收紧到网管机型；
+    // 收紧后若没有任何机型满足该层硬约束，就退回原池并出声（不静默硬配）。
+    for i in 0..pools.len() {
+        let doc_industrial = demand
+            .ctx
+            .get("industrial_lines")
+            .map(|v| v.split(',').any(|x| x == i.to_string()))
+            .unwrap_or(false);
+        let industrial_needed = doc_industrial
+            || line_requests_industrial(&demand.lines[i], &demand.title);
+        let before_ind = pools[i].clone();
+        let after_ind: Vec<Cand> = before_ind
+            .into_iter()
+            .filter(|c| {
+                let switch_like = matches!(
+                    c.cls.as_deref(),
+                    Some("switch") | Some("chassis") | Some("olt") | Some("fe_switch")
+                );
+                if !switch_like {
+                    return true;
+                }
+                let is_ind = c.supply.get("__industrial").copied().unwrap_or(0.0) > 0.0;
+                is_ind == industrial_needed
+            })
+            .collect();
+        pools[i] = after_ind;
+        // D-251：`8+2口` / `24+2口` 除了下联口数，上联口数也是需求（案例9 双上行）。
+        let plus_src = if demand.lines.len() == 1 && plus_port_spec(&demand.lines[i].label).is_none() {
+            demand.title.as_str()
+        } else {
+            demand.lines[i].label.as_str()
+        };
+        if let Some((down, up)) = plus_port_spec(plus_src) {
+            let need_total = (down + up) as f64;
+            let filtered: Vec<Cand> = pools[i]
+                .iter()
+                .filter(|c| physical_port_count(c) >= need_total)
+                .cloned()
+                .collect();
+            if !filtered.is_empty() {
+                pools[i] = filtered;
+            }
+        }
+        if industrial_needed {
+            continue;
+        }
+        let managed_scope = matches!(
+            demand.lines[i].class.as_deref(),
+            Some("switch") | Some("olt") | Some("fe_switch")
+        );
+        if !(managed_lines.contains(&i) && managed_scope) {
+            continue;
+        }
+        let original = pools[i].clone();
+        let filtered: Vec<Cand> = original
+            .iter()
+            .filter(|c| c.supply.get("__managed").copied().unwrap_or(0.0) > 0.0)
+            .cloned()
+            .collect();
+        let filtered_ok = triage(&demand.lines[i], &filtered).ok.len();
+        let original_ok = triage(&demand.lines[i], &original).ok.len();
+        if filtered.is_empty() || (filtered_ok == 0 && original_ok > 0) {
+            notices.push(format!(
+                "{}：写了网管 / VLAN / ACL / 云管 / 授权要求，但库内收紧后没有满足本层约束的候选，已退回原池并保留缺口提示，请人工确认机型",
+                demand.lines[i].label
+            ));
+        } else {
+            pools[i] = filtered;
+        }
+    }
     // D-572：配套容量只对「官网写明的那台网关」生效，且只在 OLT 层回填。
     // 回填 0 台 = 这句话对库里现存机型都不成立，要明说，不许让客户以为已经放行了。
     for (i, d) in &decisions {
@@ -2811,16 +3069,49 @@ pub fn plan_all_tiers_full(
             if !is_chassis_line && !is_box_line && !is_olt_line {
                 continue;
             }
+            // D-346 / D-344：机框兜底也必须服从本层的工业与网管政策，不能绕回原池拿非工业机框。
+            let doc_industrial = demand
+                .ctx
+                .get("industrial_lines")
+                .map(|v| v.split(',').any(|x| x == i.to_string()))
+                .unwrap_or(false);
+            let industrial_needed = doc_industrial
+                || line_requests_industrial(line, &demand.title);
+            let line_chassis: Vec<Cand> = chassis_pool
+                .iter()
+                .filter(|c| {
+                    let is_ind = c.supply.get("__industrial").copied().unwrap_or(0.0) > 0.0;
+                    is_ind == industrial_needed
+                })
+                .cloned()
+                .collect();
+            if line_chassis.is_empty() {
+                continue;
+            }
+            let managed_scope = matches!(
+                line.class.as_deref(),
+                Some("switch") | Some("olt") | Some("fe_switch")
+            );
+            let line_chassis = if managed_lines.contains(&i) && managed_scope {
+                let mf: Vec<Cand> = line_chassis
+                    .iter()
+                    .filter(|c| c.supply.get("__managed").copied().unwrap_or(0.0) > 0.0)
+                    .cloned()
+                    .collect();
+                if mf.is_empty() { line_chassis } else { mf }
+            } else {
+                line_chassis
+            };
             let layer_lock = match decision_for(i) {
                 Some(GatewayNeed::Locked { model, need, .. }) => Some((model.clone(), *need)),
                 _ => None,
             };
             let chassis_view = layer_lock.as_ref().map(|(model, need)| {
-                let mut v = chassis_pool.clone();
+                let mut v = line_chassis.clone();
                 apply_gateway_capacity(&mut v, model, *need);
                 v
             });
-            let chassis_src: &[Cand] = chassis_view.as_deref().unwrap_or(&chassis_pool);
+            let chassis_src: &[Cand] = chassis_view.as_deref().unwrap_or(&line_chassis);
             // round 342（review 339 P3-339-2，归因拆开）：盒式层走到装配，有两种完全不同的原因，
             // 原来一律写「库里没有能配的盒式机」——第二种情况下这是假话。
             // ①库里真缺：不点名也没盒式机满足；
@@ -10633,5 +10924,172 @@ mod copper_gig_tests {
         let c = sw("只有总口数", &[("copper_ports", 26.0)]);
         let t = triage(&line(24.0, vec![]), std::slice::from_ref(&c));
         assert_eq!(t.blocked, 0, "速率列缺值不许当百兆处理：blocked={}", t.blocked);
+    }
+}
+
+
+#[cfg(test)]
+mod remediation_policy_tests {
+    use super::*;
+
+    fn c(sku: &str, poe_ports: f64, budget: Option<f64>) -> Cand {
+        let mut supply = Supply::new();
+        if poe_ports > 0.0 {
+            supply.insert("poe".into(), poe_ports);
+        }
+        if let Some(b) = budget {
+            supply.insert("poe_budget_w".into(), b);
+        }
+        Cand {
+            sku: sku.into(),
+            series: None,
+            cls: Some("switch".into()),
+            price: 1.0,
+            cost: 1.0,
+            grade: ictwb_schema::Grade::E1,
+            supply,
+            facts: vec![],
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+            gateway_model: None,
+            gateway_lock: None,
+        }
+    }
+
+    #[test]
+    fn low_power_poe_is_filtered_by_lp_or_port_math() {
+        // D-244 / D-384：-LP 无论预算多少都默认剔除；24 口 × 15.4 × 0.9 = 332.64W。
+        assert!(is_low_power_poe(&c("ACME-SW-24-LP", 24.0, Some(370.0))));
+        assert!(is_low_power_poe(&c("ACME-SW-24", 24.0, Some(180.0))));
+        assert!(is_low_power_poe(&c("ACME-SW-24", 24.0, Some(230.0))));
+        assert!(!is_low_power_poe(&c("ACME-SW-24", 24.0, Some(370.0))));
+        // 贴线机型（8 口 120W ≥ 8 × 15.4 × 0.9 = 110.88W）不额外剔除。
+        assert!(!is_low_power_poe(&c("ACME-SW-8", 8.0, Some(120.0))));
+        assert!(is_low_power_poe(&c("ACME-SW-8", 8.0, Some(90.0))));
+    }
+
+    #[test]
+    fn industrial_and_monitoring_keywords_are_recognised() {
+        let demand = Demand {
+            title: "8口千兆交换机 支持宽温".into(),
+            lines: vec![],
+            rules: vec![],
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        };
+        assert!(demand_requests_industrial(&demand));
+        let demand = Demand {
+            title: "24口PoE交换机".into(),
+            lines: vec![],
+            rules: vec![],
+            ctx: Default::default(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        };
+        assert!(!demand_requests_industrial(&demand));
+        assert!(!demand_is_monitoring(&demand));
+        let demand = Demand { title: "24口PoE交换机 接摄像头".into(), ..demand };
+        assert!(demand_is_monitoring(&demand));
+    }
+}
+
+
+#[cfg(test)]
+mod title_fallback_tests {
+    use super::parse_demand;
+
+    #[test]
+    fn filename_title_does_not_lock_managed_pool() {
+        for title in ["plan_vlan.csv", "plan_acl.csv", "三层.csv"] {
+            let j = format!(
+                r#"{{"title":"{}","lines":[{{"label":"接入","class":"switch","qty":1,"hard":[{{"slot":"copper_ports","at_least":24}}]}}]}}"#,
+                title
+            );
+            let d = parse_demand(&j).expect("中性 JSON 要能解析");
+            assert!(
+                !d.ctx.contains_key("managed_lines"),
+                "文件名/标题里的 vlan 不许把整单锁成网管：{title}"
+            );
+        }
+        let j = r#"{"title":"24口交换机 支持VLAN ACL","lines":[{"label":"接入","class":"switch","qty":1,"managed_only":true,"hard":[{"slot":"copper_ports","at_least":24}]}]}"#;
+        let d = parse_demand(j).expect("行级 managed_only 的 JSON 要能解析");
+        assert!(d.ctx.contains_key("managed_lines"), "行级 VLAN/ACL 仍要锁网管");
+    }
+}
+
+#[cfg(test)]
+mod d786_verified_filter_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn mem_db() -> ictwb_db::Db {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let reg = ictwb_registry::Registry::load(root.join("core/registry/slot-registry.yaml"))
+            .expect("槽位表");
+        let db = ictwb_db::Db::open_in_memory(&reg.to_schema()).expect("开内存库");
+        db.connection()
+            .execute(
+                "INSERT INTO quote_file (quote_file_id, brand, file_sha256, column_map_json) \
+                 VALUES ('qf','XX','x','{}')",
+                [],
+            )
+            .expect("quote_file");
+        db
+    }
+
+    fn add_sku(db: &ictwb_db::Db, id: &str, note: &str) {
+        db.connection()
+            .execute(
+                "INSERT INTO sku (sku_id, brand, role, price, cost, quote_file_id, note) \
+                 VALUES (?1,'XX','finished',100.0,50.0,'qf',?2)",
+                rusqlite::params![id, note],
+            )
+            .expect("sku");
+    }
+
+    fn add_param(db: &ictwb_db::Db, id: &str, slot: &str, raw: &str, verified: i64, manual: i64) {
+        db.connection()
+            .execute(
+                "INSERT INTO sku_param (sku_model, slot_id, normalization_target_version, \
+                 param_value_raw, norm_value, source_url, fetched_at, source_type, \
+                 verified, manual_entry, evidence_grade) \
+                 VALUES (?1,?2,1,?3,?3,'','2026-12-18','official_field',?4,?5,'E1')",
+                rusqlite::params![id, slot, raw, verified, manual],
+            )
+            .expect("sku_param");
+    }
+
+    #[test]
+    fn 产品描述不再决定网管与工业标记() {
+        let db = mem_db();
+        add_sku(&db, "NOTE-ONLY", "工业级 宽温 IP40 三冗余 导轨 网管 三层");
+        let cs = load_candidates(&db, &BTreeMap::new(), true);
+        let c = cs.iter().find(|c| c.sku == "NOTE-ONLY").expect("候选");
+        assert!(c.supply.get("__managed").is_none(), "产品描述里的网管不能当依据（R-04）");
+        assert!(c.supply.get("__industrial").is_none(), "产品描述里的工业级不能当依据（R-04）");
+    }
+
+    #[test]
+    fn 已验证官网字段派生网管与工业标记() {
+        let db = mem_db();
+        add_sku(&db, "VERIFIED", "描述里一个字都没写");
+        add_param(&db, "VERIFIED", "web_managed", "true", 1, 0);
+        add_param(&db, "VERIFIED", "industrial_grade", "true", 1, 0);
+        add_sku(&db, "UNVERIFIED", "描述里也没写");
+        add_param(&db, "UNVERIFIED", "web_managed", "true", 0, 0);
+        add_param(&db, "UNVERIFIED", "industrial_grade", "true", 1, 1);
+        let cs = load_candidates(&db, &BTreeMap::new(), true);
+        let v = cs.iter().find(|c| c.sku == "VERIFIED").expect("候选");
+        assert_eq!(v.supply.get("__managed").copied(), Some(1.0));
+        assert_eq!(v.supply.get("__industrial").copied(), Some(1.0));
+        let u = cs.iter().find(|c| c.sku == "UNVERIFIED").expect("候选");
+        assert!(u.supply.get("__managed").is_none(), "未验证行不得派生网管");
+        assert!(u.supply.get("__industrial").is_none(), "人工未核验行不得派生工业");
     }
 }

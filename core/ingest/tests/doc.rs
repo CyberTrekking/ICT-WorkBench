@@ -668,6 +668,7 @@ fn models_json_carries_the_unresolved_list_and_stays_parseable() {
     let d = ictwb_ingest::doc::DocDemand {
         models: vec![ictwb_ingest::doc::ModelDraft {
             desc: None,
+            feature_text: None,
             model: Some("弱电交换机".into()),
             qty: Some("1".into()),
             slots: vec![("copper_ports".to_string(), "24".to_string())],
@@ -778,6 +779,7 @@ fn wifi_standard_lands_in_its_own_slot_from_a_bill_row() {
 fn the_summary_count_equals_the_sum_of_every_model_s_unresolved() {
     let mk = |name: &str, un: Vec<&str>| ictwb_ingest::doc::ModelDraft {
         desc: None,
+        feature_text: None,
         model: Some(name.into()),
         qty: Some("1".into()),
         slots: vec![],
@@ -1325,4 +1327,29 @@ fn scan_pdf_missing_tesseract_is_explicit_error() {
     let msg = e.to_string();
     assert!(msg.contains("找不到或无法启动本地 Tesseract"), "{msg}");
     assert!(msg.contains("不会改用云端 OCR"), "{msg}");
+}
+
+#[test]
+fn short_feature_cell_still_marks_managed_and_industrial() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["序号", "名称", "单位", "数量", "项目特征"],
+            &["1", "接入交换机", "台", "1", "支持VLAN，24个千兆电口"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let (json, _) = to_demand_json(std::path::Path::new("中性清单.csv"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["lines"][0]["managed_only"], true, "短特征格里的 VLAN 也要锁网管：{v}");
+
+    let t = vec![Table {
+        rows: rows(&[
+            &["序号", "名称", "单位", "数量", "项目特征"],
+            &["1", "接入交换机", "台", "1", "工业级，8个千兆电口"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let (json, _) = to_demand_json(std::path::Path::new("中性清单.csv"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["lines"][0]["industrial_only"], true, "短特征格里的工业级也要锁工业池：{v}");
 }

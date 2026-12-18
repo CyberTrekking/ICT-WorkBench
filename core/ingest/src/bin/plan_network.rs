@@ -1202,6 +1202,7 @@ fn main() {
     let mut expanded: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     // round 438（P3-437-3）：超配/降档只在一档说一次，但**必须说**。
     let mut over_said: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut warranty_said = false;
     // round 251 必修②：容量准入的结论要拿到结果页来用。不同步这一步，同一屏会出现
     // 「已锁定为 X（不可替换）」和「本单没选那台网关，选了要另算钱」两句并存。
     // round 255（P1）：**按层**拿结论，不再是「整单一个」。两级 OLT 的单子里，
@@ -1264,11 +1265,27 @@ fn main() {
         if !set.is_structurally_complete() {
             // 缺层就是缺层，不许用别的东西顶（R-09）
             if set.missing.is_empty() {
-                println!("  不可交付：方案里有配件/子件但没有对应整机");
+                println!("  [阻断][INCOMPLETE_ASSEMBLY] 不可交付：方案里有配件/子件但没有对应整机");
             } else {
-                // D-563 之后，缺层的真原因在下面分项里说（被淘汰 / 缺证据 / 库里没这类）。
-                // 这一行不能再说「缺」——客户会读成「库里没货」，与下面自相矛盾。
-                println!("  不可交付：{} 这 {} 层没选出机型（原因见本档下面的说明）", set.missing.join(" / "), set.missing.len());
+                // D-390：只有硬约束凑不够的层才升级为 HARD_CONSTRAINT_MISS；
+                // 库里没有该类（如 camera）或需求本身没写硬约束时，用通用缺口语义，
+                // 不把「库外品类」说成「硬约束凑不够」造成自相矛盾。
+                let hard_missing = set.missing.iter().any(|lbl| {
+                    demand.lines.iter().any(|l| l.label == *lbl && !l.hard.is_empty())
+                });
+                if hard_missing {
+                    println!(
+                        "  [阻断][HARD_CONSTRAINT_MISS] 不可交付：{} 这 {} 层没选出机型（原因见本档下面的说明）",
+                        set.missing.join(" / "),
+                        set.missing.len()
+                    );
+                } else {
+                    println!(
+                        "  [缺口][NO_CANDIDATE] 不可交付：{} 这 {} 层没选出机型（原因见本档下面的说明）",
+                        set.missing.join(" / "),
+                        set.missing.len()
+                    );
+                }
             }
             // D-512：孤儿（子件在、父整机不在）是**另一类**不可交付，不能混进「缺层」里说
             for o in &set.orphans {
@@ -1330,6 +1347,39 @@ fn main() {
         append_licenses(&mut lines, &set, &demand, &db, &mut lic_notes);
         for n in &lic_notes {
             println!("  [授权] {n}");
+        }
+        // D-759：项目质保年限不等于授权年限。只写「质保 3 年 / 三年质保」时仍按 1 年配，
+        // 但必须出声说明并列出同型号 3 年版包成本（库里没有就如实说没有）。
+        if !warranty_said {
+            warranty_said = true;
+            if let Some(n) = warranty_years(&demand.title) {
+                if requested_license_years(&demand, "") != Some(n) {
+                    let mut packs: Vec<String> = Vec::new();
+                    for r in &set.rows {
+                        let (_, longer) = pick_license(&db, &r.cand.sku);
+                        let hit = longer
+                            .iter()
+                            .find(|(_, _, _, y)| *y == format!("{n} 年"));
+                        match hit {
+                            Some((sku, _price, cost, _)) => packs.push(format!(
+                                "{} {sku}×{} 成本 {:.0} 元（共 {:.0} 元）",
+                                r.cand.sku,
+                                r.qty,
+                                cost,
+                                cost * f64::from(r.qty))
+                            ),
+                            None => packs.push(format!("{} 库里未找到 {} 年版授权包（需人工补）", r.cand.sku, n)),
+                        }
+                    }
+                    if packs.is_empty() {
+                        packs.push(format!("本档未选整机，无法查 {} 年版授权包", n));
+                    }
+                    println!(
+                        "  [授权] 项目质保 {n} 年 ≠ 授权年限：本报价授权仍按默认 1 年配；需要对齐可选 {n} 年版授权包（{}）",
+                        packs.join("；")
+                    );
+                }
+            }
         }
         let tot = totals(&lines);
         // D-546：全光拓扑四级链（路由器 → OLT → 分光器 → ONU/光AP）必须接得上。
@@ -3060,6 +3110,74 @@ fn append_licenses(
     added
 }
 
+/// D-759：只认项目质保年限（`质保 3 年` / `质保3年` / `三年质保` / `3年质保`），不把授权年限算进来。
+fn warranty_years(title: &str) -> Option<u8> {
+    fn zh_num(s: &str) -> Option<u8> {
+        let n: u32 = match s {
+            "一" => 1,
+            "二" => 2,
+            "三" => 3,
+            "四" => 4,
+            "五" => 5,
+            "六" => 6,
+            "七" => 7,
+            "八" => 8,
+            "九" => 9,
+            "十" => 10,
+            _ => return s.parse::<u8>().ok(),
+        };
+        if (1..=99).contains(&n) { Some(n as u8) } else { None }
+    }
+    fn digits_before(chars: &[char], end: usize) -> Option<u8> {
+        let mut j = end;
+        let mut num = String::new();
+        while j > 0 {
+            let p = chars[j - 1];
+            let is_digit = p.is_ascii_digit()
+                || matches!(p, '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十');
+            if !is_digit || num.chars().count() >= 2 {
+                break;
+            }
+            num.insert(0, p);
+            j -= 1;
+        }
+        if num.is_empty() { None } else { zh_num(&num) }
+    }
+    fn digits_after(chars: &[char], start: usize) -> Option<u8> {
+        let mut j = start;
+        let mut num = String::new();
+        while j < chars.len() {
+            let p = chars[j];
+            let is_digit = p.is_ascii_digit()
+                || matches!(p, '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十');
+            if !is_digit || num.chars().count() >= 2 {
+                break;
+            }
+            num.push(p);
+            j += 1;
+        }
+        if num.is_empty() { None } else { zh_num(&num) }
+    }
+    let compact: Vec<char> = title.chars().filter(|c| !c.is_whitespace()).collect();
+    let text: String = compact.iter().collect();
+    let pos_list: Vec<usize> = text.match_indices("质保").map(|(i, _)| text[..i].chars().count()).collect();
+    for pos in pos_list {
+        // 质保[期][数]年
+        let mut k = pos + 2;
+        if k < compact.len() && compact[k] == '期' { k += 1; }
+        if let Some(n) = digits_after(&compact, k) {
+            let mut y = k;
+            while y < compact.len() && (compact[y].is_ascii_digit() || matches!(compact[y], '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十')) { y += 1; }
+            if y < compact.len() && compact[y] == '年' { return Some(n); }
+        }
+        // [数]年质保
+        if pos > 0 && compact[pos - 1] == '年' {
+            if let Some(n) = digits_before(&compact, pos - 1) { return Some(n); }
+        }
+    }
+    None
+}
+
 /// 原文自己写的授权年限（`含3年IPS和防病毒授权` / `5年特征库`）。round 570。
 ///
 /// 只认「数字或中文数字 + 年」且前面 12 字内有授权语境（授权 / 特征库 / IPS / 病毒 / URL / 入侵）；
@@ -3254,12 +3372,13 @@ fn append_modules(
     }
 
     let full = demand.ctx.get("modules").map(|v| v == "full").unwrap_or(false);
+    let explicit = explicit_module_need(&demand.title);
     let price_of = |t: bool| {
-        pick_module(db, t)
+        pick_module(db, t, false)
             .map(|(_, p, _)| format!("{p:.0} 元"))
             .unwrap_or_else(|| "库里无货".into())
     };
-    if !full {
+    if !full && explicit.is_none() {
         notes.push(format!(
             "整单光口：万兆 {ten} 个、千兆 {gig} 个{}。客户没写「满配光模块」，**模块未计入报价**——\
              按实际链路定数（万兆单模 {} / 千兆单模 {} 一个），要满配请把这句话写进需求",
@@ -3274,32 +3393,105 @@ fn append_modules(
         return high;
     }
 
-    for (is_ten, n, name) in [(true, ten, "万兆"), (false, gig, "千兆")] {
+    let (ten_need, gig_need, ten_mm, gig_mm) = if full {
+        (ten, gig, false, false)
+    } else {
+        explicit.unwrap_or((0, 0, false, false))
+    };
+    if !full && ten_need + gig_need > 0 {
+        notes.push(format!(
+            "需求行内明确写了光模块数量：万兆 {ten_need} 个、千兆 {gig_need} 个（D-299），已补子件，不按全部光口满配"
+        ));
+    }
+    for (is_ten, n, name, mm) in [
+        (true, ten_need, "万兆", ten_mm),
+        (false, gig_need, "千兆", gig_mm),
+    ] {
         if n == 0 {
             continue;
         }
-        if let Some((sku, price, cost)) = pick_module(db, is_ten) {
+        if let Some((sku, price, cost)) = pick_module(db, is_ten, mm) {
             let mut l = ictwb_delivery::Line::new(&sku, n, price, cost, ictwb_schema::Grade::E2);
             l.layer = Some(format!("光模块（{name}，随交换机配）"));
-            l.source = Some("报价单 + 按光口数满配（D-493）".into());
+            l.source = Some(if full {
+                "报价单 + 按光口数满配（D-493）".into()
+            } else {
+                "报价单 + 行内明确配置（D-299）".into()
+            });
             lines.push(l);
             notes.push(format!(
-                "{name}单模光模块 {n} 个（按每个光口一个满配，单价 {price:.0} 元）"
+                "{name}{}光模块 {n} 个（{}，单价 {price:.0} 元）",
+                if mm { "多模" } else { "单模" },
+                if full { "按每个光口一个满配" } else { "按需求行内数量" }
             ));
         } else {
             notes.push(format!(
-                "{name}光口 {n} 个，但库里没有匹配的{name}单模模块，未配——请人工补一条模块型号"
+                "{name}光口 {n} 个，但库里没有匹配的{name}{}模块，未配——请人工补一条模块型号",
+                if mm { "多模" } else { "单模" }
             ));
         }
     }
     high
 }
 
+/// D-299：需求行内写「配置 N 个千兆/万兆光模块」时，按明确数量补子件；
+/// 返回 (万兆数量, 千兆数量, 万兆是否多模, 千兆是否多模)。
+/// 逐段按速率词定位，只读取该速率词到「模块」之间的单/多模，避免混合句互相污染。
+fn explicit_module_need(title: &str) -> Option<(u32, u32, bool, bool)> {
+    let chars: Vec<char> = title.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut ten = 0u32;
+    let mut gig = 0u32;
+    let mut ten_mm = false;
+    let mut gig_mm = false;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let (rate_ten, rate_len) = if chars[i..].starts_with(&['万', '兆']) {
+            (Some(true), 2)
+        } else if chars[i..].starts_with(&['千', '兆']) {
+            (Some(false), 2)
+        } else {
+            (None, 0)
+        };
+        let Some(is_ten) = rate_ten else { i += 1; continue; };
+        let j = i + rate_len;
+        // 该速率词之后 8 字内必须出现「模块」，否则是电口/普通端口语境
+        let mut k = j;
+        let mut mod_pos = None;
+        while k + 1 < chars.len() && k < j + 8 {
+            if chars[k] == '模' && chars[k + 1] == '块' { mod_pos = Some(k); break; }
+            if matches!(chars[k], '，' | ',' | '。' | '；' | ';' | '配' | '和' | '及') { break; }
+            k += 1;
+        }
+        let Some(mp) = mod_pos else { i = j; continue; };
+        // 数量：速率词前的数字，允许隔着 个/只/块
+        let mut b = i;
+        while b > 0 && matches!(chars[b - 1], '个' | '只' | '块') { b -= 1; }
+        let mut st = b;
+        while st > 0 && chars[st - 1].is_ascii_digit() { st -= 1; }
+        let count: u32 = chars[st..b].iter().collect::<String>().parse().unwrap_or(0);
+        if count > 0 {
+            let between: String = chars[j..mp].iter().collect();
+            let mm = between.contains("多模");
+            if is_ten { ten += count; ten_mm |= mm; } else { gig += count; gig_mm |= mm; }
+        }
+        i = mp + 2;
+    }
+    if ten == 0 && gig == 0 {
+        return None;
+    }
+    Some((ten, gig, ten_mm, gig_mm))
+}
+
 /// 挑模块：只按速率（万兆/千兆）+ 单模筛，取**成本**最低的一个。
 /// 售价只展示、不参与比较（D-542，用户口径）；成本缺失的项排最后，不许拿售价顶。
 /// 排除「分光 / ONU / OLT」——那些是无源分光系统里的模块，不是两端互换的通用光模块。
-fn pick_module(db: &ictwb_db::Db, ten_gig: bool) -> Option<(String, f64, f64)> {
-    let pat = if ten_gig { "%万兆单模%" } else { "%千兆单模%" };
+fn pick_module(db: &ictwb_db::Db, ten_gig: bool, multimode: bool) -> Option<(String, f64, f64)> {
+    let pat = match (ten_gig, multimode) {
+        (true, false) => "%万兆单模%",
+        (true, true) => "%万兆多模%",
+        (false, false) => "%千兆单模%",
+        (false, true) => "%千兆多模%",
+    };
     let conn = db.connection();
     let mut st = conn
         .prepare(
@@ -3387,5 +3579,40 @@ mod layer_name_tests {
         ] {
             assert!(!layer_is_core_or_agg(bad), "不该豁免：{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod review_contract_fix_tests {
+    use super::{explicit_module_need, warranty_years};
+
+    #[test]
+    fn warranty_years_accepts_spaced_and_chinese_spellings() {
+        for s in [
+            "24口交换机 1台 质保3年",
+            "24口交换机 1台 质保 3 年",
+            "24口交换机 1台 三年质保",
+            "24口交换机 1台 3年质保",
+            "24口交换机 1台 质保期三年",
+        ] {
+            assert_eq!(warranty_years(s), Some(3), "{s}");
+        }
+        assert_eq!(warranty_years("24口交换机 1台"), None, "没写质保不许出声");
+        assert_eq!(warranty_years("24口交换机 1台 3年授权"), None, "授权年限不是质保");
+    }
+
+    #[test]
+    fn explicit_module_need_keeps_single_and_multimode_per_rate() {
+        let (ten, gig, ten_mm, gig_mm) = explicit_module_need(
+            "24口交换机 1台 配置2个千兆多模光模块 配置2个万兆单模光模块",
+        )
+        .expect("两条显式模块都要认");
+        assert_eq!((ten, gig, ten_mm, gig_mm), (2, 2, false, true));
+        let (ten, gig, ten_mm, gig_mm) = explicit_module_need(
+            "24口交换机 1台 配置2个万兆多模光模块 配置2个千兆单模光模块",
+        )
+        .expect("两条显式模块都要认");
+        assert_eq!((ten, gig, ten_mm, gig_mm), (2, 2, true, false));
+        assert_eq!(explicit_module_need("24口交换机 1台"), None);
     }
 }

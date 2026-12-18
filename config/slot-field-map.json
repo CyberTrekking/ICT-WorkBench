@@ -653,6 +653,31 @@
       ],
       "note": "round 446（收 P3-444-2）：万兆光电复用口单独立槽。它与千兆复用是两种速率的口，混进 combo_ports 会让「电口 + 千兆光口 − 复用」算出比真实更小的物理口、结果页还写「千兆光口」。对方如果是万兆电口 / 万兆光口二选一，减的是万兆那一侧的账，不能拿去减千兆。今天 0 台；登记它不是为了有数，是为了出现时不必临时改口径"
     },
+    "web_managed": {
+      "value_kind": "bool",
+      "aggregate": "first",
+      "prefer": [],
+      "from_standard": false,
+      "include": [
+        "eWeb管理"
+      ],
+      "exclude": [],
+      "note": "D-786（用户 2026-12-18 选 A）：网管能力改从官网已验证字段派生，不再 grep 报价单产品描述。官网「eWeb管理=支持」即判 managed；另在加载层叠加已核验 layer3=true 兜底高端 Web/SNMP 管理机型"
+    },
+    "industrial_grade": {
+      "value_kind": "has",
+      "aggregate": "first",
+      "has": [
+        "-40"
+      ],
+      "prefer": [],
+      "from_standard": false,
+      "include": [
+        "工作环境温度"
+      ],
+      "exclude": [],
+      "note": "D-786：工业级/宽温改从官网已验证字段派生。官网「工作环境温度」含 -40℃ 即满足 D-346 的宽温/-40℃ 任一触发；目前交换机池仅 4 款工业交换机命中"
+    },
     "wifi_standard": {
       "value_kind": "ordinal",
       "aggregate": "first",

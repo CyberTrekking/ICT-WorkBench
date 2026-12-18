@@ -477,10 +477,26 @@ fn bare_port_count(name: &str) -> Option<i64> {
         }
         let raw: String = chars[b..i].iter().collect();
         let Ok(n) = raw.parse::<i64>() else { continue };
-        // 数字后允许一个空格再跟「口」
+        // 数字后允许一个空格再跟「口」；D-251 的「8+2口 / 24+2口」取第一个数
         let mut j = i;
         while j < chars.len() && chars[j] == ' ' {
             j += 1;
+        }
+        if j < chars.len() && chars[j] == '+' {
+            let mut k = j + 1;
+            while k < chars.len() && chars[k] == ' ' {
+                k += 1;
+            }
+            while k < chars.len() && chars[k].is_ascii_digit() {
+                k += 1;
+            }
+            while k < chars.len() && chars[k] == ' ' {
+                k += 1;
+            }
+            if k < chars.len() && chars[k] == '口' {
+                return Some(n);
+            }
+            continue;
         }
         if j < chars.len() && chars[j] == '口' {
             return Some(n);
@@ -559,6 +575,25 @@ fn push_ports(out: &mut Vec<Inferred>, text: &str, model: Option<&str>) {
         }
         let raw: String = chars[b..i].iter().collect();
         let Ok(n) = raw.trim_end_matches('.').parse::<i64>() else { continue };
+        // D-251：`24+2口` / `8+2口` 第一个数是下联口数，第二个数是上联口数；
+        // 原来的循环会把第二个数误抽成 copper_ports=2（案例9 实测）。
+        let mut j = i;
+        while j < chars.len() && chars[j].is_whitespace() {
+            j += 1;
+        }
+        if j < chars.len() && chars[j] == '+' {
+            let mut k = j + 1;
+            while k < chars.len() && chars[k].is_whitespace() {
+                k += 1;
+            }
+            let s = k;
+            while k < chars.len() && (chars[k].is_ascii_digit() || chars[k] == '.') {
+                k += 1;
+            }
+            if k > s {
+                i = k;
+            }
+        }
         // round 524：真实清单写「24 个千兆电口」「8 个万兆光口」——数字与量词之间有空格，
         // 原来要求量词紧贴数字，这类行整条抽不到口数（案例1 实测）。跳过空白再判量词。
         let mut q = i;
@@ -572,7 +607,7 @@ fn push_ports(out: &mut Vec<Inferred>, text: &str, model: Option<&str>) {
         // 拿「量词后到标点为止」那一段判介质：真实写法是「24个10/100/1000BASE-T电口」，
         // 中间隔了 10 个字符的速率串，固定窗口会切掉介质词。
         let mut end = i + 1;
-        while end < chars.len() && end < i + 25 && !"，,。；;、".contains(chars[end]) {
+        while end < chars.len() && end < i + 25 && !"，,。；;、+＋".contains(chars[end]) {
             end += 1;
         }
         let tail: String = chars[i + 1..end].iter().collect();
@@ -615,6 +650,9 @@ pub fn infer_from_desc(text: &str, model: Option<&str>) -> Vec<Inferred> {
     push_slot(&mut out, text, "背板带宽", &["Gbps", "Tbps"], 1.0, "switch_capacity_gbps", model);
     push_slot(&mut out, text, "包转发率", &["Mpps"], 1.0, "forwarding_mpps", model);
     push_slot(&mut out, text, "整机最大PoE输出", &["W"], 1.0, "poe_budget_w", model);
+    push_slot(&mut out, text, "整机最大PoE功率", &["W"], 1.0, "poe_budget_w", model);
+    push_slot(&mut out, text, "最大PoE功率", &["W"], 1.0, "poe_budget_w", model);
+    push_slot(&mut out, text, "整机PoE功率", &["W"], 1.0, "poe_budget_w", model);
     push_slot(&mut out, text, "PoE输出", &["W"], 1.0, "poe_budget_w", model);
     push_slot(&mut out, text, "PoE供电功率", &["W"], 1.0, "poe_budget_w", model);
     push_slot(&mut out, text, "终端带机量", &["台", "个"], 1.0, "client_capacity", model);
@@ -924,6 +962,9 @@ pub struct ModelDraft {
     /// 这一行的「项目特征描述」原文（round 555）。品类判定要看它：
     /// 工程项目清单常把真实设备写在特征里（名称列写「路由器」、特征写「名称:无线网络(AP)」）。
     pub desc: Option<String>,
+    /// 这一行所有单元格文本（含短特征格），只供网管/工业等线索判定使用，
+    /// 不替代 desc 的规格合并口径（D-344 / D-346）。
+    pub feature_text: Option<String>,
 }
 
 /// 整份文档的反推结果。
@@ -1231,6 +1272,7 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                                     slots: Vec::new(),
                                     unresolved: Vec::new(),
                                     desc: long.map(str::to_string),
+                                    feature_text: Some(cells.join(" ")),
                                 });
                                 model_qty_key.push(row_qty.clone());
                             }
@@ -1270,6 +1312,7 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                             slots: Vec::new(),
                             unresolved: Vec::new(),
                             desc: long.map(str::to_string),
+                            feature_text: Some(cells.join(" ")),
                         });
                         model_qty_key.push(row_qty.clone());
                         models.len() - 1
@@ -1847,6 +1890,11 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
                         hard.push(serde_json::json!({"slot": slot, "at_least": n}));
                     }
                 }
+                "poe_budget_w" => {
+                    if let Some(n) = n {
+                        hard.push(serde_json::json!({"slot": "poe_budget_w", "at_least": n}));
+                    }
+                }
                 // 容量 / 转发率 = 期望项（D-525：不进淘汰线）
                 "switch_capacity_gbps" | "forwarding_mpps" | "client_capacity" => {
                     if let Some(n) = n {
@@ -1856,12 +1904,26 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
                 _ => lost_slots.push(format!("{name}:{slot}")),
             }
         }
+        let feat = m
+            .feature_text
+            .as_deref()
+            .or(m.desc.as_deref())
+            .unwrap_or("");
+        let line_text = format!("{} {}", name, feat);
+        let managed_only = matches!(class, "switch" | "olt" | "fe_switch")
+            && crate::nlq::wants_managed_line(&line_text);
+        let industrial_only = matches!(class, "switch" | "olt" | "fe_switch")
+            && ["工业级", "工业以太网", "工业交换机", "工业POE", "工业PoE", "宽温", "导轨", "IP40", "三冗余", "-40℃", "-40°C", "-40度"]
+                .iter()
+                .any(|k| line_text.contains(k));
         lines.push(serde_json::json!({
             "label": label,
             "class": class,
             "qty": qty,
             "hard": hard,
-            "expect": expect
+            "expect": expect,
+            "managed_only": managed_only,
+            "industrial_only": industrial_only
         }));
     }
     // round 521：名称写「8口」、项目特征写「24 口」这种自相矛盾，硬约束仍按特征配（规格优先），
@@ -1933,11 +1995,30 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
     }
     // 除了第一条「需求 JSON：N 层」是解析窗口自用，其余（冲突、丢槽、层数）方案页都要看见。
     obj_notes.extend(notes.iter().skip(1).cloned());
+    let mut doc_corpus = String::new();
+    for m in &d.models {
+        if let Some(n) = m.model.as_deref() {
+            doc_corpus.push_str(n);
+        }
+        if let Some(x) = m.desc.as_deref() {
+            doc_corpus.push_str(x);
+        }
+    }
     let mut obj = serde_json::json!({
         "title": path.file_name().and_then(|s| s.to_str()).unwrap_or("清单"),
         "lines": lines,
         "parse_notes": obj_notes
     });
+    let mut ctx = serde_json::Map::new();
+    if ["监控", "安防", "摄像头", "摄像机", "camera", "CCTV"]
+        .iter()
+        .any(|k| doc_corpus.contains(k) || doc_corpus.to_uppercase().contains(&k.to_uppercase()))
+    {
+        ctx.insert("monitoring".into(), serde_json::json!("true"));
+    }
+    if !ctx.is_empty() {
+        obj["context"] = serde_json::Value::Object(ctx);
+    }
     if !skipped.is_empty() {
         obj["out_of_scope"] = serde_json::json!(skipped);
     }

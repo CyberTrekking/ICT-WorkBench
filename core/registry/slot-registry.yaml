@@ -3,7 +3,7 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 44
+planned_total: 46
 planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 14 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；D-477 补 layer3（三层路由）；D-478 补 fiber_10g_ports（万兆光口数）——都由案例10 逼出来；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）。round 347 补三个**只入库、未接判定**的端口槽：copper_2_5g_ports（2.5G 电口数）/ copper_10g_ports（万兆电口 RJ45）/ combo_ports（光电复用口，一个物理口光电二选一）。planned_total = 实落 41 + 点名的 3 个待落位（uplink_peer_type / need_antenna_pattern / need_sdwan，均在 contracts/demand-schema.yaml 有条目）= 43。**不用「实落 + N」这种无名单的推算**：旧值 39 就是这么来的（37+2），实落到 40 时门禁当场变红（review 347 ④）。round 348 曾写 44 并把 mesh 算进去，round 349 查明 `mesh` 在整个 demand-schema 里 0 次命中、git 历史也查不到，是凭空多算的一个，改回 43（review 348 P3-2）。"
 
 slots:
@@ -230,3 +230,15 @@ slots:
     demand_key: scene_area_band
     consumer: rule_only
     reason: "同 scene；面积段边界待 M1 校准（D-117）"
+  - id: web_managed
+    version: 1
+    label: 官网eWeb网管能力
+    demand_key: null
+    consumer: rule_only
+    reason: "D-786：官网「eWeb管理」已验证字段（E1）；加载层叠加 layer3=true 派生网管过滤，不再读报价单产品描述（R-04）"
+  - id: industrial_grade
+    version: 1
+    label: 官网宽温/工业特征
+    demand_key: null
+    consumer: rule_only
+    reason: "D-786：官网「工作环境温度」含 -40℃ 已验证字段（E1）；派生工业线池过滤，不再读报价单产品描述（R-04）"

@@ -1113,6 +1113,82 @@ fn split_port_qty_pairs(seg: &str) -> Vec<String> {
     pieces
 }
 
+/// 「8+2 口」这类写法：第一个数是下联电口数，第二个数是上联口数（D-251）。
+/// 库里没有单独的上联口槽位可筛，但至少不能把 2 当成整机口数——按原口径取第一个数。
+/// 返回用于解析的副本；原文仍由调用方保留作标题/提示。
+pub fn rewrite_plus_port_spec(text: &str) -> String {
+    let cs: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < cs.len() {
+        if !cs[i].is_ascii_digit() {
+            out.push(cs[i]);
+            i += 1;
+            continue;
+        }
+        let a0 = i;
+        while i < cs.len() && cs[i].is_ascii_digit() {
+            i += 1;
+        }
+        let a1 = i;
+        let mut k = i;
+        while k < cs.len() && cs[k] == ' ' {
+            k += 1;
+        }
+        if k < cs.len() && (cs[k] == '+' || cs[k] == '＋') {
+            let mut k2 = k + 1;
+            while k2 < cs.len() && cs[k2] == ' ' {
+                k2 += 1;
+            }
+            let b0 = k2;
+            while k2 < cs.len() && cs[k2].is_ascii_digit() {
+                k2 += 1;
+            }
+            let mut k3 = k2;
+            while k3 < cs.len() && cs[k3] == ' ' {
+                k3 += 1;
+            }
+            if k2 > b0 && k3 < cs.len() && cs[k3] == '口' {
+                // 只保留第一个数 + 「口」；跳掉 +M 及空白。
+                for c in &cs[a0..a1] {
+                    out.push(*c);
+                }
+                out.push('口');
+                i = k3 + 1;
+                continue;
+            }
+        }
+        for c in &cs[a0..a1] {
+            out.push(*c);
+        }
+    }
+    out
+}
+
+/// D-344：写了「授权 / 数据对接平台 / 云管 / VLAN / ACL」且没明写「非网管」时，
+/// 该行只留网管机型；收紧后没有候选再退回原池并出声（在 plan.rs 处理）。
+pub fn wants_managed_line(seg: &str) -> bool {
+    let up = seg.to_uppercase();
+    if seg.contains("非网管")
+        || seg.contains("无网管")
+        || seg.contains("不带网管")
+        || seg.contains("非管理")
+        || seg.contains("不可管理")
+        || seg.contains("傻瓜")
+        || up.contains("NO MANAGEMENT")
+    {
+        return false;
+    }
+    // 「含 3 年特征库授权」是安全设备随整机带的功能授权，不是网管授权，不能据此收紧网管池。
+    let license_only = ["特征库授权", "特征库", "防病毒授权", "IPS授权", "AV授权", "URL授权"]
+        .iter()
+        .any(|k| seg.contains(k) || up.contains(&k.to_uppercase()));
+    let hit = ["数据对接平台", "云管", "云管理", "可管理", "三层", "VLAN", "ACL", "网管"]
+        .iter()
+        .any(|k| up.contains(k) || seg.contains(k));
+    hit || (!license_only && seg.contains("授权"))
+}
+
 /// 从一句话里抠 PoE 功率：返回（单口瓦数，整机预算瓦数）。round 569。
 ///
 /// 只在数字前后有 PoE 语境时才算数——`摄像头 8W` 是终端功率，不是交换机的供电能力。
@@ -1157,7 +1233,11 @@ fn poe_watts(seg: &str) -> (Option<u32>, Option<u32>) {
         if ctx.contains("单口") || ctx.contains("每口") || ctx.contains("单端口") || ctx.contains("端口") {
             port_w = Some(port_w.map_or(n, |v: u32| v.max(n)));
         } else if poe_ctx
-            && (ctx.contains("预算") || ctx.contains("整机") || ctx.contains("总") || ctx.contains("合计"))
+            && (ctx.contains("预算")
+                || ctx.contains("整机")
+                || ctx.contains("总")
+                || ctx.contains("合计")
+                || ctx.contains("最大"))
         {
             budget_w = Some(budget_w.map_or(n, |v: u32| v.max(n)));
         }
@@ -1854,7 +1934,10 @@ pub fn stated_ap_load(text: &str) -> Option<(u64, f64)> {
                 None => break,
             }
         }
-        if after.starts_with("AP") || after.starts_with("接入点") {
+        let before_qty: String = chars[..st].iter().collect();
+        let ap_before = before_qty.trim_end().ends_with("AP")
+            || before_qty.trim_end().ends_with("接入点");
+        if after.starts_with("AP") || after.starts_with("接入点") || ap_before {
             if let Ok(n) = chars[st..i].iter().collect::<String>().parse::<u64>() {
                 qty = Some(n);
                 break;
@@ -1875,7 +1958,7 @@ pub fn stated_ap_load(text: &str) -> Option<(u64, f64)> {
         if st == i {
             continue;
         }
-        let from = st.saturating_sub(3);
+        let from = st.saturating_sub(6);
         let before: String = chars[from..st].iter().collect();
         if before.contains('每') || before.contains('单') {
             if let Ok(w) = chars[st..i].iter().collect::<String>().parse::<f64>() {
@@ -1956,6 +2039,9 @@ pub fn bom_layers_with_capacity(
     text: &str,
     cap: &PortCapacity,
 ) -> Option<(Vec<Value>, Vec<String>)> {
+    // D-251：「8+2 口」按第一个数 8 口算，只改写解析副本，不改调用方标题。
+    let rewritten = rewrite_plus_port_spec(text);
+    let text = rewritten.as_str();
     // round 644（T28 r67 观察项）：混合句里否定设备的小句先摘掉再按层解析，
     // 否则否定句的台数会被整句读走（`不需要防火墙 2台，需要交换机 4个电口` → switch ×2）。
     let (clean, neg_notes) = strip_negated_device_clauses(text);
@@ -2001,7 +2087,9 @@ fn bom_layers_core(
     // 可按下限读出的写法在改写前就被判死。先改写副本、再判守卫。
     // round 610（T28 R16-1）：`24口光纤配线架` 这类先抹掉数字，别让配线架的口数变成端口需求。
     let text_stripped = strip_fiber_accessory_qty(text);
-    let text: &str = &text_stripped;
+    // D-251：「8+2 口」按第一个数 8 口算（只用于解析，不改原句/标题）。
+    let text_rewritten = rewrite_plus_port_spec(&text_stripped);
+    let text: &str = &text_rewritten;
     let (guard_text, _) = expand_fuzzy_qty(text);
     if unreadable_cn_qty(&guard_text).is_some() {
         return None;
@@ -3221,7 +3309,7 @@ fn bom_layers_core(
                         }
                     }
                 }
-                lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect}));
+                lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect, "managed_only": wants_managed_line(seg)}));
                 if cls == "gateway" {
                     notes.push(format!("「{label}」没写端口要求，按出口网关这一类配，请核型号"));
                 }
@@ -3708,7 +3796,7 @@ fn bom_layers_core(
         } else {
             port_basis
         };
-        lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect, "port_basis": port_basis, "redundancy": if standby && qty > 1 { json!("active_standby") } else { json!(null) }}));
+        lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect, "port_basis": port_basis, "redundancy": if standby && qty > 1 { json!("active_standby") } else { json!(null) }, "managed_only": wants_managed_line(seg)}));
 
         // 剩下的功能要求只提示、不判定：这几个词在库里还没有对应槽位，硬套会误杀。
         // （三层路由已升为 hard 判定，见上面 D-477。）
@@ -5778,7 +5866,13 @@ fn gige_copper_count(t: &str) -> u32 {
                 k += 1;
             }
         }
-        let tail: String = b[k..(k + 4).min(b.len())].iter().collect();
+        // 速率词后可能先跟「多模 / 单模」再跟「光模块」（`2个千兆多模光模块`）：
+        // 不剥掉这层修饰，tail 以「多模」开头会被误当成铜口（D-299 / D-583）。
+        let mut k_media = k;
+        if b[k_media..].starts_with(&['多', '模']) || b[k_media..].starts_with(&['单', '模']) {
+            k_media += 2;
+        }
+        let tail: String = b[k_media..(k_media + 4).min(b.len())].iter().collect();
         let fiber_after = tail.starts_with('光')
             || tail.to_ascii_uppercase().starts_with("SFP")
             || tail.starts_with("光纤");
@@ -8344,7 +8438,9 @@ pub fn digest(text: &str) -> Nlq {
     // 抹在这一层，`n.ports` / 硬约束 / 「读到了什么」三处口径才同源——只在 `ports_in` 里跳过，
     // `n.ports` 仍带 24，拒答页会一边说「ports = 24」一边说「已不计入光口数」。
     let text_stripped = strip_fiber_accessory_qty(text);
-    let text: &str = &text_stripped;
+    // D-251：「8+2 口」按第一个数 8 口算（只用于解析，不改原句/标题）。
+    let text_rewritten = rewrite_plus_port_spec(&text_stripped);
+    let text: &str = &text_rewritten;
     let mut n = Nlq::default();
     // 「四十八个光口」「一台」这类中文数字先换成阿拉伯数字，后面所有解析共享一份口径
     // D-588（round 453）：逗号连写的两种设备先拆成两段再解析（只在「左边提到口 + 右边 N 台设备」这个边界上拆）。
@@ -9135,6 +9231,20 @@ fn to_demand_inner(n: &Nlq, title: &str) -> Result<Value, String> {
         if n.poe {
             hard.push(json!({"slot": "poe", "present": true}));
         }
+        // D-251：单口 / 整机最大 PoE 功率直接写成硬约束（与清单路径同口径）。
+        {
+            let (port_w, budget_w) = poe_watts(title);
+            if let Some(w) = port_w {
+                if !hard.iter().any(|r| r["slot"] == "poe_port_w") {
+                    hard.push(json!({"slot": "poe_port_w", "at_least": w}));
+                }
+            }
+            if let Some(w) = budget_w {
+                if !hard.iter().any(|r| r["slot"] == "poe_budget_w") {
+                    hard.push(json!({"slot": "poe_budget_w", "at_least": w}));
+                }
+            }
+        }
         // D-525：容量 / 转发率排第三，统一进可降项（端口与形态先判）
         let mut expect: Vec<serde_json::Value> = Vec::new();
         if let Some(g) = n.capacity_gbps {
@@ -9252,7 +9362,8 @@ fn to_demand_inner(n: &Nlq, title: &str) -> Result<Value, String> {
             "expect": expect,
             "port_basis": basis,
             // round 415：单行路径也带主备标记——两条路同一个字段，下游才不用猜「这句是哪种写法」
-            "redundancy": if qty > 1 && standby { json!("active_standby") } else { json!(null) }
+            "redundancy": if qty > 1 && standby { json!("active_standby") } else { json!(null) },
+            "managed_only": wants_managed_line(title)
         }));
     }
 

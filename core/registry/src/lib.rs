@@ -212,8 +212,9 @@ mod tests {
         // 新增槽位时这两个数要同步改——它们是「注册表没被偷偷加塞」的守卫，不是估算值
         // round 446（P3-444-2）再补 combo_10g_ports（万兆复用单列，consumer=rule_only）
         // round 539（D-676）：再补 wifi_standard（无线制式），既入库也接判定 → 37 判定，
-        // 总数 42 = 37 判定 + 2 上下文 + 3 只入库。
-        assert_eq!(r.slots.len(), 42, "37 判定 + 2 上下文 + 3 只入库");
+        // D-786：再补 web_managed / industrial_grade（仅内部池过滤用，consumer=rule_only），
+        // 总数 44 = 37 判定 + 2 上下文 + 5 只入库。
+        assert_eq!(r.slots.len(), 44, "37 判定 + 2 上下文 + 5 只入库");
         let judgeable = r.slots.iter().filter(|s| s.consumer.as_deref() != Some("rule_only")).count();
         assert_eq!(judgeable, 37, "参与硬约束判定的 37 个");
         assert!(r.is_partial());

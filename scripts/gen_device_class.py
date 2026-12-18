@@ -61,7 +61,8 @@ SERIES = {
 DESC_STRONG = [
     ("收发器", "media_converter"),
     ("日志审计", "security"),
-    ("上网行为管理", "security"),
+    ("审计带宽", "uac"),
+    ("上网行为管理", "uac"),
 ]
 # 「防火墙」**不能**进强线索：大量网关的描述里写着「内置状态检测防火墙」，那是功能不是品类，
 # 按词判会把这批网关全判成防火墙（62 台）。真防火墙靠官网「产品类型」字段进表。
@@ -136,6 +137,14 @@ def from_desc() -> dict[str, str]:
             hits = [(note.find(kw), cls) for kw, cls in DESC_RULES if kw in note]
             if hits:
                 out[key(model)] = min(hits, key=lambda x: x[0])[1]
+            elif (
+                ("电口" in note or "以太网口" in note)
+                and ("SFP" in note or "光口" in note)
+                and any(k in note for k in ("三冗余", "宽温", "IP40", "工业"))
+            ):
+                # 工业交换机描述常不写「交换机」三个字，只列电口/光口 + 宽温/三冗余/IP40。
+                # 这是描述级线索（source=quote_desc），不是型号前缀硬编码。
+                out[key(model)] = "switch"
     finally:
         conn.close()
     return out

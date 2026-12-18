@@ -23,6 +23,10 @@ fn attach_ap_stated(obj: &mut serde_json::Value, text: &str) {
 
 pub fn parse_rule(text: &str, cap: &nlq::PortCapacity) -> Parsed {
     let mut human = String::new();
+    // D-251：「8+2 口」取第一个数（8 个下联电口），不能把 +2 当成整机 2 口。
+    // 只在解析副本上改写，标题与对外提示仍保留用户原文。
+    let parse_input = nlq::rewrite_plus_port_spec(text);
+    let pt = parse_input.as_str();
 
     // 先看是不是「按层列的清单」。真实案例里这种写法很常见（案例10 就是），
     // 场景解析对它只会抓第一个数字，把几层压成一层。
@@ -33,7 +37,7 @@ pub fn parse_rule(text: &str, cap: &nlq::PortCapacity) -> Parsed {
     // 命令行加了表会「按库里接不接得了筛」，产品路径不加就静默退回旧行为，两套口径。
     // 现在默认按 `ICTWB_CAPACITY` 或 `.local/port-capacity.tsv` 找；找不到就在 stderr 明确说一声，
     // **不静默**（读不到的降级与「本来就没必要筛」不是一回事）。
-    if let Some((lines, notes)) = nlq::bom_layers_with_capacity(text, cap) {
+    if let Some((lines, notes)) = nlq::bom_layers_with_capacity(pt, cap) {
         // D-487：把「库外物料」占位层抽出来单列，不参与选型
         let (skip, keep): (Vec<_>, Vec<_>) = lines
             .into_iter()
@@ -150,12 +154,12 @@ pub fn parse_rule(text: &str, cap: &nlq::PortCapacity) -> Parsed {
         return Parsed { human, kind: ParsedKind::Success, obj: Some(obj) };
     }
 
-    let n = nlq::digest(text);
+    let n = nlq::digest(pt);
     // round 584：先算需求再打印核对清单——两段话不能自相矛盾。
     // 「交换机 6 台」这类只写了台数、没写端口的句子，`hits` 是空的，于是清单第一行说
     // 「没有认出任何可配单的信息」，紧接着【配不出来】又说「你写了 6 台交换机」——
     // 客户会以为引擎前后打架。真读到了设备台数就必须承认读到。
-    let res = nlq::to_demand(&n, text.trim());
+    let res = nlq::to_demand(&n, pt.trim());
     let explain = match &res {
         Err(e) => nlq::explain_after_refusal(&n, e),
         Ok(v) => nlq::explain_for_demand(&n, v),
@@ -166,6 +170,7 @@ pub fn parse_rule(text: &str, cap: &nlq::PortCapacity) -> Parsed {
     match res {
         Ok(mut v) => {
             attach_ap_stated(&mut v, text);
+            v["title"] = serde_json::json!(text.trim());
             Parsed { human, kind: ParsedKind::Success, obj: Some(v) }
         }
         Err(e) => {
