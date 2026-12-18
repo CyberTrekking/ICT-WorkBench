@@ -17,8 +17,10 @@
     rolesOf,
     missingParams,
     hasManualEntry,
-    readCostColumn,
-    writeCostColumn,
+    PRICE_SOURCES,
+    readPriceSource,
+    writePriceSource,
+    priceForSource,
     readFlag,
     writeFlag,
     exportTargetName,
@@ -59,7 +61,12 @@
 
   let skuQuery = $state('');
   let roleFilter = $state('');
-  let costColumn = $state('none');
+  let priceSourceUnit = $state('user');
+  let priceSourceCost = $state('engineer');
+  let flowStage = $state(0);
+  let showRefine = $state(false);
+  let parsedDraft = $state('');
+  let editQuery = $state('');
   let hoverSku = $state('');
   let modalSku = $state(null);
   let supplementInput = $state('');
@@ -118,6 +125,10 @@
     plan = null;
     try {
       preview = await invoke('parse_demand_preview', { text: draft });
+      if (preview && preview.status !== 'refused' && preview.lines.length > 0) {
+        parsedDraft = draft;
+        if (flowStage === 0) flowStage = 1;
+      }
     } catch (reason) {
       preview = null;
       previewError = reason instanceof Error ? reason.message : String(reason);
@@ -204,8 +215,32 @@
     }
   }
 
-  function changeCostColumn(event) {
-    costColumn = writeCostColumn(localStorage, event.currentTarget.value);
+  function changePriceSource(slot, event) {
+    const v = writePriceSource(localStorage, slot, event.currentTarget.value);
+    if (slot === 'unit') priceSourceUnit = v;
+    else priceSourceCost = v;
+  }
+
+  function onDraftInput(event) {
+    draft = event.currentTarget.value;
+    if (draft !== parsedDraft) flowStage = 0;
+  }
+
+  async function handleFlowButton() {
+    if (flowStage === 0) {
+      await parseDemand();
+    } else if (flowStage === 1) {
+      showRefine = true;
+    } else {
+      await runPlan();
+    }
+  }
+
+  async function saveRefine() {
+    showRefine = false;
+    await parseDemand();
+    flowStage = 2;
+    auditLog = [...auditLog, auditEntry('完善需求已保存', `已答问题 ${Object.keys(answers).length} 项`)];
   }
 
   function toggleTransparency() {
@@ -290,7 +325,8 @@
     loadCore();
     loadSettings();
     loadLibrary();
-    costColumn = readCostColumn(localStorage);
+    priceSourceUnit = readPriceSource(localStorage, 'unit');
+    priceSourceCost = readPriceSource(localStorage, 'cost');
     transparency = readFlag(localStorage, TRANSPARENCY_KEY, true);
     motion = readFlag(localStorage, MOTION_KEY, true);
     window.addEventListener('keydown', onKeydown);
@@ -393,7 +429,7 @@
         <section class="card" data-ui="UI-P01" aria-label="多模态需求接入">
           <h2>需求接入</h2>
           <p class="hint">文字直接输入或粘贴；图片 / 文件可拖拽或选择，本壳只登记文件名，不解析内容。</p>
-          <textarea rows="4" bind:value={draft} aria-label="需求文本" placeholder="例：办公楼需要 2 台 24 个千兆电口接入交换机"></textarea>
+          <textarea rows="4" value={draft} oninput={onDraftInput} aria-label="需求文本" placeholder="例：办公楼需要 2 台 24 个千兆电口接入交换机"></textarea>
           <div class="dropzone" role="button" tabindex="0" ondragover={(e) => e.preventDefault()} ondrop={onDrop}>
             拖拽图片 / 文件到此，或
             <input type="file" multiple onchange={(e) => registerFiles(e.currentTarget.files)} aria-label="选择图片或文件" />
@@ -406,7 +442,7 @@
             </ul>
           {/if}
           <div class="actions">
-            <button class="primary" onclick={parseDemand}>解析需求</button>
+            <button class="primary" onclick={handleFlowButton}>{flowStage === 0 ? '解析需求' : flowStage === 1 ? '完善需求' : '生成方案'}</button>
           </div>
           {#if previewError}
             <p class="message" role="alert">解析调用失败：{previewError}</p>
@@ -469,8 +505,9 @@
             {/if}
           </section>
 
+          {#if showRefine}
           <section class="card" data-ui="UI-P04" aria-label="需求补填问题">
-            <h2>完善需求补填</h2>
+            <h2>完善需求 · 补足基本信息</h2>
             <p class="hint">问题由 core 提供，最多 {settings?.ask_max_questions ?? 3} 题；答不出可跳过，core 会按常见情况假设并在结果页标注可改。</p>
             {#if activeQuestions.length === 0}
               <p class="hint">暂无待补问题。</p>
@@ -492,7 +529,12 @@
                 </article>
               {/each}
             {/if}
+            <div class="actions">
+              <button onclick={() => (showRefine = false)}>取消</button>
+              <button class="primary" onclick={saveRefine}>保存并重新评估</button>
+            </div>
           </section>
+          {/if}
         {/if}
 
         <section class="card" data-ui="UI-P03" aria-label="完备度与前置条件">
@@ -503,7 +545,7 @@
             <p class="warning">当前清单仅为预览：未满足前置条件（核心未解析出可用层或解析被拒），不能生成真实方案。</p>
           {/if}
           <div class="actions">
-            <button class="primary" onclick={runPlan} disabled={!ready}>生成三档方案（只读预览）</button>
+            <button class="primary" onclick={handleFlowButton} disabled={!ready || flowStage !== 2}>生成方案</button>
           </div>
           {#if planError}
             <p class="message" role="alert">方案生成失败：{planError}</p>
@@ -540,7 +582,7 @@
                 <button
                   class:active={activeTier === tier.tier}
                   onclick={() => { activeTier = tier.tier; exportPath = exportTargetName(tier.tier); }}
-                >{tier.label} · 单价合计 {money(tier.total_price)}</button>
+                >{tier.label} · 成本价合计 {money(tier.total_cost)}</button>
               {/each}
             </div>
             {#if selectedTier}
@@ -561,9 +603,10 @@
             <section class="card" data-ui="UI-P06" aria-label="配单结果与人工核对">
               <h2>配单结果与人工核对</h2>
               <p class="hint">未确认项导出时保留待复核标识；人工改型号后合计仍按 core 原结果展示，需重新校验。</p>
+              <input bind:value={editQuery} placeholder="搜索产品库型号（型号 / 系列 / 描述）" aria-label="搜索产品库型号" />
               <table>
                 <thead>
-                  <tr><th>层</th><th>型号</th><th>数量</th><th>单价</th><th>操作</th></tr>
+                  <tr><th>层</th><th>型号</th><th>数量</th><th>成本单价</th><th>操作</th></tr>
                 </thead>
                 <tbody>
                   {#each selectedTier.rows as row, index (row.layer + row.sku + index)}
@@ -576,13 +619,13 @@
                         {#if confirmed[key]}<span class="tag">已确认</span>{/if}
                       </td>
                       <td>{row.qty}</td>
-                      <td>{money(row.unit_price)}</td>
+                      <td>{money(row.unit_cost)}</td>
                       <td class="ops">
                         <button onclick={() => toggleConfirm(selectedTier, row, index)}>{confirmed[key] ? '取消确认' : '确认'}</button>
                         <button onclick={() => (editingRow = editingRow?.key === key ? null : { key, sku: library?.skus?.[0]?.sku ?? row.sku })}>改型号</button>
                         {#if editingRow?.key === key}
                           <select bind:value={editingRow.sku} aria-label="选择替代型号">
-                            {#each library?.skus ?? [] as s (s.sku)}
+                            {#each filterSkus(library?.skus ?? [], editQuery, '') as s (s.sku)}
                               <option value={s.sku}>{s.sku}</option>
                             {/each}
                           </select>
@@ -598,8 +641,7 @@
             <section class="card" data-ui="UI-P07" aria-label="合计">
               <h2>合计</h2>
               <dl>
-                <div class="row"><dt>合计单价（用户参考价）</dt><dd>{money(selectedTier.total_price)}</dd></div>
-                <div class="row"><dt>合计成本</dt><dd>{money(selectedTier.total_cost)}</dd></div>
+                <div class="row"><dt>合计成本价</dt><dd>{money(selectedTier.total_cost)}</dd></div>
                 <div class="row"><dt>合计数量</dt><dd>{selectedTier.total_qty}</dd></div>
               </dl>
             </section>
@@ -660,18 +702,23 @@
                 <option value="">全部角色</option>
                 {#each roles as r (r)}<option value={r}>{r}</option>{/each}
               </select>
-              <label>单价（用户参考价）
-                <select value={costColumn} onchange={changeCostColumn} aria-label="成本价候选列">
-                  <option value="none">成本价列：不显示</option>
-                  <option value="cost">成本价列：显示成本价</option>
+              <label>单价来源
+                <select value={priceSourceUnit} onchange={(e) => changePriceSource('unit', e)} aria-label="单价价格列来源">
+                  {#each PRICE_SOURCES as src (src.id)}<option value={src.id}>{src.label}</option>{/each}
+                </select>
+              </label>
+              <label>成本价来源
+                <select value={priceSourceCost} onchange={(e) => changePriceSource('cost', e)} aria-label="成本价价格列来源">
+                  {#each PRICE_SOURCES as src (src.id)}<option value={src.id}>{src.label}</option>{/each}
                 </select>
               </label>
             </div>
             <table>
               <thead>
                 <tr>
-                  <th>型号</th><th>系列</th><th>角色</th><th>单价（用户参考价）</th>
-                  {#if costColumn === 'cost'}<th>成本价（候选）</th>{/if}
+                  <th>型号</th><th>系列</th><th>角色</th>
+                  <th>单价（{PRICE_SOURCES.find((x) => x.id === priceSourceUnit)?.label ?? ''}）</th>
+                  <th>成本价（{PRICE_SOURCES.find((x) => x.id === priceSourceCost)?.label ?? ''}）</th>
                   <th>热卖</th><th>补录</th>
                 </tr>
               </thead>
@@ -686,14 +733,14 @@
                     <td>{s.sku}</td>
                     <td>{s.series}</td>
                     <td>{s.role}</td>
-                    <td>{money(s.price)}</td>
-                    {#if costColumn === 'cost'}<td>{s.cost == null ? '—' : money(s.cost)}</td>{/if}
+                    <td>{priceForSource(s, 'unit', priceSourceUnit) == null ? '—' : money(priceForSource(s, 'unit', priceSourceUnit))}</td>
+                    <td>{priceForSource(s, 'cost', priceSourceCost) == null ? '—' : money(priceForSource(s, 'cost', priceSourceCost))}</td>
                     <td data-ui="UI-L06">{s.hot ? '★' : '☆'}</td>
                     <td data-ui="UI-L05">{hasManualEntry(s) ? '人工补录' : '—'}</td>
                   </tr>
                   {#if hoverSku === s.sku}
                     <tr class="param-row" data-ui="UI-L03">
-                      <td colspan={costColumn === 'cost' ? 8 : 7}>
+                      <td colspan="8">
                         {#if s.params.length === 0}暂无参数{:else}
                           {s.params.slice(0, 8).map((p) => `${p.slot}：${p.value || '待补'}（${p.grade}）`).join(' · ')}
                         {/if}

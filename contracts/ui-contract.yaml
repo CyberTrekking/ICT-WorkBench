@@ -113,15 +113,16 @@ items:
     page: 出方案
     feature: 配单结果与人工核对
     source_line: 1084
-    semantic_map: "层 / 型号 / 数量 / 单价 / 操作；未确认项导出保留待复核"
+    semantic_map: "层 / 型号 / 数量 / 成本单价 / 操作；未确认项导出保留待复核（D-800：结果行成本价展示，编辑弹窗带型号搜索）"
     classification: must
     deprecated_note: "原型 L1092 旧「确认后升 E0（仅本次会话）」文案不作证据依据；D-105 单源仍为 E1-s"
     parity: "A=B"
   - id: UI-P07
     page: 出方案
-    feature: 合计单价与合计成本
+    feature: 合计成本价与合计数量
     source_line: 1199
-    semantic_map: "合计展示，单价固定取用户参考价，成本价取成本价候选列"
+    decision_ref: D-800
+    semantic_map: "三档卡片、结果行与合计一律成本价展示（D-800 用户现场口径），合计展示成本价 + 数量"
     classification: must
     deprecated_note: "无"
     parity: "A=B"
@@ -151,12 +152,13 @@ items:
     parity: "A=B"
   - id: UI-L02
     page: 产品库·型号规格与报价
-    feature: 价格列显示切换与本地记忆
+    feature: 价格列来源下拉切换与本地记忆
     source_line: 1243
-    semantic_map: "B-03 / F-11：单价固定为用户参考价；仅成本价候选列可切换，选择本地记忆"
+    decision_ref: D-800
+    semantic_map: "单价 / 成本价两列表头与单元格均可下拉选择报价单价格列来源（用户参考价 / 核心分销渠道参考价 / 普通渠道参考价 / 工程商参考价），选择本地记忆；单价仅「用户参考价」、成本价仅「工程商参考价 / 普通渠道参考价」有值，其余显示「—」"
     classification: replaced
-    deprecated_note: "原型 L2486-2491 的 SOURCES 允许单价切至其他渠道价，语义作废；L2509 headText 不得把非用户参考价显示为单价；别名 0 命中明确报错，禁止模糊匹配"
-    parity: "A=B（行为断言：单价不变、成本价候选可切换、记忆生效）"
+    deprecated_note: "D-800 用户现场口径覆盖旧「单价固定用户参考价、仅成本价候选列可切换」；原型 L2486-2491 多来源选择的本地记忆语义恢复"
+    parity: "A=B（行为断言：两列来源可下拉、点选本地记忆、错槽位显示「—」）"
   - id: UI-L03
     page: 产品库·型号规格与报价
     feature: 悬停展开产品描述子行

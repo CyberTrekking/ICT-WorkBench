@@ -243,6 +243,11 @@ typedef void (*UniffiForeignFutureCompleteVoid)(uint64_t, UniffiForeignFutureRes
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_CHASSIS_PARTS
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_CHASSIS_PARTS
+RustBuffer uniffi_ictwb_ffi_fn_func_chassis_parts(RustBuffer chassis, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_CROSS_BINDING_PROBE
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_CROSS_BINDING_PROBE
 RustBuffer uniffi_ictwb_ffi_fn_func_cross_binding_probe(RustBuffer text, RustCallStatus *_Nonnull out_status
@@ -539,6 +544,12 @@ void ffi_ictwb_ffi_rust_future_free_void(uint64_t handle
 #ifndef UNIFFI_FFIDEF_FFI_ICTWB_FFI_RUST_FUTURE_COMPLETE_VOID
 #define UNIFFI_FFIDEF_FFI_ICTWB_FFI_RUST_FUTURE_COMPLETE_VOID
 void ffi_ictwb_ffi_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_CHASSIS_PARTS
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_CHASSIS_PARTS
+uint16_t uniffi_ictwb_ffi_checksum_func_chassis_parts(void
+    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_CROSS_BINDING_PROBE

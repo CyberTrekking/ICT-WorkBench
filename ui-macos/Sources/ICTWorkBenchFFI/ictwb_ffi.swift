@@ -734,6 +734,103 @@ public func FfiConverterTypeCaseView_lift(_ buf: RustBuffer) throws -> CaseView 
 
 
 /**
+ * 机框子件选择器数据（机箱 / 引擎 / 板卡 / 电源），只读库，不写盘、不联网。
+ */
+public struct ChassisPartsView: Equatable, Hashable {
+    public var available: Bool
+    public var note: String
+    /**
+     * 库内可装配的机箱（`fits_chassis` 边指向的整机角色端）。
+     */
+    public var chassis: [PartOptionView]
+    /**
+     * 该机箱可配的独立主控引擎（`engine_for` 边对端）。
+     */
+    public var engines: [PartOptionView]
+    /**
+     * 该机箱可配的业务板卡（`fits_chassis` 边对端）。
+     */
+    public var boards: [PartOptionView]
+    /**
+     * 该机箱可配的电源（`requires` / `power_for` 且 `part_kind='psu'` 对端）。
+     */
+    public var psus: [PartOptionView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(available: Bool, note: String, 
+        /**
+         * 库内可装配的机箱（`fits_chassis` 边指向的整机角色端）。
+         */chassis: [PartOptionView], 
+        /**
+         * 该机箱可配的独立主控引擎（`engine_for` 边对端）。
+         */engines: [PartOptionView], 
+        /**
+         * 该机箱可配的业务板卡（`fits_chassis` 边对端）。
+         */boards: [PartOptionView], 
+        /**
+         * 该机箱可配的电源（`requires` / `power_for` 且 `part_kind='psu'` 对端）。
+         */psus: [PartOptionView]) {
+        self.available = available
+        self.note = note
+        self.chassis = chassis
+        self.engines = engines
+        self.boards = boards
+        self.psus = psus
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ChassisPartsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChassisPartsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChassisPartsView {
+        return
+            try ChassisPartsView(
+                available: FfiConverterBool.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf), 
+                chassis: FfiConverterSequenceTypePartOptionView.read(from: &buf), 
+                engines: FfiConverterSequenceTypePartOptionView.read(from: &buf), 
+                boards: FfiConverterSequenceTypePartOptionView.read(from: &buf), 
+                psus: FfiConverterSequenceTypePartOptionView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ChassisPartsView, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.available, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+        FfiConverterSequenceTypePartOptionView.write(value.chassis, into: &buf)
+        FfiConverterSequenceTypePartOptionView.write(value.engines, into: &buf)
+        FfiConverterSequenceTypePartOptionView.write(value.boards, into: &buf)
+        FfiConverterSequenceTypePartOptionView.write(value.psus, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChassisPartsView_lift(_ buf: RustBuffer) throws -> ChassisPartsView {
+    return try FfiConverterTypeChassisPartsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeChassisPartsView_lower(_ value: ChassisPartsView) -> RustBuffer {
+    return FfiConverterTypeChassisPartsView.lower(value)
+}
+
+
+/**
  * 一条结构化槽位约束（来自 core 解析出的需求 JSON；字段只做展示映射）。
  */
 public struct DemandConstraint: Equatable, Hashable {
@@ -1307,6 +1404,79 @@ public func FfiConverterTypeLibrarySnapshot_lift(_ buf: RustBuffer) throws -> Li
 #endif
 @Sendable public func FfiConverterTypeLibrarySnapshot_lower(_ value: LibrarySnapshot) -> RustBuffer {
     return FfiConverterTypeLibrarySnapshot.lower(value)
+}
+
+
+/**
+ * 机框可选子件（只读展示行，来自 `sku` + `composition_edge`）。
+ */
+public struct PartOptionView: Equatable, Hashable {
+    public var sku: String
+    public var series: String
+    public var role: String
+    public var price: Double
+    public var cost: Double?
+    public var note: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sku: String, series: String, role: String, price: Double, cost: Double?, note: String) {
+        self.sku = sku
+        self.series = series
+        self.role = role
+        self.price = price
+        self.cost = cost
+        self.note = note
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PartOptionView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePartOptionView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PartOptionView {
+        return
+            try PartOptionView(
+                sku: FfiConverterString.read(from: &buf), 
+                series: FfiConverterString.read(from: &buf), 
+                role: FfiConverterString.read(from: &buf), 
+                price: FfiConverterDouble.read(from: &buf), 
+                cost: FfiConverterOptionDouble.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PartOptionView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.sku, into: &buf)
+        FfiConverterString.write(value.series, into: &buf)
+        FfiConverterString.write(value.role, into: &buf)
+        FfiConverterDouble.write(value.price, into: &buf)
+        FfiConverterOptionDouble.write(value.cost, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePartOptionView_lift(_ buf: RustBuffer) throws -> PartOptionView {
+    return try FfiConverterTypePartOptionView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePartOptionView_lower(_ value: PartOptionView) -> RustBuffer {
+    return FfiConverterTypePartOptionView.lower(value)
 }
 
 
@@ -2190,6 +2360,31 @@ fileprivate struct FfiConverterSequenceTypeLibrarySkuView: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypePartOptionView: FfiConverterRustBuffer {
+    typealias SwiftType = [PartOptionView]
+
+    public static func write(_ value: [PartOptionView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePartOptionView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PartOptionView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PartOptionView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePartOptionView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypePlanRowView: FfiConverterRustBuffer {
     typealias SwiftType = [PlanRowView]
 
@@ -2312,6 +2507,17 @@ fileprivate struct FfiConverterSequenceTypeValueRow: FfiConverterRustBuffer {
     }
 }
 /**
+ * 机框子件选择器：给定机箱型号返回可选的引擎 / 板卡 / 电源，并始终带出全部可装配机箱。
+ */
+public func chassisParts(chassis: String) -> ChassisPartsView  {
+    return try!  FfiConverterTypeChassisPartsView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_chassis_parts(
+        FfiConverterString.lower(chassis),uniffiCallStatus
+    )
+})
+}
+/**
  * 跨绑定一致性探针：两侧绑定用同一输入调用，吐出 core 版本与确定性指纹。
  * 只返回版本 / 哈希 / 状态 / 档位数，不返回任何业务型号或价格明文。
  */
@@ -2402,6 +2608,9 @@ private let initializationResult: InitializationResult = {
     let scaffolding_contract_version = ffi_ictwb_ffi_uniffi_contract_version()
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
+    }
+    if (uniffi_ictwb_ffi_checksum_func_chassis_parts() != 39343) {
+        return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ictwb_ffi_checksum_func_cross_binding_probe() != 6407) {
         return InitializationResult.apiChecksumMismatch

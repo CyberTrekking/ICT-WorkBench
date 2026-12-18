@@ -1,7 +1,10 @@
 /**
  * 展示层辅助函数：只做排版、筛选显示、本地记忆读写；不解析需求、不选型、不打分。
  */
-export const COST_COLUMN_KEY = 'ictwb.library.costColumn';
+export const PRICE_SOURCE_KEYS = {
+  unit: 'ictwb.library.priceSource.unit',
+  cost: 'ictwb.library.priceSource.cost',
+};
 export const TRANSPARENCY_KEY = 'ictwb.display.transparency';
 export const MOTION_KEY = 'ictwb.display.motion';
 
@@ -76,22 +79,40 @@ export function hasManualEntry(sku) {
   return (sku?.params ?? []).some((p) => p.manual_entry);
 }
 
-export function readCostColumn(storage) {
+export const PRICE_SOURCES = [
+  { id: 'user', label: '用户参考价' },
+  { id: 'core', label: '核心分销渠道参考价' },
+  { id: 'normal', label: '普通渠道参考价' },
+  { id: 'engineer', label: '工程商参考价' },
+];
+
+export function defaultPriceSource(slot) {
+  return slot === 'cost' ? 'engineer' : 'user';
+}
+
+export function readPriceSource(storage, slot) {
+  const def = defaultPriceSource(slot);
   try {
-    return storage?.getItem(COST_COLUMN_KEY) === 'cost' ? 'cost' : 'none';
+    const v = storage?.getItem(PRICE_SOURCE_KEYS[slot]);
+    return PRICE_SOURCES.some((s) => s.id === v) ? v : def;
   } catch {
-    return 'none';
+    return def;
   }
 }
 
-export function writeCostColumn(storage, value) {
-  const v = value === 'cost' ? 'cost' : 'none';
+export function writePriceSource(storage, slot, value) {
+  const v = PRICE_SOURCES.some((s) => s.id === value) ? value : defaultPriceSource(slot);
   try {
-    storage?.setItem(COST_COLUMN_KEY, v);
+    storage?.setItem(PRICE_SOURCE_KEYS[slot], v);
   } catch {
     /* 本地记忆不可用时本次会话仍生效 */
   }
   return v;
+}
+
+export function priceForSource(sku, slot, sourceId) {
+  if (slot === 'unit') return sourceId === 'user' ? sku?.price ?? null : null;
+  return sourceId === 'engineer' || sourceId === 'normal' ? sku?.cost ?? null : null;
 }
 
 export function readFlag(storage, key, fallback = true) {

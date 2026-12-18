@@ -352,7 +352,24 @@ struct PlanView: View {
     @State private var overrides: [String: String] = [:]
     @State private var editingIndex: Int?
     @State private var pickSku = ""
+    @State private var pickQuery = ""
     @State private var exportPath = ""
+    @State private var flowStage = 0
+    @State private var parsedText = ""
+    @State private var showRefineSheet = false
+    @State private var refineScale = ""
+    @State private var refineArea = ""
+    @State private var refineTier = ""
+    @State private var refineBrand = ""
+    @State private var refineNote = ""
+    @State private var refineSummary = ""
+    @State private var partOverrides: [String: String] = [:]
+    @State private var partsView: ChassisPartsView?
+    @State private var chassisSelected = ""
+    @State private var chassisEngine = ""
+    @State private var chassisBoardQty: [String: Int] = [:]
+    @State private var chassisPsu = ""
+    @State private var chassisPsuQty = 1
 
     private var preview: DemandPreview? { previewModel.preview }
     private var plan: PlanPreviewView? { model.plan }
@@ -361,8 +378,23 @@ struct PlanView: View {
     }
     private var progress: Double {
         if let plan, !plan.tiers.isEmpty { return 1.0 }
-        if let preview, preview.status != "refused", !preview.lines.isEmpty { return 0.6 }
+        if flowStage >= 2 { return 0.75 }
+        if flowStage == 1 || (preview != nil && ready) { return 0.4 }
         return 0.0
+    }
+    private var flowButtonTitle: String {
+        switch flowStage {
+        case 0: return "解析需求"
+        case 1: return "完善需求"
+        default: return "生成方案"
+        }
+    }
+    private var gateText: String {
+        switch flowStage {
+        case 0: return "配单前置条件未满足：请先粘贴并解析需求"
+        case 1: return "解析完成：可点「完善需求」补足信息"
+        default: return "配单前置条件已满足，可生成三档方案"
+        }
     }
     private var ready: Bool {
         guard let preview else { return false }
@@ -387,7 +419,6 @@ struct PlanView: View {
                     Text("需求接入").font(.system(size: 13, weight: .semibold)).foregroundStyle(WBTheme.ink)
                     demandInput
                     if let preview {
-                        if !questions.isEmpty { questionsBlock }
                         profileBlock(preview)
                         coreStatusBlock
                     }
@@ -418,7 +449,7 @@ struct PlanView: View {
                             HStack {
                                 Text("层 / 型号").frame(width: 190, alignment: .leading)
                                 Spacer()
-                                Text("数量 / 单价").frame(width: 110, alignment: .trailing)
+                                Text("数量 / 成本单价").frame(width: 104, alignment: .trailing)
                                 Text("操作").frame(width: 64, alignment: .trailing)
                             }
                             .font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
@@ -445,14 +476,27 @@ struct PlanView: View {
         }
         .sheet(item: Binding(get: { editingIndex.map { EditIndex(value: $0) } }, set: { editingIndex = $0?.value })) { item in
             if let tier = selectedTier, tier.rows.indices.contains(item.value) {
-                skuPickerSheet(tier: tier, index: item.value)
+                let row = tier.rows[item.value]
+                if isChassisRow(row) {
+                    chassisEditor(tier: tier, index: item.value, row: row)
+                } else {
+                    skuPickerSheet(tier: tier, index: item.value)
+                }
             }
+        }
+        .sheet(isPresented: $showRefineSheet) {
+            refineSheet
+        }
+        .onChange(of: draft) { _, newValue in
+            if newValue != parsedText { flowStage = 0 }
         }
         .task {
             guard ProcessInfo.processInfo.environment["ICTWB_VISUAL_DEMO"] == "1", model.plan == nil else { return }
             draft = "24 口千兆接入交换机 2 台，需 PoE 供电，端口数不少于 24，带机量约 30"
+            parsedText = draft
             previewModel.parse(text: draft)
             model.runPlan(text: draft)
+            flowStage = 2
             if let t = model.plan?.tiers.first(where: { $0.tier == "balanced" }) {
                 activeTier = t.tier
             } else {
@@ -574,31 +618,44 @@ struct PlanView: View {
             Divider().overlay(WBTheme.line)
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(ready ? "配单前置条件已满足，可生成三档方案" : "配单前置条件未满足：请先粘贴并解析需求")
+                    Text(gateText)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(WBTheme.ink2)
                         .lineLimit(2)
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Capsule().fill(WBTheme.line.opacity(0.7))
-                            Capsule().fill(ready ? WBTheme.ok : WBTheme.accent)
+                            Capsule().fill((ready || flowStage >= 1) ? WBTheme.ok : WBTheme.accent)
                                 .frame(width: max(4, geo.size.width * progress))
                         }
                     }
                     .frame(height: 4)
+                    if !refineSummary.isEmpty {
+                        Text(refineSummary).font(.system(size: 10)).foregroundStyle(WBTheme.ink3).lineLimit(2)
+                    }
                 }
-                Button(ready ? "生成三档方案" : "完善需求") {
-                    if ready {
+                Button(flowButtonTitle) {
+                    switch flowStage {
+                    case 0:
+                        previewModel.parse(text: draft)
+                        if let p = previewModel.preview, p.status != "refused", !p.lines.isEmpty {
+                            parsedText = draft
+                            flowStage = 1
+                        } else {
+                            flowStage = 0
+                        }
+                    case 1:
+                        showRefineSheet = true
+                    default:
                         model.runPlan(text: draft)
                         activeTier = (model.plan?.tiers.contains(where: { $0.tier == "balanced" }) == true ? "balanced" : (model.plan?.tiers.first?.tier ?? "balanced"))
                         exportPath = WorkbenchFormat.exportTargetName(activeTier)
-                    } else {
-                        previewModel.parse(text: draft)
                     }
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .font(.system(size: 11))
+                .accessibilityIdentifier("UI-P10")
             }
             Text("确认后状态更新，未确认项导出保留待复核；确认与修改均须审计留痕。")
                 .font(.system(size: 10))
@@ -789,7 +846,7 @@ struct PlanView: View {
                                         .background(WBTheme.accent, in: Capsule())
                                 }
                             }
-                            Text("¥ \(WorkbenchFormat.money(tier.totalPrice))")
+                            Text("成本价 ¥ \(WorkbenchFormat.money(tier.totalCost))")
                                 .font(.system(size: 11))
                                 .foregroundStyle(WBTheme.ink2)
                         }
@@ -825,7 +882,7 @@ struct PlanView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("层 / 型号").frame(maxWidth: .infinity, alignment: .leading)
-                Text("数量 / 单价").frame(width: 104, alignment: .trailing)
+                Text("数量 / 成本单价").frame(width: 104, alignment: .trailing)
                 Text("操作").frame(width: 58, alignment: .trailing)
             }
             .font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
@@ -856,6 +913,12 @@ struct PlanView: View {
                                 .foregroundStyle(WBTheme.ink3)
                                 .lineLimit(2)
                         }
+                        if let pov = partOverrides[key] {
+                            Text("子件（人工修改）：\(pov)（待 core 复核）")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(WBTheme.warn)
+                                .lineLimit(2)
+                        }
                         Text("等级 \(row.grade.isEmpty ? "—" : row.grade) · 评分 \(String(format: "%.2f", row.score))" + (row.assembly.isEmpty ? "" : " · \(row.assembly)"))
                             .font(.system(size: 9.5))
                             .foregroundStyle(WBTheme.ink3)
@@ -864,13 +927,20 @@ struct PlanView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .trailing, spacing: 2) {
                         Text("×\(row.qty)").font(.system(size: 11, weight: .semibold)).foregroundStyle(WBTheme.ink)
-                        Text(WorkbenchFormat.money(row.unitPrice)).font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                        Text(WorkbenchFormat.money(row.unitCost)).font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                            .help("成本单价")
                     }
                     .frame(width: 104, alignment: .trailing)
                     HStack(spacing: 4) {
                         Button {
+                            pickSku = row.sku
+                            pickQuery = ""
+                            if isChassisRow(row) {
+                                prepareChassisEditor(row)
+                            } else {
+                                partsView = nil
+                            }
                             editingIndex = index
-                            pickSku = model.library?.skus.first?.sku ?? row.sku
                         } label: {
                             Image(systemName: "pencil").font(.system(size: 10, weight: .medium))
                                 .frame(width: 24, height: 24)
@@ -911,15 +981,129 @@ struct PlanView: View {
         .accessibilityIdentifier("UI-P06")
     }
 
+    private func isChassisRow(_ row: PlanRowView) -> Bool {
+        row.assembly.hasPrefix("组合型整机：")
+    }
+
+    private func assemblyItems(_ assembly: String) -> [(String, Int)] {
+        guard let r = assembly.range(of: "组合型整机：") else { return [] }
+        let head = assembly[r.upperBound...].components(separatedBy: "；").first ?? ""
+        return head.components(separatedBy: " + ").compactMap { part in
+            let t = part.trimmingCharacters(in: .whitespaces)
+            guard let xr = t.range(of: "×", options: .backwards) else { return nil }
+            let sku = String(t[..<xr.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let qty = Int(t[xr.upperBound...].trimmingCharacters(in: .whitespaces)) ?? 1
+            return sku.isEmpty ? nil : (sku, qty)
+        }
+    }
+
+    private func prepareChassisEditor(_ row: PlanRowView) {
+        let items = assemblyItems(row.assembly)
+        let chassis = items.first?.0 ?? row.sku
+        chassisSelected = chassis
+        let pv = chassisParts(chassis: chassis)
+        partsView = pv
+        chassisEngine = ""
+        chassisBoardQty = [:]
+        chassisPsu = ""
+        chassisPsuQty = 1
+        for (sku, qty) in items.dropFirst() {
+            if pv.engines.contains(where: { $0.sku == sku }) {
+                chassisEngine = sku
+            } else if pv.boards.contains(where: { $0.sku == sku }) {
+                chassisBoardQty[sku] = qty
+            } else if pv.psus.contains(where: { $0.sku == sku }) {
+                chassisPsu = sku
+                chassisPsuQty = max(1, qty)
+            }
+        }
+    }
+
+    private func chassisSummary() -> String {
+        var items: [String] = []
+        if !chassisSelected.isEmpty { items.append("\(chassisSelected)×1") }
+        if !chassisEngine.isEmpty { items.append("\(chassisEngine)×1") }
+        for (sku, qty) in chassisBoardQty.sorted(by: { $0.key < $1.key }) where qty > 0 {
+            items.append("\(sku)×\(qty)")
+        }
+        if !chassisPsu.isEmpty { items.append("\(chassisPsu)×\(chassisPsuQty)") }
+        return items.joined(separator: " + ")
+    }
+
     private func skuPickerSheet(tier: PlanTierView, index: Int) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let all = model.library?.skus ?? []
+        let list = WorkbenchFormat.filterSkus(all, query: pickQuery, role: "")
+        return VStack(alignment: .leading, spacing: 12) {
             Text("选择替代型号").font(.headline)
-            Picker("型号", selection: $pickSku) {
-                ForEach(model.library?.skus ?? [], id: \.sku) { sku in
-                    Text("\(sku.sku) · \(sku.series)").tag(sku.sku)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(WBTheme.ink3)
+                TextField("搜索产品库型号（型号 / 系列 / 描述）", text: $pickQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                if !pickQuery.isEmpty {
+                    Button("清空") { pickQuery = "" }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11))
+                        .foregroundStyle(WBTheme.accentInk)
                 }
             }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(WBTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WBTheme.line, lineWidth: 1))
+            Text("共 \(list.count) / \(all.count) 个型号" + (pickSku.isEmpty ? "" : " · 当前：\(pickSku)"))
+                .font(.system(size: 11))
+                .foregroundStyle(WBTheme.ink3)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    if list.isEmpty {
+                        Text("没有匹配的型号，请调整搜索词。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(WBTheme.ink3)
+                            .padding(.vertical, 12)
+                    }
+                    ForEach(list, id: \.sku) { sku in
+                        let selected = pickSku == sku.sku
+                        Button {
+                            pickSku = sku.sku
+                        } label: {
+                            HStack(alignment: .center, spacing: 8) {
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(selected ? WBTheme.accent : WBTheme.ink3.opacity(0.6))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(sku.sku)
+                                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(WBTheme.ink)
+                                        .lineLimit(1)
+                                    Text("\(sku.series) · \(sku.role)")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(WBTheme.ink3)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 6)
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text("单价 \(WorkbenchFormat.money(sku.price))")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(WBTheme.ink2)
+                                    Text("成本 \(sku.cost.map(WorkbenchFormat.money) ?? "—")")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(WBTheme.ink3)
+                                }
+                            }
+                            .padding(.horizontal, 9).padding(.vertical, 6)
+                            .background(selected ? WBTheme.accentTint.opacity(0.6) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(selected ? WBTheme.accent.opacity(0.5) : Color.clear, lineWidth: 1))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(maxHeight: 320)
             HStack {
+                Spacer()
                 Button("取消") { editingIndex = nil }
                 Button("保存改型") {
                     let key = "\(tier.tier):\(index)"
@@ -931,14 +1115,232 @@ struct PlanView: View {
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: 540, height: 540)
+    }
+
+    private func chassisEditor(tier: PlanTierView, index: Int, row: PlanRowView) -> some View {
+        let pv = partsView
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("编辑框式子件 · \(row.layer)").font(.headline)
+                Spacer()
+                Button("关闭") { editingIndex = nil }
+            }
+            Text(pv?.note ?? "正在读取可配子件…")
+                .font(.system(size: 11))
+                .foregroundStyle(WBTheme.ink3)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 8) {
+                        Text("机箱").font(.system(size: 12, weight: .semibold)).frame(width: 48, alignment: .leading)
+                        Picker("机箱", selection: $chassisSelected) {
+                            ForEach(pv?.chassis ?? [], id: \.sku) { o in
+                                Text(o.sku).tag(o.sku)
+                            }
+                        }
+                        .labelsHidden()
+                        .onChange(of: chassisSelected) { _, newValue in
+                            let np = chassisParts(chassis: newValue)
+                            partsView = np
+                            if !np.engines.contains(where: { $0.sku == chassisEngine }) { chassisEngine = "" }
+                            if !np.psus.contains(where: { $0.sku == chassisPsu }) { chassisPsu = ""; chassisPsuQty = 1 }
+                            chassisBoardQty = chassisBoardQty.filter { k, _ in np.boards.contains(where: { $0.sku == k }) }
+                        }
+                        Text("×1").font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
+                        Spacer()
+                    }
+                    HStack(spacing: 8) {
+                        Text("引擎").font(.system(size: 12, weight: .semibold)).frame(width: 48, alignment: .leading)
+                        Picker("引擎", selection: $chassisEngine) {
+                            Text("不配（免独立主控）").tag("")
+                            ForEach(pv?.engines ?? [], id: \.sku) { o in
+                                Text(o.sku).tag(o.sku)
+                            }
+                        }
+                        .labelsHidden()
+                        Text("×1").font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
+                        Spacer()
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("板卡（可多选，按块配）").font(.system(size: 12, weight: .semibold))
+                        if (pv?.boards ?? []).isEmpty {
+                            Text("该机箱没有可配板卡。").font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
+                        }
+                        ForEach(pv?.boards ?? [], id: \.sku) { o in
+                            let q = chassisBoardQty[o.sku] ?? 0
+                            HStack(spacing: 8) {
+                                Button {
+                                    chassisBoardQty[o.sku] = q > 0 ? 0 : 1
+                                } label: {
+                                    Image(systemName: q > 0 ? "checkmark.square.fill" : "square")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(q > 0 ? WBTheme.accent : WBTheme.ink3)
+                                }
+                                .buttonStyle(.plain)
+                                Text(o.sku)
+                                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                    .lineLimit(1)
+                                Text("成本 \(o.cost.map(WorkbenchFormat.money) ?? "—")")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(WBTheme.ink3)
+                                Spacer()
+                                Stepper("", value: Binding(get: { chassisBoardQty[o.sku] ?? 0 }, set: { chassisBoardQty[o.sku] = $0 }), in: 0...16)
+                                    .labelsHidden()
+                                    .controlSize(.small)
+                                Text("×\(q)").font(.system(size: 11, weight: .semibold)).frame(width: 28, alignment: .trailing)
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(q > 0 ? WBTheme.accentTint.opacity(0.5) : WBTheme.surface2, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        Text("电源").font(.system(size: 12, weight: .semibold)).frame(width: 48, alignment: .leading)
+                        Picker("电源", selection: $chassisPsu) {
+                            Text("不配").tag("")
+                            ForEach(pv?.psus ?? [], id: \.sku) { o in
+                                Text(o.sku).tag(o.sku)
+                            }
+                        }
+                        .labelsHidden()
+                        Stepper("×\(chassisPsuQty)", value: $chassisPsuQty, in: 1...8)
+                            .font(.system(size: 11))
+                        Spacer()
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("当前子件：\(chassisSummary())")
+                            .font(.system(size: 12, weight: .semibold))
+                            .textSelection(.enabled)
+                        Text("子件组合由系统按需求与规则生成，仅在拿不准时人工在此修正；子件价格不逐项显示，修改须审计留痕。修改后合计仍按 core 原结果展示，需重新校验。")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(WBTheme.ink3)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+            }
+            HStack {
+                Spacer()
+                Button("取消") { editingIndex = nil }
+                Button("保存子件") {
+                    let key = "\(tier.tier):\(index)"
+                    let summary = chassisSummary()
+                    partOverrides[key] = summary
+                    model.log("人工改子件 · \(tier.label) · \(row.layer) · \(summary)（待 core 复核）")
+                    editingIndex = nil
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 620, height: 560)
+    }
+
+    private var refineSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("完善需求 · 补足基本信息").font(.headline)
+                Spacer()
+                Button("关闭") { showRefineSheet = false }
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let preview {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("已识别需求").font(.system(size: 12, weight: .semibold))
+                            Text(preview.human).font(.system(size: 11)).foregroundStyle(WBTheme.ink2)
+                            ForEach(Array(preview.lines.enumerated()), id: \.offset) { _, line in
+                                Text("\(line.label)：\(line.qty) 台" + (line.hard.isEmpty ? "" : " · 硬约束 \(line.hard.count) 项"))
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(WBTheme.ink3)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    questionsBlock
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("补足基本信息").font(.system(size: 12, weight: .semibold))
+                        LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("终端规模").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                                TextField("如：约 200 终端", text: $refineScale)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 11))
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("覆盖面积").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                                TextField("如：约 1500 平方米", text: $refineArea)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 11))
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("无线层级").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                                Picker("无线层级", selection: $refineTier) {
+                                    Text("请选择").tag("")
+                                    Text("单层").tag("单层")
+                                    Text("多层（含汇聚）").tag("多层（含汇聚）")
+                                }
+                                .labelsHidden()
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("品牌偏好").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                                Picker("品牌偏好", selection: $refineBrand) {
+                                    Text("不限定（品牌中性）").tag("")
+                                    Text("中性方案推荐").tag("中性方案推荐")
+                                }
+                                .labelsHidden()
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("补充说明").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                            TextField("如：核心层需冗余、楼层信息点各 20 个…", text: $refineNote)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11))
+                        }
+                        Text("补齐基本信息后重新评估完备度。")
+                            .font(.system(size: 10))
+                            .foregroundStyle(WBTheme.ink3)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(WBTheme.surface2, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+            }
+            HStack {
+                Spacer()
+                Button("取消") { showRefineSheet = false }
+                Button("保存并重新评估") {
+                    let s = refineScale.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let a = refineArea.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let n = refineNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                    var parts: [String] = []
+                    if !s.isEmpty { parts.append("终端规模 \(s)") }
+                    if !a.isEmpty { parts.append("覆盖面积 \(a)") }
+                    if !refineTier.isEmpty { parts.append("无线层级 \(refineTier)") }
+                    if !refineBrand.isEmpty { parts.append("品牌偏好 \(refineBrand)") }
+                    if !n.isEmpty { parts.append("补充说明 \(n)") }
+                    if !answers.isEmpty {
+                        parts.append("已答问题 \(answers.count) 项")
+                    }
+                    refineSummary = parts.isEmpty ? "完善需求已保存（未填写补充项）" : "完善需求已保存：" + parts.joined(separator: "；")
+                    model.log(refineSummary)
+                    previewModel.parse(text: draft)
+                    flowStage = 2
+                    showRefineSheet = false
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 580, height: 560)
     }
 
     private func totalsBlock(_ tier: PlanTierView) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("合计").font(.system(size: 12, weight: .semibold)).foregroundStyle(WBTheme.ink)
-            HStack { Text("合计单价（用户参考价）").font(.system(size: 11)).foregroundStyle(WBTheme.ink3); Spacer(); Text(WorkbenchFormat.money(tier.totalPrice)).font(.system(size: 11, weight: .medium)).monospacedDigit() }
-            HStack { Text("合计成本").font(.system(size: 11)).foregroundStyle(WBTheme.ink3); Spacer(); Text(WorkbenchFormat.money(tier.totalCost)).font(.system(size: 11)).monospacedDigit() }
+            HStack { Text("合计成本价").font(.system(size: 11)).foregroundStyle(WBTheme.ink3); Spacer(); Text(WorkbenchFormat.money(tier.totalCost)).font(.system(size: 11, weight: .medium)).monospacedDigit() }
             HStack { Text("合计数量").font(.system(size: 11)).foregroundStyle(WBTheme.ink3); Spacer(); Text("\(tier.totalQty)").font(.system(size: 11)).monospacedDigit() }
         }
         .padding(12)
@@ -1031,7 +1433,8 @@ struct LibraryView: View {
     @State private var toolHint = ""
     @State private var showImporter = false
     @State private var importKind = ""
-    @AppStorage("ictwb.library.costColumn") private var costColumn = "cost"
+    @AppStorage("ictwb.library.priceSource.unit") private var unitPriceSource = "user"
+    @AppStorage("ictwb.library.priceSource.cost") private var costPriceSource = "engineer"
 
     private let surface3 = Color(red: 0xee / 255.0, green: 0xf1 / 255.0, blue: 0xf5 / 255.0)
     private let accentBorder = Color(red: 0x2f / 255.0, green: 0x6b / 255.0, blue: 0xdf / 255.0).opacity(0.35)
@@ -1039,6 +1442,88 @@ struct LibraryView: View {
     private var skus: [LibrarySkuView] { model.library?.skus ?? [] }
     private var filtered: [LibrarySkuView] {
         WorkbenchFormat.filterSkus(skus, query: query, role: role)
+    }
+
+    private struct PriceSource: Identifiable {
+        let id: String
+        let label: String
+        let sub: String
+        let head: String
+    }
+
+    /// 报价单原表价格列（与原型设计一致）：单价 / 成本价均可在表头或单元格下拉切换并本地记忆。
+    private let priceSources: [PriceSource] = [
+        PriceSource(id: "user", label: "用户参考价", sub: "报价单原始列", head: "单价"),
+        PriceSource(id: "core", label: "核心分销渠道参考价", sub: "报价单原始列（当前快照未含）", head: "单价"),
+        PriceSource(id: "normal", label: "普通渠道参考价", sub: "报价单原始列（成本价候选）", head: "单价"),
+        PriceSource(id: "engineer", label: "工程商参考价", sub: "成本价口径（= 普通渠道参考价）", head: "成本价"),
+    ]
+
+    private func source(_ id: String) -> PriceSource {
+        priceSources.first { $0.id == id } ?? priceSources[0]
+    }
+
+    private func priceHeader(_ slot: String, _ id: String) -> String {
+        let s = source(id)
+        return (slot == "cost" ? "成本价" : s.head) + "（" + s.label + "）"
+    }
+
+    private func priceText(_ sku: LibrarySkuView, slot: String, id: String) -> String {
+        if slot == "unit" {
+            return id == "user" ? WorkbenchFormat.money(sku.price) : "—"
+        }
+        if id == "engineer" || id == "normal" {
+            return sku.cost.map(WorkbenchFormat.money) ?? "—"
+        }
+        return "—"
+    }
+
+    private func selectPriceSource(slot: String, id: String) {
+        if slot == "cost" { costPriceSource = id } else { unitPriceSource = id }
+        toolHint = (slot == "cost" ? "成本价" : "单价") + "显示列已切换为「\(source(id).label)」，选择已保存到本机。"
+    }
+
+    private func priceMenu(slot: String) -> some View {
+        let current = slot == "cost" ? costPriceSource : unitPriceSource
+        return Menu {
+            ForEach(priceSources) { s in
+                Button {
+                    selectPriceSource(slot: slot, id: s.id)
+                } label: {
+                    Text((current == s.id ? "✓ " : "") + "\(s.label) · \(s.sub)")
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(priceHeader(slot, current)).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 8))
+            }
+            .foregroundStyle(WBTheme.ink2)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+    }
+
+    private func priceCell(_ sku: LibrarySkuView, slot: String, width: CGFloat) -> some View {
+        let current = slot == "cost" ? costPriceSource : unitPriceSource
+        return Menu {
+            ForEach(priceSources) { s in
+                Button {
+                    selectPriceSource(slot: slot, id: s.id)
+                } label: {
+                    Text((current == s.id ? "✓ " : "") + "\(s.label) · \(s.sub)")
+                }
+            }
+        } label: {
+            Text(priceText(sku, slot: slot, id: current))
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(WBTheme.ink)
+                .lineLimit(1)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: width, alignment: .leading)
+        .help("来源：\(source(current).label)（点击切换显示的价格列）")
     }
 
     var body: some View {
@@ -1222,20 +1707,8 @@ struct LibraryView: View {
                 }
                 .frame(width: 142, alignment: .leading)
                 Text("名称").frame(maxWidth: .infinity, alignment: .leading)
-                Text("单价（用户参考价）").lineLimit(1).frame(width: 110, alignment: .leading)
-                if costColumn == "cost" {
-                    Button {
-                        costColumn = "none"
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("成本价（工程商参考价）").lineLimit(1)
-                            Image(systemName: "chevron.down").font(.system(size: 8))
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .help("点击隐藏成本价列（本地记忆）")
-                    .frame(width: 136, alignment: .leading)
-                }
+                priceMenu(slot: "unit").frame(width: 150, alignment: .leading)
+                priceMenu(slot: "cost").frame(width: 160, alignment: .leading)
                 Text("上传时间").frame(width: 70, alignment: .leading)
                 Text("校验状态").frame(width: 88, alignment: .leading)
                 Text("人工补录标记").frame(width: 76, alignment: .leading)
@@ -1250,10 +1723,8 @@ struct LibraryView: View {
                         HStack(spacing: 0) {
                             td(sku.sku, width: 142, mono: true, lines: 1)
                             td(skuName(sku), flex: true)
-                            td(WorkbenchFormat.money(sku.price), width: 110, mono: true, lines: 1)
-                            if costColumn == "cost" {
-                                td(sku.cost.map(WorkbenchFormat.money) ?? "—", width: 136, mono: true, lines: 1)
-                            }
+                            priceCell(sku, slot: "unit", width: 150)
+                            priceCell(sku, slot: "cost", width: 160)
                             td("—", width: 70, mono: true, lines: 1)
                             td(isVerified(sku) ? "校验通过" : "待校验", width: 88, lines: 1)
                             td(WorkbenchFormat.hasManualEntry(sku) ? "是" : "否", width: 76, lines: 1)

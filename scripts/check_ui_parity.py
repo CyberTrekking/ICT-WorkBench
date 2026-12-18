@@ -32,10 +32,10 @@ REPLACED_EVIDENCE = {
         ("ui-tauri/src/App.svelte", "disabled"),
     ],
     "UI-L02": [
-        ("ui-macos/Sources/ICTWorkBench/ContentView.swift", "ictwb.library.costColumn"),
-        ("ui-tauri/src/App.svelte", "costColumn"),
-        ("ui-tauri/src/lib/workbench.js", "ictwb.library.costColumn"),
-        ("ui-tauri/tests/workbench.test.mjs", "成本价候选列"),
+        ("ui-macos/Sources/ICTWorkBench/ContentView.swift", "ictwb.library.priceSource"),
+        ("ui-tauri/src/App.svelte", "PRICE_SOURCES"),
+        ("ui-tauri/src/lib/workbench.js", "ictwb.library.priceSource"),
+        ("ui-tauri/tests/workbench.test.mjs", "价格列来源切换"),
     ],
     "UI-M03": [
         ("ui-macos/Sources/ICTWorkBench/ContentView.swift", "无网络获取"),

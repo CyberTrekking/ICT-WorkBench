@@ -710,6 +710,169 @@ pub fn library_snapshot() -> LibrarySnapshot {
     }
 }
 
+/// 机框可选子件（只读展示行，来自 `sku` + `composition_edge`）。
+#[derive(Debug, Clone, PartialEq, uniffi::Record, serde::Serialize)]
+pub struct PartOptionView {
+    pub sku: String,
+    pub series: String,
+    pub role: String,
+    pub price: f64,
+    pub cost: Option<f64>,
+    pub note: String,
+}
+
+/// 机框子件选择器数据（机箱 / 引擎 / 板卡 / 电源），只读库，不写盘、不联网。
+#[derive(Debug, Clone, PartialEq, uniffi::Record, serde::Serialize)]
+pub struct ChassisPartsView {
+    pub available: bool,
+    pub note: String,
+    /// 库内可装配的机箱（`fits_chassis` 边指向的整机角色端）。
+    pub chassis: Vec<PartOptionView>,
+    /// 该机箱可配的独立主控引擎（`engine_for` 边对端）。
+    pub engines: Vec<PartOptionView>,
+    /// 该机箱可配的业务板卡（`fits_chassis` 边对端）。
+    pub boards: Vec<PartOptionView>,
+    /// 该机箱可配的电源（`requires` / `power_for` 且 `part_kind='psu'` 对端）。
+    pub psus: Vec<PartOptionView>,
+}
+
+fn part_options(
+    conn: &rusqlite::Connection,
+    skus: &[String],
+) -> Vec<PartOptionView> {
+    let mut out = Vec::new();
+    for sku in skus {
+        let row = conn.query_row(
+            "SELECT sku_id, COALESCE(series,''), COALESCE(role,'unknown'), COALESCE(price,0), cost, COALESCE(note,'') \
+             FROM sku WHERE sku_id = ?1",
+            rusqlite::params![sku],
+            |r| {
+                Ok(PartOptionView {
+                    sku: r.get(0)?,
+                    series: r.get(1)?,
+                    role: r.get(2)?,
+                    price: r.get(3)?,
+                    cost: r.get(4)?,
+                    note: r.get(5)?,
+                })
+            },
+        );
+        if let Ok(o) = row {
+            out.push(o);
+        } else {
+            // 边指向库内不存在的 sku：按最小字段给出，避免选择器缺项。
+            out.push(PartOptionView {
+                sku: sku.clone(),
+                series: String::new(),
+                role: "unknown".into(),
+                price: 0.0,
+                cost: None,
+                note: String::new(),
+            });
+        }
+    }
+    out
+}
+
+/// 机框子件选择器：给定机箱型号返回可选的引擎 / 板卡 / 电源，并始终带出全部可装配机箱。
+#[uniffi::export]
+pub fn chassis_parts(chassis: String) -> ChassisPartsView {
+    let path = db_file();
+    let empty = |note: String| ChassisPartsView {
+        available: false,
+        note,
+        chassis: Vec::new(),
+        engines: Vec::new(),
+        boards: Vec::new(),
+        psus: Vec::new(),
+    };
+    let conn = match rusqlite::Connection::open_with_flags(
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) {
+        Ok(c) => c,
+        Err(e) => return empty(format!("读不到产品库 {path}：{e}")),
+    };
+    let mut edges: Vec<(String, String, String, String)> = Vec::new();
+    if let Ok(mut st) = conn.prepare(
+        "SELECT parent_sku, child_sku, relation, COALESCE(part_kind,'') FROM composition_edge",
+    ) {
+        if let Ok(rows) = st.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        }) {
+            edges.extend(rows.flatten());
+        }
+    }
+    let mut chassis_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (parent, child, relation, _) in &edges {
+        if relation == "fits_chassis" {
+            chassis_set.insert(child.clone());
+            let _ = parent;
+        }
+    }
+    let chassis_list: Vec<String> = chassis_set.into_iter().collect();
+    let mut engines: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut boards: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut psus: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let peers = |ch: &str, rel: &str, psu_only: bool| -> Vec<String> {
+        let mut v = Vec::new();
+        for (parent, child, relation, kind) in &edges {
+            if relation != rel {
+                continue;
+            }
+            if psu_only && kind != "psu" {
+                continue;
+            }
+            if parent == ch {
+                v.push(child.clone());
+            } else if child == ch {
+                v.push(parent.clone());
+            }
+        }
+        v
+    };
+    if !chassis.is_empty() {
+        for b in peers(&chassis, "fits_chassis", false) {
+            // 机箱自己可能出现在反向边里；排除机箱自身。
+            if b != chassis && !chassis_list.contains(&b) {
+                boards.insert(b);
+            }
+        }
+        for e in peers(&chassis, "engine_for", false) {
+            engines.insert(e);
+        }
+        for p in peers(&chassis, "requires", true) {
+            psus.insert(p);
+        }
+        for p in peers(&chassis, "power_for", true) {
+            psus.insert(p);
+        }
+    }
+    let chassis_opts = part_options(&conn, &chassis_list);
+    let engines_opts = part_options(&conn, &engines.into_iter().collect::<Vec<_>>());
+    let boards_opts = part_options(&conn, &boards.into_iter().collect::<Vec<_>>());
+    let psus_opts = part_options(&conn, &psus.into_iter().collect::<Vec<_>>());
+    let available = !chassis_opts.is_empty();
+    ChassisPartsView {
+        available,
+        note: if available {
+            format!(
+                "机箱 {} 个 · 当前机箱可配引擎 {} / 板卡 {} / 电源 {}（只读，来自组合关系）",
+                chassis_opts.len(),
+                engines_opts.len(),
+                boards_opts.len(),
+                psus_opts.len()
+            )
+        } else {
+            format!("库 {path} 没有可装配机框的组合关系")
+        },
+        chassis: chassis_opts,
+        engines: engines_opts,
+        boards: boards_opts,
+        psus: psus_opts,
+    }
+}
+
 /// 方案预览行（只读）。
 #[derive(Debug, Clone, PartialEq, uniffi::Record, serde::Serialize)]
 pub struct PlanRowView {
@@ -985,6 +1148,20 @@ mod tests {
         let with_params = lib.skus.iter().filter(|s| !s.params.is_empty()).count();
         assert!(with_params > 0);
         assert!(lib.skus.iter().all(|s| !s.role.is_empty()));
+    }
+
+    #[test]
+    fn chassis_parts_reads_composition_edges() {
+        let all = chassis_parts(String::new());
+        assert!(all.available, "note={}", all.note);
+        assert!(!all.chassis.is_empty());
+        let first = all.chassis[0].sku.clone();
+        let one = chassis_parts(first.clone());
+        assert!(one.available);
+        assert!(!one.chassis.is_empty());
+        assert_eq!(one.chassis.len(), all.chassis.len());
+        assert!(!one.boards.is_empty(), "机箱 {first} 应至少有一块可配板卡");
+        assert!(!one.psus.is_empty(), "机箱 {first} 应至少有一个可配电源");
     }
 
     #[test]

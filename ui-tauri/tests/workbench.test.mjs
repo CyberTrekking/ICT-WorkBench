@@ -9,11 +9,12 @@ import {
   formatAudit,
   missingParams,
   money,
-  readCostColumn,
+  readPriceSource,
   readFlag,
   statusLabel,
   tierLabel,
-  writeCostColumn,
+  writePriceSource,
+  priceForSource,
   writeFlag,
 } from '../src/lib/workbench.js';
 
@@ -59,13 +60,18 @@ test('missingParams 列出空值槽位', () => {
   assert.deepEqual(missingParams(sku).map((p) => p.slot), ['b']);
 });
 
-test('成本价候选列切换与显示开关本地记忆生效', () => {
+test('价格列来源切换与显示开关本地记忆生效', () => {
   const storage = memoryStorage();
-  assert.equal(readCostColumn(storage), 'none');
-  assert.equal(writeCostColumn(storage, 'cost'), 'cost');
-  assert.equal(readCostColumn(storage), 'cost');
-  assert.equal(writeCostColumn(storage, 'weird'), 'none');
-  assert.equal(readCostColumn(storage), 'none');
+  assert.equal(readPriceSource(storage, 'unit'), 'user');
+  assert.equal(readPriceSource(storage, 'cost'), 'engineer');
+  assert.equal(writePriceSource(storage, 'unit', 'normal'), 'normal');
+  assert.equal(readPriceSource(storage, 'unit'), 'normal');
+  assert.equal(writePriceSource(storage, 'unit', 'weird'), 'user');
+  assert.equal(readPriceSource(storage, 'unit'), 'user');
+  assert.equal(priceForSource({ price: 100, cost: 60 }, 'unit', 'user'), 100);
+  assert.equal(priceForSource({ price: 100, cost: 60 }, 'unit', 'core'), null);
+  assert.equal(priceForSource({ price: 100, cost: 60 }, 'cost', 'engineer'), 60);
+  assert.equal(priceForSource({ price: 100, cost: 60 }, 'cost', 'core'), null);
   assert.equal(readFlag(storage, 'k', true), true);
   writeFlag(storage, 'k', false);
   assert.equal(readFlag(storage, 'k', true), false);
