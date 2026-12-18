@@ -2876,10 +2876,22 @@ fn main() {
                 .map(|(i, t)| format!("{}（可选 {} 台）", demand.lines[i].label, t.ok.len()))
                 .collect();
             if thin.len() == triages.len() {
-                println!(
-                    "\n注意：{}。每一层都只有 ≤1 台合规型号，这是**数据缺口**（补型号才解决），不是三档没做。",
-                    same_desc
-                );
+                let chassis_only = !thin.is_empty()
+                    && triages
+                        .iter()
+                        .enumerate()
+                        .all(|(i, t)| t.ok.len() > 1 || demand.lines[i].class.as_deref() == Some("chassis"));
+                if chassis_only {
+                    println!(
+                        "\n注意：{}。框式层默认只展示成本最低的可装配机框（库内可能还有其他可装配机框，提高容量 / 性能要求会选更高档）；不是三档没做。",
+                        same_desc
+                    );
+                } else {
+                    println!(
+                        "\n注意：{}。每一层都只有 ≤1 台合规型号，这是**数据缺口**（补型号才解决），不是三档没做。",
+                        same_desc
+                    );
+                }
             } else {
                 // review 291 P2-1：这条分支原来按 `sigs.len()` 打「三档有 3 套签名重复」——
                 // 打的是**档数**，不是重复套数；`d572-400`（146,783 / 154,582 / 154,582）

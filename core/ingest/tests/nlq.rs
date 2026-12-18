@@ -7194,3 +7194,25 @@ fn single_line_core_and_aggregation_keep_layer_name_without_qty() {
     assert_eq!(non_frame["lines"][0]["class"], "switch", "{non_frame}");
     assert_eq!(non_frame["lines"][0]["label"], "核心层", "{non_frame}");
 }
+#[test]
+fn single_line_negated_frame_and_negated_access_are_handled() {
+    // B1（R-30 独立复核）：否定框式的常见写法都不能被判成机框。
+    for text in [
+        "24口核心交换机 不需要机框",
+        "24口核心交换机 不需要主机箱",
+        "24口核心交换机 取消机框",
+        "24口核心交换机 不要用机框",
+        "24口交换机 不需要框式",
+    ] {
+        let d = demand_of(text);
+        assert_ne!(d["lines"][0]["class"], "chassis", "否定句仍判成机框：{text} {d}");
+    }
+    // B2：「非接入核心」不能被接入子串抢先降成有线接入。
+    for text in ["24口非接入核心交换机", "24口核心交换机 不是接入"] {
+        let d = demand_of(text);
+        assert_eq!(d["lines"][0]["label"], "核心层", "核心层名丢失：{text} {d}");
+    }
+    let d = demand_of("24口核心框式交换机（非接入）");
+    assert_eq!(d["lines"][0]["class"], "chassis", "{d}");
+    assert_eq!(d["lines"][0]["label"], "核心层（框式）", "{d}");
+}

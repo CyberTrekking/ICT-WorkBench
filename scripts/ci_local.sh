@@ -350,6 +350,13 @@ if python3 scripts/check_prompt_lines.py >/tmp/prompt-lines.log 2>&1; then
 else
   fail "结果页关键句型变了，先确认是有意改的再 --update"
 fi
+# D-787 / R-30 复核：核心框式需求回归（否定框式、非接入核心、千兆电口、框式归因与容量选档）。
+if python3 scripts/check_core_chassis.py >/tmp/core-chassis.log 2>&1; then
+  pass "核心框式需求回归（B1/B2/B4/B5 反例）"
+else
+  fail "核心框式需求回归（B1/B2/B4/B5 反例）"
+  sed -n '1,10p' /tmp/core-chassis.log | sed 's/^/      /'
+fi
 
 echo "== 族兼容契约 ↔ 引擎一致性 =="
 if python3 scripts/check_family_compat.py; then

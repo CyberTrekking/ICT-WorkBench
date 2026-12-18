@@ -1912,6 +1912,8 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
         let line_text = format!("{} {}", name, feat);
         let managed_only = matches!(class, "switch" | "olt" | "fe_switch")
             && crate::nlq::wants_managed_line(&line_text);
+        let layer2_only = matches!(class, "switch" | "chassis")
+            && crate::nlq::wants_layer2_line(&line_text);
         let industrial_only = matches!(class, "switch" | "olt" | "fe_switch")
             && ["工业级", "工业以太网", "工业交换机", "工业POE", "工业PoE", "宽温", "导轨", "IP40", "三冗余", "-40℃", "-40°C", "-40度"]
                 .iter()
@@ -1923,6 +1925,7 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
             "hard": hard,
             "expect": expect,
             "managed_only": managed_only,
+            "layer2_only": layer2_only,
             "industrial_only": industrial_only
         }));
     }

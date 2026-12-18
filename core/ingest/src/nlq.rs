@@ -1167,6 +1167,18 @@ pub fn rewrite_plus_port_spec(text: &str) -> String {
 
 /// D-344：写了「授权 / 数据对接平台 / 云管 / VLAN / ACL」且没明写「非网管」时，
 /// 该行只留网管机型；收紧后没有候选再退回原池并出声（在 plan.rs 处理）。
+/// 客户明确写「二层交换机 / 二层网管」等，代表他就要二层设备；核心 / 汇聚层的三层准入
+/// 不能把人家写明的二层规格抬成三层（案例9 汇聚行就是「二层网管交换机」）。
+pub fn wants_layer2_line(seg: &str) -> bool {
+    let up = seg.to_uppercase();
+    let cn = seg.contains("二层")
+        && ["交换", "网管", "管理", "设备", "网络", "接入", "以太", "协议"]
+            .iter()
+            .any(|k| seg.contains(k));
+    let en = up.contains("LAYER 2") || up.contains("LAYER2") || up.contains("L2 SWITCH") || up.contains("L2SWITCH");
+    cn || en
+}
+
 pub fn wants_managed_line(seg: &str) -> bool {
     let up = seg.to_uppercase();
     if seg.contains("非网管")
@@ -3309,7 +3321,7 @@ fn bom_layers_core(
                         }
                     }
                 }
-                lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect, "managed_only": wants_managed_line(seg)}));
+                lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect, "managed_only": wants_managed_line(seg), "layer2_only": wants_layer2_line(seg)}));
                 if cls == "gateway" {
                     notes.push(format!("「{label}」没写端口要求，按出口网关这一类配，请核型号"));
                 }
@@ -3796,7 +3808,7 @@ fn bom_layers_core(
         } else {
             port_basis
         };
-        lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect, "port_basis": port_basis, "redundancy": if standby && qty > 1 { json!("active_standby") } else { json!(null) }, "managed_only": wants_managed_line(seg)}));
+        lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect, "port_basis": port_basis, "redundancy": if standby && qty > 1 { json!("active_standby") } else { json!(null) }, "managed_only": wants_managed_line(seg), "layer2_only": wants_layer2_line(seg)}));
 
         // 剩下的功能要求只提示、不判定：这几个词在库里还没有对应槽位，硬套会误杀。
         // （三层路由已升为 hard 判定，见上面 D-477。）
@@ -3983,25 +3995,45 @@ enum Media {
 /// 判据是「框式/机框」前后出现这套说法之一，就按**不是框式**处理。
 /// 不写单字「不」，是因为「不超过 24 口的框式机箱」里的「不」是修饰口数，不是否定形态。
 fn chassis_negated(p: &str) -> bool {
-    const NEG: [&str; 18] = [
+    const NEG: [&str; 38] = [
         "不是框式",
         "不是机框",
+        "不是主机箱",
         "不采用框式",
         "不采用机框",
+        "不采用主机箱",
+        "不使用框式",
+        "不使用机框",
+        "不使用主机箱",
+        "不需要框式",
+        "不需要机框",
+        "不需要主机箱",
+        "不需要用框式",
+        "不需要用机框",
+        "不需要用主机箱",
         "不要框式",
         "不要机框",
+        "不要主机箱",
+        "不要用框式",
+        "不要用机框",
+        "不要用主机箱",
         "不用框式",
         "不用机框",
+        "不用主机箱",
         "无需框式",
         "无需机框",
+        "无需主机箱",
         "非框式",
         "非机框",
+        "非主机箱",
         "不选框式",
+        "不选主机箱",
         "不选机框",
         "不配框式",
         "不配机框",
         "取消框式",
-        "不要主机箱",
+        "取消机框",
+        "取消主机箱",
     ];
     NEG.iter().any(|k| p.contains(k))
 }
@@ -9361,8 +9393,16 @@ fn to_demand_inner(n: &Nlq, title: &str) -> Result<Value, String> {
             "switch"
         };
         // 与 plan::norm_layer 同顺序：接入优先（`核心机房接入交换机` 仍算接入），再汇聚、核心。
+        // 否定写法先剥掉：`非接入核心交换机` / `核心交换机 不是接入` 不能把核心降成接入
+        // （与 plan::norm_layer 的否定保守口径一致，只是这里保留同一句里剩下的真实层名）。
         let layer_txt = {
-            let low = title.to_ascii_lowercase();
+            let mut low = title.to_ascii_lowercase();
+            for neg in [
+                "非接入", "不是接入", "非汇聚", "不是汇聚", "非核心", "不是核心",
+                "not access", "not aggregation", "not core",
+            ] {
+                low = low.replace(neg, " ");
+            }
             let any = |keys: &[&str]| keys.iter().any(|k| low.contains(k));
             if any(&["接入", "access", "edge", "边缘"]) {
                 "接入"
@@ -9405,7 +9445,8 @@ fn to_demand_inner(n: &Nlq, title: &str) -> Result<Value, String> {
             "port_basis": basis,
             // round 415：单行路径也带主备标记——两条路同一个字段，下游才不用猜「这句是哪种写法」
             "redundancy": if qty > 1 && standby { json!("active_standby") } else { json!(null) },
-            "managed_only": wants_managed_line(title)
+            "managed_only": wants_managed_line(title),
+            "layer2_only": wants_layer2_line(title)
         }));
     }
 

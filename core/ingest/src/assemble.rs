@@ -436,7 +436,24 @@ pub fn assemble_line(
             if total > 0.0 && need > 0.0 && total / need > 2.0 {
                 board_over.push((slot.clone(), need, total));
             }
-            supply.insert(slot, total.max(need));
+            supply.insert(slot.clone(), total.max(need));
+            // 需求写「N 个千兆电口」时硬约束落 copper_gige_ports，解析层还会带一条
+            // expect: copper_ports=N；装配体只写 port_needs 里出现的槽位，会把电口总数漏掉，
+            // 打分侧误报「[无法核实] 电口数：官网没有这项数据」。同一张业务卡的普通电口
+            // 官网通常也有已验证值，补进装配 supply（没有值时以千兆电口数兜底）。
+            if slot == "copper_gige_ports" {
+                let copper_total: f64 = boards
+                    .iter()
+                    .map(|(sku, q)| {
+                        parts
+                            .get(sku)
+                            .and_then(|p| p.supply.get("copper_ports").copied())
+                            .unwrap_or(total.max(need))
+                            * f64::from(*q)
+                    })
+                    .sum();
+                supply.insert("copper_ports".to_string(), copper_total.max(total).max(need));
+            }
         }
         for (sku, q) in &boards {
             if let Some(p) = parts.get(sku) {
@@ -762,6 +779,9 @@ cls: None,
         let got = assemble_line(&line_with(&[("copper_gige_ports", 24.0)]), &[ch], &ps, &es)
             .expect("24 个千兆电口要走机框装配");
         assert_eq!(got.supply["copper_gige_ports"], 24.0);
+        // B4：解析层同时带 expect copper_ports=24，装配 supply 必须补上总电口数，
+        // 否则打分侧误报「[无法核实] 电口数：官网没有这项数据」。
+        assert_eq!(got.supply["copper_ports"], 24.0);
         assert!(got.assembly.unwrap_or_default().contains("B24G×1"));
     }
 
