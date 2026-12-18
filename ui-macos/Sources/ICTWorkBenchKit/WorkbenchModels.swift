@@ -9,6 +9,8 @@ public final class WorkbenchModel {
     public private(set) var settings: SettingsSnapshot?
     public private(set) var library: LibrarySnapshot?
     public private(set) var plan: PlanPreviewView?
+    public private(set) var lastPlanText: String = ""
+    public var selectedTier: String = "balanced"
     public private(set) var auditLog: [String] = []
     public private(set) var exportMessage: String = ""
     public private(set) var validateMessage: String = ""
@@ -29,6 +31,7 @@ public final class WorkbenchModel {
     }
 
     public func runPlan(text: String) {
+        lastPlanText = text
         plan = planPreview(text: text)
         log("生成三档方案 · 档位数 \(plan?.tiers.count ?? 0)")
     }
@@ -50,13 +53,15 @@ public final class WorkbenchModel {
         log("加入案例经验 · \(tier.label) · \(tier.rows.count) 行（本机留痕）")
     }
 
-    public func export(text: String, tier: String, path: String) {
+    public func export(text: String, tier: String, path: String, logPath: Bool = true) {
         let raw = exportPlanCsv(text: text, tierKey: tier, path: path)
         if let data = raw.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             if let ok = obj["ok"] as? Bool, ok {
                 exportMessage = "已按对外白名单导出：\(obj["path"] as? String ?? path)"
-                log("导出对外报价 · \(tier) → \(path)")
+                if logPath {
+                    log("导出对外报价 · \(tier) → \(path)")
+                }
                 return
             }
             exportMessage = "导出未完成：\(obj["error"] as? String ?? "未知原因")"

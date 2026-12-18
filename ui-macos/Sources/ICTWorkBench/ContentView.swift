@@ -30,6 +30,7 @@ struct ContentView: View {
     @State private var sidebarDragBase: Double?
     @State private var showLibraryFlyout = false
     @State private var flyoutHovered = false
+    @State private var exportToast = ""
 
     var body: some View {
         ZStack {
@@ -46,18 +47,50 @@ struct ContentView: View {
                     VStack(spacing: 0) {
                         switch tab ?? .plan {
                         case .plan:
-                            ScrollView {
-                                VStack(alignment: .leading, spacing: 0) {
-                                    topbar
-                                    PlanView(model: model)
+                            ZStack(alignment: .top) {
+                                ScrollView {
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        PlanView(model: model)
+                                    }
+                                    .padding(.horizontal, 6)
+                                    .padding(.top, 70)
+                                    .padding(.bottom, 22)
+                                    .frame(maxWidth: 1080, alignment: .leading)
                                 }
-                                .padding(.horizontal, 6)
-                                .padding(.bottom, 22)
-                                .frame(maxWidth: 1080, alignment: .leading)
+                                .scrollIndicators(.never)
+                                .defaultScrollAnchor(.top)
+                                .mask {
+                                    VStack(spacing: 0) {
+                                        LinearGradient(
+                                            stops: [
+                                                .init(color: .clear, location: 0),
+                                                .init(color: .black.opacity(0.35), location: 0.55),
+                                                .init(color: .black, location: 1)
+                                            ],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                        .frame(height: 72)
+                                        Color.black
+                                    }
+                                }
+                                topbar
+                                    .padding(.horizontal, 6)
+                                    .frame(maxWidth: 1080, alignment: .leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if !exportToast.isEmpty {
+                                    Text(exportToast)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(WBTheme.ink2)
+                                        .padding(.horizontal, 12).padding(.vertical, 6)
+                                        .wbGlassCapsule(interactive: false)
+                                        .padding(.top, 64)
+                                        .frame(maxWidth: 1080, alignment: .trailing)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 6)
+                                        .transition(.opacity)
+                                }
                             }
-                            .scrollIndicators(.never)
-                            .defaultScrollAnchor(.top)
-                            .clipped()
                         case .library:
                             LibraryView(model: model, section: $librarySection)
                                 .padding(.horizontal, 6)
@@ -454,6 +487,22 @@ struct ContentView: View {
             }
             Text("待人工核对").font(.system(size: 11, weight: .medium)).foregroundStyle(WBTheme.warn)
             Button {
+                exportExcel()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.and.arrow.up").font(.system(size: 10, weight: .medium))
+                    Text("导出 Excel").font(.system(size: 11, weight: .medium))
+                }
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .foregroundStyle(WBTheme.accentInk)
+                .wbGlass(RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true, tint: WBTheme.accent.opacity(0.16), spotlight: false)
+            }
+            .buttonStyle(.wbPressable)
+            .disabled(model.plan == nil)
+            .opacity(model.plan == nil ? 0.45 : 1)
+            .help(model.plan == nil ? "生成方案后可导出" : "按对外白名单导出当前档 Excel")
+            .accessibilityIdentifier("UI-P08")
+            Button {
                 model.loadAll()
             } label: {
                 Image(systemName: "arrow.clockwise")
@@ -474,6 +523,76 @@ struct ContentView: View {
     }
 
     private var previewLineCount: Int { model.plan?.tiers.first?.rows.count ?? 0 }
+
+    private func findRepoRoot() -> URL? {
+        var url = Bundle.main.executableURL?.deletingLastPathComponent()
+        for _ in 0..<14 {
+            guard let cur = url else { break }
+            if FileManager.default.fileExists(atPath: cur.appendingPathComponent("scripts/export_xlsx.py").path) {
+                return cur
+            }
+            let parent = cur.deletingLastPathComponent()
+            if parent.path == cur.path { break }
+            url = parent
+        }
+        return nil
+    }
+
+    private func exportExcel() {
+        guard let plan = model.plan, !plan.tiers.isEmpty else {
+            showExportToast("请先生成方案再导出")
+            return
+        }
+        let tierKey = model.selectedTier.isEmpty ? (plan.tiers.first?.tier ?? "balanced") : model.selectedTier
+        let tierLabel = plan.tiers.first(where: { $0.tier == tierKey })?.label ?? tierKey
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "ICT WorkBench-\(tierLabel)方案.xlsx"
+        panel.allowedContentTypes = [UTType(filenameExtension: "xlsx") ?? .data]
+        guard panel.runModal() == .OK, let outURL = panel.url else { return }
+        guard let root = findRepoRoot() else {
+            showExportToast("导出失败：未找到导出脚本")
+            return
+        }
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("ictwb-export-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            let csvURL = tmpDir.appendingPathComponent("ictwb-\(tierKey)-external.csv")
+            model.export(text: model.lastPlanText, tier: tierKey, path: csvURL.path, logPath: false)
+            guard FileManager.default.fileExists(atPath: csvURL.path) else {
+                showExportToast(model.exportMessage.isEmpty ? "导出失败：对外 CSV 未生成" : model.exportMessage)
+                try? FileManager.default.removeItem(at: tmpDir)
+                return
+            }
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            proc.arguments = ["python3", "scripts/export_xlsx.py", "--in", csvURL.path, "--out", outURL.path, "--view", "external"]
+            proc.currentDirectoryURL = root
+            let errPipe = Pipe()
+            proc.standardError = errPipe
+            proc.standardOutput = Pipe()
+            try proc.run()
+            proc.waitUntilExit()
+            try? FileManager.default.removeItem(at: tmpDir)
+            if proc.terminationStatus == 0 {
+                model.log("导出 Excel · \(tierLabel) → \(outURL.path)")
+                showExportToast("已导出当前档（\(tierLabel)）Excel")
+            } else {
+                let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                showExportToast("导出失败：\(err.trimmingCharacters(in: .whitespacesAndNewlines))")
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: tmpDir)
+            showExportToast("导出失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func showExportToast(_ text: String) {
+        exportToast = text
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if exportToast == text { exportToast = "" }
+        }
+    }
 
     private func stepChip(_ text: String, active: Bool) -> some View {
         HStack(spacing: 5) {
@@ -607,20 +726,15 @@ struct PlanView: View {
                     .wbCard(padding: 0)
                     .padding(.top, 2)
                     .accessibilityIdentifier("UI-P05")
-                    if let plan {
-                        if let tier = selectedTier {
-                            auditBlock(tier)
-                        }
+                    if model.plan != nil, let tier = selectedTier {
+                        auditBlock(tier)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .overlay(alignment: .topLeading) {
-            ZStack {
-                Color.clear.frame(width: 1, height: 1).accessibilityIdentifier("UI-P04b")
-                Color.clear.frame(width: 1, height: 1).accessibilityIdentifier("UI-P08")
-            }
+            Color.clear.frame(width: 1, height: 1).accessibilityIdentifier("UI-P04b")
         }
         .sheet(item: Binding(get: { editingIndex.map { EditIndex(value: $0) } }, set: { editingIndex = $0?.value })) { item in
             if let tier = selectedTier, tier.rows.indices.contains(item.value) {
@@ -631,6 +745,12 @@ struct PlanView: View {
                     skuPickerSheet(tier: tier, index: item.value)
                 }
             }
+        }
+        .onChange(of: activeTier) { _, new in
+            model.selectedTier = new
+        }
+        .onChange(of: model.plan?.tiers.map(\.tier).joined(separator: ",") ?? "") { _, _ in
+            model.selectedTier = selectedTier?.tier ?? activeTier
         }
         .sheet(isPresented: $showRefineSheet) {
             refineSheet
