@@ -1167,16 +1167,44 @@ pub fn rewrite_plus_port_spec(text: &str) -> String {
 
 /// D-344：写了「授权 / 数据对接平台 / 云管 / VLAN / ACL」且没明写「非网管」时，
 /// 该行只留网管机型；收紧后没有候选再退回原池并出声（在 plan.rs 处理）。
-/// 客户明确写「二层交换机 / 二层网管」等，代表他就要二层设备；核心 / 汇聚层的三层准入
+/// 客户明确写「二层交换机 / 二层网管」等排他规格，代表他就要二层设备；核心 / 汇聚层的三层准入
 /// 不能把人家写明的二层规格抬成三层（案例9 汇聚行就是「二层网管交换机」）。
+///
+/// 不能宽成「含 二层 + 网络/交换」：`非二层` / `不需要二层` 是否定，`支持二层交换` / `二层转发`
+/// 是能力描述（R-30 第二轮复核 B6 反例），都不能当成客户只要二层。
 pub fn wants_layer2_line(seg: &str) -> bool {
     let up = seg.to_uppercase();
-    let cn = seg.contains("二层")
-        && ["交换", "网管", "管理", "设备", "网络", "接入", "以太", "协议"]
-            .iter()
-            .any(|k| seg.contains(k));
-    let en = up.contains("LAYER 2") || up.contains("LAYER2") || up.contains("L2 SWITCH") || up.contains("L2SWITCH");
-    cn || en
+    // 英文：`L2 SWITCH` / `LAYER 2` 也要先排除 NOT / NO 否定。
+    let en_neg = ["NOT LAYER 2", "NOT LAYER2", "NOT L2", "NO LAYER 2", "NO L2"]
+        .iter()
+        .any(|k| up.contains(k));
+    if !en_neg
+        && (up.contains("LAYER 2") || up.contains("LAYER2") || up.contains("L2 SWITCH") || up.contains("L2SWITCH"))
+    {
+        return true;
+    }
+    // 中文：逐个找「二层」，看它前面紧邻是否定词、后面同一小句里是否明确点出「交换机 / 网管 / 管理」。
+    let negs = ["非", "不是", "不需要", "不要", "不用", "不想要", "不要求", "不支持", "无", "拒绝"];
+    let mut from = 0usize;
+    while let Some(rel) = seg[from..].find("二层") {
+        let idx = from + rel;
+        let before = seg[..idx].trim_end();
+        if negs.iter().any(|n| before.ends_with(n)) {
+            from = idx + "二层".len();
+            continue;
+        }
+        let after = &seg[idx + "二层".len()..];
+        let window: String = after
+            .chars()
+            .take_while(|c| !matches!(c, '，' | ',' | '。' | '；' | ';' | '\n'))
+            .take(12)
+            .collect();
+        if window.contains("交换机") || window.contains("网管") || window.contains("管理") {
+            return true;
+        }
+        from = idx + "二层".len();
+    }
+    false
 }
 
 pub fn wants_managed_line(seg: &str) -> bool {
@@ -3995,47 +4023,27 @@ enum Media {
 /// 判据是「框式/机框」前后出现这套说法之一，就按**不是框式**处理。
 /// 不写单字「不」，是因为「不超过 24 口的框式机箱」里的「不」是修饰口数，不是否定形态。
 fn chassis_negated(p: &str) -> bool {
-    const NEG: [&str; 38] = [
-        "不是框式",
-        "不是机框",
-        "不是主机箱",
-        "不采用框式",
-        "不采用机框",
-        "不采用主机箱",
-        "不使用框式",
-        "不使用机框",
-        "不使用主机箱",
-        "不需要框式",
-        "不需要机框",
-        "不需要主机箱",
-        "不需要用框式",
-        "不需要用机框",
-        "不需要用主机箱",
-        "不要框式",
-        "不要机框",
-        "不要主机箱",
-        "不要用框式",
-        "不要用机框",
-        "不要用主机箱",
-        "不用框式",
-        "不用机框",
-        "不用主机箱",
-        "无需框式",
-        "无需机框",
-        "无需主机箱",
-        "非框式",
-        "非机框",
-        "非主机箱",
-        "不选框式",
-        "不选主机箱",
-        "不选机框",
-        "不配框式",
-        "不配机框",
-        "取消框式",
-        "取消机框",
-        "取消主机箱",
+    // 模式：否定词 +（可选动词：用 / 选 / 配 / 采用 / 使用）+ 框式 / 机框 / 主机箱。
+    // 不用单字「不」直接判，避免「不超过 24 口的框式机箱」被误当成否定形态；
+    // 也不写死整串，否则「不想要机框 / 不要求框式 / 拒绝机框」这类同义写法会再漏
+    // （R-30 第二轮复核 §9.5）。
+    const NEG: [&str; 18] = [
+        "不是", "非", "不采用", "不使用", "不需要", "不要用", "不要", "不用",
+        "不想要", "不要求", "不选", "不配", "取消", "无需", "拒绝", "不支持",
+        "没有", "别配",
     ];
-    NEG.iter().any(|k| p.contains(k))
+    const VERB: [&str; 5] = ["用", "选", "配", "采用", "使用"];
+    for noun in ["框式", "机框", "主机箱"] {
+        for neg in NEG {
+            if p.contains(&format!("{neg}{noun}")) {
+                return true;
+            }
+            if VERB.iter().any(|v| p.contains(&format!("{neg}{v}{noun}"))) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// D-584（2026-12-12 用户拍板「2.5G / 万兆电口都当普通电口，相加」）：

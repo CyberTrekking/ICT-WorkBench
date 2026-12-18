@@ -64,6 +64,43 @@ def main() -> int:
             out = plan(d, p)
             assert "核心层," in out and "有线接入," not in out, \
                 f"B2 核心需求仍按接入层出方案: {text}"
+        # B6：否定二层与「支持二层交换/转发」能力描述都不算只要二层，核心需求只出三层机
+        for i, text in enumerate([
+            "24口非二层核心交换机",
+            "24口不是二层核心交换机",
+            "24口不需要二层核心交换机",
+            "24口核心交换机 1台 支持二层交换",
+            "24口核心交换机 1台 支持二层网络",
+            "24口核心交换机 1台 二层转发",
+        ]):
+            p = tmp / f"b6_{i}.json"
+            d = demand(text, p)
+            l = d["lines"][0]
+            assert not l.get("layer2_only"), f"B6 否定/能力描述误标 layer2_only: {text} -> {l}"
+            out = plan(d, p)
+            assert "有线接入," not in out, f"B6 核心需求被配成接入层: {text}"
+            assert "核心层," in out or "核心交换机" in out, f"B6 核心层丢失: {text}"
+        # B6 正例：明确二层设备规格仍认
+        for i, text in enumerate(["24口二层核心交换机", "24口二层网管交换机", "二层网管交换机，24口"]):
+            l = demand(text, tmp / f"b6p_{i}.json")["lines"][0]
+            assert l.get("layer2_only"), f"B6 明写二层规格未识别: {text} -> {l}"
+        # B6 同名两行：只有明写二层的第一行豁免，第二行仍走三层准入
+        dup = {
+            "title": "t",
+            "lines": [
+                {"label": "汇聚交换机", "class": "switch", "qty": 1, "layer2_only": True,
+                 "hard": [{"slot": "copper_ports", "at_least": 24}]},
+                {"label": "汇聚交换机", "class": "switch", "qty": 1,
+                 "hard": [{"slot": "copper_ports", "at_least": 24}]},
+            ],
+        }
+        pdup = tmp / "b6dup.json"
+        pdup.write_text(json.dumps(dup, ensure_ascii=False))
+        outdup = plan(dup, pdup)
+        rows = [ln.strip().split(",")[1] for ln in outdup.splitlines()
+                if ln.strip().startswith("汇聚交换机,")]
+        assert len(rows) >= 2 and rows[0] != rows[1], \
+            f"B6 同名第二行白蹭二层豁免: {rows[:2]}"
         # B4 千兆电口不误报电口数无法核实
         p4 = tmp / "b4.json"
         out4 = plan(demand("24个千兆电口 核心框式交换机", p4), p4)

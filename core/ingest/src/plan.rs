@@ -516,7 +516,7 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
     let mut pending: Vec<String> = Vec::new();
     let mut managed_lines: Vec<usize> = Vec::new();
     let mut industrial_lines: Vec<usize> = Vec::new();
-    let mut layer2_labels: Vec<String> = Vec::new();
+    let mut layer2_keys: Vec<String> = Vec::new();
     let raw_lines = v.get("lines").and_then(|x| x.as_array()).cloned().unwrap_or_default();
     // round 519：`"lines": []`（字段在、但一条都没有）是**明确结论**「没有能选型的行」，
     // 不能再拿 title 造一层——`2 台 25G 交换机；24 个电口` 就是这样被配出 42 元的 5 口小机，
@@ -565,9 +565,10 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
                 .map(String::from)
                 .unwrap_or_else(|| format!("第{}层", i + 1));
             if item.get("layer2_only").and_then(|x| x.as_bool()).unwrap_or(false) {
-                // 用层名而不是行号：后续 ensure_wireless_controller / ensure_gateway 会插行，
-                // 行号会移位（案例9 实测汇聚行从 4 被挤到 5），层名不会。
-                layer2_labels.push(line_label.clone());
+                // 行身份用「层名 + 同名序号」：后续 ensure_gateway 等会插行导致行号移位，
+                // 只用层名又会让同名第二行白蹭豁免（R-30 复核 B6 反例）；同名序号随原行相对顺序不变。
+                let ord = lines.iter().filter(|l: &&LineSpec| l.label == line_label).count();
+                layer2_keys.push(format!("{line_label}\u{1f}{ord}"));
             }
             lines.push(LineSpec {
                auto_added: false,
@@ -620,8 +621,8 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
             industrial_lines.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","),
         );
     }
-    if !layer2_labels.is_empty() {
-        ctx.insert("layer2_labels".to_string(), layer2_labels.join("\n"));
+    if !layer2_keys.is_empty() {
+        ctx.insert("layer2_keys".to_string(), layer2_keys.join("\n"));
     }
     if !pending.is_empty() {
         ctx.insert("pending_spec".to_string(), pending.join("、"));
@@ -2811,12 +2812,23 @@ pub fn plan_all_tiers_full(
         .unwrap_or_default();
     // 客户明确写「二层网管交换机」等二层规格时，尊重原话，不按核心 / 汇聚三层准入硬抬成三层
     // （案例9 汇聚行就是「二层网管交换机」，强抬会多花 500 元左右且与客户书面规格相悖）。
-    // 按层名记而不是行号：ensure_gateway 等会在前面插行，行号会移位。
-    let layer2_labels: BTreeSet<String> = demand
+    // 豁免按行身份（层名 + 同名序号）匹配，不按层名整体匹配：同名两行只有明写二层的那行豁免。
+    let layer2_keys: std::collections::BTreeSet<String> = demand
         .ctx
-        .get("layer2_labels")
+        .get("layer2_keys")
         .map(|s| s.split('\n').filter(|x| !x.trim().is_empty()).map(|x| x.trim().to_string()).collect())
         .unwrap_or_default();
+    let mut label_seen: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let line_is_layer2: Vec<bool> = demand
+        .lines
+        .iter()
+        .map(|l| {
+            let n = label_seen.entry(l.label.clone()).or_insert(0);
+            let key = format!("{}\u{1f}{n}", l.label);
+            *n += 1;
+            layer2_keys.contains(&key)
+        })
+        .collect();
     // D-555（round 197 回件 Q4）：能不能按机框剔，不再看 class 名单，看这台**能不能装出来**：
     // 有板可插（以它为 parent 的 fits_chassis 板卡边）+ 有主控方案（engine_for / 免主控 / 兼任）。
     // 硬编码 chassis/switch/olt 等于白名单语义：将来把网桥、无线控制器接进装配，
@@ -2858,7 +2870,7 @@ pub fn plan_all_tiers_full(
         // 核心 / 汇聚层：先按已验证三层能力收紧候选（点名了具体型号的行不夺客户的选择，交给 D-250）。
         if requires_layer3_pool(&demand.lines[i])
             && demand.lines[i].models.is_empty()
-            && !layer2_labels.contains(&demand.lines[i].label)
+            && !line_is_layer2[i]
         {
             let l3: Vec<Cand> = pools[i]
                 .iter()
@@ -3144,7 +3156,7 @@ pub fn plan_all_tiers_full(
             // 核心 / 汇聚框式：机箱同样要有已验证三层能力（点名型号的行除外）。
             let line_chassis = if requires_layer3_pool(line)
                 && line.models.is_empty()
-                && !layer2_labels.contains(&line.label)
+                && !line_is_layer2[i]
             {
                 let l3: Vec<Cand> = line_chassis
                     .iter()
@@ -7707,7 +7719,10 @@ cls: Some("switch".into()),
             r#"{"title":"t","lines":[{"label":"监控汇聚网管交换机","class":"switch","qty":1,"layer2_only":true,"hard":[{"slot":"copper_ports","at_least":24}]}]}"#,
         )
         .expect("需求 JSON");
-        assert_eq!(d.ctx.get("layer2_labels").map(String::as_str), Some("监控汇聚网管交换机"));
+        assert_eq!(
+            d.ctx.get("layer2_keys").map(String::as_str),
+            Some("监控汇聚网管交换机\u{1f}0")
+        );
         let (_, sets, _) = plan_all_tiers_full(
             &d,
             &[access, core],
@@ -7740,6 +7755,32 @@ cls: Some("switch".into()),
             &rig,
         );
         assert_eq!(sets[0].rows[0].cand.sku, "CORE-24", "未写二层的汇聚层仍只收三层");
+    }
+
+    #[test]
+    fn layer2_exemption_is_per_line_not_per_label() {
+        let mut access = box_cand("ACCESS-24", 500.0, 24.0, None);
+        access.supply.remove("__layer3");
+        let core = box_cand("CORE-24", 3000.0, 24.0, None);
+        let cfg = ictwb_scoring::Config::default();
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let rig = Rig {
+            parts: Default::default(),
+            edges: Vec::new(),
+            with_engine_slot: Default::default(),
+        };
+        let d = parse_demand(
+            r#"{"title":"t","lines":[{"label":"汇聚交换机","class":"switch","qty":1,"layer2_only":true,"hard":[{"slot":"copper_ports","at_least":24}]},{"label":"汇聚交换机","class":"switch","qty":1,"hard":[{"slot":"copper_ports","at_least":24}]}]}"#,
+        )
+        .expect("需求 JSON");
+        assert_eq!(
+            d.ctx.get("layer2_keys").map(String::as_str),
+            Some("汇聚交换机\u{1f}0"),
+            "只给明写二层的第一行豁免"
+        );
+        let (_, sets, _) = plan_all_tiers_full(&d, &[access, core], &cfg, &known, None, &[], &rig);
+        assert_eq!(sets[0].rows[0].cand.sku, "ACCESS-24", "第一行明写二层按二层直配");
+        assert_eq!(sets[0].rows[1].cand.sku, "CORE-24", "同名第二行没写二层仍只收三层");
     }
 
     // ---------- round 183 P0：名单 ∩「有主控槽」= 空 ----------

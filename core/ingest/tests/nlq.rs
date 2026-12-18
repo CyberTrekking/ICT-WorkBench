@@ -7203,6 +7203,9 @@ fn single_line_negated_frame_and_negated_access_are_handled() {
         "24口核心交换机 取消机框",
         "24口核心交换机 不要用机框",
         "24口交换机 不需要框式",
+        "24口核心交换机 不想要机框",
+        "24口核心交换机 不要求框式",
+        "24口核心交换机 拒绝机框",
     ] {
         let d = demand_of(text);
         assert_ne!(d["lines"][0]["class"], "chassis", "否定句仍判成机框：{text} {d}");
@@ -7215,4 +7218,25 @@ fn single_line_negated_frame_and_negated_access_are_handled() {
     let d = demand_of("24口核心框式交换机（非接入）");
     assert_eq!(d["lines"][0]["class"], "chassis", "{d}");
     assert_eq!(d["lines"][0]["label"], "核心层（框式）", "{d}");
+}
+
+#[test]
+fn layer2_only_requires_explicit_layer2_device_spec() {
+    // B6 误伤：否定说法与能力描述都不算「只要二层」。
+    for text in [
+        "24口非二层核心交换机",
+        "24口不是二层核心交换机",
+        "24口不需要二层核心交换机",
+        "24口核心交换机 1台 支持二层交换",
+        "24口核心交换机 1台 支持二层网络",
+        "24口核心交换机 1台 二层转发",
+    ] {
+        let d = demand_of(text);
+        assert_ne!(d["lines"][0]["layer2_only"], true, "误标 layer2_only: {text} {d}");
+    }
+    // 正例：明确点出二层设备规格的仍要认。
+    for text in ["24口二层核心交换机", "24口二层网管交换机", "二层网管交换机，24口"] {
+        let d = demand_of(text);
+        assert_eq!(d["lines"][0]["layer2_only"], true, "明写二层规格要认: {text} {d}");
+    }
 }
