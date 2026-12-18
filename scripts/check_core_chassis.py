@@ -102,6 +102,14 @@ def main() -> int:
             "24口核心交换机 1台 用于二层网络的交换机",
             "24口核心交换机 不要求支持二层交换机",
             "24口核心交换机 没有二层交换机",
+            "24口核心交换机 禁止使用二层交换机",
+            "24口核心交换机 不打算用二层交换机",
+            "24口核心交换机 不能使用二层交换机",
+            "24口核心交换机 不建议用二层交换机",
+            "24口核心交换机 不准备采用二层交换机",
+            "24口核心交换机 避免使用二层交换机",
+            "24口核心交换机 反对使用二层交换机",
+            "支持二层交换机功能的24口核心交换机",
         ]):
             p = tmp / f"b6_{i}.json"
             d = demand(text, p)
@@ -112,10 +120,24 @@ def main() -> int:
             ms = row_models(out)
             assert ms and all(m in layer3 for m in ms), \
                 f"B6 核心需求选到非三层机型: {text} -> {ms}"
-        # B6 正例：明确二层设备规格仍认
-        for i, text in enumerate(["24口二层核心交换机", "24口二层网管交换机", "二层网管交换机，24口"]):
-            l = demand(text, tmp / f"b6p_{i}.json")["lines"][0]
+        # B6 正例：明确二层设备规格仍认，且 plan 确实是二层直配、不被强抬三层
+        for i, text in enumerate([
+            "24口二层核心交换机",
+            "24口二层网管交换机",
+            "二层网管交换机，24口",
+            "24口二层千兆PoE网管交换机",
+            "二层24口千兆网管交换机",
+            "汇聚层 二层24口千兆网管交换机 1台",
+            "不需要冗余的二层交换机 24口",
+        ]):
+            p = tmp / f"b6p_{i}.json"
+            d = demand(text, p)
+            l = d["lines"][0]
             assert l.get("layer2_only"), f"B6 明写二层规格未识别: {text} -> {l}"
+            out = plan(d, p)
+            ms = row_models(out)
+            assert ms and all(m not in layer3 for m in ms), \
+                f"B6 明写二层规格被强抬三层: {text} -> {ms}"
         # B6 同名两行：只有明写二层的第一行豁免，第二行仍走三层准入
         dup = {
             "title": "t",

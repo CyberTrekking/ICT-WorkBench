@@ -1191,11 +1191,25 @@ pub fn wants_layer2_line(seg: &str) -> bool {
         "拒绝", "不想要支持", "不想要", "拒绝支持", "禁止", "不具备", "未要求", "不打算",
         "不准备", "不准", "不许", "不得", "勿", "不采用", "不使用", "不选", "不配", "无需", "别配",
     ];
+    let neg_chars = ["不", "非", "禁", "勿", "拒绝", "没有", "无", "别", "未", "避免", "反对"];
     let mut from = 0usize;
     while let Some(rel) = seg[from..].find("二层") {
         let idx = from + rel;
         let before = seg[..idx].trim_end();
-        if neg_tail.iter().any(|n| before.ends_with(n)) {
+        let before_clause = before
+            .rsplit(|c| matches!(c, '，' | ',' | '。' | '；' | ';' | '\n'))
+            .next()
+            .unwrap_or(before);
+        // 否定词可以有动词/能愿词隔开（禁止使用 / 不打算用 / 不能使用 / 不建议用 / 不准备采用），
+        // 所以看「二层」前同一小句最近 8 个字里有没有否定字；带「的」的定语（不需要冗余的二层交换机）不算否定二层。
+        let tail: String = {
+            let mut cs: Vec<char> = before_clause.chars().rev().take(8).collect();
+            cs.reverse();
+            cs.into_iter().collect()
+        };
+        let negated = (neg_tail.iter().any(|n| before.ends_with(n)))
+            || (!tail.contains('的') && neg_chars.iter().any(|n| tail.contains(n)));
+        if negated {
             from = idx + "二层".len();
             continue;
         }
@@ -1204,12 +1218,13 @@ pub fn wants_layer2_line(seg: &str) -> bool {
             .chars()
             .take_while(|c| !matches!(c, '，' | ',' | '。' | '；' | ';' | '\n'))
             .collect();
-        // 直接修饰：在「二层」之后不远处出现「交换机」，中间只能是核心 / 汇聚 / 接入 / 网管 / 管理 / 型 / 以太网等定语，
-        // 不能有「的 / 网络 / 支持 / 用于 / 交换的」这类短语隔断。
+        // 直接修饰：在「二层」之后同一小句里出现「交换机」，中间允许 24口 / 千兆 / PoE / 网管 等定语，
+        // 但不能有「的 / 网络 / 支持 / 用于 / 交换 / 转发」这类短语隔断（否则是能力描述或场景）。
         let direct = if let Some(pos) = clause.find("交换机") {
             let mods = &clause[..pos];
-            let n = mods.chars().count();
-            n <= 6
+            let after_dev = &clause[pos + "交换机".len()..];
+            !(after_dev.starts_with("功能") || after_dev.starts_with("能力") || after_dev.starts_with("特性"))
+                && mods.chars().count() <= 20
                 && !mods.contains('的')
                 && !mods.contains("网络")
                 && !mods.contains("支持")
