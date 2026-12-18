@@ -7368,6 +7368,12 @@ fn chassis_lines_keep_layer2_flag_and_scene_qty_variants() {
         "24口核心交换机 下联至二层交换机",
         "24口核心交换机 管理这两台二层交换机",
         "24口核心交换机 带这两台二层交换机",
+        // 第十轮复核 T-R：能力 / 用途描述不是「客户写的是二层」。
+        "24口核心交换机 支持二层",
+        "24口核心交换机 具备二层",
+        "24口核心交换机 用于二层",
+        "24口核心交换机 使用二层",
+        "24口核心交换机 支持二层：",
     ] {
         let d = demand_of(text);
         assert_ne!(d["lines"][0]["layer2_only"], true, "场景+数量词误标 layer2_only：{text} {d}");
@@ -7383,6 +7389,8 @@ fn chassis_lines_keep_layer2_flag_and_scene_qty_variants() {
         "24口不需要 24 个光口的交换机 1台",
         "24口交换机 不需要万兆光口 1台",
         "24口交换机 不需要千兆光口 1台",
+        "24口交换机 不需要额外采购光口 1台",
+        "24口交换机 无需另配光口 1台",
     ] {
         let d = demand_of(text);
         let hard = d["lines"][0]["hard"].as_array().expect("hard");

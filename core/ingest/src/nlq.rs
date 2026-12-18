@@ -1289,8 +1289,9 @@ pub fn wants_layer2_line(seg: &str) -> bool {
         } else {
             clause.starts_with("网管")
                 || clause.starts_with("管理")
-                // 标题行 `框式核心交换机 二层：` 的「二层」后直接是冒号 / 行尾（附着在交换机标题上）。
-                || (before_clause.contains("交换机")
+                // 标题行 `框式核心交换机 二层：` 的「二层」紧贴设备名（前句以「交换机」结尾）且后直接冒号 / 行尾；
+                // 「核心交换机 支持二层 / 用于二层」这类能力、用途描述不算（前句结尾是动词）。
+                || (before_clause.trim_end().ends_with("交换机")
                     && (clause.trim().is_empty()
                         || clause.trim_start().starts_with('：')
                         || clause.trim_start().starts_with(':')))
@@ -7537,17 +7538,40 @@ fn mask_negated_port_words(seg: &str) -> String {
                 let piece: String = cs[i..i + nlen].iter().collect();
                 if piece == neg {
                     let mut j = i + nlen;
-                    // 允许夹在否定词与端口词之间的量词 / 速率词 / 空格。
-                    while j < cs.len()
-                        && (cs[j].is_ascii_digit()
-                            || cs[j].is_ascii_whitespace()
-                            || matches!(
-                                cs[j],
-                                '个' | '多' | '万' | '千' | '兆' | '百' | '十' | '几' | '数' | '余' | '两'
-                                    | '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九'
-                            ))
-                    {
-                        j += 1;
+                    // 允许夹在否定词与端口词之间的量词 / 速率词 / 空格，以及常见动词短语
+                    // （`不需要额外采购光口` / `无需另配光口` / `不含单独购买光口`）。
+                    const VERB_PHRASES: [&str; 13] = [
+                        "额外采购", "另外采购", "单独采购", "额外购买", "单独购买", "另配", "另购",
+                        "额外配置", "单独配置", "额外", "配置", "采购", "购买",
+                    ];
+                    loop {
+                        let before = j;
+                        while j < cs.len()
+                            && (cs[j].is_ascii_digit()
+                                || cs[j].is_ascii_whitespace()
+                                || matches!(
+                                    cs[j],
+                                    '个' | '多' | '万' | '千' | '兆' | '百' | '十' | '几' | '数' | '余' | '两'
+                                        | '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九'
+                                ))
+                        {
+                            j += 1;
+                        }
+                        let mut advanced = j != before;
+                        for vp in VERB_PHRASES {
+                            let vl = vp.chars().count();
+                            if j + vl <= cs.len() {
+                                let piece: String = cs[j..j + vl].iter().collect();
+                                if piece == vp {
+                                    j += vl;
+                                    advanced = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !advanced {
+                            break;
+                        }
                     }
                     let tail: String = cs[j..].iter().take(2).collect();
                     if tail == "光口" || tail == "电口" {
