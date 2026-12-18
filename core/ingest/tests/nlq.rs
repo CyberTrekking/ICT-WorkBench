@@ -7282,3 +7282,50 @@ fn layer2_only_requires_explicit_layer2_device_spec() {
         assert_eq!(d["lines"][0]["layer2_only"], true, "明写二层规格要认: {text} {d}");
     }
 }
+
+#[test]
+fn single_line_core_layer_is_not_stolen_by_topology_verb() {
+    // 第六轮复核 A：单行无台数路径的「接入现有网络 / 接入二层交换机 / 下联接入交换机 / 接入汇聚交换机」
+    // 只是拓扑或动作描述，不能把已点名的核心层改判成有线接入。
+    for text in [
+        "24口核心交换机 接入现有网络",
+        "24口核心交换机 接入二层交换机",
+        "24口核心交换机 下联接入交换机",
+        "24口核心交换机 接入汇聚交换机",
+    ] {
+        let d = demand_of(text);
+        let l = &d["lines"][0];
+        assert_eq!(l["label"], "核心层", "接入动词把核心层偷走了：{text} {d}");
+        assert_eq!(l["class"], "switch", "{text} {d}");
+    }
+    let d = demand_of("24口核心框式交换机 接入现有网络");
+    let l = &d["lines"][0];
+    assert_eq!(l["label"], "核心层（框式）", "核心框式层名丢失：{d}");
+    assert_eq!(l["class"], "chassis", "{d}");
+}
+
+#[test]
+fn layer2_scene_variants_and_local_negation_scope() {
+    // 第六轮复核 C：连接到 / 下联 / 上连 / 级联 / 带 / 作为 二层交换机是场景描述，不是设备规格。
+    for text in [
+        "24口核心交换机 连接到二层交换机",
+        "24口核心交换机 下联二层交换机",
+        "24口核心交换机 上连二层交换机",
+        "24口核心交换机 级联二层交换机",
+        "24口核心交换机 带二层交换机",
+        "24口核心交换机 作为二层交换机",
+        "核心层 24口 不需要二层交换机 1台",
+        "核心层 24口 支持二层交换的交换机 1台",
+    ] {
+        let d = demand_of(text);
+        assert_ne!(d["lines"][0]["layer2_only"], true, "场景/否定句误标 layer2_only：{text} {d}");
+    }
+    // 第六轮复核 D：否定的是 PoE / 光口（局部定语），不是「二层」这个规格。
+    for text in [
+        "汇聚层 24口 不需要PoE的二层网管交换机 1台",
+        "汇聚层 24口 不需要光口的二层网管交换机 1台",
+    ] {
+        let d = demand_of(text);
+        assert_eq!(d["lines"][0]["layer2_only"], true, "否定 PoE/光口误伤二层规格：{text} {d}");
+    }
+}

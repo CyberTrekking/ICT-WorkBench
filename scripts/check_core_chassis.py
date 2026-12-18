@@ -169,6 +169,7 @@ def main() -> int:
             ms = row_models(out)
             assert ms and all(m not in layer3 for m in ms), \
                 f"接入层明写二层规格不应被强抬三层: {text} -> {ms}"
+        import re
         for i, text in enumerate([
             "24口二层核心交换机",
             "汇聚层 二层24口千兆网管交换机 1台",
@@ -178,13 +179,73 @@ def main() -> int:
             p = tmp / f"b6core_{i}.json"
             d = demand(text, p)
             l = d["lines"][0]
-            assert l.get("layer2_only") or "二层" in l["label"], f"明写二层规格未识别: {text} -> {l}"
+            assert l.get("layer2_only"), f"明写二层规格未识别: {text} -> {l}"
             out = plan(d, p)
             ms = row_models(out)
             assert ms and all(m in layer3 for m in ms), \
                 f"核心/汇聚层写二层也必须按三层配: {text} -> {ms}"
             assert "客户写的是二层" in out and "需人工确认" in out and "成本增加" in out, \
                 f"强抬三层缺成本增量+人工确认偏离: {text}"
+            # 第六轮复核 B：偏离成本要按同一过滤后的候选池算，不许固定写 245。
+            m = re.search(r"成本增加 约 (\d+) 元", out)
+            assert m, f"偏离成本缺具体金额: {text}"
+            if text == "24口二层核心交换机":
+                assert m.group(1) == "741", \
+                    f"24口二层核心偏离成本应为 741（1090-349），实际 {m.group(1)}: {text}"
+        # 第六轮复核 A：单行无台数路径，拓扑动词「接入 / 下联」不能把核心层偷成有线接入。
+        for i, text in enumerate([
+            "24口核心交换机 接入现有网络",
+            "24口核心交换机 接入二层交换机",
+            "24口核心交换机 下联接入交换机",
+            "24口核心交换机 接入汇聚交换机",
+        ]):
+            p = tmp / f"a_{i}.json"
+            d = demand(text, p)
+            l = d["lines"][0]
+            assert l["label"] == "核心层", f"A 单行核心层被拓扑动词偷走: {text} -> {l}"
+            out = plan(d, p)
+            ms = row_models(out)
+            assert ms and all(m in layer3 for m in ms), f"A 核心需求选到非三层机: {text} -> {ms}"
+            assert "有线接入," not in out, f"A 核心需求仍被配成接入层: {text}"
+        p = tmp / "a_chassis.json"
+        d = demand("24口核心框式交换机 接入现有网络", p)
+        l = d["lines"][0]
+        assert l["label"] == "核心层（框式）" and l["class"] == "chassis", \
+            f"A 核心框式层名/形态丢失: {l}"
+        out = plan(d, p)
+        assert "核心层（框式）," in out, f"A 核心框式需求未出框式整机行: {out[:400]}"
+        ms = row_models(out)
+        assert ms and all(m in layer3 for m in ms), f"A 框式核心选到非三层机: {ms}"
+        # 第六轮复核 C：场景动词变体与「layer2_only=false 但 label 含二层」不得误报偏离。
+        for i, text in enumerate([
+            "24口核心交换机 连接到二层交换机",
+            "24口核心交换机 下联二层交换机",
+            "24口核心交换机 上连二层交换机",
+            "24口核心交换机 级联二层交换机",
+            "24口核心交换机 带二层交换机",
+            "24口核心交换机 作为二层交换机",
+            "核心层 24口 不需要二层交换机 1台",
+            "核心层 24口 支持二层交换的交换机 1台",
+        ]):
+            p = tmp / f"c_{i}.json"
+            d = demand(text, p)
+            l = d["lines"][0]
+            assert not l.get("layer2_only"), f"C 场景/否定句误标 layer2_only: {text} -> {l}"
+            out = plan(d, p)
+            assert "客户写的是二层" not in out, f"C 未写二层规格却误报偏离: {text}"
+        # 第六轮复核 D：否定 PoE / 光口是局部定语，不能把「二层网管交换机」判成否定二层。
+        for i, text in enumerate([
+            "汇聚层 24口 不需要PoE的二层网管交换机 1台",
+            "汇聚层 24口 不需要光口的二层网管交换机 1台",
+        ]):
+            p = tmp / f"d_{i}.json"
+            d = demand(text, p)
+            l = d["lines"][0]
+            assert l.get("layer2_only"), f"D 否定 PoE/光口误伤二层规格: {text} -> {l}"
+            out = plan(d, p)
+            ms = row_models(out)
+            assert ms and all(m in layer3 for m in ms), f"D 汇聚层仍须三层: {text} -> {ms}"
+            assert "客户写的是二层" in out, f"D 明写二层强抬三层缺偏离提示: {text}"
         # 同名两行：核心/汇聚层两行都按三层配（layer2_only 只是提示标记，不再是豁免开关）
         dup = {
             "title": "t",

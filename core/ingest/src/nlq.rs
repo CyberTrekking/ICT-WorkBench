@@ -1192,7 +1192,10 @@ pub fn wants_layer2_line(seg: &str) -> bool {
         "反对", "没有", "不含", "并非", "不是", "不打算", "不准备", "不建议", "不准", "不许",
         "不得", "勿", "未要求", "不采用", "不使用", "不选", "不配", "不想要", "不具备",
     ];
-    let scene_before = ["连接", "下挂", "管理", "兼容", "对接", "上联", "用于连接", "连到"];
+    let scene_before = [
+        "连接", "连接到", "下挂", "下联", "上连", "上联", "级联", "带", "作为", "管理",
+        "兼容", "对接", "用于连接", "连到", "接入",
+    ];
     let mut from = 0usize;
     while let Some(rel) = seg[from..].find("二层") {
         let idx = from + rel;
@@ -1212,7 +1215,32 @@ pub fn wants_layer2_line(seg: &str) -> bool {
             && ["不需要", "无需", "不要", "不用"]
                 .iter()
                 .any(|n| tail.contains(n));
-        let negated = (!redundant_only && neg_phrases.iter().any(|n| tail.contains(n)))
+        // 第六轮复核 D：否定词得看宾语是不是「二层」本身。
+        // `不需要PoE的二层网管交换机` / `不需要光口的二层网管交换机` 否定的是 PoE / 光口（局部定语），
+        // 不是在否定「二层」这个规格，不能把整句判成否定二层。
+        // `不需要额外的 / 额外部署的 / 单独采购的 / 多余的 二层交换机` 否定对象是整台二层交换机，仍算否定。
+        let neg_local_attr = |neg_suffix: &str| -> bool {
+            let Some(dpos) = neg_suffix.find('的') else { return false };
+            let attr = neg_suffix[..dpos].to_ascii_lowercase();
+            ["poe", "供电", "光口", "电口", "光模块", "模块", "风扇", "散热", "阻塞",
+             "冗余", "堆叠", "电源", "端口"]
+                .iter()
+                .any(|a| attr.contains(a))
+        };
+        let negated_here = {
+            let mut hit = false;
+            for n in &neg_phrases {
+                if let Some(pos) = tail.rfind(n) {
+                    let suffix = &tail[pos + n.len()..];
+                    if !neg_local_attr(suffix) {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+            hit
+        };
+        let negated = (!redundant_only && negated_here)
             || before_clause.chars().last().is_some_and(|c| matches!(c, '不' | '非' | '禁' | '勿' | '无' | '未'));
         let scene = scene_before
             .iter()
@@ -3642,6 +3670,11 @@ fn bom_layers_core(
             || up.contains("非 POE")
             || up.contains("不带POE")
             || up.contains("无需POE")
+            || up.contains("不需要POE")
+            || up.contains("不需要 POE")
+            || up.contains("不要POE")
+            || up.contains("不用POE")
+            || up.contains("不要求POE")
             || up.contains("无POE");
         if (up.contains("POE") || seg.contains("供电交换机")) && !says_no_poe {
             if !hard.iter().any(|r| r["slot"] == "poe") {
@@ -9450,6 +9483,11 @@ fn to_demand_inner(n: &Nlq, title: &str) -> Result<Value, String> {
         // 与 plan::norm_layer 同顺序：接入优先（`核心机房接入交换机` 仍算接入），再汇聚、核心。
         // 否定写法先剥掉：`非接入核心交换机` / `核心交换机 不是接入` 不能把核心降成接入
         // （与 plan::norm_layer 的否定保守口径一致，只是这里保留同一句里剩下的真实层名）。
+        //
+        // 第六轮复核 A：不能对整句做 `contains("接入")`——`24口核心交换机 接入现有网络` /
+        // `接入二层交换机` / `下联接入交换机` 里的「接入」是拓扑动词，整行会从核心层掉成有线接入。
+        // 先找**贴着设备名**（交换机 / 框式 / 机框 / 主机箱）的层位词，取句中最靠前的那个；
+        // 没有贴着设备的层位词时才退回原来的整句优先顺序（兼容 `核心机房接入` 等历史口径）。
         let layer_txt = {
             let mut low = title.to_ascii_lowercase();
             for neg in [
@@ -9458,15 +9496,74 @@ fn to_demand_inner(n: &Nlq, title: &str) -> Result<Value, String> {
             ] {
                 low = low.replace(neg, " ");
             }
-            let any = |keys: &[&str]| keys.iter().any(|k| low.contains(k));
-            if any(&["接入", "access", "edge", "边缘"]) {
-                "接入"
-            } else if any(&["汇聚", "聚合", "aggregation", "distribution", "dist"]) {
-                "汇聚层"
-            } else if any(&["核心", "core"]) {
+            let device_at = |s: &str| {
+                s.starts_with("交换机")
+                    || s.starts_with("框式")
+                    || s.starts_with("机框")
+                    || s.starts_with("主机箱")
+            };
+            let is_break = |c: char| matches!(c, '，' | ',' | '。' | '；' | ';' | '：' | ':' | '\n');
+            let attached_pos = |keys: &[&str]| -> Option<usize> {
+                let mut best: Option<usize> = None;
+                for k in keys {
+                    let mut off = 0usize;
+                    while let Some(rel) = low[off..].find(k) {
+                        let p = off + rel;
+                        let after = &low[p + k.len()..];
+                         
+                        let mut dp: Option<usize> = None;
+                        for (ci, _) in after.char_indices().take(13) {
+                            if is_break(after[ci..].chars().next().unwrap_or(' ')) {
+                                break;
+                            }
+                            if device_at(&after[ci..]) {
+                                dp = Some(ci);
+                                break;
+                            }
+                        }
+                        if let Some(dp) = dp {
+                            let between = &after[..dp];
+                            let stops = [
+                                "机房", "现有", "网络", "下联", "下挂", "连接", "作为",
+                                "级联", "上联", "支持", "用于", "接入", "汇聚", "核心",
+                            ];
+                            if between.chars().count() <= 12
+                                && !stops.iter().any(|s| between.contains(s))
+                            {
+                                best = Some(best.map_or(p, |b| b.min(p)));
+                            }
+                        }
+                        off = p + k.len();
+                    }
+                }
+                best
+            };
+            let access_pos = attached_pos(&["接入", "access", "edge", "边缘"]);
+            let agg_pos = attached_pos(&["汇聚", "聚合", "aggregation", "distribution", "dist"]);
+            let core_pos = attached_pos(&["核心", "core"]);
+            if let Some(ap) = access_pos {
+                if agg_pos.map_or(true, |p| ap <= p) && core_pos.map_or(true, |p| ap <= p) {
+                    "接入"
+                } else if agg_pos.map_or(false, |p| core_pos.map_or(true, |c| p <= c)) {
+                    "汇聚层"
+                } else {
+                    "核心层"
+                }
+            } else if let Some(ap) = agg_pos {
+                if core_pos.map_or(true, |p| ap <= p) { "汇聚层" } else { "核心层" }
+            } else if core_pos.is_some() {
                 "核心层"
             } else {
-                ""
+                let any = |keys: &[&str]| keys.iter().any(|k| low.contains(k));
+                if any(&["接入", "access", "edge", "边缘"]) {
+                    "接入"
+                } else if any(&["汇聚", "聚合", "aggregation", "distribution", "dist"]) {
+                    "汇聚层"
+                } else if any(&["核心", "core"]) {
+                    "核心层"
+                } else {
+                    ""
+                }
             }
         };
         let label = if ap_only_line {

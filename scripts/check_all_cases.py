@@ -119,6 +119,9 @@ def sweep_one(path: Path, tmpdir: Path) -> tuple[str, list[str], list[str]]:
         merged = out2 + err2
         if "客户写的是二层" not in merged or "需人工确认" not in merged or "成本增加" not in merged:
             problems.append("案例9 汇聚行写二层按三层配但缺成本增量/人工确认偏离文案")
+        # 第六轮复核 B：偏离成本必须按最终候选池算（案例9 本行为 1090-578=512），不许固定写 245。
+        if "成本增加 约 512 元" not in merged:
+            problems.append("案例9 汇聚行偏离成本应为 约 512 元（1090-578）")
         import sqlite3
 
         with sqlite3.connect(DB) as con:
