@@ -44,22 +44,20 @@ struct ContentView: View {
                         .animation(.snappy(duration: 0.26), value: collapsed)
                         .animation(.interactiveSpring(response: 0.25, dampingFraction: 0.9), value: sidebarWidth)
                     VStack(spacing: 0) {
-                        if (tab ?? .plan) == .plan {
-                            topbar
-                        }
                         switch tab ?? .plan {
                         case .plan:
                             ScrollView {
-                                VStack(alignment: .leading, spacing: 16) {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    topbar
                                     PlanView(model: model)
                                 }
                                 .padding(.horizontal, 6)
                                 .padding(.bottom, 22)
-                                .padding(.top, 4)
                                 .frame(maxWidth: 1080, alignment: .leading)
                             }
                             .scrollIndicators(.never)
                             .defaultScrollAnchor(.top)
+                            .clipped()
                         case .library:
                             LibraryView(model: model, section: $librarySection)
                                 .padding(.horizontal, 6)
@@ -82,7 +80,9 @@ struct ContentView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(minWidth: 1120, minHeight: 700)
         .preferredColorScheme(.light)
@@ -90,6 +90,8 @@ struct ContentView: View {
         .foregroundStyle(WBTheme.ink)
         .font(.system(size: 13))
         .task {
+            // 启动时探测一次 core 只读接口；不再在出方案页展示「核心已连接」槽位统计模块。
+            _ = engineStatus()
             model.loadAll()
             if ProcessInfo.processInfo.environment["ICTWB_VISUAL_TAB"] == "library" { tab = .library }
             switch ProcessInfo.processInfo.environment["ICTWB_VISUAL_SECTION"] ?? "" {
@@ -466,7 +468,6 @@ struct ContentView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .wbGlass(RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: true)
-        .padding(.horizontal, 6)
         .padding(.top, 12)
         .padding(.bottom, 6)
         .accessibilityIdentifier("UI-G04")
@@ -568,7 +569,6 @@ struct PlanView: View {
                     demandInput
                     if let preview {
                         profileBlock(preview)
-                        coreStatusBlock
                     }
                 }
                 .frame(width: 372, alignment: .leading)
@@ -690,19 +690,6 @@ struct PlanView: View {
     }
 
     private struct EditIndex: Identifiable { let value: Int; var id: Int { value } }
-
-    private var coreStatusBlock: some View {
-        let status = engineStatus()
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("核心已连接").font(.headline)
-            row("已登记槽位", "\(status.registeredSlots)")
-            row("可判定槽位", "\(status.judgeableSlots)")
-            row("证据等级", status.evidenceGrades.joined(separator: " · "))
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard()
-    }
 
     private var demandInput: some View {
         VStack(alignment: .leading, spacing: 10) {
