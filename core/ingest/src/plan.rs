@@ -926,6 +926,10 @@ pub fn load_candidates(
             let industrial_verified = rows.iter().any(|(slot, val, _grade, verified, manual)| {
                 *verified && !*manual && slot.as_str() == "industrial_grade" && *val > 0.0
             });
+            // 核心 / 汇聚层的选型准入：只认已验证的官网 layer3=true（R-13，不信产品描述）。
+            let layer3_verified = rows.iter().any(|(slot, val, _grade, verified, manual)| {
+                *verified && !*manual && slot.as_str() == "layer3" && *val > 0.0
+            });
             let mut supply = Supply::new();
             let mut facts = Vec::new();
             // 取**最弱**等级：一个型号的证据强度由它最薄弱的那个参数决定。
@@ -956,6 +960,9 @@ pub fn load_candidates(
             }
             if managed_verified {
                 supply.insert("__managed".into(), 1.0);
+            }
+            if layer3_verified {
+                supply.insert("__layer3".into(), 1.0);
             }
             Cand { sku: sku.clone(), series, cls: classes.get(&sku).cloned(), price, cost, grade: worst, supply, facts, assembly: None, over: Vec::new(), no_engine: false, gateway_model: gw_models.get(&sku).cloned(), gateway_lock: None }
         })
@@ -1374,6 +1381,16 @@ pub fn effective_layer(label: &str, layer: Option<&str>) -> Option<&'static str>
         (Some(d), _) => Some(d),
         (None, n) => n,
     }
+}
+
+/// 核心 / 汇聚层必须是三层机型：需求写了这两层（名字或 layer 字段任一处判出）时，
+/// 选型池只留官网已验证 layer3=true 的候选，不能拿二层接入交换机顶核心。
+fn requires_layer3_pool(line: &LineSpec) -> bool {
+    matches!(line.class.as_deref(), Some("switch") | Some("chassis"))
+        && matches!(
+            effective_layer(&line.label, line.layer.as_deref()),
+            Some("core") | Some("aggregation")
+        )
 }
 
 /// 只看「层位」这一侧能不能用 ONU：层位/名字判得出是汇聚/核心、或写了层位却认不出，都不行。
@@ -2820,6 +2837,21 @@ pub fn plan_all_tiers_full(
             .unwrap_or(false);
         let industrial_needed = doc_industrial
             || line_requests_industrial(&demand.lines[i], &demand.title);
+        // 核心 / 汇聚层：先按已验证三层能力收紧候选（点名了具体型号的行不夺客户的选择，交给 D-250）。
+        if requires_layer3_pool(&demand.lines[i]) && demand.lines[i].models.is_empty() {
+            let l3: Vec<Cand> = pools[i]
+                .iter()
+                .filter(|c| c.supply.get("__layer3").copied().unwrap_or(0.0) > 0.0)
+                .cloned()
+                .collect();
+            if l3.is_empty() {
+                notices.push(format!(
+                    "{}：需求写的是核心 / 汇聚层，但库内没有具备已验证三层（layer3）能力的候选——不拿二层接入交换机顶替",
+                    demand.lines[i].label
+                ));
+            }
+            pools[i] = l3;
+        }
         let before_ind = pools[i].clone();
         let after_ind: Vec<Cand> = before_ind
             .into_iter()
@@ -3088,6 +3120,24 @@ pub fn plan_all_tiers_full(
             if line_chassis.is_empty() {
                 continue;
             }
+            // 核心 / 汇聚框式：机箱同样要有已验证三层能力（点名型号的行除外）。
+            let line_chassis = if requires_layer3_pool(line) && line.models.is_empty() {
+                let l3: Vec<Cand> = line_chassis
+                    .iter()
+                    .filter(|c| c.supply.get("__layer3").copied().unwrap_or(0.0) > 0.0)
+                    .cloned()
+                    .collect();
+                if l3.is_empty() {
+                    notices.push(format!(
+                        "{}：需求写的是核心 / 汇聚框式层，但库内没有具备已验证三层（layer3）能力的机框——不拿二层设备顶替",
+                        line.label
+                    ));
+                    continue;
+                }
+                l3
+            } else {
+                line_chassis
+            };
             let managed_scope = matches!(
                 line.class.as_deref(),
                 Some("switch") | Some("olt") | Some("fe_switch")
@@ -7340,6 +7390,8 @@ cls: Some("switch".into()),
     fn box_cand(sku: &str, price: f64, ports: f64, cap: Option<f64>) -> Cand {
         let mut supply = Supply::new();
         supply.insert("copper_ports".into(), ports);
+        // 这些夹具模拟核心层可选的三层盒式机型；核心 / 汇聚层只收已验证三层（layer3）。
+        supply.insert("__layer3".into(), 1.0);
         if let Some(c) = cap {
             supply.insert("switch_capacity_gbps".into(), c);
         }
@@ -7553,6 +7605,66 @@ cls: Some("switch".into()),
             sets2[0].rows[0].cand.sku, "MEET-432",
             "核心层：再贵也要满足容量，不许降到接入级"
         );
+    }
+
+    #[test]
+    fn core_and_aggregation_layers_only_accept_verified_layer3() {
+        let mut access = box_cand("ACCESS-24", 500.0, 24.0, None);
+        access.supply.remove("__layer3");
+        let core = box_cand("CORE-24", 3000.0, 24.0, None);
+        let cfg = ictwb_scoring::Config::default();
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let rig = Rig {
+            parts: Default::default(),
+            edges: Vec::new(),
+            with_engine_slot: Default::default(),
+        };
+        let mk = |label: &str| Demand {
+            title: "t".into(),
+            lines: vec![LineSpec {
+                auto_added: false,
+                label: label.into(),
+                class: Some("switch".into()),
+                qty: 1,
+                hard: vec![Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(24.0) }],
+                expect: Vec::new(),
+                models: Vec::new(),
+                need_poe_budget: false,
+                layer: None,
+            }],
+            rules: Vec::new(),
+            ctx: BTreeMap::new(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        };
+        for label in ["核心交换机", "汇聚交换机"] {
+            let d = mk(label);
+            let (t, sets, _) = plan_all_tiers_full(
+                &d,
+                &[access.clone(), core.clone()],
+                &cfg,
+                &known,
+                None,
+                &[],
+                &rig,
+            );
+            assert_eq!(t[0].ok.len(), 1, "{label}：只留三层候选");
+            assert_eq!(sets[0].rows[0].cand.sku, "CORE-24", "{label}：不许拿二层接入机顶");
+        }
+        // 反例：接入层仍可选便宜的接入机。
+        let d = mk("有线接入");
+        let (_, sets, _) = plan_all_tiers_full(
+            &d,
+            &[access, core],
+            &cfg,
+            &known,
+            None,
+            &[],
+            &rig,
+        );
+        assert_eq!(sets[0].rows[0].cand.sku, "ACCESS-24", "接入层不受核心/汇聚准入影响");
     }
 
     // ---------- round 183 P0：名单 ∩「有主控槽」= 空 ----------

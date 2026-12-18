@@ -7,6 +7,8 @@ use ictwb_scoring::Config;
 fn cand(sku: &str, cls: Option<&str>, price: f64, ports: Option<f64>) -> Cand {
     let mut supply = ictwb_scoring::Supply::new();
     let mut facts = Vec::new();
+    // 测试夹具按“可充当核心/汇聚层的三层设备”构造（核心/汇聚池只收 __layer3）。
+    supply.insert("__layer3".into(), 1.0);
     if let Some(p) = ports {
         supply.insert("copper_ports".into(), p);
         facts.push(ictwb_match::Fact {

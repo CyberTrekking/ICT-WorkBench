@@ -7161,3 +7161,36 @@ fn module_sentence_does_not_create_gige_copper_constraint() {
         "2 个千兆多模光模块按千兆光口计：{d}"
     );
 }
+
+#[test]
+fn single_line_core_frame_switch_keeps_frame_and_core() {
+    let d = demand_of("24 口核心框式交换机");
+    let l = &d["lines"][0];
+    assert_eq!(l["class"], "chassis", "写了框式就要走机框装配：{d}");
+    assert_eq!(l["label"], "核心层（框式）", "层名要带核心层，不能退成有线接入：{d}");
+    let hard = l["hard"].as_array().expect("hard");
+    assert!(
+        hard.iter().any(|h| h["slot"] == "copper_ports" && h["at_least"] == 24.0),
+        "24 口要落硬约束：{d}"
+    );
+}
+
+#[test]
+fn single_line_core_and_aggregation_keep_layer_name_without_qty() {
+    let core = demand_of("24口核心交换机");
+    assert_eq!(core["lines"][0]["class"], "switch", "{core}");
+    assert_eq!(core["lines"][0]["label"], "核心层", "{core}");
+
+    let agg = demand_of("24口汇聚交换机");
+    assert_eq!(agg["lines"][0]["label"], "汇聚层", "{agg}");
+
+    // 反例：显式接入或「核心机房接入」仍按接入处理；「非框式」不许被判成机框。
+    let access = demand_of("24口接入交换机");
+    assert_eq!(access["lines"][0]["class"], "switch", "{access}");
+    assert_eq!(access["lines"][0]["label"], "有线接入", "{access}");
+    let core_room_access = demand_of("核心机房接入交换机 24口");
+    assert_eq!(core_room_access["lines"][0]["label"], "有线接入", "{core_room_access}");
+    let non_frame = demand_of("非框式核心交换机 24口");
+    assert_eq!(non_frame["lines"][0]["class"], "switch", "{non_frame}");
+    assert_eq!(non_frame["lines"][0]["label"], "核心层", "{non_frame}");
+}

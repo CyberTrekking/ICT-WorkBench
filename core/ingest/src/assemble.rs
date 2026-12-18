@@ -52,7 +52,7 @@ impl Edge {
 /// 机框按「自己写的整机最大分光口数」当成品参与比价，200 点位单经济档
 /// 报出的是一台没插业务卡、没配电源的空机框（2,330 元），实际要配卡+电源
 /// 是 6,330 元，比整机 3,360 贵一倍——空壳价赢了比价，选型结论是反的。
-const PORT_SLOTS: [&str; 4] = ["copper_ports", "fiber_ports", "fiber_10g_ports", "pon_split_ports"];
+const PORT_SLOTS: [&str; 5] = ["copper_ports", "copper_gige_ports", "fiber_ports", "fiber_10g_ports", "pon_split_ports"];
 
 /// 装配出来的一台整机。
 struct Build {
@@ -478,6 +478,7 @@ pub fn assemble_line(
         for (slot, need, total) in &board_over {
             let cn = match slot.as_str() {
                 "copper_ports" => "电口",
+                "copper_gige_ports" => "千兆电口",
                 "fiber_ports" => "千兆光口",
                 "fiber_10g_ports" => "万兆光口",
                 "pon_split_ports" => "分光口",
@@ -741,6 +742,27 @@ cls: None,
         // 3×30000 + 13000 + 7000 + 17000
         assert_eq!(got.price, 127000.0);
         assert!(got.assembly.unwrap().contains("B16×3"));
+    }
+
+    #[test]
+    fn copper_gige_ports_board_slot_is_assembled() {
+        // 框式层写「24 个千兆电口」时，需求落的是 copper_gige_ports；
+        // 装配槽位表漏了它，port_needs 为空 → 整层直接不出价（2026-12-18 用户截图复现）。
+        let mut ch = cand("BOX", 5000.0, &[]);
+        ch.supply.insert("no_engine_ok".into(), 1.0);
+        let mut ps = parts();
+        ps.insert(
+            "B24G".to_string(),
+            cand("B24G", 1000.0, &[("copper_gige_ports", 24.0), ("copper_ports", 24.0)]),
+        );
+        let es = vec![
+            Edge::new("BOX", "B24G", "fits_chassis"),
+            Edge::new("BOX", "PS", "requires"),
+        ];
+        let got = assemble_line(&line_with(&[("copper_gige_ports", 24.0)]), &[ch], &ps, &es)
+            .expect("24 个千兆电口要走机框装配");
+        assert_eq!(got.supply["copper_gige_ports"], 24.0);
+        assert!(got.assembly.unwrap_or_default().contains("B24G×1"));
     }
 
     #[test]

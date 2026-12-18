@@ -2093,6 +2093,7 @@ fn main() {
             for (slot, need, total) in &row.cand.over {
                 let cn = match slot.as_str() {
                     "copper_ports" => "电口",
+                    "copper_gige_ports" => "千兆电口",
                     "fiber_ports" => "千兆光口",
                     "fiber_10g_ports" => "万兆光口",
                     other => other,

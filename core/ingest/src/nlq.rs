@@ -9342,21 +9342,63 @@ fn to_demand_inner(n: &Nlq, title: &str) -> Result<Value, String> {
         let ap_only_line = ap_named_t && !switch_named_t && n.aps.is_none();
         // round 452：这个占位要写进 parse_notes（见函数末尾），所以提到外层记一笔。
         ap_only_line_used = ap_only_line;
+        // 单行路径同样要认「框式 / 核心 / 汇聚」：原实现只抽端口就硬写「有线接入」、品类靠缺省 switch，
+        // 于是「24 口核心框式交换机」（没写「N 台」）会掉成一台普通接入交换机。
+        let frame_wanted = (title.contains("框式") || title.contains("机框") || title.contains("主机箱"))
+            && !chassis_negated(title);
+        let declared_cls = device_clause_class(title);
+        let single_cls = if frame_wanted
+            && matches!(declared_cls, None | Some("switch") | Some("chassis"))
+        {
+            "chassis"
+        } else if let Some(c) = declared_cls {
+            c
+        } else if n.pon {
+            "pon"
+        } else if ap_only_line {
+            "ap"
+        } else {
+            "switch"
+        };
+        // 与 plan::norm_layer 同顺序：接入优先（`核心机房接入交换机` 仍算接入），再汇聚、核心。
+        let layer_txt = {
+            let low = title.to_ascii_lowercase();
+            let any = |keys: &[&str]| keys.iter().any(|k| low.contains(k));
+            if any(&["接入", "access", "edge", "边缘"]) {
+                "接入"
+            } else if any(&["汇聚", "聚合", "aggregation", "distribution", "dist"]) {
+                "汇聚层"
+            } else if any(&["核心", "core"]) {
+                "核心层"
+            } else {
+                ""
+            }
+        };
+        let label = if ap_only_line {
+            "AP（按端口写的）".to_string()
+        } else if frame_wanted {
+            if layer_txt == "核心层" {
+                "核心层（框式）".to_string()
+            } else if layer_txt == "汇聚层" {
+                "汇聚层（框式）".to_string()
+            } else {
+                "框式交换机".to_string()
+            }
+        } else if layer_txt.is_empty() {
+            "有线接入".to_string()
+        } else if layer_txt == "接入" {
+            "有线接入".to_string()
+        } else {
+            layer_txt.to_string()
+        };
         lines.push(json!({
-            "label": if ap_only_line { "AP（按端口写的）" } else { "有线接入" },
+            "label": label,
             // round 640（D-486 / D-503）：单行带端口这条路原来只认 pon / ap / switch，
             // `路由器 4个电口`、`防火墙 4个电口`（没写台数）被并成一台交换机；与有台数的
             // `路由器2台，4个电口` 同口径——防火墙自成一类、路由器/网关归 gateway。
             // 返工（T28 r50 BLOCK）：改走 device_clause_class，否定/旁述小句不算主导设备。
-            "class": if let Some(c) = device_clause_class(title) {
-                c
-            } else if n.pon {
-                "pon"
-            } else if ap_only_line {
-                "ap"
-            } else {
-                "switch"
-            },
+            // 2026-12-18：显式「框式/机框」且主导品类是交换机/未定 → chassis（走机框装配）。
+            "class": single_cls,
             "qty": qty,
             "hard": hard,
             "expect": expect,
