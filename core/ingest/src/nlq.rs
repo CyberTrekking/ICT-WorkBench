@@ -1193,8 +1193,9 @@ pub fn wants_layer2_line(seg: &str) -> bool {
         "不得", "勿", "未要求", "不采用", "不使用", "不选", "不配", "不想要", "不具备",
     ];
     let scene_before = [
-        "连接", "连接到", "下挂", "下联", "上连", "上联", "级联", "带", "作为", "管理",
-        "兼容", "对接", "用于连接", "连到", "接入",
+        "用于连接", "连接到", "连接至", "接入到", "接入至", "上联至", "接至", "接到",
+        "连接", "接入", "下挂", "下联", "上连", "上联", "级联", "带", "作为", "管理",
+        "兼容", "对接", "连到",
     ];
     let mut from = 0usize;
     while let Some(rel) = seg[from..].find("二层") {
@@ -1242,9 +1243,22 @@ pub fn wants_layer2_line(seg: &str) -> bool {
         };
         let negated = (!redundant_only && negated_here)
             || before_clause.chars().last().is_some_and(|c| matches!(c, '不' | '非' | '禁' | '勿' | '无' | '未'));
-        let scene = scene_before
-            .iter()
-            .any(|v| before_clause.trim_end().ends_with(v));
+        // 场景/连接描述：动词与「二层」之间允许夹数量词（一台 / 1台 / 两台 / 10台）。
+        // 例：`带一台二层交换机`、`下挂1台二层交换机`、`连接到一台二层交换机` 都不算设备规格。
+        let scene = {
+            let mut bc = before_clause.trim_end();
+            if let Some(head) = bc.strip_suffix('台') {
+                let hl = head.trim_end_matches(|c: char| {
+                    c.is_ascii_digit()
+                        || matches!(c, '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '百' | '两' | '几' | '多')
+                        || c == ' '
+                });
+                if hl.len() < head.len() {
+                    bc = head[..hl.len()].trim_end();
+                }
+            }
+            scene_before.iter().any(|v| bc.ends_with(v))
+        };
         if negated || scene {
             from = idx + "二层".len();
             continue;
@@ -3060,7 +3074,9 @@ fn bom_layers_core(
                     // D-517：客户写「框式/机框」是要机箱，不是要「能过端口的最省机器」。
                     // 标成 chassis 后候选池只剩机箱，必然走机框装配——否则会拿一台 1U 交换机顶掉
                     // 客户明确要的框式核心（案例 11 实测：1U 432Gbps 对 68.2Tbps 要求，差 158 倍）。
-                    lines.push(json!({"label": label, "class": "chassis", "qty": qty, "hard": hard, "expect": expect}));
+                    let layer2_flag = wants_layer2_line(seg)
+                        || prev_seg.is_some_and(wants_layer2_line);
+                    lines.push(json!({"label": label, "class": "chassis", "qty": qty, "hard": hard, "expect": expect, "layer2_only": layer2_flag}));
                     if cu == 0 && fi == 0 {
                         notes.push(format!(
                             "「{label}」本身没写端口，按紧随其后那段的板卡规格取需求（千兆光口 {b_gig} / 万兆光口 {b_ten}）——\
@@ -7492,7 +7508,29 @@ pub fn ports_in_for_test(seg: &str) -> Vec<(u32, bool)> {
         .collect()
 }
 
+/// 属性否定（第六轮复核 §19.3-D）：`不需要光口 / 非光口 / 无光口 / 不带光口`（及电口同型）
+/// 是对端口的否定，不是端口需求；在抽端口前抹掉这些短语，免得 `24口 不需要光口的…`
+/// 把后面「光口」当成 24 口的介质、反向落成 `fiber_ports>=24`。
+fn mask_negated_port_words(seg: &str) -> String {
+    let mut out = seg.to_string();
+    for (med, forms) in [
+        ("光口", ["不需要光口", "不需要 光口", "不要光口", "不用光口", "不带光口", "不要求光口", "无需光口", "没有光口", "不含光口", "非光口", "非 光口", "无光口"]),
+        ("电口", ["不需要电口", "不需要 电口", "不要电口", "不用电口", "不带电口", "不要求电口", "无需电口", "没有电口", "不含电口", "非电口", "非 电口", "无电口"]),
+    ] {
+        for f in forms {
+            if out.contains(f) {
+                let pad = " ".repeat(f.chars().count());
+                out = out.replace(f, &pad);
+            }
+        }
+        let _ = med;
+    }
+    out
+}
+
 fn ports_in(seg: &str) -> Vec<(u32, Media)> {
+    let masked = mask_negated_port_words(seg);
+    let seg = masked.as_str();
     // round 577：`24口和48口各若干` 这类**并列的裸口数**不能相加（相加变成每台 72 口）。
     // 只有两边都是「数字直接 + 口」才算并列；`24个电口和4个光口` 介质不同，照常拆两槽。
     if bare_alt_ports(seg) {

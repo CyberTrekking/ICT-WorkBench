@@ -2935,7 +2935,12 @@ pub fn plan_all_tiers_full(
     // 的选择，交给 D-250）。放在网管 / 工业 / 端口等过滤**之后**，偏离里的成本差才和最终候选池同口径：
     // 二层最低成本与三层最低成本都取「同一批过滤后、且满足本行硬约束」的候选（triage.ok）。
     for i in 0..pools.len() {
-        if !(requires_layer3_pool(&demand.lines[i]) && demand.lines[i].models.is_empty()) {
+        // 框式层由下面的机框装配路径处理（含「核心 / 汇聚框式层…」文案），这里只处理盒式，
+        // 否则单行框式会同时命中两处、先生成一条「核心 / 汇聚层…」再被框式路径重复提示。
+        if !(matches!(demand.lines[i].class.as_deref(), Some("switch"))
+            && requires_layer3_pool(&demand.lines[i])
+            && demand.lines[i].models.is_empty())
+        {
             continue;
         }
         let l2_all: Vec<Cand> = pools[i]

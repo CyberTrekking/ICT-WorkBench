@@ -7329,3 +7329,47 @@ fn layer2_scene_variants_and_local_negation_scope() {
         assert_eq!(d["lines"][0]["layer2_only"], true, "否定 PoE/光口误伤二层规格：{text} {d}");
     }
 }
+
+#[test]
+fn chassis_lines_keep_layer2_flag_and_scene_qty_variants() {
+    // 第七轮复核 A：框式分支也要写 layer2_only；多行清单路径与单行路径一致。
+    for text in [
+        "汇聚层 24口二层框式交换机 1台",
+        "24口二层核心框式交换机",
+        "汇聚层 24口 二层框式交换机 1台",
+    ] {
+        let d = demand_of(text);
+        let l = &d["lines"][0];
+        assert_eq!(l["class"], "chassis", "{text} {d}");
+        assert_eq!(l["layer2_only"], true, "框式行漏写 layer2_only：{text} {d}");
+    }
+    // 第七轮复核 C：场景动词 + 数量词 / 同义动词仍算场景描述，不是设备规格。
+    for text in [
+        "24口核心交换机 带一台二层交换机",
+        "24口核心交换机 下挂一台二层交换机",
+        "24口核心交换机 作为一台二层交换机",
+        "24口核心交换机 管理一台二层交换机",
+        "24口核心交换机 连接到一台二层交换机",
+        "24口核心交换机 接入到二层交换机",
+        "24口核心交换机 连接至二层交换机",
+        "24口核心交换机 上联至二层交换机",
+    ] {
+        let d = demand_of(text);
+        assert_ne!(d["lines"][0]["layer2_only"], true, "场景+数量词误标 layer2_only：{text} {d}");
+    }
+    // 第七轮复核 D：否定属性的短语不得反向生成端口硬约束。
+    for text in [
+        "汇聚层 24口 不需要光口的二层网管交换机 1台",
+        "24口不需要光口的交换机 1台",
+        "24口非光口交换机 1台",
+        "24口无光口交换机 1台",
+        "24口不带光口交换机 1台",
+    ] {
+        let d = demand_of(text);
+        let hard = d["lines"][0]["hard"].as_array().expect("hard");
+        assert!(
+            !hard.iter().any(|h| h["slot"] == "fiber_ports"),
+            "否定光口仍生成 fiber_ports 硬约束：{text} {d}"
+        );
+    }
+}

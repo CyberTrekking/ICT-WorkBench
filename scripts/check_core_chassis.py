@@ -64,6 +64,12 @@ def main() -> int:
                 "where slot_id='layer3' and norm_value='true' and verified=1 and manual_entry=0"
             )
         }
+        copper = {}
+        for sku, val in con.execute(
+            "select sku_model, cast(norm_value as real) from sku_param_live "
+            "where slot_id='copper_ports' and verified=1 and manual_entry=0"
+        ):
+            copper[sku] = max(copper.get(sku, 0.0), float(val or 0.0))
     with tempfile.TemporaryDirectory(prefix="core-chassis-") as td:
         tmp = Path(td)
         # B1 否定框式不判机框
@@ -246,6 +252,59 @@ def main() -> int:
             ms = row_models(out)
             assert ms and all(m in layer3 for m in ms), f"D 汇聚层仍须三层: {text} -> {ms}"
             assert "客户写的是二层" in out, f"D 明写二层强抬三层缺偏离提示: {text}"
+        # 第七轮复核 §19.3-A：框式分支必须带 layer2_only，且多行 / 单行框式只出 1 条偏离。
+        for i, text in enumerate([
+            "汇聚层 24口二层框式交换机 1台",
+            "24口二层核心框式交换机",
+        ]):
+            p = tmp / f"a2_{i}.json"
+            d = demand(text, p)
+            l = d["lines"][0]
+            assert l["class"] == "chassis", f"A2 框式形态丢失: {text} -> {l}"
+            assert l.get("layer2_only"), f"A2 框式行漏写 layer2_only: {text} -> {l}"
+            out = plan(d, p)
+            ms = row_models(out)
+            assert ms and all(m in layer3 for m in ms), f"A2 框式三层准入失败: {text} -> {ms}"
+            assert out.count("客户写的是二层") == 1, \
+                f"A2 框式写二层应恰有 1 条偏离（实际 {out.count('客户写的是二层')}）: {text}"
+            assert "需人工确认" in out, f"A2 框式偏离缺人工确认: {text}"
+        # 第七轮复核 §19.3-C：场景动词 + 数量词 / 同义动词仍是场景描述，不误报偏离。
+        for i, text in enumerate([
+            "24口核心交换机 带一台二层交换机",
+            "24口核心交换机 下挂一台二层交换机",
+            "24口核心交换机 作为一台二层交换机",
+            "24口核心交换机 管理一台二层交换机",
+            "24口核心交换机 连接到一台二层交换机",
+            "24口核心交换机 接入到二层交换机",
+            "24口核心交换机 连接至二层交换机",
+            "24口核心交换机 上联至二层交换机",
+        ]):
+            p = tmp / f"c2_{i}.json"
+            d = demand(text, p)
+            l = d["lines"][0]
+            assert not l.get("layer2_only"), f"C2 场景+数量词误标 layer2_only: {text} -> {l}"
+            out = plan(d, p)
+            assert "客户写的是二层" not in out, f"C2 场景描述误报偏离: {text}"
+        # 第七轮复核 §19.3-D：否定光口等属性不得反向生成 fiber_ports 硬约束。
+        for i, text in enumerate([
+            "汇聚层 24口 不需要光口的二层网管交换机 1台",
+            "24口不需要光口的交换机 1台",
+            "24口非光口交换机 1台",
+            "24口无光口交换机 1台",
+        ]):
+            p = tmp / f"d2_{i}.json"
+            d = demand(text, p)
+            hard = d["lines"][0].get("hard", [])
+            assert not any(h.get("slot") == "fiber_ports" for h in hard), \
+                f"D2 否定光口仍生成 fiber_ports 硬约束: {text} -> {hard}"
+            if i == 0:
+                out = plan(d, p)
+                ms = row_models(out)
+                assert ms and all(m in layer3 for m in ms), f"D2 汇聚层仍须三层: {text} -> {ms}"
+                assert ms and all(copper.get(m, 0.0) >= 24 for m in ms), \
+                    f"D2 不需要光口却选出光口为主 / 电口不足的机型: {text} -> {ms}"
+                m = re.search(r"成本增加 约 (\d+) 元", out)
+                assert m, f"D2 否定光口场景偏离成本应给出数字: {text}"
         # 同名两行：核心/汇聚层两行都按三层配（layer2_only 只是提示标记，不再是豁免开关）
         dup = {
             "title": "t",
