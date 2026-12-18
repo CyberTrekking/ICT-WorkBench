@@ -883,6 +883,29 @@ pub fn load_candidates(
         // 交换机、出口网关兜底、替代推荐三条路各漏一次。
         .collect();
 
+    // D-799（用户 2026-12-18 投诉「24 口核心交换机配出来根本不是核心」）：`layer3` 是**一行多用**
+    // 的原文（`支持 | 不支持 | 不支持 | 不支持` 也 norm 成 true），只看布尔值等于把「只支持静态路由」
+    // 和「六项三层能力全支持」当同一档。这里按原文数**净「支持」项数**（总「支持」数 −「不支持」数），
+    // ≥3 项才算「强三层」，核心 / 汇聚层优先只收这类机型；原始值一律取官网原文，不新增槽位。
+    let layer3_net = {
+        let mut map: BTreeMap<String, f64> = BTreeMap::new();
+        if let Ok(mut s) = conn.prepare(
+            "SELECT sku_model, param_value_raw FROM sku_param_live WHERE slot_id = 'layer3'",
+        ) {
+            if let Ok(rows) = s.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            }) {
+                for (sku, raw) in rows.filter_map(Result::ok) {
+                    if let Some(raw) = raw {
+                        let yes = raw.matches("支持").count() as f64;
+                        let no = raw.matches("不支持").count() as f64;
+                        map.insert(sku, yes - no);
+                    }
+                }
+            }
+        }
+        map
+    };
     let mut pstmt = conn
         .prepare(
             "SELECT sku_model, slot_id, norm_value, evidence_grade, verified, manual_entry
@@ -974,6 +997,18 @@ pub fn load_candidates(
             }
             if layer3_verified {
                 supply.insert("__layer3".into(), 1.0);
+            }
+            // D-799：净「支持」≥3 项 = 强三层（OSPF / BGP / 静态 / RIP / 策略路由 / VRRP 这类逐项
+            // 能力表里真正给全的）。只有 1 项（其余「不支持」）的机型仍算三层，但不进核心 / 汇聚池。
+            if layer3_verified {
+                if let Some(n) = layer3_net.get(&sku) {
+                    if *n >= 3.0 {
+                        supply.insert("__layer3_strong".into(), 1.0);
+                    }
+                } else {
+                    // 原文缺失：不能凭「不知道」把它抬进核心层，也不能据此判死 → 记 0 并留给缺口提示。
+                    supply.insert("__layer3_strong_unknown".into(), 1.0);
+                }
             }
             Cand { sku: sku.clone(), series, cls: classes.get(&sku).cloned(), price, cost, grade: worst, supply, facts, assembly: None, over: Vec::new(), no_engine: false, gateway_model: gw_models.get(&sku).cloned(), gateway_lock: None }
         })
@@ -1577,6 +1612,31 @@ fn copper_gig_short(line: &LineSpec, c: &Cand) -> Option<(f64, f64)> {
         return None;
     }
     Some((need, have))
+}
+
+/// 升档的能力单调判据（D-799，R-30 §5 B1）：槽位 / 整机容量 / 带机量三项都不得下降，
+/// 且至少一项更大。只按成本位次升档会出现「更贵却更弱」（6 业务槽 → 3 业务槽还贵 163 元）。
+/// 一侧没有数据时整项跳过——「不知道」不能用来证明更强，也不能用来凭空否决。
+fn chassis_upgrade_is_monotonic(up: &Cand, base: &Cand) -> bool {
+    let mut better = false;
+    for key in ["card_slots", "switch_capacity_gbps", "onu_access_max"] {
+        let (a, b) = (
+            up.supply.get(key).copied(),
+            base.supply.get(key).copied(),
+        );
+        match (a, b) {
+            (Some(x), Some(y)) => {
+                if x + 1e-9 < y {
+                    return false;
+                }
+                if x > y + 1e-9 {
+                    better = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    better
 }
 
 pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
@@ -2948,11 +3008,40 @@ pub fn plan_all_tiers_full(
             .filter(|c| c.supply.get("__layer3").copied().unwrap_or(0.0) <= 0.0)
             .cloned()
             .collect();
-        let l3_all: Vec<Cand> = pools[i]
+        let l3_strong: Vec<Cand> = pools[i]
             .iter()
-            .filter(|c| c.supply.get("__layer3").copied().unwrap_or(0.0) > 0.0)
+            .filter(|c| c.supply.get("__layer3_strong").copied().unwrap_or(0.0) > 0.0)
             .cloned()
             .collect();
+        // D-799：核心 / 汇聚层优先只收「强三层」（官网逐项能力表净「支持」≥3 项）。
+        // 只标了 1 项三层能力（其余「不支持」，如只支持静态路由）的机型不进核心层——
+        // 但它仍是三层机型，所以这条不判死整层：库内没有任何强三层时才退回原三层池并出声。
+        let l3_all: Vec<Cand> = if l3_strong.is_empty() {
+            notices.push(format!(
+                "{}：库内没有逐项三层能力「净支持 ≥3 项」的机型，核心 / 汇聚层退回按已验证三层（layer3）可选，档次需人工确认",
+                demand.lines[i].label
+            ));
+            pools[i]
+                .iter()
+                .filter(|c| c.supply.get("__layer3").copied().unwrap_or(0.0) > 0.0)
+                .cloned()
+                .collect()
+        } else {
+            let dropped = pools[i]
+                .iter()
+                .filter(|c| {
+                    c.supply.get("__layer3").copied().unwrap_or(0.0) > 0.0
+                        && c.supply.get("__layer3_strong").copied().unwrap_or(0.0) <= 0.0
+                })
+                .count();
+            if dropped > 0 {
+                notices.push(format!(
+                    "{}：核心 / 汇聚层只收官网逐项三层能力净支持 ≥3 项的机型，剔除 {} 台只支持基础三层（如仅静态路由）的机型",
+                    demand.lines[i].label, dropped
+                ));
+            }
+            l3_strong
+        };
         if l3_all.is_empty() {
             notices.push(format!(
                 "{}：需求写的是核心 / 汇聚层，但库内没有具备已验证三层（layer3）能力的候选——不拿二层接入交换机顶替",
@@ -2999,7 +3088,16 @@ pub fn plan_all_tiers_full(
 
     // D-556：真机框但装不出来（没有主控方案）——既不能裸卖也不能装配，必须点名。
     // 已知缺口（名单里）说「待补数据」，新出现的缺口说「这是新问题」。
-    for c in cands.iter().filter(|c| is_rigid_chassis(c)) {
+    // 只在**本单真有框式层**时才提：这份名单是库级台账，跟本单无关时打出来就是假警报
+    // （2026-12-18 实测：「24口核心交换机」这种纯盒式需求，提示里也出现「框式层…缺主控」）。
+    let wants_chassis = demand
+        .lines
+        .iter()
+        .any(|l| l.class.as_deref() == Some("chassis"));
+    for c in cands
+        .iter()
+        .filter(|c| wants_chassis && is_rigid_chassis(c))
+    {
         let k = c.sku.split_whitespace().collect::<String>().to_uppercase();
         if sku_has_assembly_path(c, &rig.edges, &no_engine_set, &shared_set) {
             continue;
@@ -3338,6 +3436,15 @@ pub fn plan_all_tiers_full(
             // 往后按成本递增；`chassis_grade` 记这个位次，三档据此做「性能档升一档」。
             // 只留一台的直接后果是三档拿到同一份清单（机框层只有这一层候选，
             // 三档在同一单候选里排序必然同结果），用户 2026-12-18 复测「三档一样？」即此。
+            //
+            // D-799（R-30 §5 B2）：**多台只在框式层放行**。盒式兜底装配与 OLT 层仍只注入
+            // 第 0 台——那两层本来不是「机框档位」问题，把全部可装机框塞进候选池会让
+            // 16 台盒式兜底整体换到更高档机框，整单 +86%，属「为低需求堆高配」。
+            let assembled = if line.class.as_deref() == Some("chassis") {
+                assembled
+            } else {
+                assembled.into_iter().take(1).collect()
+            };
             let mut t2 = Triage { ok: Vec::new(), unsure: Vec::new(), blocked: 0 };
             let mut any_ok = false;
             let mut first_assembly: Option<String> = None;
@@ -3579,18 +3686,33 @@ let mut sets = Vec::new();
                 0.0
             };
             let mut ordered: Vec<&Scored> = scored[i].iter().collect();
-            // D-798（用户 2026-12-18 拍板「性能档升一档即可，不用升到最高档」）：
-            // 机框层的「档差」不能靠同一单候选换价格。装配时已按成本把可装配机框排成
-            // 第 0 台（最低成本）/ 第 1 台（次一档）/ …；这里按档取：
-            //   经济 / 均衡 → 第 0 台；性能 → 第 1 台（没有就退回第 0 台）。
-            // 不按最高档（末位）取：那是「越贵越好」，与 D-433 富余封顶同一方向。
+            // D-798（用户 2026-12-18 拍板「性能档升一档即可，不用升到最高档」）；D-799 收紧边界：
+            // ① 只管**框式层**——盒式兜底装配与 OLT 层不参与升档（R-30 §5 B2：16 台盒式兜底
+            //    被抬一档，整单 +86%，属「为低需求堆高配」）；
+            // ② 升降必须**能力单调**（R-30 §5 B1）：按成本位次升档会出现「更贵却更弱」，
+            //    必须槽位 / 整机容量 / 带机量都不低于第 0 台且至少一项更大，否则退回第 0 台。
+            let is_chassis_line = line.class.as_deref() == Some("chassis");
             let grade_of = |s: &Scored| s.cand.supply.get("chassis_grade").copied();
-            let has_grades = ordered.iter().any(|s| grade_of(s).is_some());
+            let has_grades = is_chassis_line && ordered.iter().any(|s| grade_of(s).is_some());
             let mut chassis_note: Option<String> = None;
             if has_grades {
-                let want = if tier == Tier::Performance { 1.0 } else { 0.0 };
-                let mut keep: Vec<&Scored> =
-                    ordered.iter().copied().filter(|s| grade_of(s) == Some(want)).collect();
+                let g0 = ordered.iter().copied().find(|s| grade_of(s) == Some(0.0));
+                let mut keep: Vec<&Scored> = Vec::new();
+                if tier == Tier::Performance {
+                    if let (Some(base), Some(up)) = (
+                        g0,
+                        ordered.iter().copied().find(|s| grade_of(s) == Some(1.0)),
+                    ) {
+                        if chassis_upgrade_is_monotonic(&up.cand, &base.cand) {
+                            keep.push(up);
+                        } else {
+                            let txt = "库里第二台可装配机框在槽位 / 容量 / 带机量上并不更强（更贵但更弱），性能档仍按最低成本机框出——没有可升的一档"
+                                .to_string();
+                            notices.push(format!("{}档 · {}", tier.label(), txt));
+                            chassis_note = Some(txt);
+                        }
+                    }
+                }
                 if keep.is_empty() {
                     keep = ordered.iter().copied().filter(|s| grade_of(s) == Some(0.0)).collect();
                 }
@@ -3641,6 +3763,146 @@ let mut sets = Vec::new();
                 })
                 .collect();
             let mut names: Vec<String> = ordered.iter().map(|s| s.cand.sku.clone()).collect();
+            // D-799（用户 2026-12-18 投诉「经济档型号比均衡 / 性能还高」「均衡和性能是同一个型号」）：
+            // 核心 / 汇聚层的三档不能都在同一张综合分榜上取第一名——分数相同就三档同机，
+            // 而「综合分最高」并不等于「档位更高」。这里改按**成本阶梯**取档：
+            // 合规池内按成本升序（同价按型号名兜底，保证确定性）排成第 1 / 2 / 3 台，
+            // 经济取第 1 台、均衡第 2 台、性能第 3 台；池内不足 3 台时停在最后一台并出声。
+            if requires_layer3_pool(line) && line.models.is_empty() {
+                // 阶梯只在「期望项同样满足」的机型之间爬（D-526 优先于本档位规则）：
+                // 容量 / 带机量这类软期望能达标的机型，不许因为便宜就被排到后面；
+                // 先取缺失项最少的一组，再在这一组里按成本升序排档。
+                let miss_count = |c: &Cand| -> usize {
+                    line.expect
+                        .iter()
+                        .filter(|e| {
+                            if e.demand <= 0.0 {
+                                return false;
+                            }
+                            match c.supply.get(&e.slot) {
+                                Some(v) => *v < e.demand,
+                                None => true,
+                            }
+                        })
+                        .count()
+                };
+                let min_miss = ordered.iter().map(|s| miss_count(&s.cand)).min().unwrap_or(0);
+                if min_miss > 0 {
+                    // 一台满足期望项的都没有：这时「档位」不该再拉开——库内本来就没有更强的
+                    // 那一档，硬按成本爬只会把客户推到更差的机型上（D-526 兜底取缺口最小的）。
+                    notices.push(format!(
+                        "{}档 · 核心 / 汇聚层库内没有满足全部期望项的机型，档次无法按成本阶梯拉开，按最接近的机型出【需人工确认】",
+                        tier.label()
+                    ));
+                }
+                let mut by_cost: Vec<&Scored> = ordered
+                    .iter()
+                    .copied()
+                    .filter(|s| min_miss == 0 && miss_count(&s.cand) == min_miss)
+                    .collect();
+                by_cost.sort_by(|a, b| {
+                    a.cand
+                        .cost
+                        .partial_cmp(&b.cand.cost)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a.cand.sku.cmp(&b.cand.sku))
+                });
+                let mut ladder: Vec<&Scored> = Vec::new();
+                for s in by_cost {
+                    if !ladder.iter().any(|x| x.cand.sku == s.cand.sku) {
+                        ladder.push(s);
+                    }
+                }
+                // 成本阶梯不能脱离「接得下」：本层以下还有多少台设备要接，机型端口总数就得
+                // 覆盖得住（下联台数 + 1 个上联）。案例1 的核心层不写端口要求，只按成本升序
+                // 会把 6 电口机型排成第 1 台，整档直接接不上（UPLINK_NONE 不可交付）。
+                let my_rank = effective_layer(&line.label, line.layer.as_deref())
+                    .map(layer_rank)
+                    .unwrap_or(layer_rank("core"));
+                let below: u32 = demand
+                    .lines
+                    .iter()
+                    .filter(|l| {
+                        effective_layer(&l.label, l.layer.as_deref())
+                            .map(layer_rank)
+                            .unwrap_or(0)
+                            < my_rank
+                    })
+                    .map(|l| l.qty)
+                    .sum();
+                if below > 0 {
+                    let ports = |c: &Cand| -> f64 {
+                        [
+                            "copper_ports",
+                            "copper_gige_ports",
+                            "copper_2_5g_ports",
+                            "copper_10g_ports",
+                            "sfp_gige_ports",
+                            "sfp_10g_ports",
+                            "sfp_25g_ports",
+                        ]
+                        .iter()
+                        .map(|k| c.supply.get(*k).copied().unwrap_or(0.0))
+                        .sum()
+                    };
+                    let need = f64::from(below) + 1.0;
+                    let fit: Vec<&Scored> =
+                        ladder.iter().copied().filter(|x| ports(&x.cand) >= need).collect();
+                    if !fit.is_empty() && fit.len() < ladder.len() {
+                        notices.push(format!(
+                            "{}档 · 核心 / 汇聚层按成本阶梯排档前先按「接得下」过滤：本层以下 {} 台设备，端口总数需 ≥ {:.0}，剔除端口不够的机型",
+                            tier.label(),
+                            below,
+                            need
+                        ));
+                        ladder = fit;
+                    }
+                }
+                let idx = match tier {
+                    Tier::Economy => 0,
+                    Tier::Balanced => 1,
+                    Tier::Performance => 2,
+                };
+                if let Some(pick) = ladder.get(idx).or_else(|| ladder.last()).copied() {
+                    let first = ladder.first().map(|x| x.cand.cost).unwrap_or(0.0);
+                    notices.push(format!(
+                        "{}档 · 核心 / 汇聚层按成本阶梯取档（D-799）：合规池 {} 台，本档取成本第 {} 台（成本 {:.0} 元{}）",
+                        tier.label(),
+                        ladder.len(),
+                        ladder.len().min(idx + 1),
+                        pick.cand.cost,
+                        if pick.cand.cost - first > 0.5 {
+                            format!("，比最低成本机型高 {:.0} 元", pick.cand.cost - first)
+                        } else {
+                            String::new()
+                        }
+                    ));
+                    if ladder.len() <= idx {
+                        notices.push(format!(
+                            "{}档 · 核心 / 汇聚层合规机型只有 {} 台，三档已到顶，本档与低档同机——库内没有更强的一档【需人工确认】",
+                            tier.label(),
+                            ladder.len()
+                        ));
+                    }
+                    // 用户 2026-12-18 第三个疑点「配的根本不是核心交换机」：库里能过核心 / 汇聚准入的
+                    // 机型全在同一个产品族时，必须把「这一族是什么、要真核心得另买」说出来，
+                    // 而不是让客户自己从型号名去猜（R-03：只说族名，不写品牌）。
+                    if tier == Tier::Economy {
+                        let fams: Vec<String> =
+                            ladder.iter().filter_map(|x| x.cand.series.clone()).collect();
+                        if let Some(first) = fams.first() {
+                            if fams.iter().all(|f| f == first) && fams.len() >= 3 {
+                                notices.push(format!(
+                                    "核心 / 汇聚层：库内能过准入的 {} 台机型全部属于「{}」族（同族内按成本阶梯排档），库内没有企业级核心（双主控 / 双电源）机型；本方案出的是库内最强可用的三层交换机，真要企业级核心需另行采购并单独核价【需人工确认】",
+                                    fams.len(),
+                                    first
+                                ));
+                            }
+                        }
+                    }
+                    names = vec![pick.cand.sku.clone()];
+                }
+            }
             // 案例参考：只在单层需求里用。整网案例里记的是一个型号，
             // 拿来对「网关层」还是「AP 层」都是瞎猜，猜错比不提示更坏。
             if demand.lines.len() == 1 && !cases.is_empty() {
@@ -3709,13 +3971,16 @@ let mut sets = Vec::new();
                 .expect("至少一个候选");
             // D-798：升档要能算清代价。取第 1 台的档写下与第 0 台的成本差，
             // 页脚与行内各写一次——不然客户只看到「性能档贵了」，不知道贵在哪。
+            // D-799（R-30 §5 B3）：差价必须按「每台 + 本层合计」写，不能只写每台差额——
+            // 16 台的层每台 +7408，整单其实是 +118528，只写每台会被读成整单。
             if let Some(g) = grade_of(s) {
                 if g >= 1.0 {
                     if let Some(base) = scored[i].iter().find(|x| grade_of(x) == Some(0.0)) {
-                        let delta = s.cand.cost - base.cand.cost;
+                        let delta_unit = s.cand.cost - base.cand.cost;
+                        let total = delta_unit * f64::from(line.qty);
                         let txt = format!(
-                            "性能档按口径机框升一档（D-798）：比最低成本机框（{}）成本 +{:.0} 元，差价换的是更多业务槽位与更大整机容量，留给扩容【需人工确认】",
-                            base.cand.sku, delta
+                            "性能档按口径机框升一档（D-798）：比最低成本机框（{}）每台成本 +{:.0} 元、本层 {} 台合计 +{:.0} 元；差价换的是槽位 / 容量 / 带机量三项都不低于低档、至少一项更大，留给扩容【需人工确认】",
+                            base.cand.sku, delta_unit, line.qty, total
                         );
                         notices.push(format!("{}档 · {}", tier.label(), txt));
                         chassis_note = Some(txt);
@@ -7643,6 +7908,61 @@ cls: Some("switch".into()),
     }
 
     #[test]
+    #[test]
+    fn core_layer_tiers_step_up_by_cost_and_never_reuse_one_model() {
+        // D-799（用户 2026-12-18 投诉「经济档比均衡 / 性能还高」「均衡和性能同一个型号」）：
+        // 核心 / 汇聚盒式层三档按成本阶梯取档，三档必须是三台不同机型、成本严格递增。
+        let l = line_copper(8.0);
+        let demand = Demand {
+            title: "t".into(),
+            lines: vec![l],
+            rules: Vec::new(),
+            ctx: BTreeMap::new(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        };
+        let c1 = box_cand("LOW-1000", 3000.0, 8.0, Some(1000.0));
+        let c2 = box_cand("MID-2000", 5000.0, 8.0, Some(2000.0));
+        let c3 = box_cand("HIGH-3000", 7000.0, 8.0, Some(3000.0));
+        let rig = Rig { parts: Default::default(), edges: Vec::new(), with_engine_slot: Default::default() };
+        let cfg = ictwb_scoring::Config::default();
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let (_, sets, _) =
+            plan_all_tiers_full(&demand, &[c1, c2, c3], &cfg, &known, None, &[], &rig);
+        let picks: Vec<&str> = sets.iter().map(|s| s.rows[0].cand.sku.as_str()).collect();
+        assert_eq!(picks, vec!["LOW-1000", "MID-2000", "HIGH-3000"], "核心层三档必须按成本阶梯各取一台");
+    }
+
+    #[test]
+    fn core_layer_ladder_respects_expectation_gap_first() {
+        // D-526 优先于档位规则：一台满足期望项的都没有时，不许按成本阶梯把客户推到更差的机型，
+        // 三档都取缺口最小的那台（这里只有两台候选，阶梯无法拉开）。
+        let mut l = line_copper(8.0);
+        l.expect.push(Expectation::new("switch_capacity_gbps", 4000.0));
+        let demand = Demand {
+            title: "t".into(),
+            lines: vec![l],
+            rules: Vec::new(),
+            ctx: BTreeMap::new(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        };
+        let far = box_cand("FAR-1000", 3000.0, 8.0, Some(1000.0));
+        let near = box_cand("NEAR-3000", 7000.0, 8.0, Some(3000.0));
+        let rig = Rig { parts: Default::default(), edges: Vec::new(), with_engine_slot: Default::default() };
+        let cfg = ictwb_scoring::Config::default();
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let (_, sets, _) =
+            plan_all_tiers_full(&demand, &[far, near], &cfg, &known, None, &[], &rig);
+        for s in &sets {
+            assert_eq!(s.rows[0].cand.sku, "NEAR-3000", "{}档：无人满足期望时必须取最接近的", s.tier.label());
+        }
+    }
+
     fn capacity_meeting_candidate_beats_a_cheaper_shortfall() {
         // 用户当场指正（D-526）：案例 8 核心层要 1.36Tbps，引擎给了 432Gbps 的接入级机型——
         // 那不是降一档，是一步跳到底。容量满足的候选必须排在更便宜但不满足的前面；
