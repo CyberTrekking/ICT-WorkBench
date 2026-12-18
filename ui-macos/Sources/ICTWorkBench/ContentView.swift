@@ -493,7 +493,6 @@ struct PlanView: View {
     @State private var previewModel = DemandPreviewModel()
     @State private var draft = ""
     @State private var attachments: [String] = []
-    @State private var prefs = ""
     @State private var importing = false
     @State private var answers: [String: String] = [:]
     @State private var activeTier = "balanced"
@@ -755,12 +754,7 @@ struct PlanView: View {
             Divider().overlay(WBTheme.line)
             LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 10) {
                 profileCell("意图", preview.map { WorkbenchFormat.statusLabel($0.status) } ?? "未判定")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("偏好").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
-                    TextField("未判定", text: $prefs)
-                        .wbGlassField(radius: 8)
-                        .font(.system(size: 11, weight: .medium))
-                }
+                profileCell("偏好", "未判定")
                 profileCell("附件", attachments.isEmpty ? "—" : "\(attachments.count) 个")
                 profileCell("结构化槽位", preview.map { "\($0.lines.count) 项 · 已生成" } ?? "未生成")
             }
