@@ -649,6 +649,10 @@ struct PlanView: View {
     @State private var refineIndoorArea = ""
     @State private var refineOutdoorPeople = ""
     @State private var refineOutdoorArea = ""
+    @State private var broadbandCount = 0
+    @State private var broadbandRates: [String] = []
+    @State private var leasedCount = 0
+    @State private var leasedRates: [String] = []
     @State private var activeTier = "balanced"
     @State private var confirmed: Set<String> = []
     @State private var overrides: [String: String] = [:]
@@ -1000,10 +1004,10 @@ struct PlanView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(q.text).font(.callout.bold())
                         if q.options.isEmpty {
-                            TextField(questionPlaceholder(q), text: Binding(
+                            TextField(questionPlaceholder(q), text: numericBinding(Binding(
                                 get: { answers[q.id] ?? "" },
                                 set: { answers[q.id] = $0 }
-                            ))
+                            )))
                             .refineField()
                             .font(.system(size: 11))
                         } else {
@@ -1506,10 +1510,60 @@ struct PlanView: View {
 
     private func questionPlaceholder(_ q: AskQuestionView) -> String {
         switch q.id {
-        case "q_size": return "如：8 间 / 40 个工位 / 500 平米"
-        case "q_people": return "如：120 人"
-        case "q_poe": return "如：摄像头 20 台、无线 AP 10 台"
-        default: return "请输入你的回答"
+        case "q_size": return "如：40"
+        case "q_people": return "如：120"
+        case "q_poe": return "如：24"
+        default: return "请输入数字"
+        }
+    }
+
+    private func numericBinding(_ source: Binding<String>) -> Binding<String> {
+        Binding(
+            get: { source.wrappedValue },
+            set: { newValue in
+                source.wrappedValue = String(newValue.filter { $0.isASCII && $0.isNumber })
+            }
+        )
+    }
+
+    private func broadbandCountRow(_ title: String, count: Binding<Int>) -> some View {
+        HStack(spacing: 8) {
+            Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(WBTheme.ink)
+            Spacer()
+            Stepper(value: count, in: 0...16) {
+                Text("\(count.wrappedValue) 条").font(.system(size: 11, weight: .medium)).foregroundStyle(WBTheme.ink)
+            }
+            .controlSize(.small)
+            .fixedSize()
+        }
+    }
+
+    private func rateBinding(_ rates: Binding<[String]>, index: Int, fallback: String) -> Binding<String> {
+        Binding(
+            get: {
+                let arr = rates.wrappedValue
+                return index < arr.count ? arr[index] : fallback
+            },
+            set: { newValue in
+                var arr = rates.wrappedValue
+                while arr.count <= index { arr.append(fallback) }
+                arr[index] = newValue
+                rates.wrappedValue = arr
+            }
+        )
+    }
+
+    private func rateFields(count: Int, rates: Binding<[String]>, fallback: String, placeholder: String) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), alignment: .leading)], alignment: .leading, spacing: 6) {
+            ForEach(0..<count, id: \.self) { i in
+                HStack(spacing: 5) {
+                    Text("第 \(i + 1) 条速率").font(.system(size: 10)).foregroundStyle(WBTheme.ink3).fixedSize()
+                    TextField(placeholder, text: numericBinding(rateBinding(rates, index: i, fallback: fallback)))
+                        .refineField()
+                        .font(.system(size: 11))
+                    Text("Mbps").font(.system(size: 10)).foregroundStyle(WBTheme.ink3).fixedSize()
+                }
+            }
         }
     }
 
@@ -1531,7 +1585,7 @@ struct PlanView: View {
                 refineLabeledField(
                     "有线点位数",
                     hint: "配普通接入层交换机",
-                    placeholder: "如：120 个点位",
+                    placeholder: "如：120",
                     text: $refineWiredPoints
                 )
             }
@@ -1539,7 +1593,7 @@ struct PlanView: View {
                 refineLabeledField(
                     "摄像头个数",
                     hint: "配小易 PoE 交换机",
-                    placeholder: "如：24 个摄像头",
+                    placeholder: "如：24",
                     text: $refineCameraCount
                 )
             }
@@ -1548,7 +1602,7 @@ struct PlanView: View {
                     refineLabeledField(
                         "单间数",
                         hint: "配面板 AP",
-                        placeholder: "如：20 间",
+                        placeholder: "如：20",
                         text: $refinePanelRooms
                     )
                     wirelessAreaGroup(
@@ -1556,16 +1610,16 @@ struct PlanView: View {
                         hint: "配吸顶 AP",
                         people: $refineIndoorPeople,
                         area: $refineIndoorArea,
-                        peoplePlaceholder: "如：80 人",
-                        areaPlaceholder: "如：300 ㎡"
+                        peoplePlaceholder: "如：80",
+                        areaPlaceholder: "如：300"
                     )
                     wirelessAreaGroup(
                         title: "室外开放区域",
                         hint: "配室外 AP",
                         people: $refineOutdoorPeople,
                         area: $refineOutdoorArea,
-                        peoplePlaceholder: "如：50 人",
-                        areaPlaceholder: "如：500 ㎡"
+                        peoplePlaceholder: "如：50",
+                        areaPlaceholder: "如：500"
                     )
                 }
                 .padding(10)
@@ -1589,7 +1643,7 @@ struct PlanView: View {
                     Text("（\(hint)）").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                 }
             }
-            TextField(placeholder, text: text)
+            TextField(placeholder, text: numericBinding(text))
                 .refineField()
                 .font(.system(size: 11))
         }
@@ -1600,14 +1654,14 @@ struct PlanView: View {
             Text("\(title)（\(hint)）").font(.system(size: 11, weight: .medium)).foregroundStyle(WBTheme.ink)
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("人数").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
-                    TextField(peoplePlaceholder, text: people)
+                    Text("人数（人）").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                    TextField(peoplePlaceholder, text: numericBinding(people))
                         .refineField()
                         .font(.system(size: 11))
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("面积").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
-                    TextField(areaPlaceholder, text: area)
+                    Text("面积（㎡）").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                    TextField(areaPlaceholder, text: numericBinding(area))
                         .refineField()
                         .font(.system(size: 11))
                 }
@@ -1649,14 +1703,14 @@ struct PlanView: View {
                         Text("补足基本信息").font(.system(size: 12, weight: .semibold))
                         LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 10) {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("终端规模").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
-                                TextField("如：约 200 终端", text: $refineScale)
+                                Text("终端规模（个）").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                                TextField("如：200", text: numericBinding($refineScale))
                                     .refineField()
                                     .font(.system(size: 11))
                             }
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("覆盖面积").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
-                                TextField("如：约 1500 平方米", text: $refineArea)
+                                Text("覆盖面积（㎡）").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                                TextField("如：1500", text: numericBinding($refineArea))
                                     .refineField()
                                     .font(.system(size: 11))
                             }
@@ -1684,6 +1738,18 @@ struct PlanView: View {
                                 .refineField()
                                 .font(.system(size: 11))
                         }
+                        Divider().overlay(WBTheme.line)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("外网宽带").font(.system(size: 11, weight: .semibold)).foregroundStyle(WBTheme.ink)
+                            broadbandCountRow("普通宽带", count: $broadbandCount)
+                            if broadbandCount > 0 {
+                                rateFields(count: broadbandCount, rates: $broadbandRates, fallback: "1000", placeholder: "1000")
+                            }
+                            broadbandCountRow("专线", count: $leasedCount)
+                            if leasedCount > 0 {
+                                rateFields(count: leasedCount, rates: $leasedRates, fallback: "", placeholder: "如：100")
+                            }
+                        }
                         Text("补齐基本信息后重新评估完备度。")
                             .font(.system(size: 10))
                             .foregroundStyle(WBTheme.ink3)
@@ -1709,6 +1775,19 @@ struct PlanView: View {
                     if !refineTier.isEmpty { parts.append("无线层级 \(refineTier)") }
                     if !refineBrand.isEmpty { parts.append("品牌偏好 \(refineBrand)") }
                     if !n.isEmpty { parts.append("补充说明 \(n)") }
+                    if broadbandCount > 0 {
+                        let rates = (0..<broadbandCount).map { i in
+                            (i < broadbandRates.count ? broadbandRates[i] : "1000").trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                        parts.append("普通宽带 \(broadbandCount) 条（每条速率 \(rates.joined(separator: " / ")) Mbps）")
+                    }
+                    if leasedCount > 0 {
+                        let rates = (0..<leasedCount).map { i in
+                            let v = (i < leasedRates.count ? leasedRates[i] : "").trimmingCharacters(in: .whitespacesAndNewlines)
+                            return v.isEmpty ? "未填" : "\(v) Mbps"
+                        }
+                        parts.append("专线 \(leasedCount) 条（每条速率 \(rates.joined(separator: " / "))）")
+                    }
                     if !refineNetScopes.isEmpty {
                         var net: [String] = []
                         if refineNetScopes.contains("有线网") {
