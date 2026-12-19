@@ -889,25 +889,6 @@
           <p class="hint">两个独立开关，本地生效并记忆。</p>
         </section>
 
-        <section class="card" data-ui="UI-S07" aria-label="系统配置权重表">
-          <h2>系统配置权重表（只读）</h2>
-          <p class="hint">{settings?.weights_formula ?? '—'} · 来源 {settings?.weights_source ?? '—'} · 版本 {settings?.weights_version ?? '—'} · 决策 {settings?.weights_decided_by ?? '—'}</p>
-          <table>
-            <thead><tr><th>项</th><th>值</th><th>说明</th></tr></thead>
-            <tbody>
-              {#each settings?.weights_rows ?? [] as row (row.label)}
-                <tr><td>{row.label}</td><td>{row.value}</td><td>—</td></tr>
-              {/each}
-              {#each settings?.tolerance_rows ?? [] as row (row.label)}
-                <tr><td>容差 · {row.label}</td><td>{row.value}</td><td>—</td></tr>
-              {/each}
-              {#each settings?.evidence_rows ?? [] as row (row.label)}
-                <tr><td>证据 · {row.label}</td><td>{row.value}</td><td>—</td></tr>
-              {/each}
-            </tbody>
-          </table>
-        </section>
-
         <section class="card" data-ui="UI-S08" aria-label="严格校验开关">
           <h2>严格校验</h2>
           <label><input type="checkbox" checked={strict} onchange={toggleStrict} /> 严格校验（校验失败禁止加载、回落内置最小模型并写审计）</label>

@@ -275,10 +275,10 @@ items:
     page: 设置
     feature: 系统配置权重表
     source_line: 1576
-    semantic_map: "权重与硬指标数值只读展示，变更须走现行审查纪律"
-    classification: must
-    deprecated_note: "原型 L1452 与 L1576 的「2.7 + ADR」旧编号作废，映射现行 1.8 / R-23 纪律"
-    parity: "A=B"
+    semantic_map: "2026-12-19 用户确认：权重 / 容差 / 证据等级只读表不能修改，不进入设置页；设置页不再渲染该模块"
+    classification: removed
+    deprecated_note: "原型 L1452 与 L1576 的「2.7 + ADR」旧编号作废，映射现行 1.8 / R-23 纪律；原 must 条目经用户 2026-12-19 明确指示（D-815）改为 removed，A/B 两版均移除该只读展示模块，权重与容差配置仍以 config/weights.json 为准"
+    parity: "A=B（行为断言：A/B 两版设置页均不渲染权重 / 容差 / 证据等级只读表）"
   - id: UI-S08
     page: 设置
     feature: 严格校验开关

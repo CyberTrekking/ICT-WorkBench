@@ -2749,7 +2749,6 @@ struct SettingsView: View {
         modelCloudCard
         officialSourceCard
         displayCard
-        systemConfigCard
     }
 
     private var settings: SettingsSnapshot? { model.settings }
@@ -2902,59 +2901,6 @@ struct SettingsView: View {
     private func clearBackground() {
         WBBackgroundStore.removeSaved()
         backgroundPath = ""
-    }
-
-    private var systemConfigCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("系统配置").font(.headline)
-            HStack(alignment: .firstTextBaseline) {
-                Text("权重与容差").font(.system(size: 12, weight: .semibold)).foregroundStyle(WBTheme.ink2)
-                Spacer()
-                Text("默认基线 · 只读展示 · 改值留痕").font(.caption).foregroundStyle(.secondary)
-            }
-            VStack(spacing: 0) {
-                configHeader("权重项", "当前值")
-                ForEach(settings?.weightsRows ?? [], id: \.label) { configRow($0.label, $0.value) }
-                configHeader("容差项", "当前值")
-                ForEach(settings?.toleranceRows ?? [], id: \.label) { configRow($0.label, $0.value) }
-                configHeader("证据等级", "分值")
-                ForEach(settings?.evidenceRows ?? [], id: \.label) { configRow($0.label, $0.value) }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(WBTheme.line, lineWidth: 1))
-            Text("\(settings?.weightsFormula ?? "—") · 来源 \(settings?.weightsSource ?? "—") · 版本 \(settings?.weightsVersion ?? "—") · 决策 \(settings?.weightsDecidedBy ?? "—")")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-        .cardStyle()
-        .accessibilityIdentifier("UI-S07")
-    }
-
-    private func configHeader(_ a: String, _ b: String) -> some View {
-        HStack(spacing: 8) {
-            Text(a).frame(width: 160, alignment: .leading)
-            Text(b).frame(width: 80, alignment: .trailing)
-            Spacer(minLength: 0)
-        }
-        .font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(WBTheme.ink2)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(WBTheme.accent.opacity(0.05))
-    }
-
-    private func configRow(_ label: String, _ value: String) -> some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack(spacing: 8) {
-                Text(label).frame(width: 160, alignment: .leading).foregroundStyle(.secondary)
-                Text(value).frame(width: 80, alignment: .trailing).monospacedDigit()
-                Spacer(minLength: 0)
-            }
-            .font(.system(size: 12))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-        }
     }
 
     private func egressLine(_ label: String, _ value: String) -> some View {
