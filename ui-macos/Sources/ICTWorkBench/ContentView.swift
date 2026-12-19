@@ -975,12 +975,9 @@ struct PlanView: View {
                         ScrollView(.horizontal) {
                             HStack(spacing: 6) {
                                 ForEach(q.options, id: \.self) { opt in
-                                    Button(opt) { answers[q.id] = opt }
-                                        .buttonStyle(.glass)
-                                        .controlSize(.small)
-                                        .font(.system(size: 11))
-                                        .tint(answers[q.id] == opt ? .accentColor : .secondary)
-                                        .fixedSize()
+                                    refineOptionButton(opt, selected: answers[q.id] == opt) {
+                                        answers[q.id] = opt
+                                    }
                                 }
                                 if let chosen = answers[q.id] {
                                     Text("已选：\(chosen)").font(.system(size: 10)).fixedSize()
@@ -991,13 +988,13 @@ struct PlanView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .wbGlass(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: false, spotlight: false)
+                    .refineCard(radius: 10)
                 }
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .wbCard(padding: 0)
+        .refineCard(radius: 12)
         .accessibilityIdentifier("UI-P04")
     }
 
@@ -1468,6 +1465,24 @@ struct PlanView: View {
         .wbGlassSheet()
     }
 
+    private func refineOptionButton(_ opt: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(opt, action: action)
+            .buttonStyle(.plain)
+            .font(.system(size: 11))
+            .foregroundStyle(selected ? WBTheme.accentInk : WBTheme.ink2)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(selected ? WBTheme.accent.opacity(0.20) : WBTheme.surface2)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(selected ? WBTheme.accent.opacity(0.55) : WBTheme.line, lineWidth: 1)
+            )
+            .fixedSize()
+    }
+
     private var refineSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -1479,20 +1494,6 @@ struct PlanView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let preview {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("已识别需求").font(.system(size: 12, weight: .semibold))
-                            Text(preview.human).font(.system(size: 11)).foregroundStyle(WBTheme.ink2)
-                            ForEach(Array(preview.lines.enumerated()), id: \.offset) { _, line in
-                                Text("\(line.label)：\(line.qty) 台" + (line.hard.isEmpty ? "" : " · 硬约束 \(line.hard.count) 项"))
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(WBTheme.ink3)
-                            }
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .wbGlass(RoundedRectangle(cornerRadius: 9, style: .continuous), interactive: false, spotlight: false)
-                    }
                     questionsBlock
                     VStack(alignment: .leading, spacing: 8) {
                         Text("补足基本信息").font(.system(size: 12, weight: .semibold))
@@ -1500,13 +1501,13 @@ struct PlanView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("终端规模").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                                 TextField("如：约 200 终端", text: $refineScale)
-                                    .wbGlassField(radius: 6)
+                                    .refineField()
                                     .font(.system(size: 11))
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("覆盖面积").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                                 TextField("如：约 1500 平方米", text: $refineArea)
-                                    .wbGlassField(radius: 6)
+                                    .refineField()
                                     .font(.system(size: 11))
                             }
                             VStack(alignment: .leading, spacing: 3) {
@@ -1530,7 +1531,7 @@ struct PlanView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("补充说明").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                             TextField("如：核心层需冗余、楼层信息点各 20 个…", text: $refineNote)
-                                .wbGlassField(radius: 6)
+                                .refineField()
                                 .font(.system(size: 11))
                         }
                         Text("补齐基本信息后重新评估完备度。")
@@ -1539,9 +1540,10 @@ struct PlanView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .wbGlass(RoundedRectangle(cornerRadius: 9, style: .continuous), interactive: false, spotlight: false)
+                    .refineCard(radius: 9)
                 }
             }
+            .scrollIndicators(.automatic)
             HStack {
                 Spacer()
                 Button("取消") { showRefineSheet = false }
@@ -1571,7 +1573,15 @@ struct PlanView: View {
         }
         .padding(20)
         .frame(width: 580, height: 560)
-        .wbGlassSheet()
+        .background {
+            LinearGradient(
+                colors: [WBTheme.bg, WBTheme.surface],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+        }
+        .presentationBackground(.clear)
     }
 
     private func auditBlock(_ tier: PlanTierView) -> some View {
@@ -2931,4 +2941,33 @@ private extension View {
 
 #Preview {
     ContentView()
+}
+
+private extension View {
+    func refineCard(radius: CGFloat) -> some View {
+        self
+            .background(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(WBTheme.surface.opacity(0.78))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(WBTheme.line.opacity(0.9), lineWidth: 1)
+            )
+    }
+
+    func refineField() -> some View {
+        self
+            .textFieldStyle(.plain)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(WBTheme.surface2.opacity(0.92))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(WBTheme.line, lineWidth: 1)
+            )
+    }
 }
