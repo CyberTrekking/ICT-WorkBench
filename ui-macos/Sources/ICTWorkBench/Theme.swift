@@ -394,12 +394,12 @@ extension View {
         modifier(WBGlassSurfaceModifier(shape: shape, interactive: interactive, tint: tint, spotlight: spotlight))
     }
 
-    func wbGlassCard(radius: CGFloat = 18, interactive: Bool = false) -> some View {
+    func wbGlassCard(radius: CGFloat = 14, interactive: Bool = false) -> some View {
         wbGlass(RoundedRectangle(cornerRadius: radius, style: .continuous), interactive: interactive)
     }
 
     func wbGlassCapsule(interactive: Bool = true, tint: Color? = nil) -> some View {
-        wbGlass(Capsule(), interactive: interactive, tint: tint, spotlight: false)
+        wbGlass(RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: interactive, tint: tint, spotlight: false)
     }
 
     /// 弹窗底面：让系统 sheet 透明并铺上与主窗口同源的环境背景，内部玻璃控件才有可采样的折射内容。
@@ -410,7 +410,7 @@ extension View {
     }
 
     /// 玻璃输入框：透明输入面 + 玻璃底座，保持输入文字清晰。
-    func wbGlassField(radius: CGFloat = 10) -> some View {
+    func wbGlassField(radius: CGFloat = 6) -> some View {
         self
             .textFieldStyle(.plain)
             .padding(.horizontal, 10)
@@ -422,7 +422,7 @@ extension View {
 /// 内容卡片：原生液态玻璃 + 细边缘高光 + 动态光斑；文字保持清晰。
 struct WBCardModifier: ViewModifier {
     var padding: CGFloat = 16
-    var radius: CGFloat = 18
+    var radius: CGFloat = 14
 
     func body(content: Content) -> some View {
         content

@@ -147,7 +147,7 @@ struct ContentView: View {
     private var modelSwitchingAllowed: Bool { false }
 
     @ViewBuilder
-    private func activeIndicator(_ active: Bool, tint: Color = WBTheme.accent.opacity(0.24), radius: CGFloat = 10, id: String = "main") -> some View {
+    private func activeIndicator(_ active: Bool, tint: Color = WBTheme.accent.opacity(0.24), radius: CGFloat = 8, id: String = "main") -> some View {
         if active {
             let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
             shape
@@ -191,7 +191,7 @@ struct ContentView: View {
                         .font(.system(size: collapsed ? 15 : 12, weight: collapsed ? .semibold : .regular))
                         .foregroundStyle(WBTheme.ink3)
                         .frame(width: collapsed ? 28 : 22, height: collapsed ? 28 : 22)
-                        .wbGlass(RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true, spotlight: false)
+                        .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: true, spotlight: false)
                 }
                 .buttonStyle(.wbPressable)
                 .help(collapsed ? "展开侧栏" : "折叠侧栏")
@@ -224,7 +224,7 @@ struct ContentView: View {
                         .foregroundStyle(settingsActive ? WBTheme.accentInk : WBTheme.ink2)
                         .frame(maxWidth: .infinity)
                         .frame(height: 40)
-                        .background { activeIndicator(settingsActive, radius: 12) }
+                        .background { activeIndicator(settingsActive, radius: 10) }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.wbPressable)
@@ -267,7 +267,7 @@ struct ContentView: View {
                                 .font(.system(size: 13))
                                 .foregroundStyle(WBTheme.ink2)
                                 .frame(width: 26, height: 26)
-                                .wbGlass(RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true, spotlight: false)
+                                .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: true, spotlight: false)
                         }
                         .buttonStyle(.wbPressable)
                         .keyboardShortcut("3", modifiers: .command)
@@ -305,7 +305,7 @@ struct ContentView: View {
                     .help("拖动调整侧栏宽度")
             }
         }
-        .wbGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
+        .wbGlass(RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: true)
         .accessibilityIdentifier("UI-G02")
     }
 
@@ -351,7 +351,7 @@ struct ContentView: View {
                 .frame(height: collapsed ? 40 : nil)
                 .padding(.horizontal, collapsed ? 0 : 11)
                 .padding(.vertical, collapsed ? 0 : 9)
-                .background { activeIndicator(active, radius: collapsed ? 12 : 10) }
+                .background { activeIndicator(active, radius: collapsed ? 10 : 8) }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.wbPressable)
@@ -382,7 +382,7 @@ struct ContentView: View {
                                         .font(.system(size: 5))
                                         .foregroundStyle(librarySection == item ? WBTheme.accent : WBTheme.ink3)
                                     Text(item.rawValue)
-                                        .font(.system(size: 12, weight: librarySection == item ? .semibold : .regular))
+                                        .font(.system(size: 13, weight: librarySection == item ? .semibold : .regular))
                                         .foregroundStyle(librarySection == item ? WBTheme.accentInk : WBTheme.ink2)
                                     Spacer(minLength: 0)
                                 }
@@ -390,7 +390,7 @@ struct ContentView: View {
                                 .padding(.vertical, 7)
                                 .background(
                                     librarySection == item ? WBTheme.accent.opacity(0.18) : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 )
                                 .contentShape(Rectangle())
                             }
@@ -416,14 +416,14 @@ struct ContentView: View {
                             }
                         } label: {
                             Text(item.rawValue)
-                                .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                                .font(.system(size: 13, weight: selected ? .semibold : .regular))
                                 .foregroundStyle(selected ? WBTheme.accentInk : WBTheme.ink3)
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.leading, 39)
                                 .padding(.trailing, 8)
                                 .padding(.vertical, 6)
-                                .background { activeIndicator(selected, tint: WBTheme.accent.opacity(0.16), radius: 8, id: "sub") }
+                                .background { activeIndicator(selected, tint: WBTheme.accent.opacity(0.16), radius: 6, id: "sub") }
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.wbPressable)
@@ -468,7 +468,7 @@ struct ContentView: View {
             .frame(height: collapsed ? 40 : nil)
             .padding(.horizontal, collapsed ? 0 : 11)
             .padding(.vertical, collapsed ? 0 : 9)
-            .background { activeIndicator(active, radius: collapsed ? 12 : 10) }
+            .background { activeIndicator(active, radius: collapsed ? 10 : 8) }
             .contentShape(Rectangle())
         }
         .buttonStyle(.wbPressable)
@@ -502,7 +502,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 9).padding(.vertical, 5)
                 .foregroundStyle(WBTheme.accentInk)
-                .wbGlass(RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true, tint: WBTheme.accent.opacity(0.16), spotlight: false)
+                .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: true, tint: WBTheme.accent.opacity(0.16), spotlight: false)
             }
             .buttonStyle(.wbPressable)
             .disabled(model.plan == nil)
@@ -515,7 +515,7 @@ struct ContentView: View {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 11))
                     .frame(width: 22, height: 22)
-                    .wbGlass(RoundedRectangle(cornerRadius: 7, style: .continuous), interactive: true, spotlight: false)
+                    .wbGlass(RoundedRectangle(cornerRadius: 5, style: .continuous), interactive: true, spotlight: false)
             }
             .buttonStyle(.wbPressable)
             .foregroundStyle(WBTheme.ink3)
@@ -523,7 +523,7 @@ struct ContentView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .wbGlass(RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: true)
+        .wbGlass(RoundedRectangle(cornerRadius: 13, style: .continuous), interactive: true)
         .padding(.top, 12)
         .padding(.bottom, 6)
         .accessibilityIdentifier("UI-G04")
@@ -795,15 +795,15 @@ struct PlanView: View {
                             if selected {
                                 Text("当前").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
                                     .padding(.horizontal, 5).padding(.vertical, 1)
-                                    .wbGlass(Capsule(), interactive: false, tint: WBTheme.accent.opacity(0.62), spotlight: false)
+                                    .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: false, tint: WBTheme.accent.opacity(0.62), spotlight: false)
                             }
                         }
                         Text("¥ — · 待解析").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: true, tint: selected ? WBTheme.accent.opacity(0.24) : nil, spotlight: false)
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(selected ? WBTheme.accent.opacity(0.55) : Color.clear, lineWidth: 1))
+                    .wbGlass(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true, tint: selected ? WBTheme.accent.opacity(0.24) : nil, spotlight: false)
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(selected ? WBTheme.accent.opacity(0.55) : Color.clear, lineWidth: 1))
                 }
             }
         }
@@ -841,7 +841,7 @@ struct PlanView: View {
                     .frame(minHeight: 104)
                     .padding(6)
             }
-            .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: true, spotlight: false)
+            .wbGlass(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true, spotlight: false)
             if !attachments.isEmpty {
                 ScrollView(.horizontal) {
                     HStack {
@@ -948,7 +948,7 @@ struct PlanView: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: false, spotlight: false)
+                .wbGlass(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: false, spotlight: false)
             }
             if !preview.outOfScope.isEmpty {
                 Text("不属本报价范围：" + preview.outOfScope.joined(separator: "；")).font(.caption)
@@ -991,7 +991,7 @@ struct PlanView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: false, spotlight: false)
+                    .wbGlass(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: false, spotlight: false)
                 }
             }
         }
@@ -1048,7 +1048,7 @@ struct PlanView: View {
                                         .font(.system(size: 9, weight: .semibold))
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 5).padding(.vertical, 1)
-                                        .wbGlass(Capsule(), interactive: false, tint: WBTheme.accent.opacity(0.62), spotlight: false)
+                                        .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: false, tint: WBTheme.accent.opacity(0.62), spotlight: false)
                                 }
                             }
                             Text("成本价 ¥ \(WorkbenchFormat.money(tier.totalCost))")
@@ -1057,8 +1057,8 @@ struct PlanView: View {
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: true, tint: selected ? WBTheme.accent.opacity(0.24) : nil, spotlight: false)
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(selected ? WBTheme.accent.opacity(0.55) : Color.clear, lineWidth: 1))
+                        .wbGlass(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true, tint: selected ? WBTheme.accent.opacity(0.24) : nil, spotlight: false)
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(selected ? WBTheme.accent.opacity(0.55) : Color.clear, lineWidth: 1))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.wbPressable)
@@ -1103,7 +1103,7 @@ struct PlanView: View {
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(WBTheme.warn)
                                 .padding(.horizontal, 5).padding(.vertical, 1)
-                                .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: false, tint: WBTheme.warn.opacity(0.15), spotlight: false)
+                                .wbGlass(RoundedRectangle(cornerRadius: 5, style: .continuous), interactive: false, tint: WBTheme.warn.opacity(0.15), spotlight: false)
                             Text(row.sku)
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(WBTheme.ink)
@@ -1150,7 +1150,7 @@ struct PlanView: View {
                             Image(systemName: "pencil").font(.system(size: 10, weight: .medium))
                                 .frame(width: 24, height: 24)
                                 .foregroundStyle(WBTheme.accentInk)
-                                .wbGlass(RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true, tint: WBTheme.accent.opacity(0.18), spotlight: false)
+                                .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: true, tint: WBTheme.accent.opacity(0.18), spotlight: false)
                         }
                         .buttonStyle(.wbPressable)
                         .help("改型号")
@@ -1166,7 +1166,7 @@ struct PlanView: View {
                             Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
                                 .frame(width: 24, height: 24)
                                 .foregroundStyle(done ? WBTheme.ok : WBTheme.ink2)
-                                .wbGlass(RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true, tint: done ? WBTheme.ok.opacity(0.22) : nil, spotlight: false)
+                                .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: true, tint: done ? WBTheme.ok.opacity(0.22) : nil, spotlight: false)
                         }
                         .buttonStyle(.wbPressable)
                         .help(done ? "取消确认" : "确认")
@@ -1276,7 +1276,7 @@ struct PlanView: View {
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 7)
-            .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: true, spotlight: false)
+            .wbGlass(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true, spotlight: false)
             Text("共 \(list.count) / \(all.count) 个型号" + (pickSku.isEmpty ? "" : " · 当前：\(pickSku)"))
                 .font(.system(size: 11))
                 .foregroundStyle(WBTheme.ink3)
@@ -1318,7 +1318,7 @@ struct PlanView: View {
                                 }
                             }
                             .padding(.horizontal, 9).padding(.vertical, 6)
-                            .wbGlass(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true, tint: selected ? WBTheme.accent.opacity(0.22) : nil, spotlight: false)
+                            .wbGlass(RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true, tint: selected ? WBTheme.accent.opacity(0.22) : nil, spotlight: false)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.wbPressable)
@@ -1419,7 +1419,7 @@ struct PlanView: View {
                                 Text("×\(q)").font(.system(size: 11, weight: .semibold)).frame(width: 28, alignment: .trailing)
                             }
                             .padding(.horizontal, 8).padding(.vertical, 4)
-                            .wbGlass(RoundedRectangle(cornerRadius: 9, style: .continuous), interactive: true, tint: q > 0 ? WBTheme.accent.opacity(0.20) : nil, spotlight: false)
+                            .wbGlass(RoundedRectangle(cornerRadius: 7, style: .continuous), interactive: true, tint: q > 0 ? WBTheme.accent.opacity(0.20) : nil, spotlight: false)
                         }
                     }
                     HStack(spacing: 8) {
@@ -1445,7 +1445,7 @@ struct PlanView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .wbGlass(RoundedRectangle(cornerRadius: 11, style: .continuous), interactive: false, spotlight: false)
+                    .wbGlass(RoundedRectangle(cornerRadius: 9, style: .continuous), interactive: false, spotlight: false)
                 }
             }
             HStack {
@@ -1491,7 +1491,7 @@ struct PlanView: View {
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .wbGlass(RoundedRectangle(cornerRadius: 11, style: .continuous), interactive: false, spotlight: false)
+                        .wbGlass(RoundedRectangle(cornerRadius: 9, style: .continuous), interactive: false, spotlight: false)
                     }
                     questionsBlock
                     VStack(alignment: .leading, spacing: 8) {
@@ -1500,13 +1500,13 @@ struct PlanView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("终端规模").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                                 TextField("如：约 200 终端", text: $refineScale)
-                                    .wbGlassField(radius: 8)
+                                    .wbGlassField(radius: 6)
                                     .font(.system(size: 11))
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("覆盖面积").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                                 TextField("如：约 1500 平方米", text: $refineArea)
-                                    .wbGlassField(radius: 8)
+                                    .wbGlassField(radius: 6)
                                     .font(.system(size: 11))
                             }
                             VStack(alignment: .leading, spacing: 3) {
@@ -1530,7 +1530,7 @@ struct PlanView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("补充说明").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
                             TextField("如：核心层需冗余、楼层信息点各 20 个…", text: $refineNote)
-                                .wbGlassField(radius: 8)
+                                .wbGlassField(radius: 6)
                                 .font(.system(size: 11))
                         }
                         Text("补齐基本信息后重新评估完备度。")
@@ -1539,7 +1539,7 @@ struct PlanView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .wbGlass(RoundedRectangle(cornerRadius: 11, style: .continuous), interactive: false, spotlight: false)
+                    .wbGlass(RoundedRectangle(cornerRadius: 9, style: .continuous), interactive: false, spotlight: false)
                 }
             }
             HStack {
@@ -1772,7 +1772,7 @@ struct LibraryView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .wbGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: false)
+        .wbGlass(RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false)
         .accessibilityIdentifier("UI-L01")
         .sheet(isPresented: Binding(get: { modalSku != nil }, set: { if !$0 { modalSku = nil } })) {
             if let sku = modalSku { skuDetail(sku) }
@@ -1923,7 +1923,7 @@ struct LibraryView: View {
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(WBTheme.ink3)
                             .frame(width: 20, height: 20)
-                            .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: true, spotlight: false)
+                            .wbGlass(RoundedRectangle(cornerRadius: 5, style: .continuous), interactive: true, spotlight: false)
                     }
                     .buttonStyle(.wbPressable)
                     .help("按型号 / 系列 / 角色筛选")
@@ -1931,7 +1931,7 @@ struct LibraryView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("筛选型号").font(.system(size: 12, weight: .semibold))
                             TextField("型号 / 系列 / 角色", text: $query)
-                                .wbGlassField(radius: 8)
+                                .wbGlassField(radius: 6)
                                 .font(.system(size: 12))
                                 .frame(width: 220)
                             Picker("角色", selection: $role) {
@@ -2005,7 +2005,7 @@ struct LibraryView: View {
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(WBTheme.ink2)
                                     .padding(.horizontal, 7).padding(.vertical, 1)
-                                    .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: false, spotlight: false)
+                                    .wbGlass(RoundedRectangle(cornerRadius: 5, style: .continuous), interactive: false, spotlight: false)
                                 Text(sku.note.isEmpty ? "—" : sku.note)
                                     .font(.system(size: 12))
                                     .foregroundStyle(WBTheme.ink2)
@@ -2161,9 +2161,9 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("新增替代关系").font(.system(size: 15, weight: .semibold))
             TextField("原型号", text: $subFrom)
-                .wbGlassField(radius: 8)
+                .wbGlassField(radius: 6)
             TextField("替代型号（须在产品库内）", text: $subTo)
-                .wbGlassField(radius: 8)
+                .wbGlassField(radius: 6)
             Picker("关系类型", selection: $subRelation) {
                 Text("等价").tag("equivalent")
                 Text("升级 / 后继").tag("successor")
@@ -2175,12 +2175,12 @@ struct LibraryView: View {
                 Text("自动替换").tag("auto")
             }
             TextField("差异说明", text: $subNote)
-                .wbGlassField(radius: 8)
+                .wbGlassField(radius: 6)
             HStack(spacing: 10) {
                 TextField("置信度 0-1", text: $subConfidence)
-                    .wbGlassField(radius: 8)
+                    .wbGlassField(radius: 6)
                 TextField("来源", text: $subSource)
-                    .wbGlassField(radius: 8)
+                    .wbGlassField(radius: 6)
             }
             HStack {
                 Spacer()
@@ -2271,7 +2271,7 @@ struct LibraryView: View {
                     .font(.system(size: 12))
                     .padding(.horizontal, 10).padding(.vertical, 6)
                     .frame(width: 240)
-                    .wbGlass(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true, spotlight: false)
+                    .wbGlass(RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true, spotlight: false)
                 pqButton("导入") {
                     importKind = "导入规则"
                     showImporter = true
@@ -2347,7 +2347,7 @@ struct LibraryView: View {
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(channelColor(c.channel))
                                     .padding(.horizontal, 6).padding(.vertical, 1)
-                                    .background(channelBg(c.channel), in: RoundedRectangle(cornerRadius: 5))
+                                    .background(channelBg(c.channel), in: RoundedRectangle(cornerRadius: 4))
                                     .frame(width: 90, alignment: .leading)
                                 td(channelLabel(c.channel).hasPrefix("A") ? "通过" : "—", width: 76, lines: 1)
                                 td(caseLevel(c.channel), flex: true)
@@ -2532,8 +2532,8 @@ struct LibraryView: View {
                     }
                 }
                 .background(WBTheme.accent.opacity(0.018))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(WBTheme.line, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(WBTheme.line, lineWidth: 1))
             }
         }
     }
@@ -2590,8 +2590,8 @@ struct LibraryView: View {
                     }
                 }
                 .background(WBTheme.accent.opacity(0.018))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(WBTheme.line, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(WBTheme.line, lineWidth: 1))
             }
         }
     }
@@ -2628,7 +2628,7 @@ struct LibraryView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: false, spotlight: false)
+        .wbGlass(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: false, spotlight: false)
         .accessibilityIdentifier("UI-M02")
         .overlay(alignment: .topLeading) { EmptyView().accessibilityIdentifier("UI-L07") }
     }
@@ -2828,7 +2828,7 @@ struct SettingsView: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .wbGlass(RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: false, spotlight: false)
+                .wbGlass(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: false, spotlight: false)
                 .accessibilityIdentifier("UI-M03")
             }
             .accessibilityIdentifier("UI-S08")
@@ -2842,13 +2842,13 @@ struct SettingsView: View {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("品牌官网域名").font(.callout).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
                 TextField("多个域名用逗号分隔（本机保存）", text: $brandDomains)
-                    .wbGlassField(radius: 8)
+                    .wbGlassField(radius: 6)
                     .font(.system(size: 12))
             }
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("官网补参接口").font(.callout).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
                 TextField("留空则读取 .env.local 的 SPEC_API_BASE", text: $officialApiBase)
-                    .wbGlassField(radius: 8)
+                    .wbGlassField(radius: 6)
                     .font(.system(size: 12))
             }
             Text("官网补参时按此配置抓取当前型号参数；域名与接口仅存本机，不写入代码与发布物。环境变量配置项：\((settings?.domainSpecKeys.isEmpty == false) ? settings!.domainSpecKeys.joined(separator: " · ") : "未检测到 SPEC_* 环境变量")")
@@ -2920,8 +2920,8 @@ struct SettingsView: View {
                 configHeader("证据等级", "分值")
                 ForEach(settings?.evidenceRows ?? [], id: \.label) { configRow($0.label, $0.value) }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(WBTheme.line, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(WBTheme.line, lineWidth: 1))
             Text("\(settings?.weightsFormula ?? "—") · 来源 \(settings?.weightsSource ?? "—") · 版本 \(settings?.weightsVersion ?? "—") · 决策 \(settings?.weightsDecidedBy ?? "—")")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
