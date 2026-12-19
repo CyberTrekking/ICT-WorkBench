@@ -641,6 +641,14 @@ struct PlanView: View {
     @State private var attachments: [String] = []
     @State private var importing = false
     @State private var answers: [String: String] = [:]
+    @State private var refineNetScopes: Set<String> = []
+    @State private var refineWiredPoints = ""
+    @State private var refineCameraCount = ""
+    @State private var refinePanelRooms = ""
+    @State private var refineIndoorPeople = ""
+    @State private var refineIndoorArea = ""
+    @State private var refineOutdoorPeople = ""
+    @State private var refineOutdoorArea = ""
     @State private var activeTier = "balanced"
     @State private var confirmed: Set<String> = []
     @State private var overrides: [String: String] = [:]
@@ -1017,6 +1025,9 @@ struct PlanView: View {
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .refineCard(radius: 10)
+                    if q.id == "q_place", !(answers["q_place"] ?? "").isEmpty {
+                        sceneNetworkBlock
+                    }
                 }
             }
         }
@@ -1502,6 +1513,108 @@ struct PlanView: View {
         }
     }
 
+    private var sceneNetworkBlock: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("需要覆盖哪些网络？").font(.callout.bold())
+            HStack(spacing: 6) {
+                ForEach(["有线网", "监控网", "无线覆盖"], id: \.self) { scope in
+                    refineOptionButton(scope, selected: refineNetScopes.contains(scope)) {
+                        if refineNetScopes.contains(scope) {
+                            refineNetScopes.remove(scope)
+                        } else {
+                            refineNetScopes.insert(scope)
+                        }
+                    }
+                }
+            }
+            if refineNetScopes.contains("有线网") {
+                refineLabeledField(
+                    "有线点位数",
+                    hint: "配普通接入层交换机",
+                    placeholder: "如：120 个点位",
+                    text: $refineWiredPoints
+                )
+            }
+            if refineNetScopes.contains("监控网") {
+                refineLabeledField(
+                    "摄像头个数",
+                    hint: "配小易 PoE 交换机",
+                    placeholder: "如：24 个摄像头",
+                    text: $refineCameraCount
+                )
+            }
+            if refineNetScopes.contains("无线覆盖") {
+                VStack(alignment: .leading, spacing: 10) {
+                    refineLabeledField(
+                        "单间数",
+                        hint: "配面板 AP",
+                        placeholder: "如：20 间",
+                        text: $refinePanelRooms
+                    )
+                    wirelessAreaGroup(
+                        title: "室内开放区域",
+                        hint: "配吸顶 AP",
+                        people: $refineIndoorPeople,
+                        area: $refineIndoorArea,
+                        peoplePlaceholder: "如：80 人",
+                        areaPlaceholder: "如：300 ㎡"
+                    )
+                    wirelessAreaGroup(
+                        title: "室外开放区域",
+                        hint: "配室外 AP",
+                        people: $refineOutdoorPeople,
+                        area: $refineOutdoorArea,
+                        peoplePlaceholder: "如：50 人",
+                        areaPlaceholder: "如：500 ㎡"
+                    )
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(WBTheme.surface2)
+                )
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .refineCard(radius: 10)
+    }
+
+    private func refineLabeledField(_ title: String, hint: String = "", placeholder: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(WBTheme.ink)
+                if !hint.isEmpty {
+                    Text("（\(hint)）").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                }
+            }
+            TextField(placeholder, text: text)
+                .refineField()
+                .font(.system(size: 11))
+        }
+    }
+
+    private func wirelessAreaGroup(title: String, hint: String, people: Binding<String>, area: Binding<String>, peoplePlaceholder: String, areaPlaceholder: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("\(title)（\(hint)）").font(.system(size: 11, weight: .medium)).foregroundStyle(WBTheme.ink)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("人数").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                    TextField(peoplePlaceholder, text: people)
+                        .refineField()
+                        .font(.system(size: 11))
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("面积").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
+                    TextField(areaPlaceholder, text: area)
+                        .refineField()
+                        .font(.system(size: 11))
+                }
+            }
+        }
+    }
+
     private func refineOptionButton(_ opt: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(opt, action: action)
             .buttonStyle(.plain)
@@ -1596,6 +1709,30 @@ struct PlanView: View {
                     if !refineTier.isEmpty { parts.append("无线层级 \(refineTier)") }
                     if !refineBrand.isEmpty { parts.append("品牌偏好 \(refineBrand)") }
                     if !n.isEmpty { parts.append("补充说明 \(n)") }
+                    if !refineNetScopes.isEmpty {
+                        var net: [String] = []
+                        if refineNetScopes.contains("有线网") {
+                            let v = refineWiredPoints.trimmingCharacters(in: .whitespacesAndNewlines)
+                            net.append("有线网" + (v.isEmpty ? "" : " 点位数 \(v)"))
+                        }
+                        if refineNetScopes.contains("监控网") {
+                            let v = refineCameraCount.trimmingCharacters(in: .whitespacesAndNewlines)
+                            net.append("监控网" + (v.isEmpty ? "" : " 摄像头 \(v) 个"))
+                        }
+                        if refineNetScopes.contains("无线覆盖") {
+                            var w: [String] = []
+                            let rooms = refinePanelRooms.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let ip = refineIndoorPeople.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let ia = refineIndoorArea.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let op = refineOutdoorPeople.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let oa = refineOutdoorArea.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !rooms.isEmpty { w.append("单间 \(rooms) 间") }
+                            if !ip.isEmpty || !ia.isEmpty { w.append("室内开放区域 人数 \(ip) / 面积 \(ia)") }
+                            if !op.isEmpty || !oa.isEmpty { w.append("室外开放区域 人数 \(op) / 面积 \(oa)") }
+                            net.append("无线覆盖" + (w.isEmpty ? "" : " " + w.joined(separator: "、")))
+                        }
+                        parts.append("网络需求：" + net.joined(separator: "；"))
+                    }
                     let answeredCount = answers.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
                     if answeredCount > 0 {
                         parts.append("已答问题 \(answeredCount) 项")
