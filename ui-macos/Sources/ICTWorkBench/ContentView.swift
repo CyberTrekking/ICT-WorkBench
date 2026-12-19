@@ -832,7 +832,7 @@ struct PlanView: View {
                     Text("例如：24 口千兆接入交换机 2 台，需 PoE 供电，端口数不少于 24，带机量约 30…")
                         .font(.system(size: 12))
                         .foregroundStyle(WBTheme.ink3.opacity(0.75))
-                        .padding(.horizontal, 11).padding(.vertical, 11)
+                        .padding(.horizontal, 7).padding(.vertical, 6)
                         .allowsHitTesting(false)
                 }
                 TextEditor(text: $draft)
