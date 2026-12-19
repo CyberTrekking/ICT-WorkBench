@@ -2619,17 +2619,11 @@ pub fn apply_gateway_capacity(pool: &mut [Cand], lock: &str, points: f64) -> usi
 }
 
 fn is_low_power_poe(c: &Cand) -> bool {
-    if c.sku.to_ascii_uppercase().contains("-LP") {
-        return true;
-    }
-    let ports = c.supply.get("poe").copied().unwrap_or(0.0);
-    if ports <= 0.0 {
-        return false;
-    }
-    match c.supply.get("poe_budget_w").copied() {
-        Some(b) => b + 1e-9 < ports * 15.4 * 0.9,
-        None => false,
-    }
+    // 低功率只看型号命名里的 `-LP` 标记（低功率 PoE 系列）；`-P` 是全功率 PoE。
+    // 官网「单口最大PoE输出功率」在 -LP / -P 上同为 30W，报价描述也只写总功率，
+    // 两者都不能区分低功率与全功率；整机预算低于「口数×15.4W×0.9」只说明总预算有限
+    // （预算约束在选型期按 `poe_budget_w` 校验），不能当成低功率机排除。
+    c.sku.to_ascii_uppercase().contains("-LP")
 }
 
 fn corpus_of_demand(demand: &Demand) -> String {
@@ -2787,7 +2781,7 @@ pub fn plan_all_tiers_full(
 
     // 池级硬口径（先于一切选型/打分/放宽执行）：
     // - D-346：工业线只在明确要求时配，否则整池剔除（看产品描述里的工业特征，不写死型号）。
-    // - D-244 / D-384：默认不配低功率 PoE 机（SMB 监控/安防单 D-249 例外）。
+    // - D-244 / D-384 / D-810：默认不配低功率 PoE 机（只认型号 `-LP` 标记；SMB 监控/安防单 D-249 例外）。
     let monitoring_ok = demand_is_monitoring(demand);
     let policy_cands: Vec<Cand> = cands
         .iter()
@@ -11703,15 +11697,17 @@ mod remediation_policy_tests {
     }
 
     #[test]
-    fn low_power_poe_is_filtered_by_lp_or_port_math() {
-        // D-244 / D-384：-LP 无论预算多少都默认剔除；24 口 × 15.4 × 0.9 = 332.64W。
+    fn low_power_poe_is_filtered_by_lp_marking_only() {
+        // D-810：低功率只认型号命名里的 `-LP` 标记（低功率 PoE 系列），-P 是全功率 PoE。
         assert!(is_low_power_poe(&c("ACME-SW-24-LP", 24.0, Some(370.0))));
-        assert!(is_low_power_poe(&c("ACME-SW-24", 24.0, Some(180.0))));
-        assert!(is_low_power_poe(&c("ACME-SW-24", 24.0, Some(230.0))));
-        assert!(!is_low_power_poe(&c("ACME-SW-24", 24.0, Some(370.0))));
-        // 贴线机型（8 口 120W ≥ 8 × 15.4 × 0.9 = 110.88W）不额外剔除。
-        assert!(!is_low_power_poe(&c("ACME-SW-8", 8.0, Some(120.0))));
-        assert!(is_low_power_poe(&c("ACME-SW-8", 8.0, Some(90.0))));
+        assert!(is_low_power_poe(&c("ACME-SW-8-LP", 8.0, Some(90.0))));
+        // 全功率 -P：整机总预算低于「口数×15.4W×0.9」不是低功率，只是总预算约束。
+        assert!(!is_low_power_poe(&c("ACME-SW-24-P", 24.0, Some(230.0))));
+        assert!(!is_low_power_poe(&c("ACME-SW-24-P", 24.0, Some(180.0))));
+        assert!(!is_low_power_poe(&c("ACME-SW-48-P", 48.0, Some(370.0))));
+        assert!(!is_low_power_poe(&c("ACME-SW-8-P", 8.0, Some(80.0))));
+        // 非 LP 型号也同样不按总预算推断低功率。
+        assert!(!is_low_power_poe(&c("ACME-SW-24", 24.0, Some(180.0))));
     }
 
     #[test]
