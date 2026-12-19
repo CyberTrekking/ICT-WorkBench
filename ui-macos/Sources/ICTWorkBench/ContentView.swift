@@ -493,21 +493,40 @@ struct ContentView: View {
                 Text(model.plan == nil ? "等待解析" : "解析完成").font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
             }
             Text("待人工核对").font(.system(size: 11, weight: .medium)).foregroundStyle(WBTheme.warn)
+            let canExport = model.plan.map { !$0.tiers.isEmpty } ?? false
             Button {
                 exportExcel()
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "square.and.arrow.up").font(.system(size: 10, weight: .medium))
-                    Text("导出 Excel").font(.system(size: 11, weight: .medium))
+                    Image(systemName: canExport ? "square.and.arrow.up.fill" : "square.and.arrow.up")
+                        .font(.system(size: 10, weight: canExport ? .semibold : .medium))
+                    Text("导出 Excel")
+                        .font(.system(size: 11, weight: canExport ? .semibold : .medium))
                 }
-                .padding(.horizontal, 9).padding(.vertical, 5)
-                .foregroundStyle(WBTheme.accentInk)
-                .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: true, tint: WBTheme.accent.opacity(0.16), spotlight: false)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .foregroundStyle(canExport ? WBTheme.surface : WBTheme.ink3.opacity(0.65))
+                .background {
+                    if canExport {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(WBTheme.accent)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(WBTheme.surface.opacity(0.28), lineWidth: 1)
+                            }
+                            .shadow(color: WBTheme.accent.opacity(0.48), radius: 9, y: 2)
+                    } else {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(WBTheme.ink3.opacity(0.10))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(WBTheme.ink3.opacity(0.18), lineWidth: 1)
+                            }
+                    }
+                }
             }
             .buttonStyle(.wbPressable)
-            .disabled(model.plan == nil)
-            .opacity(model.plan == nil ? 0.45 : 1)
-            .help(model.plan == nil ? "生成方案后可导出" : "按对外白名单导出当前档 Excel")
+            .disabled(!canExport)
+            .help(canExport ? "方案已生成，点击按对外白名单导出当前档 Excel" : "生成方案后可导出")
             .accessibilityIdentifier("UI-P08")
             Button {
                 model.loadAll()
