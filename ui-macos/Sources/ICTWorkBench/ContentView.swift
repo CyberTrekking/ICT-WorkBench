@@ -173,7 +173,7 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 if !collapsed {
                     Text("ICT WorkBench")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(WBTheme.ink)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
@@ -336,7 +336,7 @@ struct ContentView: View {
                         .font(.system(size: collapsed ? 18 : 13, weight: collapsed ? .semibold : .medium))
                     if !collapsed {
                         Text("产品库")
-                            .font(.system(size: 13, weight: active ? .semibold : .regular))
+                            .font(.system(size: 15, weight: active ? .semibold : .regular))
                             .lineLimit(1)
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.down")
@@ -382,7 +382,7 @@ struct ContentView: View {
                                         .font(.system(size: 5))
                                         .foregroundStyle(librarySection == item ? WBTheme.accent : WBTheme.ink3)
                                     Text(item.rawValue)
-                                        .font(.system(size: 13, weight: librarySection == item ? .semibold : .regular))
+                                        .font(.system(size: 15, weight: librarySection == item ? .semibold : .regular))
                                         .foregroundStyle(librarySection == item ? WBTheme.accentInk : WBTheme.ink2)
                                     Spacer(minLength: 0)
                                 }
@@ -416,7 +416,7 @@ struct ContentView: View {
                             }
                         } label: {
                             Text(item.rawValue)
-                                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                                .font(.system(size: 15, weight: selected ? .semibold : .regular))
                                 .foregroundStyle(selected ? WBTheme.accentInk : WBTheme.ink3)
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -457,7 +457,7 @@ struct ContentView: View {
                     .font(.system(size: collapsed ? 18 : 13, weight: collapsed ? .semibold : .medium))
                 if !collapsed {
                     Text(title)
-                        .font(.system(size: 13, weight: active ? .semibold : .regular))
+                        .font(.system(size: 15, weight: active ? .semibold : .regular))
                         .lineLimit(1)
                         .transition(.opacity.animation(.easeOut(duration: 0.14)))
                     Spacer(minLength: 0)
