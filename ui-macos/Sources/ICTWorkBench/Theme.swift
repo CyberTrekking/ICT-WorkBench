@@ -81,6 +81,20 @@ enum WBTheme {
     }
 }
 
+/// 窗口外观：隐藏系统标题栏，避免滚动内容进入标题栏产生矩形虚化遮罩痕迹；背景直达顶部，窗口可按背景拖动。
+struct WBWindowChromeConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> WBWindowChromeView { WBWindowChromeView() }
+    func updateNSView(_ nsView: WBWindowChromeView, context: Context) {}
+}
+
+final class WBWindowChromeView: NSView {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        window.isMovableByWindowBackground = true
+    }
+}
+
 /// 全局背景图：把用户选中的图片复制到本机应用支持目录，路径写入本机偏好；不写仓库、不联网。
 enum WBBackgroundStore {
     static let folderName = "ICT Work Bench/Background"

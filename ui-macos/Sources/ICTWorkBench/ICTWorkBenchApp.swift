@@ -7,5 +7,6 @@ struct ICTWorkBenchApp: App {
             ContentView()
         }
         .defaultSize(width: 1280, height: 760)
+        .windowStyle(.hiddenTitleBar)
     }
 }

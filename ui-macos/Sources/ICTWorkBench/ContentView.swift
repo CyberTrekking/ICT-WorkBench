@@ -112,6 +112,7 @@ struct ContentView: View {
                             }
                             .scrollIndicators(.never)
                             .defaultScrollAnchor(.top)
+                            .scrollEdgeEffectHidden(true, for: .all)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -121,6 +122,7 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(minWidth: 1120, minHeight: 700)
+        .background(WBWindowChromeConfigurator())
         .preferredColorScheme(WBAppearance(rawValue: appearance)?.colorScheme)
         .environment(\.wbReduceTransparency, !transparency)
         .environment(\.wbReduceMotion, !motion)
