@@ -972,19 +972,28 @@ struct PlanView: View {
                 ForEach(questions, id: \.id) { q in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(q.text).font(.callout.bold())
-                        ScrollView(.horizontal) {
-                            HStack(spacing: 6) {
-                                ForEach(q.options, id: \.self) { opt in
-                                    refineOptionButton(opt, selected: answers[q.id] == opt) {
-                                        answers[q.id] = opt
+                        if q.options.isEmpty {
+                            TextField(questionPlaceholder(q), text: Binding(
+                                get: { answers[q.id] ?? "" },
+                                set: { answers[q.id] = $0 }
+                            ))
+                            .refineField()
+                            .font(.system(size: 11))
+                        } else {
+                            ScrollView(.horizontal) {
+                                HStack(spacing: 6) {
+                                    ForEach(q.options, id: \.self) { opt in
+                                        refineOptionButton(opt, selected: answers[q.id] == opt) {
+                                            answers[q.id] = opt
+                                        }
+                                    }
+                                    if let chosen = answers[q.id] {
+                                        Text("已选：\(chosen)").font(.system(size: 10)).fixedSize()
                                     }
                                 }
-                                if let chosen = answers[q.id] {
-                                    Text("已选：\(chosen)").font(.system(size: 10)).fixedSize()
-                                }
                             }
+                            .scrollIndicators(.never)
                         }
-                        .scrollIndicators(.never)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1465,6 +1474,15 @@ struct PlanView: View {
         .wbGlassSheet()
     }
 
+    private func questionPlaceholder(_ q: AskQuestionView) -> String {
+        switch q.id {
+        case "q_size": return "如：8 间 / 40 个工位 / 500 平米"
+        case "q_people": return "如：120 人"
+        case "q_poe": return "如：摄像头 20 台、无线 AP 10 台"
+        default: return "请输入你的回答"
+        }
+    }
+
     private func refineOptionButton(_ opt: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(opt, action: action)
             .buttonStyle(.plain)
@@ -1559,8 +1577,9 @@ struct PlanView: View {
                     if !refineTier.isEmpty { parts.append("无线层级 \(refineTier)") }
                     if !refineBrand.isEmpty { parts.append("品牌偏好 \(refineBrand)") }
                     if !n.isEmpty { parts.append("补充说明 \(n)") }
-                    if !answers.isEmpty {
-                        parts.append("已答问题 \(answers.count) 项")
+                    let answeredCount = answers.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+                    if answeredCount > 0 {
+                        parts.append("已答问题 \(answeredCount) 项")
                     }
                     refineSummary = parts.isEmpty ? "完善需求已保存（未填写补充项）" : "完善需求已保存：" + parts.joined(separator: "；")
                     model.log(refineSummary)
