@@ -30,6 +30,14 @@ pub struct PreviewRow {
     pub assembly: String,
     pub subtotal_price: f64,
     pub subtotal_cost: f64,
+    /// 引擎自动补的层（网关 / 无线控制器 / 完善需求推导），结果页可给删除入口。
+    pub auto_added: bool,
+    /// 去掉「（按xx补的，不需要可删）」后缀后的层名，用于结果页标签显示。
+    pub layer_title: String,
+    /// 从自动补层层名里拆出的说明文字，结果页放在第二行醒目展示。
+    pub auto_note: String,
+    /// 删层回传 core 用的原始 key（与 `layer` 同值）。
+    pub layer_key: String,
 }
 
 /// 一档方案。
@@ -121,6 +129,26 @@ fn preview_questions(demand: &Demand) -> Vec<PreviewQuestion> {
         .collect()
 }
 
+/// 自动补层的层名里带着一句给客户看的括号说明（如「（按整网常规补的，不需要可删）」）。
+/// 拆出来让壳层把说明放到第二行醒目展示，层名标签保持干净；只在结构化 `auto_added=true` 时拆。
+fn split_auto_layer(label: &str, auto_added: bool) -> (String, String) {
+    if !auto_added {
+        return (label.to_string(), String::new());
+    }
+    if let Some(start) = label.rfind('（') {
+        if label.ends_with('）') && start > 0 {
+            let end = label.len() - '）'.len_utf8();
+            if start + '（'.len_utf8() <= end {
+                let note = &label[start + '（'.len_utf8()..end];
+                if note.contains("补的") {
+                    return (label[..start].trim().to_string(), note.to_string());
+                }
+            }
+        }
+    }
+    (label.to_string(), String::new())
+}
+
 fn tiers_from_sets(
     sets: &[PlanSet],
     demand: &Demand,
@@ -140,9 +168,15 @@ fn tiers_from_sets(
                 let qty = r.qty;
                 let unit_price = r.cand.price;
                 let unit_cost = r.cand.cost;
+                let layer_key = r.layer.clone().unwrap_or_else(|| r.label.clone());
+                let (layer_title, auto_note) = split_auto_layer(&layer_key, r.auto_added);
                 PreviewRow {
                     tier: set.tier.key().to_string(),
-                    layer: r.layer.clone().unwrap_or_else(|| r.label.clone()),
+                    layer: layer_key.clone(),
+                    layer_title,
+                    auto_note,
+                    layer_key,
+                    auto_added: r.auto_added,
                     sku,
                     qty,
                     unit_price,
@@ -289,6 +323,8 @@ pub fn plan_preview_with_refinement(
         .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
         .unwrap_or_default();
     let mut refinement_notices = crate::refine::apply_refinement(&mut demand, &refinement);
+    // 用户在结果页删掉的自动补层（只删 auto_added 行，客户原文行不删）。
+    let _ = crate::refine::apply_exclusions(&mut demand, &refinement);
     if let Some(w) = note_warning {
         refinement_notices.push(w);
     }
@@ -327,14 +363,20 @@ pub fn plan_preview_with_refinement(
     if let Some(msg) = plan::expand_optical(&mut demand, &cands) {
         notices.push(plan::strip_internal_marks(&msg));
     }
-    if let Some(msg) = plan::ensure_wireless_controller(&mut demand, &cands) {
-        notices.push(msg);
+    if !refinement.excludes("无线控制器（按整网常规补的）") {
+        if let Some(msg) = plan::ensure_wireless_controller(&mut demand, &cands) {
+            notices.push(msg);
+        }
     }
-    if let Some(msg) = plan::ensure_gateway(&mut demand, &cands) {
-        notices.push(msg);
-    }
-    if let Some(msg) = plan::clamp_gateway_ports(&mut demand, &cands) {
-        notices.push(msg);
+    let excluded_gateway = refinement.excludes("出口网关（按整网常规补的，不需要可删）")
+        || refinement.excludes("出口网关（按外网宽带补的，不需要可删）");
+    if !excluded_gateway {
+        if let Some(msg) = plan::ensure_gateway(&mut demand, &cands) {
+            notices.push(msg);
+        }
+        if let Some(msg) = plan::clamp_gateway_ports(&mut demand, &cands) {
+            notices.push(msg);
+        }
     }
     if let Some(msg) = plan::note_wireless_uplink_unmodelled(&demand) {
         notices.push(msg);

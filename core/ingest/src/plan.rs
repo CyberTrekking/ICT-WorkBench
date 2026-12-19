@@ -2320,6 +2320,9 @@ pub struct PlanRow {
     /// round 344（收 review 341 P3-341-1）：原来下游靠 `note` 里「按替代表换为」这几个字
     /// 反推，改一个字就静默失效；现在把事件本身挂在行上，文案随便改。
     pub sub_to: Option<String>,
+    /// 这行是引擎自动补的（网关 / 无线控制器 / 完善需求推导出来的层）。
+    /// 界面据此决定是否展示「自动补层」说明与删除入口，不靠解析层名里的中文括号。
+    pub auto_added: bool,
 }
 
 /// 这行有没有真的「按替代表换成实选的那台」。
@@ -2533,6 +2536,7 @@ pub fn plan_all_tiers_for_tests(
                     note: with_evidence(notes_for[i].clone(), line, &s.cand),
                     // 本入口不带替代表（见函数头说明），所以永远没有自动替换事件
                     sub_to: None,
+                    auto_added: line.auto_added,
                 }),
                 None => missing.push(line.label.clone()),
             }
@@ -4203,6 +4207,7 @@ let mut sets = Vec::new();
                 score: s.score,
                 headroom: s.headroom,
                 sub_to,
+                auto_added: line.auto_added,
                 note: {
                     let base = with_evidence(notes_for[i].clone(), line, &s.cand);
                     // D-572 ⑤：容量靠配套网关达成的行，必须在**行内**写清「靠谁、官网怎么写的」，
@@ -9534,6 +9539,7 @@ mod optical_line_tests {
             layer: None,
             qty,
             sub_to: None,
+            auto_added: false,
             cand: Cand {
                 sku: format!("{cls}-x"),
                 series: None,
@@ -9874,6 +9880,7 @@ mod onu_capacity_tests {
                     headroom: None,
                     note: None,
                     sub_to: None,
+                    auto_added: false,
                 })
                 .collect(),
             missing: vec![],
@@ -10473,6 +10480,7 @@ mod onu_capacity_tests {
             headroom: None,
             note: note.map(|s| s.to_string()),
             sub_to: sub_to.map(|s| s.to_string()),
+            auto_added: false,
         }
     }
 

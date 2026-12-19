@@ -1661,10 +1661,38 @@ public struct PlanRowView: Equatable, Hashable {
     public var assembly: String
     public var subtotalPrice: Double
     public var subtotalCost: Double
+    /**
+     * 引擎自动补的层（网关 / 无线控制器 / 完善需求推导），结果页据此出删除入口。
+     */
+    public var autoAdded: Bool
+    /**
+     * 去掉自动补层括号说明后的层名（标签显示用）。
+     */
+    public var layerTitle: String
+    /**
+     * 自动补层的说明文字（结果页第二行醒目展示）。
+     */
+    public var autoNote: String
+    /**
+     * 删层回传 core 的原始层 key。
+     */
+    public var layerKey: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(layer: String, sku: String, qty: UInt32, unitPrice: Double, unitCost: Double, grade: String, score: Double, note: String, assembly: String, subtotalPrice: Double, subtotalCost: Double) {
+    public init(layer: String, sku: String, qty: UInt32, unitPrice: Double, unitCost: Double, grade: String, score: Double, note: String, assembly: String, subtotalPrice: Double, subtotalCost: Double, 
+        /**
+         * 引擎自动补的层（网关 / 无线控制器 / 完善需求推导），结果页据此出删除入口。
+         */autoAdded: Bool, 
+        /**
+         * 去掉自动补层括号说明后的层名（标签显示用）。
+         */layerTitle: String, 
+        /**
+         * 自动补层的说明文字（结果页第二行醒目展示）。
+         */autoNote: String, 
+        /**
+         * 删层回传 core 的原始层 key。
+         */layerKey: String) {
         self.layer = layer
         self.sku = sku
         self.qty = qty
@@ -1676,6 +1704,10 @@ public struct PlanRowView: Equatable, Hashable {
         self.assembly = assembly
         self.subtotalPrice = subtotalPrice
         self.subtotalCost = subtotalCost
+        self.autoAdded = autoAdded
+        self.layerTitle = layerTitle
+        self.autoNote = autoNote
+        self.layerKey = layerKey
     }
 
     
@@ -1704,7 +1736,11 @@ public struct FfiConverterTypePlanRowView: FfiConverterRustBuffer {
                 note: FfiConverterString.read(from: &buf), 
                 assembly: FfiConverterString.read(from: &buf), 
                 subtotalPrice: FfiConverterDouble.read(from: &buf), 
-                subtotalCost: FfiConverterDouble.read(from: &buf)
+                subtotalCost: FfiConverterDouble.read(from: &buf), 
+                autoAdded: FfiConverterBool.read(from: &buf), 
+                layerTitle: FfiConverterString.read(from: &buf), 
+                autoNote: FfiConverterString.read(from: &buf), 
+                layerKey: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -1720,6 +1756,10 @@ public struct FfiConverterTypePlanRowView: FfiConverterRustBuffer {
         FfiConverterString.write(value.assembly, into: &buf)
         FfiConverterDouble.write(value.subtotalPrice, into: &buf)
         FfiConverterDouble.write(value.subtotalCost, into: &buf)
+        FfiConverterBool.write(value.autoAdded, into: &buf)
+        FfiConverterString.write(value.layerTitle, into: &buf)
+        FfiConverterString.write(value.autoNote, into: &buf)
+        FfiConverterString.write(value.layerKey, into: &buf)
     }
 }
 

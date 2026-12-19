@@ -37,6 +37,7 @@ fn row(label: &str, layer: Option<&str>, qty: u32, cand: ictwb_ingest::plan::Can
         headroom: None,
         note: None,
         sub_to: None,
+        auto_added: false,
     }
 }
 

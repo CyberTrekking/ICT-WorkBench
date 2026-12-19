@@ -656,6 +656,7 @@ struct PlanView: View {
     @State private var submittedBroadbandRates: [String] = []
     @State private var submittedLeasedRates: [String] = []
     @State private var submittedRefinementJSON = ""
+    @State private var excludedAutoLayers: Set<String> = []
     @State private var activeTier = "balanced"
     @State private var confirmed: Set<String> = []
     @State private var overrides: [String: String] = [:]
@@ -753,7 +754,7 @@ struct PlanView: View {
                                 Text("层 / 型号").frame(width: 190, alignment: .leading)
                                 Spacer()
                                 Text("数量 / 成本单价").frame(width: 104, alignment: .trailing)
-                                Text("操作").frame(width: 64, alignment: .trailing)
+                                Text("操作").frame(width: 86, alignment: .trailing)
                             }
                             .font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
                             .padding(.horizontal, 16).padding(.bottom, 12)
@@ -872,7 +873,7 @@ struct PlanView: View {
                 TextEditor(text: $draft)
                     .font(.system(size: 12))
                     .scrollContentBackground(.hidden)
-                    .frame(minHeight: 104)
+                    .frame(height: 96)
                     .padding(6)
             }
             .wbGlass(RoundedRectangle(cornerRadius: 10, style: .continuous), interactive: true, spotlight: false)
@@ -925,6 +926,7 @@ struct PlanView: View {
                         previewModel.parse(text: draft)
                         if let p = previewModel.preview, p.status != "refused", !p.lines.isEmpty {
                             parsedText = draft
+                            excludedAutoLayers.removeAll()
                             flowStage = 1
                         } else {
                             flowStage = 0
@@ -1107,17 +1109,6 @@ struct PlanView: View {
                     .buttonStyle(.wbPressable)
                 }
             }
-            let impactNotices = plan.notices.filter { $0.contains("外网宽带") || $0.contains("完善需求") }
-            if !impactNotices.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(impactNotices, id: \.self) { notice in
-                        Text(notice.replacingOccurrences(of: "· ", with: ""))
-                            .font(.system(size: 10))
-                            .foregroundStyle(WBTheme.accentInk)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
             if let tier = selectedTier {
                 if !tier.blockers.isEmpty {
                     Text("阻断：" + tier.blockers.joined(separator: "；"))
@@ -1142,7 +1133,7 @@ struct PlanView: View {
             HStack {
                 Text("层 / 型号").frame(maxWidth: .infinity, alignment: .leading)
                 Text("数量 / 成本单价").frame(width: 104, alignment: .trailing)
-                Text("操作").frame(width: 58, alignment: .trailing)
+                Text("操作").frame(width: 86, alignment: .trailing)
             }
             .font(.system(size: 11)).foregroundStyle(WBTheme.ink3)
             .padding(.horizontal, 14).padding(.vertical, 8)
@@ -1153,7 +1144,7 @@ struct PlanView: View {
                 HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
-                            Text(row.layer.isEmpty ? "设备" : row.layer)
+                            Text(row.layerTitle.isEmpty ? (row.layer.isEmpty ? "设备" : row.layer) : row.layerTitle)
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(WBTheme.warn)
                                 .padding(.horizontal, 5).padding(.vertical, 1)
@@ -1178,10 +1169,19 @@ struct PlanView: View {
                                 .foregroundStyle(WBTheme.warn)
                                 .lineLimit(2)
                         }
-                        Text("等级 \(row.grade.isEmpty ? "—" : row.grade) · 评分 \(String(format: "%.2f", row.score))" + (row.assembly.isEmpty ? "" : " · \(row.assembly)"))
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(WBTheme.ink3)
-                            .lineLimit(1)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("等级 \(row.grade.isEmpty ? "—" : row.grade) · 评分 \(String(format: "%.2f", row.score))" + (row.assembly.isEmpty ? "" : " · \(row.assembly)"))
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(WBTheme.ink3)
+                                .lineLimit(1)
+                            if !row.autoNote.isEmpty {
+                                Text(row.autoNote)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(WBTheme.warn)
+                                    .lineLimit(1)
+                                    .layoutPriority(1)
+                            }
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .trailing, spacing: 2) {
@@ -1224,8 +1224,20 @@ struct PlanView: View {
                         }
                         .buttonStyle(.wbPressable)
                         .help(done ? "取消确认" : "确认")
+                        if row.autoAdded {
+                            Button {
+                                deleteAutoRow(row)
+                            } label: {
+                                Image(systemName: "trash").font(.system(size: 10, weight: .medium))
+                                    .frame(width: 24, height: 24)
+                                    .foregroundStyle(WBTheme.warn)
+                                    .wbGlass(RoundedRectangle(cornerRadius: 6, style: .continuous), interactive: true, tint: WBTheme.warn.opacity(0.16), spotlight: false)
+                            }
+                            .buttonStyle(.wbPressable)
+                            .help("删除这层自动补的配置")
+                        }
                     }
-                    .frame(width: 58, alignment: .trailing)
+                    .frame(width: 86, alignment: .trailing)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 Divider().overlay(WBTheme.line)
@@ -1258,6 +1270,28 @@ struct PlanView: View {
             .padding(.horizontal, 14).padding(.vertical, 8)
         }
         .accessibilityIdentifier("UI-P06")
+    }
+
+    /// 删除引擎自动补的层：把层 key 交给 core 的 excluded_layers，重出三档方案与导出，
+    /// 总价 / 网关门槛 / 导出件都由 core 同步重算，UI 不自行改行或改合计（R-01）。
+    private func deleteAutoRow(_ row: PlanRowView) {
+        guard row.autoAdded else { return }
+        excludedAutoLayers.insert(row.layerKey)
+        submittedRefinementJSON = buildRefinementJSON()
+        model.runPlan(
+            text: draft,
+            broadbandRates: submittedBroadbandRates,
+            leasedRates: submittedLeasedRates,
+            refinementJSON: submittedRefinementJSON
+        )
+        if let p = model.plan, !p.tiers.contains(where: { $0.tier == activeTier }) {
+            activeTier = p.tiers.first?.tier ?? "balanced"
+        }
+        exportPath = WorkbenchFormat.exportTargetName(activeTier)
+        confirmed.removeAll()
+        overrides.removeAll()
+        partOverrides.removeAll()
+        model.log("删除自动补层 · \(row.layer)")
     }
 
     private func isChassisRow(_ row: PlanRowView) -> Bool {
@@ -1714,6 +1748,7 @@ struct PlanView: View {
             "outdoor_people": refineOutdoorPeople.trimmingCharacters(in: .whitespacesAndNewlines),
             "outdoor_area": refineOutdoorArea.trimmingCharacters(in: .whitespacesAndNewlines),
             "answers": ans,
+            "excluded_layers": Array(excludedAutoLayers).sorted(),
         ]
         guard JSONSerialization.isValidJSONObject(payload),
               let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),

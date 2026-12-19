@@ -35,6 +35,9 @@ pub struct Refinement {
     pub outdoor_people: String,
     pub outdoor_area: String,
     pub answers: BTreeMap<String, String>,
+    /// 用户在结果页主动删掉的自动补层（按层原始 label 记）。只允许删 `auto_added=true` 的层；
+    /// 由 core 重新生成方案与导出，UI 不自行改合计（R-01）。
+    pub excluded_layers: Vec<String>,
 }
 
 fn get_str(v: &serde_json::Value, key: &str) -> String {
@@ -73,6 +76,16 @@ impl Refinement {
                     .collect()
             })
             .unwrap_or_default();
+        let excluded_layers = obj
+            .get("excluded_layers")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut answers = BTreeMap::new();
         if let Some(map) = obj.get("answers").and_then(|x| x.as_object()) {
             for (k, val) in map {
@@ -102,6 +115,7 @@ impl Refinement {
             outdoor_people: get_str(&v, "outdoor_people"),
             outdoor_area: get_str(&v, "outdoor_area"),
             answers,
+            excluded_layers,
         })
     }
 
@@ -121,7 +135,31 @@ impl Refinement {
             && self.outdoor_people.is_empty()
             && self.outdoor_area.is_empty()
             && self.answers.is_empty()
+            && self.excluded_layers.is_empty()
     }
+
+    /// 这层是否被用户从结果页删除。
+    pub fn excludes(&self, label: &str) -> bool {
+        self.excluded_layers.iter().any(|x| x == label)
+    }
+}
+
+/// 把用户删掉的自动补层从需求里移除；客户自己写的行（`auto_added=false`）一律不删。
+/// 返回实际移除的层名，供落档 / 测试断言。
+pub fn apply_exclusions(demand: &mut Demand, r: &Refinement) -> Vec<String> {
+    if r.excluded_layers.is_empty() {
+        return Vec::new();
+    }
+    let mut removed = Vec::new();
+    demand.lines.retain(|l| {
+        if l.auto_added && r.excluded_layers.iter().any(|x| x == &l.label) {
+            removed.push(l.label.clone());
+            false
+        } else {
+            true
+        }
+    });
+    removed
 }
 
 fn positive_num(raw: &str) -> Option<f64> {

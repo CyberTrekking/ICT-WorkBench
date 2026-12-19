@@ -145,6 +145,7 @@ fn signature_ignores_row_order() {
         score: 1.0,
         headroom: None,
         sub_to: None,
+        auto_added: false,
     };
     let a = mk(vec![r(&c1, 1), r(&c2, 2)]);
     let b = mk(vec![r(&c2, 2), r(&c1, 1)]);
@@ -165,6 +166,7 @@ fn delivery_lines_keep_quantity_and_order() {
             headroom: Some(1.0),
             note: None,
             sub_to: None,
+            auto_added: false,
         }],
         missing: vec![],
         orphans: vec![],

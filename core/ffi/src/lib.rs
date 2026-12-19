@@ -1224,6 +1224,14 @@ pub struct PlanRowView {
     pub assembly: String,
     pub subtotal_price: f64,
     pub subtotal_cost: f64,
+    /// 引擎自动补的层（网关 / 无线控制器 / 完善需求推导），结果页据此出删除入口。
+    pub auto_added: bool,
+    /// 去掉自动补层括号说明后的层名（标签显示用）。
+    pub layer_title: String,
+    /// 自动补层的说明文字（结果页第二行醒目展示）。
+    pub auto_note: String,
+    /// 删层回传 core 的原始层 key。
+    pub layer_key: String,
 }
 
 /// 方案预览档位（经济 / 均衡 / 性能）。
@@ -1422,6 +1430,10 @@ fn plan_preview_view(
                             assembly: r.assembly,
                             subtotal_price: r.subtotal_price,
                             subtotal_cost: r.subtotal_cost,
+                            auto_added: r.auto_added,
+                            layer_title: r.layer_title,
+                            auto_note: r.auto_note,
+                            layer_key: r.layer_key,
                         })
                         .collect(),
                     missing: t.missing,
@@ -1664,6 +1676,49 @@ mod tests {
             balanced.rows.iter().any(|r| r.layer.contains("出口网关")),
             "有外网宽带时应补出出口网关：{:?}",
             balanced.rows.iter().map(|r| r.layer.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn auto_added_rows_expose_note_and_can_be_deleted_through_core() {
+        let text = "办公楼需要2台24个千兆电口接入交换机".to_string();
+        let refi = serde_json::json!({"scopes": ["有线网"], "wired_points": "100"}).to_string();
+        let base = plan_preview_with_refinement(text.clone(), Vec::new(), Vec::new(), refi.clone());
+        assert_eq!(base.status, "parsed", "{:?}", base.error);
+        let gw = base
+            .tiers
+            .iter()
+            .flat_map(|t| t.rows.iter())
+            .find(|r| r.auto_added && r.layer_key.contains("出口网关"))
+            .expect("整网应自动补出口网关");
+        assert_eq!(gw.layer_title, "出口网关");
+        assert!(gw.auto_note.contains("按整网常规补的") && gw.auto_note.contains("不需要可删"));
+        assert!(!gw.layer_title.contains("按整网常规补的"), "说明文字应移出层名标签");
+
+        let mut payload: serde_json::Value = serde_json::from_str(&refi).unwrap();
+        payload["excluded_layers"] = serde_json::json!([gw.layer_key]);
+        let out = plan_preview_with_refinement(text.clone(), Vec::new(), Vec::new(), payload.to_string());
+        assert_eq!(out.status, "parsed", "{:?}", out.error);
+        assert!(
+            out.tiers.iter().all(|t| !t.rows.iter().any(|r| r.layer_key.contains("出口网关"))),
+            "被删的自动补层不应再出现在任何档：{:?}",
+            out.tiers.iter().map(|t| t.rows.iter().map(|r| r.layer.as_str()).collect::<Vec<_>>()).collect::<Vec<_>>()
+        );
+        let base_bal = base.tiers.iter().find(|t| t.tier == "balanced").unwrap();
+        let out_bal = out.tiers.iter().find(|t| t.tier == "balanced").unwrap();
+        assert!(out_bal.total_cost < base_bal.total_cost, "删除自动补网关后合计应由 core 重算变小");
+        assert!(!out.notices.iter().any(|n| n.contains("方案里补了出口网关")), "删掉后不应再有补网关提示");
+
+        let refi2 = serde_json::json!({
+            "scopes": ["有线网"],
+            "wired_points": "100",
+            "excluded_layers": ["有线接入交换机（按完善需求补的）"]
+        })
+        .to_string();
+        let refined = plan_preview_with_refinement(text, Vec::new(), Vec::new(), refi2);
+        assert!(
+            refined.tiers.iter().all(|t| !t.rows.iter().any(|r| r.layer_key.contains("有线接入交换机（按完善需求补的）"))),
+            "完善需求推导出来的自动补层也应能被删掉"
         );
     }
 
