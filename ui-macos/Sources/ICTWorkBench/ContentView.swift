@@ -80,7 +80,7 @@ struct ContentView: View {
                                 topbar
                                     .padding(.horizontal, 6)
                                     .frame(maxWidth: 1080, alignment: .leading)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .frame(maxWidth: .infinity, alignment: .center)
                                 if !exportToast.isEmpty {
                                     Text(exportToast)
                                         .font(.system(size: 11, weight: .medium))
@@ -89,7 +89,7 @@ struct ContentView: View {
                                         .wbGlassCapsule(interactive: false)
                                         .padding(.top, 64)
                                         .frame(maxWidth: 1080, alignment: .trailing)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .frame(maxWidth: .infinity, alignment: .center)
                                         .padding(.horizontal, 6)
                                         .transition(.opacity)
                                 }
