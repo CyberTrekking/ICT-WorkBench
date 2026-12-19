@@ -150,10 +150,18 @@ def check_static(root: Path = ROOT) -> list[str]:
         errors.append("Swift 壳未调用 core 的 engineStatus()")
     if "settingsSnapshot()" not in swift_wb or "librarySnapshot()" not in swift_wb:
         errors.append("Swift 工作台模型未调用 settingsSnapshot()/librarySnapshot()")
-    has_plan_call = "planPreview(text:" in swift_wb or "planPreviewWithBroadband(" in swift_wb
-    has_export_call = "exportPlanCsv(text:" in swift_wb or "exportPlanCsvWithBroadband(" in swift_wb
+    has_plan_call = (
+        "planPreview(text:" in swift_wb
+        or "planPreviewWithBroadband(" in swift_wb
+        or "planPreviewWithRefinement(" in swift_wb
+    )
+    has_export_call = (
+        "exportPlanCsv(text:" in swift_wb
+        or "exportPlanCsvWithBroadband(" in swift_wb
+        or "exportPlanCsvWithRefinement(" in swift_wb
+    )
     if not has_plan_call or not has_export_call:
-        errors.append("Swift 工作台模型未调用 planPreview/exportPlanCsv（含带外网宽带的 WithBroadband 入口）")
+        errors.append("Swift 工作台模型未调用 planPreview/exportPlanCsv（含 WithBroadband / WithRefinement 入口）")
     for core_fn in ("settings_snapshot", "library_snapshot", "plan_preview", "export_plan_csv", "cross_binding_probe"):
         if core_fn not in tauri_lib:
             errors.append(f"Tauri 命令层未覆盖 core 的 {core_fn}")

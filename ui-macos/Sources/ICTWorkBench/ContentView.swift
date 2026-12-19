@@ -655,6 +655,7 @@ struct PlanView: View {
     @State private var leasedRates: [String] = []
     @State private var submittedBroadbandRates: [String] = []
     @State private var submittedLeasedRates: [String] = []
+    @State private var submittedRefinementJSON = ""
     @State private var activeTier = "balanced"
     @State private var confirmed: Set<String> = []
     @State private var overrides: [String: String] = [:]
@@ -798,7 +799,7 @@ struct PlanView: View {
             draft = "24 口千兆接入交换机 2 台，需 PoE 供电，端口数不少于 24，带机量约 30"
             parsedText = draft
             previewModel.parse(text: draft)
-            model.runPlan(text: draft, broadbandRates: submittedBroadbandRates, leasedRates: submittedLeasedRates)
+            model.runPlan(text: draft, broadbandRates: submittedBroadbandRates, leasedRates: submittedLeasedRates, refinementJSON: submittedRefinementJSON)
             flowStage = 2
             if let t = model.plan?.tiers.first(where: { $0.tier == "balanced" }) {
                 activeTier = t.tier
@@ -931,7 +932,7 @@ struct PlanView: View {
                     case 1:
                         showRefineSheet = true
                     default:
-                        model.runPlan(text: draft, broadbandRates: submittedBroadbandRates, leasedRates: submittedLeasedRates)
+                        model.runPlan(text: draft, broadbandRates: submittedBroadbandRates, leasedRates: submittedLeasedRates, refinementJSON: submittedRefinementJSON)
                         activeTier = (model.plan?.tiers.contains(where: { $0.tier == "balanced" }) == true ? "balanced" : (model.plan?.tiers.first?.tier ?? "balanced"))
                         exportPath = WorkbenchFormat.exportTargetName(activeTier)
                     }
@@ -1049,7 +1050,7 @@ struct PlanView: View {
             ProgressView(value: progress)
             Text("\(Int(progress * 100))%").font(.caption).foregroundStyle(.secondary)
             Button("生成三档方案（只读预览）") {
-                model.runPlan(text: draft, broadbandRates: submittedBroadbandRates, leasedRates: submittedLeasedRates)
+                model.runPlan(text: draft, broadbandRates: submittedBroadbandRates, leasedRates: submittedLeasedRates, refinementJSON: submittedRefinementJSON)
                 activeTier = (model.plan?.tiers.contains(where: { $0.tier == "balanced" }) == true ? "balanced" : (model.plan?.tiers.first?.tier ?? "balanced"))
                 exportPath = WorkbenchFormat.exportTargetName(activeTier)
             }
@@ -1106,10 +1107,10 @@ struct PlanView: View {
                     .buttonStyle(.wbPressable)
                 }
             }
-            let wanNotices = plan.notices.filter { $0.contains("外网宽带") }
-            if !wanNotices.isEmpty {
+            let impactNotices = plan.notices.filter { $0.contains("外网宽带") || $0.contains("完善需求") }
+            if !impactNotices.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
-                    ForEach(wanNotices, id: \.self) { notice in
+                    ForEach(impactNotices, id: \.self) { notice in
                         Text(notice.replacingOccurrences(of: "· ", with: ""))
                             .font(.system(size: 10))
                             .foregroundStyle(WBTheme.accentInk)
@@ -1597,7 +1598,6 @@ struct PlanView: View {
             if refineNetScopes.contains("有线网") {
                 refineLabeledField(
                     "有线点位数",
-                    hint: "配普通接入层交换机",
                     placeholder: "如：120",
                     text: $refineWiredPoints
                 )
@@ -1605,7 +1605,6 @@ struct PlanView: View {
             if refineNetScopes.contains("监控网") {
                 refineLabeledField(
                     "摄像头个数",
-                    hint: "配小易 PoE 交换机",
                     placeholder: "如：24",
                     text: $refineCameraCount
                 )
@@ -1614,13 +1613,11 @@ struct PlanView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     refineLabeledField(
                         "单间数",
-                        hint: "配面板 AP",
                         placeholder: "如：20",
                         text: $refinePanelRooms
                     )
                     wirelessAreaGroup(
                         title: "室内开放区域",
-                        hint: "配吸顶 AP",
                         people: $refineIndoorPeople,
                         area: $refineIndoorArea,
                         peoplePlaceholder: "如：80",
@@ -1628,7 +1625,6 @@ struct PlanView: View {
                     )
                     wirelessAreaGroup(
                         title: "室外开放区域",
-                        hint: "配室外 AP",
                         people: $refineOutdoorPeople,
                         area: $refineOutdoorArea,
                         peoplePlaceholder: "如：50",
@@ -1648,23 +1644,18 @@ struct PlanView: View {
         .refineCard(radius: 10)
     }
 
-    private func refineLabeledField(_ title: String, hint: String = "", placeholder: String, text: Binding<String>) -> some View {
+    private func refineLabeledField(_ title: String, placeholder: String, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(WBTheme.ink)
-                if !hint.isEmpty {
-                    Text("（\(hint)）").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
-                }
-            }
+            Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(WBTheme.ink)
             TextField(placeholder, text: numericBinding(text))
                 .refineField()
                 .font(.system(size: 11))
         }
     }
 
-    private func wirelessAreaGroup(title: String, hint: String, people: Binding<String>, area: Binding<String>, peoplePlaceholder: String, areaPlaceholder: String) -> some View {
+    private func wirelessAreaGroup(title: String, people: Binding<String>, area: Binding<String>, peoplePlaceholder: String, areaPlaceholder: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("\(title)（\(hint)）").font(.system(size: 11, weight: .medium)).foregroundStyle(WBTheme.ink)
+            Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(WBTheme.ink)
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("人数（人）").font(.system(size: 10)).foregroundStyle(WBTheme.ink3)
@@ -1698,6 +1689,36 @@ struct PlanView: View {
                     .strokeBorder(selected ? WBTheme.accent.opacity(0.55) : WBTheme.line, lineWidth: 1)
             )
             .fixedSize()
+    }
+
+    /// 把完善需求弹窗里填的内容原样交给 core；推导与补层全在 core，UI 不写业务规则（R-01）。
+    private func buildRefinementJSON() -> String {
+        var ans: [String: String] = [:]
+        for (k, v) in answers {
+            let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { ans[k] = t }
+        }
+        let payload: [String: Any] = [
+            "scene": ans["q_place"] ?? "",
+            "terminals": refineScale.trimmingCharacters(in: .whitespacesAndNewlines),
+            "area": refineArea.trimmingCharacters(in: .whitespacesAndNewlines),
+            "wireless_tier": refineTier,
+            "brand": refineBrand,
+            "note": refineNote.trimmingCharacters(in: .whitespacesAndNewlines),
+            "scopes": Array(refineNetScopes).sorted(),
+            "wired_points": refineWiredPoints.trimmingCharacters(in: .whitespacesAndNewlines),
+            "camera_count": refineCameraCount.trimmingCharacters(in: .whitespacesAndNewlines),
+            "panel_rooms": refinePanelRooms.trimmingCharacters(in: .whitespacesAndNewlines),
+            "indoor_people": refineIndoorPeople.trimmingCharacters(in: .whitespacesAndNewlines),
+            "indoor_area": refineIndoorArea.trimmingCharacters(in: .whitespacesAndNewlines),
+            "outdoor_people": refineOutdoorPeople.trimmingCharacters(in: .whitespacesAndNewlines),
+            "outdoor_area": refineOutdoorArea.trimmingCharacters(in: .whitespacesAndNewlines),
+            "answers": ans,
+        ]
+        guard JSONSerialization.isValidJSONObject(payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+              let s = String(data: data, encoding: .utf8) else { return "" }
+        return s
     }
 
     private var refineSheet: some View {
@@ -1836,6 +1857,7 @@ struct PlanView: View {
                         parts.append("已答问题 \(answeredCount) 项")
                     }
                     refineSummary = parts.isEmpty ? "完善需求已保存（未填写补充项）" : "完善需求已保存：" + parts.joined(separator: "；")
+                    submittedRefinementJSON = buildRefinementJSON()
                     model.log(refineSummary)
                     previewModel.parse(text: draft)
                     flowStage = 2

@@ -17,6 +17,7 @@ pub mod link;
 pub mod paths;
 pub mod plan;
 pub mod plan_preview;
+pub mod refine;
 pub mod text_request;
 
 use std::fmt;

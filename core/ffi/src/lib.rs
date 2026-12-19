@@ -1261,7 +1261,7 @@ pub struct PlanPreviewView {
 /// 把指定档位的核心结果按对外白名单导出为 CSV（D-770 守卫校验后原子落盘，本机审计 append-only）。
 #[uniffi::export]
 pub fn export_plan_csv(text: String, tier_key: String, path: String) -> String {
-    export_plan_csv_impl(&text, &tier_key, &path, &[], &[])
+    export_plan_csv_impl(&text, &tier_key, &path, &[], &[], "")
 }
 
 /// D-823：带外网宽带补充的导出入口；与 `plan_preview_with_broadband` 用同一套 gateway 选型结果，
@@ -1274,7 +1274,21 @@ pub fn export_plan_csv_with_broadband(
     broadband_rates: Vec<String>,
     leased_rates: Vec<String>,
 ) -> String {
-    export_plan_csv_impl(&text, &tier_key, &path, &broadband_rates, &leased_rates)
+    export_plan_csv_impl(&text, &tier_key, &path, &broadband_rates, &leased_rates, "")
+}
+
+/// D-825：带完善需求 JSON 的导出入口；与 `plan_preview_with_refinement` 同一套需求落点，
+/// 保证页面上补齐的场景网络需求 / 终端规模等也进入导出方案。
+#[uniffi::export]
+pub fn export_plan_csv_with_refinement(
+    text: String,
+    tier_key: String,
+    path: String,
+    broadband_rates: Vec<String>,
+    leased_rates: Vec<String>,
+    refinement_json: String,
+) -> String {
+    export_plan_csv_impl(&text, &tier_key, &path, &broadband_rates, &leased_rates, &refinement_json)
 }
 
 fn export_plan_csv_impl(
@@ -1283,8 +1297,9 @@ fn export_plan_csv_impl(
     path: &str,
     broadband_rates: &[String],
     leased_rates: &[String],
+    refinement_json: &str,
 ) -> String {
-    match export_plan_csv_inner(text, tier_key, path, broadband_rates, leased_rates) {
+    match export_plan_csv_inner(text, tier_key, path, broadband_rates, leased_rates, refinement_json) {
         Ok(p) => serde_json::json!({"ok": true, "path": p}).to_string(),
         Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
     }
@@ -1296,11 +1311,13 @@ fn export_plan_csv_inner(
     path: &str,
     broadband_rates: &[String],
     leased_rates: &[String],
+    refinement_json: &str,
 ) -> Result<String, String> {
-    let out = ictwb_ingest::plan_preview::plan_preview_with_wan(
+    let out = ictwb_ingest::plan_preview::plan_preview_with_refinement(
         text,
         broadband_rates,
         leased_rates,
+        refinement_json,
         None,
     )
     .map_err(|e| format!("核心解析失败：{e}"))?;
@@ -1449,6 +1466,23 @@ pub fn plan_preview_with_broadband(
         &text,
         &broadband_rates,
         &leased_rates,
+        None,
+    ))
+}
+
+/// D-825：带完善需求 JSON（场景 / 规模 / 覆盖面积 / 场景网络需求等）的三档预览。
+#[uniffi::export]
+pub fn plan_preview_with_refinement(
+    text: String,
+    broadband_rates: Vec<String>,
+    leased_rates: Vec<String>,
+    refinement_json: String,
+) -> PlanPreviewView {
+    plan_preview_view(ictwb_ingest::plan_preview::plan_preview_with_refinement(
+        &text,
+        &broadband_rates,
+        &leased_rates,
+        &refinement_json,
         None,
     ))
 }
@@ -1631,6 +1665,88 @@ mod tests {
             "有外网宽带时应补出出口网关：{:?}",
             balanced.rows.iter().map(|r| r.layer.as_str()).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn plan_preview_with_refinement_lands_scene_network_inputs() {
+        let refi = serde_json::json!({
+            "scene": "办公室",
+            "answers": {"q_place": "办公室", "q_mgmt": "要统一管"},
+            "terminals": "200",
+            "area": "1500",
+            "wireless_tier": "多层（含汇聚）",
+            "brand": "中性方案推荐",
+            "scopes": ["有线网", "监控网", "无线覆盖"],
+            "wired_points": "100",
+            "camera_count": "12",
+            "panel_rooms": "10",
+            "indoor_people": "80",
+            "indoor_area": "300",
+            "outdoor_people": "20",
+            "outdoor_area": "100"
+        })
+        .to_string();
+        let out = plan_preview_with_refinement(
+            "办公楼需要2台24个千兆电口接入交换机".to_string(),
+            Vec::new(),
+            Vec::new(),
+            refi,
+        );
+        assert_eq!(out.status, "parsed", "{:?}", out.error);
+        for needle in [
+            "有线网 100 个点位",
+            "补 5 台接入交换机",
+            "监控网 12 个摄像头",
+            "补 2 台",
+            "单间数 10 间",
+            "室内开放区域",
+            "补 3 台吸顶 AP",
+            "室外开放区域",
+            "补 1 台室外 AP",
+            "无线覆盖共 14 台 AP",
+            "补 1 台无线 PoE 接入交换机",
+            "多层（含汇聚）",
+            "补 1 台汇聚交换机",
+            "终端规模 200 个",
+            "覆盖面积 1500 ㎡",
+            "统一管理",
+            "品牌中性",
+        ] {
+            assert!(
+                out.notices.iter().any(|n| n.contains(needle)),
+                "缺提示「{needle}」：{:#?}",
+                out.notices
+            );
+        }
+        let balanced = out.tiers.iter().find(|t| t.tier == "balanced").expect("均衡档");
+        for needle in [
+            "有线接入交换机（按完善需求补的）",
+            "监控 PoE 接入交换机（按完善需求补的）",
+            "面板 AP（按完善需求单间数补的）",
+            "室内开放区域 AP（按完善需求补的）",
+            "室外开放区域 AP（按完善需求补的）",
+            "无线 PoE 接入交换机（按完善需求补的）",
+            "汇聚交换机（按完善需求无线层级补的）",
+            "无线控制器（按整网常规补的）",
+        ] {
+            assert!(
+                balanced.rows.iter().any(|r| r.layer.contains(needle)),
+                "方案缺层「{needle}」：{:#?}",
+                balanced.rows.iter().map(|r| r.layer.as_str()).collect::<Vec<_>>()
+            );
+        }
+        // 面板 / 吸顶 / 室外三种 AP 必须选到形态匹配的机型，不能三行同一个型号。
+        let ap_skus: Vec<&str> = balanced
+            .rows
+            .iter()
+            .filter(|r| r.layer.contains("AP（按完善需求"))
+            .map(|r| r.sku.as_str())
+            .collect();
+        assert_eq!(ap_skus.len(), 3, "三种 AP 行应各有一行：{ap_skus:?}");
+        let mut uniq = ap_skus.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 3, "面板/吸顶/室外 AP 选了重复型号：{ap_skus:?}");
     }
 
     #[test]

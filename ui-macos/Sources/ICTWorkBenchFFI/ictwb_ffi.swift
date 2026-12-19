@@ -2746,6 +2746,23 @@ public func exportPlanCsvWithBroadband(text: String, tierKey: String, path: Stri
 })
 }
 /**
+ * D-825：带完善需求 JSON 的导出入口；与 `plan_preview_with_refinement` 同一套需求落点，
+ * 保证页面上补齐的场景网络需求 / 终端规模等也进入导出方案。
+ */
+public func exportPlanCsvWithRefinement(text: String, tierKey: String, path: String, broadbandRates: [String], leasedRates: [String], refinementJson: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_export_plan_csv_with_refinement(
+        FfiConverterString.lower(text),
+        FfiConverterString.lower(tierKey),
+        FfiConverterString.lower(path),
+        FfiConverterSequenceString.lower(broadbandRates),
+        FfiConverterSequenceString.lower(leasedRates),
+        FfiConverterString.lower(refinementJson),uniffiCallStatus
+    )
+})
+}
+/**
  * 批量导入替代关系 CSV（表头：原型号,替代型号,关系类型,适用范围,差异说明,置信度,来源）。
  */
 public func importSubstitutionsCsv(csv: String) -> SubstitutionMutationView  {
@@ -2813,6 +2830,20 @@ public func planPreviewWithBroadband(text: String, broadbandRates: [String], lea
 })
 }
 /**
+ * D-825：带完善需求 JSON（场景 / 规模 / 覆盖面积 / 场景网络需求等）的三档预览。
+ */
+public func planPreviewWithRefinement(text: String, broadbandRates: [String], leasedRates: [String], refinementJson: String) -> PlanPreviewView  {
+    return try!  FfiConverterTypePlanPreviewView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_plan_preview_with_refinement(
+        FfiConverterString.lower(text),
+        FfiConverterSequenceString.lower(broadbandRates),
+        FfiConverterSequenceString.lower(leasedRates),
+        FfiConverterString.lower(refinementJson),uniffiCallStatus
+    )
+})
+}
+/**
  * 设置页只读快照：模型 / 出机白名单 / 权重配置 / 补参问题全部由 core 真值给出。
  */
 public func settingsSnapshot() -> SettingsSnapshot  {
@@ -2859,6 +2890,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ictwb_ffi_checksum_func_export_plan_csv_with_broadband() != 22087) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_ictwb_ffi_checksum_func_export_plan_csv_with_refinement() != 62607) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ictwb_ffi_checksum_func_import_substitutions_csv() != 33893) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -2875,6 +2909,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ictwb_ffi_checksum_func_plan_preview_with_broadband() != 48427) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ictwb_ffi_checksum_func_plan_preview_with_refinement() != 54606) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ictwb_ffi_checksum_func_settings_snapshot() != 39007) {

@@ -279,6 +279,11 @@ RustBuffer uniffi_ictwb_ffi_fn_func_export_plan_csv(RustBuffer text, RustBuffer 
 RustBuffer uniffi_ictwb_ffi_fn_func_export_plan_csv_with_broadband(RustBuffer text, RustBuffer tier_key, RustBuffer path, RustBuffer broadband_rates, RustBuffer leased_rates, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_EXPORT_PLAN_CSV_WITH_REFINEMENT
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_EXPORT_PLAN_CSV_WITH_REFINEMENT
+RustBuffer uniffi_ictwb_ffi_fn_func_export_plan_csv_with_refinement(RustBuffer text, RustBuffer tier_key, RustBuffer path, RustBuffer broadband_rates, RustBuffer leased_rates, RustBuffer refinement_json, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_IMPORT_SUBSTITUTIONS_CSV
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_IMPORT_SUBSTITUTIONS_CSV
 RustBuffer uniffi_ictwb_ffi_fn_func_import_substitutions_csv(RustBuffer csv, RustCallStatus *_Nonnull out_status
@@ -308,6 +313,11 @@ RustBuffer uniffi_ictwb_ffi_fn_func_plan_preview(RustBuffer text, RustCallStatus
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_PLAN_PREVIEW_WITH_BROADBAND
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_PLAN_PREVIEW_WITH_BROADBAND
 RustBuffer uniffi_ictwb_ffi_fn_func_plan_preview_with_broadband(RustBuffer text, RustBuffer broadband_rates, RustBuffer leased_rates, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_PLAN_PREVIEW_WITH_REFINEMENT
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_PLAN_PREVIEW_WITH_REFINEMENT
+RustBuffer uniffi_ictwb_ffi_fn_func_plan_preview_with_refinement(RustBuffer text, RustBuffer broadband_rates, RustBuffer leased_rates, RustBuffer refinement_json, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_FN_FUNC_SETTINGS_SNAPSHOT
@@ -618,6 +628,12 @@ uint16_t uniffi_ictwb_ffi_checksum_func_export_plan_csv_with_broadband(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_EXPORT_PLAN_CSV_WITH_REFINEMENT
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_EXPORT_PLAN_CSV_WITH_REFINEMENT
+uint16_t uniffi_ictwb_ffi_checksum_func_export_plan_csv_with_refinement(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_IMPORT_SUBSTITUTIONS_CSV
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_IMPORT_SUBSTITUTIONS_CSV
 uint16_t uniffi_ictwb_ffi_checksum_func_import_substitutions_csv(void
@@ -651,6 +667,12 @@ uint16_t uniffi_ictwb_ffi_checksum_func_plan_preview(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_PLAN_PREVIEW_WITH_BROADBAND
 #define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_PLAN_PREVIEW_WITH_BROADBAND
 uint16_t uniffi_ictwb_ffi_checksum_func_plan_preview_with_broadband(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_PLAN_PREVIEW_WITH_REFINEMENT
+#define UNIFFI_FFIDEF_UNIFFI_ICTWB_FFI_CHECKSUM_FUNC_PLAN_PREVIEW_WITH_REFINEMENT
+uint16_t uniffi_ictwb_ffi_checksum_func_plan_preview_with_refinement(void
     
 );
 #endif

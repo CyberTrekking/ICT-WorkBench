@@ -616,7 +616,19 @@ fn parse_expect(items: &[serde_json::Value]) -> Result<Vec<Expectation>, String>
     let mut out = Vec::new();
     for item in items {
         let slot = item.get("slot").and_then(|x| x.as_str()).ok_or("expect 项缺 slot")?;
-        let demand = item.get("demand").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let demand = item
+            .get("demand")
+            .and_then(|x| x.as_f64())
+            .or_else(|| {
+                // 自然语言解析层对室外 AP 写的是字符串 `outdoor`，映射到形态编码 4；
+                // 否则会被当成 0 而等于没有偏好。
+                if slot == "form" && item.get("demand").and_then(|x| x.as_str()) == Some("outdoor") {
+                    Some(4.0)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0.0);
         out.push(Expectation::new(slot, demand));
     }
     Ok(out)
@@ -1074,7 +1086,19 @@ pub fn load_candidates(
         // 结果是「有这个参数但引擎读不到」——D-477 的 layer3 一开始就是这样被吃掉的。
         // 布尔在这里折成 1.0 / 0.0，`Kind::Present` 正好认这两个值。
         let raw = r.2.trim();
-        let parsed = raw.parse::<f64>().ok().or_else(|| {
+        // form 槽（AP 形态）在库里是中文值，不是数字；不折成编码的话读取时会被静默丢掉，
+        // 「配面板 AP / 吸顶 AP / 室外 AP」就没法真正落到选型。编码：面板=1、吸顶=2、室外=4。
+        let form_code = if r.1 == "form" {
+            match raw {
+                "面板AP" => Some(1.0),
+                "吸顶AP" => Some(2.0),
+                "室外AP" => Some(4.0),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let parsed = raw.parse::<f64>().ok().or(form_code).or_else(|| {
             match raw.to_ascii_lowercase().as_str() {
                 "true" | "yes" | "是" | "有" | "支持" => Some(1.0),
                 "false" | "no" | "否" | "无" | "不支持" => Some(0.0),
@@ -5938,6 +5962,16 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
         return if notes.is_empty() { None } else { Some(notes.join("\n")) };
     }
 
+    // D-825：壳层补问「这些无线要不要统一管理」的答案落地。
+    // - 答「不用，各管各的」：即使 ≥100 台也不自动配本地 AC（客户明确选择）；
+    // - 答「要统一管」：不足 100 台也按需补 1 台能管得下整网的 AC。
+    let need_ac_pref = demand.ctx.get("need_ac").map(String::as_str);
+    if need_ac_pref == Some("false") {
+        return Some(format!(
+            "· 本方案 {aps} 台 AP：按你在完善需求里选的「不用统一管理」，不自动配本地无线控制器；若现场要集中纳管，可改选「要统一管」或另配 AC"
+        ));
+    }
+
     // D-576（用户 2026-12-11 当场定性）：光 AP 能被独立控制器纳管，不是只能靠云。
     //
     // **证据必须分两层说，混说就是造假**（review 285 的打回点）：
@@ -5966,7 +6000,13 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
         matches!(l.class.as_deref(), Some("ap") | Some("optical_ap"))
             && (l.label.contains("按端口写的") || l.label.contains("按 1 台占位"))
     });
-    let floor = if optical_day { GATEWAY_MAX_APS + 1 } else { 100 };
+    let floor = if need_ac_pref == Some("true") {
+        0
+    } else if optical_day {
+        GATEWAY_MAX_APS + 1
+    } else {
+        100
+    };
     if aps < floor {
         // D-358：不足 100 台不单独配，由出口网关自带 AC 承担——但必须把「谁在管」说出来（D-276②）。
         // review 282 ⑤：原来写「由出口网关自带 AC 或云平台统一管理」——网关侧 0 台登记了
@@ -6053,7 +6093,12 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
         "若现场走云平台管理、不需要本地 AC，可整层删掉"
     };
     Some(format!(
-        "· 本方案 {aps} 台 AP（连交换机共 {need} 台），按 D-358 单独配 1 台无线控制器：在能管得下 {need} 台的机型里取成本最低的那台；{tail}"
+        "· 本方案 {aps} 台 AP（连交换机共 {need} 台），{} 1 台无线控制器：在能管得下 {need} 台的机型里取成本最低的那台；{tail}",
+        if need_ac_pref == Some("true") {
+            "按你在完善需求里选的「要统一管理」补"
+        } else {
+            "按 D-358 单独配"
+        }
     ))
 }
 

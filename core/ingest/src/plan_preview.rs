@@ -198,6 +198,19 @@ pub fn plan_preview_with_wan(
     leased_rates: &[String],
     root: Option<&std::path::Path>,
 ) -> Result<PlanPreviewOutcome, String> {
+    plan_preview_with_refinement(text, broadband_rates, leased_rates, "", root)
+}
+
+/// D-825：带完善需求 JSON（场景 / 规模 / 覆盖面积 / 场景网络需求等）的只读预览入口。
+/// 所有推导与自动补层都在 core `refine` 模块完成，壳层只负责把填写内容原样传进来。
+pub fn plan_preview_with_refinement(
+    text: &str,
+    broadband_rates: &[String],
+    leased_rates: &[String],
+    refinement_json: &str,
+    root: Option<&std::path::Path>,
+) -> Result<PlanPreviewOutcome, String> {
+    let refinement = crate::refine::Refinement::parse(refinement_json)?;
     // 资源路径统一由 root（仓库/安装目录）解析；未给 root 时从当前目录向上找仓库根。
     let root_buf = root.map(|p| p.to_path_buf()).or_else(find_repo_root);
     let res = |rel: &str| -> Option<String> {
@@ -208,7 +221,23 @@ pub fn plan_preview_with_wan(
             .map(|p| p.to_string_lossy().to_string())
     };
     let (cap, cap_warning) = text_request::load_capacity(None);
-    let parsed = text_request::parse_text(text, &cap);
+    // 补充说明进同一条解析入口；若补充说明把整句解析带偏成拒答，则退回原需求文本并出声，不破坏原需求。
+    let mut note_warning: Option<String> = None;
+    let parsed = if !refinement.note.trim().is_empty() {
+        let combined = format!("{}\n{}", text.trim_end(), refinement.note.trim());
+        match text_request::parse_text(&combined, &cap) {
+            out @ TextParseOutcome::Parsed { .. } => out,
+            _ => {
+                note_warning = Some(format!(
+                    "· 完善需求：补充说明「{}」未能并入结构化需求，按原需求文本解析",
+                    refinement.note.trim()
+                ));
+                text_request::parse_text(text, &cap)
+            }
+        }
+    } else {
+        text_request::parse_text(text, &cap)
+    };
     let (status, human, normalization_line, demand_value) = match parsed {
         TextParseOutcome::Parsed {
             human,
@@ -259,6 +288,10 @@ pub fn plan_preview_with_wan(
         .and_then(|v| v.as_array())
         .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
         .unwrap_or_default();
+    let mut refinement_notices = crate::refine::apply_refinement(&mut demand, &refinement);
+    if let Some(w) = note_warning {
+        refinement_notices.push(w);
+    }
 
     let dbp = res(".local/ictwb.db").unwrap_or_else(|| ".local/ictwb.db".into());
     let regp = res("core/registry/slot-registry.yaml")
@@ -276,6 +309,7 @@ pub fn plan_preview_with_wan(
 
     let mut cands = plan::load_candidates(&db, &classes, demand.optical_ok);
     let mut notices: Vec<String> = Vec::new();
+    notices.extend(refinement_notices);
     // D-823：外网宽带在补网关之前先落进需求上下文，单层需求也能据此补出口网关。
     notices.extend(plan::set_wan_bandwidth(&mut demand, broadband_rates, leased_rates));
     for m in plan::filter_home_routers(&mut cands, &demand) {

@@ -12,6 +12,7 @@ public final class WorkbenchModel {
     public private(set) var lastPlanText: String = ""
     public private(set) var lastBroadbandRates: [String] = []
     public private(set) var lastLeasedRates: [String] = []
+    public private(set) var lastRefinementJSON: String = ""
     public var selectedTier: String = "balanced"
     public private(set) var auditLog: [String] = []
     public private(set) var exportMessage: String = ""
@@ -37,11 +38,22 @@ public final class WorkbenchModel {
         loadLibrary()
     }
 
-    public func runPlan(text: String, broadbandRates: [String] = [], leasedRates: [String] = []) {
+    public func runPlan(
+        text: String,
+        broadbandRates: [String] = [],
+        leasedRates: [String] = [],
+        refinementJSON: String = ""
+    ) {
         lastPlanText = text
         lastBroadbandRates = broadbandRates
         lastLeasedRates = leasedRates
-        plan = planPreviewWithBroadband(text: text, broadbandRates: broadbandRates, leasedRates: leasedRates)
+        lastRefinementJSON = refinementJSON
+        plan = planPreviewWithRefinement(
+            text: text,
+            broadbandRates: broadbandRates,
+            leasedRates: leasedRates,
+            refinementJson: refinementJSON
+        )
         log("生成三档方案 · 档位数 \(plan?.tiers.count ?? 0)")
     }
 
@@ -63,12 +75,13 @@ public final class WorkbenchModel {
     }
 
     public func export(text: String, tier: String, path: String, logPath: Bool = true) {
-        let raw = exportPlanCsvWithBroadband(
+        let raw = exportPlanCsvWithRefinement(
             text: text,
             tierKey: tier,
             path: path,
             broadbandRates: lastBroadbandRates,
-            leasedRates: lastLeasedRates
+            leasedRates: lastLeasedRates,
+            refinementJson: lastRefinementJSON
         )
         if let data = raw.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
