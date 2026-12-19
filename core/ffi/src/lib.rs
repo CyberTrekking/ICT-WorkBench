@@ -1261,15 +1261,49 @@ pub struct PlanPreviewView {
 /// 把指定档位的核心结果按对外白名单导出为 CSV（D-770 守卫校验后原子落盘，本机审计 append-only）。
 #[uniffi::export]
 pub fn export_plan_csv(text: String, tier_key: String, path: String) -> String {
-    match export_plan_csv_inner(&text, &tier_key, &path) {
+    export_plan_csv_impl(&text, &tier_key, &path, &[], &[])
+}
+
+/// D-823：带外网宽带补充的导出入口；与 `plan_preview_with_broadband` 用同一套 gateway 选型结果，
+/// 避免方案页与导出件出两套网关配置。
+#[uniffi::export]
+pub fn export_plan_csv_with_broadband(
+    text: String,
+    tier_key: String,
+    path: String,
+    broadband_rates: Vec<String>,
+    leased_rates: Vec<String>,
+) -> String {
+    export_plan_csv_impl(&text, &tier_key, &path, &broadband_rates, &leased_rates)
+}
+
+fn export_plan_csv_impl(
+    text: &str,
+    tier_key: &str,
+    path: &str,
+    broadband_rates: &[String],
+    leased_rates: &[String],
+) -> String {
+    match export_plan_csv_inner(text, tier_key, path, broadband_rates, leased_rates) {
         Ok(p) => serde_json::json!({"ok": true, "path": p}).to_string(),
         Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
     }
 }
 
-fn export_plan_csv_inner(text: &str, tier_key: &str, path: &str) -> Result<String, String> {
-    let out = ictwb_ingest::plan_preview::plan_preview(text, None)
-        .map_err(|e| format!("核心解析失败：{e}"))?;
+fn export_plan_csv_inner(
+    text: &str,
+    tier_key: &str,
+    path: &str,
+    broadband_rates: &[String],
+    leased_rates: &[String],
+) -> Result<String, String> {
+    let out = ictwb_ingest::plan_preview::plan_preview_with_wan(
+        text,
+        broadband_rates,
+        leased_rates,
+        None,
+    )
+    .map_err(|e| format!("核心解析失败：{e}"))?;
     let tier = out
         .tiers
         .iter()
@@ -1324,9 +1358,10 @@ fn export_plan_csv_inner(text: &str, tier_key: &str, path: &str) -> Result<Strin
     Ok(path.to_string())
 }
 
-#[uniffi::export]
-pub fn plan_preview(text: String) -> PlanPreviewView {
-    match ictwb_ingest::plan_preview::plan_preview(&text, None) {
+fn plan_preview_view(
+    res: Result<ictwb_ingest::plan_preview::PlanPreviewOutcome, String>,
+) -> PlanPreviewView {
+    match res {
         Ok(out) => PlanPreviewView {
             status: out.status,
             human: out.human,
@@ -1396,6 +1431,26 @@ pub fn plan_preview(text: String) -> PlanPreviewView {
             tiers: Vec::new(),
         },
     }
+}
+
+#[uniffi::export]
+pub fn plan_preview(text: String) -> PlanPreviewView {
+    plan_preview_view(ictwb_ingest::plan_preview::plan_preview(&text, None))
+}
+
+/// D-823：带外网宽带逐条速率（Mbps 字符串）的三档预览；总带宽会落成出口网关端口速率硬门槛。
+#[uniffi::export]
+pub fn plan_preview_with_broadband(
+    text: String,
+    broadband_rates: Vec<String>,
+    leased_rates: Vec<String>,
+) -> PlanPreviewView {
+    plan_preview_view(ictwb_ingest::plan_preview::plan_preview_with_wan(
+        &text,
+        &broadband_rates,
+        &leased_rates,
+        None,
+    ))
 }
 
 #[cfg(test)]
@@ -1555,6 +1610,27 @@ mod tests {
         assert!(!out.human.is_empty());
         assert!(!out.tiers.is_empty());
         assert!(out.tiers.iter().any(|t| !t.rows.is_empty()));
+    }
+
+    #[test]
+    fn plan_preview_with_broadband_feeds_gateway_speed() {
+        let out = plan_preview_with_broadband(
+            "办公楼需要2台24个千兆电口接入交换机".to_string(),
+            vec!["1000".to_string(), "1000".to_string()],
+            Vec::new(),
+        );
+        assert_eq!(out.status, "parsed", "{:?}", out.error);
+        assert!(
+            out.notices.iter().any(|n| n.contains("外网宽带合计 2000 Mbps") && n.contains("2.5G 口")),
+            "外网宽带应落成网关 2.5G 门槛：{:?}",
+            out.notices
+        );
+        let balanced = out.tiers.iter().find(|t| t.tier == "balanced").expect("均衡档");
+        assert!(
+            balanced.rows.iter().any(|r| r.layer.contains("出口网关")),
+            "有外网宽带时应补出出口网关：{:?}",
+            balanced.rows.iter().map(|r| r.layer.as_str()).collect::<Vec<_>>()
+        );
     }
 
     #[test]

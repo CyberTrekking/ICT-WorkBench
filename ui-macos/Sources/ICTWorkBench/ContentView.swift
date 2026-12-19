@@ -653,6 +653,8 @@ struct PlanView: View {
     @State private var broadbandRates: [String] = []
     @State private var leasedCount = 0
     @State private var leasedRates: [String] = []
+    @State private var submittedBroadbandRates: [String] = []
+    @State private var submittedLeasedRates: [String] = []
     @State private var activeTier = "balanced"
     @State private var confirmed: Set<String> = []
     @State private var overrides: [String: String] = [:]
@@ -796,7 +798,7 @@ struct PlanView: View {
             draft = "24 口千兆接入交换机 2 台，需 PoE 供电，端口数不少于 24，带机量约 30"
             parsedText = draft
             previewModel.parse(text: draft)
-            model.runPlan(text: draft)
+            model.runPlan(text: draft, broadbandRates: submittedBroadbandRates, leasedRates: submittedLeasedRates)
             flowStage = 2
             if let t = model.plan?.tiers.first(where: { $0.tier == "balanced" }) {
                 activeTier = t.tier
@@ -929,7 +931,7 @@ struct PlanView: View {
                     case 1:
                         showRefineSheet = true
                     default:
-                        model.runPlan(text: draft)
+                        model.runPlan(text: draft, broadbandRates: submittedBroadbandRates, leasedRates: submittedLeasedRates)
                         activeTier = (model.plan?.tiers.contains(where: { $0.tier == "balanced" }) == true ? "balanced" : (model.plan?.tiers.first?.tier ?? "balanced"))
                         exportPath = WorkbenchFormat.exportTargetName(activeTier)
                     }
@@ -1047,7 +1049,7 @@ struct PlanView: View {
             ProgressView(value: progress)
             Text("\(Int(progress * 100))%").font(.caption).foregroundStyle(.secondary)
             Button("生成三档方案（只读预览）") {
-                model.runPlan(text: draft)
+                model.runPlan(text: draft, broadbandRates: submittedBroadbandRates, leasedRates: submittedLeasedRates)
                 activeTier = (model.plan?.tiers.contains(where: { $0.tier == "balanced" }) == true ? "balanced" : (model.plan?.tiers.first?.tier ?? "balanced"))
                 exportPath = WorkbenchFormat.exportTargetName(activeTier)
             }
@@ -1102,6 +1104,17 @@ struct PlanView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.wbPressable)
+                }
+            }
+            let wanNotices = plan.notices.filter { $0.contains("外网宽带") }
+            if !wanNotices.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(wanNotices, id: \.self) { notice in
+                        Text(notice.replacingOccurrences(of: "· ", with: ""))
+                            .font(.system(size: 10))
+                            .foregroundStyle(WBTheme.accentInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             if let tier = selectedTier {
@@ -1779,14 +1792,20 @@ struct PlanView: View {
                         let rates = (0..<broadbandCount).map { i in
                             (i < broadbandRates.count ? broadbandRates[i] : "1000").trimmingCharacters(in: .whitespacesAndNewlines)
                         }
+                        submittedBroadbandRates = rates
                         parts.append("普通宽带 \(broadbandCount) 条（每条速率 \(rates.joined(separator: " / ")) Mbps）")
+                    } else {
+                        submittedBroadbandRates = []
                     }
                     if leasedCount > 0 {
                         let rates = (0..<leasedCount).map { i in
-                            let v = (i < leasedRates.count ? leasedRates[i] : "").trimmingCharacters(in: .whitespacesAndNewlines)
-                            return v.isEmpty ? "未填" : "\(v) Mbps"
+                            (i < leasedRates.count ? leasedRates[i] : "").trimmingCharacters(in: .whitespacesAndNewlines)
                         }
-                        parts.append("专线 \(leasedCount) 条（每条速率 \(rates.joined(separator: " / "))）")
+                        submittedLeasedRates = rates
+                        let shown = rates.map { $0.isEmpty ? "未填" : "\($0) Mbps" }
+                        parts.append("专线 \(leasedCount) 条（每条速率 \(shown.joined(separator: " / "))）")
+                    } else {
+                        submittedLeasedRates = []
                     }
                     if !refineNetScopes.isEmpty {
                         var net: [String] = []

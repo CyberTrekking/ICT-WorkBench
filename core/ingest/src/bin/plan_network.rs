@@ -1003,6 +1003,10 @@ fn main() {
             println!("{msg}");
         }
     }
+    // D-823：需求 JSON 的 ctx.wan_bandwidth_mbps（外网宽带合计）落成出口网关端口速率门槛。
+    if let Some(msg) = ictwb_ingest::plan::apply_wan_bandwidth(&mut demand) {
+        println!("{msg}");
+    }
 
     // round 306（用户 2026-12-11 拍板，收 review 304 的裁定）：客户只写「出口网关」、不写端口要求时，
     // 也要按下游台数给这行补电口门槛——只写品类不等于放弃「接得下」。

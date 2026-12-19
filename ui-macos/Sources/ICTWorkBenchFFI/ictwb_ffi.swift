@@ -2730,6 +2730,22 @@ public func exportPlanCsv(text: String, tierKey: String, path: String) -> String
 })
 }
 /**
+ * D-823：带外网宽带补充的导出入口；与 `plan_preview_with_broadband` 用同一套 gateway 选型结果，
+ * 避免方案页与导出件出两套网关配置。
+ */
+public func exportPlanCsvWithBroadband(text: String, tierKey: String, path: String, broadbandRates: [String], leasedRates: [String]) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_export_plan_csv_with_broadband(
+        FfiConverterString.lower(text),
+        FfiConverterString.lower(tierKey),
+        FfiConverterString.lower(path),
+        FfiConverterSequenceString.lower(broadbandRates),
+        FfiConverterSequenceString.lower(leasedRates),uniffiCallStatus
+    )
+})
+}
+/**
  * 批量导入替代关系 CSV（表头：原型号,替代型号,关系类型,适用范围,差异说明,置信度,来源）。
  */
 public func importSubstitutionsCsv(csv: String) -> SubstitutionMutationView  {
@@ -2784,6 +2800,19 @@ public func planPreview(text: String) -> PlanPreviewView  {
 })
 }
 /**
+ * D-823：带外网宽带逐条速率（Mbps 字符串）的三档预览；总带宽会落成出口网关端口速率硬门槛。
+ */
+public func planPreviewWithBroadband(text: String, broadbandRates: [String], leasedRates: [String]) -> PlanPreviewView  {
+    return try!  FfiConverterTypePlanPreviewView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ictwb_ffi_fn_func_plan_preview_with_broadband(
+        FfiConverterString.lower(text),
+        FfiConverterSequenceString.lower(broadbandRates),
+        FfiConverterSequenceString.lower(leasedRates),uniffiCallStatus
+    )
+})
+}
+/**
  * 设置页只读快照：模型 / 出机白名单 / 权重配置 / 补参问题全部由 core 真值给出。
  */
 public func settingsSnapshot() -> SettingsSnapshot  {
@@ -2827,6 +2856,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ictwb_ffi_checksum_func_export_plan_csv() != 48845) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_ictwb_ffi_checksum_func_export_plan_csv_with_broadband() != 22087) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ictwb_ffi_checksum_func_import_substitutions_csv() != 33893) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -2840,6 +2872,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ictwb_ffi_checksum_func_plan_preview() != 34248) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ictwb_ffi_checksum_func_plan_preview_with_broadband() != 48427) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ictwb_ffi_checksum_func_settings_snapshot() != 39007) {

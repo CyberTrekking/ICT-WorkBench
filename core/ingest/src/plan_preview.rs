@@ -187,6 +187,17 @@ pub fn plan_preview(
     text: &str,
     root: Option<&std::path::Path>,
 ) -> Result<PlanPreviewOutcome, String> {
+    plan_preview_with_wan(text, &[], &[], root)
+}
+
+/// D-823：带外网宽带逐条速率（Mbps 字符串）的只读预览入口。
+/// 普通宽带未填按默认 1000Mbps、专线未填跳过；算出的总带宽会落成出口网关速率硬门槛。
+pub fn plan_preview_with_wan(
+    text: &str,
+    broadband_rates: &[String],
+    leased_rates: &[String],
+    root: Option<&std::path::Path>,
+) -> Result<PlanPreviewOutcome, String> {
     // 资源路径统一由 root（仓库/安装目录）解析；未给 root 时从当前目录向上找仓库根。
     let root_buf = root.map(|p| p.to_path_buf()).or_else(find_repo_root);
     let res = |rel: &str| -> Option<String> {
@@ -232,7 +243,7 @@ pub fn plan_preview(
             });
         }
     };
-    let demand = demand_from_value(&demand_value)?;
+    let mut demand = demand_from_value(&demand_value)?;
     let parse_notes = demand_value
         .get("parse_notes")
         .and_then(|v| v.as_array())
@@ -265,6 +276,8 @@ pub fn plan_preview(
 
     let mut cands = plan::load_candidates(&db, &classes, demand.optical_ok);
     let mut notices: Vec<String> = Vec::new();
+    // D-823：外网宽带在补网关之前先落进需求上下文，单层需求也能据此补出口网关。
+    notices.extend(plan::set_wan_bandwidth(&mut demand, broadband_rates, leased_rates));
     for m in plan::filter_home_routers(&mut cands, &demand) {
         notices.push(m);
     }
@@ -273,7 +286,6 @@ pub fn plan_preview(
     let slots: Vec<String> = registry.slots.iter().map(|s| s.id.clone()).collect();
     let known = ictwb_match::rule_text::Known { slots: &slots, models: &models };
 
-    let mut demand = demand;
     plan::mark_poe_budget_required(&mut demand);
     if demand.rules.is_empty() {
         demand.rules = plan::load_rules(&db);
@@ -297,6 +309,10 @@ pub fn plan_preview(
         notices.push(msg);
     }
     if let Some(msg) = plan::apply_terminal_capacity(&mut demand) {
+        notices.push(msg);
+    }
+    // D-823：外网宽带合计 → 出口网关端口速率硬门槛（2000Mbps 要 2.5G 口）。
+    if let Some(msg) = plan::apply_wan_bandwidth(&mut demand) {
         notices.push(msg);
     }
     if let Some(msg) = plan::require_ports_for_explicit_gateway(&mut demand, &cands) {

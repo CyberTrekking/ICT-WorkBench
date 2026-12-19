@@ -213,10 +213,12 @@ mod tests {
         // round 446（P3-444-2）再补 combo_10g_ports（万兆复用单列，consumer=rule_only）
         // round 539（D-676）：再补 wifi_standard（无线制式），既入库也接判定 → 37 判定，
         // D-786：再补 web_managed / industrial_grade（仅内部池过滤用，consumer=rule_only），
-        // 总数 44 = 37 判定 + 2 上下文 + 5 只入库。
-        assert_eq!(r.slots.len(), 44, "37 判定 + 2 上下文 + 5 只入库");
+        // 总数 44 = 37 判定 + 2 上下文 + 5 只入库；
+        // D-823：copper_2_5g_ports 从只入库移进判定白名单（外网宽带 >1000Mbps 给出口网关加 2.5G 口门槛）
+        // → 38 判定 + 2 上下文 + 4 只入库，总数仍 44。
+        assert_eq!(r.slots.len(), 44, "38 判定 + 2 上下文 + 4 只入库");
         let judgeable = r.slots.iter().filter(|s| s.consumer.as_deref() != Some("rule_only")).count();
-        assert_eq!(judgeable, 37, "参与硬约束判定的 37 个");
+        assert_eq!(judgeable, 38, "参与硬约束判定的 38 个");
         assert!(r.is_partial());
         assert!(r.planned_total > 12);
         assert!(r.slots.iter().any(|s| s.id == "poe_in_w"), "T12 建议换入 poe_in_w");

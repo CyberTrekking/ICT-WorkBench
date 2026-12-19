@@ -81,6 +81,148 @@ pub struct LineSpec {
 /// 拿 AP 台数当终端数是另一回事（一台 AP 可能带几十个终端），那种「下限」要不要算，
 /// 属阈值口径，得走 D-117，不在选型里偷偷假设。
 /// 只约束出口层（`gateway` / `router`）：带机量是出口的指标，交换机不按它判。
+/// D-823（2026-12-19）：外网宽带录入 → 总带宽写进需求上下文，供出口网关选型使用。
+///
+/// 用户口径：外网宽带不是展示字段，必须进引擎落成网关选型依据（总带宽 2000Mbps → 配 2.5G 口）。
+/// 输入是逐条速率（Mbps 字符串）：普通宽带未填按默认 1000Mbps 计，专线未填跳过并出声；
+/// 这里只算「合计带宽」并落 `ctx.wan_bandwidth_mbps`，真正的硬门槛在 `apply_wan_bandwidth`。
+pub fn set_wan_bandwidth(
+    demand: &mut Demand,
+    broadband_rates: &[String],
+    leased_rates: &[String],
+) -> Vec<String> {
+    let mut notices = Vec::new();
+    let mut total = 0.0_f64;
+    let mut counted = 0u32;
+    for (i, raw) in broadband_rates.iter().enumerate() {
+        let t = raw.trim();
+        let v = if t.is_empty() {
+            // D-822 用户口径：普通宽带默认 1000Mbps。
+            1000.0
+        } else {
+            match parse_wan_rate(t) {
+                Some(v) => v,
+                None => {
+                    notices.push(format!(
+                        "· 普通宽带第 {} 条速率「{}」不是有效数字，未计入外网总带宽",
+                        i + 1,
+                        t
+                    ));
+                    continue;
+                }
+            }
+        };
+        total += v;
+        counted += 1;
+    }
+    for (i, raw) in leased_rates.iter().enumerate() {
+        let t = raw.trim();
+        if t.is_empty() {
+            notices.push(format!(
+                "· 专线第 {} 条未填速率，未计入外网总带宽",
+                i + 1
+            ));
+            continue;
+        }
+        match parse_wan_rate(t) {
+            Some(v) => {
+                total += v;
+                counted += 1;
+            }
+            None => notices.push(format!(
+                "· 专线第 {} 条速率「{}」不是有效数字，未计入外网总带宽",
+                i + 1,
+                t
+            )),
+        }
+    }
+    if counted == 0 {
+        if !broadband_rates.is_empty() || !leased_rates.is_empty() {
+            notices.push("· 外网宽带没有可用速率，未参与出口网关选型".into());
+        }
+        return notices;
+    }
+    demand
+        .ctx
+        .insert("wan_bandwidth_mbps".into(), num2(total));
+    notices
+}
+
+fn parse_wan_rate(raw: &str) -> Option<f64> {
+    let v = raw.trim().parse::<f64>().ok()?;
+    (v.is_finite() && v > 0.0).then_some(v)
+}
+
+fn format_wan_mbps(v: f64) -> String {
+    let s = num2(v);
+    if s.contains('.') {
+        s
+    } else {
+        format!("{}", s)
+    }
+}
+
+/// D-823：按外网宽带合计给出口网关（含自动补的）加端口速率硬门槛。
+///
+/// 门槛只落在官网直读、已验 E1 的端口槽上（R-11/R-13）：
+/// - 合计 ≤ 1000Mbps：千兆口足够，不加高速口门槛；
+/// - 1000 < 合计 ≤ 2500Mbps：至少 1 个 2.5G 电口（`copper_2_5g_ports ≥ 1`）；
+/// - 2500 < 合计 ≤ 10000Mbps：至少 1 个万兆光口（`fiber_10g_ports ≥ 1`）；
+/// - 合计 > 10000Mbps：至少 1 个 40G 光口（`fiber_40g_ports ≥ 1`）。
+pub fn apply_wan_bandwidth(demand: &mut Demand) -> Option<String> {
+    let raw = demand.ctx.get("wan_bandwidth_mbps")?.trim();
+    let total = parse_wan_rate(raw)?;
+    let gateways: Vec<usize> = demand
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| matches!(l.class.as_deref(), Some("gateway") | Some("router")))
+        .map(|(i, _)| i)
+        .collect();
+    if gateways.is_empty() {
+        return Some(format!(
+            "· 已录入外网宽带合计 {} Mbps，但本方案没有出口网关层，未用于网关选型",
+            format_wan_mbps(total)
+        ));
+    }
+    let (slot, label) = if total > 10_000.0 {
+        ("fiber_40g_ports", "40G 口")
+    } else if total > 2_500.0 {
+        ("fiber_10g_ports", "万兆口（10G）")
+    } else if total > 1_000.0 {
+        ("copper_2_5g_ports", "2.5G 口")
+    } else {
+        return Some(format!(
+            "· 外网宽带合计 {} Mbps，出口网关按千兆口即可，未加高速口门槛",
+            format_wan_mbps(total)
+        ));
+    };
+    let mut hit = 0usize;
+    for i in gateways {
+        let l = &mut demand.lines[i];
+        if l.hard.iter().any(|r| r.slot == slot) {
+            continue;
+        }
+        l.hard.push(Requirement {
+            slot: slot.into(),
+            kind: Kind::AtLeast(1.0),
+        });
+        hit += 1;
+    }
+    if hit == 0 {
+        return Some(format!(
+            "· 外网宽带合计 {} Mbps，出口网关已有至少 1 个{}的门槛，未重复添加",
+            format_wan_mbps(total),
+            label
+        ));
+    }
+    Some(format!(
+        "· 外网宽带合计 {} Mbps → 出口网关硬门槛：至少 1 个{}（按官网已验参数筛，不满足的型号直接淘汰）",
+        format_wan_mbps(total),
+        label
+    ))
+}
+
 pub fn apply_terminal_capacity(demand: &mut Demand) -> Option<String> {
     let n = demand.ctx.get("terminals").and_then(|v| v.trim().parse::<f64>().ok())?;
     if n <= 0.0 {
@@ -1095,8 +1237,12 @@ pub fn port_budget_note(slots: &[String], copper: f64, fiber: f64, combo: f64) -
 pub fn slot_label(slot: &str) -> &str {
     match slot {
         "copper_ports" => "电口数",
+        "copper_gige_ports" => "千兆电口数",
+        "copper_2_5g_ports" => "2.5G 电口数",
+        "copper_10g_ports" => "万兆电口数",
         "fiber_ports" => "光口数",
         "fiber_10g_ports" => "万兆光口数",
+        "fiber_40g_ports" => "40G 光口数",
         "combo_ports" => "千兆光电复用口数",
         "combo_10g_ports" => "万兆光电复用口数",
         "switch_capacity_gbps" => "交换容量(Gbps)",
@@ -6139,7 +6285,15 @@ pub fn ensure_gateway(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
         .lines
         .iter()
         .any(|l| matches!(l.class.as_deref(), Some("gateway") | Some("router")));
-    if has_gw || !looks_like_whole_network(demand) {
+    // D-823：录了外网宽带就说明这单要落地出网，哪怕原需求只有一层也按出口网关补出来，
+    // 否则「外网宽带 → 配 2.5G 口网关」在单层单里没有落点。
+    let has_wan_bandwidth = demand
+        .ctx
+        .get("wan_bandwidth_mbps")
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .is_some_and(|v| v > 0.0);
+    let whole = looks_like_whole_network(demand);
+    if has_gw || (!whole && !has_wan_bandwidth) {
         return None;
     }
     // 网关的 LAN 口得接得下所有接入交换机，否则就是「网关门数不够」——
@@ -6184,10 +6338,15 @@ pub fn ensure_gateway(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             kind: Kind::AtLeast(want.min(24) as f64),
         });
     }
+    let gw_label = if whole {
+        "出口网关（按整网常规补的，不需要可删）"
+    } else {
+        "出口网关（按外网宽带补的，不需要可删）"
+    };
     demand.lines.insert(
         0,
         LineSpec {
-            label: "出口网关（按整网常规补的，不需要可删）".into(),
+            label: gw_label.into(),
             class: Some("gateway".into()),
             qty: 1,
             hard,
@@ -6198,8 +6357,11 @@ pub fn ensure_gateway(demand: &mut Demand, cands: &[Cand]) -> Option<String> {
             layer: None,
         },
     );
-    let mut msg =
-        "方案里补了出口网关：整网要落地，总得有个出网的口子。这层是补的，不需要可以整层删掉。".to_string();
+    let mut msg = if whole {
+        "方案里补了出口网关：整网要落地，总得有个出网的口子。这层是补的，不需要可以整层删掉。".to_string()
+    } else {
+        "方案里补了出口网关：已录入外网宽带，需要一台网关落地出网。这层是补的，不需要可以整层删掉。".to_string()
+    };
     // 截断必须说出来。静默按 24 口封顶，等于给 30 台接入配一台 24 口网关，
     // 用户只会看到"配了台连不下的机器"，却不知道为什么（N-173-6）。
     if want > 24 {
@@ -11832,5 +11994,116 @@ mod d786_verified_filter_tests {
         let u = cs.iter().find(|c| c.sku == "UNVERIFIED").expect("候选");
         assert!(u.supply.get("__managed").is_none(), "未验证行不得派生网管");
         assert!(u.supply.get("__industrial").is_none(), "人工未核验行不得派生工业");
+    }
+}
+
+
+#[cfg(test)]
+mod d823_wan_bandwidth_tests {
+    use super::*;
+
+    fn demand_with_gateway() -> Demand {
+        parse_demand(
+            r#"{"title":"外网宽带测试","lines":[
+                {"label":"出口网关","class":"gateway","qty":1,"hard":[]},
+                {"label":"接入交换机","class":"switch","qty":2,"hard":[{"slot":"copper_ports","at_least":24}]}
+            ]}"#,
+        )
+        .expect("demand")
+    }
+
+    fn rates(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn two_gigabit_lines_require_25g_gateway_port() {
+        let mut d = demand_with_gateway();
+        let notes = set_wan_bandwidth(&mut d, &rates(&["1000", "1000"]), &[]);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(d.ctx.get("wan_bandwidth_mbps").map(String::as_str), Some("2000"));
+        let msg = apply_wan_bandwidth(&mut d).expect("应给出外网宽带门槛说明");
+        assert!(msg.contains("2000"), "{msg}");
+        assert!(msg.contains("2.5G"), "{msg}");
+        let gw = d.lines.iter().find(|l| l.class.as_deref() == Some("gateway")).unwrap();
+        assert!(
+            gw.hard.iter().any(|r| r.slot == "copper_2_5g_ports"
+                && matches!(r.kind, Kind::AtLeast(v) if (v - 1.0).abs() < 1e-9)),
+            "网关应拿到 2.5G 电口硬门槛：{:?}",
+            gw.hard
+        );
+    }
+
+    #[test]
+    fn one_gigabit_line_leaves_gateway_on_gigabit() {
+        let mut d = demand_with_gateway();
+        set_wan_bandwidth(&mut d, &rates(&["1000"]), &[]);
+        let msg = apply_wan_bandwidth(&mut d).expect("应说明按千兆口即可");
+        assert!(msg.contains("1000") && msg.contains("千兆口即可"), "{msg}");
+        let gw = d.lines.iter().find(|l| l.class.as_deref() == Some("gateway")).unwrap();
+        assert!(gw.hard.iter().all(|r| r.slot != "copper_2_5g_ports"));
+    }
+
+    #[test]
+    fn broadband_and_leased_lines_are_summed_together() {
+        let mut d = demand_with_gateway();
+        set_wan_bandwidth(&mut d, &rates(&["1000"]), &rates(&["1000"]));
+        assert_eq!(d.ctx.get("wan_bandwidth_mbps").map(String::as_str), Some("2000"));
+        let msg = apply_wan_bandwidth(&mut d).unwrap();
+        assert!(msg.contains("2.5G"), "{msg}");
+    }
+
+    #[test]
+    fn above_2500mbps_requires_10g_port() {
+        let mut d = demand_with_gateway();
+        set_wan_bandwidth(&mut d, &rates(&["1000", "1000", "1000"]), &[]);
+        assert_eq!(d.ctx.get("wan_bandwidth_mbps").map(String::as_str), Some("3000"));
+        let msg = apply_wan_bandwidth(&mut d).unwrap();
+        assert!(msg.contains("万兆"), "{msg}");
+        let gw = d.lines.iter().find(|l| l.class.as_deref() == Some("gateway")).unwrap();
+        assert!(gw.hard.iter().any(|r| r.slot == "fiber_10g_ports"));
+        assert!(gw.hard.iter().all(|r| r.slot != "copper_2_5g_ports"));
+    }
+
+    #[test]
+    fn blank_lease_rate_is_skipped_and_announced() {
+        let mut d = demand_with_gateway();
+        let notes = set_wan_bandwidth(&mut d, &rates(&["1000"]), &rates(&["", "2000"]));
+        assert!(notes.iter().any(|n| n.contains("专线第 1 条未填速率")), "{notes:?}");
+        assert_eq!(d.ctx.get("wan_bandwidth_mbps").map(String::as_str), Some("3000"));
+    }
+
+    #[test]
+    fn blank_broadband_rate_defaults_to_1000() {
+        let mut d = demand_with_gateway();
+        set_wan_bandwidth(&mut d, &rates(&["1000", ""]), &[]);
+        assert_eq!(d.ctx.get("wan_bandwidth_mbps").map(String::as_str), Some("2000"));
+    }
+
+    #[test]
+    fn apply_without_gateway_line_says_it_was_not_used() {
+        let mut d = parse_demand(
+            r#"{"title":"单层","lines":[{"label":"接入交换机","class":"switch","qty":2,"hard":[{"slot":"copper_ports","at_least":24}]}]}"#,
+        )
+        .unwrap();
+        set_wan_bandwidth(&mut d, &rates(&["1000", "1000"]), &[]);
+        let msg = apply_wan_bandwidth(&mut d).unwrap();
+        assert!(msg.contains("没有出口网关层"), "{msg}");
+    }
+
+    #[test]
+    fn broadband_alone_adds_gateway_and_applies_speed_requirement() {
+        let mut d = parse_demand(
+            r#"{"title":"单层","lines":[{"label":"接入交换机","class":"switch","qty":2,"hard":[{"slot":"copper_ports","at_least":24}]}]}"#,
+        )
+        .unwrap();
+        set_wan_bandwidth(&mut d, &rates(&["1000", "1000"]), &[]);
+        let msg = ensure_gateway(&mut d, &[]).expect("有外网宽带应补出口网关");
+        assert!(msg.contains("外网宽带"), "{msg}");
+        let gw = d.lines.iter().find(|l| l.class.as_deref() == Some("gateway")).expect("网关层");
+        assert!(gw.label.contains("按外网宽带补的"), "{}", gw.label);
+        apply_wan_bandwidth(&mut d).unwrap();
+        let gw = d.lines.iter().find(|l| l.class.as_deref() == Some("gateway")).unwrap();
+        assert!(gw.hard.iter().any(|r| r.slot == "copper_2_5g_ports"));
     }
 }

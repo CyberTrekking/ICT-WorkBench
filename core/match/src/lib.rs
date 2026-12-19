@@ -136,6 +136,9 @@ pub const REGISTERED_SLOTS: &[&str] = &[
     // 实测把容量/转发放开后会选到「16 个百兆口 + 1 个千兆口」的机型去接千兆需求。
     // 官网把两种口分列写着，单独存一列才判得出来。
     "copper_gige_ports",
+    // D-823：2.5G 电口数。外网宽带合计 >1000Mbps 时出口网关至少要有一个 2.5G 口，
+    // 这条硬门槛只能落在官网直读的「2.5G 电口数」上（E1，33 台有值，其中 5 台商用网关）。
+    "copper_2_5g_ports",
     // D-578（round 351，用户拍板「复用口单列、按真实物理口合成」）：
     // 复用口要进联合账（铜需求 + 光需求 ≤ 铜口 + 光口 − 复用口），就得能读它的值；
     // 读值走判断题的同一套证据权力，所以移进白名单。round 347 时它标注 pending，
@@ -515,6 +518,23 @@ mod tests {
             judge(&need10, Some(&f)),
             Verdict::Unknown(Unknown::Unregistered),
             "只标记不拦截等于没拦：未注册槽位必须判不出结论"
+        );
+    }
+
+    #[test]
+    fn copper_2_5g_ports_is_judgeable_after_d823() {
+        assert!(slot_judgeable("copper_2_5g_ports"));
+        let req = Requirement {
+            slot: "copper_2_5g_ports".into(),
+            kind: Kind::AtLeast(1.0),
+        };
+        assert_eq!(
+            judge(&req, Some(&fact("copper_2_5g_ports", Some(0.0), Grade::E1))),
+            Verdict::Violated(Violation::Below { have: 0.0, need: 1.0 })
+        );
+        assert_eq!(
+            judge(&req, Some(&fact("copper_2_5g_ports", Some(1.0), Grade::E1))),
+            Verdict::Satisfied
         );
     }
 
