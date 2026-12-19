@@ -265,9 +265,9 @@ items:
     parity: "A=B"
   - id: UI-S06
     page: 设置
-    feature: 显示与动效降级开关
+    feature: 显示与外观（外观模式 / 减少透明度 / 减少动态效果 / 全局背景图）
     source_line: 2062
-    semantic_map: "透明效果与动效两个独立开关，本地生效"
+    semantic_map: "一行卡片：跟随系统/浅色/深色外观、减少透明度、减少动态效果、上传/更换/清除全局背景图，本地生效"
     classification: must
     deprecated_note: "无"
     parity: "A=B"

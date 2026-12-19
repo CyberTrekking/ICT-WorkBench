@@ -26,6 +26,9 @@ struct ContentView: View {
     @State private var libraryExpanded = true
     @State private var librarySection: LibrarySection = .specs
     @AppStorage("ictwb.sidebar.width") private var sidebarWidth: Double = 184
+    @AppStorage("ictwb.display.appearance") private var appearance = WBAppearance.system.rawValue
+    @AppStorage("ictwb.display.transparency") private var transparency = true
+    @AppStorage("ictwb.display.motion") private var motion = true
     @Namespace private var navIndicator
     @State private var sidebarDragBase: Double?
     @State private var showLibraryFlyout = false
@@ -118,7 +121,9 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(minWidth: 1120, minHeight: 700)
-        .preferredColorScheme(.light)
+        .preferredColorScheme(WBAppearance(rawValue: appearance)?.colorScheme)
+        .environment(\.wbReduceTransparency, !transparency)
+        .environment(\.wbReduceMotion, !motion)
         .tint(WBTheme.accent)
         .foregroundStyle(WBTheme.ink)
         .font(.system(size: 13))
@@ -2732,8 +2737,11 @@ struct SettingsView: View {
     @State private var strict = true
     @AppStorage("ictwb.display.transparency") private var transparency = true
     @AppStorage("ictwb.display.motion") private var motion = true
+    @AppStorage("ictwb.display.appearance") private var appearance = WBAppearance.system.rawValue
+    @AppStorage("ictwb.display.backgroundPath") private var backgroundPath = ""
     @AppStorage("ictwb.official.brandDomains") private var brandDomains = ""
     @AppStorage("ictwb.official.apiBase") private var officialApiBase = ""
+    @State private var showBackgroundPicker = false
 
     var body: some View {
         modelCloudCard
@@ -2851,14 +2859,47 @@ struct SettingsView: View {
 
     private var displayCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("显示与动效降级").font(.headline)
-            Toggle("减少透明度", isOn: Binding(get: { !transparency }, set: { transparency = !$0 }))
-            Text("侧栏与控件层改为不透明底色，信息不丢失").font(.caption).foregroundStyle(.secondary)
-            Toggle("减少动态效果", isOn: Binding(get: { !motion }, set: { motion = !$0 }))
-            Text("禁用页面切换位移与融合动画，信息不丢失").font(.caption).foregroundStyle(.secondary)
+            Text("显示与外观").font(.headline)
+            HStack(spacing: 14) {
+                Picker("外观", selection: $appearance) {
+                    ForEach(WBAppearance.allCases, id: \.rawValue) { mode in
+                        Text(mode.label).tag(mode.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 210)
+
+                Toggle("减少透明度", isOn: Binding(get: { !transparency }, set: { transparency = !$0 }))
+                Toggle("减少动态效果", isOn: Binding(get: { !motion }, set: { motion = !$0 }))
+                Spacer(minLength: 0)
+                Button(customBackgroundActive ? "更换背景" : "上传背景") {
+                    showBackgroundPicker = true
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+                if customBackgroundActive {
+                    Button("清除背景") { clearBackground() }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                }
+            }
         }
         .cardStyle()
         .accessibilityIdentifier("UI-S06")
+        .fileImporter(isPresented: $showBackgroundPicker, allowedContentTypes: [.image]) { result in
+            guard case .success(let url) = result, let path = WBBackgroundStore.importImage(from: url) else { return }
+            backgroundPath = path
+        }
+    }
+
+    private var customBackgroundActive: Bool {
+        !backgroundPath.isEmpty && FileManager.default.fileExists(atPath: backgroundPath)
+    }
+
+    private func clearBackground() {
+        WBBackgroundStore.removeSaved()
+        backgroundPath = ""
     }
 
     private var systemConfigCard: some View {
