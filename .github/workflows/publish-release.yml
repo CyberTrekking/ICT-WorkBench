@@ -1,0 +1,69 @@
+name: publish-release
+
+# 手动把某次成功构建的安装包发布到 GitHub Release，并重算 Release 内全部资产的 SHA256SUMS.txt。
+# 适用场景：构建与发布拆开执行（例如 macOS 资产另行补充上传后重算校验和）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "包含 ictwb-* artifact 的 Actions 运行 ID"
+        required: true
+      tag:
+        description: "发布标签"
+        required: false
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: 发布构建产物
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          pattern: ictwb-*
+          path: dist
+          merge-multiple: true
+      - name: Publish assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          find dist -maxdepth 2 -type f -exec ls -lh {} \;
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$REPO" --clobber
+          else
+            gh release create "$TAG" dist/* --repo "$REPO" \
+              --title "ICT WorkBench $TAG" \
+              --notes "跨平台安装包：macOS (Apple Silicon) DMG 或同内容 ZIP、Windows x64 EXE（NSIS）、Linux x64 DEB。安装后应用显示名为「易配单」，项目与 Releases 主名称保持 ICT WorkBench。未签名包首次打开请按系统提示放行；已内置业务数据种子与离线 OCR/语义模型，安装后可直接使用。"
+          fi
+
+  checksums:
+    name: 重算 Release 校验和
+    needs: publish
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Recalculate SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rm -rf assets
+          mkdir -p assets
+          gh release download "$TAG" --repo "$REPO" --dir assets --pattern "*" --clobber
+          rm -f assets/SHA256SUMS.txt
+          (cd assets && find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt)
+          cat assets/SHA256SUMS.txt
+          gh release upload "$TAG" assets/SHA256SUMS.txt --repo "$REPO" --clobber
