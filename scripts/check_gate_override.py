@@ -37,6 +37,19 @@ from typing import Any, Dict, List, Set, Tuple
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
+# plans/027：所有子进程统一加 60 秒超时，防 measure_r 一类外部脚本挂死整道门禁。
+# 超时返回 rc=124（不是 PASS），由各检查按自身口径报 FAIL/异常，绝不静默放行。
+_SUBPROCESS_RUN = subprocess.run
+
+
+def _run_with_timeout(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess:
+    kwargs.setdefault("timeout", 60)
+    try:
+        return _SUBPROCESS_RUN(*args, **kwargs)
+    except subprocess.TimeoutExpired as exc:
+        cmd = exc.cmd if isinstance(exc.cmd, (list, tuple, str)) else str(exc.cmd)
+        return subprocess.CompletedProcess(cmd, 124, stdout=exc.stdout or "", stderr=f"TIMEOUT(60s): {cmd}")
+
 PASS = "PASS"
 FAIL = "FAIL"
 SKIP = "SKIP"
@@ -118,7 +131,7 @@ def _check_property_items(root: Path, runner: Path | None = None) -> List[Dict[s
         return [_check(pid, FAIL, "property_selftest.py 缺失") for pid in PROPERTY_IDS]
     checks: List[Dict[str, str]] = []
     for pid in PROPERTY_IDS:
-        proc = subprocess.run(
+        proc = _run_with_timeout(
             [sys.executable, str(runner), "--check", pid],
             cwd=str(root),
             capture_output=True,
@@ -398,7 +411,7 @@ def _check_release_trace(root: Path, review: Path | None = None) -> Dict[str, st
 
 def _yaml_to_obj(path: Path) -> Any:
     """用 ruby 的 YAML 解析（本机无 PyYAML）。失败即抛 RuntimeError。"""
-    proc = subprocess.run(
+    proc = _run_with_timeout(
         ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.dump(YAML.load_file(ARGV[0]))", str(path)],
         capture_output=True,
         text=True,
@@ -869,7 +882,7 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
     if not script.is_file():
         bad.append("缺 scripts/check_consistency.py")
     else:
-        r = subprocess.run([sys.executable, str(script), "--self-test"],
+        r = _run_with_timeout([sys.executable, str(script), "--self-test"],
                            capture_output=True, text=True, check=False)
         m = re.search(r"self-test:\s*(\d+)/(\d+) passed", r.stdout)
         if r.returncode != 0 or not m or m.group(1) != m.group(2):
@@ -892,7 +905,7 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
             if broken.read_text(encoding="utf-8") == cpath.read_text(encoding="utf-8"):
                 bad.append("无法构造改坏的契约副本（自测区分力未验证）")
             else:
-                rb = subprocess.run([sys.executable, str(script), "--self-test",
+                rb = _run_with_timeout([sys.executable, str(script), "--self-test",
                                      "--contract", str(broken)],
                                     capture_output=True, text=True, check=False)
                 if rb.returncode == 0:
@@ -933,7 +946,7 @@ def _check_composition_contract(root: Path) -> Dict[str, str]:
                 if not sp.is_file():
                     bad.append(f"缺 fixtures/composition/{sol}")
                     continue
-                rj = subprocess.run([sys.executable, str(script), "--edges",
+                rj = _run_with_timeout([sys.executable, str(script), "--edges",
                                      str(fx / "edges.csv"), "--solution", str(sp), "--json"],
                                     capture_output=True, text=True, check=False)
                 if rj.returncode != want_rc:
@@ -1011,7 +1024,7 @@ def _check_real_edge_integrity(root: Path) -> Dict[str, str]:
     roles = root / ".local" / "roles-266.csv"
     if roles.is_file():
         cmd += ["--roles", str(roles)]
-    rr = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    rr = _run_with_timeout(cmd, capture_output=True, text=True, check=False)
     if rr.returncode == 2:
         head = [ln for ln in rr.stdout.splitlines() if "EDGE_TABLE_INVALID" in ln][:3]
         bad.append("真实边完整性不合格：" + ("；".join(head) or rr.stdout.strip()[:120]))
@@ -1058,7 +1071,7 @@ def _check_real_edge_integrity(root: Path) -> Dict[str, str]:
     ev = root / ".local" / "evidence.jsonl"
     if ev.is_file():
         cmd2 += ["--evidence-jsonl", str(ev)]
-    rr2 = subprocess.run(cmd2, capture_output=True, text=True, check=False)
+    rr2 = _run_with_timeout(cmd2, capture_output=True, text=True, check=False)
     if rr2.returncode != 0:
         tail = (rr2.stdout.strip().splitlines() or [rr2.stderr.strip()[:80]])[-1]
         bad.append(f"真实边表判定链不通：{tail}")
@@ -1147,6 +1160,15 @@ def _verdict(gate: str, checks: List[Dict[str, str]]) -> Dict[str, Any]:
         verdict = PASS
     else:
         verdict = EXPECT_READY
+    groups: Dict[str, Dict[str, int]] = {}
+    for c in checks:
+        g = c.get("group")
+        if not g:
+            continue
+        bucket = groups.setdefault(g, {"pass": 0, "fail": 0, "skip": 0, "reference": 0, "exempt": 0})
+        st = c["status"].lower()
+        if st in bucket:
+            bucket[st] += 1
     return {
         "gate": gate,
         "status": "ACTIVE" if verdict in (PASS, EXPECT_READY) else "SUSPENDED",
@@ -1159,6 +1181,7 @@ def _verdict(gate: str, checks: List[Dict[str, str]]) -> Dict[str, Any]:
             "reference": referenced,
             "exempt": exempted,
         },
+        "groups": groups,
     }
 
 
@@ -1177,7 +1200,7 @@ def _check_r(root: Path, script: Path | None = None) -> Dict[str, str]:
     script = script or (root / "scripts" / "measure_r.py")
     if not script.is_file():
         return _check("R_gate", SKIP, "measure_r.py 缺失")
-    proc = subprocess.run(
+    proc = _run_with_timeout(
         [sys.executable, str(script), "--strict-url", "--verified-only", "--role=finished"],
         cwd=str(root),
         capture_output=True,
@@ -1378,7 +1401,7 @@ def _check_golden_adjudication(root: Path) -> Dict[str, str]:
     script = root / "scripts" / "check_golden_adjudication.py"
     if not script.is_file():
         return _check("golden_drift", EXEMPT, "D-222 漂移诊断：check_golden_adjudication.py 缺失（不参与放行）")
-    proc = subprocess.run(
+    proc = _run_with_timeout(
         [sys.executable, str(script)],
         cwd=str(root),
         capture_output=True,
@@ -1389,7 +1412,7 @@ def _check_golden_adjudication(root: Path) -> Dict[str, str]:
     predictions = root / ".local" / "predictions.csv"
     ready = "verdict: READY_FOR_REVIEW" in output
     if ready and form.is_file() and predictions.is_file():
-        proc2 = subprocess.run(
+        proc2 = _run_with_timeout(
             [
                 sys.executable,
                 str(root / "scripts" / "eval_top1.py"),
@@ -1513,7 +1536,7 @@ def _check_capability_gate(root: Path) -> Dict[str, str]:
     if not entry.is_file():
         return _check("capability_gate", FAIL,
                       "scripts/capability_query.py 缺失：usage_blocked 无消费方（V16-1）")
-    proc = subprocess.run([sys.executable, str(entry), "--self-test"],
+    proc = _run_with_timeout([sys.executable, str(entry), "--self-test"],
                           cwd=str(root), capture_output=True, text=True)
     out = proc.stdout or ""
     hits = re.findall(r"(\d+)/(\d+)", out)
@@ -1577,7 +1600,7 @@ def _check_capability(root: Path) -> Dict[str, str]:
     script = root / "scripts" / "gen_capability.py"
     if not script.is_file():
         return _check("capability", FAIL, "scripts/gen_capability.py 缺失（D-235）")
-    proc = subprocess.run(
+    proc = _run_with_timeout(
         [sys.executable, str(script), "--self-test"],
         cwd=str(root), capture_output=True, text=True,
     )
@@ -1610,7 +1633,7 @@ def _check_capability_presence(root: Path) -> Dict[str, str]:
     if not script.is_file():
         return _check("capability_presence", FAIL,
                       "scripts/check_capability_presence.py 缺失：收口条款无执行者（B-73-1）")
-    proc = subprocess.run([sys.executable, str(script)],
+    proc = _run_with_timeout([sys.executable, str(script)],
                           cwd=str(root), capture_output=True, text=True)
     out = proc.stdout or ""
     if proc.returncode != 0:
@@ -1637,7 +1660,7 @@ def _check_grade_literals(root: Path) -> Dict[str, str]:
     if not script.is_file():
         return _check("grade_literals", FAIL,
                       "scripts/check_grade_literals.py 缺失：守门条款无执行者（B-82-4）")
-    proc = subprocess.run([sys.executable, str(script)],
+    proc = _run_with_timeout([sys.executable, str(script)],
                           cwd=str(root), capture_output=True, text=True)
     out = proc.stdout or ""
     if proc.returncode != 0:
@@ -1651,7 +1674,7 @@ def _check_slot_registry(root: Path) -> Dict[str, str]:
     script = root / "scripts" / "check_slot_registry_parity.py"
     if not script.is_file():
         return _check("slot_registry", FAIL, "scripts/check_slot_registry_parity.py 缺失")
-    proc = subprocess.run([sys.executable, str(script)],
+    proc = _run_with_timeout([sys.executable, str(script)],
                           cwd=str(root), capture_output=True, text=True)
     out = (proc.stdout or "").strip()
     if proc.returncode != 0:
@@ -1669,7 +1692,7 @@ def _check_sku_param_fields(root: Path) -> Dict[str, str]:
     if not script.is_file():
         return _check("sku_param_fields", FAIL,
                       "scripts/check_sku_param_fields_parity.py 缺失：13 字段对齐无执行者")
-    proc = subprocess.run([sys.executable, str(script)],
+    proc = _run_with_timeout([sys.executable, str(script)],
                           cwd=str(root), capture_output=True, text=True)
     out = (proc.stdout or "").strip()
     if proc.returncode != 0:
@@ -2064,13 +2087,13 @@ def _check_nl_selftest(root: Path) -> Dict[str, str]:
     if not script.is_file():
         return _check("nl_selftest", FAIL, "scripts/check_nl_selftest.py 缺失：选择链自检无棘轮（N-114 判据 2）")
     # C-115-1：先把用例本身跑起来（判据 3 的回归住在 --self-test 里，不跑等于没接电）
-    st = subprocess.run([sys.executable, str(script), "--self-test"], cwd=str(root),
+    st = _run_with_timeout([sys.executable, str(script), "--self-test"], cwd=str(root),
                         capture_output=True, text=True)
     if st.returncode != 0:
         bad = [ln.strip() for ln in (st.stdout or "").splitlines() if "[FAIL]" in ln]
         return _check("nl_selftest", FAIL,
                       ("自检用例本身红：" + "；".join(bad[:2]))[:200] or "自检用例失败")
-    proc = subprocess.run([sys.executable, str(script)], cwd=str(root),
+    proc = _run_with_timeout([sys.executable, str(script)], cwd=str(root),
                           capture_output=True, text=True)
     out = (proc.stdout or "").strip()
     if proc.returncode != 0:
@@ -2090,7 +2113,7 @@ def _check_brand_neutral(root: Path) -> Dict[str, str]:
     if not script.is_file():
         return _check("brand_neutral", FAIL,
                       "scripts/check_brand_neutral.py 缺失：R-03 无机检项（B-85-1）")
-    proc = subprocess.run([sys.executable, str(script)],
+    proc = _run_with_timeout([sys.executable, str(script)],
                           cwd=str(root), capture_output=True, text=True)
     out = (proc.stdout or "").strip()
     if proc.returncode != 0:
@@ -2137,7 +2160,7 @@ def _check_match_snapshot(root: Path) -> Dict[str, str]:
     cargo = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
     if not Path(cargo).is_file():
         return _check("match_snapshot", EXEMPT, "本机无 cargo：诊断项不参与放行")
-    proc = subprocess.run(
+    proc = _run_with_timeout(
         [cargo, "run", "-q", "-p", "ictwb-match", "--offline", "--example", "real_judge",
          "--", ".local/spec-dump", "--check"],
         cwd=str(root), capture_output=True, text=True,
@@ -2147,6 +2170,166 @@ def _check_match_snapshot(root: Path) -> Dict[str, str]:
         tail = out.splitlines()[-1] if out else "无输出"
         return _check("match_snapshot", FAIL, f"判定快照与当前代码不一致：{tail[:180]}")
     return _check("match_snapshot", PASS, out.splitlines()[-1] if out else "快照一致")
+
+# plans/024–030（D-922）现行落地检查：治理文件齐不齐、授权头、产品核心、审查环出口。
+_GOVERNANCE_PLANS = (
+    "024-purge-superseded-rules.md",
+    "025-escalation-exit.md",
+    "026-option-set-review.md",
+    "027-split-gate-books.md",
+    "028-authorization-header.md",
+    "029-verdict-criteria.md",
+    "030-product-facing-acceptance.md",
+)
+_CHECK_GROUPS = {
+    "R_gate": "product",
+    "capability_gate": "product",
+    "contract_status": "process",
+    "sku_roles": "product",
+    "ui_freeze": "product",
+    "tech_baseline": "product",
+    "spike": "product",
+    "contracts_parse": "process",
+    "golden_drift": "process",
+    "supersessions": "process",
+    "error_code_semantics": "process",
+    "composition_contract": "product",
+    "real_edge_integrity": "product",
+    "pending_reviews": "process",
+    "release_trace": "process",
+    "capability_presence": "product",
+    "grade_literals": "product",
+    "slot_registry": "product",
+    "sku_param_fields": "product",
+    "brand_neutral": "process",
+    "nl_selftest": "product",
+    "gap_severity": "product",
+    "money_ledger": "product",
+    "family_coverage": "product",
+    "optics_contract": "product",
+    "export_ports": "product",
+    "match_evidence_power": "product",
+    "match_snapshot": "product",
+    "capability": "product",
+    "governance_docs": "process",
+    "governance_auth": "process",
+    "product_core": "product",
+    "review_escalation": "process",
+}
+
+
+def _check_governance_docs(root: Path) -> Dict[str, str]:
+    """plans/024/025/026/029/030：治理文件与现行条款必须真实存在。"""
+    missing = []
+    for name in ("decisions.md", "questions.md", "assumptions.md"):
+        p = root / "docs" / "agent" / name
+        if not p.is_file() or p.stat().st_size == 0:
+            missing.append(f"docs/agent/{name}")
+    ag = root / "AGENTS.md"
+    txt = ag.read_text(encoding="utf-8", errors="ignore") if ag.is_file() else ""
+    required = ("审查环强制出口", "候选集审查", "授权前置", "审查结论四态判据")
+    lack = [k for k in required if k not in txt]
+    if missing or lack:
+        return _check("governance_docs", FAIL,
+                      f"缺治理文件：{', '.join(missing) or '—'}；AGENTS 缺条款：{', '.join(lack) or '—'}")
+    return _check("governance_docs", PASS,
+                  "docs/agent 三件套齐全；AGENTS 已含审查出口/候选集/授权前置/四态判据")
+
+
+def _check_governance_auth(root: Path) -> Dict[str, str]:
+    """plans/028：治理提案头部必须有 authorization_source / decision_ref / authorized_at。"""
+    bad = []
+    checked = 0
+    for name in _GOVERNANCE_PLANS:
+        p = root / "plans" / name
+        if not p.is_file():
+            continue
+        checked += 1
+        head = "\n".join(p.read_text(encoding="utf-8", errors="ignore").splitlines()[:60])
+        src = re.search(r"^authorization_source:\s*(\S+)\s*$", head, re.M)
+        ref = re.search(r"^decision_ref:\s*(.+?)\s*$", head, re.M)
+        at = re.search(r"^authorized_at:\s*(\S+)\s*$", head, re.M)
+        miss = []
+        if not src or src.group(1) not in ("user_confirmation", "existing_clause"):
+            miss.append("authorization_source(须 user_confirmation 或 existing_clause)")
+        if not ref or not ref.group(1).strip():
+            miss.append("decision_ref")
+        if not at or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", at.group(1)):
+            miss.append("authorized_at(ISO 日期)")
+        if miss:
+            bad.append(f"{name} 缺 {'/'.join(miss)}")
+    if checked == 0:
+        return _check("governance_auth", SKIP, "plans/ 不在本机或 7 个治理提案缺失（plans 为 gitignored）")
+    if bad:
+        return _check("governance_auth", FAIL, "授权头缺失：" + "；".join(bad))
+    return _check("governance_auth", PASS, f"{checked} 个治理提案头部三字段齐全")
+
+
+def _check_product_core(root: Path) -> Dict[str, str]:
+    """plans/030：产品侧验收必须盯真实引擎实现与三档目标配置，不只看材料。"""
+    bad = []
+    for rel in ("core/match/src/lib.rs", "core/scoring/src/lib.rs", "core/tier/src/lib.rs"):
+        p = root / rel
+        if not p.is_file():
+            bad.append(f"缺 {rel}")
+            continue
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+        if len(txt.splitlines()) <= 30:
+            bad.append(f"{rel} 仍是占位（≤30 行）")
+        if "todo!(" in txt or "unimplemented!(" in txt:
+            bad.append(f"{rel} 含 todo!/unimplemented!")
+    tiers = root / "config" / "tiers.yaml"
+    if not tiers.is_file():
+        bad.append("缺 config/tiers.yaml")
+    else:
+        t = tiers.read_text(encoding="utf-8", errors="ignore")
+        for key in ("economy:", "balanced:", "performance:"):
+            if key not in t:
+                bad.append(f"config/tiers.yaml 缺 {key[:-1]}")
+        if re.search(r":\s*null\b", t):
+            bad.append("config/tiers.yaml 仍有 null 权重")
+    if bad:
+        return _check("product_core", FAIL, "配单核心/三档配置未就绪：" + "；".join(bad))
+    return _check("product_core", PASS,
+                  "match/scoring/tier 均为非占位实现；config/tiers.yaml 三档权重齐全")
+
+
+def _check_review_escalation(root: Path) -> Dict[str, str]:
+    """plans/025：同一事项连续 2 轮非放行且未写入 questions.md → REFERENCE 提示（不阻断）。"""
+    review = root / ".local" / "009-review.md"
+    if not review.is_file():
+        return _check("review_escalation", PASS, "无本机审查留痕，跳过升级检查")
+    rows = []
+    for lineno, line in enumerate(review.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+        if not line.startswith("REVIEW-TRACE"):
+            continue
+        v = re.search(r"verdict=(\S+)", line)
+        if not v:
+            continue
+        matter = re.search(r"matter=(\S+)", line)
+        reviewer = re.search(r"reviewer=(\S+)", line)
+        rows.append((lineno, v.group(1).upper(), (matter.group(1) if matter else "default"),
+                     reviewer.group(1) if reviewer else ""))
+    if not rows:
+        return _check("review_escalation", PASS, "审查留痕无机读行，跳过")
+    grouped: Dict[str, List[Tuple[int, str, str, str]]] = {}
+    for row in rows:
+        grouped.setdefault(row[2], []).append(row)
+    qfile = root / "docs" / "agent" / "questions.md"
+    qtext = qfile.read_text(encoding="utf-8", errors="ignore") if qfile.is_file() else ""
+    pending = []
+    for matter, items in grouped.items():
+        last = items[-2:]
+        if len(last) < 2:
+            continue
+        if all(it[1] not in ("ALLOW", "APPROVE") for it in last) and last[0][3] and last[1][3] and last[0][3] != last[1][3]:
+            if matter not in qtext:
+                pending.append(f"{matter}(行{last[0][0]}/{last[1][0]})")
+    if pending:
+        return _check("review_escalation", REFERENCE,
+                      "连续两轮非放行且未升级到 docs/agent/questions.md：" + "、".join(pending[:5]))
+    return _check("review_escalation", PASS, "无连续两轮未升级的审查环事项")
+
 
 def evaluate_m0(root: Path) -> Dict[str, Any]:
     checks = [
@@ -2179,7 +2362,13 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_match_evidence_power(root),
         _check_match_snapshot(root),
         _check_capability(root),
+        _check_governance_docs(root),
+        _check_governance_auth(root),
+        _check_product_core(root),
+        _check_review_escalation(root),
     ]
+    for c in checks:
+        c["group"] = _CHECK_GROUPS.get(c["name"], "process")
     return _verdict("m0", checks)
 
 

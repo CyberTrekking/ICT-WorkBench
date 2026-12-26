@@ -58,6 +58,13 @@ print(
 if counted != total:
     print(f"m0_gate: 汇总计数 {counted} 与检查项 {total} 不一致", file=sys.stderr)
     sys.exit(3)
+for _g in ("process", "product"):
+    _gs = data.get("groups", {}).get(_g)
+    if _gs:
+        print(
+            f"{_g} 组：PASS={_gs['pass']} FAIL={_gs['fail']} SKIP={_gs['skip']} "
+            f"REFERENCE={_gs['reference']} EXEMPT={_gs['exempt']}"
+        )
 print("提示：R 达标、UI 冻结、技术基线锁定均不构成 M0 放行；放行仍须 1.8 审查 + 1.3 落档 + 标取代。")
 PY
 

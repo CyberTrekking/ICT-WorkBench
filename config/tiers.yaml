@@ -1,0 +1,22 @@
+# 三档目标函数预设（D-922 落地 plans/030）
+# 数值不是新拍板的调参：现行实现把三档差异放在排序键，不修改 D-103 打分系数（core/tier/src/lib.rs）。
+# 本文件把排序键的权重状态显式化，供 product 组门禁核对；调整任何数字须走 D-117 决策纪律。
+tiers:
+  economy:
+    cost_weight: 1.0
+    coverage_weight: 0.0
+    headroom_weight: 0.0
+    redundancy_weight: 0.0
+    sort: cost_then_score
+  balanced:
+    cost_weight: 0.0
+    coverage_weight: 1.0
+    headroom_weight: 0.0
+    redundancy_weight: 0.0
+    sort: score
+  performance:
+    cost_weight: 0.0
+    coverage_weight: 0.0
+    headroom_weight: 1.0
+    redundancy_weight: 0.0
+    sort: headroom_cap_1.5_then_score

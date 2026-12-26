@@ -37,6 +37,11 @@ while [ $# -gt 0 ]; do
 done
 
 FORBIDDEN="config/param-field-important.tsv"
+# OUT 必须是绝对路径：index-filter 在克隆仓目录里执行，相对路径会指错地方。
+if [ -n "$OUT" ]; then
+  mkdir -p "$OUT" || exit 1
+  OUT="$(cd "$OUT" && pwd)" || exit 1
+fi
 
 if [ -z "$OUT" ]; then
   mkdir -p 临时
@@ -59,10 +64,15 @@ git clone --no-local -q . "$OUT/pub" || fail "克隆失败"
 #   精确路径只清 `config/param-field-important.tsv` 一种写法；
 #   `Config/Param-Field-Important.tsv`、`archive/config/...` 这类变体会原样留在历史里，
 #   而当时那句「残留检查」用的也是同一条精确路径——**漏清与漏检是同一个盲区**。
-echo "== 清洗①：全历史剔除任何层级、任何大小写的 $FORBIDDEN =="
+echo "== 预计算内容脱敏映射（品牌/型号 → 占位；只写导出副本）=="
+SCRUB_MAP="${OUT}/scrub-map.json"
+python3 "${ROOT}/scripts/_export_scrub.py" prepare "${OUT}/pub" "${SCRUB_MAP}" \
+  || fail "内容脱敏映射生成失败"
+
+echo "== 清洗①：全历史剔除任何层级、任何大小写的 ${FORBIDDEN}，并替换命中 blob =="
 export FILTER_BRANCH_SQUELCH_WARNING=1
 git -C "$OUT/pub" filter-branch -f \
-  --index-filter "git rm -r --cached --ignore-unmatch ':(glob,icase)**/param-field-important.*'" \
+  --index-filter "git rm -r --cached --ignore-unmatch ':(glob,icase)**/param-field-important.*' && python3 \"${ROOT}/scripts/_export_scrub.py\" apply \"${SCRUB_MAP}\"" \
   --msg-filter "python3 \"${ROOT}/scripts/_redact_brand_msg.py\"" \
   --tag-name-filter cat -- --all >/dev/null 2>&1 || fail "filter-branch 失败"
 
@@ -229,9 +239,7 @@ if [ "${FOR_PUBLIC}" -eq 1 ]; then
   if [ -z "${unmet}" ]; then
     echo "EXPORT_PUBLIC_OK（--for-public）：可清两列为 0、历史扫描为 0，可作为公开仓推送源"
   else
-    fail "公开前置未成立：${unmet} ——棘轮口径过不等于能公开。
-      注：历史这一项在**现有历史**下不可能为 0（详见 AGENTS.md D-573 ⑪）。公开前必须先对导出副本做
-      内容脱敏重写（tree-filter 级），此事**尚未实现**；在实现前，任何「导出即可公开」的说法都不成立。"
+    fail "公开前置未成立：${unmet} ——棘轮口径过不等于能公开。详见 AGENTS.md D-573 ⑪。"
   fi
 else
   echo "EXPORT_PUBLIC_OK（默认口径）：清洗逻辑可用；**这不等于可公开**，公开请用 --for-public"
