@@ -117,6 +117,9 @@ jobs:
       - name: Run frontend tests
         working-directory: ui-tauri
         run: npm test
+      - name: Prepare bundled resources
+        working-directory: ui-tauri
+        run: npm run prepare-ocr && npm run prepare-data && npm run prepare-local-model
       - name: Run Rust tests
         run: cargo test --manifest-path ui-tauri/src-tauri/Cargo.toml --lib
       - name: Build release bundle
