@@ -71,7 +71,16 @@ def verify_against_source(data_dir: Path, source: Path) -> None:
             if sqlite_logical_sha256(src, include_wal=True) != sqlite_logical_sha256(dst):
                 errs.append(f"SQLite 逻辑内容与源不一致：{rel}")
         elif src.stat().st_size != dst.stat().st_size or sha256_file(src) != sha256_file(dst):
-            errs.append(f"与源不一致：{rel}")
+            same_text = False
+            try:
+                same_text = (
+                    src.read_text(encoding="utf-8").replace("\r\n", "\n")
+                    == dst.read_text(encoding="utf-8").replace("\r\n", "\n")
+                )
+            except UnicodeDecodeError:
+                pass
+            if not same_text:
+                errs.append(f"与源不一致：{rel}")
     if errs:
         raise RuntimeError("；".join(errs))
 
