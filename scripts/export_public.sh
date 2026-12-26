@@ -73,7 +73,7 @@ echo "== 清洗①：全历史剔除任何层级、任何大小写的 ${FORBIDDE
 export FILTER_BRANCH_SQUELCH_WARNING=1
 git -C "$OUT/pub" filter-branch -f \
   --index-filter "git rm -r --cached --ignore-unmatch ':(glob,icase)**/param-field-important.*' && python3 \"${ROOT}/scripts/_export_scrub.py\" apply \"${SCRUB_MAP}\"" \
-  --msg-filter "python3 \"${ROOT}/scripts/_redact_brand_msg.py\"" \
+  --msg-filter "python3 \"${ROOT}/scripts/_export_scrub.py\" redact-msg \"${SCRUB_MAP}\"" \
   --tag-name-filter cat -- --all >/dev/null 2>&1 || fail "filter-branch 失败"
 
 echo "== 清洗②：压掉备份 ref、重建对象 =="
@@ -81,6 +81,10 @@ git -C "$OUT/pub" for-each-ref --format='%(refname)' refs/original/ \
   | while read -r r; do git -C "$OUT/pub" update-ref -d "$r"; done
 git -C "$OUT/pub" reflog expire --expire=now --all >/dev/null 2>&1
 git -C "$OUT/pub" gc --prune=now --quiet >/dev/null 2>&1 || fail "gc 失败"
+
+echo "== 深度扫描（全部可达 blob 原文 + 转义/拼接归一 + 提交信息 + 对象路径）=="
+deep_out=$(python3 "${ROOT}/scripts/_export_scrub.py" verify "${OUT}/pub" 2>&1)
+deep_rc=$?
 
 echo "== 验收（在导出副本上跑同一把闸 + 对象级正向扫描）=="
 pub_commits=$(git -C "$OUT/pub" rev-list --all --count)
@@ -216,7 +220,9 @@ check_brand_neutral.py rc=${neutral_rc}（棘轮口径：相对基线没新增�
 历史扫描（树级）：品牌命中 ${hist_brand} 个提交 / 型号命中 ${hist_model} 个提交（任一可达提交的树含该词）
 历史扫描自检：${hist_scan_err:-OK（git grep 退出码全为 0/1，未出现仪器错误）}
 正则语义对照：${pat_equiv:-OK（HEAD 树上 Python 与 git grep -E 的命中文件集合完全相等）}
+深度扫描：${deep_out}
 EOF
+[ "${deep_rc}" -eq 0 ] || fail "深度扫描未过（rc=${deep_rc}）：${deep_out}"
 
 
 [ "${pub_commits}" -gt 1 ] || fail "导出成了单提交（orphan），违背保留演进"
