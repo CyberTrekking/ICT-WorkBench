@@ -501,13 +501,13 @@ pub fn apply_answers(demand: &mut crate::plan::Demand, path: &str) -> Result<Vec
                     None => log.push(format!("{qid}={raw}：还没有有线层，这条先记下不落")),
                 }
             }
-            // 多办公点互通：记下来，但不自动配 SD-WAN 设备（库里有网关，没有专线/组网设备类）
+            // 多办公点互通：记下来，规划层会给网关补 SD-WAN 硬约束（D-874）
             "q_sites" => {
                 let yes = matches!(raw.as_str(), "yes" | "true" | "有");
                 demand.ctx.insert("need_sdwan".into(), if yes { "true".into() } else { "false".into() });
                 if yes {
                     log.push(
-                        "记下要多点互通；当前不会自动配 SD-WAN/专线设备，按普通出口网关出，跨点组网需人工确认"
+                        "记下要多点互通；未说明总部有公网 IP 时优先 SD-WAN，规划层会要求网关支持 SD-WAN"
                             .into(),
                     );
                 } else {

@@ -28,6 +28,8 @@ ictwb-spec-job = { path = "../spec_job" }
 ictwb-schema = { path = "../schema" }
 # D-422：读 config/ask-flow.json；与 core/fetch 同一锁点（R-14）
 serde_json = "=1.0.154"
+# D-876：随包本地语义模型权重哈希（锁点，R-14）
+sha2 = "=0.11.3"
 # D-425：dump → 槽位值 → 本地库（bin import_spec_dump）
 ictwb-normalize = { path = "../normalize" }
 # D-767：规则前自然语言归一化层（内置最小模型，离线随包）
@@ -44,3 +46,5 @@ ictwb-aggregation-check = { path = "../aggregation_check" }
 anydoc = "0.2.5"
 # D-765：扫描 PDF 逐页栅格化（纯 Rust、无网络、无模型权重；MIT/Apache-2.0）
 hayro = "=0.10.0"
+# D-888：三端随包 PP-OCRv6 纯 Rust 推理（无 ORT/系统依赖；模型 Apache-2.0 随包）
+qppocr = "=0.5.0"

@@ -18,6 +18,8 @@ import json
 import re
 from pathlib import Path
 
+from official_source import spec_table_url
+
 RATE_FIELDS = {
     "百兆SC光口": 0.1, "千兆SC光口": 1, "千兆SFP光口": 1,
     "2.5G SFP光口": 2.5, "2.5G SC光口": 2.5,
@@ -75,8 +77,7 @@ def main() -> int:
             "max_rate_g": max(proved) if proved else "",
             "fiber_state": state,
             **{f"n_{t}": per.get(t, 0) for t in RATE_FIELDS},
-            "source": "https://BRAND.com/anno/api/spec/specTable?productModel="
-                      f"{model if model.startswith('MODEL-') else 'MODEL-' + model}&software=%E4%B8%8D%E6%B6%89%E5%8F%8A",
+            "source": spec_table_url(model if model.startswith("MODEL-") else "MODEL-" + model),
         })
     with open(a.out, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))

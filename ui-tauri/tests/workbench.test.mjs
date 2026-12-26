@@ -6,16 +6,26 @@ import {
   completeness,
   exportTargetName,
   filterSkus,
+  fuzzyFilterSkus,
   formatAudit,
   missingParams,
   money,
   readPriceSource,
   readFlag,
   statusLabel,
+  roleLabel,
+  relationLabel,
+  scopeLabel,
+  classLabel,
+  slotLabel,
   tierLabel,
   writePriceSource,
   priceForSource,
   writeFlag,
+  prefillRefinementPatch,
+  canAddSkuCase,
+  LOCAL_LLM_PROVIDERS,
+  localLlmPreset,
 } from '../src/lib/workbench.js';
 
 function memoryStorage() {
@@ -34,6 +44,14 @@ test('tierLabel / money / statusLabel 只做展示映射', () => {
   assert.equal(money(null), '—');
   assert.equal(statusLabel('parsed'), '已解析');
   assert.equal(statusLabel('refused'), '未解析');
+  assert.equal(roleLabel('finished'), '成品整机');
+  assert.equal(roleLabel('accessory'), '配件');
+  assert.equal(relationLabel('equivalent'), '等价');
+  assert.equal(relationLabel('successor'), '升级 / 后继');
+  assert.equal(scopeLabel('ask'), '提示可替代');
+  assert.equal(classLabel('chassis'), '框式交换机');
+  assert.equal(slotLabel('copper_gige_ports'), '千兆电口数');
+  assert.equal(slotLabel('unknown_slot'), 'unknown_slot');
 });
 
 test('completeness 与 canRunPlan 只读 core 返回字段', () => {
@@ -82,4 +100,57 @@ test('导出文件名与审计文案', () => {
   assert.equal(exportTargetName('economy'), 'ictwb-economy-external.csv');
   const entry = auditEntry('人工确认', '经济 · 接入 · A-1 × 2');
   assert.match(formatAudit(entry), /人工确认 · 经济 · 接入 · A-1 × 2$/);
+});
+
+
+test('fuzzyFilterSkus 支持子串、缩写模糊匹配并优先精确型号', () => {
+  const skus = [
+    { sku: 'NX-AP162(E)', series: 'EAP', role: 'finished', note: '放装 AP' },
+    { sku: 'NX-AP162(G) V2', series: 'EAP', role: 'finished', note: '放装 AP' },
+    { sku: 'NX-AP172(MG)', series: 'EAP', role: 'finished', note: '高密 AP' },
+    { sku: 'NX-SW210GC-P', series: 'ES', role: 'finished', note: '接入交换机' },
+    { sku: 'NX-AP162(E)-LIC', series: 'EAP', role: 'license', note: '授权' },
+  ];
+  assert.deepEqual(fuzzyFilterSkus(skus, 'ap162', '').map((s) => s.sku), ['NX-AP162(E)', 'NX-AP162(G) V2', 'NX-AP162(E)-LIC']);
+  assert.equal(fuzzyFilterSkus(skus, 'ap 162', 'finished').length, 2);
+  assert.equal(fuzzyFilterSkus(skus, 'ap162e', 'finished')[0].sku, 'NX-AP162(E)');
+  assert.equal(fuzzyFilterSkus(skus, 'nx172mg', 'finished')[0].sku, 'NX-AP172(MG)');
+  assert.equal(fuzzyFilterSkus(skus, 'sw210', 'finished')[0].sku, 'NX-SW210GC-P');
+  assert.equal(fuzzyFilterSkus(skus, '不存在的型号xyz', '').length, 0);
+});
+
+test('prefillRefinementPatch 清空旧覆盖并应用新 prefill（外部重解析并生成方案）', () => {
+  const patch = prefillRefinementPatch(
+    { scene: '酒店 / 公寓', scopes: ['无线覆盖'], panel_rooms: '12', camera_count: '' },
+    { answers: { q_place: '旧场景', q_other: '保留' }, wiredPoints: '', indoorZones: '', outdoorZones: '' },
+  );
+  assert.deepEqual(patch.confirmed, {});
+  assert.deepEqual(patch.rowOverrides, {});
+  assert.deepEqual(patch.partOverridePayloads, {});
+  assert.deepEqual(patch.excludedAutoLayers, []);
+  assert.equal(patch.answers.q_place, '酒店 / 公寓');
+  assert.equal(patch.answers.q_other, '保留');
+  assert.equal(patch.cameraCount, '');
+  assert.equal(patch.panelRooms, '12');
+  assert.deepEqual(patch.scopes, ['无线覆盖']);
+  const noPrefill = prefillRefinementPatch({ scene: '', scopes: [], panel_rooms: '', camera_count: '' }, {});
+  assert.deepEqual(noPrefill, { confirmed: {}, rowOverrides: {}, partOverridePayloads: {}, excludedAutoLayers: [] });
+  const cameraOnly = prefillRefinementPatch({ scene: '', scopes: [], panel_rooms: '', camera_count: '8' }, { answers: {} });
+  assert.equal(cameraOnly.cameraCount, '8');
+  assert.deepEqual(cameraOnly.scopes, ['监控网']);
+});
+
+test('canAddSkuCase 只允许已改型号或已有覆盖的清单加入案例', () => {
+  assert.equal(canAddSkuCase('OLD', 'OLD', false), false);
+  assert.equal(canAddSkuCase('OLD', 'OLD', true), true);
+  assert.equal(canAddSkuCase('NEW', 'OLD', false), true);
+  assert.equal(canAddSkuCase('', 'OLD', false), false);
+});
+
+test('本机大模型预设覆盖主流本机方案且显示状态可区分', () => {
+  assert.deepEqual(LOCAL_LLM_PROVIDERS.map((p) => p.id), ['ollama', 'lmstudio', 'llamacpp', 'vllm', 'custom']);
+  assert.equal(localLlmPreset('ollama').label, 'Ollama');
+  assert.equal(localLlmPreset('unknown').id, 'ollama');
+  assert.equal(localLlmPreset('lmstudio', [{ id: 'ollama', label: 'Ollama' }, { id: 'lmstudio', label: 'LM Studio', base_url: 'preset-url' }]).base_url, 'preset-url');
+  assert.equal(statusLabel('local_llm'), '本机大模型解析');
 });

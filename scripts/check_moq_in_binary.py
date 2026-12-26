@@ -48,7 +48,7 @@ REGISTRY: dict[str, str] = {
     "normalize_text": "dealer",      # D-767 离线诊断/对拍工具（只输出改写句，不进客户面）
     "parse_doc_table": "customer",   # 内部 CLI，输出直通客户面，按 customer 从严查（上传入口尚未接）
     "backfill_spec_queue": "dealer",  # 存量补参回填（运维侧，不进客户界面）
-    "libictwb_ffi.dylib": "customer",  # M5 双 UI 壳共用的核心 FFI 库（随后随两版壳出包，按 customer 从严查）
+    "libictwb_ffi.dylib": "customer",  # M5 B 版单壳使用的核心 FFI 库（随 B 版包出，按 customer 从严查）
     "uniffi-bindgen": "dealer",       # M5 绑定生成工具（开发期，不进客户界面）
 }
 
@@ -159,7 +159,7 @@ KNOWN_INTERMEDIATE_DIRS = {
 # 键是相对 `target/{debug,release}` 的路径；值是类别。**没登记就 FAIL**——
 # round 241 A2/A3：`resources/zh.json` 与 +x 的 `sidecar.js` 两层都不管，就是因为没人登记。
 SIDE_REGISTRY: dict[str, str] = {
-    "libictwb_ffi.a": "customer",  # M5 core FFI 静态库：链接进两版壳的客户产物，按 customer 从严查
+    "libictwb_ffi.a": "customer",  # M5 core FFI 静态库：链接进 B 版壳的客户产物，按 customer 从严查
 }
 # 键可以是顶层名字（`sidecar.js`）、完整相对路径（`bundle/dmg/App.dmg`）或目录（`bundle/dmg`）；
 # 登记目录等于登记其下全部文件，登记单个文件只放行那一个。

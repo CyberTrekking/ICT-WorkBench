@@ -1,21 +1,31 @@
 {
   "name": "ictwb-ui-tauri",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "test": "node --test tests/*.test.mjs",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "prepare-ocr": "node ../scripts/prepare_tauri_ocr.mjs",
+    "prepare-local-model": "node ../scripts/prepare_tauri_local_model.mjs",
+    "tauri:dev": "npm run prepare-ocr && npm run prepare-data && npm run prepare-local-model && tauri dev",
+    "tauri:build": "npm run prepare-ocr && npm run prepare-data && npm run prepare-local-model && tauri build",
+    "prepare-data": "node ../scripts/prepare_tauri_data.mjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "2.13.0"
+    "@tauri-apps/api": "2.13.0",
+    "@ui-sdk/core": "^0.1.0-beta.13",
+    "@ui-sdk/react": "^0.1.0-beta.13",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "2.13.0",
-    "svelte": "5.60.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "tailwindcss": "^4.3.5",
     "vite": "8.4.1"
   }
 }

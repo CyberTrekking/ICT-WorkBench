@@ -2,14 +2,14 @@
 # 目标：全部归零。每次清理一批后跑 `--tighten`，基线只降不升。
 # 为什么允许非零：存量分布在 AGENTS.md（决策证据）、contracts（取证 URL 里的型号）、
 # scripts（测试夹具与前缀规则），逐条改会动到证据或逻辑，需按轮次处理；基线是账，不是豁免。
-# 当前合计：可清型号 564 处 / 证据内型号 29 处 / 可清品牌 110 处 / 证据内品牌 43 处，覆盖 34 个文件。
+# 当前合计：可清型号 218 处 / 证据内型号 25 处 / 可清品牌 63 处 / 证据内品牌 34 处，覆盖 33 个文件。
 # 分类口径（C-87-1 / M-91-1）：四列 = 可清型号 / 证据内型号 / 可清品牌 / 证据内品牌。
 #   `*_evidence` 落在 URL / 取证字段内（`productModel=MODEL-…`、域名），删了链接打不开（R-13），
 #   只能由用户裁决，不算「可清债」。归零指的是 `model` 与 `brand` 这两列（型号与品牌同构）。
 # 计量口径修正（B-87-1，2026-12-08）：品牌不区分大小写，且整文归一（跨行拼接可见）；
 #   修正前台账 110 只统计了大写形态，实际约 160。这不是基线上升，是把尺子校准。
 # 限制（N-86-1）：型号正则只认 MODEL- 前缀；接入第二个厂商那天改为「已知 SKU 清单」判据。
-# 注意（N-88-1）：「可清品牌」里 AGENTS.md 占 55 处，属决策证据，仍需用户裁决后才能动——
+# 注意（N-88-1）：「可清品牌」里 AGENTS.md 占 9 处，属决策证据，仍需用户裁决后才能动——
 #   「可清」只表示「技术上能替换」，不等于「执行层有权替换」。
 # 全量（含白名单，便于算平）：可清 + 证据 + 白名单两项，三项相加即全仓品牌数。
 # 白名单块（C-92-1）：`allowlist:` 下四列也进账、也只许降；**它不进归零目标**
@@ -41,10 +41,10 @@ allowlist:
     brand_evidence: 1
 files:
   - path: AGENTS.md
-    model: 347
-    model_evidence: 4
-    brand: 55
-    brand_evidence: 7
+    model: 1
+    model_evidence: 0
+    brand: 9
+    brand_evidence: 0
   - path: contracts/composition-graph.yaml
     model: 27
     model_evidence: 5
@@ -94,17 +94,12 @@ files:
     model: 4
     model_evidence: 0
     brand: 0
-    brand_evidence: 1
+    brand_evidence: 0
   - path: scripts/build_edge_candidates.py
     model: 4
     model_evidence: 0
     brand: 0
     brand_evidence: 0
-  - path: scripts/build_port_profile.py
-    model: 0
-    model_evidence: 0
-    brand: 0
-    brand_evidence: 1
   - path: scripts/bulk_dump_spec.py
     model: 1
     model_evidence: 0
@@ -143,7 +138,7 @@ files:
   - path: scripts/mark_unreproducible_evidence.py
     model: 1
     model_evidence: 0
-    brand: 1
+    brand: 0
     brand_evidence: 0
   - path: scripts/model_tokens.py
     model: 3
@@ -210,6 +205,3 @@ files:
     model_evidence: 0
     brand: 1
     brand_evidence: 0
-
-# 最近一次 --force 的上升理由（N-114-2）：
-#   第123轮：family() 补防火墙族前缀（+1 处型号命中），修 T12 N-122-2「防火墙整类不可选」；同批已登记 P-06 覆盖盲区。品牌型号清理仍待 B-85-1 第1步统一执行。

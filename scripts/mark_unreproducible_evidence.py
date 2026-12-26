@@ -34,7 +34,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT = ROOT / ".local" / "evidence.jsonl"
-SPEC_ENDPOINT = "BRAND.com/anno/api/spec/specTable"
 
 
 def classify(row: dict) -> str | None:
@@ -44,7 +43,7 @@ def classify(row: dict) -> str | None:
     if str(row.get("source_title") or "").strip():
         return None                                  # 已能定位原字段，留在正式轨
     url = str(row.get("source_url") or "")
-    if SPEC_ENDPOINT in url:
+    if "/spec/specTable" in url.lower():
         return "B"                                   # 端点对，但重取不出数据
     return "A"                                       # 值来自手册 / 列表页 / 截图
 

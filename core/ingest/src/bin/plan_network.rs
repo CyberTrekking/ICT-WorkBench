@@ -97,6 +97,7 @@ fn demo() -> Demand {
 /// 和 `nearest` 是一对：`nearest` 管「参数不够」，这里管「压根没这个参数」。
 /// 前者该改需求，后者该补数据——说反了会让人白折腾一圈。
 fn evidence_gaps(line: &LineSpec, cands: &[Cand]) -> Vec<String> {
+    let zero_slots = zero_positive_selected_hard(line, cands);
     let mut by_slot: std::collections::BTreeMap<String, (usize, Vec<String>)> =
         std::collections::BTreeMap::new();
     let mut total = 0usize;
@@ -123,15 +124,56 @@ fn evidence_gaps(line: &LineSpec, cands: &[Cand]) -> Vec<String> {
     }
     let mut out = Vec::new();
     for (slot, (n, samples)) in by_slot {
-        out.push(format!(
-            // review 281 必修①：原来写「同品类 {total} 台里有 {n} 台缺」——total 是**本层因缺参
-            // 没参与比较**的台数，不是品类总台数（库里 26 台网关，17 台有值），读起来像全品类都缺。
-            "本层有 {total} 台因缺参没参与比较，其中 {n} 台缺「{}」（例：{}）——官网没写或还没抓，补上再配",
-            slot_cn(&slot),
-            samples.join("、")
-        ));
+        let label = ictwb_ingest::plan::slot_label(&slot);
+        let msg = if zero_slots.iter().any(|(s, _)| s == &slot) {
+            // D-901 R-30 第二轮 B2：官网可能有原文（「固化 / 内置 / 有值」等），但硬约束只认
+            // 明确「支持」，不能把这类槽位一律说成「官网没写或还没抓」。
+            format!(
+                "本层有 {total} 台因缺参没参与比较，其中 {n} 台缺「{label}」（例：{}）——库内暂无明确支持该参数的机型，不是官网没抓（详见下方说明）",
+                samples.join("、")
+            )
+        } else {
+            format!(
+                // review 281 必修①：原来写「同品类 {total} 台里有 {n} 台缺」——total 是**本层因缺参
+                // 没参与比较**的台数，不是品类总台数（库里 26 台网关，17 台有值），读起来像全品类都缺。
+                "本层有 {total} 台因缺参没参与比较，其中 {n} 台缺「{label}」（例：{}）——官网没写或还没抓，补上再配",
+                samples.join("、")
+            )
+        };
+        out.push(msg);
     }
     out.truncate(3);
+    out
+}
+
+/// D-901 R-30 第二轮 B2：找出「本层没有任何候选明确满足」的选定硬约束（含库内全 0、
+/// 或本层品类无正例、或官网原文被硬 bool 严格规则判成非明确支持）。
+fn zero_positive_selected_hard(line: &LineSpec, cands: &[Cand]) -> Vec<(String, f64)> {
+    let mut out = Vec::new();
+    for r in &line.hard {
+        if ictwb_ingest::selected_constraints::label(&r.slot).is_none() {
+            continue;
+        }
+        let Kind::AtLeast(need) = r.kind else { continue };
+        if need <= 0.0 {
+            continue;
+        }
+        let mut best = f64::NEG_INFINITY;
+        for c in cands {
+            match (&line.class, &c.cls) {
+                (Some(w), Some(h)) if w == h => {}
+                _ => continue,
+            }
+            if let Some(v) = c.supply.get(&r.slot).copied() {
+                if v > best {
+                    best = v;
+                }
+            }
+        }
+        if !(best >= need - 1e-9) {
+            out.push((r.slot.clone(), need));
+        }
+    }
     out
 }
 
@@ -223,7 +265,7 @@ fn slot_cn(s: &str) -> &str {
         // round 442：这张表漏了联合账槽位，结果页直接甩 `port_budget`——也正因为这样，
         // 「复用口插不下」的归因一直挂不上去（判断句是找「端口合计」四个字）。
         "port_budget" => "端口合计（电+光）",
-        other => other,
+        other => ictwb_ingest::plan::slot_label(other),
     }
 }
 
@@ -515,6 +557,12 @@ fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Can
     // 「筛空了」这三个字本身就在误导：可能真是不够，也可能只是没数据。
     // 两种处境要做的事相反——一个改需求，一个补参数——所以先不下结论。
     println!("    这层没点名型号，先分清是「参数真的不够」还是「库里没这项数据」：");
+    for (slot, need) in zero_positive_selected_hard(ln, cands) {
+        let label = ictwb_ingest::plan::slot_label(&slot);
+        println!(
+            "      · 这层「{label}」库内暂无满足硬约束的机型（本层无明确支持，其他品类可能有；官网原文写「固化 / 内置 / 有值」等按硬约束只认明确“支持”的规则未计入；本单要 ≥{need:.0}）：按硬约束阻断，不是漏配；要么去掉这条要求或改需求，要么人工核实参数后再配"
+        );
+    }
     if !gaps.is_empty() {
         println!("      ① 数据不全（该补参数或人工核，**不要**去放宽需求）：");
         for g in &gaps {
@@ -552,10 +600,18 @@ fn explain_missing_layer(miss: &str, detail: bool, demand: &Demand, cands: &[Can
                     _ => None,
                 })
                 .unwrap_or(0.0);
-            println!(
-                "      · 这层「{}」官网登记的最高值就是 {best:.0}（本单要 {need:.0}）：补参补不到 {need:.0}，要么改需求，要么加第二台／换形态——补哪个字段走 `scripts/import_client_capacity.py`（官网「推荐整机带终端数」口径）",
-                ictwb_ingest::plan::slot_label(&req)
-            );
+            let label = ictwb_ingest::plan::slot_label(&req);
+            if zero_positive_selected_hard(ln, cands).iter().any(|(s, _)| s == &req) {
+                // 上方已统一打印「库内暂无满足硬约束的机型」，不重复。
+            } else if ictwb_ingest::selected_constraints::label(&req).is_some() {
+                println!(
+                    "      · 这层「{label}」库内暂无支持的机型（官网登记全为不支持 / 最高 {best:.0}，本单要 {need:.0}）：这条按硬约束阻断，不是漏配；要么去掉这条要求或改需求，要么等官网补型号 / 补参数"
+                );
+            } else {
+                println!(
+                    "      · 这层「{label}」官网登记的最高值就是 {best:.0}（本单要 {need:.0}）：补参补不到 {need:.0}，要么改需求，要么加第二台／换形态——补哪个字段走 `scripts/import_client_capacity.py`（官网「推荐整机带终端数」口径）"
+                );
+            }
         }
         for (c, diffs, slots, _) in near {
             // D-555（round 197 Q3）：整机上限卡住时给一条出路。
@@ -999,11 +1055,11 @@ fn main() {
             println!("{msg}");
         }
         // D-575：需求给了终端数，带机量进硬门槛
-        if let Some(msg) = ictwb_ingest::plan::apply_terminal_capacity(&mut demand) {
+        if let Some(msg) = ictwb_ingest::plan::apply_terminal_capacity(&mut demand, Some(&cands)) {
             println!("{msg}");
         }
     }
-    // D-823：需求 JSON 的 ctx.wan_bandwidth_mbps（外网宽带合计）落成出口网关端口速率门槛。
+    // D-823 / D-873：需求 JSON 的 ctx.wan_line_rates_mbps（逐条速率）按条落成出口网关端口门槛；无该键时兼容旧 ctx.wan_bandwidth_mbps 按单条处理。
     if let Some(msg) = ictwb_ingest::plan::apply_wan_bandwidth(&mut demand) {
         println!("{msg}");
     }
@@ -1115,8 +1171,14 @@ fn main() {
     if !subs.is_empty() {
         println!("替代表 {} 个原型号", subs.len());
     }
-    let (triages, sets, notices) =
+    let (triages, mut sets, mut notices) =
         plan_all_tiers_full(&demand, &cands, &cfg, &known, Some(&subs), &cases, &rig);
+    // D-870：「标配硬盘」→ 在选中的网关下补 1 个官网兼容硬盘配件行。
+    notices.extend(ictwb_ingest::plan::append_expandable_storage_drive(
+        &mut sets,
+        &demand,
+        &db,
+    ));
 
     // review 303 P3①：漂移提醒只覆盖了百兆那一条路（上面 `fe_drift > 0` 那段），
     // 而 `[0 台可选]` 的台数走的也是「按库算」，表漂了却不提一句。
@@ -2005,6 +2067,11 @@ fn main() {
         for l in &demand.lines {
             let Some(row) = set.rows.iter().find(|r| r.label == l.label) else { continue };
             for e in &l.expect {
+                // D-899：交换机功能类软约束是布尔项（支持/不支持），不是容量数值；
+                // 行内 note 已统一写「[偏离] 软约束未满足」，这里不能再按容量算倍数/建议改框式。
+                if ictwb_ingest::plan::is_soft_feature_slot(&e.slot) {
+                    continue;
+                }
                 // D-561（round 200 Q2，P1 侧门）：这里原来只放行「交换容量 / 包转发率」两项，
                 // 其它期望项（比如「上联 2 个万兆」）**取不到值就彻底沉默**——
                 // ONU 明明没有独立万兆上联位，却被选中、交付页一个字不提。
@@ -2117,7 +2184,7 @@ fn main() {
                 });
             }
         }
-        // D-770：给交付行补齐客户栏位（满足情况 / 偏离说明 / 不属本报价范围 / 价格性质 / 缺口处置 / 找谁要）。
+        // D-770 / D-828：给交付行补齐客户栏位（满足情况 / 偏离说明 / 缺口处置）；价格性质、其余缺口与找谁要仍内部留痕。
         // 行序与 set.rows 一一对应；模块/授权等追加行保持默认「满足 / 准价」。
         for (i, row) in set.rows.iter().enumerate() {
             let Some(l) = lines.get_mut(i) else { break };
@@ -2216,7 +2283,11 @@ fn main() {
             if let Some(n) = &row.note {
                 // 组合型整机与「替代表换过型号」是两码事，别混成一个标签
                 let tag = if n.contains("组合型整机") { "[装配]" } else { "[替代]" };
-                println!("  {tag} {n}");
+                if n.contains("软约束未满足") {
+                    println!("  {n}");
+                } else {
+                    println!("  {tag} {n}");
+                }
             }
         }
         for n in &mod_notes {
@@ -2282,6 +2353,10 @@ fn main() {
                 continue;
             };
             for e in &l.expect {
+                // D-899：交换机功能类软约束已由行内 note 写偏离，不再按容量口径打「无法核实」。
+                if ictwb_ingest::plan::is_soft_feature_slot(&e.slot) {
+                    continue;
+                }
                 // D-561（round 200 Q2，P1 侧门）：这一循环原来只放行「交换容量 / 包转发率」两项，
                 // 其它期望项（典型如「上联 2 个万兆」）连打印都不进——ONU 没有独立万兆上联位，
                 // 被选中后交付页一个字不提。现在所有期望项都要有落点：

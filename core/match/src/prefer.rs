@@ -20,10 +20,67 @@ use std::collections::BTreeMap;
 pub struct Preference {
     pub rule_id: String,
     pub when: Vec<(String, Vec<String>)>,
+    /// 型号名，或 `@attr:` 前缀编码的参数偏好（见 [`AttrSpec`]）。
     pub prefer: String,
 }
 
+/// 一条参数偏好：候选型号的某个参数值至少达到 `min`（按官网事实值比较）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttrCond {
+    pub slot: String,
+    pub min: f64,
+}
+
+/// 参数偏好集合：`any_of` 之间是「或」关系，任一命中即可把候选置顶（D-854）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttrSpec {
+    pub label: String,
+    pub any_of: Vec<AttrCond>,
+}
+
+pub const ATTR_PREFIX: &str = "@attr:";
+
+/// 把参数偏好编码进 `rule.prefer` 文本列，不改表结构；型号规则仍是原型号字符串。
+pub fn encode_attr(label: &str, any_of: &[AttrCond]) -> String {
+    let conds: Vec<serde_json::Value> = any_of
+        .iter()
+        .map(|c| serde_json::json!({"slot": c.slot, "min": c.min}))
+        .collect();
+    let body = serde_json::json!({"label": label, "any_of": conds}).to_string();
+    format!("{ATTR_PREFIX}{body}")
+}
+
+/// 读回参数偏好；普通型号规则返回 `None`。
+pub fn decode_attr(prefer: &str) -> Option<AttrSpec> {
+    let body = prefer.strip_prefix(ATTR_PREFIX)?;
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let label = v.get("label")?.as_str()?.to_string();
+    let mut any_of = Vec::new();
+    for c in v.get("any_of")?.as_array()? {
+        any_of.push(AttrCond {
+            slot: c.get("slot")?.as_str()?.to_string(),
+            min: c.get("min")?.as_f64()?,
+        });
+    }
+    if any_of.is_empty() {
+        return None;
+    }
+    Some(AttrSpec { label, any_of })
+}
+
+/// 给界面 / 提示消息用的偏好展示文本：参数偏好显示人话标签，型号规则原样返回。
+pub fn display_prefer(prefer: &str) -> String {
+    decode_attr(prefer)
+        .map(|s| s.label)
+        .unwrap_or_else(|| prefer.to_string())
+}
+
 impl Preference {
+    /// 这条规则偏好的是参数条件而不是某个固定型号。
+    pub fn is_attr(&self) -> bool {
+        decode_attr(&self.prefer).is_some()
+    }
+
     pub fn new(rule_id: &str, prefer: &str) -> Self {
         Self {
             rule_id: rule_id.to_string(),
@@ -65,7 +122,7 @@ impl Why {
         match self {
             Why::Hit => None,
             Why::OutOfScope => None, // 与这单无关，不打扰用户
-            Why::NotInCandidates => Some(format!("规则 {rule_id} 无法执行：指定型号不在可选范围内")),
+            Why::NotInCandidates => Some(format!("规则 {rule_id} 无法执行：指定型号或参数不在可选范围内")),
             Why::OverBudget => Some(format!("为控预算偏离规则 {rule_id}")),
             Why::Conflict { with } => Some(format!("规则 {rule_id} 与 {with} 冲突，需人工裁决")),
         }
@@ -91,6 +148,22 @@ pub fn rank_with_budget<F>(
 where
     F: Fn(&str) -> bool,
 {
+    rank_with_facts(ordered, prefs, ctx, over_budget, |_, _| false)
+}
+
+/// 和 [`rank_with_budget`] 一样，但额外接收候选是否满足某条参数偏好的判定闭包。
+/// 参数偏好只负责在**合规候选**里找一个命中项并置顶，不淘汰、不放宽硬约束（D-854）。
+pub fn rank_with_facts<F, G>(
+    ordered: &[String],
+    prefs: &[Preference],
+    ctx: &BTreeMap<String, String>,
+    over_budget: F,
+    matches_attr: G,
+) -> (Vec<String>, Vec<Decision>)
+where
+    F: Fn(&str) -> bool,
+    G: Fn(&str, &AttrSpec) -> bool,
+{
     let mut log = Vec::new();
     let mut matched: Vec<&Preference> = Vec::new();
     for p in prefs {
@@ -105,7 +178,7 @@ where
         return (ordered.to_vec(), log);
     }
 
-    // 命中多条却指向不同型号：不挑一条了事，全部记冲突，维持引擎排序（D-417）
+    // 命中多条却指向不同偏好：不挑一条了事，全部记冲突，维持引擎排序（D-417）
     let first = matched[0];
     if let Some(other) = matched
         .iter()
@@ -120,23 +193,37 @@ where
         return (ordered.to_vec(), log);
     }
 
-    // 多条规则指向同一型号：视为一致，记第一条为生效
+    // 多条规则偏好一致：视为一致，记第一条为生效
     let winner = first;
-    if !ordered.iter().any(|s| s == &winner.prefer) {
-        log.push(Decision {
-            rule_id: winner.rule_id.clone(),
-            why: Why::NotInCandidates,
-        });
-        return (ordered.to_vec(), log);
-    }
-    if over_budget(&winner.prefer) {
+    let target = if let Some(spec) = decode_attr(&winner.prefer) {
+        match ordered.iter().find(|sku| matches_attr(sku, &spec)) {
+            Some(sku) => sku.clone(),
+            None => {
+                log.push(Decision {
+                    rule_id: winner.rule_id.clone(),
+                    why: Why::NotInCandidates,
+                });
+                return (ordered.to_vec(), log);
+            }
+        }
+    } else {
+        if !ordered.iter().any(|s| s == &winner.prefer) {
+            log.push(Decision {
+                rule_id: winner.rule_id.clone(),
+                why: Why::NotInCandidates,
+            });
+            return (ordered.to_vec(), log);
+        }
+        winner.prefer.clone()
+    };
+    if over_budget(&target) {
         log.push(Decision { rule_id: winner.rule_id.clone(), why: Why::OverBudget });
         return (ordered.to_vec(), log);
     }
 
     let mut out = Vec::with_capacity(ordered.len());
-    out.push(winner.prefer.clone());
-    out.extend(ordered.iter().filter(|s| **s != winner.prefer).cloned());
+    out.push(target.clone());
+    out.extend(ordered.iter().filter(|s| **s != target).cloned());
     log.push(Decision { rule_id: winner.rule_id.clone(), why: Why::Hit });
     (out, log)
 }

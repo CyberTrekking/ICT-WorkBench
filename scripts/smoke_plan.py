@@ -213,9 +213,12 @@ def check_export_stale() -> list[str]:
             if werr:
                 errs.append(f"对外 CSV 不符合 D-770 白名单：{werr[0]}")
             text = ext.read_text(encoding="utf-8")
-            for must in ("满足情况", "偏离说明", "不属本报价范围", "价格性质", "缺口处置", "找谁要", "监控摄像机 × 8", "库外自购", "概算"):
+            for must in ("满足情况", "偏离说明", "缺口处置", "监控摄像机 × 8", "库外自购"):
                 if must not in text:
-                    errs.append(f"对外 CSV 缺 D-770 栏目/内容：{must}")
+                    errs.append(f"对外 CSV 缺 D-770/D-828 栏目/内容：{must}")
+            for gone in ("不属本报价范围", "价格性质", "找谁要", "档位"):
+                if gone in text:
+                    errs.append(f"对外 CSV 不应再出现已删栏目：{gone}")
         first_audit = audit.read_text(encoding="utf-8").splitlines() if audit.exists() else []
         if len(first_audit) != 6:
             errs.append(f"一次三档双视图导出应追加 6 条审计，实得 {len(first_audit)}")
@@ -251,7 +254,7 @@ def check_export_stale() -> list[str]:
         code, out = run(ok_demand, common)
         fresh = ext.read_text(encoding="utf-8") if ext.exists() else ""
         tmps = sorted(Path(td).glob("*.tmp*"))
-        want_head = "层,型号,数量,单价,金额,满足情况,偏离说明,不属本报价范围,价格性质,缺口处置,找谁要"
+        want_head = "层,型号,数量,单价,金额,满足情况,偏离说明,缺口处置"
         if code != 0 or not fresh or "OLD_RESULT" in fresh or not fresh.startswith(want_head):
             errs.append(f"成功导出应覆盖旧对外文件（code={code}）")
         if tmps:

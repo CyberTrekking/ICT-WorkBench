@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """M5 视觉对拍（D-780 / plans/023 v3.1）。
 
-判据：真实窗口全屏截图按窗口 bounds 裁剪，F0 正常 / F1 被测根视图 opacity(0)，
-双帧差分 D1–D3 + P1 + golden G1。只依赖 Python 标准库与系统 screencapture/swift。
+判据：真实窗口截图（优先 `screencapture -l <windowNumber>`，空画面或失败时回退
+全屏截图按窗口 bounds 裁剪），F0 正常 / F1 被测根视图 opacity(0)，
+双帧差分 D1–D3 + P1 + golden G1（B 版单壳基线 b-workbench-main.png）。
+只依赖 Python 标准库与系统 screencapture/swift。屏幕锁定时拒绝截图（ENV_LOCKED）。
 
 用法：
   python3 scripts/visual_parity.py --self-test
   python3 scripts/visual_parity.py --diff F0.png F1.png [--frame x,y,w,h] [--out report.json]
-  python3 scripts/visual_parity.py --capture --app "ICT Work Bench" --out out.png
+  python3 scripts/visual_parity.py --capture --app "ICT WorkBench" --out out.png
   python3 scripts/visual_parity.py --golden F0.png
 """
 from __future__ import annotations
@@ -28,7 +30,7 @@ D1_RATIO = 0.3
 D2_TOLERANCE = 16
 DIFF_THRESHOLD = 8
 G1_MAX_DIFF = 0.05
-GOLDEN_FILE = GOLDEN_DIR / "a-workbench-main.png"
+GOLDEN_FILE = GOLDEN_DIR / "b-workbench-main.png"
 
 
 # ---------- 纯标准库 PNG（8-bit RGB/RGBA，非隔行） ----------
@@ -185,6 +187,7 @@ import CoreGraphics
 import Foundation
 let d = CGSessionCopyCurrentDictionary() as? [String: Any]
 let console = (d?["kCGSSessionOnConsoleKey"] as? Bool) ?? false
+let locked = (d?["CGSSessionScreenIsLocked"] as? Bool) ?? false
 let name = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
 let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
 var wins: [[String: Any]] = []
@@ -192,10 +195,11 @@ for w in list {
     let owner = w[kCGWindowOwnerName as String] as? String ?? ""
     let layer = w[kCGWindowLayer as String] as? Int ?? 0
     if layer != 0 || (name.isEmpty ? false : !owner.contains(name)) { continue }
+    let num = w[kCGWindowNumber as String] as? Int ?? 0
     if let b = w[kCGWindowBounds as String] as? [String: Any] {
         let x = b["X"] as? Double ?? 0, y = b["Y"] as? Double ?? 0
         let ww = b["Width"] as? Double ?? 0, hh = b["Height"] as? Double ?? 0
-        if ww > 40 && hh > 40 { wins.append(["owner": owner, "x": x, "y": y, "w": ww, "h": hh]) }
+        if ww > 40 && hh > 40 { wins.append(["owner": owner, "x": x, "y": y, "w": ww, "h": hh, "number": num]) }
     }
 }
 if !name.isEmpty {
@@ -208,7 +212,7 @@ if !name.isEmpty {
 }
 Thread.sleep(forTimeInterval: 0.6)
 let scale = NSScreen.main?.backingScaleFactor ?? 1.0
-let obj: [String: Any] = ["on_console": console, "scale": scale, "windows": wins]
+let obj: [String: Any] = ["on_console": console, "screen_locked": locked, "scale": scale, "windows": wins]
 let data = try! JSONSerialization.data(withJSONObject: obj, options: [])
 print(String(data: data, encoding: .utf8)!)
 '''
@@ -223,17 +227,44 @@ def window_info(app_name: str, tmpdir: Path) -> dict:
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
+def _pixel_variety(path: Path) -> int:
+    """采样少量像素统计不同颜色数，用于识别 -l 抓到的全空窗口。"""
+    w, h, bpp, pix = read_png(path)
+    seen = set()
+    step_y = max(1, h // 32)
+    step_x = max(1, w // 32)
+    for y in range(0, h, step_y):
+        for x in range(0, w, step_x):
+            i = (y * w + x) * bpp
+            seen.add(bytes(pix[i:i + 3]))
+            if len(seen) >= 8:
+                return len(seen)
+    return len(seen)
+
+
 def capture_window(app_name: str, out_path: Path, delay: float = 1.0) -> dict:
     with tempfile.TemporaryDirectory() as td:
         tmpdir = Path(td)
         info = window_info(app_name, tmpdir)
         if not info.get("on_console"):
             return {"status": "SKIP_UNEXECUTED", "reason": "ENV_HEADLESS"}
+        if info.get("screen_locked"):
+            return {"status": "ENV_LOCKED", "reason": "屏幕已锁定（CGSSessionScreenIsLocked=1），锁屏下截不到真实窗口画面"}
         wins = sorted(info.get("windows", []), key=lambda w: w["w"] * w["h"], reverse=True)
         if not wins:
             return {"status": "FAIL", "reason": f"未找到 {app_name} 的可见窗口"}
         win = wins[0]
         time_sleep(delay)
+        num = int(win.get("number") or 0)
+        if num > 0:
+            direct = tmpdir / "win.png"
+            r = subprocess.run(["screencapture", "-l", str(num), "-o", "-x", str(direct)], capture_output=True, timeout=60)
+            if r.returncode == 0 and direct.exists() and direct.stat().st_size > 0:
+                dw, dh, dbpp, _ = read_png(direct)
+                if _pixel_variety(direct) >= 3:
+                    out_path.write_bytes(direct.read_bytes())
+                    return {"status": "PASS", "method": "window", "window": win,
+                            "scale": float(info.get("scale") or 1.0), "size": [dw, dh], "out": str(out_path)}
         full = tmpdir / "full.png"
         subprocess.run(["screencapture", "-x", str(full)], check=True, timeout=60)
         fw, fh, fbpp, fpix = read_png(full)
@@ -251,7 +282,7 @@ def capture_window(app_name: str, out_path: Path, delay: float = 1.0) -> dict:
         if not any(crop):
             return {"status": "ENV_NO_TCC", "reason": "裁剪区域全黑/全空，疑似无屏幕录制授权"}
         write_png(out_path, w, h, fbpp, bytes(crop))
-        return {"status": "PASS", "window": win, "scale": scale, "size": [w, h], "out": str(out_path)}
+        return {"status": "PASS", "method": "crop", "window": win, "scale": scale, "size": [w, h], "out": str(out_path)}
 
 
 def time_sleep(s: float) -> None:
@@ -317,7 +348,7 @@ def self_test() -> int:
         check("无 golden 返回 SKIP", golden_diff(gf, t / "missing.png")["status"] == "SKIP_NO_GOLDEN")
         cap_path = t / "cap.png"
         info = window_info("", t)
-        check("会话/窗口探查可用（on_console 字段存在）", "on_console" in info)
+        check("会话/窗口探查可用（on_console / screen_locked 字段存在）", "on_console" in info and "screen_locked" in info)
     print("VISUAL_PARITY_SELF_TEST_OK" if ok else "VISUAL_PARITY_SELF_TEST_FAIL")
     return 0 if ok else 1
 
@@ -328,7 +359,7 @@ def main() -> int:
     ap.add_argument("--diff", nargs=2, metavar=("F0", "F1"))
     ap.add_argument("--frame", help="x,y,w,h（截图像素坐标）")
     ap.add_argument("--capture", action="store_true")
-    ap.add_argument("--app", default="ICT Work Bench")
+    ap.add_argument("--app", default="ICT WorkBench")
     ap.add_argument("--out")
     ap.add_argument("--golden", metavar="F0")
     args = ap.parse_args()

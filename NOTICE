@@ -1,0 +1,22 @@
+ICT WorkBench 开源声明
+======================
+
+项目名称：ICT WorkBench
+版权人：姜同学（英文 / GitHub：CyberTrekking）
+许可证：MIT License（全文见根目录 LICENSE 文件）
+
+本仓库中的原创代码与文档以 MIT License 发布。第三方依赖、运行时与模型按其各自许可证发布，主要包括：
+
+- Tauri（MIT / Apache-2.0）
+- React（MIT）
+- Vite（MIT）
+- Tailwind CSS（MIT）
+- AnyDoc 0.2.5（MIT）
+- qppocr 0.5.0（MIT OR Apache-2.0）
+- PP-OCRv6 small OCR 模型（Apache-2.0）
+- Qwen3.5-0.8B 窄域 LoRA 本地语义模型（Apache-2.0）
+- llama.cpp 运行时（MIT）
+
+随应用包分发的第三方组件在构建时保留其原始许可证文件（如 `LICENSE-llama.cpp`）。其他依赖的许可证信息以各依赖包自带声明为准。
+
+本仓库不包含业务数据、真实客户信息、报价库或任何密钥。使用者自行导入的数据及其合规使用由使用者负责。

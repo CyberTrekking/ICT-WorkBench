@@ -2,9 +2,11 @@
 //!
 //! 链路：AnyDoc 把 doc/docx/ppt/pptx/xls/xlsx/csv/文本 PDF 转成 GFM Markdown
 //! → `doc::markdown_tables` 切行切格 → `doc::tables_to_demand` 按 A/B/C 三档归槽。
-//! 图片（png/jpg/jpeg/bmp/tif/tiff/webp/pnm）走**本地 Tesseract**（无网络 / 无 Token /
-//! 无云端兜底），只出原始文字、**不重建单元格结构**，一律按「结构缺失」整份 C 档（R-21）。
-//! 扫描 PDF 命中 AnyDoc `NeedsOcr` 时，用纯 Rust hayro 逐页内存栅格化后交本地 Tesseract
+//! 图片（png/jpg/jpeg/bmp/tif/tiff/webp/pnm）走本地 OCR（三端首选随包 PP-OCRv6；
+//! 模型缺失时回退本地 Tesseract；无网络 / 无 Token / 无云端兜底）：
+//! 能按文字坐标重建出网格表就交现有归槽；照片/拓扑图/单列文字重建不出结构时按
+//! 「结构缺失」整份 C 档 `E_NO_HEAD_TABLE`。
+//! 扫描 PDF 命中 AnyDoc `NeedsOcr` 时，用纯 Rust hayro 逐页内存栅格化后交本地 OCR
 //! （同样只出原文、整份 C 档 `E_NO_HEAD_TABLE`；页图不落盘；D-765）。
 //!
 //! 用法：
@@ -16,7 +18,7 @@
 //!
 //! 退出码：0 = 有归槽结果（B 档转人工不算失败）；1 = 整份文档 C 档（无任何归槽依据，
 //!         含图片 / 扫描 PDF 的 OCR 只有原始文本、没有表格结构）；2 = 文件读不了 /
-//!         本地 OCR 失败（含缺 Tesseract）/ 扫描 PDF 栅格化失败（含页尺寸超出可表示范围），
+//!         本地 OCR 失败（随包模型缺失/损坏且无其它本地引擎）/ 扫描 PDF 栅格化失败，
 //!         不会改用云端 OCR。
 
 use std::path::{Path, PathBuf};
@@ -41,10 +43,16 @@ fn main() {
     }
     let path = PathBuf::from(path);
     let mut ocr_text: Option<String> = None;
+    let mut ocr_structured = false;
     let d = if ocr::is_supported_image(&path) {
         match doc::ocr_image_document(&path) {
             Ok(r) => {
-                println!("【本地 OCR】Tesseract（{}），只识别原始文字、不重建单元格结构", ocr::OCR_LANGS);
+                if r.structured {
+                    println!("【本地 OCR】已按文字坐标重建表格结构（本机离线；可能有错字，请核对原文）");
+                    ocr_structured = true;
+                } else {
+                    println!("【本地 OCR】未重建出表格结构，仅输出原文（照片/拓扑图/非表格文字不自动结构化）");
+                }
                 ocr_text = Some(r.text);
                 r.demand
             }
@@ -68,8 +76,7 @@ fn main() {
             Err(anydoc::ConvertError::NeedsOcr { .. }) => match doc::ocr_pdf_document(&path) {
                 Ok(r) => {
                     println!(
-                        "【本地 OCR】扫描 PDF 逐页栅格化（hayro，纯 Rust；{}），只识别原始文字、不重建单元格结构",
-                        ocr::OCR_LANGS
+                        "【本地 OCR】扫描 PDF 逐页栅格化（hayro，纯 Rust；本地 PP-OCR），只识别原始文字、不重建单元格结构"
                     );
                     ocr_text = Some(r.text);
                     r.demand
@@ -87,7 +94,11 @@ fn main() {
     };
 
     if let Some(text) = &ocr_text {
-        println!("【OCR 原文（未重建单元格/表格结构，仅供人工核对）】");
+        if ocr_structured {
+            println!("【OCR 重建后的表格文字（按行，仅供人工核对）】");
+        } else {
+            println!("【OCR 原文（未重建单元格/表格结构，仅供人工核对）】");
+        }
         if text.is_empty() {
             println!("（空）");
         } else {

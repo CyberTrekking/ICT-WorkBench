@@ -5,7 +5,7 @@
 ## 边界（来自 `AGENTS.md`，不可改）
 
 - `core/` 是唯一真相源：匹配 / 门禁 / 打分 / 归一化 / 自洽校验 / 三档生成只在此实现一次（D-101）。
-- A 自用版经 UniFFI、B 开源版经 Tauri invoke 调用同一 `core`，UI 层零业务逻辑（R-01 / R-02）。
+- 桌面端经 Tauri invoke 调用同一 `core`，UI 层零业务逻辑（R-01 / R-02）；不再区分多套 UI 壳。
 - `core/` 不依赖任何 UI 框架；`prototype/` 只读，不作为运行时资源。
 - 业务数据（报价单 / 参数库 / 规则 / 案例）**不进入开源仓库**。
 
@@ -25,5 +25,5 @@
 | `match/` `scoring/` `aggregation_check/` | 意图路由、九步匹配、打分、组合聚合 |
 | `consistency/` | 自洽校验器（3.10 六类校验） |
 | `tier/` `delivery/` | 三档预设、交付形态 |
-| `audit/` `egress/` | 人工确认审计、出机白名单 |
+| `audit/` | 人工确认审计 |
 | `model/minimal/` | 内置最小模型（具体形态走 D-117 / Q10，未定） |

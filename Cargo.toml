@@ -15,17 +15,13 @@ members = [
   "core/tier",
   "core/delivery",
   "core/audit",
-  "core/egress",
   "core/model/minimal",
   "core/spec_job",
   "core/fetch",
   "core/ffi",
 ]
-# 跨语言 spike 独立编译，不参与主 workspace（各自锁各自的依赖）
+# Tauri 壳独立编译，不参与主 workspace
 exclude = [
-  "spikes/uniffi-swift",
-  "spikes/tauri-svelte/spike-core",
-  "spikes/tauri-svelte/src-tauri",
   "ui-tauri/src-tauri",
 ]
 
@@ -34,3 +30,13 @@ version = "0.0.0"
 edition = "2024"
 license = "MIT"
 publish = false
+
+# PP-OCR 推理依赖在 Debug 构建里也开优化：否则未优化 Rust 算子会让单张截图 OCR 从 ~0.2s 退化到 ~5.5s。
+[profile.dev.package.qppocr]
+opt-level = 3
+
+[profile.dev.package.qppocr-core]
+opt-level = 3
+
+[profile.dev.package.qppocr-kernels]
+opt-level = 3

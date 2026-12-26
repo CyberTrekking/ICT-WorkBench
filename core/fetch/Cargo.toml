@@ -14,3 +14,5 @@ path = "src/lib.rs"
 serde_json = "=1.0.154"
 # C-81-3：与 HttpFetcher 同提交钉住（contracts/tech-baseline.yaml crates.ureq）
 ureq = "=3.1.4"
+# D-906：官网补参写入展示边库（B 版单壳，FFI 透传）
+rusqlite = { version = "0.43.0", features = ["bundled"] }

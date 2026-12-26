@@ -12,7 +12,7 @@
   - schema / 迁移 / 测试夹具
 
 **扫描范围是客户能看到的一切代码**（round 220 审查：只扫 core 守不住客户那张页面）：
-`core/`、`ui-tauri/src/`、`ui-macos/`、`config/`。目录不存在就跳过（UI 还没落地时不能让 CI 变红）。
+`core/`、`ui-tauri/src/`、`config/`（A 版已删除，仅 B 单壳）。目录不存在就跳过（UI 还没落地时不能让 CI 变红）。
 `prototype/` 不扫——它是只读视觉契约（R-19）。`reports/` 与 `.md` 不扫——文档必须能写清楚这条规则本身，
 扫文档只会把「解释规则」判成「违反规则」。
 """
@@ -190,7 +190,6 @@ def quote_columns() -> set[str]:
 SCAN_ROOTS = {
     "core": None,
     "ui-tauri/src": None,
-    "ui-macos": None,
     "config": None,
     "fixtures": None,
     "reports": (".py",),

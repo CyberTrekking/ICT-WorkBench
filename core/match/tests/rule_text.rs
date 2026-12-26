@@ -1,6 +1,6 @@
 //! 规则解析护栏：「读懂 → 验证 → 查冲突」三步各自可证伪（D-417 / M2）。
 
-use ictwb_match::prefer::Preference;
+use ictwb_match::prefer::{decode_attr, encode_attr, AttrCond, Preference};
 use ictwb_match::rule_text::{conflict, parse, Known, ParseError};
 
 fn known<'a>(slots: &'a [String], models: &'a [String]) -> Known<'a> {
@@ -121,4 +121,70 @@ fn parsed_rule_can_chain_into_preference_logic() {
     let other = [("scene".to_string(), "office".to_string())].into_iter().collect();
     assert!(!p.hits(&other));
     let _ = Preference::new("x", "y");
+}
+
+
+#[test]
+fn parses_parameter_preference_with_or_and_new_scene() {
+    let slots = vec![
+        "scene".into(),
+        "copper_2_5g_ports".into(),
+        "wifi_standard".into(),
+    ];
+    let models = vec!["MODEL-A-100".into()];
+    let p = parse(
+        "电竞场景或需求优先推荐 2.5G 或 Wi-Fi 7 相关产品",
+        &known(&slots, &models),
+    )
+    .expect("参数偏好应能识别");
+    assert_eq!(p.when, vec![("scene".to_string(), vec!["other".to_string()])]);
+    let spec = decode_attr(&p.prefer).expect("应编码成参数偏好");
+    assert_eq!(spec.label, "2.5G 或 Wi-Fi 7");
+    assert!(spec.any_of.iter().any(|c| c.slot == "copper_2_5g_ports" && c.min == 1.0));
+    assert!(spec.any_of.iter().any(|c| c.slot == "wifi_standard" && c.min == 7.0));
+}
+
+#[test]
+fn parses_explicit_slot_comparator_rule() {
+    let slots = vec!["scene".into(), "copper_ports".into()];
+    let models = vec!["MODEL-A-100".into()];
+    let p = parse("酒店场景优先用 copper_ports>=24", &known(&slots, &models)).unwrap();
+    let spec = decode_attr(&p.prefer).unwrap();
+    assert_eq!(spec.any_of, vec![AttrCond { slot: "copper_ports".into(), min: 24.0 }]);
+}
+
+#[test]
+fn attr_rule_conflicts_with_different_attr_same_scene() {
+    let slots = vec!["scene".into(), "copper_2_5g_ports".into(), "wifi_standard".into()];
+    let models: Vec<String> = vec![];
+    let mut a = parse("办公场景优先推荐 2.5G 相关产品", &known(&slots, &models)).unwrap();
+    a.rule_id = "R-A".into();
+    let mut b = parse("办公场景优先推荐 Wi-Fi 7 相关产品", &known(&slots, &models)).unwrap();
+    b.rule_id = "R-B".into();
+    assert!(conflict(&b, &[a]).is_some(), "同条件不同参数偏好必须报冲突");
+}
+
+#[test]
+fn attr_preference_ranks_only_inside_candidates() {
+    use ictwb_match::prefer::{rank_with_facts, Why};
+    let slots = vec!["scene".into(), "copper_2_5g_ports".into(), "wifi_standard".into()];
+    let models: Vec<String> = vec![];
+    let mut p = parse("电竞场景优先推荐 2.5G 或 Wi-Fi 7 相关产品", &known(&slots, &models)).unwrap();
+    p.rule_id = "R-ATTR".into();
+    let ordered = vec!["SKU-A".to_string(), "SKU-B".to_string(), "SKU-C".to_string()];
+    let ctx = [("scene".to_string(), "other".to_string())].into_iter().collect();
+    let matches = |sku: &str, spec: &ictwb_match::prefer::AttrSpec| {
+        spec.any_of.iter().any(|c| {
+            (sku == "SKU-C" && c.slot == "wifi_standard" && c.min <= 7.0)
+                || (sku == "SKU-B" && c.slot == "copper_2_5g_ports")
+        })
+    };
+    let (out, log) = rank_with_facts(&ordered, &[p.clone()], &ctx, |_| false, matches);
+    assert_eq!(out, vec!["SKU-B".to_string(), "SKU-A".to_string(), "SKU-C".to_string()]);
+    assert_eq!(log[0].why, Why::Hit);
+
+    let none = |_: &str, _: &ictwb_match::prefer::AttrSpec| false;
+    let (out2, log2) = rank_with_facts(&ordered, &[p], &ctx, |_| false, none);
+    assert_eq!(out2, ordered, "没有命中项时列表不许变");
+    assert_eq!(log2[0].why, Why::NotInCandidates);
 }

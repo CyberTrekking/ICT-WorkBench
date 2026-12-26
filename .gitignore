@@ -71,3 +71,5 @@ config/param-field-important.tsv
 # 审查方会在仓库根下开 worktree（.t28w547/.t28w549…）；那种目录自带 .git，
 # `git add -A` 会把整棵工作树当子模块塞进索引（round 550 实测撞到一次）。
 .t28w*/
+
+ui-tauri/src-tauri/resources/

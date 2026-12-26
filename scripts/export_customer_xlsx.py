@@ -5,8 +5,8 @@
 - 只处理 Excel（.xlsx）；
 - 原表格式、公式、行序、序号、已有单元格一字不动，只在右侧空列补列；
 - **按表头名字认列**，认不出 / 两行表头 / 合并表头 / 列名重复，一律不猜列，停下提示；
-- 只收 D-770 对外报价 CSV（11 列客户白名单，不含成本/来源/置信度/客户标识/OCR/内部说明）；
-- 追加列：型号 / 数量 / 单价 / 金额 / 满足情况 / 偏离说明 / 不属本报价范围 / 价格性质 / 缺口处置 / 找谁要；
+- 只收 D-770 / D-828 对外报价 CSV（8 列客户白名单，不含成本/来源/置信度/客户标识/OCR/内部说明）；
+- 追加列：型号 / 数量 / 单价 / 金额 / 满足情况 / 偏离说明 / 缺口处置；
 - 失败不留旧同名输出，不留临时文件；每次导出追加本机审计（append-only，不联网）。
 - 原表含图表 / 图片 / 绘图对象 / 嵌入对象：导出前明确阻断（不静默丢）；含条件格式 /
   数据有效性 / 命名区域：保存前后核数量和语义快照，未原样保留就停下。
@@ -40,9 +40,8 @@ NAME_ALIASES = ["名称", "设备名称", "货物名称", "产品名称", "品�
 QTY_ALIASES = ["数量", "台数", "数量（台）", "数量(台)", "数量（套）", "数量(套)", "数量（个）", "数量(个)", "数 量"]
 MODEL_ALIASES = ["型号", "规格型号", "产品型号", "品牌型号", "设备型号", "型号规格"]
 
-APPEND_COLUMNS = ["型号", "数量", "单价", "金额", "满足情况", "偏离说明", "不属本报价范围", "价格性质", "缺口处置", "找谁要"]
+APPEND_COLUMNS = ["型号", "数量", "单价", "金额", "满足情况", "偏离说明", "缺口处置"]
 VALID_STATUS = {"满足", "偏离", "待确认"}
-VALID_PRICE = {"准价", "概算"}
 VALID_GAP = {"阻断", "库外自购", "有替代方案", "降档已配", "待确认", "说明"}
 
 
@@ -405,9 +404,11 @@ def append_to_customer_xlsx(
                 raise ValueError(f"对外 CSV 第 {lineno} 行列数不对")
             layer = row[idx["层"]].strip()
             model = row[idx["型号"]].strip()
-            oos = row[idx["不属本报价范围"]].strip()
-            is_oos = model == "" and oos != ""
+            note = row[idx["偏离说明"]].strip()
+            gap = row[idx["缺口处置"]].strip()
+            is_oos = model == "" and gap == "库外自购"
             if is_oos:
+                oos = note
                 base = oos
                 for sep in ("×", "*", " x ", " X "):
                     if sep in base:
@@ -417,7 +418,7 @@ def append_to_customer_xlsx(
                 if len(matches) != 1:
                     matches = [r for r in data_rows if cell_text(r, name_col) == _norm(base)]
                 if len(matches) > 1:
-                    raise ValueError(f"对外 CSV 第 {lineno} 行「不属本报价范围：{oos}」在客户原表命中多行，不猜，请先核对")
+                    raise ValueError(f"对外 CSV 第 {lineno} 行库外自购项「{oos}」在客户原表命中多行，不猜，请先核对")
                 if len(matches) == 0:
                     supplement.append(list(row))
                     continue
@@ -427,10 +428,12 @@ def append_to_customer_xlsx(
                 writes[tr] = {col: _value_for(col, row[idx[col]]) for col in APPEND_COLUMNS}
                 continue
             if not layer:
-                raise ValueError(f"对外 CSV 第 {lineno} 行没有「层」也没有「不属本报价范围」，不猜")
+                raise ValueError(f"对外 CSV 第 {lineno} 行没有「层」也不是库外自购行，不猜")
             matches = [r for r in data_rows if cell_text(r, name_col) == _norm(layer)]
             if not matches and model_col and model:
-                matches = [r for r in data_rows if cell_text(r, model_col) == _norm(model)]
+                # 框式整机型号列形如「主机箱（单台含子件：…）」；匹配客户原表时只认主机箱型号
+                host_model = model.split("（")[0].strip()
+                matches = [r for r in data_rows if cell_text(r, model_col) == _norm(host_model)]
             if len(matches) > 1:
                 raise ValueError(f"对外 CSV 第 {lineno} 行「{layer} / {model}」在客户原表命中多行（{len(matches)} 行），不猜，请先核对")
             if len(matches) == 0:
@@ -443,12 +446,9 @@ def append_to_customer_xlsx(
                 raise ValueError(f"客户原表第 {tr} 行被多条报价重复对上，不猜")
             vals = {col: _value_for(col, row[idx[col]]) for col in APPEND_COLUMNS}
             status = str(vals.get("满足情况") or "")
-            nature = str(vals.get("价格性质") or "")
             gap = str(vals.get("缺口处置") or "")
             if status not in VALID_STATUS:
                 raise ValueError(f"对外 CSV 第 {lineno} 行满足情况超纲：{status!r}")
-            if nature not in VALID_PRICE:
-                raise ValueError(f"对外 CSV 第 {lineno} 行价格性质超纲：{nature!r}")
             if gap and gap not in VALID_GAP:
                 raise ValueError(f"对外 CSV 第 {lineno} 行缺口处置超纲：{gap!r}")
             writes[tr] = vals
@@ -587,10 +587,10 @@ def self_test() -> int:
         wb.save(src)
 
         _write_csv(csv_path, EXTERNAL_HEADER, [
-            ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "", "", "准价", "", ""],
-            ["无线覆盖", "SKU-B", "1", "300.00", "300.00", "待确认", "", "", "概算", "待确认", "客户确认"],
-            ["出口网关（按整网常规补的，不需要可删）", "SKU-G", "1", "100.00", "100.00", "满足", "", "", "准价", "说明", "售前复核"],
-            ["", "", "", "", "", "", "", "监控摄像机 × 8", "", "库外自购", "客户自行采购（不属本报价范围）"],
+            ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "", ""],
+            ["无线覆盖", "SKU-B", "1", "300.00", "300.00", "待确认", "", "待确认"],
+            ["出口网关（按整网常规补的，不需要可删）", "SKU-G", "1", "100.00", "100.00", "满足", "", "说明"],
+            ["", "", "", "", "", "", "监控摄像机 × 8", "库外自购"],
         ])
         n = append_to_customer_xlsx(str(src), str(out), str(csv_path), audit_log=str(audit))
         assert n == 2, "原表命中 2 行报价；整网补充行走单独工作表"
@@ -615,13 +615,10 @@ def self_test() -> int:
             assert ah == APPEND_COLUMNS
             amap = {name: 7 + j for j, name in enumerate(APPEND_COLUMNS)}
             assert w1.cell(row=2, column=amap["型号"]).value == "SKU-A"
-            assert w1.cell(row=3, column=amap["价格性质"]).value == "概算"
             assert w1.cell(row=3, column=amap["满足情况"]).value == "待确认"
             assert w1.cell(row=3, column=amap["缺口处置"]).value == "待确认"
-            assert w1.cell(row=3, column=amap["找谁要"]).value == "客户确认"
-            assert w1.cell(row=4, column=amap["不属本报价范围"]).value == "监控摄像机 × 8"
+            assert w1.cell(row=4, column=amap["偏离说明"]).value == "监控摄像机 × 8"
             assert w1.cell(row=4, column=amap["缺口处置"]).value == "库外自购"
-            assert "客户自行采购" in str(w1.cell(row=4, column=amap["找谁要"]).value)
             added_flat = "\n".join(
                 str(w1.cell(row=r, column=c).value or "")
                 for r in range(1, w1.max_row + 1)
@@ -678,7 +675,7 @@ def self_test() -> int:
         wb = Workbook(); ws = wb.active; ws.append(["序号", "数量", "名称"]); ws.append([1, 2, "接入"]); ws.append([2, 1, "接入"]); wb.save(dup)
         csv_amb = d / "歧义.external.csv"
         _write_csv(csv_amb, EXTERNAL_HEADER, [
-            ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "", "", "准价", "", ""],
+            ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "", ""],
         ])
         stale = d / "旧结果.xlsx"
         stale.write_text("旧文件", encoding="utf-8")
@@ -773,8 +770,8 @@ def self_test() -> int:
         # 负向 9（D-772 / D-509 方案甲）：对外 CSV 夹带「可降/可省」→ 客户原表加列必须拒收，不写到客户表
         csv_reduce = d / "可降说明.external.csv"
         _write_csv(csv_reduce, EXTERNAL_HEADER, [
-            ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "可降参考：可省 3000", "", "准价", "", ""],
-            ["", "", "", "", "", "", "", "监控摄像机 × 8", "", "库外自购", "客户自行采购（不属本报价范围）"],
+            ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "可降参考：可省 3000", ""],
+            ["", "", "", "", "", "", "监控摄像机 × 8", "库外自购"],
         ])
         reduce_out = d / "客户表夹带可降.xlsx"
         reduce_out.write_text("旧结果", encoding="utf-8")

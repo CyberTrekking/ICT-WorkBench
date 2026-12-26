@@ -1,0 +1,53 @@
+{
+  "dataset": "semantic-flat-training-v1",
+  "seed": 20261221,
+  "contract": "semantic-flat-v1",
+  "prompt_file": "fixtures/semantic-runtime/prompt.txt",
+  "description": "生产扁平契约（4 intent / 7 顶层字段）无泄漏 SFT 数据；train/dev/盲测使用互不重叠的手写句式族。",
+  "counts": {
+    "train": 768,
+    "dev": 208,
+    "train_by_kind": {
+      "multi_site_cctv": 192,
+      "cross_site_cctv": 160,
+      "unclear": 192,
+      "other": 224
+    },
+    "dev_by_kind": {
+      "multi_site_cctv": 48,
+      "cross_site_cctv": 48,
+      "unclear": 48,
+      "other": 64
+    }
+  },
+  "leakage_checks": {
+    "exact_overlap_train_dev": 0,
+    "exact_overlap_train_blind": 0,
+    "exact_overlap_dev_blind": 0,
+    "exact_overlap_train_old_sft": 0,
+    "exact_overlap_dev_old_sft": 0,
+    "skeleton_overlap_train_dev": 0,
+    "skeleton_overlap_train_blind": 0,
+    "skeleton_overlap_dev_blind": 0
+  },
+  "acceptance_gate_blind_v1": {
+    "runner": "scripts/run_semantic_baseline.py（生产 parse_demand_text + 随包 llama-cli b13547 + canonical prompt + enable_thinking=false）",
+    "wrong_accept": 0,
+    "accept_multi": ">= 57/60",
+    "accept_cross": ">= 44/48",
+    "clarify": ">= 46/48",
+    "fallback": "= 42/42",
+    "rule_success": "= 6/6",
+    "note": "仅在同架构 GGUF Q4_K_M + 生产 llama-cli 全链路验收达标后才谈接入；不达标不静默替换生产权重。"
+  },
+  "files": {
+    "train_sft.jsonl": {
+      "sha256": "1fd5684f9752c0778b61de21ec1b63fa724c6855041b89276656425d62c5d5a5",
+      "rows": 768
+    },
+    "dev_sft.jsonl": {
+      "sha256": "97dfd355a1189139831df24e8512ca86d62eb4bcc18d824c181f7eca51086442",
+      "rows": 208
+    }
+  }
+}

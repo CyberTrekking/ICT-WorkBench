@@ -26,6 +26,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from official_source import api_base
+
 ENV_BASE = "SPEC_API_BASE"
 ENV_FILE = ".env.local"
 USER_AGENT = "spec-probe/1.0"
@@ -47,12 +49,9 @@ def read_env_file(path: Path) -> dict[str, str]:
 
 
 def base_url() -> str:
-    v = os.environ.get(ENV_BASE, "").strip()
-    if v:
-        return v
-    v = read_env_file(Path(ENV_FILE)).get(ENV_BASE, "").strip()
+    v = api_base()
     if not v:
-        raise SystemExit(f"未配置 {ENV_BASE}（环境变量或 {ENV_FILE}）")
+        raise SystemExit(f"未配置 {ENV_BASE}（环境变量、.local/official-source.json 或 {ENV_FILE}）")
     return v
 
 

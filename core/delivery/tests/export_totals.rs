@@ -118,10 +118,10 @@ fn external_view_has_no_cost_columns_or_values() {
 
     assert_eq!(
         rows[0],
-        vec!["层", "型号", "数量", "单价", "金额", "满足情况", "偏离说明", "不属本报价范围", "价格性质", "缺口处置", "找谁要"]
+        vec!["层", "型号", "数量", "单价", "金额", "满足情况", "偏离说明", "缺口处置"]
     );
-    assert_eq!(rows[1], vec!["接入", "SKU-Z", "2", "1000.00", "2000.00", "满足", "", "", "准价", "", ""]);
-    assert_eq!(rows[2], vec!["", "SKU-A", "1", "10.00", "10.00", "满足", "", "", "准价", "", ""]);
+    assert_eq!(rows[1], vec!["接入", "SKU-Z", "2", "1000.00", "2000.00", "满足", "", ""]);
+    assert_eq!(rows[2], vec!["", "SKU-A", "1", "10.00", "10.00", "满足", "", ""]);
     let flat = rows.iter().flatten().cloned().collect::<Vec<_>>().join("\n");
     for bad in ["成本", "来源", "置信度", "报价单", "E1", "https://"] {
         assert!(!flat.contains(bad), "对外表不能出现 {bad}：{flat}");
@@ -133,6 +133,27 @@ fn external_view_has_no_cost_columns_or_values() {
             assert_ne!(cell, "8.00", "单台成本不能出现在对外表");
         }
     }
+}
+
+#[test]
+fn workbook_view_includes_cost_price_and_keeps_other_columns() {
+    // D-830：导出 Excel 在 D-828 八列基础上加「成本价」，仍不带来源/置信度/已删列。
+    let mut a = line("SKU-Z", 2, 1000.0, 700.0);
+    a.layer = Some("接入".into());
+    a.source = Some("报价单".into());
+    let b = line("SKU-A", 1, 10.0, 0.0);
+    let rows = export_rows_for(&[a, b], &[good_dev()], true, ExportView::Workbook).unwrap();
+    assert_eq!(rows[0], WORKBOOK_HEADER.to_vec());
+    assert_eq!(rows[1], vec!["接入", "SKU-Z", "2", "1000.00", "700.00", "2000.00", "满足", "", ""]);
+    assert_eq!(&rows[2][4], "未知（报价单无成本价）", "成本缺失如实写未知，不写 0");
+    assert_eq!(rows[2][5], "10.00", "金额列不动");
+    let flat = rows.iter().flatten().cloned().collect::<Vec<_>>().join("\n");
+    for bad in ["来源", "置信度", "E1", "https://"] {
+        assert!(!flat.contains(bad), "导出 Excel 不能出现 {bad}：{flat}");
+    }
+    let mut bad = rows.clone();
+    bad[1][7] = "可降：放宽两率可省 3000".into();
+    assert!(validate_workbook_rows(&bad).is_err(), "导出 Excel 仍拦可降可省");
 }
 
 #[test]
@@ -169,7 +190,7 @@ fn internal_view_unchanged_and_views_share_order_and_provenance() {
     let external = export_rows_for(&[a, b], &[good_dev()], true, ExportView::External).unwrap();
     assert_eq!(internal, via_view, "原入口行为不变，等价内部视图");
     assert_eq!(internal[0].len(), 9);
-    assert_eq!(external[0].len(), 11);
+    assert_eq!(external[0].len(), 8);
     assert_eq!(internal[1][1], external[1][1], "两个视图都保序");
     assert_eq!(internal[2][1], external[2][1]);
     assert_eq!(internal[1][3], external[1][3], "对外单价=用户参考价，口径不变");
@@ -293,11 +314,8 @@ fn customer_columns_and_estimate_totals_follow_d770() {
     let rows = export_rows_for(&[exact, est], &[good_dev()], true, ExportView::External).unwrap();
     assert_eq!(rows[1][5], "偏离", "满足情况只用三词之一");
     assert!(rows[1][6].contains("上联速率：低于需求"), "偏离细节另列");
-    assert_eq!(rows[1][8], "准价");
-    assert_eq!(rows[1][9], "待确认");
-    assert_eq!(rows[1][10], "客户确认");
+    assert_eq!(rows[1][7], "待确认");
     assert_eq!(rows[2][5], "待确认");
-    assert_eq!(rows[2][8], "概算", "没给参数按最低档推定标概算");
 }
 
 #[test]
@@ -311,16 +329,13 @@ fn external_whitelist_rejects_forbidden_fields_and_bad_enums() {
         }
         assert!(export_rows(&[l], &[], true).is_ok(), "内部核价不受影响");
     }
-    // 枚举只认三状态词 / 两类价格性质 / 六类缺口处置
+    // 枚举只认三状态词 / 六类缺口处置
     let l = line("SKU-A", 1, 10.0, 8.0);
     let mut rows = export_rows_for(&[l], &[], true, ExportView::External).unwrap();
     rows[1][5] = "不满足".into();
     assert!(validate_external_rows(&rows).is_err(), "满足情况只能三词");
     let mut rows = export_rows_for(&[line("SKU-A", 1, 10.0, 8.0)], &[], true, ExportView::External).unwrap();
-    rows[1][8] = "参考价".into();
-    assert!(validate_external_rows(&rows).is_err(), "价格性质只能准价/概算");
-    let mut rows = export_rows_for(&[line("SKU-A", 1, 10.0, 8.0)], &[], true, ExportView::External).unwrap();
-    rows[1][9] = "随便写".into();
+    rows[1][7] = "随便写".into();
     assert!(validate_external_rows(&rows).is_err(), "缺口处置只能六类");
 }
 
@@ -330,25 +345,40 @@ fn out_of_scope_rows_are_separate_column_and_valid() {
     let mut rows = export_rows_for(&[l], &[], true, ExportView::External).unwrap();
     rows.extend(out_of_scope_extra_rows(&["监控摄像机 × 8".into(), "   ".into()]));
     assert_eq!(rows.len(), 3, "空项不追加");
-    assert_eq!(rows[2][7], "监控摄像机 × 8", "不属本报价范围单列，不混偏离说明");
-    assert_eq!(rows[2][6], "", "不混进偏离说明");
-    assert_eq!(rows[2][9], "库外自购");
-    assert!(rows[2][10].contains("客户自行采购"));
+    assert_eq!(rows[2][1], "", "库外行没有型号");
+    assert_eq!(rows[2][6], "监控摄像机 × 8", "库外项目名称写进偏离说明");
+    assert_eq!(rows[2][7], "库外自购");
     assert!(validate_external_rows(&rows).is_ok());
-    // 库外行「找谁要」为空必须拒（与 Python 白名单机检对齐）
+    // 库外行项目名称为空必须拒（与 Python 白名单机检对齐）
     let mut bad_oos = rows.clone();
-    bad_oos[2][10] = String::new();
+    bad_oos[2][6] = String::new();
     let err = validate_external_rows(&bad_oos).unwrap_err();
-    assert!(err.contains("库外行") && err.contains("找谁要"), "{err}");
-    // 普通行有缺口处置但没写「找谁要」也必须拒
+    assert!(err.contains("库外行") && err.contains("偏离说明"), "{err}");
+    // 普通行缺口处置只能是六类
     let mut bad_gap = export_rows_for(&[line("SKU-A", 1, 10.0, 8.0)], &[], true, ExportView::External).unwrap();
-    bad_gap[1][9] = "待确认".into();
-    bad_gap[1][10] = String::new();
-    let err = validate_external_rows(&bad_gap).unwrap_err();
-    assert!(err.contains("找谁要"), "{err}");
+    bad_gap[1][7] = "待确认".into();
+    assert!(validate_external_rows(&bad_gap).is_ok(), "六类缺口处置应通过");
+    bad_gap[1][7] = "随便写".into();
+    assert!(validate_external_rows(&bad_gap).is_err(), "缺口处置超纲应拒");
     // 列顺序/表头被改就拒
     rows[0][5] = "状态".into();
     assert!(validate_external_rows(&rows).is_err());
+}
+
+#[test]
+fn chassis_components_are_included_in_export_model_column() {
+    let mut chassis = line("CHASSIS-6002", 1, 13880.0, 9000.0);
+    chassis.layer = Some("框式交换机".into());
+    chassis.components = vec!["ENG-A×1".into(), "BOARD-24G×2".into(), "PSU-300W×1".into()];
+    let ext = export_rows_for(&[chassis.clone()], &[], true, ExportView::External).unwrap();
+    assert_eq!(
+        ext[1][1],
+        "CHASSIS-6002（单台含子件：ENG-A×1、BOARD-24G×2、PSU-300W×1）",
+        "对外 Excel/CSV 的型号列要带出框式子件型号"
+    );
+    assert!(validate_external_rows(&ext).is_ok(), "带子件型号的对外行仍须过白名单");
+    let internal = export_rows(&[chassis], &[], true).unwrap();
+    assert_eq!(internal[1][1], ext[1][1], "内部核价表型号列同样带子件型号");
 }
 
 #[test]

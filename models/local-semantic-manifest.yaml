@@ -1,0 +1,102 @@
+# 本地离线语义兜底模型清单（D-876）
+# 规则先跑；规则拒答时先用内置改写器（D-767），仍拒答才调用本清单的本地模型抽固定字段；
+# 权重随应用包预置，不在运行时下载、无外网连接、无 Token / 凭据；
+# llama-cli 启动时绑定 127.0.0.1 临时回环端口（严格 sandbox-exec deny network* 下无法启动，允许本机回环但拒绝外网的沙箱可运行）。
+model_id: qwen3.5-0.8b-q4_k_m
+model_version: qwen3.5-0.8b-q4_k_m
+kind: local_semantic_fallback_extractor
+upstream: Qwen3.5-0.8B（unsloth/Qwen3.5-0.8B-GGUF Q4_K_M 基座经窄域 LoRA adapter-flat-v3-160 合并；D-896 接入）
+artifact: share/qwen3.5-0.8b-q4_k_m.gguf
+bytes: 529303168
+sha256: 4f1ef60bb186bb177b06a50191c4108d6cda6fb53d9f1d5eb57d31f7fe10bb93
+quantization: Q4_K_M
+license:
+  model: Apache-2.0
+  runtime: MIT
+  runtime_name: llama.cpp
+  runtime_version: b13547
+runtime:
+  binary: bin/llama-cli
+  libraries: lib/*.dylib（依赖改写为 @executable_path/../lib 与 @loader_path）
+  invocation: "llama-cli -m <gguf> -st --jinja --reasoning off --chat-template-kwargs '{\"enable_thinking\":false}' --no-display-prompt --log-disable -p <prompt> -n 120 --temp 0 --top-k 1 -s 0 -ngl 99"
+  timeout_seconds: 30
+  offline: true
+  offline_scope: "无外网连接、无 Token 凭据；llama-cli 启动时绑定 127.0.0.1 临时回环端口（严格 sandbox-exec deny network* 下无法启动；允许本机回环但拒绝外网的沙箱可运行）"
+  network_calls: false  # 不含本地回环监听（llama-cli CLI 模式启动时绑定 127.0.0.1 临时回环端口）
+  loopback_port_bind: true
+  token_or_credential_fields: false
+  cloud_fallback: false
+  shared_by_both_uis_via_core: false
+  single_ui_via_core: true
+  packaging_script: scripts/vendor_local_model.py
+  prompt_template: fixtures/semantic-runtime/prompt.txt
+  contract_file: fixtures/semantic-runtime/contract.json
+  shared_inference_contract:
+    decision_ref: D-889
+    schema: "4 intent（multi_site_cctv / cross_site_cctv / other / unclear）+ 7 个扁平顶层键；必须恰好 7 键，缺键/额外键/字符串数字/hq_display 非布尔一律 invalid_output"
+    enable_thinking: false
+    prompt_budget: "含示例与当前需求的提示词 <= 480 token（真实 tokenizer 实测盲测 204 条 451–469 token）；训练/评测 max_seq 576（含 7 字段输出实测 489–516 token，512 会截断 4 条盲测输出）"
+    used_by:
+      - core/ingest/src/semantic.rs（include_str! 编译期读取同一模板）
+      - scripts/eval_semantic_lora.py（MLX / 任意 adapter 评测）
+      - scripts/run_semantic_baseline.py（生产 llama-cli Q4_K_M 盲测基线）
+    guard_script: scripts/check_semantic_contract.py
+  frozen_old_experiments:
+    decision_ref: D-889
+    status: frozen_not_for_acceptance
+    scope:
+      - 临时/qwen-sft/adapter-v8..v14（旧 16 类嵌套 schema）
+      - 临时/qwen-sft/eval_*.json（旧 val / 旧 prompt / thinking 默认开）
+      - .local/semantic-sft/*（旧训练、导出、lm_understand）
+    forbidden_use:
+      - 作为接入或替换随包权重的依据
+      - 基于旧 400 条 val 继续调参或扩增
+      - 作为生产提示词/评测口径
+    note: "仅冻结接入与验收证据资格；不宣称旧产物被伪造或全部结果无效；历史材料保留供排查。"
+  lookup_order:
+    - "ICTWB_LOCAL_MODEL_BIN + ICTWB_LOCAL_MODEL_GGUF（环境变量覆盖，开发/测试）"
+    - "Tauri setup 注入的 resource_dir()/local-model（B 版，覆盖三端安装布局）"
+    - "macOS .app：<Contents>/Resources/local-model/bin/llama-cli + share/qwen3.5-0.8b-q4_k_m.gguf"
+    - "其他布局：<exe_dir>/local-model/bin/llama-cli 或 <exe_dir>/../Resources/local-model/bin/llama-cli"
+extraction_contract:
+  candidate_fields_only:
+    - intent（multi_site_cctv / cross_site_cctv / other / unclear）
+    - stores（门店数量，仅 multi_site_cctv）
+    - cameras_per_store（每店摄像头路数，仅 multi_site_cctv）
+    - cameras_total（模型给的合计；引擎一律按 stores × cameras_per_store 或原句核对后的 cameras 重算，不采信）
+    - cameras（摄像头总路数，仅 cross_site_cctv；「20多个」按 20 下限填，引擎核对并标记模糊量）
+    - wan_mbps（原句写明的宽带速率 Mbps，仅 cross_site_cctv；未写必须 null）
+    - hq_display（是否回传总部上墙）
+  model_role: 只做字段候选抽取，不生成业务行/需求 JSON/选型/硬约束/计价/证据
+  deterministic_validation:
+    - 唯一固定提示词模板 fixtures/semantic-runtime/prompt.txt（2 条短示例；enable_thinking=false）；temp=0 / top-k=1 / seed=0
+    - 输出必须恰好 7 个扁平键（无额外键/缺键、数字不接受字符串、hq_display 必须布尔）
+    - 原句独立核对：中文数字与阿拉伯数字、量词、门店名词 / 每店前缀 / 摄像头词 / 宽带速率扫描
+    - stores / cameras_per_store / cameras / wan_mbps 必须能在原句找到依据且一致；模型编数或自相矛盾即丢弃该字段
+    - 「20多个」等模糊量按数字下限核对并标记 fuzzy，仅用于下限配置与明示风险，不采信模型给的准确数
+    - 合计只由引擎重算；缺关键数量转明确追问，不猜数字
+    - 原句明显不是对应摄像头回传需求时回退原拒答，不乱追问、不出单
+  business_row_builder:
+    - core/ingest/src/nlq.rs::multi_site_cctv_demand_with_counts（固定三层：门店网关 N / 门店 PoE 接入交换机 N / 总部网关 1）
+    - core/ingest/src/nlq.rs::cross_site_cctv_demand_with_counts（单分支异地组网固定三层：分支 SD-WAN 网关 1 / 分支 PoE 接入交换机 1 / 总部或接收端 SD-WAN 网关 1，不加汇聚交换机）
+  observability:
+    trace_block: semantic_extraction（模型版本、哈希、字段、model_rejected、model_total_recomputed、rule_result）
+    human_log_prefix: "【本地语义兜底】"
+    statuses: "结果=已采用 / 结果=追问 / 结果=回退"
+    fallback_reasons: "model_unavailable / model_failed / model_hash_mismatch / model_timeout / invalid_output / counts_invalid / not_multi_site_or_missing_fields"
+acceptance:
+  decision_ref: D-876 / D-896
+  user_approved: 2026-12-20 用户「按建议继续吧」并选定 Qwen3.5-0.8B 4bit 随包离线方案；D-893 接入 v1b；v3-160 经四轮门禁整改与 R-30 复核（条件 PASS）、最终 runner 全量盲测复跑 1019/1020（wrong_accept=0）后，用户 2026-12-23 拍板「替换」
+  production_weight_decision_ref: D-896
+  production_weight_report: reports/本地语义LoRA-v3生产替换-2026-12-23.md
+  production_weight_mlx_report: 临时/qwen-sft/eval/v3-160-blind5-final.json（MLX 训练阶段见 reports/本地语义LoRA-v3-blind-v4与R-30整改-2026-12-22.md）
+  candidate_review_status: "R-30 第四轮复核条件 PASS（可交用户拍板生产替换）；用户 2026-12-23 拍板「替换」；最终 runner 全量复跑 blind-v1..v5 1019/1020、wrong_accept=0"
+  poc_evidence_status: "旧 120 条临时 POC（声称正例 100/100）逐条文件已清理，无法独立复核，不再作为验收依据"
+  old_experiments: frozen_not_for_acceptance（D-889；v8–v14 / lm_understand 不作为接入依据）
+  blind_set: fixtures/semantic-blind-v1/test.jsonl（204 条，独立句式族，sha256 见 manifest.json）
+  baseline_report: reports/semantic-baseline-v1.md（生产 llama-cli + Q4_K_M 原始基线；数字以该报告/JSON 为准）
+  training_gate: "只有盲测基线不达标且错误集中在语义抽取时，才在扁平契约/独立 dev/test/无泄漏数据上训练；合入 GGUF Q4_K_M 用生产 llama-cli 全链复验达标后才谈接入；不得静默换权重或量化档"
+  tests:
+    - core/ingest/src/semantic.rs 单测（路径选择 / 解析 / 核对）
+    - core/ingest/tests/local_semantic_fallback.rs 8 条集成测试（规则成功零调用 / 用户原句三层 / 编数追问 / 合计重算与不一致追问 / 无关回退 / 无效输出与失败回退 / 单分支异地组网三层与模糊量 / 编造路数或宽带丢弃）
+  independent_review: "D-890 候选先经 R-30 判 FAIL 并按 D-891 回退；v1b（D-893）二次复核 PASS；v3-160 经 R-30 四轮复核（第一至三轮条件 PASS、第四轮条件 PASS 指出也/还/同时否定辖域反例，已补强）与最终 runner 全量盲测复跑 1019/1020、wrong_accept=0，用户 2026-12-23 拍板替换（D-896）。D-889 冻结约束仍有效。"

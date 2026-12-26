@@ -1,0 +1,72 @@
+name: tauri-ocr-three-os
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "core/ingest/**"
+      - "core/ffi/**"
+      - "ui-tauri/**"
+      - "scripts/prepare_tauri_ocr.py"
+      - "scripts/prepare_tauri_ocr.mjs"
+      - "scripts/prepare_tauri_local_model.py"
+      - "scripts/prepare_tauri_local_model.mjs"
+      - "scripts/check_tauri_ocr_bundle.py"
+      - "scripts/check_tauri_local_model_bundle.py"
+      - "scripts/prepare_tauri_data.py"
+      - "scripts/prepare_tauri_data.mjs"
+      - "scripts/check_tauri_data_bundle.py"
+      - "ui-tauri/package-lock.json"
+      - ".github/workflows/tauri-ocr.yml"
+
+jobs:
+  bundle:
+    name: B 版随包 OCR（${{ matrix.os }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            bundles: app
+          - os: windows-latest
+            bundles: nsis
+          - os: ubuntu-22.04
+            bundles: deb
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf libxdo-dev libssl-dev build-essential curl wget file
+      - name: Install frontend dependencies
+        working-directory: ui-tauri
+        run: npm ci
+      - name: Run B frontend tests
+        working-directory: ui-tauri
+        run: npm test
+      - name: Run B Rust tests
+        run: cargo test --manifest-path ui-tauri/src-tauri/Cargo.toml --lib
+      - name: Build B bundle (debug, bundled PP-OCR)
+        working-directory: ui-tauri
+        env:
+          # 本 workflow 只验证公开可下载的 PP-OCR；自定义本地语义权重与私有业务库不在仓库/公网，
+          # 这里显式跳过两者准备，不掩盖本地/发布构建默认“缺数据/缺模型直接失败”的约束。
+          ICTWB_SKIP_LOCAL_MODEL: "1"
+          ICTWB_SKIP_DATA: "1"
+        run: npm run tauri:build -- --debug --bundles ${{ matrix.bundles }}
+      - name: Build parse_doc_table CLI
+        run: cargo build -p ictwb-ingest --bin parse_doc_table
+      - name: Verify packaged OCR in clean env
+        run: python scripts/check_tauri_ocr_bundle.py

@@ -1,0 +1,6714 @@
+{
+  "total": 208,
+  "contract_version": "semantic-flat-v1",
+  "prompt_sha256": "8baed923dc810713498996aaa08858b5e0289cc826c9f9fc8070868bebef5dd1",
+  "enable_thinking": false,
+  "max_new_tokens": 120,
+  "data": "/Users/CyberTrek/Coding/WorkBench/fixtures/semantic-flat-training/dev_sft.jsonl",
+  "data_sha256": "7b779506cdacd3ffe74f8a0daed7318752ff369da97e42e575eac773a47c60c7",
+  "model": "/Users/CyberTrek/Coding/WorkBench/临时/qwen-sft/base",
+  "adapter": "/Users/CyberTrek/Coding/WorkBench/临时/qwen-sft/adapter-flat-v1",
+  "elapsed_seconds": 114.3,
+  "metrics": {
+    "json_ok": 208,
+    "schema_ok": 208,
+    "intent_ok": 171,
+    "fields_ok": 129,
+    "exact_ok": 124,
+    "extra_key_rows": 0,
+    "missing_key_rows": 0
+  },
+  "per_intent": {
+    "cross_site_cctv": {
+      "total": 48,
+      "schema_ok": 48,
+      "intent_ok": 48,
+      "fields_ok": 40,
+      "exact_ok": 40
+    },
+    "multi_site_cctv": {
+      "total": 48,
+      "schema_ok": 48,
+      "intent_ok": 48,
+      "fields_ok": 21,
+      "exact_ok": 21
+    },
+    "other": {
+      "total": 64,
+      "schema_ok": 64,
+      "intent_ok": 60,
+      "fields_ok": 60,
+      "exact_ok": 60
+    },
+    "unclear": {
+      "total": 48,
+      "schema_ok": 48,
+      "intent_ok": 15,
+      "fields_ok": 8,
+      "exact_ok": 3
+    }
+  },
+  "results": [
+    {
+      "id": "dev-0001",
+      "text": "客户报了4家门店，每家要装四路摄像头，画面统一回传总部上墙。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 4,
+        "cameras_per_store": 4,
+        "cameras_total": 16,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 4,
+        "cameras_per_store": 4,
+        "cameras_total": 24,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":4,\"cameras_per_store\":4,\"cameras_total\":24,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0002",
+      "text": "客户报了五家分店，每家要装5路摄像机，画面统一回传总部上墙。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 5,
+        "cameras_total": 25,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 5,
+        "cameras_total": 25,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":5,\"cameras_per_store\":5,\"cameras_total\":25,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0003",
+      "text": "客户报了6家连锁店，每家要装6路视频监控，画面统一回传总部上墙。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 6,
+        "cameras_per_store": 6,
+        "cameras_total": 36,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 6,
+        "cameras_per_store": 6,
+        "cameras_total": 36,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":6,\"cameras_per_store\":6,\"cameras_total\":36,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0004",
+      "text": "客户报了7家直营店，每家要装七路摄像头，画面统一回传总部上墙。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 7,
+        "cameras_per_store": 7,
+        "cameras_total": 49,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 7,
+        "cameras_per_store": 7,
+        "cameras_total": 41,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":7,\"cameras_per_store\":7,\"cameras_total\":41,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0005",
+      "text": "客户报了八家便利店，每家要装8路摄像机，画面统一回传总部上墙。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 8,
+        "cameras_per_store": 8,
+        "cameras_total": 64,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 8,
+        "cameras_per_store": 8,
+        "cameras_total": 88,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":8,\"cameras_per_store\":8,\"cameras_total\":88,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0006",
+      "text": "客户报了9家营业网点，每家要装3路视频监控，画面统一回传总部上墙。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 9,
+        "cameras_per_store": 3,
+        "cameras_total": 27,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 9,
+        "cameras_per_store": 3,
+        "cameras_total": 21,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":9,\"cameras_per_store\":3,\"cameras_total\":21,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0007",
+      "text": "客户报了十家营业点，每家要装四路摄像头，画面统一回传总部上墙。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 10,
+        "cameras_per_store": 4,
+        "cameras_total": 40,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 10,
+        "cameras_per_store": 4,
+        "cameras_total": 40,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":10,\"cameras_per_store\":4,\"cameras_total\":40,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0008",
+      "text": "客户报了十一家店铺，每家要装5路摄像机，画面统一回传总部上墙。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 11,
+        "cameras_per_store": 5,
+        "cameras_total": 55,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 11,
+        "cameras_per_store": 5,
+        "cameras_total": 50,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":11,\"cameras_per_store\":5,\"cameras_total\":50,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0009",
+      "text": "旗下共7家分店，每家安装六个监控，总部集中显示。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 7,
+        "cameras_per_store": 6,
+        "cameras_total": 42,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 7,
+        "cameras_per_store": 6,
+        "cameras_total": 48,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":7,\"cameras_per_store\":6,\"cameras_total\":48,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0010",
+      "text": "旗下共八家连锁店，每家安装7个探头，总部集中显示。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 8,
+        "cameras_per_store": 7,
+        "cameras_total": 56,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 8,
+        "cameras_per_store": 7,
+        "cameras_total": 54,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":8,\"cameras_per_store\":7,\"cameras_total\":54,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0011",
+      "text": "旗下共9家直营店，每家安装8个监控点位，总部集中显示。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 9,
+        "cameras_per_store": 8,
+        "cameras_total": 72,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 9,
+        "cameras_per_store": 8,
+        "cameras_total": 88,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":9,\"cameras_per_store\":8,\"cameras_total\":88,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0012",
+      "text": "旗下共10家便利店，每家安装三个监控，总部集中显示。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 10,
+        "cameras_per_store": 3,
+        "cameras_total": 30,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 10,
+        "cameras_per_store": 3,
+        "cameras_total": 30,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":10,\"cameras_per_store\":3,\"cameras_total\":30,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0013",
+      "text": "旗下共十一家营业网点，每家安装4个探头，总部集中显示。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 11,
+        "cameras_per_store": 4,
+        "cameras_total": 44,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 11,
+        "cameras_per_store": 4,
+        "cameras_total": 44,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":11,\"cameras_per_store\":4,\"cameras_total\":44,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0014",
+      "text": "旗下共4家营业点，每家安装5个监控点位，总部集中显示。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 4,
+        "cameras_per_store": 5,
+        "cameras_total": 20,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 4,
+        "cameras_per_store": 5,
+        "cameras_total": 20,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":4,\"cameras_per_store\":5,\"cameras_total\":20,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0015",
+      "text": "旗下共5家店铺，每家安装六个监控，总部集中显示。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 6,
+        "cameras_total": 30,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 6,
+        "cameras_total": 26,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":5,\"cameras_per_store\":6,\"cameras_total\":26,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0016",
+      "text": "旗下共六家网点，每家安装7个探头，总部集中显示。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 6,
+        "cameras_per_store": 7,
+        "cameras_total": 42,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 6,
+        "cameras_per_store": 7,
+        "cameras_total": 48,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":6,\"cameras_per_store\":7,\"cameras_total\":48,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0017",
+      "text": "这次接入10家连锁店，每家布八台摄像机，录像回传总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 10,
+        "cameras_per_store": 8,
+        "cameras_total": 80,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 10,
+        "cameras_per_store": 8,
+        "cameras_total": 80,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":10,\"cameras_per_store\":8,\"cameras_total\":80,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0018",
+      "text": "这次接入十一家直营店，每家布3台视频监控，录像回传总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 11,
+        "cameras_per_store": 3,
+        "cameras_total": 33,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 11,
+        "cameras_per_store": 3,
+        "cameras_total": 30,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":11,\"cameras_per_store\":3,\"cameras_total\":30,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0019",
+      "text": "这次接入4家便利店，每家布4台摄像头，录像回传总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 4,
+        "cameras_per_store": 4,
+        "cameras_total": 16,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 4,
+        "cameras_per_store": 4,
+        "cameras_total": 24,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":4,\"cameras_per_store\":4,\"cameras_total\":24,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0020",
+      "text": "这次接入5家营业网点，每家布五台摄像机，录像回传总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 5,
+        "cameras_total": 25,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 5,
+        "cameras_total": 25,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":5,\"cameras_per_store\":5,\"cameras_total\":25,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0021",
+      "text": "这次接入六家营业点，每家布6台视频监控，录像回传总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 6,
+        "cameras_per_store": 6,
+        "cameras_total": 36,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 6,
+        "cameras_per_store": 6,
+        "cameras_total": 36,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":6,\"cameras_per_store\":6,\"cameras_total\":36,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0022",
+      "text": "这次接入7家店铺，每家布7台摄像头，录像回传总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 7,
+        "cameras_per_store": 7,
+        "cameras_total": 49,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 7,
+        "cameras_per_store": 7,
+        "cameras_total": 41,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":7,\"cameras_per_store\":7,\"cameras_total\":41,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0023",
+      "text": "这次接入8家网点，每家布八台摄像机，录像回传总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 8,
+        "cameras_per_store": 8,
+        "cameras_total": 64,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 8,
+        "cameras_per_store": 8,
+        "cameras_total": 48,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":8,\"cameras_per_store\":8,\"cameras_total\":48,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0024",
+      "text": "这次接入九家门店，每家布3台视频监控，录像回传总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 9,
+        "cameras_per_store": 3,
+        "cameras_total": 27,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 9,
+        "cameras_per_store": 3,
+        "cameras_total": 21,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":9,\"cameras_per_store\":3,\"cameras_total\":21,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0025",
+      "text": "项目覆盖5家直营店，每家配四路探头，全部汇总到总部大屏。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 4,
+        "cameras_total": 20,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 4,
+        "cameras_total": 20,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":5,\"cameras_per_store\":4,\"cameras_total\":20,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0026",
+      "text": "项目覆盖六家便利店，每家配5路监控点位，全部汇总到总部大屏。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 6,
+        "cameras_per_store": 5,
+        "cameras_total": 30,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 6,
+        "cameras_per_store": 5,
+        "cameras_total": 25,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":6,\"cameras_per_store\":5,\"cameras_total\":25,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0027",
+      "text": "项目覆盖7家营业网点，每家配6路监控，全部汇总到总部大屏。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 7,
+        "cameras_per_store": 6,
+        "cameras_total": 42,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 7,
+        "cameras_per_store": 6,
+        "cameras_total": 46,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":7,\"cameras_per_store\":6,\"cameras_total\":46,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0028",
+      "text": "项目覆盖8家营业点，每家配七路探头，全部汇总到总部大屏。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 8,
+        "cameras_per_store": 7,
+        "cameras_total": 56,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 7,
+        "cameras_per_store": 7,
+        "cameras_total": 48,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":7,\"cameras_per_store\":7,\"cameras_total\":48,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "stores",
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0029",
+      "text": "项目覆盖九家店铺，每家配8路监控点位，全部汇总到总部大屏。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 9,
+        "cameras_per_store": 8,
+        "cameras_total": 72,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 9,
+        "cameras_per_store": 8,
+        "cameras_total": 88,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":9,\"cameras_per_store\":8,\"cameras_total\":88,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0030",
+      "text": "项目覆盖10家网点，每家配3路监控，全部汇总到总部大屏。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 10,
+        "cameras_per_store": 3,
+        "cameras_total": 30,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 10,
+        "cameras_per_store": 3,
+        "cameras_total": 30,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":10,\"cameras_per_store\":3,\"cameras_total\":30,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0031",
+      "text": "项目覆盖十一家门店，每家配四路探头，全部汇总到总部大屏。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 11,
+        "cameras_per_store": 4,
+        "cameras_total": 44,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 11,
+        "cameras_per_store": 4,
+        "cameras_total": 44,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":11,\"cameras_per_store\":4,\"cameras_total\":44,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0032",
+      "text": "项目覆盖四家分店，每家配5路监控点位，全部汇总到总部大屏。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 4,
+        "cameras_per_store": 5,
+        "cameras_total": 20,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 4,
+        "cameras_per_store": 5,
+        "cameras_total": 25,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":4,\"cameras_per_store\":5,\"cameras_total\":25,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0033",
+      "text": "8家便利店需要监控联网，每家装六个视频监控，统一上墙到总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 8,
+        "cameras_per_store": 6,
+        "cameras_total": 48,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 8,
+        "cameras_per_store": 6,
+        "cameras_total": 48,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":8,\"cameras_per_store\":6,\"cameras_total\":48,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0034",
+      "text": "九家营业网点需要监控联网，每家装7个摄像头，统一上墙到总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 9,
+        "cameras_per_store": 7,
+        "cameras_total": 63,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 9,
+        "cameras_per_store": 7,
+        "cameras_total": 51,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":9,\"cameras_per_store\":7,\"cameras_total\":51,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0035",
+      "text": "十家营业点需要监控联网，每家装8个摄像机，统一上墙到总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 10,
+        "cameras_per_store": 8,
+        "cameras_total": 80,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 10,
+        "cameras_per_store": 8,
+        "cameras_total": 80,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":10,\"cameras_per_store\":8,\"cameras_total\":80,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0036",
+      "text": "11家店铺需要监控联网，每家装三个视频监控，统一上墙到总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 11,
+        "cameras_per_store": 3,
+        "cameras_total": 33,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 11,
+        "cameras_per_store": 3,
+        "cameras_total": 30,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":11,\"cameras_per_store\":3,\"cameras_total\":30,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0037",
+      "text": "四家网点需要监控联网，每家装4个摄像头，统一上墙到总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 4,
+        "cameras_per_store": 4,
+        "cameras_total": 16,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 4,
+        "cameras_per_store": 4,
+        "cameras_total": 24,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":4,\"cameras_per_store\":4,\"cameras_total\":24,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0038",
+      "text": "5家门店需要监控联网，每家装5个摄像机，统一上墙到总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 5,
+        "cameras_total": 25,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 5,
+        "cameras_total": 25,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":5,\"cameras_per_store\":5,\"cameras_total\":25,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0039",
+      "text": "6家分店需要监控联网，每家装六个视频监控，统一上墙到总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 6,
+        "cameras_per_store": 6,
+        "cameras_total": 36,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 6,
+        "cameras_per_store": 6,
+        "cameras_total": 36,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":6,\"cameras_per_store\":6,\"cameras_total\":36,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0040",
+      "text": "七家连锁店需要监控联网，每家装7个摄像头，统一上墙到总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 7,
+        "cameras_per_store": 7,
+        "cameras_total": 49,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 7,
+        "cameras_per_store": 7,
+        "cameras_total": 41,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":7,\"cameras_per_store\":7,\"cameras_total\":41,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0041",
+      "text": "客户准备给11家营业网点装监控点位，每家八路，画面都要传回总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 11,
+        "cameras_per_store": 8,
+        "cameras_total": 88,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 11,
+        "cameras_per_store": 8,
+        "cameras_total": 88,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":11,\"cameras_per_store\":8,\"cameras_total\":88,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0042",
+      "text": "客户准备给四家营业点装监控，每家3路，画面都要传回总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 4,
+        "cameras_per_store": 3,
+        "cameras_total": 12,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 4,
+        "cameras_per_store": 3,
+        "cameras_total": 12,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":4,\"cameras_per_store\":3,\"cameras_total\":12,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0043",
+      "text": "客户准备给5家店铺装探头，每家4路，画面都要传回总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 4,
+        "cameras_total": 20,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 4,
+        "cameras_total": 20,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":5,\"cameras_per_store\":4,\"cameras_total\":20,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0044",
+      "text": "客户准备给6家网点装监控点位，每家五路，画面都要传回总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 6,
+        "cameras_per_store": 5,
+        "cameras_total": 30,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 6,
+        "cameras_per_store": 5,
+        "cameras_total": 25,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":6,\"cameras_per_store\":5,\"cameras_total\":25,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0045",
+      "text": "客户准备给七家门店装监控，每家6路，画面都要传回总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 7,
+        "cameras_per_store": 6,
+        "cameras_total": 42,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 7,
+        "cameras_per_store": 6,
+        "cameras_total": 46,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":7,\"cameras_per_store\":6,\"cameras_total\":46,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0046",
+      "text": "客户准备给8家分店装探头，每家7路，画面都要传回总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 8,
+        "cameras_per_store": 7,
+        "cameras_total": 56,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 8,
+        "cameras_per_store": 7,
+        "cameras_total": 56,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":8,\"cameras_per_store\":7,\"cameras_total\":56,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0047",
+      "text": "客户准备给9家连锁店装监控点位，每家八路，画面都要传回总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 9,
+        "cameras_per_store": 8,
+        "cameras_total": 72,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 9,
+        "cameras_per_store": 8,
+        "cameras_total": 88,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":9,\"cameras_per_store\":8,\"cameras_total\":88,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0048",
+      "text": "客户准备给十家直营店装监控，每家3路，画面都要传回总部。",
+      "gold": {
+        "intent": "multi_site_cctv",
+        "stores": 10,
+        "cameras_per_store": 3,
+        "cameras_total": 30,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 10,
+        "cameras_per_store": 3,
+        "cameras_total": 30,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":10,\"cameras_per_store\":3,\"cameras_total\":30,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0049",
+      "text": "汕头仓库现场有14个摄像头，要跨城传到深圳总部，宽带100M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 14,
+        "cameras": 14,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 14,
+        "cameras": 14,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":14,\"cameras\":14,\"wan_mbps\":100,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0050",
+      "text": "厦门厂区现场有26路监控，要跨城传到福州中心，宽带300Mbps。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 26,
+        "cameras": 26,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 26,
+        "cameras": 26,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":26,\"cameras\":26,\"wan_mbps\":300,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0051",
+      "text": "东莞园区现场有四十四台摄像机，要跨城传到广州分部，专线1000M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 44,
+        "cameras": 44,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 44,
+        "cameras": 44,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":44,\"cameras\":44,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0052",
+      "text": "佛山站点现场有18个探头，要跨城传到中山厂区，出口带宽200M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 18,
+        "cameras": 18,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 18,
+        "cameras": 18,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":18,\"cameras\":18,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0053",
+      "text": "惠州办公室现场有32路视频监控，要跨城传到珠海总部，宽带没写。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 32,
+        "cameras": 32,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 32,
+        "cameras": 32,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":32,\"cameras\":32,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0054",
+      "text": "泉州分部现场有52个监控点位，要跨城传到厦门中心，100M宽带。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 52,
+        "cameras": 52,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 52,
+        "cameras": 52,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":52,\"cameras\":52,\"wan_mbps\":100,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0055",
+      "text": "南宁车间现场有两十两个摄像头，要跨城传到柳州分部，原话写明300M宽带。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 22,
+        "cameras": 22,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":300,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0056",
+      "text": "赣州机房现场有38多路监控，要跨城传到南昌厂区，宽带1000M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 38,
+        "cameras": 38,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 38,
+        "cameras": 38,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":38,\"cameras\":38,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0057",
+      "text": "客户要把东莞厂区的18路监控异地传到广州，宽带200Mbps。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 18,
+        "cameras": 18,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 18,
+        "cameras": 18,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":18,\"cameras\":18,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0058",
+      "text": "客户要把佛山园区的32台摄像机异地传到中山，专线500M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 32,
+        "cameras": 32,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 32,
+        "cameras": 32,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":32,\"cameras\":32,\"wan_mbps\":500,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0059",
+      "text": "客户要把惠州站点的五十两个探头异地传到珠海，出口带宽100M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 52,
+        "cameras": 52,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 50,
+        "cameras": 50,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":50,\"cameras\":50,\"wan_mbps\":100,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0060",
+      "text": "客户要把泉州办公室的22路视频监控异地传到厦门，带宽300Mbps。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 22,
+        "cameras": 22,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 22,
+        "cameras": 22,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":22,\"cameras\":22,\"wan_mbps\":300,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0061",
+      "text": "客户要把南宁分部的38个监控点位异地传到柳州，宽带没写。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 38,
+        "cameras": 38,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 38,
+        "cameras": 38,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":38,\"cameras\":38,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0062",
+      "text": "客户要把赣州车间的14个摄像头异地传到南昌，原话写明200M宽带。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 14,
+        "cameras": 14,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 14,
+        "cameras": 14,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":14,\"cameras\":14,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0063",
+      "text": "客户要把长沙机房的两十六路监控异地传到武汉，宽带500M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 26,
+        "cameras": 26,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 26,
+        "cameras": 26,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":26,\"cameras\":26,\"wan_mbps\":500,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0064",
+      "text": "客户要把成都值班点的44台摄像机异地传到重庆，宽带100Mbps。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 44,
+        "cameras": 44,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 44,
+        "cameras": 44,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":44,\"cameras\":44,\"wan_mbps\":100,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0065",
+      "text": "惠州到珠海做跨地域联网，惠州侧22台摄像机需要回传，专线300M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 22,
+        "cameras": 22,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 22,
+        "cameras": 22,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":22,\"cameras\":22,\"wan_mbps\":300,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0066",
+      "text": "泉州到厦门做跨地域联网，泉州侧38个探头需要回传，出口带宽1000M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 38,
+        "cameras": 38,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 38,
+        "cameras": 38,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":38,\"cameras\":38,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0067",
+      "text": "南宁到柳州做跨地域联网，南宁侧十四路视频监控需要回传，带宽200Mbps。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 14,
+        "cameras": 14,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 40,
+        "cameras": 40,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":40,\"cameras\":40,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0068",
+      "text": "赣州到南昌做跨地域联网，赣州侧26个监控点位需要回传，500M宽带。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 26,
+        "cameras": 26,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 26,
+        "cameras": 26,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":26,\"cameras\":26,\"wan_mbps\":500,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0069",
+      "text": "长沙到武汉做跨地域联网，长沙侧44个摄像头需要回传，宽带没写。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 44,
+        "cameras": 44,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 44,
+        "cameras": 44,
+        "wan_mbps": 44,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":44,\"cameras\":44,\"wan_mbps\":44,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0070",
+      "text": "成都到重庆做跨地域联网，成都侧18路监控需要回传，宽带300M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 18,
+        "cameras": 18,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 18,
+        "cameras": 18,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":18,\"cameras\":18,\"wan_mbps\":300,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0071",
+      "text": "杭州到宁波做跨地域联网，杭州侧三十两台摄像机需要回传，宽带1000Mbps。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 32,
+        "cameras": 32,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 30,
+        "cameras": 30,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":30,\"cameras\":30,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0072",
+      "text": "苏州到无锡做跨地域联网，苏州侧52个探头需要回传，专线200M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 52,
+        "cameras": 52,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 52,
+        "cameras": 52,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":52,\"cameras\":52,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0073",
+      "text": "南宁站点装了26个探头，要求网传到柳州总部，出口带宽500M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 26,
+        "cameras": 26,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 26,
+        "cameras": 26,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":26,\"cameras\":26,\"wan_mbps\":500,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0074",
+      "text": "赣州办公室装了44路视频监控，要求网传到南昌总部，带宽100Mbps。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 44,
+        "cameras": 44,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 44,
+        "cameras": 44,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":44,\"cameras\":44,\"wan_mbps\":100,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0075",
+      "text": "长沙分部装了十八个监控点位，要求网传到武汉总部，300M宽带。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 18,
+        "cameras": 18,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 18,
+        "cameras": 18,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":18,\"cameras\":18,\"wan_mbps\":300,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0076",
+      "text": "成都车间装了32个摄像头，要求网传到重庆总部，原话写明1000M宽带。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 32,
+        "cameras": 32,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 32,
+        "cameras": 32,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":32,\"cameras\":32,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0077",
+      "text": "杭州机房装了52路监控，要求网传到宁波总部，宽带没写。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 52,
+        "cameras": 52,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 52,
+        "cameras": 52,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":52,\"cameras\":52,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0078",
+      "text": "苏州值班点装了22台摄像机，要求网传到无锡总部，宽带500Mbps。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 22,
+        "cameras": 22,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 22,
+        "cameras": 22,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":22,\"cameras\":22,\"wan_mbps\":500,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0079",
+      "text": "汕头仓库装了三十八个探头，要求网传到深圳总部，专线100M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 38,
+        "cameras": 38,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 38,
+        "cameras": 38,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":38,\"cameras\":38,\"wan_mbps\":100,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0080",
+      "text": "厦门厂区装了14多路视频监控，要求网传到福州总部，出口带宽300M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 14,
+        "cameras": 14,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 14,
+        "cameras": 14,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":14,\"cameras\":14,\"wan_mbps\":300,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0081",
+      "text": "从长沙到武汉异地组网，把32路视频监控传过去，带宽1000Mbps。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 32,
+        "cameras": 32,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 32,
+        "cameras": 32,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":32,\"cameras\":32,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0082",
+      "text": "从成都到重庆异地组网，把52个监控点位传过去，200M宽带。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 52,
+        "cameras": 52,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 52,
+        "cameras": 52,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":52,\"cameras\":52,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0083",
+      "text": "从杭州到宁波异地组网，把两十两个摄像头传过去，原话写明500M宽带。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 22,
+        "cameras": 22,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 22,
+        "cameras": 22,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":22,\"cameras\":22,\"wan_mbps\":500,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0084",
+      "text": "从苏州到无锡异地组网，把38路监控传过去，宽带100M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 38,
+        "cameras": 38,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 38,
+        "cameras": 38,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":38,\"cameras\":38,\"wan_mbps\":100,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0085",
+      "text": "从汕头到深圳异地组网，把14台摄像机传过去，宽带没写。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 14,
+        "cameras": 14,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 14,
+        "cameras": 14,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":14,\"cameras\":14,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0086",
+      "text": "从厦门到福州异地组网，把26个探头传过去，专线1000M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 26,
+        "cameras": 26,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 26,
+        "cameras": 26,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":26,\"cameras\":26,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0087",
+      "text": "从东莞到广州异地组网，把四十四路视频监控传过去，出口带宽200M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 44,
+        "cameras": 44,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 44,
+        "cameras": 44,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":44,\"cameras\":44,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0088",
+      "text": "从佛山到中山异地组网，把18个监控点位传过去，带宽500Mbps。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 18,
+        "cameras": 18,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 18,
+        "cameras": 18,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":18,\"cameras\":18,\"wan_mbps\":500,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0089",
+      "text": "杭州分部有38个监控点位，需要传到宁波中心，走跨市组网，100M宽带。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 38,
+        "cameras": 38,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 38,
+        "cameras": 38,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":38,\"cameras\":38,\"wan_mbps\":100,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0090",
+      "text": "苏州分部有14个摄像头，需要传到无锡中心，走跨市组网，原话写明300M宽带。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 14,
+        "cameras": 14,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 14,
+        "cameras": 14,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":14,\"cameras\":14,\"wan_mbps\":300,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0091",
+      "text": "汕头分部有两十六路监控，需要传到深圳中心，走跨市组网，宽带1000M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 26,
+        "cameras": 26,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 26,
+        "cameras": 26,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":26,\"cameras\":26,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0092",
+      "text": "厦门分部有44台摄像机，需要传到福州中心，走跨市组网，宽带200Mbps。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 44,
+        "cameras": 44,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 44,
+        "cameras": 44,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":44,\"cameras\":44,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0093",
+      "text": "东莞分部有18个探头，需要传到广州中心，走跨市组网，宽带没写。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 18,
+        "cameras": 18,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 18,
+        "cameras": 18,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":18,\"cameras\":18,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0094",
+      "text": "佛山分部有32路视频监控，需要传到中山中心，走跨市组网，出口带宽100M。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 32,
+        "cameras": 32,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 32,
+        "cameras": 32,
+        "wan_mbps": 100,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":32,\"cameras\":32,\"wan_mbps\":100,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0095",
+      "text": "惠州分部有五十两个监控点位，需要传到珠海中心，走跨市组网，带宽300Mbps。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 52,
+        "cameras": 52,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 50,
+        "cameras": 50,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":50,\"cameras\":50,\"wan_mbps\":300,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0096",
+      "text": "泉州分部有22个摄像头，需要传到厦门中心，走跨市组网，1000M宽带。",
+      "gold": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 22,
+        "cameras": 22,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 22,
+        "cameras": 22,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":22,\"cameras\":22,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0097",
+      "text": "几家门店要做监控回传总部上墙还没说，每家装四路摄像头。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": 4,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 4,
+        "cameras_total": 20,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":5,\"cameras_per_store\":4,\"cameras_total\":20,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "stores",
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0098",
+      "text": "几家分店要做监控回传总部上墙还没说，每家装6路摄像机。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": 6,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_per_store"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0099",
+      "text": "几家连锁店要做监控回传总部上墙还没说，每家装4路视频监控。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": 4,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 4,
+        "cameras_per_store": 4,
+        "cameras_total": 24,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":4,\"cameras_per_store\":4,\"cameras_total\":24,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "stores",
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0100",
+      "text": "几家直营店要做监控回传总部上墙还没说，每家装六路摄像头。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": 6,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_per_store"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0101",
+      "text": "几家便利店要做监控回传总部上墙还没说，每家装4路摄像机。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": 4,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_per_store"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0102",
+      "text": "几家营业网点要做监控回传总部上墙还没说，每家装6路视频监控。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": 6,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_per_store"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0103",
+      "text": "几家营业点要做监控回传总部上墙还没说，每家装四路摄像头。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": 4,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 4,
+        "cameras_total": 20,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":5,\"cameras_per_store\":4,\"cameras_total\":20,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "stores",
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0104",
+      "text": "几家店铺要做监控回传总部上墙还没说，每家装6路摄像机。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": 6,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_per_store"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0105",
+      "text": "5家分店准备装监控，每店装几路监控还没定，画面要回传总部。",
+      "gold": {
+        "intent": "unclear",
+        "stores": 5,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":5,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": true,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0106",
+      "text": "六家连锁店准备装监控，每店装几路探头还没定，画面要回传总部。",
+      "gold": {
+        "intent": "unclear",
+        "stores": 6,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 6,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":6,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": true,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0107",
+      "text": "8家直营店准备装监控，每店装几路监控点位还没定，画面要回传总部。",
+      "gold": {
+        "intent": "unclear",
+        "stores": 8,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": 8,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":8,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0108",
+      "text": "9家便利店准备装监控，每店装几路监控还没定，画面要回传总部。",
+      "gold": {
+        "intent": "unclear",
+        "stores": 9,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": 9,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":9,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0109",
+      "text": "十家营业网点准备装监控，每店装几路探头还没定，画面要回传总部。",
+      "gold": {
+        "intent": "unclear",
+        "stores": 10,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 10,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":10,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": true,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0110",
+      "text": "3家营业点准备装监控，每店装几路监控点位还没定，画面要回传总部。",
+      "gold": {
+        "intent": "unclear",
+        "stores": 3,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": 3,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":3,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0111",
+      "text": "5家店铺准备装监控，每店装几路监控还没定，画面要回传总部。",
+      "gold": {
+        "intent": "unclear",
+        "stores": 5,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 5,
+        "cameras_per_store": 4,
+        "cameras_total": 20,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":5,\"cameras_per_store\":4,\"cameras_total\":20,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_per_store",
+        "cameras_total"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0112",
+      "text": "六家网点准备装监控，每店装几路探头还没定，画面要回传总部。",
+      "gold": {
+        "intent": "unclear",
+        "stores": 6,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "multi_site_cctv",
+        "stores": 6,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "raw": "{\"intent\":\"multi_site_cctv\",\"stores\":6,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":true}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": true,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0113",
+      "text": "旗下连锁店要装监控并传回总部，门店数量和每店路数都待确认。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "hq_display"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0114",
+      "text": "旗下直营店要装监控并传回总部，门店数量和每店路数都待确认。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "hq_display"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0115",
+      "text": "旗下便利店要装监控并传回总部，门店数量和每店路数都待确认。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "hq_display"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0116",
+      "text": "旗下营业网点要装监控并传回总部，门店数量和每店路数都待确认。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "hq_display"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0117",
+      "text": "旗下营业点要装监控并传回总部，门店数量和每店路数都待确认。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "hq_display"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0118",
+      "text": "旗下店铺要装监控并传回总部，门店数量和每店路数都待确认。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "hq_display"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0119",
+      "text": "旗下网点要装监控并传回总部，门店数量和每店路数都待确认。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "hq_display"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0120",
+      "text": "旗下门店要装监控并传回总部，门店数量和每店路数都待确认。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": true
+      },
+      "pred": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"unclear\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "hq_display"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0121",
+      "text": "南宁和柳州之间要异地组网传监控，总路数没给，宽带1000M。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0122",
+      "text": "赣州和南昌之间要异地组网传监控，总路数没给，宽带200M。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0123",
+      "text": "长沙和武汉之间要异地组网传监控，总路数没给，宽带300M。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":300,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0124",
+      "text": "成都和重庆之间要异地组网传监控，总路数没给，宽带500M。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":500,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": true,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0125",
+      "text": "杭州和宁波之间要异地组网传监控，总路数没给，宽带1000M。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0126",
+      "text": "苏州和无锡之间要异地组网传监控，总路数没给，宽带200M。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0127",
+      "text": "汕头和深圳之间要异地组网传监控，总路数没给，宽带300M。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 300,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":300,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0128",
+      "text": "厦门和福州之间要异地组网传监控，总路数没给，宽带500M。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 500,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":500,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0129",
+      "text": "要把长沙的监控网传到武汉，有多少路还没说，宽带也没写。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0130",
+      "text": "要把成都的监控网传到重庆，有多少路还没说，宽带也没写。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0131",
+      "text": "要把杭州的监控网传到宁波，有多少路还没说，宽带也没写。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0132",
+      "text": "要把苏州的监控网传到无锡，有多少路还没说，宽带也没写。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0133",
+      "text": "要把汕头的监控网传到深圳，有多少路还没说，宽带也没写。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0134",
+      "text": "要把厦门的监控网传到福州，有多少路还没说，宽带也没写。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0135",
+      "text": "要把东莞的监控网传到广州，有多少路还没说，宽带也没写。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0136",
+      "text": "要把佛山的监控网传到中山，有多少路还没说，宽带也没写。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0137",
+      "text": "杭州有一批摄像头要传到宁波做异地组网，具体多少路还没定。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0138",
+      "text": "苏州有一批摄像头要传到无锡做异地组网，具体多少路还没定。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0139",
+      "text": "汕头有一批摄像头要传到深圳做异地组网，具体多少路还没定。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0140",
+      "text": "厦门有一批摄像头要传到福州做异地组网，具体多少路还没定。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0141",
+      "text": "东莞有一批摄像头要传到广州做异地组网，具体多少路还没定。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0142",
+      "text": "佛山有一批摄像头要传到中山做异地组网，具体多少路还没定。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0143",
+      "text": "惠州有一批摄像头要传到珠海做异地组网，具体多少路还没定。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 1000,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":1000,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0144",
+      "text": "泉州有一批摄像头要传到厦门做异地组网，具体多少路还没定。",
+      "gold": {
+        "intent": "unclear",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0145",
+      "text": "分公司有9名员工，问WiFi怎么做到全覆盖。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0146",
+      "text": "分公司有十二名员工，问WiFi怎么做到全覆盖，想先了解方案。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0147",
+      "text": "分公司有十六名员工，问WiFi怎么做到全覆盖，麻烦给点建议。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0148",
+      "text": "分公司有20名员工，问WiFi怎么做到全覆盖，需要做预算。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0149",
+      "text": "分公司有25名员工，问WiFi怎么做到全覆盖，场地已经看过。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0150",
+      "text": "分公司有30名员工，问WiFi怎么做到全覆盖，预计下个月施工。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0151",
+      "text": "分公司有四十名员工，问WiFi怎么做到全覆盖，负责人想先确认。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0152",
+      "text": "分公司有九名员工，问WiFi怎么做到全覆盖，目前只是咨询。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0153",
+      "text": "培训室想装16个无线AP，供学员上网。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0154",
+      "text": "培训室想装20个无线AP，供学员上网，想先了解方案。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0155",
+      "text": "培训室想装两十五个无线AP，供学员上网，麻烦给点建议。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0156",
+      "text": "培训室想装30个无线AP，供学员上网，需要做预算。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0157",
+      "text": "培训室想装40个无线AP，供学员上网，场地已经看过。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0158",
+      "text": "培训室想装9个无线AP，供学员上网，预计下个月施工。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0159",
+      "text": "培训室想装十两个无线AP，供学员上网，负责人想先确认。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0160",
+      "text": "培训室想装16个无线AP，供学员上网，目前只是咨询。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0161",
+      "text": "配电间需要新增UPS和空调，面积十二平方米。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0162",
+      "text": "配电间需要新增UPS和空调，面积两十八平方米，想先了解方案。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0163",
+      "text": "配电间需要新增UPS和空调，面积12平方米，麻烦给点建议。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0164",
+      "text": "配电间需要新增UPS和空调，面积28平方米，需要做预算。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0165",
+      "text": "配电间需要新增UPS和空调，面积12平方米，场地已经看过。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0166",
+      "text": "配电间需要新增UPS和空调，面积两十八平方米，预计下个月施工。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0167",
+      "text": "配电间需要新增UPS和空调，面积十二平方米，负责人想先确认。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0168",
+      "text": "配电间需要新增UPS和空调，面积28平方米，目前只是咨询。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0169",
+      "text": "办公室要整理40个弱电柜，重新做标签和跳线。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0170",
+      "text": "办公室要整理九个弱电柜，重新做标签和跳线，想先了解方案。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0171",
+      "text": "办公室要整理十两个弱电柜，重新做标签和跳线，麻烦给点建议。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0172",
+      "text": "办公室要整理16个弱电柜，重新做标签和跳线，需要做预算。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0173",
+      "text": "办公室要整理20个弱电柜，重新做标签和跳线，场地已经看过。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0174",
+      "text": "办公室要整理25个弱电柜，重新做标签和跳线，预计下个月施工。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0175",
+      "text": "办公室要整理三十个弱电柜，重新做标签和跳线，负责人想先确认。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0176",
+      "text": "办公室要整理40个弱电柜，重新做标签和跳线，目前只是咨询。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0177",
+      "text": "财务室12台打印机共享经常掉线，怎么排查。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0178",
+      "text": "财务室16台打印机共享经常掉线，怎么排查，想先了解方案。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0179",
+      "text": "财务室两十台打印机共享经常掉线，怎么排查，麻烦给点建议。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0180",
+      "text": "财务室25台打印机共享经常掉线，怎么排查，需要做预算。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0181",
+      "text": "财务室30台打印机共享经常掉线，怎么排查，场地已经看过。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0182",
+      "text": "财务室40台打印机共享经常掉线，怎么排查，预计下个月施工。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0183",
+      "text": "财务室9台打印机共享经常掉线，怎么排查，负责人想先确认。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0184",
+      "text": "财务室十二台打印机共享经常掉线，怎么排查，目前只是咨询。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0185",
+      "text": "仓库想装28个本地监控，只存本地不联网。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0186",
+      "text": "仓库想装十两个本地监控，只存本地不联网，想先了解方案。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0187",
+      "text": "仓库想装28个本地监控，只存本地不联网，麻烦给点建议。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0188",
+      "text": "仓库想装十二个本地监控，只存本地不联网，需要做预算。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0189",
+      "text": "仓库想装28个本地监控，只存本地不联网，场地已经看过。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0190",
+      "text": "仓库想装十两个本地监控，只存本地不联网，预计下个月施工。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0191",
+      "text": "仓库想装28个本地监控，只存本地不联网，负责人想先确认。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0192",
+      "text": "仓库想装12个本地监控，只存本地不联网，目前只是咨询。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0193",
+      "text": "旗舰店要做门禁和考勤，覆盖30个通道。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 30,
+        "cameras": 30,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":30,\"cameras\":30,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0194",
+      "text": "旗舰店要做门禁和考勤，覆盖40个通道，想先了解方案。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0195",
+      "text": "旗舰店要做门禁和考勤，覆盖9个通道，麻烦给点建议。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0196",
+      "text": "旗舰店要做门禁和考勤，覆盖12个通道，需要做预算。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0197",
+      "text": "旗舰店要做门禁和考勤，覆盖16个通道，场地已经看过。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 16,
+        "cameras": 16,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":16,\"cameras\":16,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0198",
+      "text": "旗舰店要做门禁和考勤，覆盖20个通道，预计下个月施工。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 20,
+        "cameras": 20,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":20,\"cameras\":20,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0199",
+      "text": "旗舰店要做门禁和考勤，覆盖两十五个通道，负责人想先确认。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "cross_site_cctv",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": 25,
+        "cameras": 25,
+        "wan_mbps": 200,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"cross_site_cctv\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":25,\"cameras\":25,\"wan_mbps\":200,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": false,
+      "fields_ok": false,
+      "exact_ok": false,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [
+        "cameras_total",
+        "cameras",
+        "wan_mbps"
+      ],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0200",
+      "text": "旗舰店要做门禁和考勤，覆盖30个通道，目前只是咨询。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0201",
+      "text": "园区食堂需要广播系统，大约9个区域。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0202",
+      "text": "园区食堂需要广播系统，大约十二个区域，想先了解方案。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0203",
+      "text": "园区食堂需要广播系统，大约十六个区域，麻烦给点建议。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0204",
+      "text": "园区食堂需要广播系统，大约20个区域，需要做预算。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0205",
+      "text": "园区食堂需要广播系统，大约25个区域，场地已经看过。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0206",
+      "text": "园区食堂需要广播系统，大约30个区域，预计下个月施工。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0207",
+      "text": "园区食堂需要广播系统，大约四十个区域，负责人想先确认。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    },
+    {
+      "id": "dev-0208",
+      "text": "园区食堂需要广播系统，大约九个区域，目前只是咨询。",
+      "gold": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "pred": {
+        "intent": "other",
+        "stores": null,
+        "cameras_per_store": null,
+        "cameras_total": null,
+        "cameras": null,
+        "wan_mbps": null,
+        "hq_display": false
+      },
+      "raw": "{\"intent\":\"other\",\"stores\":null,\"cameras_per_store\":null,\"cameras_total\":null,\"cameras\":null,\"wan_mbps\":null,\"hq_display\":false}",
+      "schema_ok": true,
+      "intent_ok": true,
+      "fields_ok": true,
+      "exact_ok": true,
+      "extra_keys": [],
+      "missing_keys": [],
+      "wrong_fields": [],
+      "schema_error": ""
+    }
+  ]
+}

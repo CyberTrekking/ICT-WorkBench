@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::prefer::Preference;
+use crate::prefer::{encode_attr, AttrCond, Preference};
 
 /// 解析失败的每一种原因都要能说给用户听，不能只说「格式错」。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,9 +37,9 @@ pub enum ParseError {
 impl ParseError {
     pub fn message(&self) -> String {
         match self {
-            ParseError::NoPattern => "没读懂这句：目前只认「在 X 场景下用 Y」「有 Z 时优先用 Y」这类说法".into(),
+            ParseError::NoPattern => "没读懂这句：支持「某场景优先推荐 某个库内型号」或「某场景优先推荐 2.5G / Wi-Fi 6 / Wi-Fi 7 / 千兆 / 万兆 / PoE / 三层 等可识别参数」".into(),
             ParseError::UnknownSceneValue { word } => {
-                format!("「{word}」不是已登记的场景值，可用的是：别墅 / 办公 / 学校 / 酒店 / 商场 / 工厂 / 园区")
+                format!("「{word}」不是已登记的场景值，可用的是：别墅 / 办公 / 学校 / 酒店 / 商场 / 工厂 / 园区 / 电竞")
             }
             ParseError::UnknownSlot { slot } => format!("「{slot}」不在槽位登记表里，无法作为规则条件"),
             ParseError::UnknownModel { model } => {
@@ -70,6 +70,8 @@ pub const SCENE_WORDS: &[(&str, &str)] = &[
     ("工厂", "factory"),
     ("车间", "factory"),
     ("园区", "campus"),
+    ("电竞", "other"),
+    ("网咖", "other"),
 ];
 
 /// 解析所需的「已知事实」：哪些槽位在册、哪些型号在库。
@@ -94,8 +96,8 @@ pub fn parse(text: &str, known: &Known<'_>) -> Result<Preference, ParseError> {
     // 「优先用 X」里的 X 如果在库外，也要报出来（不能因为不在库就当作没写型号）
     let quoted = quote_candidates(t);
 
-    // 条件：句首到「用 / 选 / 优先 / 配」之前的部分
-    let cond_part = split_condition(t);
+    // 条件：句首到「用 / 选 / 优先 / 配」之前的部分；后面是偏好描述
+    let (cond_part, prefer_part) = split_sentence(t);
     let mut when: Vec<(String, Vec<String>)> = Vec::new();
 
     // 场景条件
@@ -125,11 +127,16 @@ pub fn parse(text: &str, known: &Known<'_>) -> Result<Preference, ParseError> {
     let prefer = match found.first() {
         Some(m) => m.clone(),
         None => {
-            // 没在库里找到，但句子里像是有个型号（带连字符 / 数字结尾的拉丁词）
-            if let Some(m) = quoted.first() {
-                return Err(ParseError::UnknownModel { model: m.clone() });
+            // 没点名固定型号：尝试把偏好解析成参数条件（如 2.5G 口或 Wi-Fi 7）
+            if let Some(encoded) = parse_attr_prefer(&prefer_part, known) {
+                encoded
+            } else {
+                // 没在库里找到，但句子里像是有个型号（带连字符 / 数字结尾的拉丁词）
+                if let Some(m) = quoted.first() {
+                    return Err(ParseError::UnknownModel { model: m.clone() });
+                }
+                return Err(ParseError::NoPattern);
             }
-            return Err(ParseError::NoPattern);
         }
     };
 
@@ -172,17 +179,125 @@ fn quote_candidates(text: &str) -> Vec<String> {
     out
 }
 
-/// 条件部分 = 句子里「用 / 选 / 优先 / 配」之前的部分。
-fn split_condition(text: &str) -> String {
-    let marks = ["优先用", "优先", "使用", "选", "用", "配"];
+/// 句子拆成「条件部分」与「偏好部分」：切在最早出现的动作词处。
+fn split_sentence(text: &str) -> (String, String) {
+    let marks = ["优先用", "优先推荐", "优先", "使用", "推荐", "选", "用", "配"];
     let mut cut = text.len();
+    let mut cut_len = 0usize;
     for m in marks {
         if let Some(i) = text.find(m) {
-            // 取最靠前的一个切分点，但「优先」在「优先用」里会重复命中，取最短前缀位置即可
-            cut = cut.min(i);
+            if i < cut || (i == cut && m.len() > cut_len) {
+                cut = i;
+                cut_len = m.len();
+            }
         }
     }
-    text[..cut].to_string()
+    (text[..cut].to_string(), text[cut + cut_len..].to_string())
+}
+
+/// 偏好的参数条件解析：只认系统已有槽位 / 能力词，识别不了就返回 `None`（不猜，D-415）。
+fn parse_attr_prefer(part: &str, known: &Known<'_>) -> Option<String> {
+    let trimmed = part.trim_start_matches(|c: char| {
+        c.is_whitespace() || "推荐用选使配给：:，,、优先使用".contains(c)
+    });
+    let low = trimmed.to_lowercase();
+    let compact: String = low.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut conds: Vec<AttrCond> = Vec::new();
+    let mut labels: Vec<String> = Vec::new();
+
+    if compact.contains("2.5g") {
+        push_feature(&mut conds, known, "copper_2_5g_ports", 1.0, &mut labels, "2.5G");
+    }
+    let wifi = if compact.contains("wi-fi7") || compact.contains("wifi7") || compact.contains("802.11be") {
+        Some((7u8, "Wi-Fi 7"))
+    } else if compact.contains("wi-fi6") || compact.contains("wifi6") || compact.contains("802.11ax") {
+        Some((6u8, "Wi-Fi 6"))
+    } else if compact.contains("wi-fi5") || compact.contains("wifi5") || compact.contains("802.11ac") {
+        Some((5u8, "Wi-Fi 5"))
+    } else if compact.contains("wi-fi4") || compact.contains("wifi4") || compact.contains("802.11n") {
+        Some((4u8, "Wi-Fi 4"))
+    } else {
+        None
+    };
+    if let Some((generation, text)) = wifi {
+        push_feature(&mut conds, known, "wifi_standard", f64::from(generation), &mut labels, text);
+    }
+    if compact.contains("万兆光口") || compact.contains("10g光口") {
+        push_feature(&mut conds, known, "fiber_10g_ports", 1.0, &mut labels, "万兆光口");
+    } else if compact.contains("万兆电口") || compact.contains("10g电口") {
+        push_feature(&mut conds, known, "copper_10g_ports", 1.0, &mut labels, "万兆电口");
+    } else if compact.contains("万兆") || compact.contains("10g") {
+        push_feature(&mut conds, known, "fiber_10g_ports", 1.0, &mut labels, "万兆");
+        push_feature(&mut conds, known, "copper_10g_ports", 1.0, &mut labels, "万兆");
+    }
+    if compact.contains("千兆光口") {
+        push_feature(&mut conds, known, "fiber_ports", 1.0, &mut labels, "千兆光口");
+    } else if compact.contains("千兆电口") || compact.contains("ge电口") {
+        push_feature(&mut conds, known, "copper_gige_ports", 1.0, &mut labels, "千兆电口");
+    } else if compact.contains("千兆") {
+        push_feature(&mut conds, known, "copper_gige_ports", 1.0, &mut labels, "千兆");
+        push_feature(&mut conds, known, "fiber_ports", 1.0, &mut labels, "千兆");
+    }
+    if compact.contains("poe") {
+        push_feature(&mut conds, known, "poe", 1.0, &mut labels, "PoE");
+    }
+    if compact.contains("三层") || compact.contains("layer3") {
+        push_feature(&mut conds, known, "layer3", 1.0, &mut labels, "三层");
+    }
+    for slot in known.slots {
+        if conds.iter().any(|c| c.slot == *slot) {
+            continue;
+        }
+        if let Some(min) = comparator_after(&compact, slot) {
+            let text = format!("{}≥{}", slot, num_text(min));
+            push_feature(&mut conds, known, slot, min, &mut labels, &text);
+        }
+    }
+    if conds.is_empty() {
+        return None;
+    }
+    Some(encode_attr(&labels.join(" 或 "), &conds))
+}
+
+fn push_feature(
+    conds: &mut Vec<AttrCond>,
+    known: &Known<'_>,
+    slot: &str,
+    min: f64,
+    labels: &mut Vec<String>,
+    label: &str,
+) {
+    if !known.slots.iter().any(|s| s == slot) {
+        return;
+    }
+    if !conds.iter().any(|c| c.slot == slot) {
+        conds.push(AttrCond { slot: slot.to_string(), min });
+    }
+    if !labels.iter().any(|x| x == label) {
+        labels.push(label.to_string());
+    }
+}
+
+fn num_text(v: f64) -> String {
+    if (v.fract()).abs() < 1e-9 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+fn comparator_after(compact: &str, term: &str) -> Option<f64> {
+    let pos = compact.find(term)?;
+    let rest = &compact[pos + term.len()..];
+    let rest = rest.trim_start_matches(|c: char| c.is_whitespace());
+    let rest = rest
+        .strip_prefix(">=")
+        .or_else(|| rest.strip_prefix('≥'))
+        .or_else(|| rest.strip_prefix("至少"))
+        .or_else(|| rest.strip_prefix("不少于"))
+        .or_else(|| rest.strip_prefix('>'))?;
+    let num: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    num.parse::<f64>().ok()
 }
 
 /// 「场景」二字后有未知词时，把它捞出来报错用。

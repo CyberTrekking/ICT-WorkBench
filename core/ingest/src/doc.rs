@@ -88,6 +88,9 @@ const ALIASES: [(&str, &str); 25] = [
 /// - 容量类：`68.2Tbps` → 68200（Gbps）、`51200Mpps` → 51200；
 /// - 瓦数：`30W` → 30。
 fn parse_value(slot: &str, raw: &str) -> Option<String> {
+    if crate::selected_constraints::is_selected(slot) {
+        return crate::selected_constraints::parse_value(slot, raw);
+    }
     let t = raw.trim();
     let num_start = t.find(|c: char| c.is_ascii_digit())?;
     let b: Vec<char> = t.chars().collect();
@@ -191,6 +194,13 @@ fn alias_slot(name: &str) -> Vec<&'static str> {
             hits.push(slot);
         }
     }
+    // D-900 修正（R-30 P0-1）：既有 ALIASES 优先；选定参数只在既有未命中时按**整格精确名称**兜底，
+    // 防止「最大整机带终端数 / 无线速率 / 千兆SFP / 电源功率」等被包含式误抢或误伤。
+    if hits.is_empty() {
+        if let Some(slot) = crate::selected_constraints::slot_for_param_name(&n) {
+            return vec![slot];
+        }
+    }
     hits
 }
 
@@ -283,7 +293,14 @@ pub fn infer_headerless(rows: &[Vec<String>]) -> Vec<Inferred> {
                 skipped_own = true;
                 continue;
             }
-            let value_cell = cells[i + 1..].iter().find(|c| c.chars().any(|x| x.is_ascii_digit()));
+            // D-900：选定的官网布尔参数（IPTV / 4G / VLAN 等）值就是「支持 / 不支持」，没有数字；
+            // 这类槽位只要下一格能被 parse_value 识别，就照样配对，不因「没数字」被丢进待人工。
+            let value_cell = cells[i + 1..].iter().find(|c| {
+                c.chars().any(|x| x.is_ascii_digit())
+                    || (hits.len() == 1
+                        && crate::selected_constraints::is_selected(hits[0])
+                        && crate::selected_constraints::parse_value(hits[0], c).is_some())
+            });
             let Some(v) = value_cell else { continue };
             if hits.len() > 1 {
                 out.push(Inferred {
@@ -561,6 +578,31 @@ pub fn wifi_standard_in(text: &str) -> Option<u8> {
     best
 }
 
+/// 匹配「370W功率」这种数字在前、功率在后的 PoE 功率简写。
+fn number_before_poe_watt(text: &str) -> Option<(i64, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        let num: i64 = chars[start..i].iter().collect::<String>().parse().ok()?;
+        if i >= chars.len() || (chars[i] != 'W' && chars[i] != 'w') {
+            continue;
+        }
+        let tail: String = chars[i + 1..].iter().take(6).collect();
+        if tail.contains("功率") || tail.contains("动率") || tail.contains("PoE") || tail.contains("POE") {
+            return Some((num, i));
+        }
+    }
+    None
+}
+
 fn push_ports(out: &mut Vec<Inferred>, text: &str, model: Option<&str>) {
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0usize;
@@ -600,7 +642,36 @@ fn push_ports(out: &mut Vec<Inferred>, text: &str, model: Option<&str>) {
         while q < chars.len() && chars[q].is_whitespace() {
             q += 1;
         }
-        if q >= chars.len() || (chars[q] != '口' && chars[q] != '个') {
+        // 紧凑写法（截图/清单常见）：`4SFP`、`24千兆电口`——数字后没有「口/个」量词。
+        if q < chars.len() && chars[q] != '口' && chars[q] != '个' {
+            let tail: String = chars[q..].iter().take(8).collect();
+            let (slot, consumed) = if tail.starts_with("SFP") || tail.starts_with("sfp") {
+                ("fiber_ports", q + 3)
+            } else if tail.starts_with("千兆电口") || tail.starts_with("千兆电接口") {
+                ("copper_ports", q + 4)
+            } else if tail.starts_with("千兆光口") || tail.starts_with("千兆光接口") {
+                ("fiber_ports", q + 4)
+            } else if tail.starts_with("万兆电口") || tail.starts_with("万兆电接口") {
+                ("copper_ports", q + 4)
+            } else if tail.starts_with("万兆光口") || tail.starts_with("万兆光接口") {
+                ("fiber_10g_ports", q + 4)
+            } else if tail.starts_with("电口") || tail.starts_with("电接口") {
+                ("copper_ports", q + 2)
+            } else {
+                continue;
+            };
+            out.push(Inferred {
+                slot: Some(slot),
+                slot_version: 1,
+                value: format!("{n}"),
+                grade: Grade::Auto,
+                why: "「数字+介质词」紧凑写法，就近归槽".to_string(),
+                model_hint: model.map(|s| s.to_string()),
+            });
+            i = consumed.min(chars.len());
+            continue;
+        }
+        if q >= chars.len() {
             continue;
         }
         let i = q;
@@ -643,7 +714,69 @@ fn push_ports(out: &mut Vec<Inferred>, text: &str, model: Option<&str>) {
     }
 }
 
+/// 交换机规格里的「N 口以上 / N 口及以上」：端口下限。
+fn port_at_least_in(text: &str) -> Option<i64> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let b = i;
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        let n: i64 = chars[b..i].iter().collect::<String>().parse().ok()?;
+        let mut j = i;
+        while j < chars.len() && chars[j].is_whitespace() {
+            j += 1;
+        }
+        if j >= chars.len() || chars[j] != '口' {
+            continue;
+        }
+        j += 1;
+        while j < chars.len() && chars[j].is_whitespace() {
+            j += 1;
+        }
+        let tail: String = chars[j..].iter().take(3).collect();
+        if tail.starts_with("以上") || tail.starts_with("及以上") || tail.starts_with("或以上") {
+            return Some(n);
+        }
+    }
+    None
+}
+
 /// 一格长中文（项目特征列）→ 若干槽位。只认「指标名 + 数值 + 单位」紧邻的情形。
+/// 判断一段规格里是否正向提到某个英文/中英混排能力词。
+/// 要求英文词边界，且前面 8 个字符内没有「不支持 / 不具备 / 没有 / 无」，
+/// 避免把「不支持 LACP」误读成要求支持 LACP。
+fn positive_feature_keyword(text: &str, keyword: &str) -> bool {
+    let low = text.to_lowercase();
+    let kw = keyword.to_lowercase();
+    let mut start = 0;
+    while let Some(rel) = low[start..].find(&kw) {
+        let abs = start + rel;
+        let end = abs + kw.len();
+        let left_ok = kw.chars().next().is_none_or(|c| !c.is_ascii_alphanumeric())
+            || abs == 0
+            || !low[..abs].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric());
+        let right_ok = kw.chars().last().is_none_or(|c| !c.is_ascii_alphanumeric())
+            || end == low.len()
+            || !low[end..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
+        let before: String = low[..abs].chars().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect();
+        let negated = before.contains("不支持")
+            || before.contains("不具备")
+            || before.contains("没有")
+            || before.ends_with('无');
+        if left_ok && right_ok && !negated {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
+
 pub fn infer_from_desc(text: &str, model: Option<&str>) -> Vec<Inferred> {
     let mut out: Vec<Inferred> = Vec::new();
     push_slot(&mut out, text, "交换容量", &["Gbps", "Tbps"], 1.0, "switch_capacity_gbps", model);
@@ -655,6 +788,22 @@ pub fn infer_from_desc(text: &str, model: Option<&str>) -> Vec<Inferred> {
     push_slot(&mut out, text, "整机PoE功率", &["W"], 1.0, "poe_budget_w", model);
     push_slot(&mut out, text, "PoE输出", &["W"], 1.0, "poe_budget_w", model);
     push_slot(&mut out, text, "PoE供电功率", &["W"], 1.0, "poe_budget_w", model);
+    // 清单/截图简写「370W功率/网管交换机」：只有名称或本格明确带 PoE 时才按 PoE 供电功率读，
+    // 避免把普通整机功耗误当 PoE 预算。
+    let poe_ctx = text.to_lowercase().contains("poe")
+        || model.is_some_and(|m| m.to_lowercase().contains("poe"));
+    if poe_ctx {
+        if let Some((num, _)) = number_before_poe_watt(text) {
+            out.push(Inferred {
+                slot: Some("poe_budget_w"),
+                slot_version: 1,
+                value: format!("{num}"),
+                grade: Grade::Auto,
+                why: "PoE 语境下「数字+W+功率」按整机 PoE 供电功率归槽".to_string(),
+                model_hint: model.map(|s| s.to_string()),
+            });
+        }
+    }
     push_slot(&mut out, text, "终端带机量", &["台", "个"], 1.0, "client_capacity", model);
     push_slot(&mut out, text, "带机量", &["台", "个"], 1.0, "client_capacity", model);
     push_slot(&mut out, text, "无线速率", &["Mbps"], 1.0, "wifi_rate_mbps", model);
@@ -668,6 +817,71 @@ pub fn infer_from_desc(text: &str, model: Option<&str>) -> Vec<Inferred> {
             why: format!("描述里写了 Wi-Fi {} 制式（含兼容写法，取最高档）", std),
             model_hint: model.map(|s| s.to_string()),
         });
+    }
+    // 规格里直接写「2.5G路由器 / 2.5G网关」：至少要有 1 个 2.5G 电口。
+    let low = text.to_lowercase();
+    if low.contains("2.5g路由器") || low.contains("2.5g网关") {
+        out.push(Inferred {
+            slot: Some("copper_2_5g_ports"),
+            slot_version: 1,
+            value: "1".to_string(),
+            grade: Grade::Auto,
+            why: "规格写了 2.5G 路由器/网关，按至少 1 个 2.5G 电口建硬约束".to_string(),
+            model_hint: model.map(|s| s.to_string()),
+        });
+    }
+    // 截图/规格里的「8 口以上 2.5G Managed Switch」：没有「电口/光口」介质词，
+    // 但对象明确是交换机；按端口下限建硬约束，2.5G 再补 2.5G 电口门槛。
+    let switch_ctx = low.contains("交换机")
+        || low.contains("switch")
+        || model.is_some_and(|m| m.contains("交换机") || m.to_lowercase().contains("switch"));
+    if switch_ctx {
+        if let Some(n) = port_at_least_in(text) {
+            out.push(Inferred {
+                slot: Some("copper_ports"),
+                slot_version: 1,
+                value: format!("{n}"),
+                grade: Grade::Auto,
+                why: format!("交换机规格写了「{n} 口以上」，按至少 {n} 个电口建硬约束"),
+                model_hint: model.map(|s| s.to_string()),
+            });
+            if low.contains("2.5g") {
+                out.push(Inferred {
+                    slot: Some("copper_2_5g_ports"),
+                    slot_version: 1,
+                    value: format!("{n}"),
+                    grade: Grade::Auto,
+                    why: format!("交换机规格同时写了 2.5G 和「{n} 口以上」，按至少 {n} 个 2.5G 电口建硬约束"),
+                    model_hint: model.map(|s| s.to_string()),
+                });
+            }
+        }
+    }
+    // D-897：交换机的 VLAN / Port VLAN / Trunk / LACP / DHCP Snooping / STP / RSTP
+    // 都是官网直读能力槽。客户或截图规格明确写「支持」时转成硬约束，交给 match 淘汰不支持/缺证据机型，
+    // 避免只按端口与 2.5G 挑出最便宜但不满足全部功能的机型。
+    if switch_ctx {
+        let feature_checks: [(&str, &[&str], &str); 7] = [
+            ("ieee8021q_vlan", &["802.1q vlan", "802.1q"], "IEEE 802.1Q VLAN"),
+            ("port_vlan", &["port vlan", "端口vlan", "接口支持配置vlan", "lan口支持配置vlan"], "Port VLAN"),
+            ("trunk", &["trunk"], "Trunk"),
+            ("lacp", &["lacp"], "LACP 链路聚合"),
+            ("dhcp_snooping", &["dhcp snooping"], "DHCP Snooping"),
+            ("stp", &["stp"], "STP 生成树"),
+            ("rstp", &["rstp"], "RSTP 快速生成树"),
+        ];
+        for (slot, keywords, label) in feature_checks {
+            if keywords.iter().any(|k| positive_feature_keyword(text, k)) {
+                out.push(Inferred {
+                    slot: Some(slot),
+                    slot_version: 1,
+                    value: "1".to_string(),
+                    grade: Grade::Auto,
+                    why: format!("交换机规格明确写了支持 {label}，按官网能力槽建硬约束"),
+                    model_hint: model.map(|s| s.to_string()),
+                });
+            }
+        }
     }
     push_ports(&mut out, text, model);
     // 同一 (槽位, 值) 只留第一条，避免一句话里重复描述翻倍
@@ -770,10 +984,11 @@ fn is_part_row(name: &str, unit: Option<&str>) -> bool {
 /// 它们各占一条「转人工」只会把真正的 7 条缺口（无线AP/路由器/AC/广播/网关…）淹掉。
 /// 名称里带「口」（`12口`）一律算网络设备——清单常用纯口数当设备名。
 fn looks_like_network_device(name: &str) -> bool {
-    const KEYS: [&str; 23] = [
+    const KEYS: &[&str] = &[
         "交换机", "路由", "网关", "防火墙", "无线", "AP", "OLT", "ONU", "光猫",
         "面板", "摄像头", "摄像机", "网桥", "收发器", "光模块", "网管", "集线器",
         "上网行为", "PoE",
+        "AC控制器", "无线控制器", "网络控制器",
         // 宁可多留几条人工队列，也别把网络设备静默丢进「另行采购」：
         // `多链路负载设备` / `网络音频管理器` 这类名字里没有标准品类词的，留着让人看一眼。
         "网络", "负载", "广播", "音频",
@@ -794,7 +1009,24 @@ fn name_column(rows: &[Vec<String>]) -> Option<usize> {
             }
         }
     }
-    None
+    // 无表头截图：选出「短且像设备名」最集中的一列（归属靠内容模式，不靠列序号）。
+    let max_col = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut best: Option<(usize, usize)> = None;
+    for i in 0..max_col {
+        let score = rows
+            .iter()
+            .filter_map(|r| r.get(i).map(|s| s.trim()))
+            .filter(|c| {
+                !c.is_empty()
+                    && c.chars().count() <= 20
+                    && (device_class_of(c).is_some() || looks_like_model(c) || looks_like_network_device(c))
+            })
+            .count();
+        if score > 0 && best.is_none_or(|(_, s)| score > s) {
+            best = Some((i, score));
+        }
+    }
+    best.map(|(i, _)| i)
 }
 
 /// 长描述格通道：每行取最长的、>20 字的格，用 `infer_from_desc` 就近抽槽位。
@@ -874,7 +1106,30 @@ fn qty_column(rows: &[Vec<String>]) -> Option<usize> {
             }
         }
     }
-    None
+    // 无表头截图（例如从表格中间截的几行）：不按列序号猜，只认「单位格（台/个/套…）
+    // 右边紧邻一个纯数字格」这种值模式，且至少两行一致（只有一行时也允许，但必须有单位）。
+    let mut best: Option<(usize, usize)> = None;
+    let max_col = rows.iter().map(Vec::len).max().unwrap_or(0);
+    for i in 0..max_col.saturating_sub(1) {
+        let mut hits = 0usize;
+        let mut seen = 0usize;
+        for r in rows {
+            let Some(unit) = r.get(i).map(|s| s.trim()) else { continue };
+            let Some(qty) = r.get(i + 1).map(|s| s.trim()) else { continue };
+            if unit.is_empty() && qty.is_empty() {
+                continue;
+            }
+            seen += 1;
+            if is_unit_token(unit) && qty_value(qty).is_some() {
+                hits += 1;
+            }
+        }
+        let need = if seen >= 3 { 2 } else { 1 };
+        if hits >= need && best.is_none_or(|(_, h)| hits > h) {
+            best = Some((i + 1, hits));
+        }
+    }
+    best.map(|(col, _)| col)
 }
 
 /// 数量格：`5.00` → `5`，`12` → `12`；带非数字尾巴一律不认（宁可空着，不猜）。
@@ -912,6 +1167,245 @@ fn qty_value(cell: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Table {
     pub rows: Vec<Vec<String>>,
+}
+
+/// 修正本地 OCR 在中文设备清单里常见的固定错字（只改明确的词形错认，不猜业务值）。
+fn normalize_ocr_cell(s: &str) -> String {
+    let mut t = s.trim().replace('\u{00a0}', " ");
+    for (bad, good) in [
+        ("控刳器", "控制器"),
+        ("控製器", "控制器"),
+        ("交換机", "交换机"),
+        ("交換機", "交换机"),
+        ("交換器", "交换机"),
+        ("交换機", "交换机"),
+        ("交換", "交换"),
+        ("支援", "支持"),
+        ("鏈路", "链路"),
+        ("網路", "网络"),
+        ("網管", "网管"),
+        ("埠", "口"),
+        ("交浜机", "交换机"),
+        ("交关机", "交换机"),
+        ("落由器", "路由器"),
+        ("动率", "功率"),
+        ("動率", "功率"),
+        ("分率", "功率"),
+        ("FSP", "SFP"),
+    ] {
+        t = t.replace(bad, good);
+    }
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 把 OCR 的「7 POE交换机/AP」这种合并了序号列的文字拆回两格（只认 1~3 位序号 + 空白）。
+fn split_leading_index(o: &crate::ocr::OcrObservation) -> Vec<crate::ocr::OcrObservation> {
+    let text = o.text.trim();
+    let chars: Vec<char> = text.chars().collect();
+    let mut n = 0usize;
+    while n < chars.len() && chars[n].is_ascii_digit() && n < 3 {
+        n += 1;
+    }
+    if n == 0 || n >= chars.len() || !chars[n].is_whitespace() {
+        return vec![o.clone()];
+    }
+    let rest: String = chars[n..].iter().collect::<String>().trim().to_string();
+    if rest.is_empty() {
+        return vec![o.clone()];
+    }
+    let total = chars.len() as f32;
+    let prefix_ratio = n as f32 / total;
+    let idx_text: String = chars[..n].iter().collect();
+    vec![
+        crate::ocr::OcrObservation {
+            left: o.left,
+            top: o.top,
+            width: (o.width * prefix_ratio).max(1.0),
+            height: o.height,
+            confidence: o.confidence,
+            text: idx_text,
+        },
+        crate::ocr::OcrObservation {
+            left: o.left + o.width * prefix_ratio,
+            top: o.top,
+            width: (o.width * (1.0 - prefix_ratio)).max(1.0),
+            height: o.height,
+            confidence: o.confidence,
+            text: rest,
+        },
+    ]
+}
+
+/// 处理「左侧一个合并单元格设备名 + 右侧多行规格」的单行截图表。
+///
+/// 例如 `管理型交換器 | 8埠以上 2.5G Managed Switch / 支援 VLAN / 支援 Trunk …`：
+/// 左列只有一个短设备名（垂直居中），右列多行文字在同一列；普通按行聚类会把
+/// 左列和右列拆成互不重叠的单格行，最后整张表被丢弃。这里只在几何与内容都很窄
+/// 的条件下合并为一行，避免把设备照片 / 拓扑图 / 单列文字误当表格。
+fn reconstruct_ocr_merged_label_row(
+    items: &[crate::ocr::OcrObservation],
+    median_h: f32,
+) -> Option<Table> {
+    let label = items.iter().min_by(|a, b| a.left.total_cmp(&b.left))?;
+    if items.iter().filter(|o| (o.left - label.left).abs() <= median_h).count() != 1 {
+        return None;
+    }
+    let label_text = label.text.trim();
+    if label_text.is_empty() || label_text.chars().count() > 20 {
+        return None;
+    }
+    if device_class_of(label_text).is_none() && !looks_like_network_device(label_text) {
+        return None;
+    }
+    let label_right = label.left + label.width.max(1.0);
+    let right: Vec<&crate::ocr::OcrObservation> = items
+        .iter()
+        .filter(|o| !std::ptr::eq(*o, label))
+        .collect();
+    if right.len() < 3 {
+        return None;
+    }
+    // 右侧各行必须都在设备名右边，并且基本落在同一列（允许首行换行/Bullet 缩进差一点）。
+    let min_left = right.iter().map(|o| o.left).fold(f32::INFINITY, f32::min);
+    let max_left = right.iter().map(|o| o.left).fold(f32::NEG_INFINITY, f32::max);
+    if right.iter().any(|o| o.left < label_right - 2.0) || max_left - min_left > median_h * 4.0 {
+        return None;
+    }
+    let col_tol = (median_h * 0.5).max(8.0);
+    let aligned = right
+        .iter()
+        .map(|o| right.iter().filter(|p| (p.left - o.left).abs() <= col_tol).count())
+        .max()
+        .unwrap_or(0);
+    if aligned < 3 {
+        return None;
+    }
+    let min_top = right.iter().map(|o| o.top).fold(f32::INFINITY, f32::min);
+    let max_bottom = right.iter().map(|o| o.top + o.height.max(1.0)).fold(f32::NEG_INFINITY, f32::max);
+    let label_center = label.top + label.height.max(1.0) / 2.0;
+    if max_bottom - min_top < median_h * 4.0
+        || label_center < min_top + (max_bottom - min_top) * 0.1
+        || label_center > max_bottom - (max_bottom - min_top) * 0.1
+    {
+        return None;
+    }
+    let mut right_sorted = right;
+    right_sorted.sort_by(|a, b| a.top.total_cmp(&b.top).then(a.left.total_cmp(&b.left)));
+    let detail = right_sorted
+        .iter()
+        .map(|o| o.text.trim())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if detail.is_empty() {
+        return None;
+    }
+    // 内容侧再卡一层：规格里至少要有数字或常见网络参数词，防止把照片说明文字配成表。
+    let low = detail.to_lowercase();
+    if !detail.chars().any(|c| c.is_ascii_digit())
+        && !["支持", "vlan", "switch", "managed", "poe", "端口", "口"]
+            .iter()
+            .any(|k| low.contains(k))
+    {
+        return None;
+    }
+    Some(Table { rows: vec![vec![label_text.to_string(), detail]] })
+}
+
+/// 从本地 OCR 文字框按「行（上下坐标）+ 列（左右起点聚类）」重建简单网格表。
+/// 只有至少 2 行 × 2 列、且出现网络设备词时才返回 `Some`；单列文字/照片/拓扑图返回 `None`。
+pub fn reconstruct_ocr_table(
+    obs: &[crate::ocr::OcrObservation],
+) -> Option<Table> {
+    let mut items: Vec<crate::ocr::OcrObservation> = Vec::new();
+    for o in obs {
+        let mut norm = o.clone();
+        norm.text = normalize_ocr_cell(&o.text);
+        if norm.text.is_empty() {
+            continue;
+        }
+        items.extend(split_leading_index(&norm));
+    }
+    if items.len() < 4 {
+        return None;
+    }
+    let mut heights: Vec<f32> = items.iter().map(|o| o.height.max(1.0)).collect();
+    heights.sort_by(f32::total_cmp);
+    let median_h = heights[heights.len() / 2];
+    let row_tol = (median_h * 0.65).max(6.0);
+
+    if let Some(table) = reconstruct_ocr_merged_label_row(&items, median_h) {
+        return Some(table);
+    }
+
+    items.sort_by(|a, b| a.top.total_cmp(&b.top).then(a.left.total_cmp(&b.left)));
+    let mut rows_obs: Vec<Vec<crate::ocr::OcrObservation>> = Vec::new();
+    let mut row_centers: Vec<f32> = Vec::new();
+    for it in items {
+        let cy = it.top + it.height.max(1.0) / 2.0;
+        if let Some((last_row, last_center)) = rows_obs.last_mut().zip(row_centers.last_mut()) {
+            if (cy - *last_center).abs() <= row_tol {
+                let n = last_row.len() as f32;
+                *last_center = (*last_center * n + cy) / (n + 1.0);
+                last_row.push(it);
+                continue;
+            }
+        }
+        row_centers.push(cy);
+        rows_obs.push(vec![it]);
+    }
+    if rows_obs.len() < 2 {
+        return None;
+    }
+
+    let mut lefts: Vec<f32> = rows_obs.iter().flatten().map(|o| o.left).collect();
+    lefts.sort_by(f32::total_cmp);
+    let col_tol = (median_h * 0.5).max(8.0);
+    let mut anchors: Vec<f32> = Vec::new();
+    for x in lefts {
+        if let Some(last) = anchors.last_mut() {
+            if (x - *last).abs() <= col_tol {
+                *last = (*last + x) / 2.0;
+                continue;
+            }
+        }
+        anchors.push(x);
+    }
+    if anchors.len() < 2 || anchors.len() > 12 {
+        return None;
+    }
+
+    let ncol = anchors.len();
+    let mut grid: Vec<Vec<String>> = Vec::new();
+    for row in rows_obs {
+        let mut cells = vec![String::new(); ncol];
+        for o in row {
+            let idx = anchors
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    (o.left - **a).abs().total_cmp(&(o.left - **b).abs())
+                })
+                .map(|(i, _)| i)?;
+            if !cells[idx].is_empty() {
+                cells[idx].push(' ');
+            }
+            cells[idx].push_str(o.text.trim());
+        }
+        if cells.iter().filter(|c| !c.trim().is_empty()).count() >= 2 {
+            grid.push(cells);
+        }
+    }
+    if grid.len() < 2 || grid.iter().any(|r| r.len() < 2) {
+        return None;
+    }
+    let has_device = grid.iter().flatten().any(|c| {
+        device_class_of(c).is_some() || looks_like_network_device(c) || looks_like_model(c)
+    });
+    if !has_device {
+        return None;
+    }
+    Some(Table { rows: grid })
 }
 
 /// 从 AnyDoc 产出的 GFM Markdown 里切表格。
@@ -1064,7 +1558,11 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
                 continue;
             }
             let short: Vec<&str> = cells.iter().copied().filter(|c| c.chars().count() <= 20).collect();
-            let long = cells.iter().copied().filter(|c| c.chars().count() > 20).max_by_key(|c| c.chars().count());
+            let long = cells
+                .iter()
+                .copied()
+                .filter(|c| c.chars().count() > 20 || c.contains("路由器") || c.contains("网关"))
+                .max_by_key(|c| c.chars().count());
             // round 570：安全设备的授权年限常写在「项目特征」长格里（`3年IPS、AV、URL特征库升级授权license`），
             // 名称列只写「防火墙」。原来这句在解析层就丢了——BOM 里按 1 年配，第二年就停更。
             // 这里把年限并进层名，配授权时按它走（`requested_license_years` 读层名）。
@@ -1081,7 +1579,7 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             if let (Some(lbl), Some(desc)) = (label.as_deref(), long) {
                 if desc.contains("堆叠") && !notes.iter().any(|n| n.contains("堆叠")) {
                     notes.push(format!(
-                        "「{lbl}」特征里写了堆叠——库里没有堆叠参数，已按独立设备配；同型号、同软件版本、堆叠口或堆叠模块请人工确认"
+                        "「{lbl}」特征里写了堆叠——已按独立设备配；同型号、同软件版本、堆叠口或堆叠模块请人工确认"
                     ));
                 }
             }
@@ -1665,6 +2163,10 @@ fn feature_name(desc: &str) -> Option<&str> {
 }
 
 /// 品类判定：特征里的「名称:」优先，其次名称列。
+///
+/// 例外：名称列写「AC控制器」、特征/规格明确写「路由器 / 网关」时，
+/// 按路由器（gateway）判，不把这类带 AC 管理功能的路由器误当成独立 AC。
+/// 例：`AC控制器 | 2.5G路由器ac管理AI多业务AI分析`。
 pub fn device_class_of_desc(name: &str, desc: Option<&str>) -> Option<&'static str> {
     if let Some(f) = desc.and_then(feature_name) {
         // 特征说是电话交换，就不许拿名称列的「交换机」二字把它救回 switch——
@@ -1676,7 +2178,15 @@ pub fn device_class_of_desc(name: &str, desc: Option<&str>) -> Option<&'static s
             return Some(c);
         }
     }
-    device_class_of(name)
+    let by_name = device_class_of(name);
+    if by_name == Some("ac") {
+        if let Some(desc) = desc {
+            if device_class_of(desc) == Some("gateway") {
+                return Some("gateway");
+            }
+        }
+    }
+    by_name
 }
 
 /// 这一行是不是安全设备（防火墙 / 上网行为管理 / UAC）。round 570。
@@ -1767,6 +2277,8 @@ pub fn device_class_of(name: &str) -> Option<&'static str> {
         ("面板", "ap"),
         ("吸顶", "ap"),
         ("无线AP", "ap"),
+        ("交换机/AP", "switch"),
+        ("交换机／AP", "switch"),
         ("AP", "ap"),
         ("路由器", "gateway"),
         ("网关", "gateway"),
@@ -1861,6 +2373,10 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
             if by_name != by_desc {
                 if let Some(fname) = m.desc.as_deref().and_then(feature_name) {
                     label = fname.to_string();
+                } else if by_desc == "gateway" && by_name == "ac" {
+                    // 名称列写 AC控制器、规格写 2.5G路由器：按路由器成层，
+                    // 层名也别再显示成独立 AC。
+                    label = "路由器".to_string();
                 }
                 class_clashes.push(format!("{name}（名称读作 {by_name}，特征写的是 {by_desc}：{label}）"));
             }
@@ -1885,7 +2401,7 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
                 // 端口 = 硬约束（不满足就淘汰）
                 // `copper_gige_ports` 是引擎认的独立硬约束（`24 个千兆电口`≠`24 个电口`），原样透传；
                 // `poe_in_ports` 是**设备的 PoE 受电口数**（供给侧语义），当需求读是错义，留在 lost_slots。
-                "copper_ports" | "copper_gige_ports" | "fiber_ports" | "fiber_10g_ports" | "poe_ports" => {
+                "copper_ports" | "copper_gige_ports" | "copper_2_5g_ports" | "fiber_ports" | "fiber_10g_ports" | "poe_ports" => {
                     if let Some(n) = n {
                         hard.push(serde_json::json!({"slot": slot, "at_least": n}));
                     }
@@ -1895,10 +2411,29 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
                         hard.push(serde_json::json!({"slot": "poe_budget_w", "at_least": n}));
                     }
                 }
+                // D-897 / D-899：交换机二层功能能力为软约束（用户口径：LACP、STP 这类参数可偏离但必须注明；
+                // 端口数、端口速率、PoE、网管才是硬约束）。写进 expect，由评分优先、不淘汰。
+                "ieee8021q_vlan" | "port_vlan" | "trunk" | "lacp" | "dhcp_snooping" | "stp" | "rstp" => {
+                    if n.is_some_and(|x| x > 0.0) {
+                        expect.push(serde_json::json!({"slot": slot, "demand": 1.0}));
+                    }
+                }
                 // 容量 / 转发率 = 期望项（D-525：不进淘汰线）
                 "switch_capacity_gbps" | "forwarding_mpps" | "client_capacity" => {
                     if let Some(n) = n {
                         expect.push(serde_json::json!({"slot": slot, "demand": n}));
+                    }
+                }
+                // D-900：用户选定的官网参数按配置档位落 hard / expect。
+                _ if crate::selected_constraints::is_selected(slot) => {
+                    if let Some(n) = n {
+                        if n > 0.0 {
+                            if crate::selected_constraints::is_hard(slot) {
+                                hard.push(serde_json::json!({"slot": slot, "at_least": n}));
+                            } else {
+                                expect.push(serde_json::json!({"slot": slot, "demand": n}));
+                            }
+                        }
                     }
                 }
                 _ => lost_slots.push(format!("{name}:{slot}")),
@@ -1910,7 +2445,7 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
             .or(m.desc.as_deref())
             .unwrap_or("");
         let line_text = format!("{} {}", name, feat);
-        let managed_only = matches!(class, "switch" | "olt" | "fe_switch")
+        let managed_only = matches!(class, "switch" | "olt" | "fe_switch" | "gateway" | "router")
             && crate::nlq::wants_managed_line(&line_text);
         let layer2_only = matches!(class, "switch" | "chassis")
             && crate::nlq::wants_layer2_line(&line_text);
@@ -2031,10 +2566,12 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
 /// 本地 OCR 结果：原始文本 + 明确「没有表格结构」的拒答需求（R-21）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct OcrDocument {
-    /// Tesseract 识别出的原始文本（仅供本地人工核对，不重建单元格结构）。
+    /// 本地 OCR 识别出的文字（按行整理，供人工核对）。
     pub text: String,
-    /// 整份 C 档需求：不把 OCR 原文假装成可归槽的表格。
+    /// 重建出表格时走 A/B/C 三档；重建不出时整份 C 档拒答。
     pub demand: DocDemand,
+    /// 是否已从 OCR 坐标重建出表格结构（照片/拓扑图/单列文字为 false）。
+    pub structured: bool,
 }
 
 /// 把 OCR 原始文本包成「结构缺失」的拒答需求：不自动建层、不出价。
@@ -2042,7 +2579,7 @@ pub struct OcrDocument {
 pub fn ocr_unstructured_demand(text: &str) -> DocDemand {
     let nonempty_lines = text.lines().filter(|l| !l.trim().is_empty()).count();
     let mut notes = vec![
-        "本地 OCR（Tesseract，chi_sim+eng）只识别图片里的原始文字，未重建单元格/表格结构——不能按无头参数表自动归槽，也不把设备照片/拓扑图当结构化设备清单（R-21）".to_string(),
+        "本地 OCR 只识别图片里的原始文字，未重建单元格/表格结构——不能按无头参数表自动归槽，也不把设备照片/拓扑图当结构化设备清单（R-21）".to_string(),
     ];
     if nonempty_lines > 0 {
         notes.push(format!(
@@ -2060,14 +2597,52 @@ pub fn ocr_unstructured_demand(text: &str) -> DocDemand {
     DocDemand { models: Vec::new(), notes, refused: true, out_of_scope: Vec::new() }
 }
 
-/// 对一张本地图片调用 Tesseract（无网络、无 Token、无云端兜底），返回原文 + 拒答需求。
+/// 对一张本地图片做本地 OCR（B 版首选随包 PP-OCR，模型缺失时回退本地 Tesseract；无网络、无 Token），
+/// 能按文字坐标重建出表格就交现有 `tables_to_demand` 归槽；重建不出才按 C 档拒答。
 pub fn ocr_image_document(path: &std::path::Path) -> Result<OcrDocument, crate::ocr::OcrError> {
-    let text = crate::ocr::ocr_image(path)?;
+    let obs = crate::ocr::ocr_image_observations(path)?;
+    let mut text = obs
+        .iter()
+        .map(|o| o.text.trim())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if let Some(table) = reconstruct_ocr_table(&obs) {
+        let rows = table.rows.len();
+        let cols = table.rows.first().map(Vec::len).unwrap_or(0);
+        let rebuilt_text = table
+            .rows
+            .iter()
+            .map(|r| r.join(" | "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut demand = tables_to_demand(&[table]);
+        demand.notes.insert(
+            0,
+            format!(
+                "本地 OCR 已按文字坐标重建为 {rows} 行 × {cols} 列表格（本机完成、无网络；OCR 可能有错字，请核对原文）"
+            ),
+        );
+        if !text.trim().is_empty() {
+            text = rebuilt_text;
+        }
+        let structured = !demand.refused && !demand.models.is_empty();
+        if structured {
+            return Ok(OcrDocument { text, demand, structured });
+        }
+        // 重建失败/被拒：继续按无结构原文处理，避免把噪声表当设备清单。
+    }
+    // 没有随包 PP-OCR（纯 Tesseract 兜底）时，无结构文本沿用旧版原文输出（不带 TSV 词间空格）。
+    if crate::ocr::ppocr_models_dir().is_none() {
+        if let Ok(legacy) = crate::ocr::ocr_image(path) {
+            text = legacy;
+        }
+    }
     let demand = ocr_unstructured_demand(&text);
-    Ok(OcrDocument { text, demand })
+    Ok(OcrDocument { text, demand, structured: false })
 }
 
-/// 对扫描 PDF 整份逐页栅格化（纯 Rust hayro，内存页图）后交本地 Tesseract；
+/// 对扫描 PDF 整份逐页栅格化（纯 Rust hayro，内存页图）后交本地指定 Tesseract；
 /// 只返回 OCR 原文 + 整份 C 档拒答需求，不重建单元格 / 表格结构、不自动建层。
 pub fn ocr_pdf_document_with_bin(
     path: &std::path::Path,
@@ -2092,10 +2667,40 @@ pub fn ocr_pdf_document_with_bin(
             page_count
         ),
     );
-    Ok(OcrDocument { text, demand })
+    Ok(OcrDocument { text, demand, structured: false })
 }
 
-/// 对扫描 PDF 调用本地 Tesseract（无网络 / 无 Token / 无云端兜底），返回原文 + 拒答需求。
+/// 对扫描 PDF 调用本地 OCR（三端首选随包 PP-OCR；模型缺失时回退 Tesseract；
+/// 无网络 / 无 Token / 无云端兜底），返回原文 + 拒答需求。
 pub fn ocr_pdf_document(path: &std::path::Path) -> Result<OcrDocument, crate::ocr::OcrError> {
+    if let Some(dir) = crate::ocr::ppocr_models_dir() {
+        let mut page_texts = Vec::new();
+        let page_count = crate::ocr::with_rasterized_pdf_pages(path, |_, png| {
+            let obs = crate::ocr::ppocr_observations_bytes_with_dir(png, &dir)?;
+            let text = obs
+                .iter()
+                .map(|o| o.text.trim())
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            page_texts.push(text);
+            Ok(())
+        })?;
+        let text = page_texts
+            .iter()
+            .filter(|t| !t.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let mut demand = ocr_unstructured_demand(&text);
+        demand.notes.insert(
+            0,
+            format!(
+                "扫描 PDF 命中 AnyDoc NeedsOcr：已用纯 Rust hayro 整份逐页栅格化（{} 页，逐页内存页图，不落盘）并交本地 PP-OCR OCR；只出原文，未重建单元格/表格结构",
+                page_count
+            ),
+        );
+        return Ok(OcrDocument { text, demand, structured: false });
+    }
     ocr_pdf_document_with_bin(path, &crate::ocr::tesseract_bin())
 }

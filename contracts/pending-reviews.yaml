@@ -1,8 +1,8 @@
 contract_id: pending-reviews
 schema_version: 4
 status: active
-current_stage: M4
-decision_ref: "5.1 D-242 / D-243（用户 2026-12-06 当场确认）；宽句挂账口径源自 §103 audit=V86 reviewer=T48；2026-12-17 M2 收口评审 audit=V103：P-03 宽句成立销账、P-01 宽句改挂 M5；2026-12-17 M4 收口评审 audit=V110（D-773）：current_stage 提升为 M4，剩余挂账 P-01/P-02/P-04→M5、P-05→M6"
+current_stage: M6
+decision_ref: "5.1 D-242 / D-243（用户 2026-12-06 当场确认）；宽句挂账口径源自 §103 audit=V86 reviewer=T48；2026-12-17 M2 收口评审 audit=V103：P-03 宽句成立销账、P-01 宽句改挂 M5；2026-12-17 M4 收口评审 audit=V110（D-773）：current_stage 提升为 M4，剩余挂账 P-01/P-02/P-04→M5、P-05→M6；2026-12-26 R-30 首轮独立复核（reports/R-30复核-M5M6收口-2026-12-26.md）：M5 PASS，P-01/P-02/P-04 按 §1.2–§1.4 裁定为 adjudicated，current_stage 提升为 M5；M6 首轮 FAIL（B1–B3），P-05 仍 deferred 待 M6 复核；2026-12-26 R-30 第二轮独立复核（reports/R-30复核-M5M6收口-第二轮-2026-12-26.md）：M5 落档 PASS（合规）、M6 PASS（B1–B3 已解除，限报告范围），P-05 按 §2.5 改 adjudicated（限已测范围内成立，不宣称通用智能配单），current_stage 提升为 M6；D-917 已落档；2026-12-26 M6 #4 滚动帧率整改 R-30 独立复核 PASS（reports/R-30复核-M6滚动帧率整改-2026-12-26.md，限 macOS 解锁/型号规格页 537 行列表/1x 口径；#3 维持仅重复冷启动 3 次口径）；D-921 已落档"
 purpose: >
   M0 第六项 DoD（待补审推论已逐条过 1.8 独立审查并留痕）的独立机检出口。
   与 release_trace 解耦：release_trace 查全局审查轮次 ALLOW，本契约逐条记录
@@ -19,52 +19,51 @@ status_rule: >
   user_confirmation_required 必显式声明、review_ref 须锚定 009 顶格机读行、deferred_to 只认 M0–M7 规范 token）。
 entries:
   - id: P-01
-    topic: "A/B 两版共用同一 core 实现 → 推理输出天然一致，7.23 漂移路径结构性消除"
+    topic: "B 版单壳（Tauri + React 19）经 FFI 共用同一 core 实现 → 推理输出与基线一致，7.23 漂移路径结构性消除"
     source_ref: "3.11 / 7.23"
-    status: deferred
-    review_ref: ".local/009-review.md audit=V103 reviewer=T28（裁定：M2 无 UI 绑定依赖，宽句改挂 M5 复验）"
-    verdict: "narrow-only"
-    deferred_to: "M5（双 UI 壳落地后跨绑定 golden 对拍）"
+    status: adjudicated
+    review_ref: ".local/009-review.md audit=V103 reviewer=T28（M2 历史窄句：宽句改挂 M5）；reports/R-30复核-M5M6收口-2026-12-26.md §1.2（2026-12-26 独立复核：接受 adjudicated，不批准 wide-verified；限 B 版单壳 / macOS）"
+    verdict: "已解除（限 B 版单壳 / macOS：绑定输出与 2026-12-26 重录基线一致；不宣称跨绑定、不宣称跨平台）"
     user_confirmation_required: false
     narrow_fact: >
       单 core crate 决策：匹配 / 门禁 / 打分 / 归一化 / 自洽逻辑只在 Rust core 实现一次，
-      A 经 UniFFI、B 经 Tauri invoke 调用；旧「双栈各写一遍」的漂移根因在设计层移除
+      B 经 Tauri invoke 调用 core（A 版已按 D-906 删除）；旧「双栈各写一遍」的漂移根因在设计层移除
       （R-01 / R-02 / D-027）。
     wide_claim: >
-      跨绑定输出逐字一致、7.23 漂移路径已结构性消除。
+      原宽句按 R-30 §1.2 限缩：B 版单壳经 Tauri invoke 绑定的输出与 2026-12-26 按当前 core 重录的基线一致
+      （plan_sha256 / model_sha256 / status / tiers），不宣称跨绑定 oracle、不宣称跨平台。
     open_gaps: >
-      2026-12-17 M2 收口评审实测：仓库无 ui-macos / ui-tauri 目录，core 各 crate 无 uniffi / tauri
-      依赖（M5 尚未开工），跨绑定三个前提在本阶段物理不可验；原 M2 到期挂账改为 M5 双壳落地后复验。
-      跨绑定一致仍须验证：执行确定性（无哈希序 / 并发序 / 浮点不确定）、
-      两侧绑定加载的 core 版本与参数哈希一致、跨语言 marshal/unmarshal 无损往返。
+      范围限制：仅 B 版单壳 / macOS；A 版已按 D-906 删除，无跨绑定对象。
+      跨绑定基线为 2026-12-26 按当前 core 重录的回归快照（覆盖 3 档 + model_sha256），
+      不是独立 oracle；原 D-776 基线因引擎决策变化失效；`.local/ictwb.db` 缺失时
+      `check_m5_cross_binding.py --full` fail-closed。Windows/Linux 运行实测未验收。
     release_criteria:
-      - 两侧绑定加载的 core 版本 / 哈希一致断言通过
-      - 绑定 marshal round-trip 单测：同一输入往返后结构相等
-      - 确定性 golden 跨绑定对拍 Top1 全一致
+      - core 版本 / model_version / model_sha256 / plan_sha256 与 fixtures/m5-cross-binding.json 基线一致（check_m5_cross_binding.py --full）
+      - 同一输入连续两次 probe JSON 字节相等且可解析（check_m5_cross_binding.py --self-test 覆盖）
+      - plan_sha256 整单指纹 + status + tiers=3 与基线一致（check_m5_cross_binding.py --static / --full）
   - id: P-02
-    topic: "macOS 27 新特性改由 SwiftUI 文档 API / Liquid Glass / App Intents / Swift 6.4 并发 / Vision 承担，不受 AI 框架地域可用性影响"
+    topic: "【A 版已删留痕，D-906】macOS 27 新特性原拟由 SwiftUI 文档 API / Liquid Glass / App Intents / Swift 6.4 并发 / Vision 承担；现行交付为 B 版单壳，不再要求该 A 版能力"
     source_ref: "3.3 / 8.9"
-    status: deferred
-    review_ref: ".local/009-review.md §103 audit=V86 reviewer=T48（裁定 narrow-only，销账 0/5）"
-    verdict: "narrow-only"
-    deferred_to: "M5（双 UI 实机验证：毛玻璃 / 文档接口 / App Intents 注册）"
+    status: adjudicated
+    review_ref: ".local/009-review.md §103 audit=V86 reviewer=T48（历史窄句）；reports/R-30复核-M5M6收口-2026-12-26.md §1.3（2026-12-26 独立复核：可按 adjudicated（obsolete）关闭，原 criteria 未验证、不宣称完成）"
+    verdict: "adjudicated（obsolete：对象随 D-906 删除，原 release_criteria 未验证、不宣称完成）"
     user_confirmation_required: true
     user_confirmation_ref: "D-243"
     narrow_fact: >
       推理路径不依赖 Foundation Models / Core AI / PCC 等系统 AI 框架（D-026 / R-28）；
       core 内无 AI 框架依赖。
     wide_claim: >
-      所列 SwiftUI 文档 API / Liquid Glass / App Intents / Swift 6.4 并发 / Vision
-      整体不受 AI 框架弃用的地域可用性影响。
+      【历史记录，未验证】所列 SwiftUI 文档 API / Liquid Glass / App Intents / Swift 6.4 并发 / Vision
+      整体不受 AI 框架弃用的地域可用性影响；对象（A 版）已随 D-906 删除，不宣称完成。
     open_gaps: >
       经 2026-12-06 探针（reports/m0-apple-framework-probe.md）后收窄：Vision 截图认字已实测可用；
       App Intents 编译可用但系统未注册（缺 Xcode 工程，手工链无法产出元数据）；
       Liquid Glass 符号仅 interface 在位，@available 声明 ≠ 目标工程编译 / 运行可用；
       真实工程编译与国内实机运行三项仍未做（仓库无 .xcodeproj / .xcworkspace）。
     release_criteria:
-      - Vision / App Intents / Liquid Glass 官方文档可用性核对记录（非 SDK 符号在位）
-      - Xcode 27 真实工程编译复核回填可用性结论
-      - 国内实机运行验证留痕
+      - 【历史记录，未验证】Vision / App Intents / Liquid Glass 官方文档可用性核对记录（非 SDK 符号在位）
+      - 【历史记录，未验证】Xcode 27 真实工程编译复核回填可用性结论
+      - 【历史记录，未验证】国内实机运行验证留痕
   - id: P-03
     topic: "契约级 golden 改用于模型版本升级与可选适配器启用时对拍"
     source_ref: "3.11 / D-207"
@@ -91,49 +90,55 @@ entries:
   - id: P-04
     topic: "【§103 历史快照】原型设置页模型控件保留但重定义语义 = 满足『一致或更优』（2026-12-06 已由 D-242 改为整组不渲染，见下方 present_state）"
     source_ref: "3.5 / D-209"
-    status: deferred
-    review_ref: ".local/009-review.md §103 audit=V86 reviewer=T48（裁定 narrow-only，销账 0/5）"
-    verdict: "narrow-only"
-    deferred_to: "M5（双 UI 对拍）"
+    status: adjudicated
+    review_ref: ".local/009-review.md §103 audit=V86 reviewer=T48（历史窄句）；reports/R-30复核-M5M6收口-2026-12-26.md §1.4（2026-12-26 独立复核：接受 adjudicated，限 B 版单壳；按现计数 42 = 31 must / 3 replaced / 7 removed / 1 deprecated_note 重写文本）"
+    verdict: "已解除（限 B 版单壳 / macOS：42 items = 31 must + 3 replaced（UI-G06 / UI-L02 / UI-M03）+ 7 removed（UI-G03 / UI-P02 / UI-S01 / UI-S02 / UI-S03 / UI-S04 / UI-S07）+ 1 deprecated_note（UI-D01）；removed 7 由既有决定授权，M5 断言 B 版不渲染 + 替代说明一致；replaced 3 逐条挂 better-alt 指针与行为断言）"
     user_confirmation_required: true
     user_confirmation_ref: "D-242"
     narrow_fact: >
       【§103 历史快照】设置页模型控件条目已登记，控件 ID 保留，语义按 D-026~028 重定义。
-      【2026-12-06 现状，D-242】上述控件已整组不渲染，UI-S01 / UI-S03 的 classification=removed；
-      本字段保留 §103 审查时的原状，不构成现行断言。
+      【现行，D-242 / D-860 / D-881 / D-815 / D-916】上述控件已整组不渲染，UI-S01 / UI-S03 等
+      removed 条目按 ui-contract 各条 deprecated_note / decision_ref 留痕授权；本字段保留 §103 审查时的原状，
+      不构成现行断言。
     wide_claim: >
-      【§103 历史快照】控件保留 + 重定义语义即满足「一致或更优」。
-      【2026-12-06】该宽句已作废：控件不再保留，M5 对拍改按「两版均不渲染 + 替代说明一致」断言。
+      【§103 历史快照】控件保留 + 重定义语义即满足「一致或更优」——该宽句已作废。
+      【现行单壳口径】B 版单壳 UI 契约 42 items = 31 must + 3 replaced（UI-G06 / UI-L02 / UI-M03）
+      + 7 removed（UI-G03 / UI-P02 / UI-S01 / UI-S02 / UI-S03 / UI-S04 / UI-S07）
+      + 1 deprecated_note（UI-D01）；M5 对拍断言「must+replaced 34/34 有落点、removed 7 不渲染 + 替代说明一致」。
     open_gaps: >
-      【§103 历史快照，2026-12-06 前的状态】保留外壳 ≠ 行为等价；下载 / 导入 / 卸载 / 设为当前 /
-      阈值等首版只读禁用属行为收缩；六条 classification: replaced 的 parity 为自陈述字符串。
-      【D-242 后现状】上述控件已整组改为 removed（UI-S01 / UI-S03），不再存在「保留外壳」问题；
-      剩余缺口为「两版 UI 均未实现、M5 对拍脚本未建」，届时按 removed 断言两版均不渲染即可。
+      【§103 历史快照，已失效】控件保留外壳 ≠ 行为等价；旧「六条 replaced」计数已随 D-242 / D-860 / D-881 / D-815 / D-916 变为 3 replaced + 7 removed。
+      【现行】removed 7 由既有决定授权（UI-S01/S03 由 D-242 用户确认；UI-P02 由 D-860；UI-S02 由 D-881；UI-S07 由 D-815；UI-G03 由 D-916；UI-S04 按条目留痕的 2026-12-21 用户确认），
+      不要求行为等价证据；replaced 3 的 better-alt 证据指针在 scripts/check_ui_parity.py::REPLACED_EVIDENCE，逐条命中目标源码/测试文件，
+      行为断言在各条 parity 文本中。范围限 B 版单壳 / macOS；Windows/Linux 未验收。
     release_criteria:
-      - 【2026-12-06 现状口径】ui-contract 现状 31 must / 4 replaced / 2 removed / 1 deprecated_note（UI-S01、UI-S03；2026-12-17 D-777 按实际计数修正）；
-        removed 两条由 D-242 授权，M5 断言「两版均不渲染 + 替代说明一致」，不再要求行为等价证据
-      - replaced 四条须逐条挂 better-alt 标记 + 等价性证据 / 对拍记录指针
-      - M5 对拍机检：replaced 项查禁用 / 只读状态，removed 项查「确不存在」，缺证据即红
+      - 42 items = 31 must / 3 replaced（UI-G06、UI-L02、UI-M03）/ 7 removed（UI-G03、UI-P02、UI-S01、UI-S02、UI-S03、UI-S04、UI-S07）/ 1 deprecated_note（UI-D01）；removed 7 由既有决定授权，M5 断言「B 版不渲染 + 替代说明一致」
+      - replaced 3 逐条挂 better-alt 证据指针（scripts/check_ui_parity.py::REPLACED_EVIDENCE，UI-G06 2 条 / UI-L02 3 条 / UI-M03 2 条，全部命中）与 parity 行为断言
+      - M5 对拍机检：check_ui_parity.py PASS（must+replaced 34/34 落点、removed 7 无 data-ui 标记、UI-S01 只读替代说明存在、replaced 证据指针命中）；check_m5_shells.py --static PASS
   - id: P-05
     topic: "自建最小模型只做需求结构化、不参与打分，即可支撑『智能配单』"
     source_ref: "3.11 / D-027"
-    status: deferred
-    review_ref: ".local/009-review.md r84 audit=V104 reviewer=T28（D-767 窄句实测：规则拒答需求修复 202/300=67.3%、严格错单 0、非需求误放行 0、保真 100%、C1 diff=0；宽句延后 M6）"
-    verdict: "narrow-only"
-    deferred_to: "M6（整机与真实需求验证）"
+    status: adjudicated
+    review_ref: ".local/009-review.md r84 audit=V104 reviewer=T28（D-767 窄句实测：规则拒答需求修复 202/300=67.3%、严格错单 0、非需求误放行 0、保真 100%、C1 diff=0）；reports/R-30复核-M5M6收口-2026-12-26.md §2.6；reports/R-30复核-M5M6收口-第二轮-2026-12-26.md §2.5（2026-12-26 第二轮独立复核：接受 adjudicated，限已测范围内成立，不写 wide-verified）"
+    verdict: "已解除（已测范围内成立（scope-limited），不宣称通用智能配单）"
     user_confirmation_required: false
     narrow_fact: >
       模型只做规则前的自然语言归一化改写（消解长尾/口语说法），槽位抽取、清单、选型、
       打分、硬约束与证据等级全归确定性规则与引擎（D-027 / D-767 修订 D-625）；规则成功
       路径完全不调用模型。
     wide_claim: >
-      该分工足以支撑「智能配单」（整机方案正确性与真实需求覆盖率达标）。
+      该分工足以支撑「智能配单」（整机方案正确性与真实需求覆盖率达标）——现行仅按 M6 已测
+      范围（8 份真实案例、8/8 基线一致含 6 出价；R=259/266=97.37%；property 四项 0 违规；
+      语义 v3-160 盲测 1019/1020 且 wrong_accept=0；内置改写器 T28 r84 ALLOW）裁定为
+      scope-limited 成立，不宣称通用智能配单。
     open_gaps: >
-      M3 已交付模型契约、内置权重、规则前归一化层与独立盲测（D-767，600 条 T28 ALLOW）；
-      仍缺整机双 UI 壳与真实需求端到端验证（M6），无法仅凭解析盲测证明整单「智能配单」
-      交付质量；旧 Top1 错误 ≤2% / 正确率 ≥95% 口径已被 D-222 / D-223 取代，不再作验收。
+      已测范围内成立（scope-limited），不宣称通用智能配单：随包本地语义兜底仅覆盖两类摄像头
+      模板（multi_site_cctv / cross_site_cctv）；真实案例仅 8 份（6 出价 + 2 硬约束阻断）；
+      Windows/Linux 未验收；严格 `deny network*` 沙箱内 llama-cli 未通过（绑定 127.0.0.1
+      临时回环端口；正常环境与允许本机回环但拒绝外网沙箱通过）；旧 Top1 错误 ≤2% / 正确率
+      ≥95% 口径仍按 D-222 / D-223 仅作参考诊断，不再作验收。
     release_criteria:
-      - M3 产出模型契约 `contracts/model-contract.yaml`，形态按 D-117 定档且 decision_ref 非空；落地后断言该文件存在、决策编号非空（D-767 已完成）
-      - 规则前归一化盲测指标由 T28 独立复核并落入 `fixtures/model-normalizer/blind-metrics.json`（规则成功 diff=0、拒答需求修复率 ≥30%、严格错单 0、非需求误放行 0、保真 100%、隔离脱敏）
-      - 回退可观测：规则成功零调用；拒答/保真失败/二次解析失败/覆盖守卫失败均回退原规则路径并带 rule_result 与 fallback_reason（D-767 已完成）
-      - 存在可复现预测产物与独立盲审报告（`.local/model-blind-v2/`、r84，本地保留）；整机宽句延后至 M6 验证
+      - M6 真实案例回归：8/8 与基线逐条一致（6 出价 + 2 硬约束阻断；D-917 #8）
+      - R ≥80%：实测 259/266=97.37%（D-917 #6）
+      - 四项 property（role_zero / self_consistent / no_expansion / hard_filter）0 违规（D-917 #12–#14 与补项）
+      - 语义盲测 v3-160 1019/1020、wrong_accept=0，内置改写器 r84 ALLOW（仅已测范围）
+      - 范围限制：两类摄像头模板 / 真实案例 8 份 / Windows-Linux / 严格 deny 未通过；不宣称通用智能配单

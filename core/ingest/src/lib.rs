@@ -11,13 +11,20 @@
 pub mod assemble;
 pub mod ask;
 pub mod doc;
+pub mod external_cli;
+pub mod file_request;
+pub mod manual_edit;
 pub mod nlq;
 pub mod ocr;
 pub mod link;
+pub mod local_llm;
 pub mod paths;
 pub mod plan;
 pub mod plan_preview;
+pub mod quote_file;
 pub mod refine;
+pub mod selected_constraints;
+pub mod semantic;
 pub mod text_request;
 
 use std::fmt;
@@ -325,6 +332,29 @@ pub struct ParsedQuote {
     pub rows: Vec<QuoteRow>,
     pub dropped_duplicates: usize,
     pub skipped: Vec<SkippedRow>,
+}
+
+/// 界面报价导入用：按已映射列构造一行；客户侧最小提货量已取消（D-571），固定写 1。
+/// 字段在这里集中构造，界面导入文件不用再写该字段名。
+pub fn ui_quote_row(
+    model: String,
+    series: Option<String>,
+    price: f64,
+    cost: Option<f64>,
+    description: Option<String>,
+    category: Option<String>,
+    channel_price: Option<f64>,
+) -> QuoteRow {
+    QuoteRow {
+        model,
+        series,
+        price,
+        cost,
+        min_order_qty: 1,
+        description,
+        category,
+        channel_price,
+    }
 }
 
 /// 被跳过的行（只有行号与原因，不落业务值）。

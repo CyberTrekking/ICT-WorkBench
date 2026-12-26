@@ -1,0 +1,15 @@
+[
+  {"slot": "cap_p4276", "raw": "2.4 GHz: 300 Mbps\n整机最大无线传输速率：300 Mbps", "expected": "300"},
+  {"slot": "cap_p4276", "raw": "10Gbps", "expected": "10000"},
+  {"slot": "cap_p3641", "raw": "1 x 千兆电口，4 x 2.5G电口", "expected": "5"},
+  {"slot": "cap_p3641", "raw": "4 x 千兆电口，3 x 2.5G电口，2 x 万兆光口", "expected": "9"},
+  {"slot": "cap_p3666", "raw": "无风扇", "expected": "0"},
+  {"slot": "cap_p3666", "raw": "2个", "expected": "1"},
+  {"slot": "cap_p4291", "raw": "固化电源", "expected": null},
+  {"slot": "cap_p0977", "raw": "支持", "expected": "1"},
+  {"slot": "cap_p3587", "raw": "不支持", "expected": "0"},
+  {"slot": "cap_p2757", "raw": "5km", "expected": "5000"},
+  {"slot": "cap_p4250", "raw": "34Gbps", "expected": "34"},
+  {"slot": "cap_p3924", "raw": "30W", "expected": "30"},
+  {"slot": "cap_p1324", "raw": "500", "expected": "500"}
+]

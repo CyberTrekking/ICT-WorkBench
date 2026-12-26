@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""M5 双 UI 壳门禁：只读垂直切片 + 两版共用 core + UI 零业务逻辑。
+"""M5 UI 壳门禁：只读垂直切片 + 共用 core + UI 零业务逻辑（A 版已删除，仅 B 版 Tauri + React 19 单壳）。
 
 用法：
     python3 scripts/check_m5_shells.py --self-test   # 判据自检（干净/注入网络或库访问都要判准）
     python3 scripts/check_m5_shells.py --static      # 静态门禁（接 ci_local，不依赖 npm/cargo 构建）
-    python3 scripts/check_m5_shells.py --full        # 全量：静态 + core FFI + 绑定同步 + Swift + Tauri
+    python3 scripts/check_m5_shells.py --full        # 全量：静态 + core FFI 测试 + B 版 npm/cargo 构建测试
 
 为什么分开：
-    --static 只读仓库，可在任何环境跑；--full 需要本机 Xcode/Swift、cargo 缓存与
+    --static 只读仓库，可在任何环境跑；--full 需要 cargo 缓存与
     ui-tauri/node_modules（锁定依赖由 package-lock.json 管，不在 CI 里临时联网装包）。
 """
 from __future__ import annotations
@@ -26,27 +26,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 SHELL_DIRS = [
-    "ui-macos/Sources/ICTWorkBench",
-    "ui-macos/Sources/ICTWorkBenchKit",
-    "ui-macos/Tests",
     "ui-tauri/src",
     "ui-tauri/src-tauri/src",
 ]
 REQUIRED = [
     "core/ffi/src/lib.rs",
-    "ui-macos/Package.swift",
-    "ui-macos/Sources/ICTWorkBench/ContentView.swift",
-    "ui-macos/Sources/ICTWorkBenchKit/EngineStatusModel.swift",
-    "ui-macos/Sources/ICTWorkBenchKit/DemandPreviewModel.swift",
-    "ui-macos/Sources/ICTWorkBenchKit/WorkbenchModels.swift",
-    "ui-macos/Tests/ICTWorkBenchTests/WorkbenchTests.swift",
-    "ui-macos/Tests/ICTWorkBenchTests/CrossBindingTests.swift",
     "core/ingest/src/plan_preview.rs",
-    "ui-macos/Sources/ICTWorkBenchFFI/ictwb_ffi.swift",
-    "ui-macos/Sources/ictwb_ffiFFI/include/module.modulemap",
     "ui-tauri/package.json",
     "ui-tauri/package-lock.json",
-    "ui-tauri/src/App.svelte",
+    "ui-tauri/src/App.jsx",
     "ui-tauri/src/lib/preview.js",
     "ui-tauri/src/lib/workbench.js",
     "ui-tauri/tests/workbench.test.mjs",
@@ -58,7 +46,7 @@ REQUIRED = [
 FORBIDDEN = [
     (
         re.compile(
-            r"URLSession|URLRequest|NWConnection|Network\.framework|https?://|fetch\s*\(|"
+            r"URLSession|URLRequest|NWConnection|Network\.framework|https?://(?!www\.w3\.org/2000/svg|schemas\.openxmlformats\.org|schemas\.microsoft\.com)|(?<![A-Za-z0-9_])fetch\s*\(|"
             r"WebSocket|XMLHttpRequest|sendBeacon|@tauri-apps/plugin-http|tauri_plugin_http",
             re.I,
         ),
@@ -82,6 +70,8 @@ FORBIDDEN = [
 ]
 FORBIDDEN_PACKAGES = {
     "@tauri-apps/plugin-http",
+    "@ui-sdk",
+    "three",
     "@tauri-apps/plugin-sql",
     "axios",
     "better-sqlite3",
@@ -90,17 +80,42 @@ FORBIDDEN_PACKAGES = {
     "sql.js",
     "ws",
 }
-SCAN_SUFFIXES = {".swift", ".rs", ".ts", ".svelte", ".js", ".css", ".html"}
+SCAN_SUFFIXES = {".swift", ".rs", ".ts", ".tsx", ".svelte", ".js", ".jsx", ".css", ".html"}
 
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _strip_comment_lines(text: str) -> str:
+    """扫描前去掉整行 `//` 注释与 `/* ... */` 块注释（第三方 UI 组件库的说明注释里带示例 URL）。
+    只认行首（允许前导空白）的注释；行尾注释与字符串里的 `//` 不动，避免借注释藏代码。"""
+    out = []
+    in_block = False
+    for line in text.splitlines():
+        s = line.lstrip()
+        if in_block:
+            if "*/" in s:
+                in_block = False
+                out.append(s.split("*/", 1)[1])
+            continue
+        if s.startswith("/*"):
+            if "*/" not in s:
+                in_block = True
+            else:
+                out.append(s.split("*/", 1)[1])
+            continue
+        if s.startswith("//"):
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def scan_text(text: str) -> list[str]:
+    code = _strip_comment_lines(text)
     hits = []
     for pat, why in FORBIDDEN:
-        if pat.search(text):
+        if pat.search(code):
             hits.append(why)
     return sorted(set(hits))
 
@@ -123,51 +138,32 @@ def check_static(root: Path = ROOT) -> list[str]:
         if actual != m.group(1):
             errors.append("prototype/index.html 哈希与基线不符（R-19：不得改原型本体）")
 
-    # 双壳必须调用同一 core 只读函数，且壳内不得自己读库 / 联网 / 写规则。
-    swift_view = (root / "ui-macos/Sources/ICTWorkBench/ContentView.swift").read_text(encoding="utf-8")
-    swift_model = (root / "ui-macos/Sources/ICTWorkBenchKit/EngineStatusModel.swift").read_text(encoding="utf-8")
-    swift_preview = (root / "ui-macos/Sources/ICTWorkBenchKit/DemandPreviewModel.swift").read_text(encoding="utf-8")
-    swift_wb = (root / "ui-macos/Sources/ICTWorkBenchKit/WorkbenchModels.swift").read_text(encoding="utf-8")
+    # B 版壳必须通过 invoke 调用 core 只读函数，且壳内不得自己读库 / 联网 / 写规则。
     tauri_lib = (root / "ui-tauri/src-tauri/src/lib.rs").read_text(encoding="utf-8")
-    tauri_app = (root / "ui-tauri/src/App.svelte").read_text(encoding="utf-8")
-    if "engineStatus()" not in swift_model:
-        errors.append("Swift 壳未调用 core 的 engineStatus()")
-    if "parseDemandPreview(text:" not in swift_preview:
-        errors.append("Swift 壳未调用 core 的 parseDemandPreview(text:)")
+    tauri_app = (root / "ui-tauri/src/App.jsx").read_text(encoding="utf-8")
     if "core_ffi::engine_status()" not in tauri_lib:
         errors.append("Tauri 命令层未调用 core 的 engine_status()")
     if "core_ffi::parse_demand_preview(" not in tauri_lib:
         errors.append("Tauri 命令层未调用 core 的 parse_demand_preview()")
     if "invoke('engine_status')" not in tauri_app:
-        errors.append("Svelte 壳未通过 invoke 调用 engine_status")
+        errors.append("B 版壳未通过 invoke 调用 engine_status")
     if "invoke('parse_demand_preview'" not in tauri_app:
-        errors.append("Svelte 壳未通过 invoke 调用 parse_demand_preview")
-    if "engineStatus()" not in swift_view and "EngineStatus" not in swift_view:
-        errors.append("Swift 视图未消费 EngineStatus")
-    if "DemandPreview" not in swift_view:
-        errors.append("Swift 视图未消费 DemandPreview")
-    if "engineStatus()" not in swift_wb and "engineStatus()" not in swift_view:
-        errors.append("Swift 壳未调用 core 的 engineStatus()")
-    if "settingsSnapshot()" not in swift_wb or "librarySnapshot()" not in swift_wb:
-        errors.append("Swift 工作台模型未调用 settingsSnapshot()/librarySnapshot()")
-    has_plan_call = (
-        "planPreview(text:" in swift_wb
-        or "planPreviewWithBroadband(" in swift_wb
-        or "planPreviewWithRefinement(" in swift_wb
-    )
-    has_export_call = (
-        "exportPlanCsv(text:" in swift_wb
-        or "exportPlanCsvWithBroadband(" in swift_wb
-        or "exportPlanCsvWithRefinement(" in swift_wb
-    )
-    if not has_plan_call or not has_export_call:
-        errors.append("Swift 工作台模型未调用 planPreview/exportPlanCsv（含 WithBroadband / WithRefinement 入口）")
+        errors.append("B 版壳未通过 invoke 调用 parse_demand_preview")
     for core_fn in ("settings_snapshot", "library_snapshot", "plan_preview", "export_plan_csv", "cross_binding_probe"):
         if core_fn not in tauri_lib:
             errors.append(f"Tauri 命令层未覆盖 core 的 {core_fn}")
-    for core_fn in ("settings_snapshot", "library_snapshot", "plan_preview", "export_plan_csv"):
+    # D-827：方案 / 导出入口允许走 refinement 版本（与 core 同一落点，不是两套实现）。
+    b_shell_calls = (
+        ("plan_preview", ("plan_preview", "plan_preview_with_refinement")),
+        # D-905：B 版导出改走原生 XLSX 生成入口（仍经 core 产出九列 CSV），不再调 Python。
+        ("export_plan_csv", ("export_plan_csv", "export_plan_csv_with_refinement", "export_plan_excel_with_refinement")),
+    )
+    for label, names in b_shell_calls:
+        if not any(f"invoke('{fn}'" in tauri_app for fn in names):
+            errors.append(f"B 版壳未通过 invoke 调用 {label}")
+    for core_fn in ("settings_snapshot", "library_snapshot"):
         if f"invoke('{core_fn}'" not in tauri_app:
-            errors.append(f"Svelte 壳未通过 invoke 调用 {core_fn}")
+            errors.append(f"B 版壳未通过 invoke 调用 {core_fn}")
 
     for rel_dir in SHELL_DIRS:
         base = root / rel_dir
@@ -203,15 +199,6 @@ def check_static(root: Path = ROOT) -> list[str]:
     for bad_pkg in sorted(FORBIDDEN_PACKAGES & set(deps)):
         errors.append(f"ui-tauri/package.json 引入禁用网络/数据库依赖：{bad_pkg}")
 
-    # 生成绑定必须含双壳共享的只读类型与函数。
-    binding = (root / "ui-macos/Sources/ICTWorkBenchFFI/ictwb_ffi.swift").read_text(encoding="utf-8")
-    if "public struct EngineStatus" not in binding or "public func engineStatus()" not in binding:
-        errors.append("Swift 绑定缺少 EngineStatus / engineStatus()")
-    if (
-        "public struct DemandPreview" not in binding
-        or "public func parseDemandPreview(text: String)" not in binding
-    ):
-        errors.append("Swift 绑定缺少 DemandPreview / parseDemandPreview(text:)")
     return errors
 
 
@@ -222,32 +209,6 @@ def run(cmd: list[str], cwd: Path) -> None:
     subprocess.run(cmd, cwd=cwd, env=env, check=True)
 
 
-def check_bindings_in_sync() -> None:
-    tmp_parent = ROOT / "临时"
-    tmp_parent.mkdir(exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix="m5-bindgen-", dir=tmp_parent))
-    try:
-        run(
-            [
-                "cargo", "run", "--offline", "-q", "-p", "ictwb-ffi",
-                "--bin", "uniffi-bindgen", "--", "generate",
-                "--library", str(ROOT / "target/debug/libictwb_ffi.dylib"),
-                "--language", "swift", "--out-dir", str(tmp),
-            ],
-            ROOT,
-        )
-        pairs = [
-            (tmp / "ictwb_ffi.swift", ROOT / "ui-macos/Sources/ICTWorkBenchFFI/ictwb_ffi.swift"),
-            (tmp / "ictwb_ffiFFI.h", ROOT / "ui-macos/Sources/ictwb_ffiFFI/include/ictwb_ffiFFI.h"),
-            (tmp / "ictwb_ffiFFI.modulemap", ROOT / "ui-macos/Sources/ictwb_ffiFFI/include/module.modulemap"),
-        ]
-        for got, want in pairs:
-            if got.read_text(encoding="utf-8") != want.read_text(encoding="utf-8"):
-                raise SystemExit(f"FFI 绑定与生成物不同步：{want.relative_to(ROOT)}")
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
 def check_full() -> None:
     errors = check_static()
     if errors:
@@ -256,13 +217,7 @@ def check_full() -> None:
         raise SystemExit(1)
 
     run(["cargo", "test", "--offline", "-p", "ictwb-ffi", "-q"], ROOT)
-    run(["cargo", "build", "--offline", "-p", "ictwb-ffi", "-q"], ROOT)
-    check_bindings_in_sync()
-    print("PASS  core/ffi 只读接口 + Swift 绑定同步")
-
-    run(["swift", "test"], ROOT / "ui-macos")
-    run(["swift", "build"], ROOT / "ui-macos")
-    print("PASS  ui-macos 壳构建与 Swift Testing")
+    print("PASS  core/ffi 只读接口")
 
     node_modules = ROOT / "ui-tauri/node_modules"
     if not node_modules.is_dir():
@@ -271,8 +226,8 @@ def check_full() -> None:
         )
     run(["npm", "test", "--silent"], ROOT / "ui-tauri")
     run(["npm", "run", "build", "--silent"], ROOT / "ui-tauri")
-    run(["cargo", "test", "--offline", "-q"], ROOT / "ui-tauri/src-tauri")
-    print("PASS  ui-tauri 壳（Svelte 5 + Tauri 2 命令层）构建与测试")
+    run(["cargo", "test", "--offline", "-q", "--lib", "--manifest-path", "ui-tauri/src-tauri/Cargo.toml"], ROOT)
+    print("PASS  ui-tauri 壳（React 19 + Tauri 2 命令层）构建与测试")
 
 
 def self_test() -> None:
@@ -284,7 +239,10 @@ def self_test() -> None:
         ("use hyper::Client;\n", "注入网络客户端依赖（hyper）"),
         ("const rows = preview.lines.map((l) => String(l.qty));\n", "干净展示代码"),
         ("const text = constraintLabel(item);\n", "干净约束文案映射"),
-        ("<select value={roleFilter} aria-label=\"按角色筛选\"></select>\n", "干净 Svelte select 标签"),
+        ("<select value={roleFilter} aria-label=\"按角色筛选\"></select>\n", "干净 select 标签"),
+        ("// MIT — https://github.com/vendor/kit\n/* 示例 <GlassInput start=\"https://\" /> */\nconst x = 1;\n", "注释里的示例 URL"),
+        ("el.setAttribute('xmlns', 'http://www.w3.org/2000/svg');\n", "SVG XML 命名空间"),
+        ("const px = texelFetch(uNext, ivec2(xy), 0);\n", "着色器 texelFetch 采样函数"),
     ]
     for text, name in bad_cases[:4]:
         if not scan_text(text):
@@ -317,26 +275,12 @@ def self_test() -> None:
         for rel in REQUIRED:
             dst = root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            if rel == "ui-macos/Sources/ICTWorkBench/ContentView.swift":
-                dst.write_text("import SwiftUI\n// EngineStatus DemandPreview engineStatus()\n", encoding="utf-8")
-            elif rel == "ui-macos/Sources/ICTWorkBenchKit/EngineStatusModel.swift":
-                dst.write_text("// engineStatus()\n", encoding="utf-8")
-            elif rel == "ui-macos/Sources/ICTWorkBenchKit/DemandPreviewModel.swift":
-                dst.write_text("// parseDemandPreview(text:\n", encoding="utf-8")
-            elif rel == "ui-macos/Sources/ICTWorkBenchKit/WorkbenchModels.swift":
-                dst.write_text("// settingsSnapshot() librarySnapshot() planPreview(text: exportPlanCsv(text:\n", encoding="utf-8")
-            elif rel == "ui-tauri/src-tauri/src/lib.rs":
+            if rel == "ui-tauri/src-tauri/src/lib.rs":
                 dst.write_text("// core_ffi::engine_status()\n// core_ffi::parse_demand_preview(\n// settings_snapshot library_snapshot plan_preview export_plan_csv cross_binding_probe\n", encoding="utf-8")
-            elif rel == "ui-tauri/src/App.svelte":
-                dst.write_text("// invoke('engine_status')\n// invoke('parse_demand_preview')\n// invoke('settings_snapshot' invoke('library_snapshot' invoke('plan_preview' invoke('export_plan_csv'\n", encoding="utf-8")
+            elif rel == "ui-tauri/src/App.jsx":
+                dst.write_text("// invoke('engine_status')\n// invoke('parse_demand_preview')\n// invoke('settings_snapshot' invoke('library_snapshot' invoke('plan_preview_with_refinement' invoke('export_plan_csv_with_refinement'\n", encoding="utf-8")
             elif rel == "ui-tauri/src-tauri/Cargo.toml":
                 dst.write_text("[dependencies]\nictwb-ffi = { path = '../../core/ffi' }\n", encoding="utf-8")
-            elif rel == "ui-macos/Sources/ICTWorkBenchFFI/ictwb_ffi.swift":
-                dst.write_text(
-                    "public struct EngineStatus {}\npublic func engineStatus() {}\n"
-                    "public struct DemandPreview {}\npublic func parseDemandPreview(text: String) {}\n",
-                    encoding="utf-8",
-                )
             elif rel == "ui-tauri/package.json":
                 dst.write_text('{"dependencies":{"@tauri-apps/api":"2.13.0"}}\n', encoding="utf-8")
             elif rel == "ui-tauri/package-lock.json":
@@ -384,14 +328,14 @@ def main() -> int:
         self_test()
     if args.full:
         check_full()
-        print("PASS  M5 双 UI 壳全量检查")
+        print("PASS  M5 B 版单壳全量检查")
         return 0
     errors = check_static()
     if errors:
         for e in errors:
             print(f"FAIL  {e}")
         return 1
-    print("PASS  M5 双 UI 壳静态检查（骨架 / 共用 core / 零业务逻辑 / 原型未改）")
+    print("PASS  M5 B 版单壳静态检查（骨架 / 共用 core / 零业务逻辑 / 原型未改）")
     return 0
 
 

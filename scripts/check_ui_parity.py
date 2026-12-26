@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""UI 契约双壳对拍门禁（P-04）：
-- must / replaced 条目必须在 A 版 SwiftUI 源码与 B 版 Svelte 源码同时有落点标记；
-- removed 条目（UI-S01 / UI-S03）两版均不得渲染控件，只允许只读替代说明；
+"""UI 契约门禁（P-04；A 版已删除，仅校验 B 版 React 源码）：
+- must / replaced 条目必须在 B 版源码有落点 data-ui 标记，且每个 data-ui 锚点唯一；
+- removed 条目（UI-S01 / UI-S02 / UI-S03）不得渲染控件；UI-S01 仍允许只读替代说明；
 - replaced 条目逐条挂 better-alt / 等价性证据指针，指针指向的文件与关键词必须真实存在。
 
 用法：
@@ -18,42 +18,29 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = "contracts/ui-contract.yaml"
-SWIFT_DIRS = ["ui-macos/Sources/ICTWorkBench", "ui-macos/Sources/ICTWorkBenchKit"]
-SVELTE_DIR = "ui-tauri/src"
-SWIFT_EXTS = {".swift"}
-SVELTE_EXTS = {".svelte", ".js"}
+B_DIR = "ui-tauri/src"
+B_EXTS = {".js", ".jsx"}
 
 # replaced 条目：better-alt / 等价性证据指针（文件:关键词）
 REPLACED_EVIDENCE = {
     "UI-G06": [
-        ("ui-macos/Sources/ICTWorkBench/ContentView.swift", "modelSwitchingAllowed"),
-        ("ui-macos/Sources/ICTWorkBench/ContentView.swift", ".disabled(true)"),
-        ("ui-tauri/src/App.svelte", "model_switching_allowed"),
-        ("ui-tauri/src/App.svelte", "disabled"),
+        ("ui-tauri/src/App.jsx", "model_switching_allowed"),
+        ("ui-tauri/src/App.jsx", "disabled"),
     ],
     "UI-L02": [
-        ("ui-macos/Sources/ICTWorkBench/ContentView.swift", "ictwb.library.priceSource"),
-        ("ui-tauri/src/App.svelte", "PRICE_SOURCES"),
+        ("ui-tauri/src/App.jsx", "PRICE_SOURCES"),
         ("ui-tauri/src/lib/workbench.js", "ictwb.library.priceSource"),
         ("ui-tauri/tests/workbench.test.mjs", "价格列来源切换"),
     ],
     "UI-M03": [
-        ("ui-macos/Sources/ICTWorkBench/ContentView.swift", "无网络获取"),
-        ("ui-macos/Sources/ICTWorkBench/ContentView.swift", "无凭据"),
-        ("ui-tauri/src/App.svelte", "无网络获取"),
-        ("ui-tauri/src/App.svelte", "无凭据"),
-    ],
-    "UI-S02": [
-        ("ui-macos/Sources/ICTWorkBench/ContentView.swift", "接口保留"),
-        ("ui-tauri/src/App.svelte", "接口保留"),
-        ("core/ffi/src/lib.rs", "未启用"),
+        ("ui-tauri/src/App.jsx", "不触发网络获取"),
+        ("ui-tauri/src/App.jsx", "不需要任何凭据"),
     ],
 }
 
-# removed 条目：两版都只允许只读替代说明，不得出现可交互控件标记
+# removed 条目：只允许只读替代说明，不得出现可交互控件标记
 REMOVED_ALT_NOTE = {
-    "UI-S01": ("替代说明：模型随包只读", "本页不提供管理控件", "只读说明"),
-    "UI-S03": ("替代说明：阈值由 config 承载", "本页不展示调节控件", "只读说明"),
+    "UI-S01": "只读说明",
 }
 
 
@@ -96,12 +83,20 @@ def collect_sources(root: Path, dirs: list[str], exts: set[str]) -> dict[str, st
     return out
 
 
-def has_marker(text: str, item_id: str, kind: str) -> bool:
-    if kind == "swift":
-        pat = rf'accessibilityIdentifier\("{re.escape(item_id)}"\)'
-    else:
-        pat = rf'data-ui="{re.escape(item_id)}"'
+def has_marker(text: str, item_id: str) -> bool:
+    pat = rf'data-ui="{re.escape(item_id)}"'
     return re.search(pat, text) is not None
+
+
+def collect_data_ui_ids(text: str) -> list[str]:
+    """收集 B 版 JSX 里的 data-ui 锚点（含动态三元里的字面量分支），用于唯一性检查。"""
+    ids: list[str] = []
+    for m in re.finditer(r'data-ui=(?:"([^"]+)"|\{([^}]*)\})', text):
+        if m.group(1):
+            ids.append(m.group(1))
+        else:
+            ids.extend(re.findall(r'["\'](UI-[A-Za-z0-9-]+)["\']', m.group(2)))
+    return ids
 
 
 def check(root: Path) -> list[str]:
@@ -112,36 +107,37 @@ def check(root: Path) -> list[str]:
     items = parse_contract(cpath.read_text(encoding="utf-8"))
     if not items:
         return ["契约未解析出条目"]
-    swift = collect_sources(root, SWIFT_DIRS, SWIFT_EXTS)
-    svelte = collect_sources(root, [SVELTE_DIR], SVELTE_EXTS)
-    if not swift or not svelte:
-        return [f"壳层源码缺失：swift={len(swift)} svelte={len(svelte)}"]
-    swift_all = "\n".join(swift.values())
-    svelte_all = "\n".join(svelte.values())
+    b_src = collect_sources(root, [B_DIR], B_EXTS)
+    if not b_src:
+        return [f"B 版壳层源码缺失：{B_DIR}"]
+    b_all = "\n".join(b_src.values())
+
+    # B 版 data-ui 锚点必须唯一（同一锚点不得同时挂在两个元素上，含动态三元分支）。
+    anchor_owner: dict[str, list[str]] = {}
+    for rel, text in b_src.items():
+        for iid in collect_data_ui_ids(text):
+            anchor_owner.setdefault(iid, []).append(rel)
+    for iid, owners in sorted(anchor_owner.items()):
+        if len(owners) > 1:
+            errors.append(f"B 版 data-ui 锚点重复：{iid} 出现 {len(owners)} 次")
 
     must_like = [it for it in items if it.get("classification") in ("must", "replaced")]
     removed = [it for it in items if it.get("classification") == "removed"]
     for it in must_like:
         iid = it["id"]
-        if not has_marker(swift_all, iid, "swift"):
-            errors.append(f"{iid}（{it.get('classification')}）在 A 版 SwiftUI 无落点")
-        if not has_marker(svelte_all, iid, "svelte"):
-            errors.append(f"{iid}（{it.get('classification')}）在 B 版 Svelte 无落点")
+        if not has_marker(b_all, iid):
+            errors.append(f"{iid}（{it.get('classification')}）在 B 版无落点")
 
     for it in removed:
         iid = it["id"]
-        if has_marker(swift_all, iid, "swift"):
-            errors.append(f"{iid}（removed）A 版仍渲染该控件标记")
-        if has_marker(svelte_all, iid, "svelte"):
+        if has_marker(b_all, iid):
             errors.append(f"{iid}（removed）B 版仍渲染该控件标记")
         if iid in REMOVED_ALT_NOTE:
-            _, swift_kw, svelte_kw = REMOVED_ALT_NOTE[iid]
-            if swift_kw not in swift_all:
-                errors.append(f"{iid}（removed）A 版缺少只读替代说明：{swift_kw}")
-            if svelte_kw not in svelte_all:
-                errors.append(f"{iid}（removed）B 版缺少只读替代说明：{svelte_kw}")
+            alt_kw = REMOVED_ALT_NOTE[iid]
+            if alt_kw not in b_all:
+                errors.append(f"{iid}（removed）B 版缺少只读替代说明：{alt_kw}")
         for bad in ("下载模型", "导入模型", "卸载模型", "设为当前模型"):
-            if bad in swift_all or bad in svelte_all:
+            if bad in b_all:
                 # 只禁止作为控件文案出现；说明性文案不含这些短语
                 errors.append(f"{iid}（removed）壳层出现旧控件文案：{bad}")
 
@@ -189,24 +185,23 @@ freeze:
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         (root / "contracts").mkdir(parents=True)
-        (root / "ui-macos/Sources/ICTWorkBench").mkdir(parents=True)
-        (root / "ui-macos/Sources/ICTWorkBenchKit").mkdir(parents=True)
         (root / "ui-tauri/src").mkdir(parents=True)
         (root / CONTRACT).write_text(base_contract, encoding="utf-8")
-        (root / "ui-macos/Sources/ICTWorkBench/ContentView.swift").write_text(
-            'VStack{}.accessibilityIdentifier("UI-A01")\n.accessibilityIdentifier("UI-R01")\nText("本页不提供管理控件")',
-            encoding="utf-8")
-        (root / "ui-tauri/src/App.svelte").write_text(
+        (root / "ui-tauri/src/App.jsx").write_text(
             '<div data-ui="UI-A01"></div><div data-ui="UI-R01"></div><span>只读说明</span>',
             encoding="utf-8")
-        cases.append(("正例双壳齐全", check(root), 0))
-        (root / "ui-tauri/src/App.svelte").write_text(
+        cases.append(("正例 B 版齐全", check(root), 0))
+        (root / "ui-tauri/src/App.jsx").write_text(
             '<div data-ui="UI-A01"></div><span>只读说明</span>', encoding="utf-8")
         cases.append(("反例缺 must 落点", check(root), 1))
-        (root / "ui-tauri/src/App.svelte").write_text(
+        (root / "ui-tauri/src/App.jsx").write_text(
             '<div data-ui="UI-A01"></div><div data-ui="UI-R01"></div><div data-ui="UI-X01"></div><span>只读说明</span>',
             encoding="utf-8")
         cases.append(("反例 removed 仍渲染", check(root), 1))
+        (root / "ui-tauri/src/App.jsx").write_text(
+            '<div data-ui="UI-A01"></div><div data-ui="UI-A01"></div><div data-ui="UI-R01"></div><span>只读说明</span>',
+            encoding="utf-8")
+        cases.append(("反例重复锚点", check(root), 1))
     ok = True
     for name, errs, want_fail in cases:
         failed = len(errs) > 0

@@ -1,17 +1,24 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ICT WorkBench",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "identifier": "com.cybertrekking.ictworkbench",
   "build": {
-    "frontendDist": "../dist"
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../dist",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run prepare-ocr && npm run prepare-data && npm run prepare-local-model && npm run build"
   },
   "app": {
     "windows": [
       {
         "title": "ICT WorkBench",
-        "width": 720,
-        "height": 480
+        "width": 1280,
+        "height": 824,
+        "minWidth": 1120,
+        "minHeight": 700,
+        "center": true,
+        "dragDropEnabled": true
       }
     ]
   },
@@ -24,6 +31,14 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.png"
-    ]
+    ],
+    "resources": {
+      "resources/ppocr/": "ppocr/",
+      "resources/local-model/": "local-model/",
+      "resources/data/": "data/"
+    },
+    "macOS": {
+      "signingIdentity": "-"
+    }
   }
 }

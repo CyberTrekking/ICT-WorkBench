@@ -654,6 +654,36 @@ fn build_all(
     built
 }
 
+/// 从装配说明里抽出子件型号（`SKU×数量`，单台口径），给交付导出「型号」列用（D-828）。
+///
+/// 说明格式只认本模块和 `manual_edit` 写出的两种：
+/// - `组合型整机：CHASSIS×1 + BOARD×2 + ENGINE×1 + PSU×1；...`
+/// - `组合型整机：机箱 X + 引擎 Y + 板卡 B×2 + 电源 P×1（人工改子件）`
+/// 主机箱本身（与 `chassis` 同名的那一项）不算子件，不重复列。
+pub fn assembly_child_models(note: &str, chassis: &str) -> Vec<String> {
+    let body = note.trim().strip_prefix("组合型整机：").unwrap_or(note.trim());
+    let body = body.split(['；', ';', '（']).next().unwrap_or("").trim();
+    let mut out = Vec::new();
+    for tok in body.split(" + ") {
+        let mut t = tok.trim();
+        for prefix in ["机箱 ", "引擎 ", "板卡 ", "电源 "] {
+            if let Some(rest) = t.strip_prefix(prefix) {
+                t = rest.trim();
+                break;
+            }
+        }
+        if t.is_empty() {
+            continue;
+        }
+        let model = t.split('×').next().unwrap_or(t).trim();
+        if model.eq_ignore_ascii_case(chassis) {
+            continue;
+        }
+        out.push(t.to_string());
+    }
+    out
+}
+
 /// 把一组装配结果落成候选整机：能力值同时写进 `facts`（门禁看 facts，不看 supply）。
 fn build_to_cand(best: Build, chassis_pool: &[Cand]) -> Option<Cand> {
     let head = chassis_pool
@@ -775,6 +805,23 @@ cls: None,
             Edge::new("BOX", "EN", "engine_for"),
             Edge::new("BOX", "PS", "requires"),
         ]
+    }
+
+    #[test]
+    fn assembly_child_models_extract_engine_board_psu_without_chassis() {
+        let auto = "组合型整机：BOX×1 + B16×3 + EN×1 + PS×1；板卡 3 块 / 业务板槽位 6 个（官网「模块插槽」，已校验插得下）";
+        assert_eq!(
+            assembly_child_models(auto, "BOX"),
+            vec!["B16×3".to_string(), "EN×1".to_string(), "PS×1".to_string()],
+            "自动装配说明里抽出子件型号，排除主机箱"
+        );
+        let manual = "组合型整机：机箱 BOX + 引擎 EN + 板卡 B16×2 + 电源 PS×1（人工改子件）";
+        assert_eq!(
+            assembly_child_models(manual, "BOX"),
+            vec!["EN".to_string(), "B16×2".to_string(), "PS×1".to_string()],
+            "人工改子件后的说明同样能抽子件"
+        );
+        assert!(assembly_child_models("", "BOX").is_empty());
     }
 
     #[test]

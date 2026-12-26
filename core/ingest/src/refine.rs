@@ -1,4 +1,4 @@
-//! 完善需求（A/B 双壳补足基本信息）在 core 的落点。
+//! 完善需求（B 版单壳补足基本信息）在 core 的落点。
 //!
 //! 壳层只负责收集，不在 UI 里做业务推导（R-01）；场景、规模、覆盖面积、外网宽带网络需求
 //! 等全部交给这里翻译成引擎能识别的上下文、硬约束与自动补层，并在结果提示里写明推算口径。
@@ -30,14 +30,145 @@ pub struct Refinement {
     pub wired_points: String,
     pub camera_count: String,
     pub panel_rooms: String,
-    pub indoor_people: String,
-    pub indoor_area: String,
-    pub outdoor_people: String,
-    pub outdoor_area: String,
+    /// 室内各独立开放区域的人数 / 面积（按区域下标一一对应；也兼容旧版单个字符串）。
+    pub indoor_people: Vec<String>,
+    pub indoor_area: Vec<String>,
+    /// 室内独立开放区域个数（大厅 / 展厅 / 演播室等多个互不相连的开放区域）。
+    pub indoor_zones: String,
+    pub outdoor_people: Vec<String>,
+    pub outdoor_area: Vec<String>,
+    /// 室外独立开放区域个数。
+    pub outdoor_zones: String,
     pub answers: BTreeMap<String, String>,
     /// 用户在结果页主动删掉的自动补层（按层原始 label 记）。只允许删 `auto_added=true` 的层；
     /// 由 core 重新生成方案与导出，UI 不自行改合计（R-01）。
     pub excluded_layers: Vec<String>,
+    /// 附件解析出的需求 JSON（`parse_demand_file` 返回）。有值时方案/导出直接用它，
+    /// 不再把文本重新解析一遍；「改动需求文本后退回解析需求」由壳清空该字段控制。
+    pub demand_json: Option<String>,
+    /// 附件解析的本地摘要（仅用于方案页展示，不参与业务）。
+    pub demand_human: Option<String>,
+    /// 结果页人工核对：是否启用「未确认项导出标待复核」。默认 false（旧入口/测试不变）。
+    pub review_unconfirmed: bool,
+    /// 已人工确认的 `tier|layer` 列表（layer 为原始层名，与 PreviewRow.layer 同值）。
+    pub confirmed_rows: Vec<String>,
+    /// 人工改型号（按 tier + layer 定位，候选池校验在 core 完成）。
+    pub row_overrides: Vec<RowOverride>,
+    /// 人工改框式子件（按 tier + layer 定位，组合边与价格在 core 校验/重算）。
+    pub part_overrides: Vec<PartOverride>,
+}
+
+/// 结果行人工改型：tier（economy/balanced/performance）+ layer（原始层名）+ 目标型号。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowOverride {
+    pub tier: String,
+    pub layer: String,
+    pub sku: String,
+}
+
+/// 框式子件计数（板卡 / 电源等）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartCount {
+    pub sku: String,
+    pub qty: u32,
+}
+
+/// 结果行人工改子件：机箱 / 引擎 / 业务板卡 / 电源。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartOverride {
+    pub tier: String,
+    pub layer: String,
+    pub chassis: String,
+    pub engine: String,
+    pub boards: Vec<PartCount>,
+    pub psu: String,
+    pub psu_qty: u32,
+}
+
+/// 从自然语言解析画像生成「完善需求」预填项（只填规则明确读到、且与完善需求字段一一对应的项）。
+/// 场景映射到 q_place 选项 label（让 UI 单选高亮与 core choice_sets 都能认）；
+/// 无线覆盖 + 房间数 → 单间数；监控摄像头数 → 监控网与摄像头个数。
+pub fn prefill_from_profile(profile: &serde_json::Value) -> Refinement {
+    let mut r = Refinement::default();
+    let scene = profile.get("scene").and_then(serde_json::Value::as_str).unwrap_or("");
+    if !scene.is_empty() {
+        let flow = AskFlow::builtin();
+        if let Some(q) = flow.questions.iter().find(|q| q.id == "q_place") {
+            if let Some(opt) = q
+                .options
+                .iter()
+                .find(|o| o.sets.get("scene").map(String::as_str) == Some(scene))
+            {
+                r.scene = opt.label.clone();
+                r.answers.insert("q_place".into(), opt.label.clone());
+            }
+        }
+    }
+    let wifi = profile.get("wifi").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let ap_is_panel = profile
+        .get("ap_is_panel")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if wifi {
+        r.scopes.push("无线覆盖".into());
+        // 只有解析器确实按「房间数 → 每间 1 台面板 AP」推出 AP 时才预填单间数；
+        // 客户另外点名了明确 AP 台数时不拿房间数去覆盖/叠加。
+        if ap_is_panel {
+            if let Some(rooms) = profile.get("rooms").and_then(serde_json::Value::as_u64) {
+                if rooms > 0 {
+                    r.panel_rooms = rooms.to_string();
+                }
+            }
+        }
+    }
+    // D-875：多门店组网（每店摄像头已由「门店 PoE 接入交换机」覆盖）不再把摄像头数
+    // 预填成独立「监控网」——否则保存完善需求会再补一层监控 PoE 交换机，和门店交换机重复。
+    let multi_site = profile.get("stores").and_then(serde_json::Value::as_u64).unwrap_or(0) > 0
+        || profile
+            .get("cameras_per_store")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            > 0
+        || profile
+            .get("cross_site_cctv")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+    if !multi_site {
+        if let Some(cams) = profile.get("cameras").and_then(serde_json::Value::as_u64) {
+            if cams > 0 {
+                r.scopes.push("监控网".into());
+                r.camera_count = cams.to_string();
+            }
+        }
+    }
+    r
+}
+
+/// 读取字符串或数字数组（兼容旧版单值字符串）。
+fn get_str_list(v: &serde_json::Value, key: &str) -> Vec<String> {
+    match v.get(key) {
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .map(|x| {
+                if let Some(s) = x.as_str() {
+                    s.trim().to_string()
+                } else if x.is_number() {
+                    x.to_string()
+                } else {
+                    String::new()
+                }
+            })
+            .collect(),
+        Some(x) if x.is_string() || x.is_number() => {
+            let s = if let Some(s) = x.as_str() { s.trim().to_string() } else { x.to_string() };
+            if s.is_empty() { Vec::new() } else { vec![s] }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn list_is_empty(list: &[String]) -> bool {
+    list.iter().all(|s| s.trim().is_empty())
 }
 
 fn get_str(v: &serde_json::Value, key: &str) -> String {
@@ -99,6 +230,78 @@ impl Refinement {
                 }
             }
         }
+        let demand_json = obj
+            .get("demand_json")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let demand_human = obj
+            .get("demand_human")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let review_unconfirmed = obj
+            .get("review_unconfirmed")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        let str_list = |key: &str| -> Vec<String> {
+            obj.get(key)
+                .and_then(|x| x.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let confirmed_rows = str_list("confirmed_rows");
+        let mut row_overrides = Vec::new();
+        if let Some(arr) = obj.get("row_overrides").and_then(|x| x.as_array()) {
+            for item in arr {
+                let tier = get_str(item, "tier");
+                let layer = get_str(item, "layer");
+                let sku = get_str(item, "sku");
+                if !tier.is_empty() && !layer.is_empty() && !sku.is_empty() {
+                    row_overrides.push(RowOverride { tier, layer, sku });
+                }
+            }
+        }
+        let mut part_overrides = Vec::new();
+        if let Some(arr) = obj.get("part_overrides").and_then(|x| x.as_array()) {
+            for item in arr {
+                let tier = get_str(item, "tier");
+                let layer = get_str(item, "layer");
+                let chassis = get_str(item, "chassis");
+                if tier.is_empty() || layer.is_empty() || chassis.is_empty() {
+                    continue;
+                }
+                let engine = get_str(item, "engine");
+                let psu = get_str(item, "psu");
+                let psu_qty = get_str(item, "psu_qty").parse::<u32>().unwrap_or(1).max(1);
+                let mut boards = Vec::new();
+                if let Some(ba) = item.get("boards").and_then(|x| x.as_array()) {
+                    for b in ba {
+                        let sku = get_str(b, "sku");
+                        let qty = get_str(b, "qty").parse::<u32>().unwrap_or(0);
+                        if !sku.is_empty() && qty > 0 {
+                            boards.push(PartCount { sku, qty });
+                        }
+                    }
+                }
+                part_overrides.push(PartOverride {
+                    tier,
+                    layer,
+                    chassis,
+                    engine,
+                    boards,
+                    psu,
+                    psu_qty,
+                });
+            }
+        }
         Ok(Self {
             scene: get_str(&v, "scene"),
             terminals: get_str(&v, "terminals"),
@@ -110,16 +313,28 @@ impl Refinement {
             wired_points: get_str(&v, "wired_points"),
             camera_count: get_str(&v, "camera_count"),
             panel_rooms: get_str(&v, "panel_rooms"),
-            indoor_people: get_str(&v, "indoor_people"),
-            indoor_area: get_str(&v, "indoor_area"),
-            outdoor_people: get_str(&v, "outdoor_people"),
-            outdoor_area: get_str(&v, "outdoor_area"),
+            indoor_people: get_str_list(&v, "indoor_people"),
+            indoor_area: get_str_list(&v, "indoor_area"),
+            indoor_zones: get_str(&v, "indoor_zones"),
+            outdoor_people: get_str_list(&v, "outdoor_people"),
+            outdoor_area: get_str_list(&v, "outdoor_area"),
+            outdoor_zones: get_str(&v, "outdoor_zones"),
             answers,
             excluded_layers,
+            demand_json,
+            demand_human,
+            review_unconfirmed,
+            confirmed_rows,
+            row_overrides,
+            part_overrides,
         })
     }
 
     pub fn is_empty(&self) -> bool {
+        let count_empty = |s: &str| {
+            let t = s.trim();
+            t.is_empty() || t.parse::<f64>().is_ok_and(|n| n == 0.0)
+        };
         self.scene.is_empty()
             && self.terminals.is_empty()
             && self.area.is_empty()
@@ -129,11 +344,13 @@ impl Refinement {
             && self.scopes.is_empty()
             && self.wired_points.is_empty()
             && self.camera_count.is_empty()
-            && self.panel_rooms.is_empty()
-            && self.indoor_people.is_empty()
-            && self.indoor_area.is_empty()
-            && self.outdoor_people.is_empty()
-            && self.outdoor_area.is_empty()
+            && count_empty(&self.panel_rooms)
+            && list_is_empty(&self.indoor_people)
+            && list_is_empty(&self.indoor_area)
+            && count_empty(&self.indoor_zones)
+            && list_is_empty(&self.outdoor_people)
+            && list_is_empty(&self.outdoor_area)
+            && count_empty(&self.outdoor_zones)
             && self.answers.is_empty()
             && self.excluded_layers.is_empty()
     }
@@ -285,7 +502,7 @@ pub fn apply_refinement(demand: &mut Demand, r: &Refinement) -> Vec<String> {
                 "q_sites" => {
                     let yes = demand.ctx.get("need_sdwan").map(String::as_str) == Some("true");
                     if yes {
-                        notices.push("· 完善需求：有多办公点互通需求；库内没有 SD-WAN/专线设备，按普通出口网关配，跨点组网需人工确认".into());
+                        notices.push("· 完善需求：有多办公点互通需求 → 按 SD-WAN 口径配支持 SD-WAN 的网关（未说明总部有公网 IP 时优先 SD-WAN）".into());
                     } else {
                         notices.push("· 完善需求：单一办公点，不做跨点组网".into());
                     }
@@ -398,25 +615,53 @@ pub fn apply_refinement(demand: &mut Demand, r: &Refinement) -> Vec<String> {
     if has("监控网") {
         if let Some(cams) = positive_count(&r.camera_count) {
             demand.ctx.insert("monitoring".into(), "true".into());
-            let qty = cams.div_ceil(8).max(1);
-            let per = cams.div_ceil(qty);
-            demand.lines.push(line(
-                "监控 PoE 接入交换机（按完善需求补的）",
-                "switch",
-                qty,
-                vec![
-                    Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(per as f64) },
-                    Requirement { slot: "poe".into(), kind: Kind::AtLeast(per as f64) },
-                ],
-                None,
-            ));
-            // 监控单的设备负载口径：8 W/摄像头（与解析层一致）。
-            let add = cams as f64 * 8.0;
-            demand.poe_load_w = Some(demand.poe_load_w.unwrap_or(0.0) + add);
-            demand.ctx.insert("poe_load_basis".into(), "assumed_8w_per_camera".into());
-            notices.push(format!(
-                "· 完善需求：监控网 {cams} 个摄像头 → 按 8 口 PoE 交换机带 8 路补 {qty} 台、每台至少 {per} 个 PoE 口（监控单按 D-249 可配小易）"
-            ));
+            // D-875：已有 PoE 接入交换层（例如多门店方案每店一台门店 PoE 交换机）时，
+            // 先看这些层现有的 PoE 口需求是否已覆盖摄像头数；覆盖了就不再补重复的监控交换机。
+            let existing_poe: u32 = crate::plan::poe_layer_rows(demand)
+                .iter()
+                .map(|&i| {
+                    let l = &demand.lines[i];
+                    let per = l
+                        .hard
+                        .iter()
+                        .filter_map(|req| match req.slot.as_str() {
+                            "poe" => match req.kind {
+                                Kind::AtLeast(v) if v > 0.0 => Some(v.ceil() as u32),
+                                Kind::Present => Some(1),
+                                _ => None,
+                            },
+                            _ => None,
+                        })
+                        .max()
+                        .unwrap_or(1);
+                    per.saturating_mul(l.qty)
+                })
+                .sum();
+            if existing_poe >= cams {
+                notices.push(format!(
+                    "· 完善需求：监控网 {cams} 个摄像头已由现有 PoE 接入交换层覆盖（共 {existing_poe} 路），不重复补监控交换机"
+                ));
+            } else {
+                let qty = cams.div_ceil(8).max(1);
+                let per = cams.div_ceil(qty);
+                demand.lines.push(line(
+                    "监控 PoE 接入交换机（按完善需求补的）",
+                    "switch",
+                    qty,
+                    vec![
+                        Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(per as f64) },
+                        Requirement { slot: "poe".into(), kind: Kind::AtLeast(per as f64) },
+                    ],
+                    None,
+                ));
+                // 监控单的设备负载口径：8 W/摄像头（与解析层一致）。
+                let add = cams as f64 * 8.0;
+                demand.poe_load_w = Some(demand.poe_load_w.unwrap_or(0.0) + add);
+                demand.ctx.insert("poe_load_basis".into(), "assumed_8w_per_camera".into());
+                notices.push(format!(
+                    "· 完善需求：监控网 {cams} 个摄像头 → 按 8 口 PoE 交换机带 8 路补 {qty} 台、每台至少 {per} 个 PoE 口（监控单按 D-249 可配小易）"
+                ));
+            }
         } else {
             notices.push("· 完善需求：选了监控网，但没填摄像头个数（需正整数），未补监控交换机".into());
         }
@@ -430,58 +675,124 @@ pub fn apply_refinement(demand: &mut Demand, r: &Refinement) -> Vec<String> {
     if has("无线覆盖") {
         let mut detailed = false;
         if let Some(rooms) = positive_count(&r.panel_rooms) {
-            demand.lines.push(line(
-                "面板 AP（按完善需求单间数补的）",
-                "ap",
-                rooms,
-                exact_form(1.0),
-                None,
-            ));
+            // 解析阶段已按房间数生成面板 AP 层时，这里只更新数量，避免同一次需求被叠加两次 AP。
+            let existing_panel = demand.lines.iter_mut().find(|l| {
+                l.class.as_deref() == Some("ap")
+                    && l.hard.iter().any(|req| {
+                        req.slot == "form"
+                            && matches!(req.kind, Kind::AtLeast(v) if (v - 1.0).abs() < 0.01)
+                    })
+                    && l.hard.iter().any(|req| {
+                        req.slot == "form"
+                            && matches!(req.kind, Kind::AtMost(v) if (v - 1.0).abs() < 0.01)
+                    })
+            });
+            if let Some(existing) = existing_panel {
+                existing.qty = rooms;
+                notices.push(format!(
+                    "· 完善需求：单间数 {rooms} 间 → 已有面板 AP 层更新为 {rooms} 台（不重复叠加）"
+                ));
+            } else {
+                demand.lines.push(line(
+                    "面板 AP（按完善需求单间数补的）",
+                    "ap",
+                    rooms,
+                    exact_form(1.0),
+                    None,
+                ));
+                notices.push(format!(
+                    "· 完善需求：单间数 {rooms} 间 → 补 {rooms} 台面板 AP（每间 1 台）"
+                ));
+            }
             derived_ap_total += rooms;
             detailed = true;
-            notices.push(format!("· 完善需求：单间数 {rooms} 间 → 补 {rooms} 台面板 AP（每间 1 台）"));
         }
-        let mut add_zone = |title: &str, people_s: &str, area_s: &str, code: f64, total: &mut u32| {
-            let p = positive_num(people_s);
-            let a = positive_num(area_s);
-            if p.is_none() && a.is_none() {
+        let mut add_zone = |title: &str,
+                            people_s: &[String],
+                            area_s: &[String],
+                            zones_s: &str,
+                            code: f64,
+                            total: &mut u32| {
+            // 显式写 0（或无效值）表示没有该类开放区域、不推导；旧调用不传该字段（空串）仍按 1 个区域兼容。
+            let zones: usize = if zones_s.trim().is_empty() {
+                people_s.len().max(area_s.len()).max(1)
+            } else {
+                positive_count(zones_s).unwrap_or(0) as usize
+            };
+            if zones == 0 {
                 return false;
-            }
-            let qty = derive_ap_count(p, a);
-            if qty == 0 {
-                return false;
-            }
-            let mut hard = exact_form(code);
-            if let Some(p) = p {
-                let per = (p / qty as f64).ceil().max(1.0);
-                hard.push(Requirement { slot: "ap_capacity".into(), kind: Kind::AtLeast(per) });
             }
             let kind_name = match code as u32 {
                 2 => "吸顶 AP",
                 4 => "室外 AP",
                 _ => "AP",
             };
+            let mut total_qty: u32 = 0;
+            let mut max_per_ap: f64 = 0.0;
+            let mut zone_desc: Vec<String> = Vec::new();
+            for i in 0..zones {
+                let ps = people_s.get(i).map(String::as_str).unwrap_or("");
+                let as_ = area_s.get(i).map(String::as_str).unwrap_or("");
+                let p = positive_num(ps);
+                let a = positive_num(as_);
+                if p.is_none() && a.is_none() {
+                    continue;
+                }
+                let qty = derive_ap_count(p, a);
+                if qty == 0 {
+                    continue;
+                }
+                if let Some(p) = p {
+                    max_per_ap = max_per_ap.max((p / qty as f64).ceil().max(1.0));
+                }
+                total_qty = total_qty.saturating_add(qty);
+                let desc = match (p, a) {
+                    (Some(p), Some(a)) => format!("第{}个 {} 人 / {} ㎡ → {qty} 台", i + 1, p.round(), a.round()),
+                    (Some(p), None) => format!("第{}个 {} 人 → {qty} 台", i + 1, p.round()),
+                    (None, Some(a)) => format!("第{}个 {} ㎡ → {qty} 台", i + 1, a.round()),
+                    (None, None) => unreachable!(),
+                };
+                zone_desc.push(desc);
+            }
+            if total_qty == 0 {
+                return false;
+            }
+            let mut hard = exact_form(code);
+            if max_per_ap > 0.0 {
+                hard.push(Requirement { slot: "ap_capacity".into(), kind: Kind::AtLeast(max_per_ap) });
+            }
             demand.lines.push(line(
                 &format!("{title} AP（按完善需求补的）"),
                 "ap",
-                qty,
+                total_qty,
                 hard,
                 None,
             ));
-            *total += qty;
-            let basis = match (p, a) {
-                (Some(p), Some(a)) => format!("人数 {}、面积 {} ㎡ → 取覆盖/带机较大值 {qty} 台", p.round(), a.round()),
-                (Some(p), None) => format!("人数 {} → 按 300 人/AP 推 {qty} 台", p.round()),
-                (None, Some(a)) => format!("面积 {} ㎡ → 按 100㎡/AP 推 {qty} 台", a.round()),
-                (None, None) => unreachable!(),
-            };
-            notices.push(format!("· 完善需求：{title} → 补 {qty} 台{kind_name}（{basis}）"));
+            *total = total.saturating_add(total_qty);
+            if zones > 1 {
+                notices.push(format!(
+                    "· 完善需求：{title} → 补 {total_qty} 台{kind_name}（{zones} 个独立区域分别计算：{}）",
+                    zone_desc.join("；")
+                ));
+            } else {
+                let ps = people_s.first().map(String::as_str).unwrap_or("");
+                let as_ = area_s.first().map(String::as_str).unwrap_or("");
+                let p = positive_num(ps);
+                let a = positive_num(as_);
+                let basis = match (p, a) {
+                    (Some(p), Some(a)) => format!("人数 {}、面积 {} ㎡ → 取覆盖/带机较大值 {total_qty} 台", p.round(), a.round()),
+                    (Some(p), None) => format!("人数 {} → 按 300 人/AP 推 {total_qty} 台", p.round()),
+                    (None, Some(a)) => format!("面积 {} ㎡ → 按 100㎡/AP 推 {total_qty} 台", a.round()),
+                    (None, None) => unreachable!(),
+                };
+                notices.push(format!("· 完善需求：{title} → 补 {total_qty} 台{kind_name}（{basis}）"));
+            }
             true
         };
-        if add_zone("室内开放区域", &r.indoor_people, &r.indoor_area, 2.0, &mut derived_ap_total) {
+        if add_zone("室内开放区域", &r.indoor_people, &r.indoor_area, &r.indoor_zones, 2.0, &mut derived_ap_total) {
             detailed = true;
         }
-        if add_zone("室外开放区域", &r.outdoor_people, &r.outdoor_area, 4.0, &mut derived_ap_total) {
+        if add_zone("室外开放区域", &r.outdoor_people, &r.outdoor_area, &r.outdoor_zones, 4.0, &mut derived_ap_total) {
             detailed = true;
         }
         if !detailed {
@@ -568,7 +879,8 @@ pub fn apply_refinement(demand: &mut Demand, r: &Refinement) -> Vec<String> {
     //    如果人数由室内/室外字段给出，优先用细分项的人数。
     if people_for_capacity.is_none() {
         // 用细化字段里给出的人数总和作为同时上网人数
-        let p = positive_num(&r.indoor_people).unwrap_or(0.0) + positive_num(&r.outdoor_people).unwrap_or(0.0);
+        let p = r.indoor_people.iter().filter_map(|s| positive_num(s)).sum::<f64>()
+            + r.outdoor_people.iter().filter_map(|s| positive_num(s)).sum::<f64>();
         if p > 0.0 {
             people_for_capacity = Some(p);
         }
@@ -614,4 +926,161 @@ pub fn apply_refinement(demand: &mut Demand, r: &Refinement) -> Vec<String> {
     }
 
     notices
+}
+
+#[cfg(test)]
+mod zone_tests {
+    use super::*;
+
+    fn empty_demand() -> Demand {
+        Demand {
+            title: String::new(),
+            lines: Vec::new(),
+            rules: Vec::new(),
+            ctx: BTreeMap::new(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        }
+    }
+
+    #[test]
+    fn independent_open_zones_use_each_zone_values() {
+        let r = Refinement::parse(
+            r#"{
+                "scopes": ["无线覆盖"],
+                "indoor_zones": "3",
+                "indoor_people": ["80", "150", "80"],
+                "indoor_area": ["300", "100", "300"],
+                "outdoor_zones": "2",
+                "outdoor_people": ["60", "30"],
+                "outdoor_area": ["300", "100"]
+            }"#,
+        )
+        .unwrap();
+        let mut demand = empty_demand();
+        let notices = apply_refinement(&mut demand, &r);
+        let qty_of = |needle: &str| -> u32 {
+            demand
+                .lines
+                .iter()
+                .find(|l| l.label.contains(needle))
+                .map(|l| l.qty)
+                .unwrap_or(0)
+        };
+        // 室内：80/300→3 台，150/100→1 台（面积 1、人数 1 取大），80/300→3 台，合计 7 台（不是把 240/900 均分）。
+        assert_eq!(qty_of("室内开放区域 AP"), 7);
+        // 室外：60/300→3 台，30/100→1 台，合计 4 台。
+        assert_eq!(qty_of("室外开放区域 AP"), 4);
+        assert!(notices.iter().any(|n| n.contains("3 个独立区域分别计算") && n.contains("补 7 台吸顶 AP")), "{notices:#?}");
+        assert!(notices.iter().any(|n| n.contains("2 个独立区域分别计算") && n.contains("补 4 台室外 AP")), "{notices:#?}");
+        let indoor = demand.lines.iter().find(|l| l.label.contains("室内开放区域 AP")).unwrap();
+        let cap = indoor.hard.iter().find(|h| h.slot == "ap_capacity").expect("每台 AP 带机量硬约束");
+        match cap.kind {
+            // 第 2 个区域 150 人只有 1 台 AP → 每台至少带 150 人（取各区最大值）。
+            Kind::AtLeast(v) => assert!((v - 150.0).abs() < 1e-6, "每台 AP 带机量应取各区最大值 150：{v}"),
+            ref other => panic!("unexpected kind: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn explicit_zero_zones_derives_nothing() {
+        let r = Refinement::parse(
+            r#"{"scopes":["无线覆盖"],"indoor_zones":"0","indoor_people":["80"],"indoor_area":["300"],"outdoor_zones":"0","outdoor_people":["50"],"outdoor_area":["500"]}"#,
+        )
+        .unwrap();
+        let mut demand = empty_demand();
+        let _ = apply_refinement(&mut demand, &r);
+        assert!(!demand.lines.iter().any(|l| l.label.contains("开放区域 AP")), "{:?}", demand.lines.iter().map(|l| l.label.clone()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn legacy_single_string_still_works() {
+        let r = Refinement::parse(r#"{"scopes":["无线覆盖"],"indoor_people":"80","indoor_area":"300"}"#).unwrap();
+        let mut demand = empty_demand();
+        let notices = apply_refinement(&mut demand, &r);
+        let indoor = demand.lines.iter().find(|l| l.label.contains("室内开放区域 AP")).unwrap();
+        assert_eq!(indoor.qty, 3);
+        assert!(notices.iter().any(|n| n.contains("补 3 台吸顶 AP")), "{notices:#?}");
+    }
+
+    #[test]
+    fn prefill_profile_maps_scene_rooms_and_cameras() {
+        let profile = serde_json::json!({
+            "scene": "hotel",
+            "rooms": 126,
+            "ap_is_panel": true,
+            "wifi": true,
+            "cameras": 12
+        });
+        let r = prefill_from_profile(&profile);
+        assert_eq!(r.scene, "酒店 / 公寓");
+        assert_eq!(r.answers.get("q_place").map(String::as_str), Some("酒店 / 公寓"));
+        assert!(r.scopes.contains(&"无线覆盖".to_string()));
+        assert!(r.scopes.contains(&"监控网".to_string()));
+        assert_eq!(r.panel_rooms, "126");
+        assert_eq!(r.camera_count, "12");
+        let explicit = prefill_from_profile(&serde_json::json!({
+            "scene": "hotel", "rooms": 126, "aps": 10, "ap_is_panel": false, "wifi": true
+        }));
+        assert!(explicit.panel_rooms.is_empty(), "明确写了台数时不应拿房间数预填单间数");
+    }
+
+    #[test]
+    fn prefill_profile_multi_site_skips_monitoring_scope() {
+        // D-875：多门店需求里每店摄像头已由门店 PoE 层覆盖，不再预填独立「监控网」。
+        let r = prefill_from_profile(&serde_json::json!({
+            "cameras": 42,
+            "stores": 7,
+            "cameras_per_store": 6
+        }));
+        assert!(!r.scopes.contains(&"监控网".to_string()), "多门店不应预填监控网：{r:?}");
+        assert!(r.camera_count.is_empty());
+    }
+
+    #[test]
+    fn monitoring_scope_does_not_duplicate_existing_store_poe_layers() {
+        // D-875：已有 7 台门店 PoE 交换机（每台 6 路）时，监控网 42 路不再重复补 6 台。
+        let mut demand = empty_demand();
+        for i in 0..7 {
+            let mut l = line(
+                &format!("门店 PoE 接入交换机（第{}店）", i + 1),
+                "switch",
+                1,
+                vec![
+                    Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(7.0) },
+                    Requirement { slot: "poe".into(), kind: Kind::AtLeast(6.0) },
+                ],
+                None,
+            );
+            l.auto_added = false;
+            demand.lines.push(l);
+        }
+        let r = Refinement {
+            scopes: vec!["监控网".into()],
+            camera_count: "42".into(),
+            ..Refinement::default()
+        };
+        let notices = apply_refinement(&mut demand, &r);
+        assert_eq!(demand.lines.len(), 7, "不应再补监控 PoE 交换机");
+        assert!(notices.iter().any(|n| n.contains("不重复补监控交换机")), "{notices:#?}");
+    }
+
+    #[test]
+    fn existing_panel_ap_line_is_updated_not_duplicated() {
+        let mut demand = empty_demand();
+        let mut ap = line("无线覆盖", "ap", 126, exact_form(1.0), None);
+        ap.hard = exact_form(1.0);
+        demand.lines.push(ap);
+        let r = Refinement {
+            scopes: vec!["无线覆盖".into()],
+            panel_rooms: "126".into(),
+            ..Refinement::default()
+        };
+        let notices = apply_refinement(&mut demand, &r);
+        let aps: u32 = demand.lines.iter().filter(|l| l.class.as_deref() == Some("ap")).map(|l| l.qty).sum();
+        assert_eq!(aps, 126, "已有面板 AP 层应更新数量而不是叠成 252");
+        assert!(notices.iter().any(|n| n.contains("不重复叠加")));
+    }
 }

@@ -1,0 +1,105 @@
+name: tauri-release
+
+# 正式三端发布模板。需在仓库 Secrets 配置：
+#   ICTWB_RELEASE_DATA_B64：tar.gz+base64，解包后有 .local/ictwb.db 等业务数据
+#   ICTWB_RELEASE_LOCAL_MODEL_B64：tar.gz+base64，解包后有本平台 .local/local-model
+# macOS 公证（可选但推荐）：APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD /
+#   APPLE_SIGNING_IDENTITY / APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID
+# Windows 代码签名（可选）：TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+# 未配置签名凭证时可产出未签名包，但公证/签名验收必须另行在持证环境完成。
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  release:
+    name: B 版正式构建（${{ matrix.os }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            bundles: dmg,app
+          - os: windows-latest
+            bundles: nsis,msi
+          - os: ubuntu-22.04
+            bundles: deb,appimage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf libxdo-dev libssl-dev build-essential curl wget file
+      - name: Restore private business data
+        shell: bash
+        env:
+          DATA_B64: ${{ secrets.ICTWB_RELEASE_DATA_B64 }}
+        run: |
+          if [ -n "$DATA_B64" ]; then
+            printf '%s' "$DATA_B64" | base64 --decode > ictwb-data.tar.gz
+            tar -xzf ictwb-data.tar.gz -C .
+            rm -f ictwb-data.tar.gz
+          elif [ ! -f .local/ictwb.db ]; then
+            echo "::error::缺少 .local/ictwb.db；请配置 ICTWB_RELEASE_DATA_B64 或在含私有数据的自托管 runner 构建"
+            exit 1
+          fi
+      - name: Restore private local model
+        shell: bash
+        env:
+          MODEL_B64: ${{ secrets.ICTWB_RELEASE_LOCAL_MODEL_B64 }}
+        run: |
+          if [ -n "$MODEL_B64" ]; then
+            printf '%s' "$MODEL_B64" | base64 --decode > ictwb-model.tar.gz
+            tar -xzf ictwb-model.tar.gz -C .
+            rm -f ictwb-model.tar.gz
+          elif [ ! -d .local/local-model ]; then
+            echo "::error::缺少 .local/local-model；请配置 ICTWB_RELEASE_LOCAL_MODEL_B64 或在含私有模型的自托管 runner 构建"
+            exit 1
+          fi
+      - name: Install frontend dependencies
+        working-directory: ui-tauri
+        run: npm ci
+      - name: Run B frontend tests
+        working-directory: ui-tauri
+        run: npm test
+      - name: Run B Rust tests
+        run: cargo test --manifest-path ui-tauri/src-tauri/Cargo.toml --lib
+      - name: Build release bundle
+        working-directory: ui-tauri
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: npm run tauri:build -- --bundles ${{ matrix.bundles }}
+      - name: Verify data seed before packaging
+        run: python scripts/check_tauri_data_bundle.py --data-dir ui-tauri/src-tauri/resources/data
+      - name: Verify packaged data (macOS)
+        if: runner.os == 'macOS'
+        run: python scripts/check_tauri_data_bundle.py --app "ui-tauri/src-tauri/target/release/bundle/macos/ICT WorkBench.app"
+      - name: Upload bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: ictwb-b-${{ matrix.os }}
+          path: |
+            ui-tauri/src-tauri/target/release/bundle/**/*

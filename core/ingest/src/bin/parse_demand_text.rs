@@ -12,7 +12,10 @@
 //! 模型不得改动数字 / 台数 / 单位 / 端口 / 否定词 / 限定词 / 型号专名（保真断言不过即回退）。
 //! 实现统一在 `ictwb_ingest::text_request`，本 bin 只负责参数、落盘与逐字输出。
 
-use ictwb_ingest::text_request::{load_capacity, parse_text, TextParseOutcome};
+use ictwb_ingest::semantic::LocalModelPaths;
+use ictwb_ingest::text_request::{
+    load_capacity, parse_rule, parse_text, parse_text_with_local_model, ParsedKind, TextParseOutcome,
+};
 use serde_json::Value;
 
 fn arg(flag: &str) -> Option<String> {
@@ -31,6 +34,10 @@ fn emit_success(human: &str, obj: &Value, out_flag: &Option<String>) {
     }
 }
 
+fn flag(flag: &str) -> bool {
+    std::env::args().any(|a| a == flag)
+}
+
 fn main() {
     let text = match (arg("--text"), arg("--file")) {
         (Some(t), _) => t,
@@ -47,8 +54,38 @@ fn main() {
         eprintln!("{w}");
     }
 
-    match parse_text(&text, &cap) {
-        TextParseOutcome::Parsed { human, demand, normalization_line } => {
+    if flag("--rule-only") {
+        let parsed = parse_rule(&text, &cap);
+        match parsed.kind {
+            ParsedKind::Success => {
+                print!("{}", parsed.human);
+                std::process::exit(0);
+            }
+            ParsedKind::Refused(msg) => {
+                print!("{}", parsed.human);
+                if parsed.human.trim().is_empty() {
+                    print!("{msg}");
+                }
+                std::process::exit(3);
+            }
+        }
+    }
+
+    // 仅评测/开发用：显式指定 llama-cli 与候选 GGUF（跳过随包权重 hash 锁）。
+    // 不传这两个参数时仍走生产 parse_text（随包路径 + MODEL_SHA256 强校验）。
+    let local_paths = match (arg("--local-model-bin"), arg("--local-model-gguf")) {
+        (Some(bin), Some(model)) => Some(LocalModelPaths {
+            bin: std::path::PathBuf::from(bin),
+            model: std::path::PathBuf::from(model),
+        }),
+        _ => None,
+    };
+    let outcome = match local_paths.as_ref() {
+        Some(paths) => parse_text_with_local_model(&text, &cap, paths),
+        None => parse_text(&text, &cap),
+    };
+    match outcome {
+        TextParseOutcome::Parsed { human, demand, normalization_line, .. } => {
             if let Some(line) = normalization_line {
                 println!("{line}");
             }

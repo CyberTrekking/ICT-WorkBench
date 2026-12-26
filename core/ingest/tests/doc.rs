@@ -52,7 +52,7 @@ fn two_column_param_value_table_is_parsed() {
 #[test]
 fn unknown_param_name_goes_to_manual_not_refuse() {
     // B 档：有数值但参数名认不出 —— 转人工，不阻断、不猜。
-    let t = rows(&[&["管理方式", "Web"], &["安装方式", "机架式 1U"], &["工作温度", "-10~50℃"]]);
+    let t = rows(&[&["管理方式", "Web"], &["包装尺寸", "440×300×44mm"], &["保修期", "3年"]]);
     let out = infer_headerless(&t);
     assert!(!out.is_empty());
     assert!(
@@ -1352,4 +1352,215 @@ fn short_feature_cell_still_marks_managed_and_industrial() {
     let (json, _) = to_demand_json(std::path::Path::new("中性清单.csv"), &d);
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["lines"][0]["industrial_only"], true, "短特征格里的工业级也要锁工业池：{v}");
+}
+
+#[test]
+fn ocr_observations_rebuild_headless_table_and_slots() {
+    use ictwb_ingest::doc::{reconstruct_ocr_table, tables_to_demand};
+    use ictwb_ingest::ocr::OcrObservation;
+    let o = |left: f32, top: f32, text: &str| OcrObservation {
+        left,
+        top,
+        width: 40.0,
+        height: 14.0,
+        confidence: 0.9,
+        text: text.to_string(),
+    };
+    let obs = vec![
+        o(9.0, 22.0, "6"), o(37.0, 21.0, "AP"), o(193.0, 20.0, "高密广覆盖AP组网吸顶POE供电"),
+        o(690.0, 20.0, "台"), o(750.0, 19.0, "17.00"),
+        o(9.0, 70.0, "7"), o(37.0, 67.0, "POE交换机/AP"),
+        o(190.0, 67.0, "4FSP+24千兆电口370W动率/网管交換机"),
+        o(690.0, 67.0, "台"), o(752.0, 67.0, "1.00"),
+        o(9.0, 116.0, "8"), o(37.0, 114.0, "AC控制器"),
+        o(190.0, 114.0, "2.5G路由器ac管理AI多业务AI分析"),
+        o(689.0, 114.0, "台"), o(752.0, 114.0, "1.00"),
+    ];
+    let table = reconstruct_ocr_table(&obs).expect("三行五列应能重建");
+    assert_eq!(table.rows.len(), 3);
+    assert_eq!(table.rows[1][1], "POE交换机/AP");
+    assert!(table.rows[1][2].contains("4SFP") && table.rows[1][2].contains("370W功率"));
+    let d = tables_to_demand(&[table]);
+    assert!(!d.refused, "重建后应进入归槽，不能整份拒答：{d:?}");
+    let (json, _) = to_demand_json(std::path::Path::new("7563.png"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let lines = v["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 3, "{v}");
+    assert_eq!(lines[0]["class"], "ap");
+    assert_eq!(lines[0]["qty"], 17);
+    assert_eq!(lines[1]["class"], "switch", "交换机/AP 优先按交换机：{v}");
+    assert_eq!(lines[1]["qty"], 1);
+    let hard = lines[1]["hard"].as_array().unwrap();
+    let has = |slot: &str, n: f64| hard.iter().any(|h| h["slot"] == slot && h["at_least"] == n);
+    assert!(has("copper_ports", 24.0), "{v}");
+    assert!(has("fiber_ports", 4.0), "{v}");
+    assert!(has("poe_budget_w", 370.0), "{v}");
+    assert_eq!(lines[2]["class"], "gateway", "名称 AC控制器、规格 2.5G路由器 应按路由器成层：{v}");
+    assert_eq!(lines[2]["label"], "路由器");
+    assert_eq!(lines[2]["qty"], 1);
+    assert_eq!(lines[2]["managed_only"], true, "AI 多业务 / AI 分析视同网管功能：{v}");
+    let gw_hard = lines[2]["hard"].as_array().unwrap();
+    assert!(
+        gw_hard.iter().any(|h| h["slot"] == "copper_2_5g_ports" && h["at_least"] == 1.0),
+        "2.5G 路由器至少 1 个 2.5G 电口：{v}"
+    );
+}
+
+#[test]
+fn ocr_merged_single_row_spec_table_is_reconstructed_and_slotted() {
+    use ictwb_ingest::doc::{reconstruct_ocr_table, tables_to_demand};
+    use ictwb_ingest::ocr::OcrObservation;
+    let o = |left: f32, top: f32, width: f32, height: f32, text: &str| OcrObservation {
+        left,
+        top,
+        width,
+        height,
+        confidence: 0.99,
+        text: text.to_string(),
+    };
+    // 用户 2026-12-23 截图：左侧合并单元格设备名，右侧多行规格（繁体 + 英文）。
+    let obs = vec![
+        o(117.0, 1.0, 171.0, 22.0, "8埠以上 2.5G Managed"),
+        o(117.0, 27.0, 50.0, 21.0, "Switch"),
+        o(151.0, 54.8, 139.0, 15.3, "支援 802.1Q VLAN"),
+        o(152.0, 80.5, 117.0, 14.1, "支援 Port VLAN"),
+        o(5.0, 93.6, 106.0, 14.7, "管理型交換器"),
+        o(152.0, 103.0, 83.0, 21.0, "支援 Trunk"),
+        o(152.0, 131.6, 156.0, 14.7, "支援鏈路聚合(LACP)"),
+        o(152.0, 153.0, 151.0, 22.0, "支援 DHCP Snooping"),
+        o(152.0, 182.1, 113.0, 14.7, "支援 STP/RSTP"),
+    ];
+    let table = reconstruct_ocr_table(&obs).expect("合并单元格单行规格表应能重建");
+    assert_eq!(table.rows.len(), 1);
+    assert_eq!(table.rows[0][0], "管理型交换机", "繁体设备名要归一：{table:?}");
+    let detail = &table.rows[0][1];
+    assert!(detail.contains("8口以上"), "埠→口：{detail}");
+    assert!(detail.contains("2.5G Managed Switch"), "{detail}");
+    assert!(detail.contains("802.1Q VLAN") && detail.contains("STP/RSTP"), "{detail}");
+
+    let d = tables_to_demand(&[table]);
+    assert!(!d.refused, "重建后不能整份拒答：{d:?}");
+    assert_eq!(d.models.len(), 1);
+    let (json, _) = to_demand_json(std::path::Path::new("spec.jpg"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let line = &v["lines"][0];
+    assert_eq!(line["class"], "switch");
+    assert_eq!(line["label"], "管理型交换机");
+    assert_eq!(line["managed_only"], true);
+    let hard = line["hard"].as_array().unwrap();
+    let has = |slot: &str, n: f64| hard.iter().any(|h| h["slot"] == slot && h["at_least"] == n);
+    assert!(has("copper_ports", 8.0), "{v}");
+    assert!(has("copper_2_5g_ports", 8.0), "{v}");
+    let expect = line["expect"].as_array().unwrap();
+    let has_soft = |slot: &str, n: f64| expect.iter().any(|h| h["slot"] == slot && h["demand"] == n);
+    for slot in ["ieee8021q_vlan", "port_vlan", "trunk", "lacp", "dhcp_snooping", "stp", "rstp"] {
+        assert!(has_soft(slot, 1.0), "截图写明的 {slot} 应进入软约束：{v}");
+        assert!(!has(slot, 1.0), "{slot} 不得再混进硬约束：{v}");
+    }
+}
+
+#[test]
+fn negative_feature_wording_does_not_create_soft_constraint() {
+    use ictwb_ingest::doc::tables_to_demand;
+    let table = ictwb_ingest::doc::Table {
+        rows: vec![vec![
+            "管理型交换机".to_string(),
+            "8口以上 2.5G Managed Switch，不支持 LACP，不支持 Port VLAN，不支持 Trunk".to_string(),
+        ]],
+    };
+    let d = tables_to_demand(&[table]);
+    let (json, _) = to_demand_json(std::path::Path::new("spec.jpg"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let expect = v["lines"][0]["expect"].as_array().unwrap();
+    for slot in ["lacp", "port_vlan", "trunk"] {
+        assert!(!expect.iter().any(|h| h["slot"] == slot), "否定的 {slot} 不能变成支持软约束：{v}");
+    }
+}
+
+#[test]
+fn ocr_non_device_caption_is_not_forced_into_table() {
+    use ictwb_ingest::doc::reconstruct_ocr_table;
+    use ictwb_ingest::ocr::OcrObservation;
+    let o = |left: f32, top: f32, text: &str| OcrObservation {
+        left,
+        top,
+        width: 90.0,
+        height: 15.0,
+        confidence: 0.99,
+        text: text.to_string(),
+    };
+    let obs = vec![
+        o(5.0, 50.0, "注意"),
+        o(150.0, 10.0, "机房重地"),
+        o(150.0, 40.0, "请勿随意触碰"),
+        o(150.0, 70.0, "设备正在运行"),
+    ];
+    assert!(reconstruct_ocr_table(&obs).is_none(), "普通说明文字不能硬配成表格");
+}
+
+// D-900：用户 2026-12-23 在「官网参数归类与引擎约束盘点」中选定的官网参数，
+// 必须按 O 列选择落 hard / expect，并能在无头参数表中按完整参数名归槽。
+#[test]
+fn selected_official_params_land_in_hard_or_soft_by_user_choice() {
+    let t = rows(&[
+        &["交换机", "IPTV", "支持"],
+        &["交换机", "最大用户数量", "500"],
+        &["交换机", "推荐桥接距离", "5km"],
+    ]);
+    let out = infer_headerless(&t);
+    let slot = |s: &str| out.iter().find(|x| x.slot == Some(s)).unwrap_or_else(|| panic!("{s} 要归槽：{out:?}"));
+    assert_eq!(slot("cap_p0977").value, "1", "IPTV 支持→1");
+    assert_eq!(slot("cap_p1324").value, "500", "最大用户数量要保留数值");
+    assert_eq!(slot("cap_p2757").value, "5000", "5km 要换算成米");
+    let d = tables_to_demand(&[Table { rows: t }]);
+    let (json, _n) = to_demand_json(std::path::Path::new("逐项参数.csv"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let line = &v["lines"][0];
+    let hard = line["hard"].as_array().cloned().unwrap_or_default();
+    let expect = line["expect"].as_array().cloned().unwrap_or_default();
+    assert!(hard.iter().any(|x| x["slot"] == "cap_p0977" && x["at_least"] == 1.0), "IPTV 按硬约束落：{hard:?}");
+    assert!(hard.iter().any(|x| x["slot"] == "cap_p2757" && x["at_least"] == 5000.0), "桥接距离按硬约束落：{hard:?}");
+    assert!(expect.iter().any(|x| x["slot"] == "cap_p1324" && x["demand"] == 500.0), "最大用户数量按软约束落：{expect:?}");
+}
+
+#[test]
+fn selected_param_longer_alias_wins_over_short_overlap() {
+    // 「双线IPTV方案」不能因为包含 IPTV 而命中两个槽位。
+    let t = rows(&[&["网关", "双线IPTV方案", "支持"], &["网关", "最大VLAN数量", "4094"]]);
+    let out = infer_headerless(&t);
+    assert!(out.iter().any(|x| x.slot == Some("cap_p3603")), "双线IPTV方案应精确命中 cap_p3603：{out:?}");
+    assert!(out.iter().any(|x| x.slot == Some("cap_p3683")), "最大VLAN数量应精确命中 cap_p3683：{out:?}");
+    assert!(out.iter().all(|x| x.grade == Grade::Auto), "精确长别名不应转人工：{out:?}");
+}
+
+// D-900 修正（R-30 复核 P0-1）：既有参数槽位优先，选定参数只做整格精确兜底。
+#[test]
+fn existing_aliases_keep_priority_over_selected_params() {
+    let t = rows(&[
+        &["AP", "最大整机带终端数", "64"],
+        &["AP", "无线速率", "300Mbps"],
+        &["交换机", "千兆SFP", "4"],
+        &["交换机", "万兆SFP", "4"],
+        &["交换机", "2.5G光口", "4"],
+        &["交换机", "100G光口", "2"],
+        &["交换机", "推荐交换容量", "34Gbps"],
+        &["交换机", "支持终端数量", "100"],
+        &["交换机", "分光口数", "8"],
+    ]);
+    let out = infer_headerless(&t);
+    let find = |slot: &str| out.iter().find(|x| x.slot == Some(slot)).unwrap_or_else(|| panic!("{slot} 要保留：{out:?}"));
+    assert_eq!(find("client_capacity").value, "64", "最大整机带终端数保留 client_capacity：{out:?}");
+    assert_eq!(find("wifi_rate_mbps").value, "300", "无线速率保留 wifi_rate_mbps：{out:?}");
+    assert_eq!(find("fiber_ports").value, "4", "千兆SFP/万兆SFP/2.5G光口/100G光口保留 fiber_ports：{out:?}");
+    assert_eq!(find("switch_capacity_gbps").value, "34", "推荐交换容量保留 switch_capacity_gbps：{out:?}");
+    assert!(out.iter().all(|x| x.slot != Some("cap_p4239")), "不应抢占 cap_p4239：{out:?}");
+    assert!(out.iter().all(|x| x.slot != Some("cap_p4276")), "不应抢占 cap_p4276：{out:?}");
+    assert!(out.iter().all(|x| x.slot != Some("cap_p4250")), "不应抢占 cap_p4250：{out:?}");
+}
+
+#[test]
+fn unselected_parameter_name_is_not_captured_by_short_selected_alias() {
+    let t = rows(&[&["交换机", "电源功率", "150W"]]);
+    let out = infer_headerless(&t);
+    assert!(out.iter().all(|x| x.slot != Some("cap_p4291")), "「电源功率」不能被「电源」硬抢：{out:?}");
 }

@@ -56,8 +56,8 @@ EVIDENCE = LOCAL / "evidence.jsonl"
 LEDGER = LOCAL / "psu-rating-ledger.csv"
 CACHE = LOCAL / "api-cache"
 
-API = ("https://BRAND.com/anno/api/spec/specTable"
-       "?productModel={model}&software=%E4%B8%8D%E6%B6%89%E5%8F%8A")
+from official_source import spec_table_url
+
 
 # (取哪一侧做 sku, 依据参数)。**这一列的 side 必须照着契约 direction 填**：
 #   fits_chassis 是 parent_is_part → parent 才是板卡，「适配产品」写在板卡页
@@ -83,7 +83,7 @@ def probe_of(model: str) -> str:
 
 
 def api_url(model: str) -> str:
-    return API.format(model=urllib.parse.quote(probe_of(model)))
+    return spec_table_url(probe_of(model))
 
 
 def fetch_spec(model: str) -> tuple[dict[str, list[str]], str, int]:

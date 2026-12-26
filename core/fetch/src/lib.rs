@@ -1595,3 +1595,9 @@ mod tests {
         assert!(!lowered.contains("timeout"), "连接拒绝不能被写成超时：{err}");
     }
 }
+
+/// D-906：B 版官网补参（纯 Rust 抓取 + 展示边库导入；FFI 注入数据根）。
+pub mod official_backfill;
+
+/// D-908：本机 / 局域网大模型 OpenAI 兼容 HTTP 传输（仅 core/fetch 联网）。
+pub mod local_llm_http;

@@ -49,7 +49,8 @@ def row_models(out: str) -> list[str]:
             continue
         parts = ln.strip().split(",")
         if len(parts) >= 4 and parts[2] == "1":
-            res.append(parts[1])
+            # 框式整机在「型号」列带「（单台含子件：…）」说明，和库内裸型号比对前先剥掉
+            res.append(parts[1].split("（单台含子件")[0].strip())
     return res
 
 

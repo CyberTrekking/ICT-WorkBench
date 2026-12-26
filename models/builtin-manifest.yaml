@@ -24,7 +24,9 @@ runtime:
   token_or_credential_fields: false
   cloud_provider_enabled: false
   confidence_threshold_used: false
-  shared_by_both_uis_via_core: true
+  shared_by_both_uis_via_core: false  # A 版已按 D-906 删除，现行仅 B 版单壳
+  single_ui_via_core: true            # B 版 Tauri invoke 调用同一 core
+  ui_note: "A 版（SwiftUI）已按 D-906 删除；本清单不再声称两版 UI 共用"
 provenance:
   generator_script: scripts/build_normalizer_dataset.py
   trainer_script: scripts/train_normalizer.py

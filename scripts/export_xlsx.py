@@ -6,10 +6,9 @@
 
 D-768 / D-770：内部核价与对外报价分开。
 - 内部 CSV 表头含「成本价」= 内部核价；
-- 对外 CSV 表头 = D-770 客户栏目白名单（层/型号/数量/单价/金额/满足情况/偏离说明/
-  不属本报价范围/价格性质/缺口处置/找谁要），不得出现成本、来源链接、置信度、客户标识、
-  OCR 原文、内部说明；
-- 对外工作簿合计拆「准价 + 概算」两段（D-317），并记录本机 append-only 导出审计（D-770）。
+- 对外 CSV 表头 = D-770 / D-828 客户栏目白名单（层/型号/数量/单价/金额/满足情况/偏离说明/缺口处置），
+  不得出现成本、来源链接、置信度、客户标识、OCR 原文、内部说明；对外汇总页不再有「档位」列；
+- 对外工作簿合计为单行「合计」，并记录本机 append-only 导出审计（D-770）。
 
 用法：
   python3 scripts/export_xlsx.py --in out-经济.csv out-均衡.csv out-性能.csv --out 方案.xlsx
@@ -35,16 +34,18 @@ except ImportError:
 
 from check_export_whitelist import (
     ALLOWED_EXTERNAL_COLUMNS,
+    ALLOWED_WORKBOOK_COLUMNS,
     FORBIDDEN_CELL_WORDS,
-    VALID_GAP,
-    VALID_PRICE_NATURE,
-    VALID_STATUS,
+    WORKBOOK_FORBIDDEN_CELL_WORDS,
     check_external_rows,
+    check_workbook_rows,
 )
 from delivery_audit import DEFAULT_AUDIT_LOG, append_export_audit, fingerprint_files
 
 INTERNAL_HEADER = ["层", "型号", "数量", "单价", "成本价", "小计单价", "小计成本", "来源", "置信度"]
 EXTERNAL_HEADER = list(ALLOWED_EXTERNAL_COLUMNS)
+# D-830：本机「导出 Excel」带成本价列（九列），与对外八列 CSV / 客户原表分开
+WORKBOOK_HEADER = list(ALLOWED_WORKBOOK_COLUMNS)
 COST_MARK = "成本价"
 # 引擎写出的 CSV 用英文档位名（economy / balanced / performance），
 # 中文名只做表里的显示；两种都认，免得改了输出前缀就认不出。
@@ -68,6 +69,11 @@ def read_csv(p: Path) -> tuple[list[list[str]], str]:
         if errs:
             raise ValueError(f"{p} 对外表不符合白名单：{errs[0]}")
         return rows, "external"
+    if header == WORKBOOK_HEADER:
+        errs = check_workbook_rows(header, rows[1:])
+        if errs:
+            raise ValueError(f"{p} 导出 Excel 表不符合白名单：{errs[0]}")
+        return rows, "workbook"
     if any(COST_MARK in c or "成本" in c for c in header) or header == ["层", "型号", "数量", "单价", "小计单价", "来源", "置信度"]:
         raise ValueError(f"{p} 内部表头不对：{header}（要 {INTERNAL_HEADER}）")
     raise ValueError(f"{p} 表头不符合内部核价或 D-770 对外白名单：{header}")
@@ -85,15 +91,14 @@ def _audit(audit_log: str | None, inputs: list[str], view: str, success: bool, r
     if not audit_log:
         return
     tier = ",".join(tier_name(Path(x)) for x in inputs) or "-"
-    view_cn = {"external": "对外报价", "internal": "内部核价"}.get(view, view)
+    view_cn = {"external": "对外报价", "internal": "内部核价", "workbook": "导出 Excel"}.get(view, view)
     try:
         append_export_audit(audit_log, tier, view_cn, fingerprint_files(inputs), success, reason)
     except Exception as e:  # 审计写不进去要出声
         raise ValueError(f"本机导出审计写入失败：{e}（{audit_log}）") from e
 
 
-def _check_external_workbook(xlsx_path: Path) -> None:
-    """对外工作簿落盘前机械复核：表头是客户白名单、全簿无禁用词。"""
+def _check_workbook_file(xlsx_path: Path, header: list[str], forbidden: list[str], label: str) -> None:
     wb = load_workbook(xlsx_path, read_only=True, data_only=True)
     try:
         for ws in wb.worksheets:
@@ -102,21 +107,31 @@ def _check_external_workbook(xlsx_path: Path) -> None:
                 continue
             head = [str(c) if c is not None else "" for c in rows[0]]
             if ws.title == "汇总":
-                if head[:1] != ["档位"] or head[1:] != EXTERNAL_HEADER:
-                    raise ValueError(f"对外汇总表头不对：{head}")
+                if head != header:
+                    raise ValueError(f"{label}汇总表头不对：{head}")
             else:
-                if head != EXTERNAL_HEADER:
-                    raise ValueError(f"对外工作簿 {ws.title} 表头不对：{head}")
+                if head != header:
+                    raise ValueError(f"{label}工作簿 {ws.title} 表头不对：{head}")
             for row in rows:
                 for v in row:
                     if v is None:
                         continue
                     s = str(v).lower()
-                    for bad in FORBIDDEN_CELL_WORDS:
+                    for bad in forbidden:
                         if bad in s:
-                            raise ValueError(f"对外工作簿出现禁用内容「{bad}」：{v!r}")
+                            raise ValueError(f"{label}工作簿出现禁用内容「{bad}」：{v!r}")
     finally:
         wb.close()
+
+
+def _check_external_workbook(xlsx_path: Path) -> None:
+    """对外工作簿落盘前机械复核：表头是客户白名单、全簿无禁用词。"""
+    _check_workbook_file(xlsx_path, EXTERNAL_HEADER, FORBIDDEN_CELL_WORDS, "对外")
+
+
+def _check_export_workbook(xlsx_path: Path) -> None:
+    """本机「导出 Excel」工作簿复核：九列表头（含成本价）、仍无来源/置信度/可降可省等。"""
+    _check_workbook_file(xlsx_path, WORKBOOK_HEADER, WORKBOOK_FORBIDDEN_CELL_WORDS, "导出 Excel")
 
 
 def export_workbook(
@@ -133,7 +148,7 @@ def export_workbook(
     """
     out = Path(out_path)
     tmp = Path(str(out) + ".tmp.xlsx")
-    view_hint = force_view if force_view in ("internal", "external") else "auto"
+    view_hint = force_view if force_view in ("internal", "external", "workbook") else "auto"
     try:
         for stale in (tmp, Path(str(out) + ".tmp"), out):
             try:
@@ -163,8 +178,10 @@ def export_workbook(
         summary.title = "汇总"
         if view == "internal":
             sum_header = ["档位", "层", "型号", "数量", "单价", "小计单价", "小计成本"]
+        elif view == "external":
+            sum_header = list(EXTERNAL_HEADER)
         else:
-            sum_header = ["档位"] + EXTERNAL_HEADER
+            sum_header = list(WORKBOOK_HEADER)
         summary.append(sum_header)
         head_fill = PatternFill("solid", fgColor="EEF3FA")
         for c in summary[1]:
@@ -173,8 +190,7 @@ def export_workbook(
             c.alignment = Alignment(horizontal="center")
 
         total_rows = 0
-        grand_exact = 0.0
-        grand_estimate = 0.0
+        grand_amount = 0.0
         for p, rows, _ in parsed:
             body = rows[1:]
             name = tier_name(p)
@@ -185,8 +201,6 @@ def export_workbook(
                 c.fill = head_fill
             price_sum = 0.0
             cost_sum = 0.0
-            exact_sum = 0.0
-            estimate_sum = 0.0
             for r in body:
                 ws.append(r)
                 if view == "internal":
@@ -205,62 +219,78 @@ def export_workbook(
                         float(r[6]) if len(r) > 6 else "",
                     ])
                 else:
+                    amount_col = 4 if view == "external" else 5
                     try:
-                        amount = float(r[4])
+                        amount = float(r[amount_col])
                     except (ValueError, IndexError):
                         amount = 0.0
                     price_sum += amount
-                    nature = r[8].strip() if len(r) > 8 else ""
-                    if nature == "概算":
-                        estimate_sum += amount
-                    else:
-                        exact_sum += amount
                     qty = int(r[2]) if len(r) > 2 and str(r[2]).isdigit() else r[2]
                     try:
                         unit_price = float(r[3]) if len(r) > 3 and str(r[3]).strip() else ""
                     except ValueError:
                         unit_price = r[3]
-                    summary.append([
-                        name, r[0], r[1], qty,
-                        unit_price,
-                        amount if str(r[4]).strip() else "",
-                        r[5], r[6], r[7], r[8], r[9], r[10],
-                    ])
+                    if view == "workbook":
+                        try:
+                            unit_cost = float(r[4]) if len(r) > 4 and str(r[4]).strip() else ""
+                        except ValueError:
+                            unit_cost = r[4]
+                        summary.append([
+                            r[0], r[1], qty, unit_price, unit_cost,
+                            amount if str(r[amount_col]).strip() else "",
+                            r[6], r[7], r[8],
+                        ])
+                    else:
+                        summary.append([
+                            r[0], r[1], qty, unit_price,
+                            amount if str(r[4]).strip() else "",
+                            r[5], r[6], r[7],
+                        ])
             ws.append([])
             if view == "internal":
                 ws.append(["合计", "", "", "", "", round(price_sum, 2), round(cost_sum, 2)])
                 ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
             else:
-                grand_exact += exact_sum
-                grand_estimate += estimate_sum
-                # D-317：合计拆「准价 + 概算」两段，不混成一个数
-                for label, amount in (("准价合计", exact_sum), ("概算合计", estimate_sum)):
-                    row = [""] * len(EXTERNAL_HEADER)
-                    row[0] = label
-                    row[4] = round(amount, 2)
-                    ws.append(row)
-                    ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+                grand_amount += price_sum
+                # D-828：价格性质列已删，对外/导出 Excel 合计都给单行「合计」
+                header_now = EXTERNAL_HEADER if view == "external" else WORKBOOK_HEADER
+                amount_col = 4 if view == "external" else 5
+                row = [""] * len(header_now)
+                row[0] = "合计"
+                row[amount_col] = round(price_sum, 2)
+                ws.append(row)
+                ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+            # 型号列带框式子件时允许换行，避免子件型号被列宽截掉看不见
+            for r in range(2, ws.max_row + 1):
+                ws.cell(row=r, column=2).alignment = Alignment(wrap_text=True, vertical="top")
             for i, col in enumerate(range(1, len(rows[0]) + 1), start=1):
                 width = max((len(str(ws.cell(row=r, column=col).value or "")) for r in range(1, ws.max_row + 1)), default=8)
-                ws.column_dimensions[get_column_letter(col)].width = min(max(8, width * 1.6), 40)
+                cap = 60 if col == 2 else 40
+                ws.column_dimensions[get_column_letter(col)].width = min(max(8, width * 1.6), cap)
             total_rows += len(body)
 
-        if view == "external":
+        if view in ("external", "workbook"):
             summary.append([])
-            for label, amount in (("合计（准价）", grand_exact), ("合计（概算）", grand_estimate)):
-                row = [""] * (len(EXTERNAL_HEADER) + 1)
-                row[0] = label
-                row[5] = round(amount, 2)
-                summary.append(row)
-                summary.cell(row=summary.max_row, column=1).font = Font(bold=True)
+            header_now = EXTERNAL_HEADER if view == "external" else WORKBOOK_HEADER
+            amount_col = 4 if view == "external" else 5
+            row = [""] * len(header_now)
+            row[0] = "合计"
+            row[amount_col] = round(grand_amount, 2)
+            summary.append(row)
+            summary.cell(row=summary.max_row, column=1).font = Font(bold=True)
 
+        for r in range(2, summary.max_row + 1):
+            summary.cell(row=r, column=2).alignment = Alignment(wrap_text=True, vertical="top")
         for i, col in enumerate(range(1, len(sum_header) + 1), start=1):
             width = max((len(str(summary.cell(row=r, column=col).value or "")) for r in range(1, summary.max_row + 1)), default=8)
-            summary.column_dimensions[get_column_letter(col)].width = min(max(8, width * 1.6), 32)
+            cap = 60 if col == 2 else 32
+            summary.column_dimensions[get_column_letter(col)].width = min(max(8, width * 1.6), cap)
 
         wb.save(tmp)
         if view == "external":
             _check_external_workbook(tmp)
+        elif view == "workbook":
+            _check_export_workbook(tmp)
         os.replace(tmp, out)
         _audit(audit_log, inputs, view, True, f"已写出 {out.name}（{view} 视图）")
     except Exception as e:
@@ -299,9 +329,9 @@ def self_test() -> int:
             ["接入", "SKU-A", "2", "1000.00", "700.00", "2000.00", "1400.00", "报价单", "E1"],
         ])
         _write_csv(external, EXTERNAL_HEADER, [
-            ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "", "", "准价", "", ""],
-            ["无线覆盖", "SKU-B", "1", "300.00", "300.00", "待确认", "", "", "概算", "待确认", "客户确认"],
-            ["", "", "", "", "", "", "", "监控摄像机 × 8", "", "库外自购", "客户自行采购（不属本报价范围）"],
+            ["接入", "SKU-A（单台含子件：BOARD-A×2、PSU-A×1）", "2", "1000.00", "2000.00", "满足", "", ""],
+            ["无线覆盖", "SKU-B", "1", "300.00", "300.00", "待确认", "", "待确认"],
+            ["", "", "", "", "", "", "监控摄像机 × 8", "库外自购"],
         ])
         # 1) 内部视图保留成本列与成本值
         out_i = d / "internal.xlsx"
@@ -313,7 +343,7 @@ def self_test() -> int:
             assert "成本价" in flat and "1400.00" in flat and "700.00" in flat, "内部表应保留成本"
         finally:
             wb.close()
-        # 2) 对外视图只用客户栏目；合计拆准价/概算两段
+        # 2) 对外视图只用客户栏目（D-828：无档位/不属本报价范围/价格性质/找谁要）
         out_e = d / "external.xlsx"
         v, _, _ = export_workbook([str(external)], str(out_e))
         assert v == "external"
@@ -322,20 +352,51 @@ def self_test() -> int:
             flat = "\n".join(str(c) for ws in wb.worksheets for row in ws.iter_rows(values_only=True) for c in row if c is not None)
             for bad in ("成本", "未知（报价单无成本价）", "来源", "置信度", "客户标识", "OCR", "内部说明", "可降", "可省"):
                 assert bad not in flat, f"对外表不得出现 {bad}"
+            for gone in ("档位", "不属本报价范围", "价格性质", "找谁要"):
+                assert gone not in flat, f"对外表不得再出现 {gone}"
             assert "700.00" not in flat and "1400.00" not in flat, "对外表不得出现成本数值"
             s = wb["汇总"]
-            assert [c.value for c in s[1]] == ["档位"] + EXTERNAL_HEADER, "对外汇总表头 = D-770 白名单"
+            assert [c.value for c in s[1]] == EXTERNAL_HEADER, "对外汇总表头 = D-770/D-828 白名单（无档位列）"
             assert [c.value for c in wb["经济档"][1]] == EXTERNAL_HEADER
             rows = list(wb["经济档"].iter_rows(values_only=True))
-            foot = {str(r[0]): r[4] for r in rows if r and r[0] in ("准价合计", "概算合计")}
-            assert foot == {"准价合计": 2000.0, "概算合计": 300.0}, f"合计应拆准价+概算：{foot}"
+            foot = {str(r[0]): r[4] for r in rows if r and r[0] == "合计"}
+            assert foot == {"合计": 2300.0}, f"对外档页应有单行合计：{foot}"
             srows = list(s.iter_rows(values_only=True))
-            gfoot = {str(r[0]): r[5] for r in srows if r and r[0] in ("合计（准价）", "合计（概算）")}
-            assert gfoot == {"合计（准价）": 2000.0, "合计（概算）": 300.0}, f"汇总合计两段：{gfoot}"
+            gfoot = {str(r[0]): r[4] for r in srows if r and r[0] == "合计"}
+            assert gfoot == {"合计": 2300.0}, f"对外汇总页应有单行合计：{gfoot}"
+            assert any("单台含子件：BOARD-A×2、PSU-A×1" in str(r[1]) for r in rows if r and r[1]), "框式子件型号应保留在型号列"
+        finally:
+            wb.close()
+        # 2b) D-830：本机「导出 Excel」视图带成本价列，仍无来源/置信度/可降可省
+        workbook_csv = d / "out-economy.excel.csv"
+        _write_csv(workbook_csv, WORKBOOK_HEADER, [
+            ["接入", "SKU-A（单台含子件：BOARD-A×2、PSU-A×1）", "2", "1000.00", "700.00", "2000.00", "满足", "", ""],
+            ["接入", "SKU-B", "1", "300.00", "未知（报价单无成本价）", "300.00", "偏离", "上联速率不足", "待确认"],
+        ])
+        out_w = d / "excel.xlsx"
+        v, _, _ = export_workbook([str(workbook_csv)], str(out_w), force_view="workbook")
+        assert v == "workbook"
+        wb = load_workbook(out_w, data_only=True)
+        try:
+            assert [c.value for c in wb["汇总"][1]] == WORKBOOK_HEADER, "导出 Excel 汇总表头应含成本价九列"
+            assert [c.value for c in wb["经济档"][1]] == WORKBOOK_HEADER
+            rows = list(wb["经济档"].iter_rows(values_only=True))
+            assert str(rows[1][4]) == "700.00" and str(rows[1][5]) == "2000.00", f"成本价列应在第 5 列：{rows[1]}"
+            assert rows[2][4] == "未知（报价单无成本价）", f"缺失成本应如实标记：{rows[2]}"
+            srows_w = list(wb["汇总"].iter_rows(values_only=True))
+            assert srows_w[1][4] == 700.0 and srows_w[1][5] == 2000.0, f"汇总页成本价应为数值：{srows_w[1]}"
+            foot = [r[5] for r in rows if r and r[0] == "合计"]
+            assert foot == [2300.0], f"导出 Excel 档页合计仍按金额列：{foot}"
+            flat = "\n".join(str(c) for ws in wb.worksheets for row in ws.iter_rows(values_only=True) for c in row if c is not None)
+            for bad in ("来源", "置信度", "客户标识", "OCR", "内部说明", "可降", "可省"):
+                assert bad not in flat, f"导出 Excel 不得出现 {bad}"
+            for gone in ("档位", "不属本报价范围", "价格性质", "找谁要"):
+                assert gone not in flat, f"导出 Excel 不得再出现 {gone}"
+            assert any("单台含子件：BOARD-A×2、PSU-A×1" in str(r[1]) for r in rows if r and r[1]), "框式子件型号应保留在型号列"
         finally:
             wb.close()
         # 3) 负向：视图强配不符 / 内部对外混簿 / 旧七列对外表 / 夹带成本
-        for inputs, forced in [([str(internal)], "external"), ([str(external)], "internal")]:
+        for inputs, forced in [([str(internal)], "external"), ([str(external)], "internal"), ([str(workbook_csv)], "external"), ([str(external)], "workbook")]:
             try:
                 export_workbook(inputs, str(d / "bad.xlsx"), force_view=forced)
                 raise AssertionError(f"应拒绝：强制 {forced} 视图但输入不符")
@@ -357,7 +418,7 @@ def self_test() -> int:
             pass
         fake = d / "fake.external.csv"
         _write_csv(fake, EXTERNAL_HEADER, [
-            ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "成本 700", "", "准价", "", ""],
+            ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "成本 700", ""],
         ])
         try:
             export_workbook([str(fake)], str(d / "fake.xlsx"))
@@ -367,7 +428,7 @@ def self_test() -> int:
         # D-772 / D-509 方案甲：对外路径不得出现「可降/可省」段落、列或字样
         fake_reduce = d / "reduce.external.csv"
         _write_csv(fake_reduce, EXTERNAL_HEADER, [
-            ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "可降：放宽两率可省 3000", "", "准价", "", ""],
+            ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "可降：放宽两率可省 3000", ""],
         ])
         try:
             export_workbook([str(fake_reduce)], str(d / "reduce.xlsx"))
@@ -378,8 +439,8 @@ def self_test() -> int:
         bad_wb = Workbook()
         bws = bad_wb.active
         bws.title = "汇总"
-        bws.append(["档位"] + EXTERNAL_HEADER)
-        bws.append(["经济档", "接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "可降参考：可省 3000", "", "准价", "", ""])
+        bws.append(EXTERNAL_HEADER)
+        bws.append(["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "可降参考：可省 3000", ""])
         bad_wb_path = d / "bad-reduce.xlsx"
         bad_wb.save(bad_wb_path)
         bad_wb.close()
@@ -425,7 +486,7 @@ def self_test() -> int:
         assert r1["fingerprint_kind"] == "input-files-sha256-v1", "Python 导出审计必须标明输入文件字节指纹口径"
         assert r2["success"] is False and r2["reason"], "失败必须记录原因"
         assert r1["tier"] and all(k in r1 for k in ("time", "tier", "view", "fingerprint_kind", "fingerprint", "success", "reason"))
-    print("EXPORT_XLSX_SELFTEST_OK（内部保留成本 / 对外白名单无成本无来源无置信度 / 准价+概算两段 / 视图混用拒绝 / 夹带成本拒绝 / 失败清理旧结果与临时文件 / 本机审计 append-only）")
+    print("EXPORT_XLSX_SELFTEST_OK（内部保留成本 / 导出 Excel 带成本价列且无来源无置信度无已删列 / 对外 CSV 与工作簿仍无成本 / 框式子件型号 / 单行合计 / 视图混用拒绝 / 夹带成本拒绝 / 失败清理旧结果与临时文件 / 本机审计 append-only）")
     return 0
 
 
@@ -433,7 +494,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--in", dest="inputs", nargs="+")
     ap.add_argument("--out")
-    ap.add_argument("--view", choices=["auto", "internal", "external"], default="auto")
+    ap.add_argument("--view", choices=["auto", "internal", "external", "workbook"], default="auto")
     ap.add_argument("--audit-log", default=DEFAULT_AUDIT_LOG)
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()

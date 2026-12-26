@@ -1,0 +1,43 @@
+{
+  "dataset": "semantic-flat-training-v3",
+  "contract": "semantic-flat-v1",
+  "prompt_file": "fixtures/semantic-runtime/prompt.txt",
+  "description": "v2 全量训练/开发集 + 8×4 跨城 Mbps/数字消歧 + 12×4 单点本地监控负例（不与 blind-v1/v2 句子或骨架重叠）。",
+  "counts": {
+    "train": 1160,
+    "dev": 208,
+    "train_by_kind": {
+      "multi_site_cctv": 336,
+      "cross_site_cctv": 264,
+      "unclear": 240,
+      "other": 320
+    },
+    "dev_by_kind": {
+      "multi_site_cctv": 48,
+      "cross_site_cctv": 48,
+      "unclear": 48,
+      "other": 64
+    }
+  },
+  "leakage_checks": {
+    "exact_overlap_train_blind_v1": 0,
+    "skeleton_overlap_train_blind_v1": 0,
+    "exact_overlap_dev_blind_v1": 0,
+    "skeleton_overlap_dev_blind_v1": 0,
+    "exact_overlap_train_blind_v2": 0,
+    "skeleton_overlap_train_blind_v2": 0,
+    "exact_overlap_dev_blind_v2": 0,
+    "skeleton_overlap_dev_blind_v2": 0
+  },
+  "base_dataset": "semantic-flat-training-v2",
+  "files": {
+    "train_sft.jsonl": {
+      "sha256": "8ba8d1ba13c053c2bfb9c597c66f5b1f03808257b896f578fbe43436d5f61646",
+      "rows": 1160
+    },
+    "dev_sft.jsonl": {
+      "sha256": "97dfd355a1189139831df24e8512ca86d62eb4bcc18d824c181f7eca51086442",
+      "rows": 208
+    }
+  }
+}

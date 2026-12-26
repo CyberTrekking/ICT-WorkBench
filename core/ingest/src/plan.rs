@@ -77,15 +77,17 @@ pub struct LineSpec {
 /// D-575（用户 2026-12-11 拍板「补参并进硬门槛」）：需求给了终端数，出口网关的
 /// 「推荐整机带终端数」就是硬门槛——官方口径的带机量不够，直接淘汰，不靠排序兜。
 ///
-/// 终端数从 `context.terminals` 读（客户口径，单位：台终端）。**没给就不加这条门槛**——
-/// 拿 AP 台数当终端数是另一回事（一台 AP 可能带几十个终端），那种「下限」要不要算，
-/// 属阈值口径，得走 D-117，不在选型里偷偷假设。
+/// 终端数优先取 `context.terminals`（客户口径，单位：台终端）；没给且需求里有 AP 时，
+/// 按 D-349 口径 `AP 台数 × 30 × 0.9` 向上取整推算（留 10% 容差），并写进提示——
+/// 不能再按「没给就不约束」放行：126 间客房 / 126 台 AP 的整网会被挑成带机 200 的网关（D-857）。
 /// 只约束出口层（`gateway` / `router`）：带机量是出口的指标，交换机不按它判。
-/// D-823（2026-12-19）：外网宽带录入 → 总带宽写进需求上下文，供出口网关选型使用。
+/// D-823 / D-873（2026-12-20 用户纠偏）：外网宽带录入 → 落需求上下文，供出口网关选型使用。
 ///
-/// 用户口径：外网宽带不是展示字段，必须进引擎落成网关选型依据（总带宽 2000Mbps → 配 2.5G 口）。
+/// 口径：按**每条外网入口的速率**选端口，不把多条宽带合计起来抬高速率档：
+/// 2 条 1000Mbps 只需要 2 个千兆电口，单条 2000Mbps 才需要 1 个 2.5G 电口。
 /// 输入是逐条速率（Mbps 字符串）：普通宽带未填按默认 1000Mbps 计，专线未填跳过并出声；
-/// 这里只算「合计带宽」并落 `ctx.wan_bandwidth_mbps`，真正的硬门槛在 `apply_wan_bandwidth`。
+/// 这里保留「合计带宽」`ctx.wan_bandwidth_mbps`（给补网关判有外网宽带用），并把逐条速率
+/// 写入 `ctx.wan_line_rates_mbps`（逗号分隔），真正的逐条门槛在 `apply_wan_bandwidth`。
 pub fn set_wan_bandwidth(
     demand: &mut Demand,
     broadband_rates: &[String],
@@ -94,6 +96,7 @@ pub fn set_wan_bandwidth(
     let mut notices = Vec::new();
     let mut total = 0.0_f64;
     let mut counted = 0u32;
+    let mut rates: Vec<f64> = Vec::new();
     for (i, raw) in broadband_rates.iter().enumerate() {
         let t = raw.trim();
         let v = if t.is_empty() {
@@ -114,6 +117,7 @@ pub fn set_wan_bandwidth(
         };
         total += v;
         counted += 1;
+        rates.push(v);
     }
     for (i, raw) in leased_rates.iter().enumerate() {
         let t = raw.trim();
@@ -128,6 +132,7 @@ pub fn set_wan_bandwidth(
             Some(v) => {
                 total += v;
                 counted += 1;
+                rates.push(v);
             }
             None => notices.push(format!(
                 "· 专线第 {} 条速率「{}」不是有效数字，未计入外网总带宽",
@@ -145,6 +150,10 @@ pub fn set_wan_bandwidth(
     demand
         .ctx
         .insert("wan_bandwidth_mbps".into(), num2(total));
+    demand.ctx.insert(
+        "wan_line_rates_mbps".into(),
+        rates.iter().map(|v| num2(*v)).collect::<Vec<_>>().join(","),
+    );
     notices
 }
 
@@ -162,16 +171,37 @@ fn format_wan_mbps(v: f64) -> String {
     }
 }
 
-/// D-823：按外网宽带合计给出口网关（含自动补的）加端口速率硬门槛。
+/// D-823 / D-873：按外网宽带的**逐条速率**给出口网关（含自动补的）加端口硬门槛。
 ///
-/// 门槛只落在官网直读、已验 E1 的端口槽上（R-11/R-13）：
-/// - 合计 ≤ 1000Mbps：千兆口足够，不加高速口门槛；
-/// - 1000 < 合计 ≤ 2500Mbps：至少 1 个 2.5G 电口（`copper_2_5g_ports ≥ 1`）；
-/// - 2500 < 合计 ≤ 10000Mbps：至少 1 个万兆光口（`fiber_10g_ports ≥ 1`）；
-/// - 合计 > 10000Mbps：至少 1 个 40G 光口（`fiber_40g_ports ≥ 1`）。
+/// 用户 2026-12-20 明确纠偏：多条 1000Mbps 相加成 2000Mbps 不等于需要 2.5G 口；
+/// 每一条宽带各占一个对应速率的端口，按单口速率分档、按条数计数：
+/// - 每路 ≤1000Mbps：占 1 个千兆电口（`copper_ports`）；
+/// - 单路 1000–2500Mbps：该路要有 1 个 2.5G 电口（`copper_2_5g_ports`），同时计入电口总数；
+/// - 单路 2500–10000Mbps：该路要有 1 个万兆光口（`fiber_10g_ports`）；
+/// - 单路 >10000Mbps：该路要有 1 个 40G 光口（`fiber_40g_ports`）。
+///
+/// 门槛只落在官网直读、已验 E1 的端口槽上（R-11/R-13），端口数按条数累加。
 pub fn apply_wan_bandwidth(demand: &mut Demand) -> Option<String> {
-    let raw = demand.ctx.get("wan_bandwidth_mbps")?.trim();
-    let total = parse_wan_rate(raw)?;
+    let rates: Vec<f64> = match demand.ctx.get("wan_line_rates_mbps") {
+        Some(raw) => raw
+            .split(',')
+            .filter_map(parse_wan_rate)
+            .collect(),
+        None => {
+            // 兼容只带合计值的旧需求 JSON：无从拆条，按单条处理。
+            let raw = demand.ctx.get("wan_bandwidth_mbps")?.trim();
+            vec![parse_wan_rate(raw)?]
+        }
+    };
+    if rates.is_empty() {
+        return None;
+    }
+    let count = rates.len();
+    let line_desc = rates
+        .iter()
+        .map(|v| format_wan_mbps(*v))
+        .collect::<Vec<_>>()
+        .join(" / ");
     let gateways: Vec<usize> = demand
         .lines
         .iter()
@@ -181,54 +211,194 @@ pub fn apply_wan_bandwidth(demand: &mut Demand) -> Option<String> {
         .collect();
     if gateways.is_empty() {
         return Some(format!(
-            "· 已录入外网宽带合计 {} Mbps，但本方案没有出口网关层，未用于网关选型",
-            format_wan_mbps(total)
+            "· 已录入外网宽带 {} 条（逐条 {} Mbps），但本方案没有出口网关层，未用于网关选型",
+            count, line_desc
         ));
     }
-    let (slot, label) = if total > 10_000.0 {
-        ("fiber_40g_ports", "40G 口")
-    } else if total > 2_500.0 {
-        ("fiber_10g_ports", "万兆口（10G）")
-    } else if total > 1_000.0 {
-        ("copper_2_5g_ports", "2.5G 口")
-    } else {
-        return Some(format!(
-            "· 外网宽带合计 {} Mbps，出口网关按千兆口即可，未加高速口门槛",
-            format_wan_mbps(total)
-        ));
-    };
+    // 每条宽带各自占一个对应速率的端口，不跨条把速率相加。
+    let copper_lines = rates.iter().filter(|r| **r <= 2_500.0).count();
+    let g25_lines = rates
+        .iter()
+        .filter(|r| **r > 1_000.0 && **r <= 2_500.0)
+        .count();
+    let f10_lines = rates
+        .iter()
+        .filter(|r| **r > 2_500.0 && **r <= 10_000.0)
+        .count();
+    let f40_lines = rates.iter().filter(|r| **r > 10_000.0).count();
+
+    let mut needs: Vec<(&str, f64)> = Vec::new();
+    if copper_lines > 0 {
+        needs.push(("copper_ports", copper_lines as f64));
+    }
+    if g25_lines > 0 {
+        needs.push(("copper_2_5g_ports", g25_lines as f64));
+    }
+    if f10_lines > 0 {
+        needs.push(("fiber_10g_ports", f10_lines as f64));
+    }
+    if f40_lines > 0 {
+        needs.push(("fiber_40g_ports", f40_lines as f64));
+    }
+
+    let mut desc: Vec<String> = Vec::new();
+    if copper_lines > 0 {
+        if g25_lines == 0 {
+            desc.push(format!("至少 {copper_lines} 个千兆电口"));
+        } else if g25_lines == copper_lines {
+            desc.push(format!("至少 {g25_lines} 个 2.5G 电口"));
+        } else {
+            desc.push(format!(
+                "至少 {copper_lines} 个电口（其中 {g25_lines} 个 2.5G 电口）"
+            ));
+        }
+    }
+    if f10_lines > 0 {
+        desc.push(format!("至少 {f10_lines} 个万兆光口（10G）"));
+    }
+    if f40_lines > 0 {
+        desc.push(format!("至少 {f40_lines} 个 40G 光口"));
+    }
+    let need_text = desc.join("、");
+
     let mut hit = 0usize;
     for i in gateways {
         let l = &mut demand.lines[i];
-        if l.hard.iter().any(|r| r.slot == slot) {
-            continue;
+        let mut changed = false;
+        for (slot, need) in &needs {
+            if let Some(req) = l.hard.iter_mut().find(|r| r.slot == *slot) {
+                if let Kind::AtLeast(v) = &mut req.kind {
+                    if *v + 1e-9 < *need {
+                        *v = *need;
+                        changed = true;
+                    }
+                }
+            } else {
+                l.hard.push(Requirement {
+                    slot: (*slot).into(),
+                    kind: Kind::AtLeast(*need),
+                });
+                changed = true;
+            }
         }
-        l.hard.push(Requirement {
-            slot: slot.into(),
-            kind: Kind::AtLeast(1.0),
-        });
-        hit += 1;
+        if changed {
+            hit += 1;
+        }
     }
     if hit == 0 {
         return Some(format!(
-            "· 外网宽带合计 {} Mbps，出口网关已有至少 1 个{}的门槛，未重复添加",
-            format_wan_mbps(total),
-            label
+            "· 外网宽带共 {} 条（逐条 {} Mbps）→ 出口网关要求：{}（按每条速率分别选端口，不按合计带宽升级；已有满足要求的门槛，未重复添加）",
+            count, line_desc, need_text
         ));
     }
     Some(format!(
-        "· 外网宽带合计 {} Mbps → 出口网关硬门槛：至少 1 个{}（按官网已验参数筛，不满足的型号直接淘汰）",
-        format_wan_mbps(total),
-        label
+        "· 外网宽带共 {} 条（逐条 {} Mbps）→ 出口网关硬门槛：{}（按每条速率分别选端口，不按合计带宽升级；官网已验参数不满足的型号直接淘汰）",
+        count, line_desc, need_text
     ))
 }
 
-pub fn apply_terminal_capacity(demand: &mut Demand) -> Option<String> {
-    let n = demand.ctx.get("terminals").and_then(|v| v.trim().parse::<f64>().ok())?;
-    if n <= 0.0 {
-        return None;
+/// D-858：判这一行是不是面板 AP。显式写「面板 AP」按标签认；
+/// 需求接入按房间数推导的 AP 行带 `form` 上下界 = 1（面板=1，见 refine.rs / nlq.rs），也按面板认。
+fn is_panel_ap_line(l: &LineSpec) -> bool {
+    if l.class.as_deref() != Some("ap") {
+        return false;
+    }
+    if l.label.contains("面板") {
+        return true;
+    }
+    let at_least_one = l
+        .hard
+        .iter()
+        .any(|r| r.slot == "form" && matches!(r.kind, Kind::AtLeast(v) if (v - 1.0).abs() < 1e-9));
+    let at_most_one = l
+        .hard
+        .iter()
+        .any(|r| r.slot == "form" && matches!(r.kind, Kind::AtMost(v) if (v - 1.0).abs() < 1e-9));
+    at_least_one && at_most_one
+}
+
+/// D-859：独立 AC 的按档位阈值（用户 2026-12-20 口径）。
+/// 经济档 ≥200 台 AP、均衡档 ≥150 台、性能档 ≥100 台才配独立 AC；
+/// 未达阈值的档位由出口网关内置 AC 管理，网关候选必须满足路由模式可管理 AP 数。
+pub fn independent_ac_threshold(tier: Tier) -> u32 {
+    match tier {
+        Tier::Economy => 200,
+        Tier::Balanced => 150,
+        Tier::Performance => 100,
+    }
+}
+
+/// D-859：判这台网关内置 AC 是否管得下当前面板 / 普通 AP 数量。
+/// - EG 等有「路由模式最大可管理 AP 数」(`ac_route_aps`)：总 AP 数 ≤ 该值；
+/// - NBR 官网只有「最大可管理 AP 数量」复合口径（`ac_wall_aps` / `ac_normal_aps`）：
+///   仅墙面 AP ≤ wall；仅普通 AP ≤ normal；混管按官网「墙面AP数*0.5 + 普通AP数 ≤ normal」。
+/// 一个可管理 AP 数都没登记（或缺能力）→ 视为不满足，不拿未知当能管。
+fn gateway_ap_manage_ok(c: &Cand, panel_aps: u32, normal_aps: u32) -> bool {
+    if panel_aps == 0 && normal_aps == 0 {
+        return true;
+    }
+    let Some(route) = c.supply.get("ac_route_aps").copied().filter(|v| v.is_finite()) else {
+        let (Some(wall_max), Some(normal_max)) = (
+            c.supply.get("ac_wall_aps").copied().filter(|v| v.is_finite()),
+            c.supply.get("ac_normal_aps").copied().filter(|v| v.is_finite()),
+        ) else {
+            return false;
+        };
+        if panel_aps > 0 && normal_aps == 0 {
+            return f64::from(panel_aps) <= wall_max + 1e-9;
+        }
+        if normal_aps > 0 && panel_aps == 0 {
+            return f64::from(normal_aps) <= normal_max + 1e-9;
+        }
+        return f64::from(panel_aps) * 0.5 + f64::from(normal_aps) <= normal_max + 1e-9
+            && f64::from(panel_aps) <= wall_max + 1e-9;
+    };
+    f64::from(panel_aps + normal_aps) <= route + 1e-9
+}
+
+pub fn apply_terminal_capacity(demand: &mut Demand, cands: Option<&[Cand]>) -> Option<String> {
+    let explicit = demand
+        .ctx
+        .get("terminals")
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|n| *n > 0.0);
+    // D-349 / D-857 / D-858：没填终端数时按 AP 形态分开估：
+    //  - 吸顶 / 室外等非面板 AP：AP 台数 × 30 × 0.9（留 10% 容差，D-349）；
+    //  - 面板 AP：按档位每台 2 / 3～4 / 5～8 个终端估算，硬门槛先按经济档 2 台/AP 卡，
+    //    均衡 / 性能在选型期按各自区间挑带机量接近的网关（见 plan_all_tiers_full）。
+    let (panel_units, ceiling_units) = demand.lines.iter().fold((0.0_f64, 0.0_f64), |(p, c), l| {
+        if l.class.as_deref() == Some("ap") {
+            if is_panel_ap_line(l) {
+                (p + f64::from(l.qty), c)
+            } else {
+                (p, c + f64::from(l.qty))
+            }
+        } else {
+            (p, c)
+        }
+    });
+    let ap_units = panel_units + ceiling_units;
+    let ceiling_need = if ceiling_units > 0.0 {
+        (ceiling_units * 30.0 * 0.9).ceil()
+    } else {
+        0.0
+    };
+    let panel_floor = if panel_units > 0.0 { (panel_units * 2.0).ceil() } else { 0.0 };
+    let (n, derived_units) = match explicit {
+        Some(n) => (n, 0.0),
+        None if ap_units > 0.0 => (ceiling_need + panel_floor, ap_units),
+        None => return None,
+    };
+    let has_panel_ctx = explicit.is_none() && panel_units > 0.0;
+    if has_panel_ctx {
+        demand.ctx.insert("panel_ap_units".into(), format!("{panel_units:.0}"));
+        demand.ctx.insert("panel_gateway_base".into(), format!("{ceiling_need:.0}"));
+    } else {
+        demand.ctx.remove("panel_ap_units");
+        demand.ctx.remove("panel_gateway_base");
     }
     let mut hit = 0;
+    let mut scale_notes = Vec::new();
     for l in demand.lines.iter_mut() {
         if !matches!(l.class.as_deref(), Some("gateway") | Some("router")) {
             continue;
@@ -236,17 +406,58 @@ pub fn apply_terminal_capacity(demand: &mut Demand) -> Option<String> {
         if l.hard.iter().any(|r| r.slot == "client_capacity") {
             continue;
         }
-        l.hard.push(Requirement { slot: "client_capacity".into(), kind: Kind::AtLeast(n) });
+        let mut need = n;
+        // D-857：自动补的网关单台带机量都不够时，不拿低带机量机型硬顶，按单台最高带机量
+        // 自动加台数（只动引擎自动补的那一行，客户自己写的网关台数不替客户改）。
+        if l.auto_added && l.qty == 1 && l.models.is_empty() {
+            if let Some(cs) = cands {
+                let max_cap = cs
+                    .iter()
+                    .filter(|c| matches!(c.cls.as_deref(), Some("gateway") | Some("router")))
+                    .filter_map(|c| c.supply.get("client_capacity").copied())
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .fold(0.0_f64, f64::max);
+                if max_cap > 0.0 && n > max_cap {
+                    let qty = (n / max_cap).ceil() as u32;
+                    let per = (n / f64::from(qty)).ceil();
+                    l.qty = qty;
+                    need = per;
+                    scale_notes.push(format!(
+                        "· 出口网关单机最高带机量 {max_cap:.0} 台，{n:.0} 台终端按 {qty} 台网关分摊（每台按 ≥{per:.0} 台终端卡）"
+                    ));
+                }
+            }
+        }
+        l.hard.push(Requirement { slot: "client_capacity".into(), kind: Kind::AtLeast(need) });
         hit += 1;
     }
     if hit == 0 {
         return None;
     }
+    let extra = if scale_notes.is_empty() { String::new() } else { format!("\n  {}", scale_notes.join("\n  ")) };
+    if derived_units == 0.0 {
+        return Some(format!(
+            "· 需求写了 {n} 台终端，出口网关按「推荐整机带终端数 ≥ {n}」做硬门槛（官网参数，缺这号参数的型号按证据不足处理，不按默认值放行）；这一层若因此整层选不出，先看下面「这层最高登记值」那句：登记值本来就不够，补参补不出来，要改需求或加第二台；是缺参数才补参。别拿默认值硬放{}",
+            extra
+        ));
+    }
+    if panel_units > 0.0 && ceiling_units == 0.0 {
+        return Some(format!(
+            "· 未填终端规模：识别到 {panel_units:.0} 台面板 AP，不套用吸顶 AP 的 30 台/AP 估算；按面板 AP 分档估算网关带机量：经济档 2 台终端/AP（≥{panel_floor:.0} 台）、均衡档 3～4 台/AP、性能档 5～8 台/AP；出口网关先按经济档做硬门槛，再按档位选带机量接近区间的机型{}",
+            extra
+        ));
+    }
+    if panel_units > 0.0 {
+        return Some(format!(
+            "· 未填终端规模：{panel_units:.0} 台面板 AP 按分档估算（经济 2 台终端/AP，均衡 3～4，性能 5～8），另有 {ceiling_units:.0} 台吸顶/其他 AP 按 D-349（×30×0.9）估 {ceiling_need:.0} 台；出口网关先按经济档合计 ≥{n:.0} 台做硬门槛，均衡 / 性能再按面板 AP 区间选带机量接近的机型{}",
+            extra
+        ));
+    }
     Some(format!(
-        "· 需求写了 {n} 台终端，出口网关按「推荐整机带终端数 ≥ {n}」做硬门槛（官网参数，缺这号参数的型号按证据不足处理，不按默认值放行）；这一层若因此整层选不出，先看下面「这层最高登记值」那句：登记值本来就不够，补参补不出来，要改需求或加第二台；是缺参数才补参。别拿默认值硬放"
+        "· 未填终端规模：按 {:.0} 台 AP × 30 × 0.9 估 {:.0} 台终端（D-349，留 10% 容差），出口网关按「推荐整机带终端数 ≥ {:.0}」做硬门槛（官网参数，缺这号参数的型号按证据不足处理）；这一层若因此整层选不出，直说是库内带机量不够，要增加网关 / 改需求，不拿低带机量机型顶{}",
+        derived_units, n, n, extra
     ))
 }
-
 pub fn mark_poe_budget_required(demand: &mut Demand) {
     let any_poe = demand
         .lines
@@ -313,6 +524,44 @@ pub fn poe_layer_rows(demand: &Demand) -> Vec<usize> {
 pub fn has_poe_supply(c: &Cand) -> bool {
     c.supply.get("poe").copied().unwrap_or(0.0) > 0.0
         || c.supply.get("poe_budget_w").copied().unwrap_or(0.0) > 0.0
+}
+
+/// D-875：网关是否自带无线功能（官网直读 `wifi_standard` / `wifi_rate_mbps`）。
+fn has_wifi_supply(c: &Cand) -> bool {
+    c.supply.get("wifi_standard").copied().unwrap_or(0.0) > 0.0
+        || c.supply.get("wifi_rate_mbps").copied().unwrap_or(0.0) > 0.0
+}
+
+/// D-875：这一单有没有明确要无线网关（硬 / 软期望含 wifi 槽，或文本点名无线路由 / 无线网关 / 带无线）。
+/// 没写就不选带无线的网关，避免「只做有线 / SD-WAN 出口却配了无线路由器」。
+fn line_requests_wireless_gateway(line: &LineSpec, title: &str) -> bool {
+    line.hard
+        .iter()
+        .any(|r| r.slot.starts_with("wifi_") || r.slot == "mesh_managed_devices")
+        || line
+            .expect
+            .iter()
+            .any(|e| e.slot.starts_with("wifi_") || e.slot == "mesh_managed_devices")
+        || {
+            let c = format!(
+                "{} {} {}",
+                line.label,
+                title,
+                line.models.join(" ")
+            )
+            .to_lowercase();
+            [
+                "无线路由",
+                "无线网关",
+                "带无线",
+                "内置无线",
+                "wi-fi 路由",
+                "wifi 路由",
+                "wifi路由",
+            ]
+            .iter()
+            .any(|k| c.contains(k))
+        }
 }
 
 /// 「点名行取不到电」那一句（round 339，收 338 P3-338-1）。
@@ -671,6 +920,7 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
     let mut managed_lines: Vec<usize> = Vec::new();
     let mut industrial_lines: Vec<usize> = Vec::new();
     let mut layer2_keys: Vec<String> = Vec::new();
+    let mut storage_drive_needed = false;
     let raw_lines = v.get("lines").and_then(|x| x.as_array()).cloned().unwrap_or_default();
     // round 519：`"lines": []`（字段在、但一条都没有）是**明确结论**「没有能选型的行」，
     // 不能再拿 title 造一层——`2 台 25G 交换机；24 个电口` 就是这样被配出 42 元的 5 口小机，
@@ -703,6 +953,9 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
                 let qty = item.get("qty").and_then(|x| x.as_u64()).unwrap_or(1);
                 pending.push(format!("{label}（{qty} 台）"));
                 continue;
+            }
+            if item.get("storage_drive").and_then(|x| x.as_bool()).unwrap_or(false) {
+                storage_drive_needed = true;
             }
             let hard = parse_hard(item)?;
             let expect =
@@ -780,6 +1033,9 @@ pub fn parse_demand(text: &str) -> Result<Demand, String> {
     }
     if !pending.is_empty() {
         ctx.insert("pending_spec".to_string(), pending.join("、"));
+    }
+    if storage_drive_needed {
+        ctx.insert("storage_drive".to_string(), "1".to_string());
     }
     let poe_load_w = v.get("poe_load_w").and_then(|x| x.as_f64());
     let optical_ok = v.get("optical").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -986,6 +1242,20 @@ pub fn is_optical_family(series: &str) -> bool {
 pub fn is_optical_by_evidence(supply: &Supply) -> bool {
     supply.get("pon_split_ports").copied().unwrap_or(0.0) > 0.0
         || supply.get("uplink_split").copied().unwrap_or(0.0) > 0.0
+}
+
+/// 候选型号是否满足一条参数偏好（只用已验证的官网直读事实值；不淘汰，只用于规则置顶）。
+fn cand_matches_attr(c: &Cand, cond: &ictwb_match::prefer::AttrCond) -> bool {
+    let Some(f) = c.facts.iter().find(|f| f.slot == cond.slot) else {
+        return false;
+    };
+    if !matches!(
+        f.effective_grade(),
+        ictwb_evidence::Grade::E0 | ictwb_evidence::Grade::E1
+    ) {
+        return false;
+    }
+    f.value.is_some_and(|v| v + 1e-9 >= cond.min)
 }
 
 impl Cand {
@@ -1288,7 +1558,22 @@ pub fn slot_label(slot: &str) -> &str {
         // round 352（review 351 P3-2）：联合账的淘汰理由要能进「为什么淘汰这台」面板，
         // 否则会把 `port_budget` 原词甩给客户。
         "port_budget" => "端口合计（电+光）",
-        other => other,
+        "behavior_audit" => "行为审计",
+        "stateful_firewall" => "防火墙",
+        "storage_builtin" => "标配硬盘",
+        "storage_expandable" => "硬盘槽位",
+        "sdwan" => "支持 SD-WAN",
+        "sdwan_branches" => "SD-WAN 最大组网分支数",
+        "sdwan_camera_endpoints" => "SD-WAN 最大摄像头带机数",
+        "sdwan_throughput_mbps" => "SD-WAN 性能(Mbps)",
+        "ieee8021q_vlan" => "IEEE 802.1Q VLAN",
+        "port_vlan" => "端口 VLAN 配置",
+        "trunk" => "Trunk 端口汇聚",
+        "lacp" => "LACP 链路聚合",
+        "dhcp_snooping" => "DHCP Snooping",
+        "stp" => "STP 生成树",
+        "rstp" => "RSTP 快速生成树",
+        other => crate::selected_constraints::label(other).unwrap_or(other),
     }
 }
 
@@ -1434,6 +1719,53 @@ fn param_check(line: &LineSpec, cand: &Cand) -> String {
 }
 
 /// 把备注和「硬指标对照」拼起来：只有发生「点名型号不在库」时才补对照。
+/// D-899：交换机功能类软约束槽位（VLAN / Port VLAN / Trunk / LACP / DHCP Snooping / STP / RSTP）。
+/// 端口数、端口速率、PoE、网管仍是硬约束；这 7 项只做评分偏好，不满足时必须写偏离。
+pub fn is_soft_feature_slot(slot: &str) -> bool {
+    matches!(
+        slot,
+        "ieee8021q_vlan" | "port_vlan" | "trunk" | "lacp" | "dhcp_snooping" | "stp" | "rstp"
+    ) || crate::selected_constraints::is_soft(slot)
+}
+
+/// D-899：软约束型的交换机功能不淘汰，但选中机型不满足或官网没登记时必须写偏离，不能静默略过（R-10）。
+fn soft_feature_deviation_note(line: &LineSpec, cand: &Cand) -> Option<String> {
+    let mut unsupported = Vec::new();
+    let mut below = Vec::new();
+    let mut unknown = Vec::new();
+    for e in &line.expect {
+        if e.demand <= 0.0 {
+            continue;
+        }
+        if !is_soft_feature_slot(&e.slot) {
+            continue;
+        }
+        match cand.supply.get(&e.slot) {
+            Some(v) if *v + 1e-9 >= e.demand => {}
+            Some(v) if *v <= 0.0 && e.demand <= 1.0 => unsupported.push(slot_label(&e.slot)),
+            Some(v) => below.push(format!("{}（实配 {:.0}，要求 {:.0}）", slot_label(&e.slot), v, e.demand)),
+            None => unknown.push(slot_label(&e.slot)),
+        }
+    }
+    if unsupported.is_empty() && below.is_empty() && unknown.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if !unsupported.is_empty() {
+        parts.push(format!("官网写不支持：{}", unsupported.join("、")));
+    }
+    if !below.is_empty() {
+        parts.push(format!("低于要求：{}", below.join("、")));
+    }
+    if !unknown.is_empty() {
+        parts.push(format!("官网未登记：{}", unknown.join("、")));
+    }
+    Some(format!(
+        "[偏离] 软约束未满足（{}）——功能类参数可偏离，需人工确认",
+        parts.join("；")
+    ))
+}
+
 fn with_evidence(note: Option<String>, line: &LineSpec, cand: &Cand) -> Option<String> {
     let base = with_assembly(note, cand);
     let need = base.as_deref().is_some_and(|n| n.contains("不在产品库"));
@@ -1728,7 +2060,9 @@ fn slot_human(slot: &str) -> String {
         "switching_capacity_gbps" => "交换容量".to_string(),
         "forwarding_rate_mpps" => "包转发率".to_string(),
         "max_terminals" => "带机终端数".to_string(),
-        other => other.to_string(),
+        other => crate::selected_constraints::label(other)
+            .map(str::to_string)
+            .unwrap_or_else(|| other.to_string()),
     }
 }
 
@@ -1956,7 +2290,7 @@ pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
             continue;
         }
         let mut notes: Vec<String> =
-            j.needs_review.iter().map(|(s, u)| format!("{s}: {}", describe(u))).collect();
+            j.needs_review.iter().map(|(s, u)| format!("{}: {}", slot_human(s), describe(u))).collect();
         if let Some(n) = class_note {
             notes.push(n);
         }
@@ -2365,6 +2699,44 @@ fn auto_sub_for<'a>(model: &str, subs: &'a BTreeMap<String, Vec<Sub>>) -> Option
         .and_then(|v| v.iter().find(|s| s.scope == "auto"))
 }
 
+/// 全局自动替换：候选池里任何被标记为「自动替换」的原型号都不允许再被引擎输出，
+/// 只能换成替代型号的候选再参与后续筛选/打分。
+///
+/// 规则（用户 2026-12-19）：
+/// - 原型号有 `scope = auto` 的替代记录 → 从候选池中移除原型号，改用目标型号候选；
+/// - 目标型号本身也配置了自动替换时继续跟到最终目标（防止链式替换后漏出中间型号）；
+/// - 出现循环或目标型号不在候选池时，原型号直接剔除（绝不退回输出原型号）；
+/// - `scope = ask`（提示可替代）不在此处替换，保持原行为。
+fn apply_auto_substitutions(cands: &[Cand], subs: &BTreeMap<String, Vec<Sub>>) -> Vec<Cand> {
+    let mut out: Vec<Cand> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for c in cands {
+        let mut current: Option<&Cand> = Some(c);
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        while let Some(cur) = current {
+            let key = cur.sku.to_ascii_uppercase();
+            if !visited.insert(key.clone()) {
+                // 循环替代：不输出任何一台原型号 / 中间型号
+                current = None;
+                break;
+            }
+            if let Some(sub) = auto_sub_for(&cur.sku, subs) {
+                if !same_model(&cur.sku, &sub.to) {
+                    current = cands
+                        .iter()
+                        .find(|x| x.sku.eq_ignore_ascii_case(&sub.to));
+                    continue;
+                }
+            }
+            if seen.insert(key) {
+                out.push(cur.clone());
+            }
+            break;
+        }
+    }
+    out
+}
+
 /// 一套方案：要么完整，要么明确缺哪层——**不许用「换一档」掩盖缺口**（R-09）。
 pub struct PlanSet {
     pub tier: Tier,
@@ -2403,6 +2775,9 @@ impl PlanSet {
                 let mut l = Line::new(&r.cand.sku, r.qty, r.cand.price, r.cand.cost, r.cand.grade);
                 l.layer = Some(r.label.clone());
                 l.source = Some("报价单 + 官网参数".into());
+                if let Some(asm) = &r.cand.assembly {
+                    l.components = crate::assemble::assembly_child_models(asm, &r.cand.sku);
+                }
                 l
             })
             .collect()
@@ -2414,6 +2789,116 @@ impl PlanSet {
         v.sort();
         v.join("+")
     }
+}
+
+/// D-870：需求写了「标配硬盘」时，按用户口径落成「网关有硬盘槽位 + 1 个硬盘」。
+///
+/// 这一步只在选完网关后补配件行，不放回候选池：
+/// - 兼容配件来自官网参数表「硬盘扩展模块」（`scripts/import_gateway_security_storage.py`
+///   写入 `composition_edge`，relation=optional、evidence_grade=E1）；
+/// - 优先选机械硬盘（HDD），没有再退 SSD；同档按成本升序，避免无依据地推贵配件；
+/// - 选中网关的槽位/容量是产品能力，硬盘是单列配件行，不把配件冒充整机能力（R-06）。
+pub fn append_expandable_storage_drive(
+    sets: &mut [PlanSet],
+    demand: &Demand,
+    db: &ictwb_db::Db,
+) -> Vec<String> {
+    let mut notices = Vec::new();
+    if demand.ctx.get("storage_drive").map(String::as_str) != Some("1") {
+        return notices;
+    }
+    let conn = db.connection();
+    const LABEL: &str = "扩展硬盘（随网关配）";
+    for set in sets.iter_mut() {
+        let gateways: Vec<(String, u32)> = set
+            .rows
+            .iter()
+            .filter(|r| matches!(r.cand.cls.as_deref(), Some("gateway" | "router")))
+            .map(|r| (r.cand.sku.clone(), r.qty))
+            .collect();
+        for (gw, gw_qty) in gateways {
+            let children: Vec<String> = conn
+                .prepare(
+                    "SELECT ce.child_sku
+                     FROM composition_edge ce
+                     JOIN sku s ON s.sku_id = ce.child_sku
+                     WHERE ce.parent_sku = ?1
+                       AND ce.relation = 'optional'
+                       AND ce.evidence_grade = 'E1'
+                       AND ce.evidence_ref = 'official-params:硬盘扩展模块'
+                       AND s.role = 'accessory'
+                     ORDER BY CASE
+                         WHEN UPPER(ce.child_sku) LIKE '%HDD%' THEN 0
+                         WHEN UPPER(ce.child_sku) LIKE '%SSD%' THEN 1
+                         ELSE 2 END,
+                       s.cost ASC, ce.child_sku ASC",
+                )
+                .ok()
+                .and_then(|mut st| {
+                    st.query_map([&gw], |r| r.get::<_, String>(0))
+                        .ok()
+                        .map(|it| it.filter_map(Result::ok).collect())
+                })
+                .unwrap_or_default();
+            let Some(child) = children.first() else {
+                set.missing.push(format!("扩展硬盘配件（{gw}）"));
+                notices.push(format!(
+                    "· {gw} 官网参数表没有可用的硬盘扩展模块型号，{LABEL}未能补齐"
+                ));
+                continue;
+            };
+            let Some((price, cost)) = conn
+                .query_row(
+                    "SELECT price, cost FROM sku WHERE sku_id = ?1 AND role = 'accessory'",
+                    [child],
+                    |r| Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?)),
+                )
+                .ok()
+            else {
+                set.missing.push(format!("扩展硬盘配件（{gw}）"));
+                notices.push(format!("· 官网列出的硬盘配件 {child} 不在报价单里，未补入方案"));
+                continue;
+            };
+            if let Some(existing) = set
+                .rows
+                .iter_mut()
+                .find(|r| r.label == LABEL && r.cand.sku.eq_ignore_ascii_case(child))
+            {
+                existing.qty += gw_qty;
+                continue;
+            }
+            let mut supply = ictwb_scoring::Supply::new();
+            supply.insert("storage_expandable".to_string(), 1.0);
+            set.rows.push(PlanRow {
+                label: LABEL.to_string(),
+                layer: Some(LABEL.to_string()),
+                qty: gw_qty,
+                cand: Cand {
+                    sku: child.clone(),
+                    series: None,
+                    cls: Some("storage".to_string()),
+                    price,
+                    cost,
+                    grade: ictwb_schema::Grade::E1,
+                    supply,
+                    facts: Vec::new(),
+                    assembly: None,
+                    over: Vec::new(),
+                    no_engine: false,
+                    gateway_model: None,
+                    gateway_lock: None,
+                },
+                score: 0.0,
+                headroom: None,
+                note: Some(format!(
+                    "官网「硬盘扩展模块」兼容，随网关 {gw} 配 1 个硬盘（可扩展硬盘槽位）"
+                )),
+                sub_to: None,
+                auto_added: true,
+            });
+        }
+    }
+    notices
 }
 
 /// 交付前的孤儿守卫（D-512 / R-06）。
@@ -2913,6 +3398,61 @@ fn demand_is_monitoring(demand: &Demand) -> bool {
         .any(|k| c.contains(k) || c.to_uppercase().contains(&k.to_uppercase()))
 }
 
+/// D-357 / D-363：客户明说「非网管 / 性价比 / 给摄像头供电」时，均衡档不强制网管机型（用小易）。
+fn demand_allows_non_managed(demand: &Demand) -> bool {
+    if demand_is_monitoring(demand) {
+        return true;
+    }
+    let c = corpus_of_demand(demand);
+    ["非网管", "无网管", "不要网管", "不用网管", "无需网管", "不要求网管", "性价比"]
+        .iter()
+        .any(|k| c.contains(k))
+}
+
+/// 这一行有没有要 PoE 供电（写进硬约束，或层名/标题里点名 PoE）。
+fn line_requests_poe(line: &LineSpec, title: &str) -> bool {
+    line.hard.iter().any(|r| {
+        matches!(r.slot.as_str(), "poe" | "poe_budget_w" | "poe_ports" | "poe_port_w")
+    }) || line.label.to_uppercase().contains("POE")
+        || title.to_uppercase().contains("POE")
+}
+
+/// 性能档的「高速口」判据（D-357）：库内没有 24 口 2.5G 接入机时退为「全千兆 + 万兆上联」。
+fn cand_has_fast_port(c: &Cand) -> bool {
+    c.supply.get("copper_2_5g_ports").copied().unwrap_or(0.0) > 0.0
+        || c.supply.get("fiber_10g_ports").copied().unwrap_or(0.0) > 0.0
+}
+
+/// D-874：异地组网没有说明总部有公网 IP 时，按 SD-WAN 口径处理：
+/// 给所有网关 / 路由行补 `sdwan >= 1` 硬约束（E1 官网直读，支持=true / 不支持=false）。
+/// 已有 `sdwan` 硬约束的行不重复追加；本函数只补需求，不直接改候选池。
+pub fn apply_sdwan_requirement(demand: &mut Demand) -> Option<String> {
+    let need = demand.ctx.get("need_sdwan").map(|v| v == "true").unwrap_or(false);
+    if !need {
+        return None;
+    }
+    let mut touched = 0usize;
+    for line in &mut demand.lines {
+        if !matches!(line.class.as_deref(), Some("gateway") | Some("router")) {
+            continue;
+        }
+        if line.hard.iter().any(|r| r.slot == "sdwan") {
+            continue;
+        }
+        line.hard.push(Requirement {
+            slot: "sdwan".into(),
+            kind: Kind::AtLeast(1.0),
+        });
+        touched += 1;
+    }
+    if touched == 0 {
+        return None;
+    }
+    Some(format!(
+        "异地组网按 SD-WAN 处理：本单 {touched} 层网关 / 路由要求支持 SD-WAN（未说明总部有公网 IP 时优先 SD-WAN，不按普通公网 VPN 出口配）"
+    ))
+}
+
 pub fn plan_all_tiers_full(
     demand: &Demand,
     cands: &[Cand],
@@ -2943,8 +3483,9 @@ pub fn plan_all_tiers_full(
     for (i, p) in prefs.iter().enumerate() {
         if let Some((other, model)) = ictwb_match::rule_text::conflict(p, &prefs[i + 1..]) {
             notices.push(format!(
-                "规则 {} 与 {other} 条件相同但偏好不同（{model}）——本单不执行规则，请先裁决",
-                p.rule_id
+                "规则 {} 与 {other} 条件相同但偏好不同（{}）——本单不执行规则，请先裁决",
+                p.rule_id,
+                ictwb_match::prefer::display_prefer(&model)
             ));
         }
     }
@@ -2953,11 +3494,15 @@ pub fn plan_all_tiers_full(
     let empty_subs = BTreeMap::new();
     let subs = subs.unwrap_or(&empty_subs);
 
+    // 全局自动替换：替代表里设为「自动替换」的原型号，无论是否被需求点名，
+    // 都不能作为最终配置输出，统一改用替代型号候选（用户 2026-12-19，D-851）。
+    let auto_cands = apply_auto_substitutions(cands, subs);
+
     // 池级硬口径（先于一切选型/打分/放宽执行）：
     // - D-346：工业线只在明确要求时配，否则整池剔除（看产品描述里的工业特征，不写死型号）。
     // - D-244 / D-384 / D-810：默认不配低功率 PoE 机（只认型号 `-LP` 标记；SMB 监控/安防单 D-249 例外）。
     let monitoring_ok = demand_is_monitoring(demand);
-    let policy_cands: Vec<Cand> = cands
+    let policy_cands: Vec<Cand> = auto_cands
         .iter()
         .filter(|c| monitoring_ok || !is_low_power_poe(c))
         .cloned()
@@ -2968,6 +3513,9 @@ pub fn plan_all_tiers_full(
     // 这是**准入**，不是预算让位：让位产出的是一档缺点位的方案，那是不合格品，不是便宜货。
     // 判断只看「点数 vs 官网容量」，不看分数，所以三档结论天然一致——不存在某一档锁、某一档不锁。
     let mut demand_owned = demand.clone();
+    if let Some(msg) = apply_sdwan_requirement(&mut demand_owned) {
+        notices.push(msg);
+    }
     // round 459（review 457 P2-457-1）：**品类根本没有这条参数时，别把硬约束压上去**。
     // 实测：`机房 4 个光口，2 台路由器` —— 库里 23 台 gateway 型号、`fiber_ports` 记录 **0 条**，
     // 光口一进硬约束，这句在任何库状态下都必然配不出来（不是缺货，是这品类没这号参数）。
@@ -3137,7 +3685,7 @@ pub fn plan_all_tiers_full(
         }
         let managed_scope = matches!(
             demand.lines[i].class.as_deref(),
-            Some("switch") | Some("olt") | Some("fe_switch")
+            Some("switch") | Some("olt") | Some("fe_switch") | Some("gateway") | Some("router")
         );
         if !(managed_lines.contains(&i) && managed_scope) {
             continue;
@@ -3461,7 +4009,7 @@ pub fn plan_all_tiers_full(
             }
             let managed_scope = matches!(
                 line.class.as_deref(),
-                Some("switch") | Some("olt") | Some("fe_switch")
+                Some("switch") | Some("olt") | Some("fe_switch") | Some("gateway") | Some("router")
             );
             let line_chassis = if managed_lines.contains(&i) && managed_scope {
                 let mf: Vec<Cand> = line_chassis
@@ -3817,6 +4365,46 @@ let mut sets = Vec::new();
     for tier in Tier::all() {
         let mut rows = Vec::new();
         let mut missing = Vec::new();
+        // D-859：独立 AC 按档位阈值决定（经济 ≥200 / 均衡 ≥150 / 性能 ≥100），
+        // 未达标档位不出现 AC 行，改由网关内置 AC 管并卡路由模式可管理 AP 数。
+        let aps_all: u32 = demand
+            .lines
+            .iter()
+            .filter(|l| matches!(l.class.as_deref(), Some("ap") | Some("optical_ap")))
+            .map(|l| l.qty)
+            .sum();
+        let optical_day = demand.optical_ok
+            || demand
+                .lines
+                .iter()
+                .any(|l| matches!(l.class.as_deref(), Some("optical_ap") | Some("olt")));
+        let need_ac_pref = demand.ctx.get("need_ac").map(String::as_str);
+        let has_auto_ac = demand.lines.iter().any(|l| l.auto_added && l.class.as_deref() == Some("ac"));
+        let has_explicit_ac = demand.lines.iter().any(|l| !l.auto_added && l.class.as_deref() == Some("ac"));
+        // 用户 2026-12-22 纠正：档位阈值对所有独立 AC 行生效（包括清单里显式写出的 AC 行）；
+        // 未达阈值的档位不配独立 AC，改由出口网关内置 AC 管理。
+        // 例外：完善需求明确选「要统一管理」；没写 AP 的独立 AC 行保留原意。
+        let ac_this_tier = match need_ac_pref {
+            Some("true") => true,
+            Some("false") => false,
+            _ if aps_all == 0 => has_explicit_ac,
+            _ if optical_day => aps_all > 200,
+            _ => aps_all >= independent_ac_threshold(tier),
+        };
+        let has_independent_ac = (has_auto_ac || has_explicit_ac) && ac_this_tier;
+        let (panel_aps, normal_aps) = demand.lines.iter().filter(|l| l.class.as_deref() == Some("ap")).fold(
+            (0_u32, 0_u32),
+            |(p, n), l| {
+                if is_panel_ap_line(l) {
+                    (p + l.qty, n)
+                } else {
+                    (p, n + l.qty)
+                }
+            },
+        );
+        // 只有存在需要网关内置 AC 管理的以太网 AP、且本档没有独立 AC 时才卡网关管理数；
+        // 光 AP 单的纳管路径另算，不套用这条。
+        let enforce_gw_ac = !has_independent_ac && !optical_day && panel_aps + normal_aps > 0;
         // round 335：本档「受电设备总瓦数」= 各路 AP / 摄像头按**本档最可能选中的那台**的真实功率加总。
         // 取不到功率的机型按每台 25.5 W 兜底（结果页会说明这个数是怎么来的）。
         let poe_w_total: f64 = demand
@@ -3840,6 +4428,28 @@ let mut sets = Vec::new();
             })
             .sum();
         for (i, line) in demand.lines.iter().enumerate() {
+            // D-859（2026-12-22 收紧）：独立 AC 只在本档达到阈值时出现，
+        // 自动补的行和清单显式写的 AC 行都一视同仁；未达标的档位跳过这行，
+        // 由出口网关内置 AC 接管（并在下面卡网关路由模式可管理 AP 数）。
+        if line.class.as_deref() == Some("ac") && !ac_this_tier {
+            if !line.auto_added {
+                let why = if need_ac_pref == Some("false") {
+                    "按你在完善需求里选的「不用统一管理」".to_string()
+                } else {
+                    format!(
+                        "本档 {} 台 AP 未达独立 AC 阈值（经济档≥200 / 均衡档≥150 / 性能档≥100 台）",
+                        aps_all
+                    )
+                };
+                notices.push(format!(
+                    "{}档 · {}：{}，不配独立 AC，改由出口网关内置 AC 管理（所选网关须满足路由模式可管理 AP 数）",
+                    tier.label(),
+                    line.label,
+                    why
+                ));
+            }
+            continue;
+        }
             if scored[i].is_empty() {
                 missing.push(line.label.clone());
                 continue;
@@ -3886,6 +4496,345 @@ let mut sets = Vec::new();
                 }
                 if !keep.is_empty() {
                     ordered = keep;
+                }
+            }
+            // D-843（用户 2026-12-19 截图投诉「经济 349 / 均衡 380 只差 31 元，均衡不在中间」）：
+            // 三档除排序键外还要有**档位成本 / 能力区分**，否则综合分榜样一挑，均衡档会落到
+            // 另一台便宜的非网管机上，与「均衡默认网管机型」口径（D-357 / D-363）冲突。
+            // 只对普通交换层（盒式、非核心 / 汇聚阶梯、未点名型号）生效：
+            //   · 均衡档：默认只选已验证网管机型（客户明说非网管 / 性价比 / 监控供电时例外）；
+            //   · 性能档：不配没要求的 PoE 机型，优先「2.5G / 万兆上联」的网管机型（全千兆 + 万兆上联）。
+            if demand.lines.len() == 1
+                && line.class.as_deref() == Some("switch")
+                && line.models.is_empty()
+                && !requires_layer3_pool(line)
+                && !line_is_layer2[i]
+            {
+                let managed_of = |s: &Scored| -> bool {
+                    s.cand.supply.get("__managed").copied().unwrap_or(0.0) > 0.0
+                };
+                if tier == Tier::Balanced && !demand_allows_non_managed(demand) {
+                    let managed: Vec<&Scored> =
+                        ordered.iter().copied().filter(|s| managed_of(s)).collect();
+                    if !managed.is_empty() && managed.len() < ordered.len() {
+                        notices.push(format!(
+                            "均衡档 · {}：按口径默认只选网管机型（{} 台非网管不参与均衡档；客户明说非网管 / 性价比 / 监控供电时除外）",
+                            line.label,
+                            ordered.len() - managed.len()
+                        ));
+                        ordered = managed;
+                    } else if managed.is_empty() && !ordered.is_empty() {
+                        notices.push(format!(
+                            "均衡档 · {}：库内这层没有网管机型可选，均衡档退回原候选池按综合分选【需人工确认】",
+                            line.label
+                        ));
+                    }
+                }
+                if tier == Tier::Performance {
+                    let mut pool = ordered;
+                    if !line_requests_poe(line, &demand.title) {
+                        let no_poe: Vec<&Scored> = pool
+                            .iter()
+                            .copied()
+                            .filter(|s| !has_poe_supply(&s.cand))
+                            .collect();
+                        if !no_poe.is_empty() && no_poe.len() < pool.len() {
+                            notices.push(format!(
+                                "性能档 · {}：本层没要求 PoE，按口径不选带 PoE 的机型",
+                                line.label
+                            ));
+                            pool = no_poe;
+                        }
+                        let fast: Vec<&Scored> = pool
+                            .iter()
+                            .copied()
+                            .filter(|s| cand_has_fast_port(&s.cand))
+                            .collect();
+                        if !fast.is_empty() && fast.len() < pool.len() {
+                            notices.push(format!(
+                                "性能档 · {}：按口径优先 2.5G / 万兆上联机型（库内无 24 口 2.5G 时取全千兆 + 万兆上联）",
+                                line.label
+                            ));
+                            pool = fast;
+                        }
+                    }
+                    let managed: Vec<&Scored> =
+                        pool.iter().copied().filter(|s| managed_of(s)).collect();
+                    if !managed.is_empty() && managed.len() < pool.len() {
+                        pool = managed;
+                    }
+                    ordered = pool;
+                }
+            }
+            // D-856：网关这一层没要求 PoE、且下游有交换层（AP 由交换机供电，不靠网关 PoE）时，
+            // 优先非 PoE 网关——否则 10 口 PoE 网关会因为比 10 口非 PoE 便宜而被成本排序选中，
+            // 出现「不需要 PoE 却配了 PoE 网关」的过配。端口硬约束仍先过筛，再在合规池里挑。
+            if matches!(line.class.as_deref(), Some("gateway") | Some("router"))
+                && line.models.is_empty()
+                && !line_requests_poe(line, &demand.title)
+                && demand
+                    .lines
+                    .iter()
+                    .any(|l| matches!(l.class.as_deref(), Some("switch") | Some("chassis")))
+            {
+                let no_poe: Vec<&Scored> = ordered
+                    .iter()
+                    .copied()
+                    .filter(|s| !has_poe_supply(&s.cand))
+                    .collect();
+                if !no_poe.is_empty() && no_poe.len() < ordered.len() {
+                    notices.push(format!(
+                        "{}档 · {}：本层没要求 PoE，按口径优先非 PoE 网关（剔除 {} 台带 PoE 机型）",
+                        tier.label(),
+                        line.label,
+                        ordered.len() - no_poe.len()
+                    ));
+                    ordered = no_poe;
+                } else if no_poe.is_empty() {
+                    notices.push(format!(
+                        "{}档 · {}：满足端口门槛的网关都带 PoE，按现有候选池选【需人工确认】",
+                        tier.label(),
+                        line.label
+                    ));
+                }
+            }
+            // D-859：本档不配独立 AC 时，网关内置 AC 必须在路由模式下管得下这些 AP。
+            if enforce_gw_ac && matches!(line.class.as_deref(), Some("gateway") | Some("router")) {
+                let before = ordered.len();
+                let ok: Vec<&Scored> = ordered
+                    .iter()
+                    .copied()
+                    .filter(|s| gateway_ap_manage_ok(&s.cand, panel_aps, normal_aps))
+                    .collect();
+                if ok.is_empty() {
+                    notices.push(format!(
+                        "{}档 · {}：本档 AP 数未达独立 AC 阈值，要求出口网关内置 AC 在路由模式下管理 {} 台面板 AP + {} 台普通 AP（NBR 口径：面板 AP 数×0.5 + 普通 AP 数 ≤ 普通 AP 上限），但候选里没有一台达到该管理数——本档出口网关配不出来，需改配独立 AC 或换网关",
+                        tier.label(),
+                        line.label,
+                        panel_aps,
+                        normal_aps
+                    ));
+                    missing.push(format!(
+                        "{}（未配独立 AC，无网关满足路由模式可管理 AP 数）",
+                        line.label
+                    ));
+                    continue;
+                }
+                if ok.len() < before {
+                    notices.push(format!(
+                        "{}档 · {}：本档不配独立 AC，出口网关须在路由模式下管理 {} 台面板 AP + {} 台普通 AP（NBR 口径：面板 AP 数×0.5 + 普通 AP 数 ≤ 普通 AP 上限），按官网可管理 AP 数剔除 {} 台不足 / 未登记的网关",
+                        tier.label(),
+                        line.label,
+                        panel_aps,
+                        normal_aps,
+                        before - ok.len()
+                    ));
+                    ordered = ok;
+                }
+            }
+            // D-875：网关这一层没要求无线（也未点名无线路由 / 无线网关）时，优先非无线网关——
+            // 否则带 Wi-Fi 的路由器会因为「带机量高一档」在均衡 / 性能档被选中，出现
+            // 「只做有线出口 / SD-WAN，却配了无线路由器」的过配。
+            if matches!(line.class.as_deref(), Some("gateway") | Some("router"))
+                && line.models.is_empty()
+                && !line_requests_wireless_gateway(line, &demand.title)
+            {
+                let wired: Vec<&Scored> = ordered
+                    .iter()
+                    .copied()
+                    .filter(|s| !has_wifi_supply(&s.cand))
+                    .collect();
+                if !wired.is_empty() && wired.len() < ordered.len() {
+                    notices.push(format!(
+                        "{}档 · {}：本层没要求无线，按口径优先非无线路由网关（剔除 {} 台带 Wi-Fi 机型）",
+                        tier.label(),
+                        line.label,
+                        ordered.len() - wired.len()
+                    ));
+                    ordered = wired;
+                } else if wired.is_empty() && !ordered.is_empty() {
+                    notices.push(format!(
+                        "{}档 · {}：满足条件的网关都带无线功能，按现有候选池选【需人工确认】",
+                        tier.label(),
+                        line.label
+                    ));
+                }
+            }
+            // D-857 / D-858：网关层按带机量拉开三档，不再三档共用同一台：
+            //  - 面板 AP 场景（apply_terminal_capacity 写入 panel_ap_units / panel_gateway_base）：
+            //    经济 2 台终端/AP、均衡 3～4、性能 5～8，取带机量落在估算区间或离区间最近的机型；
+            //  - 其余（吸顶 AP / 显式终端数）：经济＝最低档、均衡＝高一档、性能＝最低档 1～2 倍内最高档。
+            // 同一容量有多台机型时由档位排序在组内挑；档位差写入提示；上限仍受硬约束卡。
+            if matches!(line.class.as_deref(), Some("gateway") | Some("router"))
+                && line.models.is_empty()
+                && ordered.len() > 1
+            {
+                let cap_of = |s: &Scored| -> f64 {
+                    s.cand.supply.get("client_capacity").copied().unwrap_or(0.0)
+                };
+                let panel_units = demand
+                    .ctx
+                    .get("panel_ap_units")
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|v| *v > 0.0)
+                    .unwrap_or(0.0);
+                if panel_units > 0.0 {
+                    let base = demand
+                        .ctx
+                        .get("panel_gateway_base")
+                        .and_then(|v| v.trim().parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    let (lo, hi, rate) = match tier {
+                        Tier::Economy => {
+                            let t = base + (panel_units * 2.0).ceil();
+                            (t, t, "2")
+                        }
+                        Tier::Balanced => (
+                            base + (panel_units * 3.0).ceil(),
+                            base + (panel_units * 4.0).ceil(),
+                            "3～4",
+                        ),
+                        Tier::Performance => (
+                            base + (panel_units * 5.0).ceil(),
+                            base + (panel_units * 8.0).ceil(),
+                            "5～8",
+                        ),
+                    };
+                    let dist = |cap: f64| -> f64 {
+                        if cap < lo - 1e-9 {
+                            lo - cap
+                        } else if cap > hi + 1e-9 {
+                            cap - hi
+                        } else {
+                            0.0
+                        }
+                    };
+                    // 先取落在估算区间内的；区间内没有时优先取“向上覆盖下界”的最小容量，
+                    // 避免为了绝对距离更近而选一台低于下界、带不动的网关；全在下方才取最高那档。
+                    let in_range: Vec<&Scored> = ordered
+                        .iter()
+                        .copied()
+                        .filter(|s| dist(cap_of(s)) <= 1e-9)
+                        .collect();
+                    let picked: Vec<&Scored> = if !in_range.is_empty() {
+                        in_range
+                    } else {
+                        let above = ordered
+                            .iter()
+                            .copied()
+                            .filter(|s| cap_of(s) > hi + 1e-9)
+                            .min_by(|a, b| cap_of(a).partial_cmp(&cap_of(b)).unwrap_or(std::cmp::Ordering::Equal));
+                        if let Some(a) = above {
+                            ordered
+                                .iter()
+                                .copied()
+                                .filter(|s| (cap_of(s) - cap_of(a)).abs() <= 1e-9)
+                                .collect()
+                        } else {
+                            let below = ordered
+                                .iter()
+                                .copied()
+                                .filter(|s| cap_of(s) < lo - 1e-9)
+                                .max_by(|a, b| cap_of(a).partial_cmp(&cap_of(b)).unwrap_or(std::cmp::Ordering::Equal));
+                            below
+                                .map(|b| {
+                                    ordered
+                                        .iter()
+                                        .copied()
+                                        .filter(|s| (cap_of(s) - cap_of(b)).abs() <= 1e-9)
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        }
+                    };
+                    if !picked.is_empty() && picked.len() < ordered.len() {
+                        let band = if (hi - lo).abs() < 1e-9 {
+                            format!("{lo:.0}")
+                        } else {
+                            format!("{lo:.0}～{hi:.0}")
+                        };
+                        notices.push(format!(
+                            "{}档 · {}：面板 AP {:.0} 台按每台 {} 个终端估带机量 {band} 个，选用带机量接近该区间的机型（优先落在区间内，区间无货时取向上覆盖下界的最小容量；本层合规候选最低 {:.0} 个）",
+                            tier.label(),
+                            line.label,
+                            panel_units,
+                            rate,
+                            ordered.iter().map(|s| cap_of(s)).fold(f64::INFINITY, f64::min)
+                        ));
+                        ordered = picked;
+                    }
+                } else {
+                    let min_cap = ordered.iter().map(|s| cap_of(s)).fold(f64::INFINITY, f64::min);
+                    let mut caps: Vec<f64> = ordered
+                        .iter()
+                        .map(|s| cap_of(s))
+                        .filter(|c| c.is_finite() && *c > 0.0)
+                        .collect();
+                    caps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    caps.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+                    let target = match tier {
+                        Tier::Economy => None,
+                        Tier::Balanced => caps.iter().copied().find(|c| *c > min_cap + 1e-9),
+                        Tier::Performance => {
+                            let upper = min_cap * 2.0 + 1e-9;
+                            caps.iter()
+                                .copied()
+                                .filter(|c| *c > min_cap + 1e-9 && *c <= upper)
+                                .fold(None, |acc: Option<f64>, c| Some(acc.map_or(c, |a| a.max(c))))
+                        }
+                    };
+                    if let Some(target) = target.filter(|t| *t > min_cap + 1e-9) {
+                        let picked: Vec<&Scored> = ordered
+                            .iter()
+                            .copied()
+                            .filter(|s| (cap_of(s) - target).abs() <= 1e-9)
+                            .collect();
+                        if !picked.is_empty() && picked.len() < ordered.len() {
+                            notices.push(format!(
+                                "{}档 · {}：按档位选用带机量 {:.0} 个终端的机型（本层合规候选最低档 {:.0} 个；经济档用最低档）",
+                                tier.label(),
+                                line.label,
+                                target,
+                                min_cap
+                            ));
+                            ordered = picked;
+                        }
+                    }
+                }
+            }
+            // D-357（三档定义）：无线 AP 层也要按档位拉开代际，不能三档都拿最便宜的老 AP：
+            // 经济档 Wi-Fi 5 起、均衡档 Wi-Fi 6、性能档 Wi-Fi 7（2.5G 上联）；
+            // 只在库内确有该代际候选时收紧，没有就退回原池并出声，不淘汰唯一可用方案。
+            if line.class.as_deref() == Some("ap") && line.models.is_empty() {
+                let want_wifi = match tier {
+                    Tier::Economy => 5.0,
+                    Tier::Balanced => 6.0,
+                    Tier::Performance => 7.0,
+                };
+                let wifi_of = |s: &Scored| s.cand.supply.get("wifi_standard").copied();
+                if ordered.iter().any(|s| wifi_of(s).is_some()) {
+                    let picked: Vec<&Scored> = ordered
+                        .iter()
+                        .copied()
+                        .filter(|s| wifi_of(s).is_some_and(|v| v >= want_wifi))
+                        .collect();
+                    if !picked.is_empty() && picked.len() < ordered.len() {
+                        notices.push(format!(
+                            "{}档 · {}：按档位口径优先 Wi-Fi {} 及以上机型（剔除 {} 台更低代际）",
+                            tier.label(),
+                            line.label,
+                            want_wifi as u8,
+                            ordered.len() - picked.len()
+                        ));
+                        ordered = picked;
+                    } else if picked.is_empty() {
+                        notices.push(format!(
+                            "{}档 · {}：库内没有 Wi-Fi {} 及以上机型，本档退回原候选池按综合分选【需人工确认】",
+                            tier.label(),
+                            line.label,
+                            want_wifi as u8
+                        ));
+                    }
                 }
             }
             ordered.sort_by(|a, b| {
@@ -4139,13 +5088,50 @@ let mut sets = Vec::new();
             // 只把「管这一层」的规则交给本层：型号品类与层级品类不同的规则直接跳过
             let layer_prefs: Vec<ictwb_match::prefer::Preference> = prefs
                 .iter()
-                .filter(|p| match (line.class.as_deref(), cls_of.get(p.prefer.as_str()).copied().flatten()) {
-                    (Some(want), Some(have)) => want == have,
-                    _ => true, // 任一侧判不出就不排除，交给 rank 如实报告
+                .filter(|p| {
+                    if p.is_attr() {
+                        return true; // D-854：参数偏好可能命中任意品类，由候选事实自行判断
+                    }
+                    match (line.class.as_deref(), cls_of.get(p.prefer.as_str()).copied().flatten()) {
+                        (Some(want), Some(have)) => want == have,
+                        _ => true, // 任一侧判不出就不排除，交给 rank 如实报告
+                    }
                 })
                 .cloned()
                 .collect();
-            let (after, log) = ictwb_match::prefer::rank(&names, &layer_prefs, &demand.ctx);
+            let matches_attr = |sku: &str, spec: &ictwb_match::prefer::AttrSpec| {
+                cands
+                    .iter()
+                    .find(|c| c.sku == sku)
+                    .is_some_and(|c| spec.any_of.iter().any(|cond| cand_matches_attr(c, cond)))
+            };
+            // D-418：经济档规则首选比本层合规最低成本贵 20% 及以上时退回引擎排序，
+            // 并标「为控预算偏离规则 R-xxx」；均衡 / 性能档不受这条预算让位。
+            let economy_budget_floor = if tier == Tier::Economy {
+                names
+                    .iter()
+                    .filter_map(|sku| cands.iter().find(|c| c.sku == *sku).map(|c| c.cost))
+                    .filter(|c| c.is_finite() && *c > 0.0)
+                    .fold(f64::INFINITY, f64::min)
+            } else {
+                f64::INFINITY
+            };
+            let over_budget = |sku: &str| -> bool {
+                if tier != Tier::Economy || !economy_budget_floor.is_finite() {
+                    return false;
+                }
+                let Some(target) = cands.iter().find(|c| c.sku == sku) else {
+                    return false;
+                };
+                target.cost >= economy_budget_floor * 1.2 - 1e-9
+            };
+            let (after, log) = ictwb_match::prefer::rank_with_facts(
+                &names,
+                &layer_prefs,
+                &demand.ctx,
+                over_budget,
+                matches_attr,
+            );
             for d in &log {
                 if let Some(msg) = d.why.notice(&d.rule_id) {
                     notices.push(format!("{}档 · {}", tier.label(), msg));
@@ -4210,6 +5196,11 @@ let mut sets = Vec::new();
                 auto_added: line.auto_added,
                 note: {
                     let base = with_evidence(notes_for[i].clone(), line, &s.cand);
+                    let base = match (base, soft_feature_deviation_note(line, &s.cand)) {
+                        (Some(b), Some(dev)) => Some(format!("{b}；{dev}")),
+                        (None, Some(dev)) => Some(dev),
+                        (b, None) => b,
+                    };
                     // D-572 ⑤：容量靠配套网关达成的行，必须在**行内**写清「靠谁、官网怎么写的」，
                     // 不许只写页脚——客户是逐行比价的，页脚读不到这一行的容量从哪来。
                     let gateway_note = match &s.cand.gateway_lock {
@@ -4433,6 +5424,51 @@ pub fn looks_like_whole_network(demand: &Demand) -> bool {
 ///
 /// 出口：客户明说「非POE / 不走网线供电」时（`ctx.poe == "false"`）不加这条硬约束，
 /// 由用户声明负责；没有声明就按事实加，宁可加钱也不能交出上不了电的方案。
+/// 只有「无线覆盖 N 台 AP」、没写任何交换层时，按每台接入交换机最多带 24 个 AP 补一层
+/// 无线 PoE 接入交换机。
+///
+/// 不补就会出现 126 台 AP 直接挂在 10 口网关上（连不上、也没 PoE 供电），结果页只能靠一句
+/// 「请人工确认」兜底；这属于整网缺件（R-07）。补出来的层 `auto_added=true`，层名带
+/// 「按无线覆盖常规补的，不需要可删」，结果页可按自动层删掉重算。
+pub fn ensure_wireless_access_switch(demand: &mut Demand) -> Option<String> {
+    let aps: u32 = demand
+        .lines
+        .iter()
+        .filter(|l| l.class.as_deref() == Some("ap"))
+        .map(|l| l.qty)
+        .sum();
+    if aps == 0 {
+        return None;
+    }
+    if demand.lines.iter().any(|l| {
+        matches!(
+            l.class.as_deref(),
+            Some("switch") | Some("chassis") | Some("olt") | Some("optical_ap") | Some("onu")
+        )
+    }) {
+        return None;
+    }
+    let qty = aps.div_ceil(24).max(1);
+    let per = aps.div_ceil(qty);
+    demand.lines.push(LineSpec {
+        label: "无线 PoE 接入交换机（按无线覆盖常规补的，不需要可删）".into(),
+        class: Some("switch".into()),
+        qty,
+        hard: vec![
+            Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(per as f64) },
+            Requirement { slot: "poe".into(), kind: Kind::AtLeast(per as f64) },
+        ],
+        expect: Vec::new(),
+        models: Vec::new(),
+        need_poe_budget: false,
+        auto_added: true,
+        layer: None,
+    });
+    Some(format!(
+        "· 这单只写了无线覆盖 {aps} 台 AP，没写接入交换机：按每台交换机最多带 24 个 AP 补 {qty} 台无线 PoE 接入交换机（每台至少 {per} 个 PoE 口）；这层是按整网常规补的，不需要可整层删掉"
+    ))
+}
+
 pub fn ensure_poe_need(demand: &mut Demand) -> Option<String> {
     if demand
         .ctx
@@ -6005,12 +7041,16 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
         matches!(l.class.as_deref(), Some("ap") | Some("optical_ap"))
             && (l.label.contains("按端口写的") || l.label.contains("按 1 台占位"))
     });
+    // D-859：以太网 AP 按档位阈值配独立 AC（经济 200 / 均衡 150 / 性能 100），
+    // 所以全局补 AC 行只在达到最低档阈值（性能 100）时先建出来；
+    // 没达标的档位在 plan_all_tiers_full 里跳过这行，改由网关内置 AC 管并卡路由模式管理数。
+    // 光 AP 仍沿用 D-576 的 >200 全局口径（用户未改）。
     let floor = if need_ac_pref == Some("true") {
         0
     } else if optical_day {
         GATEWAY_MAX_APS + 1
     } else {
-        100
+        independent_ac_threshold(Tier::Performance)
     };
     if aps < floor {
         // D-358：不足 100 台不单独配，由出口网关自带 AC 承担——但必须把「谁在管」说出来（D-276②）。
@@ -6032,16 +7072,19 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
         // 同一屏两个口径。门槛是**用户拍的整网口径**，不是本机型号能力：照实这么写。
         let why = if optical_day {
             format!(
-                "按用户口径（光 AP 单不超过 {GATEWAY_MAX_APS} 台）不单独配控制器——**这是整网口径、不是本机型号口径**：网关官网有「最大可管理 AP 数」这项参数、各型号差别很大，但库里还没按型号入库，本单这台具体多少现在算不出来；光 AP 是否走同一口径官网也没写，请按设备版本现场确认"
+                "按用户口径（光 AP 单不超过 {GATEWAY_MAX_APS} 台）不单独配控制器——**这是整网口径、不是本机型号口径**：光 AP 是否走同一口径官网也没写，请按设备版本现场确认"
             )
         } else {
-            // round 454（review 452 P3-452-4）：这句原来一律写成定论。可当 AP 台数是占位
-            // （「AP 要 4 个千兆光口」没写几台、按 1 台算）时，台数本身就还没定，
-            // 「不到 100 台，不配 AC」就成了拿编出来的数下结论——降成条件句。
+            // D-859：三档阈值（经济 200 / 均衡 150 / 性能 100）；占位台数时降成条件句。
+            let rule = "经济档 ≥200 台、均衡档 ≥150 台、性能档 ≥100 台才单独配独立 AC；未达阈值的档位由出口网关内置 AC 管理（所选网关须满足路由模式下可管理 AP 数）";
             if placeholder_ap_qty {
-                "AP 台数现在是**按 1 台占位**算的，所以「不到 100 台、不单独配无线控制器（D-358）」只是占位口径下的结论——**实际台数过 100 台就要单独配 AC**；网关自带 AC 能管多少台官网没登记、无法核，选云平台管理则无需本地 AC".to_string()
+                format!(
+                    "AP 台数现在是**按 1 台占位**算的，所以「不单独配无线控制器」只是占位口径下的结论——{rule}；实际台数以现场为准"
+                )
             } else {
-                "不到 100 台，按口径不单独配无线控制器（D-358）：网关自带 AC 能管多少台**官网没登记、无法核**；选云平台管理则无需本地 AC".to_string()
+                format!(
+                    "本单 {aps} 台 AP 未达独立 AC 阈值（{rule}）；选云平台管理则无需本地 AC"
+                )
             }
         };
         return Some(format!(
@@ -6097,13 +7140,20 @@ pub fn ensure_wireless_controller(demand: &mut Demand, cands: &[Cand]) -> Option
     } else {
         "若现场走云平台管理、不需要本地 AC，可整层删掉"
     };
+    let tier_note = if optical_day {
+        format!("按光 AP 口径（超过 {GATEWAY_MAX_APS} 台）补")
+    } else if need_ac_pref == Some("true") {
+        "按你在完善需求里选的「要统一管理」补".to_string()
+    } else {
+        format!(
+            "按档位阈值（经济≥{} / 均衡≥{} / 性能≥{} 台 AP）在需要独立 AC 的档位补",
+            independent_ac_threshold(Tier::Economy),
+            independent_ac_threshold(Tier::Balanced),
+            independent_ac_threshold(Tier::Performance)
+        )
+    };
     Some(format!(
-        "· 本方案 {aps} 台 AP（连交换机共 {need} 台），{} 1 台无线控制器：在能管得下 {need} 台的机型里取成本最低的那台；{tail}",
-        if need_ac_pref == Some("true") {
-            "按你在完善需求里选的「要统一管理」补"
-        } else {
-            "按 D-358 单独配"
-        }
+        "· 本方案 {aps} 台 AP（连交换机共 {need} 台），{tier_note} 1 台无线控制器：在能管得下 {need} 台的机型里取成本最低的那台；未达阈值的档位不配独立 AC，由出口网关内置 AC 管理并校验路由模式可管理 AP 数；{tail}"
     ))
 }
 
@@ -6515,6 +7565,17 @@ pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String
     if max_copper <= 0.0 {
         return None;
     }
+    // D-858：面板 AP 场景的网关要按档位带机量挑机型（经济 300 / 均衡 400~500 / 性能 700~1000 等），
+    // 若把不满足的下联口门槛压成「最宽 10 口」，候选池就只剩 300 / 600 两档，三档又会并成同款。
+    // 这种「本来就没有任何网关满足下联口数」的情况，面板 AP 单直接撤掉端口硬门槛，
+    // 让带机量分档去选，端口不够照旧在提示里说清（其余场景维持原封顶口径）。
+    let explicit_terminals = demand
+        .ctx
+        .get("terminals")
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|n| *n > 0.0)
+        .is_some();
+    let panel_mode = !explicit_terminals && demand.lines.iter().any(is_panel_ap_line);
     let line = &mut demand.lines[idx];
     let Some(req) = line.hard.iter_mut().find(|r| r.slot == "copper_ports") else {
         return None;
@@ -6526,7 +7587,11 @@ pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String
     if want <= max_copper + 1e-9 {
         return None;
     }
-    req.kind = Kind::AtLeast(max_copper);
+    if panel_mode {
+        line.hard.retain(|r| r.slot != "copper_ports");
+    } else {
+        req.kind = Kind::AtLeast(max_copper);
+    }
     // review 274 建议①：`want` 里已经含了 1 个上行口，原文「要接 N 个下联（含 1 个上行口）」
     // 自相矛盾——N 既当下联又当总数。拆成「下游台数 + 1 个上行 = 总数」。
     let down = (want - 1.0).max(0.0);
@@ -6537,8 +7602,13 @@ pub fn clamp_gateway_ports(demand: &mut Demand, cands: &[Cand]) -> Option<String
     } else {
         String::new()
     };
+    let choice = if panel_mode {
+        "已按档位带机量优先选型"
+    } else {
+        "已按最宽的那台配"
+    };
     Some(format!(
-        "出口网关这层：要接 {down:.0} 台下游 + 1 个上行 = {want:.0} 个口，已定品类的网关里最宽也只有 {max_copper:.0} 个电口（净下联 {:.0} 个）{optical_note}——已按最宽的那台配，多出来的部分现场要走交换机串联或中间加一台，不要再往网关上加。报价单里若有还没定品类的设备，可能还有更宽的机器；先把品类定完，再决定要不要加交换机。",
+        "出口网关这层：要接 {down:.0} 台下游 + 1 个上行 = {want:.0} 个口，已定品类的网关里最宽也只有 {max_copper:.0} 个电口（净下联 {:.0} 个）{optical_note}——{choice}，多出来的部分现场要走交换机串联或中间加一台，不要再往网关上加。报价单里若有还没定品类的设备，可能还有更宽的机器；先把品类定完，再决定要不要加交换机。",
         (max_copper - 1.0).max(0.0)
     ))
 }
@@ -7259,6 +8329,13 @@ pub fn drift_notice(class: &str, drift: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_slot_human_label_never_leaks_internal_id() {
+        assert_eq!(slot_human("cap_p3740"), "VLAN");
+        assert_eq!(slot_human("cap_p3754"), "PPPoE");
+        assert!(!slot_human("cap_p3740").contains("cap_p"));
+    }
 
     /// round 559（D-715）：两个交换机层时，补「必须带 PoE」的必须是**最靠近终端**的那层。
     ///
@@ -8184,6 +9261,100 @@ cls: Some("switch".into()),
     }
 
     #[test]
+    fn economy_rule_preference_yields_only_when_over_20_percent_pricier() {
+        let models: Vec<String> = vec!["CHEAP-8".into(), "PRICEY-8".into()];
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &models };
+        let cfg = ictwb_scoring::Config::default();
+        let rig =
+            Rig { parts: Default::default(), edges: Vec::new(), with_engine_slot: Default::default() };
+        let mut line = line_copper(8.0);
+        line.label = "接入".into();
+        let demand = Demand {
+            title: "t".into(),
+            lines: vec![line],
+            rules: vec![("R-100".into(), "优先用 PRICEY-8".into())],
+            ctx: BTreeMap::new(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        };
+
+        // 规则首选贵 21%（成本 20 → 24.2）：经济档让位，标「为控预算偏离」；均衡 / 性能仍按规则。
+        let cheap = box_cand("CHEAP-8", 100.0, 8.0, Some(1000.0));
+        let pricey = box_cand("PRICEY-8", 121.0, 8.0, Some(1000.0));
+        let (_, sets, notices) = plan_all_tiers_full(
+            &demand,
+            &[cheap.clone(), pricey.clone()],
+            &cfg,
+            &known,
+            None,
+            &[],
+            &rig,
+        );
+        let pick = |tier: Tier| {
+            sets.iter().find(|s| s.tier == tier).unwrap().rows[0].cand.sku.as_str()
+        };
+        assert_eq!(pick(Tier::Economy), "CHEAP-8", "经济档超过 20% 应退出规则首选");
+        assert_eq!(pick(Tier::Balanced), "PRICEY-8", "均衡档不受预算让位");
+        assert_eq!(pick(Tier::Performance), "PRICEY-8", "性能档不受预算让位");
+        assert!(
+            notices.iter().any(|n| n.contains("经济档 · 为控预算偏离规则 R-100")),
+            "偏离必须留痕，实际提示：{notices:?}"
+        );
+
+        // 规则首选只贵 19%：仍在预算线内，经济档照规则首选。
+        let near = box_cand("PRICEY-8", 119.0, 8.0, Some(1000.0));
+        let (_, sets2, notices2) =
+            plan_all_tiers_full(&demand, &[cheap, near], &cfg, &known, None, &[], &rig);
+        let eco2 = sets2.iter().find(|s| s.tier == Tier::Economy).unwrap();
+        assert_eq!(eco2.rows[0].cand.sku, "PRICEY-8", "贵 19% 不出预算线，仍按规则首选");
+        assert!(
+            !notices2.iter().any(|n| n.contains("为控预算偏离规则 R-100")),
+            "未越线不许乱标偏离，实际提示：{notices2:?}"
+        );
+    }
+
+    #[test]
+    fn soft_switch_feature_can_be_deviated_by_economy_but_must_be_noted() {
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let cfg = ictwb_scoring::Config::default();
+        let rig = Rig { parts: Default::default(), edges: Vec::new(), with_engine_slot: Default::default() };
+        let mut line = line_copper(8.0);
+        line.label = "接入".into();
+        line.expect = vec![Expectation::new("lacp", 1.0)];
+        let demand = Demand {
+            title: "t".into(),
+            lines: vec![line],
+            rules: Vec::new(),
+            ctx: BTreeMap::new(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        };
+        let cheap = box_cand("NO-LACP", 100.0, 8.0, Some(1000.0));
+        let mut full = box_cand("HAS-LACP", 300.0, 8.0, Some(1000.0));
+        full.supply.insert("lacp".into(), 1.0);
+        let (_, sets, _) = plan_all_tiers_full(
+            &demand,
+            &[cheap, full],
+            &cfg,
+            &known,
+            None,
+            &[],
+            &rig,
+        );
+        let row = |tier: Tier| &sets.iter().find(|s| s.tier == tier).unwrap().rows[0];
+        let eco = row(Tier::Economy);
+        assert_eq!(eco.cand.sku, "NO-LACP", "经济档允许按成本偏离软约束");
+        let note = eco.note.as_deref().unwrap_or_default();
+        assert!(note.contains("软约束未满足") && note.contains("LACP"), "软约束偏离必须注明：{note}");
+        assert_eq!(row(Tier::Balanced).cand.sku, "HAS-LACP", "均衡档综合分应优先满足软约束");
+        assert_eq!(row(Tier::Performance).cand.sku, "HAS-LACP", "性能档应优先满足软约束");
+    }
+
+    #[test]
     fn core_layer_ladder_respects_expectation_gap_first() {
         // D-526 优先于档位规则：一台满足期望项的都没有时，不许按成本阶梯把客户推到更差的机型，
         // 三档都取缺口最小的那台（这里只有两台候选，阶梯无法拉开）。
@@ -8610,9 +9781,9 @@ cls: Some("switch".into()),
         let cands = vec![ac_cand("AC-BIG", 500.0, 1200.0)];
         let mut d = ap_demand(50);
         let msg = ensure_wireless_controller(&mut d, &cands).unwrap();
-        assert!(msg.contains("不到 100 台"), "{msg}");
-        assert!(msg.contains("云平台") || msg.contains("自带 AC"), "要说清谁在管：{msg}");
-        assert_eq!(d.lines.len(), 1, "不足 100 台不单独配");
+        assert!(msg.contains("200") && msg.contains("150") && msg.contains("100"), "三档阈值要说清：{msg}");
+        assert!(msg.contains("网关内置 AC") && msg.contains("路由模式"), "要说清谁在管：{msg}");
+        assert_eq!(d.lines.len(), 1, "未达最低档阈值不单独配");
     }
 
     #[test]
@@ -8781,15 +9952,41 @@ cls: Some("switch".into()),
         assert_eq!(d.lines[1].models, vec!["AC-BIG".to_string()]);
     }
 
-    // review 282 ⑤：不足 100 台的披露不许断言「网关自带 AC 统一管理」（0 台网关登记了可管 AP 数）
+    // D-859：未达阈值的披露必须说清「网关内置 AC 要满足路由模式可管理 AP 数」，不能再写“官网没登记”。
     #[test]
-    fn small_plan_admits_gateway_ac_capacity_is_unknown() {
+    fn small_plan_names_gateway_ac_rule_and_alternative_price() {
         let cands = vec![ac_cand("AC-BIG", 500.0, 1200.0)];
         let mut d = ap_demand(50);
         let msg = ensure_wireless_controller(&mut d, &cands).unwrap();
-        assert!(msg.contains("没登记"), "{msg}");
+        assert!(msg.contains("路由模式"), "{msg}");
         assert!(msg.contains("500"), "要把另配多少钱说出来：{msg}");
-        assert!(!msg.contains("由出口网关自带 AC 或云平台统一管理"), "{msg}");
+        assert!(!msg.contains("没登记"), "能力表已入路由模式可管理 AP 数：{msg}");
+    }
+
+    #[test]
+    fn independent_ac_thresholds_match_tier_rule() {
+        assert_eq!(independent_ac_threshold(Tier::Economy), 200);
+        assert_eq!(independent_ac_threshold(Tier::Balanced), 150);
+        assert_eq!(independent_ac_threshold(Tier::Performance), 100);
+    }
+
+    #[test]
+    fn gateway_ap_manage_counts_follow_route_and_nbr_formula() {
+        let mut eg = cand("EG", 100.0, 0.0, 0.0);
+        eg.supply.insert("ac_route_aps".into(), 150.0);
+        assert!(gateway_ap_manage_ok(&eg, 150, 0));
+        assert!(!gateway_ap_manage_ok(&eg, 151, 0));
+        let mut nbr = cand("NBR", 100.0, 0.0, 0.0);
+        nbr.supply.insert("ac_wall_aps".into(), 32.0);
+        nbr.supply.insert("ac_normal_aps".into(), 16.0);
+        assert!(gateway_ap_manage_ok(&nbr, 32, 0), "仅墙面 AP ≤ 32");
+        assert!(!gateway_ap_manage_ok(&nbr, 33, 0));
+        assert!(gateway_ap_manage_ok(&nbr, 0, 16), "仅普通 AP ≤ 16");
+        assert!(!gateway_ap_manage_ok(&nbr, 0, 17));
+        assert!(gateway_ap_manage_ok(&nbr, 16, 8), "混管：16*0.5+8≤16");
+        assert!(!gateway_ap_manage_ok(&nbr, 16, 9));
+        let bare = cand("NO-DATA", 100.0, 0.0, 0.0);
+        assert!(!gateway_ap_manage_ok(&bare, 1, 0), "未登记管理数不得当能管");
     }
 
     // review 281 挂账（277 P2）：无线单没写接入交换机时，上联没账要说出来
@@ -8945,7 +10142,7 @@ cls: Some("switch".into()),
         let mut d = dem("office", false);
         d.lines = vec![gw_line(1), line8()];
         d.ctx.insert("terminals".into(), "400".into());
-        let msg = apply_terminal_capacity(&mut d);
+        let msg = apply_terminal_capacity(&mut d, None);
         assert!(msg.unwrap().contains("400"));
         assert_eq!(d.lines[0].hard.len(), 1);
         assert_eq!(d.lines[0].hard[0].slot, "client_capacity");
@@ -8956,7 +10153,7 @@ cls: Some("switch".into()),
     fn no_terminals_means_no_capacity_gate() {
         let mut d = dem("office", false);
         d.lines = vec![gw_line(1)];
-        assert!(apply_terminal_capacity(&mut d).is_none());
+        assert!(apply_terminal_capacity(&mut d, None).is_none());
         assert!(d.lines[0].hard.is_empty());
     }
 
@@ -8965,9 +10162,59 @@ cls: Some("switch".into()),
         let mut d = dem("office", false);
         d.lines = vec![gw_line(1)];
         d.ctx.insert("terminals".into(), "50".into());
-        apply_terminal_capacity(&mut d);
-        apply_terminal_capacity(&mut d);
+        apply_terminal_capacity(&mut d, None);
+        apply_terminal_capacity(&mut d, None);
         assert_eq!(d.lines[0].hard.len(), 1);
+    }
+
+    #[test]
+    fn ap_units_derive_terminal_capacity_when_terminals_missing() {
+        let mut d = dem("hotel", false);
+        d.lines = vec![
+            gw_line(1),
+            LineSpec {
+                auto_added: false,
+                label: "无线覆盖".into(),
+                class: Some("ap".into()),
+                qty: 126,
+                hard: vec![],
+                expect: vec![],
+                models: vec![],
+                need_poe_budget: false,
+                layer: None,
+            },
+        ];
+        let msg = apply_terminal_capacity(&mut d, None).unwrap();
+        assert!(msg.contains("3402"), "{msg}");
+        assert_eq!(d.lines[0].hard[0].slot, "client_capacity");
+        assert_eq!(d.lines[0].hard[0].kind, Kind::AtLeast(3402.0));
+    }
+
+    #[test]
+    fn panel_ap_uses_tiered_estimate_not_ceiling_rate() {
+        let mut d = dem("hotel", false);
+        d.lines = vec![
+            gw_line(1),
+            LineSpec {
+                auto_added: false,
+                label: "无线覆盖".into(),
+                class: Some("ap".into()),
+                qty: 126,
+                hard: vec![
+                    Requirement { slot: "form".into(), kind: Kind::AtLeast(1.0) },
+                    Requirement { slot: "form".into(), kind: Kind::AtMost(1.0) },
+                ],
+                expect: vec![],
+                models: vec![],
+                need_poe_budget: false,
+                layer: None,
+            },
+        ];
+        let msg = apply_terminal_capacity(&mut d, None).unwrap();
+        assert!(msg.contains("面板 AP") && msg.contains("252") && msg.contains("5～8"), "{msg}");
+        assert_eq!(d.lines[0].hard[0].kind, Kind::AtLeast(252.0), "经济档先按 2 台/AP 做硬门槛");
+        assert_eq!(d.ctx.get("panel_ap_units").map(String::as_str), Some("126"));
+        assert_eq!(d.ctx.get("panel_gateway_base").map(String::as_str), Some("0"));
     }
 
     #[test]
@@ -12069,53 +13316,108 @@ mod d823_wan_bandwidth_tests {
         xs.iter().map(|s| s.to_string()).collect()
     }
 
+    fn gateway(d: &Demand) -> &LineSpec {
+        d.lines.iter().find(|l| l.class.as_deref() == Some("gateway")).expect("网关层")
+    }
+
+    fn at_least(line: &LineSpec, slot: &str) -> Option<f64> {
+        line.hard.iter().find_map(|r| match &r.kind {
+            Kind::AtLeast(v) if r.slot == slot => Some(*v),
+            _ => None,
+        })
+    }
+
     #[test]
-    fn two_gigabit_lines_require_25g_gateway_port() {
+    fn two_gigabit_lines_need_two_gigabit_ports_not_25g() {
         let mut d = demand_with_gateway();
         let notes = set_wan_bandwidth(&mut d, &rates(&["1000", "1000"]), &[]);
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(d.ctx.get("wan_bandwidth_mbps").map(String::as_str), Some("2000"));
+        assert_eq!(d.ctx.get("wan_line_rates_mbps").map(String::as_str), Some("1000,1000"));
         let msg = apply_wan_bandwidth(&mut d).expect("应给出外网宽带门槛说明");
-        assert!(msg.contains("2000"), "{msg}");
-        assert!(msg.contains("2.5G"), "{msg}");
-        let gw = d.lines.iter().find(|l| l.class.as_deref() == Some("gateway")).unwrap();
-        assert!(
-            gw.hard.iter().any(|r| r.slot == "copper_2_5g_ports"
-                && matches!(r.kind, Kind::AtLeast(v) if (v - 1.0).abs() < 1e-9)),
-            "网关应拿到 2.5G 电口硬门槛：{:?}",
-            gw.hard
-        );
+        assert!(msg.contains("1000 / 1000") && msg.contains("2 个千兆电口"), "{msg}");
+        let gw = gateway(&d);
+        assert_eq!(at_least(gw, "copper_ports"), Some(2.0), "两路 1000M 各占一个千兆电口：{:?}", gw.hard);
+        assert!(gw.hard.iter().all(|r| r.slot != "copper_2_5g_ports"), "两路 1000M 不该卡 2.5G：{:?}", gw.hard);
     }
 
     #[test]
-    fn one_gigabit_line_leaves_gateway_on_gigabit() {
+    fn single_2000mbps_line_requires_one_25g_port() {
         let mut d = demand_with_gateway();
-        set_wan_bandwidth(&mut d, &rates(&["1000"]), &[]);
-        let msg = apply_wan_bandwidth(&mut d).expect("应说明按千兆口即可");
-        assert!(msg.contains("1000") && msg.contains("千兆口即可"), "{msg}");
-        let gw = d.lines.iter().find(|l| l.class.as_deref() == Some("gateway")).unwrap();
-        assert!(gw.hard.iter().all(|r| r.slot != "copper_2_5g_ports"));
+        set_wan_bandwidth(&mut d, &rates(&["2000"]), &[]);
+        let msg = apply_wan_bandwidth(&mut d).expect("应给出外网宽带门槛说明");
+        assert!(msg.contains("2000") && msg.contains("1 个 2.5G 电口"), "{msg}");
+        let gw = gateway(&d);
+        assert_eq!(at_least(gw, "copper_2_5g_ports"), Some(1.0), "{:?}", gw.hard);
+        assert_eq!(at_least(gw, "copper_ports"), Some(1.0), "{:?}", gw.hard);
     }
 
     #[test]
-    fn broadband_and_leased_lines_are_summed_together() {
+    fn two_2000mbps_lines_require_two_25g_ports() {
+        let mut d = demand_with_gateway();
+        set_wan_bandwidth(&mut d, &rates(&["2000", "2000"]), &[]);
+        let msg = apply_wan_bandwidth(&mut d).unwrap();
+        assert!(msg.contains("2 个 2.5G 电口"), "{msg}");
+        let gw = gateway(&d);
+        assert_eq!(at_least(gw, "copper_2_5g_ports"), Some(2.0), "{:?}", gw.hard);
+        assert_eq!(at_least(gw, "copper_ports"), Some(2.0), "{:?}", gw.hard);
+    }
+
+    #[test]
+    fn broadband_and_leased_lines_are_counted_per_line_not_summed() {
         let mut d = demand_with_gateway();
         set_wan_bandwidth(&mut d, &rates(&["1000"]), &rates(&["1000"]));
         assert_eq!(d.ctx.get("wan_bandwidth_mbps").map(String::as_str), Some("2000"));
+        assert_eq!(d.ctx.get("wan_line_rates_mbps").map(String::as_str), Some("1000,1000"));
         let msg = apply_wan_bandwidth(&mut d).unwrap();
-        assert!(msg.contains("2.5G"), "{msg}");
+        assert!(msg.contains("2 个千兆电口"), "{msg}");
+        let gw = gateway(&d);
+        assert_eq!(at_least(gw, "copper_ports"), Some(2.0));
+        assert!(gw.hard.iter().all(|r| r.slot != "copper_2_5g_ports"));
+        assert!(gw.hard.iter().all(|r| r.slot != "fiber_10g_ports"));
     }
 
     #[test]
-    fn above_2500mbps_requires_10g_port() {
+    fn three_gigabit_lines_require_three_ports_not_10g() {
         let mut d = demand_with_gateway();
         set_wan_bandwidth(&mut d, &rates(&["1000", "1000", "1000"]), &[]);
-        assert_eq!(d.ctx.get("wan_bandwidth_mbps").map(String::as_str), Some("3000"));
         let msg = apply_wan_bandwidth(&mut d).unwrap();
-        assert!(msg.contains("万兆"), "{msg}");
-        let gw = d.lines.iter().find(|l| l.class.as_deref() == Some("gateway")).unwrap();
-        assert!(gw.hard.iter().any(|r| r.slot == "fiber_10g_ports"));
-        assert!(gw.hard.iter().all(|r| r.slot != "copper_2_5g_ports"));
+        assert!(msg.contains("3 个千兆电口"), "{msg}");
+        let gw = gateway(&d);
+        assert_eq!(at_least(gw, "copper_ports"), Some(3.0));
+        assert!(gw.hard.iter().all(|r| r.slot != "fiber_10g_ports"));
+    }
+
+    #[test]
+    fn single_4000mbps_line_requires_10g_fiber() {
+        let mut d = demand_with_gateway();
+        set_wan_bandwidth(&mut d, &rates(&["4000"]), &[]);
+        let msg = apply_wan_bandwidth(&mut d).unwrap();
+        assert!(msg.contains("4000") && msg.contains("万兆光口"), "{msg}");
+        let gw = gateway(&d);
+        assert_eq!(at_least(gw, "fiber_10g_ports"), Some(1.0), "{:?}", gw.hard);
+        assert!(gw.hard.iter().all(|r| r.slot != "copper_ports"));
+    }
+
+    #[test]
+    fn single_12000mbps_line_requires_40g_fiber() {
+        let mut d = demand_with_gateway();
+        set_wan_bandwidth(&mut d, &rates(&["12000"]), &[]);
+        let msg = apply_wan_bandwidth(&mut d).unwrap();
+        assert!(msg.contains("40G"), "{msg}");
+        let gw = gateway(&d);
+        assert_eq!(at_least(gw, "fiber_40g_ports"), Some(1.0));
+    }
+
+    #[test]
+    fn mixed_gigabit_and_25g_lines_count_each_port_tier() {
+        let mut d = demand_with_gateway();
+        set_wan_bandwidth(&mut d, &rates(&["1000", "2000"]), &[]);
+        let msg = apply_wan_bandwidth(&mut d).unwrap();
+        assert!(msg.contains("2 个电口（其中 1 个 2.5G 电口）"), "{msg}");
+        let gw = gateway(&d);
+        assert_eq!(at_least(gw, "copper_ports"), Some(2.0));
+        assert_eq!(at_least(gw, "copper_2_5g_ports"), Some(1.0));
     }
 
     #[test]
@@ -12123,6 +13425,7 @@ mod d823_wan_bandwidth_tests {
         let mut d = demand_with_gateway();
         let notes = set_wan_bandwidth(&mut d, &rates(&["1000"]), &rates(&["", "2000"]));
         assert!(notes.iter().any(|n| n.contains("专线第 1 条未填速率")), "{notes:?}");
+        assert_eq!(d.ctx.get("wan_line_rates_mbps").map(String::as_str), Some("1000,2000"));
         assert_eq!(d.ctx.get("wan_bandwidth_mbps").map(String::as_str), Some("3000"));
     }
 
@@ -12130,7 +13433,11 @@ mod d823_wan_bandwidth_tests {
     fn blank_broadband_rate_defaults_to_1000() {
         let mut d = demand_with_gateway();
         set_wan_bandwidth(&mut d, &rates(&["1000", ""]), &[]);
-        assert_eq!(d.ctx.get("wan_bandwidth_mbps").map(String::as_str), Some("2000"));
+        assert_eq!(d.ctx.get("wan_line_rates_mbps").map(String::as_str), Some("1000,1000"));
+        apply_wan_bandwidth(&mut d).unwrap();
+        let gw = gateway(&d);
+        assert_eq!(at_least(gw, "copper_ports"), Some(2.0));
+        assert!(gw.hard.iter().all(|r| r.slot != "copper_2_5g_ports"));
     }
 
     #[test]
@@ -12145,7 +13452,7 @@ mod d823_wan_bandwidth_tests {
     }
 
     #[test]
-    fn broadband_alone_adds_gateway_and_applies_speed_requirement() {
+    fn broadband_alone_adds_gateway_and_applies_per_line_ports() {
         let mut d = parse_demand(
             r#"{"title":"单层","lines":[{"label":"接入交换机","class":"switch","qty":2,"hard":[{"slot":"copper_ports","at_least":24}]}]}"#,
         )
@@ -12156,7 +13463,384 @@ mod d823_wan_bandwidth_tests {
         let gw = d.lines.iter().find(|l| l.class.as_deref() == Some("gateway")).expect("网关层");
         assert!(gw.label.contains("按外网宽带补的"), "{}", gw.label);
         apply_wan_bandwidth(&mut d).unwrap();
-        let gw = d.lines.iter().find(|l| l.class.as_deref() == Some("gateway")).unwrap();
-        assert!(gw.hard.iter().any(|r| r.slot == "copper_2_5g_ports"));
+        let gw = gateway(&d);
+        assert!(at_least(gw, "copper_ports").unwrap_or(0.0) >= 2.0, "{:?}", gw.hard);
+        assert!(gw.hard.iter().all(|r| r.slot != "copper_2_5g_ports"));
+    }
+
+    #[test]
+    fn existing_lower_threshold_is_raised_to_line_count() {
+        let mut d = parse_demand(
+            r#"{"title":"外网宽带测试","lines":[
+                {"label":"出口网关","class":"gateway","qty":1,"hard":[{"slot":"copper_2_5g_ports","at_least":1}]}
+            ]}"#,
+        )
+        .unwrap();
+        set_wan_bandwidth(&mut d, &rates(&["2000", "2000"]), &[]);
+        let msg = apply_wan_bandwidth(&mut d).unwrap();
+        assert!(msg.contains("2 个 2.5G 电口"), "{msg}");
+        assert_eq!(at_least(gateway(&d), "copper_2_5g_ports"), Some(2.0));
+    }
+
+    #[test]
+    fn legacy_total_only_ctx_is_treated_as_one_line() {
+        let mut d = demand_with_gateway();
+        d.ctx.insert("wan_bandwidth_mbps".into(), "2000".into());
+        let msg = apply_wan_bandwidth(&mut d).unwrap();
+        assert!(msg.contains("1 个 2.5G 电口"), "{msg}");
+        assert_eq!(at_least(gateway(&d), "copper_2_5g_ports"), Some(1.0));
+    }
+}
+
+#[cfg(test)]
+mod tier_tradeoff_tests {
+    use super::*;
+
+    fn sw_cand(sku: &str, cost: f64, managed: bool, poe: bool, f10g: bool) -> Cand {
+        let mut supply = Supply::new();
+        supply.insert("copper_ports".into(), 24.0);
+        if managed {
+            supply.insert("__managed".into(), 1.0);
+        }
+        if poe {
+            supply.insert("poe_budget_w".into(), 370.0);
+        }
+        if f10g {
+            supply.insert("fiber_10g_ports".into(), 2.0);
+        }
+        Cand {
+            sku: sku.into(),
+            series: None,
+            cls: Some("switch".into()),
+            price: cost * 2.0,
+            cost,
+            grade: ictwb_schema::Grade::E1,
+            supply,
+            facts: vec![ictwb_match::Fact {
+                slot: "copper_ports".into(),
+                value: Some(24.0),
+                tier: None,
+                grade: ictwb_evidence::Grade::E1,
+                manual_entry: false,
+                verified: true,
+            }],
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+            gateway_model: None,
+            gateway_lock: None,
+        }
+    }
+
+    fn gw_cand(
+        sku: &str,
+        cost: f64,
+        capacity: f64,
+        wireless: bool,
+        sdwan_branches: f64,
+        sdwan_cameras: f64,
+    ) -> Cand {
+        let mut supply = Supply::new();
+        supply.insert("copper_ports".into(), 5.0);
+        supply.insert("client_capacity".into(), capacity);
+        supply.insert("sdwan".into(), 1.0);
+        supply.insert("sdwan_branches".into(), sdwan_branches);
+        supply.insert("sdwan_camera_endpoints".into(), sdwan_cameras);
+        supply.insert("sdwan_throughput_mbps".into(), 300.0);
+        if wireless {
+            supply.insert("wifi_standard".into(), 6.0);
+            supply.insert("wifi_rate_mbps".into(), 2976.0);
+        }
+        Cand {
+            sku: sku.into(),
+            series: None,
+            cls: Some("gateway".into()),
+            price: cost * 2.0,
+            cost,
+            grade: ictwb_schema::Grade::E1,
+            facts: supply
+                .iter()
+                .map(|(slot, v)| ictwb_match::Fact {
+                    slot: slot.clone(),
+                    value: Some(*v),
+                    tier: None,
+                    grade: ictwb_evidence::Grade::E1,
+                    manual_entry: false,
+                    verified: true,
+                })
+                .collect(),
+            supply,
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+            gateway_model: None,
+            gateway_lock: None,
+        }
+    }
+
+    fn one_gateway_demand(title: &str, extra_hard: Vec<Requirement>) -> Demand {
+        let mut hard = vec![
+            Requirement { slot: "sdwan".into(), kind: Kind::AtLeast(1.0) },
+            Requirement { slot: "sdwan_camera_endpoints".into(), kind: Kind::AtLeast(6.0) },
+            Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(2.0) },
+        ];
+        hard.extend(extra_hard);
+        Demand {
+            title: title.into(),
+            lines: vec![LineSpec {
+                label: "门店出口网关".into(),
+                class: Some("gateway".into()),
+                qty: 1,
+                hard,
+                expect: Vec::new(),
+                models: Vec::new(),
+                need_poe_budget: false,
+                layer: None,
+                auto_added: false,
+            }],
+            rules: Vec::new(),
+            ctx: BTreeMap::new(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        }
+    }
+
+    fn one_switch_demand(title: &str) -> Demand {
+        Demand {
+            title: title.into(),
+            lines: vec![LineSpec {
+                label: "有线接入".into(),
+                class: Some("switch".into()),
+                qty: 1,
+                hard: vec![Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(24.0) }],
+                expect: Vec::new(),
+                models: Vec::new(),
+                need_poe_budget: false,
+                layer: None,
+                auto_added: false,
+            }],
+            rules: Vec::new(),
+            ctx: BTreeMap::new(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        }
+    }
+
+    #[test]
+    fn single_line_switch_balanced_is_managed_and_performance_is_fast() {
+        let d = one_switch_demand("24口交换机");
+        let cands = vec![
+            sw_cand("A-NON", 349.0, false, false, false),
+            sw_cand("B-MAN", 519.0, true, false, false),
+            sw_cand("C-POE", 1210.0, true, true, false),
+            sw_cand("Z-FAST", 881.0, true, false, true),
+        ];
+        let cfg = ictwb_scoring::Config::default();
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let (_, sets, _) = plan_all_tiers_full(&d, &cands, &cfg, &known, None, &[], &Rig::none());
+        let pick = |t: Tier| sets.iter().find(|s| s.tier == t).and_then(|s| s.rows.first()).map(|r| r.cand.sku.clone());
+        assert_eq!(pick(Tier::Economy).as_deref(), Some("A-NON"));
+        assert_eq!(pick(Tier::Balanced).as_deref(), Some("B-MAN"), "均衡档不能还是非网管");
+        assert_eq!(pick(Tier::Performance).as_deref(), Some("Z-FAST"), "性能档优先万兆上联、不带没要求的 PoE");
+    }
+
+    #[test]
+    fn gateway_without_wireless_request_never_picks_wifi_router() {
+        // D-875：只做 SD-WAN 出口、没要无线时，便宜 / 带机量更高的无线网关不能进来。
+        let d = one_gateway_demand("异地组网门店出口网关", Vec::new());
+        let cands = vec![
+            gw_cand("GW-WIFI-CHEAP", 300.0, 160.0, true, 32.0, 60.0),
+            gw_cand("GW-WIRED-A", 520.0, 100.0, false, 32.0, 60.0),
+            gw_cand("GW-WIRED-B", 719.0, 200.0, false, 32.0, 60.0),
+            gw_cand("GW-WIRED-C", 772.0, 200.0, false, 64.0, 150.0),
+        ];
+        let cfg = ictwb_scoring::Config::default();
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let (_, sets, _) = plan_all_tiers_full(&d, &cands, &cfg, &known, None, &[], &Rig::none());
+        for set in &sets {
+            let sku = set.rows[0].cand.sku.as_str();
+            assert_ne!(sku, "GW-WIFI-CHEAP", "{}档不得配无需求的无线网关", set.tier.label());
+            assert!(!set.rows[0].cand.supply.contains_key("wifi_standard"));
+        }
+    }
+
+    #[test]
+    fn gateway_with_explicit_wireless_request_can_pick_wifi_router() {
+        // 明写无线路由 / 带无线时放开无线网关。
+        let d = one_gateway_demand("无线路由器", Vec::new());
+        let cands = vec![
+            gw_cand("GW-WIFI-A", 300.0, 160.0, true, 32.0, 60.0),
+            gw_cand("GW-WIRED-A", 520.0, 160.0, false, 32.0, 60.0),
+        ];
+        let cfg = ictwb_scoring::Config::default();
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let (_, sets, _) = plan_all_tiers_full(&d, &cands, &cfg, &known, None, &[], &Rig::none());
+        let econ = sets
+            .iter()
+            .find(|s| s.tier == Tier::Economy)
+            .map(|s| s.rows[0].cand.sku.clone());
+        assert_eq!(econ.as_deref(), Some("GW-WIFI-A"), "明确要无线时应可选无线网关");
+    }
+
+    #[test]
+    fn explicit_ac_below_tier_threshold_is_dropped_and_gateway_manages_aps() {
+        let mut d = one_gateway_demand("17台AP + 2.5G路由器(AC管理)", Vec::new());
+        d.lines.insert(
+            0,
+            LineSpec {
+                label: "AP".into(),
+                class: Some("ap".into()),
+                qty: 17,
+                hard: Vec::new(),
+                expect: Vec::new(),
+                models: Vec::new(),
+                need_poe_budget: false,
+                layer: None,
+                auto_added: false,
+            },
+        );
+        d.lines.push(LineSpec {
+            label: "AC控制器".into(),
+            class: Some("ac".into()),
+            qty: 1,
+            hard: Vec::new(),
+            expect: Vec::new(),
+            models: Vec::new(),
+            need_poe_budget: false,
+            layer: None,
+            auto_added: false,
+        });
+        let mut ap = sw_cand("AP-1", 200.0, false, false, false);
+        ap.cls = Some("ap".into());
+        let mut ac = sw_cand("AC-BIG", 3000.0, false, false, false);
+        ac.cls = Some("ac".into());
+        ac.supply.insert("mesh_managed_devices".into(), 500.0);
+        let mut gw = gw_cand("GW-2G5-AC", 500.0, 100.0, false, 32.0, 60.0);
+        gw.supply.insert("ac_wall_aps".into(), 128.0);
+        gw.supply.insert("ac_normal_aps".into(), 64.0);
+        let cands = vec![ap, ac, gw];
+        let cfg = ictwb_scoring::Config::default();
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let (_, sets, notices) = plan_all_tiers_full(&d, &cands, &cfg, &known, None, &[], &Rig::none());
+        assert_eq!(sets.len(), 3);
+        for set in &sets {
+            assert!(
+                !set.rows.iter().any(|r| r.cand.cls.as_deref() == Some("ac")),
+                "{}档 17 台 AP 未达阈值，不应出现独立 AC",
+                set.tier.label()
+            );
+            assert!(
+                set.rows.iter().any(|r| r.cand.sku == "GW-2G5-AC"),
+                "{}档应由网关内置 AC 管理 AP",
+                set.tier.label()
+            );
+        }
+        assert!(
+            notices.iter().any(|n| n.contains("未达独立 AC 阈值") && n.contains("网关内置 AC")),
+            "{notices:?}"
+        );
+
+        // 达到性能档阈值 100 台时，性能档允许保留显式 AC 行。
+        let mut d100 = d.clone();
+        d100.lines[0].qty = 100;
+        let (_, sets100, _) = plan_all_tiers_full(
+            &d100,
+            &cands,
+            &cfg,
+            &known,
+            None,
+            &[],
+            &Rig::none(),
+        );
+        let perf = sets100.iter().find(|s| s.tier == Tier::Performance).expect("性能档");
+        assert!(
+            perf.rows.iter().any(|r| r.cand.cls.as_deref() == Some("ac")),
+            "100 台 AP 达到性能档阈值，应保留显式 AC"
+        );
+        let econ = sets100.iter().find(|s| s.tier == Tier::Economy).expect("经济档");
+        assert!(
+            !econ.rows.iter().any(|r| r.cand.cls.as_deref() == Some("ac")),
+            "100 台 AP 未达经济档 200 阈值，经济档不应配独立 AC"
+        );
+    }
+
+    #[test]
+    fn explicit_non_managed_keeps_balanced_exception() {
+        let d = one_switch_demand("24口非网管交换机");
+        let cands = vec![
+            sw_cand("A-NON", 349.0, false, false, false),
+            sw_cand("B-MAN", 519.0, true, false, false),
+        ];
+        let cfg = ictwb_scoring::Config::default();
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let (_, sets, _) = plan_all_tiers_full(&d, &cands, &cfg, &known, None, &[], &Rig::none());
+        let bal = sets.iter().find(|s| s.tier == Tier::Balanced).and_then(|s| s.rows.first()).map(|r| r.cand.sku.clone());
+        assert_eq!(bal.as_deref(), Some("A-NON"), "客户明说非网管时不强制网管机型");
+    }
+
+    fn auto_sub(from: &str, to: &str, scope: &str) -> BTreeMap<String, Vec<Sub>> {
+        let mut subs: BTreeMap<String, Vec<Sub>> = BTreeMap::new();
+        subs.insert(
+            from.to_ascii_uppercase(),
+            vec![Sub {
+                from: from.into(),
+                to: to.into(),
+                relation: "successor".into(),
+                scope: scope.into(),
+                note: None,
+            }],
+        );
+        subs
+    }
+
+    #[test]
+    fn global_auto_substitution_never_outputs_original_model() {
+        // 单行无点名交换机：最便宜的原型号被设为「自动替换」后，经济档也不能再选它
+        let d = one_switch_demand("24口交换机");
+        let cands = vec![
+            sw_cand("A-OLD", 349.0, false, false, false),
+            sw_cand("B-NEW", 519.0, true, false, false),
+            sw_cand("Z-FAST", 881.0, true, false, true),
+        ];
+        let subs = auto_sub("A-OLD", "B-NEW", "auto");
+        let cfg = ictwb_scoring::Config::default();
+        let known = ictwb_match::rule_text::Known { slots: &[], models: &[] };
+        let (_, sets, _) = plan_all_tiers_full(&d, &cands, &cfg, &known, Some(&subs), &[], &Rig::none());
+        for set in &sets {
+            assert!(
+                set.rows.iter().all(|r| !r.cand.sku.eq_ignore_ascii_case("A-OLD")),
+                "{} 档不许输出被自动替换的原型号",
+                set.tier.label()
+            );
+        }
+        let econ = sets.iter().find(|s| s.tier == Tier::Economy).and_then(|s| s.rows.first()).map(|r| r.cand.sku.clone());
+        assert_eq!(econ.as_deref(), Some("B-NEW"), "经济档应落到替代后的型号");
+    }
+
+    #[test]
+    fn global_auto_substitution_only_applies_to_auto_scope_and_follows_chains() {
+        let cands = vec![
+            sw_cand("A-OLD", 349.0, false, false, false),
+            sw_cand("B-MID", 519.0, true, false, false),
+            sw_cand("C-FINAL", 881.0, true, false, true),
+        ];
+        // 仅「提示可替代」的 ask 不参与全局替换
+        let ask = auto_sub("A-OLD", "B-MID", "ask");
+        let kept = apply_auto_substitutions(&cands, &ask);
+        assert!(kept.iter().any(|c| c.sku == "A-OLD"), "ask 只提示，不能强制替换");
+        // 链式自动替换 A→B→C，只允许最终目标 C 出现
+        let mut chain = auto_sub("A-OLD", "B-MID", "auto");
+        chain.extend(auto_sub("B-MID", "C-FINAL", "auto"));
+        let mapped = apply_auto_substitutions(&cands, &chain);
+        assert!(mapped.iter().all(|c| c.sku == "C-FINAL"), "链式替换只保留最终目标：{:?}", mapped.iter().map(|c| &c.sku).collect::<Vec<_>>());
+        // 循环 A→B→A：不输出任何一台
+        let mut cycle = auto_sub("A-OLD", "B-MID", "auto");
+        cycle.extend(auto_sub("B-MID", "A-OLD", "auto"));
+        let cyc = apply_auto_substitutions(&cands, &cycle);
+        assert!(cyc.iter().all(|c| c.sku == "C-FINAL"), "循环替代的原型号必须全部剔除");
     }
 }

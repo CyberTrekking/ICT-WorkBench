@@ -2,6 +2,7 @@ contract_id: tech-baseline
 schema_version: 1
 decision_ref: D-208
 status: locked
+single_shell: "2026-12-25 用户确认删除 A 版（D-906，并入 decision-log）：当前仅 B 版（Tauri 2 + React 19 + Vite 8）单壳；下列 Swift/Xcode/Apple 框架探针与历史锁点仅作 M0 留痕，不再构成当前交付要求。"
 measured_local:
   captured_at: "2026-12-04"
   macOS: "27.3 (26C5056a)"
@@ -15,22 +16,24 @@ measured_local:
   rustc: "1.100.1"
   cargo: "1.100.1"
   rustup: "1.29.3"
-  uniffi_bindgen: "0.33.0"
   tauri_cli: "2.13.0"
   note: "事实层实测，non-binding；不构成版本锁定"
 audit_check:
   checked_at: "2026-12-04"
   npm_latest_vs_lock:
-    svelte: { lock: "5.60.0", npm_latest: "5.60.2", note: "patch 漂移，仍 5.x 稳定线" }
+    react: { lock: "19.3.1", npm_latest: "19.3.1", note: "B 版 React 19 函数组件（D-905 同步）" }
+    react_dom: { lock: "19.3.1", npm_latest: "19.3.1", note: "与 react 同版本" }
     vite:   { lock: "8.4.1", npm_latest: "8.4.1", note: "一致" }
+    vite_plugin_react: { lock: "6.4.0", npm_latest: "6.4.0", note: "B 版 Vite React 插件（D-905）" }
+    ui_sdk: { note: "D-905 已移除 @ui-sdk/core、@ui-sdk/react 与 three；B 版改用原生 DOM 控件，不引用预发布版本依赖" }
     tauri_cli: { lock: "2.13.0", npm_latest: "2.13.0", note: "@tauri-apps/cli 一致" }
-    typescript: { npm_latest: "7.0.2", note: "2026-12-05 拍板：TS 跟随 latest stable、不锁版本，toolchain 不登记 locked_version；禁项 TS 7.1 beta 仍见 forbidden 行；不锁策略的门禁约束待 1.8 审查" }
+    typescript: { npm_latest: "7.0.2", note: "D-905 已从 B 版移除 TypeScript 依赖（源码为 JSX/MJS，构建不依赖 TS）；forbidden 的 TypeScript 7.1 系列不进入 B 版依赖树" }
   crates:
-    uniffi_bindgen: "本机 0.33.0；crates API 403 限流未取到官方 latest，待源可达复核"
-    rusqlite: { locked: "0.43.0", features: ["bundled"], locked_at: "2026-12-08", ref: "第 82 轮 T12 裁定 SQLite 选 bundled（system 会让 A/B 两版链不同引擎，违反 D-027）", transitive: { libsqlite3-sys: "0.40.0" } }
+    rusqlite: { locked: "0.43.0", features: ["bundled"], locked_at: "2026-12-08", ref: "第 82 轮 T12 裁定 SQLite 选 bundled（system 会让壳层与 core 链不同引擎，违反 D-027；现仅 B 版单壳，沿用 bundled）", transitive: { libsqlite3-sys: "0.40.0" } }
     serde_json: { locked: "1.0.154", locked_at: "2026-12-08", ref: "M1 抓取解析层（core/fetch 离线解析 + 回放）用，只解析不序列化；选精确版本而不是 ^1，避免 lock 自漂；与 ureq 同一 crate 同批锁点" }
-    ureq: { locked: "3.1.4", locked_at: "2026-12-08", ref: "C-81-3：版本须与 core/fetch 的 HttpFetcher 同提交钉住；选 ureq 不选 reqwest，因 reqwest 引 tokio → 3.12 黑名单 → 锁要换 tokio::sync" }
-  sdk_frameworks_present: [Vision, VisionKit, PDFKit, AppIntents, SwiftUI]
+    ureq: { locked: "3.1.4", locked_at: "2026-12-08", ref: "C-81-3：版本须与 core/fetch 的 HttpFetcher 同提交钉住；选 ureq 不选 reqwest，因 reqwest 引 tokio → 3.12 黑名单 → 锁要换 tokio::sync；D-905 官网原生补参沿用同一锁点" }
+    zip: { locked: "9.9.0", locked_at: "2026-12-25", ref: "D-905 B 版原生 Excel 导出打包 OOXML（Stored 压缩，不引额外压缩依赖）" }
+    tauri_plugin_dialog: { locked: "2.9.0", locked_at: "2026-12-25", ref: "D-905 B 版系统保存/选文件对话框（连带 rfd 0.18.0、tauri-plugin-fs 2.8.x）" }
   sdk_symbol_check:
     document_api: { WritableDocument: "命中", ReadableDocument: "命中", DocumentCreationSource: "命中但 macOS 不可用", NewDocumentButton: "命中（macOS 15+ 可编译）" }
     app_intents: "框架与接口在位（Intent/Entity 接口大量命中）；AppIntent 协议完整实现已编译通过"
@@ -55,25 +58,23 @@ audit_check:
     apple_doc_check: "2026-12-05 已核对官方文档：AppIntent macOS 13.0+、VNRecognizeTextRequest macOS 10.15+、二者 availableLanguages 均含 zh-CN。另：初稿称「static var title 计算属性在 Swift 6 下报 MutableGlobalVariable」系归因错误，已撤回——计算属性只读、不触发该诊断；真因是 `#MutableGlobalVariable` 命中**任何可变 static 存储属性**，与成员名无关。变体矩阵实测（v1–v4 + c1–c5）：两个都写 var → 两条 error（title + description）；只 title 是 var → 报 title；只 description 是 var → 报 description；都写 let → rc=0；`nonisolated(unsafe)` → rc=0；**属性级** `@MainActor` → rc=0；普通 struct（非 AppIntent）→ rc=1 同样报 `#MutableGlobalVariable`；计算属性 → rc=0；**类型级** `@MainActor struct: AppIntent` → rc=1 报 `#ConformanceIsolation`（另一类错误，与属性级不可合并表述）。诊断仅在 -swift-version 6 下出现（2026-12-05 纠正 + 复跑，stderr 见 .local/xcode-probe/stderr-probe/stderr-evidence.md）"
   region_availability_status: "三条件进度（2026-12-05）：① 可编译=证成（swiftc 整文件 rc=0）；② 可运行=证成（窄口径：Vision OCR / Liquid Glass 真实窗口渲染 / 0 网络连接，各跑一遍，本机国内网络环境）；③ 行为与文档一致=未证（只核到最低 macOS 版本、availableLanguages 语言清单、符号存在性三类元数据，未核对任何 API 的参数语义 / 返回值 / 错误条件；App Intents 链路跑通只说明系统接受 bundle）。边界：不证「Shortcuts 界面可见并可点击」（需人工 GUI，属 M5 对拍）；不证 Siri 侧完整（ad-hoc 无 Team ID）。是否放开地域可用性边界仍须用户拍板 + 1.8 审查"
   pending_recheck:
-    - "crates.io 源可达后复核 uniffi_bindgen 官方 latest 与锁点"
     - "Xcode 27.2 真实工程编译复核 Liquid Glass 清单符号名 —— 2026-12-05 已用 swiftc 等价方法完成（未建 .xcodeproj，理由见 reports/m0-xcode-compile-probe.md）；5 符号全部编译通过"
     - "Apple Developer 官方文档核对 Vision/App Intents 在 macOS 27 的可用性与行为 —— 2026-12-05 已完成：AppIntent macOS 13.0+、VNRecognizeTextRequest macOS 10.15+、均含 zh-CN（见 runtime_probe.apple_doc_check）"
     - "国内实机运行验证 Vision / App Intents / Liquid Glass 行为一致 —— 2026-12-05 已验 Vision OCR 与 Liquid Glass（真实窗口截图 + 0 网络连接，见 runtime_probe）；App Intents 仅编译过，系统注册仍需 .app bundle，未验"
     - "TypeScript 锁点口径已拍板（2026-12-05）：跟随 latest stable、不锁版本；不锁策略的门禁约束待 1.8 审查"
     - "首版包管理器已拍板（2026-12-05）：npm；pnpm 不参与本项目工具链"
 toolchain:
-  svelte: { locked_version: "5.60.0", npm_latest: "5.60.2", candidate_evidence: ["locked 5.60.0；npm latest 5.60.2（patch 漂移，仍 5.x 稳定线）"] }
-  vite:   { locked_version: "8.4.1", npm_latest: "8.4.1", candidate_evidence: ["locked 8.4.1；npm latest 8.4.1 一致"] }
-  vite_plugin_svelte:
-    locked_version: "7.3.3"
-    npm_latest: "7.3.3"
+  react: { locked_version: "19.3.1", npm_latest: "19.3.1", candidate_evidence: ["ui-tauri/package.json + package-lock.json 实测 19.3.1（D-905 技术基线同步）"] }
+  react_dom: { locked_version: "19.3.1", npm_latest: "19.3.1", candidate_evidence: ["与 react 同版本，ui-tauri/package-lock.json 锁定"] }
+  vite:   { locked_version: "8.4.1", npm_latest: "8.4.1", candidate_evidence: ["locked 8.4.1；ui-tauri/package-lock.json 实测一致"] }
+  vite_plugin_react:
+    locked_version: "6.4.0"
+    npm_latest: "6.4.0"
     license: "MIT"
-    peer_dependencies: "svelte ^5.46.4 / vite ^8.0.0（上游 peer 另有 8.0.0 预发布备选，本仓不采用）"
+    peer_dependencies: "vite ^8.0.0"
     candidate_evidence:
-      - "locked 7.3.3（ui-tauri/package.json + package-lock.json 精确版本，M5 第一项 D-774 引入）"
-      - "npm view @sveltejs/vite-plugin-svelte@7.3.3 实测 version=7.3.3 license=MIT；peerDependencies svelte ^5.46.4 / vite ^8.0.0（另有 8.0.0 预发布备选，不采用）"
-    locked_by: "D-775（M5 第二项；T28 audit=V111 观察收口，既有锁点未改版）"
-  uniffi: { locked_version: "0.33.0", candidate_evidence: ["0.33.0 (local uniffi-bindgen --version 实测)"] }
+      - "locked 6.4.0（ui-tauri/package.json + package-lock.json 精确版本；D-905 替代 vite-plugin-svelte）"
+    locked_by: "D-905（B 版技术基线同步 React 19；@ui-sdk/core、@ui-sdk/react、three 与 TypeScript 依赖已移除）"
   tauri:
     locked_version: "2.13.0"
     status: locked
@@ -82,7 +83,7 @@ toolchain:
       npm_latest: "2.13.0"
       doc_series: "2.12.x"
       old_lockpoint: "2.12.7"
-forbidden: [alpha, beta, preview, "Tauri 3", "TypeScript 7.1", "Svelte 6"]
+forbidden: [alpha, beta, preview, "Tauri 3", "TypeScript 7.1", "Svelte 6", "@ui-sdk/core", "@ui-sdk/react"]
 region_availability: user-configured
 lock_note: "按 3.12 本地实测锁定（candidate_evidence/local_cli/npm_latest）；地域可用性仅登记为 user-configured，不写品牌/地区细节；status=locked 仅表技术版本锁点，不构成 M0 放行"
 
@@ -90,11 +91,37 @@ m3_ingest_parsers:
   decided_by: D-626
   status: locked
   locked_by: "D-628（2026-12-14，T28 round=490 ALLOW + §3 依赖裁定）"
-  note: "M0 已由 T28 出 ALLOW、门禁 PASS=28 FAIL=0；3a 可接生产路径；扫描件仍只走本地 Tesseract"
+  note: "M0 已由 T28 出 ALLOW、门禁 PASS=28 FAIL=0；3a 可接生产路径；扫描件走本地 OCR（D-888 / D-894：随包 PP-OCRv6 首选，不再接入 Vision；Tesseract 仅开发/旧包兼容回退；A 版已按 D-906 删除）"
   primary: { crate: anydoc, locked: "0.2.5", license: MIT, capability: "Office+CSV+文本PDF → GFM；表格带表头/合并单元格", network: none, ml_models: none }
   transitive: { zip: "9.5.1", zeroize: "1.9.2" }
   zeroize_bump: "1.8.1 → 1.9.2（anydoc→zip 9.5.1 要求 ^1.9；本项目不直接使用；cargo test 827/0 通过）。T28 round=490 §3 判定：属已锁点依赖被动升级，不违规、补锁点即闭合（D-628）；回退 anydoc 仅作备选，代价=丢 docx/pptx 与表格结构"
   optional_off_by_default: { crate: xberg, locked: "1.5.5", license: MIT, why_off: "布局/表格为 ML 模型，权重需 cache warm 预置或 Hugging Face 获取；随包即第三方权重数≠0，撞 M6 指标" }
   rejected: { extractous: "0.3.0 Apache-2.0，Tika 原生 FFI 构建重、表格弱" }
-  ocr_scan: { backend: tesseract, mode: "本地；不重建单元格；结构缺失明示缺口", packaging: "macOS 不自带，包体 ≤150MB 需实测；正式随包与锁点留 M5 拍板" }
-  pdf_raster: { crate: hayro, locked: "0.10.0", license: "Apache-2.0 OR MIT", locked_by: "D-765（用户 2026-12-17 选择窗拍板方案 B：core/ingest 纯 Rust 跨平台栅格化，两版共用）", capability: "纯 Rust CPU 把扫描 PDF 整份逐页栅格化为内存 PNG 页图（2.0×、白底）；无外部二进制、无模型权重、无网络", why: "AnyDoc 命中 NeedsOcr 时整份逐页转图 → 本地 Tesseract 原文，整份 C 档 E_NO_HEAD_TABLE；不重建单元格/表格结构、不自动建层", binary_delta: "parse_doc_table 同机同 profile 实测：release 11,652,384 → 18,535,808 B（+6,883,424 B ≈ +6.56 MiB）；debug 49,622,176 → 80,762,480 B（+31,140,304 B ≈ +29.70 MiB）", lock_note: "仅新增 hayro 及传递依赖；既有锁点版本未升级（Cargo.lock 仅新增包 + 1 处依赖引用消歧）" }
+  ocr_scan:
+    decision_ref: D-888
+    locked_by: "用户 2026-12-21「目标开箱即用，重新评估」→「按建议三端推进」"
+    backend: "PP-OCRv6 small（qppocr 0.5.0 纯 Rust 推理，B 版随包首选，进程级 Engine 缓存 + 启动预热）+ 本地 Tesseract TSV（仅开发/旧包兼容回退；D-894 起不再接 Vision）"
+    mode: "本地；清晰表格截图按文字坐标重建网格后归槽（D-886）；扫描 PDF/单列文字/照片/拓扑图仍不重建、明示缺口"
+    packaging: "B 版构建前 scripts/prepare_tauri_ocr.py 下载并 SHA-256 校验模型到 ui-tauri/src-tauri/resources/ppocr → Tauri bundle.resources → ppocr/（macOS Contents/Resources/ppocr，Windows exe 目录，Linux /usr/lib/<productName>/ppocr）；Tauri setup 用 resource_dir()/ppocr 注入 core；模型不提交 git，构建期缺模型直接失败；仅保留 Tesseract 作开发/旧包兜底（A 版已按 D-906 删除，不再保留 Xcode Copy PP-OCR 构建阶段）"
+    ppocr:
+      crate: qppocr
+      locked: "0.5.0"
+      license: "MIT OR Apache-2.0"
+      runtime: "纯 Rust（无 ONNX Runtime/原生动态库；x86_64 AVX2 / aarch64 NEON 自动分派）"
+      model: "PP-OCRv6 small（det + rec）+ ppocrv6_dict.txt"
+      model_license: "Apache-2.0"
+      model_bytes: 31114837
+      model_sha256:
+        small/det.onnx: "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e"
+        small/rec.onnx: "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"
+        dict.txt: "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d"
+      source: "ModelScope PaddlePaddle/PP-OCRv6_small_{det,rec}_onnx + PaddleOCR v3.7.0 ppocrv6_dict.txt（脚本列出镜像与哈希，运行期不联网）"
+      manifest_script: scripts/prepare_tauri_ocr.py
+      build_wrapper: scripts/prepare_tauri_ocr.mjs
+      offline_runtime: true
+      network_calls: false
+      network_note: "纯 Rust 本地推理，无外网连接、无 Token，也无本机回环监听"
+      token_or_credential_fields: false
+      lock_note: "新增 qppocr/qppocr-core/qppocr-kernels 0.5.0（MIT OR Apache-2.0）与传递依赖；既有锁点未升级"
+  pdf_raster: { crate: hayro, locked: "0.10.0", license: "Apache-2.0 OR MIT", locked_by: "D-765（用户 2026-12-17 选择窗拍板方案 B：core/ingest 纯 Rust 跨平台栅格化，B 版单壳使用）", capability: "纯 Rust CPU 把扫描 PDF 整份逐页栅格化为内存 PNG 页图（2.0×、白底）；无外部二进制、无模型权重、无网络", why: "AnyDoc 命中 NeedsOcr 时整份逐页转图 → 本地 OCR 原文（有随包 PP-OCR 时走 PP-OCR，否则 Tesseract），整份 C 档 E_NO_HEAD_TABLE；不重建单元格/表格结构、不自动建层", binary_delta: "parse_doc_table 同机同 profile 实测：release 11,652,384 → 18,535,808 B（+6,883,424 B ≈ +6.56 MiB）；debug 49,622,176 → 80,762,480 B（+31,140,304 B ≈ +29.70 MiB）", lock_note: "仅新增 hayro 及传递依赖；既有锁点版本未升级（Cargo.lock 仅新增包 + 1 处依赖引用消歧）" }
+  local_semantic_fallback: { decision_ref: D-876 / D-896, locked_by: "用户 2026-12-20 拍板「按建议继续吧」：规则优先 + 随包离线 Qwen3.5-0.8B 4bit + 原句核对 + 缺项追问；2026-12-23 用户拍板替换 v3-160", model: "Qwen3.5-0.8B（窄域 LoRA adapter-flat-v3-160 合并 GGUF Q4_K_M，D-896 接入）", model_license: "Apache-2.0", model_bytes: 529303168, model_sha256: "4f1ef60bb186bb177b06a50191c4108d6cda6fb53d9f1d5eb57d31f7fe10bb93", runtime: "llama.cpp b13547（官方 macOS arm64 预编译包 llama-cli + 11 个依赖 dylib）", runtime_license: MIT, manifest: models/local-semantic-manifest.yaml, packaging_script: scripts/vendor_local_model.py, offline: true, network_calls: false, network_calls_note: "无外网连接、无 Token；llama-cli 启动时绑定 127.0.0.1 临时回环端口（不含在 network_calls 口径内）；正常环境可运行，严格 sandbox-exec deny network* 下无法启动（failed to get a free port, rc=134），允许本机回环但拒绝外网的沙箱可运行", loopback_port_bind: true, token_or_credential_fields: false, cloud_fallback: false, policy: "第三方随包权重集=2（本项 Qwen3.5-0.8B + D-888 PP-OCRv6 small det/rec；模型与运行时随应用包预置，不提交 git、不运行时下载）；本模型只做字段候选抽取，不参与选型/硬约束/计价/证据", b_packaging: "B 版构建前 scripts/prepare_tauri_local_model.py 校验 .local/local-model 并拷到 ui-tauri/src-tauri/resources/local-model → Tauri bundle.resources local-model/ → setup configure_local_model_dir(resource_dir()/local-model)；scripts/check_tauri_local_model_bundle.py 验证包内权重锁点、干净环境语义兜底与 codesign" }

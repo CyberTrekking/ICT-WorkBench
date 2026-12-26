@@ -1,0 +1,35 @@
+{
+  "version": "semantic-flat-v1",
+  "prompt_file": "prompt.txt",
+  "text_placeholder": "{{TEXT}}",
+  "schema_keys": [
+    "intent",
+    "stores",
+    "cameras_per_store",
+    "cameras_total",
+    "cameras",
+    "wan_mbps",
+    "hq_display"
+  ],
+  "intent_values": [
+    "multi_site_cctv",
+    "cross_site_cctv",
+    "other",
+    "unclear"
+  ],
+  "numeric_keys": [
+    "stores",
+    "cameras_per_store",
+    "cameras_total",
+    "cameras",
+    "wan_mbps"
+  ],
+  "bool_keys": [
+    "hq_display"
+  ],
+  "require_exact_keys": true,
+  "enable_thinking": false,
+  "max_new_tokens": 120,
+  "max_seq_tokens": 576,
+  "prompt_max_tokens_including_sample": 480
+}

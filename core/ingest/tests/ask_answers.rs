@@ -125,5 +125,5 @@ fn multi_site_is_recorded_without_faking_sdwan() {
     let f = write("ans-sites.json", r#"{"q_sites":"有"}"#);
     let log = apply_answers(&mut d, &f).unwrap();
     assert_eq!(d.ctx.get("need_sdwan").map(String::as_str), Some("true"));
-    assert!(log[0].contains("不会自动配"), "{log:?}");
+    assert!(log[0].contains("优先 SD-WAN"), "{log:?}");
 }

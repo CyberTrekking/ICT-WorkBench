@@ -4,7 +4,7 @@ status: pending
 decision_ref: D-106
 source: "M1 生成；权威实现在 core/registry/slot-registry.yaml，本契约与之逐项一致（门禁 slot_registry_parity 互校）"
 coverage: partial
-planned_total: 46
+planned_total: 210
 partial_rule: "partial 下产出的 R / judged_rate / params_empty 必须带 partial-registry 标记，不得作放行依据（第 82 轮 T12 裁定）"
 required_meta_contract: [slot_id, normalization_target_version]
 missing_policy: E3
@@ -42,6 +42,10 @@ slots:
   - {id: copper_gige_ports, version: 1, demand_key: null}
   - {id: combo_10g_ports, version: 1, demand_key: null, consumer: rule_only}
   - {id: client_capacity, version: 1, demand_key: terminals}
+  # D-859：网关内置 AC 可管理 AP 数（路由模式 / NBR 墙面、普通 AP 口径）
+  - {id: ac_route_aps, version: 1, demand_key: null}
+  - {id: ac_wall_aps, version: 1, demand_key: null}
+  - {id: ac_normal_aps, version: 1, demand_key: null}
   - {id: copper_2_5g_ports, version: 1, demand_key: null}
   - {id: copper_10g_ports, version: 1, demand_key: null, consumer: rule_only}
   - {id: combo_ports, version: 1, demand_key: null}
@@ -55,3 +59,160 @@ slots:
   - {id: uplink_split, version: 1, demand_key: null}
   - {id: web_managed, version: 1, demand_key: null, consumer: rule_only}
   - {id: industrial_grade, version: 1, demand_key: null, consumer: rule_only}
+  # D-869：网关安全/存储能力（官网参数直读）
+  - {id: behavior_audit, version: 1, demand_key: null}
+  - {id: stateful_firewall, version: 1, demand_key: null}
+  - {id: storage_builtin, version: 1, demand_key: null}
+  - {id: storage_expandable, version: 1, demand_key: null}
+  # D-874：网关 SD-WAN 能力（官网参数直读）
+  - {id: sdwan, version: 1, demand_key: null}
+  - {id: sdwan_branches, version: 1, demand_key: null}
+  - {id: sdwan_camera_endpoints, version: 1, demand_key: null}
+  - {id: sdwan_throughput_mbps, version: 1, demand_key: null}
+  # D-897：交换机二层功能能力（官网参数直读；Trunk 按接口/端口 VLAN 配置能力映射）
+  - {id: ieee8021q_vlan, version: 1, demand_key: null}
+  - {id: port_vlan, version: 1, demand_key: null}
+  - {id: trunk, version: 1, demand_key: null}
+  - {id: lacp, version: 1, demand_key: null}
+  - {id: dhcp_snooping, version: 1, demand_key: null}
+  - {id: stp, version: 1, demand_key: null}
+  - {id: rstp, version: 1, demand_key: null}
+  # D-900：用户选定的官网参数约束槽位（生成自 config/selected-param-constraints.json）
+  - {id: cap_p0977, version: 1, demand_key: null}
+  - {id: cap_p0982, version: 1, demand_key: null}
+  - {id: cap_p1041, version: 1, demand_key: null}
+  - {id: cap_p1043, version: 1, demand_key: null}
+  - {id: cap_p1312, version: 1, demand_key: null}
+  - {id: cap_p1324, version: 1, demand_key: null}
+  - {id: cap_p1387, version: 1, demand_key: null}
+  - {id: cap_p1396, version: 1, demand_key: null}
+  - {id: cap_p1471, version: 1, demand_key: null}
+  - {id: cap_p1473, version: 1, demand_key: null}
+  - {id: cap_p1514, version: 1, demand_key: null}
+  - {id: cap_p2757, version: 1, demand_key: null}
+  - {id: cap_p2760, version: 1, demand_key: null}
+  - {id: cap_p2808, version: 1, demand_key: null}
+  - {id: cap_p2876, version: 1, demand_key: null}
+  - {id: cap_p2974, version: 1, demand_key: null}
+  - {id: cap_p3062, version: 1, demand_key: null}
+  - {id: cap_p3516, version: 1, demand_key: null}
+  - {id: cap_p3520, version: 1, demand_key: null}
+  - {id: cap_p3523, version: 1, demand_key: null}
+  - {id: cap_p3524, version: 1, demand_key: null}
+  - {id: cap_p3544, version: 1, demand_key: null}
+  - {id: cap_p3551, version: 1, demand_key: null}
+  - {id: cap_p3553, version: 1, demand_key: null}
+  - {id: cap_p3557, version: 1, demand_key: null}
+  - {id: cap_p3563, version: 1, demand_key: null}
+  - {id: cap_p3576, version: 1, demand_key: null}
+  - {id: cap_p3577, version: 1, demand_key: null}
+  - {id: cap_p3581, version: 1, demand_key: null}
+  - {id: cap_p3587, version: 1, demand_key: null}
+  - {id: cap_p3600, version: 1, demand_key: null}
+  - {id: cap_p3601, version: 1, demand_key: null}
+  - {id: cap_p3603, version: 1, demand_key: null}
+  - {id: cap_p3605, version: 1, demand_key: null}
+  - {id: cap_p3606, version: 1, demand_key: null}
+  - {id: cap_p3607, version: 1, demand_key: null}
+  - {id: cap_p3608, version: 1, demand_key: null}
+  - {id: cap_p3609, version: 1, demand_key: null}
+  - {id: cap_p3610, version: 1, demand_key: null}
+  - {id: cap_p3611, version: 1, demand_key: null}
+  - {id: cap_p3612, version: 1, demand_key: null}
+  - {id: cap_p3613, version: 1, demand_key: null}
+  - {id: cap_p3614, version: 1, demand_key: null}
+  - {id: cap_p3615, version: 1, demand_key: null}
+  - {id: cap_p3616, version: 1, demand_key: null}
+  - {id: cap_p3619, version: 1, demand_key: null}
+  - {id: cap_p3620, version: 1, demand_key: null}
+  - {id: cap_p3621, version: 1, demand_key: null}
+  - {id: cap_p3622, version: 1, demand_key: null}
+  - {id: cap_p3628, version: 1, demand_key: null}
+  - {id: cap_p3630, version: 1, demand_key: null}
+  - {id: cap_p3631, version: 1, demand_key: null}
+  - {id: cap_p3636, version: 1, demand_key: null}
+  - {id: cap_p3641, version: 1, demand_key: null}
+  - {id: cap_p3642, version: 1, demand_key: null}
+  - {id: cap_p3643, version: 1, demand_key: null}
+  - {id: cap_p3644, version: 1, demand_key: null}
+  - {id: cap_p3655, version: 1, demand_key: null}
+  - {id: cap_p3656, version: 1, demand_key: null}
+  - {id: cap_p3658, version: 1, demand_key: null}
+  - {id: cap_p3659, version: 1, demand_key: null}
+  - {id: cap_p3660, version: 1, demand_key: null}
+  - {id: cap_p3661, version: 1, demand_key: null}
+  - {id: cap_p3662, version: 1, demand_key: null}
+  - {id: cap_p3666, version: 1, demand_key: null}
+  - {id: cap_p3674, version: 1, demand_key: null}
+  - {id: cap_p3675, version: 1, demand_key: null}
+  - {id: cap_p3677, version: 1, demand_key: null}
+  - {id: cap_p3678, version: 1, demand_key: null}
+  - {id: cap_p3679, version: 1, demand_key: null}
+  - {id: cap_p3680, version: 1, demand_key: null}
+  - {id: cap_p3683, version: 1, demand_key: null}
+  - {id: cap_p3684, version: 1, demand_key: null}
+  - {id: cap_p3699, version: 1, demand_key: null}
+  - {id: cap_p3740, version: 1, demand_key: null}
+  - {id: cap_p3743, version: 1, demand_key: null}
+  - {id: cap_p3748, version: 1, demand_key: null}
+  - {id: cap_p3754, version: 1, demand_key: null}
+  - {id: cap_p3755, version: 1, demand_key: null}
+  - {id: cap_p3756, version: 1, demand_key: null}
+  - {id: cap_p3757, version: 1, demand_key: null}
+  - {id: cap_p3759, version: 1, demand_key: null}
+  - {id: cap_p3771, version: 1, demand_key: null}
+  - {id: cap_p3772, version: 1, demand_key: null}
+  - {id: cap_p3775, version: 1, demand_key: null}
+  - {id: cap_p3816, version: 1, demand_key: null}
+  - {id: cap_p3868, version: 1, demand_key: null}
+  - {id: cap_p3872, version: 1, demand_key: null}
+  - {id: cap_p3882, version: 1, demand_key: null}
+  - {id: cap_p3910, version: 1, demand_key: null}
+  - {id: cap_p3911, version: 1, demand_key: null}
+  - {id: cap_p3912, version: 1, demand_key: null}
+  - {id: cap_p3920, version: 1, demand_key: null}
+  - {id: cap_p3924, version: 1, demand_key: null}
+  - {id: cap_p3983, version: 1, demand_key: null}
+  - {id: cap_p3989, version: 1, demand_key: null}
+  - {id: cap_p3996, version: 1, demand_key: null}
+  - {id: cap_p4000, version: 1, demand_key: null}
+  - {id: cap_p4003, version: 1, demand_key: null}
+  - {id: cap_p4006, version: 1, demand_key: null}
+  - {id: cap_p4048, version: 1, demand_key: null}
+  - {id: cap_p4049, version: 1, demand_key: null}
+  - {id: cap_p4050, version: 1, demand_key: null}
+  - {id: cap_p4051, version: 1, demand_key: null}
+  - {id: cap_p4052, version: 1, demand_key: null}
+  - {id: cap_p4053, version: 1, demand_key: null}
+  - {id: cap_p4054, version: 1, demand_key: null}
+  - {id: cap_p4095, version: 1, demand_key: null}
+  - {id: cap_p4096, version: 1, demand_key: null}
+  - {id: cap_p4101, version: 1, demand_key: null}
+  - {id: cap_p4123, version: 1, demand_key: null}
+  - {id: cap_p4124, version: 1, demand_key: null}
+  - {id: cap_p4125, version: 1, demand_key: null}
+  - {id: cap_p4188, version: 1, demand_key: null}
+  - {id: cap_p4189, version: 1, demand_key: null}
+  - {id: cap_p4194, version: 1, demand_key: null}
+  - {id: cap_p4195, version: 1, demand_key: null}
+  - {id: cap_p4222, version: 1, demand_key: null}
+  - {id: cap_p4224, version: 1, demand_key: null}
+  - {id: cap_p4239, version: 1, demand_key: null}
+  - {id: cap_p4242, version: 1, demand_key: null}
+  - {id: cap_p4243, version: 1, demand_key: null}
+  - {id: cap_p4250, version: 1, demand_key: null}
+  - {id: cap_p4253, version: 1, demand_key: null}
+  - {id: cap_p4254, version: 1, demand_key: null}
+  - {id: cap_p4266, version: 1, demand_key: null}
+  - {id: cap_p4267, version: 1, demand_key: null}
+  - {id: cap_p4276, version: 1, demand_key: null}
+  - {id: cap_p4278, version: 1, demand_key: null}
+  - {id: cap_p4279, version: 1, demand_key: null}
+  - {id: cap_p4282, version: 1, demand_key: null}
+  - {id: cap_p4285, version: 1, demand_key: null}
+  - {id: cap_p4289, version: 1, demand_key: null}
+  - {id: cap_p4291, version: 1, demand_key: null}
+  - {id: cap_p4294, version: 1, demand_key: null}
+  - {id: cap_p4295, version: 1, demand_key: null}
+  - {id: cap_p4296, version: 1, demand_key: null}
+  - {id: cap_p4297, version: 1, demand_key: null}

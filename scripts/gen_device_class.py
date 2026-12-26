@@ -184,14 +184,17 @@ def from_strong_desc() -> dict[str, str]:
     return out
 
 
-def from_series(enabled: bool = False) -> dict[str, str]:
+def from_series(enabled: bool = False, gateway_only: bool = False) -> dict[str, str]:
     """官网系列名 → 品类。型号键去掉 `MODEL-` 前缀 + 去空格，两侧都归一。
 
-    **默认关闭**（round 298）：这条来源会把 37 台「官网缺产品类型」的机型一次性放进
+    **整表默认关闭**（round 298）：这条来源会把 37 台「官网缺产品类型」的机型一次性放进
     候选池，实测金额会动（三单各省 21 元），而且会暴露「12 口网关电口参数没入库 → 一单
     0 候选」。这属于口径变更，等用户拍板后再用 `--series` 打开。
+
+    D-857：`--series-gateway` 只补「SMB网关产品」系列里的网关（NBR 出口路由器），
+    不打开其余交换机 / AP / 防火墙，用于出口带机量硬门槛选型，口径更窄。
     """
-    if not enabled:
+    if not (enabled or gateway_only):
         return {}
     path = os.environ.get("SPEC_EVIDENCE_JSONL", "")
     if not path:
@@ -210,6 +213,8 @@ def from_series(enabled: bool = False) -> dict[str, str]:
             continue
         series = (rec.get("product_series") or "").strip()
         cls = SERIES.get(series)
+        if gateway_only and cls != "gateway":
+            continue
         model = (rec.get("model") or "").strip()
         if cls and model:
             out.setdefault(key(model), cls)
@@ -245,7 +250,10 @@ def load_manual() -> dict[str, tuple[str, str]]:
 def main() -> int:
     official = from_dump()
     strong = from_strong_desc()
-    series = from_series(enabled="--series" in sys.argv)
+    series = from_series(
+        enabled="--series" in sys.argv,
+        gateway_only="--series-gateway" in sys.argv,
+    )
     desc = from_desc()
     models: list[tuple[str, str]] = []
     if DB.exists():
@@ -322,7 +330,11 @@ def main() -> int:
     if n_unknown:
         print(f"  判不出的 {n_unknown} 个按 unknown 处理：不进品类受限的候选池（D-415 不猜）")
     if "--series" not in sys.argv:
-        print("  注：官网系列名来源**未启用**（加 --series 才用）——37 台缺「产品类型」的机型仍按 unknown 处理，等口径拍板")
+        extra = "；已用 --series-gateway 补网关系列" if "--series-gateway" in sys.argv else ""
+        print(
+            "  注：官网系列名来源**未启用**（加 --series 才用）——"
+            f"37 台缺「产品类型」的机型仍按 unknown 处理，等口径拍板{extra}"
+        )
     return 0
 
 

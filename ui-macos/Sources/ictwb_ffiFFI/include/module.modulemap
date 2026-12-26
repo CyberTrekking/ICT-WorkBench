@@ -1,7 +1,0 @@
-module ictwb_ffiFFI {
-    header "ictwb_ffiFFI.h"
-    export *
-    use "Darwin"
-    use "_Builtin_stdbool"
-    use "_Builtin_stdint"
-}

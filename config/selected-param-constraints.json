@@ -1,0 +1,1668 @@
+{
+  "decision_ref": "D-900",
+  "source": "官网参数归类与引擎约束盘点-2026-12-23 / 用户选择（D-901 依用户拍板 VLAN 改软后：51 硬约束 / 87 软约束）",
+  "params": [
+    {
+      "param_id": "P0977",
+      "param": "IPTV",
+      "slot": "cap_p0977",
+      "label": "IPTV",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "iptv"
+      ],
+      "model_count": 78
+    },
+    {
+      "param_id": "P0982",
+      "param": "电视投屏",
+      "slot": "cap_p0982",
+      "label": "电视投屏",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "电视投屏"
+      ],
+      "model_count": 60
+    },
+    {
+      "param_id": "P1041",
+      "param": "IPsec VPN",
+      "slot": "cap_p1041",
+      "label": "IPsec VPN",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "ipsecvpn"
+      ],
+      "model_count": 40
+    },
+    {
+      "param_id": "P1043",
+      "param": "SSL VPN",
+      "slot": "cap_p1043",
+      "label": "SSL VPN",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "sslvpn"
+      ],
+      "model_count": 40
+    },
+    {
+      "param_id": "P1312",
+      "param": "无公网IP组网（IPv4/IPv6）",
+      "slot": "cap_p1312",
+      "label": "无公网IP组网（IPv4/IPv6）",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "无公网ip组网（ipv4/ipv6）"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P1324",
+      "param": "最大用户数量",
+      "slot": "cap_p1324",
+      "label": "最大用户数量",
+      "kind": "count",
+      "policy": "软约束",
+      "aliases": [
+        "最大用户数量"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P1387",
+      "param": "防泄漏",
+      "slot": "cap_p1387",
+      "label": "防泄漏",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "防泄漏"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P1396",
+      "param": "防翻墙",
+      "slot": "cap_p1396",
+      "label": "防翻墙",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "防翻墙"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P1471",
+      "param": "无公网IP组网",
+      "slot": "cap_p1471",
+      "label": "无公网IP组网",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "无公网ip组网"
+      ],
+      "model_count": 18
+    },
+    {
+      "param_id": "P1473",
+      "param": "智能流控",
+      "slot": "cap_p1473",
+      "label": "智能流控",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "智能流控"
+      ],
+      "model_count": 18
+    },
+    {
+      "param_id": "P1514",
+      "param": "行为管理",
+      "slot": "cap_p1514",
+      "label": "行为管理",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "行为管理"
+      ],
+      "model_count": 14
+    },
+    {
+      "param_id": "P2757",
+      "param": "推荐桥接距离",
+      "slot": "cap_p2757",
+      "label": "推荐桥接距离",
+      "kind": "distance",
+      "policy": "硬约束",
+      "aliases": [
+        "推荐桥接距离"
+      ],
+      "model_count": 5
+    },
+    {
+      "param_id": "P2760",
+      "param": "最大一对多桥接数量",
+      "slot": "cap_p2760",
+      "label": "最大一对多桥接数量",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "最大一对多桥接数量"
+      ],
+      "model_count": 5
+    },
+    {
+      "param_id": "P2808",
+      "param": "802.1X接入认证",
+      "slot": "cap_p2808",
+      "label": "802.1X接入认证",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "802.1x接入认证"
+      ],
+      "model_count": 2
+    },
+    {
+      "param_id": "P2876",
+      "param": "ARP容量",
+      "slot": "cap_p2876",
+      "label": "ARP容量",
+      "kind": "count",
+      "policy": "软约束",
+      "aliases": [
+        "arp容量"
+      ],
+      "model_count": 113
+    },
+    {
+      "param_id": "P2974",
+      "param": "ARP表容量",
+      "slot": "cap_p2974",
+      "label": "ARP表容量",
+      "kind": "count",
+      "policy": "软约束",
+      "aliases": [
+        "arp表容量"
+      ],
+      "model_count": 28
+    },
+    {
+      "param_id": "P3062",
+      "param": "带宽叠加",
+      "slot": "cap_p3062",
+      "label": "带宽叠加",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "带宽叠加"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3516",
+      "param": "IPv6透传",
+      "slot": "cap_p3516",
+      "label": "IPv6透传",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "ipv6透传"
+      ],
+      "model_count": 180
+    },
+    {
+      "param_id": "P3520",
+      "param": "最大支持的AP数量",
+      "slot": "cap_p3520",
+      "label": "最大支持的AP数量",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "最大支持的ap数量"
+      ],
+      "model_count": 90
+    },
+    {
+      "param_id": "P3523",
+      "param": "100G SFP光口",
+      "slot": "cap_p3523",
+      "label": "100G SFP光口",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "100gsfp光口"
+      ],
+      "model_count": 74
+    },
+    {
+      "param_id": "P3524",
+      "param": "25G SFP光口",
+      "slot": "cap_p3524",
+      "label": "25G SFP光口",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "25gsfp光口"
+      ],
+      "model_count": 74
+    },
+    {
+      "param_id": "P3544",
+      "param": "三层接口数量",
+      "slot": "cap_p3544",
+      "label": "三层接口数量",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "三层接口数量"
+      ],
+      "model_count": 43
+    },
+    {
+      "param_id": "P3551",
+      "param": "千兆PoE电口（受电）",
+      "slot": "cap_p3551",
+      "label": "千兆PoE电口（受电）",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "千兆poe电口（受电）",
+        "千兆poe电口"
+      ],
+      "model_count": 34
+    },
+    {
+      "param_id": "P3553",
+      "param": "默认WAN口数量",
+      "slot": "cap_p3553",
+      "label": "默认WAN口数量",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "默认wan口数量"
+      ],
+      "model_count": 34
+    },
+    {
+      "param_id": "P3557",
+      "param": "2.5G PoE电口（受电）",
+      "slot": "cap_p3557",
+      "label": "2.5G PoE电口（受电）",
+      "kind": "count",
+      "policy": "软约束",
+      "aliases": [
+        "2.5gpoe电口（受电）",
+        "2.5gpoe电口"
+      ],
+      "model_count": 28
+    },
+    {
+      "param_id": "P3563",
+      "param": "分光口数",
+      "slot": "cap_p3563",
+      "label": "分光口数",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "分光口数"
+      ],
+      "model_count": 27
+    },
+    {
+      "param_id": "P3576",
+      "param": "IPv4 PPPoE",
+      "slot": "cap_p3576",
+      "label": "IPv4 PPPoE",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "ipv4pppoe"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3577",
+      "param": "IPv6 PPPoE",
+      "slot": "cap_p3577",
+      "label": "IPv6 PPPoE",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "ipv6pppoe"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3581",
+      "param": "支持基于IPv4和IPv6链路探测",
+      "slot": "cap_p3581",
+      "label": "支持基于IPv4和IPv6链路探测",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持基于ipv4和ipv6链路探测"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3587",
+      "param": "4G",
+      "slot": "cap_p3587",
+      "label": "4G",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "4g"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3600",
+      "param": "交换口数量",
+      "slot": "cap_p3600",
+      "label": "交换口数量",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "交换口数量"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3601",
+      "param": "交换模式",
+      "slot": "cap_p3601",
+      "label": "交换模式",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "交换模式"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3603",
+      "param": "双线IPTV方案",
+      "slot": "cap_p3603",
+      "label": "双线IPTV方案",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "双线iptv方案"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3605",
+      "param": "固定LAN口数量",
+      "slot": "cap_p3605",
+      "label": "固定LAN口数量",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "固定lan口数量"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3606",
+      "param": "固定WAN口数量",
+      "slot": "cap_p3606",
+      "label": "固定WAN口数量",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "固定wan口数量"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3607",
+      "param": "支持LAN口聚合（旁路模式）",
+      "slot": "cap_p3607",
+      "label": "支持LAN口聚合（旁路模式）",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持lan口聚合（旁路模式）"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3608",
+      "param": "支持LAN口聚合（路由模式）",
+      "slot": "cap_p3608",
+      "label": "支持LAN口聚合（路由模式）",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持lan口聚合（路由模式）"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3609",
+      "param": "支持LAN口聚合（透明模式）",
+      "slot": "cap_p3609",
+      "label": "支持LAN口聚合（透明模式）",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持lan口聚合（透明模式）"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3610",
+      "param": "支持WAN口聚合（旁路模式）",
+      "slot": "cap_p3610",
+      "label": "支持WAN口聚合（旁路模式）",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持wan口聚合（旁路模式）"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3611",
+      "param": "支持WAN口聚合（路由模式）",
+      "slot": "cap_p3611",
+      "label": "支持WAN口聚合（路由模式）",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持wan口聚合（路由模式）"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3612",
+      "param": "支持WAN口聚合（透明模式）",
+      "slot": "cap_p3612",
+      "label": "支持WAN口聚合（透明模式）",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持wan口聚合（透明模式）"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3613",
+      "param": "支持蜂窝网络接口",
+      "slot": "cap_p3613",
+      "label": "支持蜂窝网络接口",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持蜂窝网络接口"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3614",
+      "param": "支持配置双工、速率",
+      "slot": "cap_p3614",
+      "label": "支持配置双工、速率",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持配置双工、速率"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3615",
+      "param": "整机IPv4地址容量\n（总接口数量+整机Secondary IP数量）",
+      "slot": "cap_p3615",
+      "label": "整机IPv4地址容量 （总接口数量+整机Secondary IP数量）",
+      "kind": "count",
+      "policy": "软约束",
+      "aliases": [
+        "整机ipv4地址容量（总接口数量+整机secondaryip数量）",
+        "整机ipv4地址容量"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3616",
+      "param": "整机IPv6地址容量\n（总接口数量×2）",
+      "slot": "cap_p3616",
+      "label": "整机IPv6地址容量 （总接口数量×2）",
+      "kind": "count",
+      "policy": "软约束",
+      "aliases": [
+        "整机ipv6地址容量（总接口数量×2）",
+        "整机ipv6地址容量"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3619",
+      "param": "本地回环口数量",
+      "slot": "cap_p3619",
+      "label": "本地回环口数量",
+      "kind": "count",
+      "policy": "软约束",
+      "aliases": [
+        "本地回环口数量"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3620",
+      "param": "本地环回口",
+      "slot": "cap_p3620",
+      "label": "本地环回口",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "本地环回口"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3621",
+      "param": "桥接口",
+      "slot": "cap_p3621",
+      "label": "桥接口",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "桥接口"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3622",
+      "param": "桥接口数量",
+      "slot": "cap_p3622",
+      "label": "桥接口数量",
+      "kind": "count",
+      "policy": "软约束",
+      "aliases": [
+        "桥接口数量"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3628",
+      "param": "硬盘扩展模块",
+      "slot": "cap_p3628",
+      "label": "硬盘扩展模块",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "硬盘扩展模块"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3630",
+      "param": "聚合口",
+      "slot": "cap_p3630",
+      "label": "聚合口",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "聚合口"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3631",
+      "param": "聚合口数量",
+      "slot": "cap_p3631",
+      "label": "聚合口数量",
+      "kind": "count",
+      "policy": "软约束",
+      "aliases": [
+        "聚合口数量"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3636",
+      "param": "链路探测",
+      "slot": "cap_p3636",
+      "label": "链路探测",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "链路探测"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3641",
+      "param": "最大LAN口数量",
+      "slot": "cap_p3641",
+      "label": "最大LAN口数量",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "最大lan口数量"
+      ],
+      "model_count": 23
+    },
+    {
+      "param_id": "P3642",
+      "param": "LAN/WAN切换口数量",
+      "slot": "cap_p3642",
+      "label": "LAN/WAN切换口数量",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "lan/wan切换口数量"
+      ],
+      "model_count": 21
+    },
+    {
+      "param_id": "P3643",
+      "param": "LAN/WAN切换",
+      "slot": "cap_p3643",
+      "label": "LAN/WAN切换",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "lan/wan切换"
+      ],
+      "model_count": 18
+    },
+    {
+      "param_id": "P3644",
+      "param": "PPPoE IPv6独立账号密码",
+      "slot": "cap_p3644",
+      "label": "PPPoE IPv6独立账号密码",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "pppoeipv6独立账号密码"
+      ],
+      "model_count": 18
+    },
+    {
+      "param_id": "P3655",
+      "param": "2.5G SFP分光口",
+      "slot": "cap_p3655",
+      "label": "2.5G SFP分光口",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "2.5gsfp分光口"
+      ],
+      "model_count": 8
+    },
+    {
+      "param_id": "P3656",
+      "param": "2.5G SC光口类型",
+      "slot": "cap_p3656",
+      "label": "2.5G SC光口类型",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "2.5gsc光口类型"
+      ],
+      "model_count": 4
+    },
+    {
+      "param_id": "P3658",
+      "param": "SC光口发送功率",
+      "slot": "cap_p3658",
+      "label": "SC光口发送功率",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "sc光口发送功率"
+      ],
+      "model_count": 4
+    },
+    {
+      "param_id": "P3659",
+      "param": "SC光口接收功率",
+      "slot": "cap_p3659",
+      "label": "SC光口接收功率",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "sc光口接收功率"
+      ],
+      "model_count": 4
+    },
+    {
+      "param_id": "P3660",
+      "param": "分光口切换为全光口模式",
+      "slot": "cap_p3660",
+      "label": "分光口切换为全光口模式",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "分光口切换为全光口模式"
+      ],
+      "model_count": 4
+    },
+    {
+      "param_id": "P3661",
+      "param": "千兆SC光口类型",
+      "slot": "cap_p3661",
+      "label": "千兆SC光口类型",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "千兆sc光口类型"
+      ],
+      "model_count": 4
+    },
+    {
+      "param_id": "P3662",
+      "param": "默认LAN/WAN切换口数量",
+      "slot": "cap_p3662",
+      "label": "默认LAN/WAN切换口数量",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "默认lan/wan切换口数量"
+      ],
+      "model_count": 4
+    },
+    {
+      "param_id": "P3666",
+      "param": "风扇模块",
+      "slot": "cap_p3666",
+      "label": "风扇模块",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "风扇模块"
+      ],
+      "model_count": 2
+    },
+    {
+      "param_id": "P3674",
+      "param": "支持100G接口",
+      "slot": "cap_p3674",
+      "label": "支持100G接口",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持100g接口"
+      ],
+      "model_count": 1
+    },
+    {
+      "param_id": "P3675",
+      "param": "支持100G降频40G使用",
+      "slot": "cap_p3675",
+      "label": "支持100G降频40G使用",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持100g降频40g使用"
+      ],
+      "model_count": 1
+    },
+    {
+      "param_id": "P3677",
+      "param": "支持25G接口",
+      "slot": "cap_p3677",
+      "label": "支持25G接口",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "支持25g接口"
+      ],
+      "model_count": 1
+    },
+    {
+      "param_id": "P3678",
+      "param": "支持25G接口兼容10G",
+      "slot": "cap_p3678",
+      "label": "支持25G接口兼容10G",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "支持25g接口兼容10g"
+      ],
+      "model_count": 1
+    },
+    {
+      "param_id": "P3679",
+      "param": "支持40G口",
+      "slot": "cap_p3679",
+      "label": "支持40G口",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "支持40g口"
+      ],
+      "model_count": 1
+    },
+    {
+      "param_id": "P3680",
+      "param": "支持40G接口拆分1分4口",
+      "slot": "cap_p3680",
+      "label": "支持40G接口拆分1分4口",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持40g接口拆分1分4口"
+      ],
+      "model_count": 1
+    },
+    {
+      "param_id": "P3683",
+      "param": "最大VLAN数量",
+      "slot": "cap_p3683",
+      "label": "最大VLAN数量",
+      "kind": "count",
+      "policy": "软约束",
+      "aliases": [
+        "最大vlan数量"
+      ],
+      "model_count": 142
+    },
+    {
+      "param_id": "P3684",
+      "param": "端口流控",
+      "slot": "cap_p3684",
+      "label": "端口流控",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "端口流控"
+      ],
+      "model_count": 136
+    },
+    {
+      "param_id": "P3699",
+      "param": "链路聚合",
+      "slot": "cap_p3699",
+      "label": "链路聚合",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "链路聚合"
+      ],
+      "model_count": 97
+    },
+    {
+      "param_id": "P3740",
+      "param": "VLAN",
+      "slot": "cap_p3740",
+      "label": "VLAN",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "vlan"
+      ],
+      "model_count": 48
+    },
+    {
+      "param_id": "P3743",
+      "param": "PPPoE服务器",
+      "slot": "cap_p3743",
+      "label": "PPPoE服务器",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "pppoe服务器"
+      ],
+      "model_count": 46
+    },
+    {
+      "param_id": "P3748",
+      "param": "RLPP(环路保护协议)",
+      "slot": "cap_p3748",
+      "label": "RLPP(环路保护协议)",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "rlpp(环路保护协议)"
+      ],
+      "model_count": 38
+    },
+    {
+      "param_id": "P3754",
+      "param": "PPPoE",
+      "slot": "cap_p3754",
+      "label": "PPPoE",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "pppoe"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3755",
+      "param": "单个物理接口的最大PPPoE拨号路数",
+      "slot": "cap_p3755",
+      "label": "单个物理接口的最大PPPoE拨号路数",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "单个物理接口的最大pppoe拨号路数"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3756",
+      "param": "整机最大PPPoE拨入会话数\n（PPPoE服务器与VPDN共用PPP规格）",
+      "slot": "cap_p3756",
+      "label": "整机最大PPPoE拨入会话数 （PPPoE服务器与VPDN共用PPP规格）",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "整机最大pppoe拨入会话数（pppoe服务器与vpdn共用ppp规格）",
+        "整机最大pppoe拨入会话数"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3757",
+      "param": "整机最大PPPoE拨号路数",
+      "slot": "cap_p3757",
+      "label": "整机最大PPPoE拨号路数",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "整机最大pppoe拨号路数"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3759",
+      "param": "配置VLAN标签",
+      "slot": "cap_p3759",
+      "label": "配置VLAN标签",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "配置vlan标签"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3771",
+      "param": "自动聚合",
+      "slot": "cap_p3771",
+      "label": "自动聚合",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "自动聚合"
+      ],
+      "model_count": 18
+    },
+    {
+      "param_id": "P3772",
+      "param": "链路检测",
+      "slot": "cap_p3772",
+      "label": "链路检测",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "链路检测"
+      ],
+      "model_count": 18
+    },
+    {
+      "param_id": "P3775",
+      "param": "端口模式（半/全双工切换）",
+      "slot": "cap_p3775",
+      "label": "端口模式（半/全双工切换）",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "端口模式（半/全双工切换）",
+        "端口模式"
+      ],
+      "model_count": 15
+    },
+    {
+      "param_id": "P3816",
+      "param": "万兆SFP+口，支持千兆光模块【包括千兆SFP和SFP-GT】",
+      "slot": "cap_p3816",
+      "label": "万兆SFP+口，支持千兆光模块【包括千兆SFP和SFP-GT】",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "万兆sfp+口，支持千兆光模块【包括千兆sfp和sfp-gt】"
+      ],
+      "model_count": 1
+    },
+    {
+      "param_id": "P3868",
+      "param": "万兆SFP",
+      "slot": "cap_p3868",
+      "label": "万兆SFP",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "万兆sfp"
+      ],
+      "model_count": 28
+    },
+    {
+      "param_id": "P3872",
+      "param": "千兆SFP",
+      "slot": "cap_p3872",
+      "label": "千兆SFP",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "千兆sfp"
+      ],
+      "model_count": 28
+    },
+    {
+      "param_id": "P3882",
+      "param": "2.5G光口",
+      "slot": "cap_p3882",
+      "label": "2.5G光口",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "2.5g光口"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P3910",
+      "param": "100G光口",
+      "slot": "cap_p3910",
+      "label": "100G光口",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "100g光口"
+      ],
+      "model_count": 6
+    },
+    {
+      "param_id": "P3911",
+      "param": "25G光口",
+      "slot": "cap_p3911",
+      "label": "25G光口",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "25g光口"
+      ],
+      "model_count": 6
+    },
+    {
+      "param_id": "P3912",
+      "param": "40G光口",
+      "slot": "cap_p3912",
+      "label": "40G光口",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "40g光口"
+      ],
+      "model_count": 6
+    },
+    {
+      "param_id": "P3920",
+      "param": "PoF供电接口数",
+      "slot": "cap_p3920",
+      "label": "PoF供电接口数",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "pof供电接口数"
+      ],
+      "model_count": 3
+    },
+    {
+      "param_id": "P3924",
+      "param": "单口最大PoF输出功率",
+      "slot": "cap_p3924",
+      "label": "单口最大PoF输出功率",
+      "kind": "power",
+      "policy": "硬约束",
+      "aliases": [
+        "单口最大pof输出功率"
+      ],
+      "model_count": 3
+    },
+    {
+      "param_id": "P3983",
+      "param": "工作环境湿度",
+      "slot": "cap_p3983",
+      "label": "工作环境湿度",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "工作环境湿度"
+      ],
+      "model_count": 253
+    },
+    {
+      "param_id": "P3989",
+      "param": "安装方式",
+      "slot": "cap_p3989",
+      "label": "安装方式",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "安装方式"
+      ],
+      "model_count": 219
+    },
+    {
+      "param_id": "P3996",
+      "param": "防雷",
+      "slot": "cap_p3996",
+      "label": "防雷",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "防雷"
+      ],
+      "model_count": 181
+    },
+    {
+      "param_id": "P4000",
+      "param": "VCS(虚拟化)",
+      "slot": "cap_p4000",
+      "label": "VCS(虚拟化)",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "vcs(虚拟化)"
+      ],
+      "model_count": 111
+    },
+    {
+      "param_id": "P4003",
+      "param": "电源冗余",
+      "slot": "cap_p4003",
+      "label": "电源冗余",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "电源冗余"
+      ],
+      "model_count": 102
+    },
+    {
+      "param_id": "P4006",
+      "param": "路由模式",
+      "slot": "cap_p4006",
+      "label": "路由模式",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "路由模式"
+      ],
+      "model_count": 91
+    },
+    {
+      "param_id": "P4048",
+      "param": "DHCP Server热备",
+      "slot": "cap_p4048",
+      "label": "DHCP Server热备",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "dhcpserver热备"
+      ],
+      "model_count": 30
+    },
+    {
+      "param_id": "P4049",
+      "param": "DHCP snooping热备",
+      "slot": "cap_p4049",
+      "label": "DHCP snooping热备",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "dhcpsnooping热备"
+      ],
+      "model_count": 30
+    },
+    {
+      "param_id": "P4050",
+      "param": "LACP热备",
+      "slot": "cap_p4050",
+      "label": "LACP热备",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "lacp热备"
+      ],
+      "model_count": 30
+    },
+    {
+      "param_id": "P4051",
+      "param": "LLDP热备",
+      "slot": "cap_p4051",
+      "label": "LLDP热备",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "lldp热备"
+      ],
+      "model_count": 30
+    },
+    {
+      "param_id": "P4052",
+      "param": "ND热备",
+      "slot": "cap_p4052",
+      "label": "ND热备",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "nd热备"
+      ],
+      "model_count": 30
+    },
+    {
+      "param_id": "P4053",
+      "param": "RLDP热备",
+      "slot": "cap_p4053",
+      "label": "RLDP热备",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "rldp热备"
+      ],
+      "model_count": 30
+    },
+    {
+      "param_id": "P4054",
+      "param": "STP热备",
+      "slot": "cap_p4054",
+      "label": "STP热备",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "stp热备"
+      ],
+      "model_count": 30
+    },
+    {
+      "param_id": "P4095",
+      "param": "温度",
+      "slot": "cap_p4095",
+      "label": "温度",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "温度"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P4096",
+      "param": "湿度",
+      "slot": "cap_p4096",
+      "label": "湿度",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "湿度"
+      ],
+      "model_count": 26
+    },
+    {
+      "param_id": "P4101",
+      "param": "堆叠",
+      "slot": "cap_p4101",
+      "label": "堆叠",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "堆叠"
+      ],
+      "model_count": 20
+    },
+    {
+      "param_id": "P4123",
+      "param": "支持10G PON光模块",
+      "slot": "cap_p4123",
+      "label": "支持10G PON光模块",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "支持10gpon光模块"
+      ],
+      "model_count": 27
+    },
+    {
+      "param_id": "P4124",
+      "param": "支持1G PON光模块",
+      "slot": "cap_p4124",
+      "label": "支持1G PON光模块",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "支持1gpon光模块"
+      ],
+      "model_count": 27
+    },
+    {
+      "param_id": "P4125",
+      "param": "支持2.5G PON光模块",
+      "slot": "cap_p4125",
+      "label": "支持2.5G PON光模块",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "支持2.5gpon光模块"
+      ],
+      "model_count": 27
+    },
+    {
+      "param_id": "P4188",
+      "param": "支持1G速率",
+      "slot": "cap_p4188",
+      "label": "支持1G速率",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持1g速率"
+      ],
+      "model_count": 12
+    },
+    {
+      "param_id": "P4189",
+      "param": "支持2.5G速率",
+      "slot": "cap_p4189",
+      "label": "支持2.5G速率",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持2.5g速率"
+      ],
+      "model_count": 12
+    },
+    {
+      "param_id": "P4194",
+      "param": "支持配置1G速率",
+      "slot": "cap_p4194",
+      "label": "支持配置1G速率",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持配置1g速率"
+      ],
+      "model_count": 7
+    },
+    {
+      "param_id": "P4195",
+      "param": "支持配置2.5G速率",
+      "slot": "cap_p4195",
+      "label": "支持配置2.5G速率",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "支持配置2.5g速率"
+      ],
+      "model_count": 7
+    },
+    {
+      "param_id": "P4222",
+      "param": "推荐摄像头带机数",
+      "slot": "cap_p4222",
+      "label": "推荐摄像头带机数",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "推荐摄像头带机数"
+      ],
+      "model_count": 62
+    },
+    {
+      "param_id": "P4224",
+      "param": "支持终端数量",
+      "slot": "cap_p4224",
+      "label": "支持终端数量",
+      "kind": "count",
+      "policy": "软约束",
+      "aliases": [
+        "支持终端数量"
+      ],
+      "model_count": 56
+    },
+    {
+      "param_id": "P4239",
+      "param": "最大整机带终端数",
+      "slot": "cap_p4239",
+      "label": "最大整机带终端数",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "最大整机带终端数"
+      ],
+      "model_count": 8
+    },
+    {
+      "param_id": "P4242",
+      "param": "受电方式",
+      "slot": "cap_p4242",
+      "label": "受电方式",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "受电方式"
+      ],
+      "model_count": 7
+    },
+    {
+      "param_id": "P4243",
+      "param": "是否支持PoE",
+      "slot": "cap_p4243",
+      "label": "是否支持PoE",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "是否支持poe"
+      ],
+      "model_count": 7
+    },
+    {
+      "param_id": "P4250",
+      "param": "推荐交换容量",
+      "slot": "cap_p4250",
+      "label": "推荐交换容量",
+      "kind": "speed_gbps",
+      "policy": "软约束",
+      "aliases": [
+        "推荐交换容量"
+      ],
+      "model_count": 6
+    },
+    {
+      "param_id": "P4253",
+      "param": "电源防雷",
+      "slot": "cap_p4253",
+      "label": "电源防雷",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "电源防雷"
+      ],
+      "model_count": 6
+    },
+    {
+      "param_id": "P4254",
+      "param": "端口防雷",
+      "slot": "cap_p4254",
+      "label": "端口防雷",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "端口防雷"
+      ],
+      "model_count": 6
+    },
+    {
+      "param_id": "P4266",
+      "param": "内网并发用户数",
+      "slot": "cap_p4266",
+      "label": "内网并发用户数",
+      "kind": "count",
+      "policy": "硬约束",
+      "aliases": [
+        "内网并发用户数"
+      ],
+      "model_count": 2
+    },
+    {
+      "param_id": "P4267",
+      "param": "推荐接入带宽",
+      "slot": "cap_p4267",
+      "label": "推荐接入带宽",
+      "kind": "speed_mbps",
+      "policy": "硬约束",
+      "aliases": [
+        "推荐接入带宽"
+      ],
+      "model_count": 2
+    },
+    {
+      "param_id": "P4276",
+      "param": "无线速率",
+      "slot": "cap_p4276",
+      "label": "无线速率",
+      "kind": "speed_mbps",
+      "policy": "软约束",
+      "aliases": [
+        "无线速率"
+      ],
+      "model_count": 1
+    },
+    {
+      "param_id": "P4278",
+      "param": "有线最大带宽",
+      "slot": "cap_p4278",
+      "label": "有线最大带宽",
+      "kind": "speed_mbps",
+      "policy": "软约束",
+      "aliases": [
+        "有线最大带宽"
+      ],
+      "model_count": 1
+    },
+    {
+      "param_id": "P4279",
+      "param": "硬盘插槽",
+      "slot": "cap_p4279",
+      "label": "硬盘插槽",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "硬盘插槽"
+      ],
+      "model_count": 1
+    },
+    {
+      "param_id": "P4282",
+      "param": "受电类型",
+      "slot": "cap_p4282",
+      "label": "受电类型",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "受电类型"
+      ],
+      "model_count": 232
+    },
+    {
+      "param_id": "P4285",
+      "param": "PoE供电标准",
+      "slot": "cap_p4285",
+      "label": "PoE供电标准",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "poe供电标准"
+      ],
+      "model_count": 154
+    },
+    {
+      "param_id": "P4289",
+      "param": "本地供电",
+      "slot": "cap_p4289",
+      "label": "本地供电",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "本地供电"
+      ],
+      "model_count": 47
+    },
+    {
+      "param_id": "P4291",
+      "param": "电源",
+      "slot": "cap_p4291",
+      "label": "电源",
+      "kind": "bool",
+      "policy": "硬约束",
+      "aliases": [
+        "电源"
+      ],
+      "model_count": 27
+    },
+    {
+      "param_id": "P4294",
+      "param": "永久PoE",
+      "slot": "cap_p4294",
+      "label": "永久PoE",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "永久poe"
+      ],
+      "model_count": 21
+    },
+    {
+      "param_id": "P4295",
+      "param": "最大输入电压",
+      "slot": "cap_p4295",
+      "label": "最大输入电压",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "最大输入电压"
+      ],
+      "model_count": 20
+    },
+    {
+      "param_id": "P4296",
+      "param": "最大输入电流",
+      "slot": "cap_p4296",
+      "label": "最大输入电流",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "最大输入电流"
+      ],
+      "model_count": 20
+    },
+    {
+      "param_id": "P4297",
+      "param": "对外供电",
+      "slot": "cap_p4297",
+      "label": "对外供电",
+      "kind": "bool",
+      "policy": "软约束",
+      "aliases": [
+        "对外供电"
+      ],
+      "model_count": 6
+    }
+  ]
+}

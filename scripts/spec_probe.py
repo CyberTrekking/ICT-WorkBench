@@ -41,6 +41,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from official_source import api_base
+
 SCHEMA_VERSION = 1
 DEFAULT_TIMEOUT = 60           # 与站点 axios timeout=6e4 对齐
 DEFAULT_DELAY = 0.3            # 请求间隔，避免连发触发风控
@@ -90,22 +92,16 @@ def load_env_file(path: Path) -> dict[str, str]:
 
 
 def resolve_base_url(explicit: str | None) -> str:
-    """优先级：CLI > 环境变量 > .env.local（cwd 或脚本父目录）。"""
-    if explicit:
-        base = explicit.strip()
-    else:
-        base = os.environ.get(ENV_BASE, "").strip()
-        if not base:
-            candidates = [Path.cwd() / ENV_FILE, Path(__file__).resolve().parent.parent / ENV_FILE]
-            for cfg in candidates:
-                base = load_env_file(cfg).get(ENV_BASE, "").strip()
-                if base:
-                    break
+    """优先级：CLI > 环境变量 > 本机 .local/official-source.json > .env.local。"""
+    base = api_base(explicit or "").strip()
+    if not base:
+        # 兼容 cwd 下的 .env.local（脚本旧行为）
+        base = load_env_file(Path.cwd() / ENV_FILE).get(ENV_BASE, "").strip()
     if not base:
         raise ProbeError(
             3,
             "CONFIG_ERROR",
-            f"未配置接口基地址：设置环境变量 {ENV_BASE}=<接口基地址>，或写入 .env.local，或传 --base-url",
+            f"未配置接口基地址：设置环境变量 {ENV_BASE}=<接口基地址>，或写入 .env.local，或在设置页保存补参地址，或传 --base-url",
         )
     if not base.endswith("/"):
         base += "/"

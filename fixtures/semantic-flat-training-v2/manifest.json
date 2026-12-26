@@ -1,0 +1,45 @@
+{
+  "dataset": "semantic-flat-training-v2",
+  "seed": 20261222,
+  "contract": "semantic-flat-v1",
+  "prompt_file": "fixtures/semantic-runtime/prompt.txt",
+  "description": "v1 无泄漏训练/开发集 + 新增 24×6 多门店、12×6 跨城、8×6 追问、12×4 非目标句式（门店量词/每店前缀/中文数字/否定例），不复制 v1/v2 盲测句。",
+  "counts": {
+    "train": 1080,
+    "dev": 208,
+    "train_by_kind": {
+      "multi_site_cctv": 336,
+      "cross_site_cctv": 232,
+      "unclear": 240,
+      "other": 272
+    },
+    "dev_by_kind": {
+      "multi_site_cctv": 48,
+      "cross_site_cctv": 48,
+      "unclear": 48,
+      "other": 64
+    }
+  },
+  "leakage_checks": {
+    "exact_overlap_train_dev": 0,
+    "skeleton_overlap_train_dev": 0,
+    "exact_overlap_train_blind_v1": 0,
+    "exact_overlap_dev_blind_v1": 0,
+    "skeleton_overlap_train_blind_v1": 0,
+    "skeleton_overlap_dev_blind_v1": 0,
+    "exact_overlap_train_blind_v2": 0,
+    "exact_overlap_dev_blind_v2": 0,
+    "skeleton_overlap_train_blind_v2": 0,
+    "skeleton_overlap_dev_blind_v2": 0
+  },
+  "files": {
+    "train_sft.jsonl": {
+      "sha256": "a8fe1ec0d5b3c795608dd5fa22a7035c8c9042d1de5059dd5cd63907cfc1dd19",
+      "rows": 1080
+    },
+    "dev_sft.jsonl": {
+      "sha256": "97dfd355a1189139831df24e8512ca86d62eb4bcc18d824c181f7eca51086442",
+      "rows": 208
+    }
+  }
+}

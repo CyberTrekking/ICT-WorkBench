@@ -1,6 +1,22 @@
 {
-  "schema_version": 1,
-  "status": "rejected_by_user_2026-12-17",
-  "note": "用户当场否决该机拍图（且取图时窗口未置前，截到的是被遮挡桌面），不得作为基准；UI 须按 prototype/index.html 重做后再由用户确认新基准",
-  "golden": null
+  "schema_version": 2,
+  "status": "b_native_capture_baseline_2026-12-26",
+  "golden": "b-workbench-main.png",
+  "sha256": "88adb3fa110400710305e7073adbf1532f85221fa964528f299d58ecf24bc95d",
+  "viewport": "1280x825@2x (2560x1650)",
+  "appearance": "浅色模式（用户确认）",
+  "surface": "glass",
+  "capture_method": "App 先退出再以 open -n 重新启动（浅色已持久化，未绑定窗口共享浮层），再执行 scripts/visual_parity.py --capture --app \"ICT WorkBench\" --out reports/m5-native-first-screen-light-2026-12-26.png（本机解锁会话，screencapture -l 单窗截图；连续两次重拍 sha256 一致；App 主二进制 sha256 c34926db09fdfa53611ece98a6067c9bbd5c406801e849f317182dd670c24d3d）",
+  "scope": "B 版 Tauri 单壳默认首屏原生窗口实拍基线（出方案页，浅色模式 / 玻璃模式，左上角为标准红黄绿窗口按钮、无系统共享浮层）：已由用户确认替换原无头渲染基线。用于原生窗口首屏外观对拍；不改变既有 G1/D1/D2/P1 阈值。",
+  "reproduce_note": "截图时不得处于 GCU 窗口共享/绑定浮层状态（该浮层会遮住左上角红黄绿按钮）；如绑定过，先退出 App 再 open -n 重新启动，等窗口稳定后直接调用 visual_parity.py --capture。",
+  "previous_headless_baseline": {
+    "sha256": "33510ce3495a3936b58aa701dc3cfbdcfa8444e3d73df4b1224eb6d793deb89c",
+    "viewport": "1280x824@1x",
+    "capture_method": "scripts/visual_golden_headless.mjs（Chromium headless shell + ANGLE/SwiftShader WebGL + Tauri 桩）",
+    "note": "锁屏期间临时 L3 前端外观漂移基线；已按用户 2026-12-26 确认替换为原生首屏基线。"
+  },
+  "previous": {
+    "status": "rejected_by_user_2026-12-17",
+    "note": "用户当场否决该 A 版机拍图（取图时窗口未置前，截到被遮挡桌面），不得作为基准；A 版已按 D-906 删除，该记录仅留痕。"
+  }
 }

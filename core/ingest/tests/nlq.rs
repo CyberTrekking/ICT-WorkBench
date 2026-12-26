@@ -2672,9 +2672,20 @@ fn modifiers_before_device_name_keep_both_halves() {
     ] {
         let d = demand_of(t);
         let lines = d["lines"].as_array().expect("要有层");
-        assert_eq!(lines.len(), 1, "只出 AP 层（交换机缺端口不算层）：{t} → {d}");
-        assert_eq!(lines[0]["class"], "ap", "{t} → {d}");
-        assert_eq!(lines[0]["qty"], 30.0, "30 台 AP 不许丢：{t} → {d}");
+        let ap = lines.iter().find(|l| l["class"] == "ap").expect("AP 那半要出来");
+        assert_eq!(ap["qty"], 30.0, "30 台 AP 不许丢：{t} → {d}");
+        if t.contains("PoE") {
+            // D-869：明确写了 PoE 的交换机按同单 AP 台数自动定端口（30÷2=15），不再挂待定。
+            assert_eq!(lines.len(), 2, "PoE 交换机要保留并进入选型：{t} → {d}");
+            let sw = lines.iter().find(|l| l["class"] == "switch").expect("PoE 交换机行");
+            assert!(sw["pricing"].is_null(), "不再排除计价：{t} → {d}");
+            assert!(sw["pending_spec"].is_null(), "不再待定：{t} → {d}");
+            let hard = sw["hard"].as_array().expect("硬约束");
+            assert!(hard.iter().any(|h| h["slot"] == "copper_ports" && h["at_least"] == 15), "{t} → {d}");
+            assert!(hard.iter().any(|h| h["slot"] == "poe" && h["at_least"] == 15), "{t} → {d}");
+        } else {
+            assert_eq!(lines.len(), 1, "只出 AP 层（交换机缺端口不算层）：{t} → {d}");
+        }
     }
     // 带端口的修饰语句仍要出两层
     let d = demand_of("30 台 AP 和 2 台 24 口万兆交换机");
@@ -7195,6 +7206,35 @@ fn single_line_core_and_aggregation_keep_layer_name_without_qty() {
     assert_eq!(non_frame["lines"][0]["label"], "核心层", "{non_frame}");
 }
 #[test]
+fn single_line_frame_switch_48_ports_is_one_chassis_with_48_ports() {
+    // 用户截图复现：48口框式交换机应是一台机箱装 2 块 24 口板，不能按 48/24 推成 2 台。
+    let d = demand_of("48口框式交换机");
+    let l = &d["lines"][0];
+    assert_eq!(l["class"], "chassis", "要按框式整机：{d}");
+    assert_eq!(l["qty"], 1, "口数是单台机箱的容量要求，不能反推出 2 台：{d}");
+    let hard = l["hard"].as_array().expect("hard");
+    assert!(
+        hard.iter().any(|h| h["slot"] == "copper_ports" && h["at_least"] == 48.0),
+        "一台机箱要硬约束 48 口：{d}"
+    );
+    assert!(
+        l["expect"].as_array().is_some_and(|a| a.iter().any(|e| e["slot"] == "copper_ports" && e["demand"] == 48.0)),
+        "期望同样是 48 口：{d}"
+    );
+
+    // 写明 2 台时仍按 2 台，每台 48 口
+    let two = demand_of("48口框式交换机 2台");
+    let l2 = &two["lines"][0];
+    assert_eq!(l2["class"], "chassis", "{two}");
+    assert_eq!(l2["qty"], 2, "{two}");
+    let hard2 = l2["hard"].as_array().expect("hard");
+    assert!(
+        hard2.iter().any(|h| h["slot"] == "copper_ports" && h["at_least"] == 48.0),
+        "写明两台时每台仍要 48 口：{two}"
+    );
+}
+
+#[test]
 fn single_line_negated_frame_and_negated_access_are_handled() {
     // B1（R-30 独立复核）：否定框式的常见写法都不能被判成机框。
     for text in [
@@ -7409,4 +7449,35 @@ fn chassis_lines_keep_layer2_flag_and_scene_qty_variants() {
             "否定光口仍生成 fiber_ports 硬约束：{text} {d}"
         );
     }
+}
+
+#[test]
+fn mixed_sentence_keeps_gateway_ap_and_explicit_poe_switch() {
+    let text = "定位：中小机构/连锁分支多业务安全出口网关，带行为审计、防火墙、内置 AC、标配硬盘，适合合规日志留存场景，推荐一款路由器 26个面板ap，还有1台poe交换机 品牌不限";
+    let d = demand_of(text);
+    let lines = d["lines"].as_array().expect("lines");
+    assert_eq!(lines.len(), 3, "一句混写要拆成网关 / AP / PoE 交换机三层：{d}");
+    assert_eq!(lines[0]["class"], "gateway");
+    assert_eq!(lines[0]["qty"], 1);
+    assert_eq!(lines[0]["label"], "安全出口网关");
+    assert_eq!(lines[1]["class"], "ap");
+    assert_eq!(lines[1]["qty"], 26);
+    assert_eq!(lines[1]["label"], "26台面板ap", "AP 层名不能把整段定位文案截断带上");
+    assert_eq!(lines[2]["class"], "switch");
+    assert_eq!(lines[2]["qty"], 1);
+    assert!(lines[2]["pending_spec"].is_null(), "PoE 交换机按 26 台 AP 自动定端口，不再待定：{d}");
+    assert!(lines[2]["pricing"].is_null(), "PoE 交换机要进入计价：{d}");
+    let sw_hard = lines[2]["hard"].as_array().expect("PoE 交换机硬约束");
+    assert!(sw_hard.iter().any(|h| h["slot"] == "copper_ports" && h["at_least"] == 26), "{d}");
+    assert!(sw_hard.iter().any(|h| h["slot"] == "poe" && h["at_least"] == 26), "{d}");
+    let gw_hard = lines[0]["hard"].as_array().expect("网关硬约束");
+    for slot in ["behavior_audit", "stateful_firewall", "storage_expandable"] {
+        assert!(gw_hard.iter().any(|h| h["slot"] == slot && h["at_least"] == 1), "网关要带 {slot} 硬约束：{d}");
+    }
+    assert_eq!(lines[0]["storage_drive"], true, "标配硬盘要落成硬盘槽位+1个硬盘：{d}");
+    let notes = d["parse_notes"].as_array().expect("notes").iter().filter_map(|n| n.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(notes.contains("行为审计") && notes.contains("硬盘槽位"), "要说清按官网参数硬筛：{notes}");
+    assert!(!notes.contains("没有机检槽位") && !notes.contains("人工核对"), "不许再把参数表里有的能力推给人工：{notes}");
+    assert!(notes.contains("自动定端口"), "要说明 PoE 交换机已按 AP 数定端口：{notes}");
+    assert!(!notes.contains("未定价"), "PoE 交换机不再未定价：{notes}");
 }

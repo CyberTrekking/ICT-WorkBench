@@ -284,31 +284,6 @@ case "$rc" in
   *) fail "challenge 门禁（fail-closed）" ;;
 esac
 
-echo "== egress 白名单骨架与三桶互斥 =="
-if [ -f config/egress-allowlist.yaml ] && grep -q "status: pending" config/egress-allowlist.yaml; then
-  pass "egress 白名单骨架（pending，尚无出机路径）"
-else
-  fail "egress 白名单骨架缺失"
-fi
-if python3 scripts/check_egress_buckets.py; then
-  pass "egress 三桶互斥"
-else
-  fail "egress 三桶互斥"
-fi
-# M4 D-771：egress 字段与 D-770 对外 11 列口径对齐（只验草案，必须仍不启用出机）。
-if python3 scripts/check_egress_export_alignment.py >/tmp/egress_export_align.log 2>&1; then
-  pass "egress 字段与 D-770 对外 11 列对齐（草案；未启用出机）"
-else
-  fail "egress 字段与 D-770 对外 11 列对齐失败"
-  sed -n '1,10p' /tmp/egress_export_align.log | sed 's/^/      /'
-fi
-if python3 scripts/check_egress_export_alignment.py --self-test >/tmp/egress_export_align_self.log 2>&1; then
-  pass "egress 对齐门禁自检（11 列一致 / 5 类负向必红）"
-else
-  fail "egress 对齐门禁自检失败"
-  sed -n '1,10p' /tmp/egress_export_align_self.log | sed 's/^/      /'
-fi
-
 echo "== 光口三槽口径（千兆/万兆/40G）=="
 if python3 scripts/check_fiber_caliber.py --self-test >/tmp/fiber-caliber-selftest.log 2>&1; then
   pass "口径门禁自测（超总数/欠总数/PON 改正数 3 条变异全红）"
@@ -385,6 +360,15 @@ if python3 scripts/check_ask_coverage.py; then
 else
   fail "补参提问覆盖"
 fi
+
+echo "== 用户选定官网参数同步（D-900）=="
+if python3 scripts/check_selected_params.py >/tmp/selected_params.log 2>&1; then
+  pass "用户选定官网参数同步（config↔Rust↔注册表↔在线表选择快照↔DB 逐行一致 / 解析向量自测）"
+else
+  fail "用户选定官网参数同步"
+  sed -n '1,10p' /tmp/selected_params.log | sed 's/^/      /'
+fi
+rm -f /tmp/selected_params.log
 
 echo "== 配单冒烟（六类需求）=="
 if cargo build -q -p ictwb-ingest --bin plan_network --offline >/tmp/smoke_build.log 2>&1 \
@@ -672,32 +656,32 @@ else
   sed -n '1,8p' /tmp/weights_selftest.log | sed 's/^/      /'
 fi
 
-# M5 第一项：双 UI 壳静态门禁（骨架 / 两版共用 core / 零业务逻辑 / 原型未改）。
-# 完整构建（Swift+Tauri）走 scripts/check_m5_shells.py --full，不接 ci_local，
-# 避免 CI 环境依赖 Xcode / npm 安装；静态门禁与自检在这里常驻。
+# M5 第一项：B 版单壳静态门禁（骨架 / 共用 core / 零业务逻辑 / 原型未改；A 版已按 D-906 删除）。
+# 完整构建（B 版 npm + cargo）走 scripts/check_m5_shells.py --full，不接 ci_local，
+# 避免 CI 环境依赖 npm 安装；静态门禁与自检在这里常驻。
 if python3 scripts/check_m5_shells.py --self-test >/tmp/m5_shells_self.log 2>&1 \
    && python3 scripts/check_m5_shells.py --static >/tmp/m5_shells_static.log 2>&1; then
-  pass "M5 双 UI 壳静态门禁（自检正反例通过 / 共用 core / 零业务逻辑 / 原型未改）"
+  pass "M5 B 版单壳静态门禁（自检正反例通过 / 共用 core / 零业务逻辑 / 原型未改）"
 else
-  fail "M5 双 UI 壳静态门禁失败"
+  fail "M5 B 版单壳静态门禁失败"
   cat /tmp/m5_shells_self.log /tmp/m5_shells_static.log | sed -n '1,12p' | sed 's/^/      /'
 fi
 
-# M5 第三项：UI 契约双壳落点对拍（31 must + 4 replaced 两侧都有标记，2 removed 无旧标记且有只读替代说明）。
+# M5 第三项：UI 契约 B 版落点校验（must/replaced 均有唯一 data-ui 锚点，removed 无旧标记且有只读替代说明）。
 if python3 scripts/check_ui_parity.py --self-test >/tmp/m5_ui_parity_self.log 2>&1 \
    && python3 scripts/check_ui_parity.py --static >/tmp/m5_ui_parity_static.log 2>&1; then
-  pass "M5 UI 契约双壳落点对拍（自检正反例通过 / 35 must+replaced 双侧落点 / 2 removed 只读说明）"
+  pass "M5 UI 契约 B 版落点校验（自检正反例通过 / must+replaced 有唯一落点 / removed 只读说明）"
 else
-  fail "M5 UI 契约双壳落点对拍失败"
+  fail "M5 UI 契约 B 版落点校验失败"
   cat /tmp/m5_ui_parity_self.log /tmp/m5_ui_parity_static.log | sed -n '1,12p' | sed 's/^/      /'
 fi
 
-# M5 跨绑定一致性：同一文本走 A/B 两版核心入口，版本/模型哈希/方案指纹逐字段一致（基线 fixtures/m5-cross-binding.json）。
+# M5 绑定一致性：B 版 Tauri 入口与 golden 基线逐字段一致（A 版已删；基线 fixtures/m5-cross-binding.json）。
 if python3 scripts/check_m5_cross_binding.py --self-test >/tmp/m5_cross_self.log 2>&1 \
    && python3 scripts/check_m5_cross_binding.py --static >/tmp/m5_cross_static.log 2>&1; then
-  pass "M5 跨绑定一致性门禁（自检正反例通过 / FFI+Swift+Tauri 入口齐 / 基线指纹一致）"
+  pass "M5 绑定一致性门禁（自检正反例通过 / FFI+B 版 Tauri 入口齐 / 基线指纹一致）"
 else
-  fail "M5 跨绑定一致性门禁失败"
+  fail "M5 绑定一致性门禁失败"
   cat /tmp/m5_cross_self.log /tmp/m5_cross_static.log | sed -n '1,12p' | sed 's/^/      /'
 fi
 
@@ -719,12 +703,64 @@ else
 fi
 rm -f /tmp/m5_visual_parity.log
 
+# R-26 过时写法机检（D-917 接入 ci_local：自检正反例 + 真扫 0 命中；第三方原样入库 liquid-glass 目录跳过）。
+if python3 scripts/check_legacy_writing.py --self-test >/tmp/legacy_writing_self.log 2>&1 \
+   && python3 scripts/check_legacy_writing.py >/tmp/legacy_writing.log 2>&1; then
+  pass "R-26 过时写法机检（自检正反例通过 / 第三方原样目录跳过 / 源码 0 命中）"
+else
+  fail "R-26 过时写法机检失败"
+  cat /tmp/legacy_writing_self.log /tmp/legacy_writing.log | sed -n '1,12p' | sed 's/^/      /'
+fi
+rm -f /tmp/legacy_writing_self.log /tmp/legacy_writing.log
+
 # M5 Tesseract 随包工具自测（D-778：依赖闭包 + chi_sim/eng 语言包 + 脱 PATH 运行；本机无 tesseract 时自测跳过）。
 if python3 scripts/vendor_tesseract.py --self-test >/tmp/m5_vendor_tesseract.log 2>&1; then
   pass "M5 Tesseract 随包工具（依赖闭包 / 语言包 / 脱 PATH 运行）"
 else
   fail "M5 Tesseract 随包工具自测失败"
   sed -n '1,12p' /tmp/m5_vendor_tesseract.log | sed 's/^/      /'
+fi
+
+# M3 本地离线语义兜底随包工具自测（D-876：锁点与 semantic.rs 一致 + 缺输入/错权重负向必红）。
+if python3 scripts/vendor_local_model.py --self-test >/tmp/m3_vendor_local_model.log 2>&1; then
+  pass "M3 本地离线语义模型随包工具（锁点与 core 一致 / 缺输入与错权重负向拦截）"
+else
+  fail "M3 本地离线语义模型随包工具自测失败"
+  sed -n '1,12p' /tmp/m3_vendor_local_model.log | sed 's/^/      /'
+fi
+rm -f /tmp/m3_vendor_local_model.log
+
+# D-889：本地语义生产/训练/评测唯一模板与扁平契约、旧实验线冻结、盲测集完整性（零第三方依赖）。
+if python3 scripts/check_semantic_contract.py >/tmp/m3_semantic_contract.log 2>&1; then
+  pass "M3 本地语义统一契约与旧实验冻结（D-889：唯一模板/严格 7 键/旧线禁接入/盲测集哈希）"
+else
+  fail "M3 本地语义统一契约检查失败"
+  sed -n '1,16p' /tmp/m3_semantic_contract.log | sed 's/^/      /'
+fi
+rm -f /tmp/m3_semantic_contract.log
+
+
+# D-878：外部 CLI 可选语义解析（默认关闭/同意、脱敏边界、非数字防幻觉、统一校验、回退留痕、缓存、预检、无随包 CLI）。
+if python3 scripts/check_external_cli.py --self-test >/tmp/d878_external_cli_self.log 2>&1 \
+   && python3 scripts/check_external_cli.py >/tmp/d878_external_cli.log 2>&1; then
+  pass "D-878 外部 CLI 语义解析门禁（自检正反例通过 / B1–B5 向量 / 契约与 B 版一致 / 包内无 CLI）"
+else
+  fail "D-878 外部 CLI 语义解析门禁失败"
+  cat /tmp/d878_external_cli_self.log /tmp/d878_external_cli.log | sed -n '1,16p' | sed 's/^/      /'
+fi
+rm -f /tmp/d878_external_cli_self.log /tmp/d878_external_cli.log
+
+# B 版前端纯逻辑测试（D-906 A 版删除后，B 版成为唯一 UI 壳）。
+if [ -d ui-tauri/node_modules ] && command -v npm >/dev/null 2>&1; then
+  if (cd ui-tauri && npm test --silent) >/tmp/ci_ui_tauri_test.log 2>&1; then
+    pass "B 版前端测试（ui-tauri npm test）"
+  else
+    fail "B 版前端测试失败"
+    sed -n '1,20p' /tmp/ci_ui_tauri_test.log | sed 's/^/      /'
+  fi
+  rm -f /tmp/ci_ui_tauri_test.log
+else
+  fail "B 版前端测试无法运行：ui-tauri/node_modules 或 npm 不存在"
 fi
 
 # 放锁的唯一正常口：走到这里说明所有检查都跑完了，锁可以放。

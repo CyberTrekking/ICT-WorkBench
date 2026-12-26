@@ -1,1 +1,1 @@
-{}
+{"default":{"identifier":"default","description":"主窗口核心事件权限（原生文件拖放事件监听）","local":true,"windows":["main"],"permissions":["core:event:default"]}}

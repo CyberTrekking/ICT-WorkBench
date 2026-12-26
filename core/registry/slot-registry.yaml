@@ -3,7 +3,7 @@
 # params_empty 必须带 `partial-registry` 标记，不得作放行依据（第 82 轮 T12 裁定）。
 registry_version: 1
 coverage: partial
-planned_total: 46
+planned_total: 210
 planned_note: "demand-schema.yaml 的 18 个槽位中，本轮落 14 个高消费槽位 + 2 个上下文槽位（scene / scene_area_band，仅规则匹配用）+ 2 个 AP 专用槽位（ap_capacity / wifi_rate_mbps，D-442）；D-477 补 layer3（三层路由）；D-478 补 fiber_10g_ports（万兆光口数）——都由案例10 逼出来；未落：uplink_peer_type / need_antenna_pattern / need_sdwan / mesh（零消费）。round 347 补三个**只入库、未接判定**的端口槽：copper_2_5g_ports（2.5G 电口数）/ copper_10g_ports（万兆电口 RJ45）/ combo_ports（光电复用口，一个物理口光电二选一）。planned_total = 实落 41 + 点名的 3 个待落位（uplink_peer_type / need_antenna_pattern / need_sdwan，均在 contracts/demand-schema.yaml 有条目）= 43。**不用「实落 + N」这种无名单的推算**：旧值 39 就是这么来的（37+2），实落到 40 时门禁当场变红（review 347 ④）。round 348 曾写 44 并把 mesh 算进去，round 349 查明 `mesh` 在整个 demand-schema 里 0 次命中、git 历史也查不到，是凭空多算的一个，改回 43（review 348 P3-2）。"
 
 slots:
@@ -241,3 +241,790 @@ slots:
     demand_key: null
     consumer: rule_only
     reason: "D-786：官网「工作环境温度」含 -40℃ 已验证字段（E1）；派生工业线池过滤，不再读报价单产品描述（R-04）"
+  # D-859：网关内置 AC 可管理 AP 数（路由模式 / 墙面、普通 AP 口径）
+  - id: ac_route_aps
+    version: 1
+    label: 路由模式可管理 AP 数
+    demand_key: null
+    reason: "D-859：出口网关内置 AC 带机量硬门槛（EG 路由模式）"
+  - id: ac_wall_aps
+    version: 1
+    label: 可管理墙面 AP 数
+    demand_key: null
+    reason: "D-859：出口网关内置 AC 带机量硬门槛（墙面 AP）"
+  - id: ac_normal_aps
+    version: 1
+    label: 可管理普通 AP 数
+    demand_key: null
+    reason: "D-859：出口网关内置 AC 带机量硬门槛（普通 AP）"
+  # D-869：网关安全/存储能力（官网参数直读）
+  - id: behavior_audit
+    version: 1
+    label: 上网行为审计
+    demand_key: null
+    reason: "D-869：官网参数直读，网关安全能力准入"
+  - id: stateful_firewall
+    version: 1
+    label: 状态防火墙
+    demand_key: null
+    reason: "D-869：官网参数直读，网关安全能力准入"
+  - id: storage_builtin
+    version: 1
+    label: 内置存储
+    demand_key: null
+    reason: "D-869：官网参数直读，网关存储能力"
+  - id: storage_expandable
+    version: 1
+    label: 可扩展存储
+    demand_key: null
+    reason: "D-869：官网参数直读，网关存储能力"
+  # D-874：网关 SD-WAN 能力（官网参数直读）
+  - id: sdwan
+    version: 1
+    label: SD-WAN 支持
+    demand_key: null
+    reason: "D-874：官网 SD-WAN 字段直读，异地组网默认口径"
+  - id: sdwan_branches
+    version: 1
+    label: SD-WAN 最大组网分支数
+    demand_key: null
+    reason: "D-874：官网 SD-WAN 最大组网分支数"
+  - id: sdwan_camera_endpoints
+    version: 1
+    label: SD-WAN 最大摄像头带机数
+    demand_key: null
+    reason: "D-874：官网 SD-WAN 最大摄像头带机数"
+  - id: sdwan_throughput_mbps
+    version: 1
+    label: SD-WAN 性能
+    demand_key: null
+    reason: "D-874：官网 SD-WAN 性能（Mbps）"
+  # D-897：交换机二层功能能力（官网参数直读；Trunk 官方无独立字段，按接口/端口 VLAN 配置能力映射）
+  - id: ieee8021q_vlan
+    version: 1
+    label: IEEE 802.1Q VLAN
+    demand_key: null
+    reason: "D-897：官网 IEEE802.1Q VLAN / 802.1Q VLAN 直读，交换机功能准入"
+  - id: port_vlan
+    version: 1
+    label: 端口 VLAN 配置
+    demand_key: null
+    reason: "D-897：官网 接口支持配置VLAN / LAN口支持配置VLAN / Port based VLAN 直读"
+  - id: trunk
+    version: 1
+    label: Trunk（官网接口 VLAN 配置口径）
+    demand_key: null
+    reason: "D-897：官网无独立 Trunk 布尔字段，按接口/端口 VLAN 配置能力映射，不伪造官网字段"
+  - id: lacp
+    version: 1
+    label: LACP 链路聚合
+    demand_key: null
+    reason: "D-897：官网 LACP / 链路聚合协议LACP 直读"
+  - id: dhcp_snooping
+    version: 1
+    label: DHCP Snooping
+    demand_key: null
+    reason: "D-897：官网 DHCP snooping / DHCP Snooping 直读"
+  - id: stp
+    version: 1
+    label: STP 生成树
+    demand_key: null
+    reason: "D-897：官网 STP (IEEE802.1d) / STP(生成树协议) 直读"
+  - id: rstp
+    version: 1
+    label: RSTP 快速生成树
+    demand_key: null
+    reason: "D-897：官网 RSTP (IEEE802.1w) / RSTP(快速生成树协议) 直读"
+
+# ---- D-900：用户 2026-12-23 在「官网参数归类与引擎约束盘点」中选定的官网参数（52 硬 / 86 软）----
+# 生成自 config/selected-param-constraints.json；每个参数一个独立槽位，保留用户在表里的硬/软选择。
+  - id: cap_p0977
+    version: 1
+    label: "IPTV"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「IPTV」；覆盖 78 个型号，取官网原字段 E1。"
+  - id: cap_p0982
+    version: 1
+    label: "电视投屏"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「电视投屏」；覆盖 60 个型号，取官网原字段 E1。"
+  - id: cap_p1041
+    version: 1
+    label: "IPsec VPN"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「IPsec VPN」；覆盖 40 个型号，取官网原字段 E1。"
+  - id: cap_p1043
+    version: 1
+    label: "SSL VPN"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「SSL VPN」；覆盖 40 个型号，取官网原字段 E1。"
+  - id: cap_p1312
+    version: 1
+    label: "无公网IP组网（IPv4/IPv6）"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「无公网IP组网（IPv4/IPv6）」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p1324
+    version: 1
+    label: "最大用户数量"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「最大用户数量」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p1387
+    version: 1
+    label: "防泄漏"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「防泄漏」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p1396
+    version: 1
+    label: "防翻墙"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「防翻墙」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p1471
+    version: 1
+    label: "无公网IP组网"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「无公网IP组网」；覆盖 18 个型号，取官网原字段 E1。"
+  - id: cap_p1473
+    version: 1
+    label: "智能流控"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「智能流控」；覆盖 18 个型号，取官网原字段 E1。"
+  - id: cap_p1514
+    version: 1
+    label: "行为管理"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「行为管理」；覆盖 14 个型号，取官网原字段 E1。"
+  - id: cap_p2757
+    version: 1
+    label: "推荐桥接距离"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「推荐桥接距离」；覆盖 5 个型号，取官网原字段 E1。"
+  - id: cap_p2760
+    version: 1
+    label: "最大一对多桥接数量"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「最大一对多桥接数量」；覆盖 5 个型号，取官网原字段 E1。"
+  - id: cap_p2808
+    version: 1
+    label: "802.1X接入认证"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「802.1X接入认证」；覆盖 2 个型号，取官网原字段 E1。"
+  - id: cap_p2876
+    version: 1
+    label: "ARP容量"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「ARP容量」；覆盖 113 个型号，取官网原字段 E1。"
+  - id: cap_p2974
+    version: 1
+    label: "ARP表容量"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「ARP表容量」；覆盖 28 个型号，取官网原字段 E1。"
+  - id: cap_p3062
+    version: 1
+    label: "带宽叠加"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「带宽叠加」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3516
+    version: 1
+    label: "IPv6透传"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「IPv6透传」；覆盖 180 个型号，取官网原字段 E1。"
+  - id: cap_p3520
+    version: 1
+    label: "最大支持的AP数量"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「最大支持的AP数量」；覆盖 90 个型号，取官网原字段 E1。"
+  - id: cap_p3523
+    version: 1
+    label: "100G SFP光口"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「100G SFP光口」；覆盖 74 个型号，取官网原字段 E1。"
+  - id: cap_p3524
+    version: 1
+    label: "25G SFP光口"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「25G SFP光口」；覆盖 74 个型号，取官网原字段 E1。"
+  - id: cap_p3544
+    version: 1
+    label: "三层接口数量"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「三层接口数量」；覆盖 43 个型号，取官网原字段 E1。"
+  - id: cap_p3551
+    version: 1
+    label: "千兆PoE电口（受电）"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「千兆PoE电口（受电）」；覆盖 34 个型号，取官网原字段 E1。"
+  - id: cap_p3553
+    version: 1
+    label: "默认WAN口数量"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「默认WAN口数量」；覆盖 34 个型号，取官网原字段 E1。"
+  - id: cap_p3557
+    version: 1
+    label: "2.5G PoE电口（受电）"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「2.5G PoE电口（受电）」；覆盖 28 个型号，取官网原字段 E1。"
+  - id: cap_p3563
+    version: 1
+    label: "分光口数"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「分光口数」；覆盖 27 个型号，取官网原字段 E1。"
+  - id: cap_p3576
+    version: 1
+    label: "IPv4 PPPoE"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「IPv4 PPPoE」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3577
+    version: 1
+    label: "IPv6 PPPoE"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「IPv6 PPPoE」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3581
+    version: 1
+    label: "支持基于IPv4和IPv6链路探测"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持基于IPv4和IPv6链路探测」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3587
+    version: 1
+    label: "4G"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「4G」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3600
+    version: 1
+    label: "交换口数量"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「交换口数量」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3601
+    version: 1
+    label: "交换模式"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「交换模式」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3603
+    version: 1
+    label: "双线IPTV方案"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「双线IPTV方案」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3605
+    version: 1
+    label: "固定LAN口数量"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「固定LAN口数量」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3606
+    version: 1
+    label: "固定WAN口数量"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「固定WAN口数量」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3607
+    version: 1
+    label: "支持LAN口聚合（旁路模式）"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持LAN口聚合（旁路模式）」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3608
+    version: 1
+    label: "支持LAN口聚合（路由模式）"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持LAN口聚合（路由模式）」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3609
+    version: 1
+    label: "支持LAN口聚合（透明模式）"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持LAN口聚合（透明模式）」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3610
+    version: 1
+    label: "支持WAN口聚合（旁路模式）"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持WAN口聚合（旁路模式）」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3611
+    version: 1
+    label: "支持WAN口聚合（路由模式）"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持WAN口聚合（路由模式）」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3612
+    version: 1
+    label: "支持WAN口聚合（透明模式）"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持WAN口聚合（透明模式）」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3613
+    version: 1
+    label: "支持蜂窝网络接口"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持蜂窝网络接口」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3614
+    version: 1
+    label: "支持配置双工、速率"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持配置双工、速率」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3615
+    version: 1
+    label: "整机IPv4地址容量 （总接口数量+整机Secondary IP数量）"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「整机IPv4地址容量 （总接口数量+整机Secondary IP数量）」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3616
+    version: 1
+    label: "整机IPv6地址容量 （总接口数量×2）"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「整机IPv6地址容量 （总接口数量×2）」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3619
+    version: 1
+    label: "本地回环口数量"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「本地回环口数量」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3620
+    version: 1
+    label: "本地环回口"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「本地环回口」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3621
+    version: 1
+    label: "桥接口"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「桥接口」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3622
+    version: 1
+    label: "桥接口数量"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「桥接口数量」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3628
+    version: 1
+    label: "硬盘扩展模块"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「硬盘扩展模块」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3630
+    version: 1
+    label: "聚合口"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「聚合口」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3631
+    version: 1
+    label: "聚合口数量"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「聚合口数量」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3636
+    version: 1
+    label: "链路探测"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「链路探测」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3641
+    version: 1
+    label: "最大LAN口数量"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「最大LAN口数量」；覆盖 23 个型号，取官网原字段 E1。"
+  - id: cap_p3642
+    version: 1
+    label: "LAN/WAN切换口数量"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「LAN/WAN切换口数量」；覆盖 21 个型号，取官网原字段 E1。"
+  - id: cap_p3643
+    version: 1
+    label: "LAN/WAN切换"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「LAN/WAN切换」；覆盖 18 个型号，取官网原字段 E1。"
+  - id: cap_p3644
+    version: 1
+    label: "PPPoE IPv6独立账号密码"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「PPPoE IPv6独立账号密码」；覆盖 18 个型号，取官网原字段 E1。"
+  - id: cap_p3655
+    version: 1
+    label: "2.5G SFP分光口"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「2.5G SFP分光口」；覆盖 8 个型号，取官网原字段 E1。"
+  - id: cap_p3656
+    version: 1
+    label: "2.5G SC光口类型"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「2.5G SC光口类型」；覆盖 4 个型号，取官网原字段 E1。"
+  - id: cap_p3658
+    version: 1
+    label: "SC光口发送功率"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「SC光口发送功率」；覆盖 4 个型号，取官网原字段 E1。"
+  - id: cap_p3659
+    version: 1
+    label: "SC光口接收功率"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「SC光口接收功率」；覆盖 4 个型号，取官网原字段 E1。"
+  - id: cap_p3660
+    version: 1
+    label: "分光口切换为全光口模式"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「分光口切换为全光口模式」；覆盖 4 个型号，取官网原字段 E1。"
+  - id: cap_p3661
+    version: 1
+    label: "千兆SC光口类型"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「千兆SC光口类型」；覆盖 4 个型号，取官网原字段 E1。"
+  - id: cap_p3662
+    version: 1
+    label: "默认LAN/WAN切换口数量"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「默认LAN/WAN切换口数量」；覆盖 4 个型号，取官网原字段 E1。"
+  - id: cap_p3666
+    version: 1
+    label: "风扇模块"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「风扇模块」；覆盖 2 个型号，取官网原字段 E1。"
+  - id: cap_p3674
+    version: 1
+    label: "支持100G接口"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持100G接口」；覆盖 1 个型号，取官网原字段 E1。"
+  - id: cap_p3675
+    version: 1
+    label: "支持100G降频40G使用"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持100G降频40G使用」；覆盖 1 个型号，取官网原字段 E1。"
+  - id: cap_p3677
+    version: 1
+    label: "支持25G接口"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「支持25G接口」；覆盖 1 个型号，取官网原字段 E1。"
+  - id: cap_p3678
+    version: 1
+    label: "支持25G接口兼容10G"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「支持25G接口兼容10G」；覆盖 1 个型号，取官网原字段 E1。"
+  - id: cap_p3679
+    version: 1
+    label: "支持40G口"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「支持40G口」；覆盖 1 个型号，取官网原字段 E1。"
+  - id: cap_p3680
+    version: 1
+    label: "支持40G接口拆分1分4口"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持40G接口拆分1分4口」；覆盖 1 个型号，取官网原字段 E1。"
+  - id: cap_p3683
+    version: 1
+    label: "最大VLAN数量"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「最大VLAN数量」；覆盖 142 个型号，取官网原字段 E1。"
+  - id: cap_p3684
+    version: 1
+    label: "端口流控"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「端口流控」；覆盖 136 个型号，取官网原字段 E1。"
+  - id: cap_p3699
+    version: 1
+    label: "链路聚合"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「链路聚合」；覆盖 97 个型号，取官网原字段 E1。"
+  - id: cap_p3740
+    version: 1
+    label: "VLAN"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「VLAN」；覆盖 48 个型号，取官网原字段 E1。"
+  - id: cap_p3743
+    version: 1
+    label: "PPPoE服务器"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「PPPoE服务器」；覆盖 46 个型号，取官网原字段 E1。"
+  - id: cap_p3748
+    version: 1
+    label: "RLPP(环路保护协议)"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「RLPP(环路保护协议)」；覆盖 38 个型号，取官网原字段 E1。"
+  - id: cap_p3754
+    version: 1
+    label: "PPPoE"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「PPPoE」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3755
+    version: 1
+    label: "单个物理接口的最大PPPoE拨号路数"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「单个物理接口的最大PPPoE拨号路数」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3756
+    version: 1
+    label: "整机最大PPPoE拨入会话数 （PPPoE服务器与VPDN共用PPP规格）"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「整机最大PPPoE拨入会话数 （PPPoE服务器与VPDN共用PPP规格）」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3757
+    version: 1
+    label: "整机最大PPPoE拨号路数"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「整机最大PPPoE拨号路数」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3759
+    version: 1
+    label: "配置VLAN标签"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「配置VLAN标签」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3771
+    version: 1
+    label: "自动聚合"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「自动聚合」；覆盖 18 个型号，取官网原字段 E1。"
+  - id: cap_p3772
+    version: 1
+    label: "链路检测"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「链路检测」；覆盖 18 个型号，取官网原字段 E1。"
+  - id: cap_p3775
+    version: 1
+    label: "端口模式（半/全双工切换）"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「端口模式（半/全双工切换）」；覆盖 15 个型号，取官网原字段 E1。"
+  - id: cap_p3816
+    version: 1
+    label: "万兆SFP+口，支持千兆光模块【包括千兆SFP和SFP-GT】"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「万兆SFP+口，支持千兆光模块【包括千兆SFP和SFP-GT】」；覆盖 1 个型号，取官网原字段 E1。"
+  - id: cap_p3868
+    version: 1
+    label: "万兆SFP"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「万兆SFP」；覆盖 28 个型号，取官网原字段 E1。"
+  - id: cap_p3872
+    version: 1
+    label: "千兆SFP"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「千兆SFP」；覆盖 28 个型号，取官网原字段 E1。"
+  - id: cap_p3882
+    version: 1
+    label: "2.5G光口"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「2.5G光口」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p3910
+    version: 1
+    label: "100G光口"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「100G光口」；覆盖 6 个型号，取官网原字段 E1。"
+  - id: cap_p3911
+    version: 1
+    label: "25G光口"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「25G光口」；覆盖 6 个型号，取官网原字段 E1。"
+  - id: cap_p3912
+    version: 1
+    label: "40G光口"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「40G光口」；覆盖 6 个型号，取官网原字段 E1。"
+  - id: cap_p3920
+    version: 1
+    label: "PoF供电接口数"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「PoF供电接口数」；覆盖 3 个型号，取官网原字段 E1。"
+  - id: cap_p3924
+    version: 1
+    label: "单口最大PoF输出功率"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「单口最大PoF输出功率」；覆盖 3 个型号，取官网原字段 E1。"
+  - id: cap_p3983
+    version: 1
+    label: "工作环境湿度"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「工作环境湿度」；覆盖 253 个型号，取官网原字段 E1。"
+  - id: cap_p3989
+    version: 1
+    label: "安装方式"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「安装方式」；覆盖 219 个型号，取官网原字段 E1。"
+  - id: cap_p3996
+    version: 1
+    label: "防雷"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「防雷」；覆盖 181 个型号，取官网原字段 E1。"
+  - id: cap_p4000
+    version: 1
+    label: "VCS(虚拟化)"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「VCS(虚拟化)」；覆盖 111 个型号，取官网原字段 E1。"
+  - id: cap_p4003
+    version: 1
+    label: "电源冗余"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「电源冗余」；覆盖 102 个型号，取官网原字段 E1。"
+  - id: cap_p4006
+    version: 1
+    label: "路由模式"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「路由模式」；覆盖 91 个型号，取官网原字段 E1。"
+  - id: cap_p4048
+    version: 1
+    label: "DHCP Server热备"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「DHCP Server热备」；覆盖 30 个型号，取官网原字段 E1。"
+  - id: cap_p4049
+    version: 1
+    label: "DHCP snooping热备"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「DHCP snooping热备」；覆盖 30 个型号，取官网原字段 E1。"
+  - id: cap_p4050
+    version: 1
+    label: "LACP热备"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「LACP热备」；覆盖 30 个型号，取官网原字段 E1。"
+  - id: cap_p4051
+    version: 1
+    label: "LLDP热备"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「LLDP热备」；覆盖 30 个型号，取官网原字段 E1。"
+  - id: cap_p4052
+    version: 1
+    label: "ND热备"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「ND热备」；覆盖 30 个型号，取官网原字段 E1。"
+  - id: cap_p4053
+    version: 1
+    label: "RLDP热备"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「RLDP热备」；覆盖 30 个型号，取官网原字段 E1。"
+  - id: cap_p4054
+    version: 1
+    label: "STP热备"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「STP热备」；覆盖 30 个型号，取官网原字段 E1。"
+  - id: cap_p4095
+    version: 1
+    label: "温度"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「温度」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p4096
+    version: 1
+    label: "湿度"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「湿度」；覆盖 26 个型号，取官网原字段 E1。"
+  - id: cap_p4101
+    version: 1
+    label: "堆叠"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「堆叠」；覆盖 20 个型号，取官网原字段 E1。"
+  - id: cap_p4123
+    version: 1
+    label: "支持10G PON光模块"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「支持10G PON光模块」；覆盖 27 个型号，取官网原字段 E1。"
+  - id: cap_p4124
+    version: 1
+    label: "支持1G PON光模块"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「支持1G PON光模块」；覆盖 27 个型号，取官网原字段 E1。"
+  - id: cap_p4125
+    version: 1
+    label: "支持2.5G PON光模块"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「支持2.5G PON光模块」；覆盖 27 个型号，取官网原字段 E1。"
+  - id: cap_p4188
+    version: 1
+    label: "支持1G速率"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持1G速率」；覆盖 12 个型号，取官网原字段 E1。"
+  - id: cap_p4189
+    version: 1
+    label: "支持2.5G速率"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持2.5G速率」；覆盖 12 个型号，取官网原字段 E1。"
+  - id: cap_p4194
+    version: 1
+    label: "支持配置1G速率"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持配置1G速率」；覆盖 7 个型号，取官网原字段 E1。"
+  - id: cap_p4195
+    version: 1
+    label: "支持配置2.5G速率"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持配置2.5G速率」；覆盖 7 个型号，取官网原字段 E1。"
+  - id: cap_p4222
+    version: 1
+    label: "推荐摄像头带机数"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「推荐摄像头带机数」；覆盖 62 个型号，取官网原字段 E1。"
+  - id: cap_p4224
+    version: 1
+    label: "支持终端数量"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「支持终端数量」；覆盖 56 个型号，取官网原字段 E1。"
+  - id: cap_p4239
+    version: 1
+    label: "最大整机带终端数"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「最大整机带终端数」；覆盖 8 个型号，取官网原字段 E1。"
+  - id: cap_p4242
+    version: 1
+    label: "受电方式"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「受电方式」；覆盖 7 个型号，取官网原字段 E1。"
+  - id: cap_p4243
+    version: 1
+    label: "是否支持PoE"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「是否支持PoE」；覆盖 7 个型号，取官网原字段 E1。"
+  - id: cap_p4250
+    version: 1
+    label: "推荐交换容量"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「推荐交换容量」；覆盖 6 个型号，取官网原字段 E1。"
+  - id: cap_p4253
+    version: 1
+    label: "电源防雷"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「电源防雷」；覆盖 6 个型号，取官网原字段 E1。"
+  - id: cap_p4254
+    version: 1
+    label: "端口防雷"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「端口防雷」；覆盖 6 个型号，取官网原字段 E1。"
+  - id: cap_p4266
+    version: 1
+    label: "内网并发用户数"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「内网并发用户数」；覆盖 2 个型号，取官网原字段 E1。"
+  - id: cap_p4267
+    version: 1
+    label: "推荐接入带宽"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「推荐接入带宽」；覆盖 2 个型号，取官网原字段 E1。"
+  - id: cap_p4276
+    version: 1
+    label: "无线速率"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「无线速率」；覆盖 1 个型号，取官网原字段 E1。"
+  - id: cap_p4278
+    version: 1
+    label: "有线最大带宽"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「有线最大带宽」；覆盖 1 个型号，取官网原字段 E1。"
+  - id: cap_p4279
+    version: 1
+    label: "硬盘插槽"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「硬盘插槽」；覆盖 1 个型号，取官网原字段 E1。"
+  - id: cap_p4282
+    version: 1
+    label: "受电类型"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「受电类型」；覆盖 232 个型号，取官网原字段 E1。"
+  - id: cap_p4285
+    version: 1
+    label: "PoE供电标准"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「PoE供电标准」；覆盖 154 个型号，取官网原字段 E1。"
+  - id: cap_p4289
+    version: 1
+    label: "本地供电"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「本地供电」；覆盖 47 个型号，取官网原字段 E1。"
+  - id: cap_p4291
+    version: 1
+    label: "电源"
+    demand_key: null
+    reason: "D-900：用户选定为硬约束的官网参数「电源」；覆盖 27 个型号，取官网原字段 E1。"
+  - id: cap_p4294
+    version: 1
+    label: "永久PoE"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「永久PoE」；覆盖 21 个型号，取官网原字段 E1。"
+  - id: cap_p4295
+    version: 1
+    label: "最大输入电压"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「最大输入电压」；覆盖 20 个型号，取官网原字段 E1。"
+  - id: cap_p4296
+    version: 1
+    label: "最大输入电流"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「最大输入电流」；覆盖 20 个型号，取官网原字段 E1。"
+  - id: cap_p4297
+    version: 1
+    label: "对外供电"
+    demand_key: null
+    reason: "D-900：用户选定为软约束的官网参数「对外供电」；覆盖 6 个型号，取官网原字段 E1。"

@@ -70,7 +70,7 @@ fn main() {
             .collect::<Vec<_>>();
         println!("库内规则 {} 条", n.len());
         for (id, text, prefer, status) in n {
-            println!("  {id} [{status}] {text} → 优先 {prefer}");
+            println!("  {id} [{status}] {text} → 优先 {}", ictwb_match::prefer::display_prefer(&prefer));
         }
         return;
     }
@@ -130,8 +130,9 @@ fn main() {
         if let Some((other, model)) = rule_text::conflict(&p, &existing) {
             // 冲突时不入库，也不替用户选。用户要的是「提示冲突」
             println!(
-                "✗ {id} 未入库：与库内 {other} 条件相同但偏好不同（它要 {model}，这条要 {}）——请先裁决",
-                p.prefer
+                "✗ {id} 未入库：与库内 {other} 条件相同但偏好不同（它要 {}，这条要 {}）——请先裁决",
+                ictwb_match::prefer::display_prefer(&model),
+                ictwb_match::prefer::display_prefer(&p.prefer)
             );
             rejected += 1;
             continue;
@@ -146,7 +147,7 @@ fn main() {
             rusqlite::params![id, text, when_json, p.prefer],
         )
         .expect("写 rule");
-        println!("✓ {id} 入库：{} → 优先 {}", text, p.prefer);
+        println!("✓ {id} 入库：{} → 优先 {}", text, ictwb_match::prefer::display_prefer(&p.prefer));
         existing.push(Preference { rule_id: id.clone(), when: p.when, prefer: p.prefer });
         accepted += 1;
     }

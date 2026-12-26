@@ -129,7 +129,7 @@ def check_positive(td: Path) -> list[str]:
         with f.open(encoding="utf-8-sig", newline="") as fh:
             rows = list(csv.reader(fh))
         if not rows or rows[0] != ALLOWED_EXTERNAL_COLUMNS:
-            errs.append(f"对外 CSV 表头不是 11 列：{f.name}")
+            errs.append(f"对外 CSV 表头不是 D-770/D-828 白名单：{f.name}")
     # 4) 对外 Excel 整簿无「可降/可省」
     xlsx_out = td / "对外报价.xlsx"
     code, out = _run_script("export_xlsx.py", [
@@ -171,7 +171,7 @@ def check_negative(td: Path) -> list[str]:
     errs: list[str] = []
     from openpyxl import Workbook
 
-    good_row = ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "可降参考：去掉两率可省 3000", "", "准价", "", ""]
+    good_row = ["接入", "SKU-A", "2", "1000.00", "2000.00", "满足", "可降参考：去掉两率可省 3000", ""]
     bad_csv = td / "bad.external.csv"
     _write_csv(bad_csv, ALLOWED_EXTERNAL_COLUMNS, [good_row])
     if not check_external_rows(list(ALLOWED_EXTERNAL_COLUMNS), [good_row]):
@@ -188,8 +188,8 @@ def check_negative(td: Path) -> list[str]:
     wb = Workbook()
     ws = wb.active
     ws.title = "汇总"
-    ws.append(["档位"] + ALLOWED_EXTERNAL_COLUMNS)
-    ws.append(["经济档"] + good_row)
+    ws.append(list(ALLOWED_EXTERNAL_COLUMNS))
+    ws.append(good_row)
     wb.save(bad_xlsx)
     wb.close()
     try:

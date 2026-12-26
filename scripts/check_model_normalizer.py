@@ -147,7 +147,12 @@ def check_static(root, manifest_text, contract_text):
     # 规则先跑：成功分支必须在模型调用之前 return（共享实现在 text_request.rs；CLI 只做参数/输出）
     if "if matches!(first.kind, ParsedKind::Success)" not in ts:
         fail("text_request.rs 缺规则成功先行分支")
-    if "return TextParseOutcome::Parsed { human: first.human, demand, normalization_line: None };" not in ts:
+    rule_return = re.search(
+        r"return TextParseOutcome::Parsed \{[^}]*human: first\.human,[^}]*normalization_line: (?:None|forced_external_line),[^}]*\};",
+        ts,
+        re.S,
+    )
+    if rule_return is None or rule_return.start() > ts.find("BuiltinMinimalModel::new()"):
         fail("text_request.rs 规则成功分支未在模型调用前返回")
     if ts.find("let first = parse_rule(&text, &cap);") > ts.find("let model = BuiltinMinimalModel::new();"):
         fail("text_request.rs 模型创建早于规则首跑")

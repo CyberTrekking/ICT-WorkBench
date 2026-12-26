@@ -1,0 +1,37 @@
+{
+  "dataset": "semantic-blind-v5",
+  "seed": 20261226,
+  "description": "R-30 第二轮复核后新建的 204 条扁平契约盲测集；未用于训练或选点。含 18 条门禁变体本地-only 负例与 12 条本地+上传混合正例；与 train/dev v1-v3 及 blind-v1..v4 全文、粗骨架、严格骨架重叠均为 0。",
+  "generation_method": "新地点/新门店量词/新句式族；固定 seed，无客户原文/品牌/价格/型号。",
+  "counts": {
+    "total": 204,
+    "accept_multi": 60,
+    "accept_cross": 48,
+    "clarify": 48,
+    "fallback": 42,
+    "rule_success": 6,
+    "fallback_local_only_multi_store": 18,
+    "fallback_non_camera_other": 24,
+    "mixed_local_plus_upload_accept": 12
+  },
+  "by_bucket": {
+    "multi_site_cctv": 60,
+    "cross_site_cctv": 48,
+    "unclear": 48,
+    "other": 42,
+    "rule_success": 6
+  },
+  "files": {
+    "test.jsonl": {
+      "sha256": "3f90f9fd11b62309651787fb029d37394cb334860ada3dbf0f4ac466b9a97b8c",
+      "rows": 204
+    }
+  },
+  "expected_outcome_meaning": {
+    "accept_multi": "多门店固定模板采用，stores/cameras_per_store/cameras_total 正确（含本地+上传混合正例）",
+    "accept_cross": "单分支跨城固定模板采用，cameras/cameras_total/wan 正确（含本地+上传混合正例）",
+    "clarify": "关键数量缺失，转明确追问，不猜数出单",
+    "fallback": "非目标场景（含门禁变体本地-only 负例），回退原规则拒答，不误出单",
+    "rule_success": "现有规则已支持，必须由规则直接采用、零模型调用"
+  }
+}

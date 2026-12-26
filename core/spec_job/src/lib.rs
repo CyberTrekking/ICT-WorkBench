@@ -213,8 +213,7 @@ pub struct RunReport {
     /// 落结果之后的累计抓取次数与尝试次数：审计要回答「这是第几次抓」
     pub attempts: u32,
     pub fetch_calls: u32,
-    /// 被改判时保留已抓到的原文（**只用于补时间戳后复核**，不得直接写日志、不得出机；
-    /// 见 egress 开工检查单，第 135 轮 T5）。
+    /// 被改判时保留已抓到的原文（**只用于补时间戳后复核**，不得直接写日志、不得出机）。
     pub raw_for_reapply: Option<String>,
 }
 

@@ -8,17 +8,33 @@ export const PRICE_SOURCE_KEYS = {
 export const TRANSPARENCY_KEY = 'ictwb.display.transparency';
 export const MOTION_KEY = 'ictwb.display.motion';
 
-export const TABS = [
-  { id: 'plan', label: '出方案', key: '⌘1' },
-  { id: 'library', label: '产品库', key: '⌘2' },
-  { id: 'settings', label: '设置', key: '⌘3' },
+export const NAV_ITEMS = [
+  { id: 'plan', label: '出方案', icon: 'plan' },
+  { id: 'specs', label: '型号规格', icon: 'cube' },
+  { id: 'subs', label: '替代图谱', icon: 'refresh' },
+  { id: 'cases', label: '规则经验', icon: 'doc' },
 ];
 
-export const LIBRARY_VIEWS = [
-  { id: 'specs', label: '型号规格与报价' },
-  { id: 'subs', label: '替代兼容图谱' },
-  { id: 'cases', label: '规则与案例' },
+export const TABS = [
+  ...NAV_ITEMS.map((item, index) => ({ ...item, key: `⌘${index + 1}` })),
+  { id: 'settings', label: '设置', icon: 'settings', key: '⌘5' },
 ];
+
+export const LIBRARY_TABS = ['specs', 'subs', 'cases'];
+
+/** 本机大模型常见方案（默认地址由后端 `local_llm_settings.providers` 下发，壳层不内置网址）。 */
+export const LOCAL_LLM_PROVIDERS = [
+  { id: 'ollama', label: 'Ollama' },
+  { id: 'lmstudio', label: 'LM Studio' },
+  { id: 'llamacpp', label: 'llama.cpp' },
+  { id: 'vllm', label: 'vLLM' },
+  { id: 'custom', label: '自定义' },
+];
+
+export function localLlmPreset(id, providers = LOCAL_LLM_PROVIDERS) {
+  const list = Array.isArray(providers) && providers.length ? providers : LOCAL_LLM_PROVIDERS;
+  return list.find((p) => p.id === id) ?? list[0];
+}
 
 export function tierLabel(key) {
   if (key === 'economy') return '经济';
@@ -51,6 +67,10 @@ export function canRunPlan(demandPreview) {
 export function statusLabel(status) {
   if (status === 'parsed') return '已解析';
   if (status === 'normalized') return '归一化后解析';
+  if (status === 'semantic') return '语义兜底后解析';
+  if (status === 'external') return '外部 CLI 解析';
+  if (status === 'local_llm') return '本机大模型解析';
+  if (status === 'clarify') return '需补充数量';
   if (status === 'refused') return '未解析';
   if (status === 'error') return '调用失败';
   return status ?? '';
@@ -67,8 +87,183 @@ export function filterSkus(skus, query, role) {
   });
 }
 
+function compactSearchText(value) {
+  return String(value ?? '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '');
+}
+
+function subsequenceScore(text, needle) {
+  let ti = 0;
+  let ni = 0;
+  let lastHit = -2;
+  let weight = 0;
+  while (ti < text.length && ni < needle.length) {
+    if (text[ti] === needle[ni]) {
+      weight += lastHit === ti - 1 ? 4 : 1;
+      if (ti === 0) weight += 3;
+      lastHit = ti;
+      ni += 1;
+    }
+    ti += 1;
+  }
+  return ni === needle.length ? weight : null;
+}
+
+// 改型搜索建议：先做子串匹配（型号 > 系列 > 描述 > 角色），再做连续/非连续子序列模糊匹配并排序。
+export function fuzzyFilterSkus(skus, query, role = '', limit = 40) {
+  const raw = String(query ?? '').trim().toLowerCase();
+  const tokens = raw.split(/\s+/).filter(Boolean);
+  if (!tokens.length) return filterSkus(skus, '', role).slice(0, limit);
+  const compactQuery = compactSearchText(raw);
+  const fieldWeights = [120, 70, 26, 34]; // sku、series、note、角色标签
+  const scored = [];
+  for (const s of skus ?? []) {
+    if (role && s.role !== role) continue;
+    const fields = [s.sku, s.series, s.note, roleLabel(s.role)]
+      .map((v) => String(v ?? '').toLowerCase());
+    const compactFields = fields.map(compactSearchText);
+    let total = 0;
+    let matchedAll = true;
+    for (const token of tokens) {
+      const nTok = compactSearchText(token);
+      if (!nTok) continue;
+      let best = -1;
+      for (let fi = 0; fi < fields.length; fi += 1) {
+        const idx = fields[fi].indexOf(token);
+        if (idx >= 0) {
+          const base = idx === 0 ? fieldWeights[fi] : fieldWeights[fi] * 0.62;
+          best = Math.max(best, base - Math.min(idx, 24) * 0.4);
+        }
+      }
+      if (best < 0) {
+        // 模糊子序列只用于型号与系列，避免长描述偶然凑字母把网关/交换机混入 AP 候选。
+        for (let fi = 0; fi < 2; fi += 1) {
+          const sub = subsequenceScore(compactFields[fi], nTok);
+          if (sub != null) best = Math.max(best, fieldWeights[fi] * 0.38 + Math.min(sub, 36) * 0.6);
+        }
+      }
+      if (best < 0) { matchedAll = false; break; }
+      total += best;
+    }
+    if (!matchedAll) continue;
+    const skuLower = String(s.sku ?? '').toLowerCase();
+    if (skuLower === raw || compactSearchText(skuLower) === compactQuery) total += 500;
+    else if (skuLower.startsWith(raw)) total += 80;
+    total += Math.max(0, 50 - skuLower.length) * 0.3;
+    scored.push({ s, score: total });
+  }
+  scored.sort((a, b) => b.score - a.score || String(a.s.sku).localeCompare(String(b.s.sku)));
+  return scored.slice(0, limit).map((x) => x.s);
+}
+
 export function rolesOf(skus) {
   return [...new Set((skus ?? []).map((s) => s.role).filter(Boolean))];
+}
+
+export const ROLE_LABELS = {
+  finished: '成品整机',
+  accessory: '配件',
+  license: '授权',
+  subassembly: '子件',
+  bundle: '组合包',
+  cable: '线缆',
+  unknown: '未分类',
+};
+
+export const CLASS_LABELS = {
+  switch: '交换机',
+  chassis: '框式交换机',
+  gateway: '出口网关',
+  router: '路由器',
+  firewall: '防火墙',
+  ap: '无线 AP',
+  ac: '无线控制器',
+  bridge: '网桥',
+  olt: 'OLT',
+  onu: 'ONU',
+  splitter: '分光器',
+  controller: '控制器',
+  poe_switch: 'PoE 交换机',
+  out_of_scope: '库外物料',
+};
+
+export const SLOT_LABELS = {
+  copper_ports: '电口数',
+  copper_gige_ports: '千兆电口数',
+  copper_2_5g_ports: '2.5G 电口数',
+  fiber_ports: '光口数',
+  fiber_10g_ports: '万兆光口数',
+  fiber_40g_ports: '40G 光口数',
+  combo_ports: '光电复用口数',
+  form: '设备形态',
+  poe: 'PoE 供电',
+  poe_budget_w: 'PoE 供电预算（W）',
+  poe_in_w: '受电功率（W）',
+  power_max_w: '整机最大功耗（W）',
+  poe_port_w: '单口 PoE 功率（W）',
+  poe_in_ports: '受电口数',
+  uplink_media: '上联介质',
+  uplink_speed: '上联速率',
+  uplink_split: '上联分光',
+  uplink_sfp_ports: '上联 SFP 口数',
+  load_type: '负载类型',
+  need_wireless: '无线需求',
+  need_ac: '无线控制器需求',
+  ap_capacity: 'AP 带机量',
+  wifi_rate_mbps: 'Wi-Fi 速率（Mbps）',
+  wifi_standard: 'Wi-Fi 制式',
+  pon_split_ports: '分光口数',
+  pon_ethernet_adaptive: '分光口以太网自适应',
+  splitter_downlink_ports: '分光器下联口数',
+  onu_port_max: 'ONU 端口上限',
+  onu_card_max: 'ONU 单卡上限',
+  onu_access_max: 'ONU 接入上限',
+  onu_access_max_with_gateway: '带网关 ONU 接入上限',
+  layer3: '三层能力',
+  switch_capacity_gbps: '交换容量（Gbps）',
+  forwarding_mpps: '包转发率（Mpps）',
+  fw_throughput_gbps: '防火墙吞吐量（Gbps）',
+  mesh_managed_devices: '最大可管理设备数',
+  card_slots: '业务槽位数',
+  client_capacity: '整机带机量',
+  ports: '端口数',
+  switch_ports: '交换机端口数',
+  terminals: '终端数',
+  people: '人数',
+  rooms: '房间数',
+  aps: 'AP 数',
+  scene: '场景',
+};
+
+export function roleLabel(role) {
+  return ROLE_LABELS[role] ?? role ?? '';
+}
+
+export function classLabel(cls) {
+  return CLASS_LABELS[cls] ?? cls ?? '';
+}
+
+export function slotLabel(slot) {
+  return SLOT_LABELS[slot] ?? slot ?? '';
+}
+
+const RELATION_LABELS = {
+  equivalent: '等价',
+  successor: '升级 / 后继',
+  discontinued: '停产',
+  foreign_brand: '友商对应',
+};
+
+const SCOPE_LABELS = {
+  auto: '自动替换',
+  ask: '提示可替代',
+};
+
+export function relationLabel(relation) {
+  return RELATION_LABELS[relation] ?? relation ?? '';
+}
+
+export function scopeLabel(scope) {
+  return SCOPE_LABELS[scope] ?? scope ?? '';
 }
 
 export function missingParams(sku) {
@@ -149,4 +344,33 @@ export function auditEntry(action, detail) {
 
 export function formatAudit(entry) {
   return `${entry.at} · ${entry.action} · ${entry.detail}`;
+}
+// 外部重解析并生成方案：同一拍内清空旧派生覆盖并应用新 prefill（避免 runPlan 读旧闭包状态）。
+export function prefillRefinementPatch(prefill, ctx = {}) {
+  const answers = ctx.answers ?? {};
+  const wiredPoints = String(ctx.wiredPoints ?? '');
+  const indoorZones = String(ctx.indoorZones ?? '');
+  const outdoorZones = String(ctx.outdoorZones ?? '');
+  const scene = String(prefill?.scene ?? '').trim();
+  const scopesIn = Array.isArray(prefill?.scopes) ? prefill.scopes : [];
+  const rawRooms = prefill?.panel_rooms == null ? '' : String(prefill.panel_rooms).trim();
+  const rawCamera = prefill?.camera_count == null ? '' : String(prefill.camera_count).trim();
+  const active = Boolean(scene || scopesIn.length || rawRooms || rawCamera);
+  const patch = { confirmed: {}, rowOverrides: {}, partOverridePayloads: {}, excludedAutoLayers: [] };
+  if (!active) return patch;
+  const answersNext = { ...answers };
+  if (scene) answersNext.q_place = scene; else delete answersNext.q_place;
+  const cameraCount = prefill?.camera_count == null ? '' : String(prefill.camera_count).trim();
+  const panelRooms = rawRooms === '' ? '0' : rawRooms;
+  const scopes = [];
+  if (wiredPoints.trim() !== '') scopes.push('有线网');
+  if (cameraCount !== '') scopes.push('监控网');
+  if ((Number(panelRooms) || 0) > 0 || (Number(indoorZones) || 0) > 0 || (Number(outdoorZones) || 0) > 0) scopes.push('无线覆盖');
+  return { ...patch, answers: answersNext, cameraCount, panelRooms, scopes };
+}
+
+// 改型加入案例经验防护：系统原配清单未修改时不得写入案例（与 A 版 canAddSkuCase 对齐）。
+export function canAddSkuCase(targetSku, rowSku, hasOverride = false) {
+  const target = String(targetSku ?? '').trim();
+  return Boolean(target) && (target !== rowSku || Boolean(hasOverride));
 }

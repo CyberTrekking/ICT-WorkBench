@@ -33,8 +33,10 @@ pub struct Line {
     pub price_nature: PriceNature,
     /// 缺口处置（D-315 / D-303）：阻断 / 库外自购 / 有替代方案 / 降档已配 / 待确认 / 说明
     pub gap_disposition: Option<GapDisposition>,
-    /// 找谁要（D-315 / D-303）
+    /// 找谁要（D-315 / D-303）：内部留痕；对外表按 D-828 不再单列
     pub who_to_ask: String,
+    /// 框式组合机的子件型号（`SKU×数量`，单台口径）：导出「型号」列时附在主机箱后面
+    pub components: Vec<String>,
 }
 
 impl Line {
@@ -53,6 +55,7 @@ impl Line {
             price_nature: PriceNature::Exact,
             gap_disposition: None,
             who_to_ask: String::new(),
+            components: Vec::new(),
         }
     }
 
@@ -242,10 +245,13 @@ pub enum ExportError {
 ///
 /// - `Internal`：内部核价表，保留成本价与小计成本；
 /// - `External`：对外报价单，**结构性不含任何成本/来源/置信度/客户标识/OCR/内部说明**（D-770）。
+/// - `Workbook`：给本机「导出 Excel」用的带成本列视图（D-830：在 D-828 八列基础上加「成本价」，
+///   仍不含来源 / 置信度 / 客户标识 / OCR / 内部说明 / 可降可省）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportView {
     Internal,
     External,
+    Workbook,
 }
 
 impl ExportView {
@@ -253,13 +259,15 @@ impl ExportView {
         match self {
             ExportView::Internal => "内部核价",
             ExportView::External => "对外报价",
+            ExportView::Workbook => "导出 Excel",
         }
     }
 }
 
-/// 对外报价表头（D-770，用户 2026-12-17 拍板）：只给客户要看的栏目。
-/// 来源链接 / 置信度 / 成本 / 客户标识 / OCR 原文 / 内部说明一律不得出现。
-pub const EXTERNAL_HEADER: [&str; 11] = [
+/// 对外报价表头（D-770，用户 2026-12-17 拍板；D-828 用户 2026-12-19 删减 3 列）：
+/// 只给客户要看的栏目。来源链接 / 置信度 / 成本 / 客户标识 / OCR 原文 / 内部说明一律不得出现。
+/// D-828：「不属本报价范围 / 价格性质 / 找谁要」不再单列（导出 Excel 汇总页也不再有「档位」列）。
+pub const EXTERNAL_HEADER: [&str; 8] = [
     "层",
     "型号",
     "数量",
@@ -267,11 +275,31 @@ pub const EXTERNAL_HEADER: [&str; 11] = [
     "金额",
     "满足情况",
     "偏离说明",
-    "不属本报价范围",
-    "价格性质",
     "缺口处置",
-    "找谁要",
 ];
+
+/// 「导出 Excel」表头（D-830）：在 D-828 对外八列基础上加「成本价」。
+/// 列：层 / 型号 / 数量 / 单价 / 成本价 / 金额 / 满足情况 / 偏离说明 / 缺口处置
+pub const WORKBOOK_HEADER: [&str; 9] = [
+    "层",
+    "型号",
+    "数量",
+    "单价",
+    "成本价",
+    "金额",
+    "满足情况",
+    "偏离说明",
+    "缺口处置",
+];
+
+/// 导出「型号」列：普通整机只写型号；框式组合整机在型号后附上单台子件型号。
+pub fn model_cell(l: &Line) -> String {
+    if l.components.is_empty() {
+        l.sku.clone()
+    } else {
+        format!("{}（单台含子件：{}）", l.sku, l.components.join("、"))
+    }
+}
 
 /// 内部核价表头（保持 D-768 的 9 列不回退）。
 pub const INTERNAL_HEADER: [&str; 9] = [
@@ -329,15 +357,13 @@ pub fn validate_external_rows(rows: &[Vec<String>]) -> Result<(), String> {
         if i == 0 {
             continue;
         }
-        // 库外自购行（型号为空、不属本报价范围有值）不要求满足情况/价格性质；
-        // 其余行只许三状态词与两类价格性质。
-        let is_oos_row = row[1].trim().is_empty() && !row[7].trim().is_empty();
+        // 库外自购行（型号为空、缺口处置为库外自购）不要求满足情况；
+        // 其余行只许三状态词。
+        let gap = row[7].trim();
+        let is_oos_row = row[1].trim().is_empty() && gap == GapDisposition::OutOfScope.as_str();
         if is_oos_row {
-            if row[9].trim() != GapDisposition::OutOfScope.as_str() {
-                return Err(format!("库外行第 {} 行缺口处置应为「库外自购」：{:?}", i + 1, row[9]));
-            }
-            if row[10].trim().is_empty() {
-                return Err(format!("库外行第 {} 行必须写明「找谁要」", i + 1));
+            if row[6].trim().is_empty() {
+                return Err(format!("库外行第 {} 行必须在偏离说明写明项目名称", i + 1));
             }
             continue;
         }
@@ -345,11 +371,6 @@ pub fn validate_external_rows(rows: &[Vec<String>]) -> Result<(), String> {
         if !matches!(status, "满足" | "偏离" | "待确认") {
             return Err(format!("第 {} 行满足情况只能是 满足/偏离/待确认，实得 {status:?}", i + 1));
         }
-        let nature = row[8].trim();
-        if !matches!(nature, "准价" | "概算") {
-            return Err(format!("第 {} 行价格性质只能是 准价/概算，实得 {nature:?}", i + 1));
-        }
-        let gap = row[9].trim();
         if !gap.is_empty()
             && !matches!(
                 gap,
@@ -358,8 +379,69 @@ pub fn validate_external_rows(rows: &[Vec<String>]) -> Result<(), String> {
         {
             return Err(format!("第 {} 行缺口处置不在六类口径内：{gap:?}", i + 1));
         }
-        if !gap.is_empty() && row[10].trim().is_empty() {
-            return Err(format!("第 {} 行有缺口处置「{gap}」却没写明「找谁要」", i + 1));
+    }
+    Ok(())
+}
+
+/// 校验「导出 Excel」二维表：表头固定为 D-830 九列（含成本价），
+/// 仍禁止来源链接 / 置信度 / 客户标识 / OCR / 内部说明 / 可降可省等内部内容。
+pub fn validate_workbook_rows(rows: &[Vec<String>]) -> Result<(), String> {
+    let Some(header) = rows.first() else {
+        return Err("导出 Excel 表没有表头".into());
+    };
+    if header.len() != WORKBOOK_HEADER.len()
+        || header.iter().zip(WORKBOOK_HEADER.iter()).any(|(a, b)| a != b)
+    {
+        return Err(format!(
+            "导出 Excel 表头不符合 D-830：{header:?}（应为 {WORKBOOK_HEADER:?}）"
+        ));
+    }
+    const FORBIDDEN: [&str; 10] = [
+        "来源",
+        "http://",
+        "https://",
+        "置信度",
+        "客户标识",
+        "ocr",
+        "file_id",
+        "内部说明",
+        "可降",
+        "可省",
+    ];
+    for (i, row) in rows.iter().enumerate() {
+        if row.len() != WORKBOOK_HEADER.len() {
+            return Err(format!("导出 Excel 第 {} 行列数不对：{}（要 {}）", i + 1, row.len(), WORKBOOK_HEADER.len()));
+        }
+        for cell in row {
+            let low = cell.to_lowercase();
+            for bad in FORBIDDEN {
+                if low.contains(&bad.to_lowercase()) {
+                    return Err(format!("导出 Excel 出现禁用内容「{bad}」：{cell:?}"));
+                }
+            }
+        }
+        if i == 0 {
+            continue;
+        }
+        let gap = row[8].trim();
+        let is_oos_row = row[1].trim().is_empty() && gap == GapDisposition::OutOfScope.as_str();
+        if is_oos_row {
+            if row[7].trim().is_empty() {
+                return Err(format!("库外行第 {} 行必须在偏离说明写明项目名称", i + 1));
+            }
+            continue;
+        }
+        let status = row[6].trim();
+        if !matches!(status, "满足" | "偏离" | "待确认") {
+            return Err(format!("第 {} 行满足情况只能是 满足/偏离/待确认，实得 {status:?}", i + 1));
+        }
+        if !gap.is_empty()
+            && !matches!(
+                gap,
+                "阻断" | "库外自购" | "有替代方案" | "降档已配" | "待确认" | "说明"
+            )
+        {
+            return Err(format!("第 {} 行缺口处置不在六类口径内：{gap:?}", i + 1));
         }
     }
     Ok(())
@@ -381,8 +463,9 @@ pub fn export_rows(
 /// 按视图产出二维表。守卫（自洽/空方案/偏离完整）对两个视图完全一致，
 /// 不允许对外视图绕过任何一道前置校验（R-07 / R-12）。
 ///
-/// 对外视图列：层 / 型号 / 数量 / 单价 / 金额 / 满足情况 / 偏离说明 / 不属本报价范围 /
-/// 价格性质 / 缺口处置 / 找谁要（**没有成本、来源链接、置信度、客户标识、OCR、内部说明**）。
+/// 对外视图列（D-828）：层 / 型号 / 数量 / 单价 / 金额 / 满足情况 / 偏离说明 / 缺口处置
+/// （**没有成本、来源链接、置信度、客户标识、OCR、内部说明**）。
+/// 框式组合整机的子件型号附在「型号」列里（`model_cell`）。
 pub fn export_rows_for(
     lines: &[Line],
     deviations: &[Deviation],
@@ -422,7 +505,7 @@ pub fn export_rows_for(
             for l in lines {
                 let mut row = Vec::with_capacity(INTERNAL_HEADER.len());
                 row.push(l.layer.clone().unwrap_or_default());
-                row.push(l.sku.clone());
+                row.push(model_cell(l));
                 row.push(l.qty.to_string());
                 row.push(money(l.unit_price));
                 row.push(cost_cell(l.unit_cost));
@@ -438,19 +521,42 @@ pub fn export_rows_for(
             for l in lines {
                 rows.push(vec![
                     l.layer.clone().unwrap_or_default(),
-                    l.sku.clone(),
+                    model_cell(l),
                     l.qty.to_string(),
                     money(l.unit_price),
                     money(l.subtotal_price()),
                     l.conformity.as_str().to_string(),
                     l.deviation_note.clone(),
-                    l.out_of_scope.clone(),
-                    l.price_nature.as_str().to_string(),
                     l.gap_disposition.map(|g| g.as_str().to_string()).unwrap_or_default(),
-                    l.who_to_ask.clone(),
                 ]);
             }
             if let Err(detail) = validate_external_rows(&rows) {
+                return Err(ExportError::ForbiddenExternalField { detail });
+            }
+        }
+        ExportView::Workbook => {
+            rows.push(WORKBOOK_HEADER.iter().map(|s| s.to_string()).collect());
+            let cost_cell = |c: f64| {
+                if c > 0.0 {
+                    money(c)
+                } else {
+                    "未知（报价单无成本价）".to_string()
+                }
+            };
+            for l in lines {
+                rows.push(vec![
+                    l.layer.clone().unwrap_or_default(),
+                    model_cell(l),
+                    l.qty.to_string(),
+                    money(l.unit_price),
+                    cost_cell(l.unit_cost),
+                    money(l.subtotal_price()),
+                    l.conformity.as_str().to_string(),
+                    l.deviation_note.clone(),
+                    l.gap_disposition.map(|g| g.as_str().to_string()).unwrap_or_default(),
+                ]);
+            }
+            if let Err(detail) = validate_workbook_rows(&rows) {
                 return Err(ExportError::ForbiddenExternalField { detail });
             }
         }
@@ -459,16 +565,15 @@ pub fn export_rows_for(
 }
 
 /// 不属本报价范围的行（D-322 / D-770）：追加在对外表末尾，不混进正常报价行的偏离说明。
-/// 列结构与 `EXTERNAL_HEADER` 完全相同；满足情况/价格性质留空，缺口处置固定「库外自购」。
+/// D-828：不属本报价范围 / 找谁要 两列已删，项目名称写进「偏离说明」、缺口处置固定「库外自购」。
 pub fn out_of_scope_extra_rows(items: &[String]) -> Vec<Vec<String>> {
     items
         .iter()
         .filter(|s| !s.trim().is_empty())
         .map(|item| {
             let mut row = vec![String::new(); EXTERNAL_HEADER.len()];
-            row[7] = item.trim().to_string();
-            row[9] = GapDisposition::OutOfScope.as_str().to_string();
-            row[10] = "客户自行采购（不属本报价范围）".to_string();
+            row[6] = item.trim().to_string();
+            row[7] = GapDisposition::OutOfScope.as_str().to_string();
             row
         })
         .collect()
@@ -548,11 +653,15 @@ pub fn rollback_export_files(paths: &[&str]) -> Vec<String> {
 pub fn write_export_file(path: &str, content: &str) -> std::io::Result<()> {
     let tmp = format!("{path}.tmp");
     if let Err(e) = std::fs::write(&tmp, content.as_bytes()) {
-        let _ = std::fs::remove_file(&tmp);
+        if let Err(clean) = std::fs::remove_file(&tmp) {
+            eprintln!("导出临时文件清理失败 {tmp}: {clean}");
+        }
         return Err(e);
     }
     if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
+        if let Err(clean) = std::fs::remove_file(&tmp) {
+            eprintln!("导出临时文件清理失败 {tmp}: {clean}");
+        }
         return Err(e);
     }
     Ok(())
@@ -650,9 +759,10 @@ pub fn plan_fingerprint(lines: &[Line], deviations: &[Deviation]) -> String {
     let mut buf = String::new();
     for l in lines {
         buf.push_str(&format!(
-            "L\t{}\t{}\t{}\t{:.2}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "L\t{}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             l.layer.as_deref().unwrap_or(""),
             l.sku,
+            l.components.join("、"),
             l.qty,
             l.unit_price,
             l.unit_cost,

@@ -13,26 +13,26 @@ items:
     page: 全局
     feature: 一级导航与滑动选中指示器
     source_line: 945
-    semantic_map: "三入口：出方案 / 产品库 / 设置；⌘1/⌘2/⌘3 快捷键见原型 L1824"
+    semantic_map: "现行（D-916，用户 2026-12-26 修订）：四个一级入口平铺：出方案 / 型号规格 / 替代图谱 / 规则经验，底部齿轮进设置，取消「资料库」一级菜单及二级子菜单；玻璃模式一级菜单使用官方 GlassTabs 竖向排列（orientation=vertical，四入口共享同一块玻璃轨道 + 一个官方玻璃镜头，选中项蓝色高亮 bg var(--app-accent)、选中文字 var(--app-accent-contrast)，官方原生动效，无自绘滑动指示器），关闭玻璃（flat）模式为原生按钮并保留滑动选中指示器；⌘1–⌘4 对应四个一级入口、⌘5 设置"
     classification: must
     deprecated_note: "无"
-    parity: "A=B（两版均保留三入口、指示器与快捷键）"
+    parity: "B 版四个一级入口 + 设置齿轮；玻璃竖向官方 GlassTabs（蓝色高亮镜头）/ flat 滑动指示器双模式与快捷键已落地"
   - id: UI-G02
     page: 全局
     feature: 侧栏折叠与拖宽复位
     source_line: 949
-    semantic_map: "折叠态悬浮二级见 L995；拖宽手柄与双击复位见 L981"
+    semantic_map: "现行（D-916）：折叠态仅显示一级图标（20px，无二级浮层）；拖宽手柄与双击复位见 L981"
     classification: must
     deprecated_note: "无"
-    parity: "A=B（原生端可用系统手势，行为等价）"
+    parity: "B 版可用系统手势，行为等价"
   - id: UI-G03
     page: 全局
     feature: 手风琴子菜单与折叠态悬浮二级
     source_line: 974
-    semantic_map: "产品库子库二级入口，折叠态由 flyout 承载"
-    classification: must
-    deprecated_note: "无"
-    parity: "A=B"
+    semantic_map: "原型历史二级入口；现行（D-916）三个子入口已提升为一级菜单，不再提供手风琴子菜单与折叠 flyout"
+    classification: removed
+    deprecated_note: "已被 D-916（用户 2026-12-26：二级菜单提升为一级菜单、取消资料库一级菜单）取代：B 版不实现手风琴子菜单与折叠态二级浮层，三个入口改由 UI-G01 四个一级菜单承载"
+    parity: "已取消（历史原型条款，现行以 UI-G01 为准）"
   - id: UI-G04
     page: 全局
     feature: 内容区内部滚动与顶部信息条粘性定位
@@ -40,7 +40,7 @@ items:
     semantic_map: "无顶栏布局；顶部信息条 sticky"
     classification: must
     deprecated_note: "无"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-G05
     page: 全局
     feature: 设置入口悬停气泡
@@ -48,7 +48,7 @@ items:
     semantic_map: "鼠标与键盘焦点均可触发"
     classification: must
     deprecated_note: "无"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-G06
     page: 全局
     feature: 侧栏模型状态与快速选择
@@ -56,23 +56,24 @@ items:
     semantic_map: "D-026~D-028：显示内置最小模型只读状态；快速选择首版为空，仅指向后期可选本地模型"
     classification: replaced
     deprecated_note: "原型 L984 旧通道文案与 L1391 两级不可用转云兜底语义作废；不照搬旧 L0/L1 代码与架构"
-    parity: "A=B（行为断言：只读状态、快速选择空、无 Token、无下载触发）"
+    parity: "B 版（行为断言：只读状态、快速选择空、无 Token、无下载触发）"
   - id: UI-P01
     page: 出方案
     feature: 多模态需求接入
     source_line: 1024
-    semantic_map: "文字 / 图片 / 文件，粘贴 / 拖拽 / 选择；附件仅登记文件名，不解析内容"
+    semantic_map: "文字 / 图片 / 文件，粘贴 / 拖拽 / 选择；拖拽与粘贴的文件/图片交 core 同一解析栈解析并显示解析摘要，多附件合并为一份需求（图片按 R-21 仅本地 OCR 原文、不自动建层）"
     classification: must
-    deprecated_note: "原型 L2068 静态附件登记语义保留为 UI 行为；真实解析由 core 承担"
-    parity: "A=B（原生端文档 API 可更优，须登记 better-alt 证据方可宣称）"
+    deprecated_note: "原型 L2068 只登记文件名的静态语义作废（D-860）；真实解析与多附件合并由 core 承担"
+    parity: "B 版走 parse_demand_file / parse_demand_file_bytes / merge_demand_jsons"
   - id: UI-P02
     page: 出方案
-    feature: 需求画像与结构化槽位
+    feature: 需求画像与结构化槽位（已移除）
     source_line: 1037
-    semantic_map: "意图 / 偏好 / 附件 / 结构化槽位四类展示"
-    classification: must
-    deprecated_note: "偏好值保持中性，不展示任何厂商字样"
-    parity: "A=B"
+    semantic_map: "D-860 起不展示需求画像模块；解析出的明确画像直接预填到「完善需求」对应字段"
+    classification: removed
+    decision_ref: D-860
+    deprecated_note: "偏好值保持中性，不展示任何厂商字样；画像模块B 版均不渲染"
+    parity: "B 版（B 版均无该模块）"
   - id: UI-P03
     page: 出方案
     feature: 完备度进度条与前置条件提示
@@ -81,16 +82,16 @@ items:
     classification: must
     decision_ref: D-422
     deprecated_note: "原型按参数名逐项列缺的写法作废（客户看不懂、也不该答）"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-P04
     page: 出方案
-    feature: 完善需求补填（D-422 业务化改造）
+    feature: 完善需求补填（D-422 业务化改造；D-861 内联需求接入模块；D-892 默认显示与空态禁用）
     source_line: 1052
-    semantic_map: "按引擎实际缺哪个槽位动态出题，一次最多 3 题（config/ask-flow.json 的 max_questions）；问题文案只说需求、不出现任何参数名（端口数 / PoE / 上联 / 光纤 / 预算 / 带宽 / 介质 / 电口 / 光口 / 速率），由 core/ingest/tests/ask_flow.rs 逐题扫描守死；能由「场所 + 规模」推导的不问（derive.*）；客户答不出的走 Assumed 并在结果页显示「这是按常见情况假设的，可改」，不得冒充客户答的。每个槽位值带 Basis（Answered / Derived / Assumed）"
+    semantic_map: "D-861 起不再弹窗：点击「完善需求」后在需求接入模块内按钮下方展开，全部补填字段、取消与「保存并生成方案」均内联展示；D-863 场景题标题为「场景」并与选项标签同行、标签行右侧渐隐，网络范围三标签已取消并直接展示有线点位数/摄像头个数（同排缩窄）/单间数/室内外开放区域；D-864 移除「需要覆盖哪些网络？」，「终端规模（个）」改名「总终端数」并与单间数同行；D-865 普通宽带/专线去掉括号说明并固定双列对齐、各自条数下方速率归各自列，整个网络需求表单双列行统一等宽两列对齐；D-866 「有线点位」改名并与下一行「总终端数」文字与输入框大小对齐，开放区域小标题改「第 N 个覆盖人数和面积」、人数/面积单位移入输入框内右侧常驻；D-867 完善需求展开后需求接入整张卡片撑满左列高度、底端与侧边栏底端对齐，补填滚动区自适应卡片剩余高度、底部操作按钮固定在卡片底部；按引擎实际缺哪个槽位动态出题，一次最多 3 题（config/ask-flow.json 的 max_questions）；问题文案只说需求、不出现任何参数名（端口数 / PoE / 上联 / 光纤 / 预算 / 带宽 / 介质 / 电口 / 光口 / 速率），由 core/ingest/tests/ask_flow.rs 逐题扫描守死；能由「场所 + 规模」推导的不问（derive.*）；客户答不出的走 Assumed 并在结果页显示「这是按常见情况假设的，可改」，不得冒充客户答的。每个槽位值带 Basis（Answered / Derived / Assumed）"
     classification: must
-    decision_ref: D-422
-    deprecated_note: "原型 L1045-L1060 的三个写死输入（终端规模 / 覆盖面积 / 无线层级）与 L1870-L1910 的演示算法（基准 46 / 每项 18）作废，仅作历史留痕"
-    parity: "A=B（两版共用同一套问题表与同一套推导，问题表由 core 提供，UI 只渲染）"
+    decision_ref: D-422 / D-892
+    deprecated_note: "D-892：需求补充面板默认显示（不再等解析成功或点击展开）；需求画像（已解析需求行 / 有效附件）与补充内容均为空时「保存并生成方案」按钮禁用，任一非空即可用；仅补充内容非空时由 core 从空需求起步按补充项生成设备行；原型 L1045-L1060 的三个写死输入（终端规模 / 覆盖面积 / 无线层级）与 L1870-L1910 的演示算法（基准 46 / 每项 18）作废，仅作历史留痕"
+    parity: "B 版（B 版共用同一套问题表与同一套推导，问题表由 core 提供，UI 只渲染）"
     open_item: "原型本体同步须用户授权豁免 R-19（禁止改动 prototype/index.html 本体）；未授权前只立契约不动本体"
   - id: UI-P04b
     page: 出方案
@@ -100,7 +101,7 @@ items:
     classification: must
     decision_ref: D-423
     deprecated_note: "无"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-P05
     page: 出方案
     feature: 三档价位选择器
@@ -108,7 +109,7 @@ items:
     semantic_map: "D-020 已升为一等功能；档位为用户预算自选，不参与打分 / 不判证据"
     classification: must
     deprecated_note: "原型 L1072 与 L2043 旧注释「演示占位 / 不算分 / 不构成放行凭证」作废；D-020 取代 ADR-032，但业务数据仍不写入"
-    parity: "A=B（两版均有三档，档位不改写评分）"
+    parity: "B 版（B 版均有三档，档位不改写评分）"
   - id: UI-P06
     page: 出方案
     feature: 配单结果与人工核对
@@ -116,7 +117,7 @@ items:
     semantic_map: "层 / 型号 / 数量 / 成本单价 / 操作；未确认项导出保留待复核（D-800：结果行成本价展示，编辑弹窗带型号搜索）"
     classification: must
     deprecated_note: "原型 L1092 旧「确认后升 E0（仅本次会话）」文案不作证据依据；D-105 单源仍为 E1-s"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-P07
     page: 出方案
     feature: 合计成本价与合计数量
@@ -125,15 +126,16 @@ items:
     semantic_map: "三档卡片、结果行与合计一律成本价展示（D-800 用户现场口径），合计展示成本价 + 数量"
     classification: must
     deprecated_note: "无"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-P08
     page: 出方案
     feature: 导出 Excel
     source_line: 1014
-    semantic_map: "导出已确认行；未确认项保留待复核标识"
+    decision_ref: D-914
+    semantic_map: "导出已确认行；未确认项保留待复核标识；方案生成后右上角「导出 Excel」按钮高亮（蓝底白字）显示，未生成时为禁用灰态"
     classification: must
     deprecated_note: "无"
-    parity: "A=B（SwiftUI 文档 API 直接写表格可作更优替代，须登记证据）"
+    parity: "B 版（原生 Rust 打包 XLSX 导出已确认行）"
   - id: UI-P09
     page: 出方案
     feature: 确认 / 改型号 / 加入案例经验
@@ -141,88 +143,88 @@ items:
     semantic_map: "人工确认与修改均须审计留痕；案例经验为可选且永不覆盖规则铁律"
     classification: must
     deprecated_note: "原型 L1914/L1985 演示入库文案作废；真实入库须回译相似度与 DSL 版本留痕"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-L01
-    page: 产品库·型号规格与报价
+    page: 型号规格
     feature: 表头筛选
     source_line: 1242
     semantic_map: "按表头筛选行显隐，列名来自报价单映射结果"
     classification: must
     deprecated_note: "无"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-L02
-    page: 产品库·型号规格与报价
+    page: 型号规格
     feature: 价格列来源下拉切换与本地记忆
     source_line: 1243
-    decision_ref: D-800
-    semantic_map: "单价 / 成本价两列表头与单元格均可下拉选择报价单价格列来源（用户参考价 / 核心分销渠道参考价 / 普通渠道参考价 / 工程商参考价），选择本地记忆；单价仅「用户参考价」、成本价仅「工程商参考价 / 普通渠道参考价」有值，其余显示「—」"
+    decision_ref: D-800 / D-914
+    semantic_map: "单价 / 成本价两列表头显示「单价」「成本价」与下拉箭头，不显示当前报价单价格名称；点击表头弹出完整菜单展示全部报价单价格列来源（用户参考价 / 核心分销渠道参考价 / 普通渠道参考价 / 工程商参考价，字号与表头一致 11px），选择本地记忆；价格单元格仅显示纯数值、不放来源选择控件；单价仅「用户参考价」、成本价仅「工程商参考价 / 普通渠道参考价」有值，其余显示「—」"
     classification: replaced
-    deprecated_note: "D-800 用户现场口径覆盖旧「单价固定用户参考价、仅成本价候选列可切换」；原型 L2486-2491 多来源选择的本地记忆语义恢复"
-    parity: "A=B（行为断言：两列来源可下拉、点选本地记忆、错槽位显示「—」）"
+    deprecated_note: "D-800 用户现场口径覆盖旧「单价固定用户参考价、仅成本价候选列可切换」；D-914 覆盖表头显示来源名、单元格下拉与菜单裁切"
+    parity: "B 版（行为断言：表头可下拉不显示来源名、菜单完整展示、点选本地记忆、单元格纯数值、错槽位显示「—」）"
   - id: UI-L03
-    page: 产品库·型号规格与报价
+    page: 型号规格
     feature: 悬停展开产品描述子行
     source_line: 546
     semantic_map: "悬停主表行时在下方展开产品描述子行（只展示产品描述，不展示参数集合）"
     classification: must
     deprecated_note: "无"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-L04
-    page: 产品库·型号规格与报价
+    page: 型号规格
     feature: 双击打开型号全部参数
     source_line: 561
     semantic_map: "双击主表行打开详情弹窗，见 UI-M01"
     classification: must
     deprecated_note: "原型静态演示说明作废：真实参数来自 core 与证据门禁"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-L05
-    page: 产品库·型号规格与报价
+    page: 型号规格
     feature: 人工补录标记
     source_line: 1246
     semantic_map: "展示用标记；E1-s 隔离与无淘汰权由 core 判定"
     classification: must
     deprecated_note: "原型 L2744 仅推导展示文案，不得改写证据等级"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-L06
-    page: 产品库·型号规格与报价
+    page: 型号规格
     feature: 热卖星标
     source_line: 1259
     semantic_map: "仅 UI 状态，不进 Score，仅同分决胜 / 不改权重"
     classification: must
     deprecated_note: "原型 L2879 静态演示说明作废：真实版本由 core 读取标注"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-L07
-    page: 产品库·型号规格与报价
+    page: 型号规格
     feature: 单型号官网补参入口与面板
     source_line: 1647
     semantic_map: "待补项 / 抓取 / 单型号生效；真实补参由 core 数据底座抓取并留痕"
     classification: must
     deprecated_note: "原型 L1647/L2870 静态演示说明作废：不接真实官网、不写业务数据的演示语义不照搬"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-L08
-    page: 产品库·替代兼容图谱
+    page: 替代图谱
     feature: 替代关系图谱表
     source_line: 1285
-    semantic_map: "原型号 / 替代型号 / 关系类型 / 差异说明 / 置信度 / 来源"
+    semantic_map: "原型号 / 替代型号（库内型号模糊搜索建议框，D-913）/ 关系类型 / 差异说明 / 置信度 / 来源"
     classification: must
     deprecated_note: "无"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-L09
-    page: 产品库·规则与案例
+    page: 规则经验
     feature: 案例三通道与使用级别
     source_line: 1319
-    semantic_map: "客观校验 / 弱信号 / 仅审计三通道，含采纳反馈"
+    semantic_map: "客观校验 / 弱信号 / 仅审计三通道"
     classification: must
     deprecated_note: "无"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-L10
-    page: 产品库·规则与案例
+    page: 规则经验
     feature: 规则自然语言解析与版本状态
     source_line: 1323
     semantic_map: "自然语言 → DSL、语义保真分数、版本与生效状态"
     classification: must
     deprecated_note: "原型 L2423 演示解析不执行自然语言、不写真实数据；真实版本由 core 规则引擎承担"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-S01
     page: 设置
     feature: 本机模型管理控件（下载 / 导入 / 卸载 / 设为当前 / 进度条）
@@ -230,15 +232,15 @@ items:
     semantic_map: "用户 2026-12-06 当场确认：首版模型随包内置，无下载 / 导入 / 卸载 / 切换对象，本组控件整组不出现；设置页对应位置改为一段只读说明"
     classification: removed
     deprecated_note: "原型 L1391 两级不可用转云兜底、L1395 默认启用云开关、L1415/L1430 凭据输入与 L1470 本地文件导入等旧 L0/L1 语义不照搬；本条目原为 replaced（控件保留、语义重定义），经用户当场确认改为 removed。「不得静默删减控件」出自 3.5 契约（D-005 / D-209），非 R-19 本体（R-19 只约束不得新增第二份原型 / 改原型本体 / 当运行时资源）；在此不构成违规：删除有 D-242 用户明确授权，本条即授权留痕"
-    parity: "A=B（行为断言：A/B 两版均不渲染这组控件；设置页无空白块；替代说明文案一致）"
+    parity: "B 版（行为断言：B 版均不渲染这组控件；设置页无空白块；替代说明文案一致）"
   - id: UI-S02
     page: 设置
     feature: 云接口只读状态
     source_line: 1456
-    semantic_map: "仅显示「接口保留 · 无 Token · 未启用」"
-    classification: replaced
-    deprecated_note: "原型 L1513 旧可用性目标文案与国产模型适配文案作废，不进入现行语义"
-    parity: "A=B（行为断言：无开关、无凭据、无调用）"
+    semantic_map: "2026-12-21 用户确认：原「当前推理通道：本机 · 接口保留 · 无 Token · 未启用」为写死常量、不随运行状态更新，属于历史遗留，B 版删除该行，不再展示"
+    classification: removed
+    deprecated_note: "原型 L1513 旧可用性目标文案与国产模型适配文案作废；原 replaced 条目于 2026-12-21 经用户确认改为 removed（D-881），同时删除 FFI SettingsSnapshot.cloud_status 死字段"
+    parity: "B 版（行为断言：B 版设置页均不渲染「当前推理通道」与只读占位行）"
   - id: UI-S03
     page: 设置
     feature: 切换阈值 / 连续失败 / 超时策略
@@ -246,15 +248,15 @@ items:
     semantic_map: "用户 2026-12-06 当场确认：这三个参数只服务于云兜底切换，首版无云通道，整组不出现；阈值改由 config/ 承载，不进设置页"
     classification: removed
     deprecated_note: "原型 L1436 的 L0/L1 通道联动语义作废；本条目原为 replaced（降为设计约束、控件保留），经用户当场确认改为 removed；后续若需可调阈值，另行立条目恢复"
-    parity: "A=B（行为断言：A/B 两版均不渲染这三个控件）"
+    parity: "B 版（行为断言：B 版均不渲染这三个控件）"
   - id: UI-S04
     page: 设置
     feature: 出机白名单
     source_line: 1489
-    semantic_map: "核心安全规则常驻展示；字段清单 / 目的 / 触发原因写入审计日志"
-    classification: must
-    deprecated_note: "无"
-    parity: "A=B"
+    semantic_map: "原出机白名单骨架（core/egress + config/egress-allowlist.yaml）未启用且无实际功能，经用户确认连骨架一起删除，设置页不再展示"
+    classification: removed
+    deprecated_note: "2026-12-21 经用户确认删除设置页区块及不再需要的出机白名单骨架"
+    parity: "B 版（行为断言：B 版设置页均不渲染出机白名单区块）"
   - id: UI-S05
     page: 设置
     feature: 官网数据源域名清单
@@ -262,31 +264,47 @@ items:
     semantic_map: "R-03：域名由用户通过 SPEC_* 配置项动态提供，不写入代码 / 契约字面 / 发布物"
     classification: must
     deprecated_note: "无"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-S06
     page: 设置
     feature: 显示与外观（外观模式 / 减少透明度 / 减少动态效果 / 全局背景图）
     source_line: 2062
     semantic_map: "一行卡片：跟随系统/浅色/深色外观、减少透明度、减少动态效果、上传/更换/清除全局背景图，本地生效"
     classification: must
-    deprecated_note: "无"
-    parity: "A=B"
+    deprecated_note: "D-915（2026-12-25，取代 D-912 配色）：Apple HIG 语义令牌由 AppearanceProvider 统一控制：浅色 bg #F2F2F7 / panel #FFFFFF / label #1C1C1E / secondary #6E6E73 / separator rgba(60,60,67,.18) / accent #007AFF；深色 bg #000000 / panel #1C1C1E / label #FFFFFF / secondary #98989F / separator rgba(84,84,88,.6) / accent #0A84FF。外观模式 system/light/dark 写 data-theme；减少透明度开关写 data-surface=flat|glass（WebGL2 不可用自动 flat）；业务页只经 src/components/ui 适配层。D-912 的侧栏尺寸与选中态结构保留作历史参考"
+    parity: "B 版"
   - id: UI-S07
     page: 设置
     feature: 系统配置权重表
     source_line: 1576
     semantic_map: "2026-12-19 用户确认：权重 / 容差 / 证据等级只读表不能修改，不进入设置页；设置页不再渲染该模块"
     classification: removed
-    deprecated_note: "原型 L1452 与 L1576 的「2.7 + ADR」旧编号作废，映射现行 1.8 / R-23 纪律；原 must 条目经用户 2026-12-19 明确指示（D-815）改为 removed，A/B 两版均移除该只读展示模块，权重与容差配置仍以 config/weights.json 为准"
-    parity: "A=B（行为断言：A/B 两版设置页均不渲染权重 / 容差 / 证据等级只读表）"
+    deprecated_note: "原型 L1452 与 L1576 的「2.7 + ADR」旧编号作废，映射现行 1.8 / R-23 纪律；原 must 条目经用户 2026-12-19 明确指示（D-815）改为 removed，B 版均移除该只读展示模块，权重与容差配置仍以 config/weights.json 为准"
+    parity: "B 版（行为断言：B 版设置页均不渲染权重 / 容差 / 证据等级只读表）"
   - id: UI-S08
     page: 设置
     feature: 严格校验开关
     source_line: 1615
     semantic_map: "校验失败禁止加载、回落内置最小模型、写审计日志并提示用户"
     classification: must
-    deprecated_note: "无"
-    parity: "A=B"
+    deprecated_note: "D-911（2026-12-25）：严格校验位于模型校验左侧，默认状态紧跟其后；「重新校验内置模型」与严格校验同一行并底部对齐、靠右"
+    parity: "B 版"
+  - id: UI-S09
+    page: 设置
+    feature: 接入本机大模型
+    source_line: 1615
+    semantic_map: "模型校验右侧紧凑面板：Ollama / LM Studio / llama.cpp / vLLM / 自定义地址，检测模型并开关接入本机 OpenAI 兼容服务"
+    classification: must
+    deprecated_note: "D-908（2026-12-25）新增，仅放在设置页模型校验右侧区域"
+    parity: "B 版"
+  - id: UI-S10
+    page: 全局
+    feature: Apple HIG 外观与 Liquid Glass 双模式（AGENTS §12 / D-915）
+    source_line: 0
+    semantic_map: "AppearanceProvider 唯一写 html[data-theme=light|dark][data-surface=glass|flat] 与 color-scheme；glass 模式经适配层调用 bilalgursen/liquid-glass 官方组件（组件目录零改动），flat 模式渲染语义化原生 HTML + Apple 语义令牌；WebGL2 不可用或「减少透明度」开启自动 flat；两模式保持相同 DOM 语义 / aria / disabled / 事件且切换不丢状态；导出 Excel 生成方案后高亮（top-export）"
+    classification: must
+    deprecated_note: "D-915（2026-12-25）新增；与 D-911/D-912 界面条款冲突处以 AGENTS §12 与 D-915 为准；components/liquid-glass/ 42 个文件与上游 main 字节一致零改动；R-30 首轮 FAIL（B1–B3）→ 第二轮复验 FAIL（B1/B3 解除，新阻断 F1：flat 弹窗焦点 effect 依赖随父组件重渲染变化的 ctx；F1 已用 ctxRef + [surface] 依赖整改并增结构守卫，无头 Chromium 实测连续输入焦点不跳、Esc 焦点回「新增」）；第三轮 FAIL 仅剩 B4 旧进程；已按用户 2026-12-25 UI 反馈整改高亮白字、flat 控件盒模型、料号表头、设置页对齐、场景单行横滑，并重启新包（PID 14309）；第四轮 FAIL（B4 解除；B5 glass top-export 非蓝底白字、B6 价格表头 CSS !important 补官方分组）已整改并重打包（PID 20251），第五轮 R-30 独立复核 FAIL（报告 reports/R-30复核-D-915-第五轮-2026-12-25.md）：B5/B6 已解除，新阻断 B7（UIMenu glass 分支把独立 GlassButton 直接作 GlassMenuTrigger，不在 GlassButtonGroup/GlassPopupAnchor host 内，价格菜单弹层玻璃不绘制）；B7 已恢复官方 GlassButtonGroup size=\"md\" + GlassMenuTrigger asChild + GlassButtonGroupItem，表头 th 固定 height:53px padding:5px 12px，flat .price-head margin-left:5px padding:0 14px gap:8px，两模式价格按钮均 74×32 于 x759/y159、过滤按钮 32×32 于 x331/y159、表头行高 53；无头 WebGL 实测 glass 存在 [data-glass-anchor]（DIV data-glass-host）、菜单 canvas 237×297、菜单 176×172 4 项 11px，flat 菜单 156×144；npm test 24 passed / 0 failed、三条静态门禁 PASS、tauri:build 通过（dist index-D82VPwGS.js / index-YQmscoHq.css；App 二进制 20:59:37 inode 88594519；进程 PID 23266 启动 21:00:25 lsof inode 一致，内嵌资源名与 dist 一致），第六轮独立复核 PASS（仅就本轮可复核范围，报告 reports/R-30复核-D-915-第六轮-2026-12-25.md：B7 解除、B1 未回退、B5/B6 维持解除、B4 进程/产物一致；残余风险为非阻断项）；按用户 2026-12-25 新一轮 UI 反馈整改：设置页本机大模型 4 控件与资料库价格表头统一 13px 字号（flat 与输入/按钮为 32px；glass UIMenu 为官方 GlassButtonGroup size=sm，外框 34px/触发项 28px，用户 2026-12-25 豁免该约 2px 差异；settings local-llm-panel 540px、model 126px），档位卡成本价换行（.tier-card-content），改型号 .edit-panel/.edit-case/.row-icon 改 Apple 语义令牌；npm test 24 passed、三条静态门禁 PASS、tauri:build 通过（dist index-B0ONEgeQ.js / index-BuANImZP.css；App 二进制 21:26:48 inode 88598042；PID 33296 启动 21:27:21 lsof inode 一致、内嵌资源名一致）；真实 App 暗色 glass 设置页各控件字号 13px、方案下拉外框与相邻 32px 控件视觉齐平、价格表头胶囊 13px、档位卡/编辑区已核对，flat 设置页/价格表头不塌缩；第七轮 R-30 独立复核 FAIL（reports/R-30复核-D-915-第七轮-2026-12-25.md，B8：官方 GlassButtonGroup size=sm 触发项 28px、外框 34px）；用户 2026-12-25 明确选择「保持官方最小分组（推荐）」，书面豁免 glass 官方 sm 分组外框约 34px/触发项 28px 与 32px 按钮差约 2px，flat 仍 32px/13px，glass/flat 菜单尺寸不同非阻断；第八轮 R-30 独立复核 PASS（reports/R-30复核-D-915-第八轮-2026-12-25.md，B8 依用户书面豁免解除，仅就本轮复核范围；非阻断残余 .ac-item:hover/.ac-item 旧样式仍在）按用户 2026-12-25 追加反馈整改：① 设置页 `.model-check-card` 改 `align-items: stretch`，`.mc-left` 与 `.local-llm-panel` 改 `justify-content: space-between`，`.llm-row` 改 `align-items: flex-end`，`validateMessage` 移到 `.model-check-card` 外，使「重新校验内置模型」与右侧四个控件底边对齐（整改前蓝按钮比输入框高约 4.5px）；② `.step-line` 文字颜色由硬编码 `#344054` 改为 `var(--app-label-secondary)`、`.step-key` 改为 `var(--app-accent)`，深色模式弹窗说明文字改浅色；`tests/appearance.test.mjs` 增结构守卫，`npm test` 24 passed / 0 failed，三条静态门禁 PASS，`npm run tauri:build` 通过（dist `index-zlI11U_g.js` / `index-BNi-zxx5.css`，App 639.35 MiB / dmg 547.28 MiB；App 二进制 21:45:57 inode 88600403，进程 PID 39558 启动 21:46:35、lsof inode 一致、内嵌资源名与 dist 一致）；真实 App 暗色 glass 核对设置页模型校验行控件底边对齐、启用外部 CLI 确认弹窗说明文字为浅色；第九轮 R-30 独立复核 PASS（`reports/R-30复核-D-915-第九轮-2026-12-25.md`，仅就本轮复核范围）。按用户 2026-12-25 追加反馈：① 外观分段控件 `.seg-glass` 宽度由固定 `220px` 改为 `auto`，消除右侧比左侧多出的大片空白（三选项等高对称内边距）；② 外观选项顺序与文案改为「浅色模式 / 跟随系统 / 深色模式」，默认回退仍为 `system`（跟随系统，`normalizeAppearance`/`readStoredAppearance` 既有逻辑），实机把当前 App 选回「跟随系统」；`tests/appearance.test.mjs` 增结构守卫，`npm test` 24 passed / 0 failed，三条静态门禁 PASS，`npm run tauri:build` 通过（dist `index-DnFERhHv.js` / `index-DngNSxuy.css`，App 639.35 MiB / dmg 547.27 MiB；App 二进制 21:56:29 inode 88604361，进程 PID 43721 启动 21:57:04、lsof inode 一致、内嵌资源名与 dist 一致）；真实 App 暗色 glass 核对外观分段左右内边距对称、文案顺序正确、「跟随系统」选中；第十轮 R-30 独立复核 PASS（`reports/R-30复核-D-915-第十轮-2026-12-25.md`，仅就本轮复核范围）。按用户 2026-12-25 追加反馈（红框框住左右标题行）：左标题行 `.mc-head-row` 增 `min-height: 22px`（与右侧含 22px 官方开关的 `.llm-head` 同高并垂直居中），左侧「模型校验」与右侧「接入本机大模型 · 未接入」文字底部齐平；`tests/appearance.test.mjs` 增 `min-height: 22px` 结构守卫，`npm test` 24 passed、三条静态门禁 PASS、`npm run tauri:build` 通过（dist `index-BDhm4CAs.css` / `index-CElx7zDS.js`，App 639.35 MiB / dmg 547.28 MiB；App 二进制 22:03:16 inode 88649214，进程 PID 47259 启动 22:03:54、lsof inode 一致、内嵌资源名与 dist 一致）；真实 App 暗色 glass 核对左右标题底部齐平；第十一轮 R-30 独立复核 PASS（`reports/R-30复核-D-915-第十一轮-2026-12-25.md`，仅就本轮复核范围）。按用户 2026-12-25 追加反馈（红框框选官网数据源说明文字）：`App.jsx` 官网数据源说明文案删去「结尾斜杠与接口后缀」「不写入代码与发布物」与未设置时的「（使用上方本机保存值）」，保留「官网补参时按此配置抓取当前型号参数；会自动识别完整网址，官网网址与补参地址仅存本机。环境变量配置项：未设置」；`tests/appearance.test.mjs` 增文案守卫，`npm test` 24 passed、三条静态门禁 PASS、`npm run tauri:build` 通过（dist `index-ChbqdSvk.js` / `index-BDhm4CAs.css`，App 639.35 MiB / dmg 547.28 MiB；App 二进制 22:09:56 inode 88650841，进程 PID 50578 启动 22:10:29、lsof inode 一致、内嵌资源名与 dist 一致）；真实 App 设置页核对说明文字已精简；第十二轮 R-30 独立复核 PASS（`reports/R-30复核-D-915-第十二轮-2026-12-25.md`，仅就本轮复核范围）。按用户 2026-12-25 追加反馈：① 外部 CLI 行安装完成后「更新」按钮文字短暂空白：根因是官方玻璃按钮 `GlassSwap` 在文案切换（安装→更新 / 登录→已登录）时逐字淡入从 `opacity:0` 起步，切换瞬间无可见文字；`App.jsx` 将安装/更新按钮按 `actLabel` 作 key、登录按钮按 `st.loggedIn` 作 key 重建，初始 `turn=0` 直接渲染纯文字，绕开透明首帧；② 官网数据源保存行 `.source-row.save-row` 由 `align-items:flex-start` 改 `center`，按钮与说明文字垂直居中；`tests/appearance.test.mjs` 增两项结构守卫，`npm test` 24 passed、三条静态门禁 PASS、`npm run tauri:build` 通过（dist `index-DjpdXJoR.js` / `index-A2Mgzf9u.css`，App 639.35 MiB / dmg 547.28 MiB；App 二进制 22:19:14 inode 88653869，进程 PID 55014 启动 22:19:52、lsof inode 一致、内嵌资源名与 dist 一致）；真实 App 浅色设置页核对保存行按钮与说明垂直居中、外部 CLI 按钮文案正常；第十三轮 R-30 独立复核 PASS（`reports/R-30复核-D-915-第十三轮-2026-12-25.md`，仅就本轮复核范围）。按用户 2026-12-25 追加反馈（红框框住「模型校验」与「接入本机大模型」）：右侧标题实为比左侧低约 1.5 CSS px（截图为 2x，红框下边线盖住了右侧文字最下 3px，误看为同底）；根因是 `.llm-head` 内开关包裹层 `<span class=\"lg-switch\">` 为行内元素，22px 开关的行盒基线额外产生约 3px 下伸，使 `.llm-head` 实际高约 25px，而左侧 `.mc-head-row` 为 22px，居中后右标题下沉；`.lg-switch` 增 `display:inline-flex; align-items:center; flex:none` 去掉行内基线留白，两侧标题行实高同为 22px 且底边齐平；`tests/appearance.test.mjs` 增 `.lg-switch` 结构守卫，`npm test` 24 passed、三条静态门禁 PASS、`npm run tauri:build` 通过（dist `index-B4fyVlWY.js` / `index-BMMeg3Hq.css`，App 639.35 MiB / dmg 547.28 MiB；App 二进制 22:30:50 inode 88655224，进程 PID 59486 启动 22:31:33、lsof inode 一致、内嵌资源名与 dist 一致）；真实 App 浅色设置页核对左右标题同高且底边齐平；第十四轮 R-30 独立复核 PASS（`reports/R-30复核-D-915-第十四轮-2026-12-25.md`，仅就本轮复核范围）。按用户 2026-12-25 追加反馈（红框框住「严格校验 / 默认：开启」）：设置页严格校验行原 `align-items:flex-end` 使 10px「默认：开启」与复选框行底对齐、视觉中心比复选框低约 3px；`.mc-strict-row` 改 `align-items:center`，`.mc-validate-btn` 保持 `align-self:flex-end`，复选框、严格校验标题与「默认：开启」垂直居中对齐且蓝色按钮底边不回退；`tests/appearance.test.mjs` 增结构守卫，`npm test` 24 passed、三条静态门禁 PASS、`npm run tauri:build` 通过（dist `index-B0a9HV00.js` / `index-C1N5f3cM.css`，App 639.35 MiB / dmg 547.27 MiB；App 二进制 22:36:17 inode 88656259，进程 PID 62231 启动 22:37:11、lsof inode 一致、内嵌资源名与 dist 一致）；真实 App 浅色设置页核对严格校验行居中且底边对齐未回退；第十五轮 R-30 独立复核待取。按用户 2026-12-25 追加反馈（红框框住「规则与案例」表右侧「采纳反馈」「操作」两列）：合并为一列「操作」，表头与「采纳」「删除」两个按钮水平居中。`App.jsx` 案例表 `--cols` 由 9 列改 8 列（末两列 `72px 48px` 合并为 `120px`），表头删去「采纳反馈」、末列 `<span className=\"center\">操作</span>`，行内两控件合并为 `<span className=\"case-actions\">`；`app.css` 增 `.gt-head > .center { text-align:center; padding-right:0 }` 与 `.case-grid .gt-row > .case-actions { display:flex; align-items:center; justify-content:center; gap:6px; padding-right:0; overflow:visible }`；`tests/appearance.test.mjs` 增合并列与居中结构守卫，`npm test` 24 passed、三条静态门禁 PASS、`npm run tauri:build` 通过（dist `index-2dDsK7lf.js` / `index-Bw1ggutJ.css`，App 639.35 MiB / dmg 547.28 MiB；App 二进制 22:41:02 inode 88657893，进程 PID 65046 启动 22:41:45、lsof inode 一致、内嵌资源名与 dist 一致）；真实 App 浅色「规则与案例」页核对合并列标题及两个按钮居中、无横向溢出；第十六轮 R-30 独立复核待取。 第十七轮（用户追加反馈「两个操作按钮及字体大小保持一致」，并整改第十五轮 R-30 复核 FAIL 阻断项 B9：`.lg-checkbox` 内官方 Checkbox 落行盒致中心比「严格校验」高约 1.42 CSS px）：`app.css` 新增 `.lg-checkbox { display:inline-flex; align-items:center; flex:none; }` 与 `.mc-strict-row .check-line > span { padding-top:0; }`；案例表「采纳」「删除」两按钮统一加 `case-act-btn` 类，删除旧 `.adopt-btn { padding:0 8px; }` 覆盖，新增 `.case-actions .case-act-btn { min-width:60px; font-size:13px; font-weight:600; }`，两按钮同盒模型（flat 实测均 60×32、字号 13px、字重 600、padding 16px）；严格校验行无头 Chromium 实测复选框/「严格校验」/「默认：开启」/蓝按钮中心均为 36.00（差 0 ≤ 0.5px）；`tests/appearance.test.mjs` 增 `.lg-checkbox`、`check-line > span padding-top:0`、两按钮 `case-act-btn` 与无 `adopt-btn` 守卫；`npm test` 24 passed、三条静态门禁 PASS、`npm run tauri:build` 通过（dist `index-C-zqHay5.css` / `index-Cpro_vOE.js`，App 639.35 MiB / dmg 547.28 MiB；App 二进制 22:46:02 inode 88659374，进程 PID 67965 启动 22:46:41、lsof inode 一致、内嵌资源名与 dist 一致）；真实 App 浅色「设置」页核对严格校验行居中、「规则与案例」页核对两按钮等宽等高；第十五轮 B9 整改与第十六、十七轮合并待 R-30 独立复核，未通过前不写 PASS。 第十八轮（用户反馈「这两列合并，另外操作区那两个按钮有溢出」；同时整改 R-30 合并复核第十七轮 FAIL B10）：R-30《第十六至十七轮》结论为第十五轮 PASS（B9 已解除）、第十六轮 PASS（仅合并列范围）、第十七轮 FAIL（B10：两按钮 60+6+60=126px 超 120px 列宽，左右各裁 3px）。整改：① 案例表「通道」与「客观校验结果」两列合并为一列「通道 / 校验结果」，--cols 由 8 列改 7 列 `'56px minmax(120px, 1.8fr) minmax(120px, 1.2fr) 132px 100px 110px 132px'`，行内改为 `.case-channel`（channel-pill + verify-result「通过/—」）；② 操作列加宽至 132px（容下 126px 两按钮），`.case-actions` 选择器提高为 `.case-grid .gt-row > span.case-actions` 使 overflow:visible 生效；无头 Chromium 实测：actions 870–1002（132px）、采纳 873–933、删除 939–999 均在列内，表头中心 936 与按钮组中心 936 相同，scrollWidth=clientWidth=132；`npm test` 24 passed、三条静态门禁 PASS、`npm run tauri:build` 通过（dist `index-SqudL9VJ.css` / `index-DEGACRft.js`，App 639.35 MiB / dmg 547.28 MiB；App 二进制 22:54:54 inode 88661071，PID 71592 启动 22:55:29，lsof inode 一致、内嵌资源名与 dist 一致）；真实 App 浅色「规则与案例」页核对合并列与两按钮完整无裁切；第十八轮 R-30 独立复核 PASS（仅就本轮可复核范围；B10 已解除）：案例表 7 列，通道/校验结果合并，操作列 132px，两按钮 60+6+60=126px 完整在列内，表头与按钮组中心一致，无裁切无横向溢出；见 reports/R-30复核-D-915-第十八轮-2026-12-25.md。 第十九轮（用户反馈「把导航改成滑动式选中指示器（Sliding Active Indicator）并把一级导航加玻璃（仅玻璃模式下生效）；一级导航字体调整为15号，二级导航字体13号」）：本轮整改：① 适配层新增 UINavGroup / UINavItem，glass 用官方垂直 GlassButtonGroup（展开 lg、折叠 md；两个一级项共用一块玻璃），flat 用原生 div[role=group] + 原生按钮；不用 GlassTabs，避免单选组语义丢失 aria-expanded/aria-haspopup 与再次点击资料库折叠子菜单；② .side-primary 内新增 .side-indicator 滑动选中指示器（绝对定位覆盖层、pointer-events:none，按 [data-nav-key] 按钮实测 rect 定位，transform/width/height 0.28s 滑动；ResizeObserver 监听容器与按钮尺寸，窗口 resize、折叠、拖宽、切换外观均重测；设置页按原型隐藏指示器，并以齿轮 .active 选中态替代）；③ 一级导航字体 15px（玻璃官方 lg text-[15px] + CSS 兜底），二级 .side-sub / .side-flyout-item 明确 13px；折叠态侧栏宽度 58px→62px、.sidebar.collapsed 左右内边距 8px→2px 以容下官方 md 玻璃项（62 - 1×2 侧栏边框 - 2×2 内边距 = 组宽 56；56 - 1×2 组边框 - 4×2 p-1 = 组内项 46 ≥ 官方 md 项 14×2+16=44；原 58px 时组内项仅 42，为 R-30 第十九轮 B11 整改）；一级静态 .active 背景让位给滑动指示器，二级保留静态高亮；④ tests/appearance.test.mjs 增侧栏导航守卫（双分支、指示器定位与过渡、不手写 backdrop-filter、15/13px、折叠内边距），npm test 25 passed / 0 failed；三条静态门禁 PASS；YAML 可解析；npm run tauri:build 通过（dist index-DrTvUEVH.css / index-71-cKWI0.js，App 639.35 MiB / dmg 547.28 MiB；App 二进制 23:31:04 inode 88666287，PID 83602 启动 23:31:49，lsof inode 一致、内嵌资源名与 dist 一致）；真实 App 已核对玻璃浅色展开/折叠/资料库 flyout/设置页、flat 模式与深色模式：一级玻璃分组与滑动指示器可见、一级15px/二级13px、flat 无玻璃、设置页指示器隐藏且齿轮选中；R-30 第十九轮首轮复核 FAIL（B11：折叠玻璃 md 项实际宽 42px < 官方最小 44px，后经下述整改解除）。第十九轮 R-30 独立复核 PASS（仅就本轮可复核范围；B11 已解除）：折叠侧栏宽 62px，计入侧栏 1px 边框×2、2px 内边距×2、玻璃组 1px 边框×2、p-1 4px×2 后组宽 56、组内项 46×32（≥ 官方 md 14×2+16=44）；无头实测图标 16×16 完整在内容盒 42–60 内（图标 43–59，左右边距 15px），项 scrollWidth=clientWidth=46、组 overflow:visible，指示器 rect 与项四边完全重合（距侧栏左右各 8px）；展开玻璃 192×40 / 展开 flat 194×40 指示器同样重合；一级 15px、二级及浮层 13px；flat 为原生控件不渲染官方玻璃；设置页隐藏指示器且齿轮选中；官方 liquid-glass/ 目录未见改动、无手写导航 backdrop-filter；npm test 25 passed / 0 failed、三条静态门禁 PASS、YAML 可解析，dist index-DrTvUEVH.css / index-71-cKWI0.js、App 二进制 23:31:04 inode 88666287、PID 83602 启动 23:31:49、lsof 一致、内嵌资源名一致；真实 App 23:34 折叠浅色页截屏确认两项/指示器/玻璃胶囊无裁切，23:35 已恢复展开「出方案」页；见 reports/R-30复核-D-915-第十九轮-2026-12-25.md。"
+    parity: "B 版"
   - id: UI-M01
     page: 弹窗
     feature: 型号参数详情
@@ -294,7 +312,7 @@ items:
     semantic_map: "参数 / 参数值 / 来源与校验"
     classification: must
     deprecated_note: "原型「全部为写死静态演示数据」声明作废；真实值走 core 证据门禁"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-M02
     page: 弹窗
     feature: 官网补参面板
@@ -302,7 +320,7 @@ items:
     semantic_map: "待补项 / 抓取 / 单型号生效，证据等级固定 E1-s、无淘汰权"
     classification: must
     deprecated_note: "原型「不接真实官网、不写业务数据」演示语义作废"
-    parity: "A=B"
+    parity: "B 版"
   - id: UI-M03
     page: 弹窗
     feature: 模型下载与导入
@@ -310,7 +328,7 @@ items:
     semantic_map: "仅作用于后期可选开源本地模型；首版不触发下载流程"
     classification: replaced
     deprecated_note: "原型 ADR-032 旧演示下载 / 导入语义作废；严格校验语义保留"
-    parity: "A=B（行为断言：首版无网络下载、无用户凭据）"
+    parity: "B 版（行为断言：首版无网络下载、无用户凭据）"
   - id: UI-D01
     page: 全局
     feature: 旧静态演示声明（仅登记作废）
@@ -319,39 +337,59 @@ items:
     classification: deprecated_note
     deprecated_note: "原型「界面演示 / 型号占位 / 计算匹配推理写死」旧声明不得作为现行语义；M5 对拍不得出现演示占位或旧可用性目标文案"
     parity: "不参与对拍（仅作废留痕）"
+  - id: UI-EXT-CLI
+    page: 设置
+    feature: 智能解析（外部 CLI）卡片
+    source_line: 0
+    semantic_map: "D-878/D-879/D-885：默认关闭；首次开启弹窗同意；检测登录状态/登录与退出合并单按钮/一键安装；只发脱敏后的当前需求句"
+    classification: must
+    deprecated_note: "无（原型无此卡片，按 D-878 新增）"
+    parity: "B 版（B 版同卡片、同同意弹窗、同提示词）"
+  - id: UI-P10-ext-hint
+    page: 出方案
+    feature: 未启用外部 CLI 时重新解析引导
+    source_line: 0
+    semantic_map: "D-885/D-909：解析完成后主按钮变「外部模型重构」，方案生成后变「智能重构方案」；未启用时提示「请先到设置 → 智能解析中启用」并给去设置入口"
+    classification: must
+    deprecated_note: "D-909（2026-12-25）按钮改名"
+    parity: "B 版（B 版同文案与去设置入口）"
 freeze:
   frozen: true
   gate: D-209
-  items_count: 38
+  items_count: 42
   note: "冻结自只读原型抽取；status=active 仅表示 UI 契约生效，不构成 M0 放行结论"
 
 visual_parity:
   decision_ref: D-780
   plan: plans/023-visual-parity-criteria.md
   script: scripts/visual_parity.py
-  capture_path: "全屏 screencapture -x 后按 CGWindowListCopyWindowInfo 窗口 bounds × backingScaleFactor 裁剪"
+  golden_capture_script: scripts/visual_parity.py
+  headless_reference_script: scripts/visual_golden_headless.mjs
+  capture_path: "B 版原生窗口：scripts/visual_parity.py --capture --app \"ICT WorkBench\"（screencapture -l <windowNumber> -o -x，macOS Retina 实测 1280x825@2x = 2560x1650）；无头脚本 scripts/visual_golden_headless.mjs 仍用于 L3 前端漂移参考（1280x824@1x）"
   single_window: true
-  frame_mode: "同窗口 F0 正常 / F1 根视图 opacity(0)（环境变量 ICTWB_VISUAL_F1=1）"
+  frame_mode: "B 版当前基线为单帧原生窗口 golden（G1）；原 A 版同窗口 F1 opacity(0) 双帧实现仅保留在 visual_parity.py --diff 工具中，A 版已按 D-906 删除"
   thresholds:
     D1_min_delta_ratio: 0.3
     D2_tolerance_px: 16
     diff_pixel_threshold: 8
     G1_max_diff_ratio: 0.05
   tested_components:
-    - id: a-workbench-main
-      app: A
-      component: "整页根视图（按 prototype/index.html 重做后重新登记）"
-      frame_policy: "整窗 [0,0,W,H]（像素）"
+    - id: b-workbench-main
+      app: B
+      component: "B 版 Tauri 单壳默认首屏（出方案页：侧栏四入口 + 需求接入 + 完善需求 + 配单结果）"
+      frame_policy: "整窗原生截图 2560x1650（1280x825@2x，含 macOS 标题栏/窗口边缘）"
   golden:
     dir: fixtures/visual-golden
-    baseline: null
-    status: rejected_by_user_pending_prototype_redesign
-  first_run_evidence:
-    date: 2026-12-17
-    f0: "1440x960 RGBA（720x480 pt @2x）"
-    delta_pixels: 1379589
-    ratio: 0.998
-    D1: true
-    D2: true
-    D3: true
-    P1: true
+    baseline: b-workbench-main.png
+    baseline_sha256: 88adb3fa110400710305e7073adbf1532f85221fa964528f299d58ecf24bc95d
+    status: b_native_capture_baseline_2026-12-26
+    scope: "B 版原生窗口默认首屏实拍基线（浅色模式 / 玻璃模式，2560x1650@2x，左上角标准红黄绿按钮、无系统共享浮层）；已由用户 2026-12-26 确认替换原无头渲染基线（sha256 33510ce3…eb89c，保留为 previous_headless_baseline）。"
+    evidence_command: "python3 scripts/visual_parity.py --capture --app \"ICT WorkBench\" --out 临时/native-check.png && python3 scripts/visual_parity.py --golden 临时/native-check.png（重拍临时文件再与基线比对，不得用 --golden <基线> 自比对；用后删除临时文件）"
+  run_evidence:
+    date: 2026-12-26
+    viewport: "1280x825@2x (2560x1650)"
+    appearance: "浅色模式（用户确认）"
+    surface: "glass"
+    rerun_sha256_match: true
+    golden_diff: "PASS diff_ratio=0.0"
+    l3_scope_note: "已解锁并补拍原生首屏；原生 App 主二进制 sha256 c34926db…24d3d；另存深色模式原生截图 reports/m5-native-first-screen-dark-2026-12-26.png"

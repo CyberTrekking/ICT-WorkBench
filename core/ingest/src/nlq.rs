@@ -534,6 +534,12 @@ fn looks_like_ap(seg: &str) -> bool {
     ap_like(seg) && !seg.contains("交换机")
 }
 
+/// 交换机（含 PoE 交换机）在描述文字里的正名，用于待定行/说明，不猜端口数。
+fn up_contains_poe(seg: &str) -> bool {
+    let up = seg.to_uppercase();
+    up.contains("POE")
+}
+
 /// 按层列出来的设备清单（BOM）→ 需求层。
 ///
 /// 真实案例里客户常常不是描述场景，而是直接给一张清单：
@@ -764,12 +770,12 @@ pub fn split_comma_layers(text: &str) -> (String, bool) {
         // round 587：`接 N 个 AP` / `带 N 台交换机` 是口语里的「另挂一批设备」，
         // 段首这个动词不剥掉，右段就不以数字开头，整段并回左段、AP 那半句无声消失
         // （`24口PoE交换机2台，接12个AP`）。只剥单字动词/动词短语，剥完仍要过台数+设备判定。
-        let s = ["再需要", "还需要", "另需要", "另需", "还需", "再需", "另有", "额外", "再要", "还要", "另要", "另加", "再加", "再来", "另外", "需要", "下挂", "连接", "接", "带", "挂", "再", "另"]
+        let s = ["再需要", "还需要", "另需要", "另需", "还需", "再需", "还有", "另有", "额外", "再要", "还要", "另要", "另加", "再加", "再来", "另外", "需要", "下挂", "连接", "接", "带", "挂", "再", "另"]
             .iter()
             .find_map(|w| s.strip_prefix(*w))
             .map(|r| r.trim_start())
             .unwrap_or(s);
-        let s = ["再需要", "还需要", "另需要", "另需", "还需", "再需", "另有", "额外", "再要", "还要", "另要", "另加", "再加", "再来", "另外", "需要", "再", "另"]
+        let s = ["再需要", "还需要", "另需要", "另需", "还需", "再需", "还有", "另有", "额外", "再要", "还要", "另要", "另加", "再加", "再来", "另外", "需要", "再", "另"]
             .iter()
             .find_map(|w| s.strip_prefix(*w))
             .map(|r| r.trim_start())
@@ -1332,7 +1338,17 @@ pub fn wants_managed_line(seg: &str) -> bool {
     let hit = ["数据对接平台", "云管", "云管理", "可管理", "三层", "VLAN", "ACL", "网管"]
         .iter()
         .any(|k| up.contains(k) || seg.contains(k));
-    hit || (!license_only && seg.contains("授权"))
+    // 用户 2026-12-22 口径：需求里有 AI（AI多业务 / AI分析 / 人工智能）等业务，
+    // 视同为需要网管功能（网关 / 交换机都要按网管能力收紧，不能配非网管机型）。
+    let ai_hit = seg.contains("人工智能") || {
+        let b = up.as_bytes();
+        up.match_indices("AI").any(|(i, _)| {
+            let left = i == 0 || !b[i - 1].is_ascii_alphanumeric();
+            let right = i + 2 >= b.len() || !b[i + 2].is_ascii_alphanumeric();
+            left && right
+        })
+    };
+    hit || ai_hit || (!license_only && seg.contains("授权"))
 }
 
 /// 从一句话里抠 PoE 功率：返回（单口瓦数，整机预算瓦数）。round 569。
@@ -1516,6 +1532,16 @@ fn ap_copper_ports_without_qty(s: &str) -> bool {
     let (cu, fi) = sum_ports(s);
     if cu == 0 || fi > 0 {
         return false;
+    }
+    // `26 个面板 AP` 已经写了台数（个），不是「只写口数没写台数」。
+    let b: Vec<char> = s.chars().collect();
+    for i in 0..b.len() {
+        let is_ap = (b[i] == 'A' && b.get(i + 1) == Some(&'P'))
+            || (b[i] == '面' && b.get(i + 1) == Some(&'板'));
+        if !is_ap { continue; }
+        let mut j = i;
+        while j > 0 && (b[j - 1].is_whitespace() || b[j - 1] == '面' && false) { j -= 1; }
+        if j > 0 && b[j - 1] == '个' { return false; }
     }
     !s.contains('台') || ap_followed_by_area(s)
 }
@@ -2181,6 +2207,62 @@ pub fn bom_layers(text: &str) -> Option<(Vec<Value>, Vec<String>)> {
     bom_layers_with_capacity(text, &PortCapacity::default())
 }
 
+/// D-869：客户已经明写「N 台 PoE 交换机」且同单写了 AP 台数时，不再把交换机挂成
+/// 「端口待定 / 不参与计价」——按 AP 总数 ÷ 台数算出每台至少需要的 PoE 电口数，
+/// 落成 copper_ports / poe 两条硬约束，直接进入选型与计价。
+fn resolve_pending_poe_switches(lines: &mut Vec<Value>, notes: &mut Vec<String>) {
+    let aps: u64 = lines
+        .iter()
+        .filter(|l| l.get("class").and_then(|v| v.as_str()) == Some("ap"))
+        .filter_map(|l| l.get("qty").and_then(|v| v.as_u64()))
+        .sum();
+    if aps == 0 {
+        return;
+    }
+    let idxs: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| {
+            l.get("pending_spec").and_then(|v| v.as_bool()) == Some(true)
+                && l.get("class").and_then(|v| v.as_str()) == Some("switch")
+                && l.get("label")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| s.to_ascii_lowercase().contains("poe"))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if idxs.is_empty() {
+        return;
+    }
+    let total_qty: u64 = idxs
+        .iter()
+        .filter_map(|&i| lines[i].get("qty").and_then(|v| v.as_u64()))
+        .sum::<u64>()
+        .max(1);
+    let per = aps.div_ceil(total_qty).max(1);
+    let resolved_label = format!("PoE 接入交换机（按 {aps} 台 AP 自动定端口）");
+    for &i in &idxs {
+        if let Some(obj) = lines[i].as_object_mut() {
+            obj.remove("pending_spec");
+            obj.remove("pricing");
+            obj.insert("label".into(), json!(resolved_label));
+            let hard = obj.entry("hard".to_string()).or_insert_with(|| json!([]));
+            if let Some(arr) = hard.as_array_mut() {
+                if !arr.iter().any(|h| h.get("slot").and_then(|v| v.as_str()) == Some("copper_ports")) {
+                    arr.push(json!({"slot": "copper_ports", "at_least": per}));
+                }
+                if !arr.iter().any(|h| h.get("slot").and_then(|v| v.as_str()) == Some("poe")) {
+                    arr.push(json!({"slot": "poe", "at_least": per}));
+                }
+            }
+        }
+    }
+    notes.retain(|n| !(n.contains("未定价") && (n.contains("PoE") || n.contains("poe"))));
+    notes.push(format!(
+        "「PoE 接入交换机」按 {aps} 台 AP 自动定端口：{total_qty} 台每台至少 {per} 个 PoE 电口，已进入选型与计价（不再待定）"
+    ));
+}
+
 pub fn bom_layers_with_capacity(
     text: &str,
     cap: &PortCapacity,
@@ -2214,6 +2296,7 @@ pub fn bom_layers_with_capacity(
             r.1.push(note);
         }
     }
+    resolve_pending_poe_switches(&mut r.0, &mut r.1);
     Some(r)
 }
 
@@ -2225,6 +2308,7 @@ fn bom_layers_core(
     cap: &PortCapacity,
     allow_subset: bool,
 ) -> Option<(Vec<Value>, Vec<String>)> {
+    let mut needs_storage_drive = false;
     // round 465（review 464 P2-464-1）：`几十台` / `上百台` 这类给不出确定台数的写法，
     // 原来走分层路径时**绕过了 `to_demand` 的拒答**——`24 口交换机 几十台` 直接出 10 台/3490 元。
     // 台数读不出就没有「按层清单」这回事：这里返回 None，把这句话交回 `to_demand`，
@@ -2598,7 +2682,25 @@ fn bom_layers_core(
         // 这里按「数字+台+设备词」再次切开；切不动就原样保留（不猜）。
         // 段里有口数语境（`AP 24 个电口 2 台交换机`）时**不拆**：那是「这 24 口由 2 台交换机接」，
         // 拆开就把口数和它该落的那台机器分到两段去了（round 512 撞出的用例）。
-        let pieces = if ["电口", "光口", "口"].iter().any(|k| t.contains(k)) {
+        // `出口网关` / `入口` 里的「口」不是端口语境，不能因此跳过拆句。
+        let has_port_ctx = ["电口", "光口"].iter().any(|k| t.contains(k)) || {
+            let b: Vec<char> = t.chars().collect();
+            (0..b.len()).any(|i| {
+                if !b[i].is_ascii_digit() {
+                    return false;
+                }
+                let mut k = i;
+                while k < b.len() && (b[k].is_ascii_digit() || b[k] == '.') { k += 1; }
+                while k < b.len() && b[k].is_whitespace() { k += 1; }
+                if k < b.len() && b[k] == '个' {
+                    k += 1;
+                    while k < b.len() && b[k].is_whitespace() { k += 1; }
+                }
+                if k < b.len() && matches!(b[k], '电' | '光') { k += 1; }
+                k < b.len() && b[k] == '口'
+            })
+        };
+        let pieces = if has_port_ctx {
             vec![t.to_string()]
         } else {
             split_compound_device(seg_of(t), t)
@@ -3366,6 +3468,25 @@ fn bom_layers_core(
                 // 这里是「本段只出声、不落行」的丢弃口。`2 台 100G 交换机，1 台网关` 原来
                 // 交换机整段被吞、方案页照出仅网关价，客户以为交换机不用买。
                 // 高速率段有自己的出口（high_speed 提示 + out_of_scope），交给下面的正常路径。
+                // 同句里既有 AP 又有明确写出台数的交换机（`26 个面板 AP，还有 1 台 PoE 交换机`）：
+                // 交换机只是没写端口数，不能整项丢给「另需采购」，也不能让下游再按无线覆盖
+                // 自动补出另一批交换机。按既有「待定行」口径保留台数、标未定价。
+                // 只对明确写了 PoE 的交换机放宽；普通交换机维持「只追问不出行」的老口径。
+                if comma_split && seg.contains("交换机") && up_contains_poe(seg) && qty > 0 && !acc_here && !rate_word {
+                    let dev_label = "PoE交换机";
+                    notes.push(format!(
+                        "「{dev_label} {qty} 台」没写端口数，已按 {qty} 台保留、未定价——补一句「N 个电口 / N 个光口」就能定价"
+                    ));
+                    lines.push(json!({
+                        "label": format!("{dev_label} {qty} 台（端口待定）"),
+                        "class": "switch",
+                        "qty": qty,
+                        "hard": [],
+                        "pending_spec": true,
+                        "pricing": "excluded"
+                    }));
+                    continue;
+                }
                 if comma_split && is_netdev && !rate_word && !(plain_wired && host_here && !acc_here) {
                     notes.push(format!(
                         "另外「{label}」这一项没写端口数——补一句「N 个电口 / N 个光口」就能和上面几项一起配（本句暂未计入价格）"
@@ -3436,7 +3557,19 @@ fn bom_layers_core(
                 continue;
             }
             if let Some(cls) = dev_cls {
-                let label: String = clip(&disp, 24);
+                // 长描述句（`定位：…多业务安全出口网关，…推荐一款路由器`）被拆出来当层时，
+                // 层名只取设备正名，不能把整段定位文案截断成半句话。
+                let label: String = if disp.chars().count() > 14 {
+                    match cls {
+                        "gateway" if disp.contains("出口") => "安全出口网关".to_string(),
+                        "gateway" => "出口网关".to_string(),
+                        "router" => "路由器".to_string(),
+                        "firewall" => "防火墙".to_string(),
+                        _ => clip(&disp, 24),
+                    }
+                } else {
+                    clip(&disp, 24)
+                };
                 let mut hard: Vec<serde_json::Value> = Vec::new();
                 // D-486：防火墙必须按吞吐量卡，否则 189 元的家用无线路由器也能"满足"
                 // 防火墙的吞吐**不进硬约束**（D-503）。理由是可机检的事实：
@@ -3460,8 +3593,46 @@ fn bom_layers_core(
                     }
                 }
                 lines.push(json!({"label": label, "class": cls, "qty": qty, "hard": hard, "expect": expect, "managed_only": wants_managed_line(seg), "layer2_only": wants_layer2_line(seg)}));
-                if cls == "gateway" {
-                    notes.push(format!("「{label}」没写端口要求，按出口网关这一类配，请核型号"));
+                if cls == "gateway" || cls == "router" {
+                    notes.push(format!("「{label}」没写端口要求，按{}这一类配", if cls == "gateway" { "出口网关" } else { "路由器" }));
+                    // D-869：官网抓取参数表里已有这些字段，接入硬约束参与筛选，不再推给人工核对。
+                    let mut mapped: Vec<&str> = Vec::new();
+                    if seg.contains("行为审计") {
+                        hard.push(json!({"slot": "behavior_audit", "at_least": 1}));
+                        mapped.push("行为审计");
+                    }
+                    if seg.contains("防火墙") {
+                        hard.push(json!({"slot": "stateful_firewall", "at_least": 1}));
+                        mapped.push("状态防火墙");
+                    }
+                    if seg.contains("标配硬盘") {
+                        // D-870 用户口径：标配硬盘 → 硬盘槽位 + 1 个硬盘（兼容配件按官网表自动补）
+                        hard.push(json!({"slot": "storage_expandable", "at_least": 1}));
+                        mapped.push("硬盘槽位（自动配 1 个硬盘）");
+                        needs_storage_drive = true;
+                    } else if seg.contains("内置硬盘") || seg.contains("自带硬盘") {
+                        hard.push(json!({"slot": "storage_builtin", "at_least": 1}));
+                        mapped.push("标配硬盘");
+                    } else if seg.contains("扩展硬盘") || (seg.contains("硬盘") && seg.contains("扩展")) {
+                        hard.push(json!({"slot": "storage_expandable", "at_least": 1}));
+                        mapped.push("支持扩展硬盘");
+                    }
+                    if !mapped.is_empty() {
+                        notes.push(format!(
+                            "「{label}」按官网抓取参数表硬筛：{}（不满足的型号直接淘汰）",
+                            mapped.join("、")
+                        ));
+                    }
+                    if seg.contains("内置 AC") || seg.contains("内置AC") || seg.contains("内置AC") {
+                        notes.push(format!("「{label}」要求内置 AC：有 AP 层时按网关内置 AC 可管理 AP 数（官网参数）自动校验"));
+                    }
+                    // 这一行在上面已经先 push 进 lines 了，硬约束是这里才补的，要回写到该行。
+                    if let Some(last) = lines.last_mut() {
+                        last["hard"] = Value::Array(hard.clone());
+                        if needs_storage_drive {
+                            last["storage_drive"] = json!(true);
+                        }
+                    }
                 }
             }
             continue;
@@ -4010,7 +4181,7 @@ fn bom_layers_core(
                 _ => "原文要求堆叠组网".to_string(),
             };
             notes.push(format!(
-                "「{}」{}——堆叠要同型号、同软件版本，还要堆叠口或堆叠模块；库里没有堆叠参数，已按 {} 台独立设备配，型号是否支持堆叠请人工确认",
+                "「{}」{}——堆叠要同型号、同软件版本，还要堆叠口或堆叠模块；已按 {} 台独立设备配，型号是否支持堆叠请人工确认",
                 clip(&seg, 20),
                 tail,
                 qty
@@ -4077,15 +4248,20 @@ fn bom_layers_core(
     let real = lines
         .iter()
         .filter(|l| {
+            let class = l.get("class").and_then(|v| v.as_str());
             matches!(
-                l.get("class").and_then(|v| v.as_str()),
+                class,
                 Some("switch")
                     | Some("gateway")
+                    | Some("router")
                     | Some("firewall")
                     | Some("bridge")
                     | Some("ap")
                     | Some("chassis")
-            )
+            ) || (class == Some("ac")
+                && l.get("label")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| s.to_ascii_uppercase().contains("AC")))
         })
         .count();
     // round 519（T28 P2-516-2）：`real` 只数能选型的品类，可「超出产品库能力」的层（100G/25G…）
@@ -4463,12 +4639,19 @@ fn split_compound_device(seg: &str, disp: &str) -> Vec<String> {
             while j < body.len() && body[j].is_ascii_digit() { j += 1; }
             let mut k = j;
             while k < body.len() && body[k].is_whitespace() { k += 1; }
-            if k < body.len() && body[k] == '个' { k += 1; }
+            let mut ge_unit = false;
+            if k < body.len() && body[k] == '个' { ge_unit = true; k += 1; }
             while k < body.len() && body[k].is_whitespace() { k += 1; }
             if k < body.len() && body[k] == '台' {
                 let mut m = k + 1;
                 while m < body.len() && body[m].is_whitespace() { m += 1; }
                 let tail: String = body[m..(m + 6).min(body.len())].iter().collect();
+                if seen_dev && DEVS.iter().any(|d| tail.starts_with(d)) {
+                    cuts.push(i);
+                }
+            } else if ge_unit && k < body.len() {
+                // `26 个面板 AP`：单位是「个」、后面直接跟设备名，同样算另一台设备。
+                let tail: String = body[k..(k + 6).min(body.len())].iter().collect();
                 if seen_dev && DEVS.iter().any(|d| tail.starts_with(d)) {
                     cuts.push(i);
                 }
@@ -4624,7 +4807,7 @@ fn qty_of_with(chars: &[char], only_tai: bool) -> Option<u32> {
             }
         } else if !matches!(
             chars[i],
-            '套' | '对' | '块' | '条' | '根' | '箱' | '只' | '张' | '片'
+            '套' | '对' | '块' | '条' | '根' | '箱' | '只' | '张' | '片' | '款'
         ) {
             continue;
         }
@@ -8008,6 +8191,8 @@ pub struct Nlq {
     pub scene: Option<String>,
     pub rooms: Option<u32>,
     pub aps: Option<u32>,
+    /// D-858：AP 台数由「房间数 × 每间 1 台」推出来时，按面板 AP 处理（不按吸顶 AP 的 D-349 估算）。
+    pub ap_is_panel: bool,
     pub ports: Option<u32>,
     /// D-577：全段电口里「明确写了千兆」的那部分口数（`gige_copper_count` 的结果）。
     /// 与 `ports` 相等时，需求侧改落 `copper_gige_ports`（用户拍板：只认千兆那一列）。
@@ -8056,6 +8241,121 @@ pub struct Nlq {
     pub two_five_fiber: u32,
 }
 
+/// 「3 栋公寓楼，每栋 7 层，每层 6 个房间」这类**楼栋 × 楼层 × 每层房间数**的写法。
+///
+/// 原实现只抓第一个「6 个房间」当总房间数，3 栋 × 7 层整段丢失（6 间而不是 126 间）——
+/// 无线 AP 跟着少配 21 倍。这里只在同一句里同时写明「每层 N 个房间」和楼层/栋数时相乘，
+/// 并把算式写进证据；读不出层数就返回 None，保留原来的单值口径，不凭空放大。
+fn num_before_index(chars: &[char], unit_idx: usize) -> Option<u32> {
+    let mut j = unit_idx;
+    while j > 0 && (chars[j - 1] == ' ' || chars[j - 1] == '\t') {
+        j -= 1;
+    }
+    let end = j;
+    while j > 0 && chars[j - 1].is_ascii_digit() {
+        j -= 1;
+    }
+    if j < end {
+        return chars[j..end].iter().collect::<String>().parse::<u32>().ok();
+    }
+    let mut k = end;
+    while k > 0 && is_cn_num(chars[k - 1]) {
+        k -= 1;
+    }
+    if k < end {
+        return cn_value(&chars[k..end].iter().collect::<String>());
+    }
+    None
+}
+
+fn number_before_any(text: &str, units: &[char]) -> Option<u32> {
+    let chars: Vec<char> = text.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        if units.contains(c) {
+            if let Some(v) = num_before_index(&chars, i).filter(|v| *v > 0) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn room_count_before_tail(seg: &str) -> Option<u32> {
+    const TAILS: [&str; 4] = ["个房间", "间客房", "间", "套"];
+    for tail in TAILS {
+        if let Some(byte_pos) = seg.find(tail) {
+            let chars: Vec<char> = seg[..byte_pos].chars().collect();
+            if let Some(v) = num_before_index(&chars, chars.len()).filter(|v| *v > 0) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn room_space_multiplier(text: &str) -> Option<(u32, String)> {
+    let segs: Vec<&str> = text
+        .split(['，', ',', '；', ';', '。'])
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
+    let per_floor_seg = segs
+        .iter()
+        .copied()
+        .find(|s| s.contains("每层") && room_count_before_tail(s).is_some())?;
+    let per_floor = room_count_before_tail(per_floor_seg)?;
+    if per_floor == 0 {
+        return None;
+    }
+    let buildings = number_before_any(text, &['栋', '幢', '座']).unwrap_or(1);
+    let (floors_total, formula) = if let Some(fpb) = segs
+        .iter()
+        .copied()
+        .find(|s| s.contains("每栋") || s.contains("每幢") || s.contains("每座"))
+        .and_then(|s| number_before_any(s, &['层']))
+    {
+        let total = fpb.checked_mul(buildings)?;
+        (
+            total,
+            format!("{buildings} 栋 × {fpb} 层 × {per_floor} 间/层"),
+        )
+    } else if let Some(layer_seg) = segs
+        .iter()
+        .copied()
+        .find(|s| !s.contains("每层") && number_before_any(s, &['层']).is_some())
+        .or_else(|| {
+            let p = per_floor_seg.find("每层")?;
+            let prefix = &per_floor_seg[..p];
+            if number_before_any(prefix, &['层']).is_some() {
+                Some(prefix)
+            } else {
+                None
+            }
+        })
+    {
+        let layers = number_before_any(layer_seg, &['层'])?;
+        // 「3 栋 7 层」通常指每栋 7 层；写了「共 7 层」则按总层数，不再乘栋数。
+        let total_floors = if layer_seg.contains('共') {
+            layers
+        } else {
+            layers.checked_mul(buildings)?
+        };
+        let desc = if layer_seg.contains('共') || buildings == 1 {
+            format!("{total_floors} 层 × {per_floor} 间/层")
+        } else {
+            format!("{buildings} 栋 × {layers} 层 × {per_floor} 间/层")
+        };
+        (total_floors, desc)
+    } else {
+        return None;
+    };
+    let total = per_floor.checked_mul(floors_total)?;
+    if total <= per_floor {
+        return None;
+    }
+    Some((total, format!("{formula} = {total} 间")))
+}
+
 fn grab_num(text: &str, tails: &[&str]) -> Option<(u32, String)> {
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
@@ -8081,6 +8381,65 @@ fn grab_num(text: &str, tails: &[&str]) -> Option<(u32, String)> {
             let rest: String = chars[stop..].iter().take(4).collect();
             for t in tails {
                 if rest.starts_with(t) {
+                    let ev: String = chars[start..(stop + t.chars().count()).min(chars.len())]
+                        .iter()
+                        .collect();
+                    if let Ok(f) = num.parse::<f64>() {
+                        let n = if (f - f.floor()).abs() > f64::EPSILON {
+                            f.ceil() as u32
+                        } else {
+                            f as u32
+                        };
+                        return Some((n, ev));
+                    }
+                    return num.parse().ok().map(|n| (n, ev));
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// 抓 AP 台数：在 `grab_num` 的基础上排除「一个无线覆盖 / 无线方案 / 无线网络」这类描述性短语，
+/// 避免把「做一个无线覆盖方案」的「1 个无线」误认成 1 台 AP（房间数推导面板 AP 的分支因此不触发）。
+fn grab_ap_num(text: &str) -> Option<(u32, String)> {
+    const EXCLUDE_AFTER_WIRELESS: &[&str] = &[
+        "覆盖", "方案", "网络", "需求", "工程", "场景", "信号", "区域", "改造", "项目",
+        "部署", "组网", "连接", "环境", "系统",
+    ];
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let start = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            let mut stop = i;
+            if stop + 1 < chars.len() && chars[stop] == '.' {
+                let mut k = stop + 1;
+                while k < chars.len() && chars[k].is_ascii_digit() {
+                    k += 1;
+                }
+                if k > stop + 1 {
+                    stop = k;
+                }
+            }
+            let num: String = chars[start..stop].iter().collect();
+            let rest: String = chars[stop..].iter().take(6).collect();
+            for t in ["台AP", "个AP", "台无线", "个无线", "个接入点"] {
+                if rest.starts_with(t) {
+                    if t == "个无线" || t == "台无线" {
+                        let after: String = chars[stop + t.chars().count()..]
+                            .iter()
+                            .take(4)
+                            .collect();
+                        if EXCLUDE_AFTER_WIRELESS.iter().any(|w| after.starts_with(w)) {
+                            continue;
+                        }
+                    }
                     let ev: String = chars[start..(stop + t.chars().count()).min(chars.len())]
                         .iter()
                         .collect();
@@ -8136,6 +8495,8 @@ const SCENES: &[(&str, &str)] = &[
     ("别墅", "residential"),
     ("住宅", "residential"),
     ("家里", "residential"),
+    ("电竞", "other"),
+    ("网咖", "other"),
 ];
 
 /// 中文数字 + 量词 → 阿拉伯数字（「四十八个光口」= 48 个光口、「一台」= 1 台）。
@@ -8264,7 +8625,23 @@ fn unit_is_tai(b: &[char], i: usize) -> bool {
         return b.get(e) == Some(&'口');
     }
     let rest: String = b[j..b.len().min(j + 8)].iter().collect();
-    DEVICES.iter().any(|dw| rest.starts_with(dw))
+    const WIRELESS_DESC: &[&str] = &[
+        "覆盖", "方案", "网络", "需求", "工程", "场景", "信号", "区域", "改造", "项目",
+        "部署", "组网", "连接", "环境", "系统",
+    ];
+    DEVICES.iter().any(|dw| {
+        if !rest.starts_with(dw) {
+            return false;
+        }
+        // 「一个无线覆盖方案 / 一个无线网络」的「个」不是设备台数，别归一成「1台无线」。
+        if *dw == "无线" {
+            let tail: String = rest.chars().skip(2).take(4).collect();
+            if WIRELESS_DESC.iter().any(|w| tail.starts_with(w)) {
+                return false;
+            }
+        }
+        true
+    })
 }
 
 /// 区间 / 模糊量词（`几个` / `十几个` / `二十来个`）→ 按下限折成明确台数，并出声。
@@ -8588,7 +8965,7 @@ fn ge_unit_to_tai(t: &str) -> String {
 }
 
 fn cn_to_arabic(t: &str) -> String {
-    let units = ['个', '台', '口', '条', '只', '块', '套'];
+    let units = ['个', '台', '款', '口', '条', '只', '块', '套'];
     let b: Vec<char> = t.chars().collect();
     let mut out = String::with_capacity(t.len());
     let mut i = 0usize;
@@ -8713,15 +9090,23 @@ pub fn digest(text: &str) -> Nlq {
     }
 
     if let Some((v, ev)) = grab_num(t, &["个房间", "间客房", "间", "套"]) {
+        let (rooms_total, evidence, how) = match room_space_multiplier(t) {
+            Some((total, desc)) => (
+                total,
+                format!("{desc}（原话先读到 {v} 间）"),
+                "derived",
+            ),
+            None => (v, ev, "stated"),
+        };
         n.hits.push(Hit {
             slot: "rooms".into(),
-            value: v.to_string(),
-            evidence: ev,
-            how: "stated",
+            value: rooms_total.to_string(),
+            evidence: evidence.clone(),
+            how,
         });
-        n.rooms = Some(v);
+        n.rooms = Some(rooms_total);
     }
-    if let Some((v, ev)) = grab_num(t, &["台AP", "个AP", "台无线", "个无线", "个接入点"]) {
+    if let Some((v, ev)) = grab_ap_num(t) {
         n.hits.push(Hit {
             slot: "aps".into(),
             value: v.to_string(),
@@ -9037,10 +9422,11 @@ pub fn digest(text: &str) -> Nlq {
     if n.aps.is_none() && n.wifi {
         if let Some(r) = n.rooms {
             n.aps = Some(r);
+            n.ap_is_panel = true;
             n.hits.push(Hit {
                 slot: "aps".into(),
                 value: r.to_string(),
-                evidence: format!("{r} 间 × 每间 1 台"),
+                evidence: format!("{r} 间 × 每间 1 台（按面板 AP）"),
                 how: "derived",
             });
         }
@@ -9398,10 +9784,17 @@ fn to_demand_inner(n: &Nlq, title: &str) -> Result<Value, String> {
         // 每台按 24 口算台数；单台至少要能容纳 min(需求, 24) 口，
         // 否则 96 个点会被推成「4 台 8 口交换机」这种能通过校验但现场没法用的方案。
         let per = 24u32;
+        // 框式整机（D-829）：口数是「这一台机箱要装多少个口」，不是「总口数 ÷ 24 拆成几台」。
+        // 「48口框式交换机」= 一台机箱 + 2 块 24 口业务板；原先按普通交换机 ceil(48/24) 推成 2 台，
+        // 每台硬约束又被压成 24 口，结果配出 2 台各 1 块 24 口板的机箱（多买一台机箱、多一套电源）。
+        let frame_wanted = (title.contains("框式") || title.contains("机框") || title.contains("主机箱"))
+            && !chassis_negated(title)
+            && matches!(device_clause_class(title), None | Some("switch") | Some("chassis"));
         // 客户写明了「12 台」就按 12 台，不再拿端口数反推（反推会把 12 台 24 口压成 1 台）
         let qty = match n.units {
             Some(u) if u > 0 => u,
             _ if total == 0 => 1,
+            _ if frame_wanted => 1,
             _ => ceil_div(total, per),
         };
         // 单台至少要能装下「总口数 ÷ 台数」：客户写「一台 48 口」时 qty=1，
@@ -9573,8 +9966,7 @@ fn to_demand_inner(n: &Nlq, title: &str) -> Result<Value, String> {
         ap_only_line_used = ap_only_line;
         // 单行路径同样要认「框式 / 核心 / 汇聚」：原实现只抽端口就硬写「有线接入」、品类靠缺省 switch，
         // 于是「24 口核心框式交换机」（没写「N 台」）会掉成一台普通接入交换机。
-        let frame_wanted = (title.contains("框式") || title.contains("机框") || title.contains("主机箱"))
-            && !chassis_negated(title);
+        // frame_wanted 已在前面算台数时判定（框式不按 24 口反推台数）。
         let declared_cls = device_clause_class(title);
         let single_cls = if frame_wanted
             && matches!(declared_cls, None | Some("switch") | Some("chassis"))
@@ -9718,6 +10110,12 @@ fn to_demand_inner(n: &Nlq, title: &str) -> Result<Value, String> {
             if let Some(p) = n.people {
                 let per_ap = (p as f64 / aps as f64).ceil() as u32;
                 hard.push(json!({"slot": "ap_capacity", "at_least": per_ap}));
+            }
+            // D-858：由房间数推出来的 AP 是面板 AP（每间 1 台），按形态锁住面板；
+            // 出口网关带机量另按面板 AP 分档估算（见 plan.rs::apply_terminal_capacity）。
+            if n.ap_is_panel {
+                hard.push(json!({"slot": "form", "at_least": 1}));
+                hard.push(json!({"slot": "form", "at_most": 1}));
             }
             let mut expect = if n.outdoor {
                 vec![json!({"slot": "form", "demand": "outdoor"})]
@@ -10458,6 +10856,401 @@ fn mbps_after(seg: &str, key: &str) -> Option<u32> {
     (v > 0.0).then_some(v.round() as u32)
 }
 
+/// 异地组网是否走 SD-WAN（D-874，用户 2026-12-20 拍板）：
+/// 没写「总部有公网 IP」、也没点名 IPsec VPN 时，跨门店/跨点组网优先按 SD-WAN 处理；
+/// 明确写 SD-WAN 时一律按 SD-WAN。返回 true 后，规划层会给所有网关/路由行补 `sdwan >= 1` 硬约束。
+pub fn wants_sdwan(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    if lower.contains("sd-wan") || lower.contains("sdwan") {
+        return true;
+    }
+    if lower.contains("ipsec") || text.contains("总部有公网") || text.contains("公网ip") || text.contains("公网 IP") {
+        return false;
+    }
+    [
+        "异地组网",
+        "数据回传总部",
+        "跨点组网",
+        "多门店",
+        "多个门店",
+        "连锁店",
+        "分支组网",
+        "总部上墙",
+    ]
+    .iter()
+    .any(|k| text.contains(k))
+}
+
+fn count_before_keyword(text: &str, keywords: &[&str]) -> Option<u32> {
+    for kw in keywords {
+        let mut from = 0usize;
+        while let Some(rel) = text[from..].find(kw) {
+            let pos = from + rel;
+            let mut p = text[..pos].trim_end();
+            for m in ["个", "家", "间", "处", "所", "座", "条"] {
+                if let Some(x) = p.strip_suffix(m) {
+                    p = x.trim_end();
+                    break;
+                }
+            }
+            let bytes = p.as_bytes();
+            let mut i = bytes.len();
+            while i > 0 && bytes[i - 1].is_ascii_digit() {
+                i -= 1;
+            }
+            if i < bytes.len() {
+                if let Ok(n) = p[i..].parse::<u32>() {
+                    if n > 0 {
+                        return Some(n);
+                    }
+                }
+            }
+            let chars: Vec<char> = p.chars().collect();
+            let mut j = chars.len();
+            let mut got = false;
+            while j > 0 && is_cn_num(chars[j - 1]) {
+                j -= 1;
+                got = true;
+            }
+            if got {
+                let tail: String = chars[j..].iter().collect();
+                if let Some(n) = cn_value(&tail) {
+                    if n > 0 {
+                        return Some(n);
+                    }
+                }
+            }
+            from = pos + kw.len();
+        }
+    }
+    None
+}
+
+fn per_site_camera_count(text: &str) -> Option<u32> {
+    for m in [
+        "每个地方",
+        "每个门店",
+        "每个店",
+        "每一个门店",
+        "每一家",
+        "每家店",
+        "每家",
+        "每店",
+        "每处",
+        "每个分支",
+        "各",
+        "每个",
+    ] {
+        let mut from = 0usize;
+        while let Some(rel) = text[from..].find(m) {
+            let pos = from + rel;
+            let tail = &text[pos + m.len()..];
+            if let Some(n) = count_before_keyword(tail, &["摄像头", "摄像机", "监控摄像头"]) {
+                return Some(n);
+            }
+            from = pos + m.len();
+        }
+    }
+    None
+}
+
+pub struct MultiSiteCctv {
+    pub stores: u32,
+    pub cameras_per_store: u32,
+    pub total_cameras: u32,
+    pub demand: Value,
+    pub human: String,
+}
+
+/// D-874：多门店组网 + 每店摄像头回传总部上墙的规则解析。
+///
+/// 例：「7个连锁店需要组网，每个地方7个摄像头需要在总部上墙」
+/// 规则口径（用户已确认）：
+/// - 门店：每店 1 台支持 SD-WAN 的网关 + 1 台 PoE 接入交换机（按每店摄像头数定 PoE 口数与 8W/路预算）；
+/// - 总部：只 1 台支持 SD-WAN 的网关（按门店数 / 总摄像头数卡 SD-WAN 能力），不加汇聚交换机；
+/// - 摄像头、NVR、硬盘、解码器、上墙大屏、线材机柜库内没有，单列「另需采购」；
+/// - 未说明总部有公网 IP：按 SD-WAN 口径，不按普通 VPN 出口配。
+pub fn multi_site_cctv_demand(text: &str) -> Option<MultiSiteCctv> {
+    let stores = count_before_keyword(text, &["连锁店", "门店", "分店", "店铺", "网点"])?;
+    let cameras_per_store = per_site_camera_count(text)?;
+    multi_site_cctv_demand_with_counts(text, stores, cameras_per_store)
+}
+
+/// D-876：语义兜底与原句核对通过后的确定性建单入口。
+/// 模型只提供候选数字；真正的门店数 / 每店摄像头数来自原句核对，
+/// 行结构、槽位、硬约束与另需采购全部由这里固定生成，模型不写业务行。
+pub fn multi_site_cctv_demand_with_counts(
+    text: &str,
+    stores: u32,
+    cameras_per_store: u32,
+) -> Option<MultiSiteCctv> {
+    if crate::semantic::looks_like_local_only_cctv(text) {
+        return None;
+    }
+    let total_cameras = stores.checked_mul(cameras_per_store)?;
+    if stores == 0 || cameras_per_store == 0 || total_cameras == 0 {
+        return None;
+    }
+    let per_store_poe_w = cameras_per_store * 8;
+    let store_gw_label = "门店出口网关（SD-WAN，每店 1 台）";
+    let store_sw_label = format!(
+        "门店 PoE 接入交换机（每店 {} 路摄像头，按 8W/路 × {} = {}W 配）",
+        cameras_per_store, cameras_per_store, per_store_poe_w
+    );
+    let hub_gw_label = "总部出口网关（SD-WAN，接 NVR / 解码器 / 办公，不另加汇聚交换机）";
+    let lines = vec![
+        json!({
+            "label": store_gw_label,
+            "class": "gateway",
+            "qty": stores,
+            "hard": [
+                {"slot": "sdwan", "at_least": 1},
+                {"slot": "sdwan_camera_endpoints", "at_least": cameras_per_store}
+            ]
+        }),
+        json!({
+            "label": store_sw_label,
+            "class": "switch",
+            "qty": stores,
+            "hard": [
+                {"slot": "copper_ports", "at_least": cameras_per_store + 1},
+                {"slot": "poe", "at_least": cameras_per_store},
+                {"slot": "poe_budget_w", "at_least": per_store_poe_w}
+            ]
+        }),
+        json!({
+            "label": hub_gw_label,
+            "class": "gateway",
+            "qty": 1,
+            "hard": [
+                {"slot": "sdwan", "at_least": 1},
+                {"slot": "sdwan_branches", "at_least": stores},
+                {"slot": "sdwan_camera_endpoints", "at_least": total_cameras}
+            ]
+        }),
+    ];
+    let out_of_scope = vec![
+        format!(
+            "摄像头 × {}（{} 个门店 × 每店 {} 个，每路按 8W 估算）",
+            total_cameras, stores, cameras_per_store
+        ),
+        format!(
+            "NVR（至少 {} 路接入，建议 64 路；支持总部上墙显示）",
+            total_cameras
+        ),
+        "监控硬盘（按录像留存天数配置，装在 NVR 内）".to_string(),
+        "解码器（总部上墙显示用）".to_string(),
+        "上墙大屏 / 显示单元（总部监控中心）".to_string(),
+        "网线 / 光纤 / 机柜等辅材".to_string(),
+    ];
+    let parse_notes = vec![
+        format!(
+            "识别为多门店组网：{} 个门店 × 每店 {} 个摄像头 = {} 路摄像头",
+            stores, cameras_per_store, total_cameras
+        ),
+        format!(
+            "异地组网未说明总部有公网 IP：按 SD-WAN 口径配支持 SD-WAN 的网关（门店 {} 台 + 总部 1 台）",
+            stores
+        ),
+        format!(
+            "每店摄像头按 8W/路估算：每店 {}W，店内 1 台 PoE 接入交换机按 ≥{} 个 PoE 口、≥{} 个电口、≥{}W PoE 功率选",
+            per_store_poe_w,
+            cameras_per_store,
+            cameras_per_store + 1,
+            per_store_poe_w
+        ),
+        "总部不加汇聚交换机：总部 1 台 SD-WAN 网关直接接 NVR / 解码器 / 办公网络；摄像头、NVR、硬盘、解码器、上墙大屏、线材机柜单列「另需采购」"
+            .to_string(),
+    ];
+    let demand = json!({
+        "title": text.trim(),
+        "lines": lines,
+        "context": {
+            "need_sdwan": "true",
+            "monitoring": "true",
+            "multi_site_stores": stores.to_string(),
+            "cameras_per_store": cameras_per_store.to_string(),
+            "cameras_total": total_cameras.to_string()
+        },
+        "parse_notes": parse_notes,
+        "out_of_scope": out_of_scope
+    });
+    let mut human = String::new();
+    human.push_str(&format!(
+        "【识别为多门店组网】{} 个门店 × 每店 {} 个摄像头 = {} 路摄像头\n",
+        stores, cameras_per_store, total_cameras
+    ));
+    human.push_str(&format!("  · 门店出口网关（SD-WAN） × {}\n", stores));
+    human.push_str(&format!("  · 门店 PoE 接入交换机（每店 {} 口） × {}\n", cameras_per_store + 1, stores));
+    human.push_str("  · 总部出口网关（SD-WAN） × 1（不另加汇聚交换机）\n");
+    human.push_str(&format!(
+        "  · 另需采购（库里没有）：摄像头 × {}、NVR（≥{} 路）、监控硬盘、解码器、上墙大屏、网线 / 光纤 / 机柜等辅材\n",
+        total_cameras, total_cameras
+    ));
+    Some(MultiSiteCctv {
+        stores,
+        cameras_per_store,
+        total_cameras,
+        demand,
+        human,
+    })
+}
+
+pub struct CrossSiteCctv {
+    pub cameras: u32,
+    pub demand: Value,
+    pub human: String,
+}
+
+/// D-876 扩展：单分支（跨城 / 异地组网）摄像头回传的确定性建单入口。
+/// 模型只给候选总路数与宽带速率；是否采信由 semantic.rs 的原句核对决定。
+/// 行结构固定：分支出口网关 1 台 + 分支 PoE 接入交换机 1 台 + 总部/接收端出口网关 1 台（不另加汇聚交换机）。
+pub fn cross_site_cctv_demand_with_counts(
+    text: &str,
+    cameras: u32,
+    wan_mbps: Option<u32>,
+    cameras_fuzzy: bool,
+) -> Option<CrossSiteCctv> {
+    if crate::semantic::looks_like_local_only_cctv(text) || cameras == 0 {
+        return None;
+    }
+    let poe_w = cameras.checked_mul(8)?;
+    let camera_desc = if cameras_fuzzy {
+        format!("{} 路以上（原话「{}多个」，按 {} 路下限核对）", cameras, cameras, cameras)
+    } else {
+        format!("{} 路", cameras)
+    };
+    let sw_label = if cameras_fuzzy {
+        format!("分支 PoE 接入交换机（按 {} 路下限配，按 8W/路 ≥{}W）", cameras, poe_w)
+    } else {
+        format!(
+            "分支 PoE 接入交换机（{} 路摄像头，按 8W/路 × {} = {}W 配）",
+            cameras, cameras, poe_w
+        )
+    };
+    let mut branch_hard = vec![
+        json!({"slot": "sdwan", "at_least": 1}),
+        json!({"slot": "sdwan_camera_endpoints", "at_least": cameras}),
+    ];
+    let wan_note = match wan_mbps {
+        Some(rate) => {
+            let (slot, desc) = if rate <= 1_000 {
+                ("copper_ports", "至少 1 个千兆电口")
+            } else if rate <= 2_500 {
+                ("copper_2_5g_ports", "至少 1 个 2.5G 电口")
+            } else if rate <= 10_000 {
+                ("fiber_10g_ports", "至少 1 个万兆光口")
+            } else {
+                ("fiber_40g_ports", "至少 1 个 40G 光口")
+            };
+            branch_hard.push(json!({"slot": slot, "at_least": 1}));
+            format!(
+                "原话写明摄像头侧宽带 {rate} Mbps：分支出口网关要求{desc}（按每条速率单独选端口，不按合计带宽升级）；深圳 / 接收端宽带原话未写，不设端口门槛"
+            )
+        }
+        None => "原话没写宽带速率：分支出口网关不额外卡 WAN 端口档位".to_string(),
+    };
+    let lines = vec![
+        json!({
+            "label": "分支出口网关（SD-WAN，摄像头所在点 1 台）",
+            "class": "gateway",
+            "qty": 1,
+            "hard": branch_hard
+        }),
+        json!({
+            "label": sw_label,
+            "class": "switch",
+            "qty": 1,
+            "hard": [
+                {"slot": "copper_ports", "at_least": cameras + 1},
+                {"slot": "poe", "at_least": cameras},
+                {"slot": "poe_budget_w", "at_least": poe_w}
+            ]
+        }),
+        json!({
+            "label": "总部 / 接收端出口网关（SD-WAN，接 NVR / 解码器 / 办公，不另加汇聚交换机）",
+            "class": "gateway",
+            "qty": 1,
+            "hard": [
+                {"slot": "sdwan", "at_least": 1},
+                {"slot": "sdwan_branches", "at_least": 1},
+                {"slot": "sdwan_camera_endpoints", "at_least": cameras}
+            ]
+        }),
+    ];
+    let out_of_scope = vec![
+        format!("摄像头 × {}（每路按 8W 估算 PoE 功率）", camera_desc),
+        format!("NVR（至少 {} 路接入，建议 64 路；如需接收端上墙显示请一并确认）", cameras),
+        "监控硬盘（按录像留存天数配置，装在 NVR 内）".to_string(),
+        "解码器（如需在接收端上墙显示）".to_string(),
+        "上墙大屏 / 显示单元（如需在接收端上墙显示）".to_string(),
+        "网线 / 光纤 / 机柜等辅材".to_string(),
+    ];
+    let mut parse_notes = vec![
+        format!("识别为单分支异地组网摄像头回传：摄像头 {}", camera_desc),
+        wan_note,
+        format!(
+            "未说明总部 / 接收端有公网 IP：按 SD-WAN 口径，分支与接收端各 1 台支持 SD-WAN 的网关（分支需支持 ≥{} 路摄像头接入，接收端需支持 ≥1 个分支、≥{} 路摄像头）",
+            cameras, cameras
+        ),
+        format!(
+            "摄像头按 8W/路估算：合计 {}W；分支 1 台 PoE 接入交换机按 ≥{} 个 PoE 口、≥{} 个电口、≥{}W PoE 功率选",
+            poe_w,
+            cameras,
+            cameras + 1,
+            poe_w
+        ),
+        "总部 / 接收端不加汇聚交换机：接收端 1 台 SD-WAN 网关直接接 NVR / 解码器 / 办公网络；摄像头、NVR、硬盘、解码器、上墙大屏、线材机柜单列「另需采购」"
+            .to_string(),
+    ];
+    if cameras_fuzzy {
+        parse_notes.push(format!(
+            "原话是模糊量（「{}多个」）：按 {} 路下限核对与配单；实际准确路数超过所配交换机可用端口时，需要按准确数量重算或加台",
+            cameras, cameras
+        ));
+    }
+    let mut ctx = serde_json::Map::new();
+    ctx.insert("need_sdwan".into(), json!("true"));
+    ctx.insert("monitoring".into(), json!("true"));
+    ctx.insert("cross_site_cctv".into(), json!("true"));
+    ctx.insert("cameras_total".into(), json!(cameras.to_string()));
+    if let Some(rate) = wan_mbps {
+        ctx.insert("source_wan_mbps".into(), json!(rate.to_string()));
+    }
+    let demand = json!({
+        "title": text.trim(),
+        "lines": lines,
+        "context": ctx,
+        "parse_notes": parse_notes,
+        "out_of_scope": out_of_scope
+    });
+    let mut human = String::new();
+    human.push_str(&format!(
+        "【识别为单分支异地组网摄像头回传】摄像头 {}\n",
+        camera_desc
+    ));
+    human.push_str("  · 分支出口网关（SD-WAN） × 1\n");
+    if let Some(rate) = wan_mbps {
+        human.push_str(&format!("  · 分支宽带 {} Mbps，按对应的 1 个 WAN 口卡分支网关\n", rate));
+    }
+    human.push_str(&format!(
+        "  · 分支 PoE 接入交换机（≥{} 个 PoE 口 / ≥{} 个电口 / ≥{}W） × 1\n",
+        cameras,
+        cameras + 1,
+        poe_w
+    ));
+    human.push_str("  · 总部 / 接收端出口网关（SD-WAN） × 1（不另加汇聚交换机）\n");
+    human.push_str(&format!(
+        "  · 另需采购（库里没有）：摄像头 × {}、NVR（≥{} 路）、监控硬盘、解码器 / 上墙大屏（如需上墙）、网线 / 光纤 / 机柜等辅材\n",
+        camera_desc, cameras
+    ));
+    Some(CrossSiteCctv {
+        cameras,
+        demand,
+        human,
+    })
+}
+
 #[cfg(test)]
 mod rate_word_probes {
     use super::*;
@@ -10471,6 +11264,46 @@ mod rate_word_probes {
         assert_eq!(two_point_five_fiber_count("4 个 2.5GE 光口"), 4);
         assert_eq!(copper_count_with_rate("24 个 2.5G 电口"), Some(24), "2.5G 是速率，口数 24");
         assert_eq!(copper_count_with_rate("24个GE电口"), Some(24));
+    }
+
+    #[test]
+    fn room_space_multiplier_handles_buildings_floors_rooms() {
+        let (total, desc) = room_space_multiplier("3栋公寓楼，每栋7层，每层6个房间无线网络覆盖").expect("应相乘");
+        assert_eq!(total, 126);
+        assert!(desc.contains("126"));
+        let d = digest("3栋公寓楼，每栋7层，每层6个房间无线网络覆盖");
+        assert_eq!(d.rooms, Some(126), "不能只抓每层 6 间");
+        assert_eq!(d.aps, Some(126), "每间 1 台 AP 应为 126 台");
+        let (total_cn, _) = room_space_multiplier("三栋公寓楼，每栋7层，每层6个房间无线网络覆盖").expect("中文栋数也应相乘");
+        assert_eq!(total_cn, 126);
+        assert_eq!(room_space_multiplier("每层6个房间无线覆盖"), None, "没写层数不擅自放大");
+        // 省略「每栋」：3 栋 + 7 层 + 每层 6 间仍应乘出 126，不能只算 7×6=42。
+        let (omitted, _) = room_space_multiplier("3栋公寓楼，7层，每层6个房间无线覆盖")
+            .expect("省略每栋也应相乘");
+        assert_eq!(omitted, 126);
+        let (one_sentence, _) = room_space_multiplier("3栋7层每层6个房间无线覆盖")
+            .expect("一句话写法也应相乘");
+        assert_eq!(one_sentence, 126);
+        let (total_floors, _) = room_space_multiplier("3栋公寓楼共7层，每层6个房间无线覆盖")
+            .expect("共7层按总层数");
+        assert_eq!(total_floors, 42, "写了「共7层」不能再乘栋数");
+        let d_omitted = digest("3栋公寓楼，7层，每层6个房间无线覆盖");
+        assert_eq!(d_omitted.rooms, Some(126));
+        assert_eq!(d_omitted.aps, Some(126));
+        assert!(d_omitted.ap_is_panel);
+    }
+
+    #[test]
+    fn wireless_plan_phrase_is_not_ap_quantity() {
+        // 「做一个无线覆盖方案」的「一个无线」不是 1 台 AP，必须走房间数推导 126 台面板 AP。
+        let d = digest("3栋公寓楼，每栋7层，每层6个房间做一个无线覆盖方案");
+        assert_eq!(d.rooms, Some(126));
+        assert_eq!(d.aps, Some(126));
+        assert!(d.ap_is_panel);
+        // 明确写了 AP 台数仍按原话，不受排除短语影响。
+        let d2 = digest("办公楼需要2台无线AP，做一个无线覆盖方案");
+        assert_eq!(d2.aps, Some(2));
+        assert!(!d2.ap_is_panel);
     }
 }
 

@@ -7,6 +7,8 @@
   "model_sha256": "6201e00f42d9e47799febc21f08a4062f060565eb414f25b921db2c3af2dfb82",
   "status": "parsed",
   "tiers": 3,
-  "plan_sha256": "f64fccf659b2f74105b2cadce75797f9b37bd3d7149e5d278fead444cd9a6a4b",
-  "note": "仅版本 / 哈希 / 状态 / 档位数；不含业务型号与价格明文。A 版 UniFFI 与 B 版 Tauri invoke 必须逐字段一致。"
+  "plan_sha256": "2922708184bc084cf99c3fad528929a0a03cf38fe109bfa1d0c63222455e7093",
+  "recorded_at": "2026-12-26",
+  "record_reason": "按现 core 重录（2026-12-26）：D-776 之后的引擎/规则决策提交（D-798/D-799/D-823/D-825/D-826/D-781/D-786 等）改变三档方案字节，原 D-776 基线 plan_sha256 漂移；探针输入不变，输出连续两次一致。仅路径与哈希，不含业务型号或价格。",
+  "note": "仅版本 / 哈希 / 状态 / 档位数；不含业务型号与价格明文。B 版 Tauri invoke 必须与基线逐字段一致（A 版已删除）。"
 }

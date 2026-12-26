@@ -1,0 +1,184 @@
+{
+  "description": "随包 Qwen3.5-0.8B 语义抽取的固定字段模板；输出统一为 {intent, fields}，字段未写明填 null。",
+  "enum_values": {
+    "missing": [
+      "stores",
+      "cameras_per_store",
+      "cameras",
+      "rooms",
+      "people",
+      "ports",
+      "poe",
+      "throughput_mbps",
+      "wan_rates_mbps",
+      "quantity",
+      "location",
+      "scene"
+    ],
+    "scene_hint": [
+      "multi_site_cctv",
+      "cross_site_cctv",
+      "office_wifi",
+      "cctv",
+      "wired_access",
+      "core",
+      "firewall",
+      "multi_wan",
+      "pon",
+      "campus_link",
+      "outdoor_wifi",
+      "industrial",
+      "small_business",
+      "unknown"
+    ]
+  },
+  "intents": {
+    "campus_fiber_link": {
+      "description": "楼栋/园区间有线光纤互联或无线桥接。",
+      "fields": {
+        "buildings": "int>=2",
+        "distance_m": "int>=1",
+        "fiber_pairs": "int|null",
+        "link_speed": "gigabit|10g|unspecified",
+        "wireless_bridge": "bool"
+      }
+    },
+    "cctv_poe_access": {
+      "description": "监控摄像头集中接入，需要 PoE 交换机供电，带摄像头路数与端口速率要求。",
+      "fields": {
+        "cameras": "int>=1",
+        "poe_required": "bool",
+        "port_speed": "gigabit|fast_ethernet|unspecified",
+        "switch_qty": "int|null"
+      }
+    },
+    "core_aggregation_switch": {
+      "description": "核心/汇聚层交换机需求，带下联交换机数量、三层、冗余、框式/盒式偏好。",
+      "fields": {
+        "chassis": "bool",
+        "downlink_switches": "int|null",
+        "layer3_required": "bool",
+        "port_speed": "gigabit|10g|unspecified",
+        "redundancy": "bool"
+      }
+    },
+    "cross_site_cctv": {
+      "description": "异地/跨城组网，把一处的一批摄像头传到另一处显示或保存。",
+      "fields": {
+        "cameras": "int>=1（模糊量取下限）",
+        "cameras_fuzzy": "bool",
+        "wan_mbps": "int|null"
+      }
+    },
+    "firewall_gateway": {
+      "description": "出口防火墙/安全网关需求，带用户规模、出口带宽、吞吐量与行为审计/双机要求。",
+      "fields": {
+        "behavior_audit": "bool",
+        "ha": "bool",
+        "throughput_mbps": "int|null",
+        "users": "int|null"
+      }
+    },
+    "hotel_wifi": {
+      "description": "酒店/民宿/客栈每个住宿单元装无线 AP。",
+      "fields": {
+        "ap_form": "panel|ceiling|unspecified",
+        "ap_qty": "int|null",
+        "rooms": "int>=1"
+      }
+    },
+    "industrial_switch": {
+      "description": "工业/恶劣环境交换机，带数量、每台端口数、PoE、宽温、安装方式与冗余。",
+      "fields": {
+        "mount": "din|rack|unspecified",
+        "poe_required": "bool",
+        "ports": "int>=1",
+        "redundancy": "bool",
+        "switch_qty": "int>=1",
+        "wide_temp": "bool"
+      }
+    },
+    "multi_site_cctv": {
+      "description": "多门店/多营业点，每个点有若干摄像头，画面回传总部显示/上墙。",
+      "fields": {
+        "cameras_per_store": "int>=1",
+        "hq_display": "bool",
+        "stores": "int>=1"
+      }
+    },
+    "multi_wan_gateway": {
+      "description": "多条外网宽带的出口路由器/网关需求，带逐条速率、终端规模与故障切换。",
+      "fields": {
+        "failover": "bool",
+        "terminals": "int|null",
+        "wan_lines": "int>=2",
+        "wan_rates_mbps": "int[]"
+      }
+    },
+    "office_wifi": {
+      "description": "办公室/写字楼无线覆盖，可能带人数、隔间数、AP 形态与数量。",
+      "fields": {
+        "ap_form": "ceiling|panel|mixed|unspecified",
+        "ap_qty": "int|null",
+        "people": "int|null",
+        "rooms": "int|null"
+      }
+    },
+    "other_off_topic": {
+      "description": "不是可执行的网络配单需求（知识提问、价格问题、闲聊或其他事情）。",
+      "fields": {
+        "is_network_demand": "bool",
+        "reason": "knowledge_question|price_question|non_network|chitchat"
+      }
+    },
+    "outdoor_wireless": {
+      "description": "室外无线覆盖，带室外 AP 数量、区域、供电方式、宽温与距离。",
+      "fields": {
+        "ap_qty": "int>=1",
+        "coverage_area": "parking|construction|campus|scenic|logistics|unspecified",
+        "max_distance_m": "int|null",
+        "power": "poe|dc|unspecified",
+        "wide_temp": "bool"
+      }
+    },
+    "pon_all_optical": {
+      "description": "全光/光纤到房间场景，带楼栋、户数、OLT、ONU 与分光比。",
+      "fields": {
+        "buildings": "int>=1",
+        "olt_count": "int|null",
+        "onu_per_unit": "int|null",
+        "split_ratio": "int|null",
+        "total_units": "int>=1",
+        "units_per_building": "int|null"
+      }
+    },
+    "small_business_network": {
+      "description": "小店/小微办公室整网需求，带面积、人数、网口、摄像头、无线与预算敏感。",
+      "fields": {
+        "area_m2": "int|null",
+        "budget_sensitive": "bool",
+        "cameras": "int|null",
+        "people": "int|null",
+        "wifi_required": "bool",
+        "wired_points": "int|null"
+      }
+    },
+    "unclear_need_clarify": {
+      "description": "看得出是网络需求但关键数量缺失，不猜数字，只说明场景线索与缺项。",
+      "fields": {
+        "missing": "missing_field[]",
+        "scene_hint": "multi_site_cctv|cross_site_cctv|office_wifi|cctv|wired_access|core|firewall|multi_wan|pon|campus_link|outdoor_wifi|industrial|small_business|unknown"
+      }
+    },
+    "wired_office_access": {
+      "description": "办公/写字楼有线信息点接入，带信息点数量、速率与 PoE 需求。",
+      "fields": {
+        "poe_required": "bool",
+        "points": "int>=1",
+        "port_speed": "gigabit|fast_ethernet|unspecified",
+        "switch_qty": "int|null"
+      }
+    }
+  },
+  "schema_version": "semantic-field-templates-v1"
+}

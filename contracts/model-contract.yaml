@@ -1,18 +1,21 @@
 contract_id: model-contract
 schema_version: 1
 status: active
-decision_ref: "D-767（规则前自然语言归一化层；修订 D-625 的模型形态表述；D-027 / D-626 / D-207 沿用）"
+decision_ref: "D-767（规则前自然语言归一化层）+ D-876（本地离线语义模型固定字段抽取兜底）+ D-878（默认关闭、仅用户主动触发的外部 CLI 可选语义解析例外）；修订 D-625 的模型形态表述；D-027 / D-626 / D-207 沿用"
+single_shell: "2026-12-25 用户确认删除 A 版（D-906）：当前仅 B 版（Tauri + React 19）单壳消费本契约；历史复核文字中的 A 版记录仅作留痕。"
 scope: >
   仅收窄需求侧自然语言长尾说法：规则先跑，规则成功完全不调用模型；
-  仅在规则拒答 / 歧义 / 解析失败时，用内置最小改写模型把原句改写为规范说法，
-  再把候选中间句交回同一套规则解析。槽位抽取、清单、选型、打分、硬约束、
-  证据等级与拒答/缺口判定全归既有规则与引擎（D-027 / D-625 修订 / D-626 / R-01 / R-02）。
-shape: rule_main_plus_tiny_rewriter
+  规则拒答时先用内置最小改写模型把原句改写为规范说法并回读同一套规则；
+  仍拒答时才用随包、离线的 Qwen3.5-0.8B 4bit（GGUF Q4_K_M）抽固定需求字段
+  （多门店组网：门店数 / 每店摄像头数 / 是否总部上墙），经原句确定性核对后交引擎建固定三层；
+  缺关键数量转明确追问。D-878 外部 Agent CLI（豆包/WorkBuddy）仅在默认关闭、用户明确同意且主动点「外部模型重构」（原「用大模型重新解析」）时调用，只发送自动脱敏后的当前需求句，结果经本地证据/数字/能力词项核对后才交规则引擎。槽位抽取、清单、选型、打分、硬约束、
+  证据等级与拒答/缺口判定全归既有规则与引擎（D-027 / D-625 修订 / D-626 / D-876 / D-878 / R-01 / R-02）。
+shape: rule_main_plus_tiny_rewriter_plus_local_semantic_extractor_plus_opt_in_external_cli
 non_goals:
   - 不让模型参与选型、打分、硬约束裁决、报价或证据判定
-  - 不让模型生成需求 JSON、不替代规则槽位抽取、不改变规则成功路径输出
-  - 不引入需下载权重、网络调用、Token、凭据或云端回退
-  - 不设数字置信阈值自动分流（只用确定性保真断言与规则回读结果决定采用/回退）
+  - 不让模型生成需求 JSON 业务行、不替代规则槽位抽取、不改变规则成功路径输出
+  - 不引入运行时下载权重、直连模型 API、Token、凭据字段或云端回退（D-876 的 Qwen3.5-0.8B 权重随应用包预置、离线使用；D-878 例外仅限默认关闭、用户明确同意后由用户本机已安装并登录的外部 Agent CLI 子进程处理脱敏需求句，以及用户点击一键安装时允许 npm 下载官方固定版本 CLI，WorkBench 不直连模型 API、不持有凭据）
+  - 不设数字置信阈值自动分流（只用确定性保真断言、原句核对与规则回读结果决定采用/回退/追问）
 runtime:
   provider_trait: core/model/minimal/src/lib.rs::InferenceProvider
   primary_implementation: BuiltinMinimalModel（内嵌 models/builtin-normalizer-v1.bin）
@@ -44,6 +47,60 @@ weights:
   external_download_required: false
   network_unavailable_still_works: true
   license: MIT
+bundled_semantic_fallback:
+  decision_ref: D-876 / D-896（v3-160 经 R-30 第四轮条件 PASS、全量复跑 1019/1020 后由用户 2026-12-23 拍板替换；取代 D-893 v1b）
+  production_weight_report: reports/本地语义LoRA-v3生产替换-2026-12-23.md
+  candidate_review_status: "R-30 第四轮复核条件 PASS（可交用户拍板生产替换）；用户 2026-12-23 拍板「替换」；最终 runner 全量复跑 blind-v1..v5 1019/1020、wrong_accept=0"
+  position: rule_refusal → BuiltinMinimalModel 改写 → 规则回读 → 仍失败才调用本地语义模型 → 原句核对 → 引擎固定建单 / 追问 / 回退原拒答
+  model_id: qwen3.5-0.8b-q4_k_m
+  gguf_file: qwen3.5-0.8b-q4_k_m.gguf
+  bytes: 529303168
+  sha256: 4f1ef60bb186bb177b06a50191c4108d6cda6fb53d9f1d5eb57d31f7fe10bb93
+  quantization: Q4_K_M
+  manifest: models/local-semantic-manifest.yaml
+  runtime: llama.cpp
+  runtime_version: b13547
+  runtime_license: MIT
+  model_license: Apache-2.0
+  packaging_script: scripts/vendor_local_model.py
+  bundle_layout: "<Resources>/local-model/{bin/llama-cli, lib/*.dylib, share/qwen3.5-0.8b-q4_k_m.gguf, share/manifest.yaml}"
+  env_overrides: "ICTWB_LOCAL_MODEL_BIN / ICTWB_LOCAL_MODEL_GGUF（优先于随包布局，便于开发测试）"
+  offline: true
+  network_calls: false
+  token_or_credential_fields: false
+  cloud_fallback: false
+  candidate_fields_only: [intent, stores, cameras_per_store, cameras_total, cameras, wan_mbps, hq_display]
+  supported_intents: [multi_site_cctv, cross_site_cctv, other, unclear]
+  training_eval_contract:
+    decision_ref: D-889
+    prompt_template: fixtures/semantic-runtime/prompt.txt
+    contract_file: fixtures/semantic-runtime/contract.json
+    shared_by: [core/ingest/src/semantic.rs（include_str!）, scripts/eval_semantic_lora.py, scripts/run_semantic_baseline.py]
+    schema: "恰好 7 个扁平顶层键；4 类 intent；数字为非负 JSON 整数或 null（不接受字符串）；hq_display=true/false；缺键/额外键/嵌套 fields 一律 invalid_output"
+    enable_thinking: false
+    prompt_budget: "含示例与单条需求 <=480 token（盲测实测 451–469）；max_seq 576（含输出实测 489–516，512 会截断 4 条）"
+    guard_script: scripts/check_semantic_contract.py
+  frozen_old_experiments:
+    decision_ref: D-889
+    status: frozen_not_for_acceptance
+    scope: ["临时/qwen-sft/adapter-v8..v14", "临时/qwen-sft/eval_*.json", ".local/semantic-sft/*（含 lm_understand）"]
+    rule: "只作历史材料；不得作为接入、生产权重替换、继续调参或验收依据；不宣称旧产物被伪造或全部结果无效"
+  verification: "原句确定性核对（中文/阿拉伯数字、量词、门店名词 / 每店前缀 / 摄像头词 / 宽带速率）；「20多个」按 20 下限核对并标记 fuzzy；编数或对不上即丢弃字段；合计由引擎重算；缺数明确追问；无关需求回退原拒答"
+  row_builder:
+    - "core/ingest/src/nlq.rs::multi_site_cctv_demand_with_counts（多门店固定三层，模型不生成业务行）"
+    - "core/ingest/src/nlq.rs::cross_site_cctv_demand_with_counts（单分支异地组网固定三层，不加汇聚交换机，模型不生成业务行）"
+  observability:
+    trace_block: semantic_extraction
+    human_log_prefix: "【本地语义兜底】"
+    statuses: ["结果=已采用", "结果=追问", "结果=回退"]
+    fallback_reasons: [model_unavailable, model_failed, model_hash_mismatch, model_timeout, invalid_output, counts_invalid, not_multi_site_or_missing_fields]
+  gate_script: scripts/vendor_local_model.py（--self-test 锁点一致 + 负向校验，接 ci_local）
+  tauri_packaging:
+    prepare_script: scripts/prepare_tauri_local_model.py（跨平台包装 scripts/prepare_tauri_local_model.mjs）
+    resource_mapping: "ui-tauri/src-tauri/resources/local-model/ -> local-model/"
+    setup_injection: "ui-tauri/src-tauri/src/lib.rs setup → ictwb_ffi::configure_local_model_dir(resource_dir()/local-model)；优先级：环境变量 > 壳层注入目录 > .app 相对布局"
+    build_behavior: "默认缺源/校验失败直接失败；仅 .github/workflows/tauri-ocr.yml 显式 ICTWB_SKIP_LOCAL_MODEL=1 跳过并写 SKIPPED.txt（正式包门禁拒绝）"
+    verify_script: scripts/check_tauri_local_model_bundle.py（包内锁点 + 干净环境语义兜底 + macOS codesign）
 fidelity_contract:
   must_preserve: 数字、台数、单位、端口类型/数量、否定词、限定词、型号与专有名词
   no_hallucinated_params: true
@@ -84,3 +141,65 @@ change_control:
   weight_hash_change_triggers_golden_rerun: "true（R-14 / D-207）"
   gate_script: scripts/check_model_normalizer.py
   old_1a_artifacts_removed: "true（旧三分类器草稿/权重/脚本/夹具已清理，不入提交）"
+external_cli_semantic_parser:
+  decision_ref: D-878
+  position: 常规解析（解析需求）只走 rule_first → builtin_normalizer → bundled_semantic_fallback → 本地追问/拒答；external_cli 仅在默认关闭被打开、用户明确同意且主动点「外部模型重构」（原「用大模型重新解析」）时触发（D-882）→ 本地核对 → 规则引擎 / 追问 / 回退
+  default_enabled: false
+  consent_required: true
+  providers:
+    - id: doubao
+      binary_env: ICTWB_DOUBAO_CLI_BIN
+      install: npm install --prefix ~/Library/Application Support/ICTWorkBench/cli @bytedance/doubao-cli@latest（应用目录副本优先于系统全局安装）
+      update: 设置页已安装时点「更新」调用 external_cli_update，执行 npm install --prefix <应用目录> @bytedance/doubao-cli@latest，成功后清空外部解析缓存并重新检测版本
+      command: doubao -C <empty-temp-dir> -p <prompt> --output-format json --effort low --permission-mode ask_always
+      login: doubao login --qr=full（壳层打开终端显示二维码）
+      logout: doubao logout
+      status: doubao auth status --verify
+    - id: workbuddy
+      binary_env: ICTWB_WORKBUDDY_CLI_BIN
+      install: npm install --prefix ~/Library/Application Support/ICTWorkBench/cli @tencent-ai/codebuddy-code@latest（D-880 起用官方独立 CLI，不再使用 WorkBuddy.app 内置 lite CLI；不锁旧版本）
+      update: 设置页已安装时点「更新」调用 external_cli_update，执行 npm install --prefix <应用目录> @tencent-ai/codebuddy-code@latest，成功后清空外部解析缓存并重新检测版本
+      command: -p <prompt> --output-format json --tools "" --max-turns 1 --effort minimal --permission-mode default --no-session-persistence（cwd 为空临时目录）
+      login: 壳层打开终端，用户输入 /login 完成浏览器授权
+      logout: 壳层打开终端，用户输入 /logout
+      status: 用一次最小 ping 请求探测登录态；抽取前预检，未登录不发起抽取请求
+  config_path: .local/external-cli.json（可由 ICTWB_EXTERNAL_CLI_CONFIG 覆盖）
+  model_output_schema:
+    type: object
+    required: [intent, normalized_text, evidence, missing]
+    intent_enum: [multi_site_cctv, cross_site_cctv, general, other, unclear]
+    required_enforcement: 已知 P2 限制——parse_outer_output 目前对缺键按字段缺失/回退处理，未逐键强制 required（第十/十一轮复核 P2 单列，未宣称强制 schema 校验）
+  local_validation:
+    - 所有分支返回已采用前统一校验：evidence 去空白/小写后必须是脱敏原句连续子串，至少 1 条有效
+    - 所有分支统一校验：normalized_text 中阿拉伯数字与带量词中文数字必须全部能在脱敏原句找到；脱敏覆盖报价/预算/总价/单价/成本价/售价/价格/合同价/合同金额（含冒号、空白、为/是/约/大约/大概/不超过/不高于/在…左右/控制在/以内/最多/封顶/人民币/项目/总，数字+万后尾巴一并遮蔽）与甲方/乙方/采购方/用户单位/建设单位，标签后直接跟需求动词/数字时不吞需求，无标点公司/姓名后遇需求词切出并保留需求；数字/中文数字开头的标签值须量词后紧跟设备/需求名词（三只松鼠/360路桥等不当作需求），标签值内出现公司后缀（股份有限公司/有限公司/分公司/分行/集团/银行等）时按后缀整体脱敏、不被我们/我司/打算/计划/采购等前缀跳过；需求前缀（要/需要/帮忙配/想买/打算买/我想买/准备采购等）只跳过数量+量词，不跳公司名开头的裸数字/中文数字（要2台360科技有限公司、要2台三一重工股份有限公司等公司名前缀不残留）；客户标签值为逗号分隔公司列表时连续脱敏到需求词或句末（腾讯科技有限公司，华为技术有限公司，要2台交换机）；跨分句金额在同一句（句号/分号前）任意前序分句含预算/报价等关键词且该分句关键词后无设备/容量词时，后续分句多笔金额均沿用预算语境（预算还没定，但大概10万/不过10万左右/听说10万/额度大概10万/最高不超过20万/至多20万/20多万/10万左右，封顶20万/5万到10万，最高不超过20万/去年是10万，今年20万/跟去年一样，10万；10万到20万/10万-20万/10到20万/二十多万），支持口语修饰、续报上限与 20多万/X多写法；中文数字金额遇台/个/像素/口/套/人/张等设备量词时不过遮（十万台/两万台/十万像素/十万个/十万口/两万套/二十万人/十万张），保留带机量10万/10万台/1000万像素等设备事实；不再使用固定 120 字符回看窗口（同句预算关键词前置多远均生效），万兆/带机量/条并发（条连接/条会话/条路由）等设备容量事实不过遮，中文二十多万整体遮为单个[金额]；客户标签后需求动词覆盖要/需要/帮忙配/帮我配/采购/购买/配置/部署/安装/配/来/要买/要采购/要配置/打算上/准备上/准备装/准备部署/想配置/计划部署/打算配/求购/订购等复合动词，并结构化覆盖要加/想加/打算加/准备加/打算安装/准备安装/想安装/计划安装/要换/打算换/准备换/要新增/要扩容/打算扩容/准备新增（含时态/计划前缀+动作+数量），保留原动词与数量，无客户公司时不得改写为[客户]，逗号后补公司名（客户：要2台交换机，360科技有限公司）只遮公司段不吞交换机；第十一轮补强：容量语境按容量词（带机量/带机/并发/连接数/会话数/终端数/用户数/接入数/客户端数/带宽/像素）后方 24 字符内可剥离系词/冒号/空格/约数连接词（是/为/：/:/约/大约/达到/达/最高/超过/超/至少/最多/可达/支持/有/大概）再认数字，`预算10万，带机量是10万`、`带机量：10万`、`带宽：10万`、`像素为1000万` 等不遮设备事实；需求复合动词补副词前缀（还要/要再/还/再/又/也，前缀最多 4 次），无数量句已消费副词/双字动作也不从动作后起跳，`客户：还要买2台腾讯科技有限公司的交换机`、`客户：要换腾讯科技有限公司的交换机` 保留副词+动词与数量，无公司句保持原样不伪造 [客户]；第十二轮补强：容量语境剥离连接词补「不低于/不大于/不小于/不超过/不高于/高达/达到/可达/支持/是/为/最高/超/有/约/达/≥/≤/≈/>=/<=/>/<」等并按最长优先，避免「可达」被「达」截断及「不低于/高达/≥/≈」过遮，`预算10万，带机量可达10万/不低于10万/高达10万/≥10万/≈10万`、`带宽不低于10万`、`像素不低于1000万` 保留容量事实；需求代词补「我们/我司/我」（`我们还要买2台`、`我司还需要2台`、`我们需要2台`、`我要买2台`），复合动词补「增加/新购/添置/加购」（`要增加2台`、`要新购2台`、`要添置2台`、`要加购2台`），有公司句保留代词/动词/数量并遮公司，无公司句保持原样不伪造 [客户]；第十三轮补强：容量语境连接词按最长优先补「大于等于/小于等于/最低/最少/不到/不足/多于/少于/接近/大于/小于/等于/在…以上」，`预算10万，带机量最低10万/最少10万/大于等于10万/小于等于10万/不到10万/不足10万/多于10万/少于10万/大于10万/小于10万/=10万/在10万以上/接近10万`、`像素不到1000万`、`带宽不到1000M` 保留容量事实；业务分句截断仅在摄像头/监控后出现回传/上墙时生效，不再因后接裸数字剥离（`总部和办公区监控20台要组网` 等设备分句必须留回 SD-WAN 能力词检查）；业务中心词须整词或以业务中心词结尾且前缀不得含设备/家具/角色词（`总部和沙发监控中心/椅子研发中心/WiFi监控中心/空调监控中心/桌子客服中心要组网` 拒绝，`监控中心/上海研发中心` 仍放行）；第十四轮补强：容量语境按类级判据处理，同分句数字前 24 字符内出现容量词且容量词与数字间不含金额词（预算/总价/单价/报价/价格/费用/成本/合同/金额）即视为设备事实，并补 `高于/低于/不少于/不多于/至少等于/最多等于/现在` 等连接词，`带机量高于10万`、`带机量低于10万`、`带机量不少于10万`、`带机量不多于10万`、`带机量至少等于10万`、`带机量最多等于10万`、`带宽现在10万`、`像素高于/低于1000万` 保留数值，`预算10万，总价20万`/`预算10万，单价3万` 仍遮金额；业务分句剥离查看原句后置回传/上墙并前移，无「组网」仅写回传/上墙的联网句也纳入 SD-WAN 能力检查（`总部和办公区摄像头20路需要回传总部上墙`、`需要把画面回传`、带逗号句等 8 类原句与假 CLI `2台出口网关，需SD-WAN` 通过），M48 裸数量/显式 2 台网关负例仍回退，M44 原正例仍通过；外部 CLI 未写网关台数时仅默认网关 `2台出口网关` 的数字与角色绑定由 `implicit_gateway_two` 背书，其余数字幻觉仍拦；M52 披露边界：业务中心词前缀含设备/网络词时保守拒绝（`总部和设备研发中心要组网`、`总部和网络监控中心要组网` 拒绝，`总部和生产监控中心要组网`、`总部和运维监控中心要组网` 放行）；第十五轮补强：`implicit_gateway_two` 的默认 2 台网关豁免只消费一次，候选里额外数量绑定/设备行（`2台核心交换机`、`另加2台接入交换机`、`2台路由器`、`2台服务器`）仍回退 ungrounded_number/ungrounded_number_binding；业务回传/上墙只在同分句或紧随逗号的 `回传/上墙总部` 需求续句内生效，不跨分句取词（`监控20台要组网，交换机日志要回传总部`、`文件回传总部`、`值班表要回传`、`视频会议回传总部`、`运维报表要上墙` 回退 SD-WAN）；裸展示动作不得构成 SD-WAN 语境（`要上墙展示`、`要上墙`、`要回传`、`监控中心要上墙展示` 回退 SD-WAN），回传/上墙联网兜底须有摄像头/监控业务词且与回传/上墙同分句（或需求续句）；金额语境补裸 `成本/费用/要花/总花费`，`成本10万`、`费用10万`、`费用约10万`、`要花10万`、`总花费10万` 均脱敏；第十六轮补强：回传/上墙动作须为摄像头/监控业务本身，动作后续仅接上墙/组网/联网/互联/展示/要/需，`需要回传总部的交换机日志`、`需要回传总部的文件`、`上墙总部的报表`、`需要回传总部日志`、`要回传总部日志`、`回传总部日志`、`并将交换机日志回传总部`、`并上传文件回传总部` 均回退 SD-WAN；监控后接复合业务中心（`监控指挥中心/监控调度中心/监控管理中心/监控运营中心/监控数据中心`）按地点/业务中心处理，不触发裸上墙兜底；`视频监控` 纳入业务词，`总部和办公区视频监控要上墙展示` 放行而 `视频监控中心` 仍拒；数量绑定按原句出现次数逐项消费，同一处原句 `2台` 不得同时背书 `2台出口网关` 与 `2台核心交换机`，原句已有显式 `2台` 绑定时默认网关不再追加豁免；规范围缺少数量设备词（如 `核心交换机`）未生成设备行时在 demand 与 external_agent 的 `unattached_text` 记录为未接入文本；第十七轮补强（M61–M64）：回传/上墙后续动作串必须完整消费整个剩余片段，出现 `的报表/的交换机日志/组网台账` 等外物宾语即回退 SD-WAN（`需要回传总部上墙的报表`、`需要上墙总部展示的报表`、`需要回传总部要看的报表`、`需要回传总部展示的报表`、`需要回传总部组网台账`、`需要上墙总部展示的交换机日志`、`组网回传总部上墙的报表` 均拒绝）；`monitor_center_tail` 按动作词前场所主体后缀（中心/室/机房/大厅/展厅/厅/馆）识别，`监控大厅/监控指挥大厅/监控总中心/监控总控中心/监控值班室/监控展厅/视频监控大厅要上墙展示` 均只拒 SD-WAN；摄像头业务回传变体允许 `并` 连接与 `通过交换机` 承载（`回传总部并上墙`、`回传总部并上墙组网`、`并回传总部组网`、`通过交换机回传总部组网` 放行），`并将交换机日志回传总部`、`并上传文件回传总部` 仍拒；`unattached_device_segments` 按顿号与空白分词并对已挂接设备做后缀覆盖判定，`2台出口网关、核心交换机、需SD-WAN`、`2台出口网关、新增核心交换机、需SD-WAN`、`2台出口网关 核心交换机 需SD-WAN` 均记录 `核心交换机` 为未接入文本；第十八轮补强（M65–M67）：「将/把」后的宾语只允许摄像头/画面/视频/图像/图片/录像/监控等业务对象，其余（工单/库存表/考勤表/订单等）一律按外物回退 SD-WAN（`并将工单回传总部`、`并把工单回传总部`、`将工单上墙展示`、`通过交换机将工单/把库存表回传总部` 均拒绝）；`monitor_center_tail` 由枚举场所后缀改为按业务主体判定：空主体、数量主体（20台/20路）及系统/设备/摄像头/画面/视频/图像/平台/主机/服务器/存储/数据/信息/信号等业务主体才算摄像头/监控业务，其余主体（中心/室/机房/大厅/展厅/楼/办公楼/展示区/入口/门口/工单等）按非业务场所排除（`监控楼/监控办公楼/监控大厅展示区/监控大厅入口/监控展厅门口要上墙展示` 均只拒 SD-WAN）；`continuation_ok` 动作词串补 `再/后`（`回传总部再上墙`、`回传总部后再上墙`、`回传总部再上墙组网` 放行）；第十九轮补强（M68–M70）：`monitor_center_tail` 删除「数字/中文数字开头即当数量」的旁路，改由 `business_phrase_ok` 语法消费业务名词、数量+单位（仅台/路/个/套）与状态修饰（扩容/升级/改造/更新/完成/后等），带编号监控场所（`监控1楼/一楼/二号楼/十楼/1号楼大厅/一号楼大厅入口/二楼大厅`）不再误当摄像头数量，`监控20台/20路要上墙组网` 仍放行；`foreign_subject` 对 `将/把` 后整段宾语与 `通过/按照/根据/依据/用/拿/以/借/经/凭/靠/由` 等介词宾语统一做业务短语语法校验，混合宾语（`工单和画面/库存表和视频/工单与画面/库存表和监控画面`）及非将把介词（`通过工单/用工单/拿考勤表/以库存表/借订单/经工单` + 回传总部）一律回退 SD-WAN，同时保留 `通过交换机/经过交换机/用交换机` 承载通道；业务短语补 `视频流/监控画面/码流/实时/高清/远程/扩容后/升级后` 等派生与修饰，修复 `监控视频流/码流/平台扩容后/系统升级后要上墙展示`、`把画面实时/将视频高清/把视频流回传总部` 的保守误拒；第二十轮复核 FAIL（P1-F24/P1-F25/P2-M73，M71–M73）：M68–M70 原列通过，但 `foreign_subject` 整词剥离 `使用/采用/应用` 让 `使用工单` 绕过业务短语校验，且无介词裸外物主语只查静态黑名单；第二十一轮补强（M71–M73）：`foreign_subject` 不再整词删除 `使用/采用/应用`，改为统一介词 marker（`通过/按照/根据/依据/使用/采用/应用/将/把/用/拿/以/借/经/凭/靠/由`），标记前必须通过 `relay_scaffold_ok`、标记后整段必须通过 `business_phrase_ok`；无 marker 时整段必须通过 `relay_scaffold_ok`，裸 `工单/库存表/考勤表/订单` 回传或上墙均回退 SD-WAN；`strip_carrier_phrases` 只剥离 `通过/经过/经由/使用/采用/应用/经/用/走/由 + 合法设备修饰 + 交换机` 承载通道，`通过PoE交换机/使用交换机` 放行而 `使用工单` 不剥离；业务短语补 `回放/电视墙/球机/枪机/预览` 与 `以及` 连接（混合宾语 `画面以及工单` 仍拒绝）；第二十一轮复核 FAIL（P1-F26/P2-M75，M74–M75）：M71–M73 原列通过，但 `relay_follows` 逗号续句分支直接返回 true 未校验逗号前首分句，`总部和办公区监控20台要组网工单，回传总部` 等被漏放，`可以/已经/可/已` 与 `探头/IPC` 缺失造成保守误拒及 `可以/已经` 内 `以/经` 误当介词 marker；第二十二轮补强（M74–M75）：`relay_follows` 逗号续句分支必须同时满足 `!foreign_subject(first)` 与 `continuation_ok(after)` 才放行，`…工单/库存表/考勤表/订单/使用工单/文件/报表，回传总部` 均回退 SD-WAN；`business_phrase_ok` 与 `relay_scaffold_ok` 补 `探头`、`IPC`、`ipc` 与 `可以/可/已经/已`；`foreign_subject` 对清理后的前缀先调用 `strip_carrier_phrases`，再把 `可以` 归一为 `能`、`已经` 归一为 `已`，避免情态/时态词中的 `以/经` 被误识别为介词 marker，`摄像头20路可以/已经/可/已回传总部组网`、`监控探头/监控IPC要上墙展示` 放行；第二十二轮复核 FAIL（P1-F27/M76、P2-M77）；第二十三轮复核 FAIL（P1-F28/M78）：M76–M77 原列通过，但在 `公司/总部` 与 `信息/数据` 间插 `和/及/、/再/之后/也` 并在动作前补尾部 `要` 可绕过紧邻拼接与最后 pivot 检查；第二十四轮补强（M78）：`relay_bare_subject_ok` 改为两层结构校验，先自每个 `公司/总部` 出现处向后跳过连接词/非 pivot 脚手架/数量单位，遇 pivot 前见信息/数据/信号/系统/设备/平台/主机/服务器/存储即拒绝；再按从左到右扫描全部 pivot（`必须/支持/计划/准备/打算/需要/可以/已经/能够/组网/联网/互联/连接/接入/上联/下联/想/要/需/拟/能/会/可/已`），对每个 pivot 结束到下一 pivot 起点逐 token 只允许连接/状态/去向/时间副词（`之后/以后/然后/以及/和/与/及/、/后/再/并/先/也/还/又/且/到/至/回/去/往/总部/公司/实时/立即/马上/尽快/及时/定时/自动/完成/完毕`），不再只校验最后一个 pivot；`总部和办公区监控20台要组网公司/公司及/公司、/公司再/公司之后/总部和/总部、/公司也要信息/数据要回传总部` 均回退 SD-WAN，合法正例（`总部和办公区摄像头20路需要实时回传总部组网`、`…监控20台要组网并回传总部`、`…组网和回传总部`）仍放行；第二十四轮复核 FAIL（P1-F29/M79）：M78 原列通过，但 `并` 截断监控主体、`relay_bare_subject_ok` 遇 `回/传` 静默 `break`、只校验每个 pivot 之后（无 pivot 或首 pivot 前不校验）；第二十五轮补强（M79）：`relay_bare_subject_ok` 的「公司/总部」第一层改为从其出现处一直扫到文本末尾，后缀任意位置出现 信息/数据/信号/系统/设备/平台/主机/服务器/存储 即拒绝（不再遇未知字静默退出）；pivot 第二层先校验首个 pivot 之前文本（`business_phrase_with_connectors_ok`），无 pivot 时整段校验，之后每段只允许连接/状态/去向词；`monitor_center_tail` 不再以 `并` 截断监控主体，仅剥离尾部悬挂连接词，`监控20台并公司回信息/回数据/回系统/回设备/传信息/回平台/回服务器`（带/不带尾部 `要` 共 20 条）均回退 SD-WAN，`并公司信息`、`回公司信息`、`公司到信息` 等对照仍回退，正例 `监控20台并回传总部`、`监控系统要上墙展示` 与 M76–M78 原列仍放行；第二十五轮复核 FAIL（P1-F30/M80、P2-M81）：M79 原列通过，但 `及`/`、` 连接通用名词（如 `监控20台及信息`）仍被 `business_phrase_ok` / `business_phrase_with_connectors_ok` 当作业务，且连接词集合与 `cross_pair` 不一致；第二十六轮补强（M80）：`business_phrase_ok` 改为 `business_phrase_qualified_ok`，通用名词（信息/数据/信号/系统/设备/平台/主机/服务器/存储）必须紧跟在摄像头/监控/画面/视频等业务词之后才放行；`monitor_center_tail` 与裸主语前缀允许尾段首个通用名词（因为监控/摄像头业务词已在切分前消费），但 `数量词 + 及/、/和/与/并/以及 + 通用名词` 一律拒绝，16 条 M80 反例全部回退 SD-WAN；`监控20台及回传总部`、`监控系统要上墙展示`、`监控20台及监控系统要回传总部` 与 M76–M79 原列正反例仍通过；AGENTS 测试数同步为 1188；契约同步 M80 口径，待第二十六轮独立复审，复审前不宣称 ALLOW；第二十三轮补强（M76–M77）：`foreign_subject` 无 marker 路径改用 `relay_bare_subject_ok`，禁止「公司/总部」与信息/数据/信号/系统/设备/平台/主机/服务器/存储直接拼成外物主语，并在请求/组网等 pivot 词后只允许连接/状态粒子与去向词，`总部和办公区监控20台要组网公司信息回传总部`、`…摄像头20路需要公司信息，回传总部` 等均回退 SD-WAN；`business_phrase_ok` 补 `能够/支持/计划/准备/打算/想/必须/能/会` 与 `面板/NVR/nvr`，`relay_scaffold_ok` 补 `能够/支持/面板/NVR/nvr`，`摄像头20路能够/支持/计划/准备/打算/想/必须回传总部组网`、`监控面板/监控NVR要上墙展示` 放行；第二十六轮复核 FAIL（P1-F31/M82）：M80 原列与 P2-M81 通过，但 marker 分支只校验 `relay_scaffold_ok` 与 marker 后业务短语，marker 前 `公司/总部+信息/数据/系统/设备/平台/服务器/信号/存储/主机` 借 `把画面/将画面` 洗白 SD-WAN；第二十七轮补强（M82）：新增 `relay_marker_prefix_ok` 对 marker 前文本做严格前缀校验（继续允许 `监控系统` 等已消费监控词的首个通用名词，通用名词必须紧邻业务词，数量/要/回/连接词后裸通用名词拒绝），21 条 M82 反例全部回退 SD-WAN，对照 6 条仍回退，M80 正例与 `把画面/将画面` 合法业务正例仍放行；AGENTS 测试数同步为 1189；第二十七轮复核 FAIL（P1-F32/M83）：M82 原列通过，但地点主体前缀夹带工单/库存表/订单/文件/报表/公司信息/通用名词时，`site_like` 仅按地点后缀放行并形成地点对，`监控` 之前的外物绕过 `foreign_subject`/M82 校验；第二十八轮补强（M83）：`non_site` 封闭词表补工单/库存表/订单/文件/报表/台账/值班表/视频会议/信息/数据/信号/系统/平台/主机/存储，并排除地点主体中的「公司」前缀（`分公司` 仍为合法地点词），20 条 M83 反例全部回退 SD-WAN，对照与合法地点/业务正例（总部和办公区监控20台回传总部、深圳和北京监控20台回传总部等）仍放行；AGENTS 测试数同步为 1190；第二十八轮复核 FAIL（P1-F33/M84、P2-M85）：M83 原列 20 条通过，但 `site_like` 黑名单漏日志/邮件/合同/预算/发票/文档/表格/清单/库存/账单/客户/记录/资料 等外物，`公司研发中心/公司客服中心` 又因业务中心判断早于公司前缀排除而放行；第二十九轮补强（M84/M85/M86）：`site_like` 改为封闭白名单（公司前缀先于业务中心判断；普通地点词只认裸词、明确业务修饰/城市前缀；业务中心前缀只认空/明确业务修饰/城市），M83 计数统一为 20，并修掉 marker 前缀 `公司+监控系统` 及数量后首通用名词绕过；20 条 M84 反例全部回退，合法地点与业务正例不回归；AGENTS 测试数同步为 1192；契约同步 M84/M85/M86 口径；第二十九轮复核 FAIL（P1-F34/M87、P1-F35/M88）：M84 原列 20 条与 M86 11 条通过，`multi_site`/`hub_branch` 裸子串短路绕过 `site_like`，A 版 dylib 未重建。第三十轮补强（M87/M88）：新增 `location_segment_ok` 对 `multi_site`/`hub_branch` 地点片段走同一封闭白名单（14 条反例回退、12 条正例与旧对照不回归）；A 版先 `cargo build -p ictwb-ffi` 重建 dylib 再 Xcode 重打包覆盖两副本（新 SHA-256 `5246db017d6ae9b610a06654aebd1bcd08dd77bda3c3d8a1805a50adefebea1e`）；AGENTS 测试数同步为 1193；门禁 M1–M87；第三十轮复核 FAIL（P1-F36/M89）：`location_segment_ok` 空片段被无条件放行且 `seg_before` 只看最后分隔符后的片段，含外物前缀的地点表达式绕过；第三十一轮补强（M89）：`location_segment_ok` 拒绝空片段，新增 `location_expression_prefix_ok` 对关键字前整段地点表达式按连接符切分逐段走封闭白名单校验（支持 `客户/我们/我司 + 有/在/是/的` 可选前缀），`multi_site` 与 `hub_branch` 统一调用，24 条报告反例全部回退且 14 条合法正例不误拒；AGENTS 测试数同步为 1194；门禁 M1–M89；；第三十一轮复核 FAIL（reports/R-30复核-D-878外部CLI-第三十一轮-2026-12-24.md）：M89 原列 24 条反例与 14 条正例通过，新阻断 P1-F37/M90（`multi_site`/`hub_branch` 关键字之后到监控/组网前的外物如日志/工单/库存表未进白名单，11 条反例全部 Parsed）、P2-M91（可选主语前缀 `客户/我们/我司 + 有/在/是/的` 当关键字是总部时整段前缀被当地点词，7 条自然正例 Fallback）；第三十二轮补强（M90/M91/M92）：新增 `location_segment_atoms_ok`/`location_expression_ok`/`suffix_end`/`suffix_ok`，`multi_site`/`hub_branch` 改为 `prefix_ok(idx) && suffix_ok(idx,k)`，关键字后到 `摄像头/视频监控/监控/摄像/组网/联网/互联/回传/上墙/要/需` 前的地点后缀走同一封闭白名单（监控若 `monitor_center_tail` 判为业务中心则跳过；`两个办公` 后可跳 `区域/区/点`），11 条 M90 反例全部回退且 7 条 M91 正例放行；M92：新增 `sdwan_clause_tail_ok` 整句封闭白名单，`has_sdwan_context` 改为 `(multi_site || hub_branch || cross_pair) && sdwan_clause_tail_ok(&c)`，覆盖 `cross_pair` 路径在 `监控`/`要` 处截断丢掉外物（如 `总部和分公司要日志监控20台回传总部`）的问题；白名单只含地点词/多地点关键字/城市/业务中心/监控摄像业务词/回传上墙/组网联网/协议/需求脚手架与可选主语/情态介词/量词与速率单位/出口网关与通用需求动词，不放裸 `信息/数据/信号/系统/设备/平台/主机/存储`（`监控系统` 等仅以完整词出现）；30 条反例全部回退、11 条正例全部需 SD-WAN；单测 `covers_thirty_second_review_m90_m91_location_suffix_and_subject`、`covers_thirty_third_review_m92_clause_tail_whitelist`，集成 `m90-object-*`/`m90-good-*`、`m91-object-*`/`m91-good-*`、`m92-object-*`（30）/`m92-good-*`（11），门禁 M1–M92；第三十二轮独立复核 FAIL（reports/R-30复核-D-878外部CLI-第三十二轮-2026-12-25.md，新增 P1-F38/M93），已按 M93 整改：`sdwan_clause_tail_ok` 去掉可跨词界拼接的单字 token（平/台/后/家/人/主/路/米/新/老/个/每/各），改多字复合词 `后再/之后/以后/同时/每店/每家/每层/每栋/每间/每个/各个/各门店/各店/扩容后/升级后/改造后/迁移后/新增后/上线后/部署后/安装后/配置后/调试后/切换后/割接后/建成后/恢复后`，数量+单位只在数字紧邻单位时由 `take_quantity` 消费；单测 `covers_thirty_fourth_review_m93_single_char_tokens`（21 条 + 8×13×5 变体 + 12 正例），集成 `m93-object-*`/`m93-good-*`，门禁 M1–M93（含单字 token 回归/整句白名单恒真/数量单位识别缺失变异）；A 版重建并覆盖两副本（dylib `a32bf6be…7226`、主程序 `71c957e0…35af5`）；AGENTS 测试数同步为 1198；第三十三轮复核 FAIL（reports/R-30复核-D-878外部CLI-第三十三轮-2026-12-25.md，新阻断 P1-F39/M94 多字 token 跨词界拼接、P2-M95 测试数与“单字 token 全部删除”不实）：`sdwan_clause_tail_ok` 改为整词最长匹配分类器 + 状态机（`Start` 不收行政后缀、地点后只允许多地点关键字或城市+业务中心/行政后缀、公司前缀不得直接接业务对象/业务中心、客户前缀只接具体地点、请求动词/回传动作/介词后按状态限定），拒绝 `公司研发中心/控制面板/客户公司/远程面板/客户数据中心` 等跨词界拼接；单测 `covers_thirty_fifth_review_m94_multi_token_composition`（34 条反例+672 条矩阵+66 条正例），集成 `m94-object-*`/`m94-matrix-*`/`m94-good-*`，门禁 M1–M94（状态机非法转移放行/整词分类器缺失/公司前缀后业务对象限制缺失三变异）；明确 M93 仅删危险泛用单字 token，保留 46 个有意限定单字（市/省/县/镇/乡/村/街 与 回/传/买/加/换 等）按词表/状态机限定；A 版重建并覆盖两副本（dylib `ee99a53f…7e21`、主程序 `98b1afbb…22f4`）；全量测试 1199 passed / 0 failed / 4 ignored；第三十四轮复核 FAIL（P1-F40/M96：公司/客户前缀遇 SCAF/标点重置状态导致 `公司的研发中心`/`客户的研发中心`/`公司，研发中心`/`公司要研发中心` 被放行），已按 M96 整改：新增 Guard（None/Company/CustomerStrict/CustomerModal）与 `company_action_seen`，公司/客户前缀跨 `的`/标点/SCAF 不重置 guard，LocCenter/LocAdmin 在 guard 非 None 时拒绝，客户前缀仅放具体地点/城市，clause_sep/SCAF 不重置 guard；单测 `covers_thirty_sixth_review_m96_guard_persistence`、集成 `m96-object-*`/`m96-matrix-*`/`m96-sep-*`/`m96-good-*`、门禁 M1–M96（新增三条变异）；A 版重建覆盖两副本（dylib `eb84916a…43b9`、主程序 `de28549b…70cf`）；第三十五轮复核 FAIL（reports/R-30复核-D-878外部CLI-第三十五轮-2026-12-25.md，P1-F41/M97：公司总部未置公司前缀 guard、concrete_site 放行公司总部可清客户 guard），已按 M97 整改：公司总部与公司同等公司前缀语义（消费即置 Guard::Company）、concrete_site 排除所有含公司 token 除分公司、公司总部前缀按复合词整体校验保留正例，单测 covers_thirty_seventh_review_m97_company_hq_guard、集成 m97-rep-*/m97-matrix-*/m97-good-*、门禁 M1–M97（新增四条变异）；全量测试 1200 passed / 0 failed / 4 ignored；A 版重建覆盖两副本（dylib ef435722…04d5、主程序 2a363b69…6fdf）；第三十六轮独立复核 PASS（reports/R-30复核-D-878外部CLI-第三十六轮-2026-12-25.md，仅限第三十五轮 §3 六条判据与本轮独立实测范围），D-878 收口（不宣称无条件 ALLOW）
+    - 所有分支统一校验：normalized_text 新增原句没有的固定能力/速率/介质/形态词项（PoE、千兆、万兆、百兆、三层、二层、网管、托管、光口、电口、面板、吸顶、室外、工业级、双电源、AC 控制器、ONU、OLT、SD-WAN、防火墙、堆叠）即回退 ungrounded_term
+    - multi_site_cctv / cross_site_cctv 分支要求 intent 匹配且不采信模型数量，复用 D-876 原句核对后走确定性建单；不匹配或核对失败一律回退
+    - 所有分支统一校验数字与量词/设备角色绑定（台/口/家/路/个电口等，如 2 台×24 口不得互换为 24 台×2 口），不匹配回退 ungrounded_number_binding
+    - general 的 normalized_text 只回 parse_rule，不生成业务行；规则可解析的 AC 控制器、千兆/GE 口等规范句不得被 ungrounded_term 误回退；WiFi AC 不算 AC 控制器，AC 在前带数量（AC 2台/AC：2台/AC共2台/AC一共2台/AC共有2台/AC有2台/AC一台/AC要2台/AC需2台）按设备语境；泛「组网」只有在跨地点（跨城/异地/两个办公区/两个城市/多地点/地点对如深圳到北京或地点对+回总部或回传/多门店等）或总部+分支同时出现时才可作 SD-WAN 依据；「办公和监控」「摄像头和门禁」「电脑和摄像头」「收银和摄像头」等设备并列及单点仓库/办公室/门店泛组网不算跨地点，地点对「总部和办公区」「办公室和仓库」「深圳和北京」「深圳到北京」可作跨地点（「要2台出口网关，公司组网用」里的请求设备不算地点主体），不把裸「办公」当设备词；地点判定封闭：先排除角色/人员词（负责人/代理/经理/主管/老板/员工/人员/主任/总监/部门/同事，覆盖中心负责人/区域代理）与设备/能力词（含 WiFi/无线/电视/空调/投影/监控/摄像/门禁/电脑/收银/手机/平板/考勤/门铃/扫描/打印/AP 等，覆盖「要WiFi组网」后置能力词），再认已知地点词（总部/办公区/办公室/办公点/仓库/库房/门店/分店/分公司/分支/办事处/营业厅/网点/站点/基地/厂区/园区/机房/机场/城市/地点/中心/大厦/区域）或常见城市（城市名自带台/机字不按设备后缀误杀，烟台/台北等放行），最后只收明确行政/道路后缀（市/省/县/镇/乡/村/路/街/大道/新区，不裸收区/广场，椅子区/桌子区/电梯区/椅子广场/区域代理/中心负责人不算地点）；WiFi/无线/电视/空调/投影/手机/平板/考勤机/门铃/扫描仪/生产线/椅子/桌子/电梯等设备/能力并列及开放新设备名均不算跨地点；第十一轮补强：SD-WAN 能力词只检查紧邻「组网」的最后分句（按逗号/分号截断），地点前缀后的摄像头回传/上墙业务分句先剥离，`总部和办公区要2台出口网关，摄像头20路回传，需要组网` 等不因语序误拒；site_words 去掉泛化「中心/区域」，只认明确业务中心词（研发中心/客服中心/数据中心/运营中心/服务中心/调度中心/控制中心/培训中心/会议中心/测试中心/实验中心/管理中心/监控中心/指挥中心/结算中心/办公区域/生产区域/仓储区域）；非地点排除补家具/销售对象（椅子/桌子/电梯/家具/经销商/代理商/分销商/渠道商）；城市匹配支持城市名+行政后缀（市/省/县等，先于设备后缀检查），`深圳和烟台市`、`深圳市和烟台市`、`深圳和台北市` 放行；第十二轮补强：无逗号摄像头/监控回传前置句先按业务截断（`摄像头/摄像/监控` 后紧跟 `回传/上墙/数字` 且非句首时保留地点主体），`总部和办公区摄像头20路回传要2台出口网关组网`、`总部和办公区监控回传要组网` 等不误拒且 need_sdwan 为真；业务中心词早于设备词放行（`总部和监控中心要组网` 不被「监控」误拒）；行政后缀补「开发区/高新区/保税区」（`总部和烟台开发区要组网` 不被城市名+设备后缀「台」误杀）；家具排除补「沙发/茶几/衣柜/货架」（`总部和沙发大厦/沙发基地要组网` 仍拒）
+    - 数字绑定兼容口语「个」计数（2个千兆交换机/2个千兆口交换机/2个千兆电口交换机/2个GE口交换机/2个SFP口交换机 ↔ 2台接入交换机），但 24个千兆电口与 2台24个千兆口仍按端口；跨城摄像头数按原句语境核对（两个办公点/办公区/地点/两个城市/多地点/网点等场所词先于摄像头词出现时不当作路数）
+  egress:
+    only_current_demand_sentence: true
+    sanitize_before_egress: [phone_including_separators, email, id_number_15_18_including_X, money_including_cn_and_wan, labeled_customer_contact_name]
+    boundary: 需求句里未带标签的客户名称等敏感标识无法可靠识别；明确带标签的客户名与报价/预算金额先脱敏再出机；B 版设置页与同意弹窗实际渲染「请勿在需求句里填写客户名称等敏感标识」，弹窗只发当前需求句、不发文件原文或报价
+    never_send: [attachments, ocr_full_text, file_id, customer_identifier, quote_price, raw_unredacted_text]
+  no_credentials_in_workbench: true
+  no_bundled_third_party_cli: true
+  no_direct_model_api: true
+  failure_fallback: 原规则 / 本地兜底 / 人工路径；【外部CLI解析】结果=回退 fallback_reason=... 必须并入返回的 normalization_line（即使规则可解析也不得丢弃）
+  forced_reparse_cache: 进程内按原句 trim 后全文单槽缓存，后续生案/导出复用同一口径；带补充说明时补充说明不参与缓存 key；改文本（解析其他句子）、关闭外部 CLI 或更新外部 CLI 即清空，A→B→A 不复用旧外部结果
+  statuses: external 仅当 normalization_line 首行为【外部CLI解析】结果=已采用（preview_status_for_line）；外部回退与内置归一化/本地语义合并成多行时归 normalized，不显示已采用
+  independent_review: R-30 首轮 FAIL、第二轮 FAIL（reports/R-30复核-D-878外部CLI-第二轮-2026-12-23.md）、第三轮 FAIL（reports/R-30复核-D-878外部CLI-第三轮-2026-12-23.md）、第四轮 FAIL（reports/R-30复核-D-878外部CLI-第四轮-2026-12-23.md）、第五轮 FAIL（reports/R-30复核-D-878外部CLI-第五轮-2026-12-23.md）、第六轮 FAIL（reports/R-30复核-D-878外部CLI-第六轮-2026-12-23.md）、第七轮 FAIL（reports/R-30复核-D-878外部CLI-第七轮-2026-12-23.md）、第八轮 FAIL（reports/R-30复核-D-878外部CLI-第八轮-2026-12-23.md）、第九轮 FAIL（reports/R-30复核-D-878外部CLI-第九轮-2026-12-23.md）、第十轮 FAIL（reports/R-30复核-D-878外部CLI-第十轮-2026-12-23.md）、第十一轮 FAIL（reports/R-30复核-D-878外部CLI-第十一轮-2026-12-23.md）、第十二轮 FAIL（reports/R-30复核-D-878外部CLI-第十二轮-2026-12-23.md）、第十三轮 FAIL（reports/R-30复核-D-878外部CLI-第十三轮-2026-12-23.md）、第十四轮 FAIL（reports/R-30复核-D-878外部CLI-第十四轮-2026-12-23.md）、第十五轮 FAIL（reports/R-30复核-D-878外部CLI-第十五轮-2026-12-23.md）、第十六轮 FAIL（reports/R-30复核-D-878外部CLI-第十六轮-2026-12-23.md）、第十七轮 FAIL（reports/R-30复核-D-878外部CLI-第十七轮-2026-12-24.md）、第十八轮 FAIL（reports/R-30复核-D-878外部CLI-第十八轮-2026-12-24.md）、第十九轮 FAIL（reports/R-30复核-D-878外部CLI-第十九轮-2026-12-24.md）、第二十轮 FAIL（reports/R-30复核-D-878外部CLI-第二十轮-2026-12-24.md，M68–M70 原列通过，新阻断 P1-F24/M71、P1-F25/M72、P2-M73）、第二十一轮 FAIL（reports/R-30复核-D-878外部CLI-第二十一轮-2026-12-24.md，M71–M73 原列通过，新阻断 P1-F26/M74、P2-M75），第二十二轮 FAIL（reports/R-30复核-D-878外部CLI-第二十二轮-2026-12-24.md，M74–M75 原列通过，新阻断 P1-F27/M76、P2-M77）、第二十三轮 FAIL（reports/R-30复核-D-878外部CLI-第二十三轮-2026-12-24.md，M76–M77 原列通过，新阻断 P1-F28/M78）、第二十四轮 FAIL（reports/R-30复核-D-878外部CLI-第二十四轮-2026-12-24.md，M78 原列通过，新阻断 P1-F29/M79）、第二十五轮 FAIL（reports/R-30复核-D-878外部CLI-第二十五轮-2026-12-24.md，M79 原列通过，新阻断 P1-F30/M80、P2-M81）、第二十六轮 FAIL（reports/R-30复核-D-878外部CLI-第二十六轮-2026-12-24.md，M80 原列与 P2-M81 通过，新阻断 P1-F31/M82）、第二十七轮 FAIL（reports/R-30复核-D-878外部CLI-第二十七轮-2026-12-24.md，M82 原列通过，新阻断 P1-F32/M83）、第二十八至三十一轮均 FAIL（报告见 reports/R-30复核-D-878外部CLI-第二十八轮…第三十一轮），已按第三十一轮 P1-F37/M90、P2-M91 与自查 M92 整改（见上）；第三十二轮复核 FAIL（reports/R-30复核-D-878外部CLI-第三十二轮-2026-12-25.md，M90/M91/M92 原列通过，新阻断 P1-F38/M93：整句白名单单字 token 拼接），已按 M93 整改（见上）；第三十三轮复核 FAIL（reports/R-30复核-D-878外部CLI-第三十三轮-2026-12-25.md，P1-F39/M94 多字 token 跨词界拼接、P2-M95 测试数矛盾与“单字 token 全部删除”不实），已按 M94 整改（整词分类器+状态机，见上），第三十四轮复核 FAIL（reports/R-30复核-D-878外部CLI-第三十四轮-2026-12-25.md，M94 原列 23 条 + 456 矩阵全部拒绝、P2-M95 已修，新阻断 P1-F40/M96），已按 M96 整改（Guard 持久约束 + 公司/客户前缀限制，见上），全量测试 1200 passed / 0 failed / 4 ignored，第三十六轮复核 PASS（reports/R-30复核-D-878外部CLI-第三十六轮-2026-12-25.md；M97 已解除，旧反例/矩阵/假 CLI/单测/集成/门禁/历史 A 版复核记录；A 版已按 D-906 删除），D-878 收口（仅限本轮列明判据与实测范围，不宣称无条件 ALLOW）
+
+local_llm_semantic_parser:
+  decision_ref: D-908
+  position: 设置页「模型校验」右侧紧凑面板「接入本机大模型」，只在该区域提供；默认关闭，启用后作为规则与内置归一化之后的本地语义优先兜底，显式「外部模型重构」（原「用大模型重新解析」）在外部 CLI 未启用且本机大模型已接入时走本机大模型
+  protocol: OpenAI 兼容 HTTP（GET /v1/models 探测；POST /v1/chat/completions 抽取）；不访问云端、不读取/搬运登录凭据、不随包分发第三方运行时
+  transport: core/fetch::local_llm_http 提供 HTTP 传输，FFI 启动时注入 core/ingest::local_llm::LlmHttpClient；core/ingest 不依赖 HTTP 客户端（R-15）
+  providers: [ollama, lmstudio, llamacpp, vllm, custom]
+  provider_presets_note: "方案列表与默认地址由后端 local_llm_settings.providers 下发，前端不内置地址"
+  config_path: .local/local-llm.json（可由 ICTWB_LOCAL_LLM_CONFIG 覆盖；可选鉴权 ICTWB_LOCAL_LLM_API_KEY）
+  model_output_schema:
+    type: object
+    required: [intent, normalized_text, evidence, missing]
+  validation: 复用 external_cli 的原句数字/量词、evidence 连续片段与固定能力/速率/介质词核对；多门店/跨城摄像头类不采信模型数量，走 D-876 原句核对与确定性建单；general 只回 parse_rule
+  fallback: 地址无效、探测失败、超时、非法输出、未通过核对全部回退内置随包 Qwen3.5-0.8B 或原拒答路径，并记「【本机大模型解析】结果=回退」

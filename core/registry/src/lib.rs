@@ -216,9 +216,17 @@ mod tests {
         // 总数 44 = 37 判定 + 2 上下文 + 5 只入库；
         // D-823：copper_2_5g_ports 从只入库移进判定白名单（外网宽带 >1000Mbps 给出口网关加 2.5G 口门槛）
         // → 38 判定 + 2 上下文 + 4 只入库，总数仍 44。
-        assert_eq!(r.slots.len(), 44, "38 判定 + 2 上下文 + 4 只入库");
+        // D-859：再补 ac_route_aps / ac_wall_aps / ac_normal_aps（网关内置 AC 可管理 AP 数，接判定）
+        // → 41 判定 + 2 上下文 + 4 只入库，总数 47。
+        // D-869：再补 behavior_audit / stateful_firewall / storage_builtin / storage_expandable（网关安全/存储，接判定）
+        // → 45 判定 + 2 上下文 + 4 只入库，总数 51。
+        // D-874：再补 sdwan / sdwan_branches / sdwan_camera_endpoints / sdwan_throughput_mbps（网关 SD-WAN，接判定）
+        // → 49 判定 + 2 上下文 + 4 只入库，总数 55。
+        // D-897：再补 ieee8021q_vlan / port_vlan / trunk / lacp / dhcp_snooping / stp / rstp（交换机二层功能，接判定）
+        // → 56 判定 + 2 上下文 + 4 只入库，总数 62；D-900 追加用户选定的 138 个官网参数槽位 → 200。
+        assert_eq!(r.slots.len(), 200, "62 既有 + 138 个选定官网参数槽位");
         let judgeable = r.slots.iter().filter(|s| s.consumer.as_deref() != Some("rule_only")).count();
-        assert_eq!(judgeable, 38, "参与硬约束判定的 38 个");
+        assert_eq!(judgeable, 194, "参与判定的 194 个（既有 56 + D-900 选定 138）");
         assert!(r.is_partial());
         assert!(r.planned_total > 12);
         assert!(r.slots.iter().any(|s| s.id == "poe_in_w"), "T12 建议换入 poe_in_w");

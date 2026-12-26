@@ -1,0 +1,33 @@
+{
+  "dataset": "semantic-blind-v2",
+  "seed": 20261222,
+  "description": "第二轮独立 204 条扁平契约盲测集；与 v1 及两版训练/开发集全文与粗骨架重叠均为 0",
+  "generation_method": "手写独立句式族（每类 8-10 个族），新地点/门店词/摄像头词/量词组合；固定 seed，无客户原文/品牌/价格/型号。",
+  "counts": {
+    "total": 204,
+    "accept_multi": 60,
+    "accept_cross": 48,
+    "clarify": 48,
+    "fallback": 42,
+    "rule_success": 6
+  },
+  "by_bucket": {
+    "multi_site_cctv": 60,
+    "cross_site_cctv": 48,
+    "unclear": 48,
+    "other": 48
+  },
+  "files": {
+    "test.jsonl": {
+      "sha256": "66ed56be5976186fc73e4ac58ef8807dc0e76df10bacdd4a5240d614c651f204",
+      "rows": 204
+    }
+  },
+  "expected_outcome_meaning": {
+    "accept_multi": "多门店固定模板采用，stores/cameras_per_store/cameras_total 正确",
+    "accept_cross": "单分支跨城固定模板采用，cameras/cameras_total/wan 正确",
+    "clarify": "关键数量缺失，转明确追问，不猜数出单",
+    "fallback": "非目标场景，回退原规则拒答，不误出单",
+    "rule_success": "现有规则已支持，必须由规则直接采用、零模型调用"
+  }
+}

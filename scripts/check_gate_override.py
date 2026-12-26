@@ -1303,7 +1303,7 @@ def _check_tech(root: Path) -> Dict[str, str]:
     toolchain = data.get("toolchain")
     if not isinstance(toolchain, dict):
         return _check("tech_baseline", FAIL, "toolchain 非对象，无法核对锁点证据")
-    pair = {"svelte": "svelte", "vite": "vite", "tauri": "tauri_cli"}
+    pair = {"react": "react", "vite": "vite", "tauri": "tauri_cli"}
     missing, mismatches = [], []
     for tc_key, audit_key in pair.items():
         raw_tc = toolchain.get(tc_key)
@@ -1450,9 +1450,11 @@ CONTRACT_STATUS = {"active", "pending", "pending_recheck", "superseded",
 # 允许直接打开能力层产物的脚本。其余脚本必须走 capability_query，否则 usage_blocked 形同虚设。
 # check_gate_override.py 也在此列：它只在 FAIL 文案里提到该文件名，不读数据。
 CAPABILITY_DIRECT_READERS = {"gen_capability.py", "capability_query.py",
-                             "check_gate_override.py"}
+                             "check_gate_override.py",
+                             # D-859 数据导入脚本：只把官网能力表数值写入 sku_param，不做选型/召回/比对。
+                             "import_gateway_ac_capacity.py"}
 # V18-2：扫描范围从 scripts/ 扩到全部可能出现消费方的目录。
-CAPABILITY_SCAN_DIRS = ("scripts", "core", "ui-macos", "ui-tauri", "tests")
+CAPABILITY_SCAN_DIRS = ("scripts", "core", "ui-tauri", "tests")
 
 
 def _scan_capability_readers(root: Path) -> List[str]:
@@ -2878,21 +2880,21 @@ def _self_test() -> int:
             (holder / "contracts" / "tech-baseline.yaml").write_text(yaml, encoding="utf-8")
 
         tc_ok = (
-            "  svelte: { locked_version: \"5.60.0\", npm_latest: \"5.60.2\" }\n"
+            "  react: { locked_version: \"19.3.1\", npm_latest: \"19.3.1\" }\n"
             "  vite: { locked_version: \"8.4.1\", npm_latest: \"8.4.1\" }\n"
             "  tauri:\n    locked_version: \"2.13.0\"\n"
             "    candidate_evidence:\n      npm_latest: \"2.13.0\"\n"
         )
         au_ok = (
-            "    svelte: { npm_latest: \"5.60.2\" }\n"
+            "    react: { npm_latest: \"19.3.1\" }\n"
             "    vite: { npm_latest: \"8.4.1\" }\n"
             "    tauri_cli: { npm_latest: \"2.13.0\" }\n"
         )
         _write(tc_ok, au_ok)
         cases.append(("V23-1 npm_latest 一致 → PASS", _check_tech(holder)["status"] == PASS))
 
-        # stale：svelte 锁点 latest 与官方 latest 不等 → FAIL
-        _write(tc_ok.replace('npm_latest: "5.60.2"', 'npm_latest: "5.60.0"', 1), au_ok)
+        # stale：react 锁点 latest 与官方 latest 不等 → FAIL
+        _write(tc_ok.replace('npm_latest: "19.3.1"', 'npm_latest: "19.3.0"', 1), au_ok)
         cases.append(("V23-1 stale 不一致 → FAIL", _check_tech(holder)["status"] == FAIL))
 
         # V24-2：tauri 嵌套 candidate_evidence.npm_latest，篡改官方 latest 须 FAIL
@@ -2903,7 +2905,7 @@ def _self_test() -> int:
 
         # V24-1：锁点侧缺 npm_latest → FAIL（不得静默当一致）
         tc_missing_tc = (
-            "  svelte: { locked_version: \"5.60.0\", npm_latest: \"5.60.2\" }\n"
+            "  react: { locked_version: \"19.3.1\", npm_latest: \"19.3.1\" }\n"
             "  vite: { locked_version: \"8.4.1\", npm_latest: \"8.4.1\" }\n"
             "  tauri:\n    locked_version: \"2.13.0\"\n"
         )
@@ -2912,7 +2914,7 @@ def _self_test() -> int:
 
         # V24-1：官方侧缺 npm_latest → FAIL
         au_missing_au = (
-            "    svelte: { npm_latest: \"5.60.2\" }\n"
+            "    react: { npm_latest: \"19.3.1\" }\n"
             "    vite: { npm_latest: \"8.4.1\" }\n"
             "    tauri_cli: {}\n"
         )
@@ -2921,7 +2923,7 @@ def _self_test() -> int:
 
         # V25-1：列表型 evidence + 顶层缺值 → FAIL 行，不抛 AttributeError 中断门禁
         tc_list_evidence = (
-            "  svelte: { locked_version: \"5.60.0\", npm_latest: \"5.60.2\" }\n"
+            "  react: { locked_version: \"19.3.1\", npm_latest: \"19.3.1\" }\n"
             "  vite: { locked_version: \"8.4.1\", npm_latest: \"8.4.1\" }\n"
             "  tauri:\n    locked_version: \"2.13.0\"\n"
             "    candidate_evidence:\n      - \"2.13.0\"\n"
@@ -2933,7 +2935,7 @@ def _self_test() -> int:
         # V26-1：条目/容器级非 dict → FAIL 行，不抛 AttributeError 中断门禁
         # ① 条目本身为列表
         tc_entry_list = (
-            "  svelte: { locked_version: \"5.60.0\", npm_latest: \"5.60.2\" }\n"
+            "  react: { locked_version: \"19.3.1\", npm_latest: \"19.3.1\" }\n"
             "  vite: { locked_version: \"8.4.1\", npm_latest: \"8.4.1\" }\n"
             "  tauri: [\"2.13.0\"]\n"
         )
@@ -2943,7 +2945,7 @@ def _self_test() -> int:
         # ② toolchain 容器为列表
         (holder / "contracts" / "tech-baseline.yaml").write_text(
             "status: locked\nforbidden: [alpha, beta, preview]\n"
-            "toolchain: [\"svelte\"]\n"
+            "toolchain: [\"react\"]\n"
             "audit_check:\n  npm_latest_vs_lock: {}\n",
             encoding="utf-8")
         cases.append(("V26-1 toolchain 容器非 dict → FAIL（非崩溃）", _check_tech(holder)["status"] == FAIL))
@@ -2951,7 +2953,7 @@ def _self_test() -> int:
         # ③ audit 容器（npm_latest_vs_lock）为列表
         (holder / "contracts" / "tech-baseline.yaml").write_text(
             "status: locked\nforbidden: [alpha, beta, preview]\n"
-            "toolchain:\n  svelte: { npm_latest: \"5.60.2\" }\n"
+            "toolchain:\n  react: { npm_latest: \"19.3.1\" }\n"
             "audit_check:\n  npm_latest_vs_lock: [\"x\"]\n",
             encoding="utf-8")
         cases.append(("V26-1 audit 容器非 dict → FAIL（非崩溃）", _check_tech(holder)["status"] == FAIL))

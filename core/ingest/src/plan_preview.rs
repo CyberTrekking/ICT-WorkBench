@@ -1,4 +1,4 @@
-//! M5 双壳只读「方案预览」共享实现（D-776）。
+//! M5 B 版单壳只读「方案预览」共享实现（D-776）。
 //!
 //! 与 CLI `plan_network` 共用同一套 core 流程入口：文本解析 → 候选召回 → 自动补层
 //! （AC / 网关 / 终端容量 / PoE / 补参问题）→ `plan_all_tiers_full` 出三档。
@@ -129,18 +129,17 @@ fn preview_questions(demand: &Demand) -> Vec<PreviewQuestion> {
         .collect()
 }
 
-/// 自动补层的层名里带着一句给客户看的括号说明（如「（按整网常规补的，不需要可删）」）。
-/// 拆出来让壳层把说明放到第二行醒目展示，层名标签保持干净；只在结构化 `auto_added=true` 时拆。
-fn split_auto_layer(label: &str, auto_added: bool) -> (String, String) {
-    if !auto_added {
-        return (label.to_string(), String::new());
-    }
+/// 层名末尾的括号说明（如「PoE 接入交换机（按 26 台 AP 自动定端口）」
+/// 「扩展硬盘（随网关配）」「出口网关（按整网常规补的，不需要可删）」）。
+/// 拆出来让壳层把说明放到下一行展示，层名标签只显示是什么设备；
+/// 原始层名仍保留在 `layer` / `layer_key` 供删层与回传使用，不改变 core 语义。
+fn split_auto_layer(label: &str, _auto_added: bool) -> (String, String) {
     if let Some(start) = label.rfind('（') {
         if label.ends_with('）') && start > 0 {
             let end = label.len() - '）'.len_utf8();
             if start + '（'.len_utf8() <= end {
-                let note = &label[start + '（'.len_utf8()..end];
-                if note.contains("补的") {
+                let note = label[start + '（'.len_utf8()..end].trim();
+                if !note.is_empty() {
                     return (label[..start].trim().to_string(), note.to_string());
                 }
             }
@@ -255,58 +254,231 @@ pub fn plan_preview_with_refinement(
             .map(|p| p.to_string_lossy().to_string())
     };
     let (cap, cap_warning) = text_request::load_capacity(None);
-    // 补充说明进同一条解析入口；若补充说明把整句解析带偏成拒答，则退回原需求文本并出声，不破坏原需求。
+    let file_demand: Option<serde_json::Value> = if let Some(raw) = &refinement.demand_json {
+        let v: serde_json::Value = serde_json::from_str(raw)
+            .map_err(|e| format!("附件需求 JSON 格式不对：{e}"))?;
+        Some(v)
+    } else {
+        None
+    };
+    let file_has_lines = file_demand
+        .as_ref()
+        .and_then(|v| v.get("lines"))
+        .and_then(|x| x.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    // 纯附件需求（输入框为空、已解析出附件设备行、没有补充说明）：直接用附件需求，
+    // 不再把空字符串送进规则 → 内置改写 → 本地语义兜底（省掉一次无意义的本地模型启动与权重哈希）。
+    let skip_text_parse = text.trim().is_empty() && file_has_lines && refinement.note.trim().is_empty();
     let mut note_warning: Option<String> = None;
-    let parsed = if !refinement.note.trim().is_empty() {
-        let combined = format!("{}\n{}", text.trim_end(), refinement.note.trim());
-        match text_request::parse_text(&combined, &cap) {
-            out @ TextParseOutcome::Parsed { .. } => out,
-            _ => {
-                note_warning = Some(format!(
-                    "· 完善需求：补充说明「{}」未能并入结构化需求，按原需求文本解析",
-                    refinement.note.trim()
-                ));
-                text_request::parse_text(text, &cap)
-            }
+    let parsed = if skip_text_parse {
+        None
+    } else if !refinement.note.trim().is_empty() {
+        // 补充说明不参与外部 CLI 缓存 key：原句已主动外部解析过时，复用同一口径，
+        // 避免拼接 note 后缓存未命中而退回规则解析（硬约束变样）。
+        if let Some(cached) = text_request::cached_forced_external_outcome(text) {
+            note_warning = Some(format!(
+                "· 完善需求：补充说明「{}」已保留，本次按原句的外部 CLI 解析结果生成",
+                refinement.note.trim()
+            ));
+            Some(cached)
+        } else {
+            let combined = format!("{}\n{}", text.trim_end(), refinement.note.trim());
+            Some(match text_request::parse_text(&combined, &cap) {
+                out @ TextParseOutcome::Parsed { .. } => out,
+                _ => {
+                    note_warning = Some(format!(
+                        "· 完善需求：补充说明「{}」未能并入结构化需求，按原需求文本解析",
+                        refinement.note.trim()
+                    ));
+                    text_request::parse_text(text, &cap)
+                }
+            })
         }
     } else {
-        text_request::parse_text(text, &cap)
+        Some(text_request::parse_text(text, &cap))
     };
-    let (status, human, normalization_line, demand_value) = match parsed {
+    let (mut status, mut human, normalization_line, demand_value) = if parsed.is_none() {
+        (
+            "parsed".to_string(),
+            refinement
+                .demand_human
+                .clone()
+                .unwrap_or_else(|| "按附件解析出的需求生成".to_string()),
+            Some("· 需求来自附件解析（parse_demand_file）".to_string()),
+            file_demand.clone().unwrap_or(serde_json::Value::Null),
+        )
+    } else {
+      match parsed.expect("checked some") {
         TextParseOutcome::Parsed {
             human,
             demand,
             normalization_line,
+            profile: _,
+        } if !text.trim().is_empty() => {
+            // 输入框改了文字就以新文字为准；附件仍在时并入同一份需求，别让旧附件 JSON 把新文字盖掉。
+            if file_has_lines {
+                let raw = refinement.demand_json.clone().unwrap_or_default();
+                let merged = crate::file_request::merge_demand_jsons(&[demand.to_string(), raw])?;
+                let merged_value: serde_json::Value = serde_json::from_str(&merged.demand_json)
+                    .map_err(|e| format!("合并后的需求 JSON 格式不对：{e}"))?;
+                let file_human = refinement
+                    .demand_human
+                    .clone()
+                    .unwrap_or_else(|| merged.human.clone());
+                let note = match normalization_line.as_ref() {
+                    Some(line) => format!("{line}；已并入附件解析需求（parse_demand_file）"),
+                    None => "· 需求已合并输入框文字与附件解析（parse_demand_file）".to_string(),
+                };
+                let merged_status = if normalization_line.is_some() {
+                    "normalized"
+                } else {
+                    "parsed"
+                };
+                (
+                    merged_status.to_string(),
+                    format!("{human}\n\n【附件】{file_human}"),
+                    Some(note),
+                    merged_value,
+                )
+            } else {
+                let status = if normalization_line.is_some() {
+                    "normalized"
+                } else {
+                    "parsed"
+                };
+                (status.to_string(), human, normalization_line, demand)
+            }
+        }
+        TextParseOutcome::Parsed {
+            human,
+            demand,
+            normalization_line,
+            profile: _,
+        } if file_has_lines => (
+            "parsed".to_string(),
+            refinement
+                .demand_human
+                .clone()
+                .unwrap_or_else(|| human.clone()),
+            Some("· 需求来自附件解析（parse_demand_file）".to_string()),
+            file_demand.clone().unwrap_or(demand),
+        ),
+        TextParseOutcome::Parsed {
+            human,
+            normalization_line,
+            demand: _,
+            profile: _,
         } => {
             let status = if normalization_line.is_some() {
                 "normalized"
             } else {
                 "parsed"
             };
-            (status.to_string(), human, normalization_line, demand)
+            (status.to_string(), human, normalization_line, serde_json::Value::Null)
         }
         TextParseOutcome::Refused {
             human,
             normalization_line,
             error,
         } => {
-            return Ok(PlanPreviewOutcome {
-                status: "refused".into(),
-                human,
-                normalization_line,
-                error: Some(error),
-                parse_notes: caps_vec(cap_warning),
-                out_of_scope: Vec::new(),
-                beyond_capacity: Vec::new(),
-                config_source: String::new(),
-                candidates_count: 0,
-                notices: Vec::new(),
-                questions: Vec::new(),
-                tiers: Vec::new(),
-            });
+            if file_has_lines {
+                let file_human = refinement
+                    .demand_human
+                    .clone()
+                    .unwrap_or_else(|| "按附件解析出的需求生成".to_string());
+                (
+                    "parsed".to_string(),
+                    file_human,
+                    Some("· 需求来自附件解析（parse_demand_file）".to_string()),
+                    file_demand.clone().unwrap_or(serde_json::Value::Null),
+                )
+            } else if file_demand.is_some() && !text.trim().is_empty() {
+                return Ok(PlanPreviewOutcome {
+                    status: "refused".into(),
+                    human: refinement
+                        .demand_human
+                        .clone()
+                        .unwrap_or_else(|| "附件没有解析出可配单的设备行".to_string()),
+                    normalization_line: None,
+                    error: Some("附件需求没有可配单的设备行".to_string()),
+                    parse_notes: caps_vec(cap_warning),
+                    out_of_scope: Vec::new(),
+                    beyond_capacity: Vec::new(),
+                    config_source: String::new(),
+                    candidates_count: 0,
+                    notices: Vec::new(),
+                    questions: Vec::new(),
+                    tiers: Vec::new(),
+                });
+            } else if !refinement.is_empty() {
+                // 需求画像为空但有补充内容：先交下方 refine::apply_refinement 生成设备行。
+                ("refused".to_string(), human, normalization_line, serde_json::Value::Null)
+            } else {
+                return Ok(PlanPreviewOutcome {
+                    status: "refused".into(),
+                    human,
+                    normalization_line,
+                    error: Some(error),
+                    parse_notes: caps_vec(cap_warning),
+                    out_of_scope: Vec::new(),
+                    beyond_capacity: Vec::new(),
+                    config_source: String::new(),
+                    candidates_count: 0,
+                    notices: Vec::new(),
+                    questions: Vec::new(),
+                    tiers: Vec::new(),
+                });
+            }
         }
+      }
     };
-    let mut demand = demand_from_value(&demand_value)?;
+    // 需求画像为空（无输入文本 / 文本没解析出需求）时，若补充内容非空则从空需求起步，
+    // 由下方 refine::apply_refinement 按补充项（有线点位 / 摄像头 / 无线覆盖 / 外网宽带）生成设备行。
+    let (demand_value, supplemental_only) = if demand_value.is_null() && !refinement.is_empty() {
+        (
+            serde_json::json!({
+                "lines": [],
+                "parse_notes": [],
+                "out_of_scope": [],
+                "beyond_capacity": [],
+                "context": {}
+            }),
+            true,
+        )
+    } else {
+        (demand_value, false)
+    };
+    if demand_value.is_null() {
+        return Ok(PlanPreviewOutcome {
+            status: "refused".into(),
+            human: "没有解析出可配单的需求".to_string(),
+            normalization_line,
+            error: Some("需求为空".to_string()),
+            parse_notes: caps_vec(cap_warning),
+            out_of_scope: Vec::new(),
+            beyond_capacity: Vec::new(),
+            config_source: String::new(),
+            candidates_count: 0,
+            notices: Vec::new(),
+            questions: Vec::new(),
+            tiers: Vec::new(),
+        });
+    }
+    let mut demand = if supplemental_only {
+        Demand {
+            title: String::new(),
+            lines: Vec::new(),
+            rules: Vec::new(),
+            ctx: BTreeMap::new(),
+            poe_load_w: None,
+            optical_ok: false,
+            legacy_ethernet: false,
+            uplink_ports_reserved: None,
+        }
+    } else {
+        demand_from_value(&demand_value)?
+    };
     let parse_notes = demand_value
         .get("parse_notes")
         .and_then(|v| v.as_array())
@@ -323,8 +495,18 @@ pub fn plan_preview_with_refinement(
         .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
         .unwrap_or_default();
     let mut refinement_notices = crate::refine::apply_refinement(&mut demand, &refinement);
+    if supplemental_only {
+        status = "parsed".into();
+        human = "已按完善需求补充的内容生成需求".to_string();
+        refinement_notices.insert(0, "· 需求来自完善需求补充内容（输入框未解析出设备行）".into());
+    }
     // 用户在结果页删掉的自动补层（只删 auto_added 行，客户原文行不删）。
     let _ = crate::refine::apply_exclusions(&mut demand, &refinement);
+    if !refinement.excludes("无线 PoE 接入交换机（按无线覆盖常规补的，不需要可删）") {
+        if let Some(msg) = plan::ensure_wireless_access_switch(&mut demand) {
+            refinement_notices.push(msg);
+        }
+    }
     if let Some(w) = note_warning {
         refinement_notices.push(w);
     }
@@ -384,10 +566,10 @@ pub fn plan_preview_with_refinement(
     if let Some(msg) = plan::note_ap_without_wireless_spec(&demand) {
         notices.push(msg);
     }
-    if let Some(msg) = plan::apply_terminal_capacity(&mut demand) {
+    if let Some(msg) = plan::apply_terminal_capacity(&mut demand, Some(&cands)) {
         notices.push(msg);
     }
-    // D-823：外网宽带合计 → 出口网关端口速率硬门槛（2000Mbps 要 2.5G 口）。
+    // D-823 / D-873：外网宽带按逐条速率分档、按条数累加出口网关端口硬门槛（2×1000M 要 2 个千兆口，单条 2000M 要 1 个 2.5G 口）。
     if let Some(msg) = plan::apply_wan_bandwidth(&mut demand) {
         notices.push(msg);
     }
@@ -400,14 +582,43 @@ pub fn plan_preview_with_refinement(
     if let Some(msg) = plan::note_wired_layer_without_requirement(&demand) {
         notices.push(msg);
     }
+    if demand.lines.is_empty() {
+        return Ok(PlanPreviewOutcome {
+            status: "refused".into(),
+            human: "完善需求里还没有可配单的设备，请填写有线点位、摄像头个数或无线覆盖区域等需要覆盖的网络。"
+                .to_string(),
+            normalization_line,
+            error: Some("完善需求未产生可配单设备行".to_string()),
+            parse_notes,
+            out_of_scope,
+            beyond_capacity,
+            config_source: String::new(),
+            candidates_count: 0,
+            notices,
+            questions: Vec::new(),
+            tiers: Vec::new(),
+        });
+    }
     let questions = preview_questions(&demand);
     let subs = plan::load_substitutions(&db);
     let cases = plan::load_cases_excluding(&db, "golden案例集");
-    let (_triages, sets, plan_notices) =
+    let (_triages, mut sets, plan_notices) =
         plan::plan_all_tiers_full(&demand, &cands, &cfg, &known, Some(&subs), &cases, &rig);
     notices.extend(plan_notices);
     if let Some(w) = cap_warning {
         notices.push(w);
+    }
+    // 结果页人工确认 / 改型 / 改框式子件：校验与合计重算都在 core 完成（R-01）。
+    notices.extend(crate::manual_edit::apply_manual_edits(
+        &mut sets,
+        &demand,
+        &cands,
+        &rig,
+        &refinement,
+    ));
+    // D-870：「标配硬盘」→ 网关硬盘槽位 + 1 个官网兼容硬盘配件行。
+    if !refinement.excludes("扩展硬盘（随网关配）") {
+        notices.extend(plan::append_expandable_storage_drive(&mut sets, &demand, &db));
     }
     let tiers = tiers_from_sets(&sets, &demand, &cands);
     let _ = Tier::all();
