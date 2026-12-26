@@ -147,6 +147,11 @@ def quote_block_lines(text: str) -> list[bool]:
     return flags
 
 
+def _mask_integrity(text: str) -> str:
+    """JSON 的 integrity 是 base64 哈希，不是业务文本；其中的偶然片段不参与型号/品牌计数。"""
+    return re.sub(r'("integrity"\s*:\s*")([^"]*)(")', r'\1INTEGRITY_HASH\3', text)
+
+
 def count_detail(text: str) -> tuple[int, int, int, int]:
     """返回 (可清型号, 证据内型号, 可清品牌, 证据内品牌)。
 
@@ -160,6 +165,7 @@ def count_detail(text: str) -> tuple[int, int, int, int]:
     `productModel=MODEL-…` 的取证 URL 里的型号删了链接就打不开（R-13 / C-88-1），
     跟品牌证据列一样不可能清零。只判「型号总数 == 0」是死条件（T12 M-91-1）。
     """
+    text = _mask_integrity(text)
     norm = _normalize(text)
     model_all = max(len(MODEL_RE.findall(text)), len(MODEL_RE.findall(norm)))
     brand_all = max(len(BRAND_RE.findall(text)), len(BRAND_RE.findall(norm)))

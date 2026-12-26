@@ -1,31 +1,33 @@
 {
-  "schemaVersion": 1,
-  "name": "AppIcon",
-  "appearances": ["default", "dark", "mono"],
-  "layers": [
+  "fill" : {
+    "linear-gradient" : [
+      "extended-srgb:0.95686,0.96863,0.98431,1.00000",
+      "extended-srgb:0.89020,0.92157,0.96078,1.00000"
+    ],
+    "orientation" : {
+      "start" : { "x" : 0.5, "y" : 0 },
+      "stop" : { "x" : 0.5, "y" : 1 }
+    }
+  },
+  "groups" : [
     {
-      "id": "background",
-      "kind": "background",
-      "opaque": true,
-      "assets": {
-        "default": "Assets/background-default.png",
-        "dark": "Assets/background-dark.png"
-      }
-    },
-    {
-      "id": "subject",
-      "kind": "content",
-      "opaque": false,
-      "assets": {
-        "default": "Assets/background-default.png",
-        "dark": "Assets/background-dark.png",
-        "mono": "Assets/mono.png"
+      "layers" : [
+        {
+          "image-name" : "owl.png",
+          "name" : "owl-and-switch",
+          "position" : {
+            "scale" : 0.8,
+            "translation-in-points" : [0, -6]
+          }
+        }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.35
       }
     }
   ],
-  "mono": {
-    "asset": "Assets/mono.png",
-    "grayscale_only": true
-  },
-  "note": "最小 Icon Composer 兼容工程结构（无外部工具生成）；三分层由源稿 icon-source.svg 统一导出。"
+  "supported-platforms" : {
+    "squares" : ["macOS"]
+  }
 }

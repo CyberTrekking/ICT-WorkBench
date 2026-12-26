@@ -1,33 +1,61 @@
 name: tauri-release
 
-# 正式三端发布模板。需在仓库 Secrets 配置：
-#   ICTWB_RELEASE_DATA_B64：tar.gz+base64，解包后有 .local/ictwb.db 等业务数据
-#   ICTWB_RELEASE_LOCAL_MODEL_B64：tar.gz+base64，解包后有本平台 .local/local-model
-# macOS 公证（可选但推荐）：APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD /
+# 三端正式发布：标签 v* 或手动触发。
+# 构建输入（业务数据种子、PP-OCR 缓存、三端 llama.cpp 运行时与离线语义模型 GGUF）
+# 存放于私有归档仓的私有 Release，不在本仓库或公开 Release 中单独暴露。
+# 需要在仓库 Secrets 配置：
+#   ICTWB_PRIVATE_READ_TOKEN：只读私有归档仓内容与 Release 资产
+# macOS 公证（可选）：APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD /
 #   APPLE_SIGNING_IDENTITY / APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID
 # Windows 代码签名（可选）：TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-# 未配置签名凭证时可产出未签名包，但公证/签名验收必须另行在持证环境完成。
+# 未配置签名凭证时产出未签名包，安装时需按系统提示放行。
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "发布标签（默认 v0.1.0）"
+        required: false
+        default: "v0.1.0"
   push:
     tags:
       - "v*"
 
+permissions:
+  contents: write
+
 jobs:
-  release:
-    name: B 版正式构建（${{ matrix.os }}）
+  build:
+    name: 正式构建（${{ matrix.platform }}）
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      ICTWB_DATA_SOURCE: ${{ github.workspace }}/.release-inputs/data-root/data
+      ICTWB_LOCAL_MODEL_SOURCE: ${{ github.workspace }}/.release-inputs/local-model
+      ICTWB_PRIVATE_INPUTS_REPO: CyberTrekking/ICT-WorkBench-private-archive
+      ICTWB_PRIVATE_INPUTS_TAG: build-inputs-v1
+      PLATFORM: ${{ matrix.platform }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            bundles: dmg,app
+          - os: macos-15
+            platform: macos-arm64
+            bundles: dmg
+            artifact_glob: |
+              ui-tauri/src-tauri/target/release/bundle/dmg/*.dmg
           - os: windows-latest
+            platform: windows-x64
             bundles: nsis,msi
+            artifact_glob: |
+              ui-tauri/src-tauri/target/release/bundle/nsis/*.exe
+              ui-tauri/src-tauri/target/release/bundle/msi/*.msi
           - os: ubuntu-22.04
+            platform: linux-x64
             bundles: deb,appimage
-    runs-on: ${{ matrix.os }}
+            artifact_glob: |
+              ui-tauri/src-tauri/target/release/bundle/deb/*.deb
+              ui-tauri/src-tauri/target/release/bundle/appimage/*.AppImage
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -45,39 +73,52 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
             librsvg2-dev patchelf libxdo-dev libssl-dev build-essential curl wget file
-      - name: Restore private business data
+      - name: Restore build inputs from private release
         shell: bash
         env:
-          DATA_B64: ${{ secrets.ICTWB_RELEASE_DATA_B64 }}
+          GH_TOKEN: ${{ secrets.ICTWB_PRIVATE_READ_TOKEN }}
         run: |
-          if [ -n "$DATA_B64" ]; then
-            printf '%s' "$DATA_B64" | base64 --decode > ictwb-data.tar.gz
-            tar -xzf ictwb-data.tar.gz -C .
-            rm -f ictwb-data.tar.gz
-          elif [ ! -f .local/ictwb.db ]; then
-            echo "::error::缺少 .local/ictwb.db；请配置 ICTWB_RELEASE_DATA_B64 或在含私有数据的自托管 runner 构建"
-            exit 1
-          fi
-      - name: Restore private local model
-        shell: bash
-        env:
-          MODEL_B64: ${{ secrets.ICTWB_RELEASE_LOCAL_MODEL_B64 }}
-        run: |
-          if [ -n "$MODEL_B64" ]; then
-            printf '%s' "$MODEL_B64" | base64 --decode > ictwb-model.tar.gz
-            tar -xzf ictwb-model.tar.gz -C .
-            rm -f ictwb-model.tar.gz
-          elif [ ! -d .local/local-model ]; then
-            echo "::error::缺少 .local/local-model；请配置 ICTWB_RELEASE_LOCAL_MODEL_B64 或在含私有模型的自托管 runner 构建"
-            exit 1
-          fi
+          set -euo pipefail
+          rm -rf .release-inputs
+          mkdir -p .release-inputs/data-root .release-inputs/model-root
+          gh release download "$ICTWB_PRIVATE_INPUTS_TAG" \
+            --repo "$ICTWB_PRIVATE_INPUTS_REPO" \
+            --pattern "ictwb-data.tar.gz" \
+            --pattern "ictwb-model.tar.gz" \
+            --dir .release-inputs
+          tar -xzf .release-inputs/ictwb-data.tar.gz -C .release-inputs/data-root
+          tar -xzf .release-inputs/ictwb-model.tar.gz -C .release-inputs/model-root
+          python - <<'PY'
+          import os
+          import shutil
+          from pathlib import Path
+
+          root = Path.cwd()
+          src = root / ".release-inputs" / "model-root" / "model"
+          dst = root / ".release-inputs" / "local-model"
+          if dst.exists():
+              shutil.rmtree(dst)
+          runtime = src / "runtime" / os.environ["PLATFORM"]
+          if not runtime.is_dir():
+              raise SystemExit(f"缺少平台运行时：{runtime}")
+          shutil.copytree(runtime / "bin", dst / "bin")
+          shutil.copytree(runtime / "lib", dst / "lib")
+          shutil.copy2(runtime / "LICENSE", dst / "LICENSE-llama.cpp")
+          (dst / "share").mkdir(parents=True, exist_ok=True)
+          shutil.copy2(src / "gguf" / "qwen3.5-0.8b-q4_k_m.gguf", dst / "share" / "qwen3.5-0.8b-q4_k_m.gguf")
+          shutil.copy2(src / "manifest.yaml", dst / "share" / "manifest.yaml")
+          for p in (dst / "bin").iterdir():
+              if p.is_file() and p.suffix.lower() not in (".exe", ".dll"):
+                  p.chmod(0o755)
+          print(f"RELEASE_INPUTS_READY: {dst}")
+          PY
       - name: Install frontend dependencies
         working-directory: ui-tauri
         run: npm ci
-      - name: Run B frontend tests
+      - name: Run frontend tests
         working-directory: ui-tauri
         run: npm test
-      - name: Run B Rust tests
+      - name: Run Rust tests
         run: cargo test --manifest-path ui-tauri/src-tauri/Cargo.toml --lib
       - name: Build release bundle
         working-directory: ui-tauri
@@ -91,6 +132,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
         run: npm run tauri:build -- --bundles ${{ matrix.bundles }}
       - name: Verify data seed before packaging
         run: python scripts/check_tauri_data_bundle.py --data-dir ui-tauri/src-tauri/resources/data
@@ -100,6 +142,39 @@ jobs:
       - name: Upload bundles
         uses: actions/upload-artifact@v4
         with:
-          name: ictwb-b-${{ matrix.os }}
-          path: |
-            ui-tauri/src-tauri/target/release/bundle/**/*
+          name: ictwb-${{ matrix.platform }}
+          path: ${{ matrix.artifact_glob }}
+          if-no-files-found: error
+
+  publish:
+    name: 发布到 GitHub Release
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Prepare checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          rm -f SHA256SUMS.txt
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$REPO" --clobber
+          else
+            gh release create "$TAG" dist/* --repo "$REPO" \
+              --title "ICT WorkBench $TAG" \
+              --notes "跨平台安装包：macOS (Apple Silicon) DMG、Windows x64 EXE/MSI、Linux x64 DEB/AppImage。未签名包首次打开请按系统提示放行；已内置业务数据种子与离线 OCR/语义模型，安装后可直接使用。"
+          fi

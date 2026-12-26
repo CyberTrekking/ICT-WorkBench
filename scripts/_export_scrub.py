@@ -49,6 +49,14 @@ VENDOR_PREFIX_RE = re.compile(
 )
 BRAND_BYTES_RE = re.compile(BRAND_RE.pattern.encode("utf-8"), re.IGNORECASE)
 MODEL_BYTES_RE = re.compile(MODEL_RE.pattern.encode("ascii"))
+INTEGRITY_RE = re.compile(r'("integrity"\s*:\s*")([^"]*)(")')
+
+
+def _mask_integrity(text: str, placeholder: str = "INTEGRITY_HASH") -> str:
+    """JSON 锁文件的 integrity 是 base64 哈希，不能按型号/品牌改写。"""
+    return INTEGRITY_RE.sub(lambda m: m.group(1) + placeholder + m.group(3), text)
+
+
 VENDOR_TOKEN_BYTES_RE = re.compile(VENDOR_TOKEN_RE.pattern.encode("ascii"), re.IGNORECASE)
 VENDOR_PREFIX_BYTES_RE = re.compile(VENDOR_PREFIX_RE.pattern.encode("ascii"), re.IGNORECASE)
 
@@ -243,6 +251,13 @@ def _model_placeholder(raw_token: str, model_map: dict[str, str]) -> str:
 
 
 def scrub_text(text: str, model_map: dict[str, str]) -> str:
+    keep: list[str] = []
+
+    def hold(m: re.Match) -> str:
+        keep.append(m.group(2))
+        return m.group(1) + f"__ICTWB_INTEGRITY_{len(keep)}__" + m.group(3)
+
+    text = INTEGRITY_RE.sub(hold, text)
     text = _rewrite_pattern_defs(text)
     if _looks_like_detector(text):
         text = _scrub_detector_source(text)
@@ -259,6 +274,8 @@ def scrub_text(text: str, model_map: dict[str, str]) -> str:
     text = VENDOR_TOKEN_RE.sub(model_repl, text)
     text = MODEL_RE.sub(model_repl, text)
     text = VENDOR_PREFIX_RE.sub("MODEL-", text)
+    for i, value in enumerate(keep, 1):
+        text = text.replace(f"__ICTWB_INTEGRITY_{i}__", value)
     return text
 
 
@@ -289,6 +306,7 @@ def _normalize_extra(text: str) -> str:
 
 
 def _collect_tokens(text: str, tokens: set[str]) -> None:
+    text = _mask_integrity(text)
     for src in (text, _normalize_extra(text)):
         for m in VENDOR_TOKEN_RE.finditer(src):
             tokens.add(_token_key(m.group(0)))
@@ -385,6 +403,7 @@ def cmd_redact_msg(map_path: str) -> int:
 
 
 def _pattern_hits_text(text: str) -> tuple[bool, bool]:
+    text = _mask_integrity(text)
     norm = _normalize_extra(text)
     brand = bool(
         BRAND_RE.search(text)

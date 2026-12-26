@@ -1,19 +1,17 @@
-schema_version: 1
+schema_version: 2
 contract_id: icon-palette
 status: active
-decision_ref: "plans/032-app-icon-m5.md"
-note: "图标配色白名单与竞品品牌色避让清单；只写颜色语义与色值，不写任何厂商名称。"
+decision_ref: "assets/icon/README.md"
+note: "猫头鹰 + 交换机应用图标的配色白名单与竞品品牌色避让清单；只写颜色语义与色值，不写任何厂商名称。"
 palette:
   background_default_top: "#F4F7FB"
   background_default_bottom: "#E3EBF5"
-  background_dark_top: "#101A2B"
-  background_dark_bottom: "#18263B"
-  node_indigo: "#1F3A6E"
-  node_lit_cyan: "#00A6C0"
-  node_dark_blue: "#4FA3D1"
-  node_dark_lit: "#7FD4F0"
-  mono_white: "#FFFFFF"
-  mono_base: "#1A1A1A"
+  feather_blue_gray: "#687A9B"
+  feather_cream: "#EFE7D8"
+  switch_indigo: "#17233A"
+  eye_blue: "#2456B8"
+  beak_and_talons: "#E9A447"
+  led_cyan: "#2AD4C0"
 avoid_vendor_colors:
   - name: "orange-red-family"
     hex: "#E60012"
@@ -24,4 +22,4 @@ avoid_vendor_colors:
 contrast:
   minimum_ratio: 3.0
   pairs:
-    - ["#55698F", "#EEF2F8"]
+    - ["#17233A", "#F4F7FB"]

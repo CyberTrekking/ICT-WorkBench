@@ -1,21 +1,32 @@
 #!/usr/bin/env python3
-"""应用图标门禁（plans/032 §六，精简到可机检项）：
-1 七个尺寸齐全；2 不透明底存在；3 源稿无文字；4 品牌中性 + 配色白名单；
-5 16pt 三节点连通域=3（单色 16pt 同样=3）；6 非文本对比度 >= 3:1；7 AppIcon.icon 三外观齐全。
+"""应用图标门禁（猫头鹰 + 交换机，Icon Composer 版）：
+1 七个尺寸齐全且像素尺寸正确；2 源稿透明底、四角透明、中心不透明；
+3 AppIcon.icon 是合法 Icon Composer 分层 schema，资源存在；
+4 16pt 仍有透明圆角与可辨识主体；5 浅/深/着色预览齐全；
+6 源稿/文档/契约品牌中性；7 Tauri bundle 图标与资产同步；8 .icns 魔数正确。
 """
 from __future__ import annotations
 
 import argparse
 import json
 import re
+import shutil
 import struct
 import sys
+import tempfile
 import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets/icon"
 SIZES = [16, 32, 64, 128, 256, 512, 1024]
+PREVIEWS = ["icon_1024_dark.png", "icon_1024_tinted.png"]
+TAURI_MAP = {
+    "32x32.png": "icon_32.png",
+    "128x128.png": "icon_128.png",
+    "128x128@2x.png": "icon_256.png",
+    "icon.png": "icon_1024.png",
+}
 
 
 def decode_png(path: Path) -> tuple[int, int, list[list[tuple[int, int, int, int]]]]:
@@ -80,32 +91,6 @@ def decode_png(path: Path) -> tuple[int, int, list[list[tuple[int, int, int, int
     return w, h, rows
 
 
-def luma(rgb: tuple[int, int, int, int]) -> float:
-    r, g, b = rgb[:3]
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b
-
-
-def components(mask: list[list[bool]]) -> int:
-    h = len(mask)
-    w = len(mask[0])
-    seen = [[False] * w for _ in range(h)]
-    count = 0
-    for y in range(h):
-        for x in range(w):
-            if mask[y][x] and not seen[y][x]:
-                count += 1
-                stack = [(y, x)]
-                seen[y][x] = True
-                while stack:
-                    cy, cx = stack.pop()
-                    for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                        ny, nx = cy + dy, cx + dx
-                        if 0 <= ny < h and 0 <= nx < w and mask[ny][nx] and not seen[ny][nx]:
-                            seen[ny][nx] = True
-                            stack.append((ny, nx))
-    return count
-
-
 def srgb_lum(rgb: tuple[int, int, int]) -> float:
     def f(c: int) -> float:
         v = c / 255.0
@@ -114,8 +99,8 @@ def srgb_lum(rgb: tuple[int, int, int]) -> float:
     return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
 
 
-def contrast(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
-    la, lb = srgb_lum(a[:3]), srgb_lum(b[:3])
+def contrast(a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
+    la, lb = srgb_lum(a), srgb_lum(b)
     hi, lo = max(la, lb), min(la, lb)
     return (hi + 0.05) / (lo + 0.05)
 
@@ -125,99 +110,174 @@ def check(root: Path = ROOT) -> list[str]:
     assets = root / "assets/icon"
     png_dir = assets / "png"
     for s in SIZES:
-        if not (png_dir / f"icon_{s}.png").exists():
+        p = png_dir / f"icon_{s}.png"
+        if not p.exists():
             errs.append(f"缺尺寸 icon_{s}.png")
+            continue
+        try:
+            w, h, _ = decode_png(p)
+            if (w, h) != (s, s):
+                errs.append(f"icon_{s}.png 尺寸为 {w}x{h}")
+        except Exception as e:  # noqa: BLE001
+            errs.append(f"icon_{s}.png 无法解析：{e}")
+    for name in PREVIEWS:
+        p = png_dir / name
+        if not p.exists():
+            errs.append(f"缺外观预览 {name}")
+        else:
+            try:
+                w, h, _ = decode_png(p)
+                if (w, h) != (1024, 1024):
+                    errs.append(f"{name} 尺寸为 {w}x{h}")
+            except Exception as e:  # noqa: BLE001
+                errs.append(f"{name} 无法解析：{e}")
     if errs:
         return errs
-    svg = (assets / "icon-source.svg").read_text(encoding="utf-8")
-    if re.search(r"<\s*(text|tspan)\b", svg, re.I):
-        errs.append("源稿含文字元素")
-    palette_text = (root / "contracts/icon-palette.yaml").read_text(encoding="utf-8")
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from check_brand_neutral import count_detail
-    for label, txt in (("源稿", svg), ("配色契约", palette_text)):
-        m, b = count_detail(txt)[:2]
-        if m or b:
-            errs.append(f"{label}含厂商字样/真实型号")
-    for hexv in re.findall(r'"#([0-9A-Fa-f]{6})"', palette_text):
-        if f"#{hexv.upper()}" in svg.upper() and hexv.upper() in ("E60012", "00843D", "C8102E"):
-            errs.append(f"源稿命中竞品避让色 #{hexv}")
 
-    w16, h16, rows16 = decode_png(png_dir / "icon_16.png")
-    if (w16, h16) != (16, 16):
-        errs.append("icon_16 尺寸不对")
-    alpha_min = min(p[3] for row in rows16 for p in row)
-    if alpha_min != 255:
-        errs.append(f"icon_16 背景非不透明（alpha_min={alpha_min}）")
-    mask16 = [[luma(rows16[y][x]) < 145 for x in range(16)] for y in range(16)]
-    c16 = components(mask16)
-    if c16 != 3:
-        errs.append(f"16pt 三节点连通域={c16}（期望 3）")
-
-    m_assets = assets / "AppIcon.icon/Assets"
-    if not (png_dir / "icon_16_mono.png").exists():
-        errs.append("缺单色 16pt 图")
+    # 源稿：透明底、四角透明、中心不透明
+    src_path = assets / "icon-source.png"
+    if not src_path.exists():
+        errs.append("缺源稿 icon-source.png")
     else:
-        _, _, mrows = decode_png(png_dir / "icon_16_mono.png")
-        mmask = [[luma(mrows[y][x]) > 170 for x in range(16)] for y in range(16)]
-        cm = components(mmask)
-        if cm != 3:
-            errs.append(f"单色 16pt 三节点连通域={cm}（期望 3）")
+        w, h, rows = decode_png(src_path)
+        if w != h or w < 1024:
+            errs.append(f"源稿尺寸不合规：{w}x{h}")
+        else:
+            for x, y in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1), (5, 5), (w - 6, 5)):
+                if rows[y][x][3] != 0:
+                    errs.append(f"源稿角点 ({x},{y}) 非透明（alpha={rows[y][x][3]}）")
+                    break
+            if rows[h // 2][w // 2][3] != 255:
+                errs.append("源稿中心不透明区域缺失")
+            opaque = sum(1 for y in range(0, h, 8) for x in range(0, w, 8) if rows[y][x][3] > 240)
+            total = ((h + 7) // 8) * ((w + 7) // 8)
+            ratio = opaque / total
+            if not (0.25 <= ratio <= 0.85):
+                errs.append(f"源稿主体占比异常：{ratio:.2f}")
 
-    # icon.json 三外观 + 不透明底
+    # AppIcon.icon：真 Icon Composer schema
     icon_json = assets / "AppIcon.icon/icon.json"
     if not icon_json.exists():
         errs.append("缺 AppIcon.icon/icon.json")
     else:
-        meta = json.loads(icon_json.read_text(encoding="utf-8"))
-        apps = set(meta.get("appearances", []))
-        if not {"default", "dark", "mono"} <= apps:
-            errs.append(f"AppIcon 三外观不齐：{sorted(apps)}")
-        bg_layers = [l for l in meta.get("layers", []) if l.get("kind") == "background" and l.get("opaque") is True]
-        if not bg_layers:
-            errs.append("AppIcon 缺 opaque=true 背景层")
-        for rel in ["Assets/background-default.png", "Assets/background-dark.png", "Assets/mono.png"]:
-            if not (assets / "AppIcon.icon" / rel).exists():
-                errs.append(f"AppIcon 缺资源 {rel}")
-        mono_png = assets / "AppIcon.icon/Assets/mono.png"
-        if mono_png.exists():
-            _, _, mr = decode_png(mono_png)
-            sample = [px for row in mr[::64] for px in row[::64]]
-            if max(abs(p[0] - p[1]) + abs(p[1] - p[2]) for p in sample) > 8:
-                errs.append("Mono 资产含彩色信息（应在 Clear/Tinted 下不塌）")
+        try:
+            meta = json.loads(icon_json.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001
+            errs.append(f"icon.json 不是合法 JSON：{e}")
+            meta = {}
+        fill = meta.get("fill", {})
+        if not ("automatic-gradient" in fill or "linear-gradient" in fill):
+            errs.append("AppIcon.icon 缺合法 fill 渐变")
+        if "layers" in meta or "appearances" in meta:
+            errs.append("AppIcon.icon 仍是旧版三层 schema，不是 Icon Composer 格式")
+        groups = meta.get("groups")
+        if not isinstance(groups, list) or not groups:
+            errs.append("AppIcon.icon 缺 groups 分层")
+        else:
+            layers = 0
+            for g in groups:
+                for layer in g.get("layers", []):
+                    layers += 1
+                    name = layer.get("image-name")
+                    if not name:
+                        errs.append("AppIcon 分层缺 image-name")
+                        continue
+                    if not (assets / "AppIcon.icon/Assets" / name).exists():
+                        errs.append(f"AppIcon 缺资源 {name}")
+                    pos = layer.get("position", {})
+                    scale = pos.get("scale", 1)
+                    if not isinstance(scale, (int, float)) or not (0 < scale <= 1):
+                        errs.append(f"AppIcon 分层缩放不合规：{scale}")
+            if layers == 0:
+                errs.append("AppIcon.icon groups 内没有 layer")
+        squares = meta.get("supported-platforms", {}).get("squares", [])
+        if "macOS" not in squares:
+            errs.append("AppIcon.icon 未声明支持 macOS")
 
-    # 对比度：节点合成色 vs 背景
-    ratio = contrast((0x55, 0x69, 0x8F, 255), (0xEE, 0xF2, 0xF8, 255))
+    # 16pt：透明圆角 + 中心不透明 + 16pt 仍有明暗层次
+    _, _, r16 = decode_png(png_dir / "icon_16.png")
+    if r16[0][0][3] != 0 or r16[15][15][3] != 0:
+        errs.append("icon_16 四角未保持透明圆角")
+    if r16[8][8][3] != 255:
+        errs.append("icon_16 中心不透明")
+    lumas = [0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2] for row in r16 for p in row if p[3] > 200]
+    if not lumas or max(lumas) - min(lumas) < 20:
+        errs.append("icon_16 主体缺乏明暗层次")
+
+    # 品牌中性 + 配色契约
+    palette_text = (root / "contracts/icon-palette.yaml").read_text(encoding="utf-8")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from check_brand_neutral import count_detail
+    doc_text = (assets / "README.md").read_text(encoding="utf-8")
+    for label, txt in (("图标说明", doc_text), ("图标配置", icon_json.read_text(encoding="utf-8") if icon_json.exists() else ""), ("配色契约", palette_text)):
+        m, b = count_detail(txt)[:2]
+        if m or b:
+            errs.append(f"{label}含厂商字样/真实型号")
+    avoid = set(re.findall(r'hex:\s*"(#[0-9A-Fa-f]{6})"', palette_text))
+    low = doc_text.upper()
+    for hx in avoid:
+        if hx.upper() in low:
+            errs.append(f"图标说明命中竞品避让色 {hx}")
+
+    # 对比度：主体深靛蓝 vs 浅色背景
+    ratio = contrast((0x17, 0x23, 0x3A), (0xF4, 0xF7, 0xFB))
     if ratio < 3.0:
-        errs.append(f"节点/背景对比度 {ratio:.2f} < 3.0")
-    print(f"icon: sizes={len(SIZES)} 16pt_components={c16} contrast={ratio:.2f}")
+        errs.append(f"主体/背景对比度 {ratio:.2f} < 3.0")
+
+    # Tauri bundle 图标与资产同步 + icns 魔数
+    tauri = root / "ui-tauri/src-tauri/icons"
+    for dst, src in TAURI_MAP.items():
+        dp, sp = tauri / dst, png_dir / src
+        if not dp.exists():
+            errs.append(f"缺 Tauri 图标 {dst}")
+        elif not sp.exists() or dp.read_bytes() != sp.read_bytes():
+            errs.append(f"Tauri 图标与资产不同步：{dst} != png/{src}")
+    icns = assets / "AppIcon.icns"
+    if not icns.exists() or icns.read_bytes()[:4] != b"icns":
+        errs.append("缺有效 AppIcon.icns")
+    elif not (tauri / "icon.icns").exists() or (tauri / "icon.icns").read_bytes() != icns.read_bytes():
+        errs.append("Tauri icon.icns 与 AppIcon.icns 不同步")
+
+    print(f"icon: sizes={len(SIZES)} previews={len(PREVIEWS)} contrast={ratio:.2f}")
     return errs
 
 
 def self_test() -> int:
-    cases = [
-        ("正例真实资产", check(ROOT), 0),
-    ]
     ok = True
-    for name, errs, want in cases:
-        if bool(errs) != bool(want):
-            ok = False
-            print(f"SELFTEST FAIL {name}: {errs}")
-        else:
-            print(f"SELFTEST PASS {name}")
-    # 负向：临时改一份源稿含文字 / 品牌字样
-    import tempfile, shutil
+    errs = check(ROOT)
+    if errs:
+        ok = False
+        print(f"SELFTEST FAIL 正例真实资产: {errs}")
+    else:
+        print("SELFTEST PASS 正例真实资产")
     with tempfile.TemporaryDirectory() as td:
         r = Path(td)
         shutil.copytree(ROOT / "assets/icon", r / "assets/icon")
+        shutil.copytree(ROOT / "ui-tauri/src-tauri/icons", r / "ui-tauri/src-tauri/icons")
         (r / "contracts").mkdir(parents=True)
         shutil.copy(ROOT / "contracts/icon-palette.yaml", r / "contracts/icon-palette.yaml")
-        (r / "assets/icon/icon-source.svg").write_text("<svg><text>x</text></svg>", encoding="utf-8")
-        if not check(r):
-            ok = False
-            print("SELFTEST FAIL 负向含文字未拦截")
-        else:
-            print("SELFTEST PASS 负向含文字被拦截")
+        cases = [
+            ("缺 32 尺寸", lambda: (r / "assets/icon/png/icon_32.png").unlink()),
+            ("AppIcon 缺分层资源", lambda: (r / "assets/icon/AppIcon.icon/Assets/owl.png").unlink()),
+            ("Tauri 图标不同步", lambda: (r / "ui-tauri/src-tauri/icons/icon.png").write_bytes((r / "assets/icon/png/icon_512.png").read_bytes())),
+            ("缺 icns", lambda: (r / "assets/icon/AppIcon.icns").unlink()),
+        ]
+        for label, mutate in cases:
+            backup = Path(td) / "case"
+            if backup.exists():
+                shutil.rmtree(backup)
+            shutil.copytree(r / "assets/icon", backup)
+            mutate()
+            got = check(r)
+            if not got:
+                ok = False
+                print(f"SELFTEST FAIL 负向未拦截：{label}")
+            else:
+                print(f"SELFTEST PASS 负向拦截：{label}")
+            shutil.rmtree(r / "assets/icon")
+            shutil.copytree(backup, r / "assets/icon")
+            if label == "Tauri 图标不同步":
+                (r / "ui-tauri/src-tauri/icons/icon.png").write_bytes((r / "assets/icon/png/icon_1024.png").read_bytes())
     return 0 if ok else 1
 
 
