@@ -1209,6 +1209,8 @@ def _check_r(root: Path, script: Path | None = None) -> Dict[str, str]:
     if proc.returncode != 0:
         reason = (proc.stderr or proc.stdout).strip().splitlines()
         tail = reason[-1] if reason else "unknown"
+        if proc.returncode == 124:
+            return _check("R_gate", FAIL, f"measure_r 超时（60s）：{tail}")
         return _check("R_gate", SKIP, f"本地数据不齐备：{tail}")
     match = re.search(r"R（正式口径）\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*%", proc.stdout)
     if not match:
@@ -2215,6 +2217,7 @@ _CHECK_GROUPS = {
     "governance_auth": "process",
     "product_core": "product",
     "review_escalation": "process",
+    "verdict_vocabulary": "process",
 }
 
 
@@ -2298,7 +2301,7 @@ def _check_review_escalation(root: Path) -> Dict[str, str]:
     """plans/025：同一事项连续 2 轮非放行且未写入 questions.md → REFERENCE 提示（不阻断）。"""
     review = root / ".local" / "009-review.md"
     if not review.is_file():
-        return _check("review_escalation", PASS, "无本机审查留痕，跳过升级检查")
+        return _check("review_escalation", SKIP, "无本机审查留痕，无法执行升级检查（不记 PASS）")
     rows = []
     for lineno, line in enumerate(review.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
         if not line.startswith("REVIEW-TRACE"):
@@ -2311,7 +2314,7 @@ def _check_review_escalation(root: Path) -> Dict[str, str]:
         rows.append((lineno, v.group(1).upper(), (matter.group(1) if matter else "default"),
                      reviewer.group(1) if reviewer else ""))
     if not rows:
-        return _check("review_escalation", PASS, "审查留痕无机读行，跳过")
+        return _check("review_escalation", SKIP, "审查留痕无机读行，无法执行升级检查（不记 PASS）")
     grouped: Dict[str, List[Tuple[int, str, str, str]]] = {}
     for row in rows:
         grouped.setdefault(row[2], []).append(row)
@@ -2330,6 +2333,37 @@ def _check_review_escalation(root: Path) -> Dict[str, str]:
                       "连续两轮非放行且未升级到 docs/agent/questions.md：" + "、".join(pending[:5]))
     return _check("review_escalation", PASS, "无连续两轮未升级的审查环事项")
 
+def _check_verdict_vocabulary(root: Path) -> Dict[str, str]:
+    """plans/029：新机读审查行 verdict 只取四态；带 round= 的旧 schema 行整行跳过（append-only 不改历史）。"""
+    review = root / ".local" / "009-review.md"
+    if not review.is_file():
+        return _check("verdict_vocabulary", SKIP, "无本机审查留痕，无法检查 verdict 词表（不记 PASS）")
+    allowed = {"APPROVE", "PARTIAL", "REVISE", "BLOCK"}
+    legacy = {"ALLOW", "ESCALATE", "CONDITIONAL", "PENDING"}
+    bad = []
+    machine = 0
+    for lineno, line in enumerate(review.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+        core = line.strip().strip("*").strip()
+        is_trace = core.startswith("REVIEW-TRACE")
+        is_standalone = bool(re.fullmatch(r"verdict=[A-Za-z][A-Za-z0-9_-]*", core))
+        if not (is_trace or is_standalone):
+            continue
+        if is_trace and "round=" in core:
+            continue
+        m = re.search(r"(?:^|\s)verdict=([A-Za-z][A-Za-z0-9_-]*)", core)
+        if not m:
+            continue
+        raw = m.group(1)
+        if raw != raw.upper():
+            continue
+        machine += 1
+        if raw not in allowed and raw not in legacy:
+            bad.append(f"行{lineno}: verdict={raw}")
+    if bad:
+        return _check("verdict_vocabulary", FAIL, "词表外 verdict：" + "；".join(bad[:10]))
+    if machine == 0:
+        return _check("verdict_vocabulary", SKIP, "审查留痕无可校验新机读 verdict 行（不记 PASS）")
+    return _check("verdict_vocabulary", PASS, f"已校验 {machine} 条新机读 verdict，四态外 0（旧 round=/ALLOW 等旧 schema 只读兼容）")
 
 def evaluate_m0(root: Path) -> Dict[str, Any]:
     checks = [
@@ -2366,6 +2400,7 @@ def evaluate_m0(root: Path) -> Dict[str, Any]:
         _check_governance_auth(root),
         _check_product_core(root),
         _check_review_escalation(root),
+        _check_verdict_vocabulary(root),
     ]
     for c in checks:
         c["group"] = _CHECK_GROUPS.get(c["name"], "process")
@@ -3146,6 +3181,68 @@ def _self_test() -> int:
             "audit_check:\n  npm_latest_vs_lock: [\"x\"]\n",
             encoding="utf-8")
         cases.append(("V26-1 audit 容器非 dict → FAIL（非崩溃）", _check_tech(holder)["status"] == FAIL))
+
+    # V27（plans/024/025/028/029/030）：治理四检查必须真正接入自测，且缺数据不得伪装 PASS
+    with tempfile.TemporaryDirectory() as td:
+        holder = Path(td)
+        (holder / "docs" / "agent").mkdir(parents=True)
+        for fn in ("decisions.md", "questions.md", "assumptions.md"):
+            (holder / "docs" / "agent" / fn).write_text("# ok\n", encoding="utf-8")
+        (holder / "AGENTS.md").write_text(
+            "审查环强制出口 候选集审查 授权前置 审查结论四态判据\n", encoding="utf-8")
+        cases.append(("V27-1 governance_docs 齐备 → PASS", _check_governance_docs(holder)["status"] == PASS))
+        (holder / "docs" / "agent" / "assumptions.md").unlink()
+        cases.append(("V27-1 governance_docs 缺件 → FAIL", _check_governance_docs(holder)["status"] == FAIL))
+
+        (holder / "plans").mkdir()
+        for name in _GOVERNANCE_PLANS:
+            (holder / "plans" / name).write_text(
+                "authorization_source: user_confirmation\ndecision_ref: D-922\n"
+                "authorized_at: 2026-12-26\n", encoding="utf-8")
+        cases.append(("V27-2 governance_auth 三字段齐全 → PASS", _check_governance_auth(holder)["status"] == PASS))
+        (holder / "plans" / _GOVERNANCE_PLANS[0]).write_text(
+            "authorization_source: user_confirmation\nauthorized_at: 2026-12-26\n", encoding="utf-8")
+        cases.append(("V27-2 governance_auth 缺 decision_ref → FAIL", _check_governance_auth(holder)["status"] == FAIL))
+        (holder / "plans" / _GOVERNANCE_PLANS[0]).unlink()
+        # 空 plans 目录仍是 SKIP（不是 PASS）
+        for name in _GOVERNANCE_PLANS[1:]:
+            (holder / "plans" / name).unlink()
+        cases.append(("V27-2 governance_auth 无提案 → SKIP", _check_governance_auth(holder)["status"] == SKIP))
+
+        review = holder / ".local" / "009-review.md"
+        review.parent.mkdir()
+        cases.append(("V27-3 review_escalation 缺留痕 → SKIP",
+                      _check_review_escalation(holder)["status"] == SKIP))
+        review.write_text("REVIEW-TRACE matter=x reviewer=A verdict=REVISE\n"
+                          "REVIEW-TRACE matter=x reviewer=B verdict=REVISE\n", encoding="utf-8")
+        cases.append(("V27-3 review_escalation 两轮不同审查者未升级 → REFERENCE",
+                      _check_review_escalation(holder)["status"] == REFERENCE))
+        review.write_text("REVIEW-TRACE matter=x reviewer=A verdict=REVISE\n"
+                          "REVIEW-TRACE matter=x reviewer=A verdict=REVISE\n", encoding="utf-8")
+        cases.append(("V27-3 review_escalation 同一审查者 → PASS（不误报）",
+                      _check_review_escalation(holder)["status"] == PASS))
+
+        review.unlink()
+        cases.append(("V27-4 verdict_vocabulary 缺留痕 → SKIP",
+                      _check_verdict_vocabulary(holder)["status"] == SKIP))
+        review.write_text("REVIEW-TRACE matter=x reviewer=A verdict=APPROVE\n", encoding="utf-8")
+        cases.append(("V27-4 verdict_vocabulary 四态 → PASS",
+                      _check_verdict_vocabulary(holder)["status"] == PASS))
+        review.write_text("REVIEW-TRACE matter=x reviewer=A verdict=APPROVED\n", encoding="utf-8")
+        cases.append(("V27-4 verdict_vocabulary 词表外 APPROVED → FAIL",
+                      _check_verdict_vocabulary(holder)["status"] == FAIL))
+
+        # V27-5：measure_r 超时 rc=124 必须 FAIL，不得 SKIP
+        (holder / "scripts").mkdir()
+        stub = holder / "scripts" / "measure_r.py"
+        stub.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        orig_run = globals()["_run_with_timeout"]
+        globals()["_run_with_timeout"] = lambda *a, **k: subprocess.CompletedProcess([], 124, "", "TIME")
+        try:
+            timeout_res = _check_r(holder)
+        finally:
+            globals()["_run_with_timeout"] = orig_run
+        cases.append(("V27-5 measuring timeout rc=124 → FAIL", timeout_res["status"] == FAIL))
 
     failed = 0
     for name, ok in cases:

@@ -38,8 +38,16 @@ from check_brand_neutral import (  # noqa: E402
 
 # 旧厂商型号前缀运行期构造，避免本脚本自身在公开树留下可被扫到的字面前缀
 VENDOR_PREFIX = "".join(map(chr, [0x52, 0x47, 0x2D]))
-VENDOR_TOKEN_RE = re.compile(VENDOR_PREFIX + r"[A-Za-z0-9][A-Za-z0-9-]*", re.IGNORECASE)
-VENDOR_PREFIX_RE = re.compile(r"(?<![A-Za-z0-9])" + re.escape(VENDOR_PREFIX))
+VENDOR_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])" + VENDOR_PREFIX + r"[A-Za-z0-9][A-Za-z0-9-]*", re.IGNORECASE
+)
+VENDOR_PREFIX_RE = re.compile(
+    r"(?<![A-Za-z0-9])" + re.escape(VENDOR_PREFIX), re.IGNORECASE
+)
+BRAND_BYTES_RE = re.compile(BRAND_RE.pattern.encode("utf-8"), re.IGNORECASE)
+MODEL_BYTES_RE = re.compile(MODEL_RE.pattern.encode("ascii"))
+VENDOR_TOKEN_BYTES_RE = re.compile(VENDOR_TOKEN_RE.pattern.encode("ascii"), re.IGNORECASE)
+VENDOR_PREFIX_BYTES_RE = re.compile(VENDOR_PREFIX_RE.pattern.encode("ascii"), re.IGNORECASE)
 
 BRAND_FLEX = None
 
@@ -61,9 +69,33 @@ def _brand_flex_re() -> re.Pattern:
         if not alt:
             continue
         joiner = f"(?:{sep})?"
-        alts.append(joiner.join(_char_alt(c) for c in alt))
+        alts.append(joiner.join(_char_alt(c) for c in alt) + r"(?:ry|networks)?")
     BRAND_FLEX = re.compile("|".join(alts), re.IGNORECASE)
     return BRAND_FLEX
+
+
+BRAND_DOMAIN = None
+
+
+def _brand_domain_re() -> re.Pattern:
+    """带品牌子串的完整域名（含常见品牌后缀变体）统一替换为 BRAND.com。"""
+    global BRAND_DOMAIN
+    if BRAND_DOMAIN is not None:
+        return BRAND_DOMAIN
+    host = "(?:" + BRAND_RE.pattern + ")(?:ry|networks)?"
+    tld = r"(?:com\.cn|com|cn|net|feishu\.cn)"
+    BRAND_DOMAIN = re.compile(
+        r"(?i)(?<![A-Za-z0-9-])(?:(?:[A-Za-z0-9-]+\.)+(?:"
+        + host
+        + r")(?:\.(?:"
+        + tld
+        + r"))?|(?:"
+        + host
+        + r")\.(?:"
+        + tld
+        + r"))"
+    )
+    return BRAND_DOMAIN
 
 
 MODEL_FLEX = None
@@ -203,6 +235,7 @@ def scrub_text(text: str, model_map: dict[str, str]) -> str:
     text = _rewrite_pattern_defs(text)
     if _looks_like_detector(text):
         text = _scrub_detector_source(text)
+    text = _brand_domain_re().sub("BRAND.com", text)
     text = _brand_flex_re().sub("BRAND", text)
 
     def model_repl(m: re.Match) -> str:
@@ -225,13 +258,16 @@ def scrub_bytes(data: bytes, model_map: dict[str, str]) -> bytes:
         text = None
     if text is not None:
         return scrub_text(text, model_map).encode("utf-8")
-    # 非 UTF-8 二进制：只做字节级品牌/型号替换（保守处理，避免破坏二进制语义）
-    data = re.compile(BRAND_RE.pattern.encode("utf-8"), re.IGNORECASE).sub(b"BRAND", data)
-    data = re.compile(VENDOR_TOKEN_RE.pattern.encode("ascii"), re.IGNORECASE).sub(
-        b"MODEL-BIN", data
-    )
-    data = re.compile(MODEL_RE.pattern.encode("ascii")).sub(b"MODEL-BIN", data)
-    return data
+    # 非 UTF-8 二进制：品牌先按字节替换，再按 latin-1 1:1 映射做 ASCII 级版本/型号替换
+    data = BRAND_BYTES_RE.sub(b"BRAND", data)
+    text = data.decode("latin-1")
+    text = _brand_domain_re().sub("BRAND.com", text)
+    text = _brand_flex_re().sub("BRAND", text)
+    text = _model_flex_re().sub("MODEL-BIN", text)
+    text = VENDOR_TOKEN_RE.sub("MODEL-BIN", text)
+    text = MODEL_RE.sub("MODEL-BIN", text)
+    text = VENDOR_PREFIX_RE.sub("MODEL-", text)
+    return text.encode("latin-1")
 
 
 def _collect_tokens(text: str, tokens: set[str]) -> None:
@@ -315,6 +351,7 @@ def cmd_redact_msg(map_path: str) -> int:
     payload = json.loads(Path(map_path).read_text(encoding="utf-8"))
     model_map: dict[str, str] = payload["models"]
     text = sys.stdin.read()
+    text = _brand_domain_re().sub("BRAND.com", text)
     text = _brand_flex_re().sub("BRAND", text)
 
     def repl(m: re.Match) -> str:
@@ -331,6 +368,51 @@ def cmd_redact_msg(map_path: str) -> int:
     return 0
 
 
+def _pattern_hits_text(text: str) -> tuple[bool, bool]:
+    norm = normalize_brand_text(text)
+    brand = bool(
+        BRAND_RE.search(text)
+        or BRAND_RE.search(norm)
+        or _brand_flex_re().search(text)
+        or _brand_flex_re().search(norm)
+    )
+    model = bool(
+        VENDOR_TOKEN_RE.search(text)
+        or VENDOR_PREFIX_RE.search(text)
+        or MODEL_RE.search(text)
+        or _model_flex_re().search(text)
+        or VENDOR_TOKEN_RE.search(norm)
+        or VENDOR_PREFIX_RE.search(norm)
+        or MODEL_RE.search(norm)
+    )
+    return brand, model
+
+
+def _pattern_hits_bytes(data: bytes) -> tuple[bool, bool]:
+    """非 UTF-8 blob 的 fail-closed 字节级扫描：raw bytes + latin-1 归一/弹性模式。"""
+    latin = data.decode("latin-1")
+    norm = normalize_brand_text(latin)
+    brand = bool(
+        BRAND_BYTES_RE.search(data)
+        or BRAND_RE.search(norm)
+        or _brand_flex_re().search(latin)
+        or _brand_flex_re().search(norm)
+    )
+    model = bool(
+        MODEL_BYTES_RE.search(data)
+        or VENDOR_TOKEN_BYTES_RE.search(data)
+        or VENDOR_PREFIX_BYTES_RE.search(data)
+        or VENDOR_TOKEN_RE.search(latin)
+        or VENDOR_PREFIX_RE.search(latin)
+        or MODEL_RE.search(latin)
+        or _model_flex_re().search(latin)
+        or VENDOR_TOKEN_RE.search(norm)
+        or VENDOR_PREFIX_RE.search(norm)
+        or MODEL_RE.search(norm)
+    )
+    return brand, model
+
+
 def cmd_verify(repo: str) -> int:
     listing = git(repo, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)")
     shas = [
@@ -341,8 +423,9 @@ def cmd_verify(repo: str) -> int:
     raw = git(repo, "cat-file", "--batch", inp=("".join(s + "\n" for s in shas)).encode())
     bad_brand = 0
     bad_model = 0
+    non_utf8 = 0
     i = 0
-    for _ in shas:
+    for sha in shas:
         nl = raw.find(b"\n", i)
         header = raw[i:nl].split()
         size = int(header[2])
@@ -351,39 +434,53 @@ def cmd_verify(repo: str) -> int:
         try:
             text = body.decode("utf-8")
         except UnicodeDecodeError:
+            non_utf8 += 1
+            bh, mh = _pattern_hits_bytes(body)
+            if bh:
+                bad_brand += 1
+                if bad_brand <= 3:
+                    print(f"  [品牌命中/二进制] blob={sha}")
+            if mh:
+                bad_model += 1
+                if bad_model <= 3:
+                    print(f"  [型号命中/二进制] blob={sha}")
             continue
-        norm = normalize_brand_text(text)
-        if BRAND_RE.search(text) or BRAND_RE.search(norm) or _brand_flex_re().search(text):
+        bh, mh = _pattern_hits_text(text)
+        if bh:
             bad_brand += 1
             if bad_brand <= 3:
-                m = BRAND_RE.search(norm) or _brand_flex_re().search(text)
-                print(f"  [品牌命中] blob={shas[i - 1] if False else header[0].decode()} 示例={m.group(0)[:40]!r}")
-        if VENDOR_TOKEN_RE.search(text) or MODEL_RE.search(text) or MODEL_RE.search(norm):
+                print(f"  [品牌命中] blob={sha}")
+        if mh:
             bad_model += 1
             if bad_model <= 3:
-                m = VENDOR_TOKEN_RE.search(text) or MODEL_RE.search(text) or MODEL_RE.search(norm)
-                print(f"  [型号命中] blob={header[0].decode()} 示例={m.group(0)[:40]!r}")
+                print(f"  [型号命中] blob={sha}")
     msg = git(repo, "log", "--all", "--format=%B").decode("utf-8", "replace")
-    msg_norm = normalize_brand_text(msg)
-    if BRAND_RE.search(msg) or BRAND_RE.search(msg_norm):
+    mb, mm = _pattern_hits_text(msg)
+    if mb:
         bad_brand += 1
-    if VENDOR_TOKEN_RE.search(msg) or MODEL_RE.search(msg) or MODEL_RE.search(msg_norm):
+    if mm:
         bad_model += 1
     paths = git(repo, "rev-list", "--objects", "--all").decode("utf-8", "replace")
-    if BRAND_RE.search(paths) or VENDOR_TOKEN_RE.search(paths):
+    path_bad = bool(
+        BRAND_RE.search(paths)
+        or VENDOR_TOKEN_RE.search(paths)
+        or VENDOR_PREFIX_RE.search(paths)
+        or MODEL_RE.search(paths)
+    )
+    if path_bad:
         print("EXPORT_DEEP_SCAN_FAIL：可达对象路径里仍有品牌/型号前缀")
         return 1
     if bad_brand or bad_model:
         print(
             f"EXPORT_DEEP_SCAN_FAIL：blob/提交信息深度扫描命中 品牌={bad_brand} 型号={bad_model}"
+            f"（非UTF-8 blob={non_utf8} 已字节级扫描）"
         )
         return 1
     print(
-        f"EXPORT_DEEP_SCAN_OK：blob {len(shas)} 个 + 全部提交信息，"
+        f"EXPORT_DEEP_SCAN_OK：blob {len(shas)} 个（含非UTF-8 {non_utf8} 个字节级扫描） + 全部提交信息，"
         "原文与转义/拼接归一后品牌命中 0、型号与前缀命中 0、对象路径命中 0"
     )
     return 0
-
 
 def main() -> int:
     if len(sys.argv) == 4 and sys.argv[1] == "prepare":

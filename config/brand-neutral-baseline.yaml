@@ -2,7 +2,7 @@
 # 目标：全部归零。每次清理一批后跑 `--tighten`，基线只降不升。
 # 为什么允许非零：存量分布在 AGENTS.md（决策证据）、contracts（取证 URL 里的型号）、
 # scripts（测试夹具与前缀规则），逐条改会动到证据或逻辑，需按轮次处理；基线是账，不是豁免。
-# 当前合计：可清型号 218 处 / 证据内型号 25 处 / 可清品牌 63 处 / 证据内品牌 34 处，覆盖 33 个文件。
+# 当前合计：可清型号 633 处 / 证据内型号 30 处 / 可清品牌 63 处 / 证据内品牌 34 处，覆盖 56 个文件。
 # 分类口径（C-87-1 / M-91-1）：四列 = 可清型号 / 证据内型号 / 可清品牌 / 证据内品牌。
 #   `*_evidence` 落在 URL / 取证字段内（`productModel=MODEL-…`、域名），删了链接打不开（R-13），
 #   只能由用户裁决，不算「可清债」。归零指的是 `model` 与 `brand` 这两列（型号与品牌同构）。
@@ -46,37 +46,77 @@ files:
     brand: 9
     brand_evidence: 0
   - path: contracts/composition-graph.yaml
-    model: 27
-    model_evidence: 5
+    model: 32
+    model_evidence: 9
     brand: 0
     brand_evidence: 5
+  - path: contracts/demand-schema.yaml
+    model: 1
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
   - path: contracts/device-admission.yaml
-    model: 69
-    model_evidence: 20
+    model: 125
+    model_evidence: 21
     brand: 0
     brand_evidence: 24
   - path: contracts/error-codes.yaml
-    model: 2
+    model: 7
     model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: contracts/power-gate.yaml
-    model: 6
+    model: 30
     model_evidence: 0
     brand: 0
     brand_evidence: 1
   - path: contracts/sku-capability.yaml
-    model: 5
+    model: 9
     model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: contracts/sku-roles.yaml
-    model: 1
+    model: 3
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+  - path: contracts/slot-model.yaml
+    model: 2
     model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: contracts/supersessions.yaml
     model: 1
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+  - path: core/fetch/src/official_backfill.rs
+    model: 3
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+  - path: core/ingest/src/lib.rs
+    model: 2
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+  - path: core/ingest/src/plan.rs
+    model: 1
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+  - path: core/ingest/tests/nlq.rs
+    model: 3
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+  - path: core/registry/slot-registry.yaml
+    model: 1
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+  - path: decision-log.md
+    model: 2
     model_evidence: 0
     brand: 0
     brand_evidence: 0
@@ -86,12 +126,12 @@ files:
     brand: 1
     brand_evidence: 0
   - path: scripts/analyze_sc_optical.py
-    model: 1
+    model: 2
     model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: scripts/backfill_edge_evidence.py
-    model: 4
+    model: 5
     model_evidence: 0
     brand: 0
     brand_evidence: 0
@@ -100,8 +140,13 @@ files:
     model_evidence: 0
     brand: 0
     brand_evidence: 0
+  - path: scripts/build_port_profile.py
+    model: 2
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
   - path: scripts/bulk_dump_spec.py
-    model: 1
+    model: 3
     model_evidence: 0
     brand: 0
     brand_evidence: 0
@@ -116,17 +161,37 @@ files:
     brand: 0
     brand_evidence: 0
   - path: scripts/check_consistency.py
-    model: 15
+    model: 22
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+  - path: scripts/check_gate_override.py
+    model: 2
     model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: scripts/check_property.py
-    model: 33
+    model: 43
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+  - path: scripts/classify_role.py
+    model: 2
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+  - path: scripts/desensitize_probes.py
+    model: 1
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+  - path: scripts/fix_combo_from_dump.py
+    model: 1
     model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: scripts/gen_capability.py
-    model: 32
+    model: 37
     model_evidence: 0
     brand: 0
     brand_evidence: 0
@@ -135,13 +200,18 @@ files:
     model_evidence: 0
     brand: 2
     brand_evidence: 0
+  - path: scripts/label_roles.py
+    model: 4
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
   - path: scripts/mark_unreproducible_evidence.py
     model: 1
     model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: scripts/model_tokens.py
-    model: 3
+    model: 6
     model_evidence: 0
     brand: 0
     brand_evidence: 0
@@ -150,20 +220,45 @@ files:
     model_evidence: 0
     brand: 0
     brand_evidence: 0
+  - path: scripts/scan_port_conflict.py
+    model: 22
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
   - path: spikes/pick/audit_diff_amount.py
     model: 0
     model_evidence: 0
     brand: 6
+    brand_evidence: 0
+  - path: spikes/pick/audit_diff_cause.py
+    model: 4
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+  - path: spikes/pick/audit_frame.py
+    model: 5
+    model_evidence: 0
+    brand: 0
     brand_evidence: 0
   - path: spikes/pick/audit_ports.py
     model: 0
     model_evidence: 0
     brand: 0
     brand_evidence: 1
+  - path: spikes/pick/export_bom.py
+    model: 5
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
   - path: spikes/pick/export_quote.py
-    model: 0
+    model: 1
     model_evidence: 0
     brand: 3
+    brand_evidence: 0
+  - path: spikes/pick/export_xlsx.py
+    model: 3
+    model_evidence: 0
+    brand: 0
     brand_evidence: 0
   - path: spikes/pick/fetch_capacity.py
     model: 0
@@ -180,28 +275,51 @@ files:
     model_evidence: 0
     brand: 0
     brand_evidence: 1
+  - path: spikes/pick/frame_fill.py
+    model: 36
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
   - path: spikes/pick/load_sku.py
-    model: 0
+    model: 1
     model_evidence: 0
     brand: 2
     brand_evidence: 0
   - path: spikes/pick/nl2plan.py
-    model: 0
+    model: 7
     model_evidence: 0
     brand: 18
     brand_evidence: 0
+  - path: spikes/pick/nl_selftest.py
+    model: 13
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
   - path: spikes/pick/pick_any.py
-    model: 1
+    model: 141
     model_evidence: 0
     brand: 20
     brand_evidence: 0
   - path: spikes/pick/pick_bom.py
-    model: 0
+    model: 7
     model_evidence: 0
     brand: 1
+    brand_evidence: 0
+  - path: spikes/pick/pick_case1.py
+    model: 13
+    model_evidence: 0
+    brand: 0
     brand_evidence: 0
   - path: spikes/pick/pick_engine.py
-    model: 3
+    model: 8
     model_evidence: 0
     brand: 1
     brand_evidence: 0
+  - path: ui-tauri/package-lock.json
+    model: 1
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+
+# 最近一次 --force 的上升理由（N-114-2）：
+#   D-923 P1-1：检测器型号口径扩展到仓库实际非RG型号族（YS/NBF/NBS/M/MF/NIS/OM/PA/GE/1600/6000），私有仓基线随检测面扩大上调；公开导出仍要求清零

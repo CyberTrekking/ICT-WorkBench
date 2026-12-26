@@ -57,8 +57,15 @@ fail() { echo "EXPORT_PUBLIC_FAIL：$*" >&2; exit 1; }
 src_commits=$(git rev-list --all --count)
 [ "${src_commits}" -gt 0 ] || fail "源仓没有提交"
 
+PUBLIC_ORIGIN="${PUBLIC_ORIGIN:-https://github.com/CyberTrekking/ICT-WorkBench.git}"
+
 echo "== 克隆（--no-local 避免硬链接共用对象）=="
 git clone --no-local -q . "$OUT/pub" || fail "克隆失败"
+# 只保留默认 main 本地分支：去掉源仓远端跟踪引用（含历史 backup/pre-scrub 分支），
+# 避免 filter-branch --all 把 backup 引用一起带进导出副本，也避免 origin 指向本地私有仓。
+git -C "$OUT/pub" remote remove origin >/dev/null 2>&1 || true
+git -C "$OUT/pub" for-each-ref --format='%(refname)' refs/remotes/ \
+  | while read -r r; do [ -n "$r" ] && git -C "$OUT/pub" update-ref -d "$r"; done
 
 # 路径过滤用 **icase 通配**，不是精确路径（round 247 Q3）：
 #   精确路径只清 `config/param-field-important.tsv` 一种写法；
@@ -81,6 +88,9 @@ git -C "$OUT/pub" for-each-ref --format='%(refname)' refs/original/ \
   | while read -r r; do git -C "$OUT/pub" update-ref -d "$r"; done
 git -C "$OUT/pub" reflog expire --expire=now --all >/dev/null 2>&1
 git -C "$OUT/pub" gc --prune=now --quiet >/dev/null 2>&1 || fail "gc 失败"
+git -C "$OUT/pub" remote add origin "$PUBLIC_ORIGIN" || fail "设置公开仓 origin 失败"
+rem_refs=$(git -C "$OUT/pub" for-each-ref --format='%(refname)' refs/remotes/ | tr '\n' ' ')
+[ -z "$rem_refs" ] || fail "导出副本仍残留远端跟踪引用：${rem_refs}"
 
 echo "== 深度扫描（全部可达 blob 原文 + 转义/拼接归一 + 提交信息 + 对象路径）=="
 deep_out=$(python3 "${ROOT}/scripts/_export_scrub.py" verify "${OUT}/pub" 2>&1)
@@ -97,12 +107,15 @@ brand_rc=0
 ( cd "$OUT/pub" && python3 scripts/check_brand_history.py >/dev/null 2>&1 ) || brand_rc=$?
 neutral_rc=0
 abs_line=""
-( cd "$OUT/pub" && python3 scripts/check_brand_neutral.py >/tmp/exp_neutral.log 2>&1 ) || neutral_rc=$?
+neutral_log="${OUT}/neutral.log"
+( cd "$OUT/pub" && python3 scripts/check_brand_neutral.py >"$neutral_log" 2>&1 ) || neutral_rc=$?
 # round 249 Q3：判据必须与工具自己写明的目标一致——工具的归零目标是「**可清两列**」，
 # 「证据内」是 URL / 取证字段、删了链接打不开（R-13），「白名单」是检测器自身必须持有的正则。
 # 原写法按「全量」判，等于把 29 + 43 + 13 = 85 处结构上不可清零的也算进去 —— 永不通过的开关。
 # 这里改判「可清两列 = 0」，证据内 / 白名单单列出来给人确认「确实是原文引用」。
-clear_line=$(grep -o '可清型号 [0-9]* / 证据内型号 [0-9]* / 可清品牌 [0-9]* / 证据内品牌 [0-9]*' /tmp/exp_neutral.log | head -1)
+clear_line=$(grep -o '可清型号 [0-9]* / 证据内型号 [0-9]* / 可清品牌 [0-9]* / 证据内品牌 [0-9]*' "$neutral_log" | tail -1)
+if [ "$neutral_rc" -ne 0 ]; then tail -12 "$neutral_log" >&2; fi
+rm -f "$neutral_log"
 num() { printf '%s' "$clear_line" | grep -o "$1 [0-9]*" | grep -o '[0-9]*' | head -1; }
 clear_model=$(num 可清型号);  clear_model=${clear_model:-0}
 evid_model=$(num 证据内型号); evid_model=${evid_model:-0}
@@ -221,6 +234,8 @@ check_brand_neutral.py rc=${neutral_rc}（棘轮口径：相对基线没新增�
 历史扫描自检：${hist_scan_err:-OK（git grep 退出码全为 0/1，未出现仪器错误）}
 正则语义对照：${pat_equiv:-OK（HEAD 树上 Python 与 git grep -E 的命中文件集合完全相等）}
 深度扫描：${deep_out}
+导出副本 origin：$(git -C "$OUT/pub" remote get-url origin)
+导出副本引用：$(git -C "$OUT/pub" for-each-ref --format="%(refname)" | tr "\n" " ")
 EOF
 [ "${deep_rc}" -eq 0 ] || fail "深度扫描未过（rc=${deep_rc}）：${deep_out}"
 
