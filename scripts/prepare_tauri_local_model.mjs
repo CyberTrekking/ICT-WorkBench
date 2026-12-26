@@ -19,7 +19,7 @@ for (const [cmd, prefix] of candidates) {
     lastErr = probe.error ? String(probe.error) : `exit ${probe.status}`;
     continue;
   }
-  const r = spawnSync(cmd, [...prefix, script, ...process.argv.slice(2)], { stdio: "inherit" });
+  const r = spawnSync(cmd, [...prefix, script, ...process.argv.slice(2)], { stdio: "inherit", env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" } });
   process.exit(r.status ?? 1);
 }
 console.error(`PREPARE_LOCAL_MODEL 失败：找不到可用的 Python 3（${lastErr || "未安装"}）`);

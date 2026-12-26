@@ -34,6 +34,8 @@ jobs:
       ICTWB_LOCAL_MODEL_SOURCE: ${{ github.workspace }}/.release-inputs/local-model
       ICTWB_PRIVATE_INPUTS_REPO: CyberTrekking/ICT-WorkBench-private-archive
       ICTWB_PRIVATE_INPUTS_TAG: build-inputs-v1
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
       PLATFORM: ${{ matrix.platform }}
     strategy:
       fail-fast: false
