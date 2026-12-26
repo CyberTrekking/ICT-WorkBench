@@ -1,0 +1,10 @@
+{
+  "productName": "Yipeidan",
+  "bundle": {
+    "linux": {
+      "deb": {
+        "desktopTemplate": "linux/yipeidan.desktop"
+      }
+    }
+  }
+}
