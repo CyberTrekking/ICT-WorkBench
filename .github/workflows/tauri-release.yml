@@ -36,6 +36,7 @@ jobs:
       ICTWB_PRIVATE_INPUTS_TAG: build-inputs-v1
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
+      TAURI_CLI_VERBOSITY: "1"
       PLATFORM: ${{ matrix.platform }}
     strategy:
       fail-fast: false
