@@ -43,9 +43,10 @@ jobs:
         include:
           - os: macos-15
             platform: macos-arm64
-            bundles: dmg
+            bundles: app
             artifact_glob: |
               ui-tauri/src-tauri/target/release/bundle/dmg/*.dmg
+              ui-tauri/src-tauri/target/release/bundle/macos/*.zip
           - os: windows-latest
             platform: windows-x64
             bundles: nsis
@@ -120,7 +121,10 @@ jobs:
         run: npm test
       - name: Prepare bundled resources
         working-directory: ui-tauri
-        run: npm run prepare-ocr && npm run prepare-data && npm run prepare-local-model
+        run: |
+          npm run prepare-ocr && npm run prepare-data && npm run prepare-local-model
+          # 公开仓版本可能对 reason 文案做品牌中性化处理，以仓库当前文件覆盖归档内同名文件，保证包内与源一致
+          cp ../core/registry/slot-registry.yaml src-tauri/resources/data/core/registry/slot-registry.yaml
       - name: Run Rust tests
         run: cargo test --manifest-path ui-tauri/src-tauri/Cargo.toml --lib
       - name: Build release bundle
@@ -131,6 +135,31 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
         run: npm run tauri:build -- --bundles ${{ matrix.bundles }}
+      - name: Package macOS DMG and ZIP
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="ui-tauri/src-tauri/target/release/bundle/macos/易配单.app"
+          ZIP="ui-tauri/src-tauri/target/release/bundle/macos/易配单_0.1.0_aarch64.zip"
+          ditto -c -k --keepParent "$APP" "$ZIP"
+          ls -lh "$ZIP"
+          DMG_DIR="ui-tauri/src-tauri/target/release/bundle/dmg"
+          DMG="$DMG_DIR/易配单_0.1.0_aarch64.dmg"
+          mkdir -p "$DMG_DIR"
+          for i in 1 2 3 4 5; do
+            rm -f "$DMG"
+            if hdiutil create -volname "易配单" -srcfolder "$APP" -ov -format UDZO "$DMG"; then
+              echo "DMG_OK"
+              break
+            fi
+            echo "hdiutil create failed (attempt $i), retrying..."
+            sleep 10
+          done
+          if [ ! -f "$DMG" ]; then
+            echo "WARN: DMG 未生成，仅提供 ZIP 包"
+          fi
+          ls -lh "$DMG_DIR" || true
       - name: Verify data seed before packaging
         run: python scripts/check_tauri_data_bundle.py --data-dir ui-tauri/src-tauri/resources/data
       - name: Verify packaged data (macOS)
@@ -173,5 +202,5 @@ jobs:
           else
             gh release create "$TAG" dist/* --repo "$REPO" \
               --title "ICT WorkBench $TAG" \
-              --notes "跨平台安装包：macOS (Apple Silicon) DMG、Windows x64 EXE（NSIS）、Linux x64 DEB。安装后应用显示名为「易配单」，项目与 Releases 主名称保持 ICT WorkBench。未签名包首次打开请按系统提示放行；已内置业务数据种子与离线 OCR/语义模型，安装后可直接使用。"
+              --notes "跨平台安装包：macOS (Apple Silicon) DMG 或同内容 ZIP、Windows x64 EXE（NSIS）、Linux x64 DEB。安装后应用显示名为「易配单」，项目与 Releases 主名称保持 ICT WorkBench。未签名包首次打开请按系统提示放行；已内置业务数据种子与离线 OCR/语义模型，安装后可直接使用。"
           fi
