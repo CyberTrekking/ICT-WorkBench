@@ -71,6 +71,9 @@ git -C "$OUT/pub" for-each-ref --format='%(refname)' refs/remotes/ \
 #   精确路径只清 `config/param-field-important.tsv` 一种写法；
 #   `Config/Param-Field-Important.tsv`、`archive/config/...` 这类变体会原样留在历史里，
 #   而当时那句「残留检查」用的也是同一条精确路径——**漏清与漏检是同一个盲区**。
+echo "== 脱敏/验证器自测（转义边界、非 RG 族、非 UTF-8、中性保留）=="
+python3 "${ROOT}/scripts/_export_scrub.py" --self-test || fail "脱敏/验证器自测失败"
+
 echo "== 预计算内容脱敏映射（品牌/型号 → 占位；只写导出副本）=="
 SCRUB_MAP="${OUT}/scrub-map.json"
 python3 "${ROOT}/scripts/_export_scrub.py" prepare "${OUT}/pub" "${SCRUB_MAP}" \

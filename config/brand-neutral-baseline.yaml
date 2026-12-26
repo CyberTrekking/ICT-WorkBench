@@ -2,7 +2,7 @@
 # 目标：全部归零。每次清理一批后跑 `--tighten`，基线只降不升。
 # 为什么允许非零：存量分布在 AGENTS.md（决策证据）、contracts（取证 URL 里的型号）、
 # scripts（测试夹具与前缀规则），逐条改会动到证据或逻辑，需按轮次处理；基线是账，不是豁免。
-# 当前合计：可清型号 633 处 / 证据内型号 30 处 / 可清品牌 63 处 / 证据内品牌 34 处，覆盖 56 个文件。
+# 当前合计：可清型号 787 处 / 证据内型号 30 处 / 可清品牌 64 处 / 证据内品牌 34 处，覆盖 60 个文件。
 # 分类口径（C-87-1 / M-91-1）：四列 = 可清型号 / 证据内型号 / 可清品牌 / 证据内品牌。
 #   `*_evidence` 落在 URL / 取证字段内（`productModel=MODEL-…`、域名），删了链接打不开（R-13），
 #   只能由用户裁决，不算「可清债」。归零指的是 `model` 与 `brand` 这两列（型号与品牌同构）。
@@ -46,7 +46,7 @@ files:
     brand: 9
     brand_evidence: 0
   - path: contracts/composition-graph.yaml
-    model: 32
+    model: 35
     model_evidence: 9
     brand: 0
     brand_evidence: 5
@@ -56,7 +56,7 @@ files:
     brand: 0
     brand_evidence: 0
   - path: contracts/device-admission.yaml
-    model: 125
+    model: 126
     model_evidence: 21
     brand: 0
     brand_evidence: 24
@@ -66,7 +66,7 @@ files:
     brand: 0
     brand_evidence: 0
   - path: contracts/power-gate.yaml
-    model: 30
+    model: 33
     model_evidence: 0
     brand: 0
     brand_evidence: 1
@@ -76,7 +76,7 @@ files:
     brand: 0
     brand_evidence: 0
   - path: contracts/sku-roles.yaml
-    model: 3
+    model: 4
     model_evidence: 0
     brand: 0
     brand_evidence: 0
@@ -106,7 +106,7 @@ files:
     brand: 0
     brand_evidence: 0
   - path: core/ingest/tests/nlq.rs
-    model: 3
+    model: 4
     model_evidence: 0
     brand: 0
     brand_evidence: 0
@@ -116,12 +116,22 @@ files:
     brand: 0
     brand_evidence: 0
   - path: decision-log.md
-    model: 2
+    model: 13
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+  - path: reports/m0-apple-framework-probe.md
+    model: 3
     model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: reports/m0-xcode-compile-probe.md
     model: 0
+    model_evidence: 0
+    brand: 1
+    brand_evidence: 0
+  - path: reports/third-round-R30-M7-2026-12-26.md
+    model: 102
     model_evidence: 0
     brand: 1
     brand_evidence: 0
@@ -137,6 +147,11 @@ files:
     brand_evidence: 0
   - path: scripts/build_edge_candidates.py
     model: 4
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
+  - path: scripts/build_optical_modules.py
+    model: 1
     model_evidence: 0
     brand: 0
     brand_evidence: 0
@@ -161,7 +176,7 @@ files:
     brand: 0
     brand_evidence: 0
   - path: scripts/check_consistency.py
-    model: 22
+    model: 25
     model_evidence: 0
     brand: 0
     brand_evidence: 0
@@ -170,13 +185,18 @@ files:
     model_evidence: 0
     brand: 0
     brand_evidence: 0
+  - path: scripts/check_port_ledger.py
+    model: 3
+    model_evidence: 0
+    brand: 0
+    brand_evidence: 0
   - path: scripts/check_property.py
-    model: 43
+    model: 48
     model_evidence: 0
     brand: 0
     brand_evidence: 0
   - path: scripts/classify_role.py
-    model: 2
+    model: 4
     model_evidence: 0
     brand: 0
     brand_evidence: 0
@@ -221,7 +241,7 @@ files:
     brand: 0
     brand_evidence: 0
   - path: scripts/scan_port_conflict.py
-    model: 22
+    model: 23
     model_evidence: 0
     brand: 0
     brand_evidence: 0
@@ -296,7 +316,7 @@ files:
     brand: 0
     brand_evidence: 0
   - path: spikes/pick/pick_any.py
-    model: 141
+    model: 155
     model_evidence: 0
     brand: 20
     brand_evidence: 0
@@ -322,4 +342,4 @@ files:
     brand_evidence: 0
 
 # 最近一次 --force 的上升理由（N-114-2）：
-#   D-923 P1-1：检测器型号口径扩展到仓库实际非RG型号族（YS/NBF/NBS/M/MF/NIS/OM/PA/GE/1600/6000），私有仓基线随检测面扩大上调；公开导出仍要求清零
+#   R-30第四轮：补小写M族型号检测（小写M族样例）

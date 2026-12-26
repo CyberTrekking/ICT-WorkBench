@@ -38,11 +38,14 @@ from check_brand_neutral import (  # noqa: E402
 
 # 旧厂商型号前缀运行期构造，避免本脚本自身在公开树留下可被扫到的字面前缀
 VENDOR_PREFIX = "".join(map(chr, [0x52, 0x47, 0x2D]))
+# 左边界：前一字符不是 ASCII 字母数字，或前两字符是源码字符串里的转义序列（\n/\r/\t）。
+# 这样源码字符串里转义后的短型号能被抓到，而 m3-xberg-boundary 的 xberg- 不会被误伤。
+TOKEN_BOUNDARY = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))"
 VENDOR_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9])" + VENDOR_PREFIX + r"[A-Za-z0-9][A-Za-z0-9-]*", re.IGNORECASE
+    TOKEN_BOUNDARY + VENDOR_PREFIX + r"[A-Za-z0-9][A-Za-z0-9-]*", re.IGNORECASE
 )
 VENDOR_PREFIX_RE = re.compile(
-    r"(?<![A-Za-z0-9])" + re.escape(VENDOR_PREFIX), re.IGNORECASE
+    TOKEN_BOUNDARY + re.escape(VENDOR_PREFIX), re.IGNORECASE
 )
 BRAND_BYTES_RE = re.compile(BRAND_RE.pattern.encode("utf-8"), re.IGNORECASE)
 MODEL_BYTES_RE = re.compile(MODEL_RE.pattern.encode("ascii"))
@@ -55,7 +58,10 @@ BRAND_FLEX = None
 def _char_alt(c: str) -> str:
     esc = re.escape(c)
     if ord(c) < 128:
-        return f"(?:{esc}|\\\\u{ord(c):04x}|\\\\u{ord(c):04X})"
+        return (
+            f"(?:{esc}|\\\\u{ord(c):04x}|\\\\u{ord(c):04X}"
+            f"|\\\\x{ord(c):02x}|\\\\x{ord(c):02X})"
+        )
     return f"(?:{esc}|\\\\u{ord(c):04x}|\\\\u{ord(c):04X})"
 
 
@@ -110,7 +116,7 @@ def _model_flex_re() -> re.Pattern:
     joiner = f"(?:{sep})?"
     prefix = joiner.join(_char_alt(c) for c in VENDOR_PREFIX)
     MODEL_FLEX = re.compile(
-        r"(?<![A-Za-z0-9])" + prefix + r"[A-Za-z0-9][A-Za-z0-9-]*", re.IGNORECASE
+        TOKEN_BOUNDARY + prefix + r"[A-Za-z0-9][A-Za-z0-9-]*", re.IGNORECASE
     )
     return MODEL_FLEX
 
@@ -224,8 +230,13 @@ def _looks_like_detector(text: str) -> bool:
     )
 
 
+def _token_key(raw_token: str) -> str:
+    """同型号大小写视为同一占位，保住公开树里测试的归一语义。"""
+    return normalize_brand_text(raw_token).upper()
+
+
 def _model_placeholder(raw_token: str, model_map: dict[str, str]) -> str:
-    tok = normalize_brand_text(raw_token)
+    tok = _token_key(raw_token)
     if tok not in model_map:
         model_map[tok] = f"MODEL-{len(model_map) + 1:04d}"
     return model_map[tok]
@@ -270,11 +281,19 @@ def scrub_bytes(data: bytes, model_map: dict[str, str]) -> bytes:
     return text.encode("latin-1")
 
 
+def _normalize_extra(text: str) -> str:
+    """在共享归一（\\uXXXX / 拼接）之外，再解 \\xHH 十六进制转义（只用于检测）。"""
+    out = normalize_brand_text(text)
+    out = re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), out)
+    return normalize_brand_text(out)
+
+
 def _collect_tokens(text: str, tokens: set[str]) -> None:
-    for m in VENDOR_TOKEN_RE.finditer(text):
-        tokens.add(m.group(0))
-    for m in MODEL_RE.finditer(text):
-        tokens.add(m.group(0))
+    for src in (text, _normalize_extra(text)):
+        for m in VENDOR_TOKEN_RE.finditer(src):
+            tokens.add(_token_key(m.group(0)))
+        for m in MODEL_RE.finditer(src):
+            tokens.add(_token_key(m.group(0)))
 
 
 def cmd_prepare(repo: str, map_path: str) -> int:
@@ -355,10 +374,7 @@ def cmd_redact_msg(map_path: str) -> int:
     text = _brand_flex_re().sub("BRAND", text)
 
     def repl(m: re.Match) -> str:
-        tok = m.group(0)
-        if tok not in model_map:
-            model_map[tok] = f"MODEL-{len(model_map) + 1:04d}"
-        return model_map[tok]
+        return _model_placeholder(m.group(0), model_map)
 
     text = _model_flex_re().sub(repl, text)
     text = VENDOR_TOKEN_RE.sub(repl, text)
@@ -369,7 +385,7 @@ def cmd_redact_msg(map_path: str) -> int:
 
 
 def _pattern_hits_text(text: str) -> tuple[bool, bool]:
-    norm = normalize_brand_text(text)
+    norm = _normalize_extra(text)
     brand = bool(
         BRAND_RE.search(text)
         or BRAND_RE.search(norm)
@@ -391,7 +407,7 @@ def _pattern_hits_text(text: str) -> tuple[bool, bool]:
 def _pattern_hits_bytes(data: bytes) -> tuple[bool, bool]:
     """非 UTF-8 blob 的 fail-closed 字节级扫描：raw bytes + latin-1 归一/弹性模式。"""
     latin = data.decode("latin-1")
-    norm = normalize_brand_text(latin)
+    norm = _normalize_extra(latin)
     brand = bool(
         BRAND_BYTES_RE.search(data)
         or BRAND_RE.search(norm)
@@ -482,7 +498,82 @@ def cmd_verify(repo: str) -> int:
     )
     return 0
 
+
+def cmd_self_test() -> int:
+    """脱敏/验证器自测：转义边界、非 RG 族、非 UTF-8 与中性保留。"""
+    import contextlib
+    import tempfile
+
+    def cs(codes: tuple[int, ...]) -> str:
+        return "".join(chr(c) for c in codes)
+
+    rg_short = cs((82, 71, 45, 65))
+    cases = (
+        ("反斜杠-n 后的短型号", 'let s = "x\\n' + rg_short + '\\n";', True),
+        ("xberg 词内 MODEL- 不误伤", "audit=m3-xberg-boundary", False),
+        ("小写前缀", 'if k.startswith("' + VENDOR_PREFIX.lower() + '"): pass', True),
+        ("YS 族", cs((89, 83, 49, 49, 48, 71, 45, 80, 45, 86, 50, 32, 89, 83, 48, 56, 32, 89, 83, 49, 49, 56, 71, 83, 32, 89, 83, 49, 50, 54, 83, 45, 80)), True),
+        ("MF 族", cs((77, 70, 54, 48, 48, 48, 32, 77, 70, 55, 48, 48, 48)), True),
+        ("PA 族", cs((80, 65, 49, 56, 48, 73, 45, 70, 83, 32, 80, 65, 49, 48, 48, 48, 73, 45, 70, 83, 32, 80, 65, 52, 54, 48, 32, 80, 65, 55, 48, 73, 32, 80, 65, 51, 48, 45, 50, 52)), True),
+        ("NIS/GE 族", cs((78, 73, 83, 50, 49, 48, 48, 32, 78, 73, 83, 45, 80, 65, 51, 48, 45, 50, 52, 32, 78, 73, 83, 45, 71, 69, 45, 83, 70, 80, 45, 120, 32, 71, 69, 45, 83, 70, 80, 45, 120)), True),
+        ("1600 小写占位", cs((49, 54, 48, 48, 45, 122, 53, 49, 48, 48, 45, 115)), True),
+        ("小写 M 族", cs((109, 54, 50, 48, 48, 45, 52, 120, 115, 45, 101, 97)), True),
+        ("十六进制转义", "\\x52\\x47-9", True),
+        ("中性占位", "MODEL-0001 BRAND.com", False),
+    )
+    fails = 0
+    for name, text, want in cases:
+        got = bool(
+            MODEL_RE.search(text)
+            or VENDOR_TOKEN_RE.search(text)
+            or VENDOR_PREFIX_RE.search(text)
+            or _model_flex_re().search(text)
+        )
+        if got != want:
+            print(f"FAIL  {name}: got={got} want={want}")
+            fails += 1
+    low_m = cs((109, 54, 50, 48, 48, 45, 52, 120, 115, 45, 101, 97))
+    up_m = low_m.upper()
+    mm: dict[str, str] = {}
+    lo_out = scrub_text("xx/" + low_m, mm)
+    up_out = scrub_text("XX/" + up_m, mm)
+    if lo_out.lower() != up_out.lower() or "MODEL-" not in lo_out:
+        print(f"FAIL  同型号大小写未共用占位: {lo_out!r} vs {up_out!r}")
+        fails += 1
+    with tempfile.TemporaryDirectory(prefix="scrub-selftest-") as td:
+        bad = Path(td) / "bad"
+        good = Path(td) / "good"
+        bad_text = cs((99, 111, 110, 116, 114, 97, 99, 116, 115, 32, 89, 83, 49, 49, 48, 71, 45, 80, 45, 86, 50, 32, 80, 65, 49, 56, 48, 73, 45, 70, 83, 32, 77, 70, 54, 48, 48, 48, 32, 78, 73, 83, 50, 49, 48, 48, 32, 49, 54, 48, 48, 45, 122, 53, 49, 48, 48, 45, 115)) + '\nlet s = "x\\n' + rg_short + '\\n";\n' + low_m + '\n'
+        for repo, content in (
+            (bad, bad_text),
+            (good, "audit=m3-xberg-boundary MODEL-0001 BRAND.com\n"),
+        ):
+            repo.mkdir()
+            git(str(repo), "init", "-q")
+            git(str(repo), "config", "user.email", "selftest@example.invalid")
+            git(str(repo), "config", "user.name", "selftest")
+            (repo / "f.rs").write_text(content, encoding="utf-8")
+            git(str(repo), "add", "f.rs")
+            git(str(repo), "commit", "-q", "-m", "fixture")
+        with contextlib.redirect_stdout(io.StringIO()):
+            bad_rc = cmd_verify(str(bad))
+            good_rc = cmd_verify(str(good))
+        if bad_rc == 0:
+            print("FAIL  verify 未拦住含新增型号/转义短型号的负向仓")
+            fails += 1
+        if good_rc != 0:
+            print("FAIL  verify 误报中性/保留项正向仓")
+            fails += 1
+    if fails:
+        print(f"EXPORT_SCRUB_SELF_TEST_FAIL: {fails} 项")
+        return 1
+    print("EXPORT_SCRUB_SELF_TEST_PASS")
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) == 2 and sys.argv[1] in ("--self-test", "self-test"):
+        return cmd_self_test()
     if len(sys.argv) == 4 and sys.argv[1] == "prepare":
         return cmd_prepare(sys.argv[2], sys.argv[3])
     if len(sys.argv) == 3 and sys.argv[1] == "apply":
