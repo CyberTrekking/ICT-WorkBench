@@ -4,14 +4,9 @@ status: active
 decision_ref: "assets/icon/README.md"
 note: "猫头鹰 + 交换机应用图标的配色白名单与竞品品牌色避让清单；只写颜色语义与色值，不写任何厂商名称。"
 palette:
-  background_default_top: "#F4F7FB"
-  background_default_bottom: "#E3EBF5"
-  feather_blue_gray: "#687A9B"
-  feather_cream: "#EFE7D8"
-  switch_indigo: "#17233A"
-  eye_blue: "#2456B8"
-  beak_and_talons: "#E9A447"
-  led_cyan: "#2AD4C0"
+  background_default_top: "#0055CD"
+  background_default_bottom: "#0047B0"
+  foreground_linework: "#FFFFFF"
 avoid_vendor_colors:
   - name: "orange-red-family"
     hex: "#E60012"
@@ -22,4 +17,4 @@ avoid_vendor_colors:
 contrast:
   minimum_ratio: 3.0
   pairs:
-    - ["#17233A", "#F4F7FB"]
+    - ["#FFFFFF", "#0055CD"]

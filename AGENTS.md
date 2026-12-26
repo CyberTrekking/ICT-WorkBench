@@ -7,7 +7,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 软件名 | ICT WorkBench（D-211） |
+| 软件名 | ICT WorkBench（D-211）；安装包与应用显示名「易配单」（D-924），项目名与 Releases 主名称保持 ICT WorkBench |
 | 定位 | 品牌中性的网络设备智能配单 APP：在报价单定义的产品库内，按硬约束选出不过配、可实际搭建的三档方案 |
 | 版权人 | 中文「姜同学」；英文 / GitHub「CyberTrekking」（同一主体） |
 | 交付壳 | 仅 B 开源版（Tauri 2 + React 19 + Vite 8，GitHub、MIT）；A 自用版（SwiftUI/macOS）已按 D-906 删除（`ui-macos/` 与两个 `/Applications` 副本已删） |

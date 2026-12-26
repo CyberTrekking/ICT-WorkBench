@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ICT WorkBench",
+  "productName": "易配单",
   "version": "0.1.0",
   "identifier": "com.cybertrekking.ictworkbench",
   "build": {

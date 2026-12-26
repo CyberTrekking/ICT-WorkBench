@@ -134,7 +134,7 @@ def check(root: Path = ROOT) -> list[str]:
     if errs:
         return errs
 
-    # 源稿：透明底、四角透明、中心不透明
+    # 源稿：系统圆角外沿透明、四角透明、中心不透明
     src_path = assets / "icon-source.png"
     if not src_path.exists():
         errs.append("缺源稿 icon-source.png")
@@ -152,7 +152,7 @@ def check(root: Path = ROOT) -> list[str]:
             opaque = sum(1 for y in range(0, h, 8) for x in range(0, w, 8) if rows[y][x][3] > 240)
             total = ((h + 7) // 8) * ((w + 7) // 8)
             ratio = opaque / total
-            if not (0.25 <= ratio <= 0.85):
+            if not (0.80 <= ratio <= 0.98):
                 errs.append(f"源稿主体占比异常：{ratio:.2f}")
 
     # AppIcon.icon：真 Icon Composer schema
@@ -210,8 +210,8 @@ def check(root: Path = ROOT) -> list[str]:
     from check_brand_neutral import count_detail
     doc_text = (assets / "README.md").read_text(encoding="utf-8")
     for label, txt in (("图标说明", doc_text), ("图标配置", icon_json.read_text(encoding="utf-8") if icon_json.exists() else ""), ("配色契约", palette_text)):
-        m, b = count_detail(txt)[:2]
-        if m or b:
+        clear_model, _ev_model, clear_brand, _ev_brand = count_detail(txt)
+        if clear_model or clear_brand:
             errs.append(f"{label}含厂商字样/真实型号")
     avoid = set(re.findall(r'hex:\s*"(#[0-9A-Fa-f]{6})"', palette_text))
     low = doc_text.upper()
@@ -219,8 +219,8 @@ def check(root: Path = ROOT) -> list[str]:
         if hx.upper() in low:
             errs.append(f"图标说明命中竞品避让色 {hx}")
 
-    # 对比度：主体深靛蓝 vs 浅色背景
-    ratio = contrast((0x17, 0x23, 0x3A), (0xF4, 0xF7, 0xFB))
+    # 对比度：白色线稿 vs 品牌蓝底
+    ratio = contrast((0xFF, 0xFF, 0xFF), (0x00, 0x55, 0xCD))
     if ratio < 3.0:
         errs.append(f"主体/背景对比度 {ratio:.2f} < 3.0")
 
@@ -258,7 +258,7 @@ def self_test() -> int:
         shutil.copy(ROOT / "contracts/icon-palette.yaml", r / "contracts/icon-palette.yaml")
         cases = [
             ("缺 32 尺寸", lambda: (r / "assets/icon/png/icon_32.png").unlink()),
-            ("AppIcon 缺分层资源", lambda: (r / "assets/icon/AppIcon.icon/Assets/owl.png").unlink()),
+            ("AppIcon 缺分层资源", lambda: (r / "assets/icon/AppIcon.icon/Assets/owl.svg").unlink()),
             ("Tauri 图标不同步", lambda: (r / "ui-tauri/src-tauri/icons/icon.png").write_bytes((r / "assets/icon/png/icon_512.png").read_bytes())),
             ("缺 icns", lambda: (r / "assets/icon/AppIcon.icns").unlink()),
         ]

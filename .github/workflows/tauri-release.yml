@@ -52,9 +52,8 @@ jobs:
               ui-tauri/src-tauri/target/release/bundle/msi/*.msi
           - os: ubuntu-22.04
             platform: linux-x64
-            bundles: deb,appimage
+            bundles: appimage
             artifact_glob: |
-              ui-tauri/src-tauri/target/release/bundle/deb/*.deb
               ui-tauri/src-tauri/target/release/bundle/appimage/*.AppImage
     steps:
       - uses: actions/checkout@v4
@@ -138,7 +137,7 @@ jobs:
         run: python scripts/check_tauri_data_bundle.py --data-dir ui-tauri/src-tauri/resources/data
       - name: Verify packaged data (macOS)
         if: runner.os == 'macOS'
-        run: python scripts/check_tauri_data_bundle.py --app "ui-tauri/src-tauri/target/release/bundle/macos/ICT WorkBench.app"
+        run: python scripts/check_tauri_data_bundle.py --app "ui-tauri/src-tauri/target/release/bundle/macos/易配单.app"
       - name: Upload bundles
         uses: actions/upload-artifact@v4
         with:
@@ -176,5 +175,5 @@ jobs:
           else
             gh release create "$TAG" dist/* --repo "$REPO" \
               --title "ICT WorkBench $TAG" \
-              --notes "跨平台安装包：macOS (Apple Silicon) DMG、Windows x64 EXE/MSI、Linux x64 DEB/AppImage。未签名包首次打开请按系统提示放行；已内置业务数据种子与离线 OCR/语义模型，安装后可直接使用。"
+              --notes "跨平台安装包：macOS (Apple Silicon) DMG、Windows x64 EXE/MSI、Linux x64 AppImage。安装后应用显示名为「易配单」，项目与 Releases 主名称保持 ICT WorkBench。未签名包首次打开请按系统提示放行；已内置业务数据种子与离线 OCR/语义模型，安装后可直接使用。"
           fi

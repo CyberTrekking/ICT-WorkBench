@@ -1,8 +1,8 @@
 {
   "fill" : {
     "linear-gradient" : [
-      "extended-srgb:0.95686,0.96863,0.98431,1.00000",
-      "extended-srgb:0.89020,0.92157,0.96078,1.00000"
+      "extended-srgb:0.00000,0.33333,0.80392,1.00000",
+      "extended-srgb:0.00000,0.28000,0.69000,1.00000"
     ],
     "orientation" : {
       "start" : { "x" : 0.5, "y" : 0 },
@@ -13,18 +13,14 @@
     {
       "layers" : [
         {
-          "image-name" : "owl.png",
-          "name" : "owl-and-switch",
+          "image-name" : "owl.svg",
+          "name" : "owl-switch",
           "position" : {
-            "scale" : 0.8,
-            "translation-in-points" : [0, -6]
+            "scale" : 1,
+            "translation-in-points" : [0, 0]
           }
         }
-      ],
-      "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.35
-      }
+      ]
     }
   ],
   "supported-platforms" : {
