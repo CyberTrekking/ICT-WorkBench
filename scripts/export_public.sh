@@ -269,7 +269,7 @@ while IFS= read -r rel; do
     PNG|png|jpg|jpeg|gif|ico|icns|woff|woff2|ttf|otf|xlsx|zip|gz|db|sqlite|dmg|exe|deb|mp3|mp4|pdf|bin) ;;
     *) continue ;;
   esac
-  src_sha=$(git -C "$ROOT" rev-parse "HEAD:$rel" 2>/dev/null) || continue
+  src_sha=$(git -C "$ROOT" rev-parse "HEAD:$rel" 2>/dev/null || echo missing)
   pub_sha=$(git -C "$OUT/pub" rev-parse "HEAD:$rel" 2>/dev/null || echo missing)
   [ "$src_sha" = "$pub_sha" ] || binary_mismatch="${binary_mismatch}${rel};"
 done < <(git -C "$OUT/pub" ls-tree -r --name-only HEAD | grep -E '\.(PNG|png|jpg|jpeg|gif|ico|icns|woff|woff2|ttf|otf|xlsx|zip|gz|db|sqlite|dmg|exe|deb|mp3|mp4|pdf|bin)$' || true)

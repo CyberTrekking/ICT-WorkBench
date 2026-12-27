@@ -111,8 +111,24 @@ def _strip_comment_lines(text: str) -> str:
     return "\n".join(out)
 
 
+# 显式可审计豁免：壳层向用户展示错误信息时会把底层库名替换成中文说明，
+# 这种纯文本替换不是直接访问数据库。只允许「s.replace(/sqlite|rusqlite/gi」这一行
+# 且必须带标记注释，其他任何 sqlite/rusqlite 字面仍按违规处理。
+ALLOW_MARKER = "// m5-shells-allow: ui-redaction"
+ALLOW_LINE_TOKEN = "s.replace(/sqlite|rusqlite/gi"
+
+
+def _strip_allowed_lines(code: str) -> str:
+    out = []
+    for line in code.splitlines():
+        if ALLOW_MARKER in line and ALLOW_LINE_TOKEN in line:
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def scan_text(text: str) -> list[str]:
-    code = _strip_comment_lines(text)
+    code = _strip_allowed_lines(_strip_comment_lines(text))
     hits = []
     for pat, why in FORBIDDEN:
         if pat.search(code):

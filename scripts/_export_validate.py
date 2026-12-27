@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""公开导出后的内容完整性校验（只看 HEAD 树，不联网）。
+"""公开导出后的内容完整性校验（默认 HEAD，可用 --rev 指定树，不联网）。
 
 - PNG：校验签名、每个 chunk 的 CRC 与 IDAT 解压，防脱敏器改坏压缩数据
 - Python：compile 语法检查，防占位替换破坏变量名/语法
@@ -52,26 +52,44 @@ def check_png(data: bytes) -> str | None:
     return None
 
 
+def _git_blob(repo: Path, spec: str) -> bytes:
+    return subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "blob", spec],
+        capture_output=True,
+        check=True,
+    ).stdout
+
+
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("用法：_export_validate.py <repo>", file=sys.stderr)
+    args = sys.argv[1:]
+    rev = "HEAD"
+    if len(args) == 3 and args[0] == "--rev":
+        rev, args = args[1], [args[2]]
+    if len(args) != 1:
+        print("用法：_export_validate.py [--rev REV] <repo>", file=sys.stderr)
         return 2
-    repo = Path(sys.argv[1])
+    repo = Path(args[0])
     proc = subprocess.run(
-        ["git", "-C", str(repo), "ls-tree", "-r", "-z", "--name-only", "HEAD"],
+        ["git", "-C", str(repo), "ls-tree", "-r", "-z", rev],
         capture_output=True,
         check=True,
     )
-    names = [p.decode("utf-8", "surrogateescape") for p in proc.stdout.split(b"\0") if p]
+    entries = []
+    for item in proc.stdout.split(b"\0"):
+        if not item or b"\t" not in item:
+            continue
+        meta, raw = item.split(b"\t", 1)
+        parts = meta.decode().split()
+        if len(parts) < 3 or parts[1] != "blob":
+            continue
+        entries.append((parts[2], raw.decode("utf-8", "surrogateescape")))
     node = shutil.which("node")
     bad: list[str] = []
     png_n = py_n = json_n = js_n = 0
-    for rel in names:
-        path = repo / rel
-        if not path.is_file():
-            continue
-        data = path.read_bytes()
-        suffix = path.suffix.lower()
+    for sha, rel in entries:
+        # 直接读 git 树里的 blob，避免工作区改动或漏提交造成假通过。
+        data = _git_blob(repo, sha)
+        suffix = Path(rel).suffix.lower()
         if suffix == ".png":
             png_n += 1
             err = check_png(data)
@@ -91,7 +109,15 @@ def main() -> int:
                 bad.append(f"{rel}: JSON 解析失败：{exc}")
         elif node and suffix in (".js", ".mjs"):
             js_n += 1
-            chk = subprocess.run([node, "--check", str(path)], capture_output=True)
+            import os
+            import tempfile
+            fd, tmp = tempfile.mkstemp(suffix=suffix)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            try:
+                chk = subprocess.run([node, "--check", tmp], capture_output=True)
+            finally:
+                os.unlink(tmp)
             if chk.returncode != 0:
                 bad.append(f"{rel}: node --check 失败：{chk.stderr.decode('utf-8', 'replace').strip()[:200]}")
     if bad:

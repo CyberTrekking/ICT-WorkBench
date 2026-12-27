@@ -2968,9 +2968,14 @@ pub fn import_quote_file(path: String) -> QuoteImportView {
             drop(conn);
             restore_runtime_seed_after_change();
             let root = ictwb_ingest::paths::find_repo_root().unwrap_or_else(|| std::path::PathBuf::from("."));
-            let sync_note = match sync_official_params_to_selection(&root, &rep.inserted_models) {
-                Ok(_) => String::new(),
-                Err(e) => format!("；但官网参数同步到选型失败（{}），新导入型号可能暂不能参与选型", e),
+            let sync_note = if rep.inserted_models.is_empty() {
+                // 没有新增型号（重复导入/全部合并）时不触发全库同步，避免无意义重写 sku_param。
+                String::new()
+            } else {
+                match sync_official_params_to_selection(&root, &rep.inserted_models) {
+                    Ok(_) => String::new(),
+                    Err(e) => format!("；但官网参数同步到选型失败（{}），新导入型号可能暂不能参与选型", e),
+                }
             };
             let role_note = if repaired.repaired > 0 {
                 format!("，已自动识别角色 {} 个（可双击型号修改）", repaired.repaired)
@@ -3539,19 +3544,16 @@ pub fn run_quote_auto_backfill_with_progress(
     let mut targets: Vec<String> = Vec::new();
     for sku in due {
         let has_params = official_with_params.contains(&sku);
-        if has_params && !failed_due.contains(&sku) && !new_set.contains(sku.as_str()) {
-            let _ = ictwb_spec_job::schedule::record_with_note(
-                &conn, &sku, &today, ictwb_spec_job::schedule::AttemptResult::ParamsWritten,
-                Some("本地已有官网参数，跳过重复抓取"),
-            );
-            continue;
-        }
-        if has_params && (failed_due.contains(&sku) || new_set.contains(sku.as_str())) {
-            let _ = ictwb_spec_job::schedule::record_with_note(
-                &conn, &sku, &today, ictwb_spec_job::schedule::AttemptResult::ParamsWritten,
-                Some("本地已有官网参数，跳过重复抓取"),
-            );
-            continue;
+        if has_params && (!failed_due.contains(&sku) || new_set.contains(sku.as_str())) {
+            // 本地已有官网参数：先把展示边库同步进主库 sku_param，再记完成，避免只显示参数却进不了选型。
+            if sync_official_params_to_selection(&root, std::slice::from_ref(&sku)).is_ok() {
+                let _ = ictwb_spec_job::schedule::record_with_note(
+                    &conn, &sku, &today, ictwb_spec_job::schedule::AttemptResult::ParamsWritten,
+                    Some("本地已有官网参数，跳过重复抓取"),
+                );
+                continue;
+            }
+            // 同步失败时退回重新抓取/修复路径
         }
         targets.push(sku);
     }

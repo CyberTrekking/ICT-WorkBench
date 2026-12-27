@@ -767,7 +767,7 @@ export default function App() {
         const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
         const fileExtra = {
           path: f.path ?? '',
-          bytesB64: /\.xlsx$/i.test(f.name) ? bytesToBase64(bytes) : '',
+          bytesB64: /\.(xlsx|xls)$/i.test(f.name) ? bytesToBase64(bytes) : '',
         };
         if (cached) { added.push({ id, name: f.name, ...fileExtra, view: cached }); continue; }
         try {

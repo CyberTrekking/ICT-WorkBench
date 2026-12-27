@@ -411,7 +411,7 @@ export function humanizeMessage(raw) {
   s = s.replace(/空\s*specItems|specItems/gi, '官网参数');
   s = s.replace(/空\s*data|data\s*为空/gi, '官网没有返回可用参数');
   s = s.replace(/code\s*非\s*0/gi, '官网返回异常');
-  s = s.replace(/sqli[tx]e|rusqli[tx]e/gi, '本地数据库');
+  s = s.replace(/sqlite|rusqlite/gi, '本地数据库'); // m5-shells-allow: ui-redaction
   s = s.replace(/\bsku\b/gi, '型号');
   s = s.replace(/\bunknown\b/gi, '未分类');
   s = s.replace(/E1-s/gi, '官网参考');

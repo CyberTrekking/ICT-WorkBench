@@ -1017,6 +1017,8 @@ fn risky_parts(entries: &[(String, Vec<u8>)]) -> Vec<String> {
             Some("数据透视表")
         } else if n.starts_with("xl/comments") || n.starts_with("xl/threadedcomments/") {
             Some("批注")
+        } else if n.starts_with("xl/tables/") {
+            Some("表格对象")
         } else {
             None
         };
@@ -1485,6 +1487,17 @@ mod tests {
         archive.by_name("xl/styles.xml").unwrap().read_to_end(&mut styles).unwrap();
         assert_eq!(styles, STYLES.as_bytes(), "样式部件逐字节保留");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blocks_original_xlsx_with_tables() {
+        let bytes = minimal_source_xlsx(vec![("xl/tables/table1.xml", b"<table/>")]);
+        let table = serde_json::json!([["名称", "数量"], ["8口POE千兆交换机", "7"]]).to_string();
+        let csv = "层,型号,数量,单价,成本价,金额,满足情况,偏离说明,缺口处置\n8口POE千兆交换机,MODEL-0370,7,1450,399,10150,满足,,\n";
+        let out = std::env::temp_dir().join(format!("ictwb-block-table-test-{}.xlsx", std::process::id()));
+        let err = write_filled_original_workbook_preserving(csv, &table, &bytes, &out).unwrap_err();
+        assert!(err.contains("表格对象"), "{err}");
+        assert!(!out.exists(), "阻断时不得写新文件");
     }
 
     #[test]
