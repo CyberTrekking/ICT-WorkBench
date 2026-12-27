@@ -60,8 +60,56 @@ def _git_blob(repo: Path, spec: str) -> bytes:
     ).stdout
 
 
+def validate_all_history(repo: Path) -> int:
+    """校验 --all 可达历史里每个唯一 PNG / Python blob（不只看当前树）。"""
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "rev-list", "--objects", "--all"],
+        capture_output=True,
+        check=True,
+    )
+    seen: set[str] = set()
+    items: list[tuple[str, str]] = []
+    for line in proc.stdout.splitlines():
+        if b" " not in line:
+            continue
+        sha, raw_path = line.split(b" ", 1)
+        sha_s = sha.decode()
+        if sha_s in seen:
+            continue
+        rel = raw_path.decode("utf-8", "surrogateescape")
+        if Path(rel).suffix.lower() not in (".png", ".py"):
+            continue
+        seen.add(sha_s)
+        items.append((sha_s, rel))
+    bad: list[str] = []
+    png_n = py_n = 0
+    for sha, rel in items:
+        data = _git_blob(repo, sha)
+        suffix = Path(rel).suffix.lower()
+        if suffix == ".png":
+            png_n += 1
+            err = check_png(data)
+            if err:
+                bad.append(f"{rel}@{sha[:8]}: {err}")
+        else:
+            py_n += 1
+            try:
+                compile(data.decode("utf-8"), rel, "exec")
+            except (UnicodeDecodeError, SyntaxError) as exc:
+                bad.append(f"{rel}@{sha[:8]}: Python 语法错误：{exc}")
+    if bad:
+        print(f"EXPORT_VALIDATE_FAIL（全历史）：{len(bad)} 项")
+        for b in bad[:20]:
+            print("  " + b)
+        return 1
+    print(f"EXPORT_VALIDATE_OK（全历史）：PNG {png_n} / Python {py_n}（唯一 blob）")
+    return 0
+
+
 def main() -> int:
     args = sys.argv[1:]
+    if len(args) == 2 and args[0] == "--all-history":
+        return validate_all_history(Path(args[1]))
     rev = "HEAD"
     if len(args) == 3 and args[0] == "--rev":
         rev, args = args[1], [args[2]]

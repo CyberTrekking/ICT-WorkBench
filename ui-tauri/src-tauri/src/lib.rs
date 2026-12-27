@@ -346,6 +346,73 @@ struct RuntimeDataSeed {
     copied: bool,
 }
 
+const LEGACY_BUNDLE_IDENTIFIER: &str = "com.cybertrekking.ictworkbench";
+const CURRENT_BUNDLE_IDENTIFIER: &str = "com.jiangguoyong.ictworkbench";
+
+/// 换 Bundle ID 后首次启动：旧标识目录里的业务数据/自定义背景不会自动继承，
+/// 在新目录还没有业务库时把旧 `runtime-data`（含数据库、官网数据源、导出审计）复制过来。
+fn migrate_legacy_app_data(app_data: &Path) -> Result<bool, String> {
+    let runtime = app_data.join("runtime-data");
+    if runtime.join("core/registry/slot-registry.yaml").is_file() {
+        return Ok(false);
+    }
+    let Some(parent) = app_data.parent() else {
+        return Ok(false);
+    };
+    let legacy = parent.join(LEGACY_BUNDLE_IDENTIFIER);
+    let legacy_runtime = legacy.join("runtime-data");
+    if !legacy_runtime.join("core/registry/slot-registry.yaml").is_file() {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(app_data).map_err(|e| format!("创建应用数据目录失败：{e}"))?;
+    let tmp = app_data.join("runtime-data.tmp");
+    if tmp.exists() {
+        std::fs::remove_dir_all(&tmp).map_err(|e| format!("清理旧临时数据目录失败：{e}"))?;
+    }
+    copy_dir_recursive(&legacy_runtime, &tmp).map_err(|e| format!("迁移旧 Bundle ID 数据失败：{e}"))?;
+    if !tmp.join("core/registry/slot-registry.yaml").is_file() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err("旧 Bundle ID 数据缺少登记表，迁移未完成".into());
+    }
+    if runtime.exists() {
+        std::fs::remove_dir_all(&runtime).map_err(|e| format!("替换旧应用数据目录失败：{e}"))?;
+    }
+    std::fs::rename(&tmp, &runtime).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&tmp);
+        format!("启用迁移后的应用数据目录失败：{e}")
+    })?;
+    let legacy_bg = legacy.join("background");
+    let new_bg = app_data.join("background");
+    if legacy_bg.is_dir() && !new_bg.exists() {
+        if let Err(e) = copy_dir_recursive(&legacy_bg, &new_bg) {
+            eprintln!("[ictwb] 旧自定义背景迁移失败：{e}");
+        }
+    }
+    Ok(true)
+}
+
+/// macOS 的 WebKit 本地存储（外观、侧栏宽度、列宽等界面偏好）也按 Bundle ID 分目录；
+/// 在创建窗口前把旧目录复制到新标识目录，避免升级后偏好全部回到默认。
+#[cfg(target_os = "macos")]
+fn migrate_legacy_webkit_preferences() {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let base = PathBuf::from(home).join("Library/WebKit");
+    let legacy = base.join(LEGACY_BUNDLE_IDENTIFIER);
+    let current = base.join(CURRENT_BUNDLE_IDENTIFIER);
+    if current.exists() || !legacy.join("WebsiteData").is_dir() {
+        return;
+    }
+    let tmp = base.join(format!("{CURRENT_BUNDLE_IDENTIFIER}.tmp"));
+    if tmp.exists() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    if copy_dir_recursive(&legacy, &tmp).is_ok() && std::fs::rename(&tmp, &current).is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
 /// 把随包业务数据种子复制到可写应用数据目录；首次启动一次，后续复用用户库。
 /// 开发期可直接用 `ICTWB_DATA_ROOT` 指向仓库/临时目录覆盖，便于单测与排障。
 fn seed_runtime_data(app_data: &Path, resource_dir: &Path) -> Result<Option<RuntimeDataSeed>, String> {
@@ -508,6 +575,22 @@ fn load_background_in(dir: &Path) -> Option<String> {
     ))
 }
 
+fn resolve_original_bytes(source_path: &str, source_bytes_b64: &str) -> Option<Vec<u8>> {
+    let path = source_path.trim();
+    if !path.is_empty() {
+        if let Ok(bytes) = std::fs::read(path) {
+            return Some(bytes);
+        }
+    }
+    if source_bytes_b64.trim().is_empty() {
+        return None;
+    }
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(source_bytes_b64.trim())
+        .ok()
+}
+
 fn export_excel_impl(
     text: String,
     tier_key: String,
@@ -555,15 +638,8 @@ fn export_excel_impl(
     let mut warning = String::new();
     let original_bytes: Option<Vec<u8>> = if !use_source_table {
         None
-    } else if !source_path.trim().is_empty() {
-        std::fs::read(source_path.trim()).ok()
-    } else if !source_bytes_b64.trim().is_empty() {
-        use base64::Engine;
-        base64::engine::general_purpose::STANDARD
-            .decode(source_bytes_b64.trim())
-            .ok()
     } else {
-        None
+        resolve_original_bytes(&source_path, &source_bytes_b64)
     };
     let result = std::fs::read_to_string(&csv)
         .map_err(|e| format!("读取导出中间数据失败：{e}"))
@@ -921,6 +997,8 @@ fn build_chinese_menu<R: tauri::Runtime>(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    migrate_legacy_webkit_preferences();
     tauri::Builder::default()
         .menu(build_chinese_menu)
         .plugin(tauri_plugin_dialog::init())
@@ -929,6 +1007,11 @@ pub fn run() {
                 ictwb_ffi::configure_ppocr_models_dir(dir.join("ppocr"));
                 ictwb_ffi::configure_local_model_dir(dir.join("local-model"));
                 if let Ok(app_data) = app.path().app_data_dir() {
+                    match migrate_legacy_app_data(&app_data) {
+                        Ok(true) => eprintln!("[ictwb] 已从旧 Bundle ID 目录迁移本地数据"),
+                        Ok(false) => {}
+                        Err(e) => eprintln!("[ictwb] 旧 Bundle ID 数据迁移失败：{e}"),
+                    }
                     match seed_runtime_data(&app_data, &dir) {
                         Ok(Some(seed)) => {
                             ictwb_ffi::configure_data_root(seed.root.clone());
@@ -1025,6 +1108,55 @@ mod tests {
         }
         eprintln!("SKIP {test_name}: 未找到业务库夹具 {}", repo_db.display());
         false
+    }
+
+    #[test]
+    fn migrate_legacy_app_data_copies_runtime_and_background_once() {
+        let base = std::env::temp_dir().join(format!("ictwb-migrate-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let legacy = base.join(LEGACY_BUNDLE_IDENTIFIER);
+        let legacy_runtime = legacy.join("runtime-data");
+        std::fs::create_dir_all(legacy_runtime.join("core/registry")).unwrap();
+        std::fs::write(legacy_runtime.join("core/registry/slot-registry.yaml"), "slots: []\n").unwrap();
+        std::fs::create_dir_all(legacy_runtime.join(".local")).unwrap();
+        std::fs::write(legacy_runtime.join(".local/ictwb.db"), b"legacy-db").unwrap();
+        std::fs::write(legacy_runtime.join(".local/official-source.json"), b"{\"brand\":\"legacy\"}").unwrap();
+        std::fs::create_dir_all(legacy.join("background")).unwrap();
+        std::fs::write(legacy.join("background/bg.png"), b"bg").unwrap();
+        let current = base.join(CURRENT_BUNDLE_IDENTIFIER);
+        assert!(migrate_legacy_app_data(&current).unwrap());
+        assert_eq!(std::fs::read(current.join("runtime-data/.local/ictwb.db")).unwrap(), b"legacy-db");
+        assert_eq!(
+            std::fs::read(current.join("runtime-data/.local/official-source.json")).unwrap(),
+            b"{\"brand\":\"legacy\"}"
+        );
+        assert_eq!(std::fs::read(current.join("background/bg.png")).unwrap(), b"bg");
+        // 已有业务库后不再重复迁移，避免覆盖用户在新 Bundle ID 下继续写的库。
+        std::fs::write(current.join("runtime-data/.local/ictwb.db"), b"new-db").unwrap();
+        assert!(!migrate_legacy_app_data(&current).unwrap());
+        assert_eq!(std::fs::read(current.join("runtime-data/.local/ictwb.db")).unwrap(), b"new-db");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn export_source_falls_back_to_uploaded_bytes_when_path_unreadable() {
+        let base = std::env::temp_dir().join(format!("ictwb-source-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let existing = base.join("source.xlsx");
+        std::fs::write(&existing, b"PK-from-path").unwrap();
+        assert_eq!(
+            resolve_original_bytes(&existing.to_string_lossy(), "UEstZnJvbS1iNjQ=").unwrap(),
+            b"PK-from-path"
+        );
+        // 路径存在但不可读/已删除时改读上传字节（如旧 .xls 的 D0CF11E0 头）。
+        let missing = base.join("missing.xls");
+        let xls = [0xD0, 0xCF, 0x11, 0xE0, 0x01];
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(xls);
+        assert_eq!(resolve_original_bytes(&missing.to_string_lossy(), &b64).unwrap(), xls);
+        assert!(resolve_original_bytes("", "").is_none());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

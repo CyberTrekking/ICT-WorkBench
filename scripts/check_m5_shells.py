@@ -112,23 +112,20 @@ def _strip_comment_lines(text: str) -> str:
 
 
 # 显式可审计豁免：壳层向用户展示错误信息时会把底层库名替换成中文说明，
-# 这种纯文本替换不是直接访问数据库。只允许「s.replace(/sqlite|rusqlite/gi」这一行
-# 且必须带标记注释，其他任何 sqlite/rusqlite 字面仍按违规处理。
+# 这种纯文本替换不是直接访问数据库。只剥离精确的「s.replace(/sqlite|rusqlite/gi, '...');」
+# 替换表达式本身，同一行混入的其他代码（如 import sqlite3）仍照常扫描，不整行放行。
 ALLOW_MARKER = "// m5-shells-allow: ui-redaction"
-ALLOW_LINE_TOKEN = "s.replace(/sqlite|rusqlite/gi"
+ALLOW_EXPR_RE = re.compile(
+    r"s\.replace\(\s*/sqlite\|rusqlite/gi\s*,\s*'[^'\n]*'\s*\)\s*;\s*//\s*m5-shells-allow:\s*ui-redaction"
+)
 
 
 def _strip_allowed_lines(code: str) -> str:
-    out = []
-    for line in code.splitlines():
-        if ALLOW_MARKER in line and ALLOW_LINE_TOKEN in line:
-            continue
-        out.append(line)
-    return "\n".join(out)
+    return "\n".join(ALLOW_EXPR_RE.sub("", line) for line in code.splitlines())
 
 
 def scan_text(text: str) -> list[str]:
-    code = _strip_allowed_lines(_strip_comment_lines(text))
+    code = _strip_comment_lines(_strip_allowed_lines(text))
     hits = []
     for pat, why in FORBIDDEN:
         if pat.search(code):
@@ -284,6 +281,18 @@ def self_test() -> None:
             ok = False
         else:
             print(f"PASS  {name}被拦")
+    allowed_line = "  s = s.replace(/sqlite|rusqlite/gi, '本地数据库'); // m5-shells-allow: ui-redaction\n"
+    if scan_text(allowed_line):
+        print(f"FAIL  精确脱敏替换行不应误拦：{scan_text(allowed_line)}")
+        ok = False
+    else:
+        print("PASS  精确脱敏替换行被豁免")
+    mixed_line = "import sqlite3; " + allowed_line.lstrip()
+    if not scan_text(mixed_line):
+        print("FAIL  豁免行混入其他数据库代码应整行其余部分照常拦")
+        ok = False
+    else:
+        print("PASS  豁免行混入其他数据库代码被判红")
 
     # 静态检查对禁用 npm 依赖敏感。
     with tempfile.TemporaryDirectory(prefix="m5-selftest-", dir=ROOT / "临时") as td:

@@ -39,6 +39,7 @@ esac
 
 # 2. 公开树完整性：PNG 不损坏、Python 可编译、JSON 可解析、JS 语法
 run_check "_export_validate.py（HEAD 树 PNG/Python/JSON/JS）" python3 scripts/_export_validate.py "$ROOT"
+run_check "_export_validate.py --all-history（全历史唯一 PNG/Python）" python3 scripts/_export_validate.py --all-history "$ROOT"
 run_check "_export_scrub.py --self-test" python3 scripts/_export_scrub.py --self-test
 
 # 3. 公开可复现的静态门禁（纯标准库）

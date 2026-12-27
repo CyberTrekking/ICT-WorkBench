@@ -277,6 +277,7 @@ done < <(git -C "$OUT/pub" ls-tree -r --name-only HEAD | grep -E '\.(PNG|png|jpg
 
 # 导出后完整性校验②：PNG 可解压、Python 可编译、JSON 可解析
 python3 "${ROOT}/scripts/_export_validate.py" "$OUT/pub" || fail "导出副本完整性校验失败（PNG/Python/JSON/JS）"
+python3 "${ROOT}/scripts/_export_validate.py" --all-history "$OUT/pub" || fail "导出副本全历史完整性校验失败（唯一 PNG/Python）"
 
 [ "${pub_commits}" -gt 1 ] || fail "导出成了单提交（orphan），违背保留演进"
 [ "${pub_commits}" -eq "${src_commits}" ] || fail "提交数变了（演进被压扁）：${src_commits} → ${pub_commits}"
