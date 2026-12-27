@@ -13,8 +13,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ui-tauri/package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
       - run: pip install -r requirements-ci.txt
-      - run: bash scripts/ci_local.sh
+      - run: bash scripts/ci_public.sh

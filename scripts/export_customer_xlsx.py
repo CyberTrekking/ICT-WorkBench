@@ -7,6 +7,7 @@
 - **按表头名字认列**，认不出 / 两行表头 / 合并表头 / 列名重复，一律不猜列，停下提示；
 - 只收 D-770 / D-828 对外报价 CSV（8 列客户白名单，不含成本/来源/置信度/客户标识/OCR/内部说明）；
 - 追加列：型号 / 数量 / 单价 / 金额 / 满足情况 / 偏离说明 / 缺口处置；
+- 引擎补充行按 D-926 接在同一张表最后一行下面（不再新建「补充报价」工作表）；
 - 失败不留旧同名输出，不留临时文件；每次导出追加本机审计（append-only，不联网）。
 - 原表含图表 / 图片 / 绘图对象 / 嵌入对象：导出前明确阻断（不静默丢）；含条件格式 /
   数据有效性 / 命名区域：保存前后核数量和语义快照，未原样保留就停下。
@@ -198,13 +199,13 @@ def _snapshot(wb):
     return snap
 
 
-def _check_unchanged(before, wb) -> None:
+def _check_unchanged(before, wb, allow_extra_rows: int = 0) -> None:
     if list(before.keys()) != wb.sheetnames[:len(before)]:
         raise ValueError("原工作表名/顺序被改动")
     for name in before:
         ws = wb[name]
         b = before[name]
-        if ws.max_row != b["max_row"]:
+        if ws.max_row > b["max_row"] + allow_extra_rows:
             raise ValueError(f"原表 {ws.title} 行数被改动：{b['max_row']} → {ws.max_row}")
         if ws.max_column < b["max_column"]:
             raise ValueError(f"原表 {ws.title} 列被删：{b['max_column']} → {ws.max_column}")
@@ -438,7 +439,7 @@ def append_to_customer_xlsx(
                 raise ValueError(f"对外 CSV 第 {lineno} 行「{layer} / {model}」在客户原表命中多行（{len(matches)} 行），不猜，请先核对")
             if len(matches) == 0:
                 # 引擎整网补充行（如按常规补的网关 / 光模块 / 授权）不在原单里：不往原表行上乱塞，
-                # 单独放进「补充报价」工作表，原表行数/顺序一字不动。
+                # 接在同一张表最后一行下面，原表行数/顺序一字不动。
                 supplement.append(list(row))
                 continue
             tr = matches[0]
@@ -467,41 +468,37 @@ def append_to_customer_xlsx(
             for j, col_name in enumerate(APPEND_COLUMNS):
                 ws.cell(row=tr, column=start_col + j, value=vals.get(col_name))
 
-        supplement_title = ""
+        # D-926：引擎补充行接在同一张表最后一行下面，不另建工作表。
+        supp_start_row = before[ws.title]["max_row"] + 1
         if supplement:
             maybe = check_external_rows(header, supplement)
             if maybe:
                 raise ValueError(f"补充报价行不符合对外白名单：{maybe[0]}")
-            supplement_title = "补充报价" if "补充报价" not in wb.sheetnames else "补充报价（原单外）"
-            if supplement_title in wb.sheetnames:
-                raise ValueError("客户原表已有同名补充报价工作表，不覆盖，请先核对")
-            sws = wb.create_sheet(supplement_title)
-            sws.append(header)
-            for c in sws[1]:
-                c.font = copy.copy(ref_hdr.font)
-                c.fill = copy.copy(ref_hdr.fill)
-            for r in supplement:
-                sws.append(r)
+            for k, r in enumerate(supplement):
+                tr = supp_start_row + k
+                layer_text = r[idx["层"]].strip()
+                ws.cell(row=tr, column=name_col, value=layer_text)
+                if qty_col is not None:
+                    q = _value_for("数量", r[idx["数量"]])
+                    if q is not None:
+                        ws.cell(row=tr, column=qty_col, value=q)
+                for j, col_name in enumerate(APPEND_COLUMNS):
+                    c = ws.cell(row=tr, column=start_col + j, value=_value_for(col_name, r[idx[col_name]]))
+                    if ref_hdr.has_style:
+                        c.alignment = copy.copy(ref_hdr.alignment)
+                        c.border = copy.copy(ref_hdr.border)
 
         wb.save(tmp)
         # 落盘后先查条件格式/数据有效性/命名区域有没有被静默丢掉，再逐项复核原表与新增列。
         _verify_preserved_features(src_features, _xlsx_package_features(tmp))
         wb2 = load_workbook(tmp, data_only=False)
         try:
-            expected_names = original_names + ([supplement_title] if supplement_title else [])
-            if wb2.sheetnames != expected_names:
+            if wb2.sheetnames != original_names:
                 raise ValueError("原工作表清单/顺序被改动")
-            _check_unchanged(before, wb2)
+            _check_unchanged(before, wb2, allow_extra_rows=len(supplement))
             _check_features_unchanged(before_features, wb2)
-            if supplement_title:
-                errs_s = check_external_rows(
-                    list(header),
-                    [[str(c) if c is not None else "" for c in r] for r in wb2[supplement_title].iter_rows(min_row=2, values_only=True)],
-                )
-                if errs_s:
-                    raise ValueError(f"补充报价工作表不符合白名单：{errs_s[0]}")
             ws2 = wb2[ws.title]
-            if ws2.max_row != before[ws.title]["max_row"]:
+            if ws2.max_row != before[ws.title]["max_row"] + len(supplement):
                 raise ValueError("原表行数被改动")
             got_head = [ws2.cell(row=header_row, column=start_col + j).value for j in range(len(APPEND_COLUMNS))]
             if got_head != APPEND_COLUMNS:
@@ -593,14 +590,14 @@ def self_test() -> int:
             ["", "", "", "", "", "", "监控摄像机 × 8", "库外自购"],
         ])
         n = append_to_customer_xlsx(str(src), str(out), str(csv_path), audit_log=str(audit))
-        assert n == 2, "原表命中 2 行报价；整网补充行走单独工作表"
+        assert n == 2, "原表命中 2 行报价；整网补充行接在同一张表末尾"
 
         wb0 = load_workbook(src, data_only=False)
         wb1 = load_workbook(out, data_only=False)
         try:
-            assert wb1.sheetnames == ["客户清单", "补充报价"] and wb0.sheetnames == ["客户清单"]
+            assert wb1.sheetnames == ["客户清单"] and wb0.sheetnames == ["客户清单"]
             w0, w1 = wb0["客户清单"], wb1["客户清单"]
-            assert w1.max_row == w0.max_row == 4, "原表行数不变"
+            assert w1.max_row == 5 and w0.max_row == 4, "原表行不变，补充行接在末尾"
             for r in range(1, 5):
                 for c in range(1, 7):
                     a, b = w0.cell(row=r, column=c), w1.cell(row=r, column=c)
@@ -626,10 +623,10 @@ def self_test() -> int:
             )
             for bad in ("成本", "来源", "置信度", "客户标识", "OCR", "内部说明", "http"):
                 assert bad not in added_flat, f"新增列不得出现 {bad}"
-            sw = wb1["补充报价"]
-            srows = list(sw.iter_rows(values_only=True))
-            assert srows[0] == tuple(EXTERNAL_HEADER)
-            assert len(srows) == 2 and srows[1][1] == "SKU-G" and srows[1][0].startswith("出口网关"), "整网补充行单独进补充报价工作表，原表行数不变"
+            # 补充行接在同一张表最后一行（第 5 行），不再新建工作表
+            assert w1.cell(row=5, column=3).value.startswith("出口网关"), "补充行名称写回同一张表"
+            assert w1.cell(row=5, column=amap["型号"]).value == "SKU-G"
+            assert w1.cell(row=5, column=amap["数量"]).value == 1
         finally:
             wb0.close()
             wb1.close()
@@ -823,7 +820,7 @@ def self_test() -> int:
             {"xl/ctrlProps/ctrlProp1.xml": "<ctrlProp/>"},
             "ActiveX",
         )
-    print("EXPORT_CUSTOMER_XLSX_SELFTEST_OK（按表头认列/原表格式公式行序一字不动/条件格式数据有效性命名区域保留并复核/图表图片透视表批注ActiveX控件属性导出前阻断/对外可降可省字样拒收/右侧空列只加客户列/整网补充行单独工作表/不属范围单列/失败清旧+审计append-only/认不出与两行表头停下）")
+    print("EXPORT_CUSTOMER_XLSX_SELFTEST_OK（按表头认列/原表格式公式行序一字不动/条件格式数据有效性命名区域保留并复核/图表图片透视表批注ActiveX控件属性导出前阻断/对外可降可省字样拒收/右侧空列只加客户列/整网补充行接同表末尾/不属范围单列/失败清旧+审计append-only/认不出与两行表头停下）")
     return 0
 
 

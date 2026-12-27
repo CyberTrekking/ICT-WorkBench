@@ -60,6 +60,14 @@ function hashBytes(bytes) {
   for (let i = 0; i < bytes.length; i += 1) { h ^= bytes[i]; h = Math.imul(h, 16777619); }
   return (h >>> 0).toString(16);
 }
+function bytesToBase64(bytes) {
+  let out = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(out);
+}
 function skuDisplayName(s) {
   const note = String(s?.note ?? '').trim();
   if (!note) return s?.sku ?? '—';
@@ -130,6 +138,8 @@ export default function App() {
   const [attachmentDemandJson, setAttachmentDemandJson] = useState('');
   const [attachmentSourceTableJson, setAttachmentSourceTableJson] = useState('');
   const [attachmentSourceName, setAttachmentSourceName] = useState('');
+  const [attachmentSourcePath, setAttachmentSourcePath] = useState('');
+  const [attachmentSourceBytesB64, setAttachmentSourceBytesB64] = useState('');
   const [attachmentHuman, setAttachmentHuman] = useState('');
   const [attachmentMessage, setAttachmentMessage] = useState('');
   const [ruleDraft, setRuleDraft] = useState('');
@@ -688,7 +698,7 @@ export default function App() {
     const parsedList = list.filter((v) => v.view?.status === 'parsed' && v.view?.demand_json);
     const failed = list.filter((v) => !(v.view?.status === 'parsed' && v.view?.demand_json));
     if (!parsedList.length) {
-      setAttachmentDemandJson(''); setAttachmentSourceTableJson(''); setAttachmentSourceName(''); setAttachmentHuman('');
+      setAttachmentDemandJson(''); setAttachmentSourceTableJson(''); setAttachmentSourceName(''); setAttachmentSourcePath(''); setAttachmentSourceBytesB64(''); setAttachmentHuman('');
       if (list.length) {
         const last = list[list.length - 1];
         setAttachmentMessage(`附件 ${last.name} 未解析：${last.view?.error || firstLine(last.view)}`);
@@ -706,6 +716,8 @@ export default function App() {
       });
       setAttachmentSourceTableJson(sourceAttachment ? String(sourceAttachment.view.table_json) : '');
       setAttachmentSourceName(sourceAttachment ? sourceAttachment.name : '');
+      setAttachmentSourcePath(sourceAttachment ? String(sourceAttachment.path ?? '') : '');
+      setAttachmentSourceBytesB64(sourceAttachment ? String(sourceAttachment.bytesB64 ?? '') : '');
       const human = parsedList.map((u) => `【${u.name}】\n${u.view.human ?? ''}`).join('\n\n');
       setAttachmentHuman(human);
       if (parsedList.length === 1) setAttachmentMessage(`已解析附件 ${parsedList[0].name}：${attachmentSummary(parsedList[0].view)}`);
@@ -727,7 +739,7 @@ export default function App() {
         const name = String(fullPath).split(/[\\/]/).filter(Boolean).pop() || String(fullPath);
         try {
           const view = await invoke('parse_demand_file', { path: fullPath });
-          added.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, name, view });
+          added.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, name, path: fullPath, view });
           setAuditLog((l) => [...l, auditEntry('附件解析', `${name} · ${view.status} · ${String(view.human ?? '').split('\n').slice(0, 2).join(' / ')}`)]);
         } catch (e) { added.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, name, view: { status: 'error', human: String(e) } }); }
       }
@@ -753,11 +765,15 @@ export default function App() {
       const added = [];
       for (const { f, bytes, key, cached } of prepared) {
         const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        if (cached) { added.push({ id, name: f.name, view: cached }); continue; }
+        const fileExtra = {
+          path: f.path ?? '',
+          bytesB64: /\.xlsx$/i.test(f.name) ? bytesToBase64(bytes) : '',
+        };
+        if (cached) { added.push({ id, name: f.name, ...fileExtra, view: cached }); continue; }
         try {
           const view = await invoke('parse_demand_file_bytes', { name: f.name, bytes: Array.from(bytes) });
           parseCacheRef.current.set(key, view);
-          added.push({ id, name: f.name, view });
+          added.push({ id, name: f.name, ...fileExtra, view });
           setAuditLog((l) => [...l, auditEntry('附件解析', `${f.name} · ${view.status} · ${String(view.human ?? '').split('\n').slice(0, 2).join(' / ')}`)]);
         } catch (e) { added.push({ id, name: f.name, view: { status: 'error', human: String(e) } }); }
       }
@@ -885,12 +901,14 @@ export default function App() {
         refinementJson: refinementPayload(),
         sourceTableJson: hasSourceTable ? attachmentSourceTableJson : '',
         sourceName: hasSourceTable ? attachmentSourceName : '',
+        sourcePath: hasSourceTable ? attachmentSourcePath : '',
+        sourceBytesB64: hasSourceTable ? attachmentSourceBytesB64 : '',
       });
       const out = typeof r === 'string' ? JSON.parse(r) : r;
       if (out?.ok) {
         const saved = out.path ?? picked;
         setExportMessage(hasSourceTable
-          ? `已按上传原表填好并导出 Excel：${saved}`
+          ? `已按上传原表填好并导出 Excel：${saved}${out.warning ? `（${out.warning}）` : ''}`
           : `已导出 Excel：${saved}${tierGapBlocked ? '（有缺口的层已标成待人工补选）' : ''}`);
         setAuditLog((l) => [...l, auditEntry(hasSourceTable ? '导出对外 Excel（原表填写）' : '导出对外 Excel', saved)]);
       } else {

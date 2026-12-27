@@ -517,6 +517,8 @@ fn export_excel_impl(
     refinement_json: String,
     source_table_json: String,
     source_name: String,
+    source_path: String,
+    source_bytes_b64: String,
 ) -> String {
     let mut out_path = PathBuf::from(path.trim());
     if out_path.as_os_str().is_empty() {
@@ -550,18 +552,49 @@ fn export_excel_impl(
     }
     let use_source_table = !source_table_json.trim().is_empty()
         && source_table_json.trim() != "[]";
+    let mut warning = String::new();
+    let original_bytes: Option<Vec<u8>> = if !use_source_table {
+        None
+    } else if !source_path.trim().is_empty() {
+        std::fs::read(source_path.trim()).ok()
+    } else if !source_bytes_b64.trim().is_empty() {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .decode(source_bytes_b64.trim())
+            .ok()
+    } else {
+        None
+    };
     let result = std::fs::read_to_string(&csv)
         .map_err(|e| format!("读取导出中间数据失败：{e}"))
         .and_then(|text| {
             if use_source_table {
-                xlsx::write_filled_original_workbook(&text, &source_table_json, &source_name, &out_path)
+                match original_bytes.as_deref() {
+                    Some(bytes) if bytes.starts_with(b"PK") => {
+                        xlsx::write_filled_original_workbook_preserving(&text, &source_table_json, bytes, &out_path)
+                    }
+                    Some(bytes) if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) => {
+                        warning = "原表是旧版 .xls，已转为 .xlsx 并按原表网格填写，旧格式复杂样式不保留".into();
+                        xlsx::write_filled_original_workbook(&text, &source_table_json, &source_name, &out_path)
+                    }
+                    _ => {
+                        warning = "未能读取上传原文件，已按原表网格重建；复杂样式可能不保留".into();
+                        xlsx::write_filled_original_workbook(&text, &source_table_json, &source_name, &out_path)
+                    }
+                }
             } else {
                 xlsx::write_workbook_from_csv(&text, &tier_key, &out_path)
             }
         });
     let _ = std::fs::remove_dir_all(&dir);
     match result {
-        Ok(()) => serde_json::json!({"ok": true, "path": out_path.to_string_lossy()}).to_string(),
+        Ok(()) => {
+            if warning.is_empty() {
+                serde_json::json!({"ok": true, "path": out_path.to_string_lossy()}).to_string()
+            } else {
+                serde_json::json!({"ok": true, "path": out_path.to_string_lossy(), "warning": warning}).to_string()
+            }
+        }
         Err(e) => serde_json::json!({"ok": false, "error": format!("Excel 生成失败：{e}")}).to_string(),
     }
 }
@@ -577,6 +610,8 @@ async fn export_plan_excel_with_refinement(
     refinement_json: String,
     source_table_json: Option<String>,
     source_name: Option<String>,
+    source_path: Option<String>,
+    source_bytes_b64: Option<String>,
 ) -> String {
     tauri::async_runtime::spawn_blocking(move || {
         export_excel_impl(
@@ -588,6 +623,8 @@ async fn export_plan_excel_with_refinement(
             refinement_json,
             source_table_json.unwrap_or_default(),
             source_name.unwrap_or_default(),
+            source_path.unwrap_or_default(),
+            source_bytes_b64.unwrap_or_default(),
         )
     })
     .await
@@ -1063,6 +1100,8 @@ mod tests {
             vec![],
             vec![],
             "{}".to_string(),
+            String::new(),
+            String::new(),
             String::new(),
             String::new(),
         );

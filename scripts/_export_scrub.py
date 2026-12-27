@@ -250,6 +250,38 @@ def _model_placeholder(raw_token: str, model_map: dict[str, str]) -> str:
     return model_map[tok]
 
 
+BINARY_MAGICS = (
+    b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a",
+    b"PK\x03\x04", b"PK\x05\x06", b"\x1f\x8b", b"%PDF-",
+    b"wOFF", b"wOF2", b"\x00\x00\x01\x00", b"BM", b"RIFF",
+    b"SQLite format 3\x00", b"\x7fELF", b"\xcf\xfa\xed\xfe",
+)
+
+
+def _is_opaque_binary(data: bytes) -> bool:
+    """二进制不做文本替换：压缩流里的偶然 ASCII 片段不是型号/品牌。"""
+    head = data[:64]
+    if any(head.startswith(m) for m in BINARY_MAGICS):
+        return True
+    if b"\x00" in data[:8192]:
+        return True
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+def _ident_safe(placeholder: str, m: re.Match) -> str:
+    """占位符落在代码标识符里时不能带连字符（MODEL_0115_BOARDS → MODEL_0001_BOARDS）。"""
+    src = m.string
+    before = src[m.start() - 1] if m.start() > 0 else ""
+    after = src[m.end()] if m.end() < len(src) else ""
+    if before.isascii() and (before.isalnum() or before == "_") or after.isascii() and (after.isalnum() or after == "_"):
+        return placeholder.replace("-", "_")
+    return placeholder
+
+
 def scrub_text(text: str, model_map: dict[str, str]) -> str:
     keep: list[str] = []
 
@@ -265,10 +297,10 @@ def scrub_text(text: str, model_map: dict[str, str]) -> str:
     text = _brand_flex_re().sub("BRAND", text)
 
     def model_repl(m: re.Match) -> str:
-        return _model_placeholder(m.group(0), model_map)
+        return _ident_safe(_model_placeholder(m.group(0), model_map), m)
 
     def flex_repl(m: re.Match) -> str:
-        return _model_placeholder(m.group(0), model_map)
+        return _ident_safe(_model_placeholder(m.group(0), model_map), m)
 
     text = _model_flex_re().sub(flex_repl, text)
     text = VENDOR_TOKEN_RE.sub(model_repl, text)
@@ -280,22 +312,9 @@ def scrub_text(text: str, model_map: dict[str, str]) -> str:
 
 
 def scrub_bytes(data: bytes, model_map: dict[str, str]) -> bytes:
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        text = None
-    if text is not None:
-        return scrub_text(text, model_map).encode("utf-8")
-    # 非 UTF-8 二进制：品牌先按字节替换，再按 latin-1 1:1 映射做 ASCII 级版本/型号替换
-    data = BRAND_BYTES_RE.sub(b"BRAND", data)
-    text = data.decode("latin-1")
-    text = _brand_domain_re().sub("BRAND.com", text)
-    text = _brand_flex_re().sub("BRAND", text)
-    text = _model_flex_re().sub("MODEL-BIN", text)
-    text = VENDOR_TOKEN_RE.sub("MODEL-BIN", text)
-    text = MODEL_RE.sub("MODEL-BIN", text)
-    text = VENDOR_PREFIX_RE.sub("MODEL-", text)
-    return text.encode("latin-1")
+    if _is_opaque_binary(data):
+        return data
+    return scrub_text(data.decode("utf-8"), model_map).encode("utf-8")
 
 
 def _normalize_extra(text: str) -> str:
@@ -466,20 +485,16 @@ def cmd_verify(repo: str) -> int:
         size = int(header[2])
         body = raw[nl + 1 : nl + 1 + size]
         i = nl + 1 + size + 1
-        try:
-            text = body.decode("utf-8")
-        except UnicodeDecodeError:
+        if _is_opaque_binary(body):
+            # 压缩图片/打包文件等二进制不做型号扫描（随机字节不是型号，替换即损坏）；
+            # 品牌中文串仍按字节做正向扫描。
             non_utf8 += 1
-            bh, mh = _pattern_hits_bytes(body)
-            if bh:
+            if BRAND_BYTES_RE.search(body):
                 bad_brand += 1
                 if bad_brand <= 3:
                     print(f"  [品牌命中/二进制] blob={sha}")
-            if mh:
-                bad_model += 1
-                if bad_model <= 3:
-                    print(f"  [型号命中/二进制] blob={sha}")
             continue
+        text = body.decode("utf-8")
         bh, mh = _pattern_hits_text(text)
         if bh:
             bad_brand += 1
@@ -512,7 +527,7 @@ def cmd_verify(repo: str) -> int:
         )
         return 1
     print(
-        f"EXPORT_DEEP_SCAN_OK：blob {len(shas)} 个（含非UTF-8 {non_utf8} 个字节级扫描） + 全部提交信息，"
+        f"EXPORT_DEEP_SCAN_OK：blob {len(shas)} 个（含二进制 {non_utf8} 个仅做品牌字节扫描，不做改写） + 全部提交信息，"
         "原文与转义/拼接归一后品牌命中 0、型号与前缀命中 0、对象路径命中 0"
     )
     return 0
@@ -558,6 +573,20 @@ def cmd_self_test() -> int:
     up_out = scrub_text("XX/" + up_m, mm)
     if lo_out.lower() != up_out.lower() or "MODEL-" not in lo_out:
         print(f"FAIL  同型号大小写未共用占位: {lo_out!r} vs {up_out!r}")
+        fails += 1
+    ident_src = cs(tuple(map(ord, "MODEL_0115_BOARDS = []")) + tuple(map(ord, "\n")))
+    ident_out = scrub_text(ident_src, mm)
+    if "MODEL-" in ident_out or "MODEL_" not in ident_out:
+        print(f"FAIL  标识符内型号未使用合法占位: {ident_out!r}")
+        fails += 1
+    try:
+        compile(ident_out, "selftest.py", "exec")
+    except SyntaxError as exc:
+        print(f"FAIL  标识符占位后语法错误: {exc}")
+        fails += 1
+    png = bytes([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]) + bytes([80, 65, 49, 66, 78, 66, 70, 57])
+    if scrub_bytes(png, mm) != png:
+        print("FAIL  二进制 PNG 被改写")
         fails += 1
     with tempfile.TemporaryDirectory(prefix="scrub-selftest-") as td:
         bad = Path(td) / "bad"

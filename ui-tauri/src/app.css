@@ -849,8 +849,8 @@ body { background: var(--app-bg); color: var(--app-label); }
 .notice-table .center { text-align: center; }
 .notice-table .mono { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
 .notice-select.ui-select { width: 100%; max-width: 100%; }
-.notice-table .ui-select-glass { width: 100% !important; max-width: 100%; min-width: 0 !important; } /* legacy-ok: 覆盖官方 liquid-glass 固定 w-64 宽度 */
-.notice-table .ui-select-glass [data-glass-host] { height: 36px !important; padding: 0 22px 0 10px !important; font-size: 12px !important; white-space: nowrap; } /* legacy-ok: 覆盖官方 liquid-glass 触发器高度 */
+.notice-table .ui-select-glass { width: 100%; max-width: 100%; min-width: 0; }
+.notice-table .ui-select-glass [data-glass-host] { height: 36px; padding: 0 22px 0 10px; font-size: 12px; white-space: nowrap; }
 .notice-table .ui-select-glass [data-glass-host] > span { white-space: nowrap; }
 .notice-warnings { font-size: 11px; color: var(--ink3); line-height: 1.5; }
 .notice-warn { margin-top: 3px; font-size: 10.5px; color: #b26a00; line-height: 1.35; }

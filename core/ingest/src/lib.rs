@@ -16,6 +16,7 @@ pub mod file_request;
 pub mod manual_edit;
 pub mod nlq;
 pub mod ocr;
+pub mod official_param_sync;
 pub mod link;
 pub mod local_llm;
 pub mod paths;

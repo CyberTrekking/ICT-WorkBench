@@ -262,6 +262,22 @@ EOF
 [ "${deep_rc}" -eq 0 ] || fail "深度扫描未过（rc=${deep_rc}）：${deep_out}"
 
 
+# 导出后完整性校验①：二进制文件必须逐字节没被脱敏器碰过（压缩流里的偶然 ASCII 不是型号）
+binary_mismatch=""
+while IFS= read -r rel; do
+  case "${rel##*.}" in
+    PNG|png|jpg|jpeg|gif|ico|icns|woff|woff2|ttf|otf|xlsx|zip|gz|db|sqlite|dmg|exe|deb|mp3|mp4|pdf|bin) ;;
+    *) continue ;;
+  esac
+  src_sha=$(git -C "$ROOT" rev-parse "HEAD:$rel" 2>/dev/null) || continue
+  pub_sha=$(git -C "$OUT/pub" rev-parse "HEAD:$rel" 2>/dev/null || echo missing)
+  [ "$src_sha" = "$pub_sha" ] || binary_mismatch="${binary_mismatch}${rel};"
+done < <(git -C "$OUT/pub" ls-tree -r --name-only HEAD | grep -E '\.(PNG|png|jpg|jpeg|gif|ico|icns|woff|woff2|ttf|otf|xlsx|zip|gz|db|sqlite|dmg|exe|deb|mp3|mp4|pdf|bin)$' || true)
+[ -z "${binary_mismatch}" ] || fail "导出副本二进制文件与源仓库字节不一致：${binary_mismatch}"
+
+# 导出后完整性校验②：PNG 可解压、Python 可编译、JSON 可解析
+python3 "${ROOT}/scripts/_export_validate.py" "$OUT/pub" || fail "导出副本完整性校验失败（PNG/Python/JSON/JS）"
+
 [ "${pub_commits}" -gt 1 ] || fail "导出成了单提交（orphan），违背保留演进"
 [ "${pub_commits}" -eq "${src_commits}" ] || fail "提交数变了（演进被压扁）：${src_commits} → ${pub_commits}"
 # 注意：提交数守恒只证明「没丢提交」，**不证明内容干净**——变体路径可以一条不少地留在历史里。

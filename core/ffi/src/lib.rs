@@ -2967,6 +2967,11 @@ pub fn import_quote_file(path: String) -> QuoteImportView {
             // 导入后立刻从随包种子补齐参数和框式组合关系：用户不用重启就能配子件。
             drop(conn);
             restore_runtime_seed_after_change();
+            let root = ictwb_ingest::paths::find_repo_root().unwrap_or_else(|| std::path::PathBuf::from("."));
+            let sync_note = match sync_official_params_to_selection(&root, &rep.inserted_models) {
+                Ok(_) => String::new(),
+                Err(e) => format!("；但官网参数同步到选型失败（{}），新导入型号可能暂不能参与选型", e),
+            };
             let role_note = if repaired.repaired > 0 {
                 format!("，已自动识别角色 {} 个（可双击型号修改）", repaired.repaired)
             } else {
@@ -2990,7 +2995,7 @@ pub fn import_quote_file(path: String) -> QuoteImportView {
             };
             QuoteImportView {
                 ok: true,
-                message,
+                message: format!("{message}{sync_note}"),
                 new_skus: rep.inserted_models,
             }
         }
@@ -3430,6 +3435,18 @@ pub fn configure_local_model_dir(dir: std::path::PathBuf) {
 
 pub use ictwb_fetch::official_backfill::BackfillProgress;
 
+fn sync_official_params_to_selection(root: &std::path::Path, models: &[String]) -> Result<ictwb_ingest::official_param_sync::SyncStats, String> {
+    let main_db = match std::env::var("ICTWB_DB") {
+        Ok(p) if !p.trim().is_empty() => std::path::PathBuf::from(p),
+        _ => root.join(".local/ictwb.db"),
+    };
+    let official_db = match std::env::var("ICTWB_OFFICIAL_DB") {
+        Ok(p) if !p.trim().is_empty() => std::path::PathBuf::from(p),
+        _ => root.join(".local/official-params.db"),
+    };
+    ictwb_ingest::official_param_sync::sync_official_params(root, &main_db, &official_db, models)
+}
+
 /// B 版官网补参（官网抓取独立模块 + 写入展示边库，不再依赖仓库脚本/Python；数据根由 FFI 注入）。
 pub fn run_official_backfill_native(sku: String, api_base: String) -> SubstitutionMutationView {
     let mut no_progress = |_: BackfillProgress| {};
@@ -3445,7 +3462,16 @@ pub fn run_official_backfill_native_with_progress(
     let root = ictwb_ingest::paths::find_repo_root().unwrap_or_else(|| std::path::PathBuf::from("."));
     let mut adapted = |p: &BackfillProgress| on_progress(p.clone());
     match ictwb_fetch::official_backfill::run_backfill_with_events(&root, &sku, &api_base, &mut adapted) {
-        Ok(message) => SubstitutionMutationView { ok: true, message },
+        Ok(message) => {
+            let inputs: Vec<String> = if sku.trim().is_empty() { Vec::new() } else { vec![sku.trim().to_string()] };
+            match sync_official_params_to_selection(&root, &inputs) {
+                Ok(_) => SubstitutionMutationView { ok: true, message },
+                Err(e) => SubstitutionMutationView {
+                    ok: false,
+                    message: format!("官网参数已抓取，但同步到选型参数失败：{e}"),
+                },
+            }
+        }
         Err(message) => SubstitutionMutationView { ok: false, message },
     }
 }
@@ -3587,6 +3613,18 @@ pub fn run_quote_auto_backfill_with_progress(
         };
         match ictwb_fetch::official_backfill::run_backfill_with_events(&root, model, &api_base, &mut relay) {
             Ok(_) => {
+                let sync = sync_official_params_to_selection(&root, std::slice::from_ref(model));
+                if let Err(e) = sync {
+                    processed = idx + 1;
+                    last_error = format!("官网参数同步到选型失败：{e}");
+                    failed += 1;
+                    let _ = ictwb_spec_job::schedule::record_with_note(
+                        &conn, model, &today,
+                        ictwb_spec_job::schedule::AttemptResult::Failed(ictwb_spec_job::FailReason::Unknown),
+                        Some(&last_error),
+                    );
+                    continue;
+                }
                 let _ = ictwb_spec_job::schedule::record(
                     &conn, model, &today, ictwb_spec_job::schedule::AttemptResult::ParamsWritten,
                 );
