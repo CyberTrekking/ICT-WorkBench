@@ -163,9 +163,10 @@ hist_scan_err=""
 hist_brand=0
 hist_model=0
 
-# 树级扫描：$1=pattern $2=额外 flag（品牌 -i，型号无）→ echo 命中提交数，或 `ERR <原因>`
+# 树级扫描：$1=pattern $2=额外 flag（品牌 -i，型号无）$3=可选 mask（过滤 JSON integrity 哈希误命中）
+# → echo 命中提交数，或 `ERR <原因>`
 tree_scan() {
-  local pat="$1" iflag="$2" shas line rc out hits="" n=0
+  local pat="$1" iflag="$2" mask="${3:-}" shas line rc out hits="" n=0 filtered frc
   local flag=""
   local -a chunk=()
   # 不能用「空数组 + ${extra[@]}」：macOS 自带 bash 3.2 在 set -u 下把空数组展开当 unbound，
@@ -183,7 +184,16 @@ tree_scan() {
       rc=0
       out=$(git -C "$OUT/pub" grep -l ${flag} -E "$pat" "${chunk[@]}" 2>/dev/null) || rc=$?
       case "$rc" in
-        0) hits="${hits}${out}"$'\n' ;;
+        0)
+          if [ -n "$mask" ]; then
+            filtered=$(printf '%s\n' "$out" | python3 "${ROOT}/scripts/_hist_hit_filter.py" "$OUT/pub" "$pat" "$flag" 2>/dev/null)
+            frc=$?
+            [ "$frc" -eq 0 ] || { echo "ERR 历史命中过滤失败（rc=${frc}）"; return 0; }
+            hits="${hits}${filtered}"$'\n'
+          else
+            hits="${hits}${out}"$'\n'
+          fi
+          ;;
         1) ;;  # 无命中，正常
         *) echo "ERR git grep 退出码 ${rc}（正则或仓库有问题，不是「干净」）"; return 0 ;;
       esac
@@ -194,7 +204,16 @@ tree_scan() {
     rc=0
     out=$(git -C "$OUT/pub" grep -l ${flag} -E "$pat" "${chunk[@]}" 2>/dev/null) || rc=$?
     case "$rc" in
-      0) hits="${hits}${out}"$'\n' ;;
+      0)
+        if [ -n "$mask" ]; then
+          filtered=$(printf '%s\n' "$out" | python3 "${ROOT}/scripts/_hist_hit_filter.py" "$OUT/pub" "$pat" "$flag" 2>/dev/null)
+          frc=$?
+          [ "$frc" -eq 0 ] || { echo "ERR 历史命中过滤失败（rc=${frc}）"; return 0; }
+          hits="${hits}${filtered}"$'\n'
+        else
+          hits="${hits}${out}"$'\n'
+        fi
+        ;;
       1) ;;
       *) echo "ERR git grep 退出码 ${rc}（正则或仓库有问题，不是「干净」）"; return 0 ;;
     esac
@@ -203,12 +222,12 @@ tree_scan() {
 }
 
 # 解析必须写在**父壳**里：`num_or_err` 若也塞进 `$( )`，它赋的 hist_scan_err 同样出不来。
-scan_b=$(tree_scan "$brand_pat" "-i")
+scan_b=$(tree_scan "$brand_pat" "-i" "mask")
 case "$scan_b" in
   ''|*[!0-9]*) hist_scan_err="${scan_b#ERR }"; hist_brand=0 ;;
   *) hist_brand="$scan_b" ;;
 esac
-scan_m=$(tree_scan "$model_pat" "")
+scan_m=$(tree_scan "$model_pat" "" "mask")
 case "$scan_m" in
   ''|*[!0-9]*) [ -n "$hist_scan_err" ] || hist_scan_err="${scan_m#ERR }"; hist_model=0 ;;
   *) hist_model="$scan_m" ;;
