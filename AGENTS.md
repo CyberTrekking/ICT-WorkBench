@@ -467,7 +467,7 @@ rm -f 临时/nowN.txt /tmp/m.txt
 - 四条口径（D-560）用户 2026-12-17 拍板「先维持现状」（D-762）：网关第四档、机框分光口推算值能否参与淘汰、配套网关放宽、2 台局端均不落条款；现行仍按三档 + 缺口说明写出路。
 - 探针「跑挂」与「不出价」未区分（44 行合法空金额使宽判据不可用）。（已核销：round 559 起按崩溃特征判失败，合法空金额保留，2026-12-26 复核）
 - 探针语料已按 D-760 脱敏入库：`fixtures/probes/` 417 份（无真实型号/品牌），脚本在 `scripts/`，canon 基线与脱敏基线分开；原「待拍板」旧描述已按用户 2026-12-17 拍板对齐并删除（D-762）。
-- M5 第一项非阻塞观察（D-774，T28 V111；插件登记已由 D-775 闭环）：`@sveltejs/vite-plugin-svelte 7.3.3` 已登记 `tech-baseline.yaml`（D-775）；`ui-tauri/src-tauri/gen/schemas/desktop-schema.json` 约 98KB 可再评估是否精简入库；壳层零业务/零网络门禁为关键词枚举式（后续切片补客户端 hyper/socket2/Network.framework 与业务动词）；`ui-contract.yaml` 38 id vs `items_count: 37`、P-04 30 vs 31 must 账差 M5 对拍前统一核对；Swift 生成脚手架含 `try!` 属生成代码豁免、勿手写业务；`tauri.conf.json` identifier 已确认为 `com.cybertrekking.ictworkbench`（D-905 回填）。
+- M5 第一项非阻塞观察（D-774，T28 V111；插件登记已由 D-775 闭环）：`@sveltejs/vite-plugin-svelte 7.3.3` 已登记 `tech-baseline.yaml`（D-775）；`ui-tauri/src-tauri/gen/schemas/desktop-schema.json` 约 98KB 可再评估是否精简入库；壳层零业务/零网络门禁为关键词枚举式（后续切片补客户端 hyper/socket2/Network.framework 与业务动词）；`ui-contract.yaml` 38 id vs `items_count: 37`、P-04 30 vs 31 must 账差 M5 对拍前统一核对；Swift 生成脚手架含 `try!` 属生成代码豁免、勿手写业务；`tauri.conf.json` identifier 已确认为 `com.jiangguoyong.ictworkbench`（原 D-905 回填 `com.cybertrekking.ictworkbench`，2026-12-27 按 D-931 更改）。
 - M4 收口保留观察（非阻塞，D-773 记录）：原 egress 骨架已按 D-884 删除，网络出机仍不提供，真做网络功能时重新设计并单独拍板；观察 2：`check_delivery_audit --file` 保持手动校验、不接 CI（本机旧日志可能无 `fingerprint_kind`，不当 CI 门槛）；观察 3：条件格式快照基于 repr 比较，先留观察；V109 观察：对外禁用词为关键词级，同义词差价表述靠引擎不写交付行守住；T28 V110 观察：`write_export_file` 原子写失败清理 `.tmp` 仍用 `let _ =`（非回滚路径、非致命）后续可统一，网络出机未新增权限。
 - 案例5 人工成品按 3 年授权、引擎默认 1 年——已拍板「写明年限才跟随」：只写质保年限不算授权年限，仍按 1 年并出声给 3 年版选项（D-759）。
 - push 限制已取消（D-761）：私有仓可随时 push；转公开前仍需 `check_brand_history.py` rc=0 并走清洗导出脚本。

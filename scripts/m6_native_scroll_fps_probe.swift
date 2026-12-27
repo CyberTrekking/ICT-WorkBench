@@ -23,7 +23,7 @@
 //
 // 用法：
 //   swift scripts/m6_native_scroll_fps_probe.swift --pid <PID> --seconds 4 --speed 600 --interval-ms 8.333
-//   （省略 --pid 时按 bundle id com.cybertrekking.ictworkbench 取运行中主进程）
+//   （省略 --pid 时按 bundle id com.jiangguoyong.ictworkbench 取运行中主进程）
 // 输出：单行 JSON；退出码 0 表示测量完成。
 
 import Foundation
@@ -81,7 +81,7 @@ let args = CommandLine.arguments
 func arg(_ name: String, _ def: Double) -> Double { if let i = args.firstIndex(of: name), i + 1 < args.count, let v = Double(args[i+1]) { return v }; return def }
 var pid = pid_t(arg("--pid", 0))
 if pid <= 0 {
-    pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.cybertrekking.ictworkbench").first?.processIdentifier ?? 0
+    pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.jiangguoyong.ictworkbench").first?.processIdentifier ?? 0
 }
 guard pid > 0 else { print("{\"ok\":false,\"error\":\"pid_not_found\"}"); exit(2) }
 let duration = arg("--seconds", 4.0)
