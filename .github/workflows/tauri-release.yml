@@ -166,16 +166,16 @@ jobs:
           mkdir -p dist-upload
           case "$PLATFORM" in
             macos-arm64)
-              cp ui-tauri/src-tauri/target/release/bundle/macos/*.zip dist-upload/Yipeidan_0.1.0_aarch64.zip
+              cp ui-tauri/src-tauri/target/release/bundle/macos/*.zip dist-upload/ICT-WorkBench_0.1.0_aarch64.zip
               if ls ui-tauri/src-tauri/target/release/bundle/dmg/*.dmg >/dev/null 2>&1; then
-                cp ui-tauri/src-tauri/target/release/bundle/dmg/*.dmg dist-upload/Yipeidan_0.1.0_aarch64.dmg
+                cp ui-tauri/src-tauri/target/release/bundle/dmg/*.dmg dist-upload/ICT-WorkBench_0.1.0_aarch64.dmg
               fi
               ;;
             windows-x64)
-              cp ui-tauri/src-tauri/target/release/bundle/nsis/*.exe dist-upload/Yipeidan_0.1.0_x64-setup.exe
+              cp ui-tauri/src-tauri/target/release/bundle/nsis/*.exe dist-upload/ICT-WorkBench_0.1.0_x64-setup.exe
               ;;
             linux-x64)
-              cp ui-tauri/src-tauri/target/release/bundle/deb/*.deb dist-upload/Yipeidan_0.1.0_amd64.deb
+              cp ui-tauri/src-tauri/target/release/bundle/deb/*.deb dist-upload/ICT-WorkBench_0.1.0_amd64.deb
               ;;
             *)
               echo "未知平台：$PLATFORM" >&2

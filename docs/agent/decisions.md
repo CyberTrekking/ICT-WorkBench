@@ -9,3 +9,4 @@
 - 2026-12-26 / D-923 修订 / 按 R-30 O-5 补全非 RG 型号族小写检测与自测（58/58），公开仓同步补丁；检测器与脱敏自测通过 / 用户
 - 2026-12-27 / D-924 / 双翼猫头鹰图标定为正式图标；打包应用显示名改「易配单」，主名称与 Releases 保持 ICT WorkBench；公开仓推送并触发三端 Release 打包 / 用户
 - 2026-12-27 / D-924 修订 / Linux 用 tauri.linux.conf.json（productName=Yipeidan）+ 桌面模板显示「易配单」，恢复 deb+AppImage；发布 workflow 实测修复资源准备顺序与 Windows UTF-8 / 用户
+- 2026-12-27 / D-924 发布落档 / 公开仓 v0.1.0 四端安装包与 SHA256SUMS 已发布；安装包文件名统一为 ICT-WorkBench_*（应用显示名仍为「易配单」） / 用户
