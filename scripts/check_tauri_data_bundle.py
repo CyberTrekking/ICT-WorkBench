@@ -33,7 +33,7 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def sqlite_logical_sha256(path: Path, include_wal: bool = False, strip_runtime: bool = False) -> str:
+def sqlite_logical_sha256(path: Path, include_wal: bool = False, strip_runtime: bool = False, materialize_seed: bool = False) -> str:
     h = hashlib.sha256()
     # 源库可能带未 checkpoint 的 WAL：用普通只读连接读取（含 WAL 事务）；
     # 随包输出无侧车，用 immutable=1 避免在校验时生成 -wal/-shm。
@@ -46,6 +46,16 @@ def sqlite_logical_sha256(path: Path, include_wal: bool = False, strip_runtime: 
             # 同时 validate_seed 会单独断言输出库确实为 0 行。
             mem = sqlite3.connect(":memory:")
             conn.backup(mem)
+            if materialize_seed:
+                # 源库尚无随包种子表；按 prepare_tauri_data.clear_runtime_experience 的做法
+                # 先由 sku_param / composition_edge 生成 *_seed，再清空运行表。
+                for seed, base in (("sku_param_seed", "sku_param"), ("composition_edge_seed", "composition_edge")):
+                    exists = mem.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (base,)
+                    ).fetchone()
+                    if exists:
+                        mem.execute(f'DROP TABLE IF EXISTS "{seed}"')
+                        mem.execute(f'CREATE TABLE "{seed}" AS SELECT * FROM "{base}"')
             for table in RUNTIME_EMPTY_TABLES:
                 exists = mem.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
@@ -88,7 +98,7 @@ def verify_against_source(data_dir: Path, source: Path) -> None:
             errs.append(f"缺少：{rel}")
             continue
         if rel in REQUIRED_SQLITE:
-            if sqlite_logical_sha256(src, include_wal=True, strip_runtime=(rel == ".local/ictwb.db")) != sqlite_logical_sha256(dst, strip_runtime=(rel == ".local/ictwb.db")):
+            if sqlite_logical_sha256(src, include_wal=True, strip_runtime=(rel == ".local/ictwb.db"), materialize_seed=(rel == ".local/ictwb.db")) != sqlite_logical_sha256(dst, strip_runtime=(rel == ".local/ictwb.db")):
                 errs.append(f"SQLite 逻辑内容与源不一致：{rel}")
         elif src.stat().st_size != dst.stat().st_size or sha256_file(src) != sha256_file(dst):
             same_text = False
