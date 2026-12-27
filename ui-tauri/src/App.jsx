@@ -1,5 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useImmediateTooltip } from './components/ui/GlobalTooltip.jsx';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
   UIButton, UITabs, UIInput, UISelect, UISwitch, UICheckbox, UINavGroup, UINavItem,
@@ -11,7 +13,7 @@ import {
   statusLabel, filterSkus, fuzzyFilterSkus, rolesOf, roleLabel, relationLabel, scopeLabel, slotLabel, classLabel, hasManualEntry,
   PRICE_SOURCES, readPriceSource, writePriceSource, priceForSource, readFlag, writeFlag,
   exportTargetName, auditEntry, formatAudit, prefillRefinementPatch, canAddSkuCase,
-  LOCAL_LLM_PROVIDERS, localLlmPreset,
+  LOCAL_LLM_PROVIDERS, localLlmPreset, humanizeMessage, ROLE_LABELS, parseAssemblyItems,
 } from './lib/workbench.js';
 import { constraintLabel, lineTitle } from './lib/preview.js';
 import doubaoLogo from './assets/logos/doubao_logo.png';
@@ -20,9 +22,9 @@ import workbuddyLogo from './assets/logos/workbuddy_logo.png';
 // UI 契约证据锚点：model_switching_allowed / 不触发网络获取 / 不需要任何凭据
 const SIDEBAR_WIDTH_KEY = 'ictwb.sidebar.width.v2';
 const DEFAULT_SIDEBAR_WIDTH = 220;
-const COL_WIDTHS_KEY = 'ictwb.library.colWidths.v3';
-const DEFAULT_COLS = { sku: 224, name: 270, unit: 108, cost: 108, uploaded: 74, status: 88, manual: 86, hot: 70 };
-const COL_LIMITS = { sku: [96, 420], name: [110, 460], role: [84, 200], unit: [84, 220], cost: [84, 220], uploaded: [64, 140], status: [72, 150], manual: [72, 160], hot: [44, 100] };
+const COL_WIDTHS_KEY = 'ictwb.library.colWidths.v9';
+const DEFAULT_COLS = { sku: 204, name: 170, role: 64, unit: 76, cost: 96, status: 68, manual: 68, hot: 64 };
+const COL_LIMITS = { sku: [120, 420], name: [110, 460], role: [56, 200], unit: [60, 220], cost: [72, 220], status: [62, 150], manual: [62, 160], hot: [36, 100] };
 const DEFAULT_COLS_OLD = { sku: 180, series: 180, role: 110, unit: 110, cost: 110, hot: 64, manual: 96 };
 
 function Icon({ name, size = 16 }) {
@@ -105,6 +107,7 @@ function NumStepper({ value, onChange, suffix, min = 0, max = 9999, placeholder,
 }
 
 export default function App() {
+  useImmediateTooltip();
   const { appearance, surface, reducedTransparency, setAppearance, setReducedTransparency } = useAppearance();
   const [tab, setTab] = useState('plan');
   const [paths, setPaths] = useState({ status: null, error: '', rows: [] });
@@ -115,6 +118,8 @@ export default function App() {
   const [settings, setSettings] = useState(null);
   const [library, setLibrary] = useState(null);
   const [libraryError, setLibraryError] = useState('');
+  const libTableRef = useRef(null);
+  const [libTableW, setLibTableW] = useState(0);
 
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState([]);
@@ -123,6 +128,8 @@ export default function App() {
   const [attachmentsParsing, setAttachmentsParsing] = useState(false);
   const [bgMessage, setBgMessage] = useState('');
   const [attachmentDemandJson, setAttachmentDemandJson] = useState('');
+  const [attachmentSourceTableJson, setAttachmentSourceTableJson] = useState('');
+  const [attachmentSourceName, setAttachmentSourceName] = useState('');
   const [attachmentHuman, setAttachmentHuman] = useState('');
   const [attachmentMessage, setAttachmentMessage] = useState('');
   const [ruleDraft, setRuleDraft] = useState('');
@@ -162,6 +169,7 @@ export default function App() {
   const [exportMessage, setExportMessage] = useState('');
   const [exporting, setExporting] = useState(false);
   const [backfillBusy, setBackfillBusy] = useState(false);
+  const [backfillProgress, setBackfillProgress] = useState(null);
   const [auditLog, setAuditLog] = useState([]);
   const [skuQuery, setSkuQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
@@ -189,7 +197,7 @@ export default function App() {
   const [subSuggestOpen, setSubSuggestOpen] = useState(false);
   const [subSuggestIndex, setSubSuggestIndex] = useState(0);
   const [subRelation, setSubRelation] = useState('equivalent');
-  const [subScope, setSubScope] = useState('ask');
+  const [subScope, setSubScope] = useState('auto');
   const [subNote, setSubNote] = useState('');
   const [subSource, setSubSource] = useState('用户新增');
   const [subMessage, setSubMessage] = useState('');
@@ -232,6 +240,10 @@ export default function App() {
   const [showFilter, setShowFilter] = useState(false);
   const [showQuote, setShowQuote] = useState(false);
   const [showSubForm, setShowSubForm] = useState(false);
+  const [noticeBusy, setNoticeBusy] = useState(false);
+  const [noticeRows, setNoticeRows] = useState([]);
+  const [noticeInfo, setNoticeInfo] = useState(null);
+  const [showNoticeDialog, setShowNoticeDialog] = useState(false);
   const [rcTier, setRcTier] = useState('case');
   const [extProbing, setExtProbing] = useState(false);
   const [customBg, setCustomBg] = useState('');
@@ -443,6 +455,7 @@ export default function App() {
   );
   const canSaveRefine = ready || hasRefineContent || Boolean(attachmentDemandJson);
   const selectedTier = plan?.tiers?.find((t) => t.tier === activeTier) ?? plan?.tiers?.[0] ?? null;
+  const tierGapBlocked = Boolean(selectedTier && selectedTier.deliverable === false);
   const reviewTotal = selectedTier?.rows?.length ?? 0;
   const reviewDone = reviewTotal > 0 && selectedTier.rows.every((r) => confirmed[`${selectedTier.tier}|${r.layer}`]);
   const reviewState = !selectedTier ? null : (reviewDone ? { text: '已核对', tone: 'ok' } : { text: '待人工核对', tone: 'warn' });
@@ -620,15 +633,27 @@ export default function App() {
         leasedRates: leasedOverride ?? submittedLeasedRates,
         refinementJson: refinementPayload(omitAttachment, patch),
       });
+      const noTiers = !p || p.status === 'refused' || !(p.tiers?.length);
+      const noRows = !noTiers && p.tiers.every((t) => !(t.rows?.length));
+      if (noTiers) {
+        setPlan(null);
+        setPlanError(p?.human || p?.error || '方案没有生成出来：请检查需求里是否写了设备数量或类型');
+        return p;
+      }
+      if (noRows) {
+        setPlan(null);
+        setPlanError('型号参数还没补齐，暂时选不出设备。请到「型号规格」点「补参」重新抓取官网参数后再生成方案。');
+        return p;
+      }
       setPlan(p); setPlanTextUsed(text);
       let chosen;
       if (opts.keepTier && activeTier) chosen = p.tiers?.some((t) => t.tier === activeTier) ? activeTier : (p.tiers?.[0]?.tier ?? 'balanced');
       else chosen = p.tiers?.find((t) => t.tier === 'balanced')?.tier ?? p.tiers?.[0]?.tier ?? 'balanced';
       setActiveTier(chosen); setExportPath(exportTargetName(chosen));
-      const extra = (p.notices ?? []).filter((n) => n.includes('改型') || n.includes('子件')).map((n) => auditEntry('core 复核', n));
+      const extra = (p.notices ?? []).filter((n) => n.includes('改型') || n.includes('补型') || n.includes('人工选型') || n.includes('子件') || n.includes('光模块')).map((n) => auditEntry('core 复核', n));
       if (extra.length) setAuditLog((l) => [...l, ...extra]);
       return p;
-    } catch (e) { setPlanError(String(e)); return null; }
+    } catch (e) { setPlanError(humanizeMessage(String(e))); return null; }
   }
   // A 版同口径：输入/附件或解析条件一改，旧方案、旧确认、旧改型/子件覆盖与旧导出口径全部作废。
   function invalidateDerivedState() {
@@ -649,6 +674,13 @@ export default function App() {
     return list.map((item) => `【${item.name}】${attachmentStateLabel(item.view)}\n${item.view?.human ?? ''}`).join('\n\n');
   }
   function firstLine(v) { return String(v?.human ?? '').split('\n')[0] || '无法解析'; }
+  function attachmentSummary(v) {
+    const rows = String(v?.human ?? '').split('\n').map((x) => x.trim()).filter((x) => x.startsWith('· '));
+    if (!rows.length) return firstLine(v);
+    if (rows.length === 1) return rows[0].replace(/^·\s*/, '');
+    const head = rows.slice(0, 2).map((x) => x.replace(/^·\s*/, '')).join('；');
+    return `${head} 等 ${rows.length} 项`;
+  }
   async function rebuildAttachmentState(nextList) {
     const list = nextList ?? attachments;
     invalidateDerivedState();
@@ -656,7 +688,7 @@ export default function App() {
     const parsedList = list.filter((v) => v.view?.status === 'parsed' && v.view?.demand_json);
     const failed = list.filter((v) => !(v.view?.status === 'parsed' && v.view?.demand_json));
     if (!parsedList.length) {
-      setAttachmentDemandJson(''); setAttachmentHuman('');
+      setAttachmentDemandJson(''); setAttachmentSourceTableJson(''); setAttachmentSourceName(''); setAttachmentHuman('');
       if (list.length) {
         const last = list[list.length - 1];
         setAttachmentMessage(`附件 ${last.name} 未解析：${last.view?.error || firstLine(last.view)}`);
@@ -668,9 +700,15 @@ export default function App() {
       let merged = { demand_json: parsedList[0].view.demand_json, human: parsedList[0].view.human };
       if (parsedList.length > 1) merged = await invoke('merge_demand_jsons', { jsons: parsedList.map((u) => u.view.demand_json) });
       setAttachmentDemandJson(String(merged.demand_json ?? ''));
+      const sourceAttachment = parsedList.find((u) => {
+        const raw = String(u.view?.table_json ?? '').trim();
+        return raw && raw !== '[]';
+      });
+      setAttachmentSourceTableJson(sourceAttachment ? String(sourceAttachment.view.table_json) : '');
+      setAttachmentSourceName(sourceAttachment ? sourceAttachment.name : '');
       const human = parsedList.map((u) => `【${u.name}】\n${u.view.human ?? ''}`).join('\n\n');
       setAttachmentHuman(human);
-      if (parsedList.length === 1) setAttachmentMessage(`已解析附件 ${parsedList[0].name}：${firstLine(parsedList[0].view)}`);
+      if (parsedList.length === 1) setAttachmentMessage(`已解析附件 ${parsedList[0].name}：${attachmentSummary(parsedList[0].view)}`);
       else setAttachmentMessage(`已合并 ${parsedList.length} 个附件：${String(merged.human ?? '').trim()}`);
       if (failed.length) {
         const f = failed[0];
@@ -799,21 +837,62 @@ export default function App() {
       else setAuditLog((l) => [...l, auditEntry('加入案例经验未完成', '改型号未通过 core 复核')]);
     }
   }
+  async function saveMissingOverride(tier, layer) {
+    const target = editingRow?.sku;
+    if (!target || !layer) return;
+    const nextRowOverrides = { ...rowOverrides };
+    // 缺口层人工指定一次，三档都用这台机器，避免用户每档重复选一遍。
+    for (const t of (plan?.tiers ?? [tier])) nextRowOverrides[`${t.tier}|${layer}`] = target;
+    setRowOverrides(nextRowOverrides);
+    setEditingRow(null);
+    setEditSuggestOpen(false);
+    setEditSuggestIndex(0);
+    setAuditLog((l) => [...l, auditEntry('人工指定型号', `${tier.label} · ${layer} → ${target}（人工补型，由 core 标明未满足项）`)]);
+    const p = await runPlan(planTextUsed || draft, false, null, null, { keepTier: true, patch: { rowOverrides: nextRowOverrides } });
+    const updatedTier = p?.tiers?.find((t) => t.tier === tier.tier);
+    const hit = updatedTier?.rows?.some((r) => r.layer === layer && r.sku === target);
+    if (!hit) {
+      setRowOverrides((o) => {
+        const n = { ...o };
+        for (const t of (p?.tiers ?? plan?.tiers ?? [tier])) delete n[`${t.tier}|${layer}`];
+        return n;
+      });
+      const why = (p?.notices ?? []).find((n) => n.includes('人工选型未完成') || n.includes('人工补型'));
+      setExportMessage(why || `人工选型未生效：${target} 没进方案，请换一台成品型号再试`);
+    }
+  }
   async function exportExcel() {
     if (!selectedTier || exporting) return;
     setExporting(true);
     setExportMessage('');
     try {
-      const tierLabel = selectedTier.label || selectedTier.tier;
-      const picked = await invoke('pick_save_excel_path', { defaultName: `ICT WorkBench-${tierLabel}方案.xlsx` });
+      const now = new Date();
+      const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+      const hasSourceTable = Boolean(String(attachmentSourceTableJson ?? '').trim() && String(attachmentSourceTableJson).trim() !== '[]');
+      const sourceStem = String(attachmentSourceName ?? '').replace(/\.[^.]+$/, '').trim();
+      const defaultName = hasSourceTable && sourceStem
+        ? `${sourceStem}_${selectedTier.label}_${ymd}.xlsx`
+        : `易配单${ymd}.xlsx`;
+      const picked = await invoke('pick_save_excel_path', { defaultName });
       if (!picked) return;
       setExportPath(picked);
-      const r = await invoke('export_plan_excel_with_refinement', { text: planTextUsed, tierKey: selectedTier.tier, path: picked, broadbandRates: submittedBroadbandRates, leasedRates: submittedLeasedRates, refinementJson: refinementPayload() });
+      const r = await invoke('export_plan_excel_with_refinement', {
+        text: planTextUsed,
+        tierKey: selectedTier.tier,
+        path: picked,
+        broadbandRates: submittedBroadbandRates,
+        leasedRates: submittedLeasedRates,
+        refinementJson: refinementPayload(),
+        sourceTableJson: hasSourceTable ? attachmentSourceTableJson : '',
+        sourceName: hasSourceTable ? attachmentSourceName : '',
+      });
       const out = typeof r === 'string' ? JSON.parse(r) : r;
       if (out?.ok) {
         const saved = out.path ?? picked;
-        setExportMessage(`已导出 Excel：${saved}`);
-        setAuditLog((l) => [...l, auditEntry('导出对外 Excel', saved)]);
+        setExportMessage(hasSourceTable
+          ? `已按上传原表填好并导出 Excel：${saved}`
+          : `已导出 Excel：${saved}${tierGapBlocked ? '（有缺口的层已标成待人工补选）' : ''}`);
+        setAuditLog((l) => [...l, auditEntry(hasSourceTable ? '导出对外 Excel（原表填写）' : '导出对外 Excel', saved)]);
       } else {
         setExportMessage(out?.error || '导出失败');
       }
@@ -934,10 +1013,6 @@ export default function App() {
     setAuditLog((l) => [...l, auditEntry('删除自动补层', key)]);
   }
   function isChassisRow(row) { return String(row.assembly ?? '').startsWith('组合型整机：'); }
-  function assemblyItems(assembly) {
-    const s = String(assembly ?? '').replace(/^组合型整机：/, '').split('；')[0];
-    return s.split(' + ').map((part) => { const t = part.trim(); const idx = t.lastIndexOf('×'); if (idx < 0) return [t, 1]; return [t.slice(0, idx).trim(), Number(t.slice(idx + 1)) || 1]; });
-  }
   function chassisSummaryText(chassis, engine, boardQty, psu, psuQty) {
     const boards = Object.entries(boardQty).filter(([, q]) => Number(q) > 0).sort(([a], [b]) => a.localeCompare(b));
     const parts = [`${chassis}×1`];
@@ -948,7 +1023,7 @@ export default function App() {
   }
   function chassisSummary() { return chassisSummaryText(chassisSelected, chassisEngine, chassisBoardQty, chassisPsu, chassisPsuQty); }
   async function prepareChassisEditor(tier, row) {
-    const items = assemblyItems(row.assembly);
+    const items = parseAssemblyItems(row.assembly);
     const chassis = items[0]?.[0] || row.sku;
     let engine = ''; let psu = ''; let psuQty = 1; const boardQty = {};
     try {
@@ -997,11 +1072,15 @@ export default function App() {
   }
   async function runOfficialBackfill(sku) {
     if (backfillBusy) return;
+    const initial = { phase: 'start', done: 0, total: 0, ok: 0, failed: 0, message: '正在准备从官网抓取参数…' };
     setBackfillBusy(true);
-    if (sku) setOfficialMessage('正在从官网抓取并补参…'); else setToolMessage('正在从官网抓取并补参…');
+    setBackfillProgress(sku ? null : initial);
+    if (sku) setOfficialMessage('正在准备从官网抓取参数…'); else setToolMessage('');
     try {
       const r = await invoke('run_official_backfill', { sku, apiBase: sourceApiBase });
+      setBackfillProgress(null);
       if (sku) setOfficialMessage(r.message); else setToolMessage(r.message);
+      setExportMessage(r.message);
       setAuditLog((l) => [...l, auditEntry(r.ok ? (sku ? '单型号官网补参' : '一键补参') : '官网补参失败', `${sku || '全部成品'} · ${r.message}`)]);
       if (r.ok) {
         await loadLibrary();
@@ -1010,8 +1089,23 @@ export default function App() {
           if (!op.length) setOfficialMessage('官网没有返回可用参数');
         }
       }
-    } catch (e) { const msg = `补参失败：${String(e)}`; if (sku) setOfficialMessage(msg); else setToolMessage(msg); }
+    } catch (e) {
+      setBackfillProgress(null);
+      const msg = `补参失败：${String(e)}`;
+      if (sku) setOfficialMessage(msg); else setToolMessage(msg);
+      setExportMessage(msg);
+    }
     finally { setBackfillBusy(false); }
+  }
+  async function changeSkuRole(sku, role) {
+    try {
+      const r = await invoke('update_sku_role', { sku, role });
+      setToolMessage(r.message || '');
+      if (r.ok) {
+        setModalSku((m) => (m && m.sku === sku ? { ...m, role } : m));
+        await loadLibrary();
+      }
+    } catch (e) { setToolMessage(`修改角色失败：${String(e)}`); }
   }
   async function openModalSku(s) {
     setModalSku(s); setModalRepairOpen(false); setToolMessage(''); setOfficialMessage(''); setOfficialParams([]);
@@ -1024,10 +1118,45 @@ export default function App() {
       if (picked) setQuotePath(picked);
     } catch (e) { setToolMessage(`选择报价单失败：${String(e)}`); }
   }
+  async function runQuoteAutoBackfill(importMessage, newSkus) {
+    if (backfillBusy) { setToolMessage(importMessage); setExportMessage(importMessage); return; }
+    setBackfillBusy(true);
+    setBackfillProgress({ phase: 'start', done: 0, total: 0, ok: 0, failed: 0, message: '报价单已导入，正在准备自动抓取官网参数…' });
+    setToolMessage('');
+    try {
+      const r = await invoke('run_quote_auto_backfill', { newSkus, apiBase: sourceApiBase });
+      setBackfillProgress(null);
+      const msg = `${importMessage}；${r.message}`;
+      setToolMessage(msg);
+      setExportMessage(msg);
+      setAuditLog((l) => [...l, auditEntry(r.ok ? '导入报价单自动补参' : '导入报价单自动补参中止', r.message)]);
+      await loadLibrary();
+    } catch (e) {
+      setBackfillProgress(null);
+      const msg = `${importMessage}；自动补参失败：${String(e)}`;
+      setToolMessage(msg);
+      setExportMessage(msg);
+    } finally { setBackfillBusy(false); }
+  }
   async function importQuoteFromPath() {
     const p = quotePath.trim(); if (!p) { setToolMessage('请先选择报价单文件'); return; }
-    try { const r = await invoke('import_quote_file', { path: p }); setToolMessage(r.message); if (r.ok) await loadLibrary(); }
-    catch (e) { setToolMessage(String(e)); }
+    if (backfillBusy) { setToolMessage('官网补参进行中，请等完成后再导入报价单'); return; }
+    try {
+      const r = await invoke('import_quote_file', { path: p });
+      if (r.ok) {
+        setShowQuote(false);
+        setQuotePath('');
+        await loadLibrary();
+        await runQuoteAutoBackfill(r.message, r.new_skus ?? []);
+      } else {
+        setToolMessage(r.message);
+        setExportMessage(r.message);
+      }
+    } catch (e) {
+      const msg = String(e);
+      setToolMessage(msg);
+      setExportMessage(msg);
+    }
   }
   async function addSubstitutionRow() {
     try {
@@ -1048,14 +1177,71 @@ export default function App() {
   }
   async function importSubstitutionsFile(e) {
     const f = e.currentTarget.files?.[0]; if (!f) return;
-    try { const csv = await f.text(); const r = await invoke('import_substitutions_csv', { csv }); setSubMessage(r.message); if (r.ok) await loadLibrary(); }
+    try {
+      const r = f.name.toLowerCase().endsWith('.xlsx')
+        ? await invoke('import_substitutions_xlsx', { bytes: Array.from(new Uint8Array(await f.arrayBuffer())) })
+        : await invoke('import_substitutions_csv', { csv: await f.text() });
+      setSubMessage(r.message); if (r.ok) await loadLibrary();
+    }
     catch (err) { setSubMessage(String(err)); } finally { e.currentTarget.value = ''; }
   }
-  async function downloadTemplate(name, content) {
+  async function downloadSubstitutionTemplate() {
     try {
-      const saved = await invoke('save_text_with_dialog', { defaultName: name, content });
+      const saved = await invoke('save_substitution_template_with_dialog', { defaultName: '替代关系模板.xlsx' });
       if (saved) setSubMessage(`模板已保存：${saved}`);
     } catch (e) { setSubMessage(`模板保存失败：${String(e)}`); }
+  }
+  async function pickSubstitutionNoticeFiles() {
+    if (noticeBusy) return;
+    setNoticeBusy(true);
+    try {
+      const paths = await invoke('pick_substitution_notice_files');
+      if (!paths || paths.length === 0) return;
+      const tablePaths = paths.filter((p) => /\.(xlsx|csv)$/i.test(p));
+      const noticePaths = paths.filter((p) => !/\.(xlsx|csv)$/i.test(p));
+      if (tablePaths.length) {
+        const imported = await invoke('import_substitution_table_files', { paths: tablePaths });
+        setSubMessage(imported.message);
+        if (imported.ok) await loadLibrary();
+      }
+      if (noticePaths.length) {
+        const r = await invoke('parse_substitution_notices', { paths: noticePaths });
+        const warnings = r?.warnings ?? [];
+        if (r?.candidates?.length) {
+          setNoticeRows(r.candidates.map((c) => ({ ...c, checked: true })));
+          setNoticeInfo({ message: r.message || `识别到 ${r.candidates.length} 条替代关系，请确认后入库。`, warnings });
+          setShowNoticeDialog(true);
+        } else {
+          setSubMessage([tablePaths.length ? '' : (r?.message || '没有识别到替代关系。'), ...warnings].filter(Boolean).join(' '));
+        }
+      }
+    } catch (e) {
+      setSubMessage(`识别失败：${String(e)}`);
+    } finally {
+      setNoticeBusy(false);
+    }
+  }
+  function updateNoticeRow(index, patch) {
+    setNoticeRows((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  }
+  async function confirmNoticeImport() {
+    const picked = noticeRows.filter((r) => r.checked);
+    if (picked.length === 0) { setSubMessage('请至少勾选一条替代关系。'); return; }
+    setNoticeBusy(true);
+    try {
+      const items = picked.map(({ from_model, to_model, relation, scope, note, source }) => ({ from_model, to_model, relation, scope, note, source }));
+      const r = await invoke('import_notice_substitutions', { items });
+      setSubMessage(r.message ?? String(r));
+      if (r.ok) {
+        setShowNoticeDialog(false);
+        setNoticeRows([]);
+        await loadLibrary();
+      }
+    } catch (e) {
+      setSubMessage(`公告替代关系入库失败：${String(e)}`);
+    } finally {
+      setNoticeBusy(false);
+    }
   }
   async function importRulesFile(e) {
     const f = e.currentTarget.files?.[0]; if (!f) return;
@@ -1186,6 +1372,19 @@ export default function App() {
   useEffect(() => {
     let disposed = false;
     let unlisten = null;
+    listen('official-backfill-progress', (event) => {
+      const p = event?.payload || {};
+      if (String(p.sku ?? '').trim()) {
+        if (p.message) setOfficialMessage(p.message);
+      } else {
+        setBackfillProgress(p);
+      }
+    }).then((off) => { if (disposed) off(); else unlisten = off; }).catch(() => { /* 非 Tauri 环境不订阅进度 */ });
+    return () => { disposed = true; if (unlisten) unlisten(); };
+  }, []);
+  useEffect(() => {
+    let disposed = false;
+    let unlisten = null;
     getCurrentWebview().onDragDropEvent((event) => {
       const p = event.payload;
       if (p.type === 'leave') { setDragOver(false); return; }
@@ -1261,7 +1460,7 @@ export default function App() {
 
   const flowTitle = externalWorking ? '正在重构…' : flowStage === 0 ? '解析需求' : flowStage === 1 ? '外部模型重构' : '智能重构方案';
   const flowDisabled = externalWorking || (flowStage === 0 ? !(draft.trim() || attachmentDemandJson) : !((externalCli?.active || localLlmEnabled) && externalReparseText()));
-  const topState = plan ? `清单 ${selectedTier?.rows?.length ?? 0} 行 · 可核对` : preview?.lines?.length ? `需求 ${statusLabel(preview.status)}` : '等待解析';
+  const topState = plan ? `清单 ${selectedTier?.rows?.length ?? 0} 行 · ${tierGapBlocked ? '有缺口' : '可核对'}` : preview?.lines?.length ? `需求 ${statusLabel(preview.status)}` : '等待解析';
   const extParts = (line) => String(line ?? '').split(/(【[^】]+】)/g).map((p, i) => (p.startsWith('【') && p.endsWith('】') ? <span key={i} className="step-key">{p.slice(1, -1)}</span> : <span key={i}>{p}</span>));
   const extProviders = [
     { id: 'doubao', name: '豆包 CLI', logo: doubaoLogo },
@@ -1277,7 +1476,7 @@ export default function App() {
     return { installed, loggedIn, version, statusText, name };
   };
   const edgeTier = selectedTier;
-  const editCandidates = fuzzyFilterSkus(library?.skus ?? [], editQuery, '', 10000);
+  const editCandidates = fuzzyFilterSkus((library?.skus ?? []).filter((s) => (s.role ?? 'finished') === 'finished'), editQuery, '', 10000);
   const pickEditSku = (s) => {
     setEditQuery(s.sku);
     setEditingRow((r) => (r ? { ...r, sku: s.sku, picked: true } : r));
@@ -1293,6 +1492,18 @@ export default function App() {
   };
   const skuRows = filteredSkus;
   const quotableCount = (library?.skus ?? []).filter((s) => Number(s.price) > 0).length;
+  useEffect(() => {
+    const el = libTableRef.current;
+    if (!el) return undefined;
+    const update = () => setLibTableW(el.clientWidth);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [tab, library?.available]);
+  const specFixedW = colWidths.sku + colWidths.role + colWidths.unit + colWidths.cost + colWidths.status + colWidths.manual + colWidths.hot;
+  const specNameW = libTableW > 0 ? Math.max(colWidths.name, libTableW - specFixedW) : colWidths.name;
+  const specTableW = specFixedW + specNameW;
   const totalManual = (library?.skus ?? []).filter((s) => hasManualEntry(s)).length;
   const missingOfficial = (library?.skus ?? []).filter((s) => s.role === 'finished' && !s.official_param_count).length;
 
@@ -1344,7 +1555,7 @@ export default function App() {
         </nav>
         <div className="sidebar-foot">
           <div className="foot-info">
-            <div className="foot-model" data-ui="UI-G06" title={localLlmEnabled ? `本机大模型：${localLlmModel}（本机地址，无云端调用）` : '只读：内置最小模型，无 Token、无网络调用'}><span className={`status-dot ${settings?.model_integrity_ok === true || localLlmEnabled ? 'ok' : 'warn'}`} /><span>{localLlmEnabled ? `模型：本机 ${localLlmModel || '大模型'}` : '模型：内置 Qwen3.5-0.8B'}</span></div>
+            <div className="foot-model" data-ui="UI-G06" title={localLlmEnabled ? `本机大模型：${localLlmModel}（本机地址，无云端调用）` : '内置模型随软件提供，不需要联网，也不用填账号口令'}><span className={`status-dot ${settings?.model_integrity_ok === true || localLlmEnabled ? 'ok' : 'warn'}`} /><span>{localLlmEnabled ? `模型：本机 ${localLlmModel || '大模型'}` : '模型：内置 Qwen3.5-0.8B'}</span></div>
             {!collapsed && <div className="copyright">© 姜同学 · v{settings?.core_version ?? '0.1.0'}</div>}
           </div>
           <button type="button" className={`side-nav-btn gear-btn ${tab === 'settings' ? 'active' : ''}`} data-ui="UI-G05" onClick={() => switchTab('settings')} title="设置" aria-label="设置"><Icon name="settings" size={collapsed ? 25 : 21} /></button>
@@ -1366,13 +1577,13 @@ export default function App() {
                 <span className="top-sep">›</span>
                 <span className="top-blue-dot" />
                 <span className="top-strong mint">清单 {selectedTier?.rows?.length ?? 0} 行</span>
-                <span className="top-sub">{plan ? '可核对' : flowStage >= 1 ? '待完善' : '等待解析'}</span>
+                <span className="top-sub">{plan ? (tierGapBlocked ? '有缺口' : '可核对') : flowStage >= 1 ? '待完善' : '等待解析'}</span>
               </div>
               <div className="top-right">
                 <Icon name="clock" size={12} />
                 <span>{plan ? '解析完成' : flowStage >= 1 ? '待完善' : '等待解析'}</span>
                 {reviewState && <span className={`top-pill ${reviewState.tone}`}>{reviewState.text}</span>}
-                <Btn className="top-export" data-ui="UI-P08" data-ready={selectedTier ? 'true' : 'false'} disabled={!selectedTier || exporting} onClick={exportExcel}><Icon name="upload" size={10} />{exporting ? '导出中…' : '导出 Excel'}</Btn>
+                <Btn className="top-export" data-ui="UI-P08" data-ready={selectedTier ? 'true' : 'false'} disabled={!selectedTier || exporting} title={tierGapBlocked ? '有缺口也能导出，表里会把缺口层标成待人工补选' : undefined} onClick={exportExcel}><Icon name="upload" size={10} />{exporting ? '导出中…' : '导出 Excel'}</Btn>
               </div>
             </div>
 
@@ -1422,8 +1633,8 @@ export default function App() {
                     </div>
                   )}
                   {attachmentsParsing && <div className="attach-parsing"><span className="spinner" />正在解析附件…</div>}
-                  {attachmentMessage && <p className="hintline tight">{attachmentMessage}</p>}
-                  {previewError && <p className="blocker" role="alert">解析调用失败：{previewError}</p>}
+                  {attachmentMessage && <p className="hintline tight">{humanizeMessage(attachmentMessage)}</p>}
+                  {previewError && <p className="blocker" role="alert">解析调用失败：{humanizeMessage(previewError)}</p>}
                   <div className="hairline" />
                   <div className="flow-row">
                     <div className="gate-block">
@@ -1443,7 +1654,7 @@ export default function App() {
                       <Btn onClick={() => switchTab('settings')}>去设置开启</Btn>
                     </div>
                   )}
-                  {extMessage && <p className="hintline accent">{extMessage}</p>}
+                  {extMessage && <p className="hintline accent">{humanizeMessage(extMessage)}</p>}
                   <div className="hairline" />
                   <div className="refine" data-ui="UI-P04" aria-label="需求补填问题">
                     <div className="refine-title">完善需求 · 补足基本信息</div>
@@ -1552,7 +1763,102 @@ export default function App() {
                     {plan && selectedTier && (
                       <>
                         {selectedTier.blockers?.length > 0 && <div className="tier-note warn">阻断：{selectedTier.blockers.join('；')}</div>}
-                        {selectedTier.missing?.length > 0 && <div className="tier-note">缺口：{selectedTier.missing.join('；')}</div>}
+                        {selectedTier.missing?.length > 0 && (
+                          <div className="tier-note gap-note">
+                            <span className="gap-title">缺口：</span>
+                            {(selectedTier.missing_lines?.length ? selectedTier.missing_lines : selectedTier.missing.map((layer) => ({ layer, qty: null }))).map((m) => {
+                              const mk = `missing|${selectedTier.tier}|${m.layer}`;
+                              const editing = editingRow?.key === mk;
+                              return (
+                                <span className="gap-line" key={m.layer}>
+                                  <span>{m.layer}{m.qty != null ? ` ×${m.qty}` : ''}</span>
+                                  <button
+                                    type="button"
+                                    className={`gap-pick ${editing ? 'on-blue' : ''}`}
+                                    title="从报价单里人工指定一台成品型号补进这一层"
+                                    onClick={() => {
+                                      if (editing) { setEditingRow(null); setEditSuggestOpen(false); return; }
+                                      setEditingRow({ key: mk, sku: '', picked: false, missing: true, layer: m.layer });
+                                      setEditQuery('');
+                                      setEditSuggestIndex(0);
+                                      setEditSuggestOpen(true);
+                                    }}
+                                  >{editing ? '收起' : '人工选型'}</button>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {editingRow?.missing && editingRow.key === `missing|${selectedTier.tier}|${editingRow.layer}` && (
+                          <div className="edit-panel gap-edit-panel">
+                            <div className="edit-row">
+                              <div className="ac-wrap" ref={editAcRef}>
+                                <GInput
+                                  className="ac-input"
+                                  value={editQuery}
+                                  placeholder="搜索型号 / 系列 / 描述（支持模糊匹配）"
+                                  autoComplete="off"
+                                  spellCheck={false}
+                                  autoFocus
+                                  role="combobox"
+                                  aria-expanded={editSuggestOpen}
+                                  aria-controls="missing-sku-suggestions"
+                                  aria-autocomplete="list"
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setEditQuery(v);
+                                    setEditingRow((r) => (r ? { ...r, sku: '', picked: false } : r));
+                                    setEditSuggestOpen(true);
+                                    setEditSuggestIndex(0);
+                                  }}
+                                  onFocus={(e) => { setEditSuggestOpen(true); setEditSuggestIndex(0); e.currentTarget.select(); }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'ArrowDown') {
+                                      e.preventDefault(); setEditSuggestOpen(true);
+                                      setEditSuggestIndex((i) => Math.min(i + 1, Math.max(0, editCandidates.length - 1)));
+                                    } else if (e.key === 'ArrowUp') {
+                                      e.preventDefault(); setEditSuggestIndex((i) => Math.max(i - 1, 0));
+                                    } else if (e.key === 'Enter') {
+                                      if (editSuggestOpen && editCandidates[editSuggestIndex]) { e.preventDefault(); pickEditSku(editCandidates[editSuggestIndex]); }
+                                    } else if (e.key === 'Escape') {
+                                      setEditSuggestOpen(false);
+                                    }
+                                  }}
+                                />
+                                {editSuggestOpen && (
+                                  <div className="ac-list rounded-[10px]" id="missing-sku-suggestions" role="listbox">
+                                    <div className="ac-count">共 {editCandidates.length} 个成品型号{editingRow.picked ? ` · 当前：${editingRow.sku}` : ''}</div>
+                                    {editCandidates.length === 0 ? (
+                                      <div className="ac-empty">没有匹配的型号</div>
+                                    ) : (
+                                      <>
+                                        <div className="ac-head" aria-hidden="true"><span>型号</span><span>成本价</span></div>
+                                        {editCandidates.map((s, i) => (
+                                          <button
+                                            type="button"
+                                            role="option"
+                                            aria-selected={i === editSuggestIndex}
+                                            key={s.sku}
+                                            className={`ac-item ${i === editSuggestIndex ? 'active' : ''} ${editingRow.sku === s.sku ? 'selected' : ''}`}
+                                            onMouseEnter={() => setEditSuggestIndex(i)}
+                                            onMouseDown={(e) => e.preventDefault()}
+                                            onClick={() => pickEditSku(s)}
+                                          >
+                                            <span className="ac-sku">{s.sku}</span>
+                                            <span className="ac-cost">{s.cost != null ? money(s.cost) : '—'}</span>
+                                          </button>
+                                        ))}
+                                      </>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                              <Btn primary disabled={!editingRow.picked || !editingRow.sku} onClick={() => saveMissingOverride(selectedTier, editingRow.layer)}>保存指定型号</Btn>
+                              <Btn onClick={() => { setEditingRow(null); setEditSuggestOpen(false); }}>取消</Btn>
+                            </div>
+                            <div className="gap-edit-hint">人工指定不会要求满足全部硬约束，但方案行里会写明哪几项没达到；保存后三档都会换上这台型号。</div>
+                          </div>
+                        )}
                         {selectedTier.orphans?.length > 0 && <div className="tier-note">孤儿件：{selectedTier.orphans.join('；')}</div>}
                       </>
                     )}
@@ -1564,7 +1870,7 @@ export default function App() {
                     <span className="col-act">操作</span>
                   </div>
                   {selectedTier ? (
-                    <div data-ui="UI-P06" aria-label="配单结果与人工核对">
+                    <div className="result-list" data-ui="UI-P06" aria-label="配单结果与人工核对">
                       {selectedTier.rows.map((row, index) => {
                         const key = rowKey(selectedTier.tier, row);
                         const isEditing = editingRow?.key === key;
@@ -1577,15 +1883,17 @@ export default function App() {
                                 <div className="row-line">
                                   <span className="layer-badge">{row.layer_title || row.layer || '设备'}</span>
                                   <span className="row-sku">{row.sku}</span>
-                                  {rowOverrides[key] && <span className="row-override">→ {rowOverrides[key]}</span>}
+                                  {rowOverrides[key] && rowOverrides[key] !== row.sku && <span className="row-override">→ {rowOverrides[key]}</span>}
                                   {row.auto_added && <span className="layer-badge subtle">自动补层</span>}
                                 </div>
                                 {row.note && <div className="row-note">{row.note}{String(row.note).includes('假设') ? '（这是按常见情况假设的，可改）' : ''}</div>}
                                 {partOverrides[key] && <div className="row-override">子件（人工修改）：{partOverrides[key]}（core 已校验组合边并重算成本）</div>}
-                                <div className="row-meta">
-                                  <span>等级 {row.grade || '—'} · 评分 {Number(row.score ?? 0).toFixed(2)}{row.assembly ? ` · ${row.assembly}` : ''}</span>
-                                  {row.auto_note && <span className="row-auto-note">{row.auto_note}</span>}
-                                </div>
+                                {(row.assembly || row.auto_note) && (
+                                  <div className="row-meta">
+                                    {row.assembly && <span>{row.assembly}</span>}
+                                    {row.auto_note && <span className="row-auto-note">{row.auto_note}</span>}
+                                  </div>
+                                )}
                               </div>
                               <div className="row-price">
                                 <div className="row-qty">×{row.qty}</div>
@@ -1680,12 +1988,12 @@ export default function App() {
                         <div className="total-left"><strong>合计</strong><span>数量 {selectedTier.total_qty}</span></div>
                         <div className="total-right"><span>成本价</span><strong>{money(selectedTier.total_cost)}</strong></div>
                       </div>
-                      <div className="result-foot-note">未确认项导出时保留待复核标识；人工改型号后合计仍按 core 原结果展示，需重新校验。</div>
+                      <div className="result-foot-note">未确认项导出时保留待复核标识；有缺口的层可点「人工选型」补型号，也可直接导出（缺口会标成待人工补选）。</div>
                     </div>
                   ) : (
                     <div className="result-empty-body" />
                   )}
-                  {planError && <div className="blocker" role="alert">方案生成失败：{planError}</div>}
+                  {planError && <div className="blocker" role="alert">方案生成失败：{humanizeMessage(planError)}</div>}
                   <span hidden data-ui="UI-P03" aria-hidden="true" />
                   <span hidden data-ui="UI-P04b" aria-hidden="true" />
                   <span hidden data-ui="UI-P09" aria-hidden="true" />
@@ -1697,7 +2005,7 @@ export default function App() {
 
         {LIBRARY_TABS.includes(tab) && (
           <div className="library-page rounded-[16px]" data-ui="UI-L01">
-            {libraryError && <p className="blocker inside" role="alert">{libraryError}</p>}
+            {libraryError && <p className="blocker inside" role="alert">{humanizeMessage(libraryError)}</p>}
             {!libraryError && !library?.available && <p className="muted inside">{library?.note ?? '正在读取…'}</p>}
             {library?.available && tab === 'specs' && (
               <div className="pq-body" data-ui="UI-L02" aria-label="型号规格">
@@ -1707,19 +2015,32 @@ export default function App() {
                     <div className="pq-meta">版本 2 · 设备 {library.total ?? 0} · 可报价 {quotableCount} · 停产 0</div>
                   </div>
                   <div className="pq-actions">
-                    <Btn className="text-btn backfill-btn" disabled={backfillBusy} onClick={() => runOfficialBackfill('')}><Icon name="plus-circle" size={13} />{backfillBusy ? '补参中…' : `一键补参（${missingOfficial}）`}</Btn>
-                    <Btn primary onClick={() => setShowQuote((v) => !v)}><Icon name="upload" size={12} />导入报价单</Btn>
+                    <Btn className="text-btn backfill-btn" disabled={backfillBusy} onClick={() => runOfficialBackfill('')}><Icon name="plus-circle" size={13} />{backfillBusy ? (Number(backfillProgress?.total) > 0 ? `补参中 ${Math.min(backfillProgress.done ?? 0, backfillProgress.total)}/${backfillProgress.total}` : '正在准备抓取…') : `一键补参（${missingOfficial}）`}</Btn>
+                    <Btn primary disabled={backfillBusy} onClick={() => setShowQuote((v) => !v)}><Icon name="upload" size={12} />导入报价单</Btn>
                   </div>
                 </div>
                 {showQuote && (
                   <div className="quote-pop rounded-[12px]">
                     <GInput className="flex1" value={quotePath} onChange={(e) => setQuotePath(e.target.value)} placeholder="选择或粘贴报价单文件路径" aria-label="报价单文件路径" />
                     <Btn onClick={pickQuotePath}>选择文件</Btn>
-                    <Btn primary onClick={async () => { await importQuoteFromPath(); }}>导入</Btn>
+                    <Btn primary disabled={!quotePath.trim()} onClick={async () => { await importQuoteFromPath(); }}>导入</Btn>
                     <Btn onClick={() => setShowQuote(false)}>取消</Btn>
                   </div>
                 )}
-                {toolMessage && <div className="pq-hint">{toolMessage}</div>}
+                {backfillBusy && backfillProgress && (
+                  <div className="backfill-progress" role="status" aria-live="polite">
+                    <div className="bp-head">
+                      <span className="bp-msg">{humanizeMessage(backfillProgress.message || '正在准备从官网抓取参数…')}</span>
+                      {Number(backfillProgress.total) > 0 && (
+                        <span className="bp-count">进度 {Math.min(backfillProgress.done ?? 0, backfillProgress.total)}/{backfillProgress.total} · 成功 {backfillProgress.ok ?? 0}{Number(backfillProgress.failed) > 0 ? ` · 抓取失败 ${backfillProgress.failed}` : ''}{Number(backfillProgress.missing) > 0 ? ` · 官网暂无 ${backfillProgress.missing}` : ''}</span>
+                      )}
+                    </div>
+                    {Number(backfillProgress.total) > 0 && (
+                      <div className="bp-track"><span className="bp-fill" style={{ width: `${Math.max(0, Math.min(100, Math.round(((backfillProgress.done ?? 0) / backfillProgress.total) * 100)))}%` }} /></div>
+                    )}
+                  </div>
+                )}
+                {toolMessage && !backfillBusy && <div className={`pq-hint ${/失败|中止/.test(humanizeMessage(toolMessage)) ? 'error' : ''}`}>{humanizeMessage(toolMessage)}</div>}
                 {(skuQuery || roleFilter) && <div className="pq-hint filter-hint">已筛选 {filteredSkus.length} 个型号<Btn className="text-btn filter-clear" onClick={() => { setSkuQuery(''); setRoleFilter(''); }}>清除筛选</Btn></div>}
                 {showFilter && (
                   <div className="filter-pop rounded-[12px]">
@@ -1735,15 +2056,16 @@ export default function App() {
                     </div>
                   </div>
                 )}
-                <div className="lib-table-wrap">
-                  <table className="a-table specs-table" style={{ tableLayout: 'fixed', minWidth: Object.values(colWidths).reduce((a, b) => a + b, 0) }}>
+                <div className="lib-table-wrap" ref={libTableRef}>
+                  <table className="a-table specs-table" style={{ tableLayout: 'fixed', width: `${specTableW}px`, minWidth: `${specTableW}px` }}>
                     <thead>
                       <tr>
                         <th style={{ width: colWidths.sku }} className="resizable">
                           <span className="th-flex">型号（主键）<UIButton flat size="sm" material="clear" className={`lg-btn th-filter ${skuQuery || roleFilter ? 'on' : ''}`} onClick={() => setShowFilter((v) => !v)} aria-label="筛选型号" title="筛选型号"><Icon name="filter" size={11} /></UIButton></span>
                           <span className="col-resizer" onPointerDown={(e) => startColResize('sku', e)} />
                         </th>
-                        <th style={{ width: colWidths.name }}>名称<span className="col-resizer" onPointerDown={(e) => startColResize('name', e)} /></th>
+                        <th style={{ width: specNameW }}>名称<span className="col-resizer" onPointerDown={(e) => startColResize('name', e)} /></th>
+                        <th style={{ width: colWidths.role }}>型号角色<span className="col-resizer" onPointerDown={(e) => startColResize('role', e)} /></th>
                         <th style={{ width: colWidths.unit }} className="resizable">
                           <PriceHead label="单价" value={priceSourceUnit} onChange={(v) => changePriceSource('unit', v)} />
                           <span className="col-resizer" onPointerDown={(e) => startColResize('unit', e)} />
@@ -1752,9 +2074,8 @@ export default function App() {
                           <PriceHead label="成本价" value={priceSourceCost} onChange={(v) => changePriceSource('cost', v)} />
                           <span className="col-resizer" onPointerDown={(e) => startColResize('cost', e)} />
                         </th>
-                        <th style={{ width: colWidths.uploaded }}>上传时间<span className="col-resizer" onPointerDown={(e) => startColResize('uploaded', e)} /></th>
                         <th style={{ width: colWidths.status }}>校验状态<span className="col-resizer" onPointerDown={(e) => startColResize('status', e)} /></th>
-                        <th style={{ width: colWidths.manual }}>人工补录标记<span className="col-resizer" onPointerDown={(e) => startColResize('manual', e)} /></th>
+                        <th style={{ width: colWidths.manual }}>人工补录<span className="col-resizer" onPointerDown={(e) => startColResize('manual', e)} /></th>
                         <th style={{ width: colWidths.hot }} className="center">主推<span className="col-resizer" onPointerDown={(e) => startColResize('hot', e)} /></th>
                       </tr>
                     </thead>
@@ -1766,12 +2087,12 @@ export default function App() {
                         const starred = starOverrides[s.sku] ?? s.hot;
                         return (
                           <Fragment key={s.sku}>
-                            <tr className="sku-row" data-ui="UI-L04" onMouseEnter={() => setHoverSku(s.sku)} onMouseLeave={() => setHoverSku((h) => (h === s.sku ? null : h))} onDoubleClick={() => openModalSku(s)} title="双击查看官网参数与受控槽位">
+                            <tr className="sku-row" data-ui="UI-L04" onMouseEnter={() => setHoverSku(s.sku)} onMouseLeave={() => setHoverSku((h) => (h === s.sku ? null : h))} onDoubleClick={() => openModalSku(s)} title={`双击查看官网参数、修改型号角色（当前：${roleLabel(s.role)}）`}>
                               <td className="mono sku-cell">{s.sku}</td>
                               <td className="clip name-cell"><span>{skuDisplayName(s)}</span></td>
+                              <td className="role-cell">{roleLabel(s.role)}</td>
                               <td className="mono num-cell">{money(unit)}</td>
                               <td className="mono num-cell">{money(cost)}</td>
-                              <td className="mono">—</td>
                               <td>{verified ? '校验通过' : '待校验'}</td>
                               <td><span data-ui="UI-L05">{hasManualEntry(s) ? '是' : '否'}</span></td>
                               <td className="center">
@@ -1786,7 +2107,7 @@ export default function App() {
                           </Fragment>
                         );
                       })}
-                      {skuRows.length === 0 && <tr><td colSpan={8} className="empty-cell">没有匹配的型号，请调整筛选条件。</td></tr>}
+                      {skuRows.length === 0 && <tr><td colSpan={8} className="empty-cell">{(library.total ?? 0) === 0 ? '暂无型号数据，请先点击右上角「导入报价单」。' : '没有匹配的型号，请调整筛选条件。'}</td></tr>}
                     </tbody>
                   </table>
                 </div>
@@ -1801,12 +2122,12 @@ export default function App() {
                     <div className="pq-meta">节点 {new Set((library.substitutions ?? library.subs ?? []).flatMap((r) => [r.from_model ?? r.from ?? r.old_sku ?? '', r.to_model ?? r.to ?? r.new_sku ?? ''])).size} · 关系边 {(library.substitutions ?? library.subs ?? []).length}</div>
                   </div>
                   <div className="pq-actions">
-                    <Btn className="text-btn" onClick={() => downloadTemplate('替代关系模板.csv', '\ufeff原型号,替代型号,关系类型,适用范围,差异说明,来源\n示例原型号,示例替代型号,等价,提示可替代,差异说明,用户新增\n')}><Icon name="download" size={13} />下载模板</Btn>
-                    <UIButton asChild material="clear" size="sm" className="lg-btn text-btn"><label><Icon name="upload" size={13} />上传表格<input type="file" accept=".csv" onChange={importSubstitutionsFile} /></label></UIButton>
-                    <Btn primary onClick={() => { setSubFrom(''); setSubTo(''); setSubSuggestOpen(false); setSubSuggestIndex(0); setSubRelation('equivalent'); setSubScope('ask'); setSubNote(''); setSubSource('用户新增'); setShowSubForm(true); }}><Icon name="plus" size={12} />新增</Btn>
+                    <Btn className="text-btn" onClick={downloadSubstitutionTemplate}><Icon name="download" size={13} />下载模板</Btn>
+                    <Btn className="text-btn" onClick={pickSubstitutionNoticeFiles} disabled={noticeBusy} title="支持官网公告 PDF / 图片，以及替代关系表格 XLSX / CSV"><Icon name="upload" size={13} />{noticeBusy ? '识别中…' : '上传文件'}</Btn>
+                    <Btn primary onClick={() => { setSubFrom(''); setSubTo(''); setSubSuggestOpen(false); setSubSuggestIndex(0); setSubRelation('equivalent'); setSubScope('auto'); setSubNote(''); setSubSource('用户新增'); setShowSubForm(true); }}><Icon name="plus" size={12} />新增</Btn>
                   </div>
                 </div>
-                {subMessage && <div className="pq-hint">{subMessage}</div>}
+                {subMessage && <div className="pq-hint">{humanizeMessage(subMessage)}</div>}
                 <div className="subs-scroll">
                   <div className="grid-table subs-grid" style={{ '--cols': `max(150px, ${Math.max(0, ...(library.substitutions ?? []).map((r) => String(r.from_model ?? r.from ?? '').length)) * 7.2 + 16}px) max(150px, ${Math.max(0, ...(library.substitutions ?? []).map((r) => String(r.to_model ?? r.to ?? '').length)) * 7.2 + 16}px) 100px minmax(180px, 1fr) 112px 52px` }}>
                     <div className="gt-head"><span>原型号</span><span>替代型号</span><span>关系类型</span><span>差异说明</span><span>来源</span><span className="right">操作</span></div>
@@ -1846,7 +2167,7 @@ export default function App() {
                 </div>
                 {(ruleMessage || ruleFileMessage || validatedRuleText) && (
                   <div className="rule-tool-row">
-                    <span className="pq-hint inline">{ruleMessage || ruleFileMessage}</span>
+                    <span className="pq-hint inline">{humanizeMessage(ruleMessage || ruleFileMessage)}</span>
                     <span className="flex1" />
                     {validatedRuleText && <Btn primary onClick={() => submitRule('add')}>{rcTier === 'case' ? '经验入库' : '规则入库'}</Btn>}
                   </div>
@@ -1897,6 +2218,56 @@ export default function App() {
                 )}
               </div>
             )}
+            <UIDialog open={showNoticeDialog && noticeRows.length > 0} onOpenChange={(open) => { if (!open) { setShowNoticeDialog(false); setNoticeRows([]); } }}>
+              <UIDialogContent aria-label="识别官网公告" className="glass-modal wide">
+                <div className="modal-head"><UIDialogTitle>识别官网公告</UIDialogTitle></div>
+                <p className="step-line">{humanizeMessage(noticeInfo?.message || `识别到 ${noticeRows.length} 条替代关系，请确认后入库。`)}</p>
+                {(noticeInfo?.warnings ?? []).length > 0 && (
+                  <div className="notice-warnings">{(noticeInfo.warnings ?? []).map((w, i) => <div key={i}>· {w}</div>)}</div>
+                )}
+                <div className="notice-table-wrap">
+                  <table className="notice-table" data-ui="UI-L08-NOTICE">
+                    <colgroup>
+                      <col style={{ width: 40 }} />
+                      <col style={{ width: '24%' }} />
+                      <col style={{ width: '23%' }} />
+                      <col style={{ width: 152 }} />
+                      <col style={{ width: 150 }} />
+                      <col style={{ width: '22%' }} />
+                    </colgroup>
+                    <thead>
+                      <tr><th className="center">入库</th><th>原型号</th><th>替代型号</th><th>关系类型</th><th>适用范围</th><th>公告日期 / 来源</th></tr>
+                    </thead>
+                    <tbody>
+                      {noticeRows.map((row, i) => (
+                        <tr key={`${row.from_model}-${row.to_model}-${i}`}>
+                          <td className="center"><input type="checkbox" checked={row.checked} onChange={(e) => updateNoticeRow(i, { checked: e.target.checked })} aria-label={`入库 ${row.from_model} 到 ${row.to_model}`} /></td>
+                          <td className="mono">{row.from_model}</td>
+                          <td>
+                            <div className="mono">{row.to_model}</div>
+                            {!row.in_library && <div className="notice-warn">不在产品库，可先保存待核对</div>}
+                          </td>
+                          <td>
+                            <GSelect className="notice-select" value={row.relation} onChange={(e) => updateNoticeRow(i, { relation: e.target.value })} ariaLabel="关系" options={[{ value: 'equivalent', label: '等价' }, { value: 'successor', label: '升级 / 后继' }, { value: 'discontinued', label: '停产（可填待定）' }, { value: 'foreign_brand', label: '友商对应' }]} />
+                          </td>
+                          <td>
+                            <GSelect className="notice-select" value={row.scope} onChange={(e) => updateNoticeRow(i, { scope: e.target.value })} ariaLabel="适用范围" options={[{ value: 'ask', label: '仅做提示' }, { value: 'auto', label: '自动替换' }]} />
+                          </td>
+                          <td>
+                            <div>{row.announcement_date || '未识别日期'}</div>
+                            <div className="notice-source">{row.note} · {row.source}</div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="modal-foot">
+                  <Btn onClick={() => { setShowNoticeDialog(false); setNoticeRows([]); }}>取消</Btn>
+                  <Btn primary disabled={noticeBusy || !noticeRows.some((r) => r.checked)} onClick={confirmNoticeImport}>{noticeBusy ? '入库中…' : `确认入库（${noticeRows.filter((r) => r.checked).length}）`}</Btn>
+                </div>
+              </UIDialogContent>
+            </UIDialog>
             <UIDialog open={showSubForm} onOpenChange={(open) => { if (!open) { setShowSubForm(false); setSubSuggestOpen(false); } }}>
               <UIDialogContent aria-label="新增替代关系" className="glass-modal narrow">
                   <div className="modal-head"><UIDialogTitle>新增替代关系</UIDialogTitle></div>
@@ -1964,10 +2335,10 @@ export default function App() {
                     </div>
                   </div>
                   <div className="form-field"><label>关系</label><GSelect value={subRelation} onChange={(e) => setSubRelation(e.target.value)} ariaLabel="关系" options={[{ value: 'equivalent', label: '等价' }, { value: 'successor', label: '升级 / 后继' }, { value: 'discontinued', label: '停产（可填待定）' }, { value: 'foreign_brand', label: '友商对应' }]} /></div>
-                  <div className="form-field"><label>适用范围</label><GSelect value={subScope} onChange={(e) => setSubScope(e.target.value)} ariaLabel="适用范围" options={[{ value: 'ask', label: '提示可替代' }, { value: 'auto', label: '自动替换' }]} /></div>
+                  <div className="form-field"><label>适用范围</label><GSelect value={subScope} onChange={(e) => setSubScope(e.target.value)} ariaLabel="适用范围" options={[{ value: 'ask', label: '仅做提示' }, { value: 'auto', label: '自动替换' }]} /></div>
                   <div className="form-field"><label>差异说明</label><GInput size="lg" value={subNote} onChange={(e) => setSubNote(e.target.value)} placeholder="差异说明" /></div>
                   <div className="form-field"><label>来源</label><GInput size="lg" value={subSource} onChange={(e) => setSubSource(e.target.value)} /></div>
-                  {subMessage && <div className="pq-hint">{subMessage}</div>}
+                  {subMessage && <div className="pq-hint">{humanizeMessage(subMessage)}</div>}
                   <div className="modal-foot"><Btn onClick={() => setShowSubForm(false)}>取消</Btn><Btn primary onClick={addSubstitutionRow}>保存</Btn></div>
               </UIDialogContent>
             </UIDialog>
@@ -2004,7 +2375,7 @@ export default function App() {
                 <div className="llm-head">
                   <span className="subhead">接入本机大模型</span>
                   <span className={`status-dot ${localLlmEnabled ? 'ok' : ''}`} />
-                  <span className="llm-status">{localLlmMessage || (localLlmEnabled ? '已接入' : '未接入')}</span>
+                  <span className="llm-status">{humanizeMessage(localLlmMessage) || (localLlmEnabled ? '已接入' : '未接入')}</span>
                   <span className="flex1" />
                   <span className="lg-switch"><UISwitch checked={localLlmEnabled} onChange={toggleLocalLlm} size="sm" label="" aria-label="接入本机大模型" /></span>
                 </div>
@@ -2028,14 +2399,14 @@ export default function App() {
                 </div>
               </div>
               </div>
-              {validateMessage && <div className="validate-msg">{validateMessage}</div>}
+              {validateMessage && <div className="validate-msg">{humanizeMessage(validateMessage)}</div>}
               <div className="ext-section" data-ui="UI-EXT-CLI">
                 <div className="ext-head">
                   <div className="ext-head-copy">
                     <div className="ext-title-row">
                       <strong className="subhead">智能解析</strong>
                       <span className={`ext-state ${externalCli?.active ? 'on' : ''}`}>{externalCli?.active ? '已启用' : '未启用'}</span>
-                      {extMessage && <span className="ext-msg">{extMessage}</span>}
+                      {extMessage && <span className="ext-msg">{humanizeMessage(extMessage)}</span>}
                     </div>
                     <p className="desc">请勿在需求句里填写客户名称等敏感标识；自动脱敏只能识别带标签的客户名、电话、邮箱、证件与金额。</p>
                   </div>
@@ -2068,8 +2439,8 @@ export default function App() {
               <div className="source-row"><label>官网补参地址</label><GInput value={sourceApiBase} onChange={(e) => setSourceApiBase(e.target.value)} placeholder="可填基地址或粘贴完整接口网址（本机保存）" /></div>
               <div className="source-row save-row">
                 <Btn primary style={{ width: 110, flex: '0 0 110px' }} onClick={saveOfficialSourceConfig}>保存官网数据源</Btn>
-                <span className="desc source-hint">官网补参时按此配置抓取当前型号参数；会自动识别完整网址，官网网址与补参地址仅存本机。环境变量配置项：{settings?.domain_spec_keys?.length ? settings.domain_spec_keys.join(' · ') : '未设置'}</span>
-                {sourceMessage && <span className="source-msg">{sourceMessage}</span>}
+                <span className="desc source-hint">官网补参时按这里填的地址抓取型号参数；会自动识别完整网址，官网网址与补参地址只保存在本机。</span>
+                {sourceMessage && <span className="source-msg">{humanizeMessage(sourceMessage)}</span>}
               </div>
             </div>
             <div className="settings-card rounded-[16px]" data-ui="UI-S06">
@@ -2094,7 +2465,7 @@ export default function App() {
                 </UIButton>
                 {customBg && <Btn onClick={clearBackground}>清除背景</Btn>}
               </div>
-              {bgMessage && <div className="pq-hint">{bgMessage}</div>}
+              {bgMessage && <div className="pq-hint">{humanizeMessage(bgMessage)}</div>}
               <span hidden data-ui="UI-D01" aria-hidden="true" />
             </div>
           </div>
@@ -2104,7 +2475,7 @@ export default function App() {
       <UIDialog open={Boolean(extDialog)} onOpenChange={(open) => { if (!open) setExtDialog(null); }}>
         <UIDialogContent aria-label="外部 CLI 登录提示" className="glass-modal narrow">
             <div className="modal-head"><UIDialogTitle>外部 CLI 登录 / 退出</UIDialogTitle><Btn sm onClick={() => setExtDialog(null)}>关闭</Btn></div>
-            {String(extDialog).split(/\r?\n/).map((line, i) => <p className="step-line" key={i}>{extParts(line)}</p>)}
+            {String(extDialog).split(/\r?\n/).map((line, i) => <p className="step-line" key={i}>{extParts(humanizeMessage(line))}</p>)}
             <div className="modal-foot"><Btn sm onClick={() => { setExtDialog(null); loadExternalCli(true); }}>我已完成，检测状态</Btn><Btn sm onClick={() => setExtDialog(null)}>关闭</Btn></div>
         </UIDialogContent>
       </UIDialog>
@@ -2156,7 +2527,7 @@ export default function App() {
         </UIDialog>
       )}
       {exportMessage && (
-        <div className={`export-toast ${exportMessage.includes('失败') ? 'error' : ''}`} role="status" data-ui="UI-P08-toast">{exportMessage}</div>
+        <div className={`export-toast ${humanizeMessage(exportMessage).includes('失败') ? 'error' : ''}`} role="status" data-ui="UI-P08-toast">{humanizeMessage(exportMessage)}</div>
       )}
       {modalSku && (() => {
         const params = modalSku.params ?? [];
@@ -2178,6 +2549,12 @@ export default function App() {
                 <span className="meta-chip"><em>受控槽位</em><strong>{params.length} 项</strong></span>
                 <span className="meta-chip"><em>校验状态</em><strong>{verified ? '完整性校验通过' : '待校验'}</strong></span>
                 <span className="meta-chip"><em>人工补录</em><strong>{hasManualEntry(modalSku) ? '是' : '否'}</strong></span>
+                <span className="meta-chip"><em>型号角色</em>
+                  <select className="role-edit-select" value={modalSku.role || 'unknown'} aria-label="型号角色"
+                    onChange={(e) => changeSkuRole(modalSku.sku, e.target.value)}>
+                    {Object.entries(ROLE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </span>
               </div>
               {modalRepairOpen && (
                 <div className="supplement-panel" data-ui="UI-M02">
@@ -2189,8 +2566,8 @@ export default function App() {
                   <p className="muted">从官网规格页抓取当前型号全部参数并留痕；仅补齐官网原值展示，不改动受控槽位证据等级。</p>
                   <p className="supplement-missing">受控槽位待补项（{missing.length} 项）：{missing.length === 0 ? '当前受控槽位均有值' : missing.map((p) => slotLabel(p.slot)).join('、')}</p>
                   <div className="supplement-actions">
-                    <Btn sm primary disabled={backfillBusy} onClick={() => runOfficialBackfill(modalSku.sku)} title="证据等级 E1-s，无淘汰权">{backfillBusy ? '正在抓取…' : '从官网抓取并补参'}</Btn>
-                    {officialMessage && <span className="muted">{officialMessage}</span>}
+                    <Btn sm primary disabled={backfillBusy} onClick={() => runOfficialBackfill(modalSku.sku)} title="点击后从官网抓取这个型号的参数并保存，不会自动替换型号">{backfillBusy ? '正在抓取…' : '从官网抓取并补参'}</Btn>
+                    {officialMessage && <span className="muted">{humanizeMessage(officialMessage)}</span>}
                   </div>
                 </div>
               )}
@@ -2239,7 +2616,7 @@ function FragmentRow({ s, unit, cost, selected, hovered, onEnter, onLeave, onOpe
   const missing = (s.params ?? []).filter((p) => !String(p.value ?? '').trim());
   return (
     <>
-      <tr className={selected ? 'selected' : ''} onMouseEnter={onEnter} onMouseLeave={onLeave} onDoubleClick={onOpen} title="双击查看官网参数与受控槽位">
+      <tr className={selected ? 'selected' : ''} onMouseEnter={onEnter} onMouseLeave={onLeave} onDoubleClick={onOpen} title="双击查看官网参数和选型用到的参数">
         <td className="model" rowSpan={open ? 2 : 1}>{s.sku}</td>
         <td>{s.name || s.series || '—'}</td>
         <td><span className="tag">{roles.roleLabel(s.role)}</span></td>

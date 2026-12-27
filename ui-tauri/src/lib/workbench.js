@@ -255,7 +255,7 @@ const RELATION_LABELS = {
 
 const SCOPE_LABELS = {
   auto: '自动替换',
-  ask: '提示可替代',
+  ask: '仅做提示',
 };
 
 export function relationLabel(relation) {
@@ -369,8 +369,62 @@ export function prefillRefinementPatch(prefill, ctx = {}) {
   return { ...patch, answers: answersNext, cameraCount, panelRooms, scopes };
 }
 
+/** 解析框式整机装配说明（自动格式与人工改子件格式都兼容）。 */
+export function parseAssemblyItems(assembly) {
+  const s = String(assembly ?? '').replace(/^组合型整机：/, '').split('；')[0];
+  return s.split(' + ').map((part) => {
+    let t = part.trim().replace(/（人工改子件）.*$/, '').trim();
+    t = t.replace(/^(机箱|引擎|板卡|电源)\s+/, '').trim();
+    const idx = t.lastIndexOf('×');
+    if (idx < 0) return [t, 1];
+    return [t.slice(0, idx).trim(), Number(t.slice(idx + 1)) || 1];
+  });
+}
+
 // 改型加入案例经验防护：系统原配清单未修改时不得写入案例（与 A 版 canAddSkuCase 对齐）。
 export function canAddSkuCase(targetSku, rowSku, hasOverride = false) {
   const target = String(targetSku ?? '').trim();
   return Boolean(target) && (target !== rowSku || Boolean(hasOverride));
+}
+
+/** 把技术报错翻译成用户能看懂的大白话：不暴露表名、字段名、错误码或键值。 */
+export function humanizeMessage(raw) {
+  let s = String(raw ?? '').trim();
+  if (!s) return '';
+  s = s.replace(/UNIQUE constraint failed:[^；。\n]*/gi, '数据重复了，可能已经存在同样的记录');
+  s = s.replace(/FOREIGN KEY constraint failed/gi, '关联的数据不存在，操作没有完成');
+  s = s.replace(/NOT NULL constraint failed/gi, '有必填内容没填，操作没有完成');
+  s = s.replace(/database is locked/gi, '本地数据正被占用，请稍后再试');
+  s = s.replace(/quote_file/gi, '报价单记录');
+  s = s.replace(/sku_param_live|sku_param/gi, '型号参数');
+  s = s.replace(/sku_official_param|official-params\.db/gi, '官网参数');
+  s = s.replace(/spec-dump[^\s，。；]*/gi, '抓取记录');
+  s = s.replace(/SPEC_API_BASE|ICTWB_[A-Z_]+/g, '官网补参地址');
+  s = s.replace(/请求失败\s*@?\s*https?:\/\/\S+/gi, '连不上官网，请检查网络或设置里的官网补参地址');
+  s = s.replace(/HTTP\s*\d+\s*@?\s*https?:\/\/\S+/gi, '官网暂时打不开，请稍后再试');
+  s = s.replace(/HTTP\s*[45]\d\d/gi, '官网暂时打不开，请稍后再试');
+  s = s.replace(/:?\s*http status:\s*\d+/gi, '');
+  s = s.replace(/请求失败\s*@?/g, '连不上官网');
+  s = s.replace(/响应非\s*JSON/gi, '官网返回的内容看不懂，可能是补参地址填错了');
+  s = s.replace(/响应顶层非对象/gi, '官网返回的内容格式不对');
+  s = s.replace(/响应读取失败/gi, '读取官网返回内容失败');
+  s = s.replace(/空\s*specItems|specItems/gi, '官网参数');
+  s = s.replace(/空\s*data|data\s*为空/gi, '官网没有返回可用参数');
+  s = s.replace(/code\s*非\s*0/gi, '官网返回异常');
+  s = s.replace(/sqlite|rusqlite/gi, '本地数据库');
+  s = s.replace(/\bsku\b/gi, '型号');
+  s = s.replace(/\bunknown\b/gi, '未分类');
+  s = s.replace(/E1-s/gi, '官网参考');
+  s = s.replace(/\bToken\b/gi, '账号口令');
+  s = s.replace(/\bempty_rewrite\b/gi, '没有从需求里识别出可配单的设备，请检查设备名称、数量和类型是否写清楚');
+  s = s.replace(/\bno_[a-z][a-z0-9_]*\b/gi, '需求内容不完整');
+  s = s.replace(/\b[a-z]+_[a-z0-9_]+\b/g, (m) => (/^[a-z_]+$/.test(m) ? '相关内容' : m));
+  s = s.replace(/(TypeError|ReferenceError|Error):\s*/g, '');
+  s = s.replace(/退出码\s*\d+/g, '执行失败');
+  s = s.replace(/[（(]\s*[）)]/g, '');
+  s = s.replace(/\s{2,}/g, ' ');
+  s = s.replace(/：\s*：/g, '：').replace(/；\s*；/g, '；');
+  s = s.replace(/^[：；，\s]+|[：；，\s]+$/g, '');
+  if (!s || /^(undefined|null|\[object Object\])$/i.test(s)) return '操作没有成功，请稍后再试';
+  return s;
 }

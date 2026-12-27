@@ -147,6 +147,10 @@ pub fn normalize_api_base(raw: &str) -> Result<String, String> {
     while path.ends_with('/') {
         path.pop();
     }
+    // 官网搜索站只填了域名时，补参接口实际挂在 /anno/api 下；自动补全，避免拼出 /spec/... 404。
+    if path.is_empty() && host == "BRAND.com" {
+        path = "/anno/api".to_string();
+    }
     if path.is_empty() {
         Ok(format!("{scheme}://{host}"))
     } else if path.starts_with('/') {
@@ -225,7 +229,7 @@ fn validate_base_url(explicit: &str, data_root: &Path) -> Result<String, String>
     }
     if raw.is_empty() {
         return Err(
-            "未配置接口基地址：请在设置页填写官网补参地址，或设置环境变量 SPEC_API_BASE"
+            "还没填官网补参地址，请到设置页填写"
                 .to_string(),
         );
     }
@@ -693,11 +697,37 @@ fn import_dumps(root: &Path, main_db: &Path, official_db: &Path, sku: &str) -> R
     Ok((covered, total))
 }
 
+/// 官网补参的实时进度（前端用于展示进度条与当前型号，不再只显示「正在抓取」）。
+#[derive(Debug, Clone)]
+pub struct BackfillProgress {
+    /// fetch = 正在抓取；import = 正在写入参数库；done = 已结束。
+    pub phase: &'static str,
+    pub done: usize,
+    pub total: usize,
+    pub ok: usize,
+    pub failed: usize,
+    /// 官网查不到该型号或参数表为空（多为授权/配件/套包），不是网络或程序失败。
+    pub missing: usize,
+    pub current: String,
+    pub message: String,
+}
+
 fn run_backfill_with(
     root: &Path,
     sku: &str,
     api_base: &str,
     options: &BackfillOptions,
+) -> Result<String, String> {
+    let mut no_progress = |_: &BackfillProgress| {};
+    run_backfill_with_progress(root, sku, api_base, options, &mut no_progress)
+}
+
+fn run_backfill_with_progress(
+    root: &Path,
+    sku: &str,
+    api_base: &str,
+    options: &BackfillOptions,
+    on_progress: &mut dyn FnMut(&BackfillProgress),
 ) -> Result<String, String> {
     let base = validate_base_url(api_base, root)?;
     let sku = sku.trim();
@@ -714,20 +744,93 @@ fn run_backfill_with(
     if sku.is_empty() {
         models.retain(|m| !dump_path_for(root, m).is_file());
     }
+    let total_models = models.len();
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(options.timeout))
         .build();
     let agent: ureq::Agent = config.into();
     let mut ok = 0usize;
     let mut misses: Vec<(String, String, String, String)> = Vec::new();
-    for model in &models {
+    on_progress(&BackfillProgress {
+        phase: "fetch",
+        done: 0,
+        total: total_models,
+        ok: 0,
+        failed: 0, missing: 0,
+        current: String::new(),
+        message: format!("已识别官网补参接口：{base}；准备抓取 {total_models} 个型号…"),
+    });
+    let mut consecutive_net_failures = 0usize;
+    let mut abort_reason: Option<String> = None;
+    for (idx, model) in models.iter().enumerate() {
+        on_progress(&BackfillProgress {
+            phase: "fetch",
+            done: idx,
+            total: total_models,
+            ok,
+            failed: misses.len(), missing: 0,
+            current: model.clone(),
+            message: format!(
+                "正在抓取第 {}/{} 个：{}（已成功 {} · 失败 {}）",
+                idx + 1,
+                total_models,
+                model,
+                ok,
+                misses.len()
+            ),
+        });
         match fetch_one(&agent, &base, model, options) {
             Ok(payload) => match write_dump(root, model, &payload) {
-                Ok(_) => ok += 1,
-                Err(e) => misses.push((model.clone(), probe_name(model), String::new(), e)),
+                Ok(_) => {
+                    ok += 1;
+                    consecutive_net_failures = 0;
+                }
+                Err(e) => {
+                    misses.push((model.clone(), probe_name(model), String::new(), e));
+                }
             },
-            Err(e) => misses.push((model.clone(), probe_name(model), String::new(), e.message)),
+            Err(e) => {
+                let network_failure = !e.deterministic;
+                let err_msg = e.message.clone();
+                misses.push((model.clone(), probe_name(model), String::new(), err_msg.clone()));
+                if network_failure {
+                    consecutive_net_failures += 1;
+                } else {
+                    consecutive_net_failures = 0;
+                }
+                // 批量抓取时接口/网络明显不可用就立刻停：首个型号即失败，或连续 3 个请求失败，
+                // 不再把剩余几百个型号逐个耗到超时。
+                if sku.is_empty() && ((idx == 0 && network_failure) || consecutive_net_failures >= 3) {
+                    abort_reason = Some(if idx == 0 {
+                        format!(
+                            "官网补参中止：第 1 个型号就抓取失败，接口地址可能不正确或网络不可用。接口：{base}；错误：{err_msg}。请到设置页检查「官网补参地址」"
+                        )
+                    } else {
+                        format!(
+                            "官网补参中止：连续 3 个型号请求失败，接口或网络可能不可用。接口：{base}；最后错误：{err_msg}；已成功 {ok}，失败 {}",
+                            misses.len()
+                        )
+                    });
+                    break;
+                }
+            }
         }
+        on_progress(&BackfillProgress {
+            phase: "fetch",
+            done: idx + 1,
+            total: total_models,
+            ok,
+            failed: misses.len(), missing: 0,
+            current: model.clone(),
+            message: format!(
+                "已处理 {}/{}：成功 {} · 失败 {}{}",
+                idx + 1,
+                total_models,
+                ok,
+                misses.len(),
+                if idx + 1 < total_models { format!("；下一个：{}", models[idx + 1]) } else { String::new() }
+            ),
+        });
     }
     if !misses.is_empty() {
         let misses_path = root.join(".local/spec-dump-misses.csv");
@@ -749,9 +852,32 @@ fn run_backfill_with(
             }
         }
     }
+    if abort_reason.is_none() {
+        on_progress(&BackfillProgress {
+            phase: "import",
+            done: total_models,
+            total: total_models,
+            ok,
+            failed: misses.len(), missing: 0,
+            current: String::new(),
+            message: format!("抓取结束（成功 {ok} · 失败 {}），正在写入官网参数库…", misses.len()),
+        });
+    }
     let main_db = main_db_path(root);
     let official_db = official_db_path(root);
     let (covered, total) = import_dumps(root, &main_db, &official_db, sku)?;
+    if let Some(reason) = abort_reason {
+        on_progress(&BackfillProgress {
+            phase: "done",
+            done: misses.len().min(total_models),
+            total: total_models,
+            ok,
+            failed: misses.len(), missing: 0,
+            current: String::new(),
+            message: reason.clone(),
+        });
+        return Err(reason);
+    }
     if !sku.is_empty() && ok == 0 {
         let err = misses
             .first()
@@ -769,18 +895,38 @@ fn run_backfill_with(
                 "抓取失败：{err}；已保留展示表原有参数（本次覆盖 {covered} 个型号，写入 {total} 条参数）"
             ));
         }
-        Ok(format!(
+        let message = format!(
             "官网补参完成：抓取成功 {ok}，失败 {}；展示表覆盖 {covered} 个型号，写入 {total} 条参数",
             misses.len()
-        ))
+        );
+        on_progress(&BackfillProgress {
+            phase: "done", done: total_models, total: total_models, ok, failed: misses.len(), missing: 0,
+            current: String::new(), message: message.clone(),
+        });
+        Ok(message)
     } else {
-        Ok(format!("官网补参完成：{sku} 已入库（{total} 条参数）"))
+        let message = format!("官网补参完成：{sku} 已入库（{total} 条参数）");
+        on_progress(&BackfillProgress {
+            phase: "done", done: total_models, total: total_models, ok, failed: misses.len(), missing: 0,
+            current: String::new(), message: message.clone(),
+        });
+        Ok(message)
     }
 }
 
 /// 抓取官网参数并写入本机展示边库。`sku` 为空时批量补未抓取成品型号。
 pub fn run_backfill(root: &Path, sku: &str, api_base: &str) -> Result<String, String> {
     run_backfill_with(root, sku, api_base, &BackfillOptions::default())
+}
+
+/// 带实时进度的官网补参（Tauri 壳层订阅进度事件用）。
+pub fn run_backfill_with_events(
+    root: &Path,
+    sku: &str,
+    api_base: &str,
+    on_progress: &mut dyn FnMut(&BackfillProgress),
+) -> Result<String, String> {
+    run_backfill_with_progress(root, sku, api_base, &BackfillOptions::default(), on_progress)
 }
 
 #[cfg(test)]
@@ -797,6 +943,22 @@ mod tests {
             "https://x.test/api/spec/specTable?productModel=A%20B%2FC&software=V1"
         );
         assert_eq!(split_csv_line("型号,建议角色,\"a,b\""), vec!["型号", "建议角色", "a,b"]);
+    }
+
+    #[test]
+    fn BRAND_search_origin_gets_anno_api_path() {
+        assert_eq!(
+            normalize_api_base("https://BRAND.com").unwrap(),
+            "https://BRAND.com/anno/api"
+        );
+        assert_eq!(
+            normalize_api_base("https://BRAND.com/").unwrap(),
+            "https://BRAND.com/anno/api"
+        );
+        assert_eq!(
+            normalize_api_base("https://BRAND.com/anno/api/spec/productSoftware?productModel=MODEL-0620").unwrap(),
+            "https://BRAND.com/anno/api"
+        );
     }
 
     #[test]

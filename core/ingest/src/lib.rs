@@ -22,9 +22,11 @@ pub mod paths;
 pub mod plan;
 pub mod plan_preview;
 pub mod quote_file;
+pub mod role_classify;
 pub mod refine;
 pub mod selected_constraints;
 pub mod semantic;
+pub mod substitution_notice;
 pub mod text_request;
 
 use std::fmt;
@@ -540,6 +542,10 @@ fn line_records(text: &str) -> impl Iterator<Item = Vec<String>> + '_ {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportReport {
     pub inserted: usize,
+    /// 本次真正新增入库的型号清单（用于导入后只自动补参这些新型号）。
+    pub inserted_models: Vec<String>,
+    /// 这份报价单文件之前已经导入过（按文件内容指纹判定），不是错误。
+    pub duplicate_file: bool,
     /// 跨文件重复且**价格完全一致**：视为同一条，计数后不动库。
     pub merged_identical: usize,
     /// 跨文件重复但价格不一致：不写、不覆盖，整体报错交人看。
@@ -604,12 +610,36 @@ pub fn import_quote(
     let mut report = ImportReport::default();
     let today = ictwb_spec_job::schedule::today(conn).map_err(|e| e.to_string())?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    tx.execute(
-        "INSERT INTO quote_file (quote_file_id, brand, file_sha256, quote_date, column_map_json, row_count)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        rusqlite::params![quote_file_id, brand, file_sha256, quote_date, column_map_json, parsed.rows.len() as i64],
-    )
-    .map_err(|e| format!("quote_file 写入失败：{e}"))?;
+    let existing_id: Option<String> = tx
+        .query_row(
+            "SELECT quote_file_id FROM quote_file WHERE file_sha256 = ?1",
+            rusqlite::params![file_sha256],
+            |r| r.get(0),
+        )
+        .ok();
+    report.duplicate_file = existing_id.is_some();
+    let effective_quote_file_id = existing_id
+        .clone()
+        .unwrap_or_else(|| quote_file_id.to_string());
+    if report.duplicate_file {
+        tx.execute(
+            "UPDATE quote_file
+                SET brand = ?2,
+                    quote_date = COALESCE(?3, quote_date),
+                    column_map_json = ?4,
+                    row_count = ?5
+              WHERE file_sha256 = ?1",
+            rusqlite::params![file_sha256, brand, quote_date, column_map_json, parsed.rows.len() as i64],
+        )
+        .map_err(|e| format!("记录报价单导入信息失败：{e}"))?;
+    } else {
+        tx.execute(
+            "INSERT INTO quote_file (quote_file_id, brand, file_sha256, quote_date, column_map_json, row_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![quote_file_id, brand, file_sha256, quote_date, column_map_json, parsed.rows.len() as i64],
+        )
+        .map_err(|e| format!("记录报价单导入信息失败：{e}"))?;
+    }
 
     for row in &parsed.rows {
         let existing: Option<(f64, Option<f64>, i64)> = tx
@@ -647,23 +677,24 @@ pub fn import_quote(
                 row.price,
                 row.cost,
                 row.min_order_qty as i64,
-                quote_file_id,
+                effective_quote_file_id,
                 row.description,
             ],
         )
-        .map_err(|e| format!("sku `{}` 写入失败：{e}", row.model))?;
+        .map_err(|e| format!("型号 `{}` 写入产品库失败：{e}", row.model))?;
         // D-587：新型号入库即入补参队列（当天就排一次）。只对新插入的行排队——
         // 老型号重复导入不重排、更不清零已有进度（`enqueue` 自己也是幂等的）。
         // 用 `date('now','localtime')` 而不是系统时钟：与库里的 `due_on` 同源。
         ictwb_spec_job::schedule::enqueue(&tx, &row.model, &today)
             .map_err(|e| format!("型号 `{}` 入补参队列失败：{e}", row.model))?;
+        report.inserted_models.push(row.model.clone());
         report.inserted += 1;
     }
 
     if !report.conflicts.is_empty() {
         // 不 commit：整个文件当作未导入，避免「一半新一半旧」
         return Err(format!(
-            "检测到 {} 个同型号价格冲突，本文件未写入：\n{}",
+            "这份报价单里有 {} 个型号和库内价格不一致，本次没有写入任何内容：\n{}",
             report.conflicts.len(),
             report.conflicts.join("\n")
         ));
@@ -2161,8 +2192,11 @@ mod tests {
             .query_row("SELECT cost FROM sku WHERE sku_id='TEST-H'", [], |r| r.get(0)).unwrap();
         assert_eq!(cost, None, "缺失成本必须落 NULL，不得回落 price");
 
-        let again = import_quote(conn, "qf-2", "brand-neutral", "sha-1", None, "{}", &parsed);
-        assert!(again.is_err(), "同 sha256 重复导入必须被 UNIQUE 挡住");
+        let again = import_quote(conn, "qf-2", "brand-neutral", "sha-1", None, "{}", &parsed)
+            .expect("同一份报价单重复导入不应报错");
+        assert!(again.duplicate_file, "重复文件应标记为已导入过");
+        assert_eq!(again.inserted, 0);
+        assert_eq!(again.merged_identical, 2);
     }
 
     #[test]
@@ -2635,7 +2669,7 @@ mod tests {
         let b = parse_csv(&csv_7col("TEST-P,甲,120,80,x,交换机,1\nTEST-Q,乙,9,8,y,交换机,1")).unwrap();
         import_quote(conn, "qf-a", "b", "sha-a", None, "{}", &a).unwrap();
         let err = import_quote(conn, "qf-b", "b", "sha-b", None, "{}", &b).unwrap_err();
-        assert!(err.contains("价格冲突"), "{err}");
+        assert!(err.contains("价格不一致"), "{err}");
         let n: i64 = conn.query_row("SELECT count(*) FROM sku", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1, "冲突时整份文件回滚，不得半写");
     }

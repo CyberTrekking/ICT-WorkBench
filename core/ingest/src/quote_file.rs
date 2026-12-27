@@ -26,103 +26,111 @@ fn table_to_csv(rows: &[Vec<String>]) -> String {
 #[derive(Debug, Clone, Copy)]
 struct UiColumnMap {
     model: usize,
-    series: usize,
+    series: Option<usize>,
     user_price: usize,
-    cost_price: usize,
-    description: usize,
+    cost_price: Option<usize>,
+    description: Option<usize>,
     category: Option<usize>,
     channel_price: Option<usize>,
     column_count: usize,
 }
 
-/// 界面导入只认这些精确别名（R-05），不猜列序号。
-/// 客户侧订购数量要求已取消（D-571），界面导入不读取那一列，也不把它的列名带进
-/// FFI 客户可见产物（check_moq_in_binary.py）；其余列的别名与 crate 根别名表一致，
-/// 由单测对拍防漂移。
+/// 界面导入的列名别名：不要求用户使用固定模板，按表头文字认列，不猜列序号。
+/// 排在前面的别名优先（例如同时有「产品描述」和「名称」时优先用「产品描述」）。
 fn ui_aliases(name: &str) -> &'static [&'static str] {
     match name {
-        "model" => &["产品型号", "model"],
-        "series" => &["产品系列", "series"],
-        "user_price" => &["用户参考价", "user_price"],
-        "cost_price" => &["工程商参考价", "普通渠道参考价", "cost_price"],
-        "description" => &["产品描述", "description"],
-        "category" => &["类别", "category"],
-        "channel_price" => &["核心分销渠道参考价", "channel_price"],
+        "model" => &["产品型号", "型号", "设备型号", "设备名称", "model"],
+        "series" => &["产品系列", "系列", "系列名称", "series"],
+        "user_price" => &[
+            "用户参考价", "单价", "售价", "销售价", "报价", "价格", "用户价", "参考价", "user_price", "price",
+        ],
+        "cost_price" => &[
+            "工程商参考价", "普通渠道参考价", "成本价", "成本参考价", "采购价", "进货价", "成本", "cost_price", "cost",
+        ],
+        "description" => &[
+            "产品描述", "描述", "产品名称", "设备名称", "名称", "说明", "description", "name",
+        ],
+        "category" => &["类别", "分类", "类型", "category"],
+        "channel_price" => &[
+            "核心分销渠道参考价", "分销渠道参考价", "渠道价", "分销价", "channel_price",
+        ],
         _ => &[],
     }
 }
 
-fn map_ui_columns(headers: &[&str]) -> Result<UiColumnMap, String> {
-    let find = |name: &str| -> Vec<usize> {
-        headers
-            .iter()
-            .enumerate()
-            .filter_map(|(i, h)| {
-                let h = h.trim().trim_matches('"');
-                ui_aliases(name).contains(&h).then_some(i)
-            })
-            .collect()
-    };
-    let one = |name: &str| -> Result<Option<usize>, String> {
-        match find(name) {
-            v if v.len() > 1 => Err(format!("表头重复命中 {name}")),
-            v => Ok(v.first().copied()),
+fn norm_header(s: &str) -> String {
+    s.trim()
+        .trim_matches('"')
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '\u{feff}' && *c != '\u{3000}')
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn find_col(headers: &[String], name: &str) -> Option<usize> {
+    for alias in ui_aliases(name) {
+        let want = norm_header(alias);
+        if let Some(i) = headers.iter().position(|h| norm_header(h) == want) {
+            return Some(i);
         }
-    };
-    let model = one("model")?.ok_or_else(|| "表头缺少：产品型号".to_string())?;
-    let series = one("series")?.ok_or_else(|| "表头缺少：产品系列".to_string())?;
-    let user_price = one("user_price")?.ok_or_else(|| "表头缺少：用户参考价".to_string())?;
-    let cost_price = one("cost_price")?.ok_or_else(|| "表头缺少：成本参考价".to_string())?;
-    let description = one("description")?.ok_or_else(|| "表头缺少：产品描述".to_string())?;
-    let category = one("category")?;
-    let channel_price = one("channel_price")?;
-    let known = [model, series, user_price, cost_price, description]
-        .into_iter()
-        .chain(category)
-        .chain(channel_price)
-        .count();
-    let unrecognized = headers.len().saturating_sub(known);
-    if unrecognized > 1 {
-        return Err(format!("表头有 {unrecognized} 个未识别列，请检查报价单格式"));
+    }
+    None
+}
+
+fn map_ui_columns(headers: &[String]) -> Result<UiColumnMap, String> {
+    let model = find_col(headers, "model");
+    let user_price = find_col(headers, "user_price");
+    match (model, user_price) {
+        (None, None) => return Err("没认出型号列和单价列".to_string()),
+        (None, Some(_)) => return Err("没认出型号列".to_string()),
+        (Some(_), None) => return Err("没认出单价列".to_string()),
+        _ => {}
     }
     Ok(UiColumnMap {
-        model,
-        series,
-        user_price,
-        cost_price,
-        description,
-        category,
-        channel_price,
+        model: model.unwrap(),
+        user_price: user_price.unwrap(),
+        series: find_col(headers, "series"),
+        cost_price: find_col(headers, "cost_price"),
+        description: find_col(headers, "description"),
+        category: find_col(headers, "category"),
+        channel_price: find_col(headers, "channel_price"),
         column_count: headers.len(),
     })
 }
 
-fn parse_ui_csv(csv: &str) -> Result<(ParsedQuote, UiColumnMap), String> {
-    let csv = csv.strip_prefix('\u{feff}').unwrap_or(csv);
-    let mut lines = crate::line_records(csv);
-    let header = lines.next().ok_or_else(|| "报价单为空".to_string())?;
-    let headers: Vec<&str> = header.iter().map(|s| s.as_str()).collect();
-    let map = map_ui_columns(&headers)?;
+/// 从整张表里定位表头（允许表头前有标题/空行），再逐行读取报价数据。
+fn parse_ui_table(raw_rows: &[Vec<String>]) -> Result<(ParsedQuote, UiColumnMap), String> {
+    let mut last_err = String::from("报价单为空");
+    let mut header_at = None;
+    for (idx, row) in raw_rows.iter().enumerate().take(30) {
+        if row.iter().all(|c| c.trim().is_empty()) {
+            continue;
+        }
+        match map_ui_columns(row) {
+            Ok(map) => {
+                header_at = Some((idx, map));
+                break;
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    let Some((header_idx, map)) = header_at else {
+        return Err(format!(
+            "表头里至少要能认出“型号”和“单价”两列（{last_err}），请检查报价单表头"
+        ));
+    };
+    let headers = &raw_rows[header_idx];
+    let rows_raw = &raw_rows[header_idx + 1..];
     let mut rows: Vec<QuoteRow> = Vec::new();
     let mut skipped: Vec<SkippedRow> = Vec::new();
     let mut dropped = 0usize;
-    for (offset, cells) in lines.enumerate() {
-        let line = offset + 2;
+    for (offset, cells) in rows_raw.iter().enumerate() {
+        let line = header_idx + offset + 2;
         if cells.iter().all(|c| c.trim().is_empty()) {
             continue;
         }
-        if cells.len() < map.column_count {
-            return Err(format!(
-                "第 {line} 行单元格数少于表头列数：{}",
-                IngestError::BadField {
-                    line,
-                    column: "row",
-                    value: cells.len().to_string(),
-                    reason: "单元格数少于表头列数",
-                }
-            ));
-        }
-        let get = |i: usize| cells[i].trim().to_string();
+        let get = |i: usize| cells.get(i).map(|c| c.trim().to_string()).unwrap_or_default();
+        let opt = |s: String| if s.is_empty() { None } else { Some(s) };
         let model = get(map.model);
         if model.is_empty() {
             skipped.push(SkippedRow { line, reason: "型号为空（页脚/小计/空行）" });
@@ -130,21 +138,23 @@ fn parse_ui_csv(csv: &str) -> Result<(ParsedQuote, UiColumnMap), String> {
         }
         let price = crate::parse_money(&get(map.user_price), line, "user_price")
             .map_err(|e| e.to_string())?;
-        let cost = crate::parse_optional_money(&get(map.cost_price), line, "cost_price")
-            .map_err(|e| e.to_string())?;
+        let cost = match map.cost_price {
+            Some(i) => crate::parse_optional_money(&get(i), line, "cost_price")
+                .map_err(|e| e.to_string())?,
+            None => None,
+        };
         let channel_price = match map.channel_price {
             Some(i) => crate::parse_optional_money(&get(i), line, "channel_price")
                 .map_err(|e| e.to_string())?,
             None => None,
         };
-        let opt = |s: String| if s.is_empty() { None } else { Some(s) };
         let row = crate::ui_quote_row(
             model.clone(),
-            opt(get(map.series)),
+            map.series.map(&get).and_then(opt),
             price,
             cost,
-            opt(get(map.description)),
-            map.category.map(|i| get(i)).and_then(opt),
+            map.description.map(&get).and_then(opt),
+            map.category.map(&get).and_then(opt),
             channel_price,
         );
         match rows.iter().position(|r| r.model == model) {
@@ -158,15 +168,21 @@ fn parse_ui_csv(csv: &str) -> Result<(ParsedQuote, UiColumnMap), String> {
     Ok((ParsedQuote { rows, dropped_duplicates: dropped, skipped }, map))
 }
 
+fn parse_ui_csv(csv: &str) -> Result<(ParsedQuote, UiColumnMap), String> {
+    let csv = csv.strip_prefix('\u{feff}').unwrap_or(csv);
+    let raw_rows: Vec<Vec<String>> = crate::line_records(csv).collect();
+    parse_ui_table(&raw_rows)
+}
+
 fn col_json(map: &UiColumnMap) -> String {
     format!(
         "{{\"layout\":\"{}列\",\"model\":{},\"series\":{},\"user_price\":{},\"cost_price\":{},\"description\":{},\"category\":{},\"channel_price\":{}}}",
         map.column_count,
         map.model,
-        map.series,
+        map.series.map(|i| i as i64).unwrap_or(-1),
         map.user_price,
-        map.cost_price,
-        map.description,
+        map.cost_price.map(|i| i as i64).unwrap_or(-1),
+        map.description.map(|i| i as i64).unwrap_or(-1),
         map.category.map(|i| i as i64).unwrap_or(-1),
         map.channel_price.map(|i| i as i64).unwrap_or(-1)
     )
@@ -199,6 +215,41 @@ pub fn read_quote_file(path: &Path) -> Result<(ParsedQuote, String, String), Str
     let text = String::from_utf8(bytes).map_err(|_| "报价文件不是 UTF-8 编码的 CSV".to_string())?;
     let (parsed, map) = parse_ui_csv(&text)?;
     Ok((parsed, sha, col_json(&map)))
+}
+
+/// 替代关系 XLSX 模板 → CSV 文本：复用 AnyDoc 读工作簿首个表格，临时文件用完即删。
+pub fn read_substitution_xlsx_bytes(bytes: &[u8]) -> Result<String, String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "ictwb-subs-{}-{nanos}.xlsx",
+        std::process::id()
+    ));
+    std::fs::write(&tmp, bytes).map_err(|e| format!("替代关系表格写入临时文件失败：{e}"))?;
+    let parsed = (|| -> Result<String, String> {
+        let md = anydoc::to_markdown(&tmp).map_err(|e| format!("替代关系表格解析失败：{e}"))?;
+        let tables = markdown_tables(&md);
+        let table = tables
+            .iter()
+            .find(|t| t.rows.len() >= 2)
+            .or_else(|| tables.first())
+            .ok_or_else(|| "表格里没有可识别的替代关系数据".to_string())?;
+        // AnyDoc 可能把带数据校验的空白行也带进表格，过滤全空行后再交 CSV 导入。
+        let rows: Vec<Vec<String>> = table
+            .rows
+            .iter()
+            .filter(|r| r.iter().any(|c| !c.trim().is_empty()))
+            .cloned()
+            .collect();
+        if rows.is_empty() {
+            return Err("表格里没有可识别的替代关系数据".to_string());
+        }
+        Ok(table_to_csv(&rows))
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    parsed
 }
 
 /// 极简本地指纹（同文件去重，不承担安全语义；与 import_quote 示例同口径）。
@@ -240,15 +291,59 @@ mod tests {
     }
 
     #[test]
-    fn ui_aliases_stay_in_sync_with_canonical_table() {
+    fn ui_aliases_cover_canonical_aliases() {
         use crate::SemanticColumn as C;
-        assert_eq!(ui_aliases("model"), C::Model.aliases());
-        assert_eq!(ui_aliases("series"), C::Series.aliases());
-        assert_eq!(ui_aliases("user_price"), C::UserPrice.aliases());
-        assert_eq!(ui_aliases("cost_price"), C::CostPrice.aliases());
-        assert_eq!(ui_aliases("description"), C::Description.aliases());
-        assert_eq!(ui_aliases("category"), C::Category.aliases());
-        assert_eq!(ui_aliases("channel_price"), C::ChannelPrice.aliases());
+        for (name, canonical) in [
+            ("model", C::Model.aliases()),
+            ("series", C::Series.aliases()),
+            ("user_price", C::UserPrice.aliases()),
+            ("cost_price", C::CostPrice.aliases()),
+            ("description", C::Description.aliases()),
+            ("category", C::Category.aliases()),
+            ("channel_price", C::ChannelPrice.aliases()),
+        ] {
+            let ui = ui_aliases(name);
+            for a in canonical {
+                assert!(ui.contains(a), "{name} 缺少规范别名 {a}");
+            }
+        }
+    }
+
+    #[test]
+    fn accepts_common_quote_headers_without_series_or_description() {
+        let csv = "型号,名称,单价,成本价\nTEST-AP-1,吸顶AP,320,210\nTEST-SW-1,交换机,900,650\n";
+        let (parsed, map) = parse_ui_csv(csv).expect("常见表头应能解析");
+        assert_eq!(parsed.rows.len(), 2);
+        assert_eq!(parsed.rows[0].model, "TEST-AP-1");
+        assert_eq!(parsed.rows[0].price, 320.0);
+        assert_eq!(parsed.rows[0].cost, Some(210.0));
+        assert_eq!(parsed.rows[0].description.as_deref(), Some("吸顶AP"));
+        assert_eq!(map.series, None);
+        assert_eq!(map.category, None);
+    }
+
+    #[test]
+    fn accepts_only_model_and_price_and_ignores_extra_columns() {
+        let csv = "备注,设备型号,官方价,售价,库存\nA, TEST-X, 999, 500, 3\n";
+        let (parsed, _map) = parse_ui_csv(csv).expect("有型号和单价就应能解析");
+        assert_eq!(parsed.rows.len(), 1);
+        assert_eq!(parsed.rows[0].model, "TEST-X");
+        assert_eq!(parsed.rows[0].price, 500.0);
+        assert_eq!(parsed.rows[0].cost, None);
+    }
+
+    #[test]
+    fn finds_header_row_after_title_rows() {
+        let csv = "2026年报价单\n,,,\n产品型号,用户参考价,工程商参考价\nA-1,100,80\n";
+        let (parsed, _map) = parse_ui_csv(csv).expect("表头前有标题行也应能解析");
+        assert_eq!(parsed.rows.len(), 1);
+        assert_eq!(parsed.rows[0].model, "A-1");
+    }
+
+    #[test]
+    fn missing_model_or_price_returns_plain_message() {
+        let err = parse_ui_csv("名称,数量\n交换机,2\n").unwrap_err();
+        assert!(err.contains("型号") && err.contains("单价"));
     }
 
     #[test]

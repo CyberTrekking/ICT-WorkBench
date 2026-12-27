@@ -43,7 +43,7 @@ jobs:
         include:
           - os: macos-15
             platform: macos-arm64
-            bundles: app
+            bundles: dmg
           - os: windows-latest
             platform: windows-x64
             bundles: nsis
@@ -133,31 +133,47 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          APP="ui-tauri/src-tauri/target/release/bundle/macos/易配单.app"
-          ZIP="ui-tauri/src-tauri/target/release/bundle/macos/易配单_0.1.0_aarch64.zip"
-          ditto -c -k --keepParent "$APP" "$ZIP"
-          ls -lh "$ZIP"
-          DMG_DIR="ui-tauri/src-tauri/target/release/bundle/dmg"
-          DMG="$DMG_DIR/易配单_0.1.0_aarch64.dmg"
-          mkdir -p "$DMG_DIR"
-          for i in 1 2 3 4 5; do
-            rm -f "$DMG"
-            if hdiutil create -volname "易配单" -srcfolder "$APP" -ov -format UDZO "$DMG"; then
-              echo "DMG_OK"
-              break
-            fi
-            echo "hdiutil create failed (attempt $i), retrying..."
-            sleep 10
-          done
+          # DMG 由 Tauri 按 tauri.conf.json 的 macOS.dmg 配置生成（含拖拽引导背景与 Applications 快捷方式）；
+          # 这里不再用裸 hdiutil 覆盖，否则会把引导背景、图标布局和 Applications 快捷方式一起丢掉。
+          DMG="ui-tauri/src-tauri/target/release/bundle/dmg/易配单_0.1.0_aarch64.dmg"
           if [ ! -f "$DMG" ]; then
-            echo "WARN: DMG 未生成，仅提供 ZIP 包"
+            echo "ERROR: Tauri 未生成 macOS DMG：$DMG"
+            exit 1
           fi
-          ls -lh "$DMG_DIR" || true
+          python3 - <<'PYCHECK'
+          import os, subprocess, tempfile
+          from pathlib import Path
+          dmg = Path("ui-tauri/src-tauri/target/release/bundle/dmg/易配单_0.1.0_aarch64.dmg")
+          mnt = Path(tempfile.mkdtemp(prefix="ictwb-dmg-"))
+          try:
+              subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", str(mnt), str(dmg)], check=True, stdout=subprocess.DEVNULL)
+              app = mnt / "易配单.app"
+              link = mnt / "Applications"
+              bg = mnt / ".background" / "dmg-background.png"
+              if not app.is_dir(): raise SystemExit("DMG 缺少易配单.app")
+              if not link.is_symlink() or os.readlink(link) != "/Applications": raise SystemExit("DMG 缺少指向 /Applications 的快捷方式")
+              if not bg.is_file(): raise SystemExit("DMG 缺少拖拽引导背景 .background/dmg-background.png")
+              if not (mnt / ".DS_Store").is_file(): raise SystemExit("DMG 缺少 Finder 布局 .DS_Store")
+              zip_path = Path("ui-tauri/src-tauri/target/release/bundle/macos/易配单_0.1.0_aarch64.zip")
+              zip_path.parent.mkdir(parents=True, exist_ok=True)
+              subprocess.run(["ditto", "-c", "-k", "--keepParent", str(app), str(zip_path)], check=True)
+              print("DMG_LAYOUT_OK", dmg, zip_path)
+          finally:
+              subprocess.run(["hdiutil", "detach", str(mnt)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              subprocess.run(["rm", "-rf", str(mnt)])
+          PYCHECK
+          ls -lh ui-tauri/src-tauri/target/release/bundle/dmg ui-tauri/src-tauri/target/release/bundle/macos || true
       - name: Verify data seed before packaging
         run: python scripts/check_tauri_data_bundle.py --data-dir ui-tauri/src-tauri/resources/data
       - name: Verify packaged data (macOS)
         if: runner.os == 'macOS'
-        run: python scripts/check_tauri_data_bundle.py --app "ui-tauri/src-tauri/target/release/bundle/macos/易配单.app"
+        shell: bash
+        run: |
+          set -euo pipefail
+          MNT="$(mktemp -d)"
+          trap 'hdiutil detach "$MNT" >/dev/null 2>&1 || true; rm -rf "$MNT"' EXIT
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" ui-tauri/src-tauri/target/release/bundle/dmg/易配单_0.1.0_aarch64.dmg >/dev/null
+          python scripts/check_tauri_data_bundle.py --app "$MNT/易配单.app"
       - name: Stage artifact with ASCII filename
         shell: bash
         run: |

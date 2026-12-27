@@ -13,6 +13,7 @@ crate-type = ["rlib"]
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 ictwb-ingest = { path = "../ingest" }
+ictwb-spec-job = { path = "../spec_job" }
 ictwb-fetch = { path = "../fetch" }
 ictwb-match = { path = "../match" }
 ictwb-schema = { path = "../schema" }

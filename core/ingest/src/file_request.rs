@@ -19,12 +19,31 @@ pub struct ParsedDemandFile {
     pub status: String,
     pub parse_notes: Vec<String>,
     pub error: Option<String>,
+    /// 上传表格的首张可认表格网格（JSON 二维数组），供「在原表上填写」导出复用；无表格为空。
+    pub table_json: String,
 }
 
 /// 解析附件文件为需求 JSON。文件读不了 / OCR 失败 / 扫描 PDF 栅格化失败返回 `Err`。
+fn pick_source_table(tables: &[doc::Table]) -> Vec<Vec<String>> {
+    let alias = |s: &str| {
+        let t = s.trim().replace([' ', '\u{3000}', '\n', '\r'], "").trim_end_matches(['*', '：', ':']).to_string();
+        matches!(
+            t.as_str(),
+            "清单项目名称" | "设备名称" | "货物名称" | "产品名称" | "品名" | "物料名称" | "名称" | "工程名称"
+        )
+    };
+    tables
+        .iter()
+        .find(|t| t.rows.iter().any(|r| r.iter().any(|c| alias(c))))
+        .or_else(|| tables.iter().find(|t| t.rows.len() >= 2))
+        .map(|t| t.rows.clone())
+        .unwrap_or_default()
+}
+
 pub fn parse_demand_file(path: &Path) -> Result<ParsedDemandFile, String> {
     let mut ocr_text: Option<String> = None;
     let mut ocr_structured = false;
+    let mut source_table: Vec<Vec<String>> = Vec::new();
     let demand = if ocr::is_supported_image(path) {
         let r = doc::ocr_image_document(path).map_err(|e| format!("本地 OCR 失败：{e:?}"))?;
         ocr_text = Some(r.text);
@@ -34,6 +53,7 @@ pub fn parse_demand_file(path: &Path) -> Result<ParsedDemandFile, String> {
         match anydoc::to_markdown(path) {
             Ok(md) => {
                 let tables = doc::markdown_tables(&md);
+                source_table = pick_source_table(&tables);
                 doc::tables_to_demand(&tables)
             }
             Err(anydoc::ConvertError::NeedsOcr { .. }) => {
@@ -96,6 +116,7 @@ pub fn parse_demand_file(path: &Path) -> Result<ParsedDemandFile, String> {
         status,
         parse_notes: if parse_notes.is_empty() { notes } else { parse_notes },
         error,
+        table_json: serde_json::to_string(&source_table).unwrap_or_else(|_| "[]".to_string()),
     })
 }
 
@@ -155,6 +176,22 @@ pub fn merge_demand_jsons(raws: &[String]) -> Result<ParsedDemandFile, String> {
         }
         if let Some(ctx) = v.get("context").and_then(serde_json::Value::as_object) {
             for (k, val) in ctx {
+                // 多份附件各自写了光模块数量时按合计相加，不能后一份把前一份覆盖掉。
+                if k.starts_with("module_") && k.ends_with("_qty") {
+                    let prev = context
+                        .get(k)
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .unwrap_or(0);
+                    let add = val
+                        .as_str()
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .unwrap_or(0);
+                    if add > 0 {
+                        context.insert(k.clone(), serde_json::json!((prev + add).to_string()));
+                    }
+                    continue;
+                }
                 context.entry(k.clone()).or_insert_with(|| val.clone());
             }
         }
@@ -190,6 +227,7 @@ pub fn merge_demand_jsons(raws: &[String]) -> Result<ParsedDemandFile, String> {
         } else {
             Some("附件需求没有可配单的设备行".to_string())
         },
+        table_json: "[]".to_string(),
     })
 }
 #[cfg(test)]
@@ -217,6 +255,8 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&r.demand_json).expect("需求 JSON 可解析");
         assert!(v["lines"].as_array().is_some_and(|a| !a.is_empty()));
         assert!(r.human.contains("接入交换机"));
+        let table: Vec<Vec<String>> = serde_json::from_str(&r.table_json).expect("原表网格 JSON 可解析");
+        assert!(table.iter().any(|row| row.iter().any(|c| c == "接入交换机")), "原表网格要保留上传表格内容：{table:?}");
     }
 
     #[test]

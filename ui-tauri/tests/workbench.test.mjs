@@ -26,6 +26,7 @@ import {
   canAddSkuCase,
   LOCAL_LLM_PROVIDERS,
   localLlmPreset,
+  parseAssemblyItems,
 } from '../src/lib/workbench.js';
 
 function memoryStorage() {
@@ -48,7 +49,7 @@ test('tierLabel / money / statusLabel 只做展示映射', () => {
   assert.equal(roleLabel('accessory'), '配件');
   assert.equal(relationLabel('equivalent'), '等价');
   assert.equal(relationLabel('successor'), '升级 / 后继');
-  assert.equal(scopeLabel('ask'), '提示可替代');
+  assert.equal(scopeLabel('ask'), '仅做提示');
   assert.equal(classLabel('chassis'), '框式交换机');
   assert.equal(slotLabel('copper_gige_ports'), '千兆电口数');
   assert.equal(slotLabel('unknown_slot'), 'unknown_slot');
@@ -153,4 +154,11 @@ test('本机大模型预设覆盖主流本机方案且显示状态可区分', ()
   assert.equal(localLlmPreset('unknown').id, 'ollama');
   assert.equal(localLlmPreset('lmstudio', [{ id: 'ollama', label: 'Ollama' }, { id: 'lmstudio', label: 'LM Studio', base_url: 'preset-url' }]).base_url, 'preset-url');
   assert.equal(statusLabel('local_llm'), '本机大模型解析');
+});
+
+test('parseAssemblyItems 兼容人工改子件后的带标签装配说明', () => {
+  const auto = parseAssemblyItems('组合型整机：MODEL-0533×1 + MODEL-0119×2 + MODEL-0566×1；板卡 2 块');
+  const manual = parseAssemblyItems('组合型整机：机箱 MODEL-0533 + 引擎 MODEL-0138 + 板卡 MODEL-0119×2 + 电源 MODEL-0566×1（人工改子件）');
+  assert.deepEqual(auto, [['MODEL-0533', 1], ['MODEL-0119', 2], ['MODEL-0566', 1]]);
+  assert.deepEqual(manual, [['MODEL-0533', 1], ['MODEL-0138', 1], ['MODEL-0119', 2], ['MODEL-0566', 1]]);
 });

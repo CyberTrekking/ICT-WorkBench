@@ -2143,10 +2143,297 @@ fn chassis_upgrade_is_monotonic(up: &Cand, base: &Cand) -> bool {
     better
 }
 
+
+/// 小交换机 9+1 → 8+2 端口互换容差（只对 ≤10 电口的小接入交换机生效）：
+/// 少 1 个电口、多 1 个光口、总口数不减少。用于避免为了凑 9+1 把 8 口机顶成 18 口机。
+fn small_switch_port_swap(line: &LineSpec, facts: &[Fact]) -> Option<(f64, f64, f64, f64)> {
+    if line.class.as_deref() != Some("switch") {
+        return None;
+    }
+    let val = |slot: &str| -> Option<f64> {
+        facts.iter().find(|f| f.slot == slot && f.value.is_some()).and_then(|f| f.value)
+    };
+    let cu_req = line.hard.iter().find_map(|r| match (&r.slot[..], &r.kind) {
+        ("copper_ports", Kind::AtLeast(v)) if *v > 0.0 => Some(*v),
+        _ => None,
+    })?;
+    let fi_req = line.hard.iter().find_map(|r| match (&r.slot[..], &r.kind) {
+        ("fiber_ports", Kind::AtLeast(v)) if *v > 0.0 => Some(*v),
+        _ => None,
+    })?;
+    if cu_req > 10.0 || fi_req < 1.0 {
+        return None;
+    }
+    let have_c = val("copper_ports")?;
+    let have_f = val("fiber_ports")?;
+    if have_c + 1e-9 >= cu_req {
+        return None;
+    }
+    if have_c + 1e-9 < cu_req - 1.0 {
+        return None;
+    }
+    if have_f + 1e-9 < fi_req + 1.0 {
+        return None;
+    }
+    if have_c + have_f + 1e-9 < cu_req + fi_req {
+        return None;
+    }
+    Some((cu_req, have_c, fi_req, have_f))
+}
+
+/// 经济 / 均衡档的数值硬指标容差（D-925 补充，2026-12-27 用户明确按成本价判断换型号差异）：
+/// - 5% 以内直接接受；
+/// - 5%～10% 仅在「换到完全合规型号的成本价高出 >50%」或「库内无完全合规型号」时接受；
+/// - 性能档不接收任何数值容差候选。
+const HARD_TOL_BASE: f64 = 0.05;
+const HARD_TOL_EXTENDED: f64 = 0.10;
+const HARD_TOL_COST_GAP: f64 = 0.50;
+
+#[derive(Debug, Clone)]
+struct HardDeviation {
+    slot: String,
+    need: f64,
+    have: f64,
+    pct: f64,
+    at_most: bool,
+}
+
+fn tolerance_fact_value(c: &Cand, slot: &str, at_most: bool) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    for f in &c.facts {
+        if f.slot != slot || !matches!(f.effective_grade(), ictwb_evidence::Grade::E0 | ictwb_evidence::Grade::E1) {
+            continue;
+        }
+        let Some(v) = f.value else { continue };
+        best = Some(match best {
+            None => v,
+            Some(cur) if at_most => cur.max(v),
+            Some(cur) => cur.min(v),
+        });
+    }
+    best
+}
+
+fn numeric_deviation_of(r: &Requirement, c: &Cand) -> Option<HardDeviation> {
+    match &r.kind {
+        Kind::AtLeast(need) if *need > 0.0 => {
+            let have = tolerance_fact_value(c, &r.slot, false)?;
+            if have + 1e-9 < *need {
+                Some(HardDeviation {
+                    slot: r.slot.clone(),
+                    need: *need,
+                    have,
+                    pct: (*need - have) / *need,
+                    at_most: false,
+                })
+            } else {
+                None
+            }
+        }
+        Kind::AtMost(limit) if *limit > 0.0 => {
+            let have = tolerance_fact_value(c, &r.slot, true)?;
+            if have > *limit + 1e-9 {
+                Some(HardDeviation {
+                    slot: r.slot.clone(),
+                    need: *limit,
+                    have,
+                    pct: (have - *limit) / *limit,
+                    at_most: true,
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// 数值硬指标偏离清单；9+1→8+2 端口互换单独记账，不重复算作通用端口偏离。
+fn numeric_deviations(line: &LineSpec, c: &Cand) -> Vec<HardDeviation> {
+    let swap = small_switch_port_swap(line, &c.facts);
+    line.hard
+        .iter()
+        .filter_map(|r| {
+            if r.slot == "copper_ports" && swap.is_some() {
+                return None;
+            }
+            numeric_deviation_of(r, c)
+        })
+        .collect()
+}
+
+fn tolerance_class_matches(line: &LineSpec, c: &Cand) -> bool {
+    match (&line.class, c.cls.as_deref()) {
+        (None, _) => true,
+        (Some(want), Some(have)) => {
+            have == want || (c.is_optical() && family_cls_equivalent(want, have))
+        }
+        _ => false,
+    }
+}
+
+/// 完全合规（原硬约束全部满足）的最低成本价，作为「换型号成本差异」的成本价基准。
+fn min_strict_compliant_cost<'a, I>(line: &LineSpec, cands: I) -> f64
+where
+    I: IntoIterator<Item = &'a Cand>,
+{
+    cands
+        .into_iter()
+        .filter(|c| {
+            tolerance_class_matches(line, c)
+                && copper_gig_short(line, c).is_none()
+                && judge_all(&line.hard, &c.facts).is_clean()
+        })
+        .map(|c| c.cost)
+        .filter(|c| c.is_finite() && *c > 0.0)
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn tolerance_ceiling(c: &Cand, min_strict_cost: f64) -> f64 {
+    if c.cost.is_finite() && c.cost > 0.0 {
+        if !min_strict_cost.is_finite()
+            || min_strict_cost > c.cost * (1.0 + HARD_TOL_COST_GAP) + 1e-9
+        {
+            return HARD_TOL_EXTENDED;
+        }
+    }
+    HARD_TOL_BASE
+}
+
+/// 为了把容差候选放进候选池，按容差临时放宽判定用硬约束；原 hard 保留给偏离说明。
+fn relaxed_hard_for_tolerance(line: &LineSpec, c: &Cand, min_strict_cost: f64) -> Vec<Requirement> {
+    let facts = &c.facts;
+    let mut reqs = line.hard.clone();
+    let swap = small_switch_port_swap(line, facts);
+    if let Some((_, have_c, _, _)) = swap {
+        for r in &mut reqs {
+            if r.slot == "copper_ports" {
+                if let Kind::AtLeast(need) = r.kind {
+                    if have_c + 1e-9 < need {
+                        r.kind = Kind::AtLeast(have_c);
+                    }
+                }
+            }
+        }
+    }
+    let ceiling = tolerance_ceiling(c, min_strict_cost);
+    for r in &mut reqs {
+        if r.slot == "copper_ports" && swap.is_some() {
+            continue;
+        }
+        let Some(dev) = numeric_deviation_of(r, c) else { continue };
+        if dev.pct > ceiling + 1e-9 {
+            continue;
+        }
+        match &mut r.kind {
+            Kind::AtLeast(_) => r.kind = Kind::AtLeast(dev.have),
+            Kind::AtMost(_) => r.kind = Kind::AtMost(dev.have),
+            _ => {}
+        }
+    }
+    reqs
+}
+
+/// 所选机型触发容差时，在方案行备注（并随导出「偏离说明」列）写清偏离幅度与放宽依据。
+fn hard_tolerance_deviation_note(line: &LineSpec, c: &Cand, min_strict_cost: f64) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut reasons: Vec<String> = Vec::new();
+    let cu_need = line.hard.iter().find_map(|r| match (&r.slot[..], &r.kind) {
+        ("copper_ports", Kind::AtLeast(v)) if *v > 0.0 => Some(*v),
+        _ => None,
+    });
+    let fi_need = line.hard.iter().find_map(|r| match (&r.slot[..], &r.kind) {
+        ("fiber_ports", Kind::AtLeast(v)) if *v > 0.0 => Some(*v),
+        _ => None,
+    });
+    if let (Some(cn), Some(fn_)) = (cu_need, fi_need) {
+        if cn <= 10.0 {
+            let have_c = c.supply.get("copper_ports").copied().unwrap_or(0.0);
+            let have_f = c.supply.get("fiber_ports").copied().unwrap_or(0.0);
+            if have_c > 0.0 && have_c + 1e-9 < cn && have_c + 1e-9 >= cn - 1.0
+                && have_f + 1e-9 >= fn_ + 1.0
+            {
+                let cu_gap = cn - have_c;
+                let fi_extra = have_f - fn_;
+                parts.push(format!(
+                    "电口少{:.0}个（实配{:.0}，清单要求{:.0}，少{:.1}%）",
+                    cu_gap, have_c, cn, cu_gap / cn * 100.0
+                ));
+                parts.push(format!(
+                    "光口多{:.0}个（实配{:.0}，清单要求{:.0}，多{:.1}%）",
+                    fi_extra, have_f, fn_, fi_extra / fn_ * 100.0
+                ));
+                reasons.push("9+1→8+2 端口互换".to_string());
+            }
+        }
+    }
+    let devs = numeric_deviations(line, c);
+    for d in &devs {
+        let pct = d.pct * 100.0;
+        if d.slot == "poe_budget_w" && !d.at_most {
+            parts.push(format!(
+                "PoE总功率少{:.0}W（实配{:.0}W，清单要求{:.0}W，少{:.1}%）",
+                d.need - d.have, d.have, d.need, pct
+            ));
+        } else if d.at_most {
+            parts.push(format!(
+                "{}多{:.0}（实配{:.0}，清单上限{:.0}，多{:.1}%）",
+                slot_human(&d.slot), d.have - d.need, d.have, d.need, pct
+            ));
+        } else {
+            parts.push(format!(
+                "{}少{:.0}（实配{:.0}，清单要求{:.0}，少{:.1}%）",
+                slot_human(&d.slot), d.need - d.have, d.have, d.need, pct
+            ));
+        }
+    }
+    if !devs.is_empty() {
+        let max_pct = devs.iter().map(|d| d.pct).fold(0.0_f64, f64::max);
+        let ceiling = tolerance_ceiling(c, min_strict_cost);
+        if max_pct > HARD_TOL_BASE + 1e-9 && ceiling >= HARD_TOL_EXTENDED - 1e-9 {
+            let basis = if min_strict_cost.is_finite() && c.cost > 0.0 {
+                format!(
+                    "合规替代成本价高 {:.0}%（{:.0} → {:.0} 元）",
+                    (min_strict_cost - c.cost) / c.cost * 100.0,
+                    c.cost,
+                    min_strict_cost
+                )
+            } else {
+                "库内无完全合规型号可比".to_string()
+            };
+            reasons.push(format!(
+                "经济 / 均衡档：5% 内直接接受；换型号成本价差 >50% 放宽到 10%（本行 {}）",
+                basis
+            ));
+        } else {
+            reasons.push("经济 / 均衡档 5% 以内直接接受".to_string());
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let why = if reasons.is_empty() {
+        "数值硬指标容差".to_string()
+    } else {
+        reasons.join("；")
+    };
+    Some(format!(
+        "[偏离] 硬指标容差：{}——已按容差放行（{}），需人工确认",
+        parts.join("；"),
+        why
+    ))
+}
+
+/// 三档对数值容差候选的准入：只有经济 / 均衡档接收，性能档必须原硬约束全满足。
+fn tier_accepts_candidate(tier: Tier, line: &LineSpec, c: &Cand) -> bool {
+    tier != Tier::Performance || numeric_deviations(line, c).is_empty()
+}
+
 pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
     let mut ok = Vec::new();
     let mut unsure = Vec::new();
     let mut blocked = 0;
+    let min_strict_cost = min_strict_compliant_cost(line, cands.iter());
     for c in cands {
         // 品类先判：端口对得上但东西不对，比参数差一点更难被发现
         let mut class_note = None;
@@ -2279,12 +2566,16 @@ pub fn triage(line: &LineSpec, cands: &[Cand]) -> Triage {
         // round 564（D-721）：需求写「N 个电口」、没点名百兆 → 这 N 个口要能跑千兆。
         // `copper_ports` 是「千兆 + 百兆」合计：案例5 的 26 口 PoE 交换机里 25 个是百兆，
         // 照样算「够 24 口」，13 台千兆 AP 挂在它下面全部跑 100M——清单看不出、报价单也看不出。
+        let port_swap_tol = small_switch_port_swap(line, &facts);
         if let Some((need, have)) = copper_gig_short(line, c) {
-            blocked += 1;
-            let _ = (need, have);
-            continue;
+            if port_swap_tol.is_none() {
+                blocked += 1;
+                let _ = (need, have);
+                continue;
+            }
         }
-        let j = judge_all(&line.hard, &facts);
+        let relaxed_hard = relaxed_hard_for_tolerance(line, c, min_strict_cost);
+        let j = judge_all(&relaxed_hard, &facts);
         if j.is_blocked() {
             blocked += 1;
             continue;
@@ -2419,8 +2710,12 @@ fn port_over_ratio(line: &LineSpec, c: &Cand) -> f64 {
                 }
             }
             "poe" => {
-                if let Some(have) = c.supply.get(&r.slot) {
-                    worst = worst.max(have / need);
+                // 需求写 poe>=1 只是「要带 PoE 供电」能力门槛，不是口数配比；
+                // 用 have/1 会把每台 PoE 机都算成超配，必须只在明确要多个 PoE 口时才算倍数。
+                if need > 1.0 {
+                    if let Some(have) = c.supply.get(&r.slot) {
+                        worst = worst.max(have / need);
+                    }
                 }
             }
             "fiber_ports" => fi_need = need,
@@ -2706,7 +3001,7 @@ fn auto_sub_for<'a>(model: &str, subs: &'a BTreeMap<String, Vec<Sub>>) -> Option
 /// - 原型号有 `scope = auto` 的替代记录 → 从候选池中移除原型号，改用目标型号候选；
 /// - 目标型号本身也配置了自动替换时继续跟到最终目标（防止链式替换后漏出中间型号）；
 /// - 出现循环或目标型号不在候选池时，原型号直接剔除（绝不退回输出原型号）；
-/// - `scope = ask`（提示可替代）不在此处替换，保持原行为。
+/// - `scope = ask`（仅做提示）不在此处替换，保持原行为。
 fn apply_auto_substitutions(cands: &[Cand], subs: &BTreeMap<String, Vec<Sub>>) -> Vec<Cand> {
     let mut out: Vec<Cand> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -2897,6 +3192,171 @@ pub fn append_expandable_storage_drive(
                 auto_added: true,
             });
         }
+    }
+    notices
+}
+
+/// 把清单明确写出的千兆/万兆光模块，或「满配光模块 / 配齐光模块」按光口数补成方案行。
+///
+/// 之前这段只在命令行工具里实现，B 版界面 / 导出走的是 `plan_preview`，所以客户清单里
+/// 明明写了「千兆光模块 218 个、万兆光模块 22 个」，界面既不配也不报价。这里放到 core 公共路径，
+/// 界面和导出共用同一份结果。
+pub fn append_explicit_optical_modules(
+    sets: &mut [PlanSet],
+    demand: &Demand,
+    db: &ictwb_db::Db,
+) -> Vec<String> {
+    let mut notices = Vec::new();
+    let ctx_qty = |key: &str| -> u32 {
+        demand
+            .ctx
+            .get(key)
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(0)
+    };
+    let explicit = (
+        ctx_qty("module_10g_sm_qty"),
+        ctx_qty("module_10g_mm_qty"),
+        ctx_qty("module_gigabit_sm_qty"),
+        ctx_qty("module_gigabit_mm_qty"),
+    );
+    let has_explicit = explicit.0 + explicit.1 + explicit.2 + explicit.3 > 0;
+    let full = demand.ctx.get("modules").map(String::as_str) == Some("full");
+
+    // (万兆?, 多模?, 显示名, 数量, 是否清单指定)
+    let mut needs: Vec<(bool, bool, &'static str, u32, bool)> = Vec::new();
+    if has_explicit {
+        for (n, ten, mm, name) in [
+            (explicit.0, true, false, "万兆光模块"),
+            (explicit.1, true, true, "万兆光模块"),
+            (explicit.2, false, false, "千兆光模块"),
+            (explicit.3, false, true, "千兆光模块"),
+        ] {
+            if n > 0 {
+                needs.push((ten, mm, name, n, true));
+            }
+        }
+    } else if full {
+        if let Some(first) = sets.first() {
+            let (mut ten, mut gig) = (0u32, 0u32);
+            for r in &first.rows {
+                if !matches!(r.cand.cls.as_deref(), Some("switch") | Some("chassis")) {
+                    continue;
+                }
+                let q = f64::from(r.qty);
+                let get = |slot: &str| r.cand.supply.get(slot).map(|v| (v * q).round() as u32);
+                ten += get("fiber_10g_ports").unwrap_or(0);
+                gig += get("fiber_ports").unwrap_or(0);
+            }
+            if ten > 0 {
+                needs.push((true, false, "万兆光模块", ten, false));
+            }
+            if gig > 0 {
+                needs.push((false, false, "千兆光模块", gig, false));
+            }
+        }
+    }
+    if needs.is_empty() {
+        return notices;
+    }
+
+    let conn = db.connection();
+    let mut picked: Vec<(bool, bool, &'static str, u32, bool, String, f64, f64)> = Vec::new();
+    for (ten, mm, name, n, explicit_flag) in needs {
+        let pat = match (ten, mm) {
+            (true, false) => "%万兆单模%",
+            (true, true) => "%万兆多模%",
+            (false, false) => "%千兆单模%",
+            (false, true) => "%千兆多模%",
+        };
+        let got = conn
+            .prepare(
+                "SELECT sku_id, price, cost FROM sku \
+                 WHERE role IN ('subassembly','accessory') \
+                   AND note LIKE ?1 \
+                   AND note NOT LIKE '%分光%' AND note NOT LIKE '%ONU%' AND note NOT LIKE '%OLT%' \
+                 ORDER BY (CASE WHEN cost IS NULL OR cost <= 0 THEN 1 ELSE 0 END), cost ASC, sku_id ASC \
+                 LIMIT 1",
+            )
+            .ok()
+            .and_then(|mut st| {
+                st.query_row([pat], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))
+                })
+                .ok()
+            });
+        match got {
+            Some((sku, price, cost)) => {
+                picked.push((ten, mm, name, n, explicit_flag, sku, price, cost));
+            }
+            None => {
+                // 找不到对应模块：把这一层记为缺口，不能静默少报钱。
+                for set in sets.iter_mut() {
+                    let label = format!("{name}（{}）", if explicit_flag { "清单指定" } else { "按光口满配" });
+                    if !set.missing.iter().any(|m| m == &label) {
+                        set.missing.push(label);
+                    }
+                }
+                let mode = if mm { "多模" } else { "单模" };
+                notices.push(format!(
+                    "{}×{n}：报价单里没有可用的{mode}{name}，已列为缺口——请人工选择模块型号或补采",
+                    name
+                ));
+            }
+        }
+    }
+
+    let mut first_summary: Vec<String> = Vec::new();
+    for (si, set) in sets.iter_mut().enumerate() {
+        for (ten, _mm, name, n, explicit_flag, sku, price, cost) in &picked {
+            let suffix = if *explicit_flag { "清单指定" } else { "按光口满配" };
+            let label = format!("{name}（{suffix}）");
+            if si == 0 {
+                first_summary.push(format!("{name}×{n}（{sku}，单价 {price:.0} 元）"));
+            }
+            if let Some(existing) = set
+                .rows
+                .iter_mut()
+                .find(|r| r.label == label && r.cand.sku.eq_ignore_ascii_case(sku))
+            {
+                existing.qty += *n;
+                continue;
+            }
+            let mut supply = ictwb_scoring::Supply::new();
+            supply.insert(if *ten { "optical_10g" } else { "optical_gigabit" }.to_string(), 1.0);
+            set.rows.push(PlanRow {
+                label: label.clone(),
+                layer: Some(label),
+                qty: *n,
+                cand: Cand {
+                    sku: sku.clone(),
+                    series: None,
+                    cls: Some("optical_module".to_string()),
+                    price: *price,
+                    cost: *cost,
+                    grade: ictwb_schema::Grade::E2,
+                    supply,
+                    facts: Vec::new(),
+                    assembly: None,
+                    over: Vec::new(),
+                    no_engine: false,
+                    gateway_model: None,
+                    gateway_lock: None,
+                },
+                score: 0.0,
+                headroom: None,
+                note: Some(if *explicit_flag {
+                    "按客户清单写明的数量配置，不按交换机光口数推定".to_string()
+                } else {
+                    "客户写了满配光模块，按交换机光口数配置".to_string()
+                }),
+                sub_to: None,
+                auto_added: !*explicit_flag,
+            });
+        }
+    }
+    if !first_summary.is_empty() {
+        notices.push(format!("已配光模块：{}", first_summary.join("、")));
     }
     notices
 }
@@ -4464,6 +4924,10 @@ let mut sets = Vec::new();
                 0.0
             };
             let mut ordered: Vec<&Scored> = scored[i].iter().collect();
+            // 性能档不接收任何数值硬指标容差候选；经济 / 均衡档按 5% / 成本价差 >50% 放宽到 10%。
+            if tier == Tier::Performance {
+                ordered.retain(|s| tier_accepts_candidate(tier, line, &s.cand));
+            }
             // D-798（用户 2026-12-18 拍板「性能档升一档即可，不用升到最高档」）；D-799 收紧边界：
             // ① 只管**框式层**——盒式兜底装配与 OLT 层不参与升档（R-30 §5 B2：16 台盒式兜底
             //    被抬一档，整单 +86%，属「为低需求堆高配」）；
@@ -5197,6 +5661,12 @@ let mut sets = Vec::new();
                 note: {
                     let base = with_evidence(notes_for[i].clone(), line, &s.cand);
                     let base = match (base, soft_feature_deviation_note(line, &s.cand)) {
+                        (Some(b), Some(dev)) => Some(format!("{b}；{dev}")),
+                        (None, Some(dev)) => Some(dev),
+                        (b, None) => b,
+                    };
+                    let min_strict_here = min_strict_compliant_cost(line, scored[i].iter().map(|x| &x.cand));
+                    let base = match (base, hard_tolerance_deviation_note(line, &s.cand, min_strict_here)) {
                         (Some(b), Some(dev)) => Some(format!("{b}；{dev}")),
                         (None, Some(dev)) => Some(dev),
                         (b, None) => b,
@@ -13828,7 +14298,7 @@ mod tier_tradeoff_tests {
             sw_cand("B-MID", 519.0, true, false, false),
             sw_cand("C-FINAL", 881.0, true, false, true),
         ];
-        // 仅「提示可替代」的 ask 不参与全局替换
+        // 仅「仅做提示」的 ask 不参与全局替换
         let ask = auto_sub("A-OLD", "B-MID", "ask");
         let kept = apply_auto_substitutions(&cands, &ask);
         assert!(kept.iter().any(|c| c.sku == "A-OLD"), "ask 只提示，不能强制替换");
@@ -13842,5 +14312,140 @@ mod tier_tradeoff_tests {
         cycle.extend(auto_sub("B-MID", "A-OLD", "auto"));
         let cyc = apply_auto_substitutions(&cands, &cycle);
         assert!(cyc.iter().all(|c| c.sku == "C-FINAL"), "循环替代的原型号必须全部剔除");
+    }
+}
+
+#[cfg(test)]
+mod tolerance_policy_tests {
+    use super::*;
+
+    fn sw(sku: &str, cu: f64, fi: f64, poe_w: f64, cost: f64) -> Cand {
+        let mut supply = Supply::new();
+        supply.insert("copper_ports".into(), cu);
+        supply.insert("fiber_ports".into(), fi);
+        supply.insert("poe".into(), 8.0);
+        supply.insert("poe_budget_w".into(), poe_w);
+        let facts: Vec<ictwb_match::Fact> = supply
+            .iter()
+            .map(|(slot, v)| ictwb_match::Fact {
+                slot: slot.clone(),
+                value: Some(*v),
+                tier: None,
+                grade: to_evidence(ictwb_schema::Grade::E1),
+                manual_entry: false,
+                verified: true,
+            })
+            .collect();
+        Cand {
+            sku: sku.into(),
+            series: None,
+            cls: Some("switch".into()),
+            price: cost * 2.0,
+            cost,
+            grade: ictwb_schema::Grade::E1,
+            supply,
+            facts,
+            assembly: None,
+            over: Vec::new(),
+            no_engine: false,
+            gateway_model: None,
+            gateway_lock: None,
+        }
+    }
+
+    fn small_poe_line() -> LineSpec {
+        LineSpec {
+            auto_added: false,
+            label: "8口POE交换机".into(),
+            class: Some("switch".into()),
+            qty: 1,
+            hard: vec![
+                Requirement { slot: "poe_budget_w".into(), kind: Kind::AtLeast(125.0) },
+                Requirement { slot: "poe".into(), kind: Kind::Present },
+                Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(9.0) },
+                Requirement { slot: "fiber_ports".into(), kind: Kind::AtLeast(1.0) },
+            ],
+            expect: vec![],
+            models: vec![],
+            need_poe_budget: false,
+            layer: None,
+        }
+    }
+
+    #[test]
+    fn tiny_poe_switch_accepts_9_plus_1_to_8_plus_2_and_notes_deviation() {
+        let l = small_poe_line();
+        let c = sw("MODEL-0370", 8.0, 2.0, 120.0, 399.0);
+        let t = triage(&l, std::slice::from_ref(&c));
+        assert_eq!(t.ok.len(), 1, "8+2、120W 应进入容差候选：blocked={}", t.blocked);
+        assert_eq!(t.ok[0].sku, "MODEL-0370");
+        let note = hard_tolerance_deviation_note(&l, &c, f64::INFINITY).expect("应生成偏离说明");
+        assert!(note.contains("电口少1个（实配8，清单要求9，少11.1%）"), "{note}");
+        assert!(note.contains("光口多1个（实配2，清单要求1，多100.0%）"), "{note}");
+        assert!(note.contains("PoE总功率少5W（实配120W，清单要求125W，少4.0%）"), "{note}");
+        assert!(note.starts_with("[偏离]"), "{note}");
+    }
+
+    #[test]
+    fn tiny_poe_switch_rejects_power_short_over_10_percent_or_no_extra_fiber() {
+        let l = small_poe_line();
+        let low_power = sw("LOW-POWER", 8.0, 2.0, 110.0, 399.0);
+        assert!(triage(&l, std::slice::from_ref(&low_power)).ok.is_empty(), "110W 低于125W 的90%，不能放行");
+        let no_extra_fiber = sw("8+1", 8.0, 1.0, 125.0, 399.0);
+        assert!(triage(&l, std::slice::from_ref(&no_extra_fiber)).ok.is_empty(), "没有多出的SFP光口不能拿8+1冒充9+1");
+    }
+
+    #[test]
+    fn port_swap_tolerance_does_not_apply_to_large_switch_lines() {
+        let mut l = small_poe_line();
+        l.hard = vec![
+            Requirement { slot: "poe_budget_w".into(), kind: Kind::AtLeast(370.0) },
+            Requirement { slot: "copper_ports".into(), kind: Kind::AtLeast(24.0) },
+            Requirement { slot: "fiber_ports".into(), kind: Kind::AtLeast(2.0) },
+        ];
+        let c = sw("20+4", 20.0, 4.0, 370.0, 1000.0);
+        assert!(triage(&l, std::slice::from_ref(&c)).ok.is_empty(), "24电口行不能拿少 4 个电口换光口");
+    }
+
+    #[test]
+    fn generic_tolerance_accepts_five_percent_even_with_close_compliant_alternative() {
+        let l = small_poe_line();
+        let five = sw("FIVE", 8.0, 2.0, 119.0, 399.0); // 119/125 = 少 4.8%
+        let compliant = sw("MID", 9.0, 1.0, 125.0, 500.0); // 成本只高 25.3%
+        let t = triage(&l, &[five.clone(), compliant]);
+        assert!(t.ok.iter().any(|c| c.sku == "FIVE"), "5% 以内应放行");
+        assert!(tier_accepts_candidate(Tier::Economy, &l, &five));
+        assert!(tier_accepts_candidate(Tier::Balanced, &l, &five));
+        assert!(!tier_accepts_candidate(Tier::Performance, &l, &five), "性能档不接收容差");
+        let note = hard_tolerance_deviation_note(&l, &five, 500.0).expect("应有偏离说明");
+        assert!(note.contains("PoE总功率少6W（实配119W，清单要求125W，少4.8%）"), "{note}");
+        assert!(note.contains("5% 以内直接接受"), "{note}");
+    }
+
+    #[test]
+    fn ten_percent_tolerance_requires_compliant_cost_over_fifty_percent_higher() {
+        let l = small_poe_line();
+        let eight = sw("EIGHT", 8.0, 2.0, 115.0, 399.0); // 少 8%
+        let close = sw("CLOSE", 9.0, 1.0, 125.0, 500.0); // 合规但成本只高 25.3%
+        let t_close = triage(&l, &[eight.clone(), close]);
+        assert!(t_close.ok.iter().all(|c| c.sku != "EIGHT"), "成本差不足 50% 时 8% 偏离不能放行");
+        assert!(t_close.ok.iter().any(|c| c.sku == "CLOSE"));
+
+        let far = sw("FAR", 9.0, 1.0, 125.0, 700.0); // 高 75.4% > 50%
+        let t_far = triage(&l, &[eight.clone(), far]);
+        assert!(t_far.ok.iter().any(|c| c.sku == "EIGHT"), "成本差 >50% 时 8% 偏离应放行");
+        let note = hard_tolerance_deviation_note(&l, &eight, 700.0).expect("应有偏离说明");
+        assert!(note.contains("换型号成本价差 >50% 放宽到 10%"), "{note}");
+        assert!(note.contains("合规替代成本价高 75%"), "{note}");
+    }
+
+    #[test]
+    fn no_compliant_candidate_allows_extended_tolerance_with_note() {
+        let l = small_poe_line();
+        let eight = sw("NOPLAIN", 8.0, 2.0, 115.0, 399.0);
+        let t = triage(&l, std::slice::from_ref(&eight));
+        assert!(t.ok.iter().any(|c| c.sku == "NOPLAIN"));
+        let note = hard_tolerance_deviation_note(&l, &eight, f64::INFINITY).expect("应有偏离说明");
+        assert!(note.contains("库内无完全合规型号可比"), "{note}");
     }
 }

@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from prepare_tauri_data import REQUIRED_FILES, REQUIRED_SQLITE, validate_seed  # noqa: E402
+from prepare_tauri_data import RUNTIME_EMPTY_TABLES, REQUIRED_FILES, REQUIRED_SQLITE, validate_seed  # noqa: E402
 
 
 def sha256_file(path: Path) -> str:
@@ -33,17 +33,37 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def sqlite_logical_sha256(path: Path, include_wal: bool = False) -> str:
+def sqlite_logical_sha256(path: Path, include_wal: bool = False, strip_runtime: bool = False) -> str:
     h = hashlib.sha256()
     # 源库可能带未 checkpoint 的 WAL：用普通只读连接读取（含 WAL 事务）；
     # 随包输出无侧车，用 immutable=1 避免在校验时生成 -wal/-shm。
     uri = path.resolve().as_uri() + ("?mode=ro" if include_wal else "?mode=ro&immutable=1")
     conn = sqlite3.connect(uri, uri=True)
+    mem = None
     try:
-        for line in conn.iterdump():
+        if strip_runtime:
+            # 源库可能带经验/规则，随包全量清空；比较逻辑内容前在内存副本上做同样清理，
+            # 同时 validate_seed 会单独断言输出库确实为 0 行。
+            mem = sqlite3.connect(":memory:")
+            conn.backup(mem)
+            for table in RUNTIME_EMPTY_TABLES:
+                exists = mem.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                ).fetchone()
+                if exists:
+                    mem.execute(f'DELETE FROM "{table}"')
+            mem.commit()
+            dump_conn = mem
+        else:
+            dump_conn = conn
+        # 排序后再摘要：VACUUM 会改变 sqlite_master 中视图/触发器的顺序，
+        # 逻辑内容相同不应因对象顺序不同而误报。
+        for line in sorted(dump_conn.iterdump()):
             h.update(line.encode("utf-8"))
             h.update(b"\n")
     finally:
+        if mem is not None:
+            mem.close()
         conn.close()
     return h.hexdigest()
 
@@ -68,7 +88,7 @@ def verify_against_source(data_dir: Path, source: Path) -> None:
             errs.append(f"缺少：{rel}")
             continue
         if rel in REQUIRED_SQLITE:
-            if sqlite_logical_sha256(src, include_wal=True) != sqlite_logical_sha256(dst):
+            if sqlite_logical_sha256(src, include_wal=True, strip_runtime=(rel == ".local/ictwb.db")) != sqlite_logical_sha256(dst, strip_runtime=(rel == ".local/ictwb.db")):
                 errs.append(f"SQLite 逻辑内容与源不一致：{rel}")
         elif src.stat().st_size != dst.stat().st_size or sha256_file(src) != sha256_file(dst):
             same_text = False

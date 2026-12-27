@@ -993,8 +993,142 @@ fn official_db_file() -> Option<String> {
 }
 
 /// 产品库 / 替代表 / 案例库 / 规则库只读快照；库不存在或无数据时明确返回 available=false 与说明。
+fn role_catalog_path() -> Option<std::path::PathBuf> {
+    let root = ictwb_ingest::paths::find_repo_root()?;
+    let p = root.join(".local/roles-266.csv");
+    p.is_file().then_some(p)
+}
+
+/// 修复库内 role 为空/unknown 的型号：人工角色表优先，其余按型号与描述规则初判。
+fn repair_roles_if_needed(conn: &rusqlite::Connection) -> ictwb_ingest::role_classify::RoleRepair {
+    let catalog = role_catalog_path();
+    ictwb_ingest::role_classify::repair_unknown_roles(conn, catalog.as_deref())
+        .unwrap_or_default()
+}
+
+/// 随包种子库路径：启动时记下，导入报价单后也能立即回填参数与组合关系（不用等下次重启）。
+static SEED_DB_PATH: OnceLock<String> = OnceLock::new();
+
+pub fn configure_seed_db(seed_db: String) {
+    let seed = seed_db.trim().to_string();
+    if !seed.is_empty() && std::path::Path::new(&seed).is_file() {
+        let _ = SEED_DB_PATH.set(seed);
+    }
+}
+
+/// 业务数据被清空或重新导入报价单后，从随包种子库把缺失的型号参数补回运行库。
+/// 只补主库里仍存在且参数表里缺的型号；不覆盖用户已有或人工录入的参数。
+pub fn restore_missing_sku_params(seed_db: String) -> usize {
+    let seed = seed_db.trim();
+    if seed.is_empty() || !std::path::Path::new(seed).is_file() {
+        return 0;
+    }
+    configure_seed_db(seed.to_string());
+    let db = db_file();
+    if std::path::Path::new(&db) == std::path::Path::new(seed) {
+        return 0;
+    }
+    let Ok(conn) = rusqlite::Connection::open(&db) else { return 0 };
+    let attached = conn.execute(
+        "ATTACH DATABASE ?1 AS seed_src",
+        rusqlite::params![seed],
+    );
+    if attached.is_err() {
+        return 0;
+    }
+    let seed_table: String = conn
+        .query_row(
+            "SELECT name FROM seed_src.sqlite_master WHERE type='table' AND name IN ('sku_param_seed','sku_param') ORDER BY CASE name WHEN 'sku_param_seed' THEN 0 ELSE 1 END LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if seed_table.is_empty() {
+        let _ = conn.execute_batch("DETACH DATABASE seed_src;");
+        return 0;
+    }
+    let sql = format!(
+        "BEGIN;
+         INSERT OR IGNORE INTO main.sku_param
+           (sku_model, slot_id, normalization_target_version, param_value_raw, norm_value,
+            source_url, source_type, fetched_at, verified, manual_entry, evidence_grade,
+            source_count, source_domains)
+         SELECT p.sku_model, p.slot_id, p.normalization_target_version, p.param_value_raw, p.norm_value,
+                p.source_url, p.source_type, p.fetched_at, p.verified, p.manual_entry, p.evidence_grade,
+                p.source_count, p.source_domains
+           FROM seed_src.{seed_table} p
+          WHERE p.sku_model IN (SELECT sku_id FROM main.sku);
+         COMMIT;"
+    );
+    let _ = conn.execute_batch(&sql);
+    let inserted = conn.changes() as usize;
+    let _ = conn.execute_batch("DETACH DATABASE seed_src;");
+    inserted
+}
+
+/// 业务库是干净空库时，从随包种子把组合关系补回运行库（只补父/子型号都已在主库里的边）。
+/// 框式机箱选板卡/引擎/电源依赖这些边；不清空用户已有关系，重复执行无副作用。
+pub fn restore_missing_composition_edges(seed_db: String) -> usize {
+    let seed = seed_db.trim();
+    if seed.is_empty() || !std::path::Path::new(seed).is_file() {
+        return 0;
+    }
+    let db = db_file();
+    if std::path::Path::new(&db) == std::path::Path::new(seed) {
+        return 0;
+    }
+    let Ok(conn) = rusqlite::Connection::open(&db) else { return 0 };
+    if conn
+        .execute(
+            "ATTACH DATABASE ?1 AS seed_src",
+            rusqlite::params![seed],
+        )
+        .is_err()
+    {
+        return 0;
+    }
+    let seed_table: String = conn
+        .query_row(
+            "SELECT name FROM seed_src.sqlite_master WHERE type='table' AND name IN ('composition_edge_seed','composition_edge') ORDER BY CASE name WHEN 'composition_edge_seed' THEN 0 ELSE 1 END LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if seed_table.is_empty() {
+        let _ = conn.execute_batch("DETACH DATABASE seed_src;");
+        return 0;
+    }
+    let sql = format!(
+        "BEGIN;
+         INSERT OR IGNORE INTO main.composition_edge
+           (edge_id, parent_sku, child_sku, relation, part_kind, req_group, qty_min, qty_max,
+            required, evidence_ref, evidence_grade, note)
+         SELECT e.edge_id, e.parent_sku, e.child_sku, e.relation, e.part_kind, e.req_group,
+                e.qty_min, e.qty_max, e.required, e.evidence_ref, e.evidence_grade, e.note
+           FROM seed_src.{seed_table} e
+          WHERE EXISTS (SELECT 1 FROM main.sku p WHERE p.sku_id = e.parent_sku)
+            AND EXISTS (SELECT 1 FROM main.sku c WHERE c.sku_id = e.child_sku);
+         COMMIT;"
+    );
+    let _ = conn.execute_batch(&sql);
+    let inserted = conn.changes() as usize;
+    let _ = conn.execute_batch("DETACH DATABASE seed_src;");
+    inserted
+}
+
+fn restore_runtime_seed_after_change() {
+    if let Some(seed) = SEED_DB_PATH.get() {
+        let seed = seed.clone();
+        restore_missing_sku_params(seed.clone());
+        restore_missing_composition_edges(seed);
+    }
+}
+
 pub fn library_snapshot() -> LibrarySnapshot {
     let path = db_file();
+    if let Ok(rw) = rusqlite::Connection::open(&path) {
+        let _ = repair_roles_if_needed(&rw);
+    }
     let empty = |note: String| LibrarySnapshot {
         available: false,
         note,
@@ -1155,11 +1289,12 @@ pub fn library_snapshot() -> LibrarySnapshot {
     }
     let total = skus.len() as u32;
     LibrarySnapshot {
-        available: total > 0,
+        // 空库也是有效数据库状态：页面照常展示表头、工具按钮和空态，不能因数据被清空而把整页功能隐藏。
+        available: true,
         note: if total > 0 {
             format!("本机库 {total} 个型号；参数只读展示（sku_param_live），替代表 {} 条、案例 {} 条、规则 {} 条。", substitutions.len(), cases.len(), rules.len())
         } else {
-            format!("库 {path} 已打开但没有 SKU 行")
+            "本机库暂无型号数据，请先点击右上角「导入报价单」。".to_string()
         },
         db_path: path,
         total,
@@ -1177,12 +1312,24 @@ pub struct SubstitutionMutationView {
     pub message: String,
 }
 
+/// 报价单导入结果：在原有 ok/message 上附带本次新增型号，供导入后自动补参。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct QuoteImportView {
+    pub ok: bool,
+    pub message: String,
+    pub new_skus: Vec<String>,
+}
+
 fn relation_code(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "equivalent" | "等价" | "同档" | "可互换" => Some("equivalent"),
-        "successor" | "升级" | "后继" | "替代" => Some("successor"),
-        "discontinued" | "停产" => Some("discontinued"),
-        "foreign_brand" | "友商" | "外品牌" => Some("foreign_brand"),
+        "successor" | "升级" | "后继" | "替代" | "升级 / 后继" | "升级/后继" => {
+            Some("successor")
+        }
+        "discontinued" | "停产" | "停产（可填待定）" | "停产(可填待定）" | "停产（可填待定)" => {
+            Some("discontinued")
+        }
+        "foreign_brand" | "友商" | "外品牌" | "友商对应" => Some("foreign_brand"),
         _ => None,
     }
 }
@@ -1190,6 +1337,7 @@ fn relation_code(raw: &str) -> Option<&'static str> {
 fn scope_code(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "auto" | "自动" | "自动替换" => "auto",
+        "ask" | "仅做提示" | "提示可替代" => "ask",
         _ => "ask",
     }
 }
@@ -1204,6 +1352,23 @@ fn insert_substitution_row(
     confidence: f64,
     source: &str,
 ) -> Result<(), String> {
+    insert_substitution_row_with_opts(
+        conn, from_model, to_model, relation, scope, note, confidence, source, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_substitution_row_with_opts(
+    conn: &rusqlite::Connection,
+    from_model: &str,
+    to_model: &str,
+    relation: &str,
+    scope: &str,
+    note: &str,
+    confidence: f64,
+    source: &str,
+    require_target_in_library: bool,
+) -> Result<(), String> {
     let from_model = from_model.trim();
     let to_model = to_model.trim();
     if from_model.is_empty() || to_model.is_empty() {
@@ -1215,7 +1380,7 @@ fn insert_substitution_row(
     if !(0.0..=1.0).contains(&confidence) {
         return Err("置信度必须在 0 到 1 之间".into());
     }
-    if relation != "discontinued" {
+    if require_target_in_library && relation != "discontinued" {
         let exists: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sku WHERE sku_id = ?1",
@@ -1405,7 +1570,12 @@ pub fn import_substitutions_csv(csv: String) -> SubstitutionMutationView {
             continue;
         }
         let fields = csv_fields(trimmed);
-        if idx == 0 && fields.first().map(|s| s.contains("原型号")).unwrap_or(false) {
+        if fields.iter().all(|f| f.trim().is_empty()) {
+            continue;
+        }
+        if header.is_none()
+            && fields.first().map(|s| s.contains("原型号")).unwrap_or(false)
+        {
             header = Some(fields);
             continue;
         }
@@ -1420,7 +1590,12 @@ pub fn import_substitutions_csv(csv: String) -> SubstitutionMutationView {
             errors.push(format!("第 {} 行关系类型不认识：{relation_raw}", idx + 1));
             continue;
         };
-        let scope = scope_code(fields.get(3).map(String::as_str).unwrap_or("ask"));
+        let scope = fields
+            .get(3)
+            .map(String::as_str)
+            .filter(|v| !v.trim().is_empty())
+            .map(scope_code)
+            .unwrap_or("auto");
         let note = fields.get(4).map(String::as_str).unwrap_or("");
         // 来源列：新模板为第 6 列；旧模板（带「置信度」）为第 7 列，按表头或列数兼容。
         let source_idx = header
@@ -1449,6 +1624,186 @@ pub fn import_substitutions_csv(csv: String) -> SubstitutionMutationView {
         };
     }
     let mut message = format!("已导入 {ok_count} 条");
+    if !errors.is_empty() {
+        message.push_str(&format!("，跳过 {} 条：{}", errors.len(), errors.join("；")));
+    }
+    SubstitutionMutationView {
+        ok: ok_count > 0,
+        message,
+    }
+}
+
+/// 批量导入替代关系 XLSX（支持软件内模板下拉选项）；内部转 CSV 后走同一导入逻辑。
+pub fn import_substitutions_xlsx_bytes(bytes: Vec<u8>) -> SubstitutionMutationView {
+    let csv = match ictwb_ingest::quote_file::read_substitution_xlsx_bytes(&bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            return SubstitutionMutationView {
+                ok: false,
+                message: e,
+            }
+        }
+    };
+    import_substitutions_csv(csv)
+}
+
+/// 官网公告识别出的单条替代关系候选（尚未写入）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct NoticeCandidateView {
+    pub from_model: String,
+    pub to_model: String,
+    pub relation: String,
+    pub scope: String,
+    pub note: String,
+    pub source: String,
+    pub announcement_date: String,
+    /// 替代型号是否已在当前产品库；打包空库时可能为 false，仍允许先保存待核对。
+    pub in_library: bool,
+}
+
+/// 一批官网公告的识别结果。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct NoticeParseView {
+    pub ok: bool,
+    pub message: String,
+    pub candidates: Vec<NoticeCandidateView>,
+    pub warnings: Vec<String>,
+}
+
+/// 确认入库时由前端提交的一条候选。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct NoticeImportItem {
+    pub from_model: String,
+    pub to_model: String,
+    pub relation: String,
+    pub scope: String,
+    pub note: String,
+    pub source: String,
+}
+
+/// 识别官网退市 / 停产公告（PDF 或图片，可多份）。只读文件与产品库，不写库。
+pub fn parse_substitution_notices(paths: Vec<String>) -> NoticeParseView {
+    if paths.is_empty() {
+        return NoticeParseView {
+            ok: false,
+            message: "请先选择公告文件（PDF 或图片）。".into(),
+            candidates: Vec::new(),
+            warnings: Vec::new(),
+        };
+    }
+    let path = db_file();
+    let known_skus: std::collections::HashSet<String> = rusqlite::Connection::open(&path)
+        .ok()
+        .and_then(|conn| {
+            conn.prepare("SELECT sku_id FROM sku")
+                .ok()
+                .and_then(|mut st| {
+                    st.query_map([], |r| r.get::<_, String>(0))
+                        .ok()
+                        .map(|rows| rows.flatten().collect())
+                })
+        })
+        .unwrap_or_default();
+
+    let mut candidates: Vec<NoticeCandidateView> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut parsed_files = 0usize;
+    for raw_path in &paths {
+        let file_path = std::path::Path::new(raw_path);
+        match ictwb_ingest::substitution_notice::parse_notice_file(file_path) {
+            Ok(extracted) => {
+                parsed_files += 1;
+                warnings.extend(extracted.warnings);
+                for c in extracted.candidates {
+                    if candidates
+                        .iter()
+                        .any(|x| x.from_model == c.from_model && x.to_model == c.to_model)
+                    {
+                        continue;
+                    }
+                    let in_library = known_skus.contains(&c.to_model);
+                    candidates.push(NoticeCandidateView {
+                        from_model: c.from_model,
+                        to_model: c.to_model,
+                        relation: c.relation,
+                        scope: c.scope,
+                        note: c.note,
+                        source: c.source,
+                        announcement_date: c.announcement_date,
+                        in_library,
+                    });
+                }
+            }
+            Err(e) => warnings.push(format!("「{raw_path}」：{e}")),
+        }
+    }
+    let ok = !candidates.is_empty();
+    let message = if ok {
+        format!(
+            "从 {parsed_files} 份公告中识别到 {} 条替代关系，请确认后入库。",
+            candidates.len()
+        )
+    } else if parsed_files == 0 {
+        "公告文件未能识别，请查看下方提示。".into()
+    } else {
+        "没有识别到「原型号 → 替代型号」关系，请查看下方提示。".into()
+    };
+    NoticeParseView {
+        ok,
+        message,
+        candidates,
+        warnings,
+    }
+}
+
+/// 确认并写入官网公告识别出的替代关系（允许替代型号暂不在产品库，先存待核对）。
+pub fn import_notice_substitutions(items: Vec<NoticeImportItem>) -> SubstitutionMutationView {
+    if items.is_empty() {
+        return SubstitutionMutationView {
+            ok: false,
+            message: "没有勾选要入库的替代关系。".into(),
+        };
+    }
+    let path = db_file();
+    let conn = match rusqlite::Connection::open(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            return SubstitutionMutationView {
+                ok: false,
+                message: format!("打不开产品库 {path}：{e}"),
+            }
+        }
+    };
+    let mut ok_count = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        let Some(relation) = relation_code(&item.relation) else {
+            errors.push(format!("第 {} 条关系类型不认识：{}", idx + 1, item.relation));
+            continue;
+        };
+        let scope = scope_code(&item.scope);
+        let note = item.note.trim();
+        let source = if item.source.trim().is_empty() {
+            "官网公告"
+        } else {
+            item.source.trim()
+        };
+        match insert_substitution_row_with_opts(
+            &conn,
+            &item.from_model,
+            &item.to_model,
+            relation,
+            scope,
+            note,
+            0.0,
+            source,
+            false,
+        ) {
+            Ok(()) => ok_count += 1,
+            Err(e) => errors.push(format!("第 {} 条：{e}", idx + 1)),
+        }
+    }
+    let mut message = format!("已从公告导入 {ok_count} 条替代关系");
     if !errors.is_empty() {
         message.push_str(&format!("，跳过 {} 条：{}", errors.len(), errors.join("；")));
     }
@@ -1644,6 +1999,13 @@ pub struct PlanRowView {
     pub layer_key: String,
 }
 
+/// 缺口层明细（带需求台数）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct MissingLineView {
+    pub layer: String,
+    pub qty: u32,
+}
+
 /// 方案预览档位（经济 / 均衡 / 性能）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct PlanTierView {
@@ -1652,6 +2014,7 @@ pub struct PlanTierView {
     pub deliverable: bool,
     pub rows: Vec<PlanRowView>,
     pub missing: Vec<String>,
+    pub missing_lines: Vec<MissingLineView>,
     pub orphans: Vec<String>,
     pub blockers: Vec<String>,
     pub total_price: f64,
@@ -1756,8 +2119,8 @@ fn export_plan_csv_inner(
         .iter()
         .find(|t| t.tier == tier_key)
         .ok_or_else(|| format!("没有这一档：{tier_key}"))?;
-    if !tier.deliverable || tier.rows.is_empty() {
-        return Err("这一档没有可交付行（缺口阻断），不能导出".into());
+    if tier.rows.is_empty() && tier.missing_lines.is_empty() {
+        return Err("这一档没有可导出的清单行，请先解析需求并生成方案".into());
     }
     let mut lines: Vec<ictwb_delivery::Line> = tier
         .rows
@@ -1773,7 +2136,7 @@ fn export_plan_csv_inner(
             let mut line = ictwb_delivery::Line::new(&r.sku, r.qty, r.unit_price, r.unit_cost, grade);
             line.layer = Some(r.layer.clone());
             line.components = ictwb_ingest::assemble::assembly_child_models(&r.assembly, &r.sku);
-            if r.note.contains("偏离") {
+            if r.note.contains("偏离") || r.note.contains("未满足") || r.note.contains("待核对") {
                 line.conformity = ictwb_delivery::Conformity::Deviated;
                 line.deviation_note = r.note.clone();
             } else {
@@ -1782,6 +2145,25 @@ fn export_plan_csv_inner(
             line
         })
         .collect();
+    // 有缺口的层也要能导出：按缺口明细补一行「待人工补选」，标成待确认/阻断，
+    // 不把整份方案锁死成不能导出。
+    for m in &tier.missing_lines {
+        let mut l = ictwb_delivery::Line::new(
+            "待人工补选",
+            m.qty.max(1),
+            0.0,
+            0.0,
+            ictwb_schema::Grade::E3,
+        );
+        l.layer = Some(m.layer.clone());
+        l.conformity = ictwb_delivery::Conformity::Pending;
+        l.deviation_note = format!(
+            "{}：当前报价单里没有满足要求的型号，需人工指定型号或补采",
+            m.layer
+        );
+        l.gap_disposition = Some(ictwb_delivery::GapDisposition::Block);
+        lines.push(l);
+    }
     // D-827：人工核对开启后，未确认行在对外导出标「待确认」并附偏离说明。
     if let Ok(ref r) = ictwb_ingest::refine::Refinement::parse(refinement_json) {
         ictwb_ingest::manual_edit::apply_review_marks(r, tier_key, &mut lines);
@@ -1871,6 +2253,11 @@ fn plan_preview_view(
                         })
                         .collect(),
                     missing: t.missing,
+                    missing_lines: t
+                        .missing_lines
+                        .into_iter()
+                        .map(|m| MissingLineView { layer: m.layer, qty: m.qty })
+                        .collect(),
                     orphans: t.orphans,
                     blockers: t.blockers,
                     total_price: t.total_price,
@@ -1938,13 +2325,49 @@ mod tests {
     fn substitution_helpers_parse_aliases_and_csv_fields() {
         assert_eq!(relation_code("等价"), Some("equivalent"));
         assert_eq!(relation_code("successor"), Some("successor"));
+        assert_eq!(relation_code("升级 / 后继"), Some("successor"));
+        assert_eq!(relation_code("停产（可填待定）"), Some("discontinued"));
+        assert_eq!(relation_code("友商对应"), Some("foreign_brand"));
         assert_eq!(relation_code("乱写"), None);
         assert_eq!(scope_code("自动"), "auto");
+        assert_eq!(scope_code("自动替换"), "auto");
+        assert_eq!(scope_code("提示可替代"), "ask");
+        assert_eq!(scope_code("仅做提示"), "ask");
         assert_eq!(scope_code("问一下"), "ask");
         assert_eq!(
             csv_fields("A,B,等价,ask,\"高 26 元, 可换\",0.9,用户"),
             vec!["A", "B", "等价", "ask", "高 26 元, 可换", "0.9", "用户"]
         );
+    }
+
+    #[test]
+    fn notice_import_allows_target_missing_from_empty_library() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sku (sku_id TEXT PRIMARY KEY); \
+             CREATE TABLE substitution_graph ( \
+               from_model TEXT NOT NULL, to_model TEXT NOT NULL, relation TEXT NOT NULL, \
+               scope TEXT NOT NULL, note TEXT, confidence REAL, source TEXT, reviewed INTEGER, \
+               created_at TEXT, PRIMARY KEY (from_model, to_model) \
+             );",
+        )
+        .unwrap();
+        let strict = insert_substitution_row(
+            &conn, "MODEL-0273", "MODEL-0283", "successor", "ask", "官方公告", 0.0, "官网公告 1.pdf",
+        );
+        assert!(strict.unwrap_err().contains("不在产品库"));
+        insert_substitution_row_with_opts(
+            &conn, "MODEL-0273", "MODEL-0283", "successor", "ask", "官方公告", 0.0, "官网公告 1.pdf", false,
+        )
+        .unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM substitution_graph", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        let source: String = conn
+            .query_row("SELECT source FROM substitution_graph", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(source, "官网公告 1.pdf");
     }
 
     #[test]
@@ -2463,6 +2886,7 @@ pub struct DemandFileView {
     pub demand_json: String,
     pub parse_notes: Vec<String>,
     pub error: Option<String>,
+    pub table_json: String,
 }
 
 fn demand_file_view(
@@ -2475,6 +2899,7 @@ fn demand_file_view(
             demand_json: r.demand_json,
             parse_notes: r.parse_notes,
             error: r.error,
+            table_json: r.table_json,
         },
         Err(e) => DemandFileView {
             status: "error".into(),
@@ -2482,6 +2907,7 @@ fn demand_file_view(
             demand_json: String::new(),
             parse_notes: Vec::new(),
             error: Some(e),
+            table_json: "[]".into(),
         },
     }
 }
@@ -2507,26 +2933,17 @@ pub fn merge_demand_jsons(jsons: Vec<String>) -> DemandFileView {
 }
 
 /// 导入报价单文件（CSV / XLSX）并写入本机产品库（新增 SKU 角色 unknown，不参与推荐）。
-pub fn import_quote_file(path: String) -> SubstitutionMutationView {
+pub fn import_quote_file(path: String) -> QuoteImportView {
+    let fail = |message: String| QuoteImportView { ok: false, message, new_skus: Vec::new() };
     let (parsed, sha, col_json) =
         match ictwb_ingest::quote_file::read_quote_file(std::path::Path::new(&path)) {
             Ok(v) => v,
-            Err(e) => {
-                return SubstitutionMutationView {
-                    ok: false,
-                    message: e,
-                }
-            }
+            Err(e) => return fail(e),
         };
     let db = db_file();
     let conn = match rusqlite::Connection::open(&db) {
         Ok(c) => c,
-        Err(e) => {
-            return SubstitutionMutationView {
-                ok: false,
-                message: format!("打不开产品库 {db}：{e}"),
-            }
-        }
+        Err(e) => return fail(format!("打不开产品库 {db}：{e}")),
     };
     let quote_file_id = format!("qf-{}", &sha[..sha.len().min(16)]);
     match ictwb_ingest::import_quote(
@@ -2540,29 +2957,77 @@ pub fn import_quote_file(path: String) -> SubstitutionMutationView {
     ) {
         Ok(rep) => {
             if !rep.conflicts.is_empty() {
-                return SubstitutionMutationView {
-                    ok: false,
-                    message: format!(
-                        "报价单与库内价格冲突，整体未写入：{}（新增 {}，合并 {}，冲突 {}）",
-                        rep.conflicts.join("；"),
-                        rep.inserted,
-                        rep.merged_identical,
-                        rep.conflicts.len()
-                    ),
-                };
+                return fail(format!(
+                    "这份报价单里有 {} 个型号和库内价格不一致，本次没有写入任何内容：{}",
+                    rep.conflicts.len(),
+                    rep.conflicts.join("；")
+                ));
             }
-            SubstitutionMutationView {
+            let repaired = repair_roles_if_needed(&conn);
+            // 导入后立刻从随包种子补齐参数和框式组合关系：用户不用重启就能配子件。
+            drop(conn);
+            restore_runtime_seed_after_change();
+            let role_note = if repaired.repaired > 0 {
+                format!("，已自动识别角色 {} 个（可双击型号修改）", repaired.repaired)
+            } else {
+                String::new()
+            };
+            let message = if rep.duplicate_file && rep.inserted == 0 {
+                format!(
+                    "这份报价单之前已经导入过，型号和价格没有变化（共 {} 条）",
+                    rep.merged_identical
+                )
+            } else if rep.duplicate_file {
+                format!(
+                    "这份报价单之前导入过，本次补充新增 {} 条，合并同型号 {} 条{}",
+                    rep.inserted, rep.merged_identical, role_note
+                )
+            } else {
+                format!(
+                    "报价单已导入：新增 {} 条，合并同型号 {} 条{}",
+                    rep.inserted, rep.merged_identical, role_note
+                )
+            };
+            QuoteImportView {
                 ok: true,
-                message: format!(
-                    "报价单已导入：新增 {} 条，合并同型号 {} 条（新导入型号角色为 unknown，不参与推荐）",
-                    rep.inserted, rep.merged_identical
-                ),
+                message,
+                new_skus: rep.inserted_models,
             }
         }
-        Err(e) => SubstitutionMutationView {
-            ok: false,
-            message: format!("报价单未导入：{e}"),
+        Err(e) => fail(format!("报价单未导入：{e}")),
+    }
+}
+
+fn role_label_cn(role: &str) -> &'static str {
+    match role {
+        "finished" => "成品整机",
+        "accessory" => "配件",
+        "license" => "授权",
+        "subassembly" => "子件",
+        "bundle" => "组合包",
+        "cable" => "线缆",
+        "unknown" => "未分类",
+        _ => "未知角色",
+    }
+}
+
+/// 在型号详情里手动修改型号角色（界面「型号角色」下拉）。
+pub fn update_sku_role(sku: String, role: String) -> SubstitutionMutationView {
+    let allowed = ["finished", "accessory", "license", "subassembly", "bundle", "cable", "unknown"];
+    if !allowed.contains(&role.as_str()) {
+        return SubstitutionMutationView { ok: false, message: "所选角色无效，请重新选择".into() };
+    }
+    let conn = match rusqlite::Connection::open(db_file()) {
+        Ok(c) => c,
+        Err(e) => return SubstitutionMutationView { ok: false, message: format!("打不开产品库：{e}") },
+    };
+    match conn.execute("UPDATE sku SET role = ?1 WHERE sku_id = ?2", rusqlite::params![role, sku]) {
+        Ok(0) => SubstitutionMutationView { ok: false, message: "没有找到这个型号，可能已被删除".into() },
+        Ok(_) => SubstitutionMutationView {
+            ok: true,
+            message: format!("已把 {} 的角色改为「{}」", sku, role_label_cn(&role)),
         },
+        Err(e) => SubstitutionMutationView { ok: false, message: format!("修改角色失败：{e}") },
     }
 }
 
@@ -2963,13 +3428,257 @@ pub fn configure_local_model_dir(dir: std::path::PathBuf) {
     ictwb_ingest::semantic::configure_local_model_dir(dir);
 }
 
+pub use ictwb_fetch::official_backfill::BackfillProgress;
+
 /// B 版官网补参（官网抓取独立模块 + 写入展示边库，不再依赖仓库脚本/Python；数据根由 FFI 注入）。
 pub fn run_official_backfill_native(sku: String, api_base: String) -> SubstitutionMutationView {
+    let mut no_progress = |_: BackfillProgress| {};
+    run_official_backfill_native_with_progress(sku, api_base, &mut no_progress)
+}
+
+/// 带实时进度的 B 版官网补参；Tauri 壳层把进度事件转发给前端。
+pub fn run_official_backfill_native_with_progress(
+    sku: String,
+    api_base: String,
+    on_progress: &mut dyn FnMut(BackfillProgress),
+) -> SubstitutionMutationView {
     let root = ictwb_ingest::paths::find_repo_root().unwrap_or_else(|| std::path::PathBuf::from("."));
-    match ictwb_fetch::official_backfill::run_backfill(&root, &sku, &api_base) {
+    let mut adapted = |p: &BackfillProgress| on_progress(p.clone());
+    match ictwb_fetch::official_backfill::run_backfill_with_events(&root, &sku, &api_base, &mut adapted) {
         Ok(message) => SubstitutionMutationView { ok: true, message },
         Err(message) => SubstitutionMutationView { ok: false, message },
     }
+}
+
+/// 上传报价单后自动补参：只处理补参队列里今天到期（含历史 pending/failed）的型号。
+/// 逐型号抓取并用同一套实时进度事件回传；网络/接口明显不可用时提前中止，剩余行保持待补参。
+pub fn run_quote_auto_backfill_with_progress(
+    new_skus: Vec<String>,
+    api_base: String,
+    on_progress: &mut dyn FnMut(BackfillProgress),
+) -> SubstitutionMutationView {
+    let root = ictwb_ingest::paths::find_repo_root().unwrap_or_else(|| std::path::PathBuf::from("."));
+    let db = db_file();
+    let conn = match rusqlite::Connection::open(&db) {
+        Ok(c) => c,
+        Err(e) => {
+            return SubstitutionMutationView {
+                ok: false,
+                message: format!("打不开产品库 {db}：{e}"),
+            }
+        }
+    };
+    let today = match ictwb_spec_job::schedule::today(&conn) {
+        Ok(t) => t,
+        Err(e) => {
+            return SubstitutionMutationView {
+                ok: false,
+                message: format!("读取补参日期失败：{e}"),
+            }
+        }
+    };
+    let due = match ictwb_spec_job::schedule::at_startup(&conn, &today) {
+        Ok(v) => v,
+        Err(e) => {
+            return SubstitutionMutationView {
+                ok: false,
+                message: format!("读取补参队列失败：{e}"),
+            }
+        }
+    };
+    // 自动处理范围：到期队列里「还没有官网参数」的型号（含本次新增与历史 pending），
+    // 以及到期该重试的 failed 行；本地展示边库已有参数的型号不重复抓取，直接记完成。
+    let new_set: std::collections::BTreeSet<&str> = new_skus.iter().map(String::as_str).collect();
+    let failed_due: std::collections::BTreeSet<String> = conn
+        .prepare("SELECT sku_id FROM spec_job_item WHERE state = 'failed'")
+        .and_then(|mut st| {
+            let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<std::collections::BTreeSet<String>>>()
+        })
+        .unwrap_or_default();
+    let official_with_params: std::collections::BTreeSet<String> = official_db_file()
+        .and_then(|p| {
+            rusqlite::Connection::open_with_flags(
+                p,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .ok()
+        })
+        .and_then(|oc| {
+            let mut st = oc.prepare("SELECT DISTINCT sku_model FROM sku_official_param").ok()?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0)).ok()?;
+            rows.collect::<rusqlite::Result<std::collections::BTreeSet<String>>>().ok()
+        })
+        .unwrap_or_default();
+    let mut targets: Vec<String> = Vec::new();
+    for sku in due {
+        let has_params = official_with_params.contains(&sku);
+        if has_params && !failed_due.contains(&sku) && !new_set.contains(sku.as_str()) {
+            let _ = ictwb_spec_job::schedule::record_with_note(
+                &conn, &sku, &today, ictwb_spec_job::schedule::AttemptResult::ParamsWritten,
+                Some("本地已有官网参数，跳过重复抓取"),
+            );
+            continue;
+        }
+        if has_params && (failed_due.contains(&sku) || new_set.contains(sku.as_str())) {
+            let _ = ictwb_spec_job::schedule::record_with_note(
+                &conn, &sku, &today, ictwb_spec_job::schedule::AttemptResult::ParamsWritten,
+                Some("本地已有官网参数，跳过重复抓取"),
+            );
+            continue;
+        }
+        targets.push(sku);
+    }
+    let total = targets.len();
+    if total == 0 {
+        let message = if new_skus.is_empty() {
+            "没有新增型号，无需自动补参".to_string()
+        } else {
+            "新增型号已在补参队列中，当前没有到期任务".to_string()
+        };
+        on_progress(BackfillProgress {
+            phase: "done", done: 0, total: 0, ok: 0, failed: 0, missing: 0,
+            current: String::new(), message: message.clone(),
+        });
+        return SubstitutionMutationView { ok: true, message };
+    }
+
+    let mut ok = 0usize;
+    let mut failed = 0usize;
+    let mut missing = 0usize;
+    let mut processed = 0usize;
+    let mut consecutive_network = 0usize;
+    let mut abort_reason: Option<String> = None;
+    let mut last_error = String::new();
+
+    for (idx, model) in targets.iter().enumerate() {
+        if !ictwb_spec_job::schedule::begin_attempt(&conn, model, &today).unwrap_or(false) {
+            continue;
+        }
+        on_progress(BackfillProgress {
+            phase: "fetch",
+            done: idx,
+            total,
+            ok,
+            failed,
+            missing,
+            current: model.clone(),
+            message: format!("自动补参 {}/{}：正在抓取 {}", idx + 1, total, model),
+        });
+        let mut relay = |p: &BackfillProgress| {
+            let msg = if p.phase == "import" {
+                format!("自动补参 {}/{}：{} 抓取完成，正在写入参数…", idx + 1, total, model)
+            } else {
+                format!(
+                    "自动补参 {}/{}：正在抓取 {}（已成功 {} · 抓取失败 {} · 官网暂无 {}）",
+                    idx + 1, total, model, ok, failed, missing
+                )
+            };
+            on_progress(BackfillProgress {
+                phase: "fetch",
+                done: idx,
+                total,
+                ok,
+                failed,
+                missing,
+                current: model.clone(),
+                message: msg,
+            });
+        };
+        match ictwb_fetch::official_backfill::run_backfill_with_events(&root, model, &api_base, &mut relay) {
+            Ok(_) => {
+                let _ = ictwb_spec_job::schedule::record(
+                    &conn, model, &today, ictwb_spec_job::schedule::AttemptResult::ParamsWritten,
+                );
+                ok += 1;
+                processed = idx + 1;
+                consecutive_network = 0;
+                on_progress(BackfillProgress {
+                    phase: "fetch", done: processed, total, ok, failed, missing,
+                    current: model.clone(),
+                    message: format!("已自动补参 {}/{}：{} 成功（成功 {} · 抓取失败 {} · 官网暂无 {}）", idx + 1, total, model, ok, failed, missing),
+                });
+            }
+            Err(msg) => {
+                processed = idx + 1;
+                last_error = msg.clone();
+                let network_failure = is_network_backfill_failure(&msg);
+                let reason = classify_backfill_failure(&msg);
+                if matches!(reason, ictwb_spec_job::FailReason::NotFound | ictwb_spec_job::FailReason::ParamsEmpty) {
+                    missing += 1;
+                } else {
+                    failed += 1;
+                }
+                let _ = ictwb_spec_job::schedule::record_with_note(
+                    &conn, model, &today, ictwb_spec_job::schedule::AttemptResult::Failed(reason), Some(&msg),
+                );
+                if network_failure { consecutive_network += 1; } else { consecutive_network = 0; }
+                on_progress(BackfillProgress {
+                    phase: "fetch", done: processed, total, ok, failed, missing,
+                    current: model.clone(),
+                    message: if matches!(reason, ictwb_spec_job::FailReason::NotFound | ictwb_spec_job::FailReason::ParamsEmpty) {
+                        format!("已自动补参 {}/{}：{} 官网暂无参数（成功 {} · 抓取失败 {} · 官网暂无 {}）", idx + 1, total, model, ok, failed, missing)
+                    } else {
+                        format!("已自动补参 {}/{}：{} 抓取失败（成功 {} · 抓取失败 {} · 官网暂无 {}）", idx + 1, total, model, ok, failed, missing)
+                    },
+                });
+                if (idx == 0 && network_failure) || consecutive_network >= 3 {
+                    abort_reason = Some(format!(
+                        "自动补参中止：{}；已成功 {}，抓取失败 {}，官网暂无 {}，其余 {} 个保持待补参。请到设置页检查「官网补参地址」",
+                        last_error, ok, failed, missing, total.saturating_sub(processed)
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+
+    let message = match abort_reason {
+        Some(reason) => reason,
+        None if missing > 0 && failed == 0 => format!(
+            "自动补参完成：成功 {ok}，官网暂无参数 {missing}（多为授权、配件或组合包，不再重试），共 {total} 个型号"
+        ),
+        None if missing > 0 => format!(
+            "自动补参完成：成功 {ok}，抓取失败 {failed}，官网暂无参数 {missing}（多为授权、配件或组合包，不再重试），共 {total} 个型号"
+        ),
+        None => format!("自动补参完成：成功 {ok}，抓取失败 {failed}（共 {total} 个型号）"),
+    };
+    let failed_result = message.starts_with("自动补参中止");
+    on_progress(BackfillProgress {
+        phase: "done", done: processed, total, ok, failed, missing,
+        current: String::new(), message: message.clone(),
+    });
+    SubstitutionMutationView { ok: !failed_result, message }
+}
+
+fn is_network_backfill_failure(msg: &str) -> bool {
+    msg.contains("请求失败 @")
+        || msg.contains("HTTP ")
+        || msg.contains("响应读取失败")
+        || msg.contains("响应非 JSON")
+        || msg.contains("响应顶层非对象")
+        || msg.contains("超时")
+        || msg.to_ascii_lowercase().contains("timeout")
+}
+
+fn classify_backfill_failure(msg: &str) -> ictwb_spec_job::FailReason {
+    use ictwb_spec_job::FailReason as R;
+    if msg.contains("版本接口返回空 data") || msg.contains("版本列表存在但无可用") {
+        return R::NotFound;
+    }
+    if msg.contains("空 specItems") || msg.contains("无参数") {
+        return R::ParamsEmpty;
+    }
+    if msg.contains("429") || msg.to_ascii_lowercase().contains("rate limit") {
+        return R::RateLimited;
+    }
+    if msg.contains("403") {
+        return R::Forbidden;
+    }
+    if is_network_backfill_failure(msg) {
+        return R::Timeout;
+    }
+    R::Unknown
 }
 
 /// B 版（Tauri）在 setup 中把可写应用数据目录（首次启动从随包种子复制）注入 core。

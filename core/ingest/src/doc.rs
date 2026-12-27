@@ -783,6 +783,10 @@ pub fn infer_from_desc(text: &str, model: Option<&str>) -> Vec<Inferred> {
     push_slot(&mut out, text, "背板带宽", &["Gbps", "Tbps"], 1.0, "switch_capacity_gbps", model);
     push_slot(&mut out, text, "包转发率", &["Mpps"], 1.0, "forwarding_mpps", model);
     push_slot(&mut out, text, "整机最大PoE输出", &["W"], 1.0, "poe_budget_w", model);
+    push_slot(&mut out, text, "整机最大PoE输出功率", &["W"], 1.0, "poe_budget_w", model);
+    push_slot(&mut out, text, "整机PoE最大输出功率", &["W"], 1.0, "poe_budget_w", model);
+    push_slot(&mut out, text, "整机PoE最大功率", &["W"], 1.0, "poe_budget_w", model);
+    push_slot(&mut out, text, "PoE最大输出功率", &["W"], 1.0, "poe_budget_w", model);
     push_slot(&mut out, text, "整机最大PoE功率", &["W"], 1.0, "poe_budget_w", model);
     push_slot(&mut out, text, "最大PoE功率", &["W"], 1.0, "poe_budget_w", model);
     push_slot(&mut out, text, "整机PoE功率", &["W"], 1.0, "poe_budget_w", model);
@@ -938,8 +942,8 @@ fn out_of_scope_material(name: &str) -> bool {
 /// 页脚行还常带合计数，混进选型就会被当成一台设备。判据只认**整格就是**这些词/以其开头。
 fn is_summary_or_header(name: &str) -> bool {
     let n = name.trim();
-    const HEADER: [&str; 12] = [
-        "名称", "品名", "设备名称", "项目名称", "序号", "单位", "数量", "单价", "合价", "金额", "总价", "备注",
+    const HEADER: [&str; 14] = [
+        "名称", "品名", "设备名称", "项目名称", "清单项目名称", "货物名称", "序号", "单位", "数量", "单价", "合价", "金额", "总价", "备注",
     ];
     if HEADER.contains(&n) {
         return true;
@@ -1001,7 +1005,9 @@ fn name_column(rows: &[Vec<String>]) -> Option<usize> {
     for r in rows.iter().take(10) {
         for (i, c) in r.iter().enumerate() {
             let c = c.trim();
-            if c.chars().count() > 8 || c.contains("清单") || c.contains("汇总") {
+            // 清单表头常写「清单项目名称」——含「名称」就是名称列，不能因为带「清单」整列跳过；
+            // 真正要排除的是编码/序号/汇总类列，否则 RD04.1 这种编码会被当成设备名。
+            if c.chars().count() > 12 || c.contains("汇总") || c.contains("编码") || c.contains("序号") {
                 continue;
             }
             if c.contains("项目名称") || c.contains("设备名称") || c.contains("名称") || c.contains("型号") {
@@ -1461,6 +1467,16 @@ pub struct ModelDraft {
     pub feature_text: Option<String>,
 }
 
+/// 清单里明确写出的光模块行（名称 + 数量 + 单模/多模）。
+/// 光模块是库内可报价的子件，不能因为“名称判不出整机品类”就丢进另需采购。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExplicitModule {
+    pub ten_gig: bool,
+    pub multimode: bool,
+    pub qty: u32,
+    pub label: String,
+}
+
 /// 整份文档的反推结果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct DocDemand {
@@ -1471,6 +1487,43 @@ pub struct DocDemand {
     pub refused: bool,
     /// 库外物料行名（D-657）：不进选型，但要能带进方案页「另需采购」，整行去重。
     pub out_of_scope: Vec<String>,
+    /// 清单明确写出的光模块（按清单数量配，不按交换机光口数推定）。
+    pub explicit_modules: Vec<ExplicitModule>,
+}
+
+/// 一行是不是清单明确写出的通用光模块（千兆/万兆，单模/多模），并从名称/特征里读出速率与介质。
+/// 排除 OLT/ONU 的分光模块，那些属于全光系统专用件。
+fn explicit_optical_module(
+    name: &str,
+    desc: Option<&str>,
+    qty: Option<u32>,
+) -> Option<ExplicitModule> {
+    if !name.contains("光模块")
+        || ["分光", "OLT", "ONU"].iter().any(|k| name.contains(k))
+    {
+        return None;
+    }
+    let text = format!("{} {}", name, desc.unwrap_or(""));
+    let ten_gig = if text.contains("万兆") || text.contains("10G") || text.contains("SFP+") {
+        true
+    } else if text.contains("千兆") || text.contains("GE") || text.contains("SFP") {
+        false
+    } else {
+        return None;
+    };
+    if ["25G", "40G", "100G"].iter().any(|k| text.contains(k)) {
+        return None;
+    }
+    let qty = qty.filter(|n| *n > 0)?;
+    let multimode = text.contains("多模")
+        || text.contains("850nm")
+        || text.to_ascii_uppercase().contains("MM");
+    Some(ExplicitModule {
+        ten_gig,
+        multimode,
+        qty,
+        label: name.to_string(),
+    })
 }
 
 /// 表格 → 需求草稿。**按型号分组，不按列位置归槽**（归属来自 `infer_headerless`）。
@@ -1480,6 +1533,7 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
     let mut refused_tables = 0usize;
     let mut b_count = 0usize;
     let mut oos_rows: Vec<String> = Vec::new();
+    let mut explicit_modules: Vec<ExplicitModule> = Vec::new();
     // round 544：按名称就不是网络设备的行（电控锁/发卡器/流媒体服务器…）——单列，不占人工队列。
     let mut nonnet_rows: Vec<String> = Vec::new();
     // round 547：结构件/安装配件（交换机支架、AP 底座…）——不进选型，单列。
@@ -1609,6 +1663,15 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             if let Some(name) = label.as_deref() {
                 if is_part_row(name, unit_cell.copied()) {
                     part_rows.push(name.to_string());
+                    continue;
+                }
+                // 客户明确写出的千兆/万兆光模块行：库里有对应光模块 SKU，按清单数量配。
+                let qty_num = row_qty
+                    .as_deref()
+                    .and_then(|q| q.trim().parse::<f64>().ok())
+                    .map(|v| v.round() as u32);
+                if let Some(m) = explicit_optical_module(name, long, qty_num) {
+                    explicit_modules.push(m);
                     continue;
                 }
             }
@@ -1892,7 +1955,7 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
         // 于是改成实话：参数没读到、按型号名建层、没有硬约束、价格仅供参考。
         if models.is_empty() {
             notes.push(format!("整份文档没有任何「参数名 + 值」结构，无法归槽（{NO_HEAD_TABLE}）"));
-            return DocDemand { models, notes, refused: true, out_of_scope: dedup_names(&oos_rows) };
+            return DocDemand { models, notes, refused: true, out_of_scope: dedup_names(&oos_rows), explicit_modules };
         }
         notes.push(format!(
             "整份文档没读到端口/规格参数（{}）：下面只按名称/型号建层，选型没有硬约束，价格仅供参考——补上口数或规格后可再出一版",
@@ -2011,11 +2074,28 @@ pub fn tables_to_demand(tables: &[Table]) -> DocDemand {
             seen.join("、")
         ));
     }
+    if !explicit_modules.is_empty() {
+        let desc: Vec<String> = explicit_modules
+            .iter()
+            .map(|m| {
+                format!(
+                    "{}（{}×{}）",
+                    m.label,
+                    if m.multimode { "多模" } else { "单模" },
+                    m.qty
+                )
+            })
+            .collect();
+        notes.push(format!(
+            "清单明确写了光模块：{}——已按清单数量配，不按交换机光口数推定",
+            desc.join("、")
+        ));
+    }
     let mut out_of_scope = oos_rows.clone();
     out_of_scope.extend(nonnet_rows.iter().cloned());
     out_of_scope.extend(part_rows.iter().cloned());
     out_of_scope.extend(telephony_rows.iter().cloned());
-    DocDemand { models, notes, refused: false, out_of_scope: dedup_names(&out_of_scope) }
+    DocDemand { models, notes, refused: false, out_of_scope: dedup_names(&out_of_scope), explicit_modules }
 }
 
 /// 工程量清单网格：表头同时有「名称/品名」与「数量或单位」列。
@@ -2356,6 +2436,23 @@ pub fn models_json(d: &DocDemand) -> String {
     buf
 }
 
+/// 清单行是否明确要 PoE 交换机（名称带 POE，或特征写支持 POE/POE+）。
+/// 明确要就必须是带 PoE 的机型，不能只当评分偏好——否则会配出不带 PoE 的便宜交换机。
+fn wants_poe_line(name: &str, feat: &str) -> bool {
+    let up_name = name.to_uppercase();
+    let up_feat = feat.to_uppercase();
+    let neg = ["不支持POE", "不支持 POE", "不带POE", "不带 POE", "非POE", "非 POE", "无POE", "无 POE", "不需要POE", "不需要 POE", "无需POE", "无需 POE"];
+    if neg.iter().any(|k| up_feat.contains(k) || up_name.contains(k)) {
+        return false;
+    }
+    if up_name.contains("POE") {
+        return true;
+    }
+    ["支持POE", "支持 POE", "POE/POE+", "POE+/POE", "POE供电", "POE 供电"]
+        .iter()
+        .any(|k| up_feat.contains(k))
+}
+
 pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<String>) {
     let mut lines: Vec<serde_json::Value> = Vec::new();
     // 两类都算「另需采购」：① 解析阶段就判成库外物料的（线材/施工…）；② 有型号但名称里没有设备词的。
@@ -2444,6 +2541,14 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
             .as_deref()
             .or(m.desc.as_deref())
             .unwrap_or("");
+        // 名称或特征明确要 PoE 的交换行：补成硬约束（要求至少 1 个 PoE 口），
+        // 防止「24口POE交换机」只按端口/容量选到不带 PoE 的便宜机型。
+        if matches!(class, "switch" | "chassis" | "olt" | "fe_switch")
+            && wants_poe_line(&name, feat)
+            && !hard.iter().any(|r| r.get("slot").and_then(|v| v.as_str()) == Some("poe"))
+        {
+            hard.push(serde_json::json!({"slot": "poe", "at_least": 1}));
+        }
         let line_text = format!("{} {}", name, feat);
         let managed_only = matches!(class, "switch" | "olt" | "fe_switch" | "gateway" | "router")
             && crate::nlq::wants_managed_line(&line_text);
@@ -2548,6 +2653,20 @@ pub fn to_demand_json(path: &std::path::Path, d: &DocDemand) -> (String, Vec<Str
         "parse_notes": obj_notes
     });
     let mut ctx = serde_json::Map::new();
+    for m in &d.explicit_modules {
+        let key = match (m.ten_gig, m.multimode) {
+            (true, false) => "module_10g_sm_qty",
+            (true, true) => "module_10g_mm_qty",
+            (false, false) => "module_gigabit_sm_qty",
+            (false, true) => "module_gigabit_mm_qty",
+        };
+        let prev = ctx
+            .get(key)
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
+        ctx.insert(key.to_string(), serde_json::json!((prev + m.qty).to_string()));
+    }
     if ["监控", "安防", "摄像头", "摄像机", "camera", "CCTV"]
         .iter()
         .any(|k| doc_corpus.contains(k) || doc_corpus.to_uppercase().contains(&k.to_uppercase()))
@@ -2594,7 +2713,7 @@ pub fn ocr_unstructured_demand(text: &str) -> DocDemand {
     notes.push(format!(
         "整份文档只有 OCR 原始文本，没有可归槽的表格结构，整份 C 档（{NO_HEAD_TABLE}）"
     ));
-    DocDemand { models: Vec::new(), notes, refused: true, out_of_scope: Vec::new() }
+    DocDemand { models: Vec::new(), notes, refused: true, out_of_scope: Vec::new(), explicit_modules: Vec::new() }
 }
 
 /// 对一张本地图片做本地 OCR（B 版首选随包 PP-OCR，模型缺失时回退本地 Tesseract；无网络、无 Token），

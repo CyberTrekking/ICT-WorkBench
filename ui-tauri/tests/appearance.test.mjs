@@ -126,7 +126,7 @@ test('布局一致性守卫：基础 reset 分层、价格表头/标签页/设�
   assert.equal(/\.a-table thead th\s*\{[^}]*#f7faff/.test(css), false);
   // 价格表头使用官方 GlassButtonGroup + GlassPopupAnchor，不用 CSS !important 补官方分组
   assert.equal(/\.ui-price-group/.test(css), false);
-  assert.match(css, /\.specs-table thead th\s*\{[^}]*height:\s*45px[^}]*padding:\s*5px 12px/);
+  assert.match(css, /\.specs-table thead th\s*\{[^}]*height:\s*45px[^}]*padding:\s*5px 10px/);
   // 表头价格触发器与设置页模型控件统一 32px / 13px，与「重新校验内置模型」按钮一致
   assert.match(css, /\.price-head\s*\{[^}]*height:\s*32px[^}]*font-size:\s*13px/);
   assert.match(css, /\.local-llm-panel\s*\{[^}]*flex:\s*0 1 540px/);
@@ -211,7 +211,7 @@ test('布局一致性守卫：基础 reset 分层、价格表头/标签页/设�
   assert.match(ui, /ui-input-\$\{sz\}/);
   assert.match(ui, /const SIZE = \{ sm: 'sm', md: 'md', lg: 'lg' \}/);
   // 官网数据源说明精简：保留抓取用途与仅存本机提示，删去接口后缀细节、不写入发布物与括号补充
-  assert.match(app, /官网补参时按此配置抓取当前型号参数；会自动识别完整网址，官网网址与补参地址仅存本机。环境变量配置项：/);
+  assert.match(app, /官网补参时按这里填的地址抓取型号参数；会自动识别完整网址，官网网址与补参地址只保存在本机。/);
   assert.equal(/结尾斜杠与接口后缀/.test(app), false);
   assert.equal(/不写入代码与发布物/.test(app), false);
   assert.equal(/使用上方本机保存值/.test(app), false);

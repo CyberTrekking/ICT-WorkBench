@@ -1326,6 +1326,10 @@ pub fn wants_managed_line(seg: &str) -> bool {
         || seg.contains("不带网管")
         || seg.contains("非管理")
         || seg.contains("不可管理")
+        || seg.contains("无需管理")
+        || seg.contains("不需要管理")
+        || seg.contains("不用管理")
+        || seg.contains("不要管理")
         || seg.contains("傻瓜")
         || up.contains("NO MANAGEMENT")
     {
@@ -1335,7 +1339,9 @@ pub fn wants_managed_line(seg: &str) -> bool {
     let license_only = ["特征库授权", "特征库", "防病毒授权", "IPS授权", "AV授权", "URL授权"]
         .iter()
         .any(|k| seg.contains(k) || up.contains(&k.to_uppercase()));
-    let hit = ["数据对接平台", "云管", "云管理", "可管理", "三层", "VLAN", "ACL", "网管"]
+    // 「极简管理交换机 / 管理型交换机 / 管理交换机」是清单常见写法，和「可管理 / 网管」同义；
+    // 漏掉它会让要求管理型的清单行不收紧网管池，配出二层非网管机型。
+    let hit = ["数据对接平台", "云管", "云管理", "可管理", "管理型", "管理交换机", "极简管理", "三层", "VLAN", "ACL", "网管"]
         .iter()
         .any(|k| up.contains(k) || seg.contains(k));
     // 用户 2026-12-22 口径：需求里有 AI（AI多业务 / AI分析 / 人工智能）等业务，

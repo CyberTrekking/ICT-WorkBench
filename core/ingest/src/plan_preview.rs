@@ -40,6 +40,13 @@ pub struct PreviewRow {
     pub layer_key: String,
 }
 
+/// 缺口层明细（层名 + 需求台数）：结果页人工选型与导出缺口行用。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MissingLine {
+    pub layer: String,
+    pub qty: u32,
+}
+
 /// 一档方案。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreviewTier {
@@ -48,6 +55,8 @@ pub struct PreviewTier {
     pub deliverable: bool,
     pub rows: Vec<PreviewRow>,
     pub missing: Vec<String>,
+    /// 与 `missing` 一一对应的缺口明细（带台数）。
+    pub missing_lines: Vec<MissingLine>,
     pub orphans: Vec<String>,
     pub blockers: Vec<String>,
     pub total_price: f64,
@@ -189,12 +198,26 @@ fn tiers_from_sets(
                 }
             })
             .collect();
+        let missing_lines = set
+            .missing
+            .iter()
+            .map(|m| MissingLine {
+                layer: m.clone(),
+                qty: demand
+                    .lines
+                    .iter()
+                    .find(|l| l.label == *m)
+                    .map(|l| l.qty.max(1))
+                    .unwrap_or(1),
+            })
+            .collect();
         out.push(PreviewTier {
             tier: set.tier.key().to_string(),
             label: set.tier.label().to_string(),
             deliverable,
             rows,
             missing: set.missing.clone(),
+            missing_lines,
             orphans: set.orphans.clone(),
             blockers,
             total_price: totals.price,
@@ -620,6 +643,8 @@ pub fn plan_preview_with_refinement(
     if !refinement.excludes("扩展硬盘（随网关配）") {
         notices.extend(plan::append_expandable_storage_drive(&mut sets, &demand, &db));
     }
+    // 清单明确写了光模块（或写了满配光模块）：按数量补成方案行，界面和导出共用这份结果。
+    notices.extend(plan::append_explicit_optical_modules(&mut sets, &demand, &db));
     let tiers = tiers_from_sets(&sets, &demand, &cands);
     let _ = Tier::all();
     Ok(PlanPreviewOutcome {

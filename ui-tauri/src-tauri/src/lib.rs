@@ -5,7 +5,7 @@ mod xlsx;
 use base64::Engine as _;
 use ictwb_ffi as core_ffi;
 use std::path::{Path, PathBuf};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
 #[tauri::command]
@@ -142,8 +142,13 @@ fn merge_demand_jsons(jsons: Vec<String>) -> core_ffi::DemandFileView {
 }
 
 #[tauri::command]
-fn import_quote_file(path: String) -> core_ffi::SubstitutionMutationView {
+fn import_quote_file(path: String) -> core_ffi::QuoteImportView {
     core_ffi::import_quote_file(path)
+}
+
+#[tauri::command]
+fn update_sku_role(sku: String, role: String) -> core_ffi::SubstitutionMutationView {
+    core_ffi::update_sku_role(sku, role)
 }
 
 #[tauri::command]
@@ -199,6 +204,106 @@ fn archive_substitution(from_model: String, to_model: String) -> core_ffi::Subst
 #[tauri::command]
 fn import_substitutions_csv(csv: String) -> core_ffi::SubstitutionMutationView {
     core_ffi::import_substitutions_csv(csv)
+}
+
+#[tauri::command]
+async fn import_substitutions_xlsx(bytes: Vec<u8>) -> core_ffi::SubstitutionMutationView {
+    tauri::async_runtime::spawn_blocking(move || core_ffi::import_substitutions_xlsx_bytes(bytes))
+        .await
+        .unwrap_or_else(|e| core_ffi::SubstitutionMutationView {
+            ok: false,
+            message: format!("替代关系表格导入失败：{e}"),
+        })
+}
+
+#[tauri::command]
+async fn pick_substitution_notice_files(app: tauri::AppHandle) -> Vec<String> {
+    app.dialog()
+        .file()
+        .add_filter(
+            "替代关系文件（公告 / 表格）",
+            &["pdf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "xlsx", "csv"],
+        )
+        .blocking_pick_files()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().to_string())
+        .collect()
+}
+
+/// 合并上传入口：表格文件按扩展名读取后复用原有 CSV / XLSX 导入。
+#[tauri::command]
+async fn import_substitution_table_files(paths: Vec<String>) -> core_ffi::SubstitutionMutationView {
+    tauri::async_runtime::spawn_blocking(move || {
+        if paths.is_empty() {
+            return core_ffi::SubstitutionMutationView { ok: true, message: String::new() };
+        }
+        let mut all_ok = true;
+        let mut messages = Vec::new();
+        let n_paths = paths.len();
+        for path in paths {
+            let p = std::path::Path::new(&path);
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or(&path).to_string();
+            let r = if ext == "xlsx" {
+                match std::fs::read(p) {
+                    Ok(bytes) => core_ffi::import_substitutions_xlsx_bytes(bytes),
+                    Err(e) => core_ffi::SubstitutionMutationView {
+                        ok: false,
+                        message: format!("读取表格失败：{e}"),
+                    },
+                }
+            } else if ext == "csv" {
+                match std::fs::read_to_string(p) {
+                    Ok(csv) => core_ffi::import_substitutions_csv(csv),
+                    Err(e) => core_ffi::SubstitutionMutationView {
+                        ok: false,
+                        message: format!("读取表格失败：{e}"),
+                    },
+                }
+            } else {
+                core_ffi::SubstitutionMutationView {
+                    ok: false,
+                    message: "只支持 .xlsx / .csv 替代关系表格".to_string(),
+                }
+            };
+            if !r.ok {
+                all_ok = false;
+            }
+            messages.push(if n_paths == 1 { r.message } else { format!("{name}：{}", r.message) });
+        }
+        core_ffi::SubstitutionMutationView { ok: all_ok, message: messages.join("；") }
+    })
+    .await
+    .unwrap_or_else(|e| core_ffi::SubstitutionMutationView {
+        ok: false,
+        message: format!("替代关系表格导入失败：{e}"),
+    })
+}
+
+#[tauri::command]
+async fn parse_substitution_notices(paths: Vec<String>) -> core_ffi::NoticeParseView {
+    tauri::async_runtime::spawn_blocking(move || core_ffi::parse_substitution_notices(paths))
+        .await
+        .unwrap_or_else(|e| core_ffi::NoticeParseView {
+            ok: false,
+            message: format!("公告识别失败：{e}"),
+            candidates: Vec::new(),
+            warnings: Vec::new(),
+        })
+}
+
+#[tauri::command]
+async fn import_notice_substitutions(
+    items: Vec<core_ffi::NoticeImportItem>,
+) -> core_ffi::SubstitutionMutationView {
+    tauri::async_runtime::spawn_blocking(move || core_ffi::import_notice_substitutions(items))
+        .await
+        .unwrap_or_else(|e| core_ffi::SubstitutionMutationView {
+            ok: false,
+            message: format!("公告替代关系入库失败：{e}"),
+        })
 }
 
 #[tauri::command]
@@ -410,6 +515,8 @@ fn export_excel_impl(
     broadband_rates: Vec<String>,
     leased_rates: Vec<String>,
     refinement_json: String,
+    source_table_json: String,
+    source_name: String,
 ) -> String {
     let mut out_path = PathBuf::from(path.trim());
     if out_path.as_os_str().is_empty() {
@@ -441,9 +548,17 @@ fn export_excel_impl(
         let _ = std::fs::remove_dir_all(&dir);
         return serde_json::json!({"ok": false, "error": err}).to_string();
     }
+    let use_source_table = !source_table_json.trim().is_empty()
+        && source_table_json.trim() != "[]";
     let result = std::fs::read_to_string(&csv)
         .map_err(|e| format!("读取导出中间数据失败：{e}"))
-        .and_then(|text| xlsx::write_workbook_from_csv(&text, &tier_key, &out_path));
+        .and_then(|text| {
+            if use_source_table {
+                xlsx::write_filled_original_workbook(&text, &source_table_json, &source_name, &out_path)
+            } else {
+                xlsx::write_workbook_from_csv(&text, &tier_key, &out_path)
+            }
+        });
     let _ = std::fs::remove_dir_all(&dir);
     match result {
         Ok(()) => serde_json::json!({"ok": true, "path": out_path.to_string_lossy()}).to_string(),
@@ -460,23 +575,46 @@ async fn export_plan_excel_with_refinement(
     broadband_rates: Vec<String>,
     leased_rates: Vec<String>,
     refinement_json: String,
+    source_table_json: Option<String>,
+    source_name: Option<String>,
 ) -> String {
     tauri::async_runtime::spawn_blocking(move || {
-        export_excel_impl(text, tier_key, path, broadband_rates, leased_rates, refinement_json)
+        export_excel_impl(
+            text,
+            tier_key,
+            path,
+            broadband_rates,
+            leased_rates,
+            refinement_json,
+            source_table_json.unwrap_or_default(),
+            source_name.unwrap_or_default(),
+        )
     })
     .await
     .unwrap_or_else(|e| serde_json::json!({"ok": false, "error": format!("导出任务失败：{e}")}).to_string())
 }
 
+/// 保存对话框默认落在「下载」目录；目录不存在时退回系统默认位置。
+fn save_dialog_builder(
+    app: &tauri::AppHandle,
+) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
+    let mut builder = app.dialog().file();
+    if let Ok(downloads) = app.path().download_dir() {
+        if downloads.is_dir() {
+            builder = builder.set_directory(downloads);
+        }
+    }
+    builder
+}
+
 #[tauri::command]
 async fn pick_save_excel_path(app: tauri::AppHandle, default_name: String) -> Option<String> {
     let name = if default_name.trim().is_empty() {
-        "ICT WorkBench-方案.xlsx".to_string()
+        "易配单.xlsx".to_string()
     } else {
         default_name.trim().to_string()
     };
-    app.dialog()
-        .file()
+    save_dialog_builder(&app)
         .add_filter("Excel 工作簿", &["xlsx"])
         .set_file_name(name)
         .blocking_save_file()
@@ -496,14 +634,70 @@ async fn pick_quote_file_path(app: tauri::AppHandle) -> Option<String> {
 
 /// 官网补参抓取 + 入库：纯 Rust 实现（core/fetch 官网抓取模块），不依赖仓库脚本与系统 Python。
 #[tauri::command]
-async fn run_official_backfill(sku: String, api_base: String) -> core_ffi::SubstitutionMutationView {
+async fn run_official_backfill(
+    app: tauri::AppHandle,
+    sku: String,
+    api_base: String,
+) -> core_ffi::SubstitutionMutationView {
+    let target_sku = sku.clone();
+    let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        core_ffi::run_official_backfill_native(sku, api_base)
+        let mut progress = |p: core_ffi::BackfillProgress| {
+            let _ = app_handle.emit(
+                "official-backfill-progress",
+                serde_json::json!({
+                    "sku": target_sku,
+                    "phase": p.phase,
+                    "done": p.done,
+                    "total": p.total,
+                    "ok": p.ok,
+                    "failed": p.failed,
+                    "missing": p.missing,
+                    "current": p.current,
+                    "message": p.message,
+                }),
+            );
+        };
+        core_ffi::run_official_backfill_native_with_progress(sku, api_base, &mut progress)
     })
     .await
     .unwrap_or_else(|e| core_ffi::SubstitutionMutationView {
         ok: false,
         message: format!("官网补参任务失败：{e}"),
+    })
+}
+
+/// 导入报价单成功后，自动跑补参队列并向界面发送同一套进度事件。
+#[tauri::command]
+async fn run_quote_auto_backfill(
+    app: tauri::AppHandle,
+    new_skus: Vec<String>,
+    api_base: String,
+) -> core_ffi::SubstitutionMutationView {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut progress = |p: core_ffi::BackfillProgress| {
+            let _ = app_handle.emit(
+                "official-backfill-progress",
+                serde_json::json!({
+                    "sku": "",
+                    "phase": p.phase,
+                    "done": p.done,
+                    "total": p.total,
+                    "ok": p.ok,
+                    "failed": p.failed,
+                    "missing": p.missing,
+                    "current": p.current,
+                    "message": p.message,
+                }),
+            );
+        };
+        core_ffi::run_quote_auto_backfill_with_progress(new_skus, api_base, &mut progress)
+    })
+    .await
+    .unwrap_or_else(|e| core_ffi::SubstitutionMutationView {
+        ok: false,
+        message: format!("自动补参任务失败：{e}"),
     })
 }
 
@@ -519,9 +713,7 @@ async fn save_text_with_dialog(
     } else {
         default_name.trim().to_string()
     };
-    let Some(picked) = app
-        .dialog()
-        .file()
+    let Some(picked) = save_dialog_builder(&app)
         .add_filter("CSV 表格", &["csv"])
         .set_file_name(&name)
         .blocking_save_file()
@@ -531,6 +723,30 @@ async fn save_text_with_dialog(
     };
     let dest = ensure_extension(&picked, "csv");
     std::fs::write(&dest, content.as_bytes()).map_err(|e| format!("保存失败：{e}"))?;
+    Ok(Some(dest.to_string_lossy().to_string()))
+}
+
+/// 保存替代关系模板 XLSX（关系类型 / 适用范围带下拉校验）到用户选择的位置；取消返回 null。
+#[tauri::command]
+async fn save_substitution_template_with_dialog(
+    app: tauri::AppHandle,
+    default_name: String,
+) -> Result<Option<String>, String> {
+    let name = if default_name.trim().is_empty() {
+        "替代关系模板.xlsx".to_string()
+    } else {
+        default_name.trim().to_string()
+    };
+    let Some(picked) = save_dialog_builder(&app)
+        .add_filter("Excel 工作簿", &["xlsx"])
+        .set_file_name(&name)
+        .blocking_save_file()
+        .and_then(|p| p.into_path().ok())
+    else {
+        return Ok(None);
+    };
+    let dest = ensure_extension(&picked, "xlsx");
+    xlsx::write_substitution_template(&dest).map_err(|e| format!("模板保存失败：{e}"))?;
     Ok(Some(dest.to_string_lossy().to_string()))
 }
 
@@ -565,9 +781,111 @@ fn cross_binding_probe(text: String) -> String {
     ictwb_ffi::cross_binding_probe(text)
 }
 
+/// 中文应用菜单：替换 Tauri 默认的英文 File / Edit / View / Window / Help。
+fn build_chinese_menu<R: tauri::Runtime>(
+    handle: &tauri::AppHandle<R>,
+) -> tauri::Result<tauri::menu::Menu<R>> {
+    use tauri::menu::{AboutMetadata, Menu, PredefinedMenuItem as P, Submenu};
+    let version = env!("CARGO_PKG_VERSION");
+    let about = AboutMetadata {
+        name: Some("易配单".into()),
+        version: Some(version.into()),
+        short_version: Some(version.into()),
+        copyright: Some("© 姜同学".into()),
+        ..Default::default()
+    };
+    #[cfg(target_os = "macos")]
+    let app_menu = Submenu::with_items(
+        handle,
+        "易配单",
+        true,
+        &[
+            &P::about(handle, Some("关于易配单"), Some(about.clone()))?,
+            &P::separator(handle)?,
+            &P::services(handle, Some("服务"))?,
+            &P::separator(handle)?,
+            &P::hide(handle, Some("隐藏易配单"))?,
+            &P::hide_others(handle, Some("隐藏其他"))?,
+            &P::separator(handle)?,
+            &P::quit(handle, Some("退出易配单"))?,
+        ],
+    )?;
+    #[cfg(target_os = "macos")]
+    let file_menu = Submenu::with_items(
+        handle,
+        "文件",
+        true,
+        &[&P::close_window(handle, Some("关闭窗口"))?],
+    )?;
+    #[cfg(not(target_os = "macos"))]
+    let file_menu = Submenu::with_items(
+        handle,
+        "文件",
+        true,
+        &[
+            &P::close_window(handle, Some("关闭窗口"))?,
+            &P::separator(handle)?,
+            &P::quit(handle, Some("退出"))?,
+        ],
+    )?;
+    let edit_menu = Submenu::with_items(
+        handle,
+        "编辑",
+        true,
+        &[
+            &P::undo(handle, Some("撤销"))?,
+            &P::redo(handle, Some("重做"))?,
+            &P::separator(handle)?,
+            &P::cut(handle, Some("剪切"))?,
+            &P::copy(handle, Some("复制"))?,
+            &P::paste(handle, Some("粘贴"))?,
+            &P::select_all(handle, Some("全选"))?,
+        ],
+    )?;
+    #[cfg(target_os = "macos")]
+    let view_menu = Submenu::with_items(
+        handle,
+        "显示",
+        true,
+        &[&P::fullscreen(handle, Some("进入全屏幕"))?],
+    )?;
+    let window_menu = Submenu::with_items(
+        handle,
+        "窗口",
+        true,
+        &[
+            &P::minimize(handle, Some("最小化"))?,
+            &P::maximize(handle, Some("缩放"))?,
+            &P::separator(handle)?,
+            &P::close_window(handle, Some("关闭窗口"))?,
+        ],
+    )?;
+    #[cfg(target_os = "macos")]
+    let help_menu = Submenu::with_id(handle, "help", "帮助", true)?;
+    #[cfg(not(target_os = "macos"))]
+    let help_menu = Submenu::with_items(
+        handle,
+        "帮助",
+        true,
+        &[&P::about(handle, Some("关于易配单"), Some(about.clone()))?],
+    )?;
+    #[cfg(target_os = "macos")]
+    {
+        Menu::with_items(
+            handle,
+            &[&app_menu, &file_menu, &edit_menu, &view_menu, &window_menu, &help_menu],
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Menu::with_items(handle, &[&file_menu, &edit_menu, &window_menu, &help_menu])
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .menu(build_chinese_menu)
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if let Ok(dir) = app.path().resource_dir() {
@@ -577,6 +895,14 @@ pub fn run() {
                     match seed_runtime_data(&app_data, &dir) {
                         Ok(Some(seed)) => {
                             ictwb_ffi::configure_data_root(seed.root.clone());
+                            let seed_db = dir.join("data/.local/ictwb.db");
+                            ictwb_ffi::configure_seed_db(seed_db.to_string_lossy().to_string());
+                            let _ = ictwb_ffi::restore_missing_sku_params(
+                                seed_db.to_string_lossy().to_string(),
+                            );
+                            let _ = ictwb_ffi::restore_missing_composition_edges(
+                                seed_db.to_string_lossy().to_string(),
+                            );
                             let _ = seed.copied;
                         }
                         Ok(None) => {
@@ -609,6 +935,7 @@ pub fn run() {
             parse_demand_file_bytes,
             merge_demand_jsons,
             import_quote_file,
+            update_sku_role,
             rule_mutate,
             case_mutate,
             save_official_source,
@@ -617,6 +944,12 @@ pub fn run() {
             add_substitution,
             archive_substitution,
             import_substitutions_csv,
+            import_substitutions_xlsx,
+            import_substitution_table_files,
+            pick_substitution_notice_files,
+            parse_substitution_notices,
+            import_notice_substitutions,
+            save_substitution_template_with_dialog,
             chassis_parts,
             settings_snapshot,
             library_snapshot,
@@ -628,6 +961,7 @@ pub fn run() {
             pick_save_excel_path,
             pick_quote_file_path,
             run_official_backfill,
+            run_quote_auto_backfill,
             save_text_with_dialog,
             load_custom_background,
             save_custom_background,
@@ -729,6 +1063,8 @@ mod tests {
             vec![],
             vec![],
             "{}".to_string(),
+            String::new(),
+            String::new(),
         );
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(v["ok"], true, "raw={raw}");
@@ -736,7 +1072,7 @@ mod tests {
         let f = std::fs::File::open(&out).unwrap();
         let mut archive = zip::ZipArchive::new(f).unwrap();
         assert!(archive.by_name("xl/worksheets/sheet1.xml").is_ok());
-        assert!(archive.by_name("xl/worksheets/sheet2.xml").is_ok());
+        assert!(archive.by_name("xl/worksheets/sheet2.xml").is_err());
         if let Some(keep) = std::env::var_os("ICTWB_KEEP_XLSX") {
             let _ = std::fs::copy(&out, PathBuf::from(keep));
         }

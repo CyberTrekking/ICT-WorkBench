@@ -614,6 +614,29 @@ fn doc_demand_json_carries_class_qty_and_ports() {
     assert!(notes.iter().any(|n| n.contains("需求 JSON")), "{notes:?}");
 }
 
+// 客户清单里明确写了光模块数量：要按数量进 context，不再被当「另需采购」丢掉。
+#[test]
+fn explicit_optical_module_rows_are_kept_with_counts() {
+    let t = vec![Table {
+        rows: rows(&[
+            &["清单编码", "清单项目名称", "清单项目特征描述", "单位", "工程量"],
+            &["RD04.7", "千兆光模块", "SFP千兆光模块-(1310nm,10km,LX,LC)", "个", "218.0"],
+            &["RD04.8", "万兆光模块", "SFP+ 万兆光模块-(1310nm,10km,LX,LC)", "个", "22.0"],
+            &["RD04.9", "24光24电核心交换机", "24个电口，8个SFP万兆光口", "台", "2.0"],
+        ]),
+    }];
+    let d = tables_to_demand(&t);
+    let (json, _notes) = to_demand_json(std::path::Path::new("清单.xlsx"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["context"]["module_gigabit_sm_qty"], "218", "{v}");
+    assert_eq!(v["context"]["module_10g_sm_qty"], "22", "{v}");
+    let oos = v["out_of_scope"].as_array().cloned().unwrap_or_default();
+    assert!(!oos.iter().any(|x| x == "千兆光模块" || x == "万兆光模块"), "光模块不许再进另需采购：{oos:?}");
+    let pn: Vec<String> = serde_json::from_value(v["parse_notes"].clone()).unwrap_or_default();
+    assert!(pn.iter().any(|n| n.contains("清单明确写了光模块")), "要提示按清单数量配：{pn:?}");
+    assert!(v["lines"].as_array().unwrap().iter().any(|l| l["label"] == "24光24电核心交换机"), "整机行仍要成层：{v}");
+}
+
 // 名称说 8 口、项目特征说 24 口：硬约束按特征配（规格优先），但必须点名，不许静默买贵。
 #[test]
 fn name_feature_port_clash_is_named_on_the_results_page() {
@@ -680,6 +703,7 @@ fn models_json_carries_the_unresolved_list_and_stays_parseable() {
         notes: vec!["一条说明".to_string()],
         refused: false,
         out_of_scope: Vec::new(),
+        explicit_modules: Vec::new(),
     };
     let json = ictwb_ingest::doc::models_json(&d);
     let v: serde_json::Value = serde_json::from_str(&json).expect("必须是合法 JSON");
@@ -797,6 +821,7 @@ fn the_summary_count_equals_the_sum_of_every_model_s_unresolved() {
         notes: vec![],
         refused: false,
         out_of_scope: Vec::new(),
+        explicit_modules: Vec::new(),
     };
     let json = ictwb_ingest::doc::models_json(&d);
     let v: serde_json::Value = serde_json::from_str(&json).expect("合法 JSON");
@@ -1563,4 +1588,38 @@ fn unselected_parameter_name_is_not_captured_by_short_selected_alias() {
     let t = rows(&[&["交换机", "电源功率", "150W"]]);
     let out = infer_headerless(&t);
     assert!(out.iter().all(|x| x.slot != Some("cap_p4291")), "「电源功率」不能被「电源」硬抢：{out:?}");
+}
+
+#[test]
+fn minimal_managed_poe_rows_become_managed_and_poe_hard_requirements() {
+    let t = Table {
+        rows: rows(&[
+            &["序号", "名称", "项目特征", "单位", "数量"],
+            &[
+                "RD04.4",
+                "24口POE千兆交换机",
+                "极简管理交换机，交换容量：52Gbps，包转发率：38.8Mpps，24个10/100/1000Mbps自适应电口(支持POE/POE+，整机PoE最大输出功率370W，单端口最大输出功率35W)，2个SFP千兆光口；支持广播风暴抑制、MAC地址过滤、端口限速等功能",
+                "台",
+                "18",
+            ],
+            &[
+                "RD04.9",
+                "24口非管理交换机",
+                "非管理型交换机，24个千兆电口，交换容量52Gbps",
+                "台",
+                "2",
+            ],
+        ]),
+    };
+    let d = tables_to_demand(&[t]);
+    let (json, _) = to_demand_json(std::path::Path::new("t.xls"), &d);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let lines = v["lines"].as_array().unwrap();
+    let poe_line = lines.iter().find(|l| l["label"] == "24口POE千兆交换机").unwrap();
+    assert_eq!(poe_line["managed_only"], true, "「极简管理交换机」要识别为管理型：{poe_line}");
+    let hard = poe_line["hard"].as_array().unwrap();
+    assert!(hard.iter().any(|r| r["slot"] == "poe" && r["at_least"] == 1), "明确写 POE 要成硬约束：{hard:?}");
+    assert!(hard.iter().any(|r| r["slot"] == "poe_budget_w" && r["at_least"].as_f64() == Some(370.0)), "整机PoE最大输出功率370W 要归槽：{hard:?}");
+    let non_managed = lines.iter().find(|l| l["label"] == "24口非管理交换机").unwrap();
+    assert_eq!(non_managed["managed_only"], false, "非管理型不能被当成管理要求：{non_managed}");
 }

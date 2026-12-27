@@ -1,8 +1,7 @@
 //! B 版原生 XLSX 生成：不依赖系统 Python / openpyxl / 仓库脚本。
 //!
 //! 输入是 core `export_plan_excel_csv_with_refinement` 生成的九列 CSV；
-//! 输出结构与原 `scripts/export_xlsx.py --view workbook` 对齐：
-//! 一个「汇总」页 + 一个档位页，均为九列表头、明细行、空行、合计行。
+//! 输出单页「汇总」：九列表头、明细行、空行、合计行。
 //! 使用 zip(crate) 仅做 OOXML 打包，不引入业务数据或外部进程。
 
 use std::io::Write;
@@ -22,15 +21,6 @@ pub const WORKBOOK_HEADER: [&str; 9] = [
     "偏离说明",
     "缺口处置",
 ];
-
-fn tier_label(tier_key: &str) -> &str {
-    match tier_key {
-        "economy" | "经济" => "经济档",
-        "balanced" | "均衡" => "均衡档",
-        "performance" | "性能" => "性能档",
-        other => other,
-    }
-}
 
 fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -309,8 +299,380 @@ const STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>"#;
 
+pub const SUBSTITUTION_TEMPLATE_HEADER: [&str; 6] = [
+    "原型号",
+    "替代型号",
+    "关系类型",
+    "适用范围",
+    "差异说明",
+    "来源",
+];
+
+/// 与软件内「新增替代关系」弹窗选项严格一致；模板列 C / D 用下拉框限制。
+pub const SUBSTITUTION_RELATION_OPTIONS: [&str; 4] = [
+    "等价",
+    "升级 / 后继",
+    "停产（可填待定）",
+    "友商对应",
+];
+pub const SUBSTITUTION_SCOPE_OPTIONS: [&str; 2] = ["自动替换", "仅做提示"];
+
+fn substitution_template_sheet_xml() -> String {
+    let widths = [22usize, 22, 18, 16, 30, 14];
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><cols>",
+    );
+    for (i, w) in widths.iter().enumerate() {
+        xml.push_str(&format!(
+            "<col min=\"{}\" max=\"{}\" width=\"{w}\" customWidth=\"1\"/>",
+            i + 1,
+            i + 1
+        ));
+    }
+    xml.push_str("</cols><sheetData>");
+    let header = SUBSTITUTION_TEMPLATE_HEADER;
+    xml.push_str("<row r=\"1\">");
+    for (ci, text) in header.iter().enumerate() {
+        let r = format!("{}{}", col_letter(ci + 1), 1);
+        xml.push_str(&format!(
+            "<c r=\"{r}\" s=\"1\" t=\"inlineStr\"><is><t>{}</t></is></c>",
+            xml_escape(text)
+        ));
+    }
+    xml.push_str("</row><row r=\"2\">");
+    let sample = ["示例原型号", "示例替代型号", "等价", "自动替换", "差异说明", "用户新增"];
+    for (ci, text) in sample.iter().enumerate() {
+        let r = format!("{}{}", col_letter(ci + 1), 2);
+        xml.push_str(&format!(
+            "<c r=\"{r}\" s=\"0\" t=\"inlineStr\"><is><t>{}</t></is></c>",
+            xml_escape(text)
+        ));
+    }
+    xml.push_str("</row></sheetData>");
+
+    let relation_list = format!("\"{}\"", SUBSTITUTION_RELATION_OPTIONS.join(","));
+    let scope_list = format!("\"{}\"", SUBSTITUTION_SCOPE_OPTIONS.join(","));
+    xml.push_str("<dataValidations count=\"2\">");
+    xml.push_str(&format!(
+        "<dataValidation type=\"list\" allowBlank=\"1\" showInputMessage=\"1\" showErrorMessage=\"1\" errorTitle=\"填写有误\" error=\"请从下拉列表选择\" promptTitle=\"关系类型\" prompt=\"请选择：等价 / 升级 / 后继 / 停产 / 友商对应\" sqref=\"C2:C1000\"><formula1>{}</formula1></dataValidation>",
+        xml_escape(&relation_list)
+    ));
+    xml.push_str(&format!(
+        "<dataValidation type=\"list\" allowBlank=\"1\" showInputMessage=\"1\" showErrorMessage=\"1\" errorTitle=\"填写有误\" error=\"请从下拉列表选择\" promptTitle=\"适用范围\" prompt=\"请选择：自动替换 / 仅做提示\" sqref=\"D2:D1000\"><formula1>{}</formula1></dataValidation>",
+        xml_escape(&scope_list)
+    ));
+    xml.push_str("</dataValidations></worksheet>");
+    xml
+}
+
+/// 生成替代关系模板 XLSX（C / D 两列带下拉校验）。目标文件原子替换。
+pub fn write_substitution_template(out_path: &Path) -> Result<(), String> {
+    let sheet_name = vec!["替代关系模板".to_string()];
+    let sheets = vec![substitution_template_sheet_xml()];
+    let tmp = out_path.with_file_name(format!(
+        "{}.tmp",
+        out_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("template.xlsx")
+    ));
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建模板目录失败：{e}"))?;
+        }
+    }
+    let file = std::fs::File::create(&tmp).map_err(|e| format!("创建临时模板失败：{e}"))?;
+    let mut zip = ZipWriter::new(file);
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let write_entry = |zip: &mut ZipWriter<std::fs::File>, name: &str, body: &str| -> Result<(), String> {
+        zip.start_file(name, opts).map_err(|e| format!("写入 {name} 失败：{e}"))?;
+        zip.write_all(body.as_bytes()).map_err(|e| format!("写入 {name} 失败：{e}"))
+    };
+    let result = (|| -> Result<(), String> {
+        write_entry(&mut zip, "[Content_Types].xml", &build_content_types(sheets.len()))?;
+        write_entry(&mut zip, "_rels/.rels", ROOT_RELS)?;
+        write_entry(&mut zip, "xl/workbook.xml", &build_workbook_xml(&sheet_name))?;
+        write_entry(&mut zip, "xl/_rels/workbook.xml.rels", &build_workbook_rels(sheets.len()))?;
+        write_entry(&mut zip, "xl/styles.xml", STYLES)?;
+        for (i, sheet) in sheets.iter().enumerate() {
+            write_entry(&mut zip, &format!("xl/worksheets/sheet{}.xml", i + 1), sheet)?;
+        }
+        zip.finish().map_err(|e| format!("完成模板打包失败：{e}"))?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if out_path.exists() {
+        std::fs::remove_file(out_path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("无法覆盖旧模板 {}：{e}", out_path.display())
+        })?;
+    }
+    std::fs::rename(&tmp, out_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("保存模板失败：{e}")
+    })?;
+    Ok(())
+}
+
+const SOURCE_APPEND_HEADER: [&str; 8] = [
+    "型号",
+    "数量",
+    "单价",
+    "成本价",
+    "金额",
+    "满足情况",
+    "偏离说明",
+    "缺口处置",
+];
+
+fn norm_header_cell(s: &str) -> String {
+    s.trim()
+        .replace([' ', '\u{3000}', '\n', '\r'], "")
+        .trim_end_matches(['*', '：', ':'])
+        .to_string()
+}
+
+fn source_name_header_matches(s: &str) -> bool {
+    matches!(
+        norm_header_cell(s).as_str(),
+        "清单项目名称" | "设备名称" | "货物名称" | "产品名称" | "品名" | "物料名称" | "名称" | "工程名称"
+    )
+}
+
+fn source_qty_header_matches(s: &str) -> bool {
+    let t = norm_header_cell(s);
+    t == "工程量"
+        || t == "数量"
+        || t == "台数"
+        || t.starts_with("数量（")
+        || t.starts_with("数量(")
+}
+
+fn plan_row_cells(plan: &[String]) -> [Cell; 8] {
+    let qty = parse_num(&plan[2])
+        .map(|v| Cell::Number(v.round()))
+        .unwrap_or_else(|| Cell::Text(plan[2].clone()));
+    let unit_price = parse_num(&plan[3])
+        .map(Cell::Number)
+        .unwrap_or_else(|| Cell::Text(plan[3].clone()));
+    let unit_cost = parse_num(&plan[4])
+        .map(Cell::Number)
+        .unwrap_or_else(|| Cell::Text(plan[4].clone()));
+    let amount = parse_num(&plan[5])
+        .map(Cell::Number)
+        .unwrap_or_else(|| Cell::Text(plan[5].clone()));
+    [
+        Cell::Text(plan[1].clone()),
+        qty,
+        unit_price,
+        unit_cost,
+        amount,
+        Cell::Text(plan[6].clone()),
+        Cell::Text(plan[7].clone()),
+        Cell::Text(plan[8].clone()),
+    ]
+}
+
+/// 用户拍板：上传表格要在原表上填写，不另做「汇总」表。
+/// 输入是原表网格（旧 .xls 解析后的二维数组）和 core 九列 workbook CSV：
+/// 原表已有列与行原样保留，右侧追加「型号/数量/单价/成本价/金额/满足情况/偏离说明/缺口处置」，
+/// 引擎补充的原表没有的设备行接在同表最后一行下面。输出始终为 .xlsx（旧 .xls 转 xlsx 再填）。
+pub fn write_filled_original_workbook(
+    csv_text: &str,
+    table_json: &str,
+    source_name: &str,
+    out_path: &Path,
+) -> Result<(), String> {
+    let scrubbed = csv_text.trim_start_matches('\u{feff}');
+    let plan_rows = parse_csv(scrubbed)?;
+    if plan_rows.is_empty() {
+        return Err("导出数据为空".into());
+    }
+    let plan_header: Vec<String> = plan_rows[0].iter().map(|s| s.trim().to_string()).collect();
+    if plan_header != WORKBOOK_HEADER {
+        return Err(format!("导出表头不符合九列：{plan_header:?}"));
+    }
+    for (i, r) in plan_rows[1..].iter().enumerate() {
+        if r.len() != WORKBOOK_HEADER.len() {
+            return Err(format!("CSV 第 {} 行列数不对：{}（应为 9）", i + 2, r.len()));
+        }
+    }
+    let table_rows: Vec<Vec<String>> =
+        serde_json::from_str(table_json).map_err(|e| format!("原表网格数据读不了：{e}"))?;
+    if table_rows.is_empty() {
+        return Err("原表网格为空，无法在原表上填写".into());
+    }
+    let header_idx = table_rows
+        .iter()
+        .position(|r| r.iter().any(|c| source_name_header_matches(c)))
+        .ok_or_else(|| "上传原表里没认出名称列（支持：清单项目名称 / 设备名称 / 货物名称 / 产品名称 / 品名 / 物料名称 / 名称 / 工程名称）".to_string())?;
+    let name_col = table_rows[header_idx]
+        .iter()
+        .position(|c| source_name_header_matches(c))
+        .unwrap();
+    let qty_col = table_rows[header_idx]
+        .iter()
+        .position(|c| source_qty_header_matches(c));
+    let orig_cols = table_rows
+        .iter()
+        .map(|r| r.len())
+        .max()
+        .unwrap_or(0)
+        .max(name_col + 1);
+    let total_cols = orig_cols + SOURCE_APPEND_HEADER.len();
+    let last_nonempty = table_rows
+        .iter()
+        .rposition(|r| r.iter().any(|c| !c.trim().is_empty()))
+        .unwrap_or(header_idx)
+        .max(header_idx);
+    let width = table_rows.iter().map(|r| r.len()).max().unwrap_or(0).max(total_cols);
+    let mut out_rows: Vec<Vec<String>> = table_rows[..=last_nonempty]
+        .iter()
+        .map(|r| {
+            let mut v = r.clone();
+            v.resize(width, String::new());
+            v
+        })
+        .collect();
+    for (j, h) in SOURCE_APPEND_HEADER.iter().enumerate() {
+        out_rows[header_idx][orig_cols + j] = (*h).to_string();
+    }
+    let mut used: Vec<bool> = vec![false; out_rows.len()];
+    let mut supplemental: Vec<Vec<String>> = Vec::new();
+    for plan in &plan_rows[1..] {
+        let layer = plan[0].trim();
+        let key = norm_header_cell(layer);
+        let hits: Vec<usize> = (header_idx + 1..out_rows.len())
+            .filter(|&ri| !used[ri] && norm_header_cell(&out_rows[ri][name_col]) == key)
+            .collect();
+        if hits.len() == 1 {
+            let ri = hits[0];
+            used[ri] = true;
+            for (j, cell) in plan_row_cells(plan).into_iter().enumerate() {
+                out_rows[ri][orig_cols + j] = match cell {
+                    Cell::Text(s) => s,
+                    Cell::Number(v) => {
+                        if (v - v.round()).abs() < 1e-9 {
+                            format!("{}", v.round() as i64)
+                        } else {
+                            format!("{v:.2}")
+                        }
+                    }
+                };
+            }
+            continue;
+        }
+        let mut row = vec![String::new(); width];
+        row[name_col] = layer.to_string();
+        if let Some(qc) = qty_col {
+            if qc < orig_cols {
+                row[qc] = plan[2].clone();
+            }
+        }
+        let vals = [
+            plan[1].clone(),
+            plan[2].clone(),
+            plan[3].clone(),
+            plan[4].clone(),
+            plan[5].clone(),
+            plan[6].clone(),
+            plan[7].clone(),
+            plan[8].clone(),
+        ];
+        for (j, v) in vals.into_iter().enumerate() {
+            row[orig_cols + j] = v;
+        }
+        supplemental.push(row);
+    }
+    out_rows.extend(supplemental);
+
+    let cells: Vec<Vec<Cell>> = out_rows
+        .into_iter()
+        .enumerate()
+        .map(|(ri, r)| {
+            r.into_iter()
+                .enumerate()
+                .map(|(ci, s)| {
+                    // 追加列的数量/价格/金额按数字写入，原表已有单元格保留文本不改。
+                    if ri > header_idx && ci >= orig_cols && matches!(ci - orig_cols, 1 | 2 | 3 | 4) {
+                        parse_num(&s).map(Cell::Number).unwrap_or(Cell::Text(s))
+                    } else {
+                        Cell::Text(s)
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let widths = col_widths(&cells);
+    let sheet = sheet_xml(&cells, &widths, false);
+    let mut sheet_name: String = std::path::Path::new(source_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("报价单")
+        .chars()
+        .filter(|c| !matches!(c, '[' | ']' | ':' | '*' | '?' | '/' | '\\'))
+        .take(31)
+        .collect();
+    if sheet_name.trim().is_empty() {
+        sheet_name = "报价单".into();
+    }
+    let sheet_names = vec![sheet_name];
+    let sheets = vec![sheet];
+
+    let tmp = out_path.with_file_name(format!(
+        "{}.tmp",
+        out_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("export.xlsx")
+    ));
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建导出目录失败：{e}"))?;
+        }
+    }
+    let file = std::fs::File::create(&tmp).map_err(|e| format!("创建临时 Excel 失败：{e}"))?;
+    let mut zip = ZipWriter::new(file);
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let write_entry = |zip: &mut ZipWriter<std::fs::File>, name: &str, body: &str| -> Result<(), String> {
+        zip.start_file(name, opts).map_err(|e| format!("写入 {name} 失败：{e}"))?;
+        zip.write_all(body.as_bytes()).map_err(|e| format!("写入 {name} 失败：{e}"))
+    };
+    let result = (|| -> Result<(), String> {
+        write_entry(&mut zip, "[Content_Types].xml", &build_content_types(sheets.len()))?;
+        write_entry(&mut zip, "_rels/.rels", ROOT_RELS)?;
+        write_entry(&mut zip, "xl/workbook.xml", &build_workbook_xml(&sheet_names))?;
+        write_entry(&mut zip, "xl/_rels/workbook.xml.rels", &build_workbook_rels(sheets.len()))?;
+        write_entry(&mut zip, "xl/styles.xml", STYLES)?;
+        for (i, sheet) in sheets.iter().enumerate() {
+            write_entry(&mut zip, &format!("xl/worksheets/sheet{}.xml", i + 1), sheet)?;
+        }
+        zip.finish().map_err(|e| format!("完成 Excel 打包失败：{e}"))?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if out_path.exists() {
+        std::fs::remove_file(out_path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("无法覆盖旧文件 {}：{e}", out_path.display())
+        })?;
+    }
+    std::fs::rename(&tmp, out_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("保存 Excel 失败：{e}")
+    })?;
+    Ok(())
+}
+
 /// 把 core 的九列 workbook CSV 写成 XLSX。目标文件原子替换，失败不留半成品。
-pub fn write_workbook_from_csv(csv_text: &str, tier_key: &str, out_path: &Path) -> Result<(), String> {
+pub fn write_workbook_from_csv(csv_text: &str, _tier_key: &str, out_path: &Path) -> Result<(), String> {
     let scrubbed = csv_text.trim_start_matches('\u{feff}');
     let rows = parse_csv(scrubbed)?;
     if rows.is_empty() {
@@ -321,41 +683,18 @@ pub fn write_workbook_from_csv(csv_text: &str, tier_key: &str, out_path: &Path) 
         return Err(format!("导出表头不符合 D-830 九列：{header:?}"));
     }
     let body = &rows[1..];
-    let label = tier_label(tier_key).to_string();
-
-    // 档位页：表头+原始明细字符串+空行+合计
-    let mut tier_rows: Vec<Vec<Cell>> = body
-        .iter()
-        .map(|r| r.iter().cloned().map(Cell::Text).collect())
-        .collect();
-    let mut amount_sum = 0.0f64;
-    for r in body {
+    for (i, r) in body.iter().enumerate() {
         if r.len() != WORKBOOK_HEADER.len() {
-            return Err(format!("CSV 明细行列数不对：{}（应为 9）", r.len()));
-        }
-        if let Some(v) = parse_num(&r[5]) {
-            amount_sum += v;
+            return Err(format!("CSV 第 {} 行列数不对：{}（应为 9）", i + 2, r.len()));
         }
     }
-    let header_cells: Vec<Cell> = WORKBOOK_HEADER.iter().map(|s| Cell::Text((*s).into())).collect();
-    let mut tier_sheet = vec![header_cells.clone()];
-    tier_sheet.append(&mut tier_rows);
-    tier_sheet.push(Vec::new());
-    let mut foot = vec![Cell::Text(String::new()); WORKBOOK_HEADER.len()];
-    foot[0] = Cell::Text("合计".into());
-    foot[5] = Cell::Number((amount_sum * 100.0).round() / 100.0);
-    tier_sheet.push(foot);
-
-    // 汇总页：表头+转换后的数值列明细+空行+合计
+    // 单页「汇总」：表头+转换后的数值列明细+空行+合计
     let mut combined = vec![header.clone()];
     combined.extend(body.iter().cloned());
     let summary_rows = to_summary_rows(&combined)?;
 
-    let sheet_names = vec!["汇总".to_string(), label.clone()];
-    let sheets = vec![
-        sheet_xml(&summary_rows, &col_widths(&summary_rows), true),
-        sheet_xml(&tier_sheet, &col_widths(&tier_sheet), true),
-    ];
+    let sheet_names = vec!["汇总".to_string()];
+    let sheets = vec![sheet_xml(&summary_rows, &col_widths(&summary_rows), true)];
 
     let tmp = out_path.with_file_name(format!(
         "{}.tmp",
@@ -417,6 +756,27 @@ mod tests {
     }
 
     #[test]
+    fn writes_substitution_template_with_dropdowns() {
+        let dir = std::env::temp_dir().join(format!("ictwb-sub-tpl-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("tpl.xlsx");
+        write_substitution_template(&out).unwrap();
+        let f = std::fs::File::open(&out).unwrap();
+        let mut archive = zip::ZipArchive::new(f).unwrap();
+        let mut s = String::new();
+        use std::io::Read;
+        archive.by_name("xl/worksheets/sheet1.xml").unwrap().read_to_string(&mut s).unwrap();
+        assert!(s.contains("<dataValidations count=\"2\">"));
+        assert!(s.contains("sqref=\"C2:C1000\""));
+        assert!(s.contains("sqref=\"D2:D1000\""));
+        for label in SUBSTITUTION_RELATION_OPTIONS.iter().chain(SUBSTITUTION_SCOPE_OPTIONS.iter()) {
+            assert!(s.contains(label), "模板缺少下拉选项：{label}");
+        }
+        assert!(!s.contains("showDropDown=\"1\""), "showDropDown=1 会隐藏下拉箭头");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn writes_valid_zip_workbook() {
         let dir = std::env::temp_dir().join(format!("ictwb-xlsx-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -425,13 +785,52 @@ mod tests {
         write_workbook_from_csv(csv, "economy", &out).unwrap();
         let f = std::fs::File::open(&out).unwrap();
         let mut archive = zip::ZipArchive::new(f).unwrap();
-        assert!(archive.by_name("xl/workbook.xml").is_ok());
-        assert!(archive.by_name("xl/worksheets/sheet1.xml").is_ok());
-        assert!(archive.by_name("xl/worksheets/sheet2.xml").is_ok());
-        let mut s = String::new();
+        let mut wb = String::new();
         use std::io::Read;
-        archive.by_name("xl/worksheets/sheet2.xml").unwrap().read_to_string(&mut s).unwrap();
-        assert!(s.contains("2000.00") && s.contains("合计") && s.contains("经济档") == false);
+        archive.by_name("xl/workbook.xml").unwrap().read_to_string(&mut wb).unwrap();
+        assert!(wb.contains("name=\"汇总\""));
+        assert!(!wb.contains("经济档") && !wb.contains("均衡档"));
+        assert!(archive.by_name("xl/worksheets/sheet1.xml").is_ok());
+        assert!(archive.by_name("xl/worksheets/sheet2.xml").is_err());
+        let mut s = String::new();
+        archive.by_name("xl/worksheets/sheet1.xml").unwrap().read_to_string(&mut s).unwrap();
+        assert!(s.contains("2000") && s.contains("合计"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn writes_filled_original_workbook_same_sheet_with_appended_rows() {
+        let table = serde_json::json!([
+            ["", "", "", "", "", "", ""],
+            ["清单编码", "清单项目名称", "清单项目特征描述", "单位", "工程量", "含税单价", "合价"],
+            ["RD04.1", "8口POE千兆交换机", "极简管理交换机 9电1光 125W", "台", "7", "", ""],
+            ["RD04.2", "24口千兆交换机", "24口千兆", "台", "46", "", ""]
+        ]).to_string();
+        let csv = "层,型号,数量,单价,成本价,金额,满足情况,偏离说明,缺口处置\n\
+8口POE千兆交换机,MODEL-0370,7,1450.00,399.00,10150.00,偏离,[偏离] 电口少1个；PoE总功率少5W,\n\
+24口千兆交换机,MODEL-0497,46,3184.00,796.00,146464.00,满足,,\n\
+出口网关,MODEL-0322,1,1800.00,1200.00,1800.00,满足,,\n";
+        let dir = std::env::temp_dir().join(format!("ictwb-fill-orig-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("filled.xlsx");
+        write_filled_original_workbook(csv, &table, "山厦智能化(1)(1).xls", &out).unwrap();
+        let f = std::fs::File::open(&out).unwrap();
+        let mut archive = zip::ZipArchive::new(f).unwrap();
+        let names: Vec<String> = archive.file_names().filter_map(|s| s.ok().map(|x| x.to_string())).collect();
+        assert!(names.iter().filter(|n| n.starts_with("xl/worksheets/sheet")).count() == 1, "只能是同一张表，不另做汇总工作表");
+        let mut s = String::new();
+        use std::io::Read;
+        archive.by_name("xl/worksheets/sheet1.xml").unwrap().read_to_string(&mut s).unwrap();
+        assert!(s.contains("清单项目名称"), "原表表头保留");
+        assert!(s.contains("8口POE千兆交换机") && s.contains("24口千兆交换机"), "原表行保留");
+        for h in SOURCE_APPEND_HEADER { assert!(s.contains(h), "缺少追加表头 {h}"); }
+        assert!(s.contains("MODEL-0370") && s.contains("399"), "型号与成本价写入原表");
+        assert!(s.contains("电口少1个") && s.contains("PoE总功率少5W"), "偏离说明写入原表");
+        assert!(s.contains("MODEL-0322"), "补充设备接在同一张表最后");
+        // 补充行在 24口千兆行之后
+        let a = s.find("MODEL-0497").unwrap();
+        let b = s.find("MODEL-0322").unwrap();
+        assert!(a < b, "补充设备应在原表最后一行下面");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

@@ -832,14 +832,14 @@ dependencies = [
 
 [[package]]
 name = "ictwb-aggregation-check"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ictwb-consistency",
 ]
 
 [[package]]
 name = "ictwb-audit"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ictwb-db",
  "ictwb-fetch",
@@ -850,18 +850,18 @@ dependencies = [
 
 [[package]]
 name = "ictwb-consistency"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ictwb-schema",
 ]
 
 [[package]]
 name = "ictwb-core"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "ictwb-db"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ictwb-schema",
  "rusqlite",
@@ -869,21 +869,21 @@ dependencies = [
 
 [[package]]
 name = "ictwb-delivery"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ictwb-schema",
 ]
 
 [[package]]
 name = "ictwb-evidence"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ictwb-schema",
 ]
 
 [[package]]
 name = "ictwb-fetch"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -892,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "ictwb-ffi"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ictwb-delivery",
  "ictwb-fetch",
@@ -901,6 +901,7 @@ dependencies = [
  "ictwb-model-minimal",
  "ictwb-schema",
  "ictwb-scoring",
+ "ictwb-spec-job",
  "rusqlite",
  "serde",
  "serde_json",
@@ -908,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "ictwb-ingest"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "anydoc",
  "hayro",
@@ -933,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "ictwb-match"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ictwb-evidence",
  "ictwb-fetch",
@@ -944,11 +945,11 @@ dependencies = [
 
 [[package]]
 name = "ictwb-model-minimal"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "ictwb-normalize"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ictwb-fetch",
  "serde_json",
@@ -956,18 +957,18 @@ dependencies = [
 
 [[package]]
 name = "ictwb-registry"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ictwb-schema",
 ]
 
 [[package]]
 name = "ictwb-schema"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "ictwb-scoring"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ictwb-schema",
  "serde_json",
@@ -975,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "ictwb-spec-job"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ictwb-audit",
  "ictwb-db",
@@ -986,7 +987,7 @@ dependencies = [
 
 [[package]]
 name = "ictwb-tier"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ictwb-consistency",
 ]

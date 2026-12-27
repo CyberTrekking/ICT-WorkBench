@@ -44,6 +44,19 @@ REQUIRED_FILES = [
     "core/registry/slot-registry.yaml",
 ]
 REQUIRED_SQLITE = {".local/ictwb.db", ".local/official-params.db"}
+# 随包种子为干净空库：保留表结构供界面/接口查询，但清空经验、规则、替代图谱与产品库行。
+# 顺序满足外键依赖：先清子表，再清 sku，最后 quote_file。
+RUNTIME_EMPTY_TABLES = (
+    "case_lib",
+    "rule",
+    "substitution_graph",
+    "sku_param",
+    "param_stale",
+    "spec_job_item",
+    "composition_edge",
+    "sku",
+    "quote_file",
+)
 OPTIONAL_GLOBS = [".local/*.tsv", ".local/roles-266.csv", ".local/evidence.jsonl"]
 SQLITE_MAGIC = b"SQLite format 3\x00"
 
@@ -77,6 +90,26 @@ def validate_seed(root: Path, label: str = "数据种子", reject_sidecars: bool
                     ic = conn.execute("PRAGMA quick_check").fetchone()
                     if not ic or str(ic[0]).lower() != "ok":
                         errs.append(f"SQLite quick_check 失败：{rel} -> {ic}")
+                    if reject_sidecars and rel == ".local/ictwb.db":
+                        for table in RUNTIME_EMPTY_TABLES:
+                            exists = conn.execute(
+                                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                (table,),
+                            ).fetchone()
+                            if exists:
+                                n = conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+                                if n:
+                                    errs.append(f"随包种子不得含经验/规则/产品库/替代关系：{rel} {table} 仍有 {n} 行")
+                        # 框式机箱配板卡/电源依赖组合关系；运行库导入报价单后要从这份种子回填。
+                        seed_edge = conn.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='composition_edge_seed'"
+                        ).fetchone()
+                        if not seed_edge:
+                            errs.append(f"随包种子缺少组合关系种子表：{rel} composition_edge_seed")
+                        else:
+                            n = conn.execute("SELECT COUNT(*) FROM composition_edge_seed").fetchone()[0]
+                            if n == 0:
+                                errs.append(f"随包种子组合关系为空：{rel} composition_edge_seed")
                 finally:
                     conn.close()
             except sqlite3.Error as e:
@@ -100,6 +133,38 @@ def copy_sqlite_consistent(src: Path, dst: Path) -> None:
         sconn.close()
 
 
+def clear_runtime_experience(db_path: Path) -> None:
+    """清空随包 ictwb.db 的经验、规则、替代关系与产品库行（保留表结构）。"""
+    conn = sqlite3.connect(db_path)
+    try:
+        # 型号参数是引擎选型的依据，不是用户经验数据：清空产品库前先留一份只读种子表，
+        # 用户导入报价单或清库后由运行库按现有型号回填，避免「有型号没参数、永远配不出方案」。
+        has_param = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sku_param'"
+        ).fetchone()
+        if has_param:
+            conn.execute("DROP TABLE IF EXISTS sku_param_seed")
+            conn.execute("CREATE TABLE sku_param_seed AS SELECT * FROM sku_param")
+        has_edge = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='composition_edge'"
+        ).fetchone()
+        if has_edge:
+            conn.execute("DROP TABLE IF EXISTS composition_edge_seed")
+            conn.execute("CREATE TABLE composition_edge_seed AS SELECT * FROM composition_edge")
+        for table in RUNTIME_EMPTY_TABLES:
+            exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                (table,),
+            ).fetchone()
+            if exists:
+                conn.execute(f'DELETE FROM "{table}"')
+        conn.commit()
+        conn.execute("VACUUM")
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def copy_seed(source: Path, out: Path) -> bool:
     validate_seed(source, "源数据目录")
     if out.is_dir():
@@ -119,6 +184,8 @@ def copy_seed(source: Path, out: Path) -> bool:
             dst.parent.mkdir(parents=True, exist_ok=True)
             if rel in REQUIRED_SQLITE:
                 copy_sqlite_consistent(src, dst)
+                if rel == ".local/ictwb.db":
+                    clear_runtime_experience(dst)
             else:
                 shutil.copy2(src, dst)
         seen = {Path(x) for x in REQUIRED_FILES}
@@ -154,6 +221,10 @@ def self_test() -> int:
             if rel in REQUIRED_SQLITE:
                 conn = sqlite3.connect(p)
                 conn.execute("create table t(x integer)")
+                if rel == ".local/ictwb.db":
+                    for table in RUNTIME_EMPTY_TABLES:
+                        conn.execute(f'create table "{table}"(x text)')
+                        conn.execute(f'insert into "{table}" values (?)', (table,))
                 conn.commit()
                 conn.close()
             else:
@@ -162,6 +233,20 @@ def self_test() -> int:
         out = base / "out"
         assert copy_seed(src, out) is True
         assert copy_seed(src, out) is False, "幂等复制应跳过"
+        cleaned = sqlite3.connect(out / ".local/ictwb.db")
+        try:
+            for table in RUNTIME_EMPTY_TABLES:
+                assert cleaned.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] == 0, f"随包种子未清空 {table}"
+        finally:
+            cleaned.close()
+        dirty = sqlite3.connect(out / ".local/ictwb.db")
+        try:
+            dirty.execute('INSERT INTO "case_lib" VALUES (?)', ("old",))
+            dirty.commit()
+        finally:
+            dirty.close()
+        assert copy_seed(src, out) is True, "旧输出带案例经验应重建并清空"
+        assert copy_seed(src, out) is False, "重建后幂等复制应跳过"
         (out / ".local/ictwb.db-wal").write_bytes(b"wal")
         try:
             validate_seed(out, "带侧车种子", reject_sidecars=True)
@@ -187,6 +272,8 @@ def self_test() -> int:
             live.execute("PRAGMA journal_mode=WAL")
             live.execute("PRAGMA wal_autocheckpoint=0")
             live.execute("create table t(x integer)")
+            live.execute("create table composition_edge(x text)")
+            live.execute("insert into composition_edge values ('edge')")
             live.execute("insert into t values (7)")
             live.commit()
             assert (wal_src / ".local/ictwb.db-wal").stat().st_size > 0

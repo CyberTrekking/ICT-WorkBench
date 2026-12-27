@@ -4,9 +4,11 @@ status: active
 decision_ref: "assets/icon/README.md"
 note: "猫头鹰 + 交换机应用图标的配色白名单与竞品品牌色避让清单；只写颜色语义与色值，不写任何厂商名称。"
 palette:
-  background_default_top: "#0055CD"
-  background_default_bottom: "#0047B0"
-  foreground_linework: "#FFFFFF"
+  background_default_top: "#FFFFFF"
+  background_default_bottom: "#FFFFFF"
+  linework: "cutout-transparent（镂空透出背景：浅色为白线，深色为深线）"
+  subject_fill_top: "#0055CD"
+  subject_fill_bottom: "#0047B0"
 avoid_vendor_colors:
   - name: "orange-red-family"
     hex: "#E60012"

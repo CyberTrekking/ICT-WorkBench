@@ -42,6 +42,13 @@ pub fn apply_manual_edits(
         .iter()
         .map(|c| (c.sku.to_ascii_uppercase(), c))
         .collect();
+    // 机箱在库里是 finished（如 MODEL-0533 / MODEL-0540），不在 rig.parts（只收子件角色）里；
+    // 人工改子件时要能从整机候选里拿到机箱本身的价格与成本。
+    let chassis_by: BTreeMap<String, &Cand> = cands
+        .iter()
+        .filter(|c| c.cls.as_deref() == Some("chassis"))
+        .map(|c| (c.sku.clone(), c))
+        .collect();
     for set in sets.iter_mut() {
         let tier = set.tier.key().to_string();
         for ov in refinement
@@ -56,10 +63,21 @@ pub fn apply_manual_edits(
             .iter()
             .filter(|o| o.tier == tier)
         {
-            apply_part_override(set, rig, ov, &mut notices);
+            apply_part_override(set, rig, &chassis_by, ov, &mut notices);
         }
     }
     notices
+}
+
+/// 交换机层和机框层视为同一大类：允许人工把整机行改成机框（再配子件），也允许机框改成整机。
+fn classes_compatible(a: &str, b: &str) -> bool {
+    a == b || (matches!(a, "switch" | "chassis") && matches!(b, "switch" | "chassis"))
+}
+
+/// 人工选到机框本身时，先给一条只含机箱的装配说明：结果页据此显示「改子件」按钮，
+/// 子件保存后由 apply_part_override 换成真实装配清单并重算成本。
+fn manual_chassis_marker(sku: &str) -> String {
+    format!("组合型整机：{sku}×1")
 }
 
 fn apply_row_override(
@@ -69,66 +87,144 @@ fn apply_row_override(
     ov: &RowOverride,
     notices: &mut Vec<String>,
 ) {
-    let Some(row) = set
+    let Some(idx) = set
         .rows
-        .iter_mut()
-        .find(|r| r.label == ov.layer || r.layer.as_deref() == Some(ov.layer.as_str()))
+        .iter()
+        .position(|r| r.label == ov.layer || r.layer.as_deref() == Some(ov.layer.as_str()))
     else {
-        notices.push(format!("· 改型未生效：{} 档找不到层「{}」", ov.tier, ov.layer));
+        // 这一层原来配不出（在 missing 里）——允许人工从库里指定一台成品补进去。
+        if set.missing.iter().any(|m| m == &ov.layer) {
+            add_missing_row(set, demand, cand_by, ov, notices);
+        } else {
+            notices.push(format!("· 改型未生效：{} 档找不到层「{}」", ov.tier, ov.layer));
+        }
         return;
     };
-    let old = row.cand.sku.clone();
+    let old = set.rows[idx].cand.sku.clone();
     if old.eq_ignore_ascii_case(&ov.sku) {
         return;
     }
     let Some(target) = cand_by.get(&ov.sku.to_ascii_uppercase()) else {
         notices.push(format!(
-            "· 改型被拒：{} 不在候选池（库里没有或未通过本单准入），{} 保持 {}",
+            "· 改型未完成：{} 不在可选成品型号里（库里没有或未通过本单准入），{} 保持 {}",
             ov.sku, ov.layer, old
         ));
         return;
     };
     // 同品类校验：不允许把接入交换机改成防火墙之类跨品类顶替。
-    if let (Some(a), Some(b)) = (row.cand.cls.as_deref(), target.cls.as_deref()) {
-        if a != b {
+    if let (Some(a), Some(b)) = (set.rows[idx].cand.cls.as_deref(), target.cls.as_deref()) {
+        if !classes_compatible(a, b) {
             notices.push(format!(
-                "· 改型被拒：{} 品类是 {b}，与原行 {a} 不一致，{} 保持 {}",
+                "· 改型未完成：{} 与原行不是同一类设备，{} 保持 {}",
                 ov.sku, ov.layer, old
             ));
             return;
         }
     }
-    // 本层硬约束复核（端口 / PoE / 速率等），不满足直接拒。
-    if let Some(hard) = line_hard(demand, row) {
+    // 人工改型允许选不完全满足硬约束的型号（比如库里没有 8 个万兆光口的盒式机，
+    // 用户明确要换成 4 万兆的盒式机）；但必须把不满足的项写进方案行，让人看得见。
+    let mut problems: Vec<String> = Vec::new();
+    if let Some(hard) = line_hard(demand, &set.rows[idx]) {
         if !hard.is_empty() {
             let j = ictwb_match::judge_all(hard, &target.facts);
-            if !j.blocked.is_empty() {
-                let detail: Vec<String> = j
-                    .blocked
-                    .iter()
-                    .map(|(slot, why)| format!("{slot}: {why:?}"))
-                    .collect();
-                notices.push(format!(
-                    "· 改型被拒：{} 不满足本层硬约束（{}），{} 保持 {}",
-                    ov.sku,
-                    detail.join("；"),
-                    ov.layer,
-                    old
-                ));
-                return;
+            for (slot, _) in &j.blocked {
+                problems.push(crate::plan::slot_label(slot).to_string());
+            }
+            for (slot, _) in &j.needs_review {
+                let name = crate::plan::slot_label(slot).to_string();
+                if !problems.contains(&name) {
+                    problems.push(format!("{name}（待核对）"));
+                }
             }
         }
     }
     let new_sku = target.sku.clone();
-    row.cand = (*target).clone();
-    row.score = 0.0;
-    row.sub_to = None;
-    row.note = Some(format!(
-        "人工改型：{old} → {new_sku}（已按本层硬约束与同品类复核）"
-    ));
+    let mut picked = (*target).clone();
+    if picked.cls.as_deref() == Some("chassis") {
+        picked.assembly = Some(manual_chassis_marker(&picked.sku));
+    }
+    set.rows[idx].cand = picked;
+    set.rows[idx].score = 0.0;
+    set.rows[idx].sub_to = None;
+    set.rows[idx].note = Some(if problems.is_empty() {
+        format!("人工改型：{old} → {new_sku}（已通过本层硬约束复核）")
+    } else {
+        format!(
+            "人工指定型号：{new_sku}（未满足或待核对：{}；按人工决定采用，原自动方案 {old}）",
+            problems.join("、")
+        )
+    });
     notices.push(format!(
         "· 已改型：{} 档「{}」{old} → {new_sku}，合计已按新成本重算",
         ov.tier, ov.layer
+    ));
+}
+
+/// 原来没有候选的缺口层：人工指定一台成品，补成正式方案行。
+/// 人工指定不要求硬约束全满足（否则缺口层永远选不进去），但必须把不满足项写清楚。
+fn add_missing_row(
+    set: &mut PlanSet,
+    demand: &crate::plan::Demand,
+    cand_by: &BTreeMap<String, &Cand>,
+    ov: &RowOverride,
+    notices: &mut Vec<String>,
+) {
+    let Some(line) = demand.lines.iter().find(|l| l.label == ov.layer) else {
+        notices.push(format!(
+            "· 人工选型未完成：{} 档找不到「{}」对应的需求行",
+            ov.tier, ov.layer
+        ));
+        return;
+    };
+    let Some(target) = cand_by.get(&ov.sku.to_ascii_uppercase()) else {
+        notices.push(format!(
+            "· 人工选型未完成：{} 不在可选成品型号里，请从型号列表里选一台成品设备",
+            ov.sku
+        ));
+        return;
+    };
+    let mut problems: Vec<String> = Vec::new();
+    if !line.hard.is_empty() {
+        let j = ictwb_match::judge_all(&line.hard, &target.facts);
+        for (slot, _) in &j.blocked {
+            problems.push(crate::plan::slot_label(slot).to_string());
+        }
+        for (slot, _) in &j.needs_review {
+            let name = crate::plan::slot_label(slot).to_string();
+            if !problems.contains(&name) {
+                problems.push(format!("{name}（待核对）"));
+            }
+        }
+    }
+    let note = if problems.is_empty() {
+        format!("人工指定型号：{}（已通过本层硬约束复核）", target.sku)
+    } else {
+        format!(
+            "人工指定型号：{}（未满足或待核对：{}；按人工决定采用）",
+            target.sku,
+            problems.join("、")
+        )
+    };
+    let qty = line.qty.max(1);
+    let mut picked = (*target).clone();
+    if picked.cls.as_deref() == Some("chassis") {
+        picked.assembly = Some(manual_chassis_marker(&picked.sku));
+    }
+    set.rows.push(PlanRow {
+        label: line.label.clone(),
+        layer: Some(ov.layer.clone()),
+        qty,
+        cand: picked,
+        score: 0.0,
+        headroom: None,
+        note: Some(note),
+        sub_to: None,
+        auto_added: false,
+    });
+    set.missing.retain(|m| m != &ov.layer);
+    notices.push(format!(
+        "· 已人工补型：{} 档「{}」{} ×{qty}，合计已按新成本重算",
+        ov.tier, ov.layer, target.sku
     ));
 }
 
@@ -143,6 +239,7 @@ fn edge_ok(rig: &Rig, parent: &str, child: &str, relations: &[&str]) -> bool {
 fn apply_part_override(
     set: &mut PlanSet,
     rig: &Rig,
+    chassis_by: &BTreeMap<String, &Cand>,
     ov: &PartOverride,
     notices: &mut Vec<String>,
 ) {
@@ -172,7 +269,11 @@ fn apply_part_override(
         ));
         return;
     }
-    let Some(chassis_cand) = rig.parts.get(&ov.chassis) else {
+    let Some(chassis_cand) = chassis_by
+        .get(&ov.chassis)
+        .copied()
+        .or_else(|| rig.parts.get(&ov.chassis))
+    else {
         notices.push(format!("· 子件修改被拒：机箱 {} 不在库内子件池", ov.chassis));
         return;
     };
