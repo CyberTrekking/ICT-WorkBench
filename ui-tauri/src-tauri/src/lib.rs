@@ -8,9 +8,36 @@ use std::path::{Path, PathBuf};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
+const PROJECT_SITE_URL: &str = "https://ictworkbench.jiangguoyong.com";
+
 #[tauri::command]
 fn engine_status() -> core_ffi::EngineStatus {
     core_ffi::engine_status()
+}
+
+/// 打开项目官网（固定地址，不接受外部传入 URL）。
+#[tauri::command]
+fn open_project_site() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", PROJECT_SITE_URL]);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(PROJECT_SITE_URL);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    command.arg(PROJECT_SITE_URL);
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("打开项目官网失败：{e}"))
 }
 
 fn parse_demand_preview_sync(text: String) -> core_ffi::DemandPreview {
@@ -898,22 +925,16 @@ fn cross_binding_probe(text: String) -> String {
 fn build_chinese_menu<R: tauri::Runtime>(
     handle: &tauri::AppHandle<R>,
 ) -> tauri::Result<tauri::menu::Menu<R>> {
-    use tauri::menu::{AboutMetadata, Menu, PredefinedMenuItem as P, Submenu};
-    let version = env!("CARGO_PKG_VERSION");
-    let about = AboutMetadata {
-        name: Some("易配单".into()),
-        version: Some(version.into()),
-        short_version: Some(version.into()),
-        copyright: Some("© 姜同学".into()),
-        ..Default::default()
-    };
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as P, Submenu};
+    // 自定义「关于易配单」菜单项：由前端弹窗展示版权与项目官网超链接（原生关于面板无法放可点击链接）。
+    let about_item = MenuItem::with_id(handle, "about", "关于易配单", true, None::<&str>)?;
     #[cfg(target_os = "macos")]
     let app_menu = Submenu::with_items(
         handle,
         "易配单",
         true,
         &[
-            &P::about(handle, Some("关于易配单"), Some(about.clone()))?,
+            &about_item,
             &P::separator(handle)?,
             &P::services(handle, Some("服务"))?,
             &P::separator(handle)?,
@@ -980,7 +1001,7 @@ fn build_chinese_menu<R: tauri::Runtime>(
         handle,
         "帮助",
         true,
-        &[&P::about(handle, Some("关于易配单"), Some(about.clone()))?],
+        &[&about_item],
     )?;
     #[cfg(target_os = "macos")]
     {
@@ -1001,6 +1022,11 @@ pub fn run() {
     migrate_legacy_webkit_preferences();
     tauri::Builder::default()
         .menu(build_chinese_menu)
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "about" {
+                let _ = app.emit("open-about", ());
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if let Ok(dir) = app.path().resource_dir() {
@@ -1040,6 +1066,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             cross_binding_probe,
             engine_status,
+            open_project_site,
             parse_demand_preview,
             parse_demand_preview_external,
             external_cli_settings,

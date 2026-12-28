@@ -9,5 +9,7 @@
 		<string>zh-Hans</string>
 		<string>zh_CN</string>
 	</array>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 </dict>
 </plist>

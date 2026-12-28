@@ -7481,3 +7481,37 @@ fn mixed_sentence_keeps_gateway_ap_and_explicit_poe_switch() {
     assert!(notes.contains("自动定端口"), "要说明 PoE 交换机已按 AP 数定端口：{notes}");
     assert!(!notes.contains("未定价"), "PoE 交换机不再未定价：{notes}");
 }
+
+/// 口语省写「24光24电核心交换机」（不写「口」字）必须读出 24 光口 + 24 电口，
+/// 不能因为少了「口」字就拒答「没写端口」；「光模块 / 电源」等非端口词不受影响。
+#[test]
+fn compact_optical_electrical_port_pair_is_recognized() {
+    use ictwb_ingest::nlq::PortCapacity;
+    use ictwb_ingest::text_request::{parse_rule, ParsedKind};
+
+    for text in [
+        "24光24电核心交换机",
+        "24光24电核心交换机1台",
+        "24光+24电核心交换机1台",
+        "24电24光核心交换机1台",
+    ] {
+        let p = parse_rule(text, &PortCapacity::default());
+        assert!(matches!(p.kind, ParsedKind::Success), "{text} 应解析成功：{}", p.human);
+        let v = p.obj.expect("success must carry obj");
+        let lines = v["lines"].as_array().expect("lines");
+        assert_eq!(lines.len(), 1, "{text}: {v}");
+        let hard = lines[0]["hard"].as_array().expect("hard");
+        let at = |slot: &str| {
+            hard.iter()
+                .find(|r| r["slot"] == slot)
+                .and_then(|r| r["at_least"].as_u64())
+        };
+        assert_eq!(at("fiber_ports"), Some(24), "{text}: {hard:?}");
+        assert_eq!(at("copper_ports"), Some(24), "{text}: {hard:?}");
+    }
+
+    for text in ["24光模块交换机1台", "24电源交换机1台"] {
+        let p = parse_rule(text, &PortCapacity::default());
+        assert!(matches!(p.kind, ParsedKind::Refused(_)), "{text} 不应被误当端口：{}", p.human);
+    }
+}

@@ -237,6 +237,22 @@ def check(root: Path = ROOT) -> list[str]:
         errs.append("缺有效 AppIcon.icns")
     elif not (tauri / "icon.icns").exists() or (tauri / "icon.icns").read_bytes() != icns.read_bytes():
         errs.append("Tauri icon.icns 与 AppIcon.icns 不同步")
+    car = assets / "Assets.car"
+    if not car.exists() or car.read_bytes()[:8] != b"BOMStore":
+        errs.append("缺有效 Assets.car（深色/着色外观资源）")
+    elif not (tauri / "Assets.car").exists() or (tauri / "Assets.car").read_bytes() != car.read_bytes():
+        errs.append("Tauri Assets.car 与资产不同步")
+    info_plist = root / "ui-tauri/src-tauri/Info.plist"
+    if not info_plist.exists() or "<key>CFBundleIconName</key>" not in info_plist.read_text(encoding="utf-8") or "AppIcon" not in info_plist.read_text(encoding="utf-8"):
+        errs.append("Info.plist 缺 CFBundleIconName=AppIcon")
+    conf = root / "ui-tauri/src-tauri/tauri.conf.json"
+    try:
+        conf_meta = json.loads(conf.read_text(encoding="utf-8"))
+        resources = conf_meta.get("bundle", {}).get("resources", {})
+        if "icons/Assets.car" not in resources:
+            errs.append("tauri.conf.json 未打包 icons/Assets.car")
+    except Exception as e:  # noqa: BLE001
+        errs.append(f"tauri.conf.json 无法解析：{e}")
 
     print(f"icon: sizes={len(SIZES)} previews={len(PREVIEWS)} contrast={ratio:.2f}")
     return errs
@@ -254,6 +270,12 @@ def self_test() -> int:
         r = Path(td)
         shutil.copytree(ROOT / "assets/icon", r / "assets/icon")
         shutil.copytree(ROOT / "ui-tauri/src-tauri/icons", r / "ui-tauri/src-tauri/icons")
+        for extra in ("Info.plist", "tauri.conf.json"):
+            src = ROOT / "ui-tauri/src-tauri" / extra
+            dst = r / "ui-tauri/src-tauri" / extra
+            if src.exists():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(src, dst)
         (r / "contracts").mkdir(parents=True)
         shutil.copy(ROOT / "contracts/icon-palette.yaml", r / "contracts/icon-palette.yaml")
         cases = [
@@ -261,6 +283,7 @@ def self_test() -> int:
             ("AppIcon 缺分层资源", lambda: (r / "assets/icon/AppIcon.icon/Assets/owl.svg").unlink()),
             ("Tauri 图标不同步", lambda: (r / "ui-tauri/src-tauri/icons/icon.png").write_bytes((r / "assets/icon/png/icon_512.png").read_bytes())),
             ("缺 icns", lambda: (r / "assets/icon/AppIcon.icns").unlink()),
+            ("缺 Assets.car", lambda: (r / "assets/icon/Assets.car").unlink()),
         ]
         for label, mutate in cases:
             backup = Path(td) / "case"

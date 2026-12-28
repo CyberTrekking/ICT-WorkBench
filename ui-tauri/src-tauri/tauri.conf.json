@@ -36,7 +36,8 @@
     "resources": {
       "resources/ppocr/": "ppocr/",
       "resources/local-model/": "local-model/",
-      "resources/data/": "data/"
+      "resources/data/": "data/",
+      "icons/Assets.car": "Assets.car"
     },
     "macOS": {
       "signingIdentity": "-",

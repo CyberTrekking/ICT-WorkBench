@@ -124,7 +124,13 @@ fn peers<'a>(chassis: &str, relation: &str, edges: &'a [Edge]) -> Vec<&'a str> {
 ///
 /// 贪心：每个槽位挑「单板该槽位最大」的那块，按 `ceil(需求/单板)` 定块数。
 /// 同一块板被两个槽位选中时取较大的块数（不是相加：一块板同时提供电口和光口）。
-fn pick_boards(line: &LineSpec, chassis: &str, parts: &BTreeMap<String, Cand>, edges: &[Edge]) -> Option<Vec<(String, u32)>> {
+fn pick_boards(
+    line: &LineSpec,
+    chassis: &str,
+    parts: &BTreeMap<String, Cand>,
+    edges: &[Edge],
+    max_boards: Option<u32>,
+) -> Option<Vec<(String, u32)>> {
     let needs = port_needs(line);
     if needs.is_empty() {
         return None;
@@ -136,6 +142,7 @@ fn pick_boards(line: &LineSpec, chassis: &str, parts: &BTreeMap<String, Cand>, e
     if boards.is_empty() {
         return None;
     }
+    let fits_slots = |total: u32| max_boards.map_or(true, |max| total <= max);
 
     // D-516：先看有没有「一块板就把电口 / 光口 / 万兆全满足」的型号，按合计价最低挑。
     // 原来是对每个槽位各挑一块最充足的板再合并：一个「24 千兆光 + 2 万兆」的需求
@@ -162,7 +169,9 @@ fn pick_boards(line: &LineSpec, chassis: &str, parts: &BTreeMap<String, Cand>, e
         }
         // D-542：**只按成本价比**。售价只做展示，不参与任何估算与对比。
         // 两个价都取不到的板不参与比价，免得拿「没价」的板当最便宜。
-        if ok && n > 0 && (b.cost > 0.0 || b.price > 0.0) {
+        // 单板型号能同时覆盖电口/光口，但可能要靠多块才够（如 16 电 + 8 光要 3 块），
+        // 超过机箱槽位就不能选它；这时继续走下面的按槽位拆板组合（如 24 电 + 24 光两块）。
+        if ok && n > 0 && fits_slots(n) && (b.cost > 0.0 || b.price > 0.0) {
             singles.push((*b, n));
         }
     }
@@ -218,6 +227,10 @@ fn pick_boards(line: &LineSpec, chassis: &str, parts: &BTreeMap<String, Cand>, e
         if total + 1e-9 < *need {
             return None;
         }
+    }
+    let total_boards: u32 = acc.values().sum();
+    if !fits_slots(total_boards) {
+        return None;
     }
     Some(acc.into_iter().collect())
 }
@@ -302,7 +315,13 @@ fn build_all(
         return built;
     }
     for c in chassis_pool.iter().filter(|c| chassis_fits(line, c)) {
-        let Some(mut boards) = pick_boards(line, &c.sku, parts, edges) else {
+        // D-555：业务板兼主控的机箱会多一个主控板位；槽位预算要先算出来，
+        // 否则挑板时会把「单板型号要靠 3 块但机箱只插得下 2 块」的机箱误判成可装配。
+        let shared_engine = c.supply.get("engine_shared_slot").copied().unwrap_or(0.0) >= 1.0;
+        let shared_no_ports = c.supply.get("engine_shared_no_ports").copied().unwrap_or(0.0) >= 1.0;
+        let slots = c.supply.get("card_slots").copied();
+        let max_boards = slots.map(|sl| (sl + if shared_engine { 1.0 } else { 0.0 }).floor() as u32);
+        let Some(mut boards) = pick_boards(line, &c.sku, parts, edges, max_boards) else {
             continue;
         };
         // D-555（round 197 回件 Q2）：**业务板兼任主控，不等于那块板的口还能用。**
@@ -312,8 +331,6 @@ fn build_all(
         // 现在默认保守：兼任的那块板只出控制，**端口与单卡容量都不算**，
         // 直到有人拿到安装手册原文或厂商确认（名单第三列写 yes 才放行）。
         // 代价是 388 点位要多插一块卡，省下的钱基本吐回去——这才是真话。
-        let shared_engine = c.supply.get("engine_shared_slot").copied().unwrap_or(0.0) >= 1.0;
-        let shared_no_ports = c.supply.get("engine_shared_no_ports").copied().unwrap_or(0.0) >= 1.0;
         let split_card = |boards: &Vec<(String, u32)>| -> Option<(String, f64, f64)> {
             boards.iter().find(|(sku, _)| {
                 parts
@@ -438,7 +455,6 @@ fn build_all(
         // D-513：3.10 端口校验里的「Σ板卡数量 ≤ 机箱槽位数」，一直没数据、也就一直没判。
         // 现在官网「模块插槽」采到了（2 / 3 / 6 槽）。插不下就换下一台机箱——
         // 之前放行过「6 槽机箱塞 82 块线卡、报 300 万」的方案，客户拿到手装不起来。
-        let slots = c.supply.get("card_slots").copied();
         // 业务板槽位 + （业务板兼任主控时）那 1 个主控槽
         let slot_budget = slots.map(|sl| sl + if shared_engine { 1.0 } else { 0.0 });
         let n_boards: u32 = boards.iter().map(|(_, q)| *q).sum();
@@ -991,6 +1007,35 @@ cls: None,
         // 同一台机箱去掉标记就不再放行——白名单是显式授权，不是「没有主控就默认可以」。
         let plain = cand("SMALL", 5000.0, &[]);
         assert!(assemble_line(&line_with(&[("fiber_ports", 8.0)]), &[plain], &parts(), &e).is_none());
+    }
+
+    #[test]
+    fn single_board_over_slot_budget_falls_back_to_split_boards() {
+        // 24 电 + 24 光：16 电 8 光的单板型号要 3 块，2 槽机箱装不下；
+        // 必须回退到 24 电板 + 24 光板（2 块），不能把整台机箱误排除。
+        let ch = vec![cand("BOX2", 1895.0, &[("card_slots", 2.0)])];
+        let mut ps = parts();
+        ps.insert(
+            "M16".into(),
+            cand("M16", 2340.0, &[("copper_gige_ports", 16.0), ("copper_ports", 16.0), ("fiber_ports", 8.0)]),
+        );
+        ps.insert(
+            "M24C".into(),
+            cand("M24C", 2080.0, &[("copper_gige_ports", 24.0), ("copper_ports", 24.0)]),
+        );
+        ps.insert("M24F".into(), cand("M24F", 2950.0, &[("fiber_ports", 24.0)]));
+        let es = vec![
+            Edge::new("BOX2", "M16", "fits_chassis"),
+            Edge::new("BOX2", "M24C", "fits_chassis"),
+            Edge::new("BOX2", "M24F", "fits_chassis"),
+            Edge::new("BOX2", "EN", "engine_for"),
+            Edge::new("BOX2", "PS", "requires"),
+        ];
+        let l = line_with(&[("copper_gige_ports", 24.0), ("fiber_ports", 24.0)]);
+        let got = assemble_line(&l, &ch, &ps, &es).expect("2 槽机箱应能用 24 电 + 24 光两块板装配");
+        let note = got.assembly.unwrap_or_default();
+        assert!(note.contains("M24C×1") && note.contains("M24F×1"), "应拆成两块板，实际：{note}");
+        assert!(!note.contains("M16×3"), "不能选 3 块单板型号超槽位，实际：{note}");
     }
 
     #[test]

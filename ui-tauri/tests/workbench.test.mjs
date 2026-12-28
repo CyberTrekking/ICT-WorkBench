@@ -27,6 +27,7 @@ import {
   LOCAL_LLM_PROVIDERS,
   localLlmPreset,
   parseAssemblyItems,
+  defaultChassisPsu,
 } from '../src/lib/workbench.js';
 
 function memoryStorage() {
@@ -154,6 +155,14 @@ test('本机大模型预设覆盖主流本机方案且显示状态可区分', ()
   assert.equal(localLlmPreset('unknown').id, 'ollama');
   assert.equal(localLlmPreset('lmstudio', [{ id: 'ollama', label: 'Ollama' }, { id: 'lmstudio', label: 'LM Studio', base_url: 'preset-url' }]).base_url, 'preset-url');
   assert.equal(statusLabel('local_llm'), '本机大模型解析');
+});
+
+test('defaultChassisPsu 默认选第一个可选电源而不是不配', () => {
+  const psus = [{ sku: 'MODEL-0566', label: 'MODEL-0566' }, { sku: 'MODEL-0570' }];
+  assert.equal(defaultChassisPsu(psus, ''), 'MODEL-0566');
+  assert.equal(defaultChassisPsu(psus, 'MODEL-0570'), 'MODEL-0570');
+  assert.equal(defaultChassisPsu(psus, 'OLD-PSU'), 'MODEL-0566');
+  assert.equal(defaultChassisPsu([], ''), '');
 });
 
 test('parseAssemblyItems 兼容人工改子件后的带标签装配说明', () => {

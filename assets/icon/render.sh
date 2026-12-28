@@ -26,19 +26,13 @@ done
 export_one Dark 1024 "$OUT/icon_1024_dark.png"
 export_one TintedLight 1024 "$OUT/icon_1024_tinted.png"
 
-# .icns：iconutil 需要标准 iconset 命名
-ICONSET="$TMP/AppIcon.iconset"; mkdir -p "$ICONSET"
-cp "$OUT/icon_16.png"   "$ICONSET/icon_16x16.png"
-cp "$OUT/icon_32.png"   "$ICONSET/icon_16x16@2x.png"
-cp "$OUT/icon_32.png"   "$ICONSET/icon_32x32.png"
-cp "$OUT/icon_64.png"   "$ICONSET/icon_32x32@2x.png"
-cp "$OUT/icon_128.png"  "$ICONSET/icon_128x128.png"
-cp "$OUT/icon_256.png"  "$ICONSET/icon_128x128@2x.png"
-cp "$OUT/icon_256.png"  "$ICONSET/icon_256x256.png"
-cp "$OUT/icon_512.png"  "$ICONSET/icon_256x256@2x.png"
-cp "$OUT/icon_512.png"  "$ICONSET/icon_512x512.png"
-cp "$OUT/icon_1024.png" "$ICONSET/icon_512x512@2x.png"
-iconutil -c icns "$ICONSET" -o "$ICON_DIR/AppIcon.icns"
+# .icns + Assets.car：用 Xcode actool 编译 .icon，保留 Default/Dark/Tinted 外观变体；
+# macOS 26+ 通过 Info.plist 的 CFBundleIconName=AppIcon 读取 Assets.car 切换深色/着色图标。
+CAR_OUT="$TMP/actool"; mkdir -p "$CAR_OUT"
+xcrun actool --compile "$CAR_OUT" --platform macosx --minimum-deployment-target 26.0 \
+  --app-icon AppIcon --output-partial-info-plist "$CAR_OUT/partial.plist" "$ICON" >/dev/null
+cp "$CAR_OUT/AppIcon.icns" "$ICON_DIR/AppIcon.icns"
+cp "$CAR_OUT/Assets.car" "$ICON_DIR/Assets.car"
 
 # 同步 Tauri 打包图标
 T="$ROOT/ui-tauri/src-tauri/icons"
@@ -48,5 +42,6 @@ cp "$OUT/icon_128.png" "$T/128x128.png"
 cp "$OUT/icon_256.png" "$T/128x128@2x.png"
 cp "$OUT/icon_1024.png" "$T/icon.png"
 cp "$ICON_DIR/AppIcon.icns" "$T/icon.icns"
+cp "$ICON_DIR/Assets.car" "$T/Assets.car"
 
 echo "rendered icon: $(ls "$OUT" | tr '\n' ' ')"

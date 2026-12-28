@@ -381,6 +381,15 @@ export function parseAssemblyItems(assembly) {
   });
 }
 
+/** 框式子件编辑：保留已有且可选的电源；没有就默认选第一个可选电源，避免默认「不配」漏配。 */
+export function defaultChassisPsu(psus, current = '') {
+  const skus = (psus ?? [])
+    .map((o) => (typeof o === 'string' ? o : o?.sku))
+    .filter(Boolean);
+  if (current && skus.includes(current)) return current;
+  return skus[0] ?? '';
+}
+
 // 改型加入案例经验防护：系统原配清单未修改时不得写入案例（与 A 版 canAddSkuCase 对齐）。
 export function canAddSkuCase(targetSku, rowSku, hasOverride = false) {
   const target = String(targetSku ?? '').trim();

@@ -13,7 +13,7 @@ import {
   statusLabel, filterSkus, fuzzyFilterSkus, rolesOf, roleLabel, relationLabel, scopeLabel, slotLabel, classLabel, hasManualEntry,
   PRICE_SOURCES, readPriceSource, writePriceSource, priceForSource, readFlag, writeFlag,
   exportTargetName, auditEntry, formatAudit, prefillRefinementPatch, canAddSkuCase,
-  LOCAL_LLM_PROVIDERS, localLlmPreset, humanizeMessage, ROLE_LABELS, parseAssemblyItems,
+  LOCAL_LLM_PROVIDERS, localLlmPreset, humanizeMessage, ROLE_LABELS, parseAssemblyItems, defaultChassisPsu,
 } from './lib/workbench.js';
 import { constraintLabel, lineTitle } from './lib/preview.js';
 import doubaoLogo from './assets/logos/doubao_logo.png';
@@ -26,6 +26,13 @@ const COL_WIDTHS_KEY = 'ictwb.library.colWidths.v9';
 const DEFAULT_COLS = { sku: 204, name: 170, role: 64, unit: 76, cost: 96, status: 68, manual: 68, hot: 64 };
 const COL_LIMITS = { sku: [120, 420], name: [110, 460], role: [56, 200], unit: [60, 220], cost: [72, 220], status: [62, 150], manual: [62, 160], hot: [36, 100] };
 const DEFAULT_COLS_OLD = { sku: 180, series: 180, role: 110, unit: 110, cost: 110, hot: 64, manual: 96 };
+const PROJECT_SITE_URL = 'https://ictworkbench.jiangguoyong.com';
+
+async function openProjectSite(e) {
+  e?.preventDefault?.();
+  try { await invoke('open_project_site'); }
+  catch { window.open(PROJECT_SITE_URL, '_blank', 'noopener,noreferrer'); }
+}
 
 function Icon({ name, size = 16 }) {
   const paths = {
@@ -254,6 +261,7 @@ export default function App() {
   const [noticeRows, setNoticeRows] = useState([]);
   const [noticeInfo, setNoticeInfo] = useState(null);
   const [showNoticeDialog, setShowNoticeDialog] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [rcTier, setRcTier] = useState('case');
   const [extProbing, setExtProbing] = useState(false);
   const [customBg, setCustomBg] = useState('');
@@ -1051,6 +1059,7 @@ export default function App() {
         else if ((v.boards ?? []).some((b) => b.sku === sku)) boardQty[sku] = Math.max(0, Math.min(16, Number(qty) || 0));
         else if ((v.psus ?? []).some((p) => p.sku === sku)) { psu = sku; psuQty = Math.max(1, Math.min(8, Number(qty) || 1)); }
       }
+      psu = defaultChassisPsu(v.psus, psu);
       setChassisPartsView(v);
       setChassisSelected(chassis); setChassisEngine(engine); setChassisBoardQty(boardQty); setChassisPsu(psu); setChassisPsuQty(psuQty);
       setChassisBaseline(chassisSummaryText(chassis, engine, boardQty, psu, psuQty));
@@ -1062,6 +1071,8 @@ export default function App() {
     try {
       const v = await invoke('chassis_parts', { chassis: nextChassis });
       setChassisPartsView(v);
+      // 换机箱后默认选中该机箱的第一个可选电源，用户不必自己想起配电源。
+      setChassisPsu(defaultChassisPsu(v.psus, ''));
     } catch (e) { setToolMessage(String(e)); }
   }
   async function saveParts(tier, row, withCase = false) {
@@ -1403,6 +1414,14 @@ export default function App() {
   useEffect(() => {
     let disposed = false;
     let unlisten = null;
+    listen('open-about', () => setAboutOpen(true))
+      .then((off) => { if (disposed) off(); else unlisten = off; })
+      .catch(() => { /* 非 Tauri 环境不订阅菜单事件 */ });
+    return () => { disposed = true; if (unlisten) unlisten(); };
+  }, []);
+  useEffect(() => {
+    let disposed = false;
+    let unlisten = null;
     getCurrentWebview().onDragDropEvent((event) => {
       const p = event.payload;
       if (p.type === 'leave') { setDragOver(false); return; }
@@ -1574,7 +1593,7 @@ export default function App() {
         <div className="sidebar-foot">
           <div className="foot-info">
             <div className="foot-model" data-ui="UI-G06" title={localLlmEnabled ? `本机大模型：${localLlmModel}（本机地址，无云端调用）` : '内置模型随软件提供，不需要联网，也不用填账号口令'}><span className={`status-dot ${settings?.model_integrity_ok === true || localLlmEnabled ? 'ok' : 'warn'}`} /><span>{localLlmEnabled ? `模型：本机 ${localLlmModel || '大模型'}` : '模型：内置 Qwen3.5-0.8B'}</span></div>
-            {!collapsed && <div className="copyright">© 姜同学 · v{settings?.core_version ?? '0.1.0'}</div>}
+            {!collapsed && <div className="copyright">© 姜同学 · v{settings?.core_version ?? '0.1.0'} · <a href={PROJECT_SITE_URL} onClick={openProjectSite} title={PROJECT_SITE_URL}>项目官网</a></div>}
           </div>
           <button type="button" className={`side-nav-btn gear-btn ${tab === 'settings' ? 'active' : ''}`} data-ui="UI-G05" onClick={() => switchTab('settings')} title="设置" aria-label="设置"><Icon name="settings" size={collapsed ? 25 : 21} /></button>
         </div>
@@ -2504,6 +2523,15 @@ export default function App() {
             <div className="modal-foot"><Btn sm onClick={() => setExtConfirm('')}>取消</Btn><Btn sm primary onClick={confirmEnableExternalCli}>同意并启用</Btn></div>
         </UIDialogContent>
       </UIDialog>
+      <UIDialog open={aboutOpen} onOpenChange={setAboutOpen}>
+        <UIDialogContent aria-label="关于易配单" className="glass-modal narrow">
+          <div className="modal-head"><UIDialogTitle>关于易配单</UIDialogTitle><Btn sm onClick={() => setAboutOpen(false)}>关闭</Btn></div>
+          <p className="step-line"><strong>易配单</strong> · ICT WorkBench v{settings?.core_version ?? '0.1.0'}</p>
+          <p className="step-line">面向 ICT 网络设备配单的本地桌面工具。</p>
+          <p className="step-line">© 姜同学 · CyberTrekking</p>
+          <p className="step-line">项目官网：<a href={PROJECT_SITE_URL} onClick={openProjectSite}>{PROJECT_SITE_URL.replace(/^https?:\/\//, '')}</a></p>
+        </UIDialogContent>
+      </UIDialog>
       {editingParts && chassisPartsView && (
         <UIDialog open onOpenChange={(open) => { if (!open) setEditingParts(null); }}>
           <UIDialogContent aria-label="编辑框式子件" className="glass-modal wide">
@@ -2537,8 +2565,8 @@ export default function App() {
             <p className="muted">子件组合由系统按需求与规则生成，仅在拿不准时人工修正；子件价格不逐项显示，修改须审计留痕。保存后由 core 校验组合边并按子件库存成本重算合计。</p>
             <div className="modal-foot">
               <Btn sm onClick={() => setEditingParts(null)}>取消</Btn>
-              <Btn sm onClick={() => saveParts(editingParts.tier, editingParts.row)}>保存子件</Btn>
-              <Btn sm primary disabled={chassisSummary() === chassisBaseline && !partOverrides[editingParts.key]} onClick={() => saveParts(editingParts.tier, editingParts.row, true)}>保存并加入案例经验</Btn>
+              <Btn sm disabled={chassisSummary() === chassisBaseline && !partOverrides[editingParts.key]} onClick={() => saveParts(editingParts.tier, editingParts.row, true)}>保存并加入案例经验</Btn>
+              <Btn sm primary onClick={() => saveParts(editingParts.tier, editingParts.row)}>保存子件</Btn>
             </div>
             <p className="muted">系统原配清单不加入案例经验；先人工修正子件后才可保存并加入，供后续相似需求参考（只作参考旁证，不改硬规则）。</p>
           </UIDialogContent>

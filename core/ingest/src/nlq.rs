@@ -1119,12 +1119,91 @@ fn split_port_qty_pairs(seg: &str) -> Vec<String> {
     pieces
 }
 
+/// 行业口语里的「24光24电」（24 个光口 + 24 个电口）省略「口」字。
+/// 只在同一段内成对出现（光→电 或 电→光，中间允许 + / 、 / 空格 / 斜杠）时补回「口」，
+/// 避免把「24光模块」「24电源」「24光纤」等误当端口；已是「24光口24电口」的原样保留。
+fn expand_compact_port_pairs(text: &str) -> String {
+    let cs: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 8);
+    let is_sep = |c: char| {
+        matches!(c, ' ' | '\u{3000}' | '+' | '＋' | '/' | '、' | '，' | ',' | '和' | '与')
+    };
+    let boundary_ok = |media: char, next: Option<char>| -> bool {
+        match next {
+            None => true,
+            Some('口') => true,
+            Some(c) if media == '光' => !matches!(c, '模' | '纤' | '接' | '复' | '缆' | '源'),
+            Some(c) => !matches!(c, '源' | '流' | '压' | '池' | '话' | '视' | '缆' | '脑' | '信' | '阻' | '容'),
+        }
+    };
+    let mut i = 0usize;
+    while i < cs.len() {
+        if !cs[i].is_ascii_digit() {
+            out.push(cs[i]);
+            i += 1;
+            continue;
+        }
+        let a0 = i;
+        while i < cs.len() && cs[i].is_ascii_digit() {
+            i += 1;
+        }
+        out.extend(&cs[a0..i]);
+        if i >= cs.len() {
+            break;
+        }
+        let media = cs[i];
+        if media != '光' && media != '电' {
+            continue;
+        }
+        let after_media = i + 1;
+        let first_explicit = cs.get(after_media) == Some(&'口');
+        let mut j = if first_explicit { after_media + 1 } else { after_media };
+        // 第一个介质后面紧跟「光模块 / 光纤 / 电源 / 光纤跳线」等非端口词时不参与成对展开
+        if !first_explicit && !boundary_ok(media, cs.get(j).copied()) {
+            out.push(media);
+            i += 1;
+            continue;
+        }
+        let sep_start = j;
+        while j < cs.len() && is_sep(cs[j]) {
+            j += 1;
+        }
+        let b0 = j;
+        while j < cs.len() && cs[j].is_ascii_digit() {
+            j += 1;
+        }
+        let has_second = j > b0;
+        let opposite = if media == '光' { '电' } else { '光' };
+        if has_second && j < cs.len() && cs[j] == opposite {
+            let opp_explicit = cs.get(j + 1) == Some(&'口');
+            let after_opp = if opp_explicit { j + 2 } else { j + 1 };
+            if opp_explicit || boundary_ok(opposite, cs.get(after_opp).copied()) {
+                out.push(media);
+                // 原写法已经带「口」时，这个「口」也在下面要跳过的区间里，这里统一补回。
+                out.push('口');
+                out.extend(&cs[sep_start..j]);
+                out.push(opposite);
+                out.push('口');
+                i = after_opp;
+                continue;
+            }
+        }
+        out.push(media);
+        i += 1;
+    }
+    out
+}
+
 /// 「8+2 口」这类写法：第一个数是下联电口数，第二个数是上联口数（D-251）。
 /// 库里没有单独的上联口槽位可筛，但至少不能把 2 当成整机口数——按原口径取第一个数。
 /// 返回用于解析的副本；原文仍由调用方保留作标题/提示。
 pub fn rewrite_plus_port_spec(text: &str) -> String {
-    let cs: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
+    // 「24光24电核心交换机」这类省内写法的「口」字：写成「24光口24电口」，
+    // 后面端口统计 / 光口 / 电口 / 层名全部按既有的「N光口 M电口」口径走。
+    // 只在「数字+光/电」紧邻「另一介质数字+相反介质」时补，单写「光模块 / 电源 / 光纤」不动。
+    let expanded = expand_compact_port_pairs(text);
+    let cs: Vec<char> = expanded.chars().collect();
+    let mut out = String::with_capacity(expanded.len());
     let mut i = 0usize;
     while i < cs.len() {
         if !cs[i].is_ascii_digit() {
@@ -11311,6 +11390,26 @@ mod rate_word_probes {
         assert_eq!(d2.aps, Some(2));
         assert!(!d2.ap_is_panel);
     }
+    #[test]
+    fn compact_fiber_copper_pair_expands_to_kou_ports() {
+        assert_eq!(
+            rewrite_plus_port_spec("24光24电核心交换机1台"),
+            "24光口24电口核心交换机1台"
+        );
+        assert_eq!(
+            rewrite_plus_port_spec("24光+24电核心交换机1台"),
+            "24光口+24电口核心交换机1台"
+        );
+        assert_eq!(
+            rewrite_plus_port_spec("24电24光核心交换机1台"),
+            "24电口24光口核心交换机1台"
+        );
+        // 已经是标准写法不重复补，非端口词不误补
+        assert_eq!(rewrite_plus_port_spec("24光口24电口核心交换机"), "24光口24电口核心交换机");
+        assert_eq!(rewrite_plus_port_spec("24光模块交换机"), "24光模块交换机");
+        assert_eq!(rewrite_plus_port_spec("24电源交换机"), "24电源交换机");
+    }
+
 }
 
 
